@@ -11,28 +11,28 @@
  "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
  "assets": {
   "base_cabinet__body": {
-   "path": "external/household-items/base_cabinet/base_cabinet__body.glb",
-   "sha256": "d3b71d67d65ae69c69f1c3d8547cf2ea49436919653e460186cd00c68fd57c70",
-   "bytes": 3093676,
+   "path": "external/household-items/base_cabinet/base_cabinet__body-6cea8529.glb",
+   "sha256": "6cea852974374cf175b87c67f65293b8b9067ceb8d763df70cad62ad0ef1e862",
+   "bytes": 3435984,
    "triangles": 844,
-   "sourceSha256": "f65cc7cde01e22b8fb87cbb71fe5422227e26f1ef695e7b6d8d1fe40200c696a",
-   "sourceBytes": 8016584
+   "sourceSha256": "d5fd62d207de3ba4aaf4d6d51df0ee8219ad776220a7fd55f7d6e110b0dec6e0",
+   "sourceBytes": 9310872
   },
   "base_cabinet__door_L": {
-   "path": "external/household-items/base_cabinet/base_cabinet__door_L.glb",
-   "sha256": "8c3cd3795d6253734c53563d794a6b34431b4d71824e124ec2a2158ca814ab2b",
-   "bytes": 3069284,
+   "path": "external/household-items/base_cabinet/base_cabinet__door_L-9eff10dc.glb",
+   "sha256": "9eff10dc26b596499d37c8d9511ed4220f49b5f8d19df900640a6008fa6a1e5e",
+   "bytes": 3411592,
    "triangles": 264,
-   "sourceSha256": "8e08cb8270f3f316764829a79ff1b2a51eab324f8050a8ede1002add4024169a",
-   "sourceBytes": 7992192
+   "sourceSha256": "fae0b113a0c535dfa32e45f0a493abaf273f548ae935361d133056e86c084213",
+   "sourceBytes": 9286480
   },
   "base_cabinet__door_R": {
    "path": "external/household-items/base_cabinet/base_cabinet__door_R.glb",
    "sha256": "50eb3b3ee806f74c58a78888d076b7e88a60cb3f4a488388699085debd33c669",
    "bytes": 16568,
    "triangles": 264,
-   "sourceSha256": "1b50a9ac53469e7e160d7615115b5d586bfbfe891f63dc1b96954efc9559d287",
-   "sourceBytes": 7992200,
+   "sourceSha256": "76120a082b0d27c47e69dc0581a734d3bde4e46f4cb9988c0e36ff2941f38870",
+   "sourceBytes": 9286484,
    "sharedPictures": [
     "brass:brass:interior",
     "door:wood:interior"
@@ -43,8 +43,8 @@
    "sha256": "71bb4980c353c194d61ca54e826dcb29ecbfea1302add643fd3027e659d41486",
    "bytes": 23424,
    "triangles": 394,
-   "sourceSha256": "c034e7c1ace9dcb9e488d05b35316d9fd2a8166f8db29748fbbf79b76f5ccd6d",
-   "sourceBytes": 7999184,
+   "sourceSha256": "2953e22c4abc7f92e4605a7bb4d0fe4b34e6a4c3d0198a1876d15d291fd5d63e",
+   "sourceBytes": 9293468,
    "sharedPictures": [
     "brass:brass:interior",
     "door:wood:interior",
@@ -56,8 +56,8 @@
    "sha256": "9a0b0bbc3f97a61d163e84b09d201aea16313908cba853cc98777350cec87ba5",
    "bytes": 23424,
    "triangles": 394,
-   "sourceSha256": "c9f64a96b2af1f84be300c33e30779e98c10782a578749cf5ad85371ae1b62b0",
-   "sourceBytes": 7999184,
+   "sourceSha256": "35143908d81fc7f24387ff8502328e1ee5d113b151f78292dcc0b988e287a44c",
+   "sourceBytes": 9293468,
    "sharedPictures": [
     "brass:brass:interior",
     "door:wood:interior",
@@ -218,33 +218,6 @@
    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
    "sha256": "d8056ac9181b49c609b5ea04cc43a32550f43738b4a6ffac4246b8bb907e7646",
    "bytes": 2682428
-  },
-  {
-   "file": "oak_veneer_05_diff_4k.jpg",
-   "page": "https://polyhaven.com/a/oak_veneer_05",
-   "author": "Jenelle van Heerden",
-   "licence": "CC0-1.0",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_diff_4k.jpg",
-   "sha256": "d41dae06c67b23a9c6737f1e58e52a7110e579f8f87cef014f32a925e09ee31b",
-   "bytes": 7413660
-  },
-  {
-   "file": "oak_veneer_05_nor_gl_4k.jpg",
-   "page": "https://polyhaven.com/a/oak_veneer_05",
-   "author": "Jenelle van Heerden",
-   "licence": "CC0-1.0",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_nor_gl_4k.jpg",
-   "sha256": "daa860ec025b4c2d8ce8fb0aeb2a03b140edf8bfaa54fa54b2c771b492496e4b",
-   "bytes": 6631103
-  },
-  {
-   "file": "oak_veneer_05_arm_4k.jpg",
-   "page": "https://polyhaven.com/a/oak_veneer_05",
-   "author": "Jenelle van Heerden",
-   "licence": "CC0-1.0",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_arm_4k.jpg",
-   "sha256": "3e4617551146d1646a12b0315c7496412fa49306560981ed76705ee59076143e",
-   "bytes": 10661475
   }
  ],
  "sourceFilesChecked": true,
@@ -252,7 +225,7 @@
  "generator": {
   "scripts": {
    "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
-   "cabinets.py": "c3cd0be0d48b49d2342b14a81382fec07b2f1a004f65137987a4a82ac0851b8e"
+   "cabinets.py": "25e46dfb7ff1d725cefa3aba87d6e157c0357dbf8973977d052eb49f0648a621"
   }
  },
  "original": {
@@ -412,50 +385,23 @@
     "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
     "sha256": "d8056ac9181b49c609b5ea04cc43a32550f43738b4a6ffac4246b8bb907e7646",
     "bytes": 2682428
-   },
-   {
-    "file": "oak_veneer_05_diff_4k.jpg",
-    "page": "https://polyhaven.com/a/oak_veneer_05",
-    "author": "Jenelle van Heerden",
-    "licence": "CC0-1.0",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_diff_4k.jpg",
-    "sha256": "d41dae06c67b23a9c6737f1e58e52a7110e579f8f87cef014f32a925e09ee31b",
-    "bytes": 7413660
-   },
-   {
-    "file": "oak_veneer_05_nor_gl_4k.jpg",
-    "page": "https://polyhaven.com/a/oak_veneer_05",
-    "author": "Jenelle van Heerden",
-    "licence": "CC0-1.0",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_nor_gl_4k.jpg",
-    "sha256": "daa860ec025b4c2d8ce8fb0aeb2a03b140edf8bfaa54fa54b2c771b492496e4b",
-    "bytes": 6631103
-   },
-   {
-    "file": "oak_veneer_05_arm_4k.jpg",
-    "page": "https://polyhaven.com/a/oak_veneer_05",
-    "author": "Jenelle van Heerden",
-    "licence": "CC0-1.0",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_arm_4k.jpg",
-    "sha256": "3e4617551146d1646a12b0315c7496412fa49306560981ed76705ee59076143e",
-    "bytes": 10661475
    }
   ]
  },
  "halvedPictures": [
   {
-   "sourceSha256": "392b6c2cb72abf225131e80bf1d1774409eebbf56f9d2af619db0a2c8b5df682",
-   "sha256": "e2b47640e8a4eac6a7a48252e5d5812c1527c24542b2f613119dc1ddda337157",
+   "sourceSha256": "b80c3174bc6eb63460437649a9ec5130da162b0ce709289a434695b959bab4d7",
+   "sha256": "01dd044abed6cc9065f93d594c2e1a986f081a61429fbf52579c83eeae59d1d7",
    "medianTexelsPerMetreBefore": 1350
   },
   {
-   "sourceSha256": "6b34af75c41a44cfc1bac33184d2b44af69fb42fbc103449a3356fcbb65d7812",
-   "sha256": "610d20eff481c41dc6db0f0f422b203dd8e2c540f459f520590804c711740edf",
+   "sourceSha256": "caa379248c4d98b5a29635bf7648310cfcada5115f32575825c9be825dc2f505",
+   "sha256": "2b3af4332ddf4de92c3db26964bbbe58e901d3cc96613938dccd34a223c06550",
    "medianTexelsPerMetreBefore": 1350
   },
   {
-   "sourceSha256": "7186d3d45cd1adbea9cb8310aff301def948b5d7e828db5650c32d5d45dae00b",
-   "sha256": "ed9b2344466439e10a1ea4a5bf68e8e86a4dee83eacaa6862b9cc2628d2b9649",
+   "sourceSha256": "ea777bab106748e4e34b5cb825e9c5d71de00cf9592ce2b3261fdd01c408676a",
+   "sha256": "8b60e4a600fe48bd768de623eff056f042dedc9957f18e789906791604b7cffb",
    "medianTexelsPerMetreBefore": 1350
   }
  ]

@@ -11,28 +11,28 @@
  "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
  "assets": {
   "wall_cabinet__body": {
-   "path": "external/household-items/wall_cabinet/wall_cabinet__body.glb",
-   "sha256": "8024333603d3c035182c9cd255869a5cac3402424c450b57dfbba722f41938b9",
-   "bytes": 3018872,
+   "path": "external/household-items/wall_cabinet/wall_cabinet__body-000ffb3f.glb",
+   "sha256": "000ffb3f837fdeb6181f8bf5c129ebad3284f672b5be95edf84b9ff936e491d6",
+   "bytes": 3427524,
    "triangles": 744,
-   "sourceSha256": "d34ac7a6118a574ab8a6a3e9e4aae5eb0d3b95475e1b28c493674bc92e5d523a",
-   "sourceBytes": 7589644
+   "sourceSha256": "1861325a6b7d2e170cfd5a2d4a2da0ff62849b52bd95ab27f5e00c5e7367268f",
+   "sourceBytes": 9136720
   },
   "wall_cabinet__door_L": {
-   "path": "external/household-items/wall_cabinet/wall_cabinet__door_L.glb",
-   "sha256": "f73a869ea48b6ac2bffa498426e2234219206f7679713f0a0c8472ccf429e2b0",
-   "bytes": 2998852,
+   "path": "external/household-items/wall_cabinet/wall_cabinet__door_L-c65f7897.glb",
+   "sha256": "c65f7897f6ba80d2dbc9c1cbd5998a9d300aaf69c6b618de6499039ca8796ad6",
+   "bytes": 3407504,
    "triangles": 264,
-   "sourceSha256": "7b720eb3c169f3ad44f98cbfd9a31aff2f4d9ee849b06e68235937bc4a70b39c",
-   "sourceBytes": 7569624
+   "sourceSha256": "c4f403f8839ace4e7a7e9b1ec153c7584f007e950200d9464e1d56bde8cecca5",
+   "sourceBytes": 9116696
   },
   "wall_cabinet__door_R": {
    "path": "external/household-items/wall_cabinet/wall_cabinet__door_R.glb",
    "sha256": "2e5140fc7c08269a6984a04aab1b0a881e05b672229e0dfa9eb26d88b608e154",
    "bytes": 16584,
    "triangles": 264,
-   "sourceSha256": "4c105f95be267212abf0e891d2d638063d2ecc1e399c6cff9d0e7f6ed16f060d",
-   "sourceBytes": 7569624,
+   "sourceSha256": "90d8289cd7e61bf61625547c12f17a4cdc3c663e66cf65781367e58a6a9d3964",
+   "sourceBytes": 9116700,
    "sharedPictures": [
     "brass:brass:interior",
     "door:wood:interior"
@@ -192,33 +192,6 @@
    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
    "sha256": "d8056ac9181b49c609b5ea04cc43a32550f43738b4a6ffac4246b8bb907e7646",
    "bytes": 2682428
-  },
-  {
-   "file": "oak_veneer_05_diff_4k.jpg",
-   "page": "https://polyhaven.com/a/oak_veneer_05",
-   "author": "Jenelle van Heerden",
-   "licence": "CC0-1.0",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_diff_4k.jpg",
-   "sha256": "d41dae06c67b23a9c6737f1e58e52a7110e579f8f87cef014f32a925e09ee31b",
-   "bytes": 7413660
-  },
-  {
-   "file": "oak_veneer_05_nor_gl_4k.jpg",
-   "page": "https://polyhaven.com/a/oak_veneer_05",
-   "author": "Jenelle van Heerden",
-   "licence": "CC0-1.0",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_nor_gl_4k.jpg",
-   "sha256": "daa860ec025b4c2d8ce8fb0aeb2a03b140edf8bfaa54fa54b2c771b492496e4b",
-   "bytes": 6631103
-  },
-  {
-   "file": "oak_veneer_05_arm_4k.jpg",
-   "page": "https://polyhaven.com/a/oak_veneer_05",
-   "author": "Jenelle van Heerden",
-   "licence": "CC0-1.0",
-   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_arm_4k.jpg",
-   "sha256": "3e4617551146d1646a12b0315c7496412fa49306560981ed76705ee59076143e",
-   "bytes": 10661475
   }
  ],
  "sourceFilesChecked": true,
@@ -226,7 +199,7 @@
  "generator": {
   "scripts": {
    "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
-   "cabinets.py": "c3cd0be0d48b49d2342b14a81382fec07b2f1a004f65137987a4a82ac0851b8e"
+   "cabinets.py": "25e46dfb7ff1d725cefa3aba87d6e157c0357dbf8973977d052eb49f0648a621"
   }
  },
  "original": {
@@ -386,50 +359,23 @@
     "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
     "sha256": "d8056ac9181b49c609b5ea04cc43a32550f43738b4a6ffac4246b8bb907e7646",
     "bytes": 2682428
-   },
-   {
-    "file": "oak_veneer_05_diff_4k.jpg",
-    "page": "https://polyhaven.com/a/oak_veneer_05",
-    "author": "Jenelle van Heerden",
-    "licence": "CC0-1.0",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_diff_4k.jpg",
-    "sha256": "d41dae06c67b23a9c6737f1e58e52a7110e579f8f87cef014f32a925e09ee31b",
-    "bytes": 7413660
-   },
-   {
-    "file": "oak_veneer_05_nor_gl_4k.jpg",
-    "page": "https://polyhaven.com/a/oak_veneer_05",
-    "author": "Jenelle van Heerden",
-    "licence": "CC0-1.0",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_nor_gl_4k.jpg",
-    "sha256": "daa860ec025b4c2d8ce8fb0aeb2a03b140edf8bfaa54fa54b2c771b492496e4b",
-    "bytes": 6631103
-   },
-   {
-    "file": "oak_veneer_05_arm_4k.jpg",
-    "page": "https://polyhaven.com/a/oak_veneer_05",
-    "author": "Jenelle van Heerden",
-    "licence": "CC0-1.0",
-    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/oak_veneer_05/oak_veneer_05_arm_4k.jpg",
-    "sha256": "3e4617551146d1646a12b0315c7496412fa49306560981ed76705ee59076143e",
-    "bytes": 10661475
    }
   ]
  },
  "halvedPictures": [
   {
-   "sourceSha256": "0458c50c307cc2fe09cd43b7b7a463eb4287f2f5005ef6360eca3ddef8b0002b",
-   "sha256": "a9f3ca0d3cdb99937ccac1026b730cf4f5fe8bd261fac3b33fdfa451772399e2",
+   "sourceSha256": "28228fa0cdb879802fd93bdecc72b9fc65c6c486d96def0f03e5c9bf6899de62",
+   "sha256": "7081644c54d1ec4c69af5e2b3ab3f74c35a4e173a7440152aff13ee1f16dd8ce",
    "medianTexelsPerMetreBefore": 1744
   },
   {
-   "sourceSha256": "85e4e4add92f716d7e647d32580d5a4fd4d82a1d85c92430923fb83d852880d6",
-   "sha256": "90c1859c2c8687e662977d4a939dbc10f333687022050883608ad14587cea619",
+   "sourceSha256": "6e8a57eab9b00b04e0f459f21f37eef2e116a6b703da54d244867c7e8d8d1275",
+   "sha256": "4056823b3c629a07bb9078b784cd31c436991ac8dd497df4e7876c19eefd40fb",
    "medianTexelsPerMetreBefore": 1744
   },
   {
-   "sourceSha256": "bda05a17d518b5e806b66b223e9fca0d8f76a457747bb0c25566d01db9733f28",
-   "sha256": "57ca229ab3a5165282abf989bb52784d952cfd2e6e34d912ef2344cfefd2209c",
+   "sourceSha256": "7105fcf339ced63ab8e2f09a76b7b18129247287b4401f6538a0a5fedff7d295",
+   "sha256": "e2402844748b522df585a22d0155c45cb7274b7d3f22464f88cbc8469dcb6ab9",
    "medianTexelsPerMetreBefore": 1744
   }
  ]
