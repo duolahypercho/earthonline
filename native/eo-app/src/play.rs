@@ -1371,6 +1371,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::rt_match::SWITCHES.contains(&s) => {} // read by its crate (`--rt-scene-match`)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs
             "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs
+            "--measured-canopy" | "--no-measured-canopy" => {} // read by props/lidar_trees.rs
             s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards in the surveyed park)
             "--no-city-relief" => {} // read by eo-render (terrain_detail.rs `cooked`)
             "--no-mountain-collision" => eo_render::farshore::set_close_detail_on(false), // also read by eo-player (world_ground.rs)
@@ -1388,9 +1389,15 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+            s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
+            s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
+            s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
+            s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
+            s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
             s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
+            s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
@@ -1399,6 +1406,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::shadow_bounds::accepts(s) => {} // read by eo-render (shadow_bounds.rs)
             s if eo_render::shadow_bounds::keep::accepts(s) => {} // read by eo-render (shadow_bounds/keep.rs)
             s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
+            s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
+            s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
             s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
@@ -1409,6 +1418,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::sky::POST_MRT_SWITCHES.contains(&s) => {} // read by eo-render (sky.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::small_tiles::accepts(s) => {} // read by eo-render (small_tiles.rs)
+            s if eo_render::people_hero::station_lamps::accepts(s) => {} // read by eo-render (people_hero/station_lamps.rs)
             s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
             s if eo_render::pipeline_threads::loop_switch(s) => {}
@@ -1729,6 +1739,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-body-shape" | "--no-car-body-shape" => eo_player::vehicle::set_body_shapes(s == "--car-body-shape"),
             // (`--car-tyre-slip`; off in the play look too) wheels that lock and spin (main.rs)
             "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
+            // (`--car-own-drive`; off in the play look too) each car's own power and top speed (main.rs)
+            "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
             // (`--crash-drive`; off in the play look too) a crash changes how the car drives (main.rs)
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
             // (`--crash-sound`; off in the play look too) what the cars strike and scrape is heard (main.rs)
@@ -1780,7 +1792,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::window_view::SWITCHES.contains(&s) => {}
             s if crate::shops::LIFE_SWITCHES.contains(&s) => {}
             s if eo_render::indoor_white::SWITCHES.contains(&s) => {}
-            s if eo_render::room_finish::SWITCHES.contains(&s) => {}
             s if eo_render::facade_sun::SWITCHES.contains(&s) => {}
             s if eo_render::reflected_city::SWITCHES.contains(&s) => {}
             s if eo_render::tower_glass::SWITCHES.contains(&s) => {}
@@ -7328,7 +7339,7 @@ mod house_tests {
     /// The camera track's opt-in switches parse in interactive play, each form.
     #[test]
     fn the_camera_switches_parse_in_play() {
-        for form in ["--scene-light-capture", "--no-scene-light-capture", "--indoor-meter", "--no-indoor-meter", "--window-view", "--no-window-view", "--cafe-life", "--no-cafe-life", "--indoor-white", "--no-indoor-white", "--room-finish", "--no-room-finish", "--facade-sun", "--no-facade-sun", "--reflected-city", "--no-reflected-city", "--tower-glass", "--no-tower-glass", "--pane-weather", "--no-pane-weather", "--window-joinery", "--no-window-joinery", "--insect-screens", "--no-insect-screens", "--open-windows", "--no-open-windows", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
+        for form in ["--scene-light-capture", "--no-scene-light-capture", "--indoor-meter", "--no-indoor-meter", "--window-view", "--no-window-view", "--cafe-life", "--no-cafe-life", "--indoor-white", "--no-indoor-white", "--facade-sun", "--no-facade-sun", "--reflected-city", "--no-reflected-city", "--tower-glass", "--no-tower-glass", "--pane-weather", "--no-pane-weather", "--window-joinery", "--no-window-joinery", "--insect-screens", "--no-insect-screens", "--open-windows", "--no-open-windows", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
             assert!(parse(&[form.to_string()]).is_ok(), "{form}");
         }
     }

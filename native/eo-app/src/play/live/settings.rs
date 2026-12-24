@@ -73,6 +73,7 @@ pub(super) fn check(values: &Patch, patch: &Patch, catalog: &editor::Catalog) ->
         ensure!(!matches!(Scope::parse(scope)?.place, Some((Reach::Climate, _))) || edits.values.is_empty(), "{scope}: this run does not know what climate a place has, so nothing would change");
         for name in edits.values.keys() {
             crate::house_settings::check(scope, name)?;
+            crate::agents::one_car::check(scope, name)?;
             if let Some((r, p)) = s.setting(name) {
                 ensure!(p.apply == Apply::Restart || s.is_drawn(&r.id), "{name} at {scope}: nothing in this run reads {}", r.id);
             }
@@ -185,6 +186,7 @@ pub(super) fn features() -> Value {
         "scopes": ["object/<id>", "asset/<id>", "material/<id>", "building/<id>", "block/<lat>,<lon>, any point in it", "area/<name>", "city/<id>", "climate/<id>", "world", "asset/<id>@<place> or material/<id>@<place>: its use in that place only"],
         "order": "first match wins: object; asset or material in a place, the smallest place first; asset; material; places, the smallest first; world; the table",
         "assets": "an asset's id is its earth_assets key, e.g. at.asset/vehicle/sedan {\"car/body.color\":\"#205087\",\"car/body.finish\":\"metallic\"}",
+        "one_car": "at.object/car/player is the player's car, at.object/car/<id> another (earth_status player.cars), e.g. {\"car/wear.dirt\":3,\"car/wear.age\":0}",
         "area": "at.area/<name> {\"outline\":[[lat,lon],...], \"blend_m\":5, settings}: a drawn area. Numbers ease in over blend_m metres inside its edge.",
         "read": "earth_assets with prefix setting.<name>@<scope> gives the value there and the scope it came from; prefix setting. lists the settings",
         "save": {SAVE: {"worktree": "absolute path of a registered checkout", "file": "tmp/<name>.json"}, "how": "the only change in an earth_apply; writes every scoped edit as one file, which --settings-layer <file> starts a game with"},

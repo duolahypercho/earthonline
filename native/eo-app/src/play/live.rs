@@ -14,6 +14,7 @@ mod region_clusters;
 mod settings;
 mod vehicles;
 mod breakaway;
+mod cars;
 mod walk;
 pub(super) use walk::WALK_DT;
 #[cfg(test)]
@@ -184,6 +185,7 @@ pub(super) struct Session {
     look_hour: Option<f64>,
     vehicles: Vec<(eo_player::vehicle::VehicleModel, editor::Object)>,
     activated: usize,
+    cars: cars::Cars,
     city_lights: Option<u32>,
     /// (scene version, when) the placed plants were last handed to the props.
     plants_synced: Option<(u64, Instant)>,
@@ -372,6 +374,7 @@ impl Session {
             look_hour: None,
             vehicles: Vec::new(),
             activated: 0,
+            cars: Default::default(),
             city_lights: None,
             plants_synced: None,
             roofs: editor::Roofs::default(),
@@ -685,6 +688,16 @@ impl Session {
                             }
                             return Ok(data);
                         }
+                        if let Some(which) = raw.get(cars::REPAIR) {
+                            ensure!(raw.len() == 1, "{} is a change of its own", cars::REPAIR);
+                            let preview = *action == Action::Preview;
+                            let mut data = self.cars.repair(which, preview)?;
+                            if !preview {
+                                data["revision"] = json!(self.scene.revision());
+                                self.remember(actor, request, fingerprint, &data);
+                            }
+                            return Ok(data);
+                        }
                         if *action == Action::Preview {
                             let patch = self.scene.resolve_patch(raw)?;
                             self.scene.check(revision, &patch)?;
@@ -751,7 +764,8 @@ impl Session {
             self.control = None;
         }
         if first.is_some() || self.player_looking() {
-            self.player = json!({"feet":player.position(cw).to_array(),"mode":format!("{:?}",player.mode),
+            self.cars.look(player, cw);
+            self.player = json!({"cars":self.cars.status(),"feet":player.position(cw).to_array(),"mode":format!("{:?}",player.mode),
                 "vehicles":player.vehicles.len(),"driving":vehicles::driving(player, cw),"yaw":player.yaw,"pitch":player.pitch,"activated":self.activated,
                 "first_person":first_person,"temporary_view":temporary_view,
                 "swimming":player.is_swimming(cw),"in_lift":player.lift.is_some() || player.in_lift_cab(cw)});

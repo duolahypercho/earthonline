@@ -76,7 +76,7 @@ pub(crate) fn with<R>(on: bool, body: impl FnOnce() -> R) -> R {
     body()
 }
 
-fn asked() -> bool {
+pub(super) fn asked() -> bool {
     #[cfg(test)]
     if let Some(on) = FORCED.with(|f| f.get()) {
         return on;
@@ -103,6 +103,13 @@ pub(super) enum Step {
     Refit,
     /// The later full build, after the motion.
     Again,
+}
+
+/// Whether this step needs a structure of its own. The first one, to be
+/// refittable. And every one while builds and ray passes are not ordered: the
+/// old one may still be under the rays of an earlier frame.
+pub(super) fn new_structure(step: Step, updatable: bool, ordered: bool) -> bool {
+    !ordered || step == Step::Build && !updatable
 }
 
 /// What the scene knows of a resident structure.
@@ -267,9 +274,23 @@ impl Moves {
         near.into_iter().map(|k| (k, change.0, change.1)).collect()
     }
 
-    /// Whether a marked structure still waits.
-    pub fn pending(&self) -> bool {
-        self.held.values().any(|h| h.pending)
+    /// Whether an update has work here: a mark that waits, or, the switch gone
+    /// off, a structure to build in full one last time.
+    pub fn owes(&self, on: bool) -> bool {
+        self.held.values().any(|h| h.pending || !on && h.refits > 0)
+    }
+
+    /// The switch went off: everything still marked or refitted, to be built
+    /// in full once, all in one update. Nothing is kept afterwards.
+    pub fn release(&mut self, resident: impl Fn(RtKey) -> Option<Resident>) -> Vec<(RtKey, Step)> {
+        let out = self.held.iter()
+            .filter(|&(&k, h)| (h.pending || h.refits > 0) && resident(k).is_some())
+            .map(|(&k, _)| (k, Step::Again))
+            .collect();
+        self.held.clear();
+        self.last.clear();
+        self.frame = Counts::default();
+        out
     }
 
     /// The structures to build or refit in this update. `resident`: None where

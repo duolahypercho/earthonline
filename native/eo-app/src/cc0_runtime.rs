@@ -654,6 +654,7 @@ impl Cc0Runtime {
         let root = ac::root().unwrap_or_default();
         let rebuild = eo_render::pbr_pipeline::rebuild_vt();
         let periodic = eo_render::pbr_pipeline::periodic_road_detail();
+        let seamless = eo_render::seamless_detail::on();
         // A few threads: from the cache a set is a read and a digest (0.1-0.2 s), and
         // only two are queued at a time; more only crowded the boot (a 20 ms pump
         // was measured with twelve) without bringing the sets in sooner. (A first cook,
@@ -697,7 +698,7 @@ impl Cc0Runtime {
                                 }
                             }
                             CookItem::Detail(layer, slot) => {
-                                let r = ac::cook_detail_cached_with_options(&root, *slot, cache.as_deref(), periodic)
+                                let r = ac::cook_detail_cached_with_options(&root, *slot, cache.as_deref(), periodic, seamless)
                                     .map(Payload::Full)
                                     .or_else(|err| {
                                         if eo_render::virtual_texture::city_source(ac::DETAIL_SOURCES[*slot]) {

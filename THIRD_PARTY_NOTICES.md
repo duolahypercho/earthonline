@@ -290,6 +290,10 @@ The accompanying shoot orientations and individual blade samples in
 by `scripts/vegetation/build-survey-forms.py` with the same city data and the USDA
 Forest Service Urban Tree Database (RDS-2016-0005);
 `survey-forms-v1.json.NOTICE.txt` lists its inputs and digests.
+`crown-outlines-v1.json` holds crown sizes and outlines by species, measured by
+`scripts/vegetation/crown-lidar/` from the USGS 3D Elevation Program's San Francisco
+survey of April 2023 (public domain) at the trees of the city list (PDDL 1.0). Building
+footprints (DataSF, PDDL 1.0; OpenStreetMap, ODbL 1.0) served only to reject trees.
 The original meshes use the game's existing vegetation atlas.
 The optional `public/assets/vegetation/survey-sprays-v1.png` is baked from
 these procedural records by `scripts/vegetation/bake-survey-sprays.py`.
@@ -433,6 +437,7 @@ carries its sources under `meta.sources`.
   The Golden Gate lamp stations and head heights use the same survey.
   [Lamp survey and digests](native/eo-landmarks/data/golden-gate-lamps.NOTICE.txt). The concrete pylon crown measurements use the same public-domain survey. [Pylon survey and digests](native/eo-landmarks/data/golden-gate-pylons.NOTICE.txt).
 - **Golden Gate Park tree crowns** use Kyle Kristian Kabasares’s 2 m San Francisco height-above-ground raster, v1 (2025), derived from USGS 3DEP, under CC BY 4.0. The builder masks heights with SF Planning’s Urban Tree Canopy (PDDL 1.0) and the shipped park geometry, then segments and fits crown ellipses. [Height raster](https://doi.org/10.5281/zenodo.15443630) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [SF canopy polygons](https://data.sf.gov/d/ni2e-vpbg) · [Derived data notice](public/data/sf/golden-gate-park-canopy.NOTICE.txt)
+- **The other mapped greens' trees** (`sf-park-trees.bin.gz`) are measured from the same Kabasares height map (CC BY 4.0), with greens and footprints from OpenStreetMap contributors (ODbL 1.0) and footprints from DataSF (PDDL 1.0); the park species mixes cite SF Recreation and Park’s plans and tree reports. [Derived data notice](public/data/sf/sf-park-trees.NOTICE.txt)
 - **Conservatory Valley flowerbed outlines and mapped palm stems** are derived from OpenStreetMap. © OpenStreetMap contributors, ODbL 1.0. The Conservatory’s reconstructed glazing and joinery draw on the public preservation record and the restoration architects’ account. [Garden notice](public/data/sf/conservatory-garden.NOTICE.txt) · [SF Planning case 2014.0690A](https://commissions.sfplanning.org/hpcpackets/2014.0690A.pdf) · [Architectural Resources Group](https://www.argcreate.com/portfolio/conservatory-of-flowers/)
 - **Golden Gate Park ground cover** uses USDA FPAC-BC Geospatial Enterprise Operations’ 2022 California NAIP imagery (public domain), SF Planning's Urban Tree Canopy (ODC PDDL), and Kyle Kristian Kabasares’ USGS-derived height map (CC BY 4.0). The park outline contains © OpenStreetMap contributors’ data under ODbL 1.0. [Ground field provenance](public/data/sf/golden-gate-park-ground.NOTICE.txt) · [Ground material observations](public/data/sf/golden-gate-park-surface.NOTICE.txt) · [Overlapping crowns and habitat site provenance](public/data/sf/golden-gate-park-habitat.NOTICE.txt).
 - **Frontage survey** (`sf-frontage-survey-v1.bin.gz`) measures the ground where each house meets its street from the public-domain USGS 3DEP 1 m bare-earth DEM (projects CA_SanFrancisco_B23 and CA_CaliforniaGaps_B23), against the lots of `sf-parcel-fronts-v1.bin.gz` (DataSF, PDDL 1.0) and the kit's building fronts from OpenStreetMap contributors' data under ODbL 1.0; its setback ground classes come from ESA WorldCover 2021 (CC BY 4.0, credited below) and, at Liberty Hill, from USGS 3DEP lidar and USDA NAIP (public domain). [Sources, digests and method](public/data/sf/sf-frontage-survey-v1.NOTICE.txt)
@@ -529,7 +534,7 @@ source, licence and SHA-256; the program refuses a file that does not match.
   machine-learning models that compete with Tripo (Holymolly). The puddle and
   poop props are not Tripo output.
 - **Household items** (not in the repository: `external/household-items/`, pinned by
-  `native/assets/household-items.json`): 88 items, installed by
+  `native/assets/household-items.json`): 94 items, installed by
   `scripts/assets/household-items/items/src-scripts/install.py`. Each item's
   folder has a provenance file with its source files, authors, links, licences
   and SHA-256. Modified from their sources: resized, re-origined, retextured,
@@ -549,6 +554,7 @@ source, licence and SHA-256; the program refuses a file that does not match.
   - [metal_trash_can](https://polyhaven.com/a/metal_trash_can), GurJas Studios: `trash_can_metal`
   - [modern_ceiling_lamp_01](https://polyhaven.com/a/modern_ceiling_lamp_01), James Ray Cock: `ceiling_lamp_globe`
   - [modern_wooden_cabinet](https://polyhaven.com/a/modern_wooden_cabinet), Patrik Pangerl: `cabinet_low_long`
+  - [old_wooden_floor_01](https://polyhaven.com/a/old_wooden_floor_01), Charlotte Baglioni and Dario Barresi, and [old_wooden_floor_02](https://polyhaven.com/a/old_wooden_floor_02), Charlotte Baglioni and Jenelle van Heerden (scans); boards and wear by script: `floor_oak_dining`, `floor_oak_entry`, `floor_oak_hall_cross`, `floor_oak_hall_long`, `floor_oak_living`, `floor_oak_threshold_100`
   - [painted_wooden_chair_01](https://polyhaven.com/a/painted_wooden_chair_01), Kuutti Siitonen: `chair_wood_white`
   - [painted_wooden_chair_02](https://polyhaven.com/a/painted_wooden_chair_02), Kirill Sannikov: `chair_wood_ladderback_blue`
   - [painted_wooden_nightstand](https://polyhaven.com/a/painted_wooden_nightstand), Kirill Sannikov: `nightstand_painted`

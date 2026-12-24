@@ -16,6 +16,7 @@ NOTICE files with the data when you redistribute it.
 | `golden-gate-park-relief.bin.gz` | Blue Heron Lake bare-earth elevation, 1 m grid, NAVD88 | Public domain (USGS 3DEP) | `golden-gate-park-relief.NOTICE.txt` |
 | `sf-land-cover.bin.gz` | Land-cover classes for unmapped open ground | CC BY 4.0 (ESA WorldCover), attribution required | `sf-land-cover.NOTICE.txt` |
 | `sf-lots-parks.json.gz` | Surface car parks, green areas and inland water | ODbL 1.0 (© OpenStreetMap contributors) | `sf-lots-parks.NOTICE.txt` |
+| `sf-park-trees.bin.gz` | The trees of every mapped green outside Golden Gate Park, measured from the 2 m height map (top, height, crown radius), with each park's species mix; read with `--measured-canopy` (built by `native/tools/build-park-trees.py`) | ODbL 1.0 (OpenStreetMap greens and footprints), with the CC BY 4.0 height map | `sf-park-trees.NOTICE.txt` |
 | `sf-map-citywide.json.gz` | Citywide map cartography (pause map, corner map, GPS) | ODbL 1.0, with PDDL 1.0 and public-domain inputs | `sf-map-citywide.NOTICE.txt` |
 | `sf-storm-drains.json.gz` | Street storm drains | PDDL 1.0 (DataSF / SFPUC) | `sf-storm-drains.NOTICE.txt` |
 | `sf-tree-sizes.json.gz` | Street trees: position, species, trunk diameter (DBH), plot, site, planting date; built by `scripts/world-data/build-sf-tree-sizes.py` | PDDL 1.0 (DataSF / SF Public Works) | `sf-tree-sizes.NOTICE.txt` |

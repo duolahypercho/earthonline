@@ -1336,7 +1336,8 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             "frame": st.at("frame").cloned().unwrap_or(J::Null),
             "storefront": "anodized-aluminium",
             "door": if is_doelger_open_stair { "wood-siding@842b24" } else if is_doelger_tunnel { "wood-siding@5c3c28" } else if r_door < 0.6 { "wood-siding" } else { "painted-steel" },
-            "roller": if doelger_row { "sectional-garage-door" } else if r_garage_door < 0.55 { "sectional-garage-door" } else { "wood-siding" },
+            // smooth paint: `garage_door_detail` models the panels (the sectional finish is a ribbed shutter's scan)
+            "roller": if doelger_row { "painted-steel-light@e8e5de" } else if r_garage_door < 0.55 { "sectional-garage-door" } else { "wood-siding" },
             "metal": "painted-steel", "canopy": "concrete-precast", "tile": "clay-barrel-tile", "glassBlock": "glass-sky",
             "iron": if doelger_row { "painted-steel@2a2e34" } else { "painted-steel" },
             "brass": "anodized-aluminium@c8a558",
@@ -1569,6 +1570,8 @@ fn fit_budget(plan: &mut Plan, front_index: usize, budget: f64) -> Vec<String> {
             p.meta.truthy("shopJoinery")
                 || p.meta.s("gate_aperture").is_some()
                 || p.meta.s("part") == Some("barrel-bay-mullion")
+                // an open canted bay's jambs are its corner posts
+                || (open_bay_windows() && p.kind == "frame" && p.meta.s("part") == Some("canted-bay-window"))
                 || !drop(p)
         });
         if plan.parts.len() != before {
@@ -1813,6 +1816,17 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
         let w0 = margin;
         let w1 = len - margin;
         if w1 - w0 < 0.45 {
+            // too narrow for a window: with the wall split into bands, close the slot between them
+            if open_bay_windows() {
+                for (s, st) in storeys.iter().enumerate().skip(1) {
+                    let sill_off = if s == 1 { 0.52 } else { 0.75 };
+                    let y_sill = (y_base + 0.16).max(lift + st.y0 + sill_off);
+                    let y_head = lift + st.y1 - 0.34;
+                    if y_head > y_sill {
+                        plan.add_box(&basis, PartArgs::new("bay", "frame", 0.0, len, y_sill, y_head, -0.05, 0.0).edge(front.index).storey(s as i64).meta(tag("canted-bay-post")));
+                    }
+                }
+            }
             continue;
         }
         let detail_on = crate::typology::detail_enabled();
@@ -1830,7 +1844,9 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
             plan.add_box(&basis, PartArgs::new("glass", "glass", w0, w1, y_sill, y_head, 0.002, 0.012).edge(front.index).storey(si).meta(m_gl).shadow(false));
             let fw = 0.07;
             let f_depth = if detail_on { 0.074 } else { 0.05 };
-            for (p0, p1, q0, q1) in [(w0, w0 + fw, y_sill, y_head), (w1 - fw, w1, y_sill, y_head), (w0, w1, y_head - fw, y_head), (w0, w1, y_sill, y_sill + fw)] {
+            // with the wall split into bands nothing else fills the corners: the jambs are the posts
+            let (post0, post1) = if open_bay_windows() { (0.0, len) } else { (w0, w1) };
+            for (p0, p1, q0, q1) in [(post0, w0 + fw, y_sill, y_head), (w1 - fw, post1, y_sill, y_head), (w0, w1, y_head - fw, y_head), (w0, w1, y_sill, y_sill + fw)] {
                 plan.add_box(&basis, PartArgs::new("frame", "frame", p0, p1, q0, q1, 0.0, f_depth).edge(front.index).storey(si).meta(m.clone()));
             }
             let sill_depth = if detail_on { 0.092 } else { 0.06 };
@@ -3271,7 +3287,7 @@ fn add_doelger_canted_bay(
     plan.add_prism(prism_args("bay-sill", "trim", outline(0.035), y_base - 0.08, y_base + 0.02, tag("canted-bay-sill"), None));
     plan.add_prism(prism_args("bay", "wall", outline(0.0), y_base + 0.02, y_sill - 0.055, tag("canted-bay-apron"), None));
     plan.add_prism(prism_args("bay-sill", "frame", outline(0.045), y_sill - 0.055, y_sill, tag("canted-bay-window-sill"), None));
-    plan.add_prism(prism_args("bay", "wall", outline(0.0), y_head + 0.045, wall_top, tag("canted-bay-head"), None));
+    plan.add_prism(prism_args("bay", "wall", outline(0.0), y_head, wall_top, tag("canted-bay-head"), None));
     let crown_grow = 0.085f64.min((max_allow - 0.02 - depth).max(0.04));
     plan.add_prism(prism_args("cornice", "frame", outline(crown_grow), wall_top - 0.14, wall_top + 0.04, tag("canted-bay-cornice"), None));
 
@@ -3300,9 +3316,10 @@ fn add_doelger_canted_bay(
                 .shadow(false)
                 .meta(m_win_gl.clone()),
         );
+        // the jambs run to the facet's ends: they are the bay's corner posts
         for (a0, a1, q0, q1) in [
-            (p0, p0 + fw, y_sill, y_head),
-            (p1 - fw, p1, y_sill, y_head),
+            (0.0, p0 + fw, y_sill, y_head),
+            (p1 - fw, len, y_sill, y_head),
             (p0, p1, y_head - fw, y_head),
             (p0, p1, y_sill, y_sill + fw),
         ] {
@@ -3420,7 +3437,9 @@ fn recess_doelger_garage(plan: &mut Plan, front: &Edge, g: &OpeningRecord, garag
                 continue;
             }
             if !has_lites {
-                plan.add_box(&fb, PartArgs::new("frame", "frame", ls0 - 0.025, ls1 + 0.025, lite_y0 - 0.025, lite_y1 + 0.025, target_w + 0.015, target_w + 0.048).edge(front.index).storey(0).bay(garage_bay).shadow(false).meta(gm.clone()));
+                for [s0, s1, y0, y1] in crate::elevation::lite_rails(ls0, ls1, lite_y0, lite_y1) {
+                    plan.add_box(&fb, PartArgs::new("frame", "frame", s0, s1, y0, y1, target_w + 0.015, target_w + 0.048).edge(front.index).storey(0).bay(garage_bay).shadow(false).meta(gm.clone()));
+                }
             }
             // Crisp vertical muntin dividing each top lite into classic 1940s sunburst / divided panes
             let lm = (ls0 + ls1) * 0.5;
@@ -4917,7 +4936,11 @@ fn add_stucco_row_close_detail(
             cuts.extend(joints);
             cuts.push(door.y1);
             let glass_slot = cx.slot(plan, &["glass", "doorGlass"]);
-            garage_door_detail(&cx, plan, front, gstyle, &Curtain { s0: door.s0, s1: door.s1 }, &cuts, face, &roller_slot, ms, &glass_slot, is_doelger || r_lites < 0.3);
+            // a door the plan has already glazed takes no second row of lites under the first
+            let glazed = plan.parts.iter().any(|p| {
+                p.kind == "glass" && p.edge == Some(front.index) && p.storey == Some(0) && p.s0 >= door.s0 - 0.05 && p.s1 <= door.s1 + 0.05 && p.y1 <= door.y1 + 0.05
+            });
+            garage_door_detail(&cx, plan, front, gstyle, &Curtain { s0: door.s0, s1: door.s1 }, &cuts, face, &roller_slot, ms, &glass_slot, (is_doelger || r_lites < 0.3) && !glazed);
             let arch = arch_over(front, garage.s0, garage.s1, garage.y1);
             let top = arch.as_ref().map(|a| plate_points(a)[0][1]).unwrap_or(garage.y1);
             cx.bx(plan, front, CK::TRIM, ms, "weatherstrip", [door.s0, door.s0 + 0.03, door.y0, door.y1, door.w1, door.w1 + 0.045], None);
@@ -5234,7 +5257,75 @@ mod tests {
     use crate::pipeline::plan_building;
 
     #[test]
+    fn canted_bay_corners_are_closed_and_the_garage_has_one_row_of_lites() {
+        let _flags = crate::house_plans::tests::FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_open = open_bay_windows();
+        let prev_doelger = crate::house_plans::doelger_blueprint();
+        let root = crate::repo_root().expect("repo root");
+        let (_, kc) = KitCity::load(&root).expect("city");
+        set_open_bay_windows(true);
+        for doelger in [true, false] {
+            crate::house_plans::set_doelger_blueprint(doelger);
+            let panes = |p: &crate::pipeline::Planned| {
+                p.plan.parts.iter().filter(|x| x.kind == "glass" && x.storey == Some(1) && x.meta.s("part") == Some("canted-bay-window")).count()
+            };
+            let house = (0..kc.records.len())
+                .filter(|i| !kc.excluded.contains(i))
+                .filter_map(|i| plan_building(&kc.records[i], &kc.world, i as u32, 0.0))
+                .find(|p| p.classified.archetype == crate::classify::STUCCO_ROW && p.spec["archetype"].get("doelgerVariant").is_some() == doelger && panes(p) == 3)
+                .expect("a stucco row with a 3-part canted bay");
+            let parts = &house.plan.parts;
+            let jambs: Vec<&Part> = parts
+                .iter()
+                .filter(|p| p.kind == "frame" && p.storey == Some(1) && p.meta.s("part") == Some("canted-bay-window") && p.y1 - p.y0 > 0.8)
+                .collect();
+            assert_eq!(jambs.len(), 6, "two jambs a facet");
+            let ends: Vec<(usize, [f64; 2])> = jambs
+                .iter()
+                .enumerate()
+                .flat_map(|(i, p)| {
+                    [p.s0, p.s1].map(|s| {
+                        let (x, z) = p.basis.at(s, 0.0);
+                        (i, [x, z])
+                    })
+                })
+                .collect();
+            let met = ends
+                .iter()
+                .enumerate()
+                .flat_map(|(k, a)| ends[k + 1..].iter().map(move |b| (a, b)))
+                .filter(|(a, b)| a.0 != b.0 && (a.1[0] - b.1[0]).hypot(a.1[1] - b.1[1]) < 0.002)
+                .count();
+            assert_eq!(met, 2, "the facets meet at both front corners (doelger {doelger})");
+            let fb = house.frame.edge_for_role("front").expect("front").basis;
+            let at_wall = ends.iter().filter(|e| ((e.1[0] - fb.origin[0]) * fb.n[0] + (e.1[1] - fb.origin[1]) * fb.n[1]).abs() < 0.002).count();
+            assert_eq!(at_wall, 2, "the side facets reach the front wall (doelger {doelger})");
+            if doelger {
+                let head = parts.iter().find(|p| p.meta.s("part") == Some("canted-bay-head")).expect("head band");
+                assert!((head.y0 - jambs[0].y1).abs() < 0.002, "no slot under the head: {} vs {}", head.y0, jambs[0].y1);
+                let door = parts.iter().find(|p| p.kind == "roller-door").expect("garage door");
+                assert!(
+                    !parts.iter().any(|p| p.meta.s("part") == Some("door-lite") && p.edge == door.edge && p.s0 >= door.s0 && p.s1 <= door.s1),
+                    "the glazed garage door takes no second row of lites"
+                );
+                let lites: Vec<&Part> = parts.iter().filter(|p| p.kind == "glass" && p.edge == door.edge && p.storey == Some(0) && p.s0 >= door.s0 && p.s1 <= door.s1).collect();
+                assert!(!lites.is_empty(), "the garage door has lites");
+                for l in &lites {
+                    let (s, y) = (l.s0 + 0.3 * (l.s1 - l.s0), (l.y0 + l.y1) * 0.5);
+                    assert!(
+                        !parts.iter().any(|p| p.kind == "frame" && p.edge == l.edge && p.w1 > l.w1 && (p.s0..p.s1).contains(&s) && (p.y0..p.y1).contains(&y)),
+                        "nothing stands before the glass"
+                    );
+                }
+            }
+        }
+        crate::house_plans::set_doelger_blueprint(prev_doelger);
+        set_open_bay_windows(prev_open);
+    }
+
+    #[test]
     fn doelger_blueprint_hero_house_block_variety_and_kill_switch() {
+        let _flags = crate::house_plans::tests::FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev_open = open_bay_windows();
         let prev_doelger = crate::house_plans::doelger_blueprint();
 

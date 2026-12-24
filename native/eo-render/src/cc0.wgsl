@@ -38,8 +38,6 @@ const CC0_EXTRA_FAR: f32 = 140.0;
 // sheet's knotted-pine / plaster cells then stand down), and the street's
 // footway gradient of its across-the-walk coordinate (scoring joints).
 var<private> cc0_wall_hit: bool;
-// (`--room-finish`) the surface faces into a room (room_finish.wgsl): no facade dressing on it.
-var<private> cc0_indoors: bool = false;
 var<private> cc0_daux: vec2<f32>;
 var<private> cc0_drx: vec3<f32>;
 var<private> cc0_dry: vec3<f32>;
@@ -453,6 +451,12 @@ fn cc0_apply_detail(t: ptr<function, Cc0Tap>, uv: vec2<f32>, gx: vec2<f32>, gy: 
     if (CC0_DETAIL_BASE < 0) {
         return;
     }
+// sf:DETAIL_LAYER&ROOM_PLASTER+
+    // (`--room-plaster`) the scan holds the paint's own stipple; stucco or concrete pits do not lie on it
+    if (layer == CC0_L_BEIGE_WALL_001) {
+        return;
+    }
+// sf:DETAIL_LAYER+
     let fp = max(length(gx), length(gy));
     let w = 1.0 - smoothstep(0.0020, 0.024, fp);
     if (w <= 0.005) {
@@ -1421,7 +1425,10 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     // plinth splash & real scanned leaking streaks (`CC0_D_LEAKING001` / `CC0_D_SURFACEIMPERFECTIONS008`).
     // Applies to urban buildings (kit, Blender, procedural & authored downtown towers `lm_kind == 7`),
     // cleanly excluding hero civic monuments/domes, bridges, and palm trunks.
-    let dc_urban_bldg = !cc0_indoors && (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
+    var dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
+// sf:DECALS_BY_CAUSE&INDOOR_FINISH&INTERIOR_VOLUMES+
+    dc_urban_bldg = dc_urban_bldg && !ivf_indoors; // (draw.wgsl)
+// sf:DECALS_BY_CAUSE+
     if (dc_urban_bldg && dist < 110.0 && cc0_on(CC0_RUN_DECALS)) {
         let dc_u = dot(world, fr.t);
 // sf:DECALS_BY_CAUSE&KIT_WALL_DATUM+
@@ -1462,10 +1469,20 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     var micro_tn = t.n;
     var micro_rough = t.rough / max(lx.x, 0.05);
     var micro_ao = mix(1.0, t.ao / max(lx.y, 0.05), 0.85);
+    var room_relief = 1.0;
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    // (draw.wgsl) a finish that flattens the scan's relief fills its pits as much: a room's paint was
+    // smooth in its normal and kept the outdoor stucco's black pits
+    room_relief = select(1.0, clamp(n_str, 0.0, 1.0), ivf_indoors);
+    micro_ao = mix(1.0, micro_ao, room_relief);
+// sf:end
     var garage_wet_puddle = 0.0;
     var garage_grate_m = 0.0;
     let blender_ext = kind == 4u && ob.lod_role == 1u && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u);
-    let bldg_ext = (kind == 5u || blender_ext) && !cc0_indoors;
+    var bldg_ext = kind == 5u || blender_ext;
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    bldg_ext = bldg_ext && !ivf_indoors; // (draw.wgsl) a room has no stucco joints, board laps or roof seams
+// sf:end
     var bldg_base_y = select(ob.min.y, kit_base_y, kind == 5u);
 // sf:CONTINUOUS_SURFACES+
     if (fa_curved) {
@@ -2818,7 +2835,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
 // sf:MICRO_SHADOW+
     // (`--micro-shadow`) the scan's own occlusion (as `micro_ao` starts, before the drawn joints) over the key light
-    lk_mat_ao_set(mix(1.0, mix(1.0, t.ao / max(lx.y, 0.05), 0.85), vfade));
+    lk_mat_ao_set(mix(1.0, mix(1.0, t.ao / max(lx.y, 0.05), 0.85), vfade * room_relief));
 // sf:end
     if (lm_surf) {
         // Preserve procedural bridge/landmark self-shadowing, under-deck sky occlusion,
@@ -2851,20 +2868,28 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let levels = vec2f(age_base_y);
 // sf:end
-    let is_urban_bldg = !cc0_indoors && (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
+    var is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    is_urban_bldg = is_urban_bldg && !ivf_indoors; // (draw.wgsl)
+// sf:end
 // sf:AGE_MODEL+
     if (is_urban_bldg) {
         age_apply(s, world, n, dpx, dpy, t.h, lx.z, levels, seed, mode == CC0_MODE_PAINTED);
     }
 // sf:end
+// sf:TRIM_SHEETS+
+    var stone_trim = is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55;
+// sf:TRIM_SHEETS&TRIM_ON_MASONRY+
+    stone_trim = stone_trim && !(mode == CC0_MODE_PAINTED && layer == CC0_L_WHITE_STUCCO);
+// sf:end
 // sf:PCG_OPENING_TRIM+
-    if (is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55) {
+    if (stone_trim) {
         let trim_age = trim_kit_age(kind, ob.lod_role, ob.lod_group, m.flags, dist);
         trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, levels.x, ob.max.y, dist, trim_age, levels.y);
     }
 // sf:end
 // sf:TRIM_SHEETS&!PCG_OPENING_TRIM+
-    if (is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55) {
+    if (stone_trim) {
         trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, levels.x, ob.max.y, dist);
     }
 // sf:end

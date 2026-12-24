@@ -56,7 +56,7 @@ fn moved_ray_vertices_mark_only_the_structures_that_read_them() {
     assert!(write(&mut m, &g, 500, 1.).is_empty());
     // the same positions again mark nothing, and ask for no build
     m.plan(1, true, resident(true, 1));
-    assert!(write(&mut m, &g, 10, 1.).is_empty() && !m.pending());
+    assert!(write(&mut m, &g, 10, 1.).is_empty() && !m.owes(true));
     assert!(m.plan(2, true, resident(true, 1)).is_empty());
     // a removed entry is forgotten, and its range's next owner starts fresh
     m.removed(key(0), &g[0]);
@@ -75,7 +75,7 @@ fn moved_ray_vertices_are_bounded_a_frame_and_the_waiting_go_first() {
     let first = m.plan(1, true, resident(false, 10));
     assert_eq!(keys(&first), [key(0), key(1), key(2), key(3)], "the nearest four");
     assert!(first.iter().all(|&(_, s)| s == Step::Build), "the first time is a build");
-    assert!(m.pending());
+    assert!(m.owes(true));
     assert_eq!(m.status()["last_update"]["waits"], 2);
     // the near ones move again: the two that waited still go before them
     for i in 0..4 {
@@ -121,7 +121,43 @@ fn moved_ray_vertices_are_built_again_only_after_the_motion_and_when_worn() {
 fn moved_ray_vertices_without_a_resident_structure_are_left_to_the_ordinary_build() {
     let (mut m, g) = scene(&[(0, 3)]);
     write(&mut m, &g, 0, 1.);
-    assert!(m.plan(1, true, |_| None).is_empty() && !m.pending());
+    assert!(m.plan(1, true, |_| None).is_empty() && !m.owes(true));
+}
+
+#[test]
+fn moved_ray_vertices_are_never_built_in_place_without_the_order() {
+    for updatable in [false, true] {
+        for step in [Step::Build, Step::Refit, Step::Again] {
+            assert!(new_structure(step, updatable, false), "{step:?} {updatable}");
+        }
+    }
+    assert!(new_structure(Step::Build, false, true));
+    for step in [Step::Build, Step::Refit, Step::Again] {
+        assert!(!new_structure(step, true, true), "{step:?}");
+    }
+}
+
+#[test]
+fn moved_ray_vertices_marks_are_built_once_and_cleared_when_the_switch_goes_off() {
+    let (mut m, g) = scene(&(0..7).map(|i| (i * 10, 3)).collect::<Vec<_>>());
+    // 0 is refitted, 1 only built so far; then 1 to 6 are marked, more than one frame takes
+    write(&mut m, &g, 0, 1.);
+    write(&mut m, &g, 10, 1.);
+    m.plan(1, true, resident(false, 1));
+    write(&mut m, &g, 0, 2.);
+    m.plan(2, true, resident(true, 1));
+    for i in 1..7 {
+        write(&mut m, &g, i * 10, 3.);
+    }
+    assert!(m.owes(true) && m.owes(false));
+    let out = m.release(resident(true, 1));
+    assert_eq!(out, (0..7).map(|i| (key(i), Step::Again)).collect::<Vec<_>>());
+    assert!(!m.owes(true) && !m.owes(false));
+    assert!(m.release(resident(true, 1)).is_empty());
+    // built once since its write, and nothing marked: nothing is owed
+    write(&mut m, &g, 0, 4.);
+    m.plan(3, true, resident(false, 1));
+    assert!(!m.owes(false) && m.release(resident(true, 1)).is_empty());
 }
 
 /// On the card, through the scene: a door leaf (a quad before a wall) is moved
@@ -187,4 +223,25 @@ fn a_moved_door_leaf_is_hit_at_its_new_place_and_passed_at_its_old() {
         }
         assert_eq!(scene.moved_status()["since_start"]["refits"], 8);
     });
+}
+
+#[test]
+fn moving_parts_get_structures_apart_from_the_chunk_they_stand_in() {
+    use crate::rt_scene::{RtKey, static_cells_apart};
+    use crate::scene::{GpuObject, ObjectKind};
+    // three models a metre apart in one 8 m cell, six vertices each; the middle one moves
+    let indices: Vec<u32> = [0, 1, 2, 3, 4, 5].repeat(3);
+    let objects: Vec<GpuObject> = (0..3)
+        .map(|k| GpuObject::new(ObjectKind::Model, [k as f32, 0.0, 0.0], [k as f32 + 0.5, 1.0, 1.0], 6 * k, 6, 6 * k as i32))
+        .collect();
+    let cells = |moving: &[std::ops::Range<u32>]| static_cells_apart(&objects, &indices, 18, std::slice::from_ref(&(0..3)), false, false, moving);
+    let bases = |cells: &[(RtKey, Vec<super::super::RtGeom>, glam::Vec3, glam::Vec3)]| -> Vec<Vec<u32>> {
+        cells.iter().map(|c| c.1.iter().map(|g| g.base_vertex).collect()).collect()
+    };
+    assert_eq!(bases(&cells(&[])), [vec![0, 6, 12]]);
+    let apart = cells(&[7..9]);
+    assert_eq!(bases(&apart), [vec![0, 12], vec![6]]);
+    assert!(apart.iter().all(|c| matches!(c.0, RtKey::StaticModel(_))));
+    // a range that ends where an object's vertices begin does not reach it
+    assert_eq!(bases(&cells(&[0..0, 18..30])), [vec![0, 6, 12]]);
 }

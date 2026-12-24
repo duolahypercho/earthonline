@@ -94,16 +94,15 @@ impl TrafficModel {
     }
 }
 
-impl TrafficTarget {
-    fn spec(&self) -> VehicleSpec {
-        let reference = self.model.reference();
+impl TrafficModel {
+    /// `reference`, a car of this model, on a drawn body: its size, and a mesh's wheels.
+    pub fn on_body(self, reference: VehicleSpec, chassis: TrafficChassis) -> VehicleSpec {
         let mut spec = reference;
-        let chassis = self.pose.chassis;
         let (offset, half) = chassis.road_box(&spec);
         let (length, width) = (half.z * 2.0, half.x * 2.0);
-        let mut height = match self.model {
-            TrafficModel::BoxTruck => 2.85,
-            TrafficModel::CityBus => 3.15,
+        let mut height = match self {
+            Self::BoxTruck => 2.85,
+            Self::CityBus => 3.15,
             _ => spec.height,
         };
         let (sx, sz) = (width / spec.width, length / spec.length);
@@ -137,6 +136,12 @@ impl TrafficTarget {
         spec = reference;
         spec.take_body(&fitted);
         spec
+    }
+}
+
+impl TrafficTarget {
+    fn spec(&self) -> VehicleSpec {
+        self.model.on_body(self.model.reference(), self.pose.chassis)
     }
 
     fn spawn(&self, world: &mut CollisionWorld, datum: DVec3) -> Vehicle {
@@ -422,6 +427,11 @@ impl ContactTraffic {
     /// Each driven body: its id, chassis and model (the crash record names them, damage.rs).
     pub(crate) fn cars(&self) -> impl Iterator<Item = (u64, &Vehicle, TrafficModel)> {
         self.drivers.iter().map(|(&id, d)| (id, &d.car, d.target.model))
+    }
+
+    /// Each driven body: its id, its model and whether it is parked.
+    pub fn bodies(&self) -> impl Iterator<Item = (u64, &Vehicle, TrafficModel, bool)> {
+        self.drivers.iter().map(|(&id, d)| (id, &d.car, d.target.model, d.target.parked))
     }
 
     #[cfg(test)]

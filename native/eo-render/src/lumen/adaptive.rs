@@ -26,7 +26,7 @@ const FIRST: u32 = 36;
 const COUNTS: u32 = 37;
 
 /// Receivers to a group: of the one-kernel fallback's list, and of the waves'.
-const GROUP: [u32; 2] = [64, 8];
+pub(crate) const GROUP: [u32; 2] = [64, 8];
 
 const PROBE_PIXEL: &str = "    let px = lp_pixel(tile, rt.size.zw, u32(rt.cam.w));\n";
 /// The receiver's donor selection in the composed integrate source (lumen/mod.rs).
@@ -92,7 +92,7 @@ pub(crate) fn resolve_source(integrate: &str, waves: bool) -> String {
     s.push_str(if waves { waves::defer_declarations() } else { defer });
     s.push_str(part("resolve").replace("LA_GROUP", &GROUP[usize::from(waves)].to_string()).as_str());
     s.push_str(&receiver);
-    s
+    super::jitter::appended(s)
 }
 
 fn buffer_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -492,7 +492,7 @@ mod tests {
                                     validate(&probe_window(waves::probe_rays(&probes, true)), "rt_trace");
                                     validate(&waves::probe_shade(&probes), "rt_wave_shade");
                                     if features.light_field && features.radiance_cache && on {
-                                        for (_, _, entry, source) in hit_cache::ADAPTIVE_PROBES.kernels(&probes) {
+                                        for (_, _, entry, source) in hit_cache::ADAPTIVE_PROBES.kernels(&probes, false) {
                                             validate(&source, entry);
                                         }
                                     }

@@ -232,9 +232,13 @@ impl crate::Renderer {
                     wires: self.landmarks.get().and_then(|l| l.lab_pipes_build()),
                     photo_mode: Some(self.photo_mode.lab_pipes_build()),
                     probes: self.lab_probe_face.as_ref().map(|face| {
-                        let src = crate::look::with_shader_features(face.0, || crate::look::city_material_probe(face.4));
-                        let module = crate::pipeline_threads::module(self.gpu_device(), Some("draw-probe.wgsl"), &src);
-                        (self.probe.lab_pipes_build(face, &module), self.hero_probe.as_ref().map(|h| h.lab_pipes_build(self.gpu_device(), face, &module)), self.probe_grid.lab_pipes_build())
+                        let make = |quiet| {
+                            let src = crate::look::with_shader_features(face.0, || crate::look::city_material_probe_variant(face.4, quiet));
+                            crate::pipeline_threads::module(self.gpu_device(), Some("draw-probe.wgsl"), &src)
+                        };
+                        let launched = crate::quiet_probe_faces::on();
+                        let (module, other) = (make(launched), make(!launched));
+                        (self.probe.lab_pipes_build(face, &module, &other), self.hero_probe.as_ref().map(|h| h.lab_pipes_build(self.gpu_device(), face, &module)), self.probe_grid.lab_pipes_build())
                     }),
                     city_cull: self.lab_cull.map(|(c, v)| {
                         let (d, src) = (self.gpu_device(), crate::city_cull_source(c, v));
@@ -662,6 +666,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "lumen/isolated.wgsl", // guarded receiver gathers
     "virtual_texture/instance_feedback.wgsl", // prop and agent instance feedback
     "virtual_texture/specialization/batch.wgsl", // the street feedback experiment
+    "lumen/probe_rest.wgsl",
     "lumen/probe_visibility.wgsl",
     "lumen/support.wgsl",
     "lumen/radiance_update.wgsl",

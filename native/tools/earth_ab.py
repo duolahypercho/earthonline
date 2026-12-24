@@ -72,6 +72,7 @@ def main():
     p.add_argument("--hour", type=float, help="0 to 24: both sides timed and drawn at this hour (the game's own comes back after the job)")
     p.add_argument("--weather", help="the same for the weather: clear, rain, ...")
     p.add_argument("--agents", action="store_true", help="build the traffic and people round each view before it is timed (always with --hour)")
+    p.add_argument("--moving", action="store_true", help="the simulation runs while a view is timed (gates, doors, traffic, people), from the same seed in every run")
     p.add_argument("--null", action="store_true")
     p.add_argument("--wait", type=float, default=600)
     p.add_argument("--status", metavar="JOB")
@@ -105,7 +106,7 @@ def main():
         job = dict(name=a.name, new=new, base=base, null_test=a.null, segments=views or None, frames=a.frames, rounds=a.rounds,
                    capture_frames=a.capture_frames, shots=a.shots, timing=False if a.no_timing else None, captures=False if a.no_pictures else None,
                    keep_new=True if a.keep else None, hour=a.hour, weather=a.weather,
-                   place_agents=True if a.agents else None)
+                   place_agents=True if a.agents else None, moving=True if a.moving else None)
         if a.clip or a.clip_file:
             job["clip"] = dict(file=a.clip_file) if a.clip_file else dict(seconds=a.clip, fps=a.fps)
         answer = ab.run(a.home, job, a.wait, say)

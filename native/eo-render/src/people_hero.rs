@@ -301,6 +301,7 @@ impl HeroPeopleFeatures {
             self.strand_hair,
             self.hero_probe
         ) + &format!("const HERO_SSS_FAR_M: f32 = {HERO_SSS_FAR_M:?};\n")
+            + &format!("const HF_CROWD_LAMPS: bool = {};\n", station_lamps::on())
     }
 }
 
@@ -1081,6 +1082,8 @@ fn preprocess_ifdef(src: &str, active_tag: &str) -> String {
     }
     out
 }
+
+pub mod station_lamps;
 
 /// Build validated WGSL source for each dedicated hero module (also used by compilation tests).
 pub fn hero_shader_sources(features: HeroPeopleFeatures, debug_ids: bool) -> HeroShaderSources {

@@ -21,6 +21,11 @@ const CELLS: u32 = 31;
 const TAGS: u32 = 32;
 const CLAIMS: u32 = 33;
 const USED: u32 = 34;
+const REGIONS: u32 = 39;
+/// `LR_COUNT`, `LR_HEAD` and `LR_WORDS`.
+const REGION_COUNT: u32 = 32768;
+const REGION_HEAD: u64 = 16;
+const REGION_WORDS: u64 = 8;
 /// `LH_CELLS` and `LH_SWEEPS`.
 const CELL_COUNT: u32 = 2_097_152;
 const SWEEPS: u32 = 16;
@@ -81,6 +86,8 @@ pub(crate) struct Rays {
     pick: &'static str,
     /// Whether this set, the first of a frame, also sweeps the cells.
     sweeps: bool,
+    /// Whether `--hit-cache-regions` may speak for these rays.
+    regions: bool,
 }
 
 pub(crate) static PROBES: Rays = Rays {
@@ -102,11 +109,13 @@ fn lh_find_rays(@builtin(workgroup_id) lp_group: vec3<u32>, @builtin(local_invoc
     declarations: waves::probe_declarations,
     pick: "probe-pick",
     sweeps: true,
+    regions: true,
 };
 
 /// (`--lumen-adaptive-probes`) the probes' kernels again, under their own name.
 /// The uniform probes already swept the cells this frame.
-pub(crate) static ADAPTIVE_PROBES: Rays = Rays { name: "lumen-adaptive", sweeps: false, ..PROBES };
+/// Their stage has no place left for the regions' table: these rays ask as without it.
+pub(crate) static ADAPTIVE_PROBES: Rays = Rays { name: "lumen-adaptive", sweeps: false, regions: false, ..PROBES };
 
 pub(crate) static RECEIVERS: Rays = Rays {
     name: "lumen-list",
@@ -128,6 +137,7 @@ fn lh_find_rays(@builtin(global_invocation_id) item: vec3<u32>) {
     declarations: || "",
     pick: "list-pick",
     sweeps: false,
+    regions: true,
 };
 
 impl Rays {
@@ -138,13 +148,21 @@ impl Rays {
     }
 
     /// Entries `lh_find_rays`, `lh_pick_rays` and `lh_sweep`.
-    fn find(&self, source: &str) -> String {
+    fn find(&self, source: &str, regions: bool) -> String {
         let (mut s, tail) = (self.stored)(source, self.each);
         let header = once(&s, self.each);
         s.truncate(header + s[header..].find(LIGHT).expect("a ray's light"));
         s.push_str(&format!("    lh_find({0}, o, lp_rays[{0}].dir.xyz);\n}}\n", self.at));
         #[allow(unused_mut)]
-        let mut s = self.module(s, &tail, &["", "gather", "place", "find", self.pick]);
+        let parts: &[&str] = if regions {
+            &["", "gather", "place", "find", self.pick, "regions", "resolve"]
+        } else {
+            &["", "gather", "place", "find", self.pick]
+        };
+        let mut s = self.module(s, &tail, parts);
+        if regions {
+            swap(&mut s, "if (lh_wants(state)) { atomicMax", "if (lr_wants(state, p)) { atomicMax");
+        }
         #[cfg(test)]
         if test_mode() == Some(TestMode::AllInFull) {
             swap(&mut s, "    // lh:all-in-full\n", "    if (true) { return; }\n");
@@ -153,7 +171,7 @@ impl Rays {
     }
 
     /// Entry `lh_light_rays`: the listed hits, or the listed misses.
-    fn light(&self, source: &str, misses: bool) -> String {
+    fn light(&self, source: &str, misses: bool, regions: bool) -> String {
         let (count, at) = if misses {
             ("misses", "arrayLength(&lh_list.items) - 1u - lh_item.x")
         } else {
@@ -176,13 +194,20 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
             let to = from + s[from..].find(";\n").expect("query end");
             s.replace_range(from..to, "let h = lh_missed(rt.fwd.w)");
         } else {
-            swap(&mut s, HIT_LIT, &format!("            lh_learn({}, h, l);\n{HIT_LIT}", self.at));
+            let note = if regions { format!("            lr_note({0}, o + lp_rays[{0}].dir.xyz * h.t, l);\n", self.at) } else { String::new() };
+            swap(&mut s, HIT_LIT, &format!("{note}            lh_learn({}, h, l);\n{HIT_LIT}", self.at));
             if s.contains(NO_SKY) {
                 swap(&mut s, BOUNCE, &format!("let rc_mb = lh_bounce({}, rc_hit_p, h.n, -d);", self.at));
             }
         }
         s.push_str(&format!("    lh_keep({}, l, open, lf_hit);\n{}}}\n", self.at, self.close));
-        self.module(s, &tail, &["", "gather", "light"])
+        if !regions {
+            return self.module(s, &tail, &["", "gather", "light"]);
+        }
+        let mut s = self.module(s, &tail, &["", "gather", "light", "regions"]);
+        const KEEP: &str = "select(LH_KEEP, LH_KEEP_METAL, toward)";
+        swap(&mut s, KEEP, &format!("lr_keep({KEEP})"));
+        s
     }
 
     /// The waves' shade kernel with each ray's light looked up.
@@ -207,16 +232,22 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
     }
 
     /// In the order they run, but for the sweep, which is last.
-    pub(crate) fn kernels(&self, source: &str) -> Vec<Kernel> {
-        let find = self.find(source);
+    pub(crate) fn kernels(&self, source: &str, regions: bool) -> Vec<Kernel> {
+        let find = self.find(source, regions);
         let mut all = vec![
             ("find", PLACE, "lh_find_rays", find.clone()),
             ("pick", PLACE, "lh_pick_rays", find.clone()),
-            ("light", SHADE, "lh_light_rays", self.light(source, false)),
-            ("miss", SHADE, "lh_light_rays", self.light(source, true)),
+            ("light", SHADE, "lh_light_rays", self.light(source, false, regions)),
+            ("miss", SHADE, "lh_light_rays", self.light(source, true, regions)),
             ("finish", SHADE, self.shade.1, self.finish(source)),
         ];
-        if self.sweeps { all.push(("sweep", PLACE, "lh_sweep", find)); }
+        if self.sweeps {
+            all.push(("sweep", PLACE, "lh_sweep", find.clone()));
+            if regions {
+                all.push(("regions-begin", PLACE, "lr_begin", find.clone()));
+                all.push(("regions", PLACE, "lr_resolve", find));
+            }
+        }
         all
     }
 }
@@ -230,6 +261,7 @@ pub(crate) struct Cells {
     claims: wgpu::Buffer,
     used: wgpu::Buffer,
     cells: wgpu::Buffer,
+    regions: Option<Regions>,
     /// The last frame that used them.
     last: AtomicU32,
     /// Whether `begin` is encoded and no later pass asked yet.
@@ -254,6 +286,7 @@ impl Cells {
             claims: words("Lumen hit cell claims", 4),
             used: words("Lumen hit cell use", 4),
             cells: words("Lumen hit cells", 32),
+            regions: Some(Experiment::hit_regions()).filter(|e| e.build()).map(|e| Regions::new(d, e)),
             last: AtomicU32::new(0),
             begun: AtomicBool::new(false),
         }))
@@ -265,18 +298,83 @@ impl Cells {
     /// start empty after a cut or a frame without them.
     pub(crate) fn begin(&self, enc: &mut wgpu::CommandEncoder, frame: u32) {
         enc.clear_buffer(&self.claims, 0, None);
-        if self.last.swap(frame, Ordering::Relaxed).wrapping_add(1) != frame || frame == 1 {
+        let emptied = self.last.swap(frame, Ordering::Relaxed).wrapping_add(1) != frame || frame == 1;
+        if emptied {
             enc.clear_buffer(&self.tags, 0, None);
             enc.clear_buffer(&self.cells, 0, None);
             crate::cache_log::note("hit_cells", if frame == 1 { "first frame" } else { "frame gap" }, u64::from(CELL_COUNT));
         }
+        if let Some(regions) = &self.regions {
+            regions.begin(enc, emptied);
+        }
         self.begun.store(true, Ordering::Relaxed);
     }
+
+    /// Everything the cells hold may be out of date (a lamp switched, a jump):
+    /// the next frame wakes every cube. Nothing without the regions.
+    pub(crate) fn wake(&self) {
+        if let Some(regions) = &self.regions {
+            regions.wake.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn regions(&self) -> bool { self.regions.is_some() }
 
     /// The frame that `begin` was encoded for, once: a pass after the gather
     /// that also uses the cells asks here.
     pub(crate) fn begun(&self) -> Option<u32> {
         self.begun.swap(false, Ordering::Relaxed).then(|| self.last.load(Ordering::Relaxed))
+    }
+}
+
+/// (`--hit-cache-regions`) the cubes' table and what the processor tells it.
+struct Regions {
+    experiment: Experiment,
+    table: wgpu::Buffer,
+    /// A word of 0 and a word of 1, to copy into the header.
+    words: wgpu::Buffer,
+    wake: AtomicBool,
+    /// The header's counters (`LR_AWAKE_COUNT` to `LR_UNJUDGED`).
+    seen: Counts<13>,
+    last: std::sync::Mutex<[u32; 13]>,
+}
+
+impl Regions {
+    fn new(d: &wgpu::Device, experiment: Experiment) -> Self {
+        let table = buffer(d, "Lumen hit regions", 4 * (REGION_HEAD + REGION_WORDS * u64::from(REGION_COUNT)),
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
+        let words = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Lumen hit regions words"),
+            contents: bytemuck::cast_slice(&[0u32, 1]),
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        Self { experiment, table, words, wake: AtomicBool::new(false), seen: Counts::new(d), last: Default::default() }
+    }
+
+    fn begin(&self, enc: &mut wgpu::CommandEncoder, emptied: bool) {
+        // header words `LR_REQUEST` and `LR_OFF`
+        const REQUEST: u64 = 4 * 5;
+        const OFF: u64 = 4 * 11;
+        if emptied {
+            enc.clear_buffer(&self.table, 0, None);
+        }
+        enc.copy_buffer_to_buffer(&self.words, 4 * u64::from(!self.experiment.active()), &self.table, OFF, 4);
+        if self.wake.swap(false, Ordering::Relaxed) {
+            enc.copy_buffer_to_buffer(&self.words, 4, &self.table, REQUEST, 4);
+        }
+        // the lab's status shows them with the other caches' events
+        if let Some(now) = self.seen.read(enc, &self.table, |_| {}) {
+            let mut last = self.last.lock().unwrap();
+            const COUNTERS: [(usize, &str); 6] = [(0, "awake now"), (1, "samples judged"), (2, "woken by samples"),
+                (3, "woken by geometry"), (4, "all woken"), (12, "samples unjudged")];
+            for (i, name) in COUNTERS {
+                let new = if i == 0 { now[0] } else { now[i].saturating_sub(last[i]) };
+                if new > 0 {
+                    crate::cache_log::note("hit_regions", name, u64::from(new));
+                }
+            }
+            *last = now;
+        }
     }
 }
 
@@ -289,6 +387,8 @@ pub(crate) struct Kernels {
     pipeline_layouts: [wgpu::PipelineLayout; 2],
     /// Each with its layout.
     pipelines: Vec<(usize, wgpu::ComputePipeline)>,
+    /// Whether these kernels bind the cubes' table.
+    regions: bool,
     /// (tests) the mode these texts were built in, for `widened`, which
     /// builds after that scope has ended.
     #[cfg(test)]
@@ -322,21 +422,24 @@ impl Kernels {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, cells: &Arc<Cells>, name: &'static str,
         outputs: &[wgpu::BindGroupLayoutEntry], own: &[u32], kernels: Vec<Kernel>) -> Self {
+        // Only texts that name the table bind it: the stages have few places.
+        let regions: &[u32] = if kernels.iter().any(|k| k.3.contains("lr_regions")) { &[REGIONS] } else { &[] };
         let layouts = [&[SLOTS, LIST, GROUPS, CELLS, TAGS, CLAIMS, USED][..], &[SLOTS, LIST, CELLS]]
-            .map(|more| layout(d, outputs, &[own, more].concat()));
+            .map(|more| layout(d, outputs, &[own, more, regions].concat()));
         let pipeline_layouts = std::array::from_fn(|i| shared.pipeline_layout(d, &layouts[i], name));
         let pipelines = kernels.into_iter()
             .map(|(kernel, stage, entry, source)| {
                 (stage, waves::pipeline_of(d, &pipeline_layouts[stage], &format!("{name}-hit-{kernel}"), entry, &source))
             })
             .collect();
-        Self { name, cells: cells.clone(), layouts, pipeline_layouts, pipelines, #[cfg(test)] mode: test_mode() }
+        let regions = !regions.is_empty();
+        Self { name, cells: cells.clone(), layouts, pipeline_layouts, pipelines, regions, #[cfg(test)] mode: test_mode() }
     }
 
     /// These kernels from `source`, `width` groups to a row (wide.rs). They run
     /// over the same buffers and bind groups.
     pub(crate) fn widened(&self, d: &wgpu::Device, rays: &Rays, source: &str, width: u32) -> Self {
-        let texts = || rays.kernels(source);
+        let texts = || rays.kernels(source, self.regions);
         #[cfg(not(test))]
         let texts = texts();
         #[cfg(test)]
@@ -351,13 +454,13 @@ impl Kernels {
             })
             .collect();
         Self { name: self.name, cells: self.cells.clone(), layouts: self.layouts.clone(),
-            pipeline_layouts: self.pipeline_layouts.clone(), pipelines, #[cfg(test)] mode: self.mode }
+            pipeline_layouts: self.pipeline_layouts.clone(), pipelines, regions: self.regions, #[cfg(test)] mode: self.mode }
     }
 
     /// One of the gather's two sets of rays.
     pub(crate) fn of(d: &wgpu::Device, shared: &Shared<'_>, cells: &Arc<Cells>, rays: &Rays,
         outputs: &[wgpu::BindGroupLayoutEntry], own: &[u32], source: &str) -> Self {
-        Self::new(d, shared, cells, rays.name, outputs, own, rays.kernels(source))
+        Self::new(d, shared, cells, rays.name, outputs, own, rays.kernels(source, cells.regions() && rays.regions))
     }
 
     pub(crate) fn active(&self) -> bool { self.cells.active() }
@@ -385,6 +488,9 @@ impl Kernels {
                 entries.extend(light.iter().chain(place.iter().filter(|_| stage == 0)).map(|(binding, buffer)| {
                     wgpu::BindGroupEntry { binding: *binding, resource: buffer.as_entire_binding() }
                 }));
+                if let Some(r) = c.regions.as_ref().filter(|_| self.regions) {
+                    entries.push(wgpu::BindGroupEntry { binding: REGIONS, resource: r.table.as_entire_binding() });
+                }
                 d.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Lumen hit cache"),
                     layout: &self.layouts[stage],
@@ -399,6 +505,13 @@ impl Kernels {
     /// already set. `rays` holds the groups that the set's rays take.
     pub(crate) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, rays: &wgpu::Buffer) {
         const SWEEP: usize = 5;
+        if self.pipelines.len() > SWEEP + 2 {
+            // the verdicts on the last frames, before this frame's rays ask
+            self.set(pass, t, parity, SWEEP + 1);
+            pass.dispatch_workgroups(1, 1, 1);
+            self.set(pass, t, parity, SWEEP + 2);
+            pass.dispatch_workgroups(REGION_COUNT / 64, 1, 1);
+        }
         if self.pipelines.len() > SWEEP {
             self.set(pass, t, parity, SWEEP);
             pass.dispatch_workgroups(CELL_COUNT / SWEEPS / 64, 1, 1);

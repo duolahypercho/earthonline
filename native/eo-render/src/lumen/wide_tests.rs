@@ -128,7 +128,7 @@ fn lumen_wide_sources_validate_and_1080p_keeps_its_texts() {
                             (adaptive::resolve_source(&integrate, true), "la_resolve"),
                         ];
                         if f.light_field {
-                            for (_, _, entry, text) in h::RECEIVERS.kernels(&integrate) {
+                            for (_, _, entry, text) in h::RECEIVERS.kernels(&integrate, false) {
                                 texts.push((text, entry));
                             }
                         }

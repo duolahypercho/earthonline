@@ -402,6 +402,7 @@ impl<'a> View<'a> {
             params: [c.origin_m, c.origin_per_m, c.hit_sky, c.max_frames],
             fade: [c.fade_start_m, c.fade_end_m, c.normal_power, c.plane_m],
             size: [self.half.0, self.half.1, self.size.0, self.size.1],
+            jitter: [0.5, 0.5, 0.0, 0.0],
         };
         self.ctx.queue.write_buffer(&self.gi.trace_buf, 0, bytemuck::bytes_of(&trace));
     }

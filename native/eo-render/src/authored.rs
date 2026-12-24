@@ -515,7 +515,8 @@ impl MaterialTable {
             {
                 let mut g = self.gpu[base as usize + src_pos];
                 g.flags = F_TEXTURED;
-                g.params[0] = 0.88;
+                // (`--room-plaster`) the scanned paint's mean roughness
+                g.params[0] = if crate::cc0::set_a_uses() & crate::cc0::SET_A_ROOM_PLASTER != 0 { 0.62 } else { 0.88 };
                 g.params[2] = 0.06;
                 g.rough_flatten = 0.92;
                 let before = self.by_key.remove("interior-smooth-plaster");

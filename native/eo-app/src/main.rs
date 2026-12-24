@@ -1396,9 +1396,15 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+            s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
+            s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
+            s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
+            s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
+            s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
             s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
+            s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
@@ -1407,6 +1413,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::shadow_bounds::accepts(s) => {} // read by eo-render (shadow_bounds.rs)
             s if eo_render::shadow_bounds::keep::accepts(s) => {} // read by eo-render (shadow_bounds/keep.rs)
             s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
+            s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
+            s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
             s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
@@ -1414,6 +1422,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::rt_scene::lamp_table::accepts(s) => {} // read by eo-render (rt_scene/lamp_table.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::small_tiles::accepts(s) => {} // read by eo-render (small_tiles.rs)
+            s if eo_render::people_hero::station_lamps::accepts(s) => {} // read by eo-render (people_hero/station_lamps.rs)
             s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
             s if eo_render::pipeline_threads::loop_switch(s) => {}
@@ -1662,6 +1671,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--car-tyre-slip`; off by default, in every tier and the play look) tyres past their
             // grip: wheels that lock and spin (eo-player vehicle/slip.rs)
             "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
+            // (`--car-own-drive`; off by default, in every tier and the play look) each car's own
+            // power, gears, drag and top speed (eo-player vehicle/settings.rs)
+            "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
             // (`--crash-drive`; off by default, in every tier and the play look; needs
             // `--car-damage`) a hard crash takes power and bends the front end, and a wrecked
             // traffic car stays in the road with its hazards on (eo-player vehicle/wreck.rs).
@@ -1782,6 +1794,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-lidar-trees" => {} // read by props/lidar_trees.rs (the hill parks' trees from the lidar, not the greens' lattice)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs (the lidar trees' species by height and crown alone, not each park's own mix)
             "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs (the groves' trees as the coastal tree models)
+            "--measured-canopy" | "--no-measured-canopy" => {} // read by props/lidar_trees.rs (opt-in: the greens' trees measured from the height map)
             s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards inside the surveyed park kept, as before)
             "--no-hill-outcrops" => {} // read by eo-landmarks (rocks/hills.rs: the hills' scanned rock faces, stones and cliffs)
             "--no-outcrop-cache" => {} // read by eo-landmarks (rocks/outcrop_cache.rs: the hills' rock placed on the ground read again, its cache written again)
@@ -1997,7 +2010,6 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --tower-glass        A tower's glass in its own facade's storeys, panes and rooms (off everywhere; --no-tower-glass)\n\
     --reflected-city     Mirrors show the far city's own buildings, from 400 m to 1.5 km (off everywhere; --no-reflected-city)\n\
     --facade-sun         Sunlight that towers' glass throws on the street; needs --tower-glass and --real-windows (off everywhere; --no-facade-sun)\n\
-    --room-finish        A room's surfaces without the facade's dirt, joints and wear (off everywhere; --no-room-finish)\n\
     --indoor-white       The camera adapts to a room's warm lamps; needs --white-balance (off everywhere; --no-indoor-white)\n\
     --cafe-life          A cafe's guests meet, talk, look at a phone and look up (off everywhere; --no-cafe-life)\n\
     --window-view        Keep the street behind a window visible from a room by day (off everywhere; --no-window-view)\n\
@@ -2289,6 +2301,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --breakaway-props    Sign posts, bins, hydrants and other street furniture give way to a car that hits them hard enough, by a table of published strengths (opt-in, local play; --no-breakaway-props: every one stops a car dead, as before)\n\
     --solid-traffic      Trains, cyclists and yard fences a car can hit (opt-in, local play; --no-solid-traffic: cars pass through them, as before)\n\
     --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
+    --car-own-drive     Each car's own published power, torque, gears, drag and top speed limiter (opt-in; --no-car-own-drive: a car that uses another's record has that one's, and no limiter, as before)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
     --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (opt-in; needs the sticker atlas fetched; --no-car-decals: as before)\n\
     --car-full           --car-paint-master, --car-glass-master, --car-lamp-master, --car-wheel-master, --car-wear, --car-damage, --car-decals, --car-day-glass and --car-fleet-finish together; a switch of its own wins, wherever it stands (opt-in; with --car-materials)\n\
@@ -2353,7 +2366,6 @@ Display, world, capture, streaming & hardware:\n\
             "--window-view" | "--no-window-view" => {} // read by eo_render::window_view::on
             "--cafe-life" | "--no-cafe-life" => {} // read by crate::shops::life
             "--indoor-white" | "--no-indoor-white" => {} // read by eo_render::indoor_white
-            "--room-finish" | "--no-room-finish" => {} // read by eo_render::room_finish
             "--facade-sun" | "--no-facade-sun" => {} // read by eo_render::facade_sun
             "--reflected-city" | "--no-reflected-city" => {} // read by eo_render::reflected_city
             "--tower-glass" | "--no-tower-glass" => {} // read by eo_render::tower_glass
@@ -4369,7 +4381,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     let groves = crate::props::grove_trees::placed_in(g.0, g.1, g.2, g.3, &ground, &blocked, false);
                     trees.extend(groves.iter().map(|p| crate::props::lidar_trees::far_tree(p, far_species)));
                     if cove_detail {
-                        eo_render::hlod_trees::fill_black_point(&mut trees, cover, &ground, &blocked);
+                        // (`--measured-canopy`: the Presidio's trees there are measured; none are filled in)
+                        eo_render::hlod_trees::fill_black_point(&mut trees, cover, &ground, &|x, z| blocked(x, z) || crate::props::lidar_trees::canopy_covers(x, z));
                     }
                 }
                 // `--yard-lidar-trees`: residential measured trees past the near props too, by
@@ -5760,7 +5773,9 @@ mod tests {
             .chain(&eo_render::rt_scene::local::SWITCHES)
             .chain(&eo_render::early_tests::SWITCHES)
             .chain(&eo_render::quiet_probe_faces::SWITCHES)
+            .chain(&eo_render::probe_rest::SWITCHES)
             .chain(&eo_render::small_tiles::SWITCHES)
+            .chain(&eo_render::people_hero::station_lamps::SWITCHES)
             .chain(&eo_render::rooms::STEADY_SWITCHES)
             .chain(&eo_render::people_strands::CORE_SKIP_SWITCHES)
             .chain(&eo_render::people_strands::STACKS_SWITCHES)
@@ -5780,6 +5795,8 @@ mod tests {
             .chain(&eo_render::shadow_bounds::SWITCHES)
             .chain(&["--keep-sun-pages", "--no-keep-sun-pages"])
             .chain(&["--posed-page-cull", "--no-posed-page-cull"])
+            .chain(&["--local-shadow-updates", "--no-local-shadow-updates"])
+            .chain(&["--reflect-read-only", "--no-reflect-read-only"])
             .chain(&eo_render::light_field::HISTORY_SWITCHES)
             .chain(&eo_render::lawn_blades::depth_first::SWITCHES)
             .chain(&eo_render::rest_order::SWITCHES)

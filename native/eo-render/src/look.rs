@@ -4233,6 +4233,7 @@ fn sf_select_receiver(
         "STREET_ASPHALT_4K" | "STREET_ASPHALT_DETAIL" | "VT_PAVING_FEEDBACK" | "STREET_SHARP" | "STREET_BANK_PBR" | "STREET_SCAN_CRACKS" => crate::street_render::shader_feature(name).unwrap_or(false),
         "LEAF_LITTER" => crate::cc0::set_a_uses() & crate::cc0::SET_A_LEAF_LITTER != 0,
         "TRAIL_GROUND" => crate::cc0::set_a_uses() & crate::cc0::SET_A_TRAIL_GROUND != 0,
+        "ROOM_PLASTER" => crate::cc0::set_a_uses() & crate::cc0::SET_A_ROOM_PLASTER != 0,
         // (`--npc-hero`) the hero's claim on the crowd's cull and its portrait focus
         "NPC_HERO" => f.npc_hero,
         "PORTRAIT_DOF" => f.portrait_dof && f.camera,
@@ -4320,6 +4321,10 @@ fn sf_select_receiver(
         "LIFT_CAR" => f.lift_car && weather_fx_floor,
         // (`--far-city`) the far layer's canyons and lit storeys (hlod_draw.wgsl; the one key-light hook in look_light.wgsl)
         "FAR_CITY" => f.far_city,
+        // (`--indoor-finish`) no weather, street dirt or stone trim in a room: the city's near pipelines only
+        "INDOOR_FINISH" => crate::indoor_finish::wanted() && weather_fx_floor,
+        // (`--frontage-walk-tone`) the walk's tone on slabs without a kerb line: the city's near pipelines only
+        "FRONTAGE_WALK_TONE" => crate::frontage_walk_tone::wanted() && weather_fx_floor,
         "LIGHT_BALANCE" => f.light_balance,
         // (`--canopy-light`) the crowns over the ground at the occlusion pass's stores (canopy.rs)
         "CANOPY_LIGHT" => f.canopy_light,
@@ -4456,6 +4461,8 @@ fn sf_select_receiver(
         "SURFACE_RELIEF" => crate::pbr_pipeline::surface_relief() && weather_fx_floor,
         "DECALS_BY_CAUSE" => crate::pbr_pipeline::decals_by_cause() && weather_fx_floor,
         "TRIM_SHEETS" => crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
+        // (`--trim-on-masonry`) stone trim off painted stucco: the city's near pipelines only
+        "TRIM_ON_MASONRY" => crate::trim_on_masonry::wanted() && weather_fx_floor,
         "PCG_OPENING_TRIM" => f.pcg_opening_trim && crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
         "EDGE_ROUND" => crate::pbr_pipeline::edge_round() && weather_fx_floor,
         "EDGE_ROUND_ALL" => crate::pbr_pipeline::edge_round(),
@@ -5294,8 +5301,13 @@ pub fn city_shader_source_blend() -> String {
 /// compiler limit even for an isolated model. Preserve the same specialization
 /// when the live shader is rebuilt. No table means the ordinary full probe.
 pub(crate) fn city_material_probe(flags: Option<u32>) -> String {
+    city_material_probe_variant(flags, crate::quiet_probe_faces::on())
+}
+
+/// The face shader with or without its page requests (quiet_probe_faces.rs).
+pub(crate) fn city_material_probe_variant(flags: Option<u32>, quiet: bool) -> String {
     let src = city_shader_source_probe();
-    let src = if crate::quiet_probe_faces::on() { crate::quiet_probe_faces::source(src) } else { src };
+    let src = if quiet { crate::quiet_probe_faces::source(src) } else { src };
     match flags {
         Some(bits) => trim_city_surfaces(src, bits),
         None => src,
@@ -6347,7 +6359,6 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
         + &crate::interior_volumes::wgsl() // (`--interior-volumes`) multi-volume descriptors & evaluation (`// sf:INTERIOR_VOLUMES+`)
-        + &crate::room_finish::wgsl() // (`--room-finish`) whether a face looks into a room
         + "\n" + &crate::far_shadow::WGSL + &shadow_wgsl(shadow) // the far sun shadow map's lookup and the variant's shadow parts (lighting)
         + "\n" + &crate::ambient::wgsl(ambient) // the ambient volume's sampling (lighting)
         + "\n// sf:AAA_BUILDINGS|UNIFIED_REFLECT+\n" + crate::skyline_field::WGSL + "\n// sf:end\n" // citywide 2.5D skyline field (compiled out in medium / props / agents unless --unified-reflect)
@@ -9384,7 +9395,7 @@ impl LookGpu {
                 0
             };
             u.lx[20][3] = count as f32;
-            u.lx[21][3] = crate::room_finish::volumes_word(crate::room_finish::on());
+            u.lx[21][3] = 1.0;
         } else {
             u.lx[20][3] = 0.0;
             u.lx[21][3] = 0.0;
