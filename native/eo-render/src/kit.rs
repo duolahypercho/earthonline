@@ -2138,6 +2138,9 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             });
         }
     }
+    if crate::kit_weld::enabled() {
+        packs.iter_mut().for_each(crate::kit_weld::weld);
+    }
     (packs, st)
 }
 
@@ -2312,6 +2315,9 @@ pub fn tile_cache_key(inputs_key: &str) -> String {
     }
     if let Some(fittings) = crate::fittings::set() {
         tag.push_str(&fittings.cache_tag); // (`--front-fittings`) near packs without the replaced boxes
+    }
+    if crate::kit_weld::enabled() {
+        tag.push_str(crate::kit_weld::CACHE_TAG);
     }
     if tag.is_empty() {
         return inputs_key.to_string();
