@@ -510,9 +510,9 @@ fn rw_glass_set(group: u32) -> u32 {
 fn rw_glass(kind: u32, group: u32) -> RwGlass {
     var p = look.lx[RW_GT_ROW + 2u * kind];
     var q = look.lx[RW_GT_ROW + 2u * kind + 1u];
-    let set = rw_glass_set(group);
-    if (set != 0u) {
-        let row = arrayLength(&fa_ages) - (RW_GLASS_SETS + 1u - set) * 12u + 2u * kind;
+    let glass_set = rw_glass_set(group);
+    if (glass_set != 0u) {
+        let row = arrayLength(&fa_ages) - (RW_GLASS_SETS + 1u - glass_set) * 12u + 2u * kind;
         p = fa_ages[row];
         q = fa_ages[row + 1u];
     }

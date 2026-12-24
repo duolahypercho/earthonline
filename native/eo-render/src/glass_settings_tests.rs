@@ -166,7 +166,8 @@ fn a_city_the_world_and_a_kind_cost_no_set() {
     let here = rows_at(&s, &berlin(&s), &base);
     assert_eq!((here[0], here[1][0]), ([0.5, 0.5, 0.2, 0.2], 2.0));
     let elsewhere = everywhere(&mut s, true, &base);
-    assert_eq!((elsewhere[0][..2].to_vec(), elsewhere[1][0]), (base[0][..2].to_vec(), 2.0), "a region is no part of the city");
+    // the city's 0.5 is not there; the kind's mirror of 0.2, set everywhere, leaves its clearer product 0.8 to pass
+    assert_eq!((elsewhere[0], elsewhere[1][0]), ([0.8, base[0][1], 0.2, 0.2], 2.0), "a region is no part of the city");
     // a building in it, set to what everyone has, needs none either
     set(&mut s, r#"{"city/berlin": {"window/glass.tv": 0.5}, "building/b2": {"window/glass.tv": 0.5}}"#);
     t.frames(&mut s, berlin, &owners, |_| None);
