@@ -650,6 +650,8 @@ pub const MAX_RT_PROPS: usize = 1024;
 pub const MAX_RT_AGENTS: usize = 256;
 pub const MAX_RT_PEOPLE: usize = 192;
 pub const RT_PROP_RADIUS_M: f32 = 160.0;
+/// The two reaches `RtSceneStats::leaf_trees` counts in.
+pub const LEAF_COUNT_M: [f32; 2] = [60.0, 150.0];
 pub const RT_AGENT_RADIUS_M: f32 = 140.0;
 pub const RT_PEOPLE_RADIUS_M: f32 = 120.0;
 /// Default minimum frames between dynamic-only TLAS rebuilds while static geometry is unchanged (~30-40 Hz at 100+ FPS).
@@ -1243,10 +1245,14 @@ pub struct RtSceneStats {
     /// full), the region's vertices, indices and mask words used, and twins in the last TLAS.
     pub leaf_models: usize,
     pub leaf_dropped_models: u64,
+    pub leaf_geos_used: u32,
     pub leaf_verts_used: u32,
     pub leaf_indices_used: u32,
     pub leaf_mask_words: u32,
     pub leaf_instances: usize,
+    /// Trees within [`LEAF_COUNT_M`] of the eye at the last TLAS, and those of them traced as
+    /// their stand-in for want of leaf cards.
+    pub leaf_trees: [[u32; 2]; 2],
     wind: wind::Stats,
     /// (`--rt-scene-match`) the skin pass's slots (0 without it), the bodies it posed into the last
     /// TLAS and their triangles, the slots' BLAS triangle capacity, and its words past the shared pool.
@@ -1271,7 +1277,9 @@ impl RtSceneStats {
             "instances_asked": of(self.dyn_instances_asked as u32, DYN_INST_CAP),
             "instance_cap_reached": self.dyn_instances_asked > DYN_INST_CAP,
             "dropped_leaf_models": self.leaf_dropped_models,
+            "trees_and_without_leaves": { "60_m": self.leaf_trees[0], "150_m": self.leaf_trees[1] },
             "room": {
+                "leaf_parts": of(self.leaf_geos_used, LEAF_GEO_CAP),
                 "parts": of(self.dyn_geos_used, DYN_GEO_CAP),
                 "vertices": of(self.dyn_verts_used, self.dyn_vert_cap),
                 "indices": of(self.dyn_indices_used, self.dyn_idx_cap),
@@ -2928,14 +2936,22 @@ impl RtScene {
             leaf.geo_next += ng;
             leaf.models.insert(m.mesh, LeafModelEntry { geo_base: g_base, parts: metas, triangles: tris, blas: None });
         }
+        if lib.every_tree {
+            for p in leaf.picks.values_mut() {
+                crate::rt_leaf::every_tree::settle(p, |m| leaf.models.contains_key(&m));
+            }
+        }
+        let bare = leaf.picks.values().filter(|p| !leaf.models.contains_key(&p.near)).count();
         st.stats.leaf_dropped_models += dropped;
         st.stats.leaf_models = leaf.models.len();
+        st.stats.leaf_geos_used = leaf.geo_next;
         st.stats.leaf_verts_used = leaf.vert_next;
         st.stats.leaf_indices_used = leaf.idx_next;
         st.stats.leaf_mask_words = leaf.mask_next;
         eprintln!(
-            "rt-scene: leaf cards: {} models ({dropped} dropped, region full), {} masks; used geo={}/{LEAF_GEO_CAP}, verts={}/{LEAF_VERT_CAP}, idx={}/{LEAF_IDX_CAP}, mask words={}/{LEAF_MASK_CAP} ({:.0} ms)",
+            "rt-scene: leaf cards: {} models ({dropped} dropped, region full), {bare} of {} trees without a near mesh, {} masks; used geo={}/{LEAF_GEO_CAP}, verts={}/{LEAF_VERT_CAP}, idx={}/{LEAF_IDX_CAP}, mask words={}/{LEAF_MASK_CAP} ({:.0} ms)",
             leaf.models.len(),
+            leaf.picks.len(),
             lib.masks.len(),
             leaf.geo_next,
             leaf.vert_next,
@@ -4342,6 +4358,7 @@ impl RtScene {
             let reserved = skin_n + fig.groups;
             let dyn_cap = DYN_INST_CAP.saturating_sub(reserved).min((MAX_INSTANCES as usize).saturating_sub(inst.len() + reserved + grove_n));
             placed.reserve(dyn_cap.min(st.props.len() + st.agents.len() + st.people.len()));
+            let mut leaf_trees = [[0u32; 2]; 2];
             for (i, p) in st.props.iter().enumerate() {
                 if placed.len() >= dyn_cap {
                     break;
@@ -4350,7 +4367,14 @@ impl RtScene {
                     continue; // retire both the ordinary geometry and its leaf-card twin
                 }
                 let mk = (RT_DYN_KIND_PROP, p.model);
-                let twin = st.leaf.as_ref().and_then(|l| l.selected[i]).filter(|&mesh| leaf_ready(mesh));
+                let wanted = st.leaf.as_ref().and_then(|l| l.selected[i]);
+                let twin = wanted.filter(|&mesh| leaf_ready(mesh));
+                if wanted.is_some() {
+                    let d = Vec3::from_array(p.pos).distance(eye);
+                    for (n, _) in leaf_trees.iter_mut().zip(LEAF_COUNT_M).filter(|(_, m)| d <= *m) {
+                        *n = [n[0] + 1, n[1] + u32::from(twin.is_none())];
+                    }
+                }
                 if !dyn_ready(mk) {
                     // a crown traced whole for the shadow (rt_leaf.rs `Twin::Whole`)
                     if let Some(mesh) = twin {
@@ -4430,6 +4454,7 @@ impl RtScene {
                     scale_max: pe.scale.abs(),
                 });
             }
+            st.stats.leaf_trees = leaf_trees;
             // the twins go last, nearest first, in what the TLAS has left
             twins.truncate((MAX_INSTANCES as usize).saturating_sub(inst.len() + placed.len() + reserved + grove_n));
         }
