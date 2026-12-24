@@ -825,6 +825,7 @@ impl ProbeGpu {
             margin: 256,
             recover_sync: false,
             recover_seed: Some(8_192),
+            floor_peak: true, // each capture draws another face: the peak floors it (counted.rs)
             ..Default::default()
         };
         let _ = self.counted.set(counts.register_with("probe", &self.counters, vec![list], opts));
