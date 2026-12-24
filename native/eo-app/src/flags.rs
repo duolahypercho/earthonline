@@ -208,6 +208,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["built_for_size"] = json!(eo_render::pipeline_threads::built_for_size());
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
+    status["probe_share_rest"] = json!(eo_render::probe_rest::mode());
     // totals since the process began, by cache and cause, with the frames they cover
     status["cache_resets"] = eo_render::cache_log::status();
     if let Some(scene) = renderer.view_rt_scene() {
@@ -275,6 +276,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
     registered.insert(("--sealed-rooms".into(), "--no-sealed-rooms".into()));
     registered.insert(("--quiet-probe-faces".into(), "--no-quiet-probe-faces".into()));
+    registered.insert(("--probe-share-rest".into(), "--no-probe-share-rest".into()));
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
     registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
@@ -284,6 +286,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--keep-sun-pages".into(), "--no-keep-sun-pages".into()));
     registered.insert(("--posed-page-cull".into(), "--no-posed-page-cull".into()));
     registered.insert(("--local-shadow-updates".into(), "--no-local-shadow-updates".into()));
+    registered.insert(("--reflect-read-only".into(), "--no-reflect-read-only".into()));
     registered.insert(("--light-field-link-history".into(), "--no-light-field-link-history".into()));
     registered.insert(("--local-ray-structures".into(), "--no-local-ray-structures".into()));
     registered.insert(("--refit-ray-bodies".into(), "--no-refit-ray-bodies".into()));

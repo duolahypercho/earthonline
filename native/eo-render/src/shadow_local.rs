@@ -7,8 +7,10 @@
 //! - A write of textures, prop records or other streamed bytes keeps the pages.
 //! - A rewrite of moved vertices (doors, lifts, gates, hands) drops the pages
 //!   under its old and new places; with the same places (a new colour) none.
-//!   The first rewrite of a range has no old place, so it drops all. A moving
-//!   part owns its vertices: a rewrite covers whole triangles.
+//!   The first rewrite of a range has no old place, so it drops all. A write
+//!   names vertices, not triangles: a triangle with a moved corner reaches its
+//!   other corners, written elsewhere or not at all, so the box is widened by
+//!   the longest edge a moving part may have (`EDGE_M`).
 //! - Every other change of the city drops all, as before.
 //!
 //! Lab toggle `local_shadow_updates`.
@@ -64,6 +66,12 @@ pub(crate) struct Placed {
     ranges: BTreeMap<u32, Vec<[u32; 3]>>,
 }
 
+/// The longest edge of any triangle of a part rewritten in place, metres: a
+/// garage door's width (gate leaves, lift and house doors are under 3 m). The
+/// old and new place of every corner of a triangle with a moved vertex lie
+/// within this of that vertex.
+const EDGE_M: f32 = 6.0;
+
 /// Ranges remembered at most; past it they are learnt again.
 const RANGES: usize = 4096;
 
@@ -91,12 +99,15 @@ impl Placed {
             if *old == places {
                 return Change::Same;
             }
+            // the vertices that moved, where they were and where they go
             let mut b = [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]];
-            for p in old.iter().chain(&places) {
-                for k in 0..3 {
-                    let x = f32::from_bits(p[k]);
-                    b[0][k] = b[0][k].min(x);
-                    b[1][k] = b[1][k].max(x);
+            for (was, is) in old.iter().zip(&places).filter(|(a, b)| a != b) {
+                for p in [was, is] {
+                    for k in 0..3 {
+                        let x = f32::from_bits(p[k]);
+                        b[0][k] = b[0][k].min(x - EDGE_M);
+                        b[1][k] = b[1][k].max(x + EDGE_M);
+                    }
                 }
             }
             *old = places;
@@ -125,7 +136,12 @@ mod tests {
         assert_eq!(placed.write(10, &part(0.0, 1)), Change::Unknown, "no old place yet");
         assert_eq!(placed.write(10, &part(0.0, 1)), Change::Same);
         assert_eq!(placed.write(10, &part(0.0, 7)), Change::Same, "a colour moves no shadow");
-        assert_eq!(placed.write(10, &part(30.0, 7)), Change::Within([[0.0, 0.0, 0.0], [31.0, 2.0, 0.5]]), "old and new places");
+        assert_eq!(placed.write(10, &part(30.0, 7)), Change::Within([[-6.0, -6.0, -6.0], [37.0, 8.0, 6.5]]), "old and new places, an edge around");
+        // one corner moves: its box reaches the two that stayed, an edge away
+        let mut bent = part(30.0, 7);
+        bent[1].pos = [31.0, 1.0, 0.0];
+        assert_eq!(placed.write(10, &bent), Change::Within([[25.0, -6.0, -6.0], [37.0, 7.0, 6.0]]));
+        assert_eq!(placed.write(10, &part(30.0, 7)), Change::Within([[25.0, -6.0, -6.0], [37.0, 7.0, 6.0]]));
         // another writer over one of its vertices: the old place is gone
         placed.forget(12, 4);
         assert_eq!(placed.write(10, &part(30.0, 7)), Change::Unknown);

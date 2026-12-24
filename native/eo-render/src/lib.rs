@@ -71,6 +71,8 @@ pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a roo
 pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
+#[path = "lumen/probe_rest.rs"]
+pub mod probe_rest; // (`--probe-share-rest`)
 pub mod receivers_first; // (`--receivers-first`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
@@ -174,6 +176,7 @@ pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation pro
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
 pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
 pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun pages it can change
+pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
 pub mod probe; // facade
