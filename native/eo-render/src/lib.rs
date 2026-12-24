@@ -637,7 +637,8 @@ impl GpuContext {
         // (`--rt-gi`) inline ray queries, asked for only with the option, on
         // Metal only (no other backend has been tested); without them the
         // option is off and the frame is as before.
-        let ray_query = rt_scene::wanted() && info.backend == wgpu::Backend::Metal && adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        // (tests) the no-op device makes every layout and pipeline without a card (lumen/layout_tests.rs)
+        let ray_query = rt_scene::wanted() && (info.backend == wgpu::Backend::Metal || cfg!(test) && info.backend == wgpu::Backend::Noop) && adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         if ray_query {
             wanted |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
         }
