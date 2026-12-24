@@ -21,6 +21,11 @@
 //! * elsewhere (not before a shop) a planting bed along the wall, raised in a
 //!   concrete/stone kerb, and where the yard is deep enough a lawn before it.
 //!
+//! `--plain-front-paths` (with `--frontage-paths`, off by default) lays a house's path as San
+//! Francisco's are: poured concrete level with the ground beside it, from the wall to one
+//! straight edge at the walk. No wall stone or block underfoot, no kerbs beside it; brick
+//! paths stay brick.
+//!
 //! Only on private ground (never inside the street's right of way or inside a
 //! neighboring building). Default `medium` keeps `--frontage-paths` OFF (`0.000 ms`,
 //! exact baseline kit tile cache key).
@@ -63,8 +68,29 @@ pub fn frontage_paths_last_given(args: &[String]) -> Option<bool> {
     out
 }
 
-/// Apply `--[no-]frontage-paths` from command-line arguments (defaults `false` when omitted).
+/// `--plain-front-paths` / `--no-plain-front-paths` (the last wins, off by default).
+pub const PLAIN_SWITCHES: [&str; 2] = ["--plain-front-paths", "--no-plain-front-paths"];
+
+static PLAIN_PATHS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `--plain-front-paths` is on.
+pub fn plain_paths() -> bool {
+    PLAIN_PATHS.load(Ordering::Relaxed)
+}
+
+/// Before any kit tile is cooked.
+pub fn set_plain_paths(on: bool) {
+    PLAIN_PATHS.store(on, Ordering::Relaxed);
+}
+
+fn plain_paths_asked(args: &[String]) -> bool {
+    args.iter().rev().find(|a| PLAIN_SWITCHES.contains(&a.as_str())).is_some_and(|a| a == PLAIN_SWITCHES[0])
+}
+
+/// Apply `--[no-]frontage-paths` and `--[no-]plain-front-paths` from command-line arguments
+/// (each `false` when omitted).
 pub fn set_frontage_paths_from_args(args: &[String]) {
+    set_plain_paths(plain_paths_asked(args));
     set_frontage_paths(frontage_paths_last_given(args).unwrap_or(false));
 }
 
@@ -204,6 +230,14 @@ pub struct YardDressing {
     pub yard_m: f64,
 }
 
+/// (`--plain-front-paths`) A house's path without the wall materials.
+fn plain_finish(f: Finish) -> Finish {
+    match f {
+        Finish::FlagstonePath | Finish::PaverPath => Finish::ConcretePath,
+        f => f,
+    }
+}
+
 fn wing_m() -> f64 {
     static W: OnceLock<f64> = OnceLock::new();
     *W.get_or_init(|| {
@@ -281,6 +315,7 @@ fn private_clear(sw: &StreetWorld, b: u32, x: f64, z: f64) -> bool {
 pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing> {
     let rich = frontage_paths();
     let is_res = RESIDENTIAL.contains(&planned.classified.archetype);
+    let plain = rich && is_res && plain_paths();
     if !eo_street::grounding::front_yards() || (!is_res && !rich) {
         return None;
     }
@@ -338,6 +373,15 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
             while w < SEARCH_M {
                 let [x, z] = at(s, w);
                 if sw.in_right_of_way(x, z) {
+                    if plain {
+                        let (mut lo, mut hi) = ((w - MARCH_M).max(0.0), w);
+                        for _ in 0..5 {
+                            let mid = (lo + hi) * 0.5;
+                            let [x, z] = at(s, mid);
+                            if sw.in_right_of_way(x, z) { hi = mid } else { lo = mid }
+                        }
+                        return (lo > MIN_PIECE_M).then_some(lo);
+                    }
                     // the last sample outside it
                     return (w - MARCH_M > MIN_PIECE_M).then_some(w - MARCH_M);
                 }
@@ -360,6 +404,7 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
     // Hard spans along the front: driveways before garage doors, entry paths / vestibules before entrances.
     let wing = wing_m();
     let path_fin = if rich { path_finish_for(planned.classified.archetype, b, false) } else { Finish::Path };
+    let path_fin = if plain { plain_finish(path_fin) } else { path_fin };
     let drive_fin = if rich { Finish::RichDriveway } else { Finish::Driveway };
     let mut hard: Vec<(f64, f64, Finish)> = vec![];
     if let Some(rec) = plan.edges.iter().find(|r| r.index == fi) {
@@ -404,12 +449,15 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
                 continue;
             }
             let (Some(da), Some(db)) = (depth[k], depth[k + 1]) else { continue };
-            let w1 = da.min(db) - margin;
-            let w0 = w0.max(taken(a, b_s) + 0.02);
-            if w1 - w0 < MIN_PIECE_M {
+            // (`--plain-front-paths`) paving runs under what stands on it, out to the walk's own line
+            let whole = plain && f != Finish::Lawn;
+            let out = |s: f64| da + (db - da) * (s - ds[k]) / (ds[k + 1] - ds[k]) - margin;
+            let (wa, wb) = if whole { (out(a), out(b_s)) } else { (da.min(db) - margin, da.min(db) - margin) };
+            let w0 = w0.max(if whole { 0.0 } else { taken(a, b_s) } + 0.02);
+            if wa.min(wb) - w0 < MIN_PIECE_M {
                 continue;
             }
-            let c = [(a, w0), (b_s, w0), (b_s, w1), (a, w1)];
+            let c = [(a, w0), (b_s, w0), (b_s, wb), (a, wa)];
             let mut corners = [[0.0; 3]; 4];
             let mut ok = true;
             for (i, &(s, w)) in c.iter().enumerate() {
@@ -441,7 +489,7 @@ pub fn plan(planned: &Planned, sw: &StreetWorld, b: u32) -> Option<YardDressing>
             }
             // (`--frontage-paths`) Frame every entry path & storefront vestibule with grounded low beveled
             // stone border curbs on both flanks plus a threshold landing pad right at the door/stoop foot.
-            if rich && !matches!(f, Finish::Driveway | Finish::RichDriveway) {
+            if rich && !plain && !matches!(f, Finish::Driveway | Finish::RichDriveway) {
                 let w_start = taken(s0, s1) + 0.02;
                 for k in 0..stations {
                     let (sa, sb) = (ds[k].max(s0), ds[k + 1].min(s1));
@@ -770,6 +818,22 @@ mod tests {
         assert_eq!(frontage_paths_last_given(&s(&["--frontage-paths"])), Some(true));
         assert_eq!(frontage_paths_last_given(&s(&["--frontage-paths", "--no-frontage-paths"])), Some(false));
         assert_eq!(frontage_paths_last_given(&s(&["--no-frontage-paths", "--frontage-paths"])), Some(true));
+    }
+
+    #[test]
+    fn plain_paths_are_off_the_last_switch_wins_and_brick_stays() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(!plain_paths_asked(&s(&[])));
+        assert!(plain_paths_asked(&s(&["--no-plain-front-paths", "--plain-front-paths"])));
+        assert!(!plain_paths_asked(&s(&["--plain-front-paths", "--no-plain-front-paths", "--frontage-paths"])));
+        for archetype in RESIDENTIAL {
+            for b in 0..64 {
+                let was = path_finish_for(archetype, b, false);
+                let now = plain_finish(was);
+                assert!(matches!(now, Finish::ConcretePath | Finish::BrickPath | Finish::BrickBuffPath), "{archetype} {was:?} {now:?}");
+                assert!(was == now || matches!(was, Finish::FlagstonePath | Finish::PaverPath));
+            }
+        }
     }
 
     #[test]

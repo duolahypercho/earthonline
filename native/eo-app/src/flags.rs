@@ -273,6 +273,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--light-by-cause".into(), "--no-light-by-cause".into()));
     registered.insert(("--seamless-detail".into(), "--no-seamless-detail".into()));
     registered.insert(("--trim-on-masonry".into(), "--no-trim-on-masonry".into()));
+    registered.insert(("--plain-front-paths".into(), "--no-plain-front-paths".into()));
     registered.insert(("--frontage-walk-tone".into(), "--no-frontage-walk-tone".into()));
     registered.insert(("--indoor-finish".into(), "--no-indoor-finish".into()));
     registered.insert(("--local-light-updates".into(), "--no-local-light-updates".into()));

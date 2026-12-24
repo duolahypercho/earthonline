@@ -135,5 +135,38 @@ fn front_yards_are_paved_dressed_on_the_paving_and_off_restores_them() {
     assert!(rich_paths >= paths_n, "frontage-paths should preserve/expand entry paths ({rich_paths} vs {paths_n})");
     assert!(passages > 0, "expected narrow between-building side passages in Sunset/Mission blocks");
     assert!(rich_quads > quads, "expected beveled path curbs, aprons, and side passages to add pieces");
+
+    // `--plain-front-paths`: the houses' paths are concrete or brick, without kerbs beside them,
+    // from the wall to the walk's own line, on the same ground.
+    eo_render::front_yard::set_plain_paths(true);
+    assert_ne!(k_on, eo_render::kit::tile_cache_key("deadbeef"), "plain paths have their own tiles");
+    let (mut plain_n, mut kerbs) = (0usize, 0usize);
+    for &b in &picks {
+        let (floor, _, _) = kit_floor(&kc, &sw, b as u32);
+        let Some(p) = eo_kit::pipeline::plan_building(&kc.records[b], &kc.world, b as u32, floor.y) else { continue };
+        let Some(d) = eo_render::front_yard::plan(&p, &sw, b as u32) else { continue };
+        if !eo_render::front_yard::RESIDENTIAL.contains(&p.classified.archetype) || p.classified.has_retail_ground || d.side_passages > 0 {
+            continue;
+        }
+        plain_n += d.paths;
+        kerbs += usize::from(d.bed_m == 0.0 && d.quads.iter().any(|q| q.finish == eo_render::front_yard::Finish::StoneKerb));
+        for q in &d.quads {
+            assert!(!matches!(q.finish, eo_render::front_yard::Finish::FlagstonePath | eo_render::front_yard::Finish::PaverPath), "{}: {:?}", kc.records[b].id, q.finish);
+            for c in &q.corners {
+                let (x, z) = (c[0], c[2]);
+                assert!(sw.buildings.at(x, z).is_none_or(|k| k as usize == b), "{}: a path in another building", kc.records[b].id);
+                assert!(!(0..4).all(|k| {
+                    let a = k as f64 * std::f64::consts::FRAC_PI_2;
+                    sw.in_right_of_way(x + 0.025 * a.cos(), z + 0.025 * a.sin())
+                }), "{}: a path in the public right of way", kc.records[b].id);
+                if let Some(top) = sw.paved_at(x, z) {
+                    assert!(c[1] >= top - ON_PAVING_TOL_M && c[1] <= top + TALLEST_M + ON_PAVING_TOL_M, "{}: a path at {:.3} over paving at {top:.3}", kc.records[b].id, c[1]);
+                }
+            }
+        }
+    }
+    eprintln!("plain-front-paths: {plain_n} paths, {kerbs} houses without beds that keep a kerb");
+    assert!(plain_n > 20 && kerbs == 0, "{plain_n} paths, {kerbs} kerbs");
+    eo_render::front_yard::set_plain_paths(false);
     eo_render::front_yard::set_frontage_paths(false);
 }
