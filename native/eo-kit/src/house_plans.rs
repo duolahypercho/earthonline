@@ -1036,7 +1036,9 @@ mod tests {
         for p in &mut asked_only {
             p.opt_in = true;
         }
-        let (a, s) = (raw[0].archetype.clone(), raw[0].storeys);
+        // the first plan that needs no asking: a place's file may start with one that does
+        let first = raw.iter().find(|p| !p.opt_in).expect("a plan offered unasked");
+        let (a, s) = (first.archetype.clone(), first.storeys);
         assert!(!candidates(&raw, &a, s, 8.0, 16.0, 1).is_empty());
         assert!(candidates(&asked_only, &a, s, 8.0, 16.0, 1).is_empty());
     }
