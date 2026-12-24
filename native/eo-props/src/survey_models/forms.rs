@@ -11,6 +11,7 @@ use super::*;
 
 const DATA: &[u8] = include_bytes!("../../data/survey-forms-v1.json.gz");
 pub(super) const NOTICE: &str = include_str!("../../data/survey-forms-v1.json.NOTICE.txt");
+pub(super) const FORKS: &[u8] = include_bytes!("../../data/survey-forms-v1.forks.json");
 static ON: AtomicBool = AtomicBool::new(false);
 
 /// Set once during argument processing, before any geometry or library jobs.
@@ -54,7 +55,7 @@ impl Record {
         let mut tree = self.tree;
         let bark = EzData::get()?.bark;
         let near = leaf_shapes::plain(|| tree.mesh(0, bark, bark, Some(&self.crown)))?;
-        Reshape::of(&near, base)?.fit_trunk(&mut tree);
+        Reshape::of(&near, base)?.fit_trunk(&mut tree, self.shape);
         Ok((tree, self.crown, base))
     }
 }
@@ -394,6 +395,115 @@ fn elements(mesh: &EzMesh) -> Vec<Element> {
         .collect()
 }
 
+/// The stems a level plane at `y` mm cuts, taken together as one round section, and the thickest
+/// of them: radii in mm.
+fn stems_at(nodes: &[[i16; 5]], y: f32) -> (f32, f32) {
+    let (mut squares, mut most) = (0f32, 0f32);
+    for n in nodes.iter().skip(1) {
+        let p = &nodes[n[0] as usize];
+        let (a, b) = (p[2] as f32, n[2] as f32);
+        if (a - y) * (b - y) < 0. {
+            let r = p[4] as f32 + (n[4] as f32 - p[4] as f32) * (y - a) / (b - a);
+            squares += r * r;
+            most = most.max(r);
+        }
+    }
+    (squares.sqrt(), most)
+}
+
+/// The share of its height at which a shape was asked to fork
+/// (scripts/vegetation/build-survey-forks.py); None for one that keeps a single leader.
+fn fork_share(row: usize, shape: u32) -> Option<f32> {
+    #[derive(Deserialize)]
+    struct Forks {
+        forms: String,
+        fork: Vec<(usize, u32, u16)>,
+    }
+    static FORK: OnceLock<std::collections::HashMap<(usize, u32), u16>> = OnceLock::new();
+    let all = FORK.get_or_init(|| {
+        let read: Forks = serde_json::from_slice(FORKS).expect("survey-forms-v1.forks.json");
+        assert_eq!(read.forms, digest(DATA), "the forks belong to other tree forms; run build-survey-forks.py");
+        read.fork.into_iter().map(|(row, shape, share)| ((row, shape), share)).collect()
+    });
+    all.get(&(row, shape)).map(|&share| f32::from(share) * 0.001)
+}
+
+/// Where a stem first parts: that joint and those that leave it.
+fn first_fork(nodes: &[[i16; 5]]) -> (usize, Vec<usize>) {
+    let kids = |k: usize| -> Vec<usize> { (1..nodes.len()).filter(|&i| nodes[i][0] as usize == k).collect() };
+    let (mut k, mut next) = (0, kids(0));
+    while let [one] = next[..] {
+        (k, next) = (one, kids(one));
+    }
+    (k, next)
+}
+
+/// (`--full-crowns`) The first fork at `to` (mm), the height its habit asks for
+/// (survey-forms-v1.forks.json). The grower lets the lowest heavy limb leave up to a fifth lower
+/// (arbor/shape.rs `drop`): street photographs put a plane's fork at 0.25 of its height, the four
+/// planes stood at 0.16 to 0.23, on long bare limbs. Only wood between `breast` (mm) and the
+/// lowest leaf moves, and only upward; a stem that parts under breast height stays as it is.
+fn lift_fork(tree: &mut Growth, breast: f32, to: f32) {
+    let floor = COOK_FLOOR * 1000.;
+    let fork = tree.wood[0][first_fork(&tree.wood[0]).0][2] as f32;
+    if fork <= breast || to <= fork || to >= floor {
+        return;
+    }
+    for n in tree.wood.iter_mut().flatten() {
+        let y = n[2] as f32;
+        if y > breast && y < floor {
+            let up = if y <= fork { breast + (y - breast) * (to - breast) / (fork - breast) } else { floor - (floor - y) * (floor - to) / (floor - fork) };
+            n[2] = up.round() as i16;
+        }
+    }
+}
+
+/// (`--full-crowns`) The wood under the crown as thick as what it carries, by the pipe model that
+/// ramify.rs gives the wood above it: a limb with a third of the shoots has a third of the stem's
+/// section at `breast` (mm). The generator's taper left the limbs some 10 to 30 % thinner. The
+/// stem under the fork keeps its taper, or it would end in a step. Never thinned, never thicker
+/// than the bearer; a joint has one radius at every level.
+fn carry(tree: &mut Growth, breast: f32) {
+    let floor = (COOK_FLOOR * 1000.) as i16;
+    let nodes = &tree.wood[0];
+    let mm = |v: &[i16]| -> V { [v[0] as f32, v[1] as f32, v[2] as f32] };
+    let mut shoots = vec![0u32; nodes.len()];
+    for leaf in &tree.leaves {
+        let p = mm(leaf);
+        let off = |n: &[i16; 5]| {
+            let a = mm(&nodes[n[0] as usize][1..4]);
+            let ab = sub(mm(&n[1..4]), a);
+            let d = sub(p, add(a, mul(ab, (dot(sub(p, a), ab) / dot(ab, ab).max(1e-6)).clamp(0., 1.))));
+            dot(d, d)
+        };
+        let above = nodes.iter().enumerate().skip(1).filter(|(_, n)| n[2] >= floor);
+        if let Some((k, _)) = above.map(|(k, n)| (k, off(n))).min_by(|a, b| a.1.total_cmp(&b.1)) {
+            shoots[k] += 1;
+        }
+    }
+    for k in (1..nodes.len()).rev() {
+        shoots[nodes[k][0] as usize] += shoots[k];
+    }
+    let (whole, _) = stems_at(nodes, breast);
+    let all = shoots[0].max(1) as f32;
+    let mut radius: Vec<i16> = nodes.iter().map(|n| n[4]).collect();
+    for (k, n) in nodes.iter().enumerate().skip(1).filter(|&(k, n)| n[2] < floor && shoots[k] < shoots[0]) {
+        let asked = whole * (shoots[k] as f32 / all).sqrt();
+        radius[k] = (asked.round() as i16).min(radius[n[0] as usize]).max(n[4]);
+    }
+    // two joints may share a place: the thicker counts
+    let mut set = std::collections::HashMap::<[i16; 3], i16>::new();
+    for (n, &r) in nodes.iter().zip(&radius) {
+        let at = set.entry([n[1], n[2], n[3]]).or_insert(r);
+        *at = r.max(*at);
+    }
+    for n in tree.wood.iter_mut().flatten() {
+        if let Some(&r) = set.get(&[n[1], n[2], n[3]]) {
+            n[4] = r;
+        }
+    }
+}
+
 impl Reshape {
     pub(super) fn of(near: &EzMesh, base: Base) -> Result<Self> {
         let leaves = near.positions.iter().zip(&near.part).filter(|(_, part)| **part != 0);
@@ -436,29 +546,25 @@ impl Reshape {
     /// The stems at breast height, taken together as one round section, get the
     /// listed diameter: what the city's list and the allometry mean by it (a
     /// many-stemmed tree's diameter is the root of the summed squares).
-    fn fit_trunk(&self, tree: &mut Growth) {
+    fn fit_trunk(&self, tree: &mut Growth, shape: u32) {
+        let row = tree.row;
         let [height, width, lowest, dbh] = self.size.map(|x| x as f32);
         let (height, width, lowest, dbh) = (height * 0.01, width * 0.01, lowest * 0.01, dbh * 0.001);
         // breast height in the cook frame, and the radius there of one stem of
         // the listed diameter
         let breast = 1.37 * COOK_FLOOR / lowest.max(0.1 * height) * 1000.;
         let want = dbh * 0.5 / (self.across * width / WIDTH) * 1000.;
-        let nodes = &tree.wood[0];
-        let mut squares = 0.;
-        let mut at = 0f32;
-        for n in nodes.iter().skip(1) {
-            let p = &nodes[n[0] as usize];
-            let (a, b) = (p[2] as f32, n[2] as f32);
-            if (a - breast) * (b - breast) < 0. {
-                let r = p[4] as f32 + (n[4] as f32 - p[4] as f32) * (breast - a) / (b - a);
-                squares += r * r;
-                at = at.max(r);
+        if leaf_shapes::full() {
+            if let Some(share) = fork_share(row, shape) {
+                lift_fork(tree, breast, share * height / lowest * COOK_FLOOR * 1000.);
             }
+            carry(tree, breast);
         }
-        if squares <= 0. {
+        let (whole, at) = stems_at(&tree.wood[0], breast);
+        if whole <= 0. {
             return;
         }
-        let f = want / squares.sqrt();
+        let f = want / whole;
         for n in tree.wood.iter_mut().flatten() {
             let r = n[4] as f32;
             // thinning scales every joint; thickening leaves the twigs theirs
@@ -1030,6 +1136,8 @@ mod tests {
     /// The records as written, for what the meshes do not show.
     #[derive(Deserialize)]
     struct Written {
+        shape: u32,
+        size: [u32; 4],
         tree: Growth,
         crown: Sprigs,
     }
@@ -1073,6 +1181,60 @@ mod tests {
                 assert!(off <= 3., "{}: a shoot {off} mm off its wood", w.tree.key);
             }
         }
+    }
+
+    /// `--full-crowns`: where a stem first parts under the crown, its limbs together hold most of
+    /// its section (the pipe model), the stem below keeps the generator's taper, and the wood
+    /// has one radius at every level and never thickens outward.
+    #[test]
+    fn full_crowns_limbs_under_the_crown_carry_their_share() {
+        let written: Vec<Written> = serde_json::from_reader(flate2::read::GzDecoder::new(DATA)).unwrap();
+        let (mut before, mut after, mut planes) = (Vec::new(), Vec::new(), Vec::new());
+        for w in written {
+            let mut tree = w.tree;
+            let old = tree.wood[0].clone();
+            let [height, _, lowest, _] = w.size.map(|x| x as f32);
+            let to = fork_share(tree.row, w.shape).map(|share| share * height / lowest * 4300.);
+            if let Some(to) = to {
+                lift_fork(&mut tree, 1370., to);
+            }
+            carry(&mut tree, 1370.);
+            let (k, limbs) = first_fork(&old);
+            for (a, b) in old.iter().zip(&tree.wood[0]) {
+                assert!(a[..2] == b[..2] && a[3] == b[3] && b[2] >= a[2] && b[4] >= a[4], "{}: {a:?} became {b:?}", tree.key);
+                assert!(a[2] < 4300 || a == b, "{}: wood of the crown changed", tree.key);
+                assert!(a[2] > 1370 || old[k][2] < 1370 || a == b, "{}: the foot changed", tree.key);
+                let bearer = (old[a[0].max(0) as usize][2], tree.wood[0][a[0].max(0) as usize][2]);
+                assert!((a[2] > bearer.0) == (b[2] > bearer.1) || (b[2] - bearer.1).abs() <= 1, "{}: wood turned over", tree.key);
+            }
+            if tree.key == "Platanus x hispanica" {
+                planes.push((old[k][2], tree.wood[0][k][2]));
+            }
+            if let Some(to) = to.filter(|_| old[k][2] > 1370 && old[k][2] < 4300) {
+                let got = f32::from(tree.wood[0][k][2]);
+                assert!((got - to).abs() < 1.5 || to < f32::from(old[k][2]) || to >= 4300., "{}: asked to fork at {to} mm, forks at {got}", tree.key);
+            }
+            for nodes in &tree.wood {
+                for n in nodes.iter().skip(1) {
+                    assert!(n[4] <= nodes[n[0] as usize][4], "{}: thickens outward", tree.key);
+                    let same = tree.wood[0].iter().find(|m| m[1..4] == n[1..4]).unwrap();
+                    assert!((same[4] - n[4]).abs() <= 1, "{}: two radii at one joint", tree.key);
+                }
+            }
+            if limbs.iter().all(|&i| old[i][2] < 4300) {
+                let held = |nodes: &[[i16; 5]]| limbs.iter().map(|&i| (nodes[i][4] as f32 / nodes[k][4] as f32).powi(2)).sum::<f32>();
+                before.push(held(&old));
+                after.push(held(&tree.wood[0]));
+            }
+        }
+        for v in [&mut before, &mut after] {
+            v.sort_by(f32::total_cmp);
+        }
+        let at = |v: &[f32], q: f32| v[((v.len() - 1) as f32 * q) as usize];
+        println!("planes' first fork, mm in the cook's frame, before and now: {planes:?}");
+        assert!(planes.len() == 4 && planes.iter().all(|&(a, b)| b > a && b < 4300));
+        println!("section the limbs hold of the stem at its first fork, p05 p50 p95: {:.2?} before, {:.2?} now, {} shapes", [0.05, 0.5, 0.95].map(|q| at(&before, q)), [0.05, 0.5, 0.95].map(|q| at(&after, q)), after.len());
+        assert!(after.len() > 250 && at(&after, 0.05) > 0.8, "{}", at(&after, 0.05));
     }
 
     /// Writes near meshes for a preview when EO_FORMS_DUMP names a folder.
