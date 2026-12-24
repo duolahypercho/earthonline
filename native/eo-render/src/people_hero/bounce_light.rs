@@ -110,8 +110,14 @@ fn cells() -> bool {
 
 struct Built {
     pipe: wgpu::ComputePipeline,
-    group: wgpu::BindGroup,
+    own: wgpu::BindGroupLayout,
+    group: Mutex<(Cells, wgpu::BindGroup)>,
 }
+
+/// The hit cache's buffers that a group binds. The traced passes are built anew when a setting
+/// or a shader changes, with a new cache: a group that kept the first one's buffers would light
+/// the near people from cells that nothing fills any more.
+type Cells = Option<(wgpu::Buffer, wgpu::Buffer)>;
 
 enum Count {
     /// Frames until the next count.
@@ -201,30 +207,34 @@ impl BounceLight {
         if people == 0 || !running() || (cells() && lookup.is_none()) {
             return;
         }
-        let built = self.built.get_or_init(|| {
-            let (pipe, own) = Self::pipeline(device, scene.0, cache_layout);
+        let cells: Cells = lookup.filter(|_| cells()).map(|(held, tags)| (held.clone(), tags.clone()));
+        let bound = |own: &wgpu::BindGroupLayout| {
             let mut entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: counts.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: self.buffer.as_entire_binding() },
             ];
-            if let Some((held, tags)) = lookup.filter(|_| cells()) {
+            if let Some((held, tags)) = &cells {
                 entries.push(wgpu::BindGroupEntry { binding: 31, resource: held.as_entire_binding() });
                 entries.push(wgpu::BindGroupEntry { binding: 32, resource: tags.as_entire_binding() });
             }
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("hero-bounce-light"),
-                layout: &own,
-                entries: &entries,
-            });
-            Built { pipe, group }
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hero-bounce-light"), layout: own, entries: &entries })
+        };
+        let built = self.built.get_or_init(|| {
+            let (pipe, own) = Self::pipeline(device, scene.0, cache_layout);
+            let group = Mutex::new((cells.clone(), bound(&own)));
+            Built { pipe, own, group }
         });
+        let mut group = built.group.lock().unwrap();
+        if group.0 != cells {
+            *group = (cells.clone(), bound(&built.own));
+        }
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hero-bounce-light"), timestamp_writes: None });
             pass.set_pipeline(&built.pipe);
             pass.set_bind_group(0, scene.1, &[]);
             pass.set_bind_group(1, cache, &[]);
-            pass.set_bind_group(2, &built.group, &[]);
+            pass.set_bind_group(2, &group.1, &[]);
             pass.dispatch_workgroups(people * HEIGHTS as u32, 1, 1); // a workgroup a height, a thread a ray
         }
         let mut count = self.count.lock().unwrap();
