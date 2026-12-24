@@ -77,8 +77,41 @@ fn the_citys_shaders_with_the_switch_validate() {
     set(Some(true));
     crate::look::with_shader_features(crate::look::ShaderFeatures::ALL, || {
         let src = crate::look::city_shader_source_class(crate::look::CITY_STREET);
-        assert_eq!(src.matches("cc0_walk_finish(&s, in.world, dpx, dpy)").count(), 2);
+        assert_eq!(src.matches("cc0_walk_finish(&s, in.world, dpx, dpy)").count(), 3);
+        // the second grid of the street pass goes through the slab window
+        assert_eq!(src.matches(SCAN).count(), 0, "the sidewalk scan is read whatever the bit");
+        assert_eq!(src.matches(SCAN_ONCE).count(), 1);
         crate::cache_visibility_test::validate(&src);
     });
     set(None);
+}
+
+#[test]
+fn a_streets_walk_draws_no_second_grid_with_the_switch() {
+    let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+    let pass = crate::wgsl!("../street_pbr.wgsl").to_string();
+    set(Some(false));
+    assert_eq!(street(&pass), pass, "off: the same text");
+    set(Some(true));
+    let on = street(&pass);
+    // the street pass's one read of the jointed scan goes through the slab window
+    let start = on.find("fn sp_street(").expect("the street pass");
+    let body = &on[start..start + on[start..].find("\n}\n").expect("its end")];
+    assert_eq!(body.matches("i32(CC0_L_SF_SIDEWALK)").count(), 1);
+    assert_eq!(body.matches(SCAN_ONCE).count(), 1);
+    assert!(!body.contains(SCAN));
+    // a street's footway without a coordinate draws no map-aligned squares; other pads keep them
+    let draw = source(crate::wgsl!("../draw.wgsl").to_string());
+    assert!(draw.contains(&format!("{BARE}if ({BARE_STREET}) {{ cc0_walk_finish(")));
+    assert_eq!(crate::scene::ObjectKind::Street as u32, 6);
+    set(None);
+}
+
+/// The window `SLAB` reads stays inside its slab of the scan: half the street's slab and the most
+/// of the nudge, against half the scan's slab less a joint's half width with its dark edges.
+#[test]
+fn the_slab_window_holds_no_joint_of_the_scan() {
+    let (pitch, nudge, scan_slab, joint_half) = (0.9144_f32, 0.08_f32, 4.8 / 4.0, 0.03);
+    assert!(pitch / 2.0 + nudge <= scan_slab / 2.0 - joint_half);
+    assert!(SLAB.contains("- 0.5) * 0.16;") && SLAB.contains("pitch > 1.0"));
 }
