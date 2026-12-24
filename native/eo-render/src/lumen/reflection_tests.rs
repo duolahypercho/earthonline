@@ -396,13 +396,10 @@ fn the_read_only_rays_build_and_are_absent_when_off() {
     let f = ShaderFeatures { rt_reflect: true, path_trace: false, pt_specular: false, house_cycles_pbr: true, interior_volumes: true, ..ShaderFeatures::ALL };
     look::with_shader_features(f, || {
         with_lumen_reflections(true, || {
-            crate::reflect_read_only::set_asked(false);
-            let off = crate::rt_reflect::shader_source();
+            let off = crate::reflect_read_only::with_asked(false, crate::rt_reflect::shader_source);
             // (the switch's lines stay comments)
             assert!(!off.contains("|| rr_read_only(") && !off.contains("\nfn rr_read_only(") && !off.contains("/* ro:wall */"));
-            crate::reflect_read_only::set_asked(true);
-            let on = crate::rt_reflect::shader_source();
-            crate::reflect_read_only::set_asked(false);
+            let on = crate::reflect_read_only::with_asked(true, crate::rt_reflect::shader_source);
             assert!(on.contains("\nfn rr_read_only(") && on.contains("|| rr_read_only(px, hc_r_lim"));
             validate(on, Some((true, crate::rt_gi::lumen_screen_trace_enabled())));
         })
