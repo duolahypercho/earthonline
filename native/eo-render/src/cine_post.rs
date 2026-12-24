@@ -286,14 +286,14 @@ impl CineUniform {
 
     /// (`--indoor-meter`) The camera's meter inside any interior (indoor_meter.rs), in place of the
     /// hour's, a garage's or a station's. Exact no-op at `share <= 0.0`.
-    pub fn apply_indoor_meter(&mut self, share: f32) {
-        use crate::indoor_meter::{COMP_EV, CUT_EV, LIFT_EV, WINDOW};
+    pub fn apply_indoor_meter(&mut self, share: f32, sun_alt_deg: f64) {
+        use crate::indoor_meter::{COMP_EV, CUT_EV, WINDOW, lift_ev};
         let w = share.clamp(0.0, 1.0);
         if w <= 0.0 {
             return;
         }
         let to = |v: &mut f32, indoors: f64| *v += (indoors as f32 - *v) * w;
-        to(&mut self.cam0[2], LIFT_EV);
+        to(&mut self.cam0[2], lift_ev(sun_alt_deg));
         to(&mut self.cam1[0], WINDOW[0]);
         to(&mut self.cam1[1], WINDOW[1]);
         to(&mut self.cam1[2], COMP_EV);
@@ -3441,7 +3441,7 @@ impl CineGpu {
             };
         }
         if let (true, Some(share)) = (camera, meter) {
-            u.apply_indoor_meter(share);
+            u.apply_indoor_meter(share, sun_alt_deg);
         }
         if camera && eo_look::light_truth::light_truth().true_dark {
             true_dark_camera(&mut u);
@@ -4506,20 +4506,21 @@ mod tests {
 
     #[test]
     fn one_meter_reads_every_interior_at_any_hour() {
-        use crate::indoor_meter::{COMP_EV, CUT_EV, LIFT_EV, WINDOW};
+        use crate::indoor_meter::{COMP_EV, CUT_EV, WINDOW};
         let bits = CAM_BIT_TONE | CAM_BIT_PRINT | CAM_BIT_METER | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL;
-        for sun in [52.0, -20.0] {
+        // by night it opens no further than the street's: a room with its lamps off stays dark
+        for (sun, lift) in [(52.0, CAM_GARAGE_INDOOR_LIFT_EV), (-20.0, camera_params(-20.0).max_lift_ev)] {
             let street = CineUniform::with_camera_v2(sun, bits, true, None, false);
             let mut out = street;
-            out.apply_indoor_meter(0.0);
+            out.apply_indoor_meter(0.0, sun);
             assert_eq!(bytemuck::bytes_of(&out), bytemuck::bytes_of(&street), "the street's camera is untouched");
             let (mut garage, mut station) = (street, street);
             garage.apply_garage_indoor(1.0, sun);
             station.apply_station_indoor(1.0);
             for (place, mut eye) in [("room", street), ("garage", garage), ("station", station)] {
-                eye.apply_indoor_meter(1.0);
+                eye.apply_indoor_meter(1.0, sun);
                 let got = [eye.cam1[0], eye.cam1[1], eye.cam1[2], eye.cam1[3], eye.cam0[2], eye.cam8[2], eye.cam8[3]];
-                let want = [WINDOW[0], WINDOW[1], COMP_EV, CUT_EV, LIFT_EV, 0.0, 0.0];
+                let want = [WINDOW[0], WINDOW[1], COMP_EV, CUT_EV, lift, 0.0, 0.0];
                 assert!(got.iter().zip(want).all(|(a, b)| (f64::from(*a) - b).abs() < 1e-5), "{place}, sun {sun}: {got:?}");
             }
         }

@@ -14,8 +14,12 @@ pub const SWITCHES: [&str; 2] = ["--indoor-meter", "--no-indoor-meter"];
 pub const WINDOW: [f64; 2] = crate::cine_post::CAM_GARAGE_INDOOR_WINDOW;
 /// EV against middle grey: none, the average is put there (ISO 2720).
 pub const COMP_EV: f64 = 0.0;
-/// How far the meter may open over the hour's outdoor exposure, EV: a covered deck's by day.
-pub const LIFT_EV: f64 = crate::cine_post::CAM_GARAGE_INDOOR_LIFT_EV;
+/// How far the meter may open over the hour's outdoor exposure, EV: a covered deck's by day, the
+/// street's own at night, so a room with its lamps off stays dark.
+pub fn lift_ev(sun_alt_deg: f64) -> f64 {
+    let night = crate::cine_post::camera_params(-90.0).max_lift_ev;
+    night + (crate::cine_post::CAM_GARAGE_INDOOR_LIFT_EV - night) * crate::cine_post::day_share(sun_alt_deg)
+}
 /// How far it may stop down under the night street's: log2 of the 300 lx EN 12464-1 asks for at a
 /// counter over the 9 lx mean of a pedestrian-busy local street (IES RP-8).
 pub const CUT_EV: f64 = 5.06;
