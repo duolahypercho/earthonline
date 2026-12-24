@@ -2322,7 +2322,7 @@ pub fn tile_cache_key(inputs_key: &str) -> String {
     if crate::front_yard::frontage_paths() {
         tag.push_str(":frontage-paths-v3"); // (`--frontage-paths`) 4K entry paths, vestibules & between-building passages
         if crate::front_yard::plain_paths() {
-            tag.push_str(":plain-front-paths-v2"); // (`--plain-front-paths`) the houses' paths and driveways in poured concrete
+            tag.push_str(":plain-front-paths-v3"); // (`--plain-front-paths`) the houses' paths and driveways in poured concrete
         }
     }
     if crate::front_fit::on() {

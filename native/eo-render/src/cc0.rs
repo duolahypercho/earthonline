@@ -830,6 +830,9 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         // wear, not a flat roof's seams), its grime a little heavier than a roof's (tyres, oil, dust)
         "deck-concrete" if garage_floor() => cu("dirty_concrete", None, MODE_PAINTED, DRIVE_NONE, 0.9, 0.0, 0.40, 0.44),
         "deck-concrete" => cu("concrete_floor_worn_001", None, MODE_NATURAL, DRIVE_NONE, 0.9, 0.0, 0.38, 0.9),
+        // (`--plain-front-paths`) a house's path and driveway: the sidewalk's own scan, in its own colours
+        // (MODE_NATURAL; by the mode cc0.wgsl tells it from a garage's floor)
+        crate::front_yard::POURED => cu("dirty_concrete", None, MODE_NATURAL, DRIVE_NONE, 0.9, 0.0, 0.35, 0.80),
         // (`--garage-ceiling`) a garage's painted soffit and beams: cast-in-place concrete off its
         // plywood forms, painted, the cast concrete scan's luminance under the paint
         "painted-concrete" => cu("concrete_wall_008", None, MODE_PAINTED, DRIVE_NONE, 1.0, 0.004, 0.5, 0.9),
