@@ -348,6 +348,14 @@ pub fn reuse_kept() -> (usize, usize) {
     (0, 0)
 }
 
+/// Labels of the pipelines built for size since the start: Apple's compiler refuses them as they are.
+pub fn built_for_size() -> Vec<String> {
+    #[cfg(target_vendor = "apple")]
+    return wgpu_hal::metal::built_for_size();
+    #[cfg(not(target_vendor = "apple"))]
+    Vec::new()
+}
+
 /// Shader modules kept with [`set_reuse`] on (the lab's sets make about 150).
 pub const REUSE_MODULES: usize = 384;
 

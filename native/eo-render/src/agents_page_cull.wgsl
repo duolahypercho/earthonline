@@ -1,0 +1,113 @@
+// (`--posed-page-cull`) Each virtual sun page's own list of the people casting
+// into cascade 0. A person is left out only when the ball that holds every
+// vertex of every frame of their clips (agents_page_cull.rs) misses the page.
+// Every other agent, and a person in a cabin, on a saddle or mounting one, or
+// with a live palette, is drawn into every page as before.
+
+struct PaParams {
+    // page slots drawn (bits), meshes per list, words of the cull's lists, pad
+    pages: u32,
+    meshes: u32,
+    words: u32,
+    pad: u32,
+}
+struct PaAgent {
+    pos: vec3<f32>,
+    model: u32,
+    rot: vec4<f32>,
+    color: u32,
+    flags: u32,
+    anim: f32,
+    steer: f32,
+    speed: f32,
+    scale: f32,
+    clip_phase: f32,
+    clip: u32,
+}
+struct PaView {
+    vp: mat4x4<f32>,
+    pad: array<vec4<f32>, 12>,
+}
+
+@group(0) @binding(0) var<uniform> pa: PaParams;
+@group(0) @binding(1) var<storage, read> pa_agents: array<PaAgent>;
+// per model: the ball's height in the model's frame, its radius (0: not bounded)
+@group(0) @binding(2) var<storage, read> pa_balls: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read> pa_cmds: array<u32>;
+// the cull's lists, and past them each page's
+@group(0) @binding(4) var<storage, read_write> pa_visible: array<u32>;
+@group(0) @binding(5) var<uniform> pa_views: array<PaView, 11>;
+@group(0) @binding(6) var<storage, read_write> pa_out_cmds: array<u32>;
+// per page the instances kept and left out (the status row)
+@group(0) @binding(7) var<storage, read_write> pa_counts: array<atomic<u32>, 16>;
+
+// Whether a ball meets the page. `row_x` and `row_y` are the page matrix's first
+// two rows.
+fn pa_meets(center: vec3<f32>, radius: f32, row_x: vec4<f32>, row_y: vec4<f32>) -> bool {
+    let p = vec2<f32>(dot(row_x.xyz, center) + row_x.w, dot(row_y.xyz, center) + row_y.w);
+    let r = radius * vec2<f32>(length(row_x.xyz), length(row_y.xyz));
+    // (false for a non-finite value too: it is kept)
+    return !(abs(p.x) > 1.001 + r.x) && !(abs(p.y) > 1.001 + r.y);
+}
+
+// The ball of a person in the world: centre and radius. A radius of 0: not
+// bounded. A clip past the four plain ones poses by more than the baked frames.
+fn pa_ball(a: PaAgent, ball: vec2<f32>) -> vec4<f32> {
+    if (!(ball.y > 0.0) || a.clip >= 4u) {
+        return vec4<f32>(0.0);
+    }
+    let v = vec3<f32>(0.0, ball.x * a.scale, 0.0);
+    let t = 2.0 * cross(a.rot.xyz, v);
+    let center = a.pos + v + a.rot.w * t + cross(a.rot.xyz, t);
+    // 2 % and 5 cm of slack for rounding
+    return vec4<f32>(center, ball.y * abs(a.scale) * 1.02 + 0.05);
+}
+
+// One page's command of one mesh per thread. A list's order is kept.
+@compute @workgroup_size(64)
+fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
+    let m = pa.meshes;
+    let n = id.x;
+    if (n >= m * 8u) {
+        return;
+    }
+    let page = n / m;
+    if ((pa.pages & (1u << page)) == 0u) {
+        return;
+    }
+    // cascade 0's commands are list 2
+    let row = (2u * m + n % m) * 5u;
+    let instances = pa_cmds[row + 1u];
+    if (instances == 0u) {
+        return;
+    }
+    let first = pa_cmds[row + 4u];
+    let base = (page + 1u) * pa.words + first;
+    let vp = pa_views[3u + page].vp;
+    let row_x = vec4<f32>(vp[0].x, vp[1].x, vp[2].x, vp[3].x);
+    let row_y = vec4<f32>(vp[0].y, vp[1].y, vp[2].y, vp[3].y);
+    var out = 0u;
+    for (var j = 0u; j < instances; j++) {
+        let entry = pa_visible[first + j];
+        let a = pa_agents[entry & 0x0fffffffu];
+        var keep = true;
+        if (a.model < arrayLength(&pa_balls)) {
+            let ball = pa_ball(a, pa_balls[a.model]);
+            if (ball.w > 0.0) {
+                keep = pa_meets(ball.xyz, ball.w, row_x, row_y);
+            }
+        }
+        if (keep) {
+            pa_visible[base + out] = entry;
+            out++;
+        }
+    }
+    atomicAdd(&pa_counts[page * 2u], out);
+    atomicAdd(&pa_counts[page * 2u + 1u], instances - out);
+    let to = n * 5u;
+    pa_out_cmds[to] = pa_cmds[row];
+    pa_out_cmds[to + 1u] = out;
+    pa_out_cmds[to + 2u] = pa_cmds[row + 2u];
+    pa_out_cmds[to + 3u] = pa_cmds[row + 3u];
+    pa_out_cmds[to + 4u] = base;
+}

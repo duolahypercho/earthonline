@@ -24,6 +24,7 @@
 //!   `output`    the 32-byte instance record
 
 pub mod bikes;
+pub mod cafe; // (`--npc-life`) a walk-in cafe's record, its barista and its guests
 pub mod consts;
 pub mod contract;
 pub mod corridor;

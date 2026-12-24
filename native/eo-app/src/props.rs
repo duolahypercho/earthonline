@@ -1337,6 +1337,8 @@ pub struct PropsRuntime {
     wire_alloc: eo_render::kit::RangeAlloc,
     light_alloc: eo_render::kit::RangeAlloc,
     light_count_written: Option<u32>,
+    /// (`--lamp-kinds`) the light ranges, by their first slot, that hold a tunnel bore's lamp.
+    bore_lights: std::collections::BTreeSet<u32>,
     /// (`--leaf-fall`) the trees last listed to the falling leaves (`fall_trees`).
     fall_written: Vec<eo_render::props::FallTree>,
     world: Option<Arc<PropsWorld>>,
@@ -1571,6 +1573,7 @@ impl PropsRuntime {
             wire_alloc: eo_render::kit::RangeAlloc::new(WIRE_CAPACITY),
             light_alloc: eo_render::kit::RangeAlloc::new(LIGHT_CAPACITY),
             light_count_written: None,
+            bore_lights: Default::default(),
             fall_written: vec![],
             world: None,
             source: None,
@@ -2674,6 +2677,7 @@ impl PropsRuntime {
                         }
                         renderer.write(&ctx.queue, Target::PropLights, light_at as u64 * 64, bytemuck::cast_slice(&self.empty_lights[..light_n as usize]));
                         self.light_alloc.free(light_at, light_n);
+                        self.bore_lights.remove(&light_at);
                     }
                     if renderer.look.sky.source_lighting() {
                         renderer.look.sky.set_district_lights(&ctx.queue, k, None);
@@ -2790,6 +2794,10 @@ impl PropsRuntime {
                 queue_prop_instances(&pack.instances, at, rt_fig.as_deref(), &mut writes, &mut finish);
                 if wn > 0 {
                     writes.push(Write { target: Target::PropWires, offset: wat as u64 * 32, data: Data::Bytes(bytemuck::cast_slice(&pack.wires).to_vec()) });
+                }
+                // (marked as the writes are queued, so never later than the GPU has them)
+                if pack.lights.iter().any(|l| l.pad[0] == eo_render::structures::TUNNEL_LAMP_FLAG && l.intensity > 0.0) {
+                    self.bore_lights.insert(lat);
                 }
                 if pack.ring == 0 && renderer.look.sky.source_lighting() {
                     // Even a tile with no fixtures replaces the road fallback.
@@ -2909,6 +2917,7 @@ impl PropsRuntime {
             self.tiles_dirty = false;
         }
         canopy_feed::pump(ctx, &renderer.look, eye); // (`--canopy-light`) the crowns' map round the eye
+        renderer.look.sky.set_tunnel_prop_lamps(!self.bore_lights.is_empty());
         if self.light_count_written != Some(lend) {
             gpu.set_light_count(&ctx.queue, lend);
             self.light_count_written = Some(lend);

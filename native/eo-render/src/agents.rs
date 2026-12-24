@@ -64,6 +64,8 @@ pub const DRAW_MODULE_LABEL_FAST_MATH: &str = "agents_draw.wgsl";
 mod caliper;
 mod rotor;
 mod people_ranges;
+#[path = "agents_page_cull.rs"]
+pub(crate) mod page_cull; // (`--posed-page-cull`) the sun pages' own people lists
 pub mod depth_first; // (`--agents-depth-first`)
 pub(crate) mod people_receiver;
 pub use people_receiver::SWITCHES as PEOPLE_RECEIVER_SWITCHES;
@@ -444,8 +446,46 @@ pub(crate) fn opaque_receiver_source(cars: &str, input: &str, shade: &str) -> St
         src.push_str("\nvar<private> ag_trace_diffuse: bool;\n");
         src = car_lamps_first(&src, f.garage_lights).unwrap_or(src);
     }
+    receiver_keeps_the_scale(src)
+}
+
+/// (`--car-glass-master`, `--car-day-glass`) A cabin's light is scaled to what its windows let in
+/// after `look_light` wrote down what the traced passes take out of a surface's colour and what
+/// they put in (rt_composite.rs `HOOK`). Both are scaled as the colour was: taken out whole, the
+/// sky left a cabin with less than no blue, or no red. Unchanged without the switches' lines.
+fn receiver_keeps_the_scale(mut src: String) -> String {
+    let sun = if src.contains("var<private> ag_dg_sun: f32") { "ag_dg_sun" } else { "0.0" };
+    let cabin = "select(vec3<f32>(1.0), AG_CF_CABIN, car.fx.y > 0.0)";
+    let calls = [
+        (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n    }}\n")),
+        (SEAT_RECEIVER_KEEP_AT, "    if (in_cabin) {\n        ag_receiver_scale(vec3<f32>(seat.x), vec3<f32>(seat.x + seat.y));\n    }\n".to_owned()),
+    ];
+    let mut scaled = false;
+    for (at, call) in calls {
+        if src.contains(at) {
+            assert_eq!(src.matches(at).count(), 1, "expected one place to scale a cabin's receiver");
+            src = src.replacen(at, &call, 1);
+            scaled = true;
+        }
+    }
+    if scaled {
+        src.push_str(RECEIVER_SCALE);
+    }
     src
 }
+
+const CAR_RECEIVER_KEEP_AT: &str = "    // CAR_RECEIVER_KEEP\n";
+const SEAT_RECEIVER_KEEP_AT: &str = "    // SEAT_RECEIVER_KEEP\n";
+/// What a surface keeps of its light, and of the sun's own.
+const RECEIVER_SCALE: &str = r#"
+fn ag_receiver_scale(kept: vec3<f32>, sun: vec3<f32>) {
+    rtg_a = vec4<f32>(rtg_a.rgb * kept, rtg_a.a);
+    rtg_b = vec4<f32>(rtg_b.rgb * kept, rtg_b.a);
+    rtg_c = vec4<f32>(rtg_c.rgb * kept, rtg_c.a);
+    rtg_d = vec4<f32>(rtg_d.rgb * kept, rtg_d.a);
+    rtg_k = vec4<f32>(rtg_k.rgb * sun, rtg_k.a);
+}
+"#;
 
 /// (`--car-rt`) Where `car_rt_source` splices the traced reflections into the
 /// cars' module: before the one `look_light` (agents_draw.wgsl `ag_shade`), the
@@ -1921,6 +1961,7 @@ pub struct AgentsGpu {
     #[cfg(test)]
     pub(crate) test_visible: wgpu::Buffer,
     cull_bg: wgpu::BindGroup,
+    page_cull: Option<page_cull::PeopleCull>,
     cull: [wgpu::ComputePipeline; 5],
     /// the camera view's cull after the pyramid (assign, offsets, scatter)
     /// with its own parameters (`params_c`: the camera view only).
@@ -2917,7 +2958,7 @@ impl AgentsGpu {
         let frame = empty("agent-frame", std::mem::size_of::<AgFrame>() as u64, U::UNIFORM | U::COPY_DST);
         let probe = rt_skin_src.as_ref().is_some_and(|s| s.player.is_some()) && crate::rt_match::player::witness();
         let records = empty("agent-records", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
-        let visible = empty("agent-visible", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
+        let visible = empty("agent-visible", page_cull::visible_words(n * VIEWS) * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
         let player_probe = probe.then(|| crate::rt_match::player::Probe::new(d, &records, &visible, lib));
         let counts = empty("agent-counts", m * VIEWS * 2 * 4, U::STORAGE | U::COPY_DST);
         let hist = empty("agent-hist", (3 * BINS + 12) * 4, U::STORAGE | U::COPY_DST);
@@ -3811,7 +3852,13 @@ impl AgentsGpu {
             + dents.as_ref().map_or(0, |g| g.bytes().0 + g.bytes().1);
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: agents.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
+        // (`--posed-page-cull`) the pages' own lists of the people
+        let page_cull = crate::props_page_cull::asked().then(|| {
+            let skins = page_cull::Skins { models: &lib.models, meshes: &lib.meshes, indices: &lib.indices, vertices: &lib.vertices, bones: &lib.bones, clip_base: lib.meta.clip_base, clip_frames: lib.meta.clip_frames };
+            page_cull::PeopleCull::new(d, &skins, &agents, &cmds, &visible, look.shadow_view_buffer(), mesh_count, (n * VIEWS) as u32)
+        });
         Ok(Self {
+            page_cull,
             enabled: AtomicBool::new(true),
             active: AtomicBool::new(false),
             player_probe,
@@ -4905,6 +4952,28 @@ impl AgentsGpu {
     }
 
     pub(crate) fn draw_shadow_view(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu) {
+        self.draw_shadow_list(pass, c, view, look, None);
+    }
+
+    /// (`--posed-page-cull`) As `draw_shadow_view` of cascade 0, from page
+    /// `slot`'s own lists when `encode_page_cull` made them.
+    pub(crate) fn draw_page_shadow(&self, pass: &mut wgpu::RenderPass<'_>, slot: Option<usize>, view: usize, look: &LookGpu) {
+        self.draw_shadow_list(pass, 0, view, look, slot);
+    }
+
+    /// Before the sun pages are drawn, after this frame's cascade cull. False:
+    /// not asked for, off, or no agents.
+    pub(crate) fn encode_page_cull(&self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, pages: u32) -> bool {
+        let Some(cull) = self.page_cull.as_ref().filter(|_| crate::props_page_cull::on() && self.active.load(Ordering::Relaxed)) else { return false };
+        cull.encode(queue, enc, pages);
+        true
+    }
+
+    pub(crate) fn page_cull_counts(&self) -> Option<Vec<serde_json::Value>> {
+        self.page_cull.as_ref().map(page_cull::PeopleCull::pages)
+    }
+
+    fn draw_shadow_list(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu, page: Option<usize>) {
         if !self.active.load(Ordering::Relaxed) { return; }
         let m = self.mesh_count as u64;
         let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows || look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow };
@@ -4913,7 +4982,10 @@ impl AgentsGpu {
         pass.set_bind_group(2, &self.data_bg, &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count);
+        match (page, &self.page_cull) {
+            (Some(slot), Some(cull)) => cull.issue(pass, slot),
+            _ => pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count),
+        }
         // (`--npc-hero`) the heroes cast into the first cascade themselves (the crowd left them out of it).
         if let Some(h) = self.hero.as_ref().filter(|_| c == 0) {
             h.draw_shadow(pass, &self.view_bg, look.options.z_stabilize, view);

@@ -245,6 +245,7 @@ struct BuildingDraw {
     indices: wgpu::Buffer,
     objects: wgpu::Buffer,
     facade: crate::facade::FacadeGpu,
+    owners: std::sync::Arc<[crate::glass_settings::Owner]>,
     bindings: std::sync::Mutex<[wgpu::BindGroup; 2]>,
 }
 
@@ -272,6 +273,13 @@ impl Draw {
 
     pub(super) fn blades(&self) -> Option<&crate::lawn_blades::regional::Blades> {
         self.surface.as_ref()?.blades()
+    }
+
+    /// (`--real-windows`) The glass a live setting gave some of the region's buildings.
+    pub(super) fn update_glass(&self, queue: &wgpu::Queue) {
+        if let Some(draw) = &self.buildings {
+            draw.facade.update_glass(queue, Some(&draw.owners));
+        }
     }
 
     pub(super) fn refresh_bindings(&self, renderer: &Renderer, device: &wgpu::Device) {
@@ -542,6 +550,7 @@ impl Renderer {
                 ),
                 objects,
                 facade,
+                owners: kit.owners.iter().cloned().collect(),
                 bindings,
             }
         });

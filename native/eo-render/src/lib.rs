@@ -39,6 +39,7 @@ pub mod camera;
 pub mod interior_meter;
 pub mod interior_volumes;
 pub mod clouds; // the cloud noise, blue noise and cloud-shadow map
+pub mod cache_log; // how often what is kept over frames is thrown away
 mod city_draws;
 mod city_probe;
 pub use city_probe::ShotCoverage;
@@ -64,6 +65,9 @@ pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
+pub mod lamp_kinds; // (`--lamp-kinds`)
+pub mod sealed_rooms; // (`--sealed-rooms`)
+pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
 pub mod receivers_first; // (`--receivers-first`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
@@ -93,6 +97,7 @@ pub mod park_pbr4k;
 pub mod park_tree_mesh;
 pub mod hlod_trees; // hlod
 pub mod kit;
+pub mod shopfront_door; // (`--enterable-houses`) a shop's street door
 pub mod enterable; // (`--enterable-houses`) a kit house's door and walk-in shell
 pub mod enterable_plans; // (`--house-plans`) a walk-in house's rooms from a floor-plan template
 pub mod landmarks; // landmarks
@@ -169,12 +174,14 @@ pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yar
 pub mod probe; // facade
 pub mod probe_grid; // the reflection probes on the streets round the camera (lighting)
 pub mod front_daylight; // the playable house's measured garden daylight (`--house-front-daylight`)
+pub mod fittings; // (`--front-fittings`) library items in the box parts' place in the near kit packs
 pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: driveways, entry paths, beds, lawns
 pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
 pub mod low_frontage; // (`--low-frontage-floor`) a building on two streets at different levels stands on the lower one it opens onto
 pub mod wall_settings; // `wall/weather` set in the running game, by building, place or world
 pub mod window_optics; // the playable house's traced window optics (`--house-window-optics`)
 pub mod glass_types;
+pub mod glass_settings; // `window/glass` set in the running game, by building, place or world
 pub mod rooms;
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
@@ -250,6 +257,7 @@ pub mod surf; // the surf strip along the beaches
 pub mod farshore; // the far terrain
 pub mod planet;
 pub mod perf_log; // structured, tagged performance debugging logs (`--perf-log` / `EO_PERF_LOG`)
+pub mod slow_spots; // where the game is slow (`--slow-spots`)
 pub mod pipeline_threads; // start-up: the renderer's pipelines built on worker threads (`--no-pipeline-threads`)
 
 use anyhow::{Context, Result, anyhow};
@@ -3044,6 +3052,8 @@ impl Renderer {
         // is off. Never lend that screen image, but retain GI between
         // valid draws. Region loss also takes the explicit path above.
         if rt_eligible && !lamps_changed && !self.look.sky.options().any_post() { return; }
+        let cause = if !rt_eligible { "region lost" } else if lamps_changed { "lamp switch" } else { "camera cut" };
+        cache_log::note("lumen_cut", cause, 1);
         if let Some(gi) = &self.rt_gi { gi.invalidate_lumen_history(); }
         if let Some(r) = &self.rt_reflect { r.invalidate_lumen_history(); }
         // A camera-only shot boundary retains world-space cards.
@@ -3598,6 +3608,16 @@ impl Renderer {
         self.invalidate_shadow_sources();
         queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
         if let Some(scene) = &self.rt_scene {
+            scene.vertices_written(vertex_at, vertices);
+        }
+    }
+
+    /// Rewrite vertices that moved, from `vertex_at`: `write`, and with
+    /// `--refit-moved-ray-vertices` the ray structures that hold them are
+    /// refitted (rt_scene/moved.rs). Off, it is `write` alone.
+    pub fn write_moved(&self, queue: &wgpu::Queue, vertex_at: u32, vertices: &[Vertex]) {
+        self.write(queue, upload::Target::Vertex, u64::from(vertex_at) * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
+        if rt_scene::moved::on() && let Some(scene) = &self.rt_scene {
             scene.vertices_written(vertex_at, vertices);
         }
     }
@@ -4366,6 +4386,9 @@ impl Renderer {
         if let Some(planet) = &self.planet {
             planet.update_clusters(queue, planes, cam.eye.to_array());
             planet.update_plants(self, queue, &cameras); // (`--planet-trees`)
+            planet.update_glass(queue);
+        } else {
+            self.facade.update_glass(queue, None);
         }
         if let Some(m) = &self.model_lods && m.frame(queue, self.look.out_size().1) {
             self.invalidate_shadow_sources();
@@ -5226,6 +5249,7 @@ impl Renderer {
             self.invalidate_lumen_region();
         }
         // (`EO_LIVE_GAME=1`) the installed real-frame reload, read once for the whole frame.
+        cache_log::frame();
         let live_game = self.live_game.as_ref().and_then(live_game::LiveGame::current);
         let live_city = live_game.as_ref().and_then(|g| g.city.as_ref());
         let opaque_city: &wgpu::RenderPipeline = match (&rt, &self.opaque_rt_pipeline, &self.class_rt_pipelines) {
@@ -5323,6 +5347,8 @@ impl Renderer {
         if let Some(a) = self.agents.get() { a.begin_people_view(); }
         let counting = self.vt_counting.as_ref().filter(|_| lab::toggle_u32("vt_visible", 1) == 0);
         // (`--drop-replaced-light`) whether this frame's near triangles may leave the replaced light out
+        // (`--lamp-kinds`) the city's bins and the plain glass take their second shaders
+        let tube_lamps = lamp_kinds::wanted() && self.look.sky.tube_lamps();
         if let Some(b) = &self.city_bins { b.set_near(&self.queue, self.old_light_near(rt.is_some())); }
         // (`--city-bins`) the city by faces and materials; anything unusual keeps the lists' own shaders.
         let bins = self.city_bins.as_ref().zip(city_bounds.as_ref()).filter(|_| {
@@ -5330,7 +5356,7 @@ impl Renderer {
                 && self.city_probe.is_none() && drs_active_size.is_none() && scaled_depth.is_none() && !self.debug_ids
                 && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
                 && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
-        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size)?)));
+        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps)?)));
         // (`--drop-replaced-light`) and then the composite says what it kept
         if let Some((_, c, _)) = &rt { c.set_kept(bins.as_ref().filter(|(_, _, f)| f.near).map(|_| render_size)); }
         // (`--city-clusters`) the kit's walls by cluster in the faces pass
@@ -5351,7 +5377,9 @@ impl Renderer {
         }).and_then(|g| {
             let planes = (*self.last_frustum.lock().unwrap())?;
             let eye = *self.last_eye.lock().unwrap();
-            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye)?))
+            // (`--sealed-rooms`) the volumes the frame's shaders read, none on the planet's frames
+            let rooms = if sealed_rooms::wanted() && self.planet.is_none() { self.look.sealing_rooms() } else { Default::default() };
+            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye, tube_lamps, rooms)?))
         });
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.

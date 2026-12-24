@@ -1,0 +1,106 @@
+{
+ "version": "items-pot_enamel-v1",
+ "title": "pot_enamel_01",
+ "author": "Kuutti Siitonen",
+ "page": "https://polyhaven.com/a/pot_enamel_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0, 0.0001, 0.0] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "pot_enamel_01: albedo eased into 0.03-0.85 linear luminance (52.08% of used texels were below, 0.00% above)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "side",
+ "bulb": null,
+ "assets": {
+  "pot_enamel": {
+   "path": "external/household-items/pot_enamel/pot_enamel.glb",
+   "sha256": "021bc56b20026ff877eb93d4dbe6408b1eb1723b9eae32238772fffde8f56f8e",
+   "bytes": 4707196,
+   "triangles": 11416,
+   "dimensionsM": [
+    0.2629,
+    0.1783,
+    0.1805
+   ],
+   "sourceSha256": "021bc56b20026ff877eb93d4dbe6408b1eb1723b9eae32238772fffde8f56f8e",
+   "sourceBytes": 4707196
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "pot_enamel_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/pot_enamel_01/pot_enamel_01.bin",
+   "sha256": "134771c9f71269f791ad9e52910f25542e94b5e83adff1c9acc620c93d486d13",
+   "bytes": 270448
+  },
+  {
+   "file": "pot_enamel_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/pot_enamel_01/pot_enamel_01_2k.gltf",
+   "sha256": "8a3be956ce81841cc5bcb54f37087a3745fefa8ef7a63964611938f812426907",
+   "bytes": 4018
+  },
+  {
+   "file": "textures/pot_enamel_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_arm_2k.jpg",
+   "sha256": "6621c0caba158b53ba9b16518b3a8095461b85c1861348d44556ef6f0a191866",
+   "bytes": 1776502
+  },
+  {
+   "file": "textures/pot_enamel_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_diff_2k.jpg",
+   "sha256": "c269317af0bb2ca32a3ff0a53bbf85806063d68883f4c9c4202f816d9343ea79",
+   "bytes": 1950047
+  },
+  {
+   "file": "textures/pot_enamel_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_nor_gl_2k.jpg",
+   "sha256": "2210d30c882ab6f76d5013c91c47e437b8b17468104791a3fb06f9aa2c371e9c",
+   "bytes": 1902299
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Kuutti Siitonen",
+  "link": "https://polyhaven.com/a/pot_enamel_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "pot_enamel_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/pot_enamel_01/pot_enamel_01.bin",
+    "sha256": "134771c9f71269f791ad9e52910f25542e94b5e83adff1c9acc620c93d486d13",
+    "bytes": 270448
+   },
+   {
+    "file": "pot_enamel_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/pot_enamel_01/pot_enamel_01_2k.gltf",
+    "sha256": "8a3be956ce81841cc5bcb54f37087a3745fefa8ef7a63964611938f812426907",
+    "bytes": 4018
+   },
+   {
+    "file": "textures/pot_enamel_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_arm_2k.jpg",
+    "sha256": "6621c0caba158b53ba9b16518b3a8095461b85c1861348d44556ef6f0a191866",
+    "bytes": 1776502
+   },
+   {
+    "file": "textures/pot_enamel_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_diff_2k.jpg",
+    "sha256": "c269317af0bb2ca32a3ff0a53bbf85806063d68883f4c9c4202f816d9343ea79",
+    "bytes": 1950047
+   },
+   {
+    "file": "textures/pot_enamel_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_nor_gl_2k.jpg",
+    "sha256": "2210d30c882ab6f76d5013c91c47e437b8b17468104791a3fb06f9aa2c371e9c",
+    "bytes": 1902299
+   }
+  ]
+ }
+}

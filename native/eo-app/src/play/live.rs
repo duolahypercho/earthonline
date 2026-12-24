@@ -555,6 +555,7 @@ impl Session {
                 "rebuild":"Rust, new pipeline layouts and modules outside hot_reload.shaders require a build or reload."});
                 // (apart: one more entry is past the macro's recursion limit)
                 features["planting.<id>"] = editor::planting_features();
+                features["slow_spots"] = json!("false off; true or a number of ms (0.1-1000, true is 10): write a record where 30 frames in a row take longer (slow_spots.py)");
                 features
             }
             Command::Reload {

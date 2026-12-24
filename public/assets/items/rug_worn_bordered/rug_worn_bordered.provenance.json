@@ -1,0 +1,140 @@
+{
+ "version": "items-rug_worn_bordered-v1",
+ "title": "worn bordered rug",
+ "author": "made by script; carpet scan from Poly Haven",
+ "page": "https://polyhaven.com/a/dirty_carpet",
+ "licence": "CC0-1.0",
+ "aiGenerated": false,
+ "front": "+Z",
+ "changes": [
+  "2.40 x 1.70 m, one corner lifted",
+  "woven border and lozenges by script",
+  "scanned CC0 carpet pile, trodden path, fading, stains, crumbs"
+ ],
+ "pivotAnchor": "floor centre; long side along X",
+ "assets": {
+  "rug_worn_bordered": {
+   "path": "external/household-items/rug_worn_bordered/rug_worn_bordered.glb",
+   "sha256": "53619afa0700c69946451d626d4b4da53f1af6856b400fe12edaf72c16c4a7f3",
+   "bytes": 8162116,
+   "triangles": 13712,
+   "dimensionsM": [
+    2.412,
+    0.0198,
+    1.714
+   ],
+   "sourceSha256": "a335a76818770b32379c08cd12172a06764014ab72d71a42825533b301ac6dd3",
+   "sourceBytes": 23176960
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "dirty_carpet_diff_4k.jpg",
+   "author": "Rohit Seervi",
+   "page": "https://polyhaven.com/a/dirty_carpet",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/dirty_carpet/dirty_carpet_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "88ab81df252f96ee9371a1a9144be9b05cbc6bc09e27caf65dd54b27efccf978",
+   "bytes": 13196738
+  },
+  {
+   "file": "dirty_carpet_nor_gl_4k.jpg",
+   "author": "Rohit Seervi",
+   "page": "https://polyhaven.com/a/dirty_carpet",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/dirty_carpet/dirty_carpet_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "13109b7167a33a411b208858c34ef77c3092ddd4bbae53c99de76b0c71007a51",
+   "bytes": 16986254
+  },
+  {
+   "file": "dirty_carpet_rough_4k.jpg",
+   "author": "Rohit Seervi",
+   "page": "https://polyhaven.com/a/dirty_carpet",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/dirty_carpet/dirty_carpet_rough_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "55997b41cb7aefab70674a6e945e25e7fec5cba89d8b0cf334759aa4b66181b0",
+   "bytes": 6355231
+  },
+  {
+   "file": "dirty_carpet_ao_4k.jpg",
+   "author": "Rohit Seervi",
+   "page": "https://polyhaven.com/a/dirty_carpet",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/dirty_carpet/dirty_carpet_ao_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "91312b5c240eb51629c18fccbffdd210a0b4f6701d7c27d4ceb48e912ceaae32",
+   "bytes": 17612451
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "flat.py": "a38dd601f1f389ebba8e257c78859ed20269b8c38efb65b86f79662be15f30c5",
+   "cloth.py": "fb84dfb71eb5a6b0241f17f6ef1c79bd105b4a2f3e96fae1186c973e250a707d",
+   "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
+   "export.py": "e8626d1163ce7e3d895a0bd8c567121f52561bbef647512433172f5e2b25c431",
+   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
+   "items_cfg.py": "53b15c1c3619e4b5aa41887998c08598a6d2c7d618206ffe2a9bcd67faa43215"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-23"
+ },
+ "original": {
+  "author": "made by script; carpet scan from Poly Haven",
+  "link": "https://polyhaven.com/a/dirty_carpet",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "dirty_carpet_diff_4k.jpg",
+    "author": "Rohit Seervi",
+    "page": "https://polyhaven.com/a/dirty_carpet",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/dirty_carpet/dirty_carpet_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "88ab81df252f96ee9371a1a9144be9b05cbc6bc09e27caf65dd54b27efccf978",
+    "bytes": 13196738
+   },
+   {
+    "file": "dirty_carpet_nor_gl_4k.jpg",
+    "author": "Rohit Seervi",
+    "page": "https://polyhaven.com/a/dirty_carpet",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/dirty_carpet/dirty_carpet_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "13109b7167a33a411b208858c34ef77c3092ddd4bbae53c99de76b0c71007a51",
+    "bytes": 16986254
+   },
+   {
+    "file": "dirty_carpet_rough_4k.jpg",
+    "author": "Rohit Seervi",
+    "page": "https://polyhaven.com/a/dirty_carpet",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/dirty_carpet/dirty_carpet_rough_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "55997b41cb7aefab70674a6e945e25e7fec5cba89d8b0cf334759aa4b66181b0",
+    "bytes": 6355231
+   },
+   {
+    "file": "dirty_carpet_ao_4k.jpg",
+    "author": "Rohit Seervi",
+    "page": "https://polyhaven.com/a/dirty_carpet",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/dirty_carpet/dirty_carpet_ao_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "91312b5c240eb51629c18fccbffdd210a0b4f6701d7c27d4ceb48e912ceaae32",
+    "bytes": 17612451
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "04d568f3e0e67d3792ae942f1a1da45b9e450820b39d92e84122156b230aa8e8",
+   "sha256": "407ebce16b25f4207d68cfacef854b405443728633c1c7ea25729123eac64bd9",
+   "medianTexelsPerMetreBefore": 1660
+  },
+  {
+   "sourceSha256": "23c6d53cd510ea9a909e04c1e96016b42e1665b4354de9c586c31305f64947a0",
+   "sha256": "1bfe0820efef88398d486264f79b3473ba97b9521dd086c8013084d3def99709",
+   "medianTexelsPerMetreBefore": 1660
+  },
+  {
+   "sourceSha256": "7509ed56bad2d944623e7a287bc649a0a67e5b7c2b1c73029d22c73fea1775ca",
+   "sha256": "8191d213f067d074563ac6a74dee20cef1d49f90b4a4afefcea51d448dce0387",
+   "medianTexelsPerMetreBefore": 1660
+  }
+ ]
+}

@@ -1,0 +1,35 @@
+{
+ "version": "items-cafe_calathea_a-v1",
+ "title": "cafe calathea a",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "5904 triangles brought to 5904"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_calathea_a": {
+   "path": "external/household-items/cafe_calathea_a/cafe_calathea_a.glb",
+   "sha256": "cc78f8a426c35672e9a1fe4a071b202819c7bea59c00bbe4059c506957cdf9ee",
+   "bytes": 9165540,
+   "triangles": 5904,
+   "dimensionsM": [
+    0.1887,
+    0.1358,
+    0.1617
+   ],
+   "sourceSha256": "cc78f8a426c35672e9a1fe4a071b202819c7bea59c00bbe4059c506957cdf9ee",
+   "sourceBytes": 9165540
+  }
+ },
+ "sources": [
+  {
+   "asset": "calathea_orbifolia_01",
+   "page": "https://polyhaven.com/a/calathea_orbifolia_01",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

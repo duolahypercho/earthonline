@@ -1339,7 +1339,7 @@ impl SlidingDoors {
     /// Write the leaves as they stand into the renderer's vertex buffer.
     pub fn upload(&self, r: &eo_render::Renderer, q: &eo_render::wgpu::Queue) {
         for leaf in [&self.left, &self.right] {
-            r.write(q, eo_render::upload::Target::Vertex, (leaf.first * std::mem::size_of::<Vertex>()) as u64, bytemuck::cast_slice(&leaf.live));
+            r.write_moved(q, leaf.first as u32, &leaf.live);
         }
     }
 }

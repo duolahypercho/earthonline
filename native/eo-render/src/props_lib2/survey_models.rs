@@ -49,7 +49,7 @@ fn append_sprays(big_layers: &mut Vec<Vec<u8>>, bytes: &[u8], mut leaf: PropMate
 }
 
 /// (`--species-bark`) Each survey model's wood material.
-struct Barks {
+pub(crate) struct Barks {
     /// The vegetation atlas's bark cell, which carries the wood's coordinates.
     cell: AtlasRect,
     materials: Vec<u32>,
@@ -154,7 +154,7 @@ const CAMERA_ONLY: u32 = 1; // props_cull.wgsl, PrModel.casts.w
 // The model transform still applies to every branch and attachment point.
 const BOX_CAST: u32 = 2;
 const BOX_SCALE: [f32; 4] = [0.002, 0.003, 0.005, 0.001];
-fn pack_bud(delta: [f32; 3], level: usize) -> Result<u32> {
+pub(crate) fn pack_bud(delta: [f32; 3], level: usize) -> Result<u32> {
     let mut packed = 0xc0000000u32 | ((level as u32) << 27);
     for (axis, value) in delta.into_iter().enumerate() {
         let q = (value / BOX_SCALE[level]).round();
@@ -173,7 +173,7 @@ pub(crate) fn complete_close_slots(models: &[GpuPropModel], count: usize, mesh_c
     }))
 }
 
-fn append(
+pub(crate) fn append(
     out: &mut Out, extras: &LibExtras, m_bark: u32, m_leaf: u32, barks: Option<&Barks>, models: &[SurveyModel],
     mut close: Option<impl Iterator<Item = Result<(usize, EzMesh)>>>,
 ) -> Result<()> {

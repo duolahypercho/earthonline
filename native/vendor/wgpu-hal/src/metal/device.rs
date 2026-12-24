@@ -270,7 +270,7 @@ impl super::Device {
                 )
                 .map_err(|e| crate::PipelineError::Linkage(stage_bit, format!("MSL: {e:?}")))?;
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
-                let dump_variants = if super::pipeline_dump::on() {
+                let dump_variants = if super::pipeline_dump::on(pipeline_label) {
                     super::pipeline_dump::variants(&module, &module_info, &options, &pipeline_options)
                 } else {
                     Vec::new()
@@ -306,6 +306,12 @@ impl super::Device {
 
                 let options = MTLCompileOptions::new();
                 options.setLanguageVersion(self.shared.private_caps.msl_version);
+                // Earth Online change: see `pipeline_retry`.
+                let for_size = naga_stage != naga::ShaderStage::Vertex
+                    && super::pipeline_threads::for_size();
+                if for_size && available!(macos = 13.0, ios = 16.0, tvos = 16.0, visionos = 1.0) {
+                    options.setOptimizationLevel(objc2_metal::MTLLibraryOptimizationLevel::Size);
+                }
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md):
                 // a module marked RELAXED_MATH_LABEL_MARK is compiled in the
                 // relaxed math mode (fast functions); every other module keeps
@@ -342,6 +348,7 @@ impl super::Device {
                 let library = self.shared.kept.library(
                     naga_stage,
                     stage.module.relaxed_math,
+                    for_size,
                     &source,
                     || {
                         if naga_stage == naga::ShaderStage::Vertex
@@ -501,7 +508,7 @@ impl super::Device {
 
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
                 super::pipeline_reuse::note_stage(translated_ep_name, immutable_buffer_mask);
-                if super::pipeline_dump::on() {
+                if super::pipeline_dump::on(pipeline_label) {
                     super::pipeline_dump::stage(
                         pipeline_label.unwrap_or_default(),
                         stage.entry_point,

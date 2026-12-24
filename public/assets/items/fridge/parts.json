@@ -1,0 +1,71 @@
+{
+ "item": "fridge",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": [
+  {
+   "id": "door_fresh",
+   "motion": {
+    "type": "hinge",
+    "pivot": [
+     0.381,
+     -0.385,
+     0.11
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "open_deg": 105.0
+   },
+   "nodes": [
+    "door_fresh"
+   ],
+   "handle": [
+    -0.341,
+    -0.425,
+    0.93
+   ],
+   "prompt": "Open fridge",
+   "seconds": 0.8,
+   "collider": true,
+   "drives": [
+    "fridge_bulb"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "door_freezer",
+   "motion": {
+    "type": "hinge",
+    "pivot": [
+     0.381,
+     -0.385,
+     1.154
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "open_deg": 105.0
+   },
+   "nodes": [
+    "door_freezer"
+   ],
+   "handle": [
+    -0.341,
+    -0.425,
+    1.3
+   ],
+   "prompt": "Open freezer",
+   "seconds": 0.8,
+   "collider": true,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  }
+ ]
+}

@@ -5,7 +5,7 @@ use wgpu::naga;
 
 pub(crate) mod batch;
 
-pub(super) const WRITES: &str = "        if (mip == level) {
+pub(crate) const WRITES: &str = "        if (mip == level) {
             atomicAdd(&vt_materials.counts[id], 1u);
             if (entry == 0u) { atomicAdd(&vt_materials.counts[VT_COUNT], 1u); }
         }";

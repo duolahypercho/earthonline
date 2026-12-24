@@ -5291,6 +5291,7 @@ pub fn city_shader_source_blend() -> String {
 /// when the live shader is rebuilt. No table means the ordinary full probe.
 pub(crate) fn city_material_probe(flags: Option<u32>) -> String {
     let src = city_shader_source_probe();
+    let src = if crate::quiet_probe_faces::on() { crate::quiet_probe_faces::source(src) } else { src };
     match flags {
         Some(bits) => trim_city_surfaces(src, bits),
         None => src,
@@ -7457,6 +7458,23 @@ impl LookGpu {
         Some(f(&rooms, mask))
     }
 
+    /// (`--sealed-rooms`) The volumes this frame's shaders read, after `update` wrote them; none
+    /// while that is not sure (volumes set since, or the option off).
+    pub(crate) fn sealing_rooms(&self) -> crate::glass_runs::Rooms {
+        let enclosed = self.compiled.enclosed_light;
+        if !self.options.interior_volumes || !self.compiled.interior_volumes_active() {
+            return Default::default();
+        }
+        let explicit = self.interior_volumes.lock().unwrap();
+        let volumes = if explicit.is_empty() {
+            self.interior_enclosure.map(|e| vec![e.to_interior_volume()]).unwrap_or_default()
+        } else {
+            let mask = self.interior_volumes_active_mask.lock().unwrap().as_ref().map_or(0, |m| m.0);
+            explicit.iter().enumerate().filter(|(i, _)| mask & (1u64 << i) != 0).map(|(_, v)| *v).collect()
+        };
+        crate::glass_runs::Rooms { volumes, enclosed }
+    }
+
     /// Number of explicitly uploaded interior volumes (clamped to `MAX_INTERIOR_VOLUMES`).
     pub fn interior_volume_count(&self) -> u32 {
         self.interior_volumes.lock().unwrap().len() as u32
@@ -8877,6 +8895,10 @@ impl LookGpu {
         let smooth = self.options.lighting.smooth_time;
         let turned = smooth && st.cascade_dirs.iter().any(|d| d.is_none_or(|d| crate::smooth_time::angle_deg(d, f.key_dir) > crate::smooth_time::REFIT_DEG));
         let mask = refresh_mask(st.force_all, jumped, turned, self.options.stable_car_shadows, st.rotation, one_cascade());
+        if st.force_all || jumped || turned {
+            let cause = if st.force_all { "forced" } else if jumped { "camera jump" } else { "sun turned" };
+            crate::cache_log::note("sun_cascades", cause, CASCADES as u64);
+        }
         let mask = if self.compiled.stable_shadows && shadows_on && one_cascade().is_none() {
             shadow_coverage_mask(mask, &cc, &st.last_cascades, &fitted, self.options.lighting.cascade_blend, self.options.soft_shadows)
         } else {
@@ -9366,7 +9388,7 @@ impl LookGpu {
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
         if crate::rooms::real_windows() {
-            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows());
+            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows(regional));
         }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
@@ -11363,6 +11385,7 @@ mod rt_shadows_tests {
                 for flags in [0, F_STREET, F_TEXTURED, F_GLASS, landmark] {
                     let m = crate::authored::GpuMaterial { flags, ..crate::authored::GpuMaterial::vertex_colour() };
                     validate("mapped reflection probe", &city_material_probe(Some(flags)));
+                    validate("quiet reflection probe", &crate::quiet_probe_faces::source(city_material_probe(Some(flags))));
                     validate("mapped opaque draw", &city_material_source(&[m], 0, false));
                 }
             });

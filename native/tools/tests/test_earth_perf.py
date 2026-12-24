@@ -84,6 +84,13 @@ class Performance(unittest.TestCase):
     def register(self, name="test"):
         return store.register(self.db, name, {"roots": {"base": "/private/hidden"}, "builds": {"new": "abc"}})
 
+    def test_slow_places_read_like_other_records(self):
+        self.log.write_text(CONFIG + CPU + '+   3.000s [PERF:SLOW] {"over_ms": 4.5, "eye": [1.0, 2.0, 3.0]}\n'
+                            + "+   4.000s [PERF:SLOW] {cut off\n")
+        self.assertEqual(self.call("performance.live")["slow"]["over_ms"], 4.5)
+        tags = [s["tag"] for s in self.call("performance.history")["samples"]]
+        self.assertEqual(tags.count("slow"), 1)
+
     def test_interval_parsing_cursors_and_rotation(self):
         self.assertEqual(self.call("performance.live")["state"], "unavailable")
         self.log.write_text(CONFIG + CPU + GPU.rstrip())

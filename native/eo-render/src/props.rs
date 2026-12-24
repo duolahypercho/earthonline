@@ -97,6 +97,17 @@ pub const F_TREE_SHADOW: u32 = 2048;
 
 static TREE_SHADOW: AtomicBool = AtomicBool::new(false);
 
+/// The one model whose blades hold bud words (props_instance.wgsl `PR_BOX_MODEL`):
+/// the surveyed Brisbane box with botanical leaves; `u32::MAX` without it.
+pub(crate) fn box_model() -> u32 {
+    if !eo_props::survey_models::botanical_box() {
+        return u32::MAX;
+    }
+    eo_props::survey_models::brisbane_box_row().ok()
+        .and_then(eo_props::survey_models::index)
+        .map_or(u32::MAX, |s| crate::props_lib2::SURVEY_BASE + s as u32)
+}
+
 /// (`--tree-shadow-detail`, off by default, with `--tree-impostors`) Past 10 m every sun caster is
 /// its model's coarsest level: for a street tree a dozen cards up to 3.4 m across, in cascades whose
 /// texels are 2 and 5 cm. On, a street tree casts there from its middle level.
@@ -1720,11 +1731,7 @@ fn pr_types_src_from(f: PrTypesFacts) -> String {
         ferry_n[1] as f32,
         emb_scale
     );
-    let box_model = if eo_props::survey_models::botanical_box() {
-        eo_props::survey_models::brisbane_box_row().ok()
-            .and_then(eo_props::survey_models::index)
-            .map_or(u32::MAX, |s| crate::props_lib2::SURVEY_BASE + s as u32)
-    } else { u32::MAX };
+    let box_model = box_model();
     let zoom = crate::impostor_bake::box_zoom();
     let growth = eo_props::survey_models::box_growth();
     let chain = chain + &format!(
@@ -3451,9 +3458,10 @@ impl PropsGpu {
         ];
         let stride = std::mem::size_of::<crate::props_lib::PropVertex>() as u64;
         // (the resident lab keeps this builder to build the draws again from other shaders)
+        // `refusable`: what Apple's compiler refuses is left out where another path draws the same.
         let build_draws = {
             let (d, draw_bgl, main_bgl, data_bgl, rt_receivers) = (d.clone(), draw_bgl.clone(), pi.main_bgl.clone(), data_bgl.clone(), pi.rt_receivers);
-            move || {
+            move |refusable: bool| {
         let d = &d;
         let prop_types = pr_types_src_from(pr_facts);
         let (opaque_src, cutout_src) = crate::look::with_shader_features(features, || {
@@ -3504,7 +3512,7 @@ impl PropsGpu {
                 cache: None,
             })
         };
-        let receivers = rt_receivers.then(|| {
+        let make_receivers = || {
             let src = prop_receiver_source(&opaque_src);
             let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("props-receivers.wgsl"),
@@ -3515,7 +3523,7 @@ impl PropsGpu {
                 make(&module, "prop-receiver", "fs_rtg", false, Some(&targets)),
                 make(&module, "prop-receiver-fade", "prop_fade_rtg", false, Some(&targets)),
             ]
-        });
+        };
         let make_in = |module: &wgpu::ShaderModule, label: &str, fs: &str, glass: bool| make(module, label, fs, glass, None);
         let boat_glass = (glass_commands > 0).then(|| (make_in(&opaque_mod, "marine-glass", "prop_fs_marine_glass", true), glass_commands));
         let prop_t0 = std::time::Instant::now();
@@ -3589,13 +3597,21 @@ impl PropsGpu {
             crate::perf_log::log_shader("prop-leaf-pbr", &lp_src, lp_t0.elapsed().as_secs_f64() * 1e3);
             lp
         });
+        // (last: the wait for their result is then a wait for the others as well)
+        let receivers = match (rt_receivers, refusable) {
+            (false, _) => None,
+            (true, false) => Some(make_receivers()),
+            (true, true) => crate::pipeline_threads::checked(d, || Ok(make_receivers()))
+                .map_err(|e| eprintln!("props: drawn whole in the forward pass, without traced receivers: {e:#}"))
+                .ok(),
+        };
         // (`--leaf-fall`) the falling leaves: no vertex buffer (each slot's quad from its index),
         // the props' groups and the trees' uniform as the fourth
         LabPropDraws { opaque, cutout, opaque_fade, cutout_fade, receivers, boat_glass, cut_prepass, leaf_pbr, more: None }
             }
         };
-        let LabPropDraws { opaque, cutout, opaque_fade, cutout_fade, receivers, boat_glass, cut_prepass, leaf_pbr, .. } = build_draws();
-        let lab_draws: Option<Box<dyn Fn() -> LabPropDraws + Send + Sync>> = crate::lab::enabled().then(|| Box::new(build_draws) as _);
+        let LabPropDraws { opaque, cutout, opaque_fade, cutout_fade, receivers, boat_glass, cut_prepass, leaf_pbr, .. } = build_draws(true);
+        let lab_draws: Option<Box<dyn Fn() -> LabPropDraws + Send + Sync>> = crate::lab::enabled().then(|| Box::new(move || build_draws(false)) as _);
         let leaf_fall_parts = leaf_fall().then(|| {
             let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("prop-leaf-fall-bgl"),
@@ -4597,11 +4613,12 @@ impl PropsGpu {
 
     /// Make the lists of the pages in `pages` (bits by slot), after this frame's
     /// cascade cull. False: not asked for, off, or nothing casts.
-    pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, views: &wgpu::Buffer, pages: u32) -> bool {
+    pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, views: &wgpu::Buffer, matrices: &[[f32; 64]; 8], pages: u32) -> bool {
         let Some((cull, _)) = self.page_cull.as_ref().filter(|_| crate::props_page_cull::on()) else { return false };
         if !self.enabled() || self.high_water() == 0 || !self.shadow_in_range.load(Ordering::Relaxed) {
             return false;
         }
+        cull.set_views(matrices);
         cull.encode(device, queue, enc, &self.instances, &self.visible_words, &self.cmds, views, pages);
         true
     }
@@ -4616,7 +4633,16 @@ impl PropsGpu {
         pass.set_pipeline(if look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow });
         if c == 0 && let Some(grove) = &self.grove {
             let consumer = if view == 0 { grove::Consumer::Sun } else { grove::Consumer::Page };
-            grove.draw(pass, consumer, &self.data_bg);
+            // (`--posed-page-cull`) a page draws only the grove plants that reach it
+            match (page, &self.page_cull) {
+                (Some(page), Some((cull, _))) => {
+                    let test = cull.page_test(page as usize);
+                    cull.count_grove(page as usize, grove.draw(pass, consumer, &self.data_bg, Some(&test)));
+                }
+                _ => {
+                    grove.draw(pass, consumer, &self.data_bg, None);
+                }
+            }
         }
         // Projected points are in the original cascade's clip coordinates.
         // Only the indexed casters can follow a virtual page's cropped view.
@@ -4655,7 +4681,7 @@ impl PropsGpu {
     /// else bounded by the count emulation (Metal).
     fn draw_list(&self, pass: &mut wgpu::RenderPass<'_>, list: u64) {
         if list == 0 && let Some(grove) = &self.grove {
-            grove.draw(pass, grove::Consumer::Camera, &self.data_bg);
+            grove.draw(pass, grove::Consumer::Camera, &self.data_bg, None);
         }
         self.draw_population(pass, list);
     }
@@ -5030,7 +5056,7 @@ impl PropsGpu {
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_pipeline(&vel.opaque);
         if let Some(grove) = &self.grove {
-            grove.draw(pass, grove::Consumer::Velocity, &self.data_bg);
+            grove.draw(pass, grove::Consumer::Velocity, &self.data_bg, None);
         }
         self.draw_population(pass, 0);
         pass.set_pipeline(&vel.cutout);

@@ -1,0 +1,231 @@
+{
+ "version": "items-cushion_loose_faded_print-v1",
+ "title": "loose square cushion",
+ "author": "Serhii Khromov (scan); covers by script",
+ "page": "https://polyhaven.com/a/throw_pillows_01",
+ "licence": "CC0-1.0",
+ "aiGenerated": false,
+ "front": "+Z",
+ "changes": [
+  "one cushion of the scanned pair, turned to face +Z, sized, on the floor",
+  "own UV atlas",
+  "the printed cover faded, sun bleached and soiled",
+  "scanned CC0 weave added at true size"
+ ],
+ "pivotAnchor": "floor centre of footprint; front +Z",
+ "assets": {
+  "cushion_loose_faded_print": {
+   "path": "external/household-items/cushion_loose_faded_print/cushion_loose_faded_print.glb",
+   "sha256": "532f7a2c1dbeb51fadcd4ab5047d1dbccbff13293a68ce9348c50f6847097d7b",
+   "bytes": 4867612,
+   "triangles": 3238,
+   "dimensionsM": [
+    0.4945,
+    0.3821,
+    0.2906
+   ],
+   "sourceSha256": "0b2b0de497dd8560de6072ecf303dd3a1447689569dd76cd2fa0c40ed235c9ed",
+   "sourceBytes": 13172372
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "poly_wool_herringbone_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/poly_wool_herringbone",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "a72582be1337c11e2e59a03e01ef0270f2c0f455a410c5cc667df9682e2c76ce",
+   "bytes": 13605843
+  },
+  {
+   "file": "poly_wool_herringbone_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/poly_wool_herringbone",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "d58370b656d08316b9aca02c3f627e0ffcf2dd22873c4cbeb343321ccd044620",
+   "bytes": 14307275
+  },
+  {
+   "file": "poly_wool_herringbone_rough_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/poly_wool_herringbone",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_rough_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "04ba7ce77111a715fd689aa420a6e880b3d166a11e2e9068ae52c0235f2c3329",
+   "bytes": 15049055
+  },
+  {
+   "file": "poly_wool_herringbone_ao_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/poly_wool_herringbone",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_ao_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "13df404fcc3f75050656c43de276e21673e0cd5f3ee28823766c9cb41c4346eb",
+   "bytes": 10187675
+  },
+  {
+   "file": "textures/throw_pillows_01_diff_2k.jpg",
+   "author": "Serhii Khromov",
+   "page": "https://polyhaven.com/a/throw_pillows_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/throw_pillows_01/throw_pillows_01_diff_2k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "119dc2fa364113e862fd09805bf70fc24e96119f0cefd8ecf32d18ac3dbfb831",
+   "bytes": 898774
+  },
+  {
+   "file": "textures/throw_pillows_01_nor_gl_2k.jpg",
+   "author": "Serhii Khromov",
+   "page": "https://polyhaven.com/a/throw_pillows_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/throw_pillows_01/throw_pillows_01_nor_gl_2k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "970d77b8ff6bca0d9482cd10d36d942ca1a26a61768103b6379986e66071902a",
+   "bytes": 2134240
+  },
+  {
+   "file": "textures/throw_pillows_01_rough_2k.jpg",
+   "author": "Serhii Khromov",
+   "page": "https://polyhaven.com/a/throw_pillows_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/throw_pillows_01/throw_pillows_01_rough_2k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "d3e1956bfedf62d50b527bdfcfd053aabf674f4d6df931a2d8b87e554fe8b24f",
+   "bytes": 1275948
+  },
+  {
+   "file": "throw_pillows_01.bin",
+   "author": "Serhii Khromov",
+   "page": "https://polyhaven.com/a/throw_pillows_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/throw_pillows_01/throw_pillows_01.bin",
+   "licence": "CC0-1.0",
+   "sha256": "cac134c38612894a301d265a0b2ad4ddbe57d15d7473d57592c397d445366476",
+   "bytes": 146012
+  },
+  {
+   "file": "throw_pillows_01_2k.gltf",
+   "author": "Serhii Khromov",
+   "page": "https://polyhaven.com/a/throw_pillows_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/throw_pillows_01/throw_pillows_01_2k.gltf",
+   "licence": "CC0-1.0",
+   "sha256": "3869830ba5fb524efc0d2dbc6fb3d01162fa06fc70c367b50594ccf8b15a61f1",
+   "bytes": 4548
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "pillows.py": "80db89d83e758a6024470d2b15cb93bccf422b4f9bf11ba709942154c6ff8208",
+   "cloth.py": "2902e33e79bce74380952b7b43f37af29780d79df2cb7d03f6265a277b8e60fa",
+   "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
+   "export.py": "e8626d1163ce7e3d895a0bd8c567121f52561bbef647512433172f5e2b25c431",
+   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
+   "items_cfg.py": "7bc4499e68d6208da76544692e99638ae1b80fe0e60d70eba45d1ca141c10095"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-23"
+ },
+ "original": {
+  "author": "Serhii Khromov (scan); covers by script",
+  "link": "https://polyhaven.com/a/throw_pillows_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "poly_wool_herringbone_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/poly_wool_herringbone",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "a72582be1337c11e2e59a03e01ef0270f2c0f455a410c5cc667df9682e2c76ce",
+    "bytes": 13605843
+   },
+   {
+    "file": "poly_wool_herringbone_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/poly_wool_herringbone",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "d58370b656d08316b9aca02c3f627e0ffcf2dd22873c4cbeb343321ccd044620",
+    "bytes": 14307275
+   },
+   {
+    "file": "poly_wool_herringbone_rough_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/poly_wool_herringbone",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_rough_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "04ba7ce77111a715fd689aa420a6e880b3d166a11e2e9068ae52c0235f2c3329",
+    "bytes": 15049055
+   },
+   {
+    "file": "poly_wool_herringbone_ao_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/poly_wool_herringbone",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/poly_wool_herringbone/poly_wool_herringbone_ao_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "13df404fcc3f75050656c43de276e21673e0cd5f3ee28823766c9cb41c4346eb",
+    "bytes": 10187675
+   },
+   {
+    "file": "textures/throw_pillows_01_diff_2k.jpg",
+    "author": "Serhii Khromov",
+    "page": "https://polyhaven.com/a/throw_pillows_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/throw_pillows_01/throw_pillows_01_diff_2k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "119dc2fa364113e862fd09805bf70fc24e96119f0cefd8ecf32d18ac3dbfb831",
+    "bytes": 898774
+   },
+   {
+    "file": "textures/throw_pillows_01_nor_gl_2k.jpg",
+    "author": "Serhii Khromov",
+    "page": "https://polyhaven.com/a/throw_pillows_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/throw_pillows_01/throw_pillows_01_nor_gl_2k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "970d77b8ff6bca0d9482cd10d36d942ca1a26a61768103b6379986e66071902a",
+    "bytes": 2134240
+   },
+   {
+    "file": "textures/throw_pillows_01_rough_2k.jpg",
+    "author": "Serhii Khromov",
+    "page": "https://polyhaven.com/a/throw_pillows_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/throw_pillows_01/throw_pillows_01_rough_2k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "d3e1956bfedf62d50b527bdfcfd053aabf674f4d6df931a2d8b87e554fe8b24f",
+    "bytes": 1275948
+   },
+   {
+    "file": "throw_pillows_01.bin",
+    "author": "Serhii Khromov",
+    "page": "https://polyhaven.com/a/throw_pillows_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/throw_pillows_01/throw_pillows_01.bin",
+    "licence": "CC0-1.0",
+    "sha256": "cac134c38612894a301d265a0b2ad4ddbe57d15d7473d57592c397d445366476",
+    "bytes": 146012
+   },
+   {
+    "file": "throw_pillows_01_2k.gltf",
+    "author": "Serhii Khromov",
+    "page": "https://polyhaven.com/a/throw_pillows_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/throw_pillows_01/throw_pillows_01_2k.gltf",
+    "licence": "CC0-1.0",
+    "sha256": "3869830ba5fb524efc0d2dbc6fb3d01162fa06fc70c367b50594ccf8b15a61f1",
+    "bytes": 4548
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "4f31e7c3a7a77b25d0e94a93c2182ddf2f959149550d189b67d9ee264f9c1504",
+   "sha256": "69cac314717128b925377dfe919d2a26962bc9d65f43620f6ddd2381bf881682",
+   "medianTexelsPerMetreBefore": 4267
+  },
+  {
+   "sourceSha256": "9d21bd286bb50b09c17bbeb40286284bb2f6ad9f262802d27b67a356a94bcded",
+   "sha256": "ed944f72dcd5e3fb2f64da1f4ada1a6a6bf681a8599e113596a2261adaa7e9d9",
+   "medianTexelsPerMetreBefore": 4267
+  },
+  {
+   "sourceSha256": "bd007682408b7ebaa4eab33f584d38223b2b8bb738823b80d9988712c95420b4",
+   "sha256": "9ea9ab6ddf0dffb6e7142eba0b8c31c5042fe2d55645e8dab5b96dcfb716ad1a",
+   "medianTexelsPerMetreBefore": 4267
+  }
+ ]
+}

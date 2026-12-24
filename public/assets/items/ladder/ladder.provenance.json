@@ -1,0 +1,187 @@
+{
+ "version": "hard-ladder-v1",
+ "title": "ladder",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "old wooden stepladder, folded and leaning 12 degrees back, modelled from scratch; greyed, worn treads, paint drips, rusty straps"
+ ],
+ "pivotAnchor": "floor, middle of the folded feet; leans toward the back (-Z in the GLB)",
+ "assets": {
+  "ladder": {
+   "path": "external/household-items/ladder/ladder.glb",
+   "sha256": "1afabc00ca995fc96d2a50b4f70dd2d5e0b9b773ac6471e4ea06b7e05fbb44a2",
+   "bytes": 2054008,
+   "triangles": 1032,
+   "dimensionsM": [
+    0.5334,
+    1.8646,
+    0.5162
+   ],
+   "sourceSha256": "ad9959f10da2c23d6ac8a5cf12fb30c8114ad23d75a0b6d8843ea52f199a42f4",
+   "sourceBytes": 5582496
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "fine_grained_wood_col_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_col_2k.jpg",
+   "sha256": "d97b1ab2c5206ac43bc0c42f21878da14f4d02497fd21396399406c03f3755a9",
+   "bytes": 1327517
+  },
+  {
+   "file": "fine_grained_wood_nor_gl_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_nor_gl_2k.jpg",
+   "sha256": "c76fcd29434978227db5a35b5b0238da1bee0fb5fa8cdfc6819a76c7ef723f3c",
+   "bytes": 855682
+  },
+  {
+   "file": "fine_grained_wood_arm_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_arm_2k.jpg",
+   "sha256": "69fa4899a24fe3383bd8573c3068b107b387a576ab44adcc6b3bda2bac1dd43f",
+   "bytes": 1073682
+  },
+  {
+   "file": "Rust004_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "0ba114773b4be1e6e35e175425910b127b7ad17ee582c648650a2dfdb0157ee7",
+   "bytes": 1263482
+  },
+  {
+   "file": "Rust004_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "6542ef7dc19eb0d0bf98d817c7e84911a0de93e6158cf3e8144b6d4d10fece7d",
+   "bytes": 1975974
+  },
+  {
+   "file": "Rust004_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "ebdd6e9c8b2de634d33c570128a42fa9d2dfca82fd9adac13a641bbc1a5129cb",
+   "bytes": 548414
+  },
+  {
+   "file": "Rust004_1K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "e59be31d5483ddcdc05f174b0fe373fb9f05b0cc02f897a164bf39bd10da9117",
+   "bytes": 319067
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
+   "more.py": "c84a12ccc7b5659b96adfa59f11b2c988aaf0be3c33cb328515f0d4c69fd1a14"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "fine_grained_wood_col_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_col_2k.jpg",
+    "sha256": "d97b1ab2c5206ac43bc0c42f21878da14f4d02497fd21396399406c03f3755a9",
+    "bytes": 1327517
+   },
+   {
+    "file": "fine_grained_wood_nor_gl_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_nor_gl_2k.jpg",
+    "sha256": "c76fcd29434978227db5a35b5b0238da1bee0fb5fa8cdfc6819a76c7ef723f3c",
+    "bytes": 855682
+   },
+   {
+    "file": "fine_grained_wood_arm_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_arm_2k.jpg",
+    "sha256": "69fa4899a24fe3383bd8573c3068b107b387a576ab44adcc6b3bda2bac1dd43f",
+    "bytes": 1073682
+   },
+   {
+    "file": "Rust004_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "0ba114773b4be1e6e35e175425910b127b7ad17ee582c648650a2dfdb0157ee7",
+    "bytes": 1263482
+   },
+   {
+    "file": "Rust004_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "6542ef7dc19eb0d0bf98d817c7e84911a0de93e6158cf3e8144b6d4d10fece7d",
+    "bytes": 1975974
+   },
+   {
+    "file": "Rust004_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "ebdd6e9c8b2de634d33c570128a42fa9d2dfca82fd9adac13a641bbc1a5129cb",
+    "bytes": 548414
+   },
+   {
+    "file": "Rust004_1K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "e59be31d5483ddcdc05f174b0fe373fb9f05b0cc02f897a164bf39bd10da9117",
+    "bytes": 319067
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "652ecdd4b30a32419c29ad1c416458b90f71289ef066cbe2ea9e9a4f12faf101",
+   "sha256": "8a8a1d4cade24726e3ae22a1957295f1a3e7ec88d11f6b0b52e8f0da9fcb2e07",
+   "medianTexelsPerMetreBefore": 1836
+  },
+  {
+   "sourceSha256": "67b50765d386db96de89331e7cb946dc09376ebfd287f8ceae6646e02eaf7d12",
+   "sha256": "9d22fdd212c7baf7c4fffeee35c8600cccd8e75edd30d6562bcac764e205d24b",
+   "medianTexelsPerMetreBefore": 1836
+  },
+  {
+   "sourceSha256": "b2620ace63a5e2dea54d73cb3d3b0ad76637b5b323ffd6da63dabadd40cec516",
+   "sha256": "cf7964d20c308c6f5bd022b1baadedf95aa523a107503381a6d5554d8c4e4f98",
+   "medianTexelsPerMetreBefore": 1836
+  }
+ ]
+}

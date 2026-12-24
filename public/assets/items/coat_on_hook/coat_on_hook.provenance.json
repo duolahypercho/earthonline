@@ -1,0 +1,320 @@
+{
+ "version": "items-coat_on_hook-v1",
+ "title": "waxed canvas jacket and cloth tote on a two-hook rail",
+ "author": "made by script; fabric scans by colormass and Rico Cilliers, wood scan by Dimitrios Savva and Rico Cilliers",
+ "page": "https://polyhaven.com/a/hessian_380",
+ "licence": "CC0-1.0",
+ "aiGenerated": false,
+ "front": "+Z",
+ "changes": [
+  "closed body and sleeve tubes shaped as they hang, settled in the cloth solver; collar, placket, buttons and flaps as separate pieces; tote with sagging mouth and two straps",
+  "scanned CC0 cloth at true size, wax wear, stitching, snaps, cord collar"
+ ],
+ "pivotAnchor": "on the wall, middle of the item, at the hooks (hang at 1.65 m above the floor)",
+ "assets": {
+  "coat_on_hook": {
+   "path": "external/household-items/coat_on_hook/coat_on_hook.glb",
+   "sha256": "4ebd1487638ec23eca58353eb6bec33406d1fb4aafafb5d14a868ceb0c0f2018",
+   "bytes": 4674216,
+   "triangles": 33398,
+   "dimensionsM": [
+    0.5489,
+    0.8804,
+    0.1244
+   ],
+   "sourceSha256": "0fdeef607684946b823b313270d23da1d4e4522ea2979a797fca13faf2e9073f",
+   "sourceBytes": 13171788
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "hessian_380_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/hessian_380",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "bc076e8df798f6564037f3d703a8e287155e4afd5c3e17c060e699fba648cf23",
+   "bytes": 13502150
+  },
+  {
+   "file": "hessian_380_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/hessian_380",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "327221c6b2e87730caaa3cfd3bc71d1b3b8b995ce7f339aed8465e9788c10059",
+   "bytes": 13561983
+  },
+  {
+   "file": "hessian_380_rough_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/hessian_380",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_rough_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "f5e41fb513e49cd8880832e206c536aa89fea9a5bf164998427becd1414c3411",
+   "bytes": 15482885
+  },
+  {
+   "file": "hessian_380_ao_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/hessian_380",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_ao_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "dbe9a549927f87a7b57970815f3f2d047e849f7060dd501c9b7aa602c6a039c6",
+   "bytes": 5109897
+  },
+  {
+   "file": "ribbed_corduroy_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/ribbed_corduroy",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/ribbed_corduroy/ribbed_corduroy_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "2a788c5305d8a8a0875b64e73325d683a79f45d4ef237805752aed3d357e0cdd",
+   "bytes": 12343372
+  },
+  {
+   "file": "ribbed_corduroy_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/ribbed_corduroy",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/ribbed_corduroy/ribbed_corduroy_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "68aff9bb567edb2ede12cafbed624f627c9316a780a4d629a875765aae425eb7",
+   "bytes": 14169192
+  },
+  {
+   "file": "ribbed_corduroy_rough_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/ribbed_corduroy",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/ribbed_corduroy/ribbed_corduroy_rough_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "8182dffe448364167b35c02ee6e9b786863b014154704e1522f01a2ed0b21207",
+   "bytes": 16489529
+  },
+  {
+   "file": "ribbed_corduroy_ao_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/ribbed_corduroy",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/ribbed_corduroy/ribbed_corduroy_ao_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "0b513846175a774d1328917889c4e3169e7d4a9fbf9c48bc84b60a42dbb66aa5",
+   "bytes": 10422007
+  },
+  {
+   "file": "rough_linen_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "dca61aacd6cf3194681070cede3c16a3b61a32cb3eef5bf4c52db698b2286d3d",
+   "bytes": 13064750
+  },
+  {
+   "file": "rough_linen_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "1a591b2acd7e61f3511e483a731c5f18847cce36ec501d669b853b30c203d422",
+   "bytes": 13435511
+  },
+  {
+   "file": "rough_linen_rough_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_rough_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "f94c35b6ddf1560783d3cd450810ebe4452a49028d562ce140b3e253b2bbf0b3",
+   "bytes": 18101601
+  },
+  {
+   "file": "rough_linen_ao_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_ao_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "4254ccb4c4e97b990a4ba3555c1c1ed4dd9432f347ed93a74da030c48d9799bd",
+   "bytes": 12325760
+  },
+  {
+   "file": "weathered_brown_planks_diff_4k.jpg",
+   "author": "Dimitrios Savva; Rico Cilliers",
+   "page": "https://polyhaven.com/a/weathered_brown_planks",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "d7e5d7f7ed0f81614f997466c293f6ffb73951d0edbf713a1ebaf1431871e612",
+   "bytes": 3640250
+  },
+  {
+   "file": "weathered_brown_planks_nor_gl_4k.jpg",
+   "author": "Dimitrios Savva; Rico Cilliers",
+   "page": "https://polyhaven.com/a/weathered_brown_planks",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "0bc551ce1202c68a9d564b280c7e81ef75cff84aa8c8032a6609e1b30c814b38",
+   "bytes": 4088011
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "coat.py": "e880fcaa0669fbe7bc280670d241694db98f7de35c774ca94eef9a387d5f065d",
+   "softsim.py": "7f3670572127ed4c0329cae8db96b74082785ca8ac1d29801c0c0903a29fecba",
+   "cloth.py": "d6d3cfaa19fb36194d2593df10eb2703218941af338761aa17d0353fcab97c60",
+   "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
+   "export.py": "7dcd05e44ec3d457ad9c241565accf390979b3eff4bce6060d1a88cf02e6219b",
+   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
+   "items_cfg.py": "f4b6fa9491f59a0e9e3bf6a3457de246b036eb3943c354b9c8de086a4c38b041"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-23"
+ },
+ "original": {
+  "author": "made by script; fabric scans by colormass and Rico Cilliers, wood scan by Dimitrios Savva and Rico Cilliers",
+  "link": "https://polyhaven.com/a/hessian_380",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "hessian_380_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/hessian_380",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "bc076e8df798f6564037f3d703a8e287155e4afd5c3e17c060e699fba648cf23",
+    "bytes": 13502150
+   },
+   {
+    "file": "hessian_380_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/hessian_380",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "327221c6b2e87730caaa3cfd3bc71d1b3b8b995ce7f339aed8465e9788c10059",
+    "bytes": 13561983
+   },
+   {
+    "file": "hessian_380_rough_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/hessian_380",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_rough_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "f5e41fb513e49cd8880832e206c536aa89fea9a5bf164998427becd1414c3411",
+    "bytes": 15482885
+   },
+   {
+    "file": "hessian_380_ao_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/hessian_380",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_ao_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "dbe9a549927f87a7b57970815f3f2d047e849f7060dd501c9b7aa602c6a039c6",
+    "bytes": 5109897
+   },
+   {
+    "file": "ribbed_corduroy_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/ribbed_corduroy",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/ribbed_corduroy/ribbed_corduroy_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "2a788c5305d8a8a0875b64e73325d683a79f45d4ef237805752aed3d357e0cdd",
+    "bytes": 12343372
+   },
+   {
+    "file": "ribbed_corduroy_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/ribbed_corduroy",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/ribbed_corduroy/ribbed_corduroy_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "68aff9bb567edb2ede12cafbed624f627c9316a780a4d629a875765aae425eb7",
+    "bytes": 14169192
+   },
+   {
+    "file": "ribbed_corduroy_rough_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/ribbed_corduroy",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/ribbed_corduroy/ribbed_corduroy_rough_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "8182dffe448364167b35c02ee6e9b786863b014154704e1522f01a2ed0b21207",
+    "bytes": 16489529
+   },
+   {
+    "file": "ribbed_corduroy_ao_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/ribbed_corduroy",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/ribbed_corduroy/ribbed_corduroy_ao_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "0b513846175a774d1328917889c4e3169e7d4a9fbf9c48bc84b60a42dbb66aa5",
+    "bytes": 10422007
+   },
+   {
+    "file": "rough_linen_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "dca61aacd6cf3194681070cede3c16a3b61a32cb3eef5bf4c52db698b2286d3d",
+    "bytes": 13064750
+   },
+   {
+    "file": "rough_linen_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "1a591b2acd7e61f3511e483a731c5f18847cce36ec501d669b853b30c203d422",
+    "bytes": 13435511
+   },
+   {
+    "file": "rough_linen_rough_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_rough_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "f94c35b6ddf1560783d3cd450810ebe4452a49028d562ce140b3e253b2bbf0b3",
+    "bytes": 18101601
+   },
+   {
+    "file": "rough_linen_ao_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_linen/rough_linen_ao_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "4254ccb4c4e97b990a4ba3555c1c1ed4dd9432f347ed93a74da030c48d9799bd",
+    "bytes": 12325760
+   },
+   {
+    "file": "weathered_brown_planks_diff_4k.jpg",
+    "author": "Dimitrios Savva; Rico Cilliers",
+    "page": "https://polyhaven.com/a/weathered_brown_planks",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "d7e5d7f7ed0f81614f997466c293f6ffb73951d0edbf713a1ebaf1431871e612",
+    "bytes": 3640250
+   },
+   {
+    "file": "weathered_brown_planks_nor_gl_4k.jpg",
+    "author": "Dimitrios Savva; Rico Cilliers",
+    "page": "https://polyhaven.com/a/weathered_brown_planks",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "0bc551ce1202c68a9d564b280c7e81ef75cff84aa8c8032a6609e1b30c814b38",
+    "bytes": 4088011
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "25cc496932501b92fbe6a864b286eefec63433856b2cd436faab4a7e256e9496",
+   "sha256": "2a3ae98cbe454569e6e7d8a3265fcecff4d8f3f3b03545aa447110228cdc910d",
+   "medianTexelsPerMetreBefore": 2807
+  },
+  {
+   "sourceSha256": "2be413a7ecd680738ecf81cf60bf0c419e763b27dfd4def86c9200104c7990c3",
+   "sha256": "6f052306021c6c7010b45867e8fa926ffb81e852a9145f898fa791d57fe34af5",
+   "medianTexelsPerMetreBefore": 2807
+  },
+  {
+   "sourceSha256": "3374300974860343cdeebfde12f89fb114fdee85103b7ea81a6a310e21226263",
+   "sha256": "f968a3482233394f00cfc609423f4fbcffa97209a5508fec49118cecfe819134",
+   "medianTexelsPerMetreBefore": 2807
+  }
+ ]
+}

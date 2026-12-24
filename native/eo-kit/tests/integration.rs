@@ -12,6 +12,7 @@ mod lettering;
 mod presidio_records;
 mod real_doors;
 mod row_front_floor;
+mod second_interior;
 mod storefront_clearance;
 mod stucco_storey_heights;
 mod stucco_variety;
