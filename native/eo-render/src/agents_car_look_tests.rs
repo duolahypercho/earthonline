@@ -275,6 +275,29 @@ fn a_cabins_light_came_in_through_its_glass() {
     println!("{}", shown.join("\n"));
 }
 
+/// (`--car-sharp-reflections`) The composite takes `lk_cc_ind` out of the paint and puts a ray's
+/// light times `lk_cc_w` in. The first is what the colour holds, occlusion and all; the second is
+/// the lacquer's reflectance alone, since the ray met what stands before the paint. Two lines
+/// change, the shader does not grow, and without the switch it is as it was.
+#[test]
+fn a_doors_traced_reflection_is_not_shaded_twice() {
+    use crate::rt_reflect::mirror::{COAT, COAT_AT, with_enabled};
+    let receiver = |on: bool| with_car_look(false, false, || {
+        with_enabled(on, || with_shader_features(features(true), || {
+            let cars = with_enabled(false, || module(0, true, features(true)));
+            crate::agents::opaque_receiver_source(&cars, "AgOut", "ag_shade(in)")
+        }))
+    });
+    let (off, on) = (receiver(false), receiver(true));
+    assert_eq!((off.matches(COAT_AT).count(), off.matches(COAT).count()), (1, 0), "off");
+    assert_eq!((on.matches(COAT_AT).count(), on.matches(COAT).count()), (0, 1), "on");
+    assert!(on.replacen(COAT, COAT_AT, 1) == off, "nothing else changes");
+    assert!(on.len() <= off.len() + 2, "the receiver is near the size Apple's compiler refuses");
+    // what the colour holds, and so what is taken out of it, keeps its occlusion
+    assert!(on.contains("sky_coat * (rad_c * (0.04 * dfg_c.x + dfg_c.y) * coat_occ + cc_dir + coat_l)"));
+    crate::cache_visibility_test::validate(&on);
+}
+
 /// The traced passes take a surface's own indirect light out of its colour and put theirs in
 /// (rt_composite.rs): from a cabin or a driver, whose light is scaled to what the glass lets in,
 /// they take the scaled share, so no channel goes under zero. Off, the receivers' text is as it was.
