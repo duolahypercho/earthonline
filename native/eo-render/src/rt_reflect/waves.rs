@@ -106,6 +106,12 @@ fn rest(source: &str) -> String {
     split_query(listed(source, "atomicLoad(&rw_list.rest)", "rw_rest[rw_item.x]", false) + parts()[0])
 }
 
+/// (tests) The four kernels cut from `source`.
+#[cfg(test)]
+pub(super) fn kernel_texts(source: &str) -> [(&'static str, String); 4] {
+    [("rays", rays(source)), ("hits", light(source, false)), ("misses", light(source, true)), ("rest", rest(source))]
+}
+
 pub(super) struct Waves {
     experiment: Experiment,
     /// Of the ray kernel and of the others, which may not bind the arguments
@@ -116,6 +122,8 @@ pub(super) struct Waves {
     listed: [wgpu::ComputePipeline; 3],
     /// (`--reflect-hit-cache`) in place of the kernel over the hits.
     cache: Option<Cache>,
+    /// (`--one-light-cache` bit 4) the gather's cells, where `source` reads them.
+    read_cells: Option<std::sync::Arc<crate::rt_gi::lumen::hit_cache::Cells>>,
 }
 
 pub(super) struct Targets {
@@ -149,7 +157,8 @@ impl Waves {
             pipeline(1, "rt-reflect-misses", light(source, true)),
             pipeline(1, "rt-reflect-rest", rest(source)),
         ];
-        Some(Self { experiment, layouts, rays, listed, cache })
+        let read_cells = shared.cells.filter(|_| source.contains("br_hit(")).cloned();
+        Some(Self { experiment, layouts, rays, listed, cache, read_cells })
     }
 
     pub(super) fn active(&self) -> bool {
@@ -189,6 +198,11 @@ impl Waves {
                 .collect();
             entries.extend(own[..own.len() - stage].iter()
                 .map(|&(binding, buffer)| wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }));
+            if let Some(c) = &self.read_cells {
+                let (held, tags) = c.lookup();
+                entries.push(wgpu::BindGroupEntry { binding: 31, resource: held.as_entire_binding() });
+                entries.push(wgpu::BindGroupEntry { binding: 32, resource: tags.as_entire_binding() });
+            }
             d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt-reflect-waves"), layout: &self.layouts[stage], entries: &entries,
             })

@@ -357,6 +357,11 @@ back as it was before its crashes, or all of them, and is the only change of its
 {"revision":"launch-0","request":"dirt-1","changes":{"at.object/car/player":{"car/wear.dirt":3,"car/wear.age":0}}}
 ```
 
+`earth_activate` makes a placed car a physics car, which undo does not take back.
+`{"car.remove":"placed"}`, also the only change of its call, takes every such car out
+again, with its dents and paint. It is refused while the player sits in the last one
+or after they took another car.
+
 Repair needs the crash record (`--car-damage`), and online the server keeps it, so it
 is refused there. Undo does not bring the damage back. Dirt and age of one car need
 `--car-wear`; they undo and save like the other `at.` fields. A parked car keeps its id

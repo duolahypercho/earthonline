@@ -350,6 +350,7 @@ impl Assets {
             }
             let v = want.map_or(&h.own, |k| &h.versions[k]);
             put(&mut enc, &v.maps, arrays(renderer, h.kind)?, h.layer);
+            renderer.cc0.clear_height_max(&ctx.queue); // (`--hex-weight-skip`) other texels now
             h.now = want;
             copied += 1;
         }

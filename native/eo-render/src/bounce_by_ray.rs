@@ -53,9 +53,11 @@ fn mode() -> u32 {
 
 /// Words behind the tags: the mode, the bits of `--one-light-cache`, and the counts.
 const HEAD: u64 = 2;
-const COUNTS: usize = 8;
+const COUNTS: usize = 16;
 const NAMES: [&str; COUNTS] = ["rays", "from_a_cell", "no_cell", "sky",
-    "missed_rays", "probes_answered", "sky_light_64", "probe_light_64"];
+    "missed_rays", "probes_answered", "sky_light_64", "probe_light_64",
+    "reflections_from_a_cell", "reflections_no_cell",
+    "found_at_own_size", "found_at_2x", "found_at_half", "found_at_4x", "found_at_quarter", "found_at_8x"];
 
 /// Words the hit cache's tags take for `cells` cells.
 pub(crate) fn words(cells: u32) -> u64 {
@@ -77,7 +79,7 @@ static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 /// last frame's counts come back and start at zero again. `tags`: `words(cells)` long.
 pub(crate) fn frame(device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, tags: &wgpu::Buffer, cells: u32) {
     let head = 4 * u64::from(cells);
-    queue.write_buffer(tags, head, bytemuck::cast_slice(&[mode(), crate::one_light_cache::bits()]));
+    queue.write_buffer(tags, head, bytemuck::cast_slice(&[mode(), crate::one_light_cache::card_bits()]));
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let seen = seen.get_or_insert_with(Seen::default);
     let ring = seen.ring.get_or_insert_with(|| Ring::new(device, COUNTS));

@@ -61,6 +61,7 @@ pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos a
 pub mod cc0; // the CC0 scanned sets
 pub mod virtual_texture;
 pub mod city_bins; // (`--city-bins`)
+pub mod hex_skip; // (`--hex-weight-skip`)
 pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
 pub mod light_by_cause; // (`--light-by-cause`)
@@ -4301,12 +4302,18 @@ impl Renderer {
     /// bins which records carry a tag now. `false`: the tables are not attached.
     pub fn cc0_write_tables(&self, queue: &wgpu::Queue, mats: &[u8], layers: &[u8]) -> bool {
         let Some((mats_buf, layers_buf)) = self.cc0.table_buffers() else { return false };
+        self.cc0.clear_height_max(queue); // (`--hex-weight-skip`) other scans now
         queue.write_buffer(mats_buf, 0, mats);
         queue.write_buffer(layers_buf, 0, layers);
         if let Some(b) = &self.city_bins {
             b.tags_written(queue, bytemuck::cast_slice(mats));
         }
         true
+    }
+
+    /// (`--hex-weight-skip`) The largest height of each loaded scan, by layer.
+    pub fn cc0_height_max(&self, queue: &wgpu::Queue, most: &[(u32, f32)]) {
+        self.cc0.write_height_max(queue, most);
     }
 
     /// every layer is written: the tables, the switch, and the arrays bound in group 0.
@@ -6205,13 +6212,15 @@ impl Renderer {
             // `rt_gi`, `rt_reflect`, and `rt_composite` sample it this frame.
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if lab::leaves_out(lab::part::SURFACE_CACHE) {
+                // (`--one-light-cache` bit 16) nobody reads the probes or cards in this frame
+                let idle = one_light_cache::set_idle(!ug.below_street && water.is_some_and(|w| w.wants_probes(eye)));
+                if idle || lab::leaves_out(lab::part::SURFACE_CACHE) {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_CARDS, "Lumen surface cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIOSITY, "Lumen radiosity (left out)");
                 } else if rc.lumen_radiance_cache_active() {
                     scene.refresh_lumen_surface_cache(enc, probe_ts);
                 }
-                if lab::leaves_out(lab::part::RADIANCE_CACHE) {
+                if idle || lab::leaves_out(lab::part::RADIANCE_CACHE) {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIANCE, "radiance cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_REVALIDATE, "radiance cache check (left out)");
                 } else {
@@ -6222,7 +6231,7 @@ impl Renderer {
                 }
                 // (`--hero-bounce-light`) the near people are drawn after the composite
                 if let Some(h) = self.agents.get().and_then(|a| a.hero()) {
-                    h.encode_bounce_light(enc, scene, rc);
+                    h.encode_bounce_light(enc, scene, rc, self.rt_gi.as_ref().and_then(|g| g.hit_cells()).map(|c| c.lookup()));
                 }
             }
             let rc_bg = self.radiance_cache.as_ref().map(|rc| rc.sample_bind_group());
@@ -6564,7 +6573,9 @@ impl Renderer {
             self.look.encode_ao_observed(enc, active_depth, &hdr, ts, samples.is_some())
         };
         let ao_layers = samples.and_then(|m| m.begin_ao(enc, self, ao_source?));
-        if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, lab::leaves_out(lab::part::LIGHT_FIELD)) {
+        // (`--one-light-cache` bit 64) no feed: the occlusion target keeps the screen's own
+        let no_feed = lab::leaves_out(lab::part::LIGHT_FIELD) || one_light_cache::bits() & one_light_cache::FEED != 0;
+        if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, no_feed) {
             f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts); // (`--light-field`) the cache into the occlusion target
         } else {
             if let Some(f) = &self.light_field {

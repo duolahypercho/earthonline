@@ -232,7 +232,7 @@ fn hero_bounce_light_furnace_gives_the_crowds_irradiance_gpu() {
         });
         let mut enc = d.create_command_encoder(&Default::default());
         // (the test scene's own group: the traced scene's holds a structure that no frame has built)
-        light.encode(d, &mut enc, (scene.scene.bind_group_layout(), &scene.bg), &cache_layout, &cache, &counts, &instances, 1);
+        light.encode(d, &mut enc, (scene.scene.bind_group_layout(), &scene.bg), &cache_layout, &cache, &counts, &instances, 1, None);
         enc.copy_buffer_to_buffer(&light.buffer, 0, &read, 0, BYTES);
         q.submit([enc.finish()]);
         let values: Vec<f32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&scene.ctx, &read).unwrap());
@@ -241,4 +241,14 @@ fn hero_bounce_light_furnace_gives_the_crowds_irradiance_gpu() {
             assert_eq!(v[3], 1., "height {} direction {}", i / 6, i % 6);
         }
     });
+}
+
+/// (`--one-light-cache` bit 8) the pass with the cells' reading validates.
+#[test]
+fn one_light_cache_hero_floor_reads_the_cells() {
+    with_cache(|| crate::one_light_cache::with_launched(|| {
+        let s = compute_source();
+        assert!(s.contains("hb_cells(hb_p") && s.contains("if ((br_bits() & 8u) != 0u)"));
+        module("hero-bounce-light with cells", &s);
+    }));
 }

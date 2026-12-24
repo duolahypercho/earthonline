@@ -134,14 +134,20 @@ fn one_light_cache_miss_kernels_validate_and_fit_the_stage() {
             let buffers = validate(text, entry);
             assert!(buffers <= BUFFERS, "{kernel} {entry}: {buffers} buffers");
             validate(&wide::source(text, 65_535), entry);
-            assert!(text.contains("if (ol_asks()) { directional = lrc_gather(world,o,d,h);"), "{kernel}");
-            seen.set(seen.get() + 1);
+            // only the lighting of `--dynamic-lighting` leaves the hits' sky out, and only
+            // there does the set bind the tags (hit_cache.rs `NO_SKY`)
+            if text.contains("let hit_sky_eff = 0.0;") {
+                assert!(text.contains("if (ol_asks()) { directional = lrc_gather(world,o,d,h);"), "{kernel}");
+                seen.set(seen.get() + 1);
+            } else {
+                assert!(!text.contains("ol_asks"), "{kernel}");
+            }
         } else {
             assert!(!text.contains("ol_asks"), "{kernel}");
         }
     }));
     assert!(seen.get() >= 6, "{}", seen.get());
-    each(|kernel, _, text, _| assert!(!text.contains("ol_"), "{kernel}"));
+    each(|kernel, _, text, _| assert!(!text.contains("ol_asks"), "{kernel}"));
 }
 
 #[test]

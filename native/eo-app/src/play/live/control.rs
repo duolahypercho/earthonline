@@ -648,6 +648,7 @@ impl Session {
             pose.place(player, cw, first_person);
         }
         self.cars.carry_out(cw);
+        self.activated -= self.cars.take_out(player, cw, visual).min(self.activated);
         for (model, obj) in self.vehicles.drain(..) {
             let pos = glam::Vec3::from(obj.position).as_dvec3();
             let y = cw.surface_below(pos.x, pos.z, pos.y + 0.5);
@@ -662,6 +663,7 @@ impl Session {
             if let Some(p) = obj.paint() {
                 visual.paint.put(id, p);
             }
+            self.cars.place(id);
             self.activated += 1;
         }
     }

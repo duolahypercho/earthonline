@@ -203,6 +203,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
     status["keep_sun_pages"] = renderer.keep_sun_pages_status();
     status["bounce_by_ray"] = eo_render::bounce_by_ray::status();
+    status["one_light_cache"] = eo_render::one_light_cache::status();
     status["drop_replaced_light"] = renderer.drop_replaced_light_status();
     status["posed_page_cull"] = renderer.posed_page_cull_status();
     status["keep_residency_set"] = json!(eo_render::pipeline_threads::keep_residency_set());
@@ -285,6 +286,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--probe-share-rest".into(), "--no-probe-share-rest".into()));
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));
     registered.insert(("--city-surface-shaders".into(), "--no-city-surface-shaders".into()));
+    registered.insert(("--hex-weight-skip".into(), "--no-hex-weight-skip".into()));
     registered.insert(("--city-bin-folds".into(), "--no-city-bin-folds".into()));
     registered.insert(("--agent-shaders-by-kind".into(), "--no-agent-shaders-by-kind".into()));
     registered.insert(("--receivers-first".into(), "--no-receivers-first".into()));

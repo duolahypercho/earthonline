@@ -88,7 +88,24 @@ pub(crate) fn apply(source: String) -> String {
 /// The compute module: the scene, the cache's sampling at group 1, the pass.
 pub(crate) fn compute_source() -> String {
     let body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(1), crate::wgsl!("../people_hero_bounce_light.wgsl"));
-    crate::rt_scene::module_source(&body)
+    let mut s = crate::rt_scene::module_source(&body);
+    if cells() {
+        crate::rt_waves::swap(&mut s, "    hb_point(feet.xyz + vec3f(0., up, 0.), (slot * 3u + height) * 6u);\n", "    let hb_p = feet.xyz + vec3f(0., up, 0.);
+    if ((br_bits() & 8u) != 0u) {
+        hb_cells(hb_p, (slot * 3u + height) * 6u);
+    } else {
+        hb_point(hb_p, (slot * 3u + height) * 6u);
+    }
+");
+        crate::rt_gi::lumen::hit_cache::hits_read_cells(&mut s, "rc.frame_rot.xyz");
+        s.push_str(crate::wgsl!("../people_hero_bounce_light_cells.wgsl"));
+    }
+    s
+}
+
+/// (`--one-light-cache` bit 8) the pass may read the hit cache's cells.
+fn cells() -> bool {
+    crate::one_light_cache::launched()
 }
 
 struct Built {
@@ -139,13 +156,17 @@ impl BounceLight {
             binding, visibility: wgpu::ShaderStages::COMPUTE, count: None,
             ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
         };
+        let mut entries = vec![
+            entry(0, wgpu::BufferBindingType::Uniform),
+            entry(1, wgpu::BufferBindingType::Storage { read_only: true }),
+            entry(2, wgpu::BufferBindingType::Storage { read_only: false }),
+        ];
+        if cells() {
+            entries.extend([31, 32].map(crate::rt_gi::lumen::hit_cache::lookup_entry));
+        }
         let own = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hero-bounce-light"),
-            entries: &[
-                entry(0, wgpu::BufferBindingType::Uniform),
-                entry(1, wgpu::BufferBindingType::Storage { read_only: true }),
-                entry(2, wgpu::BufferBindingType::Storage { read_only: false }),
-            ],
+            entries: &entries,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("people_hero_bounce_light.wgsl"),
@@ -173,22 +194,28 @@ impl BounceLight {
     pub(crate) fn encode(
         &self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, scene: (&wgpu::BindGroupLayout, &wgpu::BindGroup),
         cache_layout: &wgpu::BindGroupLayout, cache: &wgpu::BindGroup, counts: &wgpu::Buffer, instances: &wgpu::Buffer,
-        people: u32,
+        people: u32, lookup: Option<(&wgpu::Buffer, &wgpu::Buffer)>,
     ) {
         self.collect();
-        if people == 0 || !running() {
+        // (`--one-light-cache`) the pipeline holds the cells' bindings: without them, no light
+        if people == 0 || !running() || (cells() && lookup.is_none()) {
             return;
         }
         let built = self.built.get_or_init(|| {
             let (pipe, own) = Self::pipeline(device, scene.0, cache_layout);
+            let mut entries = vec![
+                wgpu::BindGroupEntry { binding: 0, resource: counts.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.buffer.as_entire_binding() },
+            ];
+            if let Some((held, tags)) = lookup.filter(|_| cells()) {
+                entries.push(wgpu::BindGroupEntry { binding: 31, resource: held.as_entire_binding() });
+                entries.push(wgpu::BindGroupEntry { binding: 32, resource: tags.as_entire_binding() });
+            }
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("hero-bounce-light"),
                 layout: &own,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: counts.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: instances.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: self.buffer.as_entire_binding() },
-                ],
+                entries: &entries,
             });
             Built { pipe, group }
         });

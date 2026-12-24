@@ -1663,6 +1663,7 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         ("GRIME", RUN_GRIME),
         ("STAINS", RUN_STAINS),
         ("WALK_SCORING", RUN_WALK_SCORING),
+        ("HEX_SKIP", crate::hex_skip::RUN_HEX_SKIP),
     ] {
         s.push_str(&format!("const CC0_RUN_{k}: u32 = {v}u;\n"));
     }
@@ -1739,6 +1740,7 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         }
     }
     s.push_str(&format!("const CC0_MAT_LAYERS: u32 = {}u;\n", material_layers()));
+    s.push_str(&format!("const CC0_HEX_SKIP: bool = {};\nconst CC0_HEIGHT_MAX_AT: u32 = {}u;\n", crate::hex_skip::asked(), (material_layers() + decal_layers()) * LAYER_VEC4));
     // Derive coverage from this exact layer registry, including optional sets.
     // Keep the table ABI unchanged so a running game can switch pipelines.
     if crate::pbr_pipeline::material_parallax() {
@@ -2250,7 +2252,7 @@ impl Cc0Gpu {
     /// The switches the frame uniform carries: the options, plus `RUN_ON` once ready.
     pub fn run_bits(&self) -> u32 {
         let o = self.options.load(Ordering::Relaxed);
-        if self.on.load(Ordering::Relaxed) && o != 0 { o | RUN_ON } else { 0 }
+        if self.on.load(Ordering::Relaxed) && o != 0 { o | RUN_ON | crate::hex_skip::run_bit() } else { 0 }
     }
 
     pub fn set_options(&self, bits: u32) {
@@ -2328,7 +2330,8 @@ impl Cc0Gpu {
         let mat = [0, 1, 2].map(|k| tex(names[k], FORMATS[k], mat_res, mat_slices as u32));
         let decal = [0, 1, 2].map(|k| tex(dnames[k], FORMATS[k], ac::DECAL_RES, dec_layers as u32));
         let mats = (material_count.max(1) * MAT_VEC4 * 16) as u64;
-        let layers = ((material_layers() + dec_layers) * LAYER_VEC4 * 16) as u64;
+        // (`--hex-weight-skip`: after the rows, a word a material layer)
+        let layers = ((material_layers() + dec_layers) * LAYER_VEC4 * 16 + if crate::hex_skip::asked() { material_layers().div_ceil(4) * 16 } else { 0 }) as u64;
         // the street life's own cells after the grid, with its level on (none by default)
         let life = crate::street_life::level() > 0;
         let grid_vec4 = GRID_VEC4 + if life { LIFE_GRID_VEC4 } else { 0 };
@@ -2426,6 +2429,27 @@ impl Cc0Gpu {
                 );
             }
         }
+    }
+
+    /// Where the words of [`crate::hex_skip`] lie in the layer table, in bytes.
+    fn height_max_at() -> u64 {
+        ((material_layers() + decal_layers()) * LAYER_VEC4 * 16) as u64
+    }
+
+    /// (`--hex-weight-skip`) The largest height of each scan in `most`, by material layer.
+    pub fn write_height_max(&self, q: &wgpu::Queue, most: &[(u32, f32)]) {
+        let Some(r) = self.res.get().filter(|_| crate::hex_skip::asked()) else { return };
+        for &(layer, most) in most.iter().filter(|(l, _)| (*l as usize) < material_layers()) {
+            let word = crate::hex_skip::short_of_one(most);
+            q.write_buffer(&r.layers, Self::height_max_at() + 4 * u64::from(layer), bytemuck::bytes_of(&word));
+        }
+    }
+
+    /// Every scan counts as the whole range again.
+    pub fn clear_height_max(&self, q: &wgpu::Queue) {
+        let Some(r) = self.res.get().filter(|_| crate::hex_skip::asked()) else { return };
+        let zeros = vec![0u8; material_layers().div_ceil(4) * 16];
+        q.write_buffer(&r.layers, Self::height_max_at(), &zeros);
     }
 
     /// Write both tables and switch the sets on (the caller rebinds group 0: `Renderer::cc0_finish`).
