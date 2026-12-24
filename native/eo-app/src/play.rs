@@ -1790,6 +1790,16 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // the camera track's opt-in switches; eo-render reads each from the command line itself
             // (scene_light, one_camera, indoor_meter, sensor_noise, camera_colour, camera_curve)
             s if eo_render::indoor_meter::SWITCHES.contains(&s) => {}
+            s if eo_render::window_view::SWITCHES.contains(&s) => {}
+            s if crate::shops::LIFE_SWITCHES.contains(&s) => {}
+            s if eo_render::indoor_white::SWITCHES.contains(&s) => {}
+            s if eo_render::facade_sun::SWITCHES.contains(&s) => {}
+            s if eo_render::reflected_city::SWITCHES.contains(&s) => {}
+            s if eo_render::tower_glass::SWITCHES.contains(&s) => {}
+            s if eo_render::pane_weather::SWITCHES.contains(&s) => {}
+            s if eo_render::window_joinery::SWITCHES.contains(&s) => {}
+            s if eo_render::window_openings::SCREEN_SWITCHES.contains(&s) => {}
+            s if eo_render::window_openings::OPEN_SWITCHES.contains(&s) => {}
             "--scene-light-capture" | "--no-scene-light-capture" | "--one-camera" | "--no-one-camera" | "--sensor-noise" | "--no-sensor-noise" | "--camera-colour" | "--no-camera-colour" | "--camera-curve" | "--no-camera-curve" => {}
             // eo-data tables.rs reads `--no-live-data` (every data table from the binary's built-in copy)
             s if s == eo_data::tables::NO_LIVE_DATA_SWITCH => {}
@@ -7330,7 +7340,7 @@ mod house_tests {
     /// The camera track's opt-in switches parse in interactive play, each form.
     #[test]
     fn the_camera_switches_parse_in_play() {
-        for form in ["--scene-light-capture", "--no-scene-light-capture", "--indoor-meter", "--no-indoor-meter", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
+        for form in ["--scene-light-capture", "--no-scene-light-capture", "--indoor-meter", "--no-indoor-meter", "--window-view", "--no-window-view", "--cafe-life", "--no-cafe-life", "--indoor-white", "--no-indoor-white", "--facade-sun", "--no-facade-sun", "--reflected-city", "--no-reflected-city", "--tower-glass", "--no-tower-glass", "--pane-weather", "--no-pane-weather", "--window-joinery", "--no-window-joinery", "--insect-screens", "--no-insect-screens", "--open-windows", "--no-open-windows", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
             assert!(parse(&[form.to_string()]).is_ok(), "{form}");
         }
     }

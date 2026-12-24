@@ -192,8 +192,18 @@ pub mod window_optics; // the playable house's traced window optics (`--house-wi
 pub mod glass_types;
 pub mod glass_settings; // `window/glass` set in the running game, by building, place or world
 pub mod rooms;
+pub mod window_openings; // (`--open-windows`, `--insect-screens`) windows that stand open, and their insect screens
+pub mod reflected_city; // (`--reflected-city`) the far city in a reflection
+pub mod facade_sun; // (`--facade-sun`) sunlight thrown by glass facades
+pub mod tower_glass; // (`--tower-glass`) a tower's glass in its facade's own storeys and panes
 pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
 pub mod indoor_meter; // (`--indoor-meter`) one camera meter for every interior
+pub mod window_view; // (`--window-view`) the street through a window, seen from a room by day
+pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered to the pixel
+#[cfg(test)]
+mod window_suite_tests; // every window switch at once
+pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
+pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
@@ -2029,8 +2039,9 @@ impl Renderer {
         // The vertex stage reads UV0 material tags for city surfaces and
         // mapped glTF finishes. Palace leaf drift also reads its own tag.
         let sf = look::shader_features();
-        let vertex_material = sf.supermarket || sf.park_aaa || sf.uv0_maps || gltf_maps.is_some()
+        let vertex_material = sf.supermarket || sf.park_aaa || sf.uv0_maps || gltf_maps.is_some() || window_joinery::on()
             || eo_landmarks::palace::cinematic();
+        window_joinery::VERTEX_READS.store(vertex_material, std::sync::atomic::Ordering::Relaxed);
         let materials_vis = if vertex_material { vf } else { fs };
         let mut draw_entries = vec![
                 buf_entry(0, vf, wgpu::BufferBindingType::Uniform),
@@ -4480,9 +4491,9 @@ impl Renderer {
         if let Some(planet) = &self.planet {
             planet.update_clusters(queue, planes, cam.eye.to_array());
             planet.update_plants(self, queue, &cameras); // (`--planet-trees`)
-            planet.update_glass(queue);
+            planet.update_glass(queue, cam.eye, self.look.decal_light().0);
         } else {
-            self.facade.update_glass(queue, None);
+            self.facade.update_glass(queue, None, cam.eye, self.look.decal_light().0);
         }
         if let Some(m) = &self.model_lods && m.frame(queue, self.look.out_size().1) {
             self.shadow_write("model levels", true);
@@ -4677,6 +4688,7 @@ impl Renderer {
             );
             self.look.set_lighting_params(look::LX_LIQUID_0, &lq_rows);
         }
+        window_openings::stand_at(self.planet_scene().map(|s| &s.frame));
         self.look.update_in_region(queue, cam, frame.copy_step[0], self.planet.is_some());
         // photo mode (nothing without a photo set), after the look: this frame's exposure and bloom.
         let out_size = self.look.out_size();
@@ -5305,6 +5317,7 @@ impl Renderer {
                 // DI reads the bound frame light count directly. This flag only
                 // gates local bounce on secondary rays.
                 scene.set_local_lights_enabled(self.look.options.rt_local_lights);
+                scene.sync_lamp_faces(self.look.sky.lamp_face_gain());
                 if let Some(w) = self.water.get() {
                     let wind_rough = w.plan().map(|p| (p.state.bay.u10 as f32 / 14.0).clamp(0.12, 1.0)).unwrap_or(0.35);
                     if scene.sync_water(self.water_active(), w.sea_level_y(), self.water_clock() as f32, wind_rough) {

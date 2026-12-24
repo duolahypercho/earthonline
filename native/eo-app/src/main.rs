@@ -29,6 +29,7 @@ mod house;
 mod house_furnishings; // (`--enterable-houses` + `--house-interior-detail`) realistic stucco-row furnishings & lighting
 mod house_interact; // (`--enterable-houses` + `--house-interior-detail`) interactive closed doors, garage wall button, switches, hearth & seats
 mod house_items; // (`--house-plans`) the items a walk-in house's plan places, streamed a house at a time
+mod lamp_faces; // (`--house-plans`) a lamp's glowing face goes out with its light
 mod house_settings; // (`--house-plans`) live settings for a walk-in house's items and doors
 mod house_sound; // (`--house-plans`) what a walk-in house sounds like
 mod house_light; // (`--house-plans`) daylight in a walk-in house: interior volumes with portals on its windows
@@ -2003,6 +2004,16 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --real-doors         Door leaves at least the standard 2.03 m; base plinths stop at doors, garages & shop fronts (on; --no-real-doors: as before)\n\
     --front-walk-floor   Kit floors raised to the walk beside their front; front yards paved to the facade; foundation slabs (on by default)\n\
     --enterable-houses   In --play, walk into the kit's houses: the front door swings open as you reach it; with it --house-plans [id,id...] lays the rooms out from floor-plan templates (off in all presets; --no-enterable-houses, --no-house-plans)\n\
+    --open-windows       Some windows stand open, by weather, hour and use; needs --real-windows (off everywhere; --no-open-windows)\n\
+    --insect-screens     Insect screens over many homes' windows; needs --real-windows (off everywhere; --no-insect-screens)\n\
+    --window-joinery     Window frames, putty and mullions filtered to the pixel at any distance (off everywhere; --no-window-joinery)\n\
+    --pane-weather       Rain on window glass, and condensation inside it (off everywhere; --no-pane-weather)\n\
+    --tower-glass        A tower's glass in its own facade's storeys, panes and rooms (off everywhere; --no-tower-glass)\n\
+    --reflected-city     Mirrors show the far city's own buildings, from 400 m to 1.5 km (off everywhere; --no-reflected-city)\n\
+    --facade-sun         Sunlight that towers' glass throws on the street; needs --tower-glass and --real-windows (off everywhere; --no-facade-sun)\n\
+    --indoor-white       The camera adapts to a room's warm lamps; needs --white-balance (off everywhere; --no-indoor-white)\n\
+    --cafe-life          A cafe's guests meet, talk, look at a phone and look up (off everywhere; --no-cafe-life)\n\
+    --window-view        Keep the street behind a window visible from a room by day (off everywhere; --no-window-view)\n\
     --indoor-meter       One camera meter for every interior, shop, home, garage or station, at any hour (off everywhere; --no-indoor-meter)\n\
     --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
@@ -2353,6 +2364,16 @@ Display, world, capture, streaming & hardware:\n\
             // (`--one-camera`, CA1; off by default) read by eo_render::one_camera::enabled
             "--one-camera" | "--no-one-camera" => {}
             "--indoor-meter" | "--no-indoor-meter" => {} // read by eo_render::indoor_meter::on
+            "--window-view" | "--no-window-view" => {} // read by eo_render::window_view::on
+            "--cafe-life" | "--no-cafe-life" => {} // read by crate::shops::life
+            "--indoor-white" | "--no-indoor-white" => {} // read by eo_render::indoor_white
+            "--facade-sun" | "--no-facade-sun" => {} // read by eo_render::facade_sun
+            "--reflected-city" | "--no-reflected-city" => {} // read by eo_render::reflected_city
+            "--tower-glass" | "--no-tower-glass" => {} // read by eo_render::tower_glass
+            "--pane-weather" | "--no-pane-weather" => {} // read by eo_render::pane_weather
+            "--window-joinery" | "--no-window-joinery" => {} // read by eo_render::window_joinery
+            "--insect-screens" | "--no-insect-screens" => {} // read by eo_render::window_openings
+            "--open-windows" | "--no-open-windows" => {} // read by eo_render::window_openings
             // (`--sensor-noise`, CA1/CA2; off by default, acts with `--one-camera`) read by eo_render::sensor_noise::enabled
             "--sensor-noise" | "--no-sensor-noise" => {}
             // (`--camera-colour`, CA1/CA7; off by default) read by eo_render::camera_colour::enabled

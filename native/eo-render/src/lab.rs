@@ -647,6 +647,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "props_yards.wgsl",
     "props_offsets_large.wgsl",
     "yards.wgsl",
+    "pane_weather.wgsl", // under `--pane-weather`
     "pbr_glass.wgsl",
     "gltf_maps.wgsl",
     "gi_visible_bilinear.wgsl",

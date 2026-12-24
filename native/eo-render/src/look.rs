@@ -1429,7 +1429,9 @@ const LX_BIT_REGIONAL: u32 = 1 << 8;
 pub(crate) const LX_VSM: usize = 59;
 /// (`--real-windows`) The kinds of window glass (glass_types.rs), after the sun tiles' table.
 const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
-pub const LX_LEN: usize = LX_GLASS + crate::glass_types::ROWS;
+/// (`--open-windows`, `--insect-screens`) How many windows stand open and wear a screen (window_openings.rs).
+pub(crate) const LX_OPENINGS: usize = LX_GLASS + crate::glass_types::ROWS;
+pub const LX_LEN: usize = LX_OPENINGS + crate::window_openings::ROWS;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -4204,6 +4206,8 @@ fn sf_select_receiver(
         "STREETSCAPE_PROPS" => f.street & STREETSCAPE_LOOK != 0,
         "AGED_SIGNS" => f.street & AGED_SIGNS != 0,
         "STRUCTURE_WEATHER" => f.structure_weather && weather_fx_floor,
+        // (`--pane-weather`) rain and condensation on window glass: the city's near pipelines only
+        "PANE_WEATHER" => crate::pane_weather::on() && weather_fx_floor,
         "CAR_SIGNALS" => f.car_signals,
         // (`--car-glass-master`, CM5) the windows' glass by position and body type, with the cars' materials
         // (`--car-day-glass` too: a cabin's light needs what each pane passes)
@@ -5565,6 +5569,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
     } else {
         (spliced, "")
     };
+    let spliced = crate::pane_weather::with_cover_ray(spliced);
     format!("enable wgpu_ray_query;\n{spliced}\nconst RT_PASS_GI: bool = false;\n{glass_hit}{rt_scene_group2_wgsl}")
 }
 
@@ -6350,6 +6355,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) && crate::pbr_pipeline::material_parallax() { crate::wgsl!("gltf_parallax.wgsl") } else { "" }
         + "\n" + &crate::rooms::wgsl_constants() + crate::shader_src::live_wgsl!("rooms.wgsl")
+        + "\n" + &crate::window_openings::wgsl_constants() + crate::shader_src::live_wgsl!("window_openings.wgsl") // (`--open-windows`, `--insect-screens`)
         + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
         + &crate::interior_volumes::wgsl() // (`--interior-volumes`) multi-volume descriptors & evaluation (`// sf:INTERIOR_VOLUMES+`)
@@ -6375,6 +6381,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + if shader_features().park_aerial_ground { crate::wgsl!("park_aerial.wgsl") } else { "\nfn park_observation(p:vec2<f32>, dx:vec2<f32>, dy:vec2<f32>) -> vec4<f32> {return vec4<f32>(0.0); }\n" }
         + "\n" + crate::shader_src::live_wgsl!("park_materials.wgsl") + "\n" + crate::shader_src::live_wgsl!("fitted_finish.wgsl") + "\n" + crate::shader_src::live_wgsl!("window_optics.wgsl") + "\n" + crate::shader_src::live_wgsl!("porch_light.wgsl") // the playable house (`--house-*`; every term behind SF_HOUSE)
         + "\n" + crate::shader_src::live_wgsl!("weathering.wgsl") + &crate::weathering::wgsl() // the weathering level (`--grime`; every term behind it)
+        + &crate::pane_weather::wgsl() // (`--pane-weather`) nothing without it
         + "\n" + crate::wgsl!("street_life.wgsl") + &crate::street_life::wgsl() // street life (`--street-life`; every term behind it)
         + "\n" + crate::wgsl!("street_pbr.wgsl") + &crate::street_pbr::wgsl() // the street's physically based surface (`--street-pbr`; every call behind SF_STREET_PBR)
         + &crate::yards::wgsl() // the rear yards' measured ground (`--yard-detail`; group 0 binding 30)
@@ -9298,6 +9305,9 @@ impl LookGpu {
             u.lx[LX_FINISH_WEATHER][0] = sky.wet_override.unwrap_or(t.weather.wetness as f32).clamp(0.0, 1.0);
         }
         u.lx[LX_FINISH_WEATHER][1] = transport as f32;
+        if crate::pane_weather::on() && let Some(t) = terms {
+            u.lx[LX_FINISH_WEATHER][2..].copy_from_slice(&crate::pane_weather::outdoor_air(&t.weather));
+        }
         let garage_indoor = if regional { 0. } else { *self.garage_indoor.lock().unwrap() };
         populate_occluder_lx(&mut u, self.sky.options().phys_sky);
         if self.compiled.sky_transport && u.hemi_sky[3] > 0.0
@@ -9406,7 +9416,10 @@ impl LookGpu {
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
         if crate::rooms::real_windows() {
-            u.lx[LX_GLASS..].copy_from_slice(&crate::glass_types::rows(regional));
+            u.lx[LX_GLASS..LX_OPENINGS].copy_from_slice(&crate::glass_types::rows(regional));
+        }
+        if crate::window_openings::on() {
+            u.lx[LX_OPENINGS..].copy_from_slice(&crate::window_openings::rows_now(self.time_of_day()));
         }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
@@ -9452,6 +9465,7 @@ impl LookGpu {
                 garage_indoor,
                 station_indoor,
                 (!regional && crate::indoor_meter::on()).then(|| self.eye_in_volumes(cam.eye.to_array())),
+                if !regional && crate::indoor_white::on() { self.eye_in_volumes(cam.eye.to_array()) } else { 0.0 },
             );
         }
         let mut planes = [[0f32; 4]; 18];

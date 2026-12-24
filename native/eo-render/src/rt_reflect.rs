@@ -112,7 +112,9 @@ struct RtRefl {
     atmo_gain: [f32; 4],
     sky_weather: [f32; 4],
     size: [u32; 4],
-    /// (`--reflect-read-only`) x its mode; past the shader's struct without it
+    /// (`--reflected-city`) on, where the far city starts and ends round the eye (m).
+    far_city: [f32; 4],
+    /// (`--reflect-read-only`) x its mode.
     gates: [u32; 4],
 }
 
@@ -369,7 +371,7 @@ fn source_with_hemisphere(hemisphere: bool) -> String {
 /// The module's source, with a pass of its own (`mirror::pass`) after the reflection's code.
 fn composed(hemisphere: bool, own: &str) -> String {
     let features = crate::look::shader_features();
-    let mut body = mirror::guard(reflection::shader(String::from(crate::wgsl!("rt_reflect.wgsl")), hemisphere));
+    let mut body = mirror::guard(reflection::shader(crate::reflected_city::shader(String::from(crate::wgsl!("rt_reflect.wgsl"))), hemisphere));
     body.push_str(own);
     if features.dynamic_lighting && features.radiance_cache {
         body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
@@ -846,6 +848,7 @@ impl RtReflect {
             atmo_gain,
             sky_weather,
             size: [size.0, size.1, size_full.0, size_full.1],
+            far_city: crate::reflected_city::uniform(scene.regional, scene.config.scene_radius_m),
             gates: [crate::reflect_read_only::mode(), 0, 0, 0],
         };
         if mirror::skips() { u.sky_flags[3] += mirror::SKIP; }

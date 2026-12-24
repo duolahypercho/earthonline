@@ -424,6 +424,9 @@ fn vs(
             let pair = fa_weather_recs[vidx >> 1u];
             out.ft = select(pair.xy, pair.zw, (vidx & 1u) != 0u);
         }
+        if (JN_ON) {
+            out.ft = jn_corner(out.material, out.ft, color.rg);
+        }
         // an envelope wall's normal carries the storey count in y
         // and the bay count in w (kit.rs `facade_test_mark`); its own y is 0.
         if ((u32(frame.copy_step.y) & 256u) != 0u && o.lod_role == 4u && abs(normal.y) < 0.95) {
@@ -4004,11 +4007,11 @@ fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
 
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
-// sf:GARAGE_LIGHTS+
     if ((m.flags & F_TRUE_NITS) != 0u) {
-        m.emissive = vec4<f32>(m.emissive.rgb * (gl_units() / GL_DAY_UNITS), m.emissive.w);
+        // sky.rs `lamp_face_gain`: its lamp's light is in the lamps' units at night
+        let night = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
+        m.emissive = vec4<f32>(m.emissive.rgb * pow(max(skyu.bloom_w2.z / GL_DAY_UNITS, 1.0), night), m.emissive.w);
     }
-// sf:end
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
     let ft_dv = vec2<f32>(dpdx(in.ft.y), dpdy(in.ft.y)); // a structure's formwork v (structures.wgsl)
     // Derivatives first, in uniform control flow.
@@ -5198,9 +5201,17 @@ fn shade(in: VOut) -> vec4<f32> {
                 let cam_dist = length(in.world - frame.cam_pos.xyz);
                 let far_or_unshown = select(smoothstep(44.0, 56.0, cam_dist), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
                 let tier_b_blend = select(far_or_unshown, 0.0, from_room);
+                if (WO_ON) { wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group); } // (`--open-windows`, `--insect-screens`) window_openings.wgsl
+// sf:HYBRID_ROOMS&PANE_WEATHER+
+                pw_kit(vec4<f32>(in.color, in.aux.y), in.world, ng_out, wd_depth.y, room, objects[in.object].lod_group, in.clip.xy, max(length(dpx), length(dpy)));
+                if (WO_ON) { pw_dry(wo_pane.air); } // no water where an open window has no glass
+// sf:HYBRID_ROOMS+
                 n_light = rm_pane_normal(vec4<f32>(in.color, in.aux.y), in.world, ng_out);
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
+                }
+                if (WO_ON) {
+                    n_light = wo_normal(n_light, v, ng_out);
                 }
                 s.n = n_light;
                 let tint = mix(vec3<f32>(1.0), m.base.rgb / max(max(m.base.r, max(m.base.g, m.base.b)), 1e-3), FG_GLASS_TINT) * (vec3<f32>(1.0) + vec3<f32>(-0.04, 0.015, 0.045) * fg_pane_var.y);
@@ -5234,10 +5245,11 @@ fn shade(in: VOut) -> vec4<f32> {
                     lk_win_f0 = RM_PANE_IGU_F0;
                     lk_pane_clear = true;
                 }
-                let rw_g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                var rw_g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                if (WO_ON) { rw_g = wo_glass(rw_g, abs(dot(ng_out, v))); }
                 if (RM_REAL_WIN) {
                     // (`--real-windows`) what this kind of glass keeps, and mirrors (glass_types.rs)
-                    pane_abs = clamp(1.0 - rw_g.inside + (1.0 - tb_frame_ao) * 0.28, 0.02, 0.90);
+                    pane_abs = clamp(1.0 - rw_g.inside + (1.0 - tb_frame_ao) * 0.28 * (1.0 - wo_pane.air), 0.02, 0.90);
                     lk_win_f0 = rw_g.f0;
                     rw_pane_r = rw_g.refl;
                     lk_pane_clear = false;
@@ -5303,6 +5315,14 @@ fn shade(in: VOut) -> vec4<f32> {
                         rm_emit = tier_b_rad * tb_w;
                     }
                 }
+                if (WO_ON) {
+                    if (wo_nothing(s.alpha)) { return vec4<f32>(0.0); }
+                    wo_finish(&s, select(ng_out, -ng_out, from_room));
+                }
+                if (JN_ON && !from_room) {
+                    jn_kit(vec4<f32>(in.color, in.aux.y), in.ft, ft_du, ft_dv, in.world, ng_out, v, dpx, dpy, room, in.object);
+                    jn_over_room(&s, max(dot(n_light, v), 1e-3));
+                }
                 glass_canyon = true;
                 glass_ng = select(ng_out, -ng_out, from_room);
                 hybrid_tier_a_glass = true;
@@ -5324,6 +5344,11 @@ fn shade(in: VOut) -> vec4<f32> {
                     rm_ws_sun_vis = 0.0;
                 }
             }
+// sf:end
+            if (WO_ON) { wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group); } // (`--open-windows`, `--insect-screens`) window_openings.wgsl
+// sf:PANE_WEATHER+
+            pw_kit(vec4<f32>(in.color, in.aux.y), in.world, ng_out, wd_depth.y, room, objects[in.object].lod_group, in.clip.xy, max(length(dpx), length(dpy))); // (`--pane-weather`) the rain and the fog on the glass
+            if (WO_ON) { pw_dry(wo_pane.air); } // no water where an open window has no glass
 // sf:end
             let r = rm_kit_pane(vec4<f32>(in.color, in.aux.y), in.world, ng_out, frame.cam_pos.xyz, room, look.rooms_env, look.rooms_work, objects[in.object].lod_group); // + the building's group: its shop fronts (stage N2, `--shop-light`)
 // sf:WINDOW_SUNLIGHT+
@@ -5360,6 +5385,9 @@ fn shade(in: VOut) -> vec4<f32> {
                 n_light = rm_pane_normal(vec4<f32>(in.color, in.aux.y), in.world, ng_out);
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
+                }
+                if (WO_ON) {
+                    n_light = wo_normal(n_light, v, ng_out);
                 }
                 let tint = mix(vec3<f32>(1.0), m.base.rgb / max(max(m.base.r, max(m.base.g, m.base.b)), 1e-3), FG_GLASS_TINT) * (vec3<f32>(1.0) + vec3<f32>(-0.04, 0.015, 0.045) * fg_pane_var.y);
                 s.albedo = r.day.xyz * r.day.w * tint;
@@ -5415,7 +5443,8 @@ fn shade(in: VOut) -> vec4<f32> {
                 if (RM_REAL_WIN) {
                     // (`--real-windows`) the pane as its kind of glass is (glass_types.rs): lit through it,
                     // seen back through it, and mirroring what that glass mirrors
-                    let g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                    var g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                    if (WO_ON) { g = wo_glass(g, abs(dot(ng_out, v))); }
                     rm_emit = ((r.night - rw_film_rad) * g.inside
                         + rm_ws_day_rad * (ws_scale * g.tv * g.inside / rw_tv_used)) * g.tint + rw_film_rad * g.dirt;
                     lk_win_f0 = g.f0;
@@ -5460,6 +5489,7 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:end
                 }
                 rm_sash_cov = 0.0;
+                if (WO_ON) { wo_finish(&s, ng_out); }
             } else if (SF_AAA_DETAIL && fg_on()) {
                 // Prevent weathered dust film from turning residential windows into opaque matte chalk squares
                 // (`09_residential_rowhouses`), and shade divided-light wood sash bars as crisp painted trim.
@@ -5493,6 +5523,10 @@ fn shade(in: VOut) -> vec4<f32> {
                 }
                 rm_sash_cov = 0.0;
             }
+            if (JN_ON) {
+                jn_kit(vec4<f32>(in.color, in.aux.y), in.ft, ft_du, ft_dv, in.world, ng_out, v, dpx, dpy, room, in.object);
+                jn_shade(&s, &m);
+            }
             }
         }
     } else if ((m.flags & F_GLASS) != 0u && (m.flags & F_THIN_GLASS) == 0u && room != 0u
@@ -5524,6 +5558,8 @@ fn shade(in: VOut) -> vec4<f32> {
                     rm_ws_sun_vis = 0.0;
                 }
             }
+// sf:PANE_WEATHER+
+            pw_world(in.world, ng_out, room, in.object, in.clip.xy, max(length(dpx), length(dpy)));
 // sf:end
             let r = rm_blender_pane(in.world, ng_out, frame.cam_pos.xyz, room, look.rooms_env, look.rooms_work, ob_b.lod_group, ob_b.min, ob_b.max);
 // sf:WINDOW_SUNLIGHT+
@@ -5587,6 +5623,10 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:end
                     }
                     rm_sash_cov = 0.0;
+                }
+                if (JN_ON) {
+                    jn_authored(in.world, ng_out, v, dpx, dpy, ob_b.min.y);
+                    jn_shade(&s, &m);
                 }
                 glass_canyon = true;
                 glass_ng = ng_out;
@@ -5748,6 +5788,12 @@ fn shade(in: VOut) -> vec4<f32> {
         }
     }
     }
+// sf:PANE_WEATHER+
+    // (`--pane-weather`, pane_weather.wgsl) what the rain and the condensation do to the finished pane
+    if (LK_GLASS && (m.flags & (F_GLASS | F_THIN_GLASS)) == F_GLASS && frame.copy_step.z < 0.5 && pw_takes(objects[in.object].kind) && !house_finish) {
+        pw_finish(&s, m.flags, in.world, select(face, normalize(n_in), dot(n_in, n_in) > 0.25), v, n_light, room, in.object, in.clip.xy, max(length(dpx), length(dpy)));
+    }
+// sf:end
     if (LK_GLASS && glass_canyon && SF_CANYON_GLASS && !SF_GLASS_RT && cg_on()) {
         // (`--canyon-glass`) the street canyon the pane reflects (rooms.wgsl `cg_canyon`; look_light.wgsl reads it)
         cg_canyon(in.world, glass_ng, reflect(-v, n_light), distance(frame.cam_pos.xyz, in.world));
@@ -7417,6 +7463,7 @@ fn shade(in: VOut) -> vec4<f32> {
         }
     }
 // sf:end
+    if (FSUN_ON && (m.flags & F_GLASS) == 0u) { facade_sun = facade_sun_at(in.world, s.n, v); }
     let lit = look_light(s, m, v, in.world, n_light, in.object);
 // sf:HYBRID_ROOMS+
     if (SF_HYBRID_ROOMS && hybrid_tier_a_glass && !SF_GLASS_RT) {

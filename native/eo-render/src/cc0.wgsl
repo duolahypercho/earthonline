@@ -1360,6 +1360,15 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let lm = cc0_lmean(tap_layer);
     let lx = cc0_lmisc(tap_layer);
+    // (`--window-joinery`) anodised aluminium keeps its own colour: the scan under it is a rusted plate
+    let anodised = jn_aluminium(m.thin_absorption);
+    if (anodised) {
+        t.alb = vec4<f32>(mix(lm.rgb, t.alb.rgb, 0.06), t.alb.a);
+        t.n = t.n * 0.1;
+        t.rough = mix(lx.x, t.rough, 0.1);
+        t.ao = mix(lx.y, t.ao, 0.1);
+        t.h = lx.z;
+    }
     var alb: vec3<f32>;
     var mean: vec3<f32>;
     if (vertex_colour) {
@@ -1381,7 +1390,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     // scan albedos & authentic mineral chroma come through across masonry, stone, concrete & walls.
     let scan_cal = clamp(t.alb.rgb, vec3<f32>(0.03), vec3<f32>(0.85));
     let keep_tint = select(select(0.16, 0.34, mode == CC0_MODE_PAINTED), 0.24, vertex_colour);
-    alb = mix(scan_cal, alb, keep_tint);
+    alb = mix(scan_cal, alb, select(keep_tint, 1.0, anodised));
 // sf:end
     if (cc0_on(CC0_RUN_TILING)) {
         // A slow tone field over the wall (pour, batch and repaint differences).

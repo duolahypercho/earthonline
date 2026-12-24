@@ -2183,6 +2183,10 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
                 h.update(format!("walk-in-trade-v1 {t:?}").as_bytes());
             }
+            // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
+            for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
+                h.update(format!("walk-in-trade-v1 {t:?}").as_bytes());
+            }
             if crate::enterable::house_interior_detail() {
                 h.update(b"house-interior-detail-v10");
                 if let Some(fb) = crate::enterable::furnished_building() {
@@ -3418,8 +3422,9 @@ impl KitRuntime {
                     } else {
                         cluster_view
                     };
-                    let mut arrival = load_pack(&ctx, tile, rung)
-                        .into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
+                    let mut arrival = load_pack(&ctx, tile, rung);
+                    crate::tower_glass::stamp_pack(&mut arrival.pack, &ctx.set);
+                    let mut arrival = arrival.into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
                     let source_vertices = arrival.nv;
                     let clusters = crate::cluster_draw::kit::Upload::build(
                         &mut arrival, cluster_config.get().filter(|_| !split_materials), cluster_view.as_ref(), &ctx.set,
