@@ -685,6 +685,69 @@ pub(crate) fn cut_exit_parts(plan: &mut eo_kit::elevation::Plan, exits: &[ExitWa
     }
 }
 
+/// The parts of the shell that are its outer walls.
+const SHELL_KINDS: [&str; 5] = ["wall", "plinth", "spandrel", "bulkhead", "blank-panel"];
+/// The thinnest a wall of the shell gets where a room stands behind it (m).
+const SHELL_MIN_M: f64 = 0.02;
+
+/// A `fixed` plan keeps its size, and a house's walls are seldom quite where the plan has them:
+/// a party wall runs askew, a lot is a few centimetres narrow. There the back of the facade
+/// stood in the room, with the street's paint on it, and hid the room's wall, its baseboard and
+/// the pictures on it. Where a room with the lining of its walls reaches into a wall of the
+/// shell, the wall's back gives way. Its front stays one piece where it was, so the street sees
+/// the same face (a wall left under 0.22 m thick loses its 2 cm edge bevel, mesh.rs `emit_box`).
+/// Returns how many parts gave way; a building without a `fixed` plan is untouched.
+pub(crate) fn clear_rooms(plan: &mut eo_kit::elevation::Plan, inner: &Interior) -> usize {
+    let Some(pose) = &inner.plan_pose else { return 0 };
+    let mut cleared = 0;
+    for part in std::mem::take(&mut plan.parts) {
+        // the rooms that reach into it: (s0, s1, w0, w1, y0, y1) on the part's own basis
+        let mut rooms: Vec<[f64; 6]> = vec![];
+        if part.is_box() && SHELL_KINDS.contains(&part.kind.as_str()) {
+            for r in &inner.rooms {
+                let (y0, y1) = (r.floor_y - 0.02, r.ceiling_y + 0.02);
+                if part.y1 <= y0 || part.y0 >= y1 {
+                    continue;
+                }
+                let mut b = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, y0, y1];
+                for (s, w) in [(0, 2), (1, 2), (1, 3), (0, 3)] {
+                    let (x, z) = pose.basis.at(r.rect[s], r.rect[w]);
+                    let (dx, dz) = (x - part.basis.origin[0], z - part.basis.origin[1]);
+                    let (ps, pw) = (dx * part.basis.u[0] + dz * part.basis.u[1], dx * part.basis.n[0] + dz * part.basis.n[1]);
+                    b = [b[0].min(ps - LINER_M), b[1].max(ps + LINER_M), b[2].min(pw), b[3].max(pw + LINER_M), y0, y1];
+                }
+                // a room behind this stretch of the wall, reaching into it
+                if b[0] < part.s1 && b[1] > part.s0 && b[2] < part.w0 && b[3] > part.w0 + 1e-6 {
+                    rooms.push(b);
+                }
+            }
+        }
+        let reach = rooms.iter().map(|b| b[3]).fold(f64::NEG_INFINITY, f64::max).min(part.w1 - SHELL_MIN_M);
+        if rooms.is_empty() || reach <= part.w0 {
+            plan.parts.push(part);
+            continue;
+        }
+        cleared += 1;
+        let mut back = vec![[part.s0, part.s1, part.w0, reach, part.y0, part.y1]];
+        for b in &rooms {
+            back = back.into_iter().flat_map(|a| minus3(a, [b[0], b[1], f64::NEG_INFINITY, f64::INFINITY, b[4], b[5]])).collect();
+        }
+        let mut front = part.clone();
+        front.w0 = reach;
+        plan.parts.push(front);
+        for (i, [s0, s1, w0, w1, y0, y1]) in back.into_iter().enumerate() {
+            if s1 - s0 > 1e-3 && y1 - y0 > 1e-3 {
+                let mut piece = part.clone();
+                (piece.id, piece.s0, piece.s1, piece.w0, piece.w1, piece.y0, piece.y1) = (format!("{}:back:{i}", part.id), s0, s1, w0, w1, y0, y1);
+                // on no edge, or the street's stains and sill marks would count it as one more wall
+                (piece.kind, piece.edge) = ("wall-back".into(), None);
+                plan.parts.push(piece);
+            }
+        }
+    }
+    cleared
+}
+
 /// Where a `fixed` plan goes, or every rule the preferred attempt fails. The plan's
 /// entry is its entry level's doorway from "outside".
 fn fixed_fit(hp: &HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: &[[f64; 2]]) -> Result<FixedFit, Vec<Miss>> {
@@ -3392,6 +3455,59 @@ mod tests {
             far = far.min(a.max(c));
         }
         (near <= far).then_some(near)
+    }
+
+    #[test]
+    fn the_shells_wall_stands_clear_of_a_fixed_plans_rooms() {
+        use eo_kit::elevation::PartArgs;
+        let hp = fixed_plan("t-clear");
+        // the far side wall runs askew: its back stands 0.15 m deep in the front room
+        let lot = [[0.0, 0.0], [6.1, 0.0], [6.4, -10.0], [0.0, -10.0]];
+        let len = 0.3_f64.hypot(10.0);
+        let side = eo_kit::frame::Basis { origin: [6.1, 0.0], u: [0.3 / len, -10.0 / len], n: [10.0 / len, 0.3 / len] };
+        let (mut planned, door) = house(&lot, 1.4, 0.0, Some(4.4));
+        // both side walls, and a storey above that no room reaches
+        let far = eo_kit::frame::Basis { origin: [0.0, -10.0], u: [0.0, 1.0], n: [-1.0, 0.0] };
+        planned.plan.add_box(&side, PartArgs::new("wall", "wall", 0.0, len, 10.0, 15.6, -0.28, 0.0));
+        planned.plan.add_box(&far, PartArgs::new("wall", "wall", 0.0, 10.0, 10.0, 15.6, -0.28, 0.0));
+        let inner = fit_template(hp, &planned, &door, 10.0, &lot, 1).expect("fits");
+        let bs = door.basis;
+        let shell = |plan: &eo_kit::elevation::Plan, p: [f64; 3]| {
+            plan.parts.iter().filter(|q| q.kind.starts_with("wall")).any(|q| {
+                let (x, z) = bs.at(p[0], p[1]);
+                let (dx, dz) = (x - q.basis.origin[0], z - q.basis.origin[1]);
+                let (s, w) = (dx * q.basis.u[0] + dz * q.basis.u[1], dx * q.basis.n[0] + dz * q.basis.n[1]);
+                s > q.s0 && s < q.s1 && w > q.w0 && w < q.w1 && p[2] > q.y0 && p[2] < q.y1
+            })
+        };
+        // inside the front room's right wall face, half way back
+        let room = inner.rooms.iter().find(|r| r.id == "front").expect("front");
+        let at = |past: f64, y: f64| [room.rect[1] + past, -1.0, y];
+        assert!(shell(&planned.plan, at(-0.01, 11.0)), "the test's wall must stand in the room to begin with");
+        let before = planned.plan.parts.clone();
+        assert!(clear_rooms(&mut planned.plan, &inner) >= 1);
+        // clear of the room and of its lining, whole behind them and above the ceiling
+        for r in &inner.rooms {
+            for i in 0..=20 {
+                let w = r.rect[2] + (r.rect[3] - r.rect[2]) * f64::from(i) / 20.0;
+                for s in [r.rect[0] - 0.9 * LINER_M, r.rect[0], r.rect[1], r.rect[1] + 0.9 * LINER_M] {
+                    assert!(!shell(&planned.plan, [s, w, 11.0]), "{} {s} {w}", r.id);
+                }
+            }
+        }
+        assert!(shell(&planned.plan, at(-0.01, 14.0)) && shell(&planned.plan, at(0.1, 11.0)));
+        // the street side: the same faces, each still one piece
+        let fronts = |parts: &[Part]| -> Vec<[f64; 5]> { parts.iter().filter(|p| p.kind == "wall" && p.w1 == 0.0).map(|p| [p.s0, p.s1, p.y0, p.y1, p.w1]).collect() };
+        assert_eq!(fronts(&before), fronts(&planned.plan.parts));
+        assert_eq!(before.iter().filter(|p| p.kind != "wall").count(), planned.plan.parts.iter().filter(|p| !p.kind.starts_with("wall")).count());
+        assert!(planned.plan.parts.iter().all(|p| p.kind != "wall-back" || p.edge.is_none()));
+        // a second pass finds nothing left, and a house without a fixed plan loses nothing
+        assert_eq!(clear_rooms(&mut planned.plan, &inner), 0);
+        let mut other = before.clone();
+        std::mem::swap(&mut planned.plan.parts, &mut other);
+        let open = Interior { plan_pose: None, ..inner.clone() };
+        assert_eq!(clear_rooms(&mut planned.plan, &open), 0);
+        assert_eq!(format!("{:?}", planned.plan.parts), format!("{before:?}"));
     }
 
     #[test]
