@@ -232,9 +232,13 @@ impl crate::Renderer {
                     wires: self.landmarks.get().and_then(|l| l.lab_pipes_build()),
                     photo_mode: Some(self.photo_mode.lab_pipes_build()),
                     probes: self.lab_probe_face.as_ref().map(|face| {
-                        let src = crate::look::with_shader_features(face.0, || crate::look::city_material_probe(face.4));
-                        let module = crate::pipeline_threads::module(self.gpu_device(), Some("draw-probe.wgsl"), &src);
-                        (self.probe.lab_pipes_build(face, &module), self.hero_probe.as_ref().map(|h| h.lab_pipes_build(self.gpu_device(), face, &module)), self.probe_grid.lab_pipes_build())
+                        let make = |quiet| {
+                            let src = crate::look::with_shader_features(face.0, || crate::look::city_material_probe_variant(face.4, quiet));
+                            crate::pipeline_threads::module(self.gpu_device(), Some("draw-probe.wgsl"), &src)
+                        };
+                        let launched = crate::quiet_probe_faces::on();
+                        let (module, other) = (make(launched), make(!launched));
+                        (self.probe.lab_pipes_build(face, &module, &other), self.hero_probe.as_ref().map(|h| h.lab_pipes_build(self.gpu_device(), face, &module)), self.probe_grid.lab_pipes_build())
                     }),
                     city_cull: self.lab_cull.map(|(c, v)| {
                         let (d, src) = (self.gpu_device(), crate::city_cull_source(c, v));
@@ -492,6 +496,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("lawn_blades_passes.wgsl", &["the paged lawn shadow and velocity passes"]),
     // The regional renderer outlives the city's lab pipeline swaps.
     ("farshore.wgsl", REGION),
+    ("far_canopy.wgsl", REGION),
     ("virtual_texture.wgsl", REGION),
     ("planet/ground.wgsl", REGION),
     ("planet/ground_receiver.wgsl", REGION),
@@ -634,6 +639,10 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "props_leaf_pbr.wgsl",
     "props_leaf_vein.wgsl",
     "props_leaf_shapes.wgsl",
+    "props_leaf_lit.wgsl",
+    "props_room_light.wgsl",
+    "leaf_light.wgsl",
+    "tree_size.wgsl",
     "props_leaf_fall.wgsl",
     "props_yards.wgsl",
     "props_offsets_large.wgsl",

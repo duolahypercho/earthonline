@@ -284,6 +284,25 @@ impl CineUniform {
         }
     }
 
+    /// (`--indoor-meter`) The camera's meter inside any interior (indoor_meter.rs), in place of the
+    /// hour's, a garage's or a station's. Exact no-op at `share <= 0.0`.
+    pub fn apply_indoor_meter(&mut self, share: f32, sun_alt_deg: f64) {
+        use crate::indoor_meter::{COMP_EV, CUT_EV, WINDOW, lift_ev};
+        let w = share.clamp(0.0, 1.0);
+        if w <= 0.0 {
+            return;
+        }
+        let to = |v: &mut f32, indoors: f64| *v += (indoors as f32 - *v) * w;
+        to(&mut self.cam0[2], lift_ev(sun_alt_deg));
+        to(&mut self.cam1[0], WINDOW[0]);
+        to(&mut self.cam1[1], WINDOW[1]);
+        to(&mut self.cam1[2], COMP_EV);
+        to(&mut self.cam1[3], CUT_EV);
+        // no hold on what the sun lights outdoors, no balance for open shade
+        self.cam8[2] *= 1.0 - w;
+        self.cam8[3] *= 1.0 - w;
+    }
+
     /// (`--garage-enclosure`) Adapt the camera meter for an eye standing inside a covered parking
     /// garage storey (`indoor` in `0.0..=1.0`, `0.0` outside every garage or when enclosure is off):
     /// opens daytime lift headroom from 2.5 EV up to `CAM_GARAGE_INDOOR_LIFT_EV`, releases the
@@ -3330,7 +3349,7 @@ impl CineGpu {
     }
 
     pub(crate) fn write(&self, queue: &wgpu::Queue, photo: Option<&crate::photo::PhotoUniform>, sun_alt_deg: f64, hour: f64, overcast: f64, camera: bool) -> bool {
-        self.write_with_options(queue, photo, sun_alt_deg, hour, overcast, camera, None, false, true, 0.0, 0.0, 0.0)
+        self.write_with_options(queue, photo, sun_alt_deg, hour, overcast, camera, None, false, true, 0.0, 0.0, 0.0, None)
     }
 
     /// As `write`, with Pillar 5 `--auto-exposure-v2`, tunnel-bore awareness (`bore_depth_m`),
@@ -3354,6 +3373,7 @@ impl CineGpu {
         lift_car_w: f64,
         garage_indoor: f32,
         station_indoor: f32,
+        volumes_indoor: Option<f32>,
     ) -> bool {
         let camera = camera && self.camera.is_some();
         let w = grade::key_weights(sun_alt_deg, hour, overcast);
@@ -3366,6 +3386,9 @@ impl CineGpu {
         } else {
             CineUniform::new()
         };
+        // (`--indoor-meter`) every interior the eye can stand in, under one meter
+        let meter = volumes_indoor.map(|v| v.max(garage_indoor).max(station_indoor));
+        let garage_indoor = garage_indoor.max(volumes_indoor.unwrap_or(0.0));
         if camera && bits & CAM_BIT_WB != 0 {
             // (`--white-balance`) the hour's preset, in the scene before the curve (`--grade-retune`: its keys').
             let p = wb_preset_with(self.wb_keys, &w);
@@ -3416,6 +3439,9 @@ impl CineGpu {
             } else {
                 daylight_shoulder::weight(sun_alt_deg, overcast, indoor)
             };
+        }
+        if let (true, Some(share)) = (camera, meter) {
+            u.apply_indoor_meter(share, sun_alt_deg);
         }
         if camera && eo_look::light_truth::light_truth().true_dark {
             true_dark_camera(&mut u);
@@ -4476,6 +4502,28 @@ mod tests {
         assert!(cam_src.contains("fn cam_grain_4k("));
         assert!(cam_src.contains("dims.y > 1440.0"));
         assert!(cine_src.contains("2.8 / 1080.0"));
+    }
+
+    #[test]
+    fn one_meter_reads_every_interior_at_any_hour() {
+        use crate::indoor_meter::{COMP_EV, CUT_EV, WINDOW};
+        let bits = CAM_BIT_TONE | CAM_BIT_PRINT | CAM_BIT_METER | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL;
+        // by night it opens no further than the street's: a room with its lamps off stays dark
+        for (sun, lift) in [(52.0, CAM_GARAGE_INDOOR_LIFT_EV), (-20.0, camera_params(-20.0).max_lift_ev)] {
+            let street = CineUniform::with_camera_v2(sun, bits, true, None, false);
+            let mut out = street;
+            out.apply_indoor_meter(0.0, sun);
+            assert_eq!(bytemuck::bytes_of(&out), bytemuck::bytes_of(&street), "the street's camera is untouched");
+            let (mut garage, mut station) = (street, street);
+            garage.apply_garage_indoor(1.0, sun);
+            station.apply_station_indoor(1.0);
+            for (place, mut eye) in [("room", street), ("garage", garage), ("station", station)] {
+                eye.apply_indoor_meter(1.0, sun);
+                let got = [eye.cam1[0], eye.cam1[1], eye.cam1[2], eye.cam1[3], eye.cam0[2], eye.cam8[2], eye.cam8[3]];
+                let want = [WINDOW[0], WINDOW[1], COMP_EV, CUT_EV, lift, 0.0, 0.0];
+                assert!(got.iter().zip(want).all(|(a, b)| (f64::from(*a) - b).abs() < 1e-5), "{place}, sun {sun}: {got:?}");
+            }
+        }
     }
 
     #[test]

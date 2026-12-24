@@ -207,6 +207,21 @@ impl LandUse {
         }
     }
 
+    /// A building nobody recorded a use for: the use of the kind of building the kit puts there.
+    pub fn from_archetype(archetype: &str, shop_below: bool) -> LandUse {
+        use eo_kit::classify as k;
+        match archetype {
+            _ if shop_below => LandUse::Retail,
+            k::STUCCO_ROW | k::COTTAGE_GARAGE | k::VICTORIAN_ROW => LandUse::House,
+            k::EDWARDIAN_FLATS | k::BAY_WINDOW_APARTMENT | k::MIDCENTURY_STUCCO => LandUse::Flats,
+            k::RETAIL_STRIP => LandUse::Retail,
+            k::SOMA_WAREHOUSE | k::INDUSTRIAL_SHED | k::PARKING_STRUCTURE => LandUse::Industrial,
+            k::DOWNTOWN_TOWER => LandUse::Office,
+            k::CIVIC_CONCRETE => LandUse::Civic,
+            _ => LandUse::Unknown,
+        }
+    }
+
     /// Graffiti (tags, throw-ups, pieces from 5) on the ground floor, 0..7.
     /// Industrial and vacant fronts and roll-up doors draw most (the Selby and
     /// Mariposa St notes: walls and piers covered), shopfronts several tags in
@@ -569,6 +584,70 @@ pub fn params_for(lu: LandUse, wall: bool, deck: bool, corner: bool, alley: bool
     Params { litter: litter.clamp(1, 7) as u32, leaves: c(leaves, 7), grit: c(grit, 3), tags: c(tags, 7), posters: c(posters, 7), deck, wall }
 }
 
+/// (`--wall-condition`) One building's share of a stretch's wall: its own
+/// tags and posters, and whether its wall takes any wall piece at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WallDress {
+    pub tags: u32,
+    pub posters: u32,
+    pub wall: bool,
+}
+
+/// What a building's own wall takes, by its own land use and nothing of its
+/// neighbours'. A home takes nothing (no tags, posters, buffed patches or
+/// heaps) unless its condition record says so; nor does a civic building.
+/// `stretch`: the stretch's other drivers (`params_for` for this use).
+pub fn wall_dress(lu: LandUse, home_graffiti: bool, stretch: Params) -> WallDress {
+    if lu == LandUse::Civic || (lu == LandUse::House && !home_graffiti) {
+        return WallDress::default();
+    }
+    WallDress { tags: stretch.tags, posters: stretch.posters, wall: stretch.wall }
+}
+
+/// The shortest wall share with a decal of its own (m).
+const SHARE_MIN_M: f64 = 1.0;
+
+/// A stretch `sa`..`sb` cut where its wall's dress changes, from `samples`
+/// evenly along it (each the dress of the building behind that place, or none
+/// for no building). A piece under `SHARE_MIN_M` joins a neighbour, which
+/// keeps the barer of the two dresses; no piece is longer than `longest`.
+pub fn wall_shares(sa: f64, sb: f64, longest: f64, samples: &[WallDress]) -> Vec<(f64, f64, WallDress)> {
+    if samples.is_empty() {
+        return vec![(sa, sb, WallDress::default())];
+    }
+    let step = (sb - sa) / samples.len() as f64;
+    let mut out: Vec<(f64, f64, WallDress)> = vec![];
+    for (i, &d) in samples.iter().enumerate() {
+        let (a, b) = (sa + step * i as f64, if i + 1 == samples.len() { sb } else { sa + step * (i + 1) as f64 });
+        match out.last_mut() {
+            Some(last) if last.2 == d => last.1 = b,
+            _ => out.push((a, b, d)),
+        }
+    }
+    let heat = |d: WallDress| (d.wall, d.tags, d.posters);
+    while out.len() > 1 {
+        let Some(i) = (0..out.len()).find(|&i| out[i].1 - out[i].0 < SHARE_MIN_M) else { break };
+        let j = if i == 0 { 1 } else { i - 1 };
+        let dress = if heat(out[i].2) < heat(out[j].2) { out[i].2 } else { out[j].2 };
+        let (lo, hi) = (i.min(j), i.max(j));
+        out[lo] = (out[lo].0, out[hi].1, dress);
+        out.remove(hi);
+    }
+    out.dedup_by(|next, kept| {
+        let same = next.2 == kept.2;
+        if same {
+            kept.1 = next.1;
+        }
+        same
+    });
+    out.into_iter()
+        .flat_map(|(a, b, d)| {
+            let n = ((b - a) / longest - 1e-6).ceil().max(1.0) as usize;
+            (0..n).map(move |q| (a + (b - a) * q as f64 / n as f64, a + (b - a) * (q + 1) as f64 / n as f64, d))
+        })
+        .collect()
+}
+
 /// Every street-life decal of the runs with spans in `key` and its
 /// neighbours, and of the columns standing there, appended to `out`.
 pub fn place(world: &StreetWorld, key: (i32, i32), cx: &Context, out: &mut Vec<Decal>) {
@@ -668,9 +747,33 @@ pub fn place(world: &StreetWorld, key: (i32, i32), cx: &Context, out: &mut Vec<D
                     subs += 1;
                 }
                 let care = hash(run ^ 0x51f3_a7c1, wi as u32);
-                for q in 0..subs {
-                    let sub_a = sa + (sb - sa) * q as f64 / subs as f64;
-                    let sub_b = sa + (sb - sa) * (q + 1) as f64 / subs as f64;
+                let mut pieces: Vec<(f64, f64, Option<WallDress>)> = (0..subs).map(|q| (sa + (sb - sa) * q as f64 / subs as f64, sa + (sb - sa) * (q + 1) as f64 / subs as f64, None)).collect();
+                // (`--wall-condition`) the wall pieces per building, over its own
+                // width: the stretch is cut where the wall's dress changes, found
+                // by looking behind the walk every half metre.
+                if eo_kit::condition::enabled() {
+                    let knobs = eo_kit::condition::Knobs::default();
+                    let n = ((sb - sa) / 0.5).ceil().max(1.0) as usize;
+                    let samples: Vec<WallDress> = (0..n)
+                        .map(|i| {
+                            let s = sa + (sb - sa) * (i as f64 + 0.5) / n as f64;
+                            let steps = (WALL_PROBE_M / WALL_PROBE_STEP_M) as usize;
+                            let behind = (0..=steps).find_map(|d| {
+                                let p = at_s(g, s, side * (back + d as f64 * WALL_PROBE_STEP_M));
+                                world.buildings.at(p[0], p[1])
+                            });
+                            let Some(b) = behind.filter(|_| wall) else { return WallDress::default() };
+                            let own = LandUse::from_u8(cx.classes.get(b as usize).copied().unwrap_or(0));
+                            let deck = cx.structures.is_some_and(|sw| under_deck(world, sw, at_s(g, s, side * (half + walk * 0.5))));
+                            // (the walk's draw, the trees and the corner do not touch the wall pieces but for posters' foot traffic)
+                            let q = params_for(own, true, deck, corner, alley, cx.hot.draw(at_s(g, s, side * (half + walk * 0.5))), busy, &[], care).at_level(cx.level);
+                            let tagged = eo_kit::condition::Condition::of(b, &knobs).home_graffiti;
+                            wall_dress(own, tagged, q)
+                        })
+                        .collect();
+                    pieces = wall_shares(sa, sb, (sb - sa) / subs as f64, &samples).into_iter().map(|(a, b, d)| (a, b, Some(d))).collect();
+                }
+                for (sub_a, sub_b, dress) in pieces {
                     let sub_m = (sub_a + sub_b) * 0.5;
                     let (pa, pb) = (at_s(g, sub_a, u_mid), at_s(g, sub_b, u_mid));
                     let (dx, dz) = (pb[0] - pa[0], pb[1] - pa[1]);
@@ -690,7 +793,10 @@ pub fn place(world: &StreetWorld, key: (i32, i32), cx: &Context, out: &mut Vec<D
                     let deck = cx.structures.is_some_and(|sw| under_deck(world, sw, walk_mid));
                     let (wa, wb) = (at_s(g, sub_a, side * (half + walk * 0.5)), at_s(g, sub_b, side * (half + walk * 0.5)));
                     let trees = cx.trees.along(wa, wb, TREE_REACH_M);
-                    let p = params_for(lu, wall, deck, corner, alley, draw, busy, &trees, care).at_level(cx.level);
+                    let mut p = params_for(lu, wall, deck, corner, alley, draw, busy, &trees, care).at_level(cx.level);
+                    if let Some(d) = dress {
+                        (p.tags, p.posters, p.wall) = (d.tags, d.posters, d.wall);
+                    }
                     // The seed: the anchors' places along the stretch as the decal runs (its
                     // axis may run from sb to sa): the two nearest trees, the nearest storm drain
                     // at the kerb, the bin at a stop or the corner (some stretches' only).
@@ -891,6 +997,26 @@ mod tests {
         assert!(at(LandUse::Retail).tags >= 4 && at(LandUse::Industrial).tags >= 5 && at(LandUse::Vacant).tags >= 5);
         assert!(at(LandUse::House).tags >= 1 && at(LandUse::Civic).tags == 0);
         assert!(at(LandUse::Flats).litter >= 3, "a residential block carries some litter");
+    }
+
+    #[test]
+    fn a_house_beside_a_shop_gets_no_tags() {
+        let dress = |lu, tagged| wall_dress(lu, tagged, params_for(lu, true, false, false, false, 0.6, 0.6, &[], 0.9));
+        let (house, shop) = (dress(LandUse::House, false), dress(LandUse::Retail, false));
+        assert_eq!(house, WallDress { tags: 0, posters: 0, wall: false });
+        assert!(shop.wall && shop.tags > 0 && shop.posters > 0);
+        assert!(dress(LandUse::House, true).tags > 0, "only when its record says so");
+        assert_eq!(dress(LandUse::Civic, false), WallDress::default());
+        // a 7.5 m house, then 8.5 m of shop: the cut is at the party line
+        let samples: Vec<WallDress> = (0..32).map(|i| if i < 15 { house } else { shop }).collect();
+        let shares = wall_shares(100.0, 116.0, 16.0, &samples);
+        assert_eq!(shares, vec![(100.0, 107.5, house), (107.5, 116.0, shop)]);
+        // a sliver between two houses (a gap, a narrow passage) takes the barer dress
+        let sliver: Vec<WallDress> = (0..16).map(|i| if i == 8 { shop } else { house }).collect();
+        assert_eq!(wall_shares(0.0, 8.0, 16.0, &sliver), vec![(0.0, 8.0, house)]);
+        // the whole stretch is covered, in pieces no longer than asked for
+        let long = wall_shares(0.0, 40.0, 16.0, &[shop; 80]);
+        assert!(long.len() == 3 && long[0].0 == 0.0 && long[2].1 == 40.0 && long.windows(2).all(|w| w[0].1 == w[1].0));
     }
 
     #[test]

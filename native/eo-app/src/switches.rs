@@ -227,6 +227,9 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.tree_walk_room))
         .calls(&["set_tree_walk_room("]),
+    row("--steady-far-trees", "--no-steady-far-trees", C::Args, L::Leaves, false, false, "eo-props furniture::set_steady_far_trees (eo-app props.rs, as the furniture is installed)", "(opt-in until its captures) a list tree's far impostor is the tree its tile plans: species form, scale, height, yaw and survey row")
+        .probe(|a, _| Some(a.props2.steady_far_trees))
+        .calls(&["set_steady_far_trees("]),
     row("--species-table", "--no-species-table", C::Args, L::Query, false, true, "eo-props furniture::set_species_table (arbor::species)", "a list tree drawn as its row's street form in the SF species table")
         .probe(|a, _| Some(a.props2.species_table)),
     row("--allometry-fix", "--no-allometry-fix", C::Args, L::Query, false, true, "eo-props furniture::set_allometry_fix", "(with --tree-sizes) the cited allometry overrides and the archetype crown/height range")
@@ -245,6 +248,24 @@ pub const SWITCHES: &[Switch] = &[
     row("", "--no-tree-impostor-shadow", C::Args, L::Leaves, true, true, "eo-render tree_impostors::set_shadows (main.rs)", "(with --tree-impostors) the impostors cast into the far sun map")
         .probe(|a, _| Some(a.props2.tree_impostor_shadow))
         .calls(&["tree_impostors::set_shadows("]),
+    row("--full-far-crowns", "--no-full-far-crowns", C::Args, L::Leaves, false, false, "eo-render tree_impostors::set_full_far (main.rs)", "(opt-in, with --tree-impostors) the impostor outline keeps the three views' mean coverage, camera and far shadow")
+        .probe(|a, _| Some(a.props2.full_far_crowns))
+        .calls(&["tree_impostors::set_full_far("]),
+    row("--leaf-light", "--no-leaf-light", C::Args, L::Leaves, false, false, "eo-props crown_light::set_enabled (main.rs)", "(opt-in, with --natural-leaves) street trees' leaves lit by their place in the crown and a leaf's measured reflectance and transmittance, near and far")
+        .probe(|a, _| Some(a.props2.leaf_light))
+        .calls(&["crown_light::set_enabled("]),
+    row("--prop-room-light", "--no-prop-room-light", C::Args, L::Leaves, false, false, "eo-render props_yards::set_room_light (main.rs)", "(opt-in, with --interior-volumes) plants and other props take the registered rooms' light as walls do: sky and sun sealed by the room, open toward its portals, its bounce")
+        .probe(|a, _| Some(a.props2.prop_room_light))
+        .calls(&["set_room_light("]),
+    row("--tree-screen-size", "--no-tree-screen-size", C::Args, L::Leaves, false, false, "eo-render tree_impostors::set_by_size (main.rs)", "(opt-in, with --tree-impostors) a street tree changes level, and hands over to its picture, by its size on the screen")
+        .probe(|a, _| Some(a.props2.tree_screen_size))
+        .calls(&["tree_impostors::set_by_size("]),
+    row("--plant-pictures", "--no-plant-pictures", C::Args, L::Leaves, false, false, "eo-render tree_impostors::plant_pictures::set_enabled (main.rs); eo-app props.rs `picture_bake`", "(opt-in, with --tree-impostors) a far picture for every library plant with none, by its size; plants placed by hand hand over to it")
+        .probe(|a, _| Some(a.props2.plant_pictures))
+        .calls(&["plant_pictures::set_enabled(", "plant_pictures::enabled("]),
+    row("--tree-shadow-detail", "--no-tree-shadow-detail", C::Args, L::Leaves, false, false, "eo-render props::set_tree_shadow_detail (main.rs)", "(opt-in, with --tree-impostors) a street tree casts into the two nearer sun cascades from its middle level")
+        .probe(|a, _| Some(a.props2.tree_shadow_detail))
+        .calls(&["props::set_tree_shadow_detail("]),
     row("--tree-tone", "--no-tree-tone", C::Args, L::Leaves, false, false, "eo-render tree_tone.wgsl", "daylight tone curve for tree models and distant crowns")
         .probe(|a, _| Some(a.props2.tree_tone)),
     row("--street-tree-pack", "--no-street-tree-pack", C::Args, L::Leaves, false, false, "eo-props survey_models::collection", "source pack on accepted survey sites")
@@ -271,6 +292,15 @@ pub const SWITCHES: &[Switch] = &[
     row("--leaf-shapes", "--no-leaf-shapes", C::Args, L::Query, false, true, "eo-props survey_models::leaf_shapes::set (main.rs configure_survey_foliage; eo-render props_leaf_shapes.wgsl)", "(with --leaf-geometry) cut each species kind's own leaves out of the close blade polygons")
         .probe(|a, _| Some(a.props2.leaf_shapes))
         .calls(&["leaf_shapes::set(", "leaf_shapes::enabled("]),
+    row("--tree-forms", "--no-tree-forms", C::Args, L::Leaves, false, false, "eo-props survey_models::forms::set (main.rs configure_survey_foliage)", "(with --photoreal-trees --natural-leaves) each surveyed species' own height, width and trunk, in one of several shapes")
+        .probe(|a, _| Some(a.props2.tree_forms))
+        .calls(&["forms::set(", "forms::active("]),
+    row("--measured-leaves", "--no-measured-leaves", C::Args, L::Leaves, false, false, "eo-props survey_models::leaf_shapes::set_measured (main.rs configure_survey_foliage)", "(with --natural-leaves) each surveyed species' measured leaf area and blade length at every distance")
+        .probe(|a, _| Some(a.props2.measured_leaves))
+        .calls(&["leaf_shapes::set_measured(", "leaf_shapes::measured("]),
+    row("--species-bark", "--no-species-bark", C::Args, L::Leaves, false, false, "eo-props survey_models::stem::set_species_bark (main.rs configure_survey_foliage)", "(with --leaf-geometry) a welded near stem in the species' scanned bark")
+        .probe(|a, _| Some(a.props2.species_bark))
+        .calls(&["set_species_bark(", "species_bark("]),
     row("--geometry-impostors", "--no-geometry-impostors", C::Args, L::Query, false, true, "eo-render impostor_bake::set_geometry_impostors (main.rs configure_survey_foliage)", "(with --leaf-geometry --photoreal-impostors --tree-impostors) bake distant impostors from close leaf-geometry models")
         .probe(|a, _| Some(a.props2.geometry_impostors))
         .calls(&["set_geometry_impostors("]),
@@ -292,9 +322,12 @@ pub const SWITCHES: &[Switch] = &[
     row("--arbor-fit", "--no-arbor-fit", C::Args, L::Leaves, false, false, "eo-props arbor::set_arbor_fit (main.rs, with --arbor --arbor2)", "(opt-in until captures and a blind review) the arbor variants fitted to the drawn height per taxon, near cards no larger than the species' true leaf (arbor::fit)")
         .probe(|a, _| Some(a.props2.arbor_fit))
         .calls(&["set_arbor_fit("]),
-    row("--grown-trees", "--no-grown-trees", C::Args, L::Leaves, false, false, "eo-app props.rs (the library's `heroes`, with --arbor --arbor2; eo-props arbor::hero3::cook_heroes)", "the pollarded London planes' hero level to 20 m: welded wood, this year's shoots, every leaf on its shoot (eo-render props_lib2/arbor_hero.rs)")
+    row("--grown-trees", "--no-grown-trees", C::Args, L::Leaves, false, false, "eo-app props.rs (the library's `heroes`, with --arbor --arbor2; eo-props arbor::hero3::cook_heroes_with)", "the pollarded London planes' hero level to 20 m: welded wood, this year's shoots, every leaf on its shoot (eo-render props_lib2/arbor_hero.rs)")
         .probe(|a, _| Some(a.props2.grown_trees))
-        .calls(&["hero3::cook_heroes("]),
+        .calls(&["hero3::cook_heroes_with("]),
+    row("--plane-look", "--no-plane-look", C::Args, L::Leaves, false, false, "eo-app props.rs (with --grown-trees; eo-props arbor::hero3::cook_heroes_with)", "(opt-in) the hero plane: blades 15-18 cm long, hue by shoot and leaf, up-turned shoots, burled knuckles, plated bark")
+        .probe(|a, _| Some(a.props2.plane_look))
+        .calls(&["hero3::cook_heroes_with("]),
     row("--foliage-velocity", "--no-foliage-velocity", C::Args, L::Leaves, false, false, "eo-render props_velocity.wgsl, sky_resolve.wgsl and motion_blur.wgsl", "wind motion for temporal reprojection and camera-only blur on swaying leaves")
         .probe(|a, _| Some(a.look.foliage_velocity))
         .calls(&["vel_format("]),
@@ -378,7 +411,7 @@ pub const SWITCHES: &[Switch] = &[
         .probe(|a, _| Some(a.props2.native_street_grass)),
     row("--ground-plants", "--no-ground-plants", C::Args, L::Query, false, true, "eo-props ground_plants::set_switches (eo-app props/ground_plants.rs `apply`)", "roll-up of the four parts below")
         .roll_up()
-        .probe(|a, _| Some(a.props2.ground_plants == eo_props::ground_plants::ALL)),
+        .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::ALL == eo_props::ground_plants::ALL)),
     row("--basin-plants", "--no-basin-plants", C::Args, L::Query, false, true, "eo-props ground_plants (BASIN)", "plants in the street trees' basins")
         .group("--no-ground-plants")
         .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::BASIN != 0)),
@@ -392,6 +425,12 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-ground-plants")
         .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::IVY != 0)),
     // ---- the nature track (eo-render LookOptions::nature) ----
+    row("--caused-weeds", "--no-caused-weeds", C::Args, L::Leaves, false, false, "eo-props ground_plants (CAUSED)", "(opt-in) weeds only where the map gives a cause (kerb, wall, fence, tree well, slab joints, vacant land), in place of the random joint weeds")
+        .group("--no-ground-plants")
+        .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::CAUSED != 0)),
+    row("--planted-areas", "--no-planted-areas", C::Args, L::Leaves, false, false, "eo-props ground_plants (AREAS)", "(opt-in) ground plants inside the outlines and along the lines given as data (ground_plants::areas::set): a yard, a verge, a roof bed, a joint, or ground kept bare")
+        .group("--no-ground-plants")
+        .probe(|a, _| Some(a.props2.ground_plants & eo_props::ground_plants::AREAS != 0)),
     row("--foliage-light", "--no-foliage-light", C::Args, L::Query, false, true, "eo-render look NATURE_FOLIAGE (props_draw.wgsl pr_foliage, hlod_trees.wgsl ft_foliage)", "leaves and palm fronds pass light through. Outside the play look main.rs takes either form for every nature bit at once (main.rs:1104-1111), and --lawn-pattern, --lawn-tone and --lawn-keep one bit each (main.rs:1113-1118): `--no-lawn-pattern --foliage-light` turns the pattern back on, so those kill switches depend on the order of the line (A2/A3). ui.rs takes it for NATURE_FOLIAGE alone (ui.rs:819-820)")
         .probe(|a, _| nature(a, lk::NATURE_FOLIAGE)),
     row("--temporal-lod-fade", "--no-temporal-lod-fade", C::Args, L::Query, false, true, "eo-render look NATURE_LOD_FADE (props_draw.wgsl, hlod_trees.wgsl, tree_impostors.wgsl)", "the level cross-fades' dither moves every frame, so TAA resolves it to a blend")
@@ -469,6 +508,7 @@ pub const SWITCHES: &[Switch] = &[
         .probe(|a, _| Some(a.look.clump_sward)),
     row("", "--no-sward-park-map", C::CommandLine, L::Leaves, true, true, "eo-landmarks park_verge_life::sward_park_map (with --turf-sward; ground_cover.rs sward_lawn_at, eo-render lawn_blades.rs tufts_beside_sward, groundcover.rs init_lawn)", "with --turf-sward, Golden Gate Park's surveyed open lawn on the sward (in place of the park's lawn mats) and today's tufts on the grass the sward leaves")
         .calls(&["set_turf_sward(", "sward_park_map(", "sward_lawn_at(", "tufts_beside_sward("]),
+    row("--far-canopy", "--no-far-canopy", C::CommandLine, L::Leaves, false, false, "eo-render farshore.rs far_canopy (farshore.wgsl, the fc: blocks)", "(with --hill-cover) the far trees' canopy on the far terrain past the far plane"),
     row("--canopy-light", "--no-canopy-light", C::Args, L::Leaves, false, false, "eo-render canopy.rs (ShaderFeatures::canopy_light)", "the trees' crowns over the ground in the occlusion pass (opt-in in every mode)")
         .probe(|a, _| Some(a.look.canopy_light)),
     row("--leaf-litter", "--no-leaf-litter", C::CommandLine, L::Crate, false, true, "eo-render cc0::set_a_from_args (SET_A_LEAF_LITTER)", "the ground under trees and scrub as the CC0 fallen-leaves scan")
@@ -605,6 +645,11 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).shrub_leaves))
         .calls(&[".shrub_leaves"]),
+    row("--lawn-depth-first", "--no-lawn-depth-first", C::CommandLine, L::Leaves, false, false, "eo-render lawn_blades/depth_first.rs", "(opt-in) the lawn blades' depth before their colour"),
+    row("--sward-light", "--no-sward-light", C::CommandLine, L::Leaves, false, false, "eo-render lawn_blades::sward::light", "(opt-in, with --turf-sward) the mown sward's sun and sky down each blade by canopy extinction, the ground between blades and past them at the stand's mean")
+        .calls(&["light::on("]),
+    row("--open-scrub", "", C::CommandLine, L::Leaves, false, false, "eo-render vegetation_models::open_scrub; PropLibrary::key_with", "(opt-in) the scrub's mid and far dark cores as loose leaves of the same cover")
+        .calls(&["open_scrub("]),
     row("--plant-cast-rule", "--no-plant-cast-rule", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (plant_cast_rule); eo-render props.rs F_PLANT_CAST, props_lib2.rs plant_casters, props_cull.wgsl pr_plant_casts", "G2: every plant that casts into no cascade of its own casts into the near one once its drawn height reaches two of its texels over the receiver bias; plants in water never")
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).plant_cast_rule))
@@ -634,6 +679,8 @@ pub const SWITCHES: &[Switch] = &[
     // ---- the city's hill parks (eo-app props/vegetation.rs, props/lidar_trees.rs) ----
     row("", "--no-lidar-trees", C::CommandLine, L::Leaves, true, true, "eo-app props/lidar_trees.rs", "the hill parks' trees as the USGS 3DEP lidar measured them, not the greens' 14 m lattice")
         .calls(&["lidar_trees::placed_in("]),
+    row("--measured-canopy", "--no-measured-canopy", C::CommandLine, L::Leaves, false, false, "eo-app props/lidar_trees.rs canopy", "(opt-in) every other green's trees measured from the height map (public/data/sf/sf-park-trees.bin.gz), in the lattice's place in both tiers")
+        .calls(&["canopy_asked(", "canopy_covers("]),
     row("", "--no-tree-variety", C::CommandLine, L::Leaves, true, true, "eo-app props/lidar_trees.rs variety_on", "the lidar parks' own species mixes, lean, hue and card shade. The same name is the inert wave-1 switch (--tree-variety above)")
         .calls(&["variety_on("]),
     row("--grove-trees", "--no-grove-trees", C::CommandLine, L::Query, false, true, "eo-app props/grove_trees.rs; eo-landmarks grove.rs grove_trees_on", "the Mount Sutro and Pioneer Park groves' cypress, pine and blue gum as the hill parks' coastal tree models in both tiers (near models, far cards), not the grove landmark's plain icosphere lumps")
@@ -737,6 +784,12 @@ pub const SHARED: &[(&str, &str)] = &[
 
 /// The vegetation-like names the parsers accept that are not vegetation, each with why.
 pub const NOT_VEGETATION: &[(&str, &str)] = &[
+    ("--planet-turf", "the regional view's surveyed grass: a planet option only play.rs parses (flags.rs `planet` lists it)"),
+    ("--no-planet-turf", "as --planet-turf"),
+    ("--planet-trees", "the regional view's trees from the city's own library: a planet option only play.rs parses, as --planet-turf"),
+    ("--no-planet-trees", "as --planet-trees"),
+    ("--planet-cover", "the regional view's ground cover classes, as --planet-turf"),
+    ("--no-planet-cover", "as --planet-cover"),
     ("--no-chert-ground", "the flora pass's Marin chert soil and rubble (eo-landmarks flora.rs:36-41): ground"),
     ("--no-serpentinite", "the flora pass's Presidio serpentinite rock and boulders (flora.rs:42-46): ground"),
     ("--hill-relief", "the far hills' gullies and spurs (NATURE_HILL_RELIEF, farshore.wgsl fs_relief): terrain"),
@@ -806,23 +859,23 @@ pub const UI_ONLY: &[&str] = &["--yard-lidar-trees", "--no-yard-lidar-trees", "-
 /// Grass2, Grass3, plant detail and flora tables, the park's layers, the far layer's. The
 /// census keeps this list exact; the window's parsing is A2's (`--ui` is not the play look).
 pub const UI_REFUSES: &[&str] = &[
-    "--bank-casters", "--bare-ground", "--canopy-light", "--crown-light", "--far-palms", "--fern-pinnae", "--ground-cover", "--hill-cover", "--house-street-garden", "--ivy-albedo", "--lawn-albedo",
-    "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--mown-grass", "--natural-grass", "--natural-ground",
+    "--bank-casters", "--bare-ground", "--canopy-light", "--crown-light", "--far-canopy", "--far-palms", "--fern-pinnae", "--ground-cover", "--hill-cover", "--house-street-garden", "--ivy-albedo", "--lawn-albedo",
+    "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--measured-canopy", "--mown-grass", "--natural-grass", "--natural-ground",
     "--no-bank-casters", "--no-bare-ground", "--no-blade-shading", "--no-bloom-date", "--no-bluff-scrub", "--no-canopy-light", "--no-city-canopy-trees",
-    "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-coastal-trees", "--no-crown-light", "--no-far-palms", "--no-far-species",
+    "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-coastal-trees", "--no-crown-light", "--no-far-canopy", "--no-far-palms", "--no-far-species",
     "--no-far-tree-density", "--no-far-tree-light", "--no-fern-pinnae", "--no-flora", "--no-flora-flowers", "--no-gg2-far", "--no-gg2-vegetation", "--no-gg3",
     "--no-gg3-vegetation", "--no-golden-gate-park-all", "--no-grass-color-variety", "--no-grass-ramp", "--no-grass2", "--no-grass3", "--no-ground-cover",
     "--no-hill-cover", "--no-hlod-trees", "--no-house-street-garden", "--no-ivy-albedo", "--no-lawn-albedo", "--no-lawn-keep", "--no-lawn-mask-threads",
-    "--no-lawn-pattern", "--no-lawn-tone", "--no-leaf-shade", "--no-leaf-venation", "--no-lidar-trees", "--no-mat-free-meadow", "--no-meadow-breakup", "--no-meadow-cover",
+    "--no-lawn-pattern", "--no-lawn-tone", "--no-leaf-shade", "--no-leaf-venation", "--no-lidar-trees", "--no-mat-free-meadow", "--no-measured-canopy", "--no-meadow-breakup", "--no-meadow-cover",
     "--no-meadow-types", "--no-mown-grass", "--no-naip-planting", "--no-natural-grass", "--no-natural-ground", "--no-palm-detail", "--no-palm-leaflets", "--no-palm-variety",
     "--no-park-aaa-assets", "--no-park-aerial-ground", "--no-park-bank-flowers", "--no-park-bed-edges", "--no-park-canopy", "--no-park-conservatory",
     "--no-park-crown-views", "--no-park-cycle-verge", "--no-park-flower-detail", "--no-park-ground-cover", "--no-park-habitat", "--no-park-margins",
     "--no-park-materials", "--no-park-polo-hedge", "--no-park-trees", "--no-park-turf-fibres", "--no-park-verge-life", "--no-plant-cast-rule", "--no-plant-detail", "--no-scrub-bloom",
-    "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward",
+    "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward", "--no-sward-light",
     "--no-veg-scans", "--no-verge-bark", "--no-wet-foliage", "--palm-detail", "--palm-leaflets", "--palm-variety", "--park-aaa-assets", "--park-aerial-ground",
     "--park-bank-flowers", "--park-bed-edges", "--park-canopy", "--park-conservatory", "--park-crown-views", "--park-cycle-verge", "--park-flower-detail",
     "--park-ground-cover", "--park-habitat", "--park-margins", "--park-materials", "--park-polo-hedge", "--park-trees", "--park-turf-fibres",
-    "--park-verge-life", "--plant-bark", "--plant-cast-rule", "--shrub-leaves", "--temporal-lod-fade", "--turf", "--turf-sward", "--verge-bark", "--wet-foliage",
+    "--park-verge-life", "--plant-bark", "--plant-cast-rule", "--shrub-leaves", "--open-scrub", "--sward-light", "--temporal-lod-fade", "--turf", "--turf-sward", "--verge-bark", "--wet-foliage",
 ];
 
 /// Registered names the `--ui` window's parser takes and drops: the parse does not set the
@@ -958,8 +1011,8 @@ mod tests {
         street_props_4k: bool,
         frontage_paths: bool,
         real_switchbacks: bool,
-        tree_impostors: [bool; 2],
-        survey_models: [bool; 7],
+        tree_impostors: [bool; 6],
+        survey_models: [bool; 10],
         impostor_bake: [bool; 3],
         render: [bool; 8],
         pbr_pipeline: (u32, u32),
@@ -981,8 +1034,8 @@ mod tests {
                 street_props_4k: eo_assets::street_props_4k::enabled(),
                 frontage_paths: eo_render::front_yard::frontage_paths(),
                 real_switchbacks: eo_street::options::real_switchbacks(),
-                tree_impostors: [ti::requested(), ti::shadows()],
-                survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled()],
+                tree_impostors: [ti::requested(), ti::shadows(), ti::full_far(), eo_props::crown_light::enabled(), ti::by_size(), eo_render::props::tree_shadow_detail()],
+                survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled(), sm::forms::active(), sm::leaf_shapes::measured(), sm::stem::species_bark()],
                 impostor_bake: [ib::photoreal(), ib::geometry_impostors(), ib::plane_crowns()],
                 render: [
                     eo_render::rt_scene::wanted(),
@@ -1018,12 +1071,19 @@ mod tests {
             eo_street::options::set_real_switchbacks(self.real_switchbacks);
             ti::set_enabled(self.tree_impostors[0]);
             ti::set_shadows(self.tree_impostors[1]);
+            ti::set_full_far(self.tree_impostors[2]);
+            eo_props::crown_light::set_enabled(self.tree_impostors[3]);
+            ti::set_by_size(self.tree_impostors[4]);
+            eo_render::props::set_tree_shadow_detail(self.tree_impostors[5]);
             sm::set_natural_leaves(self.survey_models[0]);
             sm::configure(self.survey_models[1], self.survey_models[2]);
             sm::set_leaf_geometry(self.survey_models[3]);
             sm::set_botanical_box(self.survey_models[4]);
             sm::set_box_growth(self.survey_models[5]);
             sm::leaf_shapes::set(self.survey_models[6]);
+            sm::forms::set(self.survey_models[7]);
+            sm::leaf_shapes::set_measured(self.survey_models[8]);
+            sm::stem::set_species_bark(self.survey_models[9]);
             ib::set_photoreal(self.impostor_bake[0]);
             ib::set_geometry_impostors(self.impostor_bake[1]);
             ib::set_plane_crowns(self.impostor_bake[2]);
@@ -1375,6 +1435,29 @@ mod tests {
         for row in SWITCHES {
             if let Some(g) = row.group {
                 assert!(registered(g) || listed(CROSS_FAMILY_GROUPS, g), "{row:?}'s group {g} is neither a row's form nor in CROSS_FAMILY_GROUPS");
+            }
+        }
+    }
+
+    /// `--caused-weeds` stays off in the play look until it is asked for, and goes with the roll-up.
+    #[test]
+    fn caused_weeds_are_kept_by_the_play_look_only_when_asked() {
+        let _kept = Globals::keep();
+        let caused = |a: Args| a.props2.ground_plants & eo_props::ground_plants::CAUSED != 0;
+        for (more, on) in [(&[][..], false), (&["--caused-weeds"], true), (&["--caused-weeds", "--no-caused-weeds"], false), (&["--caused-weeds", "--no-ground-plants"], false)] {
+            for (look, parse) in [("--play-look", main_parse as fn(&[String]) -> _), ("--play", play_parse)] {
+                assert_eq!(caused(parse(&raw(&[&[look], more].concat())).unwrap()), on, "{look} {more:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn planted_areas_are_kept_by_the_play_look_only_when_asked() {
+        let _kept = Globals::keep();
+        let areas = |a: Args| a.props2.ground_plants & eo_props::ground_plants::AREAS != 0;
+        for (more, on) in [(&[][..], false), (&["--planted-areas"], true), (&["--planted-areas", "--no-planted-areas"], false), (&["--planted-areas", "--no-ground-plants"], false)] {
+            for (look, parse) in [("--play-look", main_parse as fn(&[String]) -> _), ("--play", play_parse)] {
+                assert_eq!(areas(parse(&raw(&[&[look], more].concat())).unwrap()), on, "{look} {more:?}");
             }
         }
     }

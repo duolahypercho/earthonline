@@ -29,7 +29,9 @@ struct Phase {
     records: u32,
     // the target's size in pixels
     screen: vec2<f32>,
-    pad: vec2<f32>,
+    // the lab's `city_clusters`: an object counts from its own step on
+    step: u32,
+    pad: u32,
 };
 
 // The head of the cull's uniform (lib.rs `CullParams`).
@@ -45,8 +47,17 @@ struct Record {
     // 1: the game moves some of its vertices, so its box may not hold
     moves: u32,
     hi: vec3<f32>,
-    pad: u32,
+    // its triangles in the draw (`cl_first`, `cl_count`)
+    span: u32,
 };
+
+fn cl_first(r: Record) -> u32 {
+    return r.span >> 7u;
+}
+
+fn cl_count(r: Record) -> u32 {
+    return (r.span & 127u) + 1u;
+}
 
 // an object's records and the draw they were cut from
 struct Entry {
@@ -115,8 +126,10 @@ fn entry_of(slot: u32) -> Entry {
     let object = draws[cmd + 4u];
     if (object < arrayLength(&entries)) {
         let e = entries[object];
-        if (e.records != 0u && draws[cmd] == e.index_count && draws[cmd + 2u] == e.first_index) {
-            return e;
+        // (the top two bits: the object's step, less one)
+        let records = select(0u, e.records & 0x3fffffffu, (e.records >> 30u) < phase.step);
+        if (records != 0u && draws[cmd] == e.index_count && draws[cmd + 2u] == e.first_index) {
+            return Entry(e.first_record, records, e.first_index, e.index_count);
         }
     }
     return Entry(0u, 0u, 0u, 0u);
@@ -261,10 +274,9 @@ fn emit(@builtin(global_invocation_id) id: vec3<u32>) {
     if (at + 1u < candidates_in_all()) { next = ranks[at + 1u]; }
     if (next == ranks[at]) { return; }
     let object = candidates[at].x;
-    let e = entries[object];
-    let first = (candidates[at].y - e.first_record) * 128u;
-    let count = min(128u, e.index_count / 3u - first);
-    visible[ranks[at]] = vec4<u32>(object, first, count, 0u);
+    let r = records[candidates[at].y];
+    let count = cl_count(r);
+    visible[ranks[at]] = vec4<u32>(object, cl_first(r), count, 0u);
     atomicAdd(&args[STATS + 2u], count);
 }
 

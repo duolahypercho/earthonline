@@ -512,8 +512,12 @@ def enqueue(home, status, source, name, args, before, after):
     new, new_notes, new_files = after
     if new == base and not args.get("null_test"):
         raise ValueError("Both sides are the same: nothing to compare. " + " ".join(new_notes + base_notes))
-    job = {k: args[k] for k in ("segments", "timing", "captures", "clip", "shots", "frames", "rounds", "warmup", "in_flight", "capture_frames", "keep_new")
+    job = {k: args[k] for k in ("segments", "timing", "captures", "clip", "shots", "frames", "rounds", "warmup", "in_flight", "capture_frames", "keep_new", "hour", "weather", "place_agents", "moving")
            if args.get(k) is not None}
+    if ("hour" in job or "weather" in job or "place_agents" in job) and "fn job_hour" not in (source / "eo-app/src/bench/lab.rs").read_text():
+        raise ValueError("This game was built before a job could set the hour, the weather or the traffic: it would time its own. Start a newer build.")
+    if "moving" in job and "fn sync_gates" not in (source / "eo-app/src/bench/lab.rs").read_text():
+        raise ValueError("This game was built before a job could run the simulation while timing. Start a newer build.")
     if job.get("captures") is True:
         del job["captures"]
     if job.get("captures") is False:
@@ -627,9 +631,11 @@ def summary(folder, r):
     for tag, c in (r.get("code") or {}).items():
         # A library-only side has no patched branches to count. Its replay
         # measures the hooks. Keep coverage warnings for mixed jobs.
-        if not (c["called"] or c["not_called"]) and (r.get("resident_replay") or {}).get(tag):
+        # what ran only while the pipelines were built is in both sides' pictures: no function left out
+        built = c.get("built_pipelines") or []
+        if not (c["called"] or built or c["not_called"]) and (r.get("resident_replay") or {}).get(tag):
             continue
-        if not c["called"]:
+        if not (c["called"] or built):
             warnings.append(f"NOT measured: none of the {tag} side's changed Rust functions ran in this job ({', '.join(c['not_called'][:6])}). "
                             "They run at start-up, in another view or in the simulation, which a job holds still")
         elif c["not_called"]:

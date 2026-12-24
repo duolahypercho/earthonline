@@ -268,6 +268,7 @@ impl Cells {
         if self.last.swap(frame, Ordering::Relaxed).wrapping_add(1) != frame || frame == 1 {
             enc.clear_buffer(&self.tags, 0, None);
             enc.clear_buffer(&self.cells, 0, None);
+            crate::cache_log::note("hit_cells", if frame == 1 { "first frame" } else { "frame gap" }, u64::from(CELL_COUNT));
         }
         self.begun.store(true, Ordering::Relaxed);
     }

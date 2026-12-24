@@ -16,15 +16,18 @@
 //! porch flight is the house's porch steps; its other flights are rebuilt to
 //! the house's storey heights. A template that cannot be fitted (no entry
 //! column, a stretch past 2:1, a flight that does not fit) leaves the open plan.
+//!
+//! A `fixed` plan is never stretched: it is shifted (and mirrored) so its door
+//! meets the house's, or refused by named rules (`fixed_fit`).
 
 use crate::enterable::{
-    ArchedPassage, BasisBox, BathVault, BayGlassFacet, CHEEK_M, CeilingFixture, ColoredBox, CovedRoom,
+    ArchedPassage, BasisBox, BathVault, BayGlassFacet, CHEEK_M, CeilingFixture, ColoredBox, CovedRoom, ExitWay,
     FloorMaterial, Interior, PlanDoor, PlanFlight, PlanRoom, SkyCutout, eo_player_free_point_in_ring,
-    house_interior_detail, storey_floors, subtract_rect,
+    area, clip, house_interior_detail, storey_floors, subtract_rect,
 };
 use eo_kit::doors::FrontDoor;
-use eo_kit::elevation::Shape;
-use eo_kit::house_plans::{HousePlan, Room};
+use eo_kit::elevation::{Part, Shape};
+use eo_kit::house_plans::{EntryDoor, HousePlan, Room};
 
 /// The plan raster's cell (m): partitions are 0.12 m, so three cells across.
 const CELL_M: f64 = 0.04;
@@ -78,6 +81,812 @@ impl Knots {
         let (a, b) = (k[i], k[i + 1]);
         a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)
     }
+}
+
+/// One rule a `fixed` plan fails on a house. `rule` is stable, so misses can be counted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Miss {
+    pub rule: &'static str,
+    pub subject: String,
+    pub wanted: f64,
+    pub got: f64,
+}
+
+impl std::fmt::Display for Miss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({}): wanted {:.2}, got {:.2}", self.rule, self.subject, self.wanted, self.got)
+    }
+}
+
+fn miss(out: &mut Vec<Miss>, rule: &'static str, subject: &str, wanted: f64, got: f64) {
+    out.push(Miss { rule, subject: subject.to_string(), wanted, got });
+}
+
+/// A `fixed` plan's place on a house: `s = x + shift` (x from the far side when
+/// mirrored) and `w = -y`.
+struct FixedFit {
+    shift: f64,
+    mirror: bool,
+    /// The house's panes as (s0, s1, w0, w1, y0, y1).
+    panes: Vec<[f64; 6]>,
+}
+
+/// Whether a plan part is a window pane on the outside of the house.
+fn is_window_glass(part: &Part, floor: f64) -> bool {
+    let is_door_glass = part.meta.get("close").and_then(|v| v.as_str()) == Some("door")
+        || part.meta.get("part").and_then(|v| v.as_str()) == Some("door-lite")
+        || part.kind == "door-leaf"
+        || part.kind == "transom-glass";
+    let is_glass_slot = part.kind == "glass" || part.slot == "glass" || part.slot == "glassBlock";
+    !is_door_glass && part.y1 > floor + 0.45 && part.y1 - part.y0 >= 0.35 && is_glass_slot
+}
+
+/// A part's box on the door's basis: (s0, s1, w0, w1, y0, y1).
+fn sw_box(part: &Part, bs: &eo_kit::frame::Basis) -> [f64; 6] {
+    let mut b = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, part.y0, part.y1];
+    for (ps, pw) in [(part.s0, part.w0), (part.s1, part.w0), (part.s1, part.w1), (part.s0, part.w1)] {
+        let (x, z) = part.basis.at(ps, pw);
+        let (dx, dz) = (x - bs.origin[0], z - bs.origin[1]);
+        let (s, w) = (dx * bs.u[0] + dz * bs.u[1], dx * bs.n[0] + dz * bs.n[1]);
+        b = [b[0].min(s), b[1].max(s), b[2].min(w), b[3].max(w), b[4], b[5]];
+    }
+    b
+}
+
+/// The house's real openings besides its front door where the plan goes outside: the garage
+/// door, and another door leaf standing where one of the plan's doorways does.
+fn other_doorways(hp: &HousePlan, plan: &eo_kit::elevation::Plan, door: &FrontDoor, fit: &FixedFit, garage: Option<&BasisBox>) -> Vec<[f64; 6]> {
+    let mut out: Vec<[f64; 6]> = garage.map(|g| [g.s0, g.s1, g.w0, g.w1, g.y0, g.y1]).into_iter().collect();
+    let leaves: Vec<[f64; 6]> = plan
+        .parts
+        .iter()
+        .filter(|p| p.kind == "door-leaf" && p.meta.get("aperture").and_then(|v| v.as_str()) != Some(door.aperture.as_str()))
+        .map(|p| sw_box(p, &door.basis))
+        .collect();
+    for d in hp.levels.iter().flat_map(|l| &l.doors).filter(|d| d.from == "outside" || d.to == "outside") {
+        let x = if fit.mirror { hp.front_width_m - d.at[0] } else { d.at[0] };
+        let (s, w) = (x + fit.shift, -d.at[1]);
+        out.extend(leaves.iter().filter(|b| ((b[0] + b[1]) / 2.0 - s).abs() < d.width_m / 2.0 + 0.3 && ((b[2] + b[3]) / 2.0 - w).abs() < 0.6));
+    }
+    out
+}
+
+/// An exit's frame and the plain leaf's thickness (m).
+const FRAME_M: f64 = 0.05;
+const EXIT_LEAF_M: f64 = 0.045;
+/// Stairs outside an exit (m), California Residential Code 2022: riser at most 7 3/4 in
+/// (R311.7.5.1), tread at least 10 in (R311.7.5.2), landing 36 in (R311.3, R311.7.6), a flight
+/// rising at most 12 ft 7 in between landings (R311.7.3), a handrail from four risers
+/// (R311.7.8) 34-38 in above the nosings, a guard 42 in above a 30 in drop (R312).
+const RISER_M: f64 = 0.196;
+const TREAD_M: f64 = 0.27;
+const LANDING_M: f64 = 0.914;
+const STAIR_HALF_M: f64 = 0.457;
+const FLUSH_M: f64 = 0.038;
+const FLIGHT_RISE_M: f64 = 3.835;
+const HANDRAIL_RISERS: usize = 4;
+const HANDRAIL_M: f64 = 0.914;
+const GUARD_DROP_M: f64 = 0.762;
+const GUARD_M: f64 = 1.07;
+/// Dressed softwood sections (US Voluntary Product Standard PS 20): a 2x board's thickness,
+/// 1x riser board, 4x4 post, 2x2 baluster, 2x4 rail on edge, 2x12 stringer. Balusters leave
+/// gaps under the 4 in sphere of R312.1.3.
+const BOARD_M: f64 = 0.038;
+const RISER_BOARD_M: f64 = 0.019;
+const POST_M: f64 = 0.089;
+const BALUSTER_M: f64 = 0.038;
+const BALUSTER_STEP_M: f64 = 0.139;
+const RAIL_M: f64 = 0.089;
+const STRINGER_M: f64 = 0.286;
+
+/// Whether any plan in play can cut an exit, so that houses without one cook as before.
+pub(crate) fn exit_plans() -> bool {
+    fixed_plans().iter().any(|p| p.needs.as_ref().is_some_and(|n| n.exits.iter().any(|x| x.part.is_some())))
+}
+
+/// The `fixed` plans houses can take in this run; none with the plans switched off.
+pub(crate) fn fixed_plans() -> Vec<&'static HousePlan> {
+    if !(house_interior_detail() && crate::enterable::house_plans()) {
+        return vec![];
+    }
+    eo_kit::house_plans::fixed_in_play(eo_kit::house_plans::all(), eo_kit::house_plans::asked_plan().as_deref())
+}
+
+pub(crate) fn add_exits(inner: &mut Interior, plan: &eo_kit::elevation::Plan, ring: &[[f64; 2]], ground: &dyn Fn(f64, f64) -> f64) -> Vec<Miss> {
+    match inner.template.and_then(|id| eo_kit::house_plans::all().iter().find(|p| p.id == id)) {
+        Some(hp) => add_plan_exits(hp, inner, plan, ring, ground),
+        None => vec![],
+    }
+}
+
+/// How far the house's own wall may stand from a plan's back wall and still take its windows (m).
+const BACK_WALL_REACH_M: f64 = 0.6;
+
+/// The windows the `fixed` plan of `inner` has in its back wall, by the edge of the house's
+/// frame each stands on. None for a plan that names none, or that leaves storeys above it.
+fn back_windows(planned: &eo_kit::pipeline::Planned, inner: &Interior, base_y: f64) -> std::collections::BTreeMap<usize, Vec<eo_kit::pipeline::WallWindow>> {
+    let mut walls = std::collections::BTreeMap::<usize, Vec<_>>::new();
+    let (Some(pose), Some(hp)) = (&inner.plan_pose, inner.template.and_then(|id| eo_kit::house_plans::all().iter().find(|p| p.id == id))) else {
+        return walls;
+    };
+    if hp.levels.len() != planned.plan.storeys.len() {
+        return walls;
+    }
+    for (storey, (lv, st)) in hp.levels.iter().zip(&planned.plan.storeys).enumerate() {
+        for w in lv.windows.iter().filter(|w| w.wall == "back") {
+            let Some(&x) = w.at.first() else { continue };
+            let q = pose.to_world(storey, [x, hp.depth_m, 0.0]);
+            // the wall there: as wide as the window, running the way the front does, on no street
+            let edge = planned
+                .frame
+                .edges
+                .iter()
+                .filter(|e| e.role == "back")
+                .filter_map(|e| {
+                    let b = e.basis;
+                    let (dx, dz) = (q[0] - b.origin[0], q[2] - b.origin[1]);
+                    let (s, out) = (dx * b.u[0] + dz * b.u[1], dx * b.n[0] + dz * b.n[1]);
+                    let along = (b.u[0] * pose.basis.u[0] + b.u[1] * pose.basis.u[1]).abs();
+                    let behind = b.n[0] * pose.basis.n[0] + b.n[1] * pose.basis.n[1] < 0.0;
+                    let over = s > w.width_m / 2.0 && s < e.length - w.width_m / 2.0;
+                    (along > 0.98 && behind && over && out.abs() < BACK_WALL_REACH_M).then_some((out.abs(), e.index, s))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((_, edge, s)) = edge else { continue };
+            let up = q[1] - base_y - st.y0;
+            walls.entry(edge).or_default().push(eo_kit::pipeline::WallWindow { storey, s, width: w.width_m, sill: up + w.sill_m, head: up + w.head_m });
+        }
+    }
+    walls
+}
+
+/// `planned`, or the same building with the back windows of the `fixed` plan it takes in place
+/// of its archetype's: rooms, furniture and back doors are laid out for those. Any other
+/// building comes back untouched.
+pub fn with_back_windows(kc: &eo_kit::city::KitCity, b: u32, base_y: f64, planned: eo_kit::pipeline::Planned) -> eo_kit::pipeline::Planned {
+    let names = |p: &HousePlan| p.archetype == planned.classified.archetype && p.levels.iter().any(|l| l.windows.iter().any(|w| w.wall == "back"));
+    if crate::enterable::furnished_building() == Some(b) || !fixed_plans().into_iter().any(names) {
+        return planned;
+    }
+    let (Some(rec), Some(door)) = (kc.records.get(b as usize), crate::shopfront_door::street_door(&planned)) else { return planned };
+    let ring = eo_street::grounding::open_ring(&rec.polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+    let walls = back_windows(&planned, &crate::enterable::interior_of(&planned, &door, base_y, &ring, b), base_y);
+    if walls.is_empty() {
+        return planned;
+    }
+    eo_kit::pipeline::plan_building_with(rec, &kc.world, b, base_y, &walls).unwrap_or(planned)
+}
+
+/// The span of `part`'s own s that an exit's hole takes, if the part stands in that wall.
+fn in_exit_wall(part: &Part, x: &ExitWay) -> Option<(f64, f64)> {
+    let along = part.basis.u[0] * x.basis.u[0] + part.basis.u[1] * x.basis.u[1];
+    let (mx, mz) = part.basis.at((part.s0 + part.s1) / 2.0, (part.w0 + part.w1) / 2.0);
+    let w = (mx - x.basis.origin[0]) * x.basis.n[0] + (mz - x.basis.origin[1]) * x.basis.n[1];
+    if !matches!(part.shape, Shape::Box) || along.abs() < 0.98 || w < -x.wall_m - 0.15 || w > 0.45 {
+        return None;
+    }
+    let s_of = |s: f64| {
+        let (px, pz) = x.basis.at(s, 0.0);
+        (px - part.basis.origin[0]) * part.basis.u[0] + (pz - part.basis.origin[1]) * part.basis.u[1]
+    };
+    let (a, b) = (s_of(-x.half_w), s_of(x.half_w));
+    let (lo, hi) = (a.min(b), a.max(b));
+    (part.s1 > lo && part.s0 < hi).then_some((lo, hi))
+}
+
+/// Cuts each of a `fixed` plan's exits that names a leaf, where `ground` lets a body out:
+/// the interior's walls open, and `inner.exits` gets the doorway and its stairs. Every
+/// refused exit is returned by rule.
+pub fn add_plan_exits(
+    hp: &HousePlan,
+    inner: &mut Interior,
+    plan: &eo_kit::elevation::Plan,
+    ring: &[[f64; 2]],
+    ground: &dyn Fn(f64, f64) -> f64,
+) -> Vec<Miss> {
+    let mut misses = vec![];
+    let Some(pose) = inner.plan_pose.clone() else { return misses };
+    let front = pose.basis;
+    let wall_m = plan.envelope.wall_thickness.max(0.15);
+    for need in hp.needs.iter().flat_map(|n| &n.exits) {
+        let Some(part) = &need.part else { continue };
+        let half_w = need.width_m / 2.0;
+        let q = pose.to_world(need.level, [need.at[0], need.at[1], 0.0]);
+        let (p, floor) = ([q[0], q[2]], q[1]);
+        // the outline's edge it stands on
+        let edge = (0..ring.len())
+            .filter_map(|i| {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                let len = dx.hypot(dz);
+                let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (len * len).max(1e-12)).clamp(0.0, 1.0);
+                let foot = [a[0] + dx * t, a[1] + dz * t];
+                (len > 2.0 * half_w).then(|| ((p[0] - foot[0]).hypot(p[1] - foot[1]), foot, [dx / len, dz / len]))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, origin, mut u)) = edge else {
+            miss(&mut misses, "exit_missing", &need.id, 2.0 * half_w, 0.0);
+            continue;
+        };
+        let mut n = [-u[1], u[0]];
+        if eo_player_free_point_in_ring([origin[0] + n[0] * 0.05, origin[1] + n[1] * 0.05], ring) {
+            n = [-n[0], -n[1]];
+        }
+        // the same handedness as the front door's basis, so faces point out
+        if (u[0] * n[1] - u[1] * n[0]) * (front.u[0] * front.n[1] - front.u[1] * front.n[0]) < 0.0 {
+            u = [-u[0], -u[1]];
+        }
+        let align = (u[0] * front.u[0] + u[1] * front.u[1]).abs();
+        if align > 0.01 && align < 0.99 {
+            miss(&mut misses, "exit_angle", &need.id, 1.0, align);
+            continue;
+        }
+        let basis = eo_kit::frame::Basis { origin, u, n };
+        // lowest and highest ground over a stretch out from the wall
+        let span = |w0: f64, w1: f64| {
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            let count = ((w1 - w0) / 0.15).ceil().max(1.0) as usize;
+            for i in 0..=count {
+                for s in [-STAIR_HALF_M, -STAIR_HALF_M / 2.0, 0.0, STAIR_HALF_M / 2.0, STAIR_HALF_M] {
+                    let (x, z) = basis.at(s, w0 + (w1 - w0) * i as f64 / count as f64);
+                    let y = ground(x, z);
+                    (lo, hi) = (lo.min(y), hi.max(y));
+                }
+            }
+            (lo, hi)
+        };
+        let boxed = |s0: f64, s1: f64, y0: f64, y1: f64, w0: f64, w1: f64| BasisBox { basis, s0, s1, y0, y1, w0, w1 };
+        let (near_lo, near_hi) = span(0.05, LANDING_M);
+        let (mut threshold, mut inside, mut steps, mut guards) = (floor, vec![], vec![], vec![]);
+        if near_hi > floor + FLUSH_M {
+            // the yard is higher: climb to it indoors, where the house owns the ground
+            threshold = near_hi;
+            let count = ((near_hi - floor) / RISER_M).ceil().max(1.0);
+            let n_up = count as usize;
+            for i in 1..=n_up {
+                let far = -wall_m - (n_up - i) as f64 * TREAD_M;
+                inside.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, floor, floor + (near_hi - floor) * i as f64 / count, far - TREAD_M, far));
+            }
+            inside.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, floor, threshold, -wall_m, 0.0));
+        } else if near_lo < floor - FLUSH_M {
+            let sides = [-STAIR_HALF_M - BALUSTER_M, STAIR_HALF_M];
+            let posts = [-STAIR_HALF_M - POST_M, STAIR_HALF_M];
+            // the stair the plan asks for, or else the other kind
+            let straight = stair(basis, floor, near_hi, &sides, &posts, 0.0, ring, ground);
+            let turning = || along_stair(hp, need, &pose, plan, basis, wall_m, floor, near_hi, ring, ground);
+            let built = match straight {
+                Ok((s, g, _)) if need.along_wall => turning().or(Ok((s, g))),
+                Ok((s, g, _)) => Ok((s, g)),
+                Err(_) if need.along_wall => turning(),
+                Err(run) => turning().map_err(|_| Miss { rule: "exit_room", subject: need.id.clone(), wanted: run, got: 0.0 }),
+            };
+            match built {
+                Ok((s, g)) => (steps, guards) = (s, g),
+                Err(m) => {
+                    misses.push(m);
+                    continue;
+                }
+            }
+        }
+        let head = threshold + need.head_m;
+        let ceiling = floor + hp.levels[need.level].height_m - 0.05;
+        if head > ceiling {
+            miss(&mut misses, "exit_drop", &need.id, ceiling - need.head_m, threshold);
+            continue;
+        }
+        let mid = -wall_m / 2.0;
+        let way = ExitWay {
+            part: part.clone(),
+            level: need.level,
+            basis,
+            half_w,
+            y0: threshold,
+            y1: head,
+            wall_m,
+            leaf: boxed(
+                -half_w + FRAME_M,
+                half_w - FRAME_M,
+                threshold + 0.01,
+                head - FRAME_M,
+                mid - EXIT_LEAF_M / 2.0,
+                mid + EXIT_LEAF_M / 2.0,
+            ),
+            steps,
+            guards,
+        };
+        let meets = |p: &Part| p.y1 > way.y0 && p.y0 < way.y1 && in_exit_wall(p, &way).is_some();
+        if plan.parts.iter().any(|p| is_window_glass(p, floor) && meets(p)) {
+            miss(&mut misses, "exit_blocked", &need.id, 0.0, 1.0);
+            continue;
+        }
+        if !plan.parts.iter().any(|p| p.kind == "wall" && meets(p)) {
+            miss(&mut misses, "exit_wall", &need.id, 1.0, 0.0);
+            continue;
+        }
+        // open the plan's own walls and trim, and line the way from them to the shell
+        let reach = wall_m.max(hp.exterior_wall_m) + 0.35;
+        let corners = [(-half_w, -reach), (half_w, 0.0)].map(|(s, w)| {
+            let (x, z) = basis.at(s, w);
+            let (dx, dz) = (x - front.origin[0], z - front.origin[1]);
+            [dx * front.u[0] + dz * front.u[1], dx * front.n[0] + dz * front.n[1]]
+        });
+        let [a, b] = corners;
+        let hole = [a[0].min(b[0]), a[0].max(b[0]), a[1].min(b[1]), a[1].max(b[1]), way.y0 - 0.05, way.y1];
+        let open = |bx: &BasisBox| -> Vec<BasisBox> {
+            let same = (bx.basis.u[0] - front.u[0]).abs() < 1e-9 && (bx.basis.origin[0] - front.origin[0]).abs() < 1e-9;
+            if !same {
+                return vec![*bx];
+            }
+            minus3([bx.s0, bx.s1, bx.w0, bx.w1, bx.y0, bx.y1], hole)
+                .into_iter()
+                .map(|r| BasisBox { basis: front, s0: r[0], s1: r[1], w0: r[2], w1: r[3], y0: r[4], y1: r[5] })
+                .collect()
+        };
+        inner.walls = inner.walls.iter().flat_map(&open).collect();
+        inner.trim_boxes = inner.trim_boxes.iter().flat_map(|t| open(&t.bx).into_iter().map(|bx| ColoredBox { bx, rgb: t.rgb })).collect();
+        for s in [-half_w - REVEAL_M, half_w] {
+            inner.walls.push(boxed(s, s + REVEAL_M, way.y0, way.y1, -reach, -wall_m));
+        }
+        inner.walls.push(boxed(-half_w, half_w, way.y1, way.y1 + REVEAL_M, -reach, -wall_m));
+        inner.steps.extend(inside);
+        inner.exits.push(way);
+    }
+    misses
+}
+
+type Stair = (Vec<BasisBox>, Vec<BasisBox>);
+
+/// The stair down to a lower yard, running out along `basis`' n from its origin: a landing,
+/// treads (and landings between flights) and posts, with a rail at each s of `rails` where
+/// one is needed and posts at each s of `posts`. Also its run. Err(run) when it would enter the house; `inset` keeps that
+/// test off a wall the stair runs along.
+#[allow(clippy::too_many_arguments)]
+fn stair(
+    basis: eo_kit::frame::Basis,
+    floor: f64,
+    near_hi: f64,
+    rails: &[f64],
+    posts: &[f64],
+    inset: f64,
+    ring: &[[f64; 2]],
+    ground: &dyn Fn(f64, f64) -> f64,
+) -> Result<(Vec<BasisBox>, Vec<BasisBox>, f64), f64> {
+    let across = [-STAIR_HALF_M, -STAIR_HALF_M / 2.0, 0.0, STAIR_HALF_M / 2.0, STAIR_HALF_M];
+    // lowest and highest ground over a stretch of the way
+    let span = |w0: f64, w1: f64| {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let count = ((w1 - w0) / 0.15).ceil().max(1.0) as usize;
+        for i in 0..=count {
+            for s in across {
+                let (x, z) = basis.at(s, w0 + (w1 - w0) * i as f64 / count as f64);
+                let y = ground(x, z);
+                (lo, hi) = (lo.min(y), hi.max(y));
+            }
+        }
+        (lo, hi)
+    };
+    let boxed = |s0: f64, s1: f64, y0: f64, y1: f64, w0: f64, w1: f64| BasisBox { basis, s0, s1, y0, y1, w0, w1 };
+    let (mut steps, mut guards) = (vec![], vec![]);
+    // the last riser ends on the highest ground at the foot
+    let mut foot = near_hi.min(floor);
+    // (from, to, height) of the top landing, the treads and any landing between flights
+    let walking = |foot: f64| {
+        let count = ((floor - foot) / RISER_M).ceil().max(1.0) as usize;
+        let rise = (floor - foot) / count as f64;
+        let flight = ((FLIGHT_RISE_M / rise.max(1e-6)).floor() as usize).max(1);
+        let (mut out, mut w) = (vec![(0.0, LANDING_M, floor)], LANDING_M);
+        for i in 1..count {
+            let length = if i % flight == 0 { LANDING_M } else { TREAD_M };
+            out.push((w, w + length, floor - i as f64 * rise));
+            w += length;
+        }
+        (out, w, count, rise)
+    };
+    for _ in 0..2 {
+        let run = walking(foot).1;
+        foot = span(run, run + 0.3).1.min(floor);
+    }
+    let (treads, run, count, rise) = walking(foot);
+    // nothing may stand in another part of the house
+    let samples = ((run / 0.15).ceil() as usize).max(1);
+    let in_house = (0..=samples).any(|i| {
+        across.iter().any(|&s| {
+            let (x, z) = basis.at(s.clamp(-STAIR_HALF_M + inset, STAIR_HALF_M - inset), 0.05 + (run - 0.05) * i as f64 / samples as f64);
+            eo_player_free_point_in_ring([x, z], ring)
+        })
+    });
+    if in_house {
+        return Err(run);
+    }
+    let base = span(0.05, run + 0.3).0 - 0.1;
+    let railed = count >= HANDRAIL_RISERS || floor - base - 0.1 > GUARD_DROP_M;
+    for (i, &(w0, w1, y)) in treads.iter().enumerate() {
+        steps.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, y - BOARD_M, y, w0, w1));
+        // the riser board below this level's far edge
+        let below = if i + 1 < treads.len() { y - rise } else { base };
+        steps.push(boxed(-STAIR_HALF_M, STAIR_HALF_M, below, y - BOARD_M, w1 - RISER_BOARD_M, w1));
+        if railed {
+            let height = if w1 - w0 > 0.5 { GUARD_M } else { HANDRAIL_M };
+            for &s0 in rails {
+                guards.push(boxed(s0, s0 + BALUSTER_M, y, y + height, w0, w1));
+            }
+        }
+        // posts to the ground at the corners of the landings and the foot
+        let corners = if w1 - w0 > 0.5 { vec![w0, w1] } else if i + 1 == treads.len() { vec![w1] } else { vec![] };
+        for w in corners {
+            let w = w.max(POST_M);
+            for &s0 in posts {
+                guards.push(boxed(s0, s0 + POST_M, base, if railed { y + GUARD_M } else { y }, w - POST_M, w));
+            }
+        }
+    }
+    Ok((steps, guards, run))
+}
+
+/// A landing at the door and the flight along the wall, to whichever side holds it: within the
+/// house's width, clear of its windows and of its other ways out.
+#[allow(clippy::too_many_arguments)]
+fn along_stair(
+    hp: &HousePlan,
+    need: &eo_kit::house_plans::NeedExit,
+    pose: &crate::enterable::PlanPose,
+    plan: &eo_kit::elevation::Plan,
+    basis: eo_kit::frame::Basis,
+    wall_m: f64,
+    floor: f64,
+    near_hi: f64,
+    ring: &[[f64; 2]],
+    ground: &dyn Fn(f64, f64) -> f64,
+) -> Result<Stair, Miss> {
+    let (u, n) = (basis.u, basis.n);
+    let local = |x: f64, z: f64| {
+        let (dx, dz) = (x - basis.origin[0], z - basis.origin[1]);
+        [dx * u[0] + dz * u[1], dx * n[0] + dz * n[1]]
+    };
+    let (lo, hi) = ring.iter().map(|p| local(p[0], p[1])[0]).fold((f64::INFINITY, f64::NEG_INFINITY), |a, s| (a.0.min(s), a.1.max(s)));
+    // what the stair may not stand before: (what, s0, s1, y0, y1, how far out it needs)
+    let mut keep: Vec<(&str, [f64; 4], f64)> = vec![];
+    for part in plan.parts.iter().filter(|p| matches!(p.shape, Shape::Box) && is_window_glass(p, floor)) {
+        let b = sw_box(part, &basis);
+        if b[2] > -wall_m - 0.3 && b[3] < 0.4 {
+            keep.push(("window", [b[0], b[1], b[4], b[5]], 0.3));
+        }
+    }
+    for other in hp.needs.iter().flat_map(|x| &x.exits).filter(|x| x.id != need.id) {
+        let q = pose.to_world(other.level, [other.at[0], other.at[1], 0.0]);
+        let [s, w] = local(q[0], q[2]);
+        if w.abs() < 0.5 {
+            // the middle of the door, which a body needs
+            keep.push((other.id.as_str(), [s - 0.35, s + 0.35, q[1], q[1] + other.head_m], LANDING_M));
+        }
+    }
+    let mut refused = Miss { rule: "exit_room", subject: need.id.clone(), wanted: 0.0, got: 0.0 };
+    let sides = if hi >= -lo { [1.0, -1.0] } else { [-1.0, 1.0] };
+    for d in sides {
+        let (ox, oz) = basis.at(-d * STAIR_HALF_M, STAIR_HALF_M);
+        // the same handedness as the wall's own basis
+        let flight = eo_kit::frame::Basis { origin: [ox, oz], u: [-d * n[0], -d * n[1]], n: [d * u[0], d * u[1]] };
+        let outer = if d > 0.0 { -STAIR_HALF_M - BALUSTER_M } else { STAIR_HALF_M };
+        // no posts on the wall side: a ledger holds it there
+        let post = if d > 0.0 { -STAIR_HALF_M - POST_M } else { STAIR_HALF_M };
+        let (steps, mut guards, run) = match stair(flight, floor, near_hi, &[outer], &[post], 0.03, ring, ground) {
+            Ok(built) => built,
+            Err(run) => {
+                (refused.rule, refused.wanted, refused.got) = ("exit_room", run, 0.0);
+                continue;
+            }
+        };
+        let end = d * (run - STAIR_HALF_M);
+        let start = -d * (STAIR_HALF_M + POST_M);
+        if let Some(out) = [end, start].into_iter().find(|s| *s > hi + 1e-6 || *s < lo - 1e-6) {
+            (refused.rule, refused.wanted, refused.got) = ("exit_width", out.abs(), if out > 0.0 { hi } else { -lo });
+            continue;
+        }
+        // the landing's first post stands beside it, not under it: a door below keeps its width
+        for g in guards.iter_mut().filter(|g| g.s1 - g.s0 > BALUSTER_M + 0.01 && g.w0.abs() < 1e-9) {
+            (g.w0, g.w1) = (-POST_M, 0.0);
+        }
+        if guards.iter().any(|g| g.s1 - g.s0 <= BALUSTER_M + 0.01) {
+            // the landing's end, away from the flight
+            let (ex, ez) = flight.at(-STAIR_HALF_M, 0.0);
+            let across = eo_kit::frame::Basis { origin: [ex, ez], u: [-flight.n[0], -flight.n[1]], n: flight.u };
+            guards.push(BasisBox { basis: across, s0: -BALUSTER_M, s1: 0.0, y0: floor, y1: floor + GUARD_M, w0: 0.0, w1: 2.0 * STAIR_HALF_M });
+        }
+        let hit = keep.iter().find(|(_, k, reach)| {
+            steps.iter().chain(&guards).any(|b| {
+                let corners = [(b.s0, b.w0), (b.s1, b.w0), (b.s1, b.w1), (b.s0, b.w1)].map(|(s, w)| {
+                    let (x, z) = b.basis.at(s, w);
+                    local(x, z)
+                });
+                let (s0, s1) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, c| (a.0.min(c[0]), a.1.max(c[0])));
+                let w0 = corners.iter().map(|c| c[1]).fold(f64::INFINITY, f64::min);
+                s0 < k[1] - 1e-6 && s1 > k[0] + 1e-6 && b.y0 < k[3] - 1e-6 && b.y1 > k[2] + 1e-6 && w0 < *reach - 1e-6
+            })
+        });
+        if let Some((what, k, _)) = hit {
+            refused = Miss { rule: "exit_blocked", subject: format!("{} by {what}", need.id), wanted: 0.0, got: k[0] };
+            continue;
+        }
+        return Ok((steps, guards));
+    }
+    Err(refused)
+}
+
+/// A wood stair as parts: the boards and risers, two stringers, and along each side the posts,
+/// sloped rail and balusters that stand where `guards` collides. Open below.
+fn draw_stair(plan: &mut eo_kit::elevation::Plan, x: &ExitWay) {
+    use eo_kit::elevation::PartArgs;
+    // out of the footprint and below the floor: said, or the clamp pulls it in
+    let meta = |w: f64| serde_json::json!({ "projection": w + 1.0, "belowFloor": true });
+    for b in x.steps.iter().chain(x.guards.iter().filter(|b| b.s1 - b.s0 > BALUSTER_M + 0.01)) {
+        plan.add_box(&b.basis, PartArgs::new("stoop-step", "frame", b.s0, b.s1, b.y0, b.y1, b.w0, b.w1).meta(meta(b.w1)));
+    }
+    // the height at the far end of the level starting at w0: the next one's, down a stair
+    let treads: Vec<&BasisBox> = x.steps.iter().filter(|b| b.w1 - b.w0 > 2.0 * RISER_BOARD_M).collect();
+    let slope = |w1: f64, y: f64, long: bool| {
+        if long { y } else { treads.iter().find(|t| (t.w0 - w1).abs() < 1e-6).map_or(y, |t| t.y1) }
+    };
+    for t in &treads {
+        let (y, end) = (t.y1, slope(t.w1, t.y1, t.w1 - t.w0 > 0.5));
+        for s0 in [-STAIR_HALF_M, STAIR_HALF_M - BOARD_M] {
+            let side = vec![[t.w0, y - STRINGER_M], [t.w0, y - BOARD_M], [t.w1, end - BOARD_M], [t.w1, end - STRINGER_M]];
+            plan.add_profile(&t.basis, PartArgs::profile("stoop-step", "frame", s0, s0 + BOARD_M, side).meta(meta(t.w1)));
+        }
+    }
+    for g in x.guards.iter().filter(|b| b.s1 - b.s0 <= BALUSTER_M + 0.01) {
+        let long = g.w1 - g.w0 > 0.5;
+        let (y, end, height) = (g.y0, slope(g.w1, g.y0, long), g.y1 - g.y0);
+        let rail = vec![[g.w0, y + height - RAIL_M], [g.w0, y + height], [g.w1, end + height], [g.w1, end + height - RAIL_M]];
+        plan.add_profile(&g.basis, PartArgs::profile("exit-guard", "frame", g.s0, g.s1, rail).meta(meta(g.w1)));
+        let mut w = g.w0 + BALUSTER_M;
+        while w < g.w1 - BALUSTER_M / 2.0 {
+            let top = y + (end - y) * (w - g.w0) / (g.w1 - g.w0) + height - RAIL_M;
+            let picket = PartArgs::new("exit-guard", "frame", g.s0, g.s1, y - BOARD_M, top, w - BALUSTER_M / 2.0, w + BALUSTER_M / 2.0);
+            plan.add_box(&g.basis, picket.meta(meta(g.w1)));
+            w += BALUSTER_STEP_M;
+        }
+    }
+}
+
+/// Cuts the exits out of the shell's parts and adds their frames, plain leaves, stairs and
+/// guards. The cut parts keep their material and weathering; a plan without exits is untouched.
+pub(crate) fn cut_exit_parts(plan: &mut eo_kit::elevation::Plan, exits: &[ExitWay]) {
+    use eo_kit::elevation::PartArgs;
+    let leaf_slot = plan.parts.iter().find(|p| p.kind == "door-leaf").map_or_else(|| "door".to_string(), |p| p.slot.clone());
+    for x in exits {
+        let old = std::mem::take(&mut plan.parts);
+        for part in old {
+            let Some((lo, hi)) = in_exit_wall(&part, x).filter(|_| part.y1 > x.y0 && part.y0 < x.y1) else {
+                plan.parts.push(part);
+                continue;
+            };
+            let (a, b) = (lo.max(part.s0), hi.min(part.s1));
+            let pieces = [
+                (part.s0, a, part.y0, part.y1),
+                (b, part.s1, part.y0, part.y1),
+                (a, b, part.y0, x.y0),
+                (a, b, x.y1, part.y1),
+            ];
+            for (i, (s0, s1, y0, y1)) in pieces.into_iter().enumerate() {
+                if s1 - s0 > 1e-3 && y1 - y0 > 1e-3 {
+                    let mut piece = part.clone();
+                    (piece.id, piece.s0, piece.s1, piece.y0, piece.y1) = (format!("{}:exit:{i}", part.id), s0, s1, y0, y1);
+                    plan.parts.push(piece);
+                }
+            }
+        }
+        let h = x.half_w;
+        for (s0, s1, y0, y1) in [(-h, -h + FRAME_M, x.y0, x.y1), (h - FRAME_M, h, x.y0, x.y1), (-h + FRAME_M, h - FRAME_M, x.y1 - FRAME_M, x.y1)] {
+            plan.add_box(&x.basis, PartArgs::new("door-frame", "frame", s0, s1, y0, y1, -x.wall_m, 0.0));
+        }
+        let l = &x.leaf;
+        plan.add_box(&x.basis, PartArgs::new("exit-leaf", &leaf_slot, l.s0, l.s1, l.y0, l.y1, l.w0, l.w1));
+        draw_stair(plan, x);
+    }
+}
+
+/// The parts of the shell that are its outer walls.
+const SHELL_KINDS: [&str; 5] = ["wall", "plinth", "spandrel", "bulkhead", "blank-panel"];
+/// The thinnest a wall of the shell gets where a room stands behind it (m).
+const SHELL_MIN_M: f64 = 0.02;
+
+/// A `fixed` plan keeps its size, and a house's walls are seldom quite where the plan has them:
+/// a party wall runs askew, a lot is a few centimetres narrow. There the back of the facade
+/// stood in the room, with the street's paint on it, and hid the room's wall, its baseboard and
+/// the pictures on it. Where a room with the lining of its walls reaches into a wall of the
+/// shell, the wall's back gives way. Its front stays one piece where it was, so the street sees
+/// the same face (a wall left under 0.22 m thick loses its 2 cm edge bevel, mesh.rs `emit_box`).
+/// Returns how many parts gave way; a building without a `fixed` plan is untouched.
+pub(crate) fn clear_rooms(plan: &mut eo_kit::elevation::Plan, inner: &Interior) -> usize {
+    let Some(pose) = &inner.plan_pose else { return 0 };
+    let mut cleared = 0;
+    for part in std::mem::take(&mut plan.parts) {
+        // the rooms that reach into it: (s0, s1, w0, w1, y0, y1) on the part's own basis
+        let mut rooms: Vec<[f64; 6]> = vec![];
+        if part.is_box() && SHELL_KINDS.contains(&part.kind.as_str()) {
+            for r in &inner.rooms {
+                let (y0, y1) = (r.floor_y - 0.02, r.ceiling_y + 0.02);
+                if part.y1 <= y0 || part.y0 >= y1 {
+                    continue;
+                }
+                let mut b = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, y0, y1];
+                for (s, w) in [(0, 2), (1, 2), (1, 3), (0, 3)] {
+                    let (x, z) = pose.basis.at(r.rect[s], r.rect[w]);
+                    let (dx, dz) = (x - part.basis.origin[0], z - part.basis.origin[1]);
+                    let (ps, pw) = (dx * part.basis.u[0] + dz * part.basis.u[1], dx * part.basis.n[0] + dz * part.basis.n[1]);
+                    b = [b[0].min(ps - LINER_M), b[1].max(ps + LINER_M), b[2].min(pw), b[3].max(pw + LINER_M), y0, y1];
+                }
+                // a room behind this stretch of the wall, reaching into it
+                if b[0] < part.s1 && b[1] > part.s0 && b[2] < part.w0 && b[3] > part.w0 + 1e-6 {
+                    rooms.push(b);
+                }
+            }
+        }
+        let reach = rooms.iter().map(|b| b[3]).fold(f64::NEG_INFINITY, f64::max).min(part.w1 - SHELL_MIN_M);
+        if rooms.is_empty() || reach <= part.w0 {
+            plan.parts.push(part);
+            continue;
+        }
+        cleared += 1;
+        let mut back = vec![[part.s0, part.s1, part.w0, reach, part.y0, part.y1]];
+        for b in &rooms {
+            back = back.into_iter().flat_map(|a| minus3(a, [b[0], b[1], f64::NEG_INFINITY, f64::INFINITY, b[4], b[5]])).collect();
+        }
+        let mut front = part.clone();
+        front.w0 = reach;
+        plan.parts.push(front);
+        for (i, [s0, s1, w0, w1, y0, y1]) in back.into_iter().enumerate() {
+            if s1 - s0 > 1e-3 && y1 - y0 > 1e-3 {
+                let mut piece = part.clone();
+                (piece.id, piece.s0, piece.s1, piece.w0, piece.w1, piece.y0, piece.y1) = (format!("{}:back:{i}", part.id), s0, s1, w0, w1, y0, y1);
+                // on no edge, or the street's stains and sill marks would count it as one more wall
+                (piece.kind, piece.edge) = ("wall-back".into(), None);
+                plan.parts.push(piece);
+            }
+        }
+    }
+    cleared
+}
+
+/// Where a `fixed` plan goes, or every rule the preferred attempt fails. The plan's
+/// entry is its entry level's doorway from "outside".
+fn fixed_fit(hp: &HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: &[[f64; 2]]) -> Result<FixedFit, Vec<Miss>> {
+    let plan = &planned.plan;
+    let needs = hp.needs.clone().unwrap_or_default();
+    let bs = door.basis;
+    let sw = |x: f64, z: f64| {
+        let (dx, dz) = (x - bs.origin[0], z - bs.origin[1]);
+        [dx * bs.u[0] + dz * bs.u[1], dx * bs.n[0] + dz * bs.n[1]]
+    };
+    let (ys, entry) = storey_floors(plan, door, floor);
+    let mut early = vec![];
+    let under = hp.leaves_storeys_above() && hp.levels.len() < ys.len() && entry < hp.levels.len();
+    if hp.levels.len() != ys.len() && !under {
+        miss(&mut early, "storeys", &hp.id, hp.levels.len() as f64, ys.len() as f64);
+        return Err(early);
+    }
+    let Some(way_in) = hp.levels[entry].doors.iter().find(|d| d.from == "outside" || d.to == "outside") else {
+        miss(&mut early, "entry_door", &hp.id, 1.0, 0.0);
+        return Err(early);
+    };
+    let outline: Vec<[f64; 2]> = ring.iter().map(|p| sw(p[0], p[1])).collect();
+    let smin = outline.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+    let smax = outline.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+    let depth = -outline.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+    // the house's panes as (s0, s1, w0, w1, y0, y1)
+    let panes: Vec<[f64; 6]> = plan
+        .parts
+        .iter()
+        .filter(|p| matches!(p.shape, Shape::Box) && is_window_glass(p, floor))
+        .map(|part| sw_box(part, &bs))
+        .collect();
+    let s_door = (door.s0 + door.s1) / 2.0;
+    let door_depth = -(door.w0 + door.w1) / 2.0;
+    let pw = hp.front_width_m;
+    let attempt = |mirror: bool| -> (f64, Vec<Miss>) {
+        let mut out = vec![];
+        let mx = |x: f64| if mirror { pw - x } else { x };
+        let want = needs.clear_width_m.unwrap_or(pw);
+        if smax - smin + 1e-6 < want {
+            miss(&mut out, "clear_width", &hp.id, want, smax - smin);
+        }
+        let want = needs.clear_depth_m.unwrap_or(hp.depth_m);
+        if depth + 1e-6 < want {
+            miss(&mut out, "clear_depth", &hp.id, want, depth);
+        }
+        if let Some([lo, hi]) = needs.sill_m {
+            let sill = door.y0 - 0.02 - floor;
+            if sill < lo - 1e-6 || sill > hi + 1e-6 {
+                miss(&mut out, "sill_height", &way_in.id, if sill < lo { lo } else { hi }, sill);
+            }
+        }
+        let [lo, hi] = needs.door_depth_m.unwrap_or([-0.3, 0.3]);
+        let deeper = door_depth - way_in.at[1];
+        if deeper < lo - 1e-6 || deeper > hi + 1e-6 {
+            miss(&mut out, "door_depth", &way_in.id, way_in.at[1] + if deeper < lo { lo } else { hi }, door_depth);
+        }
+        // as near the middle of the outline as the door's allowed offset lets it be
+        let [lo, hi] = needs.door_offset_m.unwrap_or([-0.05, 0.05]);
+        let at_door = s_door - mx(way_in.at[0]);
+        let shift = at_door - (at_door - ((smin + smax) / 2.0 - pw / 2.0)).clamp(lo, hi);
+        for (k, lv) in hp.levels.iter().enumerate() {
+            let height = ys.get(k + 1).map_or_else(|| plan.storeys.get(k).map_or(2.7, |s| s.height), |next| next - ys[k]);
+            if height + 0.05 < lv.height_m {
+                miss(&mut out, "storey_height", &format!("level {k}"), lv.height_m, height);
+            }
+            for room in &lv.rooms {
+                for r in room.all_rects() {
+                    let (a, b) = (mx(r[0]) + shift, mx(r[2]) + shift);
+                    let (s0, s1, w0, w1) = (a.min(b) + 0.01, a.max(b) - 0.01, -r[3] + 0.01, -r[1] - 0.01);
+                    let kept = clip(&clip(&clip(&clip(&outline, &|p| p[0] - s0), &|p| s1 - p[0]), &|p| p[1] - w0), &|p| w1 - p[1]);
+                    let (want, got) = ((s1 - s0) * (w1 - w0), area(&kept));
+                    if got + 0.01 < want {
+                        miss(&mut out, "outline", &room.id, want, got);
+                    }
+                }
+            }
+        }
+        for o in &needs.openings {
+            let (s, w, y) = (mx(o.at[0]) + shift, -o.at[1], ys[o.level.min(ys.len() - 1)]);
+            // the panes making up this window, as one span along its wall
+            let (mut lo, mut hi, mut sill, mut head) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+            let mut along = s;
+            for p in &panes {
+                let front = p[1] - p[0] >= p[3] - p[2];
+                let (a0, a1, across, here, there) = if front { (p[0], p[1], (p[2] + p[3]) / 2.0, s, w) } else { (p[2], p[3], (p[0] + p[1]) / 2.0, w, s) };
+                if (across - there).abs() <= o.position_tolerance_m
+                    && ((a0 + a1) / 2.0 - here).abs() <= o.width_m / 2.0 + o.position_tolerance_m
+                    && p[4] < y + o.head_m
+                    && p[5] > y + o.sill_m
+                {
+                    along = here;
+                    lo = lo.min(a0);
+                    hi = hi.max(a1);
+                    sill = sill.min(p[4] - y);
+                    head = head.max(p[5] - y);
+                }
+            }
+            if hi <= lo {
+                miss(&mut out, "window_missing", &o.id, o.width_m, 0.0);
+                continue;
+            }
+            if ((lo + hi) / 2.0 - along).abs() > o.position_tolerance_m {
+                miss(&mut out, "window_position", &o.id, along, (lo + hi) / 2.0);
+            }
+            for (rule, want, got) in [("window_width", o.width_m, hi - lo), ("window_sill", o.sill_m, sill), ("window_head", o.head_m, head)] {
+                if (want - got).abs() > o.size_tolerance_m {
+                    miss(&mut out, rule, &o.id, want, got);
+                }
+            }
+        }
+        for x in &needs.exits {
+            let p = [mx(x.at[0]) + shift, -x.at[1]];
+            let nearest = (0..outline.len())
+                .map(|i| {
+                    let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+                    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+                    (p[0] - a[0] - dx * t).hypot(p[1] - a[1] - dy * t)
+                })
+                .fold(f64::INFINITY, f64::min);
+            if nearest > x.position_tolerance_m {
+                miss(&mut out, "exit_missing", &x.id, x.position_tolerance_m, nearest);
+            }
+        }
+        (shift, out)
+    };
+    // the side the door is on first, as for a stretched plan
+    let preferred = (way_in.at[0] > pw / 2.0) != (s_door > (smin + smax) / 2.0);
+    let tries = if needs.mirror.unwrap_or(true) { vec![preferred, !preferred] } else { vec![false] };
+    let mut first = None;
+    for mirror in tries {
+        let (shift, misses) = attempt(mirror);
+        if misses.is_empty() {
+            return Ok(FixedFit { shift, mirror, panes });
+        }
+        first.get_or_insert(misses);
+    }
+    Err(first.unwrap_or_default())
 }
 
 /// The outline's crossings of a line of constant w (`along_w` false) or of constant s, as
@@ -288,6 +1097,14 @@ fn partitions(hp: &HousePlan, level: usize, cut_doors: bool) -> Vec<[f64; 4]> {
             wall[j * nx + i] = true;
         }
     }
+    let mut out = merge_cells(&wall, nx, ny);
+    // a sliver of a cell or two (a rounding at a corner) is no wall
+    out.retain(|r| (r[2] - r[0]).min(r[3] - r[1]) >= 0.06 || (r[2] - r[0]).max(r[3] - r[1]) >= 0.3);
+    out
+}
+
+/// Wall cells merged into (x0, y0, x1, y1) rectangles.
+fn merge_cells(wall: &[bool], nx: usize, ny: usize) -> Vec<[f64; 4]> {
     // greedy rectangles: along a row, then down while the whole run is wall
     let mut used = vec![false; nx * ny];
     let mut out = vec![];
@@ -309,14 +1126,165 @@ fn partitions(hp: &HousePlan, level: usize, cut_doors: bool) -> Vec<[f64; 4]> {
                     used[jj * nx + q] = true;
                 }
             }
-            let r = [i as f64 * CELL_M, j as f64 * CELL_M, (i1 + 1) as f64 * CELL_M, (j1 + 1) as f64 * CELL_M];
-            // a sliver of a cell or two (a rounding at a corner) is no wall
-            if (r[2] - r[0]).min(r[3] - r[1]) >= 0.06 || (r[2] - r[0]).max(r[3] - r[1]) >= 0.3 {
-                out.push(r);
-            }
+            out.push([i as f64 * CELL_M, j as f64 * CELL_M, (i1 + 1) as f64 * CELL_M, (j1 + 1) as f64 * CELL_M]);
         }
     }
     out
+}
+
+/// Outer-wall lining and reveal thicknesses (m).
+const LINER_M: f64 = 0.04;
+const REVEAL_M: f64 = 0.02;
+/// The deepest window reveal built; a pane farther from the plan's wall keeps the wall.
+const MAX_REVEAL_M: f64 = 1.0;
+
+/// The parts of box `a` (s0, s1, w0, w1, y0, y1) outside box `h`.
+fn minus3(a: [f64; 6], h: [f64; 6]) -> Vec<[f64; 6]> {
+    if (0..3).any(|i| a[2 * i + 1] <= h[2 * i] || a[2 * i] >= h[2 * i + 1]) {
+        return vec![a];
+    }
+    let mut out: Vec<[f64; 6]> =
+        minus([a[0], a[1], a[2], a[3]], [h[0], h[1], h[2], h[3]]).into_iter().map(|r| [r[0], r[1], r[2], r[3], a[4], a[5]]).collect();
+    let (s0, s1, w0, w1) = (a[0].max(h[0]), a[1].min(h[1]), a[2].max(h[2]), a[3].min(h[3]));
+    if a[4] < h[4] {
+        out.push([s0, s1, w0, w1, a[4], h[4]]);
+    }
+    if a[5] > h[5] {
+        out.push([s0, s1, w0, w1, h[5], a[5]]);
+    }
+    out
+}
+
+/// How far a ceiling pocket stands into the room before a window taller than the ceiling.
+const POCKET_M: f64 = 0.25;
+
+/// The plan wall a pane of the house stands before: whether it runs along s, the pane's span
+/// on it, the wall's inner face, the pane's near face and whether the wall is the high side.
+fn pane_wall(hp: &HousePlan, fit: &FixedFit, p: [f64; 6]) -> Option<(bool, [f64; 2], f64, f64, bool)> {
+    let (pw, pd, ext) = (hp.front_width_m, hp.depth_m, hp.exterior_wall_m);
+    let (s_in, w_in) = ([fit.shift + ext, fit.shift + pw - ext], [-pd + ext, -ext]);
+    let [s0, s1, w0, w1, ..] = p;
+    // along the wall it faces, and across it
+    let front_or_back = s1 - s0 >= w1 - w0;
+    let (a0, a1, d0, d1) = if front_or_back { (s0, s1, w0, w1) } else { (w0, w1, s0, s1) };
+    let (along_span, wall_span) = if front_or_back { (s_in, w_in) } else { (w_in, s_in) };
+    let span = [a0.max(along_span[0]), a1.min(along_span[1])];
+    if span[1] - span[0] < 0.1 {
+        return None;
+    }
+    let high = (d0 + d1) / 2.0 > (wall_span[0] + wall_span[1]) / 2.0;
+    let (inner, face) = if high { (wall_span[1], d0) } else { (wall_span[0], d1) };
+    let deep = if high { face - inner } else { inner - face };
+    (-ext..=MAX_REVEAL_M).contains(&deep).then_some((front_or_back, span, inner, face, high))
+}
+
+/// A `fixed` plan's own outer walls on level `k`, as (s0, s1, w0, w1, y0, y1): the band of
+/// `exterior_wall_m`, kept out of the facade's thickness but for a lining, holed where the
+/// house's panes, doors (`doorways`, boxes as the panes) and front door stand, each hole lined out to them. `outline` is (s, w).
+#[allow(clippy::too_many_arguments)]
+fn outer_walls(
+    hp: &HousePlan,
+    k: usize,
+    fit: &FixedFit,
+    doorways: &[[f64; 6]],
+    outline: &[[f64; 2]],
+    facade_m: f64,
+    door: &FrontDoor,
+    y0: f64,
+    top: f64,
+    ceiling: f64,
+) -> Vec<[f64; 6]> {
+    let (pw, pd, ext, shift) = (hp.front_width_m, hp.depth_m, hp.exterior_wall_m, fit.shift);
+    let mx = |x: f64| if fit.mirror { pw - x } else { x };
+    let nx = (pw / CELL_M).ceil() as usize;
+    let ny = (pd / CELL_M).ceil() as usize;
+    let lv = &hp.levels[k];
+    let clear_of_outline = |p: [f64; 2]| {
+        (0..outline.len()).all(|i| {
+            let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+            (p[0] - a[0] - dx * t).hypot(p[1] - a[1] - dy * t) >= facade_m + CELL_M / 2.0
+        })
+    };
+    let mut wall = vec![false; nx * ny];
+    for j in 0..ny {
+        for i in 0..nx {
+            let (x, y) = ((i as f64 + 0.5) * CELL_M, (j as f64 + 0.5) * CELL_M);
+            if !(x < ext || x > pw - ext || y < ext || y > pd - ext)
+                || lv.rooms.iter().any(|r| r.all_rects().any(|rc| rect_contains(rc, x, y)))
+            {
+                continue;
+            }
+            let lining = lv.rooms.iter().any(|r| {
+                r.all_rects().any(|rc| (x - x.clamp(rc[0], rc[2])).hypot(y - y.clamp(rc[1], rc[3])) <= LINER_M)
+            });
+            let at = [mx(x) + shift, -y];
+            wall[j * nx + i] = eo_player_free_point_in_ring(at, outline) && (lining || clear_of_outline(at));
+        }
+    }
+    let mut boxes: Vec<[f64; 6]> = merge_cells(&wall, nx, ny)
+        .into_iter()
+        .map(|r| {
+            let (a, b) = (mx(r[0]) + shift, mx(r[2]) + shift);
+            [a.min(b), a.max(b), -r[3], -r[1], y0, top]
+        })
+        .collect();
+    let mut holes: Vec<[f64; 6]> = vec![];
+    // the recess is outdoors below its head, and the house's door stands in it
+    let w_leaf = (door.w0 + door.w1) / 2.0;
+    let (r0, r1) = (door.recess_s0 - CHEEK_M, door.recess_s1 + CHEEK_M);
+    let head = door.y1 + 0.2;
+    if y0 < head {
+        holes.push([r0, r1, w_leaf, 1e3, y0 - 1.0, head]);
+        holes.push([door.s0, door.s1, -ext - 0.001, 1e3, y0 - 1.0, door.y1]);
+    }
+    for p in fit.panes.iter().chain(doorways) {
+        let [.., py0, py1] = *p;
+        // a pane wholly above the ceiling keeps the wall: nobody sees into the space there
+        if py1 <= y0 || py0 >= ceiling.min(top) {
+            continue;
+        }
+        let Some((front_or_back, [a0, a1], inner, pane_face, high)) = pane_wall(hp, fit, *p) else { continue };
+        let deep = if high { pane_face - inner } else { inner - pane_face };
+        let boxed = |a: [f64; 2], d: [f64; 2], y: [f64; 2]| {
+            if front_or_back { [a[0], a[1], d[0], d[1], y[0], y[1]] } else { [d[0], d[1], a[0], a[1], y[0], y[1]] }
+        };
+        let through = if high { [inner - 0.001, 1e3] } else { [-1e3, inner + 0.001] };
+        holes.push(boxed([a0, a1], through, [py0, py1]));
+        if deep > 0.001 {
+            let d = [inner.min(pane_face), inner.max(pane_face)];
+            let y = [py0.max(y0), py1.min(top)];
+            boxes.push(boxed([a0 - REVEAL_M, a0], d, y));
+            boxes.push(boxed([a1, a1 + REVEAL_M], d, y));
+            // a doorway keeps a clear threshold
+            if py0 > y0 + 0.05 {
+                boxes.push(boxed([a0 - REVEAL_M, a1 + REVEAL_M], d, [py0 - REVEAL_M, py0]));
+            }
+            boxes.push(boxed([a0 - REVEAL_M, a1 + REVEAL_M], d, [py1, py1 + REVEAL_M]));
+        }
+    }
+    for h in &holes {
+        boxes = boxes.into_iter().flat_map(|b| minus3(b, *h)).collect();
+    }
+    // the way through to a door standing at or beyond the wall's inner face: cheeks, lid, leaf wall
+    if y0 < head && w_leaf <= -ext + 0.001 {
+        let (ytop, back) = (head.min(top), w_leaf - LINER_M);
+        if w_leaf < -ext - 0.001 {
+            boxes.push([r0 - LINER_M, r0, back, -ext, y0, ytop]);
+            boxes.push([r1, r1 + LINER_M, back, -ext, y0, ytop]);
+            if head < top {
+                boxes.push([r0, r1, back, -ext, head, head + LINER_M]);
+            }
+        }
+        boxes.push([r0, door.s0, back, w_leaf, y0, ytop]);
+        boxes.push([door.s1, r1, back, w_leaf, y0, ytop]);
+        if door.y1 < ytop {
+            boxes.push([door.s0, door.s1, back, w_leaf, door.y1, ytop]);
+        }
+    }
+    boxes.retain(|b| (0..3).all(|i| b[2 * i + 1] - b[2 * i] > 0.002));
+    boxes
 }
 
 /// The parts of box `a` (s0, s1, w0, w1) outside box `b`.
@@ -345,8 +1313,12 @@ fn hex_rgb(h: &str) -> Option<u32> {
     u32::from_str_radix(h.trim_start_matches('#'), 16).ok()
 }
 
-fn classify_floor(floor_desc: Option<&str>, kind: &str) -> FloorMaterial {
+/// A room's floor finish. With `named` (a `fixed` plan) a wood the plan names holds in any kind of room.
+fn classify_floor(floor_desc: Option<&str>, kind: &str, named: bool) -> FloorMaterial {
     let s = floor_desc.unwrap_or("").to_ascii_lowercase();
+    if named && (s.contains("fir") || s.contains("oak")) {
+        return if s.contains("fir") { FloorMaterial::FirHardwood } else { FloorMaterial::OakHardwood };
+    }
     if s.contains("concrete") || matches!(kind, "garage" | "utility") {
         FloorMaterial::SealedConcrete
     } else if s.contains("hexagonal") || kind == "bath" {
@@ -399,7 +1371,12 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
     let (ys, _) = storey_floors(&planned.plan, door, floor);
     let ring_s = |p: [f64; 2]| (p[0] - door.basis.origin[0]) * door.basis.u[0] + (p[1] - door.basis.origin[1]) * door.basis.u[1];
     let ring_w = |p: [f64; 2]| (p[0] - door.basis.origin[0]) * door.basis.n[0] + (p[1] - door.basis.origin[1]) * door.basis.n[1];
-    let (smin, smax, wrear) = inner_box(ring, &ring_s, &ring_w).ok_or_else(|| "no inner box in the outline".to_string())?;
+    let asked: Vec<&'static HousePlan> = eo_kit::house_plans::asked_plan()
+        .map_or_else(Vec::new, |id| eo_kit::house_plans::asked_plans(eo_kit::house_plans::all(), &id, ys.len()));
+    let boxed_in = inner_box(ring, &ring_s, &ring_w);
+    if asked.is_empty() && boxed_in.is_none() {
+        return Err("no inner box in the outline".to_string());
+    }
     let seed = eo_kit::rng::hash_seed(&format!("house-plan {building}"));
     let archetype = planned.classified.archetype;
     let prefer_tunnel = if archetype == "stucco-row" && ys.len() == 2 {
@@ -411,7 +1388,20 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
     } else {
         None
     };
-    let tried = eo_kit::house_plans::candidates_for(eo_kit::house_plans::all(), archetype, ys.len(), smax - smin, -wrear, seed, prefer_tunnel);
+    let mut tried = boxed_in.map_or_else(Vec::new, |(smin, smax, wrear)| {
+        eo_kit::house_plans::candidates_for(eo_kit::house_plans::all(), archetype, ys.len(), smax - smin, -wrear, seed, prefer_tunnel)
+    });
+    tried.retain(|p| !asked.iter().any(|a| a.id == p.id));
+    tried.splice(0..0, asked);
+    // each plan only at the street door it asks for
+    let this_door = |d: Option<FrontDoor>| d.map(|d| d.aperture == door.aperture && d.edge == door.edge);
+    let at_front = this_door(eo_kit::doors::front_door(&planned.plan)).unwrap_or(true);
+    let at_shop = this_door(crate::shopfront_door::shopfront_door(&planned.plan)).unwrap_or(false);
+    let way = |p: &HousePlan| match p.entry_door() {
+        EntryDoor::Front => at_front,
+        EntryDoor::Shop => at_shop,
+    };
+    tried.retain(|p| way(p) && p.goes_into(archetype, &planned.classified.record_id));
     if tried.is_empty() {
         return Err(format!("no {archetype} template of {} storeys", ys.len()));
     }
@@ -425,42 +1415,58 @@ fn fit(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: 
     Err(why.join("; "))
 }
 
-fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: &[[f64; 2]], seed: u32) -> Result<Interior, String> {
+/// `hp` fitted to a planned building with its front door, or why it does not fit.
+pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor: f64, ring: &[[f64; 2]], seed: u32) -> Result<Interior, String> {
     let plan = &planned.plan;
     let bs = door.basis;
     let s_of = |p: [f64; 2]| (p[0] - bs.origin[0]) * bs.u[0] + (p[1] - bs.origin[1]) * bs.u[1];
     let w_of = |p: [f64; 2]| (p[0] - bs.origin[0]) * bs.n[0] + (p[1] - bs.origin[1]) * bs.n[1];
-    let (ys, entry) = storey_floors(plan, door, floor);
-    let (smin, smax, wrear) = inner_box(ring, &|p| s_of(p), &|p| w_of(p)).ok_or_else(|| format!("{}: no inner box in the outline", hp.id))?;
-    let (xc0, xc1, y_leaf) = entry_column(hp, entry).ok_or_else(|| format!("{}: no entry column on level {entry}", hp.id))?;
-    // A tunnel-entry template (where upper L1 living spans over the street-front vestibule ahead of
-    // the stair lightwell) requires an exterior shell whose steps actually start behind a flat
-    // vestibule; fitting it onto an open sidewalk stair would place the L1 floor across the risers.
-    if tunnel_void_front_y(hp, entry).is_some() {
-        let first_step_w = door.steps.iter().map(|st| st.w1).fold(f64::NEG_INFINITY, f64::max);
-        if first_step_w > -1.2 {
-            return Err(format!("{}: tunnel plan needs flat vestibule before first step (w1={first_step_w:.2})", hp.id));
-        }
+    let (mut ys, entry) = storey_floors(plan, door, floor);
+    let house_storeys = ys.len();
+    if hp.fixed {
+        // the storeys over it are not the plan's
+        ys.truncate(hp.levels.len());
     }
     let (pw, pd) = (hp.front_width_m, hp.depth_m);
-    // the template mirrored so its entry column is on the door's side of the house
     let (rs0, rs1) = (door.recess_s0, door.recess_s1);
-    let mirror = ((xc0 + xc1) / 2.0 > pw / 2.0) != ((rs0 + rs1) / 2.0 > (smin + smax) / 2.0);
-    let mx = |x: f64| if mirror { pw - x } else { x };
-    let (c0, c1) = if mirror { (pw - xc1, pw - xc0) } else { (xc0, xc1) };
     let w_leaf = (door.w0 + door.w1) / 2.0;
-    // a column against a party wall: the template's outer wall band beside it goes where the
-    // recess's own cheek stands, wherever the outline's inner box ends
-    let smin = if c0 < 0.5 { smin.min(rs0 - c0) } else { smin };
-    let smax = if pw - c1 < 0.5 { smax.max(rs1 + (pw - c1)) } else { smax };
-    let across = Knots::new(vec![(0.0, smin), (c0, rs0), (c1, rs1), (pw, smax)])
-        .ok_or_else(|| format!("{}: across, column {c0:.2}..{c1:.2} of {pw:.1} onto recess {:.2}..{:.2} of {smin:.2}..{smax:.2}", hp.id, rs0, rs1))?;
-    let back = if y_leaf > 1.0 && w_leaf < -0.5 {
-        Knots::new(vec![(0.0, 0.0), (y_leaf, w_leaf), (pd, wrear)])
+    let (across, back, mirror, fixed) = if hp.fixed {
+        let fit = fixed_fit(hp, planned, door, floor, ring)
+            .map_err(|m| format!("{}: {}", hp.id, m.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")))?;
+        // unit slopes: a shift along the front, and depth as drafted
+        let across = Knots::new(vec![(0.0, fit.shift), (pw, fit.shift + pw)]).ok_or_else(|| format!("{}: no width", hp.id))?;
+        let back = Knots::new(vec![(0.0, 0.0), (pd, -pd)]).ok_or_else(|| format!("{}: no depth", hp.id))?;
+        (across, back, fit.mirror, Some(fit))
     } else {
-        Knots::new(vec![(0.0, 0.0), (pd, wrear)])
-    }
-    .ok_or_else(|| format!("{}: back, entry {y_leaf:.2} of {pd:.1} onto leaf {w_leaf:.2} of {wrear:.2}", hp.id))?;
+        let (smin, smax, wrear) = inner_box(ring, &|p| s_of(p), &|p| w_of(p)).ok_or_else(|| format!("{}: no inner box in the outline", hp.id))?;
+        let (xc0, xc1, y_leaf) = entry_column(hp, entry).ok_or_else(|| format!("{}: no entry column on level {entry}", hp.id))?;
+        // A tunnel-entry template (where upper L1 living spans over the street-front vestibule ahead of
+        // the stair lightwell) requires an exterior shell whose steps actually start behind a flat
+        // vestibule; fitting it onto an open sidewalk stair would place the L1 floor across the risers.
+        if tunnel_void_front_y(hp, entry).is_some() {
+            let first_step_w = door.steps.iter().map(|st| st.w1).fold(f64::NEG_INFINITY, f64::max);
+            if first_step_w > -1.2 {
+                return Err(format!("{}: tunnel plan needs flat vestibule before first step (w1={first_step_w:.2})", hp.id));
+            }
+        }
+        // the template mirrored so its entry column is on the door's side of the house
+        let mirror = ((xc0 + xc1) / 2.0 > pw / 2.0) != ((rs0 + rs1) / 2.0 > (smin + smax) / 2.0);
+        let (c0, c1) = if mirror { (pw - xc1, pw - xc0) } else { (xc0, xc1) };
+        // a column against a party wall: the template's outer wall band beside it goes where the
+        // recess's own cheek stands, wherever the outline's inner box ends
+        let smin = if c0 < 0.5 { smin.min(rs0 - c0) } else { smin };
+        let smax = if pw - c1 < 0.5 { smax.max(rs1 + (pw - c1)) } else { smax };
+        let across = Knots::new(vec![(0.0, smin), (c0, rs0), (c1, rs1), (pw, smax)])
+            .ok_or_else(|| format!("{}: across, column {c0:.2}..{c1:.2} of {pw:.1} onto recess {:.2}..{:.2} of {smin:.2}..{smax:.2}", hp.id, rs0, rs1))?;
+        let back = if y_leaf > 1.0 && w_leaf < -0.5 {
+            Knots::new(vec![(0.0, 0.0), (y_leaf, w_leaf), (pd, wrear)])
+        } else {
+            Knots::new(vec![(0.0, 0.0), (pd, wrear)])
+        }
+        .ok_or_else(|| format!("{}: back, entry {y_leaf:.2} of {pd:.1} onto leaf {w_leaf:.2} of {wrear:.2}", hp.id))?;
+        (across, back, mirror, None)
+    };
+    let mx = |x: f64| if mirror { pw - x } else { x };
     // plan rect (x0, y0, x1, y1) -> basis (s0, s1, w0, w1)
     let to_basis = |r: [f64; 4]| -> [f64; 4] {
         let (sa, sb) = (across.at(mx(r[0])), across.at(mx(r[2])));
@@ -471,7 +1477,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
         let (x, z) = bs.at(s, w);
         eo_player_free_point_in_ring([x, z], ring)
     };
-    let w_void_front = tunnel_void_front_y(hp, entry).map(|y_vf| back.at(y_vf));
+    let w_void_front = tunnel_void_front_y(hp, entry).filter(|_| !hp.fixed).map(|y_vf| back.at(y_vf));
     let recess_l0 = [rs0 - CHEEK_M, rs1 + CHEEK_M, w_leaf, 1.0];
     let recess_upper = [rs0 - CHEEK_M, rs1 + CHEEK_M, w_leaf, w_void_front.unwrap_or(1.0)];
     let recess_at = |y_val: f64| if entry > 0 && y_val >= ys[entry] - 0.10 { recess_upper } else { recess_l0 };
@@ -533,6 +1539,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     // unified open Sunset concrete garage bay (eliminating any wall/oak floor slicing the opening).
     let merged_garage: Option<(String, String, [f64; 4])> = if detail_on
         && !is_doelger
+        && !hp.fixed
         && let Some(go) = &out.garage_opening
         && let Some(lv0) = hp.levels.first()
     {
@@ -582,6 +1589,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     }
     let merged_living: Option<MergedLiving> = if detail_on
         && !is_doelger
+        && !hp.fixed
         && let Some(lve) = hp.levels.get(entry)
     {
         lve.rooms
@@ -679,7 +1687,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     let vestibule_door_box: Option<[f64; 6]> = plan
         .parts
         .iter()
-        .find(|p| p.kind == "vestibule-door" && p.is_box())
+        .find(|p| !hp.fixed && p.kind == "vestibule-door" && p.is_box())
         .and_then(|part| {
             let (mut s0, mut s1, mut w0, mut w1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
             for &(ps, pw) in &[(part.s0, part.w0), (part.s1, part.w0), (part.s1, part.w1), (part.s0, part.w1)] {
@@ -715,7 +1723,9 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             let (l0, l1) = (back.at(d.at[1] - half), back.at(d.at[1] + half));
             // Keep hinged single-leaf interior doors at authentic US residential millwork width
             // (0.76–0.86 m = 30"–34"), never stretched by lot scale; wide archways keep planned span.
-            let width = if d.width_m <= 1.15 {
+            let width = if hp.fixed {
+                d.width_m
+            } else if d.width_m <= 1.15 {
                 d.width_m.clamp(0.76, 0.86)
             } else {
                 (l1 - l0).abs().max(d.width_m)
@@ -724,7 +1734,9 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
         } else {
             let (a, b) = (back.at(f0), back.at(f1));
             let (l0, l1) = (across.at(mx(d.at[0] - half)), across.at(mx(d.at[0] + half)));
-            let width = if d.width_m <= 1.15 {
+            let width = if hp.fixed {
+                d.width_m
+            } else if d.width_m <= 1.15 {
                 d.width_m.clamp(0.76, 0.86)
             } else {
                 (l1 - l0).abs().max(d.width_m)
@@ -732,10 +1744,23 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
             ([c[0] - width / 2.0, c[0] + width / 2.0, a.min(b) - DOOR_CUT_M, a.max(b) + DOOR_CUT_M], c, false)
         }
     };
+    let outline_sw: Vec<[f64; 2]> = ring.iter().map(|p| [s_of(*p), w_of(*p)]).collect();
+    out.plan_pose = fixed.as_ref().map(|f| crate::enterable::PlanPose { basis: bs, shift: f.shift, mirror, width: pw, floors: ys.clone() });
+    out.panes = fixed.as_ref().map_or_else(Vec::new, |f| {
+        let lined = f.panes.iter().filter(|p| p[5] > ys[0] && pane_wall(hp, f, **p).is_some());
+        lined.map(|p| boxed([p[0], p[1], p[2], p[3]], p[4], p[5])).collect()
+    });
+    let doorways = fixed.as_ref().map_or_else(Vec::new, |f| other_doorways(hp, plan, door, f, out.garage_opening.as_ref()));
+    // a `fixed` plan's ceiling stands at its own height, not the house storey's
+    let ceiling_at = |k: usize| {
+        let last = k + 1 == house_storeys;
+        let house = if last { tops[k] - 0.02 } else { tops[k] - UNDER_SLAB_M };
+        if hp.fixed { house.min(ys[k] + hp.levels[k].height_m - if last { 0.0 } else { UNDER_SLAB_M }) } else { house }
+    };
     for (k, &y) in ys.iter().enumerate() {
         // under a floor above, the walls stop beneath its slab (the near pack draws it 0.2 m thick):
         // a wall's top flush with the floor would fight it in depth
-        let top = if k + 1 < ys.len() { tops[k] - UNDER_SLAB_M } else { tops[k] };
+        let top = if k + 1 < house_storeys { tops[k] - UNDER_SLAB_M } else { tops[k] };
         let lv = &hp.levels[k];
         let holes: Vec<[f64; 4]> = lv.doors.iter().map(|d| opening(d).0).collect();
         let mut wall_holes = holes.clone();
@@ -815,8 +1840,13 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                 }
             }
         }
+        if let Some(fit) = &fixed {
+            for b in outer_walls(hp, k, fit, &doorways, &outline_sw, plan.envelope.wall_thickness, door, y - 0.02, top, ceiling_at(k)) {
+                out.walls.push(boxed([b[0], b[1], b[2], b[3]], b[4], b[5]));
+            }
+        }
         let detail = house_interior_detail();
-        let ceil_y = if k + 1 < ys.len() { tops[k] - UNDER_SLAB_M } else { tops[k] - 0.02 };
+        let ceil_y = ceiling_at(k);
         let default_ceil_rgb = 0xfaf4e8;
         let default_trim_rgb = 0xf5ecdd;
         // Re-emit interior courtyard window aprons, headers, transparent glass apertures & wood sash trim.
@@ -891,7 +1921,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                 r.all_rects().map(to_basis).collect()
             };
             let kf = finish.and_then(|f| f.by_kind.get(&r.kind));
-            let floor_mat = classify_floor(kf.and_then(|f| f.floor.as_deref()), &r.kind);
+            let floor_mat = classify_floor(kf.and_then(|f| f.floor.as_deref()), &r.kind, hp.fixed);
             let wall_rgb = kf.and_then(|f| f.wall_color_srgb.as_deref()).and_then(hex_rgb).unwrap_or(out.wall_rgb);
             let ceiling_rgb = kf.and_then(|f| f.ceiling_color_srgb.as_deref()).and_then(hex_rgb).unwrap_or(default_ceil_rgb);
             let trim_rgb = kf.and_then(|f| f.base_trim_color_srgb.as_deref()).and_then(hex_rgb).unwrap_or(default_trim_rgb);
@@ -1130,7 +2160,8 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                     // Ceiling luminaires: architectural 2x2 recessed LED cans in spacious Sunset living rooms
                     // (matching real renovated SF Sunset ceilings), single centered luminaire elsewhere.
                     let min_light_area = if matches!(r.kind.as_str(), "landing" | "entry") { 0.85 } else { 1.8 };
-                    if area >= min_light_area && ceil_y - y > 2.1 {
+                    // (a `fixed` plan brings its own fittings)
+                    if !hp.fixed && area >= min_light_area && ceil_y - y > 2.1 {
                         let span_s = rect[1] - rect[0];
                         let span_w = rect[3] - rect[2];
                         if r.kind == "living" && span_s >= 4.2 && span_w >= 4.0 {
@@ -1287,7 +2318,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                         }
                     }
                 } else {
-                    let is_vest_door = k == 0 && along_s && (d.from == "tunnel_vestibule" || d.to == "tunnel_vestibule");
+                    let is_vest_door = !hp.fixed && k == 0 && along_s && (d.from == "tunnel_vestibule" || d.to == "tunnel_vestibule");
                     let head_y = if is_vest_door && let Some([_, _, _, _, _, vy1]) = vestibule_door_box {
                         (vy1 + 0.03).min(top - 0.05)
                     } else {
@@ -1383,7 +2414,10 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                 })
                 .collect();
             let clear = |b: &[f64; 4]| !ways.iter().any(|w| b[1] > w[0] && b[0] < w[1] && b[3] > w[2] && b[2] < w[3]);
-            // the preferred room and hinge first, then the other hinge, then the other room; none clear: no leaf
+            // the middle of the other doorways of a room
+            let others = |r: &Room| -> Vec<[f64; 2]> { lv.doors.iter().filter(|o| !std::ptr::eq(*o, d) && (o.from == r.id || o.to == r.id)).map(|o| opening(o).1).collect() };
+            // the preferred room and hinge first, then the other hinge, then the other room; one that parts a
+            // narrow hall only if no other is clear; none clear: no leaf
             let closest_rect_basis = |r: &Room| -> [f64; 4] {
                 r.all_rects()
                     .map(to_basis)
@@ -1400,11 +2434,13 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                 let pref = leaf_box(hole, c, along_s, rb, None);
                 let lat = if along_s { (pref[2] + pref[3]) / 2.0 } else { (pref[0] + pref[1]) / 2.0 };
                 let mid = if along_s { (hole[2] + hole[3]) / 2.0 } else { (hole[0] + hole[1]) / 2.0 };
-                tries.push(pref);
-                tries.push(leaf_box(hole, c, along_s, rb, Some(lat < mid)));
+                for b in [pref, leaf_box(hole, c, along_s, rb, Some(lat < mid))] {
+                    tries.push((b, way(r) && leaf_parts_a_hall(b, c, along_s, rb, &others(r))));
+                }
             }
-            let Some(b) = tries.into_iter().find(|b| clear(b)) else { continue };
-            let is_vest_door = k == 0 && along_s && (d.from == "tunnel_vestibule" || d.to == "tunnel_vestibule");
+            tries.retain(|(b, _)| clear(b));
+            let Some((b, _)) = tries.iter().find(|t| !t.1).or(tries.first()).copied() else { continue };
+            let is_vest_door = !hp.fixed && k == 0 && along_s && (d.from == "tunnel_vestibule" || d.to == "tunnel_vestibule");
             let h = if is_vest_door && let Some([_, _, _, _, _, vy1]) = vestibule_door_box {
                 (vy1 - y + 0.03).clamp(1.85, top - y - 0.05)
             } else {
@@ -1727,11 +2763,19 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     // below), less the recess below its head (respecting tunnel overhangs), less the wells.
     let s_of2 = |p: [f64; 2]| s_of(p);
     let w_of2 = |p: [f64; 2]| w_of(p);
-    let base_poly: Vec<[f64; 2]> = if eo_kit::house_plans::doelger_active() || is_doelger {
-        let clipped = crate::enterable::clip(ring, &|p| -0.02 - w_of(p));
-        if clipped.len() >= 3 && crate::enterable::area(&clipped) > 4.0 { clipped } else { ring.to_vec() }
+    let base_poly: Vec<[f64; 2]> = if !hp.fixed && (eo_kit::house_plans::doelger_active() || is_doelger) {
+        let clipped = clip(ring, &|p| -0.02 - w_of(p));
+        if clipped.len() >= 3 && area(&clipped) > 4.0 { clipped } else { ring.to_vec() }
     } else {
         ring.to_vec()
+    };
+    // nor past the walls the kit draws (`drawn_front`)
+    let base_poly = match crate::enterable::drawn_front(ring, &planned.frame.polygon, &w_of2) {
+        Some(limit) => {
+            let cut = clip(&base_poly, &|p| limit - w_of(p));
+            if cut.len() >= 3 && area(&cut) > 4.0 { cut } else { base_poly }
+        }
+        None => base_poly,
     };
     for (k, y) in ys.iter().enumerate() {
         let mut polys = vec![base_poly.clone()];
@@ -1743,7 +2787,7 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
         }
         out.floors.push((*y, polys));
         if detail {
-            let ceil_y = if k + 1 < ys.len() { tops[k] - UNDER_SLAB_M } else { tops[k] - 0.02 };
+            let ceil_y = ceiling_at(k);
             let mut cpolys = vec![base_poly.clone()];
             if ceil_y < head + 0.05 {
                 // On tunnel-entry ground floor (`k == 0`), keep the covered tunnel vestibule ceiling
@@ -1761,6 +2805,42 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
                     cpolys = cpolys.iter().flat_map(|p| subtract_rect(p, &s_of2, &w_of2, sc.rect)).collect();
                 }
             }
+            if let Some(fit) = &fixed {
+                // a window taller than the ceiling gets a lined pocket up to its head
+                for p in &fit.panes {
+                    let [.., py0, py1] = *p;
+                    if !(py0 < ceil_y && py1 > ceil_y - 0.01 && py0 >= *y - 0.05) {
+                        continue;
+                    }
+                    let Some((front_or_back, [a0, a1], inner, face, high)) = pane_wall(hp, fit, *p) else { continue };
+                    let room = if high { inner - POCKET_M } else { inner + POCKET_M };
+                    let (d0, d1) = (room.min(face).min(inner), room.max(face).max(inner));
+                    let at = |a: [f64; 2], d: [f64; 2]| if front_or_back { [a[0], a[1], d[0], d[1]] } else { [d[0], d[1], a[0], a[1]] };
+                    cpolys = cpolys.iter().flat_map(|c| subtract_rect(c, &s_of2, &w_of2, at([a0, a1], [d0, d1]))).collect();
+                    let lid = py1 + REVEAL_M;
+                    let end = if high { [room - REVEAL_M, room] } else { [room, room + REVEAL_M] };
+                    out.walls.push(boxed(at([a0 - REVEAL_M, a1 + REVEAL_M], [d0, d1]), lid, lid + REVEAL_M));
+                    out.walls.push(boxed(at([a0 - REVEAL_M, a0], [d0, d1]), ceil_y, lid));
+                    out.walls.push(boxed(at([a1, a1 + REVEAL_M], [d0, d1]), ceil_y, lid));
+                    out.walls.push(boxed(at([a0, a1], end), ceil_y, lid));
+                }
+                // where the ceiling drops under the floor above, close the sides of the stair's opening
+                if let Some(upper) = wells.get(k + 1) {
+                    let slab = tops[k] - UNDER_SLAB_M;
+                    if slab - ceil_y > 0.01 {
+                        for r in upper {
+                            for side in [
+                                [r[0] - REVEAL_M, r[0], r[2], r[3]],
+                                [r[1], r[1] + REVEAL_M, r[2], r[3]],
+                                [r[0], r[1], r[2] - REVEAL_M, r[2]],
+                                [r[0], r[1], r[3], r[3] + REVEAL_M],
+                            ] {
+                                out.walls.push(boxed(side, ceil_y, slab));
+                            }
+                        }
+                    }
+                }
+            }
             out.ceilings.push((ceil_y, 0xfaf4e8, cpolys));
         }
     }
@@ -1768,19 +2848,12 @@ fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned, doo
     // window & projecting curved/canted bay glass harvesting (both `Shape::Box` and `Shape::Prism`),
     // plus walkable projecting bay floor & ceiling soffit.
     if detail {
-        let (px, pz) = bs.at((door.s0 + door.s1) * 0.5, w_leaf + 0.48);
-        out.fixtures.push(CeilingFixture { pos: [px, door.y1 + 0.14, pz], radius: 0.14, kind: 3 });
-        let win_floor_min = floor + 0.45;
+        if !hp.fixed {
+            let (px, pz) = bs.at((door.s0 + door.s1) * 0.5, w_leaf + 0.48);
+            out.fixtures.push(CeilingFixture { pos: [px, door.y1 + 0.14, pz], radius: 0.14, kind: 3 });
+        }
         for part in &plan.parts {
-            let is_door_glass = part.meta.get("close").and_then(|v| v.as_str()) == Some("door")
-                || part.meta.get("part").and_then(|v| v.as_str()) == Some("door-lite")
-                || part.kind == "door-leaf"
-                || part.kind == "transom-glass";
-            if is_door_glass || part.y1 <= win_floor_min || (part.y1 - part.y0) < 0.35 {
-                continue;
-            }
-            let is_glass_slot = part.kind == "glass" || part.slot == "glass" || part.slot == "glassBlock";
-            if !is_glass_slot {
+            if !is_window_glass(part, floor) {
                 continue;
             }
             match &part.shape {
@@ -1986,9 +3059,42 @@ fn leaf_box(hole: [f64; 4], c: [f64; 2], along_s: bool, into: [f64; 4], hinge: O
     }
 }
 
+/// Room to pass an open leaf's free edge (m): the body is 0.70 m across.
+const PAST_LEAF_M: f64 = 0.75;
+
+/// Whether the open leaf `b` ([`leaf_box`]) of the doorway with middle `c` stands across the hall
+/// `into` between that doorway and another of the hall's (`others`, their middles): whoever comes
+/// from there and opens it has the leaf before the doorway.
+fn leaf_parts_a_hall(b: [f64; 4], c: [f64; 2], along_s: bool, into: [f64; 4], others: &[[f64; 2]]) -> bool {
+    let (lat, a0, a1, wall_c, room0, room1, at) = if along_s {
+        ((b[2] + b[3]) / 2.0, b[0], b[1], c[0], into[0], into[1], 1)
+    } else {
+        ((b[0] + b[1]) / 2.0, b[2], b[3], c[1], into[2], into[3], 0)
+    };
+    let past = if (room0 + room1) / 2.0 > wall_c { room1 - a1 } else { a0 - room0 };
+    past < PAST_LEAF_M && others.iter().any(|o| (o[at] - lat) * (c[at] - lat) < 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leaf_across_a_narrow_hall_parts_it_and_one_beside_or_in_a_wide_hall_does_not() {
+        // a 1.0 m hall along w; the doorway at w = -5 in its wall at s = 0, another at w = -2
+        let (hole, c, hall) = ([-0.12, 0.0, -5.43, -4.57], [-0.06, -5.0], [0.0, 1.0, -8.0, 0.0]);
+        let leaf = |hinge| leaf_box(hole, c, true, hall, Some(hinge));
+        assert!(leaf_parts_a_hall(leaf(true), c, true, hall, &[[1.06, -2.0]]), "between the two doorways");
+        assert!(!leaf_parts_a_hall(leaf(false), c, true, hall, &[[1.06, -2.0]]), "beyond both");
+        assert!(leaf_parts_a_hall(leaf(false), c, true, hall, &[[1.06, -7.0]]), "between, from the other side");
+        assert!(!leaf_parts_a_hall(leaf(true), c, true, [0.0, 1.6, -8.0, 0.0], &[[1.66, -2.0]]), "room to pass");
+        assert!(!leaf_parts_a_hall(leaf(true), c, true, hall, &[]), "a hall with no other doorway");
+        // the same turned: a hall along s
+        let t = |r: [f64; 4]| [r[2], r[3], r[0], r[1]];
+        let (hole, c, hall) = (t(hole), [c[1], c[0]], t(hall));
+        assert!(leaf_parts_a_hall(leaf_box(hole, c, false, hall, Some(true)), c, false, hall, &[[-2.0, 1.06]]));
+        assert!(!leaf_parts_a_hall(leaf_box(hole, c, false, hall, Some(false)), c, false, hall, &[[-2.0, 1.06]]));
+    }
 
     #[test]
     fn knots_map_monotonically_and_refuse_a_fold_or_a_wild_stretch() {
@@ -2157,6 +3263,7 @@ mod tests {
             street_returns: vec![],
             spec: eo_kit::js::J::Null,
             plan,
+            stripped: vec![],
         };
 
         let master = eo_kit::house_plans::all().iter().find(|p| p.id == "sunset-doelger-master").expect("sunset-doelger-master");
@@ -2195,6 +3302,14 @@ mod tests {
         assert!(inner.coved_rooms.len() >= 2, "expected coved living & dining ceilings, got {}", inner.coved_rooms.len());
         assert!(!inner.bath_vaults.is_empty(), "expected split-bath barrel vault in bath_main");
 
+        // The back stair's door, open, leaves the 1.0 m hall free: its leaf stands on the stair's side
+        let stair = inner.interactive_doors.iter().find(|d| d.id == "L1_d15").expect("the back stair's door");
+        let (hall, bs) = (inner.rooms.iter().find(|r| r.storey == 1 && r.id == "center_hall").expect("centre hall"), door.basis);
+        let hinge = glam::DVec3::from_array(stair.hinge);
+        let open = hinge + glam::DQuat::from_rotation_y(stair.swing_rad) * (glam::DVec3::from_array(stair.closed_centre) - hinge);
+        let s = (open.x - bs.origin[0]) * bs.u[0] + (open.z - bs.origin[1]) * bs.u[1];
+        assert!(s < hall.rect[0] || s > hall.rect[1], "the open leaf stands in the hall at s = {s:.2}");
+
         // Verify tunnel vestibule-to-garage side door is emitted as a closed interactive door snapped
         // to the stucco cheek cutout (preventing any bright white void gap from the tunnel arch!)
         let vest_door = inner
@@ -2231,5 +3346,344 @@ mod tests {
         crate::kit::set_enterable_houses(prev_ent);
         crate::enterable::set_house_interior_detail(prev_detail);
         eo_kit::archetypes::stucco_row::set_open_bay_windows(prev_bay);
+    }
+
+    /// A one-storey house 10 m deep with its door at `door_s` and a window centred at `window_s`.
+    fn house(ring: &[[f64; 2]], door_s: f64, sill: f64, window_s: Option<f64>) -> (eo_kit::pipeline::Planned, FrontDoor) {
+        let floor = 10.0;
+        let bs = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let mut plan = eo_kit::elevation::Plan::empty();
+        plan.base_y = floor;
+        plan.storeys = vec![eo_kit::elevation::Storey { index: 0, height: 2.8, y0: 0.0, y1: 2.8, use_: "upper".into(), extra: eo_kit::js::J::Null }];
+        if let Some(s) = window_s {
+            plan.add_box(&bs, eo_kit::elevation::PartArgs::new("glass", "glass", s - 0.6, s + 0.6, floor + 0.9, floor + 2.2, -0.02, 0.0));
+        }
+        let points: Vec<_> = ring.iter().map(|p| eo_kit::frame::P2::new(p[0], p[1])).collect();
+        let frame = eo_kit::frame::footprint_frame(&points, 0, &eo_kit::frame::FrameOptions::default()).unwrap();
+        let planned = eo_kit::pipeline::Planned {
+            classified: eo_kit::classify::Classified::default(),
+            frame,
+            front: eo_kit::street::FrontChoice { index: 0, source: "street", distance: Some(4.0), occluded: Some(false) },
+            street_returns: vec![],
+            spec: eo_kit::js::J::Null,
+            plan,
+            stripped: vec![],
+        };
+        let door = FrontDoor {
+            aperture: "front".into(),
+            edge: Some(0),
+            basis: bs,
+            s0: door_s - 0.45,
+            s1: door_s + 0.45,
+            y0: floor + 0.02 + sill,
+            y1: floor + 2.1 + sill,
+            w0: -0.22,
+            w1: -0.18,
+            hinge_s: door_s - 0.45,
+            hinge_w: -0.2,
+            recess_s0: door_s - 0.5,
+            recess_s1: door_s + 0.5,
+            steps: vec![],
+        };
+        (planned, door)
+    }
+
+    fn fixed_plan(id: &str) -> &'static HousePlan {
+        let json = r#"{"id":"ID","archetype":"x","storeys":1,"front_width_m":6,"depth_m":9,"exterior_wall_m":0.2,
+            "opt_in":true,"fixed":true,
+            "needs":{"sill_m":[0,0.1],"openings":[{"id":"pane","at":[4.2,0],"width_m":1.2,"sill_m":0.9,"head_m":2.2}]},
+            "levels":[{"height_m":2.7,
+              "rooms":[{"id":"front","kind":"living","rect":[0.2,0.2,5.8,4.5]},{"id":"back","kind":"bedroom","rect":[0.2,4.62,5.8,8.8]}],
+              "doors":[{"id":"in","from":"outside","to":"front","at":[1.2,0.2],"width_m":0.9,"type":"entry"},
+                       {"id":"mid","from":"front","to":"back","at":[3,4.56],"width_m":0.9}]}]}"#;
+        Box::leak(Box::new(serde_json::from_str(&json.replace("ID", id)).expect("plan")))
+    }
+
+    const LOT: [[f64; 2]; 4] = [[0.0, 0.0], [6.4, 0.0], [6.4, -10.0], [0.0, -10.0]];
+
+    fn rules(ring: &[[f64; 2]], sill: f64, window: Option<f64>) -> Vec<&'static str> {
+        let (planned, door) = house(ring, 1.4, sill, window);
+        let misses = fixed_fit(fixed_plan("t-rules"), &planned, &door, 10.0, ring).err().unwrap_or_default();
+        misses.iter().map(|m| m.rule).collect()
+    }
+
+    #[test]
+    fn a_fixed_plan_names_every_rule_it_fails() {
+        assert!(rules(&LOT, 0.0, Some(4.4)).is_empty());
+        let narrow = [[0.0, 0.0], [5.4, 0.0], [5.4, -10.0], [0.0, -10.0]];
+        assert!(rules(&narrow, 0.0, Some(4.4)).contains(&"clear_width"));
+        let shallow = [[0.0, 0.0], [6.4, 0.0], [6.4, -8.0], [0.0, -8.0]];
+        assert!(rules(&shallow, 0.0, Some(4.4)).contains(&"clear_depth"));
+        assert_eq!(rules(&LOT, 0.6, Some(4.4)), vec!["sill_height"]);
+        assert_eq!(rules(&LOT, 0.0, None), vec!["window_missing"]);
+        assert_eq!(rules(&LOT, 0.6, None), vec!["sill_height", "window_missing"]);
+        let cut = [[0.0, 0.0], [6.4, 0.0], [6.4, -10.0], [3.0, -10.0], [3.0, -7.0], [0.0, -7.0]];
+        assert_eq!(rules(&cut, 0.0, Some(4.4)), vec!["outline"]);
+    }
+
+    #[test]
+    fn a_fixed_plan_keeps_its_size_plain_and_mirrored() {
+        let hp = fixed_plan("t-rigid");
+        for (door_s, window_s, mirror) in [(1.4, 4.4, false), (5.0, 2.0, true)] {
+            let (planned, door) = house(&LOT, door_s, 0.0, Some(window_s));
+            let inner = fit_template(hp, &planned, &door, 10.0, &LOT, 1).expect("fits");
+            for r in hp.levels[0].rooms.iter() {
+                let got = inner.rooms.iter().find(|q| q.id == r.id).expect("room").rect;
+                let x = |v: f64| if mirror { 6.0 - v } else { v } + 0.2;
+                let (a, b) = (x(r.rect[0]), x(r.rect[2]));
+                for (g, w) in got.iter().zip([a.min(b), a.max(b), -r.rect[3], -r.rect[1]]) {
+                    assert!((g - w).abs() < 1e-9, "{mirror} {}: {got:?}", r.id);
+                }
+            }
+            assert!(inner.doors.iter().all(|d| (d.width - 0.9).abs() < 1e-9));
+        }
+    }
+
+    /// Distance along a level ray to a box, both in (s, w).
+    fn hit(o: [f64; 2], d: [f64; 2], b: [f64; 4]) -> Option<f64> {
+        let (mut near, mut far) = (0.0_f64, f64::INFINITY);
+        for i in 0..2 {
+            let (lo, hi) = (b[2 * i], b[2 * i + 1]);
+            if d[i].abs() < 1e-12 {
+                if o[i] < lo || o[i] > hi {
+                    return None;
+                }
+                continue;
+            }
+            let (a, c) = ((lo - o[i]) / d[i], (hi - o[i]) / d[i]);
+            near = near.max(a.min(c));
+            far = far.min(a.max(c));
+        }
+        (near <= far).then_some(near)
+    }
+
+    #[test]
+    fn the_shells_wall_stands_clear_of_a_fixed_plans_rooms() {
+        use eo_kit::elevation::PartArgs;
+        let hp = fixed_plan("t-clear");
+        // the far side wall runs askew: its back stands 0.15 m deep in the front room
+        let lot = [[0.0, 0.0], [6.1, 0.0], [6.4, -10.0], [0.0, -10.0]];
+        let len = 0.3_f64.hypot(10.0);
+        let side = eo_kit::frame::Basis { origin: [6.1, 0.0], u: [0.3 / len, -10.0 / len], n: [10.0 / len, 0.3 / len] };
+        let (mut planned, door) = house(&lot, 1.4, 0.0, Some(4.4));
+        // both side walls, and a storey above that no room reaches
+        let far = eo_kit::frame::Basis { origin: [0.0, -10.0], u: [0.0, 1.0], n: [-1.0, 0.0] };
+        planned.plan.add_box(&side, PartArgs::new("wall", "wall", 0.0, len, 10.0, 15.6, -0.28, 0.0));
+        planned.plan.add_box(&far, PartArgs::new("wall", "wall", 0.0, 10.0, 10.0, 15.6, -0.28, 0.0));
+        let inner = fit_template(hp, &planned, &door, 10.0, &lot, 1).expect("fits");
+        let bs = door.basis;
+        let shell = |plan: &eo_kit::elevation::Plan, p: [f64; 3]| {
+            plan.parts.iter().filter(|q| q.kind.starts_with("wall")).any(|q| {
+                let (x, z) = bs.at(p[0], p[1]);
+                let (dx, dz) = (x - q.basis.origin[0], z - q.basis.origin[1]);
+                let (s, w) = (dx * q.basis.u[0] + dz * q.basis.u[1], dx * q.basis.n[0] + dz * q.basis.n[1]);
+                s > q.s0 && s < q.s1 && w > q.w0 && w < q.w1 && p[2] > q.y0 && p[2] < q.y1
+            })
+        };
+        // inside the front room's right wall face, half way back
+        let room = inner.rooms.iter().find(|r| r.id == "front").expect("front");
+        let at = |past: f64, y: f64| [room.rect[1] + past, -1.0, y];
+        assert!(shell(&planned.plan, at(-0.01, 11.0)), "the test's wall must stand in the room to begin with");
+        let before = planned.plan.parts.clone();
+        assert!(clear_rooms(&mut planned.plan, &inner) >= 1);
+        // clear of the room and of its lining, whole behind them and above the ceiling
+        for r in &inner.rooms {
+            for i in 0..=20 {
+                let w = r.rect[2] + (r.rect[3] - r.rect[2]) * f64::from(i) / 20.0;
+                for s in [r.rect[0] - 0.9 * LINER_M, r.rect[0], r.rect[1], r.rect[1] + 0.9 * LINER_M] {
+                    assert!(!shell(&planned.plan, [s, w, 11.0]), "{} {s} {w}", r.id);
+                }
+            }
+        }
+        assert!(shell(&planned.plan, at(-0.01, 14.0)) && shell(&planned.plan, at(0.1, 11.0)));
+        // the street side: the same faces, each still one piece
+        let fronts = |parts: &[Part]| -> Vec<[f64; 5]> { parts.iter().filter(|p| p.kind == "wall" && p.w1 == 0.0).map(|p| [p.s0, p.s1, p.y0, p.y1, p.w1]).collect() };
+        assert_eq!(fronts(&before), fronts(&planned.plan.parts));
+        assert_eq!(before.iter().filter(|p| p.kind != "wall").count(), planned.plan.parts.iter().filter(|p| !p.kind.starts_with("wall")).count());
+        assert!(planned.plan.parts.iter().all(|p| p.kind != "wall-back" || p.edge.is_none()));
+        // a second pass finds nothing left, and a house without a fixed plan loses nothing
+        assert_eq!(clear_rooms(&mut planned.plan, &inner), 0);
+        let mut other = before.clone();
+        std::mem::swap(&mut planned.plan.parts, &mut other);
+        let open = Interior { plan_pose: None, ..inner.clone() };
+        assert_eq!(clear_rooms(&mut planned.plan, &open), 0);
+        assert_eq!(format!("{:?}", planned.plan.parts), format!("{before:?}"));
+    }
+
+    #[test]
+    fn a_fixed_plan_in_a_larger_house_is_closed_but_for_panes_and_door() {
+        let hp = fixed_plan("t-closed");
+        let lot = [[0.0, 0.0], [7.4, 0.0], [7.4, -11.0], [0.0, -11.0]];
+        // plain and mirrored; the door flush with the plan's wall and 0.25 m deeper
+        for (door_s, window_s, garage_s, mirror) in [(1.9, 4.9, [2.45, 4.28], false), (5.5, 2.5, [3.15, 5.0], true)] {
+            for leaf_w in [-0.2, -0.45] {
+                let (mut planned, mut door) = house(&lot, door_s, 0.0, Some(window_s));
+                (door.w0, door.w1) = (leaf_w - 0.02, leaf_w + 0.02);
+                // a side window 0.9 m beyond the plan's wall
+                let side = if mirror { (7.38, 7.4) } else { (0.0, 0.02) };
+                planned.plan.add_box(&door.basis, eo_kit::elevation::PartArgs::new("glass", "glass", side.0, side.1, 10.9, 12.2, -3.0, -2.0));
+                let [g0, g1] = garage_s;
+                planned.plan.add_box(&door.basis, eo_kit::elevation::PartArgs::new("roller-door", "roller", g0, g1, 10.0, 12.2, -0.12, -0.07));
+                let inner = fit_template(hp, &planned, &door, 10.0, &lot, 1).expect("fits");
+                let mid = (g0 + g1) / 2.0;
+                assert!(inner.garage_opening.is_some());
+                assert!(
+                    !inner.walls.iter().any(|b| b.s0 < mid && b.s1 > mid && b.w0 < -0.15 && b.w1 > -0.15 && b.y0 < 11.0 && b.y1 > 11.0),
+                    "a wall stands across the garage door"
+                );
+                assert_eq!(inner.plan_pose.as_ref().map(|p| p.mirror), Some(mirror));
+                let panes = [[window_s - 0.6, window_s + 0.6, -0.02, 0.0], [side.0, side.1, -3.0, -2.0]];
+                for room in &inner.rooms {
+                    let o = [(room.rect[0] + room.rect[1]) / 2.0, (room.rect[2] + room.rect[3]) / 2.0];
+                    for y in [10.4, 11.2, 11.6, 12.4] {
+                        let glass: &[[f64; 4]] = if (10.9..=12.2).contains(&y) { &panes } else { &[] };
+                        let leaf = (y <= door.y1).then_some([door.s0, door.s1, door.w0, door.w1]);
+                        for step in 0..720 {
+                            let a = f64::from(step) * std::f64::consts::TAU / 720.0;
+                            let d = [a.cos(), a.sin()];
+                            let walls = inner.walls.iter().filter(|b| b.y0 <= y && b.y1 >= y).map(|b| [b.s0, b.s1, b.w0, b.w1]);
+                            let garage = (y <= 12.2).then_some([g0, g1, -0.12, -0.07]);
+                            let met = walls.chain(glass.iter().copied()).chain(leaf).chain(garage).any(|b| hit(o, d, b).is_some());
+                            assert!(met, "{mirror} leaf {leaf_w} {} y {y} angle {a:.3} escapes", room.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_exit_is_cut_and_stairs_meet_a_flat_lower_or_higher_yard() {
+        let mut hp = fixed_plan("t-exit").clone();
+        let needs = hp.needs.as_mut().expect("needs");
+        needs.openings.clear();
+        needs.exits = vec![serde_json::from_str(r#"{"id":"back","at":[3,9],"part":"leaf"}"#).expect("exit")];
+        let hp: &'static HousePlan = Box::leak(Box::new(hp));
+        let lot = [[0.0, 0.0], [6.4, 0.0], [6.4, -9.0], [0.0, -9.0]];
+        for (door_s, mirror) in [(1.4, false), (5.0, true)] {
+            for drop in [0.0, 1.2, 2.78, 5.0, -0.3] {
+                let (mut planned, door) = house(&lot, door_s, 0.0, None);
+                let rear = eo_kit::frame::Basis { origin: [6.4, -9.0], u: [-1.0, 0.0], n: [0.0, -1.0] };
+                planned.plan.add_box(&rear, eo_kit::elevation::PartArgs::new("wall", "wall", 0.0, 6.4, 10.0, 12.8, -0.3, 0.0));
+                let mut inner = fit_template(hp, &planned, &door, 10.0, &lot, 1).expect("fits");
+                assert_eq!(inner.plan_pose.as_ref().map(|p| p.mirror), Some(mirror));
+                let misses = add_plan_exits(hp, &mut inner, &planned.plan, &lot, &|_, _| 10.0 - drop);
+                assert!(misses.is_empty(), "{misses:?}");
+                let x = &inner.exits[0];
+                let (cx, cz) = x.basis.at(0.0, -0.1);
+                assert!((cz + 8.9).abs() < 1e-6 && (cx - 3.2).abs() < 0.3, "{cx} {cz}");
+                // no wall of the plan stands across the doorway
+                assert!(!inner.walls.iter().any(|b| {
+                    let (dx, dz) = (cx - b.basis.origin[0], cz - b.basis.origin[1]);
+                    let (s, w) = (dx * b.basis.u[0] + dz * b.basis.u[1], dx * b.basis.n[0] + dz * b.basis.n[1]);
+                    b.s0 < s && b.s1 > s && b.w0 < w && b.w1 > w && b.y0 < x.y0 + 1.0 && b.y1 > x.y0 + 1.0
+                }));
+                if drop == 0.0 {
+                    assert!(x.steps.is_empty() && x.guards.is_empty() && x.y0 == 10.0);
+                } else if drop > 0.0 {
+                    let treads: Vec<&BasisBox> = x.steps.iter().filter(|b| b.w1 - b.w0 > 0.1).collect();
+                    assert!(treads[0].y1 == 10.0 && treads.windows(2).all(|t| t[0].y1 - t[1].y1 <= RISER_M + 1e-9));
+                    assert!(treads.last().expect("steps").y1 - (10.0 - drop) <= RISER_M + 1e-9);
+                    assert!(x.steps.iter().any(|b| b.y0 < 10.0 - drop) && !x.guards.is_empty());
+                    // boards, not solid blocks, and a landing before a flight passes its limit
+                    assert!(treads.iter().all(|t| (t.y1 - t.y0 - BOARD_M).abs() < 1e-9));
+                    let landings = treads.iter().filter(|t| t.w1 - t.w0 > 0.5).count();
+                    assert_eq!(landings, if drop > FLIGHT_RISE_M { 2 } else { 1 });
+                } else {
+                    assert!((x.y0 - 10.3).abs() < 1e-9 && x.steps.is_empty());
+                    let mut at = 10.0;
+                    for b in &inner.steps {
+                        assert!(b.y1 - at <= RISER_M + 1e-9);
+                        at = b.y1;
+                    }
+                    assert!((at - 10.3).abs() < 1e-9);
+                }
+                let walls = |plan: &eo_kit::elevation::Plan| plan.parts.iter().filter(|p| p.kind == "wall").count();
+                let before = walls(&planned.plan);
+                cut_exit_parts(&mut planned.plan, &inner.exits);
+                assert!(walls(&planned.plan) > before && planned.plan.parts.iter().any(|p| p.kind == "exit-leaf"));
+                // a wing of the same house behind the door leaves the stair no room
+                let wing = [[0.0, 0.0], [6.4, 0.0], [6.4, -12.0], [3.5, -12.0], [3.5, -9.0], [0.0, -9.0]];
+                let mut again = fit_template(hp, &planned, &door, 10.0, &lot, 1).expect("fits");
+                let misses = add_plan_exits(hp, &mut again, &planned.plan, &wing, &|_, _| 8.8);
+                assert_eq!(misses.first().map(|m| m.rule), Some("exit_room"));
+            }
+        }
+    }
+
+    #[test]
+    fn without_exits_the_shell_and_its_cache_key_are_untouched() {
+        // no shipped plan cuts an exit, so `kit.rs` adds nothing to its key and cuts nothing
+        assert!(!exit_plans());
+        let (mut planned, _) = house(&LOT, 1.4, 0.0, Some(4.4));
+        let before = format!("{:?}", planned.plan.parts);
+        cut_exit_parts(&mut planned.plan, &[]);
+        assert_eq!(before, format!("{:?}", planned.plan.parts));
+    }
+
+    #[test]
+    fn a_fixed_plans_ceiling_stands_at_its_own_height() {
+        let mut low = fixed_plan("t-ceiling").clone();
+        low.levels[0].height_m = 2.4;
+        let low: &'static HousePlan = Box::leak(Box::new(low));
+        // the house's storey is 2.8 m; a window head under the ceiling, then one over it
+        for head in [2.2, 2.6] {
+            let (mut planned, door) = house(&LOT, 1.4, 0.0, None);
+            planned.plan.add_box(&door.basis, eo_kit::elevation::PartArgs::new("glass", "glass", 3.8, 5.0, 10.9, 10.0 + head, -0.02, 0.0));
+            let mut hp = low.clone();
+            hp.needs.as_mut().expect("needs").openings.clear();
+            let inner = fit_template(Box::leak(Box::new(hp)), &planned, &door, 10.0, &LOT, 1).expect("fits");
+            assert!((inner.ceilings[0].0 - 12.4).abs() < 1e-9);
+            assert!(inner.rooms.iter().all(|r| (r.ceiling_y - 12.4).abs() < 1e-9));
+            // just inside the window, is there ceiling?
+            let covered = inner.ceilings[0].2.iter().any(|c| eo_player_free_point_in_ring([4.4, -0.3], c));
+            let lid = inner.walls.iter().any(|w| w.s0 < 4.4 && w.s1 > 4.4 && w.w0 < -0.3 && w.w1 > -0.3 && (w.y0 - (10.02 + head)).abs() < 1e-9);
+            assert_eq!((covered, lid), if head < 2.4 { (true, false) } else { (false, true) });
+        }
+    }
+
+    #[test]
+    fn a_stair_asked_to_turn_runs_along_the_wall_or_goes_straight_out() {
+        let mut hp = fixed_plan("t-turn").clone();
+        let needs = hp.needs.as_mut().expect("needs");
+        needs.openings.clear();
+        needs.exits = vec![serde_json::from_str(r#"{"id":"back","at":[1.2,9],"part":"leaf","along_wall":true}"#).expect("exit")];
+        let hp: &'static HousePlan = Box::leak(Box::new(hp));
+        let lot = [[0.0, 0.0], [6.4, 0.0], [6.4, -9.0], [0.0, -9.0]];
+        let rear = eo_kit::frame::Basis { origin: [6.4, -9.0], u: [-1.0, 0.0], n: [0.0, -1.0] };
+        for window in [false, true] {
+            let (mut planned, door) = house(&lot, 1.4, 0.0, None);
+            planned.plan.add_box(&rear, eo_kit::elevation::PartArgs::new("wall", "wall", 0.0, 6.4, 10.0, 12.8, -0.3, 0.0));
+            if window {
+                // beside the door, where the top of the flight would cross it
+                planned.plan.add_box(&rear, eo_kit::elevation::PartArgs::new("glass", "glass", 3.8, 4.45, 9.3, 10.6, -0.1, -0.08));
+            }
+            let mut inner = fit_template(hp, &planned, &door, 10.0, &lot, 1).expect("fits");
+            assert!(!inner.plan_pose.as_ref().expect("pose").mirror);
+            let misses = add_plan_exits(hp, &mut inner, &planned.plan, &lot, &|_, _| 10.0 - 2.78);
+            assert!(misses.is_empty(), "{misses:?}");
+            let x = &inner.exits[0];
+            if window {
+                // the way along the wall is blocked: straight out from the door
+                assert!(x.steps.iter().all(|b| b.basis == x.basis) && x.steps.iter().any(|b| b.w1 > 2.0), "{:?}", x.steps);
+                continue;
+            }
+            for b in x.steps.iter().chain(&x.guards) {
+                for (s, w) in [(b.s0, b.w0), (b.s1, b.w1)] {
+                    let (px, pz) = b.basis.at(s, w);
+                    // behind the back wall by no more than the stair's width and posts, within the house
+                    assert!(pz < -9.0 + 0.01 && pz > -9.0 - 2.0 * STAIR_HALF_M - POST_M - 0.01, "{pz}");
+                    assert!(px > -0.02 && px < 6.42, "{px}");
+                }
+            }
+            // a body (0.70 m across) can come out of a door below the landing
+            let posts = || x.guards.iter().filter(|b| b.s1 - b.s0 > BALUSTER_M + 0.01);
+            let left = posts().filter(|b| b.w0 < 0.3).map(|b| b.w1).fold(f64::NEG_INFINITY, f64::max);
+            let right = posts().filter(|b| b.w0 > 0.3).map(|b| b.w0).fold(f64::INFINITY, f64::min);
+            assert!(right - left > 0.80, "{}", right - left);
+            let treads: Vec<&BasisBox> = x.steps.iter().filter(|b| b.w1 - b.w0 > 0.1).collect();
+            assert!(treads[0].y1 == 10.0 && treads.windows(2).all(|t| t[0].y1 - t[1].y1 <= RISER_M + 1e-9));
+            assert!(treads.last().expect("steps").y1 - 7.22 <= RISER_M + 1e-9);
+        }
     }
 }

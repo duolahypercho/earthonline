@@ -1,0 +1,171 @@
+{
+ "version": "front-coping_stucco-v1",
+ "title": "coping_stucco",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "modelled from scratch: one metre of stucco carried over a parapet, hand floated, hairline cracks, dirt on top, a tooled joint with runs below it",
+  "The texture set coping_stucco is shared by every item that names it; it was painted from all the sources listed for that set."
+ ],
+ "pivotAnchor": "bottom centre: z = 0 at the foot of the two faces, the wall top sits about 0.09 m above",
+ "assets": {
+  "coping_stucco_lod2": {
+   "path": "external/household-items/coping_stucco/coping_stucco_lod2.glb",
+   "sha256": "2322fd9bf456038fd4b97bf31c4de0c0d4d46629dcf472fd6b5a996a41c25cb9",
+   "bytes": 1132548,
+   "triangles": 234,
+   "sourceSha256": "2322fd9bf456038fd4b97bf31c4de0c0d4d46629dcf472fd6b5a996a41c25cb9",
+   "sourceBytes": 1132548
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "white_stucco_02_diff_2k.jpg",
+   "asset": "white_stucco_02",
+   "page": "https://polyhaven.com/a/white_stucco_02",
+   "author": "Dimitrios Savva",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/white_stucco_02/white_stucco_02_diff_4k.jpg",
+   "sha256": "b8eaead852b704e0ff0a0d90f025eb9fb47ff3ac10886403ccbfdb7743d93ab6",
+   "source_sha256": "94e56a2173851458eab45c7d54ae024b850e7deeb33059dad9fc836c8d3069e7",
+   "bytes": 1630211
+  },
+  {
+   "file": "white_stucco_02_nor_gl_2k.jpg",
+   "asset": "white_stucco_02",
+   "page": "https://polyhaven.com/a/white_stucco_02",
+   "author": "Dimitrios Savva",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/white_stucco_02/white_stucco_02_nor_gl_4k.jpg",
+   "sha256": "103c4f30e2997565f044a53d29e2c5e3ccb5c1574d9b6cf4fac8bbfdf508a60b",
+   "source_sha256": "e19abea0757b54956e72cf89fbcef712a9b8e4c047819aedb48475255750f828",
+   "bytes": 2866485
+  },
+  {
+   "file": "white_stucco_02_arm_2k.jpg",
+   "asset": "white_stucco_02",
+   "page": "https://polyhaven.com/a/white_stucco_02",
+   "author": "Dimitrios Savva",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/white_stucco_02/white_stucco_02_arm_4k.jpg",
+   "sha256": "80ece71471717fec8c559c4b1e971490d7177cf7351239c340c2bcc660b5a47a",
+   "source_sha256": "dfcc38a1228e80677526baaa5b8befa049c2370a60d97acc30c7ec3be884d29a",
+   "bytes": 1860873
+  },
+  {
+   "file": "rust_diff_2k.jpg",
+   "asset": "metal_trash_can",
+   "page": "https://polyhaven.com/a/metal_trash_can",
+   "author": "GurJas Studios",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_diff_2k.jpg",
+   "sha256": "a8bee04fff3418f9218af722f6dca533568c3fa0284e425447ec8cdcf0fa9046",
+   "source_sha256": "b927a4eeb7be65eb8f0bb1fd8d4ae19647bf7a86759c09c0de43cdc8256a45d6",
+   "bytes": 1080895
+  },
+  {
+   "file": "rust_nor_gl_2k.jpg",
+   "asset": "metal_trash_can",
+   "page": "https://polyhaven.com/a/metal_trash_can",
+   "author": "GurJas Studios",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_nor_gl_2k.jpg",
+   "sha256": "a9213f4efdf0cb919c6dd29b6dc493c18fca11d18f4feed5112d2829164ac5c2",
+   "source_sha256": "48c901b6acd1fa161fc9d0de0f4b6945629315133819f2d5ad5957a67686722c",
+   "bytes": 2000178
+  },
+  {
+   "file": "rust_arm_2k.jpg",
+   "asset": "metal_trash_can",
+   "page": "https://polyhaven.com/a/metal_trash_can",
+   "author": "GurJas Studios",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_arm_2k.jpg",
+   "sha256": "aa0b5b0d2147f9647b9db2e42f5153d8f76a3e1a6ff6d761e46f3482a3e32a01",
+   "source_sha256": "410d2508ed6ef2525f2126979f5a55f0f3d273bcb4ab5231f1a624c47f300488",
+   "bytes": 305001
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "scripts": {
+   "lib.py": "f0f3e4f2c18a97ac5867173007f457ccd0d9a23b749724197f37ba087592f8db",
+   "coping.py": "f80cfc9514fe5c1378d66f7193aec94d08da847892f01d07adf6c5341885b091"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "white_stucco_02_diff_2k.jpg",
+    "asset": "white_stucco_02",
+    "page": "https://polyhaven.com/a/white_stucco_02",
+    "author": "Dimitrios Savva",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/white_stucco_02/white_stucco_02_diff_4k.jpg",
+    "sha256": "b8eaead852b704e0ff0a0d90f025eb9fb47ff3ac10886403ccbfdb7743d93ab6",
+    "source_sha256": "94e56a2173851458eab45c7d54ae024b850e7deeb33059dad9fc836c8d3069e7",
+    "bytes": 1630211
+   },
+   {
+    "file": "white_stucco_02_nor_gl_2k.jpg",
+    "asset": "white_stucco_02",
+    "page": "https://polyhaven.com/a/white_stucco_02",
+    "author": "Dimitrios Savva",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/white_stucco_02/white_stucco_02_nor_gl_4k.jpg",
+    "sha256": "103c4f30e2997565f044a53d29e2c5e3ccb5c1574d9b6cf4fac8bbfdf508a60b",
+    "source_sha256": "e19abea0757b54956e72cf89fbcef712a9b8e4c047819aedb48475255750f828",
+    "bytes": 2866485
+   },
+   {
+    "file": "white_stucco_02_arm_2k.jpg",
+    "asset": "white_stucco_02",
+    "page": "https://polyhaven.com/a/white_stucco_02",
+    "author": "Dimitrios Savva",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/white_stucco_02/white_stucco_02_arm_4k.jpg",
+    "sha256": "80ece71471717fec8c559c4b1e971490d7177cf7351239c340c2bcc660b5a47a",
+    "source_sha256": "dfcc38a1228e80677526baaa5b8befa049c2370a60d97acc30c7ec3be884d29a",
+    "bytes": 1860873
+   },
+   {
+    "file": "rust_diff_2k.jpg",
+    "asset": "metal_trash_can",
+    "page": "https://polyhaven.com/a/metal_trash_can",
+    "author": "GurJas Studios",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_diff_2k.jpg",
+    "sha256": "a8bee04fff3418f9218af722f6dca533568c3fa0284e425447ec8cdcf0fa9046",
+    "source_sha256": "b927a4eeb7be65eb8f0bb1fd8d4ae19647bf7a86759c09c0de43cdc8256a45d6",
+    "bytes": 1080895
+   },
+   {
+    "file": "rust_nor_gl_2k.jpg",
+    "asset": "metal_trash_can",
+    "page": "https://polyhaven.com/a/metal_trash_can",
+    "author": "GurJas Studios",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_nor_gl_2k.jpg",
+    "sha256": "a9213f4efdf0cb919c6dd29b6dc493c18fca11d18f4feed5112d2829164ac5c2",
+    "source_sha256": "48c901b6acd1fa161fc9d0de0f4b6945629315133819f2d5ad5957a67686722c",
+    "bytes": 2000178
+   },
+   {
+    "file": "rust_arm_2k.jpg",
+    "asset": "metal_trash_can",
+    "page": "https://polyhaven.com/a/metal_trash_can",
+    "author": "GurJas Studios",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_arm_2k.jpg",
+    "sha256": "aa0b5b0d2147f9647b9db2e42f5153d8f76a3e1a6ff6d761e46f3482a3e32a01",
+    "source_sha256": "410d2508ed6ef2525f2126979f5a55f0f3d273bcb4ab5231f1a624c47f300488",
+    "bytes": 305001
+   }
+  ]
+ }
+}

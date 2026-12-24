@@ -93,12 +93,15 @@ pub fn level() -> u8 {
     LEVEL.load(Ordering::Relaxed)
 }
 
-/// A tag for the kit tile cache key (empty when off: the key is today's).
+/// A tag for the kit tile cache key (empty when this and `--wall-condition` are off: the key is today's).
 pub fn cache_tag() -> String {
     let mut tag = tag_for(level());
     if !tag.is_empty() && CONTINUOUS.load(Ordering::Relaxed) {
         tag.push_str("-curves-v2");
     }
+    // (`--wall-condition`, condition.rs) its marks are cooked into the same tiles;
+    // named here, not in `rules_cache_tag`, so the far layer keeps its bake.
+    tag.push_str(&crate::condition::cache_tag());
     tag
 }
 

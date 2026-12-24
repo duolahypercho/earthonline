@@ -348,6 +348,7 @@ pub fn apply(sk: &BipSkeleton, edit: &Edit, p: &mut [Vec3], q: &mut [Quat], i: u
         Edit::PhoneBrowse => apply_phone_browse(sk, p, q, u),
         Edit::FaregateTap => apply_faregate_tap(sk, p, q, u),
         Edit::TvmUse => apply_tvm_use(sk, p, q, u),
+        Edit::SitDrink => apply_sit_drink(sk, p, q, u),
     }
 }
 
@@ -1321,6 +1322,34 @@ fn apply_sit_bench_phone(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f3
     apply_phone_hands(sk, p, q, r_hand_target, u, br);
 }
 
+/// `Edit::SitDrink`: seated as `Edit::SitBench`, the right hand holding a cup over a table 0.74 m
+/// high, brought to the mouth, held there for the sip and put back; the head dips to meet it.
+fn apply_sit_drink(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
+    apply_sit_bench(sk, p, q, u);
+    let lift = smootherstep(((u - 0.10) / 0.24).clamp(0.0, 1.0)) - smootherstep(((u - 0.62) / 0.26).clamp(0.0, 1.0));
+    let r = Side::Right;
+    rotate_deg(sk, p, q, joint("Bip01 Neck"), Vec3::X, 5.0 * lift);
+    rotate_deg(sk, p, q, joint("Bip01 Head"), Vec3::X, 4.0 * lift);
+    rotate_deg(sk, p, q, r.j("Clavicle"), Vec3::Z, -3.0 * lift);
+    // the hand's palm faces inward with the fingers forward, so the cup stands upright in it: its
+    // axis is `CUP_IN_HAND` from the wrist (`props::handheld_prop`), its rim 0.075 m over its middle
+    let head = eyes(p);
+    let mouth = head + Vec3::new(0.0, -0.068, 0.012);
+    let fingers = Vec3::new(0.52, 0.10, 0.85).normalize();
+    let palm = (Vec3::new(0.85, 0.0, -0.52) - fingers * Vec3::new(0.85, 0.0, -0.52).dot(fingers)).normalize();
+    let lateral = fingers.cross(palm).normalize();
+    let from_cup = |cup: Vec3| cup - fingers * 0.062 - palm * 0.044 + lateral * 0.020;
+    let table = Vec3::new(-0.17, 0.74 + 0.079, p[r.j("Thigh")].z + 0.40);
+    let lips = mouth + Vec3::new(0.0, -0.075, 0.045);
+    let way = table.lerp(lips, lift) + Vec3::Z * 0.05 * (std::f32::consts::PI * lift).sin();
+    reach_arm(sk, p, q, r, from_cup(way), Vec3::new(-0.62, -0.72, -0.30));
+    orient_hand_smooth(sk, p, q, r, fingers, palm);
+    for k in 1..5 {
+        curl_finger_chain(sk, p, q, r, k, [34.0, 46.0, 28.0]);
+    }
+    curl_finger_chain(sk, p, q, r, 0, [12.0, 18.0, 12.0]);
+}
+
 /// `Edit::SitDown` — Smooth `0.70 s` multi-frame skeletal transition (`u: 0 -> 1`) from
 /// standing idle -> mid-squat forward-torso counterbalance -> `Edit::SitBench(0.0)`:
 /// strictly monotonic pelvis descent, exact bone lengths, and grounded soles on `y = 0.0`.
@@ -1960,6 +1989,7 @@ mod tests {
             ("phone-browse", Edit::PhoneBrowse, true),
             ("faregate-tap", Edit::FaregateTap, false),
             ("tvm-use", Edit::TvmUse, true),
+            ("sit-drink", Edit::SitDrink, true),
         ];
 
         for (name, edit, is_loop) in edits {
@@ -2007,6 +2037,20 @@ mod tests {
                     let (_, palm_n, _) = hand_frame(&mid.0, Side::Right);
                     let to_eyes = (eyes(&mid.0) - mid.0[Side::Right.j("Hand")]).normalize();
                     assert!(palm_n.dot(to_eyes) > 0.72, "sit-bench-phone palm should face eyes (dot={:.2})", palm_n.dot(to_eyes));
+                }
+                Edit::SitDrink => {
+                    // where the cup is drawn (`props::handheld_prop`): over the table, then at the lips
+                    let cup = |f: &crate::rocketbox::Pose| {
+                        let (fingers, palm, lateral) = hand_frame(&f.0, Side::Right);
+                        f.0[Side::Right.j("Hand")] + fingers * 0.062 + palm * 0.044 - lateral * 0.020
+                    };
+                    let foot = cup(&frames[0]).y - 0.075;
+                    assert!((0.70..0.80).contains(&foot), "sit-drink: the cup's foot is {foot:.3} m up, the table 0.74");
+                    let mouth = eyes(&mid.0) + Vec3::new(0.0, -0.068, 0.012);
+                    let rim = cup(mid) + Vec3::Y * 0.075;
+                    assert!((rim - mouth).length() < 0.075, "sit-drink: the rim is {:.3} m from the mouth", (rim - mouth).length());
+                    let closest = frames.windows(2).map(|w| (cup(&w[1]) - cup(&w[0])).length()).fold(0.0f32, f32::max);
+                    assert!(closest < 0.16, "sit-drink: the cup jumps {closest:.3} m in a fifth of a second");
                 }
                 Edit::LeanWall => {
                     assert!((mid.0[pelv].z + 0.08).abs() < 0.02, "lean-wall pelvis z={:.3}", mid.0[pelv].z);

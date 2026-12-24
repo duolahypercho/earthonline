@@ -48,6 +48,7 @@ pub(crate) mod wind;
 pub(crate) mod grove;
 pub mod local;
 pub mod refit;
+pub mod moved; // (`--refit-moved-ray-vertices`)
 pub mod lamp_table; // (`--indoor-lamp-table`)
 #[cfg(test)]
 pub(crate) mod exact_tests;
@@ -239,6 +240,31 @@ pub fn set_traced_models(objects: std::ops::Range<usize>) {
 /// registered moving landmarks use the same chunks. Empty ranges are dropped.
 pub fn set_traced_model_ranges(ranges: Vec<std::ops::Range<usize>>) {
     *TRACED_MODELS.lock().unwrap() = ranges.into_iter().filter(|r| !r.is_empty()).collect();
+}
+
+/// (`--refit-moved-ray-vertices`) The vertex ranges the host will rewrite (lift cars and
+/// their doors, gate leaves, sliding doors, clock hands): an object that reads in one gets a
+/// structure apart from the parts that stand still, so a moving part refits and releases
+/// only itself. Set before the renderer is made.
+static MOVING_VERTICES: Mutex<Vec<std::ops::Range<u32>>> = Mutex::new(Vec::new());
+
+pub fn set_moving_vertices(mut ranges: Vec<std::ops::Range<u32>>) {
+    ranges.retain(|r| !r.is_empty());
+    ranges.sort_unstable_by_key(|r| r.start);
+    ranges.dedup_by(|next, kept| {
+        let touches = next.start <= kept.end;
+        if touches {
+            kept.end = kept.end.max(next.end);
+        }
+        touches
+    });
+    *MOVING_VERTICES.lock().unwrap() = ranges;
+}
+
+/// Whether `lo..hi` meets one of `ranges` (sorted, apart).
+fn meets(ranges: &[std::ops::Range<u32>], lo: u32, hi: u32) -> bool {
+    let at = ranges.partition_point(|r| r.end <= lo);
+    ranges.get(at).is_some_and(|r| r.start < hi)
 }
 
 pub fn traced_models() -> std::ops::Range<usize> {
@@ -706,6 +732,14 @@ impl StaticChanges {
     }
 }
 
+/// (`--local-light-updates`) Keeps a changed box for the radiance cache, up to a limit: with no
+/// reader the list must not grow.
+fn note_probe_change(boxes: &mut Vec<(Vec3, Vec3)>, min: Vec3, max: Vec3) {
+    if boxes.len() < 64 {
+        boxes.push((min, max));
+    }
+}
+
 /// Whether a vehicle snapshot changed enough (count, model, paint, lamp/parked flags, move or rotation) to warrant a TLAS refresh.
 pub fn agents_changed(prev: &[RtAgentInstance], next: &[RtAgentInstance]) -> bool {
     agents_changed_with(prev, next, DYN_AGENT_MOVE_M, DYN_AGENT_ROT_COS)
@@ -1125,6 +1159,8 @@ struct Built {
     table_len: u32,
     /// Where its own coordinates begin (local.rs).
     origin: Vec3,
+    /// Made with `ALLOW_UPDATE` (moved.rs).
+    updatable: bool,
 }
 
 struct Entry {
@@ -1147,6 +1183,21 @@ impl Entry {
     fn distance(&self, p: Vec3) -> f32 {
         (self.min - p).max(p - self.max).max(Vec3::ZERO).length()
     }
+}
+
+fn static_sizes(geoms: &[RtGeom]) -> Vec<wgpu::BlasTriangleGeometrySizeDescriptor> {
+    geoms
+        .iter()
+        .map(|g| wgpu::BlasTriangleGeometrySizeDescriptor {
+            vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: g.vertex_count,
+            index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(g.index_count),
+            flags: if g.kind & UV0_CUTOUT != 0 {
+                wgpu::AccelerationStructureGeometryFlags::empty()
+            } else {
+                wgpu::AccelerationStructureGeometryFlags::OPAQUE
+            },
+        })
+        .collect()
 }
 
 /// What the pass did, for the bench JSON (`RtGi::stats`).
@@ -1367,6 +1418,8 @@ impl BuildBudget {
 }
 
 struct SceneState {
+    /// (moved.rs) which entry reads which vertices, and which of them moved.
+    moves: moved::Moves,
     history_owners: Option<Box<crate::rt_gi::lumen::history::Owners>>,
     entries: HashMap<RtKey, Entry>,
     spatial: SpatialGrid,
@@ -1421,6 +1474,9 @@ struct SceneState {
     /// Shore-masked Bay/Pacific water uniform state (binding 15).
     water_params: RtWaterParams,
     static_changes: Option<StaticChanges>,
+    /// (`--local-light-updates`) boxes where the static set changed since the radiance cache last
+    /// asked: they order its work, nothing is correct or wrong by them.
+    probe_changes: Vec<(Vec3, Vec3)>,
     water_shore_ready: bool,
     /// (`--interior-pbr`) the market's box's rows (None: none) and its practicals' scale and count.
     interior_box_gpu: Option<[[f32; 4]; 3]>,
@@ -1431,6 +1487,10 @@ struct SceneState {
 /// The traced scene (made only with a tracing pass on a device with ray queries).
 pub struct RtScene {
     pub(crate) regional: bool,
+    /// (`--radiance-motion-moving-only`) statics lack the moving mask bit.
+    split_masks: bool,
+    /// Something static changed a hit since the guard last traced everything.
+    statics_dirty: std::sync::atomic::AtomicBool,
     history_bound: bool,
     surface_cache: Option<crate::rt_gi::lumen::scene::SurfaceCache>,
     pub config: RtSceneConfig,
@@ -1734,6 +1794,16 @@ pub fn static_cells_ranges(objects: &[GpuObject], indices: &[u32], vertex_capaci
 }
 
 fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    // (launch switch, not the lab's toggle: the structures are made once)
+    let moving = if moved::asked() { MOVING_VERTICES.lock().unwrap().clone() } else { Vec::new() };
+    static_cells_apart(objects, indices, vertex_capacity, models, split_street_far, structures_apart, &moving)
+}
+
+/// The cells with the objects that read in `moving` (sorted, apart) in `RtKey::StaticModel`
+/// chunks of their own, one set per 8 m cell; none, as before.
+#[allow(clippy::too_many_arguments)]
+fn static_cells_apart(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool, moving: &[std::ops::Range<u32>]) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    let mut movers: BTreeMap<(bool, i32, i32), Vec<(RtGeom, Vec3, Vec3)>> = BTreeMap::new();
     let mut cells: HashMap<(i32, i32), (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut groves = Vec::new();
     let mut street_far: HashMap<u32, (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
@@ -1760,6 +1830,17 @@ fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capaci
             continue;
         }
         let g = RtGeom { base_vertex: base, vertex_count, first_index: o.first_index, index_count: count as u32, material: o.material, kind: o.kind & 255 };
+        // by the vertices it reads, not the range from its base
+        let moves = !moving.is_empty() && indices.get(first..first + count)
+            .and_then(|ix| ix.iter().copied().min())
+            .is_some_and(|low| meets(moving, base + low, base + vertex_count));
+        if moves {
+            let (mn, mx) = (Vec3::from(o.min), Vec3::from(o.max));
+            let c = (mn + mx) * 0.5;
+            let key = (detail, (c.x / STATIC_MODEL_CELL_M).floor() as i32, (c.z / STATIC_MODEL_CELL_M).floor() as i32);
+            movers.entry(key).or_default().push((g, mn, mx));
+            continue;
+        }
         if model {
             let (mn, mx) = (Vec3::from(o.min), Vec3::from(o.max));
             // Keep detail local even on large surfaces. Only the full index
@@ -1799,7 +1880,8 @@ fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capaci
     out.extend(street_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StreetFar(grp), g, mn, mx)));
     out.extend(structure_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StructureFar(grp), g, mn, mx)));
     let mut chunk = 0u32;
-    for ((detail, ..), items) in model_buckets {
+    let still = model_buckets.into_iter().map(|((detail, ..), items)| (detail, items));
+    for (detail, items) in still.chain(movers.into_iter().map(|((detail, ..), items)| (detail, items))) {
         let key = |id| if detail { RtKey::AuthoredDetail(id) } else { RtKey::StaticModel(id) };
         let (mut geoms, mut mn, mut mx, mut tris) = (Vec::new(), Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0u64);
         for (g, g_min, g_max) in items {
@@ -2273,6 +2355,8 @@ impl RtScene {
             material_buf: init.material_buf.clone(),
             look_buf: init.look_buf.clone(),
             regional,
+            split_masks: crate::rt_gi::lumen::speed::Experiment::motion_guard().build(),
+            statics_dirty: std::sync::atomic::AtomicBool::new(true),
             history_bound: false,
             geo_buf,
             layer_mean_buf,
@@ -2349,6 +2433,8 @@ impl RtScene {
                 stats: RtSceneStats::default(),
                 water_params: init_water,
                 static_changes: features.surface_lighting.then(StaticChanges::default),
+                probe_changes: Vec::new(),
+                moves: Default::default(),
                 water_shore_ready: false,
                 interior_box_gpu: None,
                 interior_params: init_int,
@@ -2830,6 +2916,7 @@ impl RtScene {
         st.water_params.update_sea(true, ready, sea_level_y, clock_s, wind_rough);
         let params = st.water_params;
         drop(st);
+        self.mark_statics_changed();
         self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&params));
     }
 
@@ -2842,6 +2929,8 @@ impl RtScene {
         let cut = st.water_params.update_sea(active, ready, sea_level_y, clock_s, wind_rough);
         let sea = st.water_params.sea;
         drop(st);
+        // the sea's height and presence; its clock and wind move no hit of the guard
+        if previous[..2] != sea[..2] { self.mark_statics_changed(); }
         if previous != sea {
             self.queue.write_buffer(
                 &self.water_buf,
@@ -3234,6 +3323,9 @@ impl RtScene {
     /// Writes to the same BLAS coalesce until its next build. A non-resident
     /// BLAS will pick up the latest positions when it is built.
     pub(crate) fn vertices_written(&self, first: u32, vertices: &[Vertex]) {
+        if moved::on() {
+            return self.vertices_moved(first, vertices);
+        }
         let Some(motion) = &self.authored_motion else { return };
         let mut changed = Vec::new();
         motion.lock().unwrap().edits(first, vertices, |key| changed.push(key));
@@ -3262,6 +3354,38 @@ impl RtScene {
             }
             b.moved = true;
         }
+    }
+
+    /// (`--refit-moved-ray-vertices`, moved.rs) every structure that holds a
+    /// changed position is marked for a refit, not for a build of its own.
+    fn vertices_moved(&self, first: u32, vertices: &[Vertex]) {
+        let mut guard = self.state.lock().unwrap();
+        let st = &mut *guard;
+        // the authored path's record of the poses stays true for when the switch goes off
+        if let Some(motion) = &self.authored_motion {
+            motion.lock().unwrap().edits(first, vertices, |_| {});
+        }
+        let entries = &st.entries;
+        let marked = st.moves.write(first, vertices, |k| entries.get(&k).map(|e| &e.geoms[..]));
+        for (key, min, max) in marked {
+            let built = st.entries.get(&key).and_then(|e| e.built.as_ref());
+            if let Some(owners) = &mut st.history_owners {
+                if let Some(b) = built {
+                    owners.release(key, b.table_at, b.table_len);
+                }
+                owners.forget(key);
+            }
+            // The card is kept: every page is captured again each frame against the
+            // structure as it is. Dropped, it would not come back, and the drop
+            // would empty the whole cache with every write.
+            if built.is_some() && let Some(changes) = &mut st.static_changes {
+                changes.record(&st.instances, key, min, max);
+            }
+        }
+    }
+
+    pub fn moved_status(&self) -> serde_json::Value {
+        self.state.lock().unwrap().moves.status()
     }
 
     /// Register a BLAS source (replacing one of the same key).
@@ -3330,6 +3454,10 @@ impl RtScene {
         if let Some(old) = st.entries.insert(key, Entry { geoms, min, max, triangles, built: None }) {
             Self::retire(&mut st, key, old);
         }
+        if moved::indexed() {
+            let st = &mut *st;
+            st.moves.added(key, &st.entries[&key].geoms);
+        }
         if let Some(index) = owner_index {
             let state = &mut *st;
             if let Some(owners) = &mut state.history_owners {
@@ -3356,6 +3484,7 @@ impl RtScene {
     }
 
     fn retire(st: &mut SceneState, key: RtKey, old: Entry) {
+        st.moves.removed(key, &old.geoms);
         st.spatial.remove(key, old.min, old.max);
         st.built_set.remove(&key);
         if let Some(owners) = &mut st.history_owners {
@@ -3365,6 +3494,9 @@ impl RtScene {
             owners.forget(key);
         }
         if let Some(b) = old.built {
+            if crate::radiance_cache::local_light_wanted() && st.instances.binary_search(&key).is_ok() {
+                note_probe_change(&mut st.probe_changes, old.min, old.max);
+            }
             // A material swap can reuse both the key and the bounds.
             if let Some(changes) = &mut st.static_changes {
                 changes.record(&st.instances, key, old.min, old.max);
@@ -3373,8 +3505,24 @@ impl RtScene {
         }
     }
 
+    /// Whether the statics are where the radiance cache's guard last saw them
+    /// all, and the structure splits the masks.
+    pub(crate) fn statics_checked(&self) -> bool {
+        self.split_masks && !self.statics_dirty.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The guard is about to trace every resident probe whole.
+    pub(crate) fn mark_statics_checked(&self) {
+        self.statics_dirty.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn mark_statics_changed(&self) {
+        self.statics_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The kit maps' layers landed: their mean albedo (the last mip, linear).
     pub fn set_layer_means(&self, first: usize, means: &[[f32; 4]]) {
+        self.mark_statics_changed();
         if !means.is_empty() {
             self.queue.write_buffer(&self.layer_mean_buf, first as u64 * 16, bytemuck::cast_slice(means));
         }
@@ -3451,6 +3599,11 @@ impl RtScene {
 
     pub fn lumen_radiosity_active(&self) -> bool {
         self.surface_cache.as_ref().is_some_and(|c| c.radiosity_active())
+    }
+
+    /// (`--local-light-updates`) The static set's changed boxes since the last call.
+    pub(crate) fn take_probe_changes(&self) -> Vec<(Vec3, Vec3)> {
+        std::mem::take(&mut self.state.lock().unwrap().probe_changes)
     }
 
     // Read scene state before acquiring any radiance-cache lock. The third
@@ -3638,7 +3791,7 @@ impl RtScene {
         // A published regional TLAS is complete and static. A camera move
         // may reselect cards, and a history reset still needs a full sync.
         let cache_reentered = self.surface_cache.as_ref().is_some_and(|c| c.awaiting_sync());
-        if self.regional && st.tlas_live && !cache_reentered
+        if self.regional && st.tlas_live && !cache_reentered && !st.moves.owes(moved::on())
             && st.instances.len() == st.entries.len() && st.built_set.len() == st.entries.len()
         {
             if let Some(cache) = &self.surface_cache {
@@ -3781,19 +3934,7 @@ impl RtScene {
             if (local::on() && new_blas.len() == local::STATIC_BUILDS) || !builds.take(e.triangles) {
                 break;
             }
-            let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = e
-                .geoms
-                .iter()
-                .map(|g| wgpu::BlasTriangleGeometrySizeDescriptor {
-                    vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: g.vertex_count,
-                    index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(g.index_count),
-                    flags: if g.kind & UV0_CUTOUT != 0 {
-                        wgpu::AccelerationStructureGeometryFlags::empty()
-                    } else {
-                        wgpu::AccelerationStructureGeometryFlags::OPAQUE
-                    },
-                })
-                .collect();
+            let sizes = static_sizes(&e.geoms);
             // Positions can change without changing the topology, BLAS
             // capacity, hit table or primitive IDs. Keep those allocations.
             let blas = if let Some(b) = &e.built {
@@ -3841,6 +3982,37 @@ impl RtScene {
                 st.stats.blas_dropped += 1;
             }
         }
+        // (moved.rs) the structures whose vertices moved, after the drops above.
+        let mut moved_blas: Vec<(RtKey, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
+        let on = moved::on();
+        if on || st.moves.owes(on) {
+            let entries = &st.entries;
+            let ordered = refit::ordered();
+            let resident = |k| {
+                let e: &Entry = entries.get(&k)?;
+                let b = e.built.as_ref().filter(|b| !b.moved)?;
+                Some(moved::Resident { distance: e.distance(eye), triangles: e.triangles, updatable: b.updatable })
+            };
+            let steps = if on { st.moves.plan(st.frame_seq, ordered, resident) } else { st.moves.release(resident) };
+            for (k, step) in steps {
+                let Some(e) = st.entries.get_mut(&k) else { continue };
+                let sizes = static_sizes(&e.geoms);
+                let Some(b) = &mut e.built else { continue };
+                if moved::new_structure(step, b.updatable, ordered) {
+                    b.blas = self.device.create_blas(
+                        &wgpu::CreateBlasDescriptor { label: Some("rt-blas-moved"), flags: local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE | wgpu::AccelerationStructureFlags::ALLOW_UPDATE), update_mode: wgpu::AccelerationStructureUpdateMode::Build },
+                        wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
+                    );
+                    b.updatable = true;
+                }
+                refit::refit_next(&b.blas, step == moved::Step::Refit);
+                moved_blas.push((k, b.blas.clone(), sizes));
+            }
+            // the guard that traces only moving bodies has to look at every ray once
+            if !moved_blas.is_empty() {
+                self.mark_statics_changed();
+            }
+        }
         // (`--rt-scene-match`) the posed bodies' slots: built again or refitted every frame
         // they hold one, which also rebuilds the TLAS below (a BLAS never newer than it).
         let skin = self.skin.get().filter(|_| !st.skin_active.is_empty());
@@ -3852,7 +4024,10 @@ impl RtScene {
             .iter()
             .zip(&tables)
             .filter(|(_, t)| t.is_some())
-            .map(|((k, blas, sizes), _)| (blas, sizes, &st.entries[k], local.add(local::static_origin(st.entries[k].center()))))
+            .map(|(new, _)| new)
+            // (moved.rs) not new instances: they are built here but keep their identity
+            .chain(&moved_blas)
+            .map(|(k, blas, sizes)| (blas, sizes, &st.entries[k], local.add(local::static_origin(st.entries[k].center()))))
             .map(|(blas, sizes, e, (transform_buffer, transform_buffer_offset))| wgpu::BlasBuildEntry {
                 blas,
                 geometry: wgpu::BlasGeometries::TriangleGeometries(
@@ -4173,6 +4348,16 @@ impl RtScene {
             // dynamic-only TLAS rebuild invokes per-segment checks instead.
             if st.lumen_ownership.is_some() && (!st.tlas_live || grove_changed || inst != st.instances
                 || inst.iter().any(|key| built_keys.contains(key))) {
+                if crate::radiance_cache::local_light_wanted() {
+                    // what came, what was rebuilt, and what left (a removed one is noted in `retire`)
+                    let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
+                    let left = st.instances.iter().filter(|k| inst.binary_search(k).is_err());
+                    for e in came.chain(left).filter_map(|k| st.entries.get(k)) {
+                        note_probe_change(&mut st.probe_changes, e.min, e.max);
+                    }
+                    // (the guard that looks at moving bodies alone has to look at every ray once)
+                    self.mark_statics_changed();
+                }
                 st.lumen_ownership = st.lumen_ownership.map(|v| v.wrapping_add(1));
             }
             let mut tlas = self.tlas.lock().unwrap();
@@ -4201,7 +4386,8 @@ impl RtScene {
             let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed);
             for (i, k) in inst.iter().enumerate() {
                 let (b, at, origin) = blas_of(k);
-                tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, 0xff));
+                let mask = crate::rt_gi::lumen::motion_guard::static_mask(self.split_masks);
+                tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, mask));
             }
             if !placed.is_empty() || skin_n > 0 || fig.groups > 0 {
                 let mut gpu_insts: Vec<RtDynInstGpu> = Vec::with_capacity(placed.len() + skin_n + fig.groups);
@@ -4280,7 +4466,8 @@ impl RtScene {
                         changes.record(&inst, k, e.min, e.max);
                     }
                     let origin = local::static_origin(e.center());
-                    e.built = Some(Built { blas, moved: false, table_at: at, table_len: n, origin });
+                    e.built = Some(Built { blas, moved: false, table_at: at, table_len: n, origin, updatable: false });
+                    st.moves.built(k);
                     st.built_set.insert(k);
                 }
             }

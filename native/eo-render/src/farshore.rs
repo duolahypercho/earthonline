@@ -15,6 +15,8 @@ use glam::{Vec3, Vec4};
 use std::sync::Mutex;
 
 pub mod outer; // the outer ring (stage L5, the cinematic look)
+#[path = "far_canopy.rs"]
+pub mod far_canopy; // (`--far-canopy`) the mapped trees' canopy on the far terrain (far_canopy.wgsl)
 #[path = "terrain_cover.rs"]
 pub(crate) mod terrain_cover; // (`--natural-ground`) the natural ground's canopy model (terrain_cover.wgsl)
 
@@ -298,10 +300,19 @@ fn upload_terrain(device: &wgpu::Device, queue: &wgpu::Queue, t: &eo_farshore::F
 
 /// The far layer's shader as composed for its pipeline.
 pub(crate) fn shader_source() -> String {
-    crate::look::sf_select(&shader_parts()) // the natural-detail blocks (`// sf:`, `--hill-cover`) compiled in now
+    shader_source_with(far_canopy_on())
 }
 
-fn shader_parts() -> String {
+/// (`--far-canopy`) Asked for, and the hills' cover (whose crown model it draws with) is on.
+fn far_canopy_on() -> bool {
+    far_canopy::requested() && crate::look::shader_features().nature & crate::look::NATURE_HILLS != 0
+}
+
+fn shader_source_with(canopy: bool) -> String {
+    crate::look::sf_select(&shader_parts(canopy)) // the natural-detail blocks (`// sf:`, `--hill-cover`) compiled in now
+}
+
+fn shader_parts(canopy: bool) -> String {
     let survey = crate::scene::terrain_detail::marin_ground::overview();
     let (x,z,w,h) = survey.map_or((0.,0.,1.,1.), |im| (im.origin[0],im.origin[1],im.extent[0],im.extent[1]));
     format!(
@@ -311,8 +322,19 @@ fn shader_parts() -> String {
         crate::look::look_common_source(),
         crate::wgsl!("sky_light_core.wgsl"),
         crate::look::LOOK_EXT_WGSL, // group 1 bindings 12-18
-        crate::wgsl!("farshore.wgsl")
-    ) + &if crate::look::shader_features().natural_ground { terrain_cover::core_wgsl() } else { String::new() } // (`--natural-ground`) the canopy model's core
+        crate::props::marker_select(&crate::wgsl!("farshore.wgsl"), "fc", canopy)
+    ) + &if canopy { far_canopy_wgsl() } else { String::new() } + &if crate::look::shader_features().natural_ground { terrain_cover::core_wgsl() } else { String::new() } // (`--natural-ground`) the canopy model's core
+}
+
+fn far_canopy_wgsl() -> String {
+    format!(
+        "\nconst FC_LIFT_FULL_M: f32 = {:?};\nconst FC_RADIUS_FULL_M: f32 = {:?};\nconst FC_COLOUR_LOD: f32 = {:?};\nconst FC_HALF_H: f32 = {:?};\nconst FC_CENTRE_OVER_HALF: f32 = {:?};\n",
+        far_canopy::LIFT_FULL_M,
+        far_canopy::RADIUS_FULL_M,
+        (far_canopy::COLOUR_DIV as f32).log2(),
+        far_canopy::CROWN_HALF_H,
+        far_canopy::CROWN_CENTRE_H / far_canopy::CROWN_HALF_H,
+    ) + &crate::wgsl!("far_canopy.wgsl")
 }
 
 /// The far layer's shader as its pipeline composes it (terrain_cover.rs tests).
@@ -379,6 +401,8 @@ pub struct FarShoreGpu {
     pub last_nodes: std::sync::atomic::AtomicU32,
     /// The outer ring (stage L5), drawn only under the cinematic look.
     outer: Option<OuterLayer>,
+    /// (`--far-canopy`) the mapped trees' canopy; None without the switch.
+    canopy: Option<far_canopy::FarCanopyGpu>,
 }
 
 /// f32 -> lossless IEEE half pair (hi, lo) for the Rg16Float heights so
@@ -427,9 +451,12 @@ impl FarShoreGpu {
             ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
             count: None,
         };
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("farshore-bgl"),
-            entries: &[
+        let canopy = far_canopy_on().then(|| far_canopy::FarCanopyGpu::new(device, init.grid));
+        if far_canopy::requested() && canopy.is_none() {
+            eprintln!("far canopy: needs --hill-cover (its crown model); not drawn");
+        }
+        bytes += canopy.as_ref().map_or(0, |c| c.bytes());
+        let mut entries = vec![
                 wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
                 tex_entry(1),
                 tex_entry(2),
@@ -437,13 +464,14 @@ impl FarShoreGpu {
                 tex_entry(6), // opt-in Marin aerial albedo
                 tex_entry(5), // the outer ring's heights under the rim (stage L5; this layer's own heights when there is no ring)
                 wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
-            ],
-        });
+        ];
+        if canopy.is_some() {
+            entries.extend([tex_entry(7), tex_entry(8)]);
+            entries.push(wgpu::BindGroupLayoutEntry { binding: 9, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None });
+        }
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("farshore-bgl"), entries: &entries });
         let make_bg = |label: &str, u: &wgpu::Buffer, h: &wgpu::TextureView, c: &wgpu::TextureView, sh: &wgpu::TextureView, o: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &bgl,
-                entries: &[
+            let mut entries = vec![
                     wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(h) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(c) },
@@ -451,8 +479,15 @@ impl FarShoreGpu {
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(sh) },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(o) },
                     wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(overview.as_ref().unwrap_or(c)) },
-                ],
-            })
+            ];
+            if let Some(f) = &canopy {
+                entries.extend([
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&f.shape_view) },
+                    wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&f.colour_view) },
+                    wgpu::BindGroupEntry { binding: 9, resource: f.uniform.as_entire_binding() },
+                ]);
+            }
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: &bgl, entries: &entries })
         };
         let bg = make_bg("farshore-bg", &uniform, &hv, &cv, &sv, outer_views.as_ref().map_or(&hv, |o| &o.0));
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("farshore-layout"), bind_group_layouts: &[Some(&bgl), Some(look.main_bind_group_layout())], immediate_size: 0 });
@@ -574,6 +609,7 @@ impl FarShoreGpu {
             bytes,
             last_nodes: std::sync::atomic::AtomicU32::new(0),
             outer,
+            canopy,
         }
     }
 
@@ -629,6 +665,9 @@ impl FarShoreGpu {
             season: [o.season_per_frame as u32 as f32, close_detail_on() as u32 as f32, 0.0, 0.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
+        if let Some(c) = &self.canopy {
+            c.update(queue);
+        }
         let mut total = n;
         if let Some(l) = outer {
             let nodes = l.tree.select_with(cam, SKIRT_M as f64);

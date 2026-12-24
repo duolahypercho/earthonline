@@ -46,6 +46,7 @@ pub fn summer_of(sp: &Species) -> Summer {
     match sp.form {
         Form::Tuft | Form::Upright if sp.id != "valerian" => Summer::Cures,
         Form::Rosette | Form::Mat | Form::Cushion => Summer::Browns,
+        Form::Trifoliate if sp.id == "white-clover" => Summer::Browns,
         Form::Trifoliate => Summer::Dormant,
         _ => Summer::Evergreen,
     }

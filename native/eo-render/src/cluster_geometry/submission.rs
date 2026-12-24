@@ -92,7 +92,7 @@ pub fn opaque_material(
 pub(crate) fn moves_in_shader(kind: u32, v: &Vertex) -> bool {
     let tag = (v.normal >> 24) as i8;
     (kind == ObjectKind::Model as u32 && tag == 26)
-        || (kind == ObjectKind::Landmark as u32 && tag == crate::escalators::ESC_TAG_BYTE)
+        || ((kind == ObjectKind::Landmark as u32 || kind == ObjectKind::LandmarkNoShadow as u32) && tag == crate::escalators::ESC_TAG_BYTE)
 }
 
 fn route(

@@ -192,6 +192,11 @@ pub(super) struct Plan {
 }
 
 impl Cache {
+    /// Slots that hold a page.
+    pub fn held(&self) -> u64 {
+        self.slots.iter().flatten().count() as u64
+    }
+
     // Current camera and group residency affect GPU LOD. In the absence of
     // a stable per-group LOD generation, conservatively expire static depths
     // whenever an input to that decision changes. Pose tiles never survive.
@@ -205,6 +210,11 @@ impl Cache {
     ) -> Plan {
         let source = if self.keep { Frame { vp: [[0.; 4]; 4], eye: [0.; 3], forward: [0.; 3], ..frame } } else { frame };
         if self.source != Some((source, epoch)) {
+            let held = self.held();
+            if held > 0 {
+                let cause = if self.source.is_some_and(|(_, old)| old != epoch) { "scene data changed" } else { "view changed" };
+                crate::cache_log::note("sun_pages", cause, held);
+            }
             self.slots.fill(None);
             self.source = Some((source, epoch));
         }

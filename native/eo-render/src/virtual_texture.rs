@@ -1129,6 +1129,7 @@ impl Gpu {
 
     pub fn retire(&self) {
         let mut s = self.stream.lock().unwrap();
+        crate::cache_log::note("texture_pages", "retired", 1);
         s.last_feedback = 0;
         let Stream { cache, outstanding, reader, window, .. } = &mut *s;
         cache.retire();

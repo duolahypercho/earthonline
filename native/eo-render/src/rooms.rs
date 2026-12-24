@@ -395,8 +395,8 @@ pub fn wgsl_constants() -> String {
         f.steady
     ));
     s.push_str(&format!(
-        "const RM_REAL_WIN: bool = {};\nconst RW_ROOM_R: f32 = {:?};\nconst RW_HOME_LUX: f32 = {:?};\nconst RW_OFFICE_LUX: f32 = {:?};\nconst RW_SHOP_LUX: f32 = {:?};\nconst RW_LENS_CD: f32 = {:?};\nconst RW_FILM: f32 = {:?};\nconst RW_DAY_UNITS: f32 = {:.6e};\n",
-        f.real_windows, RW_ROOM_R, RW_LUX[0], RW_LUX[1], RW_LUX[2], RW_LENS_CD,
+        "const RM_REAL_WIN: bool = {};\nconst RW_ROOM_R: f32 = {:?};\nconst RW_HOME_LUX: f32 = {:?};\nconst RW_OFFICE_LUX: f32 = {:?};\nconst RW_SHOP_LUX: f32 = {:?};\nconst RW_DISPLAY_LUX: f32 = {:?};\nconst RW_LENS_CD: f32 = {:?};\nconst RW_FILM: f32 = {:?};\nconst RW_DAY_UNITS: f32 = {:.6e};\n",
+        f.real_windows, RW_ROOM_R, RW_LUX[0], RW_LUX[1], RW_LUX[2], RW_DISPLAY_LUX, RW_LENS_CD,
         if f.real_windows { RW_FILM } else { 1.0 },
         1.0 / eo_look::phys::lux_per_unit(),
     ));
@@ -505,6 +505,9 @@ pub fn real_windows_pane_grid() -> bool {
 pub const RW_ROOM_R: f32 = 0.5;
 /// Lamps by day, lux: offices 500 on the work plane and shops 300 to 750 (EN 12464-1); a home's are off.
 pub const RW_LUX: [f32; 3] = [0.0, 500.0, 750.0];
+/// A shop's window display by day, lux: ten times the general sales level, to stand against the
+/// daylight (ASHRAE Advanced Energy Design Guide for Small Retail Buildings), at EN 12464-1's 300.
+pub const RW_DISPLAY_LUX: f32 = 3000.0;
 /// A ceiling light's lens, cd/m2: a 0.6 x 1.2 m panel of 4000 lm, evenly spread (lm / (pi m2)).
 pub const RW_LENS_CD: f32 = 4000.0 / (std::f32::consts::PI * 0.72);
 /// The dirt against `wg_film`'s own: about 500 city windows lost 10 % of their light, half of it
@@ -2541,6 +2544,28 @@ mod tests {
     /// lites, 14 % with 6 mm), well under the traced windows' old 0.195 for a shop; it rises
     /// toward a mirror at grazing angles; one lite at the solved internal transmittance gives
     /// back its own Tv.
+    /// (`--real-windows`) By day a room's lamps light its back as its front; a shop's display has its
+    /// own spots, which light neither the walls nor the shop behind. The shader's own function.
+    #[test]
+    fn real_windows_lamps_reach_the_back_and_a_display_has_its_own() {
+        use crate::wgsl_cpu::{Shader, V};
+        let text = include_str!("rooms.wgsl");
+        let from = text.find("fn rw_lamp_share(").unwrap();
+        let body = &text[from..from + text[from..].find("\n}\n").unwrap() + 3];
+        let src = format!("const RW_SHOP_LUX: f32 = {:?};\nconst RW_DISPLAY_LUX: f32 = {:?};\n{body}", super::RW_LUX[2], super::RW_DISPLAY_LUX);
+        let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+        let share = |z: f32, aimed: f32, shop: f32| s.call("rw_lamp_share", [z, aimed, 0.8, shop].map(V::F).to_vec()).unwrap().f();
+        for (z, aimed) in [(0.1, 1.0), (3.0, 1.0), (11.0, 0.0)] {
+            assert!((share(z, aimed, 0.0) - 0.8).abs() < 1e-6, "an office {z} m in");
+        }
+        let lux = |z: f32, aimed: f32| share(z, aimed, 1.0) / 0.8 * super::RW_LUX[2];
+        assert!((lux(0.5, 1.0) - super::RW_DISPLAY_LUX).abs() < 0.1);
+        assert!((lux(0.5, 0.0) - super::RW_LUX[2]).abs() < 0.1, "not aimed at the walls");
+        assert!((lux(2.0, 1.0) - super::RW_LUX[2]).abs() < 0.1 && (lux(8.0, 1.0) - super::RW_LUX[2]).abs() < 0.1);
+        let edge: Vec<f32> = (0..=40).map(|i| lux(0.8 + i as f32 * 0.025, 1.0)).collect();
+        assert!(edge.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 150.0), "no line where the display ends: {edge:?}");
+    }
+
     #[test]
     fn a_clear_pane_reflects_as_a_published_clear_insulating_unit() {
         let f0 = super::pane_surface_f0();

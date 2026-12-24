@@ -10,6 +10,7 @@ use eo_props::PropsWorld;
 use eo_props::ground_plants as gp;
 use eo_render::props::GpuPropInstance;
 use eo_render::props_lib2::ground_plant_models as gpm;
+use eo_render::veg_family::catalog::plant_settings;
 use std::collections::HashMap;
 
 /// Set the parts the line (and the play look) asked for into eo-props: called by every
@@ -35,7 +36,10 @@ pub fn instance(p: &gp::GroundPlant, day: f64) -> GpuPropInstance {
     let sp = &gp::table()[p.species as usize];
     let (x, z) = (p.pos[0], p.pos[2]);
     let bloom = gp::in_bloom(sp, x, z, day);
-    let v = gp::variant_for(sp, x, z, bloom);
+    let v = match p.site {
+        gp::Site::Area(forms) => u32::from(forms[usize::from(!bloom)]),
+        _ => gp::variant_for(sp, x, z, bloom),
+    };
     GpuPropInstance {
         pos: [x as f32, p.pos[1] as f32, z as f32],
         yaw: p.yaw,
@@ -50,7 +54,15 @@ pub fn instance(p: &gp::GroundPlant, day: f64) -> GpuPropInstance {
 
 /// The ground plants of the fine cell [x0, x1) x [z0, z1) on day `day`.
 pub fn cell_instances(world: &PropsWorld, palace_width: Option<f64>, x0: f64, z0: f64, x1: f64, z1: f64, day: f64, out: &mut Vec<GpuPropInstance>, counts: &mut HashMap<&'static str, usize>) {
-    let plants = world.ground_plants_in(x0, z0, x1, z1);
+    let mut plants = world.ground_plants_in(x0, z0, x1, z1);
+    // (`weeds/joints.amount`, a live setting; unset: every weed)
+    if let Some(amounts) = plant_settings::weed_amounts(plants.iter().map(|p| [p.pos[0], p.pos[2]])) {
+        let mut amounts = amounts.into_iter();
+        plants.retain(|p| {
+            let amount = amounts.next().unwrap_or(1.0);
+            p.site != gp::Site::Crack || plant_settings::keeps(eo_props::arbor::instance_hash(p.pos[0], p.pos[2]), amount)
+        });
+    }
     for p in &plants {
         // The mapped lagoon walk is laid by landmarks after the street
         // survey. Keep the whole rosette clear of this asphalt surface.
@@ -66,6 +78,7 @@ pub fn cell_instances(world: &PropsWorld, palace_width: Option<f64>, x0: f64, z0
             gp::Site::Kerb => "ground plants: kerb strips",
             gp::Site::Crack => "ground plants: joints",
             gp::Site::Ivy => "ground plants: ivy",
+            gp::Site::Area(_) => "ground plants: planted areas",
         };
         *counts.entry(k).or_insert(0) += 1;
     }
@@ -73,9 +86,13 @@ pub fn cell_instances(world: &PropsWorld, palace_width: Option<f64>, x0: f64, z0
 
 /// What the fine cells' planting depends on besides the place, for the ground
 /// plants: the day (their bloom); 0 with every switch off, so the vegetation's
-/// epoch is the one before.
+/// epoch is the one before. A change of the planted areas plants only the cells
+/// it touches again (`pump_ring`).
 pub fn epoch() -> u32 {
-    if gp::any() { (eo_look::sun::day_of_year().round() as u32).wrapping_mul(0x9e37_79b9) | 1 } else { 0 }
+    if !gp::any() {
+        return 0;
+    }
+    (eo_look::sun::day_of_year().round() as u32).wrapping_mul(0x9e37_79b9) | 1
 }
 
 #[cfg(test)]

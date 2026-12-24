@@ -2,6 +2,9 @@
 
 usage: python3 walkable.py <plans.json> <out.json> [--door-min 0.91]
 
+A `fixed` plan is built at its drafted size, so its doors are never changed: a swinging door
+narrower than FIXED_MIN (closets apart) stops the run.
+
 The drafted plans keep period door sizes (0.76 m baths and closets, 0.81 m bedrooms). The player's
 capsule is 0.70 m across, so the game takes the modern minimum, a 36 in (0.91 m) door, wherever
 the shared wall is long enough: the opening is widened about its centre, then slid along the wall
@@ -9,6 +12,8 @@ to keep 0.05 m of jamb at each end. A wall too short keeps the widest door that 
 is listed, and the output records the rule it applied.
 """
 import json, sys, copy
+
+FIXED_MIN = 0.80  # the narrowest swinging door the 0.70 m body passes (eo-kit house_plans tests)
 
 def main():
     a = sys.argv[1:]
@@ -23,6 +28,11 @@ def main():
                 if d.get('type') in ('open_passage', 'vehicle'):
                     continue
                 w = d.get('width_m', 0.86)
+                if p.get('fixed'):
+                    closet = any(rooms.get(e, {}).get('kind') == 'storage' for e in (d['from'], d['to']))
+                    if w < FIXED_MIN - 1e-6 and not closet:
+                        sys.exit(f"{p['id']} L{li} {d.get('id')}: a fixed plan's door is {w:.2f} m, narrower than {FIXED_MIN:.2f} m")
+                    continue
                 if w >= door_min - 1e-6:
                     continue
                 ax = d.get('axis', 'y')

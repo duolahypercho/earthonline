@@ -12,7 +12,7 @@ Sources:
   below): plant type, bloom time, flower colour, size at maturity and the
   Sidewalk Landscaping Plants flag of the sidewalk species it lists;
 * published descriptions read for this table (URLs per value in `sources`):
-  UC IPM weed gallery, Calscape, Cal-IPC, Wikipedia;
+  UC IPM weed gallery, Ohio State weed guide, Calscape, Cal-IPC, Wikipedia;
 * where no source gave a value, an INFERRED one (listed per species in
   `inferred`), chosen from the approved reference photographs of the
   critic library (cards veg-kerb-weeds, veg-ivy-walls, veg-front-gardens).
@@ -547,6 +547,33 @@ SPECIES = [
         ],
         "inferred": ["height_m", "spread_m", "leaves", "leaf_len_m", "leaf_wid_m", "leaf_srgb", "stem_srgb"],
     },
+    {
+        "id": "white-clover",
+        "latin": "Trifolium repens",
+        "common": "white clover",
+        "form": "trifoliate",
+        "uses": ["area"],
+        "height_m": [0.05, 0.15],
+        "spread_m": [0.1, 0.24],
+        "stems": [1, 1],
+        "leaves": [26, 34],
+        "leaf_len_m": [0.006, 0.012],
+        "leaf_wid_m": [0.005, 0.010],
+        "leaf_shape": "obovate",
+        "leaf_srgb": [[78, 116, 60], [88, 126, 66], [70, 106, 54]],
+        "stem_srgb": [104, 128, 70],
+        "flower": {"kind": "globe", "count": [1, 2], "florets": [40, 85], "size_m": [0.015, 0.02], "scape_m": [0.07, 0.2],
+                   "petals": 0, "srgb": [[232, 230, 218], [226, 206, 200]], "bloom_months": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "peak_months": [4, 5, 6]},
+        "lean_deg": 6,
+        "cell_m": 0.2,
+        "sources": [
+            src(["leaf_len_m", "flower.bloom_months", "flower.srgb"], IPM + "white_clover.html", "leaflets 0.6-1.2 cm; white to pale pink, March to December; creeping stems 10-30 cm that root at the nodes"),
+            src(["height_m", "leaf_shape", "flower.florets", "flower.scape_m"], "https://u.osu.edu/osuweeds/?p=2858", "petioles 5-20 cm; leaflets obovate to obcordate; 40-85 flowers in a nearly globose head; stalks 3-30 cm"),
+            src(["flower.size_m"], W + "Trifolium_repens", "heads generally 1.5-2 cm wide"),
+        ],
+        "inferred": ["spread_m", "leaves", "leaf_wid_m", "flower.count", "flower.peak_months", "leaf_srgb", "stem_srgb"],
+        "note": "leaves and flower stalks kept to the shorter part of the cited ranges, as in turf; the leaflets' pale crescent is not drawn",
+    },
 ]
 
 
@@ -605,7 +632,7 @@ def main():
         f"- San Francisco Plant Finder (DataSF {PLANT_FINDER['dataset']}, {PLANT_FINDER['url']}), San Francisco Public Utilities\n"
         f"  Commission and partners, licence {PLANT_FINDER['licence']}; file sha256 {digest}, retrieved {PLANT_FINDER['retrieved']}.\n"
         "- Published plant descriptions read for the table (the URL of each value is in its species' `sources`):\n"
-        "  UC IPM weed gallery (ipm.ucanr.edu), Calscape (calscape.org), Cal-IPC plant profiles (cal-ipc.org),\n"
+        "  UC IPM weed gallery (ipm.ucanr.edu), Ohio State weed guide (u.osu.edu/osuweeds), Calscape (calscape.org), Cal-IPC plant profiles (cal-ipc.org),\n"
         "  California Flora Nursery (calfloranursery.com), Wikipedia. Only facts (sizes, counts, colours, months) are taken; no text or image is reproduced.\n"
         "- Fields listed in a species' `inferred` were estimated for the native grasses or chosen from the approved reference\n"
         "  photographs (cards veg-kerb-weeds, veg-ivy-walls, veg-front-gardens; CC BY 4.0 iNaturalist photographs,\n"

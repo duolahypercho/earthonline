@@ -102,6 +102,10 @@ pub struct Bases {
     /// Some when the Blender models share an arena of these
     /// vertices and indices (view detail on), instead of a slot each.
     pub model_arena: Option<(u32, u32)>,
+    /// The first house's item slot (None without items in play).
+    pub items: Option<ArenaBase>,
+    /// The interior volumes, to which the near planned houses' are added (None without a plan in play).
+    pub house_volumes: Option<crate::house_light::HouseVolumes>,
     /// the near packs' own part of the kit arena (view detail on).
     pub kit_near: Option<(u32, u32, u32)>,
     /// The far layer's GPU side is attached. It needs multi-draw-indirect-count
@@ -689,7 +693,15 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         mid_v = mid_v.saturating_mul(3) / 2;
         mid_i = mid_i.saturating_mul(3) / 2;
     }
-    let kit_near = (sized && kit_default).then_some((near_v, near_i, VD_KIT_NEAR.2 * near_mul));
+    let mut near_o = VD_KIT_NEAR.2 * near_mul;
+    if eo_render::fittings::set().is_some() {
+        // (`--front-fittings`) the items in the near packs, up to 23 k vertices, 63 k indices and
+        // 25 objects a front (their models' own counts): room for some 260 fronts
+        near_v += 6_000_000;
+        near_i += 16_000_000;
+        near_o *= 10;
+    }
+    let kit_near = (sized && kit_default).then_some((near_v, near_i, near_o));
     let (kit_v, kit_i, kit_o) = match kit_near {
         Some(n) => (mid_v + n.0, mid_i + n.1, VD_KIT_MID.2 * glass_mul + n.2),
         None => (args.kit_vertices, args.kit_indices, args.kit_objects * glass_mul),
@@ -702,6 +714,18 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         );
     }
     objects.extend(set.placeholder_objects());
+    // (`--house-plans`) the streamed houses' items: fixed slots after the models', in the same arenas
+    // (nothing without items in play).
+    let items = world.house_items.as_ref().map(|i| i.capacity);
+    let item_base = items.map(|_| ArenaBase { vertex: models.vertex + model_v, index: models.index + model_i, object: objects.len() as u32 });
+    let (model_v, model_i) = match items {
+        Some(c) => {
+            let n = crate::house_items::HOUSES as u32;
+            objects.extend(std::iter::repeat_n(crate::house_items::placeholder(), (c.objects * n) as usize));
+            (model_v + c.vertices * n, model_i + c.indices * n)
+        }
+        None => (model_v, model_i),
+    };
     let models_end = objects.len();
     let mut groups: Vec<GpuLodGroup> = set.groups.clone();
     // the records kept resident far out: the LOD pass measures to a sphere
@@ -832,6 +856,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         traced_models = merge_non_empty_ranges(traced_models);
     }
     eo_render::rt_scene::set_traced_model_ranges(traced_models);
+    // (`--refit-moved-ray-vertices`) what is rewritten in place gets ray structures apart.
+    eo_render::rt_scene::set_moving_vertices(moving_vertex_ranges(world));
     // other players' ground contact: in an online session that draws it (net.rs, `--no-player-contact`).
     let features = eo_render::look::ShaderFeatures { player_contact: args.player_contact, ..features };
     // photo mode's term in a shared pass (the cinematic look's bloom), unless `--no-photo-mode`.
@@ -1070,6 +1096,10 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     {
         uv4k_keys.extend(sh.uv4k_specs().iter().map(|s| s.material_key.clone()));
     }
+    if let Some(items) = &world.house_items {
+        uv4k_keys.extend(items.uv4k_specs.iter().map(|s| s.material_key().to_owned()));
+    }
+    uv4k_keys.extend(world.fittings_uv4k.iter().map(|s| s.material_key().to_owned()));
     eo_render::cc0::set_uv4k_materials(uv4k_keys);
     if eo_landmarks::fillmore_geary_detail::enabled() {
         eo_render::cc0::append_uv4k_materials(
@@ -1533,6 +1563,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // (`--interior-volumes`) Register multi-volume interior lighting descriptors (`lx_interiors`)
     // and parallax-corrected local reflection cubemap probe boxes across Bay Market, Embarcadero
     // Station, and upgraded landmarks (zero outdoor `medium` cost when `interior_volumes` is off).
+    let mut house_volumes = None;
     if args.look.interior_volumes {
         let mut vols = collect_interior_volumes(
             market, gas_shop, world.station.as_ref().and_then(|s| s.lights_spec()), world.landmarks.is_some(),
@@ -1558,6 +1589,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             initial_interior_lights.len(),
             n_shadow,
         );
+        house_volumes = world.house_items.is_some().then(|| crate::house_light::HouseVolumes::new(vols));
     }
     // the street lamps the city is lit by at night. Until the props slice
     // delivers its per-lamp records, the JS fallback placement (eo-sky lights)
@@ -1682,7 +1714,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         world.supermarket.as_ref().map_or(0u32, |sm| supermarket_shop_lights(sm).len() as u32)
     });
     let shop_lights = ShopLightRegistration::new(features.source_lighting, initial_interior_lights);
-    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights, coverage }))
+    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights, coverage, items: item_base, house_volumes }))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1790,11 +1822,15 @@ struct ShopLightRegistration {
     explicit: Option<Vec<GpuShopLight>>,
     windows: Option<Vec<GpuShopLight>>,
     garages: Vec<GpuShopLight>,
+    /// The streamed houses' lamps that are on.
+    lamps: Vec<GpuShopLight>,
+    /// (`--front-fittings`) the resident near packs' porch lamps.
+    porch: Vec<GpuShopLight>,
 }
 
 impl ShopLightRegistration {
     fn new(source_lighting: bool, initial: Vec<GpuShopLight>) -> Self {
-        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![] }
+        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![], porch: vec![] }
     }
 
     fn set_windows(&mut self, mut windows: Vec<GpuShopLight>, legacy_prefix: impl FnOnce(&mut Vec<GpuShopLight>)) {
@@ -1815,6 +1851,8 @@ impl ShopLightRegistration {
             self.windows.clone().unwrap_or_else(legacy_interior)
         };
         all.extend_from_slice(&self.garages);
+        all.extend_from_slice(&self.lamps);
+        all.extend_from_slice(&self.porch);
         all
     }
 }
@@ -1879,6 +1917,10 @@ pub struct ModelRuntime {
     world_decal_slots: [Option<(i32, i32)>; eo_render::cc0::SLOTS as usize],
     /// Offset of `world.stucco_house.lights` inside `Sky`'s `shops` storage buffer.
     pub stucco_house_light_base: Option<u32>,
+    /// The items of the walk-in houses near the player.
+    pub items: Option<crate::house_items::ItemStream>,
+    /// (`--front-fittings`) the kit's lamp count last handed to the sky.
+    fit_light_generation: u64,
     /// Incremented whenever `Sky::set_shop_lights` replaces the buffer so interactive toggles re-apply.
     pub shop_lights_generation: u64,
 }
@@ -2123,7 +2165,10 @@ impl ModelRuntime {
         });
         let stucco_house_light_base = bases.stucco_house_light_base;
         let model_gated = gated && streamer.is_some();
+        let items = world.house_items.clone().filter(|_| kit.is_some()).zip(bases.items).map(|(i, base)| crate::house_items::ItemStream::new(i, base));
         Self {
+            items,
+            fit_light_generation: 0,
             model_state: vec![ModelState::Absent; world.authored.buildings.len()],
             model_gated,
             residency: Default::default(),
@@ -2168,6 +2213,13 @@ impl ModelRuntime {
     pub(crate) fn report_city_coverage(&self, world: &World, renderer: &Renderer, eye: Vec3, frame_id: u64) {
         if let Some(coverage) = &self.bases.coverage {
             coverage.frame(world, renderer, eye, frame_id);
+        }
+    }
+
+    /// The doors that stand open, which let daylight into their houses.
+    pub fn set_open_doors(&mut self, hi: Option<&crate::house_interact::HouseInteraction>, doors: Option<&crate::kit_doors::KitDoors>) {
+        if let Some(v) = &mut self.bases.house_volumes {
+            v.set_open(hi.map_or_else(Vec::new, |h| h.open_exits()), doors.map_or_else(Vec::new, |d| d.open_fronts()));
         }
     }
 
@@ -2226,6 +2278,29 @@ impl ModelRuntime {
                 lights_changed = true;
                 self.garage_rx = None;
             }
+        }
+        if self.kit_ready
+            && let Some(items) = &mut self.items
+            && let Some(kit) = &self.kit
+            && items.pump(renderer, &ctx.queue, &world.authored, &mut self.uploads, kit, cam, view.map_or(Vec3::ZERO, |v| v.forward()))
+        {
+            self.bases.shop_lights.lamps = items.lights().to_vec();
+            lights_changed = true;
+        }
+        if let (Some(items), Some(kit)) = (&self.items, &mut self.kit) {
+            kit.show_rooms(renderer, &ctx.queue, |building| items.shown(building));
+        }
+        if let (Some(items), Some(volumes)) = (&self.items, &mut self.bases.house_volumes)
+            && let Some(table) = volumes.update(items.houses(), cam, |_, _| false)
+        {
+            renderer.set_interior_volumes(&ctx.queue, &table);
+        }
+        if let Some(kit) = &self.kit
+            && kit.fit_light_generation != self.fit_light_generation
+        {
+            self.fit_light_generation = kit.fit_light_generation;
+            self.bases.shop_lights.porch = kit.fit_lights();
+            lights_changed = true;
         }
         if lights_changed {
             let all = self.bases.shop_lights.snapshot(|| {
@@ -2422,6 +2497,9 @@ impl ModelRuntime {
         drop(up_span); // hitch
         let _after_span = hitch::span(hitch::Phase::AfterPump); // hitch
         self.after_material_uploads(&done);
+        if let Some(items) = &mut self.items {
+            items.done(&done);
+        }
         for &tag in &done {
             if tag & TAG_MODEL != 0 && tag & eo_render::kit::TAG_KIT == 0 && tag & eo_render::street::TAG_STREET == 0 {
                 self.models_in_queue -= 1;
@@ -2562,6 +2640,10 @@ impl ModelRuntime {
                         .map(crate::cc0_runtime::Uv4kSpec::Glb),
                 );
             }
+            if let Some(items) = &world.house_items {
+                uv4k.extend(items.uv4k_specs.iter().cloned());
+            }
+            uv4k.extend(world.fittings_uv4k.iter().cloned());
             self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k,
                 self.ground_priority.filter(|_| renderer.cc0.options() & eo_render::cc0::RUN_GROUND != 0),
             ));
@@ -2678,7 +2760,7 @@ impl ModelRuntime {
 
     /// no model requested or queued, nothing with the streamer.
     fn models_wanted_resident(&self) -> bool {
-        self.model_state.iter().all(|s| !matches!(s, ModelState::Requested | ModelState::Queued)) && self.streamer.as_ref().is_none_or(|s| !s.busy())
+        !self.items.as_ref().is_some_and(|i| i.busy()) && self.model_state.iter().all(|s| !matches!(s, ModelState::Requested | ModelState::Queued)) && self.streamer.as_ref().is_none_or(|s| !s.busy())
     }
 
     /// request, keep or drop each Blender building's full model:
@@ -2826,6 +2908,14 @@ impl ModelRuntime {
     /// a pump a frame while only worker threads are busy).
     pub fn pump_bound(&self) -> bool {
         self.uploads.pending() > 0 || self.stale() > 0 || self.hlod_trees == 2 || self.hlod.as_ref().is_some_and(|h| h.uploading())
+    }
+
+    /// The furniture of the houses round the eye is in. `None` once it is known that no house
+    /// there has any.
+    pub fn furniture_in(&self) -> Option<bool> {
+        let items = self.items.as_ref()?;
+        let near = items.houses().iter().any(|(_, metres)| *metres <= crate::kit_doors::OPEN_M);
+        (items.busy() || near).then(|| !items.busy())
     }
 
     /// Models, maps and every kit pack wanted around the camera resident.
@@ -3016,6 +3106,28 @@ fn merge_non_empty_ranges(mut raw: Vec<std::ops::Range<usize>>) -> Vec<std::ops:
         merged.push(r);
     }
     merged
+}
+
+/// The scene's vertices that are rewritten while the game runs: the lifts' cars and doors,
+/// the Ferry Building's hands, the station's gate leaves and beacons and the market's doors.
+fn moving_vertex_ranges(world: &crate::World) -> Vec<std::ops::Range<u32>> {
+    let mut out = Vec::new();
+    if let Some(lm) = &world.landmarks {
+        let spans = lm.lift_parts.iter().map(|(_, first, count)| (*first, *count)).chain(lm.ferry_clock_hands);
+        out.extend(spans.map(|(first, count)| first..first + count));
+    }
+    let leaves = world.hero_faregate_leaves.iter().map(|l| &l.verts);
+    for verts in leaves.chain(world.hero_faregate_beacons.iter().map(|b| &b.verts)) {
+        let (mut first, mut last) = (u32::MAX, 0);
+        for &(at, _) in verts {
+            (first, last) = (first.min(at), last.max(at + 1));
+        }
+        out.push(first.min(last)..last);
+    }
+    if let Some(h) = &world.supermarket_handles {
+        out.extend(h.door_vertex_ranges());
+    }
+    out
 }
 
 /// Landmark construction appends a contiguous vertex range per articulated

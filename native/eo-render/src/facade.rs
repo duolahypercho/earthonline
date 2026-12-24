@@ -426,7 +426,9 @@ pub fn street_life_bits(level: u8) -> u32 {
 /// The facade pass's GPU resources (bound in group 0 of the city pipelines).
 pub struct FacadeGpu {
     /// Per LOD group: a kit building's packed appearance (`archetypeAge`), written with its tile.
+    /// After them, which glass each group's windows have (glass_settings.rs).
     pub age_buf: wgpu::Buffer,
+    glass: std::sync::Mutex<crate::glass_settings::BuildingGlass>,
     /// Per Blender building (the first LOD groups): its weathering record.
     pub weather_buf: wgpu::Buffer,
     pub weather_capacity: u32,
@@ -441,7 +443,8 @@ pub const WEATHER_RECORD_BYTES: u64 = 13 * 16;
 
 impl FacadeGpu {
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, group_count: u32, authored_groups: u32) -> Self {
-        let age_bytes = group_count.max(1) as u64 * 16;
+        let group_count = group_count.max(1);
+        let age_bytes = u64::from(group_count + crate::glass_settings::tail_rows(group_count)) * 16;
         let age_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("facade-ages"),
             size: age_bytes,
@@ -466,7 +469,18 @@ impl FacadeGpu {
             anisotropy_clamp: if eo_assets::cc0::rough_mips() { 16 } else { aniso_clamp(4) },
             ..Default::default()
         });
-        Self { age_buf, weather_buf, weather_capacity, detail: std::sync::Mutex::new(detail), detail_sampler, bytes: age_bytes + weather_capacity as u64 * WEATHER_RECORD_BYTES }
+        let glass = std::sync::Mutex::new(crate::glass_settings::BuildingGlass::new(group_count));
+        Self { age_buf, glass, weather_buf, weather_capacity, detail: std::sync::Mutex::new(detail), detail_sampler, bytes: age_bytes + weather_capacity as u64 * WEATHER_RECORD_BYTES }
+    }
+
+    /// Once a frame: the glass a live setting gave some buildings (`region`: these, else the city's).
+    pub(crate) fn update_glass(&self, q: &wgpu::Queue, region: Option<&std::sync::Arc<[crate::glass_settings::Owner]>>) {
+        let write = |row: u64, rows: &[[f32; 4]]| q.write_buffer(&self.age_buf, row * 16, bytemuck::cast_slice(rows));
+        let mut glass = self.glass.lock().unwrap();
+        match region {
+            Some(owners) => glass.region(owners, write),
+            None => glass.city(write),
+        }
     }
 
     pub fn detail_texture(d: &wgpu::Device, q: &wgpu::Queue, w: u32, h: u32, levels: &[Vec<u8>]) -> wgpu::Texture {

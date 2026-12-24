@@ -1,0 +1,108 @@
+{
+ "version": "items-alarm_clock_twin_bell-v1",
+ "title": "alarm_clock_01",
+ "author": "Yann Kervran; James Ray Cock",
+ "page": "https://polyhaven.com/a/alarm_clock_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0, -0.0012, 0.0091] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "alarm_clock_01: albedo eased into 0.03-0.85 linear luminance (20.19% of used texels were below, 0.00% above)",
+  "alarm_clock_01: restrained use-wear painted into albedo and roughness {'seed': 1627855710, 'grime_mean': 0.0, 'dust_mean': 0.0, 'seat_fade': False, 'scuffs': 1}",
+  "alarm_clock_01_Glass: scan glass had no alpha map (drew opaque black); now a flat blend pane, colour and alpha [1.0, 1.0, 1.0, 0.08], roughness 0.06 (chosen)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "face",
+ "bulb": null,
+ "assets": {
+  "alarm_clock_twin_bell": {
+   "path": "external/household-items/alarm_clock_twin_bell/alarm_clock_twin_bell.glb",
+   "sha256": "c3100a326083a1045e3dd5002120113005d99610ecfcd20ead302f96c1d2c65e",
+   "bytes": 3296404,
+   "triangles": 8985,
+   "dimensionsM": [
+    0.1317,
+    0.1742,
+    0.0667
+   ],
+   "sourceSha256": "c3100a326083a1045e3dd5002120113005d99610ecfcd20ead302f96c1d2c65e",
+   "sourceBytes": 3296404
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "alarm_clock_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/alarm_clock_01/alarm_clock_01.bin",
+   "sha256": "74b589dc31596fe9350e8ef6d123571955d58cee9955060d831fa0f3055758c6",
+   "bytes": 284408
+  },
+  {
+   "file": "alarm_clock_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/alarm_clock_01/alarm_clock_01_2k.gltf",
+   "sha256": "d721cd6a93da98ffe1097fe6089b58ff8a83373b6f8c4f16e3dfdd9080d350e6",
+   "bytes": 10056
+  },
+  {
+   "file": "textures/alarm_clock_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/alarm_clock_01/alarm_clock_01_arm_2k.jpg",
+   "sha256": "ad695b48ecbf07767653632463c4c5d794eb47420de5a459e5723d5c2e49714d",
+   "bytes": 1752727
+  },
+  {
+   "file": "textures/alarm_clock_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/alarm_clock_01/alarm_clock_01_diff_2k.jpg",
+   "sha256": "077228e3132c61f92982c06b74fbb59d3e7164c915cdd41577c556322b163a67",
+   "bytes": 1254506
+  },
+  {
+   "file": "textures/alarm_clock_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/alarm_clock_01/alarm_clock_01_nor_gl_2k.jpg",
+   "sha256": "dcb311b01962916dc43faf9e05a96e98e6e632aa4587e9cd4c9961aea2882398",
+   "bytes": 1386574
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "90fdd31254af887d3c9dd282a304d2dd303031bfe163021199d5c5144f1482a9",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Yann Kervran; James Ray Cock",
+  "link": "https://polyhaven.com/a/alarm_clock_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "alarm_clock_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/alarm_clock_01/alarm_clock_01.bin",
+    "sha256": "74b589dc31596fe9350e8ef6d123571955d58cee9955060d831fa0f3055758c6",
+    "bytes": 284408
+   },
+   {
+    "file": "alarm_clock_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/alarm_clock_01/alarm_clock_01_2k.gltf",
+    "sha256": "d721cd6a93da98ffe1097fe6089b58ff8a83373b6f8c4f16e3dfdd9080d350e6",
+    "bytes": 10056
+   },
+   {
+    "file": "textures/alarm_clock_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/alarm_clock_01/alarm_clock_01_arm_2k.jpg",
+    "sha256": "ad695b48ecbf07767653632463c4c5d794eb47420de5a459e5723d5c2e49714d",
+    "bytes": 1752727
+   },
+   {
+    "file": "textures/alarm_clock_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/alarm_clock_01/alarm_clock_01_diff_2k.jpg",
+    "sha256": "077228e3132c61f92982c06b74fbb59d3e7164c915cdd41577c556322b163a67",
+    "bytes": 1254506
+   },
+   {
+    "file": "textures/alarm_clock_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/alarm_clock_01/alarm_clock_01_nor_gl_2k.jpg",
+    "sha256": "dcb311b01962916dc43faf9e05a96e98e6e632aa4587e9cd4c9961aea2882398",
+    "bytes": 1386574
+   }
+  ]
+ }
+}

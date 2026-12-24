@@ -45,6 +45,12 @@ fn known(catalog: &editor::Catalog, scope: &str) -> Result<()> {
     {
         ensure!(catalog.models.contains_key(id), "{scope}: no such asset, check earth_assets with prefix {kind}/");
     }
+    if let Some((Reach::Asset, id)) = Scope::parse(scope)?.of
+        && id.starts_with("plant/")
+        && !catalog.plants.is_empty()
+    {
+        ensure!(catalog.plants.contains_key(id), "{scope}: no such asset, check earth_assets with prefix plant/");
+    }
     Ok(())
 }
 
@@ -66,6 +72,7 @@ pub(super) fn check(values: &Patch, patch: &Patch, catalog: &editor::Catalog) ->
         known(catalog, scope)?;
         ensure!(!matches!(Scope::parse(scope)?.place, Some((Reach::Climate, _))) || edits.values.is_empty(), "{scope}: this run does not know what climate a place has, so nothing would change");
         for name in edits.values.keys() {
+            crate::house_settings::check(scope, name)?;
             if let Some((r, p)) = s.setting(name) {
                 ensure!(p.apply == Apply::Restart || s.is_drawn(&r.id), "{name} at {scope}: nothing in this run reads {}", r.id);
             }

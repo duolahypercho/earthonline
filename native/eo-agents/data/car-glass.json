@@ -148,6 +148,16 @@
       }
     },
     {
+      "id": "car-glass/sheet",
+      "master": "glass",
+      "source": "measured: the window panes of every fleet body, eo-agents automotive/glass.rs test car_glass_panes_mirror_as_one_sheet",
+      "note": "(--car-sharp-reflections) A window is one bent sheet of glass; its normals are taken from a smooth sheet through the pane's own vertices (eo-agents glass.rs `smooth_sheets`). Read once, when the cars load. The fleet's panes lie within 0.1 to 8 mm (rms) of a surface of the second order, and their own normals 0.1 to 14 degrees (rms) off it",
+      "params": {
+        "order_rms_m": {"value": 0.005, "unit": "m", "bounds": [0.0005, 0.05], "source": "measured: every pane but the bus's two wrapped windscreens lies this near a surface of the second to fourth order"},
+        "follow_m": {"value": 0.02, "unit": "m", "bounds": [0.001, 0.2], "source": "measured: the farthest a flat or once-bent pane's vertex lies from its sheet (19 mm); the bus's wrapped windscreen lies up to 151 mm off and keeps the mesh's normals there"}
+      }
+    },
+    {
       "id": "car-glass/film-and-spots",
       "master": "imperfections",
       "source": "estimate, measured in CM5: the glass's own tells of the days since its wash, a plain per-car input until the CM3 wear layer gives each car its state",

@@ -92,6 +92,12 @@ fn pc_meets(pos: vec3<f32>, yaw: f32, scale: vec3<f32>, lo_in: vec3<f32>, hi_in:
     return !(abs(p.x) > 1.001 + r.x) && !(abs(p.y) > 1.001 + r.y);
 }
 
+// How far a blade stands off its bud (horizontal, vertical), metres: two 11-bit
+// counts of millimetres above the model's flags, zero without bud words.
+fn pc_blade(flags: u32) -> vec2<f32> {
+    return vec2<f32>(f32((flags >> 8u) & 2047u), f32((flags >> 19u) & 2047u)) * 0.001;
+}
+
 @compute @workgroup_size(64)
 fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let m = pc.meshes;
@@ -106,9 +112,9 @@ fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     // cascade 0's lists are 2 (opaque) and 3 (cut)
-    let from = ((2u + part) * m + slot) * 5u;
-    let instances = pc_cmds[from + 1u];
-    let first = pc_cmds[from + 4u];
+    let cmd_at = ((2u + part) * m + slot) * 5u;
+    let instances = pc_cmds[cmd_at + 1u];
+    let first = pc_cmds[cmd_at + 4u];
     if (instances == 0u || first < pc.cap) {
         return;
     }
@@ -130,7 +136,7 @@ fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             let b = pc_models[i.model];
             if ((b.flags & 1u) != 0u) {
                 let gain = select(1.0, 1.32, (b.flags & 2u) != 0u);
-                let reach = pr_caster_reach(b.wmax, i.scale.y, gain, pc.mode, pc.wind, pc.ws, pc.rain);
+                let reach = pr_caster_reach(b.wmax, i.scale.y, gain, pc.mode, pc.wind, pc.ws, pc.rain) + pc_blade(b.flags);
                 // the instance's word of gradient, lean or crown (`pad`, two snorm16 of value / 4)
                 let g = 4.0 * unpack2x16snorm(i.pad);
                 let shaped = (b.flags & 4u) != 0u && (i.variant & 0x40000000u) != 0u;
@@ -148,9 +154,9 @@ fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicAdd(&pc_counts[page * 2u], out);
     atomicAdd(&pc_counts[page * 2u + 1u], words - out);
     let to = ((page * 2u + part) * m + slot) * 5u;
-    pc_out_cmds[to] = pc_cmds[from];
+    pc_out_cmds[to] = pc_cmds[cmd_at];
     pc_out_cmds[to + 1u] = out * repeats;
-    pc_out_cmds[to + 2u] = pc_cmds[from + 2u];
-    pc_out_cmds[to + 3u] = pc_cmds[from + 3u];
+    pc_out_cmds[to + 2u] = pc_cmds[cmd_at + 2u];
+    pc_out_cmds[to + 3u] = pc_cmds[cmd_at + 3u];
     pc_out_cmds[to + 4u] = base * repeats;
 }

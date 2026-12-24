@@ -64,6 +64,10 @@ pub const F_WET_SURFACE: u32 = 1 << 22;
 /// (`--gas-station`) Horizontal glossy machinery/metal/solar tops (`brushed-stainless`, `diamond-plate`,
 /// `enamel-metal`, `solar-panel`): bypasses the dry tar-roof roughness clamp (`// sf:SUPERMARKET+`).
 pub const F_NO_ROOF_CLAMP: u32 = 1 << 23;
+/// A lamp's own glowing face, its emission a true luminance (a material named `...:nits`, its
+/// glTF emissive strength in cd/m2): the draw shader brings it onto the lamps' scale at night, and
+/// no traced ray counts it, as the lamp's light comes from its own `GpuShopLight`.
+pub const F_TRUE_NITS: u32 = 1 << 25;
 /// Playable house material routed to `CITY_SPECIAL` (`cull.wgsl::city_class`) so
 /// `CITY_GENERAL` can compile out `SF_HOUSE` and `HOUSE_VARYINGS` for all other buildings.
 pub const F_HOUSE_SPECIAL: u32 = 1 << 24;
@@ -1463,6 +1467,48 @@ pub struct Uv0HeroStats {
     pub texture_layers: usize,
 }
 
+/// The gutter round each quarter of a packed layer, as a share of its side (16 texels of 4096).
+pub const QUARTER_GUTTER: f32 = 16.0 / 4096.0;
+
+/// Where `uv` (0..1) of the image in quarter `q` of a packed layer lies in the layer.
+pub fn quarter_uv(q: usize, uv: [f32; 2]) -> [f32; 2] {
+    let corner = [(q % 2) as f32 * 0.5, (q / 2) as f32 * 0.5];
+    std::array::from_fn(|a| corner[a] + QUARTER_GUTTER + uv[a].clamp(0.0, 1.0) * (0.5 - 2.0 * QUARTER_GUTTER))
+}
+
+/// Draws the square RGBA8 `src` into quarter `q` of the `res` x `res` image `dst`, its edge
+/// texels repeated over the gutter so that no mip level takes in a neighbour.
+pub fn quarter_image(dst: &mut [u8], res: usize, q: usize, src: &[u8], src_res: usize) {
+    let half = res / 2;
+    let gutter = QUARTER_GUTTER * res as f32;
+    let content = half as f32 - 2.0 * gutter;
+    let at = |i: usize| {
+        let p = (((i as f32 + 0.5 - gutter) / content).clamp(0.0, 1.0) * src_res as f32 - 0.5).clamp(0.0, (src_res - 1) as f32);
+        (p as usize, (p as usize + 1).min(src_res - 1), p.fract())
+    };
+    for y in 0..half {
+        let (y0, y1, wy) = at(y);
+        for x in 0..half {
+            let (x0, x1, wx) = at(x);
+            let to = ((q / 2 * half + y) * res + q % 2 * half + x) * 4;
+            for c in 0..4 {
+                let p = |x: usize, y: usize| f32::from(src[(y * src_res + x) * 4 + c]);
+                let top = p(x0, y0) * (1.0 - wx) + p(x1, y0) * wx;
+                let bottom = p(x0, y1) * (1.0 - wx) + p(x1, y1) * wx;
+                dst[to + c] = (top * (1.0 - wy) + bottom * wy).round() as u8;
+            }
+        }
+    }
+}
+
+/// One layer holding up to four materials' textures.
+pub struct QuarterPack {
+    /// The key its layer is registered under.
+    pub name: String,
+    /// (quarter, the name a material in it had before)
+    pub rows: Vec<(usize, String)>,
+}
+
 /// Reusable loader, content-addressed 512x512 albedo/normal/ORM texture cooker, and
 /// `Scene` instancer for SHA-256-verified `F_UV0_MAPS` hero GLBs.
 pub struct Uv0HeroLibrary {
@@ -1584,7 +1630,9 @@ impl Uv0HeroLibrary {
         table: &mut MaterialTable,
     ) -> u32 {
         let has_any_map = mat.albedo.is_some() || mat.normal.is_some() || mat.orm.is_some();
-        let s = mat.emissive_strength;
+        let nits = semantic_material_tag(&mat.name) == Some("nits");
+        let lit = if nits { F_TRUE_NITS } else { 0 };
+        let s = if nits { mat.emissive_strength / eo_look::phys::lux_per_unit() as f32 } else { mat.emissive_strength };
         let emissive = [mat.emissive[0] * s, mat.emissive[1] * s, mat.emissive[2] * s, 0.0];
         let glass_like = is_glass_material_name(&mat.name, mat.alpha_mode);
         let metallic = if mat.orm.is_none() && is_bare_metallic_tag(&mat.name) && mat.metallic < 0.5 {
@@ -1595,7 +1643,7 @@ impl Uv0HeroLibrary {
 
         if !has_any_map {
             let blend = mat.alpha_mode == AlphaMode::Blend;
-            let mut flags = if blend { F_BLEND } else { 0 };
+            let mut flags = lit | if blend { F_BLEND } else { 0 };
             if glass_like {
                 flags |= F_GLASS;
             }
@@ -1681,7 +1729,7 @@ impl Uv0HeroLibrary {
                 1.0,
             ],
             layer: rel_layer as i32,
-            flags: uv0_sign_flags(flags, &mat.name),
+            flags: lit | uv0_sign_flags(flags, &mat.name),
             rough_flatten: 0.0,
             thin_absorption: if glass_like && mat.alpha_mode == AlphaMode::Blend { 0.06 } else { 0.0 },
         };
@@ -1714,6 +1762,133 @@ impl Uv0HeroLibrary {
             if let Some(gpu) = materials.gpu.get_mut(id as usize) {
                 gpu.layer = (first_layer + rel) as i32;
             }
+        }
+    }
+
+    /// Assets split out of one model (`to`) draw with `from`'s materials of the same
+    /// name, so their textures are held once. A textured one keeps its own over an untextured.
+    pub fn share_materials(&mut self, from: &str, to: &str) {
+        let Some(source) = self.assets.get(from) else { return };
+        let textured = |m: &eo_assets::park_models::ParkAssetMaterial| m.albedo.is_some() || m.normal.is_some() || m.orm.is_some();
+        let named: Vec<(String, u32, bool)> =
+            source.mesh.materials.iter().zip(&source.materials).map(|(m, id)| (m.name.clone(), *id, textured(m))).collect();
+        let Some(asset) = self.assets.get_mut(to) else { return };
+        for (mat, id) in asset.mesh.materials.iter().zip(&mut asset.materials) {
+            if let Some((_, shared, pictures)) = named.iter().find(|n| n.0 == mat.name)
+                && (*pictures || !textured(mat))
+            {
+                *id = *shared;
+            }
+        }
+    }
+
+    /// Puts the texture sets of up to 2048 a side four to a layer, a quarter each, and moves
+    /// their UVs there. A set stays whole when it is larger, is cut or blended, carries height,
+    /// or its UVs leave 0..1. Before `take_texture_maps` and `drop_images`.
+    pub fn pack_quarters(&mut self, materials: &mut MaterialTable) -> Vec<QuarterPack> {
+        use std::collections::BTreeSet;
+        self.uv0_materials.sort_unstable();
+        self.uv0_materials.dedup();
+        let (mut used, mut whole) = (BTreeSet::new(), BTreeSet::new());
+        for (key, asset) in &self.assets {
+            for (i, mat) in asset.mesh.materials.iter().enumerate() {
+                let id = asset.materials[i];
+                let Some(&(_, layer)) = self.uv0_materials.iter().find(|m| m.0 == id) else { continue };
+                used.insert(layer);
+                let side = [&mat.albedo, &mat.normal, &mat.orm].into_iter().flatten().map(|m| m.width.max(m.height)).max().unwrap_or(0);
+                let tiles = asset.mesh.parts.iter().filter(|p| p.material as usize == i).any(|p| {
+                    let range = p.first_index as usize..(p.first_index + p.index_count) as usize;
+                    asset.mesh.indices[range].iter().any(|&v| asset.mesh.uvs[v as usize].iter().any(|c| !(-0.001..=1.001).contains(c)))
+                });
+                if tiles {
+                    eprintln!("uv0 hero ({}): '{key}' {} has UVs outside 0..1; its texture keeps a whole layer", self.prefix, mat.name);
+                }
+                if tiles || side > 2048 || mat.alpha_mode != AlphaMode::Opaque || eo_assets::material_tags::height_depth_m(&materials.names[id as usize]) > 0.0 {
+                    whole.insert(layer);
+                }
+            }
+        }
+        let share: Vec<usize> = used.difference(&whole).copied().collect();
+        let groups: Vec<&[usize]> = share.chunks(4).filter(|g| g.len() > 1).collect();
+        let old = std::mem::take(&mut self.texture_maps);
+        // each old layer's new one, and its quarter when packed
+        let mut to = vec![(0, None); old.len()];
+        for (layer, maps) in old.iter().enumerate() {
+            if !groups.iter().any(|g| g.contains(&layer)) {
+                to[layer] = (self.texture_maps.len(), None);
+                self.texture_maps.push(maps.clone());
+            }
+        }
+        let res = eo_assets::kit::HIGH_RES;
+        for group in &groups {
+            let mut maps = eo_assets::kit::BakedMaps {
+                res,
+                metres_per_tile: 1.0,
+                albedo: flat_rgba_u8([255, 255, 255, 255], res),
+                normal: flat_rgba_u8([128, 128, 255, 255], res),
+                orm: flat_rgba_u8([255, 128, 0, 255], res),
+            };
+            for (q, &layer) in group.iter().enumerate() {
+                quarter_image(&mut maps.albedo, res, q, &old[layer].albedo, res);
+                quarter_image(&mut maps.normal, res, q, &old[layer].normal, res);
+                quarter_image(&mut maps.orm, res, q, &old[layer].orm, res);
+                to[layer] = (self.texture_maps.len(), Some(q));
+            }
+            self.texture_maps.push(maps);
+        }
+        let mut packs: Vec<QuarterPack> = (0..groups.len()).map(|n| QuarterPack { name: format!("{}pack{n}", self.prefix), rows: vec![] }).collect();
+        let first_packed = self.texture_maps.len() - groups.len();
+        let mut quarter_of = HashMap::new();
+        for (id, layer) in &mut self.uv0_materials {
+            let (new, quarter) = to[*layer];
+            *layer = new;
+            materials.gpu[*id as usize].layer = new as i32;
+            if let Some(q) = quarter {
+                let pack = &mut packs[new - first_packed];
+                let name = &mut materials.names[*id as usize];
+                pack.rows.push((q, name.clone()));
+                *name = format!("{}|pack|{name}", pack.name);
+                quarter_of.insert(*id, q);
+            }
+        }
+        for asset in self.assets.values_mut() {
+            let mut moved = vec![false; asset.mesh.uvs.len()];
+            for part in &asset.mesh.parts {
+                let Some(&q) = quarter_of.get(&asset.materials[part.material as usize]) else { continue };
+                let range = part.first_index as usize..(part.first_index + part.index_count) as usize;
+                for &v in &asset.mesh.indices[range] {
+                    if !std::mem::replace(&mut moved[v as usize], true) {
+                        asset.mesh.uvs[v as usize] = quarter_uv(q, asset.mesh.uvs[v as usize]);
+                    }
+                }
+            }
+        }
+        self.layer_cache.clear();
+        packs
+    }
+
+    /// Frees the pixels of one asset's source images and keeps their sizes, which
+    /// `pack_quarters` reads.
+    pub fn drop_pixels(&mut self, key: &str) {
+        for mat in self.assets.get_mut(key).into_iter().flat_map(|a| &mut a.mesh.materials) {
+            for image in [&mut mat.albedo, &mut mat.normal, &mut mat.orm].into_iter().flatten() {
+                image.rgba = vec![];
+            }
+        }
+    }
+
+    /// The materials that draw a texture set, by the set's layer in this library.
+    pub fn layers(&self) -> Vec<(usize, u32)> {
+        let mut rows: Vec<(usize, u32)> = self.uv0_materials.iter().map(|&(id, layer)| (layer, id)).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    }
+
+    /// Frees the decoded source images, once nothing compares or cooks them again.
+    pub fn drop_images(&mut self) {
+        for mat in self.assets.values_mut().flat_map(|a| &mut a.mesh.materials) {
+            (mat.albedo, mat.normal, mat.orm) = (None, None, None);
         }
     }
 
@@ -1978,9 +2153,18 @@ mod kit_repeat_tests {
         lib.insert_mesh("bench_a", make_mesh(AlphaMode::Opaque, "steel"), false, &mut table);
         lib.insert_mesh("bench_b", make_mesh(AlphaMode::Opaque, "steel"), false, &mut table);
         lib.insert_mesh("globe", make_mesh(AlphaMode::Blend, "frosted_glass"), false, &mut table);
+        // a lamp's face is given in cd/m2 and drawn at that luminance; any other glow stays as authored
+        for (name, flag, strength) in [("lamp:nits", F_TRUE_NITS, 1.0 / eo_look::phys::lux_per_unit() as f32), ("lamp", 0, 1.0)] {
+            let mut lamp = make_mesh(AlphaMode::Opaque, name);
+            (lamp.materials[0].emissive, lamp.materials[0].emissive_strength) = ([1.0, 0.5, 0.25], 14150.0);
+            lib.insert_mesh(name, lamp, false, &mut table);
+            let got = table.gpu[lib.get(name).unwrap().materials[0] as usize];
+            assert_eq!(got.flags & F_TRUE_NITS, flag, "{name}");
+            assert!((got.emissive[0] - 14150.0 * strength).abs() < 1e-3 * 14150.0 * strength, "{name}: {:?}", got.emissive);
+        }
         assert!(table.has_uv0_maps());
         assert!(!table.has_alpha_mask());
-        assert_eq!(lib.len(), 3);
+        assert_eq!(lib.len(), 5);
         assert_eq!(lib.texture_layer_count(), 1, "identical 512px PBR maps deduplicate to 1 layer");
 
         lib.bind_texture_layers(&mut table, 25);

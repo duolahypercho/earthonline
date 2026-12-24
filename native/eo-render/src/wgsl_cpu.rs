@@ -1,7 +1,7 @@
 //! (tests) Runs one function of an assembled shader on the CPU, from naga's own reading of it,
 //! so a test checks the numbers the shader's text gives with no graphics card. Scalars, vectors,
-//! structs, arrays, `if`, calls, private and buffer variables; no loops, matrices, textures or
-//! derivatives: a function that needs one of those is given a value instead (`Shader::stub`).
+//! structs, arrays, `if`, `switch`, loops, calls, private and buffer variables; no matrices,
+//! textures or derivatives: a function that needs one of those is given a value instead (`Shader::stub`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -64,6 +64,14 @@ struct Frame<'a> {
     args: Vec<V>,
     done: Vec<Option<V>>,
     locals: HashMap<Handle<naga::LocalVariable>, usize>,
+    /// A `break` or `continue` on its way to its loop or switch.
+    jump: Option<Jump>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Jump {
+    Break,
+    Continue,
 }
 
 /// `f` over the lanes of its operands, a scalar given to every lane.
@@ -142,7 +150,7 @@ impl Shader {
         if let Some(v) = self.stubs.get(f.name.as_deref().unwrap_or("")) {
             return Some(v.clone());
         }
-        let mut frame = Frame { f, args, done: vec![None; f.expressions.len()], locals: HashMap::new() };
+        let mut frame = Frame { f, args, done: vec![None; f.expressions.len()], locals: HashMap::new(), jump: None };
         for (l, var) in f.local_variables.iter() {
             let v = var.init.map_or_else(|| self.zero(var.ty), |e| self.value(&mut frame, e));
             let V::Ptr(slot, _) = self.alloc(v) else { unreachable!() };
@@ -154,7 +162,53 @@ impl Shader {
     /// Some once the function has returned.
     fn block(&self, fr: &mut Frame, b: &naga::Block) -> Option<Option<V>> {
         for s in b.iter() {
+            if fr.jump.is_some() {
+                break;
+            }
             match s {
+                Statement::Break => fr.jump = Some(Jump::Break),
+                Statement::Continue => fr.jump = Some(Jump::Continue),
+                Statement::Switch { selector, cases } => {
+                    let k = self.value(fr, *selector);
+                    let hit = |v: &naga::SwitchValue| match (v, &k) {
+                        (naga::SwitchValue::I32(a), V::I(b)) => a == b,
+                        (naga::SwitchValue::U32(a), V::U(b)) => a == b,
+                        _ => false,
+                    };
+                    let from = cases.iter().position(|c| hit(&c.value)).or_else(|| cases.iter().position(|c| c.value == naga::SwitchValue::Default));
+                    for case in cases.iter().skip(from.unwrap_or(cases.len())) {
+                        if let Some(out) = self.block(fr, &case.body) {
+                            return Some(out);
+                        }
+                        if !case.fall_through {
+                            break;
+                        }
+                    }
+                    if fr.jump == Some(Jump::Break) {
+                        fr.jump = None;
+                    }
+                }
+                Statement::Loop { body, continuing, break_if } => {
+                    let mut turns = 0;
+                    loop {
+                        turns += 1;
+                        assert!(turns <= 10_000, "a loop that does not end");
+                        if let Some(out) = self.block(fr, body) {
+                            return Some(out);
+                        }
+                        if fr.jump.take() == Some(Jump::Break) {
+                            break;
+                        }
+                        if let Some(out) = self.block(fr, continuing) {
+                            return Some(out);
+                        }
+                        if let Some(c) = break_if {
+                            if self.value(fr, *c).b() {
+                                break;
+                            }
+                        }
+                    }
+                }
                 Statement::Emit(range) => {
                     for e in range.clone() {
                         fr.done[e.index()] = None;
@@ -205,6 +259,10 @@ impl Shader {
             Ex::Load { pointer } => {
                 let p = self.value(fr, *pointer);
                 self.load(&p)
+            }
+            Ex::ArrayLength(p) => {
+                let p = self.value(fr, *p);
+                V::U(self.load(&p).list().len() as u32)
             }
             x => self.pure(x, &mut |e| self.value(fr, e)),
         };
@@ -384,7 +442,24 @@ impl Shader {
         let dot = |a: &V, b: &V| a.floats().iter().zip(b.floats()).map(|(a, b)| a * b).sum::<f32>();
         match fun {
             Math::Dot => return V::F(dot(&of[0], &of[1])),
-            Math::Length => return V::F(dot(&of[0], &of[0]).sqrt()),
+            Math::Length => {
+                return V::F(match &of[0] {
+                    V::F(x) => x.abs(),
+                    v => dot(v, v).sqrt(),
+                });
+            }
+            Math::Distance => {
+                let d: Vec<f32> = of[0].floats().iter().zip(of[1].floats()).map(|(a, b)| a - b).collect();
+                return V::F(d.iter().map(|d| d * d).sum::<f32>().sqrt());
+            }
+            Math::Cross => {
+                let (a, b) = (of[0].floats(), of[1].floats());
+                return V::vec(&[a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]);
+            }
+            Math::Unpack4x8snorm => return V::vec(&[0, 8, 16, 24].map(|k| (((of[0].u() >> k) as u8 as i8) as f32 / 127.0).max(-1.0))),
+            Math::Unpack2x16snorm => return V::vec(&[0, 16].map(|k| (((of[0].u() >> k) as u16 as i16) as f32 / 32767.0).max(-1.0))),
+            Math::Unpack4x8unorm => return V::vec(&[0, 8, 16, 24].map(|k| f32::from((of[0].u() >> k) as u8) / 255.0)),
+            Math::Unpack2x16unorm => return V::vec(&[0, 16].map(|k| f32::from((of[0].u() >> k) as u16) / 65535.0)),
             Math::Normalize => {
                 let l = dot(&of[0], &of[0]).sqrt();
                 return V::vec(&of[0].floats().iter().map(|x| x / l).collect::<Vec<_>>());
@@ -408,6 +483,8 @@ impl Shader {
                 Math::Log => x[0].ln(),
                 Math::Pow => x[0].powf(x[1]),
                 Math::Sqrt => x[0].sqrt(),
+                Math::Sin => x[0].sin(),
+                Math::Cos => x[0].cos(),
                 Math::Sign => if x[0] == 0.0 { 0.0 } else { x[0].signum() },
                 Math::Step => if x[1] >= x[0] { 1.0 } else { 0.0 },
                 Math::Mix => x[0] * (1.0 - x[2]) + x[1] * x[2],

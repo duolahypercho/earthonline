@@ -1083,3 +1083,234 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     edit(&mut s, &clear).unwrap();
     assert_eq!((read("building/b1"), eo_assets::material_live::scoped_revision()), (own, 0));
 }
+
+fn plant_scene() -> Scene {
+    use eo_render::veg_family::catalog::PlantModel;
+    let mut s = scene();
+    let model = |asset: &str, model: u32, height_m: f32, soil_m: Option<f32>| PlantModel {
+        asset: asset.into(),
+        label: asset.into(),
+        model,
+        unit: [1.0; 3],
+        height_m,
+        crown_m: [1.0, 1.0],
+        far_picture: false,
+        draw_distance_m: 300.,
+        soil_m,
+        soil_shape: soil_m.map(|_| eo_render::veg_family::catalog::SoilShape::Round(0.19)),
+        tint: [1.0; 3],
+        species: None,
+    };
+    s.catalog.load_plants(&[
+        model("plant/street-oak", eo_render::props_lib2::TREE_BASE, 8., None),
+        model("planter/glazed-pot", eo_render::props_lib2::YARD_ITEM_BASE + eo_render::props_lib2::yard_items::POT_GLAZED, 0.55, Some(0.5)),
+    ]);
+    s
+}
+
+#[test]
+fn the_asset_page_lists_plants_with_their_sizes() {
+    let s = plant_scene();
+    let page = s.catalog.page("plant/", 0);
+    assert_eq!(page["assets"], json!(["plant/street-oak"]));
+    assert_eq!(page["total"], 1);
+    let d = &page["details"]["plant/street-oak"];
+    assert_eq!((&d["height_m"], &d["crown_m"], &d["far_picture"]), (&json!(8.0), &json!([1.0, 1.0]), &json!(false)));
+    let pot = &s.catalog.page("planter/", 0)["details"]["planter/glazed-pot"];
+    assert_eq!((&pot["soil_m"], &pot["soil_radius_m"]), (&json!(0.5), &json!(0.19)));
+    assert!(s.catalog.page("vehicle/", 0).get("details").is_none());
+}
+
+#[test]
+fn a_placed_plant_takes_its_height_and_stands_in_its_pot() {
+    let mut s = plant_scene();
+    let pot = json!({"asset":"planter/glazed-pot","position":[10,2,-4],"yaw":90,"scale":2});
+    let oak = json!({"asset":"plant/street-oak","on":"pot","position":[0.25,0,0],"height_m":2});
+    // (both in one change, the plant first by name)
+    let patch = Patch::from([("object.pot".to_owned(), pot.clone()), ("object.oak".to_owned(), oak)]);
+    s.apply("a", &s.revision(), &patch).unwrap();
+    let placed = s.placements(|_| false);
+    assert_eq!(placed.len(), 2);
+    let plant = placed.iter().find(|p| p.model == eo_render::props_lib2::TREE_BASE).unwrap();
+    assert_eq!(plant.scale, 0.25);
+    assert!(!plant.sheltered);
+    // the soil is 0.5 m at scale 1; the offset turns with the pot
+    for (got, want) in plant.pos.into_iter().zip([10.0_f32, 3.0, -4.25]) {
+        assert!((got - want).abs() < 1e-5, "{:?}", plant.pos);
+    }
+    assert!(s.placements(|_| true).iter().all(|p| p.sheltered));
+    // a plant's own `wind` wins over the roof
+    let windy = json!({"asset":"plant/street-oak","position":[0,0,0],"wind":true});
+    s.apply("a", &s.revision(), &set("object.windy", windy)).unwrap();
+    assert!(s.placements(|_| true).iter().any(|p| !p.sheltered));
+    // the pot cannot leave its plant behind, and hiding it hides the plant
+    assert!(s.apply("a", &s.revision(), &set("object.pot", Value::Null)).is_err());
+    let mut hidden = pot;
+    hidden["hidden"] = json!(true);
+    s.apply("a", &s.revision(), &set("object.pot", hidden)).unwrap();
+    assert_eq!(s.placements(|_| false).len(), 1);
+}
+
+/// The panel's steps keep a plant with a set height, or in a pot, one the editor takes.
+#[test]
+fn the_panels_steps_suit_a_sized_and_a_potted_plant() {
+    let mut s = plant_scene();
+    s.apply("a", &s.revision(), &set("object.pot", json!({"asset":"planter/glazed-pot","position":[0,0,0]}))).unwrap();
+    let mut o: editor::Object = serde_json::from_value(json!({"asset":"plant/street-oak","on":"pot","position":[0,0,0],"height_m":2})).unwrap();
+    o.grow(0.1, &s.catalog);
+    assert!((o.height_m.unwrap() - 2.8).abs() < 1e-5 && o.scale == 1.);
+    for _ in 0..200 {
+        o.grow(-0.1, &s.catalog);
+        for axis in 0..3 {
+            o.nudge(axis, 0.25, &s);
+        }
+        s.apply("a", &s.revision(), &set("object.oak", json!(o))).unwrap();
+    }
+    assert!((o.height_m.unwrap() - 0.8).abs() < 1e-5 && o.position[0].hypot(o.position[2]) > 0.18, "{o:?}");
+    let mut free: editor::Object = serde_json::from_value(json!({"asset":"plant/street-oak","position":[0,0,0]})).unwrap();
+    free.nudge(1, 0.1, &s);
+    free.grow(0.1, &s.catalog);
+    assert_eq!((free.position, free.scale, free.height_m), ([0., 0.1, 0.], 1.1, None));
+}
+
+/// A new plant's roof is asked at once; the known ones are asked again a few a turn.
+#[test]
+fn the_roof_over_a_plant_is_asked_again_a_few_at_a_time() {
+    let asked = std::cell::Cell::new(0);
+    let roof = std::cell::Cell::new(false);
+    let mut roofs = editor::Roofs::default();
+    let mut turn = |n: usize| {
+        asked.set(0);
+        roofs.turn();
+        let over = (0..n).filter(|i| roofs.over([*i as f32, 0., 0.], |_| { asked.set(asked.get() + 1); roof.get() })).count();
+        (asked.get(), over)
+    };
+    assert_eq!(turn(200), (200, 0));
+    roof.set(true);
+    // (each turn's 64 are asked before the first answer is given)
+    assert_eq!(turn(200), (64, 64));
+    assert_eq!(turn(200), (64, 128));
+    assert_eq!(turn(200), (64, 192));
+    assert_eq!(turn(200), (64, 200));
+    assert_eq!(turn(1), (64, 1));
+    assert_eq!(turn(1), (1, 1), "the ones taken away are forgotten");
+}
+
+#[test]
+fn placed_plants_undo_redo_delete_and_restore() {
+    let mut s = plant_scene();
+    let oak = json!({"asset":"plant/street-oak","position":[1,0,2],"height_m":4});
+    s.apply("a", &s.revision(), &set("object.oak", oak.clone())).unwrap();
+    // what a checkpoint saves is the field itself; it applies to a fresh scene
+    let saved = s.values["object.oak"].clone();
+    assert_eq!(saved, oak);
+    let mut fresh = plant_scene();
+    fresh.apply("b", &fresh.revision(), &set("object.oak", saved)).unwrap();
+    assert_eq!(fresh.placements(|_| false), s.placements(|_| false));
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert!(s.objects.is_empty() && s.placements(|_| false).is_empty());
+    s.revert("a", &s.revision(), true, None).unwrap();
+    assert_eq!(s.placements(|_| false)[0].scale, 0.5);
+    s.apply("a", &s.revision(), &set("object.oak", Value::Null)).unwrap();
+    assert!(s.placements(|_| false).is_empty());
+}
+
+#[test]
+fn bad_plant_names_and_values_are_refused_with_a_reason() {
+    let mut s = plant_scene();
+    let car = json!({"asset":"vehicle/test","position":[0,0,0]});
+    s.apply("a", &s.revision(), &set("object.car", car)).unwrap();
+    let rev = s.revision();
+    for (value, reason) in [
+        (json!({"asset":"plant/nothing","position":[0,0,0]}), "unknown plant asset"),
+        (json!({"asset":"plant/street-oak"}), "needs a position"),
+        (json!({"asset":"plant/street-oak","position":[0,0,0],"height_m":0.5}), "0.800 to 80.000 metres"),
+        (json!({"asset":"plant/street-oak","position":[0,0,0],"height_m":4,"scale":2}), "not both"),
+        (json!({"asset":"plant/street-oak","position":[0,0,0],"scale":11}), "scale must be"),
+        (json!({"asset":"plant/street-oak","position":[0,0,0],"color":"000000"}), "no color"),
+        (json!({"asset":"plant/street-oak","position":[0,0,0],"finish":"satin"}), "finish"),
+        (json!({"asset":"plant/street-oak","on":"car"}), "not a planter"),
+        (json!({"asset":"plant/street-oak","on":"gone"}), "not in the scene"),
+        (json!({"asset":"planter/glazed-pot","on":"car"}), "only a plant/"),
+        (json!({"asset":"vehicle/test","position":[0,0,0],"wind":false}), "belong to plant/"),
+    ] {
+        let error = s.apply("a", &rev, &set("object.bad", value.clone())).unwrap_err().to_string();
+        assert!(error.contains(reason), "{value}: {error}");
+    }
+    let pot = json!({"asset":"planter/glazed-pot","position":[0,0,0]});
+    s.apply("a", &rev, &set("object.pot", pot)).unwrap();
+    // ([0.15, 0, 0.15] is inside the box around the round soil, not on it)
+    for position in [json!([0.6, 0, 0]), json!([0.15, 0, 0.15]), json!([0, 1, 0])] {
+        let v = json!({"asset":"plant/street-oak","on":"pot","position":position});
+        assert!(s.apply("a", &s.revision(), &set("object.bad", v)).is_err());
+    }
+    // before the props load, a plant is refused and says so
+    let mut early = scene();
+    let oak = json!({"asset":"plant/street-oak","position":[0,0,0]});
+    let error = early.apply("a", &early.revision(), &set("object.a", oak)).unwrap_err().to_string();
+    assert!(error.contains("not loaded"), "{error}");
+}
+
+#[test]
+fn a_plant_setting_at_one_tree_changes_only_that_tree_and_clearing_restores_the_bytes() {
+    use eo_assets::material_live::LiveRecords;
+    let mut s = plant_scene();
+    for (id, x) in [("a", 0), ("b", 5)] {
+        let oak = json!({"asset":"plant/street-oak","position":[x,0,0],"height_m":4});
+        s.apply("a", &s.revision(), &set(&format!("object.{id}"), oak)).unwrap();
+    }
+    let settings = |at: Value| {
+        let mut r = LiveRecords::default();
+        r.add_settings().unwrap();
+        r.set_layer(eo_data::scoped::Layer { at: serde_json::from_value(at).unwrap(), ..Default::default() }).unwrap();
+        r
+    };
+    let bytes = |r: Option<&LiveRecords>| {
+        s.placements_under(r, |_| false).iter().map(|p| bytemuck::bytes_of(&p.instance()).to_vec()).collect::<Vec<_>>()
+    };
+    let own = bytes(None);
+    assert_eq!(bytes(Some(&settings(json!({})))), own);
+    let one = settings(json!({"object/a": {"plant/placed.height_scale": 1.5, "plant/placed.moves": false}}));
+    let got = bytes(Some(&one));
+    assert_ne!(got[0], own[0]);
+    assert_eq!(got[1], own[1]);
+    let tree = &s.placements_under(Some(&one), |_| false)[0];
+    assert_eq!((tree.scale, tree.sheltered), (0.75, true));
+    // the species' own setting reaches both, and one tree's wins over it
+    let both = settings(json!({"asset/plant/street-oak": {"plant/placed.height_scale": 2.0}, "object/b": {"plant/placed.height_scale": 1.0}}));
+    let got = s.placements_under(Some(&both), |_| false);
+    assert_eq!((got[0].scale, got[1].scale), (1.0, 0.5));
+}
+
+#[test]
+fn a_planted_area_is_added_changed_and_removed_with_undo() {
+    let mut s = plant_scene();
+    let yard = json!({"outline":[[0,0],[4,0],[4,4]],"plants":[["poa",1]],"cover":0.3});
+    // a run that draws none says so
+    let refused = s.apply("a", &s.revision(), &set("planting.yard", yard.clone())).unwrap_err();
+    assert!(refused.to_string().contains("--planted-areas"), "{refused}");
+    s.catalog.planted_areas = true;
+    for bad in [json!({"outline":[[0,0],[4,0]],"plants":[["poa",1]],"cover":0.3}), json!({"id":"other","outline":[[0,0],[4,0],[4,4]],"bare":true}), json!(3)] {
+        assert!(s.apply("a", &s.revision(), &set("planting.yard", bad)).is_err());
+    }
+    assert!(s.apply("a", &s.revision(), &set("planting.yard", Value::Null)).is_err(), "nothing to remove");
+    assert!(!s.plantings_dirty && s.plantings().is_empty());
+    s.apply("a", &s.revision(), &set("planting.yard", yard.clone())).unwrap();
+    assert!(std::mem::take(&mut s.plantings_dirty));
+    assert_eq!((s.plantings()[0].id.as_str(), s.plantings()[0].cover), ("yard", 0.3));
+    let mut thicker = yard.clone();
+    thicker["cover"] = json!(0.6);
+    s.apply("a", &s.revision(), &set("planting.yard", thicker)).unwrap();
+    assert_eq!(s.plantings()[0].cover, 0.6);
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values["planting.yard"], yard);
+    s.apply("a", &s.revision(), &set("planting.yard", Value::Null)).unwrap();
+    assert!(s.plantings().is_empty() && !s.values.contains_key("planting.yard"));
+    let removed: u64 = s.revision().rsplit_once('-').unwrap().1.parse().unwrap();
+    s.plantings_dirty = false;
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert!(s.plantings_dirty && s.plantings().len() == 1);
+    // (by its number: else the redo takes the oldest change undone, the thicker cover)
+    s.revert("a", &s.revision(), true, Some(removed)).unwrap();
+    assert!(s.plantings().is_empty());
+}

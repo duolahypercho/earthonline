@@ -46,7 +46,7 @@ pub(super) fn vertex_library<T: Clone, E>(
     source: &str,
     compile: impl Fn() -> Result<T, E>,
 ) -> Result<T, E> {
-    if QUEUED.with(|q| q.get()).is_none() {
+    if QUEUED.with(|q| q.get()).is_none() || fresh() {
         return compile();
     }
     // Pick a key before compiling. A different variant can immediately
@@ -387,6 +387,17 @@ fn pool() -> &'static Mutex<mpsc::Sender<Arc<dyn Build>>> {
 
 #[path = "pipeline_retry.rs"]
 mod pipeline_retry;
+pub use pipeline_retry::built_for_size;
+
+/// See `pipeline_retry`.
+pub(super) fn for_size() -> bool {
+    pipeline_retry::for_size()
+}
+
+/// See `pipeline_retry`.
+pub(super) fn fresh() -> bool {
+    pipeline_retry::fresh()
+}
 
 /// Run upstream's build of a pipeline and tell the observer how long it took.
 pub(super) fn timed<T>(
@@ -400,6 +411,7 @@ pub(super) fn timed<T>(
     // Recompute the cache key for each attempt. Report one build, including
     // time spent on the failed attempt, with the final result and reuse flag.
     let result = pipeline_retry::compile(
+        label.unwrap_or_default(),
         || {
             super::pipeline_reuse::begin();
             let result = build();

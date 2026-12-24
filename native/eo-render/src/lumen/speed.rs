@@ -119,6 +119,11 @@ impl Experiment {
         it
     }
 
+    /// (`--radiance-motion-moving-only`) the motion guard over moving instances.
+    pub(crate) fn motion_guard() -> Self {
+        Self::new(super::motion_guard::SWITCHES, super::motion_guard::TOGGLE)
+    }
+
     pub(crate) fn reflect_waves() -> Self {
         Self::new(["--reflect-waves", "--no-reflect-waves"], REFLECT_WAVES_TOGGLE)
     }

@@ -16,7 +16,8 @@ struct Params {
     materials: u32,
     // records in `material_class`
     records: u32,
-    pad0: u32,
+    // (`--city-surface-shaders`) 1: a street's and the ground's triangles go by surface too
+    surfaces: u32,
     pad1: u32,
     // the object kind words with shaders of their own; 0 of them unused
     kinds: array<vec4<u32>, 8>,
@@ -31,6 +32,8 @@ const BINS: u32 = 64u;
 const BIN_SHIFT: u32 = 24u;
 const OBJECT: u32 = 0xffffffu;
 const NO_MARKS: u32 = 0xffffffffu;
+// slots of the pixels counted for kinds without a class
+const LOOSE: u32 = 16u;
 
 struct State {
     // counts up over the frames; the rest starts a frame at 0
@@ -44,6 +47,10 @@ struct State {
     count: array<atomic<u32>, 64>,
     next: array<atomic<u32>, 64>,
     first: array<u32, 64>,
+    // of the pixels counted in `seen` whose kind has no class: the kind (+ 1) that
+    // falls in each slot, and the pixels of the slot
+    loose_kind: array<atomic<u32>, 16>,
+    loose: array<atomic<u32>, 16>,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -91,6 +98,21 @@ fn kind_class(kind: u32) -> u32 {
     return 0u;
 }
 
+// (`--city-surface-shaders`; city_bins/surfaces.rs) A kind word's top byte for a surface:
+// 1 + a street's class, or one of these for the ground.
+const SURFACES: u32 = 32u;
+const PLAIN: u32 = 64u;
+const FULL: u32 = 65u;
+
+// `kind` with the surface its triangle's corners name in their colour's `alpha` and their
+// normal's `spare` byte, where the three agree.
+fn surface_of(kind: u32, alpha: vec3<u32>, spare: vec3<u32>) -> u32 {
+    if (any(alpha != alpha.xxx)) { return kind; }
+    if (kind == 6u && alpha.x < SURFACES) { return kind | ((alpha.x + 1u) << 24u); }
+    if (kind == 1u && alpha.x == 255u) { return kind | (select(FULL, PLAIN, all(spare == vec3<u32>(0u))) << 24u); }
+    return kind;
+}
+
 // The place in `table` of the shader for a triangle: its list, the object's kind
 // and its material without the colour.
 fn key_of(object: u32, triangle: u32) -> u32 {
@@ -106,9 +128,31 @@ fn key_of(object: u32, triangle: u32) -> u32 {
     }
     let list = p.classes[region >> 2u][region & 3u];
     let class_ = material_class[min(material, p.records - 1u)];
-    let known = kind_class(kind);
-    if (known == 0u) { atomicStore(&state.unknown, kind + 1u); }
+    var named = kind;
+    if (p.surfaces != 0u && (kind == 6u || kind == 1u)) {
+        let first = draws[slot * 5u + 2u] + triangle * 3u;
+        let base = draws[slot * 5u + 3u];
+        // (a vertex's fourth word is its normal, the fifth its colour)
+        let at = (vec3<u32>(indices[first], indices[first + 1u], indices[first + 2u]) + base) * 5u;
+        named = surface_of(kind,
+            vec3<u32>(vertices[at.x + 4u], vertices[at.y + 4u], vertices[at.z + 4u]) >> vec3<u32>(24u),
+            vec3<u32>(vertices[at.x + 3u], vertices[at.y + 3u], vertices[at.z + 3u]) >> vec3<u32>(24u));
+    }
+    var known = kind_class(named);
+    if (known == 0u) {
+        atomicStore(&state.unknown, named + 1u);
+        // (a surface that has no class yet: its object's)
+        known = kind_class(kind);
+    }
     return (list * KINDS + known) * p.materials + class_;
+}
+
+// A pixel of a kind that has no class, by the object's own kind word.
+fn count_loose(object: u32) {
+    let kind = objects[object * 16u + 9u];
+    let slot = (kind * 2654435761u) >> 28u;
+    atomicStore(&state.loose_kind[slot % LOOSE], kind + 1u);
+    atomicAdd(&state.loose[slot % LOOSE], 1u);
 }
 
 var<workgroup> found: array<vec2<u32>, 64>;
@@ -138,7 +182,11 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
             let sample = k == (state.frame & 63u);
             if (fresh || sample) {
                 let key = key_of(object, face.y);
-                if (sample) { atomicAdd(&seen[key], 1u); }
+                if (sample) {
+                    atomicAdd(&seen[key], 1u);
+                    // (no class: kind class 0 of its list)
+                    if ((key / p.materials) % KINDS == 0u) { count_loose(object); }
+                }
                 if (fresh) {
                     let bin = table[key];
                     found[atomicAdd(&found_count, 1u)] = vec2<u32>(object | (bin << BIN_SHIFT), face.y);

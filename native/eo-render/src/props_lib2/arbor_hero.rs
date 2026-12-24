@@ -137,6 +137,99 @@ pub(crate) fn bark_cell(repo: &std::path::Path, js: &JsProps) -> Option<([f32; 3
     Some(([(s[0] / n) as f32, (s[1] / n) as f32, (s[2] / n) as f32], layer))
 }
 
+/// (`--plane-look`) The plane's three bark colours, linear, and each one's share of the trunk:
+/// medians of patches of the SF plane in sf-refs 38662382-61480266 (cream under-bark, olive-grey,
+/// grey-brown), the shares its trunk pixels' nearest of the three. Their ratios are used; their
+/// level is brought to the drawn bark's (`plate_bark`).
+const PLATES: [([f64; 3], f64); 3] = [([0.672, 0.597, 0.423], 0.153), ([0.275, 0.254, 0.212], 0.274), ([0.162, 0.147, 0.133], 0.573)];
+/// Plates across the bark.s period: 6.7 cm cells, within the photo.s patches (equivalent diameters of
+/// 0.04-0.2 of the trunk's width, 1.7-8 cm on a 0.42 m trunk; like neighbours merge into the
+/// large ones).
+const PLATE_CELLS: i64 = 18;
+/// The luminance grain within one patch of the same photo (deviation over mean).
+const PLATE_GRAIN: f64 = 0.27;
+
+/// A hash of a lattice point, 0..1.
+fn lattice(x: i64, y: i64, salt: i64) -> f64 {
+    let mut n = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ salt.wrapping_mul(83_492_791)) as u64;
+    n ^= n >> 13;
+    n = n.wrapping_mul(0x5bd1_e995);
+    n ^= n >> 15;
+    (n & 0xffff) as f64 / 65535.0
+}
+
+/// Value noise at `(x, y)` repeating every `period` lattice steps, 0..1.
+fn periodic_noise(x: f64, y: f64, period: i64, salt: i64) -> f64 {
+    let (ix, iy) = (x.floor() as i64, y.floor() as i64);
+    let (fx, fy) = (x - x.floor(), y - y.floor());
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let h = |dx: i64, dy: i64| lattice((ix + dx).rem_euclid(period), (iy + dy).rem_euclid(period), salt);
+    let a = h(0, 0) + (h(1, 0) - h(0, 0)) * sx;
+    let b = h(0, 1) + (h(1, 1) - h(0, 1)) * sx;
+    a + (b - a) * sy
+}
+
+/// Which of `PLATES` covers `(u, v)` (shares of the bark's period, repeating): cells of a jittered
+/// grid, each one plate, their edges broken by noise into the jigsaw outlines of shed bark.
+fn plate_at(u: f64, v: f64) -> usize {
+    let n = PLATE_CELLS;
+    // the outline's break: two octaves, under half a cell
+    let warp = |salt: i64| {
+        let a = periodic_noise(u * (2 * n) as f64, v * (2 * n) as f64, 2 * n, salt) - 0.5;
+        let b = periodic_noise(u * (6 * n) as f64, v * (6 * n) as f64, 6 * n, salt + 1) - 0.5;
+        0.6 * a + 0.25 * b
+    };
+    let (x, y) = (u * n as f64 + warp(11), v * n as f64 + warp(23));
+    let (ix, iy) = (x.floor() as i64, y.floor() as i64);
+    let mut best = (f64::MAX, 0);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let (cx, cy) = (ix + dx, iy + dy);
+            let (wx, wy) = (cx.rem_euclid(n), cy.rem_euclid(n));
+            let (px, py) = (cx as f64 + lattice(wx, wy, 1), cy as f64 + lattice(wx, wy, 2));
+            let d = (x - px).powi(2) + (y - py).powi(2);
+            if d < best.0 {
+                let r = lattice(wx, wy, 3);
+                let k = if r < PLATES[0].1 { 0 } else if r < PLATES[0].1 + PLATES[1].1 { 1 } else { 2 };
+                best = (d, k);
+            }
+        }
+    }
+    best.1
+}
+
+/// The luminance of a linear colour (Rec. 709).
+fn luma(c: [f64; 3]) -> f64 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// (`--plane-look`) What brings `PLATES` to the drawn bark's level: the atlas cell's mean times
+/// the plane's mean tint, over the plates' share-weighted mean.
+fn plate_scale(atlas_mean: [f32; 3]) -> f64 {
+    let tint = eo_props::arbor::hero3::mean_bark_tint();
+    let drawn = std::array::from_fn(|k| atlas_mean[k] as f64 * tint[k]);
+    let plates = std::array::from_fn(|k| PLATES.iter().map(|p| p.0[k] * p.1).sum::<f64>());
+    luma(drawn) / luma(plates)
+}
+
+/// (`--plane-look`) The plane's plated bark as an albedo layer `full` texels square, holding one
+/// period two by two (as `bark_cell`'s), its plates' colours times `scale`.
+fn plate_bark(full: usize, scale: f64) -> Vec<u8> {
+    let half = full / 2;
+    let mut layer = vec![0u8; full * full * 4];
+    for y in 0..full {
+        for x in 0..full {
+            let (px, py) = (x % half, y % half);
+            let k = plate_at((px as f64 + 0.5) / half as f64, (py as f64 + 0.5) / half as f64);
+            // grain in 2 x 2 texel specks (about 1 cm); an even spread's deviation is 1/sqrt 3
+            let g = 1.0 + PLATE_GRAIN * 3f64.sqrt() * (2.0 * lattice((px / 2) as i64, (py / 2) as i64, 7) - 1.0);
+            let c = PLATES[k].0.map(|v| to_srgb8((v * scale * g) as f32));
+            layer[(y * full + x) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+    layer
+}
+
 /// A wood triangle's texture coordinates in the bark layer (`bark_cell`): projected on the plane
 /// its face turns to most (x: z and y; y: x and z; z: x and y, so up a trunk the cell runs up as
 /// it does along a grown tree's branch), in periods of `HERO_BARK_PERIOD_M`, moved by whole periods
@@ -253,9 +346,22 @@ pub(crate) fn cook(out: &mut Out, repo: &std::path::Path, lib: &ArborLibrary, he
     // the wood: the grown trees' bark texture (the atlas's bark cell, `bark_cell`) times the
     // plane's bark tint and mottle in the vertex colour, as the grown trees' bark (`arbor_mesh`:
     // the atlas bark on a white material, the tint in the vertex colour)
-    out.layers.push([bark.1, crate::props_lib::flat_layer([128, 128, 255, 255], crate::props_lib::AUX_RES), crate::props_lib::flat_layer([255, 255, 0, 255], crate::props_lib::AUX_RES)]);
+    // (`--plane-look`) the plated bark in the atlas cell's place, and this year's shoots on a plain
+    // layer of their own in the photo's olive-grey (no twig colour is measured)
+    let look = heroes.iter().any(|f| f.look);
+    let scale = if look { plate_scale(bark.0) } else { 1.0 };
+    let albedo = if look { plate_bark(crate::props_lib::ALBEDO_RES as usize, scale) } else { bark.1 };
+    let flat_maps = || (crate::props_lib::flat_layer([128, 128, 255, 255], crate::props_lib::AUX_RES), crate::props_lib::flat_layer([255, 255, 0, 255], crate::props_lib::AUX_RES));
+    let (n, orm) = flat_maps();
+    out.layers.push([albedo, n, orm]);
     let bark_layer = out.layers.len() as i32 - 1;
     let m_wood = push_mat(out.materials, [255; 3], 0.9, 0.0, P_TEX, bark_layer);
+    let shoot = look.then(|| {
+        let (n, orm) = flat_maps();
+        out.layers.push([crate::props_lib::flat_layer([255; 4], crate::props_lib::ALBEDO_RES), n, orm]);
+        let layer = out.layers.len() as i32 - 1;
+        (push_mat(out.materials, [255; 3], 0.9, 0.0, P_TEX, layer), PLATES[1].0.map(|v| (v * scale) as f32))
+    });
     let mut drawn = vec![];
     for f in heroes {
         let near = lib.form(Taxon::LondonPlane, f.variant, Level::Near);
@@ -276,7 +382,14 @@ pub(crate) fn cook(out: &mut Out, repo: &std::path::Path, lib: &ArborLibrary, he
         let mut ids = vec![u32::MAX; m.positions.len()];
         for i in (0..m.positions.len()).filter(|&i| m.part[i] != 0) {
             let (c, uv) = (m.colors[i], m.uvs[i]);
-            let c: [f32; 3] = std::array::from_fn(|k| (c[k] * leaf_hue[k]).min(1.0));
+            let c: [f32; 3] = if f.look {
+                // back under 1 by one factor, so a turned hue is not clipped away
+                let c: [f32; 3] = std::array::from_fn(|k| c[k] * leaf_hue[k]);
+                let over = c[0].max(c[1]).max(c[2]).max(1.0);
+                c.map(|v| v / over)
+            } else {
+                std::array::from_fn(|k| (c[k] * leaf_hue[k]).min(1.0))
+            };
             let id = out.b.vert_rgba(m.positions[i], m.normals[i], 0, [uv[0], 1.0 - uv[1]], [to_srgb8(c[0]), to_srgb8(c[1]), to_srgb8(c[2]), d.leaf_id[i]], leaf[d.map[i] as usize % 4]);
             out.b.v[id as usize].pad = wind(m.positions[i], true).to_bits();
             ids[i] = id;
@@ -292,8 +405,15 @@ pub(crate) fn cook(out: &mut Out, repo: &std::path::Path, lib: &ArborLibrary, he
             let v: [u32; 3] = std::array::from_fn(|j| {
                 let i = t[j];
                 *wood.entry((i, key.0, key.1, key.2)).or_insert_with(|| {
-                    let c = m.colors[i as usize];
-                    let id = out.b.vert_rgba(m.positions[i as usize], m.normals[i as usize], 0, uvs[j], [to_srgb8(c[0]), to_srgb8(c[1]), to_srgb8(c[2]), d.leaf_id[i as usize]], m_wood);
+                    let mut c = m.colors[i as usize];
+                    let mut mat = m_wood;
+                    if let Some((m_shoot, colour)) = shoot
+                        && d.map[i as usize] == 1
+                    {
+                        c = std::array::from_fn(|k| c[k] * colour[k]);
+                        mat = m_shoot;
+                    }
+                    let id = out.b.vert_rgba(m.positions[i as usize], m.normals[i as usize], 0, uvs[j], [to_srgb8(c[0]), to_srgb8(c[1]), to_srgb8(c[2]), d.leaf_id[i as usize]], mat);
                     out.b.v[id as usize].pad = wind(m.positions[i as usize], false).to_bits();
                     id
                 })
@@ -345,5 +465,36 @@ mod tests {
         // up a trunk (a face toward x or z) the height runs along v
         let (uv, _) = bark_uvs([[0.0, 1.0, 0.0], [0.0, 1.0, 0.1], [0.0, 1.5, 0.0]]);
         assert!((uv[2][1] - uv[0][1] - 0.5 * 0.5 / p).abs() < 1e-4 && (uv[2][0] - uv[0][0]).abs() < 1e-6);
+    }
+
+    /// (`--plane-look`) The plated bark: three flat colours in the photo's shares with hard edges,
+    /// repeating across the period, at the level of the bark it replaces.
+    #[test]
+    fn plane_bark_is_plates_in_the_photos_shares_at_the_drawn_level() {
+        const N: usize = 256;
+        let mut share = [0f64; 3];
+        let mut edges = 0usize;
+        for y in 0..N {
+            for x in 0..N {
+                let at = |x: usize, y: usize| plate_at((x as f64 + 0.5) / N as f64, (y as f64 + 0.5) / N as f64);
+                let k = at(x, y);
+                share[k] += 1.0 / (N * N) as f64;
+                edges += (k != at(x + 1, y)) as usize;
+                // the same plate a period along either way
+                assert_eq!(k, at(x + N, y + N), "{x} {y}");
+            }
+        }
+        for k in 0..3 {
+            assert!((share[k] - PLATES[k].1).abs() < 0.08, "plate {k}: {:.3} of the bark, the photo {:.3}", share[k], PLATES[k].1);
+        }
+        // patches, not speckle: a texel's neighbour is mostly the same plate
+        assert!(edges * 8 < N * N, "{edges} changes of plate");
+        let atlas = [0.2f32, 0.18, 0.15];
+        let s = plate_scale(atlas);
+        let mean: [f64; 3] = std::array::from_fn(|c| PLATES.iter().map(|p| p.0[c] * p.1 * s).sum::<f64>());
+        let tint = eo_props::arbor::hero3::mean_bark_tint();
+        assert!((luma(mean) - luma(std::array::from_fn(|c| atlas[c] as f64 * tint[c]))).abs() < 1e-9);
+        let layer = plate_bark(64, s);
+        assert_eq!(layer[..32 * 4], layer[32 * 4..64 * 4], "the period twice across");
     }
 }

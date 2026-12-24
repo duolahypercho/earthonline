@@ -23,6 +23,7 @@
 //! Interiors are otherwise empty: no partitions, no furniture.
 
 use crate::kit::kit_floor;
+use crate::shopfront_door::{street_door, swings_with};
 use eo_kit::city::KitCity;
 use eo_kit::doors::FrontDoor;
 use eo_street::StreetWorld;
@@ -93,6 +94,133 @@ pub struct CeilingFixture {
     pub kind: u8,
 }
 
+pub use crate::enterable_plans::{Miss, add_plan_exits, with_back_windows};
+
+/// A second doorway through the shell. Its basis starts on the outline: s along the wall,
+/// w out of it.
+#[derive(Clone, Debug)]
+pub struct ExitWay {
+    /// The plan part that moves its leaf.
+    pub part: String,
+    pub level: usize,
+    pub basis: eo_kit::frame::Basis,
+    pub half_w: f64,
+    /// The threshold and the head.
+    pub y0: f64,
+    pub y1: f64,
+    pub wall_m: f64,
+    pub leaf: BasisBox,
+    /// The landing and steps outside (yard lower), each solid down below the ground.
+    pub steps: Vec<BasisBox>,
+    /// The sides of a stair more than a guard's drop above the ground.
+    pub guards: Vec<BasisBox>,
+}
+
+impl ExitWay {
+    /// Whether a point of the door's vertex range is this exit's plain leaf.
+    pub fn holds_leaf(&self, p: [f64; 3]) -> bool {
+        let (dx, dz) = (p[0] - self.basis.origin[0], p[2] - self.basis.origin[1]);
+        let (s, w) = (dx * self.basis.u[0] + dz * self.basis.u[1], dx * self.basis.n[0] + dz * self.basis.n[1]);
+        let b = &self.leaf;
+        let within = |v: f64, lo: f64, hi: f64| v >= lo - 0.005 && v <= hi + 0.005;
+        within(s, b.s0, b.s1) && within(w, b.w0, b.w1) && within(p[1], b.y0, b.y1)
+    }
+}
+
+/// The outline wall p..q from `foot` to `top`, less the exits' doorways in it.
+pub fn exit_wall(barrier: &mut Vec<[[f64; 3]; 3]>, p: [f64; 2], q: [f64; 2], foot: f64, top: f64, exits: &[ExitWay]) {
+    let Some((x, rest)) = exits.split_first() else {
+        quad(barrier, p, q, foot, top);
+        return;
+    };
+    let local = |a: [f64; 2]| {
+        let (dx, dz) = (a[0] - x.basis.origin[0], a[1] - x.basis.origin[1]);
+        (dx * x.basis.u[0] + dz * x.basis.u[1], dx * x.basis.n[0] + dz * x.basis.n[1])
+    };
+    let ((sp, wp), (sq, wq)) = (local(p), local(q));
+    let half = x.half_w;
+    if wp.abs() > 0.3 || wq.abs() > 0.3 || sp.max(sq) <= -half || sp.min(sq) >= half || (sq - sp).abs() < 1e-6 {
+        exit_wall(barrier, p, q, foot, top, rest);
+        return;
+    }
+    let cut = |s: f64| ((s - sp) / (sq - sp)).clamp(0.0, 1.0);
+    let (t0, t1) = (cut(-half).min(cut(half)), cut(-half).max(cut(half)));
+    let point = |t: f64| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+    if t0 > 1e-6 {
+        exit_wall(barrier, p, point(t0), foot, top, rest);
+    }
+    if t1 < 1.0 - 1e-6 {
+        exit_wall(barrier, point(t1), q, foot, top, rest);
+    }
+    if x.y0 - 0.02 > foot {
+        quad(barrier, point(t0), point(t1), foot, x.y0 - 0.02);
+    }
+    if top > x.y1 {
+        quad(barrier, point(t0), point(t1), x.y1, top);
+    }
+}
+
+/// The exits' landings, steps and guards as collision, box for box as they are drawn.
+pub fn exit_stairs(walk: &mut Vec<[[f64; 3]; 3]>, barrier: &mut Vec<[[f64; 3]; 3]>, exits: &[ExitWay]) {
+    for x in exits {
+        for (b, tread) in x.steps.iter().map(|b| (b, true)).chain(x.guards.iter().map(|b| (b, false))) {
+            let c = |s: f64, w: f64| -> [f64; 2] {
+                let (px, pz) = b.basis.at(s, w);
+                [px, pz]
+            };
+            let corners = [c(b.s0, b.w0), c(b.s1, b.w0), c(b.s1, b.w1), c(b.s0, b.w1)];
+            if tread {
+                flat(walk, &corners, b.y1);
+            }
+            for i in 0..4 {
+                quad(barrier, corners[i], corners[(i + 1) % 4], b.y0, b.y1);
+            }
+        }
+    }
+}
+
+/// A `fixed` plan's rigid place on a house: plan `[x, y, up above the level's floor]`
+/// to world, `s = x + shift` (x from the far side when mirrored) and `w = -y`.
+#[derive(Clone, Debug)]
+pub struct PlanPose {
+    pub basis: eo_kit::frame::Basis,
+    pub shift: f64,
+    pub mirror: bool,
+    pub width: f64,
+    pub floors: Vec<f64>,
+}
+
+impl PlanPose {
+    fn floor(&self, level: usize) -> f64 {
+        self.floors.get(level).or_else(|| self.floors.last()).copied().unwrap_or(0.0)
+    }
+
+    pub fn to_world(&self, level: usize, p: [f64; 3]) -> [f64; 3] {
+        let x = if self.mirror { self.width - p[0] } else { p[0] };
+        let (wx, wz) = self.basis.at(x + self.shift, -p[1]);
+        [wx, self.floor(level) + p[2], wz]
+    }
+
+    pub fn to_plan(&self, level: usize, q: [f64; 3]) -> [f64; 3] {
+        let (b, dx, dz) = (self.basis, q[0] - self.basis.origin[0], q[2] - self.basis.origin[1]);
+        let x = dx * b.u[0] + dz * b.u[1] - self.shift;
+        let w = dx * b.n[0] + dz * b.n[1];
+        [if self.mirror { self.width - x } else { x }, -w, q[1] - self.floor(level)]
+    }
+
+    pub fn world_dir(&self, d: [f64; 3]) -> [f64; 3] {
+        let (b, ds, dw) = (self.basis, if self.mirror { -d[0] } else { d[0] }, -d[1]);
+        [b.u[0] * ds + b.n[0] * dw, d[2], b.u[1] * ds + b.n[1] * dw]
+    }
+
+    pub fn plan_dir(&self, d: [f64; 3]) -> [f64; 3] {
+        let b = self.basis;
+        let ds = d[0] * b.u[0] + d[2] * b.u[1];
+        let dw = d[0] * b.n[0] + d[2] * b.n[1];
+        [if self.mirror { -ds } else { ds }, -dw, d[1]]
+    }
+}
+
 /// A house's interior: its floors (world y and the polygons each covers) and its stairs' steps;
 /// with a floor-plan template (`--house-plans`), its partitions and open door leaves too.
 #[derive(Clone, Debug, Default)]
@@ -134,6 +262,12 @@ pub struct Interior {
     /// (`--house-interior-detail`) Hinged interior room doors built closed in their frames for
     /// smooth interactive open/close animation and dynamic blocking collision.
     pub interactive_doors: Vec<InteractiveDoor>,
+    /// The ways out a `fixed` plan cut through the shell besides the front door.
+    pub exits: Vec<ExitWay>,
+    /// Where a `fixed` plan stands: set only for one, so its parts can be placed.
+    pub plan_pose: Option<PlanPose>,
+    /// The house's window panes that stand before a wall of a `fixed` plan, each with its lined hole.
+    pub panes: Vec<BasisBox>,
     /// (`--doelger-blueprint`) Open-sky roof cutouts (center patio, entry lightwell, skylights).
     pub sky_cutouts: Vec<SkyCutout>,
     /// (`--doelger-blueprint`) Vertical glass facets harvested from curved/canted projecting bays.
@@ -348,7 +482,28 @@ pub fn interior_of(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor:
             return inner;
         }
     }
-    interior(&planned.plan, door, floor, ring)
+    let mut inner = interior(&planned.plan, door, floor, ring);
+    let bs = door.basis;
+    let w_of = |p: [f64; 2]| (p[0] - bs.origin[0]) * bs.n[0] + (p[1] - bs.origin[1]) * bs.n[1];
+    if let Some(limit) = drawn_front(ring, &planned.frame.polygon, &w_of) {
+        for (_, polys) in &mut inner.floors {
+            *polys = polys.iter().map(|p| clip(p, &|q| limit - w_of(q))).filter(|p| p.len() >= 3).collect();
+        }
+    }
+    inner
+}
+
+/// The depth (`w_of`, streetward) a house's floors and ceilings stop at, when the surveyed
+/// footprint `ring` stands out past every wall of the `drawn` outline (the frame the kit builds
+/// on: a row front is rebuilt flat, without the footprint's bay jogs). Laid to the raw footprint,
+/// they hang outside the wall as loose slabs. `None`: the footprint stays inside the walls.
+pub(crate) fn drawn_front(ring: &[[f64; 2]], drawn: &[eo_kit::frame::P2], w_of: &dyn Fn([f64; 2]) -> f64) -> Option<f64> {
+    if drawn.len() < 3 {
+        return None;
+    }
+    let wall = drawn.iter().map(|p| w_of([p.x, p.z])).fold(f64::MIN, f64::max);
+    let out = ring.iter().map(|p| w_of(*p)).fold(f64::MIN, f64::max);
+    (out > wall + 0.05).then_some(wall - 0.02)
 }
 
 /// The storeys' floors (world y): the entry storey's (the one nearest the sill) and those
@@ -376,6 +531,8 @@ const FLIGHT_WALL_GAP_M: f64 = 0.15;
 #[derive(Clone, Debug)]
 pub struct KitEntry {
     pub building: u32,
+    /// The building's own record id: it lasts where `building` (its place in this run's list) may not.
+    pub id: String,
     pub door: FrontDoor,
     /// The house's floor (the street-front floor the cook plans it at).
     pub floor: f64,
@@ -807,7 +964,8 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     }
     let (floor, _, _) = kit_floor(kc, sw, b);
     let planned = eo_kit::pipeline::plan_building(rec, &kc.world, b, floor.y)?;
-    let door = eo_kit::doors::front_door(&planned.plan)?;
+    let mut planned = crate::enterable_plans::with_back_windows(kc, b, floor.y, planned);
+    let mut door = street_door(&planned)?;
     let ring = eo_street::grounding::open_ring(&rec.polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
     let floor = floor.y;
     let top = floor + rec.height.max(3.0) + WALL_HEAD_M;
@@ -860,7 +1018,16 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     // porch); a house whose entry storey is its top storey, to the roof
     let (storeys, _) = storey_floors(&planned.plan, &door, floor);
     let recess_top = storeys.iter().copied().find(|y| *y > sill + 1.0).unwrap_or(top).min(top);
-    let inner = interior_of(&planned, &door, floor, &ring, b);
+    let mut inner = interior_of(&planned, &door, floor, &ring, b);
+    if furnished_building() != Some(b) && inner.plan_pose.as_ref().is_some_and(|p| p.mirror) {
+        eo_kit::doors::hang_from_other_side(&mut planned.plan, &door, |p| swings_with(&door, p));
+        door = street_door(&planned)?;
+    }
+    if crate::enterable_plans::exit_plans() {
+        for m in crate::enterable_plans::add_exits(&mut inner, &planned.plan, &ring, &|x, z| sw.ground(x, z)) {
+            eprintln!("house {b}: no exit: {m}");
+        }
+    }
     // (`--doelger-blueprint`) Detect a Tunnel Entry house where the upper living room spans over
     // the front tunnel vestibule (`y >= sill`, `w > tunnel_void_front_w`) ahead of the open-sky
     // stair lightwell. In that case the front mouth & cheek walls over the vestibule stop at
@@ -897,8 +1064,13 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     let (mut walk, mut barrier) = (vec![], vec![]);
     // the outline's walls, open across the recess's mouth; the mouth's wall line
     let mut mouth_w: Option<f64> = None;
-    for k in 0..ring.len() {
-        let (a, c) = (ring[k], ring[(k + 1) % ring.len()]);
+    // (and where the kit draws them: no wall to meet out on a footprint's bay jog)
+    let shell = drawn_front(&ring, &planned.frame.polygon, &w_of)
+        .map(|limit| clip(&ring, &|p| limit + 0.02 - w_of(p)))
+        .filter(|p| p.len() >= 3)
+        .unwrap_or_else(|| ring.clone());
+    for k in 0..shell.len() {
+        let (a, c) = (shell[k], shell[(k + 1) % shell.len()]);
         let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
         let len = (dx * dx + dz * dz).sqrt();
         if len < 1e-6 {
@@ -910,7 +1082,7 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
         let mouth = along > 0.95 && (wa + wc) / 2.0 > w_leaf + 0.05 && ((wa + wc) / 2.0).abs() < MOUTH_EDGE_M && sa.min(sc) < rs1 && sa.max(sc) > rs0;
         if !mouth {
             for (p, q) in outside_recess(a, c) {
-                quad(&mut barrier, p, q, foot, top);
+                exit_wall(&mut barrier, p, q, foot, top, &inner.exits);
             }
             continue;
         }
@@ -1070,6 +1242,7 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
         }
     }
     emit_stair_ramps(&mut walk, &mut barrier, &inner.steps, None);
+    exit_stairs(&mut walk, &mut barrier, &inner.exits);
     // (`--house-plans`) the partitions and the open leaves: their sides to meet
     for bx in inner.walls.iter().chain(&inner.leaves) {
         let c = |s: f64, w: f64| -> [f64; 2] {
@@ -1093,6 +1266,7 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     let swing = if turned[0] * -bs.n[0] + turned[1] * -bs.n[1] >= 0.0 { 1.0 } else { -1.0 };
     let entry_gate = eo_kit::doors::entry_gate(&planned.plan);
     Some(KitEntry {
+        id: rec.id.clone(),
         building: b,
         floor,
         sill,
@@ -1111,6 +1285,21 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
         interior: inner,
         entry_gate,
     })
+}
+
+#[test]
+fn floors_stop_behind_the_drawn_front_where_the_footprint_juts_out() {
+    let w_of = |p: [f64; 2]| p[1];
+    // a 7.5 m row lot with a bay jog 0.77 m out over part of its front
+    let ring = [[0.0, 0.0], [0.0, -14.4], [7.5, -14.4], [7.4, 0.77], [3.45, 0.77], [3.4, 0.06]];
+    let drawn: Vec<eo_kit::frame::P2> = [[0.0, 0.03], [0.0, -14.4], [7.5, -14.4], [7.4, 0.03]].map(|p| eo_kit::frame::P2::new(p[0], p[1])).to_vec();
+    let limit = drawn_front(&ring, &drawn, &w_of).expect("the jog stands out");
+    let floor = clip(&ring, &|p| limit - w_of(p));
+    assert!(floor.len() >= 3 && area(&floor) > 100.0);
+    assert!(floor.iter().all(|p| w_of(*p) <= 0.03), "no floor past the front wall");
+    // walls on the footprint itself: nothing is cut
+    let own: Vec<eo_kit::frame::P2> = ring.map(|p| eo_kit::frame::P2::new(p[0], p[1])).to_vec();
+    assert!(drawn_front(&ring, &own, &w_of).is_none());
 }
 
 #[test]

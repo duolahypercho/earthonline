@@ -1,7 +1,9 @@
-//! (`--posed-page-cull`, props_page_cull.rs) Trees swaying in a strong wind,
-//! with and without each page's own lists: every cascade and every page the
+//! (`--posed-page-cull`, props_page_cull.rs) Trees swaying in a strong wind and
+//! people at their clips, with and without each page's own lists: every cascade and every page the
 //! table names holds the same depth.
 
+use eo_agents::GpuAgent;
+use eo_agents::library::Library;
 use eo_props::Model;
 use eo_render::camera::Camera;
 use eo_render::look::{LookOptions, ShaderFeatures, with_shader_features};
@@ -21,7 +23,7 @@ const W: u32 = 640;
 const H: u32 = 360;
 const FRAMES: usize = 30;
 
-fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, weather: eo_sky::Kind, cull: bool) -> Vec<Frame> {
+fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, people: &Library, weather: eo_sky::Kind, cull: bool) -> Vec<Frame> {
     eo_render::lab::set_toggles(Some([("posed_page_cull".to_string(), u32::from(cull).to_string())].into()));
     // wind from the preset: clear air's breeze, or a storm's with its rain
     let sky = SkyOptions { weather_fx: true, weather: WeatherMode::Preset(weather), ..Default::default() };
@@ -33,6 +35,18 @@ fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, weather: eo_sky::Kind, 
         let mut r = Renderer::from_parts(ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
         r.look.set_options(&ctx.device, LookOptions { virtual_shadow_maps: true, ao: false, shadow_map: SIDE, sky, ..r.look.options });
         r.attach_props(ctx, props).unwrap();
+        r.attach_agents(ctx, people).unwrap();
+        // people over the same ground, each at another clip, blend, size and heading
+        let models = &people.meta.people_models;
+        assert!(!models.is_empty(), "no people in the agent library: these need the Rocketbox people");
+        let crowd: Vec<GpuAgent> = (0..90u32)
+            .map(|k| {
+                let pos = [(k % 15) as f32 * 2.7 - 19.0, 0.0, (k / 15) as f32 * -4.3 + 4.0];
+                let turn = k as f32 * 0.55;
+                GpuAgent { pos, model: models[k as usize % models.len()], rot: [0.0, (turn * 0.5).sin(), 0.0, (turn * 0.5).cos()], color: 0xffff_ffff, speed: (k % 4) as f32 * 0.4, anim: k as f32 * 0.13, scale: 0.9 + (k % 3) as f32 * 0.1, clip: k % 4, clip_phase: k as f32 * 0.07, ..Default::default() }
+            })
+            .collect();
+        r.agents.get().unwrap().upload(&ctx.queue, &crowd);
         // street trees and palms over 40 m, many of them far from any one page
         let mut planted: Vec<GpuPropInstance> = (0..120)
             .map(|k| {
@@ -44,7 +58,7 @@ fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, weather: eo_sky::Kind, 
         // the vegetation path, 1.3 m apart so that boxes straddle page borders:
         // coastal trees (leaning, half with a shaped crown), shrubs, grass and
         // tufts (sheared by the ground, thinned past 12 m and 7 m), a fork
-        let kinds = [veg::VEG_BASE, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_GRASS, veg::V_TUFT, veg::V_MEADOW, veg::V_FORK];
+        let kinds = [veg::VEG_BASE, veg::VEG_BASE + 13, veg::V_SHRUB, veg::V_GRASS, veg::V_TUFT, veg::V_MEADOW, veg::V_FORK, eo_props::Model::UtilityBox as u32];
         planted.extend((0..700u32).map(|k| {
             let model = kinds[k as usize % kinds.len()];
             let (x, z) = ((k % 28) as f32 * 1.3 - 18.0, (k / 28) as f32 * -1.3 + 5.0);
@@ -88,6 +102,9 @@ fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, weather: eo_sky::Kind, 
             let sum = |key: &str| status["pages"].as_array().unwrap().iter().map(|p| p[key].as_u64().unwrap()).sum::<u64>();
             eprintln!("last read frame: {} instances kept, {} left out", sum("kept"), sum("left_out"));
             assert!(sum("kept") > 0 && sum("left_out") > 0, "{status}");
+            let of_people = |key: &str| status["people_pages"].as_array().unwrap().iter().map(|p| p[key].as_u64().unwrap()).sum::<u64>();
+            eprintln!("last read frame: {} people kept, {} left out", of_people("kept"), of_people("left_out"));
+            assert!(of_people("kept") > 0 && of_people("left_out") > 0, "{status}");
         }
         maps
     })
@@ -107,9 +124,10 @@ fn pages_with_their_own_tree_lists_hold_the_same_depth() {
     let ez = eo_props::eztree::cook_all(Some(&eo_assets::default_cache_dir())).unwrap();
     let extras = LibExtras { ez: Some(&ez), ..Default::default() };
     let props = PropLibrary::cook_full(&paths.repo_root, &js, lens, &extras, eo_render::props_lib2::dome_standards(&ca).unwrap()).unwrap();
+    let people = Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).expect("agent library");
     for weather in [eo_sky::Kind::Clear, eo_sky::Kind::Storm] {
-        let all = run(&ctx, &props, weather, false);
-        let culled = run(&ctx, &props, weather, true);
+        let all = run(&ctx, &props, &people, weather, false);
+        let culled = run(&ctx, &props, &people, weather, true);
         let seen = compare("posed page cull", &all[..FRAMES], &culled[..FRAMES]);
         assert!(seen.pages > 50 && seen.drawn > 0, "{seen:?}: too little compared");
     }

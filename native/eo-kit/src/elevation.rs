@@ -1366,10 +1366,9 @@ fn emit_opening(plan: &mut Plan, ctx: &Ctx, edge: &Edge, op: &Opening, storey: &
                             let ls0 = ds0 + ci as f64 * cw + 0.06;
                             let ls1 = ds0 + (ci + 1) as f64 * cw - 0.06;
                             if ls1 - ls0 >= 0.18 {
-                                plan.add_box(
-                                    &basis,
-                                    PartArgs::new("frame", "frame", ls0 - 0.025, ls1 + 0.025, lite_y0 - 0.025, lite_y1 + 0.025, w_at + 0.015, w_at + 0.048).common(&common).shadow(false),
-                                );
+                                for [s0, s1, y0, y1] in lite_rails(ls0, ls1, lite_y0, lite_y1) {
+                                    plan.add_box(&basis, PartArgs::new("frame", "frame", s0, s1, y0, y1, w_at + 0.015, w_at + 0.048).common(&common).shadow(false));
+                                }
                                 plan.add_box(
                                     &basis,
                                     PartArgs::new("glass", "glass", ls0, ls1, lite_y0, lite_y1, w_at + 0.022, w_at + 0.036).common(&common).shadow(false),
@@ -2336,6 +2335,13 @@ pub fn cut_roof_slab_openings(plan: &mut Plan, basis: &Basis, basis_rects: &[[f6
         new_parts.push(part);
     }
     plan.parts = new_parts;
+}
+
+/// The four rails round a garage door's lite (s0, s1, y0, y1): 2.5 cm outside the pane's
+/// edge and 1 cm over it, so the glass between them stays in sight.
+pub(crate) fn lite_rails(s0: f64, s1: f64, y0: f64, y1: f64) -> [[f64; 4]; 4] {
+    let (o, i) = (0.025, 0.01);
+    [[s0 - o, s0 + i, y0 - o, y1 + o], [s1 - i, s1 + o, y0 - o, y1 + o], [s0 + i, s1 - i, y0 - o, y0 + i], [s0 + i, s1 - i, y1 - i, y1 + o]]
 }
 
 #[cfg(test)]

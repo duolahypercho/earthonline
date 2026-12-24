@@ -1709,6 +1709,12 @@ struct State {
     /// (`--garage-lights`) `shops` holds the garages' luminaires (garage_lights.rs `ENTRY_KIND`):
     /// gathered with or without the shop windows', lit at all hours.
     has_garage_lights: bool,
+    /// (`--lamp-kinds`) where the shop records that give lamps stand, whether a resident props tile
+    /// holds a bore's lamp (until the app says: maybe), and the frames in a row the light list
+    /// could hold interior tubes alone.
+    lamp_records: crate::lamp_kinds::Records,
+    tunnel_prop_lamps: bool,
+    tube_frames: u32,
 }
 
 /// The sky textures have one producer per frame. A cloud refresh is
@@ -2772,6 +2778,9 @@ impl SkyGpu {
                 has_interior_shops: false,
                 interior_shadow_lights: InteriorShadowLights::for_features(crate::look::shader_features()),
                 has_garage_lights: false,
+                lamp_records: Default::default(),
+                tunnel_prop_lamps: true,
+                tube_frames: 0,
             }),
             bytes,
             reflect: crate::look::shader_features().screen_reflect.then(|| crate::sky_reflect::ReflectPyramid::new(d)),
@@ -2972,6 +2981,16 @@ impl SkyGpu {
 
     pub(crate) fn reflection_daylight(&self) -> [[f32; 4]; 2] {
         self.state.lock().unwrap().reflection_daylight
+    }
+
+    /// When the present weather began, on the world clock: puddles grow from here (`surface_water`).
+    pub fn rain_started_s(&self) -> f64 {
+        self.state.lock().unwrap().rain_start_s
+    }
+
+    /// The present weather as if it began at `at` (a lab job's rain that has already wetted the ground).
+    pub fn set_rain_started_s(&self, at: f64) {
+        self.state.lock().unwrap().rain_start_s = at;
     }
 
     pub fn options(&self) -> SkyOptions {
@@ -3502,6 +3521,9 @@ impl SkyGpu {
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         let mut s = self.state.lock().unwrap();
         s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
+        if s.lamp_records.replace(lights, self.source_lighting) {
+            s.tube_frames = 0;
+        }
         if let Some(index) = &mut s.interior_shadow_lights {
             index.replace(lights);
         }
@@ -3521,6 +3543,17 @@ impl SkyGpu {
         s.agents_bg = None;
     }
 
+    /// (`--lamp-kinds`) whether a resident props tile holds a bore's lamp; a frame late at most.
+    pub fn set_tunnel_prop_lamps(&self, any: bool) {
+        self.state.lock().unwrap().tunnel_prop_lamps = any;
+    }
+
+    /// (`--lamp-kinds`) the light list can hold interior tubes alone, and has for as many
+    /// frames as a late upload can take.
+    pub(crate) fn tube_lamps(&self) -> bool {
+        self.state.lock().unwrap().tube_frames >= crate::draw_ranges::VOLATILE_FRAMES
+    }
+
     /// The shop windows' lights handed over (0 before or without them).
     pub fn shop_light_count(&self) -> u32 {
         self.state.lock().unwrap().shops.as_ref().map(|(_, n)| *n).unwrap_or(0)
@@ -3532,9 +3565,12 @@ impl SkyGpu {
         if lights.is_empty() {
             return;
         }
-        let s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap();
+        let end = first.saturating_add(lights.len() as u32);
+        if s.shops.as_ref().is_some_and(|(_, count)| end <= *count) && s.lamp_records.write(first, lights, self.source_lighting) {
+            s.tube_frames = 0;
+        }
         if let Some((buf, count)) = &s.shops {
-            let end = first.saturating_add(lights.len() as u32);
             if end <= *count {
                 let offset = u64::from(first) * std::mem::size_of::<crate::shop_lights::GpuShopLight>() as u64;
                 queue.write_buffer(buf, offset, bytemuck::cast_slice(lights));
@@ -3677,6 +3713,10 @@ impl SkyGpu {
         let camera_cut = s.prev_vp.is_none() || cam.eye.distance_squared(prev_eye) > 25.0 * 25.0;
         let cut = camera_cut || jumped || recut || s.cut_hold
             || !crate::camera::history_continues(prev_vp, prev_eye, vp, cam.eye);
+        if cut && !s.cut_hold && s.history_valid {
+            let cause = if recut { "hour or weather" } else if camera_cut || jumped { "camera jump" } else { "view cut" };
+            crate::cache_log::note("sky_history", cause, u64::from(out_size.0) * u64::from(out_size.1));
+        }
         s.cut_hold = cut;
         // Frames of history since the cut: the volume averages them evenly until its
         // own weight takes over (one frame no longer stands for a dozen).
@@ -4477,9 +4517,26 @@ impl SkyGpu {
             led: if s.led { led_params().0 } else { [0.0; 4] },
             led_key: if s.led { led_params().1 } else { [0.0; 4] },
             shops: [shop_n as f32, shop_k as f32, f.hour.rem_euclid(24.0) as f32, crate::shop_lights::reach_m(o.shop_light) as f32],
-            interior: [interior_k as f32, crate::shop_lights::reach_m(1) as f32, interior_night_k as f32, 0.0],
+            // (`--walk-in-shops`) w: a walk-in shop's lamps in the daylight's own lux while the sun is up
+            // (ledger row `lamp-night-scale`; the market's x is about 900 times that by day).
+            interior: [
+                interior_k as f32,
+                crate::shop_lights::reach_m(1) as f32,
+                interior_night_k as f32,
+                if gather_interior { eo_sky::night_photometry::emitter_units_per_lux(terms.lamp_units_per_lux, terms.lamps_on) as f32 } else { 0.0 },
+            ],
         };
         queue.write_buffer(&self.lt_params, 0, &bytemuck::bytes_of(&p)[..self.lt_params_len]);
+        let tubes = crate::lamp_kinds::wanted() && crate::lamp_kinds::tubes_only(&crate::lamp_kinds::Sources {
+            lamps: (p.counts[0], p.scale[0]),
+            agents: (p.counts[3] != 0, p.counts[1], p.scale[1]),
+            props: (p.props[0], p.props[3]),
+            tunnel_lamps: s.tunnel_prop_lamps,
+            shops: (shop_n, p.shops[1]),
+            eye: cam.eye.to_array(),
+            interior_reach: p.interior[1],
+        }, &s.lamp_records);
+        s.tube_frames = if tubes { s.tube_frames.saturating_add(1) } else { 0 };
         let mut bw: Vec<[f32; 4]> = if bloom_level_count() == CAM_BLOOM_LEVELS && camera_on(&o) {
             // (`--cine-camera`) the camera's levels (cine_post.rs `bloom_level_weights`, summing to 1:
             // the prefilter takes the shares), and the exposure the prefilter meters by (level 0's z).

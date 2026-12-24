@@ -13,15 +13,19 @@ struct ClusterOut {
     @location(2) @interpolate(flat) triangle: u32,
 };
 
+// The vertex at `corner` of the drawn cluster `e` of an object.
+fn cc_vertex(e: vec4<u32>, corner: u32) -> u32 {
+    let o = objects[e.x];
+    return u32(i32(cc_indices[o.first_index + e.y * 3u + corner]) + o.base_vertex);
+}
+
 @vertex
 fn vs_cluster(@builtin(vertex_index) corner: u32, @builtin(instance_index) slot: u32) -> ClusterOut {
     let e = cc_visible[slot];
     let t = corner / 3u;
     if (t >= e.z) { return ClusterOut(vec4<f32>(0.0), 0u, 0u); }
     let triangle = e.y + t;
-    let o = objects[e.x];
-    let index = cc_indices[o.first_index + triangle * 3u + corner % 3u];
-    let vertex = u32(i32(index) + o.base_vertex);
+    let vertex = cc_vertex(e, corner);
     let at = vertex * 5u;
     let v = vs_body(
         bitcast<vec3<f32>>(vec3<u32>(cc_vertices[at], cc_vertices[at + 1u], cc_vertices[at + 2u])),

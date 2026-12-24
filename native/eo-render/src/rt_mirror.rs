@@ -9,8 +9,9 @@
 //! ray's share in a. So it needs `--glass-rt`.
 //!
 //! The switch also skips a ray's own coarser copy of the car in the opaque trace, keeps the
-//! cars' own module when a dog's ground marks follow the people (agents.rs), and traces the
-//! cars' maps only for cars in view (agents_car_rt.rs).
+//! cars' own module when a dog's ground marks follow the people (agents.rs), traces the cars'
+//! maps only for cars in view (agents_car_rt.rs), and leaves the ambient occlusion off the
+//! lacquer's traced light (`coat`).
 //!
 //! Every change to a shader is spliced in here, so without the switch the text is unchanged.
 //!
@@ -130,6 +131,19 @@ pub(super) fn guard(mut body: String) -> String {
 /// The mirror pass's own code, after the reflection's.
 pub(super) fn pass() -> &'static str {
     parts().1
+}
+
+/// The lacquer's reflection as the cars' receiver writes it down (look_light.wgsl): what the
+/// colour holds already, and what multiplies the light a ray brings.
+pub(crate) const COAT_AT: &str = "            lk_cc_w = vec3f(sky_coat * (0.04 * dfg_c.x + dfg_c.y) * coat_occ);\n            lk_cc_ind = rad_c * lk_cc_w;\n";
+pub(crate) const COAT: &str = "            lk_cc_w = vec3f(sky_coat * (0.04 * dfg_c.x + dfg_c.y));\n            lk_cc_ind = rad_c * (lk_cc_w * coat_occ);\n";
+
+/// The cars' receiver with the ambient occlusion on the environment alone. A ray finds what
+/// stands in front of the paint, so its light is not darkened a second time (a door beside
+/// another car kept 40 to 60 % of its reflection). Text without a traced lacquer is left alone.
+pub(crate) fn coat(source: String) -> String {
+    if !enabled() { return source; }
+    source.replacen(COAT_AT, COAT, 1)
 }
 
 const COMPOSITE_AT: &str = "        if (fade > 0.0 && s.w > 0.0) {\n            let gc = textureLoad(rc_gb_c, p, 0);\n";

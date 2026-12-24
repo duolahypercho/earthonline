@@ -217,6 +217,10 @@ pub(super) struct History {
     pub last_reset: u64,
     pub current_revalidation: bool,
     pub stable_frames: u64,
+    /// (`--local-light-updates`) a changed static set is checked probe by probe, not dropped.
+    pub local: bool,
+    /// Such changes so far.
+    pub local_changes: u64,
 }
 impl History {
     /// An external invalidation precedes the next valid source observation.
@@ -248,7 +252,10 @@ impl History {
         let Some(old) = last else {
             return Action::Reuse;
         };
-        if old.epoch != epoch {
+        // (the guard traces every held probe's stored directions against the scene now submitted
+        // and revokes those that hit anything else: `radiance_visibility.wgsl`)
+        let statics = old.epoch != epoch;
+        if statics && !self.local {
             return Action::Reset("static membership or replacement");
         }
         if old.power != power {
@@ -271,7 +278,8 @@ impl History {
             _ => return Action::Reset("lighting source changed"),
         }
         self.stable_frames += 1;
-        if old.build != build || old.skin != skin {
+        self.local_changes += u64::from(statics);
+        if statics || old.build != build || old.skin != skin {
             self.revalidated += 1;
             self.current_revalidation = true;
             Action::CheckMotion
@@ -289,6 +297,7 @@ impl History {
             "frames_without_reset":self.stable_frames,
             "revalidation_frames":self.revalidated,
             "revalidated":self.current_revalidation,
+            "static_changes_checked_not_dropped":self.local_changes,
             "scope":"Submitted TLAS primaries. Moving light and shadow response between updates follows probe age. Pose proxies retain their source fidelity."
         })
     }
@@ -310,6 +319,18 @@ mod tests {
         )
         .validate(&m)
         .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+    }
+    #[test]
+    fn lumen_radiance_cache_local_updates_check_a_static_change_and_still_reset_the_rest() {
+        use super::Action::*;
+        let mut history = History { local: true, ..History::default() };
+        assert_eq!(history.change((1, 1, 0), Some(true), None), Reuse);
+        assert_eq!(history.change((2, 2, 0), Some(true), None), CheckMotion);
+        assert_eq!(history.local_changes, 1);
+        assert_eq!(history.change((2, 2, 0), Some(true), None), Reuse);
+        assert_eq!(history.change((3, 3, 0), Some(false), None), Reset("lamp switch"));
+        history.local = false;
+        assert_eq!(history.change((4, 4, 0), Some(false), None), Reset("static membership or replacement"));
     }
     #[test]
     fn lumen_radiance_cache_ordinary_motion_does_not_starve_the_field() {

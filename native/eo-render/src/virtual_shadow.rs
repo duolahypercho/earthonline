@@ -158,17 +158,26 @@ impl State {
         self.overflow = 0;
     }
 
+    /// `invalidate`, counted when it drops resident pages.
+    fn drop_for(&mut self, cause: &'static str) {
+        let held = self.cache.held();
+        if held > 0 {
+            crate::cache_log::note("sun_pages", cause, held);
+        }
+        self.invalidate();
+    }
+
     fn begin_frame(&mut self, current: Option<Frame>) -> u64 {
         self.encoded = None;
         if let Some(frame) = current {
             if self.previous.is_some_and(|last| frame.cut(last)) {
-                self.invalidate();
+                self.drop_for("camera cut");
             }
             self.previous = Some(frame);
         }
         self.frame += 1;
         if current.is_none() {
-            self.invalidate();
+            self.drop_for("no projection");
         }
         self.frame
     }
@@ -365,7 +374,7 @@ impl Maps {
 
     pub fn cut(&self) {
         let mut state = self.state.lock().unwrap();
-        state.pages.invalidate();
+        state.pages.drop_for("camera cut");
         state.pages.current = None;
     }
 
@@ -528,6 +537,9 @@ impl Renderer {
         );
         st.encoded = (!plan.pages.is_empty()).then(|| EncodedTable::new(serial, source_epoch, &plan));
         let redraws = plan.pages.iter().filter(|p| p.redraw).count();
+        if redraws > 0 {
+            crate::cache_log::note("sun_pages", "drawn", redraws as u64);
+        }
         if let Some(b) = &self.shadow_casters {
             let mut b = b.lock().unwrap();
             b.count_pages((plan.pages.len() - redraws) as u32, redraws as u32);
@@ -605,7 +617,9 @@ impl Renderer {
         }
         // (`--posed-page-cull`) each page's own prop lists, from cascade 0's
         let pages = plan.pages.iter().fold(0u32, |m, p| m | 1 << p.slot);
-        let own_lists = self.props.get().is_some_and(|p| p.encode_page_cull(self.gpu_device(), &self.queue, enc, self.look.shadow_view_buffer(), pages));
+        let own_lists = self.props.get().is_some_and(|p| p.encode_page_cull(self.gpu_device(), &self.queue, enc, self.look.shadow_view_buffer(), &views, pages));
+        let own_grass = self.groundcover.encode_page_cull(self.gpu_device(), &self.queue, enc, &self.look, pages);
+        let own_people = self.agents.get().is_some_and(|a| a.encode_page_cull(&self.queue, enc, pages));
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("virtual sun pages"),
             color_attachments: &[],
@@ -640,9 +654,9 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
                 if posed {
                     self.groundcover
-                        .draw_shadow_view(&mut pass, 0, view, &self.look);
+                        .draw_page_shadow(&mut pass, own_grass.then_some(page.slot), view, &self.look);
                     if let Some(a) = self.agents.get() {
-                        a.draw_shadow_view(&mut pass, 0, view, &self.look);
+                        a.draw_page_shadow(&mut pass, own_people.then_some(page.slot), view, &self.look);
                     }
                     if let Some(p) = self.props.get() {
                         if own_lists {
@@ -694,7 +708,7 @@ impl Renderer {
         };
         let tex = depth.texture();
         if tex.sample_count() != 1 || !tex.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) {
-            st.invalidate();
+            st.drop_for("no depth");
             return idle(enc);
         }
         for (i, n) in [size.0, size.1].into_iter().enumerate() {

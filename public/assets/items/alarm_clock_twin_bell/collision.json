@@ -1,0 +1,19 @@
+{
+ "item": "alarm_clock_twin_bell",
+ "front": "+Z",
+ "front_is": "face",
+ "boxes": [
+  {
+   "min": [
+    -0.0658,
+    0.0,
+    -0.0334
+   ],
+   "max": [
+    0.0658,
+    0.1742,
+    0.0334
+   ]
+  }
+ ]
+}

@@ -1,0 +1,40 @@
+{
+ "version": "items-cafe_chair-v1",
+ "title": "cafe chair",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "11236 triangles brought to 5998"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_chair": {
+   "path": "external/household-items/cafe_chair/cafe_chair.glb",
+   "sha256": "fa4b43cfaf24623a95ca7e06ecd99f4fcc7e238053a555436eb125688b9d5b67",
+   "bytes": 2074048,
+   "triangles": 5998,
+   "dimensionsM": [
+    0.41,
+    0.928,
+    0.4686
+   ],
+   "sourceSha256": "fa4b43cfaf24623a95ca7e06ecd99f4fcc7e238053a555436eb125688b9d5b67",
+   "sourceBytes": 2074048
+  }
+ },
+ "sources": [
+  {
+   "asset": "american_walnut_veneer",
+   "page": "https://polyhaven.com/a/american_walnut_veneer",
+   "licence": "CC0-1.0"
+  },
+  {
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

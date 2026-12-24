@@ -28,6 +28,11 @@ mod boarding;
 mod house;
 mod house_furnishings; // (`--enterable-houses` + `--house-interior-detail`) realistic stucco-row furnishings & lighting
 mod house_interact; // (`--enterable-houses` + `--house-interior-detail`) interactive closed doors, garage wall button, switches, hearth & seats
+mod house_items; // (`--house-plans`) the items a walk-in house's plan places, streamed a house at a time
+mod house_settings; // (`--house-plans`) live settings for a walk-in house's items and doors
+mod house_sound; // (`--house-plans`) what a walk-in house sounds like
+mod house_light; // (`--house-plans`) daylight in a walk-in house: interior volumes with portals on its windows
+mod shops; // (`--walk-in-shops`) shops with staff and guests, from a plan and a record
 mod kit_doors; // (`--enterable-houses`, `--play`) walking into the kit's houses
 mod supermarket; // the walkable Bay Market (`--supermarket`)
 mod gas_station; // the hand-built fuel station on 19th Avenue (`--gas-station`)
@@ -546,6 +551,7 @@ fn apply_cove_look(args: &mut Args, raw: &[String]) {
 // Apply after the tier and play defaults so the opt-in works for a plain
 // capture too. The parent turf switch still disables the whole lawn pass.
 fn apply_natural_grass(args: &mut Args, raw: &[String]) {
+    args.look.tree_shadow_detail = args.props2.tree_shadow_detail;
     if args.look.natural_grass {
         if raw.iter().any(|s| s == "--no-turf" || s == "--no-foliage-light") {
             args.look.natural_grass = false;
@@ -566,6 +572,12 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     // (`--tree-impostors`) read by the far trees' list and the renderer from here on
     eo_render::tree_impostors::set_enabled(a.props2.tree_impostors);
     eo_render::tree_impostors::set_shadows(a.props2.tree_impostor_shadow);
+    eo_render::tree_impostors::set_full_far(a.props2.full_far_crowns);
+    eo_render::tree_impostors::set_by_size(a.props2.tree_screen_size);
+    eo_render::tree_impostors::plant_pictures::set_enabled(a.props && a.props2.tree_impostors && a.props2.plant_pictures);
+    eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
+    eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
+    eo_render::props_yards::set_room_light(a.props && a.props2.prop_room_light);
     let surveyed = a.props && a.props2.eztree;
     let far = surveyed && a.props2.tree_impostors && a.props2.photoreal_impostors;
     eo_props::survey_models::set_natural_leaves(a.props && a.props2.natural_leaves);
@@ -578,6 +590,11 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_props::survey_models::set_box_growth(a.props && a.props2.box_growth);
     // (`--leaf-shapes`) the close blade polygons draw their kind's leaves (with `--leaf-geometry`)
     eo_props::survey_models::leaf_shapes::set(a.props && a.props2.leaf_shapes);
+    // (`--tree-forms`, `--measured-leaves`, `--species-bark`) each species' own size and shapes,
+    // leaf area and stem
+    eo_props::survey_models::forms::set(a.props && a.props2.tree_forms);
+    eo_props::survey_models::leaf_shapes::set_measured(a.props && a.props2.measured_leaves);
+    eo_props::survey_models::stem::set_species_bark(a.props && a.props2.species_bark);
     if eo_props::survey_models::survey_required() {
         eo_props::survey_models::vacant_ids()?;
     }
@@ -809,6 +826,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
     let mut npc_fade: Option<bool> = None;
     let mut it = raw.iter();
     while let Some(s) = it.next() {
+        if let Some(n) = house_plans_switch(s, it.as_slice().first().map(String::as_str)) {
+            it.by_ref().take(n).for_each(drop); // the plan id, if one was given
+            continue;
+        }
         if let Some(n) = tier.take(s, it.as_slice().first().map(String::as_str))? {
             it.by_ref().take(n).for_each(drop); // the value it took, if any
             continue;
@@ -1134,6 +1155,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--facade-patina" | "--no-facade-patina" | "--window-depth" | "--no-window-depth" => {}
             "--drip-grime" | "--no-drip-grime" => {} // read by eo_render::facade::drip_grime_from_args
             "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args
+            "--far-canopy" | "--no-far-canopy" => {} // read by eo_render::farshore::far_canopy
             "--no-agent-occlusion" => a.look.facade &= !eo_render::facade::RUN_AGENT_HZB, // agents not tested against the pyramid
             "--no-probe-defer" => a.look.facade &= !eo_render::facade::RUN_PROBE_DEFER, // a probe face on any frame
             // canonical group 1: soft & distant shadows (`--soft-shadows` / `--no-soft-shadows`)
@@ -1373,7 +1395,15 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+            s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
+            s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
+            s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
+            s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
+            s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
+            s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
+            s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
+            s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
             s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
             s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)
@@ -1383,6 +1413,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
             s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
             s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
+            s if eo_render::rt_scene::moved::accepts(s) => {} // read by eo-render (rt_scene/moved.rs)
             s if eo_render::rt_scene::lamp_table::accepts(s) => {} // read by eo-render (rt_scene/lamp_table.rs)
             s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
             s if eo_render::small_tiles::accepts(s) => {} // read by eo-render (small_tiles.rs)
@@ -1754,6 +1785,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-lidar-trees" => {} // read by props/lidar_trees.rs (the hill parks' trees from the lidar, not the greens' lattice)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs (the lidar trees' species by height and crown alone, not each park's own mix)
             "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs (the groves' trees as the coastal tree models)
+            "--measured-canopy" | "--no-measured-canopy" => {} // read by props/lidar_trees.rs (opt-in: the greens' trees measured from the height map)
             s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards inside the surveyed park kept, as before)
             "--no-hill-outcrops" => {} // read by eo-landmarks (rocks/hills.rs: the hills' scanned rock faces, stones and cliffs)
             "--no-outcrop-cache" => {} // read by eo-landmarks (rocks/outcrop_cache.rs: the hills' rock placed on the ground read again, its cache written again)
@@ -1803,6 +1835,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_landmarks::vegetation::GRASS2_SWITCHES.contains(&s) => {} // read by its crate (the second grass pass)
             s if eo_landmarks::vegetation::GRASS3_SWITCHES.contains(&s) => {} // read by its crate (the third grass pass)
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
+            "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)
+            "--sward-light" | "--no-sward-light" => {} // read by eo-render (lawn_blades_sward_light.rs)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             s if eo_landmarks::flora::FLORA_SWITCHES.contains(&s) => {} // read by its crate (the flora pass)
@@ -1959,7 +1993,9 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --stucco-storey-heights Stucco rows as tall as SF Planning's measured garage + living storey + roof zone (on; --no-stucco-storey-heights: the old stack)\n\
     --real-doors         Door leaves at least the standard 2.03 m; base plinths stop at doors, garages & shop fronts (on; --no-real-doors: as before)\n\
     --front-walk-floor   Kit floors raised to the walk beside their front; front yards paved to the facade; foundation slabs (on by default)\n\
-    --enterable-houses   In --play, walk into the kit's houses: the front door swings open as you reach it; with it --house-plans lays the rooms out from floor-plan templates (off in all presets; --no-enterable-houses, --no-house-plans)\n\
+    --enterable-houses   In --play, walk into the kit's houses: the front door swings open as you reach it; with it --house-plans [id,id...] lays the rooms out from floor-plan templates (off in all presets; --no-enterable-houses, --no-house-plans)\n\
+    --indoor-meter       One camera meter for every interior, shop, home, garage or station, at any hour (off everywhere; --no-indoor-meter)\n\
+    --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
     --front-yards        Front yards paved to the facade at the walk's level, dressed with driveways, entry paths, beds and lawns (on by default; needs --front-walk-floor)\n\
     --ground-level       Houses that meet their street: the frontage stops at the outline, front yards drawn from the house's planned front (the walk's concrete before doors, a lawn or bed elsewhere, nothing before shops), stucco storeys in a real band (off by default; yards need --front-walk-floor and --front-yards)\n\
@@ -2091,6 +2127,9 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --geometry-impostors | --no-geometry-impostors  Bake close models for placed trees with --leaf-geometry --photoreal-impostors --tree-impostors\n\
     --leaf-geometry | --no-leaf-geometry  Use close camera meshes with --photoreal-trees --natural-leaves (on in the play look, else off)\n\
     --leaf-shapes | --no-leaf-shapes  With --leaf-geometry, cut each species kind's own leaves out of the close polygons (on in the play look, else off)\n\
+    --tree-forms | --no-tree-forms  With --photoreal-trees --natural-leaves, give each surveyed street tree its species' own height, width and trunk, in one of several shapes (off)\n\
+    --measured-leaves | --no-measured-leaves  With --natural-leaves, give each surveyed species its measured leaf area and blade length at every distance (off)\n\
+    --species-bark | --no-species-bark  With --leaf-geometry, a welded near stem in the species' scanned bark (off)\n\
     --natural-leaves | --no-natural-leaves  Curve leaf clusters and grow individual blades on near survey trees (off by default)\n\
     --no-photoreal-trees-cache  Rebuild the prop library with generated forms\n\
     --yard-detail        Measured rear yards, fences, plantings & back stairs (requires EO_PARCELS_DIR)\n\
@@ -2303,6 +2342,7 @@ Display, world, capture, streaming & hardware:\n\
             "--scene-light-capture" | "--no-scene-light-capture" => {}
             // (`--one-camera`, CA1; off by default) read by eo_render::one_camera::enabled
             "--one-camera" | "--no-one-camera" => {}
+            "--indoor-meter" | "--no-indoor-meter" => {} // read by eo_render::indoor_meter::on
             // (`--sensor-noise`, CA1/CA2; off by default, acts with `--one-camera`) read by eo_render::sensor_noise::enabled
             "--sensor-noise" | "--no-sensor-noise" => {}
             // (`--camera-colour`, CA1/CA7; off by default) read by eo_render::camera_colour::enabled
@@ -2482,6 +2522,26 @@ pub fn street_pbr() -> bool {
     street_pbr_in(&args)
 }
 
+/// `--house-plans [id,id...]`: turns the plans on and asks for those plans (none: asks for
+/// nothing). Returns how many following arguments it took; None for any other flag.
+pub(crate) fn house_plans_switch(flag: &str, next: Option<&str>) -> Option<usize> {
+    if flag != "--house-plans" {
+        return None;
+    }
+    kit_look_switch(flag);
+    let id = next.filter(|v| !v.starts_with('-'));
+    for id in id.into_iter().flat_map(eo_kit::house_plans::asked_ids) {
+        if !eo_kit::house_plans::all().iter().any(|p| p.id == id) {
+            eprintln!("--house-plans: no plan '{id}'; houses take their usual plans");
+        }
+    }
+    eo_kit::house_plans::set_asked_plan(id);
+    if shops::on() {
+        shops::ask();
+    }
+    Some(usize::from(id.is_some()))
+}
+
 /// The kit look switches. Off by default in every run and tier: `--stucco-variety` (each
 /// stucco row varies its facade within its style) and `--wall-palette-v2` (the stucco palette
 /// measured from the street), `--enterable-houses` (in `--play`, the kit's houses open to walk in:
@@ -2519,6 +2579,8 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--pcg-opening-trim" | "--no-pcg-opening-trim" => eo_kit::pcg::set_pcg_opening_trim(flag == "--pcg-opening-trim"),
         "--street-dress" | "--no-street-dress" => eo_street::street_dress::set_street_dress(flag == "--street-dress"),
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
+        "--walk-in-shops" | "--no-walk-in-shops" => shops::set(flag == "--walk-in-shops"),
+        "--front-fittings" | "--no-front-fittings" => eo_kit::fittings::set_enabled(flag == "--front-fittings"),
         "--house-plans" | "--no-house-plans" => eo_render::enterable::set_house_plans(flag == "--house-plans"),
         "--house-interior-detail" | "--no-house-interior-detail" => eo_render::enterable::set_house_interior_detail(flag == "--house-interior-detail"),
         "--house-cycles-pbr" | "--no-house-cycles-pbr" => eo_render::enterable::set_house_cycles_pbr(flag == "--house-cycles-pbr"),
@@ -3037,6 +3099,9 @@ pub struct World {
     pub house_vertex_base: usize,
     pub house: Option<Arc<house::House>>,
     pub stucco_house: Option<Arc<house_furnishings::StuccoHouseInterior>>,
+    pub house_items: Option<Arc<house_items::HouseItems>>,
+    /// (`--front-fittings`) the fitting textures' full-size layers.
+    pub fittings_uv4k: Vec<cc0_runtime::Uv4kSpec>,
     pub stucco_house_objects: Option<(usize, usize)>,
     pub stucco_house_dynamic: Option<house_furnishings::StuccoHouseDynamic>,
     pub park: Option<Arc<park::Preview>>,
@@ -3779,6 +3844,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         eo_kit::typology::set_detail(args.kit_detail);
     eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
         eo_render::wall_settings::set_city(scoped_settings::in_city, eo_data::geo::GeoFrame::of_city(&city.meta));
+        eo_render::veg_family::catalog::plant_settings::set_city(scoped_settings::in_city, eo_data::geo::GeoFrame::of_city(&city.meta));
         kit_city_rx = Some(eo_render::kit::spawn_kit_city(city.clone(), paths.repo_root.clone(), set.palette.clone(), args.streets, street_tag));
         set.streets = street_world.clone();
         kit_set = Some(Arc::new(set));
@@ -3847,8 +3913,26 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             }
         }
     }
-    let hero_uv0_layer_count = hero_uv0.layer_count();
-    let hero_uv0_maps = hero_uv0.take_all_maps();
+    // (`--house-plans`) the items the plans in play place: nothing is read without such a plan.
+    let mut house_items = (uv0_maps_enabled() && kit_lib.is_some() && eo_render::kit::enterable_houses() && eo_render::enterable::house_plans())
+        .then(|| house_items::HouseItems::load(&paths.repo_root, eo_kit::house_plans::all(), eo_kit::house_plans::asked_plan().as_deref(), &mut authored.materials))
+        .flatten();
+    let mut hero_uv0_maps = hero_uv0.take_all_maps();
+    // the items' maps after the heroes', in the same span of layers
+    let item_maps_at = hero_uv0_maps.len();
+    if let Some(items) = &mut house_items {
+        hero_uv0_maps.extend(items.lib.take_texture_maps());
+    }
+    // (`--front-fittings`) the fronts' items, their maps after those
+    let mut front_fittings = (eo_kit::fittings::enabled() && uv0_maps_enabled() && kit_lib.is_some())
+        .then(|| house_items::load_fittings(&paths.repo_root, &mut authored.materials))
+        .flatten();
+    let fitting_maps_at = hero_uv0_maps.len();
+    if let Some(fittings) = &mut front_fittings {
+        hero_uv0_maps.extend(fittings.lib.take_texture_maps());
+    }
+    let mut fittings_uv4k = vec![];
+    let hero_uv0_layer_count = hero_uv0_maps.len() as u32;
     // (`--gas-station`) Fuel station UV0 graphic/decal maps: after the Phase 3 heroes', before the house's.
     let gas_station_maps = gas_station_loaded.as_mut().map(gas_station::GasStation::take_texture_maps).unwrap_or_default();
     let gas_station_layer_count = gas_station_maps.len() as u32;
@@ -3883,6 +3967,14 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                 + supermarket_maps.len()
                 + park_aaa_maps.len();
             hero_uv0.bind_all(&mut authored.materials, first);
+            if let Some(items) = &house_items {
+                items.lib.bind_texture_layers(&mut authored.materials, first + item_maps_at);
+            }
+            if let Some(fittings) = front_fittings.take() {
+                fittings.lib.bind_texture_layers(&mut authored.materials, first + fitting_maps_at);
+                eo_render::fittings::install(eo_render::fittings::FitSet::new(fittings.table, &fittings.lib, &mut authored.materials, fittings.cache_tag));
+                fittings_uv4k = fittings.specs;
+            }
         }
         if !gas_station_maps.is_empty() {
             let first = authored.materials.layers.len()
@@ -4259,7 +4351,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     let groves = crate::props::grove_trees::placed_in(g.0, g.1, g.2, g.3, &ground, &blocked, false);
                     trees.extend(groves.iter().map(|p| crate::props::lidar_trees::far_tree(p, far_species)));
                     if cove_detail {
-                        eo_render::hlod_trees::fill_black_point(&mut trees, cover, &ground, &blocked);
+                        // (`--measured-canopy`: the Presidio's trees there are measured; none are filled in)
+                        eo_render::hlod_trees::fill_black_point(&mut trees, cover, &ground, &|x, z| blocked(x, z) || crate::props::lidar_trees::canopy_covers(x, z));
                     }
                 }
                 // `--yard-lidar-trees`: residential measured trees past the near props too, by
@@ -4297,6 +4390,10 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     list.bake_black_point_canopy(&root, &js);
                 }
                 if let Some(root) = park_crown_root { list.bake_park_crowns(&root, &js, habitat); }
+                // (`--far-canopy`) the same trees as a map for the far terrain past the cards
+                if eo_render::farshore::far_canopy::requested() {
+                    eo_render::farshore::far_canopy::publish(&list.trees, [g.0 as f32, g.1 as f32, g.2 as f32, g.3 as f32]);
+                }
                 let _ = tx.send(list);
             });
             Some(rx)
@@ -4889,6 +4986,12 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     } else {
         None
     };
+    // (`--real-windows`) whose windows a live glass setting can change: every building and landmark.
+    {
+        let (city, kit, authored, landmarks) = (city.clone(), kit_set.clone(), authored.group_of_record.clone(), landmarks.clone());
+        let owners = move || eo_render::glass_settings::city_owners(&city, kit.as_deref(), &authored, landmarks.as_deref());
+        eo_render::glass_settings::set_city(Box::new(owners), scoped_settings::block);
+    }
     // the far layer's cells; a code-built authored building's box gets a group of its own (after every other group).
     let hlod = match (&kit_set, eo_render::hlod::HlodOptions::from_env().on && args.models && args.kit) {
         (Some(k), true) => {
@@ -5045,7 +5148,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     if args.shader_lab {
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
-    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
+    let house_items = house_items.map(Arc::new);
+    let mut world = World { fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {
@@ -5638,6 +5742,7 @@ mod tests {
             .chain(&eo_render::virtual_texture::resolved::SWITCHES)
             .chain(&eo_render::rt_scene::local::SWITCHES)
             .chain(&eo_render::early_tests::SWITCHES)
+            .chain(&eo_render::quiet_probe_faces::SWITCHES)
             .chain(&eo_render::small_tiles::SWITCHES)
             .chain(&eo_render::rooms::STEADY_SWITCHES)
             .chain(&eo_render::people_strands::CORE_SKIP_SWITCHES)
@@ -5651,6 +5756,7 @@ mod tests {
             .chain(&eo_render::model_lods::SWITCHES)
             .chain(&eo_render::glass_runs::SWITCHES)
             .chain(&eo_render::city_bins::old_light::SWITCHES)
+            .chain(&eo_render::city_bins::surfaces::SWITCHES)
             .chain(&eo_render::agents::BY_KIND_SWITCHES)
             .chain(&eo_render::receivers_first::SWITCHES)
             .chain(&eo_render::agents::depth_first::SWITCHES)
@@ -5666,6 +5772,7 @@ mod tests {
             .chain(&eo_render::indirect_calls::SWITCHES)
             .chain(&eo_render::shadow_merge::SWITCHES)
             .chain(&eo_render::rt_scene::refit::SWITCHES)
+            .chain(&eo_render::rt_scene::moved::SWITCHES)
             .chain(&eo_render::rt_scene::lamp_table::SWITCHES)
             .chain(&eo_render::ao_chain::SWITCHES)
             .chain(&eo_render::sky::POST_MRT_SWITCHES)

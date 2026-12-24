@@ -43,6 +43,15 @@ fn placed(
     rows
 }
 
+/// The survey row list tree `id` draws its model and impostor from once placed: what a tile's
+/// trees and (`--steady-far-trees`) the far estimate both ask.
+pub(super) fn listed_row(world: &PropsWorld, id: u32) -> Option<usize> {
+    if !survey_models::survey_required() {
+        return None;
+    }
+    world.furniture().tree_join.as_ref()?.photoreal_row(world, id)
+}
+
 pub(super) fn rows(
     world: &PropsWorld,
     props: &[Prop],
@@ -51,19 +60,17 @@ pub(super) fn rows(
     if !survey_models::survey_required() || settled.is_empty() {
         return Rows::new();
     }
-    let Some(join) = &world.furniture().tree_join else {
-        return Rows::new();
-    };
-    placed(props, settled, |id| join.photoreal_row(world, id))
+    placed(props, settled, |id| listed_row(world, id))
 }
 
 pub(super) fn row(rows: &Rows, p: &Prop) -> Option<usize> {
     rows.get(&foot(p.pos[0], p.pos[2])).copied()
 }
 
-// Keep the accepted tree's height and never exceed the existing fit against
-// the facade. Preserve specifically pollarded crowns and bare winter trees.
-pub(super) fn size(facts: &LibFacts, p: &Prop) -> Option<[f32; 3]> {
+// The accepted tree's height and crown width, and the depth the existing fit
+// leaves before the facade. Preserve specifically pollarded crowns and bare
+// winter trees.
+fn size(facts: &LibFacts, p: &Prop) -> Option<[f32; 3]> {
     let street = eo_props::arbor::untag_variant(p.variant).0 as usize;
     let &[height, reach] = facts.tree_dims.get(street)?;
     let ez = eo_props::eztree::EzData::get().ok()?;
@@ -76,16 +83,30 @@ pub(super) fn size(facts: &LibFacts, p: &Prop) -> Option<[f32; 3]> {
         .get(key)?
         .facade_reach_m
         .map_or(reach, |cap| reach.min(cap as f32));
-    Some([
-        2. * reach * p.scale[0],
-        height * p.scale[1],
-        2. * r * p.scale[2],
-    ])
+    Some([2. * reach * p.scale[0], height * p.scale[1], 2. * r * p.scale[2]])
+}
+
+/// What `survey_models::index` and the impostors' layer lookup take for this
+/// tree, and its drawn size. With `--tree-forms` that is the shape nearest its
+/// own placed size, with its crown width kept and its depth held to the facade;
+/// off, the row and `size`.
+pub(super) fn sized(facts: &LibFacts, p: &Prop, row: usize) -> Option<(usize, [f32; 3])> {
+    let [width, height, depth] = size(facts, p)?;
+    Some(match survey_models::forms::shape(row, place(p), [height, width]) {
+        Some(shape) => (shape.row_ref, shape.placed(height, width, depth)),
+        None => (row, [width, height, depth]),
+    })
+}
+
+// The same tree at every distance: a hash of where it stands. The low bits
+// already tint it.
+fn place(p: &Prop) -> u64 {
+    eo_props::arbor::instance_hash(p.pos[0], p.pos[2]) >> 40
 }
 
 pub(super) fn model(facts: &LibFacts, p: &Prop, row: usize) -> Option<(u32, [f32; 3])> {
-    let index = survey_models::index(row)?;
-    let [x, y, z] = size(facts, p)?;
+    let (shape, [x, y, z]) = sized(facts, p, row)?;
+    let index = survey_models::index(shape)?;
     let scale = [x / survey_models::WIDTH, y / survey_models::HEIGHT, z / survey_models::WIDTH];
     // Optional reference export. Only report nearby box transforms on
     // request, and leave every placement unmodified.
@@ -165,6 +186,21 @@ mod tests {
         assert!(a.parse_flag("--botanical-box") && a.botanical_box);
         assert!(a.parse_flag("--no-box-growth") && !a.box_growth);
         assert!(a.botanical_box);
+    }
+
+    #[test]
+    fn survey_models_species_switches_are_off_by_default_and_reversible() {
+        let read = |a: &Props2Args| [a.tree_forms, a.measured_leaves, a.species_bark];
+        for (k, (on, off)) in [("--tree-forms", "--no-tree-forms"), ("--measured-leaves", "--no-measured-leaves"), ("--species-bark", "--no-species-bark")].into_iter().enumerate() {
+            let mut a = Props2Args::default();
+            assert_eq!(read(&a), [false; 3]);
+            assert!(a.parse_flag(on));
+            assert_eq!(read(&a), std::array::from_fn(|i| i == k), "{on} selects itself only");
+            assert!(!a.photoreal_trees && !a.leaf_geometry_enabled() && !a.natural_leaves && !a.leaf_shapes);
+            assert!(a.parse_flag("--no-props2") && read(&a)[k], "the props2 reset keeps the choice");
+            assert!(a.parse_flag(off));
+            assert_eq!(read(&a), [false; 3]);
+        }
     }
 
     #[test]

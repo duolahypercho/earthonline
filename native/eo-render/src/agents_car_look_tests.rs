@@ -5,7 +5,7 @@
 use super::together::{ALL, GLASS, check, features, module, module_of, name, spread, with};
 use super::*;
 use crate::agents::with_car_look;
-use crate::look::with_shader_features;
+use crate::look::{ShaderFeatures, with_shader_features};
 use crate::wgsl_cpu::{Shader, V};
 
 const DAY: &str = "ag_dg_";
@@ -117,8 +117,16 @@ fn every_module(what: &str) {
                         check(&format!("{what} receiver"), &crate::agents::opaque_receiver_source(&src, input, shade));
                     } else {
                         let rays = crate::agents::car_rt_glass_source(&src).expect("the windows' splice point");
-                        assert_eq!(rays.contains("ag_dg_open = ag_dg_saw("), day, "{what}: the windows' rays");
+                        assert_eq!(rays.contains("ag_dg_open = select(1.0, ag_dg_saw("), day, "{what}: the windows' rays");
                         check(&format!("{what} window rays"), &rays);
+                        // play's city has a market, whose lamps light what a window mirrors
+                        let market = ShaderFeatures {
+                            supermarket: true, interior_pbr: true, interior_volumes: true, source_lighting: true, rt_interior_emitters: true, ..features(true)
+                        };
+                        assert!(market.rt_interior_emitters_active());
+                        let rays = with_shader_features(market, || crate::agents::car_rt_glass_source(&src)).expect("the windows' splice point");
+                        assert!(rays.contains("= lk_interior_diffuser_d2("), "{what}: the market's lamps");
+                        check(&format!("{what} window rays by the market"), &rays);
                     }
                 });
             });
@@ -265,6 +273,114 @@ fn a_cabins_light_came_in_through_its_glass() {
         }
     }
     println!("{}", shown.join("\n"));
+}
+
+/// (`--car-sharp-reflections`) The composite takes `lk_cc_ind` out of the paint and puts a ray's
+/// light times `lk_cc_w` in. The first is what the colour holds, occlusion and all; the second is
+/// the lacquer's reflectance alone, since the ray met what stands before the paint. Two lines
+/// change, the shader does not grow, and without the switch it is as it was.
+#[test]
+fn a_doors_traced_reflection_is_not_shaded_twice() {
+    use crate::rt_reflect::mirror::{COAT, COAT_AT, with_enabled};
+    let receiver = |on: bool| with_car_look(false, false, || {
+        with_enabled(on, || with_shader_features(features(true), || {
+            let cars = with_enabled(false, || module(0, true, features(true)));
+            crate::agents::opaque_receiver_source(&cars, "AgOut", "ag_shade(in)")
+        }))
+    });
+    let (off, on) = (receiver(false), receiver(true));
+    assert_eq!((off.matches(COAT_AT).count(), off.matches(COAT).count()), (1, 0), "off");
+    assert_eq!((on.matches(COAT_AT).count(), on.matches(COAT).count()), (0, 1), "on");
+    assert!(on.replacen(COAT, COAT_AT, 1) == off, "nothing else changes");
+    assert!(on.len() <= off.len() + 2, "the receiver is near the size Apple's compiler refuses");
+    // what the colour holds, and so what is taken out of it, keeps its occlusion
+    assert!(on.contains("sky_coat * (rad_c * (0.04 * dfg_c.x + dfg_c.y) * coat_occ + cc_dir + coat_l)"));
+    crate::cache_visibility_test::validate(&on);
+}
+
+/// The traced passes take a surface's own indirect light out of its colour and put theirs in
+/// (rt_composite.rs): from a cabin or a driver, whose light is scaled to what the glass lets in,
+/// they take the scaled share, so no channel goes under zero. Off, the receivers' text is as it was.
+#[test]
+fn a_cabins_receiver_is_scaled_as_its_colour() {
+    let people = |day: bool| with_car_look(day, false, || {
+        with(GLASS, || with_shader_features(features(true), || crate::agents::opaque_receiver_source(&module(GLASS, false, features(true)), "AgOut", "ag_shade(in)")))
+    });
+    let cars = |bits: u32, day: bool| with_car_look(day, false, || {
+        with(bits, || {
+            let (input, shade) = crate::car_wear::receiver_entry();
+            with_shader_features(features(true), || crate::agents::opaque_receiver_source(&module(bits, true, features(true)), input, shade))
+        })
+    });
+    assert!(!cars(0, false).contains("ag_receiver_scale"), "off");
+    let calls = |src: &str| (src.matches("ag_receiver_scale(max(car.cg, 0.0)").count(), src.matches("ag_receiver_scale(vec3<f32>(seat.x)").count(), src.matches("fn ag_receiver_scale(").count());
+    assert_eq!(calls(&cars(GLASS, false)), (1, 0, 1), "the glass master alone");
+    let src = cars(ALL, true);
+    assert_eq!((calls(&src).0, calls(&src).2), (1, 1), "every switch");
+    let drivers = people(true);
+    assert_eq!((calls(&drivers).1, calls(&drivers).2), (1, 1), "drivers");
+    // (`--receivers-first`) the cars before the city are drawn with the same shaders
+    crate::receivers_first::set_on(true);
+    let first = (cars(ALL, true), people(true));
+    crate::receivers_first::set_on(false);
+    assert!(first == (src.clone(), drivers), "--receivers-first");
+    // after the colour's own scale, before anything is added to it
+    let scale = src.find("(c.rgb - cg_fog) * car.cg").unwrap();
+    let keep = src.find("ag_receiver_scale(max(car.cg").unwrap();
+    assert!(scale < keep && keep < src[scale..].find("cg_direct * ag_dg_sun").unwrap() + scale);
+
+    // a shaded seat under a blue sky: a cabin's traced light is a tenth of the map's
+    let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+    let (sky, seat_fog) = ([0.10f32, 0.16, 0.30], 0.0);
+    let left = |kept: f32| -> Vec<f32> {
+        for (g, v) in [("rtg_a", sky), ("rtg_b", [0.1; 3]), ("rtg_c", [0.01, 0.02, 0.04]), ("rtg_d", [0.04; 3]), ("rtg_k", [0.5; 3])] {
+            s.store(&s.global(g), V::vec(&[v[0], v[1], v[2], 0.7]));
+        }
+        s.call("ag_receiver_scale", vec![V::vec(&[kept; 3]), V::vec(&[kept * 2.0; 3])]);
+        let of = |g: &str| s.load(&s.global(g)).floats();
+        let (a, b, c, d, k) = (of("rtg_a"), of("rtg_b"), of("rtg_c"), of("rtg_d"), of("rtg_k"));
+        assert!([&a, &b, &c, &d, &k].iter().all(|v| v[3] == 0.7), "roughness, visibility and class stay");
+        assert!((k[0] - kept).abs() < 1e-6, "the sun by its own share");
+        (0..3).map(|i| {
+            let colour = seat_fog + (sky[i] + [0.01, 0.02, 0.04][i]) * 0.17; // as `ag_shade_all` leaves it
+            colour + (b[i] * sky[i] - a[i]) + (d[i] * sky[i] - c[i])
+        }).collect()
+    };
+    assert!(left(1.0).iter().all(|c| *c < 0.0), "taken out whole: {:?}", left(1.0));
+    let shaded = left(0.17);
+    assert!(shaded.iter().all(|c| *c > 0.0), "{shaded:?}");
+    assert!((shaded[2] / shaded[0] - sky[2] / sky[0]).abs() < 0.2, "the sky's own hue: {shaded:?}");
+}
+
+/// A ray that meets a rear lens sees the lamp the eye sees: its day and night values, its red and
+/// its hold under the exposure's white. Dark by day unless the car brakes, and then no brighter
+/// than a lamp of the records' candela over its lens.
+#[test]
+fn a_rear_lens_is_as_bright_in_a_reflection_as_to_the_eye() {
+    for photoreal in [false, true] {
+        let f = ShaderFeatures { photoreal, ..features(true) };
+        let src = with(0, || with_shader_features(f, || crate::agents::car_rt_source(&module(0, true, f)).unwrap()));
+        let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+        let lens = |braking: bool, on: f32, key: f32| s.call("rt_rear_lens", vec![V::B(braking), V::F(on), V::F(key)]).unwrap().floats();
+        let js = eo_agents::catalog::AgentsJs::load().unwrap();
+        let (tail, stop) = (&js.hero_lamp["tail"], &js.hero_lamp["brake"]);
+        let (red, white) = (s.named("AG_CAR_LED_RED").floats(), s.named("AG_CAR_LAMP_WHITE").f());
+        for (braking, on, want) in [(false, 0.0, tail.day), (true, 0.0, stop.day), (false, 1.0, tail.night), (true, 1.0, stop.night.max(tail.night))] {
+            for key in [0.3, 1.0, 2.5] {
+                let hold = (white / (stop.night as f32 * key)).min(1.0);
+                for (got, r) in lens(braking, on, key).iter().zip(&red) {
+                    assert!((got - r * want as f32 * hold).abs() < 1e-5, "braking {braking}, lamps {on}, key {key}: {got}");
+                }
+            }
+        }
+        assert_eq!(lens(false, 0.0, 1.0), [0.0; 3], "dark by day");
+        // 100 cd over 0.0125 m^2, in the red channel of a red of that luminance
+        let real = crate::agents::STOP_LAMP_CD / crate::agents::REAR_LAMP_LENS_M2 / eo_sky::photometry::lux_per_unit();
+        let shown = lens(true, 0.0, 1.0);
+        let y = f64::from(0.2126 * shown[0] + 0.7152 * shown[1] + 0.0722 * shown[2]);
+        println!("a stop lamp by day: {y:.3} units, the records' {real:.3}");
+        assert!((0.5..=2.0).contains(&(y / real)), "{y} against {real}");
+    }
 }
 
 /// Where a window's ray met something, the daylight sky mix leaves its colour alone; the sky keeps

@@ -71,8 +71,8 @@ fn panes_are_drawn_in_the_tables_order_with_neighbours_in_one_call() {
     ];
     let mut panes = Panes::new(&objects, &materials(), 1);
     assert_eq!(panes.table(), [0, 1, u32::MAX, 2, 3, 4, 5, 6]);
-    assert_eq!(in_table_order(&mut panes, &VIEW), [(true, 0..3), (false, 3..5), (true, 5..6), (false, 6..7)]);
-    assert_eq!(in_table_order(&mut panes, &[[-1.0, 0.0, 0.0, 0.0]]), [(true, 1..2)]);
+    assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::Plain, 0..3), (Class::General, 3..5), (Class::Plain, 5..6), (Class::General, 6..7)]);
+    assert_eq!(in_table_order(&mut panes, &[[-1.0, 0.0, 0.0, 0.0]]), [(Class::Plain, 1..2)]);
     assert_eq!(Panes::new(&objects, &materials(), 1).places.len(), 7);
     // (a table whose see-through objects are all still to come)
     assert!(Panes::new(&objects, &materials(), 99).objects.is_empty());
@@ -99,18 +99,18 @@ fn a_written_pane_is_drawn_by_the_general_shader_until_the_table_is_settled() {
     assert!(panes.moved);
     assert_eq!(panes.table(), [0, 1, u32::MAX]);
     for _ in 0..VOLATILE_FRAMES {
-        assert_eq!(in_table_order(&mut panes, &VIEW), [(false, 0..2)]);
+        assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::General, 0..2)]);
     }
-    assert_eq!(in_table_order(&mut panes, &VIEW), [(true, 0..1)]);
+    assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::Plain, 0..1)]);
     // its material alone is written
     panes.moved = false;
     panes.write(SIZE + 44, bytemuck::bytes_of(&GLOW));
     assert_eq!(panes.objects[0].material, GLOW);
-    (0..=VOLATILE_FRAMES).for_each(|_| assert_eq!(in_table_order(&mut panes, &VIEW), [(false, 0..1)]));
+    (0..=VOLATILE_FRAMES).for_each(|_| assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::General, 0..1)]));
     assert!(!panes.moved, "no place changed");
     // it leaves: its place goes once no frame can hold the old record
     panes.write(SIZE, bytemuck::bytes_of(&empty));
-    (0..VOLATILE_FRAMES).for_each(|_| assert_eq!(in_table_order(&mut panes, &VIEW), [(false, 0..1)]));
+    (0..VOLATILE_FRAMES).for_each(|_| assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::General, 0..1)]));
     assert!(!panes.moved);
     assert_eq!(in_table_order(&mut panes, &VIEW), []);
     assert!(panes.moved);
@@ -132,7 +132,7 @@ fn a_slot_with_a_staged_copy_keeps_the_general_shader() {
     panes.stage(SIZE, &[0; 2 * SIZE as usize]);
     panes.write(SIZE, bytemuck::cast_slice(&[pane(-9.0), object(ObjectKind::Building, false, 0, 1.0)]));
     for _ in 0..3 * VOLATILE_FRAMES {
-        assert_eq!(in_table_order(&mut panes, &VIEW), [(true, 0..1), (false, 1..3)]);
+        assert_eq!(in_table_order(&mut panes, &VIEW), [(Class::Plain, 0..1), (Class::General, 1..3)]);
     }
 }
 
@@ -174,7 +174,7 @@ fn every_pane_the_cull_can_find_is_in_one_call_of_its_shader() {
         assert!(runs.windows(2).all(|w| w[0].1.end <= w[1].1.start), "in order and apart");
         let shader = |object: usize| {
             let place = places.iter().position(|p| *p == object)? as u32;
-            runs.iter().find(|(_, run)| run.contains(&place)).map(|(plain, _)| *plain)
+            runs.iter().find(|(_, run)| run.contains(&place)).map(|(class, _)| *class == Class::Plain)
         };
         for (i, o) in table.iter().enumerate().skip(first) {
             let fresh = written[i] > 0 && frame < written[i] + VOLATILE_FRAMES;
@@ -317,14 +317,15 @@ fn the_order_of_thousands_of_panes_is_timed() {
         let mut panes = Panes::new(&objects, &materials(), 0);
         panes.runs(&VIEW, [0.0; 3]);
         panes.moved = false;
+        let frames = if n > 2_000 { 30 } else { 200 };
         let mut times = |step: f32| {
-            let mut all: Vec<f64> = (0..200).map(|f| {
+            let mut all: Vec<f64> = (0..frames).map(|f| {
                 let start = std::time::Instant::now();
                 panes.runs(&VIEW, [300.0 + f as f32 * step, 2.0, 300.0]);
                 start.elapsed().as_secs_f64() * 1000.0
             }).collect();
             all.sort_by(f64::total_cmp);
-            (all[100], all[190])
+            (all[all.len() / 2], all[all.len() * 19 / 20])
         };
         let (still, walking, driving) = (times(0.0), times(0.025), times(0.5));
         println!("{n} panes, ms median / p95: still {:.4} / {:.4}, walking {:.4} / {:.4}, driving {:.4} / {:.4}", still.0, still.1, walking.0, walking.1, driving.0, driving.1);
@@ -341,7 +342,7 @@ fn a_long_pane_behind_a_bottle_is_drawn_before_it() {
     let back = solid(&mut v, &mut i, &[wall([-2.2, 1.6], [2.2, 1.6])]);
     let mut panes = built(&[door, bottle, back], &v, &i);
     assert_eq!(seen_from(&mut panes, [0.0, 1.0, 0.0]), [2, 1, 0]);
-    assert_eq!(panes.unsure, Default::default());
+    assert_eq!((panes.unsure.split, panes.unsure.crossed, panes.unsure.left), (0, 0, 0));
     // from behind, the long pane is the front one
     assert_eq!(*seen_from(&mut panes, [0.0, 1.0, 3.0]).last().unwrap(), 2);
 }
@@ -377,13 +378,15 @@ fn a_staged_pane_is_sorted_by_its_staged_box() {
     assert_eq!(seen_from(&mut panes, eye), [0, 1]);
 }
 
-/// The recorded market's panes (`pad/small/export_panes.py` writes them): no wide flat pane is
-/// drawn after something it covers that lies wholly in front of it, except where counted.
+/// The recorded market's panes (`pad/small/export_panes.py` writes them): in the recorded pose no
+/// wide flat pane is drawn after something it covers that lies wholly in front of it, and neither
+/// there nor at the worst of the city's street poses are more pairs looked at than the limit.
 #[test]
 #[ignore = "requires the recorded market panes (pad/small/export_panes.py)"]
 fn the_markets_wide_panes_are_behind_what_is_before_them() {
-    let file = std::env::var("HOME").unwrap() + "/Code/earth/engine10/pad/small/market_panes.bin";
-    let data = std::fs::read(&file).expect("run pad/small/export_panes.py");
+    let dir = std::env::var("HOME").unwrap() + "/Code/earth/engine10/pad/small/";
+    let data = std::fs::read(dir.clone() + "market_panes.bin").expect("run pad/small/export_panes.py");
+    let view = std::fs::read(dir + "market_view.bin").expect("run pad/small/export_panes.py");
     let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
     let (n, vertex_count, index_count) = (word(0), word(4), word(8));
     let eye = [12, 16, 20].map(|at| f32::from_le_bytes(data[at..at + 4].try_into().unwrap()));
@@ -395,21 +398,43 @@ fn the_markets_wide_panes_are_behind_what_is_before_them() {
     let objects: Vec<GpuObject> = bytemuck::pod_collect_to_vec(&take(n * size_of::<GpuObject>()));
     let vertices: Vec<Vertex> = bytemuck::pod_collect_to_vec(&take(vertex_count * size_of::<Vertex>()));
     let indices: Vec<u32> = bytemuck::pod_collect_to_vec(&take(index_count * 4));
+    let vp = glam::Mat4::from_cols_slice(&bytemuck::pod_collect_to_vec::<u8, f32>(&view[..64]));
+    let planes = crate::camera::frustum_planes(vp).map(|p| p.to_array());
     let start = std::time::Instant::now();
     let mut panes = built(&objects, &vertices, &indices);
     let shaping = start.elapsed();
-    panes.runs(&[], eye);
+    panes.runs(&planes, eye);
     panes.moved = false;
     let mut times: Vec<f64> = (1..100).map(|k| {
         let start = std::time::Instant::now();
-        panes.runs(&[], [eye[0] + 0.01 * (k % 2) as f32, eye[1], eye[2]]);
+        panes.runs(&planes, [eye[0] + 0.01 * (k % 2) as f32, eye[1], eye[2]]);
         start.elapsed().as_secs_f64() * 1000.0
     }).collect();
     times.sort_by(f64::total_cmp);
-    panes.sorted_for = None;
-    panes.runs(&[], eye);
-    println!("{n} panes, boxes {shaping:?}; order a frame, moving: median {:.3} ms, p95 {:.3} ms; {:?}", times[49], times[94], panes.unsure);
-    let wrong = order::wrongly_after(&panes.ranked, |o| &panes.objects[o as usize], |o| panes.shapes[o as usize].as_ref(), eye);
+    panes.runs(&planes, eye);
+    let at_market = panes.unsure;
+    println!("{n} panes, boxes {shaping:?}; recorded pose: a frame's order, moving, median {:.3} ms, p95 {:.3} ms; {} wide placed, {at_market:?}", times[49], times[94], panes.painted.len());
+    let wrong = order::wrongly_after(&panes.ranked, |o| &panes.objects[o as usize], |o| panes.shapes[o as usize].as_ref(), eye, &planes, &panes.painted);
     println!("wide panes drawn after something wholly in front of them: {wrong:?}");
-    assert!(wrong.len() <= (panes.unsure.split + panes.unsure.crossed) as usize);
+    assert!(at_market.pairs <= order::MAX_PAIRS && at_market.left == 0, "{at_market:?}");
+    assert!(wrong.len() <= (at_market.split + at_market.crossed) as usize);
+
+    // the worst street pose: beside every eighth pane of the city, at head height, four ways
+    let (mut worst, mut slowest) = ((order::Unsure::default(), [0.0f32; 3], 0.0f32), 0.0f64);
+    for o in objects.iter().step_by(8) {
+        for quarter in 0..4 {
+            let eye = [o.min[0] + 3.0, o.min[1] + 1.7, o.min[2] + 3.0];
+            let yaw = quarter as f32 * std::f32::consts::FRAC_PI_2;
+            let cam = crate::camera::Camera::new(glam::Vec3::from(eye), yaw, 0.0, 16.0 / 9.0);
+            let planes = crate::camera::frustum_planes(cam.view_proj()).map(|p| p.to_array());
+            let start = std::time::Instant::now();
+            panes.runs(&planes, eye);
+            slowest = slowest.max(start.elapsed().as_secs_f64() * 1000.0);
+            assert!(panes.unsure.pairs <= order::MAX_PAIRS);
+            if (panes.unsure.left, panes.unsure.pairs) > (worst.0.left, worst.0.pairs) {
+                worst = (panes.unsure, eye, yaw);
+            }
+        }
+    }
+    println!("worst of the city's poses: eye {:?} yaw {:.2}: {:?}; slowest order {slowest:.3} ms", worst.1, worst.2, worst.0);
 }

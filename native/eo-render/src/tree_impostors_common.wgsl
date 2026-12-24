@@ -75,6 +75,20 @@ fn ti_scale(t: FarTree, info: TiInfo) -> vec3<f32> {
 fn ti_dither(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
+// far:FULL+
+
+// (`--full-far-crowns`) The blended outline at the views' own mean coverage. Let b_k be view k's
+// test (alpha at or over the level its mips keep their coverage at) and w_k its weight. A test on
+// the blend, sum w_k a_k >= 0.5, passes only where enough weight agrees, so views that disagree
+// thin the crown. Here the pixel passes with probability p = sum w_k b_k / sum w_k, so over an
+// area the share that passes is E[p] = the weighted mean of the views' own shares, whatever their
+// overlap. Views that agree give p = 0 or 1: no noise, the same outline. Nothing outside every
+// view passes, so no fringe grows. `sum` is sum w_k b_k, `total` sum w_k. The dither takes the
+// pixel's axes swapped, apart from the hand-over's (tree_impostors_common.wgsl `ti_dither`).
+fn ti_cover_pass(sum: f32, total: f32, pixel: vec2<f32>) -> bool {
+    return ti_dither(floor(pixel).yx) * total < sum;
+}
+// far:end
 
 // A view's texel at p (the view's plane, -1..1 across its square; outside: nothing), at a
 // level of `side` px a view (its texels' half kept inside the view, so no neighbour bleeds in).

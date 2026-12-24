@@ -31,6 +31,23 @@ use wgpu::util::DeviceExt;
 /// Number of nested toroidal clipmap cascades.
 pub const CASCADES: usize = 3;
 
+/// `--local-light-updates` (lab toggle `local_light_updates`): with the native cache, a changed
+/// static set keeps every probe's result; the motion guard revokes the probes whose rays now hit
+/// something else, and those near the change are traced first.
+pub const LOCAL_LIGHT_SWITCHES: [&str; 2] = ["--local-light-updates", "--no-local-light-updates"];
+
+pub fn accepts_local_light(arg: &str) -> bool {
+    LOCAL_LIGHT_SWITCHES.contains(&arg)
+}
+
+pub(crate) fn local_light_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        std::env::args().filter(|a| accepts_local_light(a)).last().is_some_and(|a| a == LOCAL_LIGHT_SWITCHES[0])
+    });
+    crate::lab::toggle_bool("local_light_updates", on)
+}
+
 pub const MOTION_REFRESH_SWITCHES: [&str; 2] =
     ["--lumen-motion-refresh", "--no-lumen-motion-refresh"];
 
@@ -1386,9 +1403,14 @@ impl RcRuntimeState {
     // Report the latest explicit cause, even when a restart is already pending.
     fn restart(&mut self, reason: &'static str) {
         self.motion.cells = 0;
+        // causes before the next update share one restart: count it once, under the first
+        let mut fresh = true;
         if let Some(grid) = &mut self.native {
-            grid.invalidate();
+            fresh = grid.invalidate();
             grid.source.reset(reason, grid.frames + 1);
+        }
+        if fresh {
+            crate::cache_log::note("radiance_cache", reason, TOTAL_PROBES as u64);
         }
         self.scheduler.reset();
         self.adaptive.reset();
@@ -1424,6 +1446,8 @@ pub struct RadianceCache {
     pipe_reset: wgpu::ComputePipeline,
     relocate: Option<wgpu::ComputePipeline>,
     revalidate: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
+    /// (`--radiance-motion-moving-only`) the guard over the moving instances.
+    revalidate_moving: Option<(crate::rt_gi::lumen::speed::Experiment, wgpu::ComputePipeline)>,
     /// (`--traced-near-hits`) relocation and motion check on the near query.
     near: Option<[wgpu::ComputePipeline; 2]>,
     /// (`--traced-cache-any-hit`) the probe trace with the cache's yes-or-no visibility.
@@ -1691,6 +1715,26 @@ impl RadianceCache {
             });
             (make_pipe("lrc_revalidate", &bgl_empty, &bgl_blend_vis), group)
         });
+        let guard = crate::rt_gi::lumen::speed::Experiment::motion_guard();
+        let revalidate_moving = (native && guard.build()).then(|| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("radiance_cache.wgsl, motion guard over moving instances"),
+                source: wgpu::ShaderSource::Wgsl(crate::rt_gi::lumen::motion_guard::source(&shader_source()).into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("lrc_revalidate"),
+                bind_group_layouts: &[Some(rt_scene.bind_group_layout()), Some(&bgl_empty), Some(&bgl_blend_vis)],
+                immediate_size: 0,
+            });
+            (guard, device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("lrc_revalidate"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("lrc_revalidate"),
+                compilation_options: Default::default(),
+                cache: None,
+            }))
+        });
         let relocate = native.then(|| make_pipe("lrc_relocate", &bgl_empty, &bgl_blend_vis));
         let near = (native && crate::rt_near::build()).then(|| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1758,6 +1802,7 @@ impl RadianceCache {
             pipe_reset,
             relocate,
             revalidate,
+            revalidate_moving,
             near,
             any_hit,
             pipe_trace,
@@ -1905,6 +1950,8 @@ impl RadianceCache {
         let (live, generation) = if self.lumen_radiance_cache_active() {
             rt_scene.lumen_generation()
         } else { (rt_scene.live(), (0, 0, 0)) };
+        let local = local_light_wanted();
+        let mut changed = if local { rt_scene.take_probe_changes() } else { Vec::new() };
         let mut st = self.state.lock().unwrap();
         st.stats.frames += 1;
 
@@ -1923,7 +1970,18 @@ impl RadianceCache {
             return;
         }
 
+        if let Some(grid) = &mut st.native {
+            grid.source.local = local;
+        }
+        let before = st.native.as_ref().map_or(0, |g| g.source.local_changes);
         let revalidate = st.observe_source(generation, lights, lighting);
+        if let Some(grid) = &mut st.native
+            && grid.source.local_changes > before
+        {
+            let (kept, first) = grid.refresh_first(camera_pos, &mut changed);
+            crate::cache_log::note("radiance_cache", "kept over a static change", kept as u64);
+            crate::cache_log::note("radiance_cache", "traced first after a static change", first as u64);
+        }
         let rays_per_probe = if st.native.is_some() {
             MAX_RAYS_PER_PROBE
         } else { self.config.rays_per_probe.clamp(8, MAX_RAYS_PER_PROBE) };
@@ -1952,6 +2010,11 @@ impl RadianceCache {
         } else {
             scheduler.step_with_c0_boost(camera_pos, budget, adaptive_step.c0_boost, scratch_resets, scratch_updates)
         };
+        // (a restart drops every cell and is counted as that; here the grid's moves alone)
+        let moved = native.as_ref().map_or(scrolled, |grid| grid.scrolled);
+        if moved > 0 {
+            crate::cache_log::note("radiance_cache", "scrolled", moved as u64);
+        }
         if scrolled > MAX_ACTIVE_PROBES {
             *converge_frames = 96;
         } else if scrolled > 0 {
@@ -2010,6 +2073,12 @@ impl RadianceCache {
                 pass.dispatch_workgroups(reset_count.div_ceil(64), 1, 1);
             }
             if revalidate && let Some((pipeline, group)) = &self.revalidate {
+                // (`--radiance-motion-moving-only`) the whole guard runs once after a
+                // static change that keeps the instance set, and on the near query.
+                let moving = self.revalidate_moving.as_ref()
+                    .filter(|(e, _)| near.is_none() && e.active() && rt_scene.statics_checked());
+                if moving.is_none() { rt_scene.mark_statics_checked(); }
+                let pipeline = moving.map_or(pipeline, |(_, moving)| moving);
                 pass.set_pipeline(near.map_or(pipeline, |n| &n[1]));
                 pass.set_bind_group(1, &self.empty_bg, &[]);
                 pass.set_bind_group(2, group, &[]);

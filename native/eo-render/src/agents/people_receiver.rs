@@ -81,11 +81,10 @@ fn source(people: &str, generated: bool) -> anyhow::Result<String> {
     // precisely one path. The key, thin lobes and mapped local supplements
     // stay in ag_shade. Rail riders return before look_light, leaving the
     // shared receiver outputs at the zero values from rtg_init.
-    let (input, shade) = crate::car_wear::receiver_entry();
     for marker in [crate::rt_composite::HOOK_MARKER, "// CAR_DI_COVERAGE", "// CAR_DI_LAMP"] {
         anyhow::ensure!(people.matches(marker).count() == 1, "missing or ambiguous lighting hook {marker}");
     }
-    let mut src = super::opaque_receiver_source(people, input, shade);
+    let mut src = super::opaque_receiver_source(people, "AgOut", "ag_shade(in)"); // no vehicle, so no `--car-wear` entry
     let mut inject = |needle: &str, replacement: &str| -> anyhow::Result<()> {
         anyhow::ensure!(src.matches(needle).count() == 1, "missing or ambiguous people hook {needle}");
         src = src.replacen(needle, replacement, 1);
