@@ -104,3 +104,22 @@ fn rooms_reflect_rooms_follows_the_last_switch() {
     assert!(on(&["--rooms-reflect-rooms"]));
     assert!(!on(&["--rooms-reflect-rooms", "--no-rooms-reflect-rooms"]));
 }
+
+/// Cars and people are composed without the interior volumes whatever the pass's features say, so
+/// no `iv` stands in their `look_light`. r40 drew no person and no car for a hook that read it.
+#[test]
+fn rooms_reflect_rooms_cars_and_people_compile_and_keep_their_text() {
+    use crate::cache_visibility_test::validate;
+    let f = ShaderFeatures { car_materials: true, car_finish: true, physical_materials: true, restir_di: true, rt_shadows: true, ..room() };
+    let own = ShaderFeatures { supermarket: false, interior_pbr: false, interior_volumes: false, ..f };
+    for pipe in ["1u", "2u"] {
+        let module = with_shader_features(own, || {
+            crate::agents::physical_materials_test_source().replacen("const AG_PIPE: u32 = 0u;", &format!("const AG_PIPE: u32 = {pipe};"), 1)
+        });
+        with_shader_features(f, || {
+            let text = |on| with(on, || crate::agents::opaque_receiver_source(&module, "AgOut", "ag_shade(in)"));
+            validate(&text(true));
+            assert!(text(true) == text(false), "pipe {pipe}: the switch reached a module without the volumes");
+        });
+    }
+}

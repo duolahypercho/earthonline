@@ -277,7 +277,7 @@ pub(crate) fn receiver_source(src: &str, input: &str, shade: &str) -> String {
         water_waves: false,
         ..crate::look::shader_features()
     };
-    let hook = crate::look::with_shader_features(mask, || crate::look::sf_select(&crate::rooms_reflect_rooms::hook(HOOK)));
+    let hook = crate::look::with_shader_features(mask, || crate::look::sf_select(&crate::rooms_reflect_rooms::receiver_hook(src, HOOK)));
     assert!(src.contains(HOOK_MARKER), "receiver is missing the shared lighting hook");
     let mut src = src.replace(HOOK_MARKER, &hook).replacen(
         "const LK_RT_OPAQUE_REFL: bool = false;",

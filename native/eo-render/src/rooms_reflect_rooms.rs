@@ -92,6 +92,13 @@ pub(crate) fn hook(source: &str) -> Cow<'_, str> {
     Cow::Owned(s)
 }
 
+/// The hook for a receiver's own module (cars, people, props). Cars and people are composed
+/// without the interior volumes whatever the pass's features say: their `look_light` has no
+/// `iv` and never sets `lk_iv_skip_rt`, so the plain hook is theirs.
+pub(crate) fn receiver_hook<'a>(module: &str, source: &'a str) -> Cow<'a, str> {
+    if module.contains("\n    let iv = iv_eval(world);\n") { hook(source) } else { Cow::Borrowed(source) }
+}
+
 /// The reflection pass: no ray for a face the hook marked (its D is no longer black).
 pub(crate) fn reflection(source: String) -> String {
     let f = crate::look::shader_features();
