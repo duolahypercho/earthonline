@@ -311,6 +311,24 @@ fn cc0_unrot2(v: vec2<f32>, idx: u32) -> vec2<f32> {
     return v;
 }
 
+// Each cell's share of the blend by its height and weight: 0.16 under the best is nothing.
+fn cc0_hex_weights(hv: vec3<f32>, bw: vec3<f32>) -> vec3<f32> {
+    let a = select(vec3<f32>(-8.0), hv + bw * 1.45, bw > vec3<f32>(0.02));
+    let top = max(a.x, max(a.y, a.z)) - 0.16;
+    let ww = max(a - vec3<f32>(top), vec3<f32>(0.0));
+    return ww / max(ww.x + ww.y + ww.z, 1e-6);
+}
+
+// (`--hex-weight-skip`; hex_skip.rs) A cell of weight `w` has no share whatever its height up to
+// `most`, against a cell read with height + 1.45 weight `first`.
+fn cc0_hex_unseen(first: f32, w: f32, most: f32) -> bool {
+    return most + w * 1.45 <= first - 0.16;
+}
+
+fn cc0_height_max(layer: i32) -> f32 {
+    return 1.0 - cc0_layers[CC0_HEIGHT_MAX_AT + u32(layer) / 4u][u32(layer) % 4u];
+}
+
 fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, view: Cc0View) -> Cc0Tap {
     let incoming = cc0_visibility();
     if (cc0_is_coursed_layer(layer)) {
@@ -372,27 +390,58 @@ fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, view: Cc
     var t0 = Cc0Tap(vec4<f32>(0.0), vec2<f32>(0.0), 0.5, 1.0, 0.0, 0.0);
     var t1 = t0;
     var t2 = t0;
-    if (bw.x > 0.02) {
-        t0 = cc0_chart(cc0_rot2(uv, r0) + h0, cc0_rot2(gx, r0), cc0_rot2(gy, r0), layer, view);
-        t0.n = cc0_unrot2(t0.n, r0);
-    }
-    let vis0 = cc0_visibility();
-    cc0_set_visibility(incoming);
-    if (bw.y > 0.02) {
-        t1 = cc0_chart(cc0_rot2(uv, r1) + h1, cc0_rot2(gx, r1), cc0_rot2(gy, r1), layer, view);
-        t1.n = cc0_unrot2(t1.n, r1);
-    }
-    let vis1 = cc0_visibility();
-    cc0_set_visibility(incoming);
-    if (bw.z > 0.02) {
-        t2 = cc0_chart(cc0_rot2(uv, r2) + h2, cc0_rot2(gx, r2), cc0_rot2(gy, r2), layer, view);
-        t2.n = cc0_unrot2(t2.n, r2);
+    var vis0 = incoming;
+    var vis1 = incoming;
+    // (`--hex-weight-skip`; hex_skip.rs) the cell of the largest weight first, then only the
+    // cells that can still have a share. An unread cell stands at -100: share +0, as it would.
+    if (CC0_HEX_SKIP && cc0_on(CC0_RUN_HEX_SKIP)) {
+        let most = cc0_height_max(layer);
+        var lead = 0u;
+        if (bw.y > bw.x) { lead = 1u; }
+        if (bw.z > max(bw.x, bw.y)) { lead = 2u; }
+        var sum = -8.0;
+        var vis2 = incoming;
+        for (var j = 0u; j < 3u; j++) {
+            let i = (lead + j) % 3u;
+            let w = select(select(bw.x, bw.y, i == 1u), bw.z, i == 2u);
+            var t = Cc0Tap(vec4<f32>(0.0), vec2<f32>(0.0), 0.5, 1.0, 0.0, 0.0);
+            var vis = incoming;
+            if (w > 0.02) {
+                if (j > 0u && cc0_hex_unseen(sum, w, most)) {
+                    t.h = -100.0;
+                } else {
+                    let r = select(select(r0, r1, i == 1u), r2, i == 2u);
+                    let h = select(select(h0, h1, i == 1u), h2, i == 2u);
+                    cc0_set_visibility(incoming);
+                    t = cc0_chart(cc0_rot2(uv, r) + h, cc0_rot2(gx, r), cc0_rot2(gy, r), layer, view);
+                    t.n = cc0_unrot2(t.n, r);
+                    vis = cc0_visibility();
+                    if (j == 0u) { sum = t.h + w * 1.45; }
+                }
+            }
+            if (i == 0u) { t0 = t; vis0 = vis; } else if (i == 1u) { t1 = t; vis1 = vis; } else { t2 = t; vis2 = vis; }
+        }
+        cc0_set_visibility(vis2);
+    } else {
+        if (bw.x > 0.02) {
+            t0 = cc0_chart(cc0_rot2(uv, r0) + h0, cc0_rot2(gx, r0), cc0_rot2(gy, r0), layer, view);
+            t0.n = cc0_unrot2(t0.n, r0);
+        }
+        vis0 = cc0_visibility();
+        cc0_set_visibility(incoming);
+        if (bw.y > 0.02) {
+            t1 = cc0_chart(cc0_rot2(uv, r1) + h1, cc0_rot2(gx, r1), cc0_rot2(gy, r1), layer, view);
+            t1.n = cc0_unrot2(t1.n, r1);
+        }
+        vis1 = cc0_visibility();
+        cc0_set_visibility(incoming);
+        if (bw.z > 0.02) {
+            t2 = cc0_chart(cc0_rot2(uv, r2) + h2, cc0_rot2(gx, r2), cc0_rot2(gy, r2), layer, view);
+            t2.n = cc0_unrot2(t2.n, r2);
+        }
     }
     let hv = vec3<f32>(t0.h, t1.h, t2.h);
-    let a = select(vec3<f32>(-8.0), hv + bw * 1.45, bw > vec3<f32>(0.02));
-    let top = max(a.x, max(a.y, a.z)) - 0.16;
-    let ww = max(a - vec3<f32>(top), vec3<f32>(0.0));
-    let wn = ww / max(ww.x + ww.y + ww.z, 1e-6);
+    let wn = cc0_hex_weights(hv, bw);
     cc0_set_visibility(dot(vec3f(vis0, vis1, cc0_visibility()), wn));
     // Natural per-hex-cell mineral/batch tone shift eliminates visible macro repeat grids.
     let c0 = 1.0 + (h0.y - 0.5) * 0.24;

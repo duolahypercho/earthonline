@@ -170,6 +170,14 @@ pub fn kit_means(maps: &eo_render::KitUpload) -> Vec<[f32; 3]> {
         .collect()
 }
 
+/// (`--hex-weight-skip`) Read the pack's heights on the loading thread.
+fn measured(mut pack: eo_assets::virtual_texture::Pack) -> eo_assets::virtual_texture::Pack {
+    if eo_render::hex_skip::asked() {
+        pack.measure_height();
+    }
+    pack
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Cc0Stats {
     pub sets: usize,
@@ -282,6 +290,8 @@ pub struct Cc0Runtime {
     uploaded: usize,
     in_queue: usize,
     mats: Vec<rc::LayerInfo>,
+    /// (`--hex-weight-skip`) each loaded scan's largest height, by layer, in the order they came
+    height_max: Vec<(u32, f32)>,
     decals: Vec<rc::LayerInfo>,
     residency: Option<rc::StreamResidency>,
     material_uploads: MaterialUploads,
@@ -680,14 +690,14 @@ impl Cc0Runtime {
                             CookItem::Cc0(kind, layer, def) => {
                                 let r = if *kind == ac::SetKind::Material && eo_render::virtual_texture::index(*layer).is_some() {
                                     if eo_render::pbr_pipeline::vt_city() {
-                                        let pack = eo_assets::virtual_texture::load_city_scan(&root, def, cache.as_deref(), rebuild)
+                                        let pack = eo_assets::virtual_texture::load_city_scan(&root, def, cache.as_deref(), rebuild).map(measured)
                                             .unwrap_or_else(|err| {
                                                 eprintln!("vt: {} unavailable, using neutral pinned fallback: {err:#}", def.id);
                                                 eo_assets::virtual_texture::unavailable_scan(def)
                                             });
                                         Ok(Payload::Virtual(def.id, pack))
                                     } else {
-                                        eo_assets::virtual_texture::load_scan(&root, def, cache.as_deref(), rebuild).map(|p| Payload::Virtual(def.id, p))
+                                        eo_assets::virtual_texture::load_scan(&root, def, cache.as_deref(), rebuild).map(measured).map(|p| Payload::Virtual(def.id, p))
                                     }
                                 } else {
                                     ac::load_cached(&root, def, cache.as_deref()).map(Payload::Full)
@@ -817,6 +827,7 @@ impl Cc0Runtime {
             uploaded: 0,
             in_queue: 0,
             mats: vec![Default::default(); rc::material_layers()],
+            height_max: vec![],
             decals: vec![Default::default(); rc::decal_layers()],
             residency,
             material_uploads: MaterialUploads::new(rc::material_layers()),
@@ -894,6 +905,7 @@ impl Cc0Runtime {
                     self.mats[layer as usize] = rc::LayerInfo {
                         mean_rgb: [r,g,b], mean_rough, mean_ao, mean_height, size_m: [u,v],
                     };
+                    self.height_max.extend(pack.height_max.map(|h| (layer, h)));
                     eprintln!("startup: virtual texture {layer} {origin} {:.2} ms ({id})", pack.ms);
                     self.material_uploads.layers[layer as usize] = rc::LayerStatus::virtual_pack(&pack);
                     renderer.cc0.install_virtual(eo_render::virtual_texture::index(layer).unwrap(), pack);
@@ -903,6 +915,9 @@ impl Cc0Runtime {
                     self.stats.longest_set_ms = self.stats.longest_set_ms.max(set.ms);
                     self.stats.gpu_block_bytes += set.bytes();
                     let info = rc::LayerInfo::from_set(&set);
+                    if kind == ac::SetKind::Material && eo_render::hex_skip::asked() {
+                        self.height_max.push((layer, set.height_max()));
+                    }
                     match kind {
                         ac::SetKind::Material => self.mats[layer as usize] = info,
                         ac::SetKind::Decal => self.decals[layer as usize] = info,
@@ -961,6 +976,7 @@ impl Cc0Runtime {
                     );
                 }
                 renderer.cc0_finish(queue, &mats, &layers);
+                renderer.cc0_height_max(queue, &self.height_max); // (`--hex-weight-skip`)
                 let published = self.material_uploads.take_published(self.residency.as_ref());
                 self.publish_backing(renderer, published);
                 self.stats.materials_mapped = mapped;

@@ -688,10 +688,10 @@ impl Session {
                             }
                             return Ok(data);
                         }
-                        if let Some(which) = raw.get(cars::REPAIR) {
-                            ensure!(raw.len() == 1, "{} is a change of its own", cars::REPAIR);
+                        if let Some((key, which)) = raw.iter().find(|(k, _)| [cars::REPAIR, cars::REMOVE].contains(&k.as_str())) {
+                            ensure!(raw.len() == 1, "{key} is a change of its own");
                             let preview = *action == Action::Preview;
-                            let mut data = self.cars.repair(which, preview)?;
+                            let mut data = if key == cars::REPAIR { self.cars.repair(which, preview)? } else { self.cars.remove(which, preview)? };
                             if !preview {
                                 data["revision"] = json!(self.scene.revision());
                                 self.remember(actor, request, fingerprint, &data);
