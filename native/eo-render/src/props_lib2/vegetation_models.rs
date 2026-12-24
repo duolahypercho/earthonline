@@ -23,6 +23,8 @@
 use super::*;
 
 mod shrub_leaves;
+/// (`--grown-palms`) the palms grown from their kinds' records.
+pub(crate) mod grown_palm;
 
 /// The first vegetation model id (after the signs).
 pub const VEG_BASE: u32 = OH_SIGN_BASE + MAX_SIGN_VARIANTS;
@@ -1859,15 +1861,15 @@ pub(crate) type CellMeans<'a> = &'a dyn Fn() -> Option<std::collections::HashMap
 /// Add the vegetation models (`m_bark`, `m_leaf`: the library's atlas bark
 /// and leaf materials, also the grass cards'), under this process's near-plant
 /// detail switches.
-pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, cell_means: CellMeans) {
-    cook_with(out, ez, m_bark, m_leaf, bark_cell, eo_landmarks::vegetation::plant_detail(), cell_means);
+pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, cell_means: CellMeans) -> Vec<[u32; 3]> {
+    cook_with(out, ez, m_bark, m_leaf, bark_cell, eo_landmarks::vegetation::plant_detail(), cell_means)
 }
 
 /// `cook` under the near-plant detail switches `detail`.
 /// `bark_cell`: the vegetation atlas's bark cell (props-js `vegetationAtlas.bark`), the wood's
 /// with `--plant-bark` (`detail.plant_bark`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, detail: eo_landmarks::vegetation::PlantDetail, cell_means: CellMeans) {
+pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, detail: eo_landmarks::vegetation::PlantDetail, cell_means: CellMeans) -> Vec<[u32; 3]> {
     let thin = |k: u32| {
         let t = THIN[(k - VEG_BASE) as usize];
         (t.0, t.1)
@@ -2208,6 +2210,8 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
     }
     upgrade_park_palm(out);
     out.sources.push("vegetation: grass, tufts, wildflowers, rock blocks, meadow patches, garden shrubs, lawn and park specimens (props_lib2/vegetation_models.rs)".into());
+    // (`--grown-palms`) the palms' own meshes; off, none
+    if eo_props::palm_kinds::enabled() { grown_palm::cook(out, &pb) } else { Vec::new() }
 }
 
 // ------------------------------------------------------------------ Golden Gate Park Canary Island palms
@@ -2742,6 +2746,12 @@ fn upgrade_park_palm(out: &mut Out) {
     let m0 = out.models[palm_idx].meshes[0];
     let m1 = out.models[palm_idx].meshes[1];
     if m0 == NONE || (m0 as usize) >= out.meshes.len() || out.meshes[m0 as usize].count < 300 {
+        return;
+    }
+    // the stand-in (`--stand-ins` with no palm GLB, props_lib2.rs `palm`) has no leaflet atlas: its
+    // fronds' `uv = [t, 0]` read as trunk here and would lose their inner three quarters
+    let first = (out.meshes[m0 as usize].base_vertex + out.i[out.meshes[m0 as usize].first as usize] as i32) as usize;
+    if out.materials.get(out.v[first].material as usize).is_some_and(|m| m.layer < 0 || m.flags & crate::props_lib::P_TEX == 0) {
         return;
     }
     let mut enriched_layers = Vec::new();
@@ -5305,6 +5315,47 @@ mod tests {
         // the forked trees fit their slots (the boats and sign models follow them)
         assert!(V_FORKS as usize <= eo_props::eztree::COASTAL_TREES.len());
         assert_eq!(VEG_BASE + COUNT, crate::props_lib2::BOAT_BASE);
+    }
+
+    /// The `--stand-ins` palm (no palm GLB) keeps every frond at every level. The park palms'
+    /// rebuild reads the GLB's leaflet atlas; on the stand-in's `uv = [t, 0]` it took the
+    /// fronds' inner three quarters for trunk and left their tips in the air.
+    #[test]
+    fn the_stand_in_palm_keeps_its_fronds() {
+        use crate::props_lib2::{Builder, Out, PMats, palm};
+        let (mut meshes, mut v, mut i, mut materials, mut layers, mut sources, mut missing) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+        let mut models = vec![GpuPropModel { meshes: [NONE; 4], ..Default::default() }; eo_props::Model::Palm as usize + 1];
+        let mut out = Out { b: Builder::default(), meshes: &mut meshes, v: &mut v, i: &mut i, models: &mut models, materials: &mut materials, layers: &mut layers, sources: &mut sources, missing: &mut missing };
+        let matte = push_mat(out.materials, [255; 3], 0.8, 0.0, 0, 0);
+        let pm = PMats::push(out.materials, matte, matte, matte);
+        let ids = [0, 1, 2].map(|l| {
+            palm(&mut out.b, &pm, l);
+            out.finish()
+        });
+        out.models[eo_props::Model::Palm as usize].meshes = [ids[0], ids[1], ids[2], NONE];
+        // a level's fronds: their rows along the middle are `uv = [t, 0]`; a frond starts at t = 0
+        let roots = |out: &Out, mesh: u32| {
+            let g = out.meshes[mesh as usize];
+            let mut at = std::collections::BTreeSet::new();
+            for k in &out.i[g.first as usize..(g.first + g.count) as usize] {
+                let x = out.v[(g.base_vertex + *k as i32) as usize];
+                let r = x.pos[0].hypot(x.pos[2]);
+                if x.uv == [0, 0] && x.pos[1] > 7.0 && (r - 0.32).abs() < 1e-3 {
+                    at.insert(x.pos.map(f32::to_bits));
+                }
+            }
+            at.len()
+        };
+        let before: Vec<usize> = ids.iter().map(|&m| roots(&out, m)).collect();
+        assert_eq!(before, [36, 20, 12]);
+        let near = out.meshes[ids[0] as usize].count;
+        upgrade_park_palm(&mut out);
+        assert_eq!(out.models[eo_props::Model::Palm as usize].meshes[0], ids[0]);
+        assert_eq!(out.meshes[ids[0] as usize].count, near);
+        assert_eq!(roots(&out, ids[0]), 36);
+        // the fault itself: the rebuild, run on the stand-in, loses every frond's root
+        rebuild_palm_mesh(&mut out, ids[0], true);
+        assert_eq!(roots(&out, ids[0]), 0);
     }
 
     #[test]

@@ -48,6 +48,7 @@ pub mod lots; // (`--lot-cars`) parked cars in the open-air car parks' stalls (e
 pub mod lidar_trees; // residential trees measured from the USGS lidar (eo-app `--yard-lidar-trees`)
 pub mod overhead;
 pub mod pads;
+pub mod palm_kinds; // (`--grown-palms`) the palms' kinds, a record each, and which stands where
 pub mod props_v2; // street props v2 (eo-app `--no-street-props-v2`)
 pub mod parking;
 pub mod parking_rules;

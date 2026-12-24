@@ -78,6 +78,8 @@ pub struct PropSolids {
     /// (`--breakaway-props`) each model's name in the breakaway table; empty with it off.
     names: HashMap<u32, String>,
     tiles: std::sync::Mutex<HashMap<(i32, i32), Arc<Published>>>,
+    /// (`--grown-palms`) solids that stand in a tile without being in its pack, by tile.
+    fixed: HashMap<(i32, i32), Vec<GpuPropInstance>>,
 }
 
 /// A props tile's solids, and the drawn instances (by their place in the tile's) of each prop
@@ -139,24 +141,43 @@ pub fn parked_car_boxes() -> bool {
 /// the surface it lies on: the street's collision already carries it.
 pub const PROP_MIN_HEIGHT_M: f64 = 0.1;
 
+/// (`--grown-palms`) A grown palm's triangles wholly under this (m at scale 1) are its solid.
+pub const PALM_SOLID_M: f32 = 2.2;
+
 impl PropSolids {
     /// The profiles of every model in the library (`lib.models`, level 0).
     pub fn new(lib: &eo_render::props_lib::PropLibrary) -> Self {
+        // (`--grown-palms`) the first grown palm's model: a palm is solid as far as its trunk
+        // goes over a walker's head, its hanging leaves and crown are not
+        let grown = if eo_props::palm_kinds::enabled() { eo_render::props_lib2::grown_palm_base(lib.models.len()) as usize } else { usize::MAX };
         let profiles = lib
             .models
             .iter()
-            .map(|m| {
+            .enumerate()
+            .map(|(id, m)| {
                 let Some(gm) = lib.meshes.get(m.meshes[0] as usize).filter(|_| m.meshes[0] != eo_render::props_lib::NONE) else { return Default::default() };
                 // opaque, and glass (a shelter's panes): the alpha-tested range (leaves) is no solid
                 let ranges = [(gm.first, gm.count), (gm.cut_first, gm.glass_count)];
                 let tris = ranges.into_iter().flat_map(|(first, count)| {
                     lib.indices[first as usize..(first + count) as usize].chunks_exact(3).map(move |t| [t[0], t[1], t[2]].map(|i| lib.vertices[(gm.base_vertex + i as i32) as usize].pos))
                 });
-                eo_player::solids::Profile::of(tris)
+                let trunk = |t: &[[f32; 3]; 3]| {
+                    // the trunk's and the boss's triangles alone: the leaves are a leaf material
+                    id < grown || t.iter().all(|p| p[1] < PALM_SOLID_M)
+                };
+                eo_player::solids::Profile::of(tris.filter(trunk))
             })
             .collect();
         let names = if eo_player::breakaway::breakaway_props() { kind_names(lib.models.len() as u32) } else { HashMap::new() };
-        Self { profiles, names, tiles: Default::default() }
+        Self { profiles, names, tiles: Default::default(), fixed: HashMap::new() }
+    }
+
+    /// (`--grown-palms`) Instances drawn from a block of their own (the corridor's palms):
+    /// each is solid in the tile it stands in, and none can give way. Before any publish.
+    pub fn stand(&mut self, instances: impl Iterator<Item = GpuPropInstance>) {
+        for i in instances {
+            self.fixed.entry(eo_street::tile_key(i.pos[0] as f64, i.pos[2] as f64)).or_default().push(i);
+        }
     }
 
     /// Models with a profile (some solid level-0 triangles).
@@ -202,6 +223,11 @@ impl PropSolids {
             if out.solids.breakables.len() > out.drawn.len() {
                 out.drawn.push(parts.iter().map(|&p| (p as u32, instances[p])).collect());
             }
+        }
+        for i in self.fixed.get(&key).into_iter().flatten() {
+            let Some(profile) = solid(i) else { continue };
+            let pos = i.pos.map(f64::from);
+            eo_player::solids::profile_boxes(profile, pos, i.yaw as f64, i.scale, ground(pos[0], pos[2]) + SOLID_REACH_M, PROP_MIN_HEIGHT_M, &mut out.solids.boxes);
         }
         let boxes = &mut out.solids.boxes;
         for (pos, y, yaw, [length, width, height]) in cars.filter(|_| parked_car_boxes()) {
@@ -552,7 +578,7 @@ mod tests {
         profiles[Model::SignPost as usize] = block([0.06, 1.0, 0.06], 0.0);
         profiles[Model::SignPlate as usize] = block([1.0, 1.0, 0.01], -0.5);
         profiles[Model::Bollard as usize] = block([0.2, 0.9, 0.2], 0.0);
-        PropSolids { profiles, names: if on { kind_names(lib2::RENDER_MODEL_COUNT as u32) } else { HashMap::new() }, tiles: Default::default() }
+        PropSolids { profiles, names: if on { kind_names(lib2::RENDER_MODEL_COUNT as u32) } else { HashMap::new() }, tiles: Default::default(), fixed: HashMap::new() }
     }
 
     fn street() -> Vec<GpuPropInstance> {
@@ -577,6 +603,19 @@ mod tests {
         let t = ps.tile(TileKey { x: 0, z: 0 }, &[]);
         assert_eq!((t.boxes, t.breakables.len()), (boxes, 0));
         assert!(ps.drawn((0, 0), 0).is_none());
+    }
+
+    #[test]
+    fn a_fixed_prop_is_solid_in_its_own_tile_and_never_gives_way() {
+        let mut ps = library(true);
+        let at = [6.0, 0.0, 40.0];
+        ps.stand(std::iter::once(GpuPropInstance { pos: at, scale: [1.0; 3], model: Model::Bollard as u32, ..Default::default() }));
+        let here = eo_street::tile_key(at[0] as f64, at[2] as f64);
+        ps.publish(here, &[], std::iter::empty(), |_, _| 0.0);
+        ps.publish((here.0 + 9, here.1), &[], std::iter::empty(), |_, _| 0.0);
+        let t = ps.tile(TileKey { x: here.0, z: here.1 }, &[]);
+        assert_eq!((t.boxes.len(), t.breakables.len()), (1, 0));
+        assert!(ps.tile(TileKey { x: here.0 + 9, z: here.1 }, &[]).boxes.is_empty());
     }
 
     #[test]

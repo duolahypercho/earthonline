@@ -99,6 +99,8 @@ pub struct LandmarkSet {
     pub wall_material: Option<Material>,
     pub structures: Vec<Structure>,
     pub promenade_surfaces: Vec<crate::promenade::Surfaces>,
+    /// (`--grown-palms`) the corridor's surveyed palms for the props to plant; empty without it.
+    pub corridor_palms: Vec<crate::palms::CorridorPalm>,
     /// GPU-instanced Russian Hill botanicals (`eo_render::props_lib2::switchback_plants`; empty when `--no-russian-hill-detail`).
     pub russian_hill_plants: Vec<crate::russian_hill_detail::CorridorPlant>,
     /// GPU-instanced Fillmore–Geary retaining-wall planter & Webster courtyard shrubs
@@ -1130,6 +1132,7 @@ impl LandmarkSet {
             access,
             inland_water,
             ferry_pier_deck_y,
+            corridor_palms: Vec::new(),
             russian_hill_plants: Vec::new(),
             fillmore_geary_plants: Vec::new(),
         })
@@ -1840,6 +1843,21 @@ impl LandmarkSet {
         // the leaves' waxy cuticle: a dielectric of moderate gloss.
         self.structures.push(Structure { cast: true, footway: false, kit: None, name: "palms:leaves".into(), material: plain_material(0.55, 0.0, "facade-painted"), mesh: p.leaves });
         Some((p.count, tris))
+    }
+
+    /// (`--grown-palms`) `add_corridor_palms` without the palms: their places kept in
+    /// `corridor_palms` for the props to plant, their tree wells drawn as before.
+    pub fn add_corridor_palm_wells(&mut self, palms: &[(f64, f64, Option<f64>, Option<f64>, u32)], ground_at: &dyn Fn(f64, f64) -> f64, blocked: &dyn Fn(f64, f64) -> bool) {
+        if !crate::features::corridor_palms() {
+            return;
+        }
+        let centre = eo_data::groundscale::plan(crate::ferry_building::spec().tower.centre_surveyed);
+        let sites: Vec<crate::palms::Site> = crate::palms::corridor_sites(palms, centre).into_iter().filter(|s| !blocked(s.x, s.z)).collect();
+        let (at, wells) = crate::palms::wells(&sites, ground_at);
+        self.corridor_palms = at;
+        if wells.triangles() > 0 {
+            self.structures.push(Structure { cast: true, footway: false, kit: None, name: "palms:trunks".into(), material: plain_material(0.9, 0.0, "facade-masonry"), mesh: wells });
+        }
     }
 
     /// (`--canopy-shade`) the corridor palms' crowns as `add_corridor_palms` draws them

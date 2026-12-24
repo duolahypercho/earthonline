@@ -260,6 +260,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--tree-screen-size", "--no-tree-screen-size", C::Args, L::Leaves, false, false, "eo-render tree_impostors::set_by_size (main.rs)", "(opt-in, with --tree-impostors) a street tree changes level, and hands over to its picture, by its size on the screen")
         .probe(|a, _| Some(a.props2.tree_screen_size))
         .calls(&["tree_impostors::set_by_size("]),
+    row("--grown-palms", "--no-grown-palms", C::Args, L::Leaves, false, false, "eo-props palm_kinds::set_enabled (main.rs); eo-render vegetation_models::grown_palm, eo-app props/grown_palms.rs", "(opt-in) every palm grown by the record of its kind (fronds, leaflets, trunk, skirt, fruit), four or more variants a kind, three levels, at today's places and heights")
+        .probe(|a, _| Some(a.props2.grown_palms))
+        .calls(&["palm_kinds::set_enabled(", "palm_kinds::enabled("]),
     row("--plant-pictures", "--no-plant-pictures", C::Args, L::Leaves, false, false, "eo-render tree_impostors::plant_pictures::set_enabled (main.rs); eo-app props.rs `picture_bake`", "(opt-in, with --tree-impostors) a far picture for every library plant with none, by its size; plants placed by hand hand over to it")
         .probe(|a, _| Some(a.props2.plant_pictures))
         .calls(&["plant_pictures::set_enabled(", "plant_pictures::enabled("]),

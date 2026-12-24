@@ -383,6 +383,8 @@ pub struct ExtraInfo {
     pub tree_dims: Vec<[f32; 2]>,
     /// Hero prop GLBs whose native 4K PBR maps are cooked to cached BC7 arrays under `SF_PHOTOREAL`.
     pub hero_pbr: Vec<HeroPbrAsset>,
+    /// (`--grown-palms`) the grown palms' meshes, three levels a variant; empty without it.
+    pub palms: Vec<[u32; 3]>,
 }
 
 pub(crate) struct Out<'a> {
@@ -551,8 +553,47 @@ pub fn plant_cast_flags(id: u32) -> u32 {
         || id == CUT_TURF
         || within(MONKEYFLOWER_BASE, VERGE_LIFE_BASE - MONKEYFLOWER_BASE)
         || within(SWITCHBACK_PLANT_BASE, switchback_plants::COUNT)
-        || within(arbor_models::ARBOR_BASE, arbor_models::ARBOR_MODELS);
+        || within(arbor_models::ARBOR_BASE, arbor_models::ARBOR_MODELS)
+        || grown_palm_at(id).is_some();
     if plant { CAST_PLANT } else { 0 }
+}
+
+/// The survey trees' model slots (0 with them off).
+fn survey_count() -> u32 {
+    if eo_props::survey_models::enabled() { eo_props::survey_models::model_count().map_or(0, |n| n as u32) } else { 0 }
+}
+
+/// (`--grown-palms`) The kind and variant of render model `id`; None off the switch or for any
+/// other model.
+pub fn grown_palm_at(id: u32) -> Option<(usize, u32)> {
+    if !eo_props::palm_kinds::enabled() {
+        return None;
+    }
+    let table = eo_props::palm_kinds::table();
+    let i = id.checked_sub(SURVEY_BASE + survey_count()).filter(|&i| i < table.models())?;
+    let kind = (0..table.kinds.len()).rfind(|&k| table.first(k) <= i)?;
+    Some((kind, i - table.first(kind)))
+}
+
+/// (`--grown-palms`) The first of the grown palms' models in a library of `models` models: they
+/// are its last (kind by kind, variant by variant, eo-props `palm_kinds::Table::first`).
+pub fn grown_palm_base(models: usize) -> u32 {
+    models as u32 - eo_props::palm_kinds::table().models()
+}
+
+/// (`--grown-palms`) Appends the grown palms' models after every other one (never under
+/// `SURVEY_BASE`, so they are plants to the far pictures and trees to the ray passes).
+pub(crate) fn append_grown_palms(out: &mut Out, palms: &[[u32; 3]]) {
+    if palms.is_empty() {
+        return;
+    }
+    let base = out.models.len().max(SURVEY_BASE as usize);
+    out.models.resize(base + palms.len(), GpuPropModel { meshes: [NONE; 4], ..Default::default() });
+    for (i, &meshes) in palms.iter().enumerate() {
+        // (the sphere's pad: 0.8 as the trees', and 2 m for the weather wind's sway, which
+        // props_cull.wgsl adds by model id for the older trees only)
+        out.set((base + i) as u32, meshes, vegetation_models::grown_palm::LOD, 3, 2.8);
+    }
 }
 
 /// (G2) The least drawn height (m) at which a plant casts into the near sun cascade, for that
@@ -2042,7 +2083,7 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
         out.sources.push(format!("street overhead: {} sign variants, poles, cabinets, corner signs (procedural, street-overhead.js)", oh.sign_variants.len().min(MAX_SIGN_VARIANTS as usize)));
     }
     // --- the Golden Gate's vegetation and hill rock (nothing draws until the app plants it).
-    vegetation_models::cook(out, x.ez, m_bark, m_leaf, &js.consts["vegetationAtlas"]["bark"], &|| atlas_cell_means(repo, js, alpha_test));
+    info.palms = vegetation_models::cook(out, x.ez, m_bark, m_leaf, &js.consts["vegetationAtlas"]["bark"], &|| atlas_cell_means(repo, js, alpha_test));
     conservatory_models::cook(out, x, m_matte, m_bark, &js.consts["vegetationAtlas"]["bark"]);
     if x.bank_flowers { monkeyflower::cook(out, m_matte); }
     if x.polo_hedge { tea_tree::cook(out, m_matte, m_bark, &js.consts["vegetationAtlas"]["bark"]); }
