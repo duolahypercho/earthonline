@@ -60,6 +60,14 @@ const TAP: &str = "let directional = lrc_gather(world,o,d,h);";
 const TAP_UNTAUGHT: &str = "var directional = vec4f(0.);\n            if (!lh_learned) { directional = lrc_gather(world,o,d,h); }";
 const NO_SKY: &str = "let hit_sky_eff = 0.0;";
 
+/// (`--light-by-cause`) The find and pick kernels with the cubes' stamps: who is due, and the
+/// count of the full cells that are lit again.
+fn by_cause(s: &mut String) {
+    swap(s, "if (lh_wants(state)) { atomicMax", "if (lb_wants(slot, p, state)) { atomicMax");
+    swap(s, "lh_slots[at] = slot | LH_WRITES;", "lh_slots[at] = slot | LH_WRITES;\n        lb_count(slot & LH_SLOT);");
+    s.push_str(part("cause"));
+}
+
 /// A part of hit_cache.wgsl. The unnamed one is in every module.
 pub(crate) fn part(name: &str) -> &'static str {
     let text = crate::wgsl!("hit_cache.wgsl");
@@ -165,6 +173,9 @@ impl Rays {
             &["", "gather", "place", "find", self.pick]
         };
         let mut s = self.module(s, &tail, parts);
+        if !regions && crate::light_by_cause::launched() {
+            by_cause(&mut s);
+        }
         if regions {
             swap(&mut s, "if (lh_wants(state)) { atomicMax", "if (lr_wants(state, p)) { atomicMax");
         }
@@ -296,7 +307,13 @@ impl Cells {
             experiment,
             tags: words("Lumen hit cell tags", 4),
             claims: words("Lumen hit cell claims", 4),
-            used: words("Lumen hit cell use", 4),
+            // (`--light-by-cause`) its cubes, masks and counts lie behind the use frames
+            used: if crate::light_by_cause::launched() {
+                buffer(d, "Lumen hit cell use", 4 * crate::light_by_cause::words(CELL_COUNT),
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC)
+            } else {
+                words("Lumen hit cell use", 4)
+            },
             cells: words("Lumen hit cells", 32),
             regions: Some(Experiment::hit_regions()).filter(|e| e.build()).map(|e| Regions::new(d, e)),
             last: AtomicU32::new(0),
@@ -305,6 +322,13 @@ impl Cells {
     }
 
     pub(crate) fn active(&self) -> bool { self.experiment.active() }
+
+    /// (`--light-by-cause`) After `begin`: this frame's stamps, and the counts of the last.
+    pub(crate) fn causes(&self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, sun: glam::Vec3) {
+        if crate::light_by_cause::launched() && self.regions.is_none() {
+            crate::light_by_cause::frame(d, queue, enc, &self.used, CELL_COUNT, sun);
+        }
+    }
 
     /// Encode once a frame, before the first pass that uses the cells. They
     /// start empty after a cut or a frame without them.
