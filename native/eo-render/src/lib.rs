@@ -208,6 +208,7 @@ pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
 pub mod building_hours; // who is where and which lamps are on by the hour, from published schedules
 pub mod window_habits; // (`--window-habits`) lamps, coverings and televisions as people keep them
 pub mod room_people; // (`--room-people`) the people in the rooms behind the windows
+pub mod window_identity; // (both) one window is one window at every distance
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
 pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
 pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
@@ -3002,10 +3003,10 @@ impl Renderer {
         self.hybrid_rooms.is_some()
     }
 
-    /// (`--hybrid-rooms`) Register one resident 128 m `RUNG_NEAR` tile's Tier A rooms.
-    pub fn register_hybrid_rooms(&self, queue: &wgpu::Queue, tile_id: u32, rooms: &[eo_kit::interiors::PlannedRoom]) {
+    /// (`--hybrid-rooms`) Register one resident 128 m `RUNG_NEAR` tile's Tier A rooms, and the windows of each (window_identity.rs).
+    pub fn register_hybrid_rooms(&self, queue: &wgpu::Queue, tile_id: u32, rooms: &[eo_kit::interiors::PlannedRoom], glass: &[Vec<hybrid_rooms::HrInstance>]) {
         if let Some(hr) = &self.hybrid_rooms {
-            hr.register_tile(queue, tile_id, rooms);
+            hr.register_tile(queue, tile_id, rooms, glass);
         }
     }
 

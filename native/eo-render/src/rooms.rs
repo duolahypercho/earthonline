@@ -409,6 +409,7 @@ pub fn wgsl_constants() -> String {
     s.push_str(crate::building_hours::wgsl());
     s.push_str(&crate::room_people::wgsl());
     s.push_str(&crate::window_habits::wgsl());
+    s.push_str(&crate::window_identity::wgsl());
     s
 }
 
