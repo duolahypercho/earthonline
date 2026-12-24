@@ -290,6 +290,10 @@ The accompanying shoot orientations and individual blade samples in
 by `scripts/vegetation/build-survey-forms.py` with the same city data and the USDA
 Forest Service Urban Tree Database (RDS-2016-0005);
 `survey-forms-v1.json.NOTICE.txt` lists its inputs and digests.
+`crown-outlines-v1.json` holds crown sizes and outlines by species, measured by
+`scripts/vegetation/crown-lidar/` from the USGS 3D Elevation Program's San Francisco
+survey of April 2023 (public domain) at the trees of the city list (PDDL 1.0). Building
+footprints (DataSF, PDDL 1.0; OpenStreetMap, ODbL 1.0) served only to reject trees.
 The original meshes use the game's existing vegetation atlas.
 The optional `public/assets/vegetation/survey-sprays-v1.png` is baked from
 these procedural records by `scripts/vegetation/bake-survey-sprays.py`.
