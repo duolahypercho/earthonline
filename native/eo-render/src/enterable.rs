@@ -482,7 +482,28 @@ pub fn interior_of(planned: &eo_kit::pipeline::Planned, door: &FrontDoor, floor:
             return inner;
         }
     }
-    interior(&planned.plan, door, floor, ring)
+    let mut inner = interior(&planned.plan, door, floor, ring);
+    let bs = door.basis;
+    let w_of = |p: [f64; 2]| (p[0] - bs.origin[0]) * bs.n[0] + (p[1] - bs.origin[1]) * bs.n[1];
+    if let Some(limit) = drawn_front(ring, &planned.frame.polygon, &w_of) {
+        for (_, polys) in &mut inner.floors {
+            *polys = polys.iter().map(|p| clip(p, &|q| limit - w_of(q))).filter(|p| p.len() >= 3).collect();
+        }
+    }
+    inner
+}
+
+/// The depth (`w_of`, streetward) a house's floors and ceilings stop at, when the surveyed
+/// footprint `ring` stands out past every wall of the `drawn` outline (the frame the kit builds
+/// on: a row front is rebuilt flat, without the footprint's bay jogs). Laid to the raw footprint,
+/// they hang outside the wall as loose slabs. `None`: the footprint stays inside the walls.
+pub(crate) fn drawn_front(ring: &[[f64; 2]], drawn: &[eo_kit::frame::P2], w_of: &dyn Fn([f64; 2]) -> f64) -> Option<f64> {
+    if drawn.len() < 3 {
+        return None;
+    }
+    let wall = drawn.iter().map(|p| w_of([p.x, p.z])).fold(f64::MIN, f64::max);
+    let out = ring.iter().map(|p| w_of(*p)).fold(f64::MIN, f64::max);
+    (out > wall + 0.05).then_some(wall - 0.02)
 }
 
 /// The storeys' floors (world y): the entry storey's (the one nearest the sill) and those
@@ -1043,8 +1064,13 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
     let (mut walk, mut barrier) = (vec![], vec![]);
     // the outline's walls, open across the recess's mouth; the mouth's wall line
     let mut mouth_w: Option<f64> = None;
-    for k in 0..ring.len() {
-        let (a, c) = (ring[k], ring[(k + 1) % ring.len()]);
+    // (and where the kit draws them: no wall to meet out on a footprint's bay jog)
+    let shell = drawn_front(&ring, &planned.frame.polygon, &w_of)
+        .map(|limit| clip(&ring, &|p| limit + 0.02 - w_of(p)))
+        .filter(|p| p.len() >= 3)
+        .unwrap_or_else(|| ring.clone());
+    for k in 0..shell.len() {
+        let (a, c) = (shell[k], shell[(k + 1) % shell.len()]);
         let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
         let len = (dx * dx + dz * dz).sqrt();
         if len < 1e-6 {
@@ -1259,6 +1285,21 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
         interior: inner,
         entry_gate,
     })
+}
+
+#[test]
+fn floors_stop_behind_the_drawn_front_where_the_footprint_juts_out() {
+    let w_of = |p: [f64; 2]| p[1];
+    // a 7.5 m row lot with a bay jog 0.77 m out over part of its front
+    let ring = [[0.0, 0.0], [0.0, -14.4], [7.5, -14.4], [7.4, 0.77], [3.45, 0.77], [3.4, 0.06]];
+    let drawn: Vec<eo_kit::frame::P2> = [[0.0, 0.03], [0.0, -14.4], [7.5, -14.4], [7.4, 0.03]].map(|p| eo_kit::frame::P2::new(p[0], p[1])).to_vec();
+    let limit = drawn_front(&ring, &drawn, &w_of).expect("the jog stands out");
+    let floor = clip(&ring, &|p| limit - w_of(p));
+    assert!(floor.len() >= 3 && area(&floor) > 100.0);
+    assert!(floor.iter().all(|p| w_of(*p) <= 0.03), "no floor past the front wall");
+    // walls on the footprint itself: nothing is cut
+    let own: Vec<eo_kit::frame::P2> = ring.map(|p| eo_kit::frame::P2::new(p[0], p[1])).to_vec();
+    assert!(drawn_front(&ring, &own, &w_of).is_none());
 }
 
 #[test]
