@@ -97,6 +97,17 @@ pub const F_TREE_SHADOW: u32 = 2048;
 
 static TREE_SHADOW: AtomicBool = AtomicBool::new(false);
 
+/// The one model whose blades hold bud words (props_instance.wgsl `PR_BOX_MODEL`):
+/// the surveyed Brisbane box with botanical leaves; `u32::MAX` without it.
+pub(crate) fn box_model() -> u32 {
+    if !eo_props::survey_models::botanical_box() {
+        return u32::MAX;
+    }
+    eo_props::survey_models::brisbane_box_row().ok()
+        .and_then(eo_props::survey_models::index)
+        .map_or(u32::MAX, |s| crate::props_lib2::SURVEY_BASE + s as u32)
+}
+
 /// (`--tree-shadow-detail`, off by default, with `--tree-impostors`) Past 10 m every sun caster is
 /// its model's coarsest level: for a street tree a dozen cards up to 3.4 m across, in cascades whose
 /// texels are 2 and 5 cm. On, a street tree casts there from its middle level.
@@ -1720,11 +1731,7 @@ fn pr_types_src_from(f: PrTypesFacts) -> String {
         ferry_n[1] as f32,
         emb_scale
     );
-    let box_model = if eo_props::survey_models::botanical_box() {
-        eo_props::survey_models::brisbane_box_row().ok()
-            .and_then(eo_props::survey_models::index)
-            .map_or(u32::MAX, |s| crate::props_lib2::SURVEY_BASE + s as u32)
-    } else { u32::MAX };
+    let box_model = box_model();
     let zoom = crate::impostor_bake::box_zoom();
     let growth = eo_props::survey_models::box_growth();
     let chain = chain + &format!(

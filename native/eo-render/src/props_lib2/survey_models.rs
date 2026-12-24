@@ -154,7 +154,7 @@ const CAMERA_ONLY: u32 = 1; // props_cull.wgsl, PrModel.casts.w
 // The model transform still applies to every branch and attachment point.
 const BOX_CAST: u32 = 2;
 const BOX_SCALE: [f32; 4] = [0.002, 0.003, 0.005, 0.001];
-fn pack_bud(delta: [f32; 3], level: usize) -> Result<u32> {
+pub(crate) fn pack_bud(delta: [f32; 3], level: usize) -> Result<u32> {
     let mut packed = 0xc0000000u32 | ((level as u32) << 27);
     for (axis, value) in delta.into_iter().enumerate() {
         let q = (value / BOX_SCALE[level]).round();

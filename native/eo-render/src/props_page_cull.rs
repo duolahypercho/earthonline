@@ -60,6 +60,10 @@ const PALM: u32 = 2;
 const SHAPE: u32 = 4;
 const SHEAR: u32 = 8;
 const LEAN: u32 = 16;
+/// `pc_blade` (props_page_cull.wgsl): where the two blade lengths lie in `flags`.
+const BLADE_H: u32 = 8;
+const BLADE_V: u32 = 19;
+const BLADE_MAX: u32 = 2047;
 /// rigid_vegetation/draw.rs `MESH`, and the tags of the fig's wood and blade vertices.
 const REPEATED_MESH: u32 = 0x2000_0000;
 const FIG_TAGS: [u32; 2] = [0x5c00_0000, 0x5d00_0000];
@@ -173,7 +177,7 @@ fn bounded_model(id: u32) -> bool {
     // shears or floats (the sign post and the tactile pad lie outside it).
     let furniture = (eo_props::Model::Hydrant as u32..=eo_props::Model::SignalCabinet as u32).contains(&id);
     // The surveyed species are the library's last models: scale, yaw and wind (a
-    // Brisbane box with botanical blades holds bud words, so `vertex_box` leaves it).
+    // Brisbane box with botanical blades holds bud words, which `vertex_box` bounds).
     let surveyed = id >= lib2::SURVEY_BASE;
     surveyed || furniture || id == eo_props::Model::Tree as u32 || id == eo_props::Model::Palm as u32 || (lib2::TREE_BASE..lib2::OH_BASE).contains(&id) || arbor.contains(&id) || veg.contains(&id)
 }
@@ -200,27 +204,54 @@ fn pose(id: u32, shaped_crowns: bool) -> (u32, Option<f32>) {
     (flags, (from > 0.0).then_some(grows.max(1.0)))
 }
 
+/// A model's box and sway as the cull reads them.
+pub(crate) struct VertexBox {
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
+    pub wmax: f32,
+    /// How far a blade stands off its bud (horizontal, vertical), in metres that
+    /// the instance does not scale; zero without bud words.
+    pub blade: [f32; 2],
+}
+
+/// A bud word's blade offset from its bud (props_instance.wgsl `pr_world_leaf`).
+fn bud_delta(word: u32) -> [f32; 3] {
+    let unit = [0.002, 0.003, 0.005, 0.001][((word >> 27) & 3) as usize];
+    [0, 9, 18].map(|shift| (((word >> shift) & 511) as f32 - 256.0) * unit)
+}
+
 /// The box and the largest sway over every vertex any of a model's levels draws.
-/// None where a vertex is posed by something else than `pr_caster_reach` (a bud
-/// word, a fig tag) or a number is not finite.
-pub(crate) fn vertex_box(model: &GpuPropModel, meshes: &[GpuPropMesh], indices: &[u32], vertices: &[PropVertex]) -> Option<([f32; 3], [f32; 3], f32)> {
+/// With `budded` (the model is `PR_BOX_MODEL`) a blade's word under -2 places its
+/// bud, which the box holds, and the bud's bend. None where a vertex is posed by
+/// something else than `pr_caster_reach` (a bud word of another model, a fig tag)
+/// or a number is not finite.
+pub(crate) fn vertex_box(model: &GpuPropModel, meshes: &[GpuPropMesh], indices: &[u32], vertices: &[PropVertex], budded: bool) -> Option<VertexBox> {
     let (mut lo, mut hi, mut wmax, mut known) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], 0.0f32, true);
+    let mut blade = [0.0f32; 2];
     for mesh in model.meshes.iter().filter_map(|&m| meshes.get(m as usize)) {
         for (first, count) in [(mesh.first, mesh.count), (mesh.cut_first, mesh.cut_count)] {
             for &i in &indices[first as usize..(first + count) as usize] {
                 let v = &vertices[(i as i64 + i64::from(mesh.base_vertex)) as usize];
-                for k in 0..3 {
-                    lo[k] = lo[k].min(v.pos[k]);
-                    hi[k] = hi[k].max(v.pos[k]);
-                }
                 // the sway attribute; -1 - w is a survey card's bend, under -2 a bud word
                 let w = f32::from_bits(v.pad);
-                known &= w >= -2.0 && !FIG_TAGS.contains(&(v.pad & 0xff00_0000));
-                wmax = wmax.max(if w > -1.0 { w } else { -1.0 - w });
+                let mut at = v.pos;
+                if budded && w <= -2.0 {
+                    let d = bud_delta(v.pad);
+                    at = std::array::from_fn(|k| v.pos[k] - d[k]);
+                    blade = [blade[0].max(d[0].hypot(d[2])), blade[1].max(d[1].abs())];
+                    wmax = wmax.max(0.6 * (at[1] * 0.1).clamp(0.0, 1.0).powi(2));
+                } else {
+                    known &= w >= -2.0 && !FIG_TAGS.contains(&(v.pad & 0xff00_0000));
+                    wmax = wmax.max(if w > -1.0 { w } else { -1.0 - w });
+                }
+                for k in 0..3 {
+                    lo[k] = lo[k].min(at[k]);
+                    hi[k] = hi[k].max(at[k]);
+                }
             }
         }
     }
-    (known && lo.iter().chain(&hi).chain([&wmax]).all(|v| v.is_finite())).then_some((lo, hi, wmax))
+    (known && lo.iter().chain(&hi).chain([&wmax]).all(|v| v.is_finite())).then_some(VertexBox { lo, hi, wmax, blade })
 }
 
 /// Each model's box and sway over every vertex any of its levels draws, and
@@ -242,9 +273,15 @@ pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<(Vec<ModelBound>, u32)> 
                     return ModelBound::default();
                 }
                 let palm = id as u32 == eo_props::Model::Palm as u32;
-                let Some((mut lo, mut hi, wmax)) = vertex_box(model, &lib.meshes, &lib.indices, &lib.vertices) else {
+                let budded = id as u32 == crate::props::box_model();
+                let Some(VertexBox { mut lo, mut hi, wmax, blade }) = vertex_box(model, &lib.meshes, &lib.indices, &lib.vertices, budded) else {
                     return ModelBound::default();
                 };
+                // two lengths in whole millimetres, rounded up, above the flags
+                let blade = blade.map(|m| (m * 1000.0).ceil() as u32);
+                if blade.iter().any(|&mm| mm > BLADE_MAX) {
+                    return ModelBound::default();
+                }
                 // a palm's fronds sway by their place under weather wind (`pr_wind`)
                 let wmax = if palm { wmax.max(1.3) } else { wmax };
                 // thinning scales the whole instance by 0..=grows about its root
@@ -252,7 +289,7 @@ pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<(Vec<ModelBound>, u32)> 
                 if let Some(grows) = grows {
                     (lo, hi) = (lo.map(|v| (v * grows).min(0.0)), hi.map(|v| (v * grows).max(0.0)));
                 }
-                ModelBound { lo, wmax, hi, flags: CULLABLE | flags | if palm { PALM } else { 0 } }
+                ModelBound { lo, wmax, hi, flags: CULLABLE | flags | if palm { PALM } else { 0 } | blade[0] << BLADE_H | blade[1] << BLADE_V }
             })
             .collect(),
         repeat,
