@@ -126,6 +126,13 @@ const LAUNCHED: &[&str] = &[
     "--listed-lamps-once", "--wheel-blur", "--local-light-updates", "--smooth-doors", "--sea-near-fine",
 ];
 
+/// (`--probe-even-classes`) the same launch with the classes evened: the gather
+/// and the trace are made of their texts.
+#[test]
+fn lumen_layouts_hold_with_the_probe_classes_evened() {
+    crate::even_classes::with(true, || as_r38_is_launched(false));
+}
+
 fn as_r38_is_launched(aimed: bool) {
     let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
     let features = look::ShaderFeatures {
