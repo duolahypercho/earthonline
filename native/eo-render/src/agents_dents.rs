@@ -14,8 +14,8 @@
 //! own layers, and CM5's `ag_cg_damage` (with `--car-glass-master`) to `ag_mk_glass`. The
 //! shadow, depth and velocity stages draw no marks.
 //!
-//! Not moved: the cars' traced copy (`--car-rt`'s scene holds LOD 1 rigid: a dented car would
-//! need its own bottom-level structure rebuilt per dent), the far slot (LOD 3: the boxes or the
+//! Not moved: the cars' traced copy (`--car-rt`'s scene holds LOD 1 rigid; `--dented-car-rays`,
+//! agents_dents_rays.rs, gives the nearest dented cars one of their own), the far slot (LOD 3: the boxes or the
 //! far body, at a distance a dent cannot be seen) and the impostors.
 use eo_agents::automotive::dent_stream::{BLOCK_HEADER_ROWS, DentStream, MARK_ROWS, POINT_ROWS};
 use std::sync::Mutex;
@@ -366,6 +366,16 @@ mod tests {
                 wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
                     .validate(&module)
                     .unwrap_or_else(|e| panic!("AG_PIPE {pipe}, the spliced draw module: {e:?}"));
+                // a crack counts as its own width however far the eye is: as many pixels wide as
+                // the shader draws it, times the share it keeps (`ag_mk_glass`)
+                let shader = crate::wgsl_cpu::Shader::new(module);
+                let (crack, step) = (shader.named("AG_MK_CRACK_W_M").f(), 2e-5);
+                for px in [0.0003, 0.001, 0.004, 0.012f32] {
+                    let w = crack.max(px);
+                    let line = |i: i32| shader.call("ag_mk_crack", vec![crate::wgsl_cpu::V::F((i as f32 * step).abs()), crate::wgsl_cpu::V::F(w)]).unwrap().f();
+                    let wide: f32 = (-900..=900).map(line).sum::<f32>() * step * (crack / w);
+                    assert!((wide - crack).abs() < 0.03 * crack, "a pixel of {px} m: {wide} m for {crack}");
+                }
             }
         });
     }

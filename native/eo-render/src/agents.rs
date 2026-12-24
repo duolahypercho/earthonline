@@ -2056,6 +2056,8 @@ pub struct AgentsGpu {
     /// (`--car-damage`) the dent weights and the dented cars, group 2 bindings 15 and 16
     /// (agents_dents.rs); None without the library's dent weights.
     pub(crate) dents: Option<crate::agents_dents::DentGpu>,
+    /// (`--dented-car-rays`) the dented cars' traced copies (agents_dents_rays.rs).
+    dented_rays: Option<crate::agents_dents_rays::DentedRays>,
     /// (`--rt-reflect`, `--rt-gi`, `--rt-shadows`, `--glass-rt`) cooked vehicle body models for `RtScene::set_agent_library` (None when RT off).
     compact_pipeline: Option<&'static str>,
     portrait: Option<Box<PortraitRegistration>>,
@@ -2300,6 +2302,11 @@ fn rail_door_offset(group: usize, phase: f32) -> glam::Vec3 {
 }
 
 fn build_vehicle_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibrary>, Vec<bool>, Vec<Option<[Option<u32>; 4]>>) {
+    build_vehicle_rt_library_from(lib, None)
+}
+
+/// The same, and into `sources` where each road vehicle's traced vertices came from.
+fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<crate::agents_dents_rays::Source>>) -> (Option<crate::rt_scene::RtDynLibrary>, Vec<bool>, Vec<Option<[Option<u32>; 4]>>) {
     use crate::rt_scene::{
         RT_DYN_PART_GLASS, RT_DYN_PART_OPAQUE, RT_DYN_VTAG_GLASS, RT_DYN_VTAG_HEADLIGHT, RT_DYN_VTAG_OPAQUE, RT_DYN_VTAG_TAILLIGHT, RT_DYN_VTAG_VEHICLE_PAINT, RtDynLibrary, RtDynModel,
     };
@@ -2332,12 +2339,12 @@ fn build_vehicle_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibr
             }
             if let Some(gm) = lib.meshes.get(mesh_i as usize) {
                 if gm.index_count >= 3 || gm.glass_count >= 3 {
-                    chosen = Some(gm);
+                    chosen = Some((mesh_i, gm));
                     break;
                 }
             }
         }
-        let Some(gm) = chosen else { continue };
+        let Some((mesh, gm)) = chosen else { continue };
         for component in 0usize..if rail_car { 5 } else { 1 } {
             let group = component.checked_sub(1usize);
             let mut remap: HashMap<u32, u32> = HashMap::new();
@@ -2413,6 +2420,13 @@ fn build_vehicle_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibr
                     id
                 } else {
                     is_vehicle[model_id] = true;
+                    if let Some(sources) = sources.as_deref_mut().filter(|_| !rail_car) {
+                        let mut from = vec![0; verts.len()];
+                        for (&key, &local) in &remap {
+                            from[local as usize] = key >> 1;
+                        }
+                        sources.push(crate::agents_dents_rays::Source { model: mid, mesh, from });
+                    }
                     mid
                 };
                 models.push(RtDynModel { model_id: id, vertices: verts, parts, radius: m.radius.max(1.5) });
@@ -2933,7 +2947,10 @@ impl AgentsGpu {
         };
         let vbuf = init("agent-vertices", vertex_bytes, U::VERTEX | U::STORAGE | blas_input);
         let ibuf = init("agent-indices", bytemuck::cast_slice(&lib.indices), U::INDEX | U::STORAGE | blas_input);
-        let (rt_lib, rt_vehicle_models, rt_rail_doors) = if rt_on { build_vehicle_rt_library(lib) } else { (None, Vec::new(), Vec::new()) };
+        let dent_words = lib.dents.as_ref().filter(|_| rt_on && crate::agents_dents_rays::enabled());
+        let mut rt_sources = Vec::new();
+        let (rt_lib, rt_vehicle_models, rt_rail_doors) = if rt_on { build_vehicle_rt_library_from(lib, dent_words.map(|_| &mut rt_sources)) } else { (None, Vec::new(), Vec::new()) };
+        let dented_rays = dent_words.and_then(|dents| crate::agents_dents_rays::DentedRays::new(dents, &rt_sources, |mesh| lib.meshes[mesh as usize].base_vertex));
         let rt_wardrobe = if rt_on { rt_wardrobe::Wardrobe::new(lib) } else { Default::default() };
         let (rt_person_lib, rt_person_models) = if rt_on { build_person_rt_library(lib, &rt_wardrobe) } else { (None, Vec::new()) };
         let rt_walk_styles = if lib.meta.motion.styled() { lib.meta.motion.styles.len() as u32 } else { 0 };
@@ -3966,6 +3983,7 @@ impl AgentsGpu {
             timing: Mutex::new(None),
             casters,
             dents,
+            dented_rays,
             compact_pipeline,
             portrait: lib.meta.metahuman_actor.as_ref().and_then(|cast| {
                 let &model = cast.models.first()?;
@@ -4181,11 +4199,15 @@ impl AgentsGpu {
         }
         let r2 = radius_m * radius_m;
         let guard = self.rt_vehicles.lock().unwrap();
+        // (`--dented-car-rays`) a dented car asks for its own copy (rt_scene/dented.rs)
+        let dented = self.dented_rays.as_ref().map(|r| r.placed()).unwrap_or_default();
+        let own = |at: usize| dented.iter().find(|d| d.0 as usize == at).map(|d| d.1);
         let mut ranked: Vec<(f32, crate::rt_scene::RtAgentInstance)> = guard
             .iter()
-            .filter_map(|v| {
+            .enumerate()
+            .filter_map(|(at, v)| {
                 let d2 = (glam::Vec3::from(v.pos) - eye).length_squared();
-                (d2 <= r2).then_some((d2, *v))
+                (d2 <= r2).then(|| (d2, crate::rt_scene::RtAgentInstance { model: own(at).unwrap_or(v.model), ..*v }))
             })
             .collect();
         drop(guard);
@@ -4288,6 +4310,22 @@ impl AgentsGpu {
         if let Some(g) = &self.dents {
             g.set(queue, cars);
         }
+        if let Some(r) = &self.dented_rays {
+            r.set(cars, &self.rt_vehicles.lock().unwrap());
+        }
+    }
+
+    /// (`--dented-car-rays`) The dented cars that want a traced copy, nearest first, and the most
+    /// vertices such a copy has; None without the switch.
+    pub(crate) fn dented_cars(&self) -> Option<(Vec<crate::agents_dents_rays::Listed>, u32)> {
+        self.dented_rays.as_ref().map(|r| (r.cars(), r.largest() as u32))
+    }
+
+    /// (`--dented-car-rays`) The copy `id`'s vertices, dented.
+    pub(crate) fn dented_vertices(&self, id: u32) -> Option<Vec<crate::scene::Vertex>> {
+        let rays = self.dented_rays.as_ref()?;
+        let model = rays.cars().iter().find(|c| c.id == id)?.model;
+        rays.bent(id, &self.rt_lib.as_ref()?.models.iter().find(|m| m.model_id == model)?.vertices)
     }
 
     /// (`--car-wear`) The cars with a dirt and an age of their own, for the next `update`
@@ -4373,6 +4411,8 @@ impl AgentsGpu {
             rt_v.clear();
             let mut rt_p = self.rt_people.lock().unwrap();
             rt_p.clear();
+            // (`--dented-car-rays`) which agent each traced vehicle is
+            let mut rt_of = self.dented_rays.as_ref().map(|_| Vec::new());
             let has_v = self.rt_lib.is_some();
             let has_p = self.rt_person_lib.is_some();
             for (agent_i, a) in agents[..n].iter().enumerate() {
@@ -4412,6 +4452,9 @@ impl AgentsGpu {
                             });
                         }
                     }
+                    if let Some(of) = &mut rt_of {
+                        of.resize(rt_v.len(), agent_i as u32);
+                    }
                 } else if has_p && self.rt_person_models.get(a.model as usize).copied().unwrap_or(false) {
                     let pose = select_person_rt_pose_with(a.speed, a.anim, a.clip, a.clip_phase, self.rt_walk_styles, &self.rt_sit_ranges);
                     rt_p.push(crate::rt_scene::RtPersonInstance {
@@ -4425,6 +4468,9 @@ impl AgentsGpu {
                         agent: agent_i as u32,
                     });
                 }
+            }
+            if let (Some(rays), Some(of)) = (&self.dented_rays, rt_of) {
+                rays.list(of);
             }
         }
         // (`--rt-scene-match`) the people and animals the skin pass could pose this frame.
@@ -6637,6 +6683,11 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         let on = cook(true);
         assert_eq!(off.parts, on.parts);
         assert_eq!(on.vertices.len(), 18);
+        // (`--dented-car-rays`) where each came from: the first three once more in the glass part
+        let mut sources = Vec::new();
+        assert_eq!(super::build_vehicle_rt_library_from(&lib, Some(&mut sources)).0.unwrap().models[0].vertices.len(), 18);
+        assert_eq!((sources.len(), sources[0].model, sources[0].mesh), (1, 0, 0));
+        assert_eq!(sources[0].from, (0..15).chain(0..3).collect::<Vec<u32>>());
         // Roughness 3/15, metalness 14/14. Other roles keep their existing tags and colours.
         let expected = [235, RT_DYN_VTAG_VEHICLE_PAINT, RT_DYN_VTAG_GLASS, RT_DYN_VTAG_HEADLIGHT, RT_DYN_VTAG_TAILLIGHT, RT_DYN_VTAG_GLASS];
         for (i, (a, b)) in off.vertices.iter().zip(&on.vertices).enumerate() {

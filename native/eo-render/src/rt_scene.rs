@@ -44,6 +44,7 @@
 
 pub mod lumen_evidence;
 pub(crate) mod posed;
+mod dented; // (`--dented-car-rays`)
 pub(crate) mod wind;
 pub(crate) mod grove;
 pub mod local;
@@ -1441,6 +1442,8 @@ struct SceneState {
     grove_pressure: grove::Pressure,
     /// Dynamic model pool (`(RT_DYN_KIND_*, model_id)` -> uploaded mesh + BLAS).
     dyn_models: HashMap<(u32, u32), DynModelEntry>,
+    /// (`--dented-car-rays`) which of them are dented cars' own copies; empty without one.
+    dented: dented::Pool,
     dyn_geo_next: u32,
     dyn_vert_next: u32,
     dyn_idx_next: u32,
@@ -2413,6 +2416,7 @@ impl RtScene {
                 grove_pairs: HashMap::new(),
                 grove_pressure: Default::default(),
                 dyn_models: HashMap::new(),
+                dented: dented::Pool::default(),
                 dyn_geo_next: 0,
                 dyn_vert_next: 0,
                 dyn_idx_next: 0,
@@ -3177,7 +3181,41 @@ impl RtScene {
         }
         let mut snap = Vec::with_capacity(MAX_RT_AGENTS);
         agents.rt_vehicles_snapshot(eye, RT_AGENT_RADIUS_M, MAX_RT_AGENTS, &mut snap);
+        self.sync_dented(agents);
         self.sync_agents(eye, &snap);
+    }
+
+    /// (`--dented-car-rays`, rt_scene/dented.rs) The dented cars' own copies: at most one is
+    /// written a frame, and nothing without a dented car.
+    fn sync_dented(&self, agents: &crate::agents::AgentsGpu) {
+        let Some((cars, largest)) = agents.dented_cars() else { return };
+        let st = &mut *self.state.lock().unwrap();
+        if cars.is_empty() && st.dented.is_empty() {
+            return;
+        }
+        let key = |id| (RT_DYN_KIND_VEHICLE, id);
+        let turn = st.dented.turn(&cars, st.frame_seq, st.last_tlas_frame, |id| st.dyn_models.get(&key(id)).is_some_and(|m| m.blas.is_some()));
+        for id in turn.freed {
+            st.dyn_models.remove(&key(id));
+        }
+        st.dyn_dirty |= turn.changed;
+        for car in turn.next {
+            let Some(whole) = st.dyn_models.get(&key(car.model)) else { continue };
+            // the room first: without one no vertex is worked out, this frame or the next
+            let at = dented::Cursors { vert: &mut st.dyn_vert_next, geo: &mut st.dyn_geo_next, geo_cap: st.dyn_geo_cap };
+            let Some(room) = st.dented.admit(car, whole.parts.first().map_or(0, |p| p.1), whole.parts.len(), largest, at) else { continue };
+            let Some(vertices) = agents.dented_vertices(car.id) else {
+                st.dented.refuse(car.id);
+                continue;
+            };
+            let (entry, words) = dented::entry(whole, room);
+            let (vert_at, geo_at) = dented::offsets(room);
+            self.queue.write_buffer(&self.dyn_buf, vert_at, bytemuck::cast_slice(&vertices));
+            self.queue.write_buffer(&self.dyn_buf, geo_at, bytemuck::cast_slice(&words));
+            crate::devlog::info(crate::devlog::Channel::World, &format!("rt-scene: a dented car's own copy: model {}, {} vertices, {} triangles, {} held", car.model, vertices.len(), entry.triangles, st.dented.copies()));
+            st.dyn_models.insert(key(car.id), entry);
+            break;
+        }
     }
 
     /// Update the nearest nearby pedestrians for the traced scene.
@@ -4276,7 +4314,7 @@ impl RtScene {
                 if placed.len() >= dyn_cap {
                     break;
                 }
-                let mk = (RT_DYN_KIND_VEHICLE, a.model);
+                let mk = (RT_DYN_KIND_VEHICLE, st.dented.model(a.model, |id| dyn_ready((RT_DYN_KIND_VEHICLE, id))));
                 if !dyn_ready(mk) {
                     continue;
                 }

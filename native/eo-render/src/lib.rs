@@ -25,6 +25,7 @@ pub mod early_tests; // (`--glass-early-tests`, `--cutout-early-tests`) depth be
 mod uniform_dump; // the uniform blocks beside the shaders of `EO_PIPELINE_DUMP`
 mod agents_contact; // (`--car-contact`) the cars' occlusion of the street round them
 pub mod agents_dents; // (`--car-damage`, CM11) the dented cars' vertices follow their crash cages
+pub mod agents_dents_rays; // (`--dented-car-rays`) and so do their traced copies
 pub mod alloc;
 pub mod gpu_turn; // EO_GPU_GATE: processes take turns on the GPU (benches side by side)
 pub mod ambient; // the ambient volume (lighting)

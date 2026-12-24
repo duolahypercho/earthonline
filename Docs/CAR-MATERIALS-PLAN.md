@@ -1490,7 +1490,11 @@ and stays out of this plan (decision 9).
     front hit from 15 kJ a car (whole by 35 kJ) cracks the windscreen in a
     web, in place: radial cracks that bend, each its own length, and
     between each two a chord at its own distance (the rings an uneven
-    polygon), a crushed core. The cracks scatter 0.45 of the light on
+    polygon), a crushed core. 37 long cracks and 97 short ones, each
+    2 mm wide (2.8 pixels at the median of 200 crossings in photograph 41,
+    near a millimetre a pixel, less the camera's blur: an estimate); one
+    thinner than the pixel keeps its share of it. Until 24 December they
+    were 18 and 41, drawn up to 13 mm wide. The cracks scatter 0.45 of the light on
     CM5's haze, adjusted for its second-face gain. The aim is to keep
     the cracked area no brighter on average than nearby white paint.
   - **Windscreen glints (round 3).** `ag_mk_glints` reflects the sky and
