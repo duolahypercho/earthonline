@@ -1,5 +1,5 @@
-//! (`--grown-palms`) The cooked library with the switch on and off. A test binary of its
-//! own: the switch is the process's.
+//! (`--grown-palms`) The cooked library with the switch on and off, in a process of its own:
+//! the switch is the process's.
 
 use std::path::Path;
 
@@ -29,6 +29,17 @@ fn drawn(lib: &PropLibrary, id: usize) -> Vec<Vec<u8>> {
 
 #[test]
 fn the_switch_only_appends_the_grown_palms() {
+    const CHILD: &str = "EO_TEST_GROWN_PALMS";
+    if std::env::var_os(CHILD).is_none() {
+        let me = std::thread::current();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "1")
+            .args(["--exact", me.name().unwrap(), "--nocapture"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let js = eo_props::JsProps::load().expect("js props");
     let cook = || PropLibrary::cook_full(&repo, &js, 0.30, &Default::default(), [0.0; 4]).expect("cook library");
