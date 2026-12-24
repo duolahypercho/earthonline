@@ -3601,13 +3601,13 @@ impl RtScene {
         self.surface_cache.as_ref().is_some_and(|c| c.radiosity_active())
     }
 
-    // Read scene state before acquiring any radiance-cache lock. The third
-    // value covers skin updates that can move vertices without a new TLAS.
     /// (`--local-light-updates`) The static set's changed boxes since the last call.
     pub(crate) fn take_probe_changes(&self) -> Vec<(Vec3, Vec3)> {
         std::mem::take(&mut self.state.lock().unwrap().probe_changes)
     }
 
+    // Read scene state before acquiring any radiance-cache lock. The third
+    // value covers skin updates that can move vertices without a new TLAS.
     pub(crate) fn lumen_generation(&self) -> (bool, (u64, u64, u64)) {
         let st = self.state.lock().unwrap();
         let live = st.tlas_live && (!st.instances.is_empty() || st.dyn_count > 0 || st.leaf.as_ref().is_some_and(|l| l.placed > 0));
