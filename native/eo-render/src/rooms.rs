@@ -405,6 +405,7 @@ pub fn wgsl_constants() -> String {
     s.push_str(&crate::tower_glass::wgsl_constants());
     s.push_str(&crate::reflected_city::wgsl_constants());
     s.push_str(&crate::facade_sun::wgsl());
+    s.push_str(&crate::furnished_rooms::wgsl());
     // (`--room-people`, `--window-habits`) the people in the rooms, their lamps and coverings (nothing without them)
     s.push_str(crate::building_hours::wgsl());
     s.push_str(&crate::room_people::wgsl());
@@ -777,7 +778,12 @@ fn load_hybrid_atlas_cached(
             }
         }
     }
-    let loaded = eo_assets::interiors::load_atlas_cached(repo_root, Some(&eo_assets::default_cache_dir()), bc7)?;
+    let cache = eo_assets::default_cache_dir();
+    let loaded = if crate::furnished_rooms::on() {
+        eo_assets::furnished_rooms::load_cached(Some(&cache), bc7)?
+    } else {
+        eo_assets::interiors::load_atlas_cached(repo_root, Some(&cache), bc7)?
+    };
     let Some(atlas) = loaded else {
         return Ok(None);
     };

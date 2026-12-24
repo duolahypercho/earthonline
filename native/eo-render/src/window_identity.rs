@@ -177,7 +177,7 @@ fn room_behind(rooms: &[eo_kit::interiors::PlannedRoom], f: &Frame, at: [f64; 2]
         let on = |axis: [f32; 3]| (0..3).map(|i| rel[i] * f64::from(axis[i])).sum::<f64>();
         let faces = f64::from(r.into[0]) * f.n[0] + f64::from(r.into[2]) * f.n[1] < -0.7;
         let (x, z) = (on(r.right).abs() - 0.5 * f64::from(r.rw), on(r.into));
-        let inside = x < 0.1 && (-0.1..f64::from(r.rh) + 0.3).contains(&rel[1]) && (-0.8..0.2).contains(&z);
+        let inside = x < 0.1 && (-0.1..f64::from(r.rh) + 0.3).contains(&rel[1]) && (-0.8..1.0).contains(&z);
         (faces && inside).then_some(z.abs())
     };
     let fit: Vec<(usize, f64)> = rooms.iter().enumerate().filter_map(|(i, r)| off(r).map(|z| (i, z))).collect();

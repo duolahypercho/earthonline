@@ -1370,7 +1370,8 @@ impl HybridRoomsGpu {
     /// `glass`: each room's windows (window_identity.rs `room_glass`; empty without its switches).
     pub fn register_tile(&self, queue: &wgpu::Queue, tile_id: u32, rooms: &[PlannedRoom], glass: &[Vec<HrInstance>]) {
         self.evict_tile(queue, tile_id);
-        if rooms.is_empty() {
+        // (`--furnished-rooms`) that set has no 3D rooms yet: its painted ones stay at every distance (draw.wgsl)
+        if rooms.is_empty() || crate::furnished_rooms::on() {
             return;
         }
         let mut packed = Vec::with_capacity(rooms.len() + rooms.len() / 4);

@@ -5204,7 +5204,8 @@ fn shade(in: VOut) -> vec4<f32> {
                     return vec4<f32>(0.0);
                 }
                 let cam_dist = length(in.world - frame.cam_pos.xyz);
-                let far_or_unshown = select(smoothstep(44.0, 56.0, cam_dist), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
+                // (`--furnished-rooms`) the first set's 3D rooms are not there: the painted one at every distance
+                let far_or_unshown = select(select(smoothstep(44.0, 56.0, cam_dist), 1.0, RM_FURNISHED), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
                 let tier_b_blend = select(far_or_unshown, 0.0, from_room);
                 if (WO_ON) { wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group); } // (`--open-windows`, `--insect-screens`) window_openings.wgsl
 // sf:HYBRID_ROOMS&PANE_WEATHER+

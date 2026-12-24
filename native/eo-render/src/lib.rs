@@ -207,6 +207,7 @@ pub mod lamp_glow; // (`--no-lamp-glow`) a lamp's face at night and in mirrors
 pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
 pub mod building_hours; // who is where and which lamps are on by the hour, from published schedules
 pub mod window_habits; // (`--window-habits`) lamps, coverings and televisions as people keep them
+pub mod furnished_rooms; // (`--furnished-rooms`) the lived-in rooms behind the windows
 pub mod room_people; // (`--room-people`) the people in the rooms behind the windows
 pub mod window_identity; // (both) one window is one window at every distance
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response

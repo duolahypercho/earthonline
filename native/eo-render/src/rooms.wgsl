@@ -1249,8 +1249,8 @@ fn rm_hybrid_active() -> bool {
 // Half-texel border clamp inside one 0.5 x 0.5 quadrant across all 7 per-quadrant mips
 // (`512..=8`, stopping at 4x4 per quadrant = 1 BC7 block) so bilinear/trilinear taps never bleed.
 fn rm_hyb_quad_uv(qx: f32, qy: f32, uv: vec2<f32>, lod: f32) -> vec2<f32> {
-    let l = clamp(lod, 0.0, 5.5);
-    let pad = min(exp2(l) / 512.0, 0.25);
+    let l = clamp(lod, 0.0, RM_HYB_LOD);
+    let pad = min(exp2(l) * (0.5 / RM_HYB_WALL_PX), 0.25);
     return vec2<f32>(
         qx * 0.5 + clamp(uv.x, pad, 1.0 - pad) * 0.5,
         qy * 0.5 + clamp(uv.y, pad, 1.0 - pad) * 0.5,
@@ -1258,12 +1258,12 @@ fn rm_hyb_quad_uv(qx: f32, qy: f32, uv: vec2<f32>, lod: f32) -> vec2<f32> {
 }
 
 fn rm_hyb_sample_c(layer: i32, qx: f32, qy: f32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
-    let l = clamp(lod, 0.0, 5.5);
+    let l = clamp(lod, 0.0, RM_HYB_LOD);
     return textureSampleLevel(rm_atlas, kit_sampler, rm_hyb_quad_uv(qx, qy, uv, l), layer, l);
 }
 
 fn rm_hyb_sample_n(layer: i32, qx: f32, qy: f32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
-    let l = clamp(lod, 0.0, 5.5);
+    let l = clamp(lod, 0.0, RM_HYB_LOD);
     return textureSampleLevel(rm_atlas_nrd, kit_sampler, rm_hyb_quad_uv(qx, qy, uv, l), layer, l);
 }
 
@@ -1460,11 +1460,11 @@ fn rm_hybrid_room(
     let layer0 = room_i * 2i;
     let layer1 = layer0 + 1i;
 // sf:HYBRID_ROOMS&!WINDOW_GLASS+
-    let flip_x = rm_h(seed, 56.0) > 0.5;
+    let flip_x = rm_h(seed, 56.0) > 0.5 && !(RM_FURNISHED && room_i >= 16i); // (a shop's and a lobby's words are read from the street)
     let rw_cell = seed;
 // sf:HYBRID_ROOMS+
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
-    let flip_x = rm_h(seed_in, 56.0) > 0.5;
+    let flip_x = rm_h(seed_in, 56.0) > 0.5 && !(RM_FURNISHED && room_i >= 16i); // (a shop's and a lobby's words are read from the street)
     let rw_cell = seed_in;
 // sf:HYBRID_ROOMS+
     let is_res_home = shop < 0.5 && office < 0.5 && !lobby;
@@ -1472,11 +1472,12 @@ fn rm_hybrid_room(
     // 3D room box bounds in window-local coordinates (metres)
     let sill = select(mix(0.75, 0.25, shop), 0.12, lobby);
     let ceil_pad = select(mix(0.32, 0.65, shop), 0.95, lobby);
-    let floor_y = -sill;
-    let ceil_y = H + ceil_pad;
-    let RH = max(ceil_y - floor_y, 2.2);
-    let pad_x = select(mix(clamp(W * 0.45, 0.45, 1.6), 0.55, shop), clamp(W * 0.55, 0.7, 2.0), lobby);
-    let RW = max(W + 2.0 * pad_x, 2.2);
+    var floor_y = -sill;
+    var ceil_y = H + ceil_pad;
+    var RH = max(ceil_y - floor_y, 2.2);
+    var pad_x = select(mix(clamp(W * 0.45, 0.45, 1.6), 0.55, shop), clamp(W * 0.55, 0.7, 2.0), lobby);
+    var RW = max(W + 2.0 * pad_x, 2.2);
+    var right_x = W + pad_x; // the right wall, from the window's left edge
     var depth = mix(mix(3.2, 5.0, rm_h(seed, 6.0)), mix(5.2, 8.2, rm_h(seed, 6.0)), shop);
     if (office > 0.5) {
         depth = mix(6.0, 10.2, rm_h(seed, 6.0));
@@ -1484,6 +1485,20 @@ fn rm_hybrid_room(
     if (lobby) {
         depth = mix(7.5, 11.5, rm_h(seed, 6.0));
     }
+    // (`--furnished-rooms`, furnished_rooms.wgsl) a home's room at its own size, the window somewhere
+    // along its front wall; and the lamps' level by night, as the first set of rooms had it on
+    // average (its light, 0.08 + 1.65 a, over the surfaces of each kind's rooms)
+    if (RM_FURNISHED && is_res_home) {
+        let own = fr_home(room_i, W, H, rm_h(rw_cell, 88.0));
+        pad_x = own.left;
+        floor_y = -own.sill;
+        ceil_y = own.size.y - own.sill;
+        RW = own.size.x;
+        RH = own.size.y;
+        depth = own.size.z;
+        right_x = RW - pad_x;
+    }
+    let fr_level = select(select(select(1.23, 1.08, shop > 0.5), 1.27, lobby), select(1.09, 0.5, RM_REAL_WIN), is_res_home) * FR_BRIGHT[room_i];
 
     // Window covering parameters resolved up-front so interior shadows and glass coverings align 1:1
 // sf:HYBRID_ROOMS&!WINDOW_HABITS+
@@ -1544,7 +1559,7 @@ fn rm_hybrid_room(
     let has_sash = is_res_home && W >= 0.45 && H >= 0.55 && !rm_sash_off;
 
     // 5-wall ray-box intersection (Back, distinct Left & Right, Ceiling, Floor) — pure ALU
-    let to_side = select(local.x + pad_x, W + pad_x - local.x, along >= 0.0) / max(abs(along), 1e-4);
+    let to_side = select(local.x + pad_x, right_x - local.x, along >= 0.0) / max(abs(along), 1e-4);
     let to_fc = select(max(local.y - floor_y, 0.01), max(ceil_y - local.y, 0.01), up >= 0.0) / max(abs(up), 1e-4);
     let to_back = depth / into;
     let t_box = min(min(to_side, to_fc), to_back);
@@ -1569,7 +1584,7 @@ fn rm_hybrid_room(
     // across the room and 35-85 % of the way to the back; its pool on the walls and furniture
     // round it, its shade seen where the eye's ray passes it (and the cards in front do not hide it)
     let wg_lk = rm_h(seed, 82.0);
-    let wg_has_lamp = office < 0.5 && !lobby && wg_lk < select(0.72, 0.45, shop > 0.5);
+    let wg_has_lamp = office < 0.5 && !lobby && wg_lk < select(0.72, 0.45, shop > 0.5) && !RM_FURNISHED; // (furnished rooms have their own)
     let wg_lamp = vec3<f32>(
         mix(-0.6 * pad_x, W + 0.6 * pad_x, rm_h(seed, 83.0)),
         select(floor_y + mix(1.0, 1.5, rm_h(seed, 84.0)), ceil_y - 0.55, wg_lk < 0.22),
@@ -1578,7 +1593,7 @@ fn rm_hybrid_room(
     let rw_home = RM_REAL_WIN && is_res_home;
     var rw_l: RwLamps;
     rw_l.lo = vec3<f32>(-pad_x, floor_y, 0.0);
-    rw_l.hi = vec3<f32>(W + pad_x, ceil_y, depth);
+    rw_l.hi = vec3<f32>(right_x, ceil_y, depth);
     rw_l.a_down = !wg_has_lamp || wg_lk < 0.22;
     let rw_both = !rw_l.a_down && rm_h(seed, 86.0) > 0.55;
     let rw_ceil = vec3<f32>(W * 0.5, ceil_y - 0.14, depth * 0.5);
@@ -1598,6 +1613,7 @@ fn rm_hybrid_room(
     var rp_room: RpRoom;
     if (wi.key != 0u) {
         rp_room = rp_behind(wi, rp_dir, distance);
+        if (RM_FURNISHED && is_res_home) { rp_room.enter.y = rp_at.y; } // (they stand on this room's floor)
         rp_off = rp_room.enter - rp_at;
         rp_room.lo = rp_off;
         rp_room.hi = rp_off + rp_size;
@@ -1631,6 +1647,7 @@ fn rm_hybrid_room(
             who.night = who.alb * (e * RW_LAMP_MEAN);
         }
 // sf:HYBRID_ROOMS&ROOM_PEOPLE+
+        if (RM_FURNISHED) { who.night = who.alb * fr_level; }
     }
 // sf:HYBRID_ROOMS+
 
@@ -1657,11 +1674,11 @@ fn rm_hybrid_room(
         }
         let cuv = vec2<f32>(select(cu_raw, 1.0 - cu_raw, flip_x), cv_raw);
         let fp_c = (distance + tc) * work.y / into;
-        let lod_c = log2(max(fp_c * 256.0 / max(RW, RH), 1.0));
+        let lod_c = log2(max(fp_c * RM_HYB_WALL_PX / max(RW, RH), 1.0));
         let qx_c = select(1.0, 0.0, ci == 1);
         let qy_c = select(0.0, 1.0, ci >= 1);
         var cc = rm_hyb_sample_c(layer1, qx_c, qy_c, cuv, lod_c);
-        if (RM_REAL_WIN && is_res_home) { cc = vec4<f32>(rw_home_paint(cc.rgb, 0.45), cc.a); }
+        if (RM_REAL_WIN && is_res_home && !RM_FURNISHED) { cc = vec4<f32>(rw_home_paint(cc.rgb, 0.45), cc.a); }
         let fade_lo = select(select(88.0, 170.0, ci == 1), 120.0, ci == 2);
         let c_fade = 1.0 - rm_ss(fade_lo, max_d, distance);
         let ca = cc.a * c_fade;
@@ -1689,6 +1706,8 @@ fn rm_hybrid_room(
             c_night = cc.rgb * (e * RW_LAMP_MEAN) + vec3<f32>(cn.a * fix_gain);
         }
 // sf:HYBRID_ROOMS+
+        // (its lamps' shadows and pools are in the furniture's colour)
+        if (RM_FURNISHED) { c_night = cc.rgb * fr_level + vec3<f32>(cn.a * select(fix_gain, FR_SHADE, is_res_home)); }
 // sf:HYBRID_ROOMS&ROOM_PEOPLE+
         if (who.a > 0.0 && who.p.z < zc) {
             rp_over(&who, depth, &acc_day, &acc_night, &acc_alb, &rw_alb, &acc_a);
@@ -1731,12 +1750,12 @@ fn rm_hybrid_room(
     var day_self = acc_day_self;
     var day_alb = acc_alb;
     if (acc_a <= 0.96) {
-        let px = clamp(local.x + along * t_box, -pad_x, W + pad_x);
+        let px = clamp(local.x + along * t_box, -pad_x, right_x);
         let py = clamp(local.y + up * t_box, floor_y, ceil_y);
         let pz = clamp(into * t_box, 0.0, depth);
         let cos_inc = max(select(select(abs(up), abs(along), hit_side), into, hit_back), 0.08);
         let fp_box = (distance + t_box) * work.y / cos_inc;
-        let lod_box = log2(max(fp_box * 256.0 / max(RW, RH), 1.0));
+        let lod_box = log2(max(fp_box * RM_HYB_WALL_PX / max(RW, RH), 1.0));
 
         let ux_room = clamp((px + pad_x) / RW, 0.0, 1.0);
         let ux_flip = select(ux_room, 1.0 - ux_room, flip_x);
@@ -1747,6 +1766,7 @@ fn rm_hybrid_room(
         var shell_n = vec4<f32>(0.5, 0.5, 0.8, 0.35);
         var n_shell = vec3<f32>(0.0, 1.0, 0.0);
         var day_face = 0.72;
+        var fr_face = 0; // (furnished_rooms.wgsl)
         if (hit_back) {
             let buv = vec2<f32>(ux_flip, vy_wall);
             shell_c = rm_hyb_sample_c(layer0, 0.0, 0.0, buv, lod_box);
@@ -1759,6 +1779,7 @@ fn rm_hybrid_room(
             // Distinct Left (Q10) and Right (Q01) walls; under flip_x swap Left/Right quadrants.
             let use_left_q = (hit_left && !flip_x) || (!hit_left && flip_x);
             let qx_s = select(0.0, 1.0, use_left_q);
+            fr_face = select(2, 1, use_left_q);
             let qy_s = select(1.0, 0.0, use_left_q);
             let suv = vec2<f32>(uz_depth, vy_wall);
             shell_c = rm_hyb_sample_c(layer0, qx_s, qy_s, suv, lod_box);
@@ -1773,6 +1794,7 @@ fn rm_hybrid_room(
             let tn = rm_hyb_unpack_tn(shell_n.rg);
             n_shell = normalize(vec3<f32>(select(tn.x, -tn.x, flip_x), -tn.z, -tn.y));
             day_face = 0.52;
+            fr_face = 3;
         } else {
             let fuv = vec2<f32>(ux_flip, uz_depth);
             shell_c = rm_hyb_sample_c(layer1, 0.0, 0.0, fuv, lod_box);
@@ -1780,11 +1802,18 @@ fn rm_hybrid_room(
             let tn = rm_hyb_unpack_tn(shell_n.rg);
             n_shell = normalize(vec3<f32>(select(tn.x, -tn.x, flip_x), tn.z, -tn.y));
             day_face = 0.95;
+            fr_face = 4;
 // sf:HYBRID_ROOMS&ROOM_PEOPLE+
             shell_c = vec4<f32>(shell_c.rgb * rp_floor(vec2<f32>(px + pad_x, pz)), shell_c.a);
 // sf:HYBRID_ROOMS+
         }
-        if (RM_REAL_WIN && is_res_home) {
+        var fr_lamps = 1.0;
+        if (RM_FURNISHED) {
+            // the paint by itself, and beside it the lamps' light as it fell there
+            let own = fr_wall(shell_c.rgb, shell_n.a, room_i, fr_face);
+            shell_c = vec4<f32>(own.paint, shell_c.a);
+            fr_lamps = own.lamps;
+        } else if (RM_REAL_WIN && is_res_home) {
             shell_c = vec4<f32>(rw_home_paint(shell_c.rgb, select(select(0.12, 0.42, rm_h(seed, 87.0) > 0.9), 0.7, !hit_back && !hit_side && !hit_ceil)), shell_c.a);
         }
         let s_day = rm_hyb_shade_point(
@@ -1793,11 +1822,11 @@ fn rm_hybrid_room(
         );
 // sf:HYBRID_ROOMS&!WINDOW_GLASS+
         let fix_c = select(shell_c.a * fix_gain, min(shell_c.a * fix_gain, 0.65), SF_PHOTOREAL && shop > 0.5 && !lobby);
-        let s_night = shell_c.rgb * (0.08 + shell_n.a * 1.65) + vec3<f32>(fix_c);
+        var s_night = shell_c.rgb * (0.08 + shell_n.a * 1.65) + vec3<f32>(fix_c);
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
         let fix_c = select(shell_c.a * fix_gain, min(shell_c.a * fix_gain, 0.65), SF_PHOTOREAL && shop > 0.5 && !lobby);
         var s_night = shell_c.rgb * (0.08 + shell_n.a * 1.65) + vec3<f32>(fix_c);
-        if (rw_home) {
+        if (rw_home && !RM_FURNISHED) {
             let rp = vec3<f32>(px, py, pz);
             var lit_a = rw_lamp_at(rw_l, rw_l.a, rw_l.a_down, rp, n_shell);
             // the furniture's shadow: the far card's own outline where it stands between lamp and wall
@@ -1808,7 +1837,7 @@ fn rm_hybrid_room(
                 let sv = 1.0 - (q.y - floor_y) / RH;
                 if (su > 0.01 && su < 0.99 && sv > 0.01 && sv < 0.99) {
                     // (the lamp is a hand's width: the edge softens with the wall's distance behind)
-                    let soft = log2(max(0.3 * abs(rp.z - zc) / max(abs(zc - rw_l.a.z), 0.2) * 256.0 / RW, 1.0));
+                    let soft = log2(max(0.3 * abs(rp.z - zc) / max(abs(zc - rw_l.a.z), 0.2) * RM_HYB_WALL_PX / RW, 1.0));
                     lit_a = lit_a * (1.0 - 0.94 * rm_hyb_sample_c(layer1, 0.0, 1.0, vec2<f32>(select(su, 1.0 - su, flip_x), sv), max(soft, lod_box)).a);
                 }
             }
@@ -1821,6 +1850,7 @@ fn rm_hybrid_room(
             s_night = s_night + shell_c.rgb * (2.4 * facing / (1.0 + d2 / 0.7));
         }
 // sf:HYBRID_ROOMS+
+        if (RM_FURNISHED) { s_night = shell_c.rgb * (fr_lamps * fr_level) + vec3<f32>(select(fix_c, shell_c.a * FR_SHADE, is_res_home)); }
         let rem = 1.0 - acc_a;
 // sf:HYBRID_ROOMS&WINDOW_HABITS+
         if (wh_s.lm > 0.0) {
@@ -1837,7 +1867,7 @@ fn rm_hybrid_room(
         night_col = night_col + s_night * rem;
         day_self = day_self + shell_c.a * day_self_scale * rem;
         day_alb = day_alb + shell_c.rgb * day_face * mix(1.0, 0.34, sqrt(uz_depth)) * rem;
-        if (RM_REAL_WIN) { rw_alb = rw_alb + shell_c.rgb * (rw_lamp_share(pz, select(1.0, 0.0, hit_back || hit_side || hit_ceil), day_face, shop) * rem); }
+        if (RM_REAL_WIN) { rw_alb = rw_alb + shell_c.rgb * (rw_lamp_share(pz, select(1.0, 0.0, hit_back || hit_side || hit_ceil), select(day_face, fr_lamps * FR_FACE, RM_FURNISHED), shop) * rem); }
     }
 
     // Lighting state & Kelvin temperature (occupancy / office-zone / shop-light / lobby)

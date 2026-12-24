@@ -61,7 +61,8 @@ fn each_shader(f: ShaderFeatures, name: &str, source: fn() -> String) {
         let src = lived_in(people, habits);
         validate(&format!("{name}, every switch with people {people} and habits {habits}"), &look::with_shader_features(f, || with(&src, &all)));
     }
-    assert!(!f.hybrid_rooms || lived_in(true, true) != wet, "{name}: they are in the shader");
+    // wherever there are rooms, and nowhere else (the far city has none)
+    assert_eq!(lived_in(true, true) != wet, base.contains("fn rm_hybrid_room("), "{name}: they are in the shader");
 }
 
 /// As play draws them, with the traced panes.
