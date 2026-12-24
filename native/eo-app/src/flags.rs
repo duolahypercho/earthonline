@@ -304,6 +304,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--posed-page-cull".into(), "--no-posed-page-cull".into()));
     registered.insert(("--local-shadow-updates".into(), "--no-local-shadow-updates".into()));
     registered.insert(("--reflect-read-only".into(), "--no-reflect-read-only".into()));
+    registered.insert(("--drawn-ground-plane".into(), "--no-drawn-ground-plane".into()));
     registered.insert(("--tile-release-steps".into(), "--no-tile-release-steps".into()));
     registered.insert(("--mirror-shell-late".into(), "--no-mirror-shell-late".into()));
     registered.insert(("--leaf-query-cards-only".into(), "--no-leaf-query-cards-only".into()));

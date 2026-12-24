@@ -4576,7 +4576,8 @@ fn sf_select_receiver(
     if in_iv_drop {
         out.push_str("// iv:end\n");
     }
-    out
+    // (`--drawn-ground-plane`) the text as it was without it
+    crate::drawn_ground::readers(out.into()).into_owned()
 }
 
 static SHADER_FEATURES: std::sync::RwLock<ShaderFeatures> = std::sync::RwLock::new(ShaderFeatures::ALL);
