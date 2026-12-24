@@ -900,6 +900,56 @@ mod tests {
         assert_ne!(Finish::Poured.material(), Finish::RichDriveway.material());
     }
 
+    /// The five places where cc0.wgsl knows a garage's floor by its scan leave the poured finish out,
+    /// and every other finish on that scan in: of the kit's materials the poured one alone is drawn in
+    /// the scan's own colours. Without the switch no module's text knows of it.
+    #[test]
+    fn a_garages_floor_stays_one_and_a_poured_path_is_none() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::look::{self, ShaderFeatures};
+        let forced = |on: bool, f: &dyn Fn() -> String| {
+            POURED_FORCED.with(|s| s.set(Some(on)));
+            let src = f();
+            POURED_FORCED.with(|s| s.set(None));
+            src
+        };
+        let full = ShaderFeatures { aaa_buildings: look::AAA_DETAIL, supermarket: true, physical_materials: true, weather_fx: true, ..ShaderFeatures::NONE };
+        for class in [look::CITY_GENERAL] {
+            let city = || look::with_shader_features(full, || look::city_shader_source_class(class));
+            let (on, off) = (forced(true, &city), forced(false, &city));
+            assert!(!off.contains("poured_path"));
+            assert_eq!(on.matches("!poured_path").count(), 5);
+            let plain: Vec<&str> = on.lines().filter(|l| !l.contains("let poured_path =") && !l.contains("(front_yard.rs `POURED`)")).collect();
+            let back = plain.join("\n").replace("(layer == CC0_L_DIRTY_CONCRETE && !poured_path)", "layer == CC0_L_DIRTY_CONCRETE").replace(" && !poured_path", "");
+            assert_eq!(back.trim_end(), off.lines().collect::<Vec<_>>().join("\n").trim_end(), "nothing else differs");
+            for (label, src) in [("on", &on), ("off", &off)] {
+                let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+                let info = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+                #[cfg(target_os = "macos")]
+                {
+                    use wgpu::naga::back::msl;
+                    let opts = msl::Options { lang_version: (2, 4), ..Default::default() };
+                    msl::write_string(&module, &info, &opts, &msl::PipelineOptions::default()).unwrap_or_else(|e| panic!("{label} (msl): {e:?}"));
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = info;
+            }
+        }
+        // cars, people and props carry cc0.wgsl too: their text is the same with the switch
+        let agents = || look::with_shader_features(full, || look::agent_shader_source(crate::ambient::ShaderLevels::Plane, look::ShadowLevels::Near, false));
+        for (label, src) in [("props", &crate::props::prop_draw_source as &dyn Fn() -> String), ("cars and people", &agents), ("the far city", &look::city_shader_source_far)] {
+            let (on, off) = (forced(true, src), forced(false, src));
+            assert!(on == off && !on.contains("poured_path"), "{label}");
+        }
+        // the kit's materials on this scan: garages under paint, the poured finish alone in its own colours
+        let lib = eo_assets::kit::KitLibrary::load().unwrap();
+        let mut names: Vec<&str> = lib.specs.keys().map(String::as_str).collect();
+        names.push(POURED);
+        let own: Vec<(&str, bool)> = names.into_iter().filter_map(|n| crate::cc0::kit_class(n).filter(|c| c.a == "dirty_concrete" || c.b == Some("dirty_concrete")).map(|c| (n, c.mode == crate::cc0::MODE_NATURAL))).collect();
+        assert!(own.contains(&("deck-concrete", false)) && own.contains(&(POURED, true)), "{own:?}");
+        assert!(own.iter().all(|(n, natural)| *natural == (*n == POURED)), "{own:?}");
+    }
+
     /// The finish is one more slot at the palette's end, on the deck's kit maps, and only with the switch.
     #[test]
     fn the_poured_finish_moves_no_other() {
