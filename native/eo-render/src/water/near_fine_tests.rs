@@ -191,11 +191,17 @@ fn sea_near_fine_never_drops_a_box_the_full_depth_shows() {
 fn sea_near_fine_looks_no_farther_than_the_box_needs() {
     let b = corners(RECORDED[0]).unwrap();
     let px = |v: f32, n: usize| ((v * 0.5 + 0.5) * n as f32) as usize;
-    let (x, top, bottom) = (px((b.0[0] + b.1[0]) * 0.5, SCREEN.0), SCREEN.1 - px(b.1[1], SCREEN.1), SCREEN.1 - px(b.0[1], SCREEN.1));
+    // the box reaches past the right edge: the middle of the part on the screen
+    let x = (px(b.0[0], SCREEN.0) + px(b.1[0], SCREEN.0).min(SCREEN.0 - 1)) / 2;
+    let (top, bottom) = (SCREEN.1 - px(b.1[1], SCREEN.1), SCREEN.1 - px(b.0[1], SCREEN.1));
+    assert!(x < SCREEN.0 && 12 < top && top < bottom && bottom < SCREEN.1);
     let mut depth = vec![0.011f32; SCREEN.0 * SCREEN.1];
-    depth[(top - 24) * SCREEN.0 + x] = 0.0;
+    // above the box, inside the coarse test's block of 128 rows (384 to 511)
+    depth[(top - 12) * SCREEN.0 + x] = 0.0;
+    assert!(!shows(&depth, b));
     assert!(hidden(&runner(&depth), b));
     depth[(top + bottom) / 2 * SCREEN.0 + x] = 0.0;
+    assert!(shows(&depth, b));
     assert!(!hidden(&runner(&depth), b));
 }
 
