@@ -55,6 +55,8 @@ class Stuff(dict):
         blue_glaze=((0.05, 0.12, 0.24), 0.22), terracotta=((0.42, 0.18, 0.09), 0.85), paper=((0.72, 0.70, 0.64), 0.85), mat=((0.74, 0.72, 0.67), 0.9), gilt=((0.42, 0.27, 0.09), 0.45, 0.7), wicker=((0.36, 0.22, 0.10), 0.8), soot=((0.012, 0.011, 0.01), 0.95),
         pane=((0.14, 0.145, 0.14), 0.5), fridge=((0.70, 0.70, 0.67), 0.35), plastic=((0.55, 0.53, 0.48), 0.4), mirror=((0.80, 0.80, 0.79), 0.04, 1.0), ember=((0.10, 0.06, 0.04), 0.95), jute=((0.38, 0.29, 0.17), 0.95), soil=((0.03, 0.02, 0.014), 0.95),
     )
+    # what of its photograph is the rug and not the grey wall it hung on (left, foot, right, head), measured on the pictures
+    RUG = dict(rug_kilim=(0.022, 0.016, 0.981, 0.963), rug_plain=(0.0155, 0.0075, 0.988, 0.995), rug_turkish=(0.0225, 0, 0.982, 1))
     BOOK = [(0.17, 0.035, 0.03), (0.035, 0.05, 0.09), (0.04, 0.075, 0.05), (0.30, 0.21, 0.10), (0.52, 0.48, 0.40), (0.64, 0.62, 0.58), (0.03, 0.03, 0.032), (0.12, 0.07, 0.045), (0.33, 0.13, 0.055),
             (0.09, 0.15, 0.17), (0.36, 0.31, 0.13), (0.20, 0.20, 0.21), (0.22, 0.06, 0.08), (0.13, 0.16, 0.23), (0.58, 0.55, 0.47), (0.07, 0.07, 0.075), (0.42, 0.38, 0.32), (0.66, 0.64, 0.61)]
 
@@ -74,7 +76,7 @@ class Stuff(dict):
         elif k.startswith('book'):
             m = c.plain(k, self.BOOK[int(k[4:]) % len(self.BOOK)], 0.6)
         elif k.startswith(('rug_', 'print_', 'poster_')):
-            m = c.printed(k, f'../home-art-2026-12-24/{k}.jpg', rough=0.95 if k.startswith('rug') else 0.6)
+            m = c.printed(k, f'../home-art-2026-12-24/{k}.jpg', self.RUG.get(k, (0, 0, 1, 1)), rough=0.95 if k.startswith('rug') else 0.6)
         else:
             raise KeyError(k)
         self[k] = m
