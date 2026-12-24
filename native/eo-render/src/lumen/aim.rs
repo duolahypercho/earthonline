@@ -170,8 +170,7 @@ fn entries(output: wgpu::BindGroupLayoutEntry) -> Vec<wgpu::BindGroupLayoutEntry
 impl Aim {
     /// `source`: the probe trace's.
     pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, output: wgpu::BindGroupLayoutEntry, source: &str) -> Self {
-        let mut waves = ProbeWaves::new(d, shared, &[output, waves::storage(PLAN)], source, false,
-            &super::hit_cache::PROBES, |text| text);
+        let mut waves = ProbeWaves::new(d, shared, &[output], source, false, &super::hit_cache::PROBES, |text| text);
         waves.rewrite_rays(d, shared, &[output, waves::storage(PLAN)], source, rays_source);
         // The plan and the resolve differ in what they use of group 2: one layout holds both.
         let layout = group_layout(d, "Lumen probe aim", &entries(output));
@@ -197,7 +196,7 @@ impl Aim {
         let guides = [0, 1].map(|_| buffer("Lumen probe aim guide", 4 * GUIDE_WORDS * probes, U::STORAGE | U::COPY_SRC));
         let counts = buffer("Lumen probe aim counts", COUNT_BYTES, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let readback = buffer("Lumen probe aim counts read", COUNT_BYTES, U::MAP_READ | U::COPY_DST);
-        let waves = self.waves.targets_with(d, &slots, grid, &[(PLAN, &plan)])?;
+        let waves = self.waves.targets_of(d, &slots, grid, &[], &[(PLAN, &plan)])?;
         let group = |parity: usize| {
             let buffers = [(PLAN, &plan), (BEFORE, &guides[parity ^ 1]), (AFTER, &guides[parity]), (COUNTS, &counts),
                 (26, waves.list())];
