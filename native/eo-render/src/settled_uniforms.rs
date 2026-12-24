@@ -20,7 +20,7 @@ pub const SWITCHES: [&str; 2] = ["--settled-uniforms", "--no-settled-uniforms"];
 /// Threads that build the second pipelines. (Apple's compiler ran out of memory with more than
 /// ten large shaders at once.)
 #[cfg(target_vendor = "apple")]
-const THREADS: u32 = 3;
+const THREADS: u32 = 8;
 
 /// Labels of the pipelines that take the most time, longest first: they get theirs first.
 #[cfg(target_vendor = "apple")]
