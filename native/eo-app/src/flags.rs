@@ -346,6 +346,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--small-tiles".into(), "--no-small-tiles".into()));
     registered.insert(("--hero-station-lamps".into(), "--no-hero-station-lamps".into()));
     registered.insert(("--hero-bounce-light".into(), "--no-hero-bounce-light".into()));
+    registered.insert(("--hero-bounce-even".into(), "--no-hero-bounce-even".into()));
     registered.insert(("--steady-rooms".into(), "--no-steady-rooms".into()));
     registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));
     registered.insert(("--strand-core-skip".into(), "--no-strand-core-skip".into()));

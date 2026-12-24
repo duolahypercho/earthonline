@@ -140,7 +140,12 @@ fn hero_bounce_light_layouts_hold_under_metal_limits() {
         let d = &scene.ctx.device;
         let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
         let cache = crate::radiance_cache::create_sample_bind_group_layout(d);
-        BounceLight::pipeline(d, scene.scene.bind_group_layout(), &cache);
+        BounceLight::pipeline(d, scene.scene.bind_group_layout(), &cache, false);
+        crate::one_light_cache::with_launched(|| {
+            for even in [false, true] {
+                BounceLight::pipeline(d, scene.scene.bind_group_layout(), &cache, even);
+            }
+        });
         if let Some(error) = pollster::block_on(scope.pop()) {
             panic!("{error}");
         }
@@ -271,4 +276,31 @@ fn hero_bounce_light_sums_trace_no_rays() {
     let entry = body(probes, "hero_bounce_cs");
     assert_eq!(entry.matches("hb_point_ray(").count(), 1);
     assert!(probes.contains("@workgroup_size(64)") && probes.contains("const HB_LANES: u32 = 64u;"));
+}
+
+/// (`--hero-bounce-even`) the even pass validates and Metal writes it, with rooms and without;
+/// the pass without it holds none of its words.
+#[test]
+fn hero_bounce_even_validates_writes_metal_and_leaves_the_plain_pass_alone() {
+    with_cache(|| crate::one_light_cache::with_launched(|| {
+        for enclosed in [false, true] {
+            let mut f = features();
+            f.interior_volumes = enclosed;
+            f.interior_pbr = enclosed;
+            with_shader_features(f, || {
+                let plain = compute_source();
+                for word in ["hb_was", "hb_turn", "HB_TURNS", "hb_cells_ray_whole"] {
+                    assert!(!plain.contains(word), "{word}");
+                }
+                let even = even_source();
+                assert_eq!(even.matches("hb_keep(slot, height,").count(), 1);
+                let naga = module("even", &even);
+                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&naga)
+                    .unwrap();
+                let options = naga::back::msl::Options { lang_version: (2, 4), fake_missing_bindings: true, ..Default::default() };
+                naga::back::msl::write_string(&naga, &info, &options, &Default::default()).expect("Metal text");
+            });
+        }
+    }));
 }
