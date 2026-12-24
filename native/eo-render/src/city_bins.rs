@@ -279,6 +279,10 @@ const LOOK_EVERY: u64 = 16;
 const SHARE: f32 = 0.002;
 /// Materials' shaders being built at a time.
 const AT_ONCE: usize = 4;
+/// Looks without a kind after which another may have its class: some ten seconds at 100 frames a second.
+const CLASS_REST: u32 = 64;
+/// (`--lamp-kinds`) The share of the city's pixels that is worth a second shader.
+const LAMP_SHARE: f32 = 0.02;
 
 /// Where a finished pipeline goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -287,6 +291,8 @@ enum Place {
     Bin(usize),
     /// (`--drop-replaced-light`) a list's old-light-only shader
     Old(usize),
+    /// (`--lamp-kinds`) a material's shader with the lamp loop of interior tubes
+    Lamps(u32),
 }
 
 type Built = (Place, anyhow::Result<RenderPipeline>);
@@ -310,6 +316,10 @@ struct Choice {
     failed: HashSet<u32>,
     /// (`--drop-replaced-light`) the lists' old-light-only shaders
     old: Vec<Option<RenderPipeline>>,
+    /// (`--lamp-kinds`) by place in `table`: the material's second shader, `None` while it is built.
+    lamps: HashMap<u32, Option<RenderPipeline>>,
+    /// Materials whose second shader did not build: they keep their first.
+    lampless: HashSet<u32>,
     /// Pixels a look, by place in `table`; half of each look's count stays for the next.
     weight: HashMap<u32, f32>,
     /// One record of each material class.
@@ -321,6 +331,15 @@ struct Choice {
     crowded: u32,
     /// 1 + a kind word on screen that had no class then.
     unnamed: u32,
+    /// Looks since each kind class was last on screen.
+    unseen: [u32; KINDS],
+    /// Looks to pass over: they counted, at least in part, before a class changed its kind.
+    stale: usize,
+    /// The shaders of kinds that gave up their class, by kind word and place in `table` less the
+    /// class: a kind that returns has them at once.
+    shelf: HashMap<(u32, u32), RenderPipeline>,
+    /// Classes that changed their kind so far.
+    replaced: u32,
     counts: Vec<u32>,
 }
 
@@ -336,6 +355,21 @@ impl Choice {
         let free = bins().find(|(_, b)| b.is_none());
         free.or_else(|| bins().find(|(_, b)| b.as_ref().is_some_and(gone))).map(|(i, _)| i)
     }
+}
+
+/// How many kinds may have a class at a time: all there are (the lab's `city_kind_classes`: fewer).
+fn kind_classes() -> usize {
+    (crate::lab::toggle_u32("city_kind_classes", KINDS as u32 - 1) as usize).clamp(1, KINDS - 1)
+}
+
+/// The class for a kind that has none: a free one, else the one unseen longest, if that is long
+/// enough. `busy`: a bit for each class that must keep its kind.
+fn class_for(kinds: &[u32; KINDS], unseen: &[u32; KINDS], busy: u32) -> Option<usize> {
+    let classes = 1..=kind_classes();
+    let rest = crate::lab::toggle_u32("city_class_rest", CLASS_REST);
+    classes.clone().find(|&k| kinds[k] == 0).or_else(|| {
+        classes.filter(|&k| unseen[k] >= rest && busy & 1 << k == 0).max_by_key(|&k| (unseen[k], std::cmp::Reverse(k)))
+    })
 }
 
 fn storage(read_only: bool) -> wgpu::BindingType {
@@ -435,7 +469,7 @@ impl CityBins {
             lists: [[0; 4]; 2 * LISTS.len()],
             classes: [0; 16],
         };
-        for (k, kind) in signature::kinds(init.objects).into_iter().enumerate() {
+        for (k, kind) in signature::kinds(init.objects).into_iter().take(kind_classes()).enumerate() {
             params.kinds[k + 1] = kind.wrapping_add(1);
         }
         for (i, l) in LISTS.iter().enumerate() {
@@ -545,6 +579,8 @@ impl CityBins {
                 kept: HashMap::new(),
                 failed: HashSet::new(),
                 old: vec![None; old_light::NEAR_LISTS],
+                lamps: HashMap::new(),
+                lampless: HashSet::new(),
                 weight: HashMap::new(),
                 one,
                 sender,
@@ -552,6 +588,10 @@ impl CityBins {
                 triangles: 0,
                 crowded: 0,
                 unnamed: 0,
+                unseen: [0; KINDS],
+                stale: 0,
+                shelf: HashMap::new(),
+                replaced: 0,
                 counts: vec![0; BINS],
             }),
             frames: AtomicU64::new(0),
@@ -652,9 +692,51 @@ impl CityBins {
         }
     }
 
+    /// (`--lamp-kinds`) The second shaders of the bins that have one, and a request for those
+    /// that are worth one: the light list holds interior tubes alone this frame.
+    fn lamp_bins(&self, c: &mut Choice, bins: &mut [(u64, RenderPipeline)]) {
+        let all: f32 = c.weight.values().sum();
+        for (at, pipeline) in bins {
+            let Some(key) = c.bins[*at as usize].as_ref().and_then(|b| b.key) else { continue };
+            match c.lamps.get(&key) {
+                Some(Some(own)) => *pipeline = own.clone(),
+                Some(None) => {}
+                None => {
+                    let worth = c.weight.get(&key).is_some_and(|w| *w > LAMP_SHARE * all);
+                    if worth && !c.lampless.contains(&key) && c.lamps.values().filter(|p| p.is_none()).count() < AT_ONCE {
+                        self.ask_lamps(c, key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Asks for material `key`'s shader with the lamp loop of interior tubes.
+    fn ask_lamps(&self, c: &mut Choice, key: u32) {
+        let (list, kind, class, near) = self.parts(key);
+        let known = Known { kind: c.params.kinds[kind].wrapping_sub(1), record: c.one[class] };
+        let (recipe, materials, layout) = (self.recipe.clone(), self.materials.clone(), self.layout.clone());
+        let src = self.sources[list].clone().expect("a list the city has");
+        let (name, free) = (LISTS[list].name, LISTS[list].free);
+        let own = signature::source(&src, known, &materials);
+        let own = if near { old_light::near_source(&own, free) } else { Some(own) };
+        let Some(src) = own.and_then(|s| crate::lamp_kinds::source(&s)) else {
+            c.lampless.insert(key);
+            return;
+        };
+        let near = if near { "-near" } else { "" };
+        let label = format!("city-bin-{name}-{:x}-{}{near}-lamps", known.kind, known.record);
+        c.lamps.insert(key, None);
+        self.build(c, Place::Lamps(key), move |d| {
+            let module = pipeline_threads::module(d, Some(&crate::early_tests::label(&label, true)), &src);
+            bin_pipeline(d, &layout, &module, &label, &recipe.rt_targets)
+        });
+    }
+
     /// The frame's bins, or nothing while the city has to be drawn by class.
-    /// `classes`: the pipelines the frame would use.
-    pub(crate) fn begin(&self, queue: &wgpu::Queue, classes: Option<&ClassPipelines>, size: (u32, u32)) -> Option<Frame> {
+    /// `classes`: the pipelines the frame would use. `tubes`: (`--lamp-kinds`) the light list
+    /// holds interior tubes alone.
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, classes: Option<&ClassPipelines>, size: (u32, u32), tubes: bool) -> Option<Frame> {
         if classes.is_none_or(|p| p.general != self.general) {
             return None;
         }
@@ -664,7 +746,10 @@ impl CityBins {
         if !(0..LISTS.len()).all(|i| self.sources[i].is_none() || ready(i).is_some()) {
             return None;
         }
-        let bins = (0..BINS).filter_map(|i| Some((i as u64, ready(i)?))).collect();
+        let mut bins: Vec<_> = (0..BINS).filter_map(|i| Some((i as u64, ready(i)?))).collect();
+        if tubes {
+            self.lamp_bins(&mut c, &mut bins);
+        }
         // near shaders only with every old-light shader that makes up for them
         let old = (0..old_light::NEAR_LISTS).all(|i| self.sources[i].is_none() || c.old[i].is_some());
         let near = self.old.is_some() && old && self.near.load(Ordering::Relaxed);
@@ -783,6 +868,12 @@ impl CityBins {
         let pipeline = match built {
             Ok(p) => p,
             Err(e) => {
+                if let Place::Lamps(key) = place {
+                    eprintln!("--lamp-kinds: a material's second shader did not build, it keeps its first: {e:#}");
+                    c.lamps.remove(&key);
+                    c.lampless.insert(key);
+                    return;
+                }
                 let Place::Bin(at) = place else {
                     match place {
                         Place::Old(list) => eprintln!("--drop-replaced-light: the old light of {} did not build, no triangle is near: {e:#}", LISTS[list].name),
@@ -810,6 +901,10 @@ impl CityBins {
                 c.faces[cuts] = Some(pipeline);
                 return;
             }
+            Place::Lamps(key) => {
+                c.lamps.insert(key, Some(pipeline));
+                return;
+            }
             Place::Bin(at) => at,
         };
         let Some(bin) = c.bins[at].as_mut() else { return };
@@ -834,21 +929,73 @@ impl CityBins {
         (key / materials / KINDS, key / materials % KINDS, key % materials, near)
     }
 
-    /// Gives `kind` (a kind word + 1) a class if it has none. A class keeps its kind for good:
-    /// the places in `table` hang on it.
+    /// `key`, a place in `table`, with another kind class.
+    fn with_class(&self, key: u32, class: usize) -> u32 {
+        let materials = self.params.materials;
+        key - self.parts(key).1 as u32 * materials + class as u32 * materials
+    }
+
+    /// Gives `kind` (a kind word + 1) a class if it has none: a free one, or that of a kind that
+    /// left the screen. The places in `table` hang on a class, so its old kind's go first.
     fn meet(&self, c: &mut Choice, queue: &wgpu::Queue, kind: u32) {
         if kind == 0 || c.params.kinds.contains(&kind) {
             return;
         }
-        if let Some(free) = c.params.kinds[1..].iter_mut().find(|k| **k == 0) {
-            *free = kind;
-            queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&c.params));
+        // a shader under way is for the kind its class has now
+        let mut busy = 0u32;
+        for key in c.bins.iter().flatten().filter(|b| b.pipeline.is_none()).filter_map(|b| b.key).chain(c.lamps.iter().filter(|(_, p)| p.is_none()).map(|(k, _)| *k)) {
+            busy |= 1 << self.parts(key).1;
         }
+        let Some(class) = class_for(&c.params.kinds, &c.unseen, busy) else { return };
+        if c.params.kinds[class] != 0 {
+            self.leave(c, queue, class);
+        }
+        c.params.kinds[class] = kind;
+        c.unseen[class] = 0;
+        let back: Vec<_> = c.shelf.keys().filter(|(k, _)| *k == kind).copied().collect();
+        for at in back {
+            let pipeline = c.shelf.remove(&at).expect("a key of the shelf");
+            c.kept.insert(self.with_class(at.1, class), pipeline);
+        }
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&c.params));
+    }
+
+    /// The kind of `class` gives it up: its faces go back to their lists' bins, its shaders to the shelf.
+    fn leave(&self, c: &mut Choice, queue: &wgpu::Queue, class: usize) {
+        let of = |key: &u32| self.parts(*key).1 == class;
+        for at in LISTS.len()..BINS {
+            if let Some(key) = c.bins[at].as_ref().and_then(|b| b.key).filter(|k| of(k)) {
+                self.send(queue, key, self.parts(key).0);
+                c.bins[at] = None;
+            }
+        }
+        let kind = c.params.kinds[class];
+        let gone: Vec<u32> = c.kept.keys().filter(|k| of(k)).copied().collect();
+        for key in gone {
+            let pipeline = c.kept.remove(&key).expect("a key of the shaders");
+            c.shelf.insert((kind, self.with_class(key, 0)), pipeline);
+        }
+        c.failed.retain(|k| !of(k));
+        c.lampless.retain(|k| !of(k));
+        c.lamps.retain(|k, _| !of(k));
+        c.weight.retain(|k, _| !of(k));
+        // (`seen` counts from one look to the next)
+        c.stale = 1 + self.looks.iter().filter(|l| l.stage.load(Ordering::Acquire) != FREE).count();
+        c.replaced += 1;
     }
 
     /// `words`: a look at the last frames. Gives the materials worth it a bin of their own.
     fn choose(&self, c: &mut Choice, queue: &wgpu::Queue, words: &[u32]) {
+        if c.stale > 0 {
+            c.stale -= 1;
+            return;
+        }
         let (state, seen) = words.split_at(STATE);
+        let mut shown = [false; KINDS];
+        seen.iter().enumerate().filter(|(_, n)| **n > 0).for_each(|(key, _)| shown[self.parts(key as u32).1] = true);
+        for (unseen, shown) in c.unseen.iter_mut().zip(shown) {
+            *unseen = if shown { 0 } else { unseen.saturating_add(1) };
+        }
         (c.triangles, c.crowded, c.unnamed) = (state[2], state[3], state[4]);
         self.meet(c, queue, state[4]);
         c.counts.copy_from_slice(&state[HEAD..HEAD + BINS]);
@@ -873,6 +1020,7 @@ impl CityBins {
             let Some(at) = c.room() else { break };
             if let Some(old) = c.bins[at].as_ref().and_then(|b| b.key) {
                 self.send(queue, old, self.parts(old).0);
+                c.bins[at] = None; // (`ask` may find nothing to build)
             }
             match kept {
                 Some(pipeline) => {
@@ -1041,10 +1189,15 @@ impl CityBins {
         serde_json::json!({
             "frames": self.frames.load(Ordering::Relaxed),
             "shaders": c.bins.iter().flatten().filter(|b| b.pipeline.is_some()).count(),
+            "lamp_shaders": c.lamps.values().filter(|p| p.is_some()).count(),
+            "lamp_building": c.lamps.values().filter(|p| p.is_none()).count(),
+            "lamp_failed": c.lampless.len(),
             "building": c.building() + c.faces.iter().filter(|p| p.is_none()).count(),
             "failed": c.failed.len(),
             "kinds": c.params.kinds.iter().filter(|k| **k != 0).count(),
             "kinds_without_a_class": u32::from(c.unnamed != 0),
+            "kinds_replaced": c.replaced,
+            "shaders_on_the_shelf": c.shelf.len(),
             "surfaces": c.params.surfaces,
             "surface_classes": c.params.kinds.iter().filter(|k| **k != 0 && surfaces::split(**k - 1).1.is_some()).count(),
             "triangles_on_screen": c.triangles,

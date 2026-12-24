@@ -512,8 +512,10 @@ def enqueue(home, status, source, name, args, before, after):
     new, new_notes, new_files = after
     if new == base and not args.get("null_test"):
         raise ValueError("Both sides are the same: nothing to compare. " + " ".join(new_notes + base_notes))
-    job = {k: args[k] for k in ("segments", "timing", "captures", "clip", "shots", "frames", "rounds", "warmup", "in_flight", "capture_frames", "keep_new")
+    job = {k: args[k] for k in ("segments", "timing", "captures", "clip", "shots", "frames", "rounds", "warmup", "in_flight", "capture_frames", "keep_new", "hour", "weather", "place_agents")
            if args.get(k) is not None}
+    if ("hour" in job or "weather" in job or "place_agents" in job) and "fn job_hour" not in (source / "eo-app/src/bench/lab.rs").read_text():
+        raise ValueError("This game was built before a job could set the hour, the weather or the traffic: it would time its own. Start a newer build.")
     if job.get("captures") is True:
         del job["captures"]
     if job.get("captures") is False:

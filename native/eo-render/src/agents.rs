@@ -64,6 +64,8 @@ pub const DRAW_MODULE_LABEL_FAST_MATH: &str = "agents_draw.wgsl";
 mod caliper;
 mod rotor;
 mod people_ranges;
+#[path = "agents_page_cull.rs"]
+pub(crate) mod page_cull; // (`--posed-page-cull`) the sun pages' own people lists
 pub mod depth_first; // (`--agents-depth-first`)
 pub(crate) mod people_receiver;
 pub use people_receiver::SWITCHES as PEOPLE_RECEIVER_SWITCHES;
@@ -593,6 +595,24 @@ fn coat_lamps(mut src: String) -> String {
     src
 }
 
+/// The people's module (`make_people_module`), with `shading` its three constants.
+fn people_source(f: crate::look::ShaderFeatures, shading: impl std::fmt::Display, interior_volumes: bool, generated: bool, has_rail: bool) -> String {
+    let person = crate::look::ShaderFeatures { car_materials: false, car_reflections: false, car_lamps: false, car_wet: false, car_finish: false, car_signals: false, ..f };
+    let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
+    let mut src = format!(
+        "{}\n{shading}\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
+        crate::look::with_shader_features(f, || agents_city_source_for(interior_volumes, true)),
+        crate::wgsl!("agents_types.wgsl"),
+        crate::wgsl!("agents_common.wgsl"),
+        crate::look::with_shader_features(person, || rail_variant(draw_source_of(generated, false), has_rail)),
+        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+    );
+    if npc_fade() {
+        src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
+    }
+    src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1)
+}
+
 // Libraries are immutable once installed. A library without rail meshes
 // cannot receive either rolling stock or riders. Let Metal eliminate the
 // station lighting and reflection paths before it inlines the city shader.
@@ -607,8 +627,20 @@ fn rail_variant(src: String, has_rail: bool) -> String {
 // Specialize only the pipelines which can draw generated people. The atlas
 // reserves separate swatches for skin, hair, upper layers, bottoms and shoes.
 fn draw_source(generated: bool) -> String {
-    // (`--car-wear`) the masks' code with the switch alone (car_wear.rs)
-    let mut src = depth_first::position(crate::car_wear::source(crate::car_records::apply(crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl")))));
+    draw_source_of(generated, true)
+}
+
+/// `vehicles` false: the people's own module. No vehicle is drawn with it (`AG_PIPE` 2), so the
+/// cars' switches leave its text alone. Apple's compiler refuses some texts of the people's
+/// receiver, and how people look must not hang on how cars do.
+fn draw_source_of(generated: bool, vehicles: bool) -> String {
+    let raw = || crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl"));
+    let mut src = depth_first::position(if vehicles {
+        // (`--car-wear`) the masks' code with the switch alone (car_wear.rs)
+        crate::car_wear::source(crate::car_records::apply(raw()))
+    } else {
+        crate::car_lamp_master::with_car_lamp_master(false, || crate::car_records::apply_records(raw()))
+    });
     if generated {
         // (`--shared-skeleton`, eo-agents `humans::refit`) a generated person
         // refitted onto a crowd skeleton carries its head's move in
@@ -1891,6 +1923,7 @@ pub struct AgentsGpu {
     #[cfg(test)]
     pub(crate) test_visible: wgpu::Buffer,
     cull_bg: wgpu::BindGroup,
+    page_cull: Option<page_cull::PeopleCull>,
     cull: [wgpu::ComputePipeline; 5],
     /// the camera view's cull after the pyramid (assign, offsets, scatter)
     /// with its own parameters (`params_c`: the camera view only).
@@ -2827,15 +2860,22 @@ impl AgentsGpu {
         // in tag bits 24..27 (eo-agents automotive/glass.rs `tag_vertices`); off, the library's
         // vertices upload as before. `--car-day-glass` needs the classes too, and marks the parts
         // inside each cabin in the same bits (`tag_cabin`).
+        // `--car-sharp-reflections` gives each pane the normals of one smooth sheet (`smooth_sheets`).
         let mut tagged_vertices: Vec<eo_agents::AgentVertex> = Vec::new();
-        let vertex_bytes: &[u8] = if look.options.car_materials > 0 && car_glass_panes() {
+        let (tag_panes, smooth_panes) = (car_glass_panes(), crate::rt_reflect::mirror::enabled());
+        let vertex_bytes: &[u8] = if look.options.car_materials > 0 && (tag_panes || smooth_panes) {
             use eo_agents::automotive::glass;
-            let rules = glass::FrameRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
             tagged_vertices = lib.vertices.clone();
-            glass::tag_vertices(&mut tagged_vertices, lib, rules);
-            if car_day_glass() {
-                let space = glass::CabinRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
-                glass::tag_cabin(&mut tagged_vertices, lib, rules, space);
+            if tag_panes {
+                let rules = glass::FrameRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
+                glass::tag_vertices(&mut tagged_vertices, lib, rules);
+                if car_day_glass() {
+                    let space = glass::CabinRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}"));
+                    glass::tag_cabin(&mut tagged_vertices, lib, rules, space);
+                }
+            }
+            if smooth_panes {
+                glass::smooth_sheets(&mut tagged_vertices, lib, glass::SheetRules::from_records().unwrap_or_else(|e| panic!("car glass records: {e:#}")));
             }
             bytemuck::cast_slice(&tagged_vertices)
         } else {
@@ -2880,7 +2920,7 @@ impl AgentsGpu {
         let frame = empty("agent-frame", std::mem::size_of::<AgFrame>() as u64, U::UNIFORM | U::COPY_DST);
         let probe = rt_skin_src.as_ref().is_some_and(|s| s.player.is_some()) && crate::rt_match::player::witness();
         let records = empty("agent-records", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
-        let visible = empty("agent-visible", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
+        let visible = empty("agent-visible", page_cull::visible_words(n * VIEWS) * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
         let player_probe = probe.then(|| crate::rt_match::player::Probe::new(d, &records, &visible, lib));
         let counts = empty("agent-counts", m * VIEWS * 2 * 4, U::STORAGE | U::COPY_DST);
         let hist = empty("agent-hist", (3 * BINS + 12) * 4, U::STORAGE | U::COPY_DST);
@@ -3364,27 +3404,7 @@ impl AgentsGpu {
                     // code and ground-contact entry points from `agent-opaque-people` while keeping 100%
                     // `InteriorVolume` + `people_shading` + `people_bounce` + `people_lamps` active.
                     let make_people_module = |people_features: crate::look::ShaderFeatures| {
-                        let mut ppl_sf = people_features;
-                        ppl_sf.car_materials = false;
-                        ppl_sf.car_reflections = false;
-                        ppl_sf.car_lamps = false;
-                        ppl_sf.car_wet = false;
-                        ppl_sf.car_finish = false;
-                        ppl_sf.car_signals = false;
-                        let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
-                        let mut src = format!(
-                            "{}\n{}\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
-                            crate::look::with_shader_features(people_features, || agents_city_source_for(sf.interior_volumes, true)),
-                            people_shading_wgsl(),
-                            crate::wgsl!("agents_types.wgsl"),
-                            crate::wgsl!("agents_common.wgsl"),
-                            crate::look::with_shader_features(ppl_sf, || rail_variant(draw_source(generated), has_rail)),
-                            crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
-                        );
-                        if npc_fade() {
-                            src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
-                        }
-                        let src = crate::car_wear::module(src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1)); // (`--car-wear`) its `enable`
+                        let src = people_source(people_features, people_shading_wgsl(), sf.interior_volumes, generated, has_rail);
                         (crate::pipeline_threads::module(&d, Some(draw_module_label()), &src), src)
                     };
                     // An interrupted Metal compiler can return a pipeline handle that
@@ -3794,7 +3814,13 @@ impl AgentsGpu {
             + dents.as_ref().map_or(0, |g| g.bytes().0 + g.bytes().1);
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: agents.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
+        // (`--posed-page-cull`) the pages' own lists of the people
+        let page_cull = crate::props_page_cull::asked().then(|| {
+            let skins = page_cull::Skins { models: &lib.models, meshes: &lib.meshes, indices: &lib.indices, vertices: &lib.vertices, bones: &lib.bones, clip_base: lib.meta.clip_base, clip_frames: lib.meta.clip_frames };
+            page_cull::PeopleCull::new(d, &skins, &agents, &cmds, &visible, look.shadow_view_buffer(), mesh_count, (n * VIEWS) as u32)
+        });
         Ok(Self {
+            page_cull,
             enabled: AtomicBool::new(true),
             active: AtomicBool::new(false),
             player_probe,
@@ -4888,6 +4914,28 @@ impl AgentsGpu {
     }
 
     pub(crate) fn draw_shadow_view(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu) {
+        self.draw_shadow_list(pass, c, view, look, None);
+    }
+
+    /// (`--posed-page-cull`) As `draw_shadow_view` of cascade 0, from page
+    /// `slot`'s own lists when `encode_page_cull` made them.
+    pub(crate) fn draw_page_shadow(&self, pass: &mut wgpu::RenderPass<'_>, slot: Option<usize>, view: usize, look: &LookGpu) {
+        self.draw_shadow_list(pass, 0, view, look, slot);
+    }
+
+    /// Before the sun pages are drawn, after this frame's cascade cull. False:
+    /// not asked for, off, or no agents.
+    pub(crate) fn encode_page_cull(&self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, pages: u32) -> bool {
+        let Some(cull) = self.page_cull.as_ref().filter(|_| crate::props_page_cull::on() && self.active.load(Ordering::Relaxed)) else { return false };
+        cull.encode(queue, enc, pages);
+        true
+    }
+
+    pub(crate) fn page_cull_counts(&self) -> Option<Vec<serde_json::Value>> {
+        self.page_cull.as_ref().map(page_cull::PeopleCull::pages)
+    }
+
+    fn draw_shadow_list(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu, page: Option<usize>) {
         if !self.active.load(Ordering::Relaxed) { return; }
         let m = self.mesh_count as u64;
         let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows || look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow };
@@ -4896,7 +4944,10 @@ impl AgentsGpu {
         pass.set_bind_group(2, &self.data_bg, &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count);
+        match (page, &self.page_cull) {
+            (Some(slot), Some(cull)) => cull.issue(pass, slot),
+            _ => pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count),
+        }
         // (`--npc-hero`) the heroes cast into the first cascade themselves (the crowd left them out of it).
         if let Some(h) = self.hero.as_ref().filter(|_| c == 0) {
             h.draw_shadow(pass, &self.view_bg, look.options.z_stabilize, view);

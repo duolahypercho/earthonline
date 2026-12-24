@@ -64,6 +64,7 @@ pub mod city_clusters; // (`--city-clusters`)
 pub mod city_counts; // (`--city-counts`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
+pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod receivers_first; // (`--receivers-first`)
 pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
@@ -5324,6 +5325,8 @@ impl Renderer {
         if let Some(a) = self.agents.get() { a.begin_people_view(); }
         let counting = self.vt_counting.as_ref().filter(|_| lab::toggle_u32("vt_visible", 1) == 0);
         // (`--drop-replaced-light`) whether this frame's near triangles may leave the replaced light out
+        // (`--lamp-kinds`) the city's bins and the plain glass take their second shaders
+        let tube_lamps = lamp_kinds::wanted() && self.look.sky.tube_lamps();
         if let Some(b) = &self.city_bins { b.set_near(&self.queue, self.old_light_near(rt.is_some())); }
         // (`--city-bins`) the city by faces and materials; anything unusual keeps the lists' own shaders.
         let bins = self.city_bins.as_ref().zip(city_bounds.as_ref()).filter(|_| {
@@ -5331,7 +5334,7 @@ impl Renderer {
                 && self.city_probe.is_none() && drs_active_size.is_none() && scaled_depth.is_none() && !self.debug_ids
                 && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
                 && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
-        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size)?)));
+        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps)?)));
         // (`--drop-replaced-light`) and then the composite says what it kept
         if let Some((_, c, _)) = &rt { c.set_kept(bins.as_ref().filter(|(_, _, f)| f.near).map(|_| render_size)); }
         // (`--city-clusters`) the kit's walls by cluster in the faces pass
@@ -5352,7 +5355,7 @@ impl Renderer {
         }).and_then(|g| {
             let planes = (*self.last_frustum.lock().unwrap())?;
             let eye = *self.last_eye.lock().unwrap();
-            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye)?))
+            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye, tube_lamps)?))
         });
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.

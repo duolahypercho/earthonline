@@ -42,7 +42,8 @@ pub fn set_city(everywhere: Everywhere, frame: GeoFrame) {
     material_live::store().set_drawn(RECORD);
 }
 
-/// What holds everywhere in the city; nothing without one.
+/// What holds everywhere in the city on show, for a setting that no single place takes; the
+/// world's alone without a city.
 pub(crate) fn everywhere(s: &LiveRecords) -> Here<'static> {
     PLACE.get().map_or_else(Here::default, |p| (p.everywhere)(s))
 }

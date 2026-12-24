@@ -528,6 +528,21 @@ impl Wear {
         }
     }
 
+    /// The car as an edit asks for it: `dirt` times what has settled on it since its last wash,
+    /// `age` times what its years have done (1 and 1: as it is).
+    pub fn times(mut self, dirt: f32, age: f32) -> Self {
+        for level in [&mut self.dust_top, &mut self.dust_side, &mut self.film, &mut self.spots, &mut self.prints, &mut self.tyre_bloom] {
+            *level = (*level * dirt).clamp(0.0, 1.0);
+        }
+        for level in [&mut self.swirls, &mut self.chips, &mut self.clearcoat, &mut self.trim_fade, &mut self.lens_haze] {
+            *level = (*level * age).clamp(0.0, 1.0);
+        }
+        for count in [&mut self.dings, &mut self.scuffs] {
+            *count = (f32::from(*count) * age).round().min(15.0) as u8;
+        }
+        self
+    }
+
     /// The 16 bytes the shader reads per car: eight-bit levels, four-bit counts, the seed's low
     /// 16 bits (where the dings and scuffs sit) and a byte kept for CM11's paint transfer.
     pub fn pack(&self, seed: u64) -> [u32; 4] {
