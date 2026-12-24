@@ -228,6 +228,10 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
             ),
         );
         for name in ["", "finish"] { s.push_str(part(name)); }
+        // (`--probe-spatial-filter`) the hit's distance is in the ray's record
+        if s.contains("var<private> lp_hit_t: f32;") && s.contains("let lp_r = ") {
+            crate::rt_waves::swap(&mut s, "    lf_hit = lh.hit;\n", "    lf_hit = lh.hit;\n    lp_hit_t = select(select(0., bitcast<f32>(lp_r.rec.hit.y), lh.hit), lp_r.dir.w, lp_r.rec.hit.x == RT_REC_SCREEN);\n");
+        }
         s
     }
 
