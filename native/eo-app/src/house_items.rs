@@ -57,8 +57,6 @@ const TAG_ITEMS: u64 = 1 << 55;
 const REVEAL_S: f32 = 0.5;
 /// How far a moving part's room is widened for culling.
 const PART_REACH_M: f32 = 0.6;
-/// The archetype of a plan people walk into from the street: its lamps are in true candela.
-const SHOP: &str = "shop";
 /// A lamp's reach: the plan gives none.
 const LAMP_REACH_M: f32 = 6.0;
 /// Items whose files are read at once at start-up.
@@ -813,7 +811,7 @@ impl HouseItems {
                 let aim = DVec3::from_array(pose.world_dir(l.aim)).normalize_or(DVec3::NEG_Y).as_vec3().to_array();
                 let colour = s.color.map(|c| c as f32);
                 let light = interior_practical(at, aim, colour, s.candela as f32, LAMP_REACH_M, l.radius_m as f32, INTERIOR_TUBE_Y_KIND, false);
-                Some(if plan.archetype == SHOP { in_true_lux(light) } else { light })
+                Some(if plan.true_lux { in_true_lux(light) } else { light })
             })
             .collect()
     }

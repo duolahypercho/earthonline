@@ -271,6 +271,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--seamless-detail".into(), "--no-seamless-detail".into()));
     registered.insert(("--trim-on-masonry".into(), "--no-trim-on-masonry".into()));
+    registered.insert(("--frontage-walk-tone".into(), "--no-frontage-walk-tone".into()));
     registered.insert(("--indoor-finish".into(), "--no-indoor-finish".into()));
     registered.insert(("--local-light-updates".into(), "--no-local-light-updates".into()));
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));

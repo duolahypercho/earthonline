@@ -2175,7 +2175,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             if !crate::enterable_plans::fixed_plans().is_empty() {
                 h.update(b"house-lined-glass-v1");
                 h.update(b"fixed-plan-own-lamps-v2");
-                h.update(b"fixed-plan-clear-shell-v1");
+                h.update(b"fixed-plan-clear-shell-v2");
             }
             if crate::enterable::house_interior_detail() {
                 h.update(b"house-interior-detail-v10");

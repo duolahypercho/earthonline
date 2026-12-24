@@ -66,6 +66,9 @@ pub struct KitDoors {
     extra_barriers: HashMap<u32, Vec<[[f64; 3]; 3]>>,
     /// Buildings whose front door stays closed until explicitly toggled (click / `E` / script).
     manual_only: std::collections::HashSet<u32>,
+    /// Every house's front door stays closed until it is asked for by name, also one whose house
+    /// opens this frame (a scripted walker's pictures). A shop's door keeps its closer.
+    pub only_by_name: bool,
     /// The door clip to play this frame (a leaf started to swing).
     pub started: bool,
     /// The way (unit, level) the player should step back from a front door it is waiting on.
@@ -326,7 +329,7 @@ impl KitDoors {
         for h in self.open.values_mut() {
             let e = &h.entry;
             h.held_shut &= (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < AWAY_M;
-            if !h.opening && !h.held_shut && !self.manual_only.contains(&e.building) {
+            if !h.opening && !h.held_shut && !self.only_by_name && !self.manual_only.contains(&e.building) {
                 let reach = if depth_inside(e, feet) > 0.0 { TOUCH_INSIDE_M } else { TOUCH_M };
                 let touch = (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < reach && (feet.y - e.sill).abs() < TOUCH_RISE_M;
                 if touch {

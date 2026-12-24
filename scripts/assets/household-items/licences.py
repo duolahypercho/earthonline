@@ -1,7 +1,7 @@
 """Write LICENCES.md: author, page and licence of every item and of every source file it was made from.
 
 usage: python3 -I licences.py FOLDER_WITH_THE_SETS > LICENCES.md
-FOLDER holds items/, hard/, soft/ and front/, each with out/<item>/<item>.provenance.json.
+FOLDER holds items/, hard/, soft/, front/ and floor/, each with out/<item>/<item>.provenance.json.
 """
 import collections
 import glob
@@ -17,7 +17,7 @@ def link(page):
 def main(root):
     print('# Authors and licences\n\nWritten by `licences.py` from each item\'s provenance record.')
     count = collections.Counter()
-    for part in ('items', 'hard', 'soft', 'front'):
+    for part in ('items', 'hard', 'soft', 'front', 'floor'):
         records = [json.load(open(f)) | {'item': os.path.basename(f)[:-len('.provenance.json')]}
                    for f in sorted(glob.glob(os.path.join(root, part, 'out/*/*.provenance.json')))]
         print(f'\n## {part}: {len(records)} items\n\n| item | from | author | licence | source |\n|---|---|---|---|---|')

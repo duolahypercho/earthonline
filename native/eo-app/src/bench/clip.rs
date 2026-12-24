@@ -167,11 +167,8 @@ impl Walker {
     fn before(&mut self, io: &mut Io, cam: &Camera, t: f64, moves: &[PartMove]) {
         let feet = cam.eye.as_dvec3() - DVec3::Y * self.eye_m;
         self.player.character.teleport_feet(feet);
-        if moves.iter().any(|m| m.part == FRONT_DOOR) {
-            for e in self.doors.open_entries() {
-                self.doors.set_manual_only(e.building, true);
-            }
-        }
+        // before the first house opens: its door would start to swing in the same frame
+        self.doors.only_by_name |= moves.iter().any(|m| m.part == FRONT_DOOR);
         while let Some(m) = moves.get(self.next).filter(|m| m.at_s <= t) {
             self.next += 1;
             if !self.hands.as_mut().is_some_and(|h| h.ask(feet, &m.part, m.open)) && !(m.part == FRONT_DOOR && self.front_door(feet, m.open)) {
@@ -212,10 +209,8 @@ impl Walker {
     fn run(&mut self, io: &mut Io, cam: &Camera, moves: &[PartMove], timeout_s: f64, wait_for_items: bool) -> Result<()> {
         let end = Instant::now() + Duration::from_secs_f64(timeout_s);
         let mut at_rest = 0;
+        self.doors.only_by_name = true;
         while at_rest < 30 {
-            for e in self.doors.open_entries() {
-                self.doors.set_manual_only(e.building, true);
-            }
             // the furniture alone: the rest of the city streams in and out while the eye stands,
             // and the caller settles it afterwards
             let arrived = !wait_for_items || io.models.furniture_in().is_none_or(|there| there && !self.doors.open_entries().is_empty());

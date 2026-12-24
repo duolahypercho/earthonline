@@ -451,6 +451,12 @@ fn cc0_apply_detail(t: ptr<function, Cc0Tap>, uv: vec2<f32>, gx: vec2<f32>, gy: 
     if (CC0_DETAIL_BASE < 0) {
         return;
     }
+// sf:DETAIL_LAYER&ROOM_PLASTER+
+    // (`--room-plaster`) the scan holds the paint's own stipple; stucco or concrete pits do not lie on it
+    if (layer == CC0_L_BEIGE_WALL_001) {
+        return;
+    }
+// sf:DETAIL_LAYER+
     let fp = max(length(gx), length(gy));
     let w = 1.0 - smoothstep(0.0020, 0.024, fp);
     if (w <= 0.005) {
@@ -1454,6 +1460,13 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     var micro_tn = t.n;
     var micro_rough = t.rough / max(lx.x, 0.05);
     var micro_ao = mix(1.0, t.ao / max(lx.y, 0.05), 0.85);
+    var room_relief = 1.0;
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    // (draw.wgsl) a finish that flattens the scan's relief fills its pits as much: a room's paint was
+    // smooth in its normal and kept the outdoor stucco's black pits
+    room_relief = select(1.0, clamp(n_str, 0.0, 1.0), ivf_indoors);
+    micro_ao = mix(1.0, micro_ao, room_relief);
+// sf:end
     var garage_wet_puddle = 0.0;
     var garage_grate_m = 0.0;
     let blender_ext = kind == 4u && ob.lod_role == 1u && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u);
@@ -2813,7 +2826,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
 // sf:MICRO_SHADOW+
     // (`--micro-shadow`) the scan's own occlusion (as `micro_ao` starts, before the drawn joints) over the key light
-    lk_mat_ao_set(mix(1.0, mix(1.0, t.ao / max(lx.y, 0.05), 0.85), vfade));
+    lk_mat_ao_set(mix(1.0, mix(1.0, t.ao / max(lx.y, 0.05), 0.85), vfade * room_relief));
 // sf:end
     if (lm_surf) {
         // Preserve procedural bridge/landmark self-shadowing, under-deck sky occlusion,

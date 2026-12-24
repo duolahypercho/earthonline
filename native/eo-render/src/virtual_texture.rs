@@ -115,9 +115,10 @@ pub(crate) const CITY_LAYOUT: Layout = Layout { sources: &CITY, slices: 3, extra
 
 // Repeatable optional scans used by city terrain, buildings, station
 // surfaces and machinery. The rail, vehicle and prop scans join separately.
-const CITY_ONLY_OPTIONAL: [&str; 9] = [
+const CITY_ONLY_OPTIONAL: [&str; 10] = [
     "seaside_rock", "bitumen", "plastered_wall_02", "asphalt_04",
     "forest_leaves_04", "rocky_trail", "Granite001B", "DiamondPlate008C", "Metal029",
+    "beige_wall_001",
 ];
 
 const fn table_bytes(sets: usize) -> u64 {

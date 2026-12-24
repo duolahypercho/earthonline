@@ -106,12 +106,22 @@ fn wx_chip(s: ptr<function, Surface>, world: vec3<f32>, edge: f32, fw: f32) {
     (*s).ao = (*s).ao * (1.0 - 0.35 * k);
 }
 
+// sf:FRONTAGE_WALK_TONE+
+// (`--frontage-walk-tone`) Set by draw.wgsl where a footway slab without a kerb line is poured
+// concrete: a walk's inner slabs, a driveway's apron. A plaza's pavers and laid paving are not.
+var<private> wx_poured: bool = false;
+// sf:end
+
 // The walk concrete (footway, kerb top, ramp, kerb face) aged and soiled.
 // `kd`: metres from the kerb line (the kerb face: above the flow line), < 0 none.
 fn wx_walk(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, cls: u32, kd: f32, g: vec2<f32>, fw: f32, lvl: u32) {
     // The aged concrete's fold on the walks' and kerbs' concrete; a plaza's pavers (the footway
     // layer with no kerb line) keep their own tone and take only the soiling below.
-    if (cls != SC_FOOTWAY || kd >= 0.0) {
+    var aged = cls != SC_FOOTWAY || kd >= 0.0;
+// sf:FRONTAGE_WALK_TONE+
+    aged = aged || wx_poured;
+// sf:end
+    if (aged) {
         if (SF_SCAN_COLOUR) {
             // (`--scan-colour`, SU8) Retire guessed warm buff-sandstone look tints keyed to
             // `--photo-tonemap`; keep measured linear concrete reflectance directly from the scan.

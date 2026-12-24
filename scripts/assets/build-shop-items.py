@@ -327,7 +327,7 @@ def plan(greens):
     print('[lamps]', {l['id']: l['candela'] for l in lamps}, f"tables {sum(mean(q, tables) for q in ('track', 'pendant', 'wall')):.0f} lx, counter {sum(mean(q, counter) for q in ('track', 'pendant', 'wall')):.0f} lx", flush=True)
     w, dp = round(2 * HW + 2 * wall, 3), round(D + 2 * wall, 3)
     return [dict(  # where people stand and sit stays in cafe-01.json, by the plan's id
-        id='cafe-01', archetype='shop', storeys=1, front_width_m=w, depth_m=dp, exterior_wall_m=wall, opt_in=True, fixed=True,
+        id='cafe-01', archetype='shop', storeys=1, front_width_m=w, depth_m=dp, exterior_wall_m=wall, opt_in=True, fixed=True, true_lux=True,
         needs=dict(mirror=False, clear_width_m=w, clear_depth_m=dp, sill_m=[-0.2, 0.2], storeys_above=True, entry='shop', records=[f'sf-building-{k}' for k in BUILDINGS]),
         levels=[dict(height_m=RH, rooms=[dict(id='shop', kind='shop', rect=[wall, wall, round(w - wall, 3), round(dp - wall, 3)])],
                      doors=[dict(id='front', **{'from': 'outside'}, to='shop', at=[px(CAFE['door'][0]), wall], width_m=1.0, type='entry')])],

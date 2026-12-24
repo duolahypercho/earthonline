@@ -534,7 +534,7 @@ source, licence and SHA-256; the program refuses a file that does not match.
   machine-learning models that compete with Tripo (Holymolly). The puddle and
   poop props are not Tripo output.
 - **Household items** (not in the repository: `external/household-items/`, pinned by
-  `native/assets/household-items.json`): 88 items, installed by
+  `native/assets/household-items.json`): 94 items, installed by
   `scripts/assets/household-items/items/src-scripts/install.py`. Each item's
   folder has a provenance file with its source files, authors, links, licences
   and SHA-256. Modified from their sources: resized, re-origined, retextured,
@@ -554,6 +554,7 @@ source, licence and SHA-256; the program refuses a file that does not match.
   - [metal_trash_can](https://polyhaven.com/a/metal_trash_can), GurJas Studios: `trash_can_metal`
   - [modern_ceiling_lamp_01](https://polyhaven.com/a/modern_ceiling_lamp_01), James Ray Cock: `ceiling_lamp_globe`
   - [modern_wooden_cabinet](https://polyhaven.com/a/modern_wooden_cabinet), Patrik Pangerl: `cabinet_low_long`
+  - [old_wooden_floor_01](https://polyhaven.com/a/old_wooden_floor_01), Charlotte Baglioni and Dario Barresi, and [old_wooden_floor_02](https://polyhaven.com/a/old_wooden_floor_02), Charlotte Baglioni and Jenelle van Heerden (scans); boards and wear by script: `floor_oak_dining`, `floor_oak_entry`, `floor_oak_hall_cross`, `floor_oak_hall_long`, `floor_oak_living`, `floor_oak_threshold_100`
   - [painted_wooden_chair_01](https://polyhaven.com/a/painted_wooden_chair_01), Kuutti Siitonen: `chair_wood_white`
   - [painted_wooden_chair_02](https://polyhaven.com/a/painted_wooden_chair_02), Kirill Sannikov: `chair_wood_ladderback_blue`
   - [painted_wooden_nightstand](https://polyhaven.com/a/painted_wooden_nightstand), Kirill Sannikov: `nightstand_painted`
