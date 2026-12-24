@@ -343,6 +343,9 @@ impl super::Device {
                             crate::PipelineError::Linkage(stage_bit, format!("Metal: {err}"))
                         })
                 };
+                // Earth Online change: see `pipeline_retry` (before anything that waits
+                // for another build of the same text).
+                super::pipeline_threads::large_text(source.len());
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): with
                 // `set_pipeline_reuse`, a library kept for the same MSL and math mode.
                 let library = self.shared.kept.library(

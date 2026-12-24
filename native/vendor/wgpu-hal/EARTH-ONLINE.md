@@ -194,11 +194,14 @@ is made, as upstream.
 For both direct and deferred render and compute pipelines, `pipeline_threads::timed`
 runs a build again if Metal reports an interrupted compiler connection. Apple's
 compiler process aborts on some large fragment shaders, and every other build in
-flight fails with the same words. `src/metal/pipeline_retry.rs` lets normal
-builds overlap and runs the second attempt with the others in this process kept
-out: a bystander is built as it is. A shader refused again is built with
-`MTLLibraryOptimizationLevel::Size` (fragment and compute stages alone, so that
-vertex positions stay equal between passes), says so on stderr, and later builds
+flight fails with the same words. `src/metal/pipeline_retry.rs` gives large Metal
+texts (1 MiB and more) a shared budget of bytes (27 MiB; `EO_COMPILE_BUDGET_MB`),
+builds an interrupted one again with at most two others, and then up to twice with
+every other build kept out. Only a shader whose compiler goes away both of those
+times is built with `MTLLibraryOptimizationLevel::Size` (fragment and compute stages
+alone, so that vertex positions stay equal between passes); a compiler that ran out
+of memory never leads there. `EO_COMPILER_CARE=0` goes back to one retry alone and
+then for size. The log says which it was, and later builds
 of its label start there. The store of kept libraries keys on the level too.
 Metal keeps the failure with the function object and repeats it without
 compiling, so every attempt after the first compiles its libraries anew
