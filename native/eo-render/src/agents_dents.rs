@@ -14,8 +14,8 @@
 //! own layers, and CM5's `ag_cg_damage` (with `--car-glass-master`) to `ag_mk_glass`. The
 //! shadow, depth and velocity stages draw no marks.
 //!
-//! Not moved: the cars' traced copy (`--car-rt`'s scene holds LOD 1 rigid: a dented car would
-//! need its own bottom-level structure rebuilt per dent), the far slot (LOD 3: the boxes or the
+//! Not moved: the cars' traced copy (`--car-rt`'s scene holds LOD 1 rigid; `--dented-car-rays`,
+//! agents_dents_rays.rs, gives the nearest dented cars one of their own), the far slot (LOD 3: the boxes or the
 //! far body, at a distance a dent cannot be seen) and the impostors.
 use eo_agents::automotive::dent_stream::{BLOCK_HEADER_ROWS, DentStream, MARK_ROWS, POINT_ROWS};
 use std::sync::Mutex;
