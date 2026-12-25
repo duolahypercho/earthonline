@@ -903,6 +903,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             // all opaque RT shadows (tree trunks, poles, cars, pedestrians, buildings) via `min`.
             let fol_w = smoothstep(0.05, 0.35, s.v.a);
             var vis_rt = mix(vis_rt_opaque, min(vis_rt_opaque, vis_csm), fol_w);
+// sf:FAR_SHADE_BY_RAY-
             // Agents and props (`CityPart::Rest`) read CSM cascades (`LK_SHADOW_FAR = false`),
             // so defer distant (> 85..130 m) opaque RT blockers back to `vis_csm` across all
             // quality tiers; all street-scale RT shadows (0..85 m: tires, walkers, hydrants,
