@@ -44,6 +44,7 @@ Produced by scripts/world-data/build-planet-relief.py
 One sample per half degree, rounded to signed metres relative to EGM2008.
 South to north, west to east. Coarse relief only. Sign does not identify water.
 relief.bin SHA-256 {hashlib.sha256(data).hexdigest()}
+Output SHA-256 {hashlib.sha256(data).hexdigest()} (relief.bin)
 """
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "relief.bin").write_bytes(data)

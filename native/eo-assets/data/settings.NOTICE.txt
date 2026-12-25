@@ -1,0 +1,3 @@
+settings.json: the settings that can be changed in the running game, and at which scope (eo-data scoped.rs).
+
+Licence: Apache-2.0 (original work of Earth Online contributors; every value names its source in its own record, or is marked estimate or derived).

@@ -1,0 +1,7 @@
+bark-classes.json: which bark each species wears (`--species-bark`).
+
+Built by scripts/vegetation/build-bark.py. bark.provenance.json beside it lists the scans (Poly Haven, CC0 1.0) with their digests, and the photographs the colours were compared with, none of which is held.
+
+Licence of the table: Apache-2.0 (original work of Earth Online contributors).
+
+Output SHA-256 b7936da82710db61935678a770abcaeb2526b95077a76e0fefe08d59636f6402 (bark-classes.json)

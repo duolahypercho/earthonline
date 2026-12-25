@@ -2,13 +2,13 @@
  "generated_by": "scripts/world-data/layer_manifest.py build",
  "note": "Every field is read from the files, their notices and the crates' sources; null means the notice does not state it. tier, coverage and known_errors are not recorded anywhere yet. crate_tables: the data the crates hold under native/<crate>/data and native/assets. Every open provenance gap is listed by name in scripts/world-data/layer-gaps.json, a list that only shrinks.",
  "counts": {
-  "layers": 41,
+  "layers": 44,
   "no_notice": 0,
   "no_licence": 1,
   "no_recorded_digest": 4,
-  "no_builder": 12,
+  "no_builder": 13,
   "no_reader": 1,
-  "no_retrieval_date": 32,
+  "no_retrieval_date": 35,
   "builder_missing_from_repo": 6,
   "digest_differs_from_notice": 1
  },
@@ -24,6 +24,7 @@
    "sf-map-citywide.json.gz"
   ],
   "no_builder": [
+   "cafe-01.json",
    "building-metadata/v1/",
    "building-metadata/v1-pack/",
    "conservatory-garden.bin.gz",
@@ -41,6 +42,9 @@
    "sf-parcel-fronts-v1.bin.gz"
   ],
   "no_retrieval_date": [
+   "cafe-01.json",
+   "house-plans.json",
+   "relief.bin",
    "building-metadata/v1/",
    "building-metadata/v1-pack/",
    "conservatory-garden.bin.gz",
@@ -87,6 +91,76 @@
   ]
  },
  "places": {
+  "interiors": [
+   {
+    "layer": "cafe-01.json",
+    "files": 1,
+    "bytes": 2351,
+    "sha256": "41a1fb46e1793ef3df4cfc00265c997f4add945a981b8b1105666f2b57872ef9",
+    "notice": "public/data/interiors/cafe-01.NOTICE.txt",
+    "licences": [
+     "Apache-2.0"
+    ],
+    "recorded_output_sha256": "41a1fb46e1793ef3df4cfc00265c997f4add945a981b8b1105666f2b57872ef9",
+    "digest_matches_notice": true,
+    "retrieved": null,
+    "builder": null,
+    "builder_in_repo": null,
+    "readers": [
+     "eo-sim"
+    ],
+    "tier": null,
+    "coverage": null,
+    "known_errors": null
+   },
+   {
+    "layer": "house-plans.json",
+    "files": 1,
+    "bytes": 6563,
+    "sha256": "9373fa65a14b1a7b8e13056e4fce83bb2d849fbd9729d865ec6b0ba5c31ad1b8",
+    "notice": "public/data/interiors/house-plans.NOTICE.txt",
+    "licences": [
+     "Apache-2.0"
+    ],
+    "recorded_output_sha256": "9373fa65a14b1a7b8e13056e4fce83bb2d849fbd9729d865ec6b0ba5c31ad1b8",
+    "digest_matches_notice": true,
+    "retrieved": null,
+    "builder": "scripts/assets/build-shop-items.py",
+    "builder_in_repo": true,
+    "readers": [
+     "eo-app",
+     "eo-kit",
+     "eo-render"
+    ],
+    "tier": null,
+    "coverage": null,
+    "known_errors": null
+   }
+  ],
+  "planet": [
+   {
+    "layer": "relief.bin",
+    "files": 1,
+    "bytes": 518436,
+    "sha256": "8fdf2113c88c231f75ecddcae46be68c0aad44304e220c4b76de85c20bce9b8c",
+    "notice": "public/data/planet/relief.NOTICE.txt",
+    "licences": [
+     "CC0-1.0"
+    ],
+    "recorded_output_sha256": "8fdf2113c88c231f75ecddcae46be68c0aad44304e220c4b76de85c20bce9b8c",
+    "digest_matches_notice": true,
+    "retrieved": null,
+    "builder": "scripts/world-data/build-planet-relief.py",
+    "builder_in_repo": true,
+    "readers": [
+     "eo-data",
+     "eo-landmarks"
+    ],
+    "tier": null,
+    "coverage": null,
+    "known_errors": null
+   }
+  ],
   "sf": [
    {
     "layer": "building-metadata/v1/",
@@ -491,13 +565,13 @@
    {
     "layer": "house-plans.json",
     "files": 1,
-    "bytes": 210747,
-    "sha256": "8f311943d7b26bdd64ccfa3e0273d61448f107cd860ae0f649e63a34b6689792",
+    "bytes": 293703,
+    "sha256": "c9cb7bedb093f24f5cfec7a83466178619f03598637e4abc16c447bb6986594b",
     "notice": "public/data/sf/house-plans.NOTICE.txt",
     "licences": [
      "Apache-2.0"
     ],
-    "recorded_output_sha256": "8f311943d7b26bdd64ccfa3e0273d61448f107cd860ae0f649e63a34b6689792",
+    "recorded_output_sha256": "c9cb7bedb093f24f5cfec7a83466178619f03598637e4abc16c447bb6986594b",
     "digest_matches_notice": true,
     "retrieved": null,
     "builder": "scripts/house-plans/build-house-plans.py",
@@ -751,6 +825,7 @@
     "builder": "scripts/world-data/build-sf-land-cover-v1.mjs",
     "builder_in_repo": false,
     "readers": [
+     "eo-app",
      "eo-data",
      "eo-farshore",
      "eo-landmarks"
@@ -1066,10 +1141,10 @@
   ]
  },
  "crate_table_counts": {
-  "tables": 121,
+  "tables": 149,
   "no_notice": 37,
   "no_licence": 3,
-  "no_reader": 11,
+  "no_reader": 14,
   "digest_differs_from_notice": 0
  },
  "crate_table_gaps": {
@@ -1119,6 +1194,7 @@
   ],
   "no_reader": [
    "native/assets/lawn-sky-poses.json",
+   "native/assets/metahuman-actor-manifest.json",
    "native/assets/polo-perimeter-lidar.json",
    "native/eo-agents/data/car-decals-atlas.provenance.json",
    "native/eo-agents/data/vehicle-cages.provenance.json",
@@ -1126,6 +1202,8 @@
    "native/eo-agents/data/vehicle-treads.provenance.json",
    "native/eo-agents/data/vehicle-wear-textures.provenance.json",
    "native/eo-landmarks/data/bay-center-anchorage.json",
+   "native/eo-props/data/crown-outlines-v1.json",
+   "native/eo-props/data/leaf-colours-v1.json",
    "native/eo-props/data/sign-atlas-js.json.gz",
    "native/eo-water/data/tide-level-check.txt",
    "scripts/world-data/sources/sf-frontage-area-traits.json"
@@ -1221,8 +1299,8 @@
   {
    "layer": "native/assets/cc0-manifest.json",
    "files": 1,
-   "bytes": 175505,
-   "sha256": "1fbfb7d047bfe3f82d88e665bfb21d212fcd1a5f10a12c5313cb88c54fb27bcc",
+   "bytes": 177444,
+   "sha256": "c3ec20827108444cf1e4a8a38a4c212810b1d84d35224974ca9c6c6c69ee8e14",
    "notice": "self",
    "licences": [
     "CC0-1.0"
@@ -1265,6 +1343,30 @@
    "known_errors": null
   },
   {
+   "layer": "native/assets/fig-manifest.json",
+   "files": 1,
+   "bytes": 1353,
+   "sha256": "f24c528e0a11778e5d273f3a964725b0fbf6f85c2b603536b0d9205ba518de8f",
+   "notice": "self",
+   "licences": [
+    "CC0-1.0",
+    "Apache-2.0",
+    "MIT"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-app",
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/assets/fonts/kenpixel.ttf",
    "files": 1,
    "bytes": 18068,
@@ -1281,6 +1383,27 @@
    "readers": [
     "eo-props",
     "eo-ui"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/assets/furnished-rooms-manifest.json",
+   "files": 1,
+   "bytes": 21142,
+   "sha256": "9d10270d1d4ad0a7db0d3519c1871dd123c9c0dacd258a564ce02d55babd38ed",
+   "notice": "self",
+   "licences": [
+    "CC0-1.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-assets"
    ],
    "tier": null,
    "coverage": null,
@@ -1322,6 +1445,27 @@
    "builder_in_repo": null,
    "readers": [
     "eo-agents",
+    "eo-data"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/assets/household-items.json",
+   "files": 1,
+   "bytes": 67187,
+   "sha256": "8d4b095c688d98d86194d7f96099e7e4d6c373f4822783d5c49b586266acf52e",
+   "notice": "self",
+   "licences": [
+    "CC0-1.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
     "eo-data"
    ],
    "tier": null,
@@ -1493,6 +1637,25 @@
    "known_errors": null
   },
   {
+   "layer": "native/assets/metahuman-actor-manifest.json",
+   "files": 1,
+   "bytes": 49685,
+   "sha256": "e435f4be0bb34f583b50555a657312a70a447fb0da18717e614e1b93a8b72645",
+   "notice": "native/assets/metahuman-actor-manifest.NOTICE.txt",
+   "licences": [
+    "MIT"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": null,
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/assets/park-models-manifest.json",
    "files": 1,
    "bytes": 112123,
@@ -1551,6 +1714,7 @@
    "builder_in_repo": null,
    "readers": [
     "eo-agents",
+    "eo-assets",
     "eo-data"
    ],
    "tier": null,
@@ -1744,6 +1908,29 @@
    "known_errors": null
   },
   {
+   "layer": "native/assets/window-people-manifest.json",
+   "files": 1,
+   "bytes": 14704,
+   "sha256": "e2fa0632c2dc2e015365d89955af349db3a994be62de5773da3f34438668645d",
+   "notice": "self",
+   "licences": [
+    "CC-BY-4.0",
+    "CC0-1.0",
+    "MIT"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-assets"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/eo-agents/data/agents-js.json",
    "files": 1,
    "bytes": 22557,
@@ -1765,13 +1952,13 @@
   {
    "layer": "native/eo-agents/data/car-age.json",
    "files": 1,
-   "bytes": 43170,
-   "sha256": "73b23d1f20f490f947fd03002a6a6c8e7e125aae9922b532be9a14d23d0a6a7e",
+   "bytes": 43560,
+   "sha256": "e1031b8511125549817bdcec620bc8310fa77bb889656f18343c4fecae1bf2f6",
    "notice": "native/eo-agents/data/car-age.NOTICE.txt",
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "73b23d1f20f490f947fd03002a6a6c8e7e125aae9922b532be9a14d23d0a6a7e",
+   "recorded_output_sha256": "e1031b8511125549817bdcec620bc8310fa77bb889656f18343c4fecae1bf2f6",
    "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
@@ -1800,6 +1987,7 @@
    "builder_in_repo": null,
    "readers": [
     "eo-agents",
+    "eo-app",
     "eo-builtin",
     "eo-render"
    ],
@@ -1896,21 +2084,21 @@
   {
    "layer": "native/eo-agents/data/car-finishes.json",
    "files": 1,
-   "bytes": 56694,
-   "sha256": "d24ac6472b2641f38a93d8646284d8057bdcbc2ed28fe381a6d42b1e23c16429",
+   "bytes": 55072,
+   "sha256": "f6714fca87f7b9066119d5088da7180614d30aaa55b00d174e2bcfabfe40ec41",
    "notice": "native/eo-agents/data/car-finishes.NOTICE.txt",
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "d24ac6472b2641f38a93d8646284d8057bdcbc2ed28fe381a6d42b1e23c16429",
+   "recorded_output_sha256": "f6714fca87f7b9066119d5088da7180614d30aaa55b00d174e2bcfabfe40ec41",
    "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
    "readers": [
     "eo-agents",
-    "eo-assets",
     "eo-builtin",
+    "eo-data",
     "eo-render"
    ],
    "tier": null,
@@ -1920,13 +2108,13 @@
   {
    "layer": "native/eo-agents/data/car-glass.json",
    "files": 1,
-   "bytes": 13413,
-   "sha256": "d5a54c2925960c8389fc40add443a0afd5e7b862c4f637b56a74a62f20401bf4",
+   "bytes": 17499,
+   "sha256": "a2a0b34c1933820324a36189a38ff75762543c208997ebcf8f9654d714becc0b",
    "notice": "native/eo-agents/data/car-glass.NOTICE.txt",
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "d5a54c2925960c8389fc40add443a0afd5e7b862c4f637b56a74a62f20401bf4",
+   "recorded_output_sha256": "a2a0b34c1933820324a36189a38ff75762543c208997ebcf8f9654d714becc0b",
    "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
@@ -1965,19 +2153,20 @@
   {
    "layer": "native/eo-agents/data/car-paint.json",
    "files": 1,
-   "bytes": 8790,
-   "sha256": "e83926c8606af91dc4935e7914697ec9ec1e058892227a5d39ead99960113d77",
+   "bytes": 11842,
+   "sha256": "14f01fb8c14a501007f670db6830e3dda8469ca13f9f5202b56bbec1a7f6984e",
    "notice": "native/eo-agents/data/car-paint.NOTICE.txt",
    "licences": [
     "Apache-2.0"
    ],
-   "recorded_output_sha256": "e83926c8606af91dc4935e7914697ec9ec1e058892227a5d39ead99960113d77",
+   "recorded_output_sha256": "14f01fb8c14a501007f670db6830e3dda8469ca13f9f5202b56bbec1a7f6984e",
    "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
    "readers": [
     "eo-agents",
+    "eo-app",
     "eo-render"
    ],
    "tier": null,
@@ -2213,6 +2402,29 @@
    "known_errors": null
   },
   {
+   "layer": "native/eo-app/tests/osm-derived/v1/canberra.json",
+   "files": 1,
+   "bytes": 3967,
+   "sha256": "e9a8f6147fa0fca10e86320f9edf1f701c055e8ce791b0626fb9dfbedb63f7d2",
+   "notice": "native/eo-app/tests/osm-derived/v1/canberra.NOTICE.txt",
+   "licences": [
+    "ODbL-1.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": [
+    "2026-12-19"
+   ],
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-app"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/eo-assets/data/authored-placement.json",
    "files": 1,
    "bytes": 12905,
@@ -2256,6 +2468,56 @@
    "known_errors": null
   },
   {
+   "layer": "native/eo-assets/data/materials.json",
+   "files": 1,
+   "bytes": 9741,
+   "sha256": "6ae9a359b6951a8f1cb1c27b47f7dcf95c5e6cdaaf38c8e07fa69ee1bc110ca3",
+   "notice": "native/eo-assets/data/materials.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-agents",
+    "eo-app",
+    "eo-builtin",
+    "eo-data",
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-assets/data/settings.json",
+   "files": 1,
+   "bytes": 24158,
+   "sha256": "829142fd23b96a6e0eceeaec7b4065fad9eb167f45985dd1d99a4689cc878362",
+   "notice": "native/eo-assets/data/settings.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-audio",
+    "eo-builtin",
+    "eo-data",
+    "eo-render",
+    "eo-ui"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/eo-audio/data/sf-sound-places.json",
    "files": 1,
    "bytes": 71546,
@@ -2263,6 +2525,27 @@
    "notice": "self",
    "licences": [
     "ODbL-1.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-audio"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-audio/src/house.json",
+   "files": 1,
+   "bytes": 2333,
+   "sha256": "614d7ead033075a18a03e40cd91c58a9c3be2d9489c980ee25a98e5bb603cec2",
+   "notice": "native/eo-audio/src/house.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
    ],
    "recorded_output_sha256": null,
    "digest_matches_notice": null,
@@ -2378,6 +2661,27 @@
    "readers": [
     "eo-kit",
     "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-kit/data/fittings.json",
+   "files": 1,
+   "bytes": 5988,
+   "sha256": "a6226ea77c93ce7be814b9e688b9b39298f89989f2ac9840e15fc2a7ba2d1048",
+   "notice": "native/eo-kit/data/fittings.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-kit"
    ],
    "tier": null,
    "coverage": null,
@@ -2879,6 +3183,29 @@
    "known_errors": null
   },
   {
+   "layer": "native/eo-player/data/breakaway.json",
+   "files": 1,
+   "bytes": 19410,
+   "sha256": "9a760e9c0f15b845d373038f63473039137216d603ee06b8fc51370688469205",
+   "notice": "native/eo-player/data/breakaway.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-app",
+    "eo-builtin",
+    "eo-player"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/eo-player/data/crush-stiffness.json",
    "files": 1,
    "bytes": 20460,
@@ -2894,6 +3221,30 @@
    "builder": null,
    "builder_in_repo": null,
    "readers": [
+    "eo-player"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-player/data/vehicles.json",
+   "files": 1,
+   "bytes": 91188,
+   "sha256": "1f2ee95bf87109488c1a3dc1ee05e7c43e5b036eb628577e94d3294f2cee0f68",
+   "notice": "native/eo-player/data/vehicles.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-app",
+    "eo-builtin",
+    "eo-data",
     "eo-player"
    ],
    "tier": null,
@@ -2919,6 +3270,48 @@
     "eo-app",
     "eo-props"
    ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-props/data/biome-grid-v1.bin.gz",
+   "files": 1,
+   "bytes": 132080,
+   "sha256": "e5718d0e032ba944993db1075ce1f8d8754296b2ed45f537fd5cfc11a1a1d5d3",
+   "notice": "native/eo-props/data/biome-grid-v1.NOTICE.txt",
+   "licences": [
+    "CC-BY-4.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-props"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-props/data/crown-outlines-v1.json",
+   "files": 1,
+   "bytes": 16377,
+   "sha256": "925fc3d62e502d604cf639036c63e314d3f1ed2b9ed92476e491df404ed8888c",
+   "notice": "native/eo-props/data/crown-outlines-v1.NOTICE.txt",
+   "licences": [
+    "ODbL-1.0",
+    "PDDL-1.0",
+    "public-domain"
+   ],
+   "recorded_output_sha256": "925fc3d62e502d604cf639036c63e314d3f1ed2b9ed92476e491df404ed8888c",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": "scripts/vegetation/crown-lidar/export-outlines.py",
+   "builder_in_repo": true,
+   "readers": null,
    "tier": null,
    "coverage": null,
    "known_errors": null
@@ -2962,6 +3355,26 @@
    "known_errors": null
   },
   {
+   "layer": "native/eo-props/data/leaf-colours-v1.json",
+   "files": 1,
+   "bytes": 65563,
+   "sha256": "55da5355cf6795c44e9827a5ca7a34f9713decc78ebfaa7d3e9d4dfa3a218f67",
+   "notice": "native/eo-props/data/leaf-colours-v1.NOTICE.txt",
+   "licences": [
+    "PDDL-1.0",
+    "CC-BY-4.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": "scripts/vegetation/build-leaf-colours.py",
+   "builder_in_repo": true,
+   "readers": null,
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/eo-props/data/overhead-js.json.gz",
    "files": 1,
    "bytes": 952824,
@@ -3000,6 +3413,27 @@
    "known_errors": null
   },
   {
+   "layer": "native/eo-props/data/plant-families-v1.json",
+   "files": 1,
+   "bytes": 7240,
+   "sha256": "5778e7baac4c0352464c10191da56b43030c1e01118650fc60cd63c7663d3de3",
+   "notice": "self",
+   "licences": [
+    "CC-BY-4.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-props"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/eo-props/data/props-js.json.gz",
    "files": 1,
    "bytes": 1432570,
@@ -3020,10 +3454,31 @@
    "known_errors": null
   },
   {
+   "layer": "native/eo-props/data/regional-plants-v1.json",
+   "files": 1,
+   "bytes": 105595,
+   "sha256": "f17c41e8150a398d86a1ab4f576ced4b5854354996bdba1c285629346d7f414f",
+   "notice": "native/eo-props/data/regional-plants-v1.NOTICE.txt",
+   "licences": [
+    "PDDL-1.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-props"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/eo-props/data/sf-ground-plants-v1.json",
    "files": 1,
-   "bytes": 33457,
-   "sha256": "bdeb1afd70e8b2cbe5527a4f2d3645ecad55fa16ae8671a02b0e36ac9226d000",
+   "bytes": 35712,
+   "sha256": "3d8f1d97865e0bb4f5edc532dce8935380545348e262055bb53a583f95103760",
    "notice": "native/eo-props/data/sf-ground-plants-v1.NOTICE.txt",
    "licences": [
     "PDDL-1.0",
@@ -3038,6 +3493,28 @@
    "builder_in_repo": true,
    "readers": [
     "eo-landmarks",
+    "eo-props",
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-props/data/sf-palm-kinds-v1.json",
+   "files": 1,
+   "bytes": 22010,
+   "sha256": "01f293244d2b69203727310dde70cdda003094f64e7c9676606b9f3030d43e7d",
+   "notice": "native/eo-props/data/sf-palm-kinds-v1.NOTICE.txt",
+   "licences": [
+    "PDDL-1.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
     "eo-props",
     "eo-render"
    ],
@@ -3115,6 +3592,70 @@
    "bytes": 3681960,
    "sha256": "3e15038aa2afaf53b63804c45b41eeeb3d14ab1ff690c202529660312e94a930",
    "notice": "native/eo-props/data/survey-foliage-v1.json.NOTICE.txt",
+   "licences": [
+    "PDDL-1.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-props"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-props/data/survey-forms-v1.forks.json",
+   "files": 1,
+   "bytes": 4176,
+   "sha256": "97b9922e45df0061632cb3b10ac557d5167b3d9a5e3cbb646d3d20fb1e8748df",
+   "notice": "native/eo-props/data/survey-forms-v1.forks.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "97b9922e45df0061632cb3b10ac557d5167b3d9a5e3cbb646d3d20fb1e8748df",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": "scripts/vegetation/build-survey-forks.py",
+   "builder_in_repo": true,
+   "readers": [
+    "eo-props"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-props/data/survey-forms-v1.habits.json",
+   "files": 1,
+   "bytes": 35229,
+   "sha256": "cb9e868ac0ac22611b38a03aaa8376acbe66f79b8827e724ab8390b33e2ffe90",
+   "notice": "native/eo-props/data/survey-forms-v1.habits.NOTICE.txt",
+   "licences": [
+    "PDDL-1.0",
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-props"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-props/data/survey-forms-v1.json.gz",
+   "files": 1,
+   "bytes": 6008402,
+   "sha256": "03c26bce73d9f6d929f06258752cffd18023156b949efdb679fc340573234b76",
+   "notice": "native/eo-props/data/survey-forms-v1.json.NOTICE.txt",
    "licences": [
     "PDDL-1.0"
    ],
@@ -3232,12 +3773,75 @@
    "known_errors": null
   },
   {
+   "layer": "native/eo-render/data/lawn-care.json",
+   "files": 1,
+   "bytes": 3226,
+   "sha256": "a2f187ef798e673e333d49f4a5f2ec2469f2c838bb194129e43371da803006bd",
+   "notice": "native/eo-render/data/lawn-care.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/eo-render/data/turf-presets.json",
    "files": 1,
    "bytes": 9239,
    "sha256": "0fdc97dbafa83cbb50e37bc18f8cf4edbb78d3b3baf784c947613aabfe1f20c0",
    "notice": null,
    "licences": null,
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-render/src/lumen/UPSTREAM.json",
+   "files": 1,
+   "bytes": 96480,
+   "sha256": "8b4829d1cd84a6055a446095e82b9e632e38dd43d2e9f9b233cf7d6127572c9d",
+   "notice": "native/eo-render/src/lumen/UPSTREAM.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-render/src/rigid_vegetation/assembly/UPSTREAM.json",
+   "files": 1,
+   "bytes": 19669,
+   "sha256": "bff6bf4426605925900b24ff5c09f9e66c0956873102381a94a2cd9e9e0b8caf",
+   "notice": "native/eo-render/src/rigid_vegetation/assembly/UPSTREAM.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
    "recorded_output_sha256": null,
    "digest_matches_notice": null,
    "retrieved": null,
@@ -3420,6 +4024,28 @@
    "known_errors": null
   },
   {
+   "layer": "public/assets/buildings/supermarket/bay-market.provenance.json",
+   "files": 1,
+   "bytes": 888943,
+   "sha256": "85f0c2a74a8153fb06fd69b47abf4dce1512050dde6523b5a9ffc5e0939e6d5b",
+   "notice": "self",
+   "licences": [
+    "MIT"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-app",
+    "eo-sim"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "public/assets/characters/rowan/skin.provenance.json",
    "files": 1,
    "bytes": 512,
@@ -3504,6 +4130,50 @@
    "known_errors": null
   },
   {
+   "layer": "public/assets/vegetation/bark/bark-classes.json",
+   "files": 1,
+   "bytes": 14213,
+   "sha256": "b7936da82710db61935678a770abcaeb2526b95077a76e0fefe08d59636f6402",
+   "notice": "public/assets/vegetation/bark/bark-classes.NOTICE.txt",
+   "licences": [
+    "CC0-1.0",
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "b7936da82710db61935678a770abcaeb2526b95077a76e0fefe08d59636f6402",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": "scripts/vegetation/build-bark.py",
+   "builder_in_repo": true,
+   "readers": [
+    "eo-props"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "public/assets/vegetation/ez-vegetation-atlas-v1.png",
+   "files": 1,
+   "bytes": 3332001,
+   "sha256": "f3b162773028126967c3e97c341c28e4b6073f48d7825ff826e7cdca04d93030",
+   "notice": "public/assets/vegetation/ez-vegetation-atlas-v1.NOTICE.txt",
+   "licences": [
+    "CC0-1.0",
+    "MIT"
+   ],
+   "recorded_output_sha256": "f3b162773028126967c3e97c341c28e4b6073f48d7825ff826e7cdca04d93030",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "public/assets/vegetation/ez-vegetation-v1.provenance.json",
    "files": 1,
    "bytes": 8064,
@@ -3542,6 +4212,27 @@
    "readers": [
     "eo-props",
     "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "public/data/interiors/cafe-01.json",
+   "files": 1,
+   "bytes": 2351,
+   "sha256": "41a1fb46e1793ef3df4cfc00265c997f4add945a981b8b1105666f2b57872ef9",
+   "notice": "public/data/interiors/cafe-01.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "41a1fb46e1793ef3df4cfc00265c997f4add945a981b8b1105666f2b57872ef9",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-sim"
    ],
    "tier": null,
    "coverage": null,

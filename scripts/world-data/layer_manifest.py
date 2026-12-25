@@ -185,13 +185,12 @@ def compiled_in(native: Path) -> list[Path]:
 
 
 def notice_for(p: Path) -> Path | None:
+    own = p.with_suffix(".NOTICE.txt")  # of this very file, when others share its first name
+    if own.exists():
+        return own
     n = p.parent / f"{p.name.split('.')[0]}.NOTICE.txt"
     if n.exists():
         return n
-    if p.suffix == ".gz":
-        alt = p.with_suffix(".NOTICE.txt")
-        if alt.exists():
-            return alt
     return None
 
 
@@ -222,7 +221,7 @@ def crate_tables(native: Path) -> list[tuple[str, Path, Path | None]]:
     for crate in sorted(native.glob("eo-*")):
         src = crate / "src"
         for p in sorted(src.rglob("*")) if src.is_dir() else []:
-            if p.is_file() and not p.name.endswith(CODE_SUFFIXES) and not re.match(r"(LICEN[CS]E|COPYING|NOTICE)", p.name):
+            if p.is_file() and not p.name.endswith(CODE_SUFFIXES) and not re.match(r"(LICEN[CS]E|COPYING|NOTICE)", p.name) and not p.name.endswith("NOTICE.txt"):
                 seen.setdefault(p.resolve(), (rel(p), p, notice_for(p)))
     for p in compiled_in(native):
         seen.setdefault(p, (rel(p), p, notice_for(p)))

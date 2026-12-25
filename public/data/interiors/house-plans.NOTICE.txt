@@ -1,0 +1,7 @@
+house-plans.json: the walk-in form of the cafe of cafe-01.json: its shell, doors, finishes and where each item stands (`--house-plans`).
+
+Built by scripts/assets/build-shop-items.py with --plan, from cafe-01.json and scripts/assets/build-furnished-rooms.py. Each item has a provenance file of its own under public/assets/items/. The records it names are ids of the city's own building record (public/data/sf/sf-building-record.NOTICE.txt).
+
+Licence: Apache-2.0 (original work of Earth Online contributors).
+
+Output SHA-256 9373fa65a14b1a7b8e13056e4fce83bb2d849fbd9729d865ec6b0ba5c31ad1b8 (house-plans.json)
