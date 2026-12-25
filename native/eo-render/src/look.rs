@@ -4295,6 +4295,7 @@ fn sf_select_receiver(
         // (`--shade-fix`) the traced sun shadow only darkens (rt_composite.wgsl; shade_fix.rs)
         "SHADE_FIX" => crate::shade_fix::enabled(),
         "FAR_SHADE_BY_RAY" => crate::far_shade_by_ray::on(),
+        "RAYS_LEAVE_STAND_INS" => crate::rays_leave_stand_ins::on(),
         // (`--turf-sward`) the lawn sward's material, with the turf (`--no-turf` drops it as it drops the blades)
         "TURF_SWARD" => f.turf_sward && f.nature & NATURE_TURF != 0,
         // (`--lawn-mix`, `--lawn-kinds`, `--lawn-photoreal`) warm SF lawn palette/mix, blade botanical kinds, and photoreal turf

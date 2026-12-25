@@ -94,6 +94,7 @@ pub mod lamp_maps_rest; // (`--idle-lamp-maps-rest`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
 pub mod far_shade_by_ray; // (`--far-shade-by-ray`)
+pub mod rays_leave_stand_ins; // (`--rays-leave-stand-ins`)
 #[path = "lumen/probe_rest.rs"]
 pub mod probe_rest; // (`--probe-share-rest`)
 pub mod receivers_first; // (`--receivers-first`)

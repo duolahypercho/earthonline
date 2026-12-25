@@ -1573,6 +1573,20 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             rayQueryConfirmIntersection(&rq);
         }
     }
+// sf:!PHOTOREAL&RAYS_LEAVE_STAND_INS+
+    // (`--rays-leave-stand-ins`) The ray began inside a mesh simpler than the drawn one: on, behind it.
+    if (tmin < 0.05) {
+        let inside_hit = rayQueryGetCommittedIntersection(&rq);
+        if (inside_hit.kind == RAY_QUERY_INTERSECTION_TRIANGLE && !inside_hit.front_face && inside_hit.t < 0.3 && inside_hit.t + 0.002 < tmax
+            && (inside_hit.instance_custom_data & RT_DYN_BIT) != 0u) {
+            rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_SCENE, inside_hit.t + 0.002, tmax, o, d));
+            while (rayQueryProceed(&rq)) {
+                let cl = rayQueryGetCandidateIntersection(&rq);
+                if (cl.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_accepts(cl, o, d)) { rayQueryConfirmIntersection(&rq); }
+            }
+        }
+    }
+// sf:PHOTOREAL-
     let h = rayQueryGetCommittedIntersection(&rq);
 // sf:PHOTOREAL+
     // (`--photoreal`, card3 Pin 3) Step past outer canopy gaps on closed RT street-tree proxy

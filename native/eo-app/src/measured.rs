@@ -180,6 +180,7 @@ const LIGHT: &[Row] = &[
     ("lumen-haze", &["one-light-cache", "bounce-by-ray", "light-field"]),
     ("probe-class-turns", &["lumen"]),
     ("pane-hit-scan", &["pane-hit-light"]),
+    ("rays-leave-stand-ins", &[]),
     ("far-shade-by-ray", &[]),
 ];
 
