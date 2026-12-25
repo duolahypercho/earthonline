@@ -1,28 +1,40 @@
 {
- "version": "hard-table_lamp_cloth_shade-v1",
- "title": "table_lamp_cloth_shade",
- "author": "this project",
+ "version": "items-table_lamp_cloth_shade-v2",
+ "title": "table lamp with an old cream linen shade",
+ "author": "this project (script) on the sources listed",
  "page": "not published: original model",
  "licence": "CC0-1.0",
+ "aiGenerated": false,
  "front": "+Z",
  "changes": [
-  "glazed ceramic table lamp with a tilted cloth shade, bulb, harp, turn switch, modelled from scratch; its flex is the separate item cord_lamp_to_socket"
+  "only the shade's surface is new (its own colour, normal and ORM pictures): old cream linen over a wire frame, yellowed and darker at the top, dust on the upper edge, a lapped stitched seam at the back, trim tape at both rims, an old water mark",
+  "every mesh, accessor, node, other material and picture of the installed body is unchanged; the switch file is byte for byte the one of the first set"
  ],
  "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
  "assets": {
   "table_lamp_cloth_shade__body": {
-   "path": "external/household-items/table_lamp_cloth_shade/table_lamp_cloth_shade__body.glb",
-   "sha256": "64704c7d0ef4c718fb153cfb19ec5d7185990844826f98694c36b633eb729bc0",
-   "bytes": 3322532,
+   "path": "external/household-items/table_lamp_cloth_shade/table_lamp_cloth_shade__body-2ed1161f.glb",
+   "sha256": "2ed1161f77ff4099eaa2be16152538c6e27db98778c8c318aa811270d54197aa",
+   "bytes": 3907856,
    "triangles": 8368,
-   "sourceSha256": "64704c7d0ef4c718fb153cfb19ec5d7185990844826f98694c36b633eb729bc0",
-   "sourceBytes": 3322532
+   "dimensionsM": [
+    0.3808,
+    0.6412,
+    0.3817
+   ],
+   "sourceSha256": "2ed1161f77ff4099eaa2be16152538c6e27db98778c8c318aa811270d54197aa",
+   "sourceBytes": 3907856
   },
   "table_lamp_cloth_shade__switch": {
    "path": "external/household-items/table_lamp_cloth_shade/table_lamp_cloth_shade__switch.glb",
    "sha256": "c201dda61469cf9f6c1ee2f5553b7537aff22fb9a789f2a1d969cae416843a75",
    "bytes": 4500,
    "triangles": 68,
+   "dimensionsM": [
+    0.0302,
+    0.013,
+    0.0064
+   ],
    "sourceSha256": "603655aa0989b3abc1af0971dbece5155807509ac730440f89c429d787b79fae",
    "sourceBytes": 3030380,
    "sharedPictures": [
@@ -31,6 +43,15 @@
   }
  },
  "sourceFiles": [
+  {
+   "file": "../../earth-online/external/household-items/table_lamp_cloth_shade/table_lamp_cloth_shade__body.glb",
+   "sha256": "64704c7d0ef4c718fb153cfb19ec5d7185990844826f98694c36b633eb729bc0",
+   "bytes": 3322532,
+   "author": "this project",
+   "licence": "CC0-1.0",
+   "page": "not published: original model",
+   "use": "the installed lamp body; all but the shade surface kept"
+  },
   {
    "file": "Plastic010_2K-JPG_Color.jpg",
    "page": "https://ambientcg.com/a/Plastic010",
@@ -158,19 +179,30 @@
    "bytes": 835879
   }
  ],
- "sourceFilesChecked": true,
- "fonts": [],
  "generator": {
   "scripts": {
-   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
-   "more.py": "c84a12ccc7b5659b96adfa59f11b2c988aaf0be3c33cb328515f0d4c69fd1a14"
-  }
+   "lamp.py": "896bff83a8f92c4cd0410d1c3f2f6d8be28725177636e40ca47e19d7c33accfd",
+   "common.py": "b5ad5a1bfec0e7cf2326d9441b675e50d08343710f8497082b63e1bd3213ac50",
+   "lib.py": "2db3c711f24a6a90f7b9bf341ed0b3fd4d8a7b2273cd7f70f95422374657b73e",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b"
+  },
+  "blender": "4.5.3 LTS",
+  "date": "2026-12-24"
  },
  "original": {
-  "author": "this project",
+  "author": "this project (script) on the sources listed",
   "link": "not published: original model",
   "licence": "CC0-1.0",
   "files": [
+   {
+    "file": "../../earth-online/external/household-items/table_lamp_cloth_shade/table_lamp_cloth_shade__body.glb",
+    "sha256": "64704c7d0ef4c718fb153cfb19ec5d7185990844826f98694c36b633eb729bc0",
+    "bytes": 3322532,
+    "author": "this project",
+    "licence": "CC0-1.0",
+    "page": "not published: original model",
+    "use": "the installed lamp body; all but the shade surface kept"
+   },
    {
     "file": "Plastic010_2K-JPG_Color.jpg",
     "page": "https://ambientcg.com/a/Plastic010",

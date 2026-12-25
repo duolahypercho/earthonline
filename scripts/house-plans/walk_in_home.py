@@ -210,7 +210,7 @@ SIZES = {
     # what people leave about, each a group made as one piece
     'things_coffee_table': (0.675, 0.391, 0.163),
     'bookcase_low_filled': (0.934, 0.300, 1.141),
-    'frames_wall_mixed': (1.174, 0.028, 0.696),
+    'frames_wall_mixed': (1.168, 0.028, 0.667),
     'things_cabinet_top': (0.630, 0.338, 0.191),
     'things_window_ledge': (2.359, 0.382, 0.356),
     'cord_extension_floor': (1.733, 0.136, 0.029),
@@ -226,7 +226,7 @@ SIZES = {
     'wall_clock_steel': (0.321, 0.047, 0.321),
     'plant_broadleaf_small': (0.720, 0.683, 0.789),
     'plant_leafy_tall': (0.577, 0.608, 1.349),
-    'jacket_over_chair': (0.532, 0.356, 0.738),   # shares the white chair's origin
+    'jacket_over_chair': (0.521, 0.364, 0.725),   # shares the white chair's origin
     'bag_cloth_slumped': (0.434, 0.406, 0.485),
     'laundry_basket_full': (0.663, 0.495, 0.398),
     'towel_dish_on_hook': (0.299, 0.127, 0.711),
@@ -260,12 +260,12 @@ BOUNDS = {
     'toilet_roll_holder': (-0.133, 0.0, -0.078),
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
     'floor_oak_dining': (-1.908, 1.788, 0.0), 'floor_oak_hall_long': (-2.508, 2.388, 0.0),
-    'frames_wall_mixed': (-0.028, -0.001, -0.348), 'cord_extension_floor': (-0.138, -0.002, 0.0),
+    'frames_wall_mixed': (-0.028, 0.0, -0.333), 'cord_extension_floor': (-0.138, -0.002, 0.0),
     'toaster_two_slot': (-0.100, 0.140, 0.0), 'things_sink_side': (-0.222, 0.209, 0.0),
     'things_beside_stove': (-0.244, 0.195, 0.0), 'things_cutting_board': (-0.092, 0.077, 0.0),
     'things_window_ledge': (0.033, 0.415, 0.0),
     'papers_magnets_panel': (-0.012, -0.001, -0.388), 'wall_clock_steel': (-0.047, 0.0, -0.160),
-    'jacket_over_chair': (0.018, 0.374, 0.262), 'towel_dish_on_hook': (-0.127, 0.0, -0.688),
+    'jacket_over_chair': (-0.011, 0.353, 0.253), 'towel_dish_on_hook': (-0.127, 0.0, -0.688),
     'bag_cloth_slumped': (-0.115, 0.291, 0.0),
     'outlet_plate_with_plug_cord': (-0.0545, -0.0000, -0.3164),
     'ceiling_light_dining': (-0.1650, 0.1650, -0.1580),

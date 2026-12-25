@@ -34,6 +34,13 @@ A set named in `install.py` REMADE takes the place of the item of the same name 
   folded corrugated board with one flap open (nothing can stand on it), six fanned sheets with a photograph and the month the
   home is seen in, and a lamp on a round weighted foot, its origin under the foot. `box.py`, `calendar.py`, `lamp.py`, then
   `check.py`. Board and sheet sizes recalled, not looked up; the lamp's foot (0.18 m) and its green are chosen.
+- `walls2/`: `frames_wall_mixed`, `picture_frame_white_wide`, `picture_frame_thin_print`, `jacket_over_chair` and the shade of
+  `table_lamp_cloth_shade`. The old frames all held landscapes from one kind of source, as a shop hangs them. Now a harbour oil
+  without glass, a beach snapshot, a street photograph with trams (its signs blurred), a child's crayon drawing a little
+  crooked, a cross stitch on a nail and wire, a coast chart and a faded plant plate, all drawn here or free of copyright. A
+  glazed face is smooth with wiped arcs and dust; there is no glass surface. The jacket is a sewn pattern dropped on the chair
+  by Blender's cloth solver, its back and seat solid there, so the cloth does not sink between the slats. `walls.py`,
+  `jacket.py`, `lamp.py`, then `check_item.py`. The jacket's cloth is thin with a few hard creases; the oval lost its carving.
 
 ## On the living window's ledge
 - `ledge/`: `things_window_ledge`, 2.36 m of a deep painted ledge: a jade plant, a spider plant and a pothos in odd pots, a
