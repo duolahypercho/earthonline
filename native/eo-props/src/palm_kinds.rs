@@ -91,8 +91,9 @@ pub struct Kind {
     pub fold_deg: f32,
     /// Pinnate: the leaflets' angle forward from square to the rachis.
     pub rake_deg: f32,
-    /// Fan: the share of the blade's radius that is joined (0 for a pinnate leaf).
-    pub split: f32,
+    /// Fan: the share of the blade's radius that is joined, in its middle and at its two sides
+    /// (0 for a pinnate leaf).
+    pub split: [f32; 2],
     /// How far the leaflets' or segments' tips hang, as a share of their length.
     pub leaflet_droop: f32,
     pub stems: u32,

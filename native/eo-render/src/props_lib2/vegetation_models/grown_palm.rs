@@ -4,11 +4,11 @@
 //!
 //! By construction: every frond starts inside the trunk's swelling, every
 //! leaflet (or fan segment) has its root on its frond's stem, and every level
-//! carries the same leaf area and about the same covered outline: the same
-//! leaflets (their directions, lengths and hang), fewer and wider, a level with
-//! fewer fronds widening theirs; a fan's joined blade the same, its free tips
-//! fewer. So the crown neither thins nor vanishes under a pixel with distance.
-//! No shade is painted into the colours.
+//! carries the same leaf as seen and about the same covered outline: the same
+//! leaflets (their directions, lengths and hang), fewer and wider, each standing on
+//! the stretch of stem it takes over, a level with fewer fronds widening theirs; a
+//! fan's joined blade the same, its free tips fewer. So the crown neither thins nor
+//! vanishes under a pixel with distance. No shade is painted into the colours.
 //!
 //! In weather wind a living leaflet's root moves with its stem and only its free
 //! end flutters: its vertices carry the survey leaves' coding (props_instance.wgsl
@@ -27,7 +27,9 @@ use eo_props::palm_kinds::{Bark, Form, Kind};
 type V3 = [f32; 3];
 
 /// Triangles the fronds of one stem take at each level.
-const FROND_TRIS: [u32; 3] = [19_000, 3_200, 900];
+const FROND_TRIS: [u32; 3] = [19_000, 3_200, 930];
+/// The fewest leaflets a side a frond is drawn with.
+const LEAST_PIECES: u32 = 4;
 /// The draw edges of a grown palm (m): near to `[0]`, middle to `[1]`, far mesh to `[3]`.
 /// The corridor's palms are resident and drawn at any distance, as the landmark meshes
 /// they replace were; a tile's palm leaves with its tile long before the last edge.
@@ -41,6 +43,13 @@ const V_HELD: f32 = 0.125;
 /// The share of a lanceolate leaflet's length x width that is leaf (INFERRED: a blade
 /// widest near its base, tapering to a point).
 const BLADE_SHARE: f32 = 0.75;
+/// The least sine of a leaflet's angle to its base: one lying closer along the stem has its
+/// base turned off it.
+const MIN_SLANT: f32 = 0.45;
+/// Close up a fan's segments are pleated: each a V along its midrib, keeled below, split from
+/// its neighbours along the ridges (the records' `ucla-wr`), its sides standing up this far
+/// from flat (degrees; INFERRED: no source read gives the angle).
+const PLEAT_DEG: f32 = 28.0;
 /// The bark maps repeat up the trunk every this many metres.
 const BARK_TILE_M: f32 = 1.6;
 /// A diamond scar's course up the trunk (m) and its relief, a share of the radius
@@ -170,10 +179,10 @@ impl Ctx<'_> {
         }
     }
 
-    /// One leaflet of area `area` from `root` to `tip`, its width lying towards `along`.
-    /// `folded`: two halves in a V about the midrib (two triangles); else one, its base
-    /// centred on the stem and square to the leaflet (never longer than the width its area
-    /// asks, however the leaflet hangs). Returns its vertices.
+    /// One leaflet that shows the eye `area` ([`seen`]) from `root` to `tip`, its width lying towards
+    /// `along`, the stem's direction. `folded`: two halves in a V about the midrib (two
+    /// triangles). Else one triangle that stands for several leaflets, its base along the
+    /// stem, so neighbours meet on it. Returns its vertices.
     #[allow(clippy::too_many_arguments)]
     fn blade(&mut self, root: V3, tip: V3, along: V3, area: f32, folded: bool, c: V3, m: u32, sway: f32) -> std::ops::Range<u32> {
         let first = self.b.v.len() as u32;
@@ -191,18 +200,20 @@ impl Ctx<'_> {
             n = mul(n, -1.0);
         }
         if folded {
-            // a kite: its sides `half` off the midrib, lifted by the fold, so its area is l x half
-            let half = area / l;
+            // a kite: its sides `half` off the midrib, lifted by the fold: l x half of leaf
             let (s, cf) = self.k.fold_deg.to_radians().sin_cos();
+            let half = area / (l * seen(self.k.fold_deg));
             let mid = add(root, mul(axis, 0.38));
             let side = |k: f32| add(mid, add(mul(w, k * half * cf), mul(n, half * s)));
             let (a, b) = (side(1.0), side(-1.0));
             self.tri_free([root, a, tip], [false, true, true], c, m, sway);
             self.tri_free([root, tip, b], [false, true, true], c, m, sway);
         } else {
-            // a triangle: its base about the root, its apex the tip
-            let half = area / l;
-            self.tri_free([sub(root, mul(w, half)), add(root, mul(w, half)), tip], [false, false, true], c, m, sway);
+            // a triangle: its base on the stem about the root, its apex the tip
+            let slant = (1.0 - dot(along, u).powi(2)).max(0.0).sqrt();
+            let base = if slant < MIN_SLANT { add(mul(u, dot(along, u).signum() * (1.0 - MIN_SLANT * MIN_SLANT).sqrt()), mul(w, MIN_SLANT)) } else { along };
+            let half = mul(base, area / (l * slant.max(MIN_SLANT)));
+            self.tri_free([sub(root, half), add(root, half), tip], [false, false, true], c, m, sway);
         }
         first..self.b.v.len() as u32
     }
@@ -309,11 +320,18 @@ fn leaflet_env(u: f32) -> f32 {
     (0.62 + 0.38 * smooth(0.0, 0.22, u)) * (1.0 - 0.58 * smooth(0.66, 1.0, u))
 }
 
-/// A pinnate crown's mean frond's leaf area (m2): every leaflet of the record. A fan's is
-/// its blade's own shape.
+/// The share of its leaf a blade folded by `fold` degrees shows, meaned over every side it is
+/// seen from: a convex outline's mean width is its perimeter over pi (Cauchy), so the V's
+/// triangle against the flat strip. A flat blade that stands for folded ones carries this much.
+fn seen(fold: f32) -> f32 {
+    0.5 * (1.0 + fold.to_radians().cos())
+}
+
+/// A pinnate crown's mean frond's leaf as [`seen`] (m2): every leaflet of the record. A fan's
+/// is its blade's own shape.
 fn frond_area(k: &Kind) -> f32 {
     let mean = (0..32).map(|i| leaflet_env((i as f32 + 0.5) / 32.0)).sum::<f32>() / 32.0;
-    2.0 * k.leaflets as f32 * BLADE_SHARE * k.leaflet_width_m * k.leaflet_m * mean
+    2.0 * k.leaflets as f32 * BLADE_SHARE * k.leaflet_width_m * k.leaflet_m * mean * seen(k.fold_deg)
 }
 
 struct Level {
@@ -335,20 +353,21 @@ fn level(k: &Kind, fronds: u32, lod: u32) -> Level {
         _ => (3, 0),
     };
     let stem = 2 * stem_segs as u32 + spines;
-    // a fan's segments are folded at every level (two triangles)
+    // a fan's segment is its joined part and its free tip (two triangles, pleated four)
     let least = if k.form == Form::Fan { 2 } else { 1 };
     // (a fan's blade cannot widen: every one is drawn, in fewer segments)
     let step = if lod == 2 && k.form == Form::Pinnate {
-        // as many fronds as hold at least six pieces each
-        (fronds * (stem + 6 * sides * least)).div_ceil(budget).clamp(1, 4)
+        // as many fronds as hold `LEAST_PIECES` a side: one that stands for two has its leaflets
+        // hide each other
+        (fronds * (stem + LEAST_PIECES * sides * least)).div_ceil(budget).clamp(1, 4)
     } else {
         1
     };
     let per = (budget / fronds.div_ceil(step)).saturating_sub(stem);
     // close up, folded blades where they can be three in five of the real count
-    let folded = lod == 0 && per / (2 * sides) >= k.leaflets * 3 / 5;
-    let tris = if folded { 2 } else { least };
-    Level { pieces: (per / (tris * sides)).clamp(5, k.leaflets), folded, stem_segs, step }
+    let folded = lod == 0 && per / (2 * least * sides) >= k.leaflets * 3 / 5;
+    let tris = if folded { 2 * least } else { least };
+    Level { pieces: (per / (tris * sides)).clamp(LEAST_PIECES, k.leaflets), folded, stem_segs, step }
 }
 
 fn pinnate(c: &mut Ctx, p: &Plan, lv: &Level, area: f32, sway0: f32) -> Vec<(V3, std::ops::Range<u32>)> {
@@ -384,7 +403,7 @@ fn pinnate(c: &mut Ctx, p: &Plan, lv: &Level, area: f32, sway0: f32) -> Vec<(V3,
             let a = area * p.size * env(t) / total;
             let tone = 0.88 + 0.24 * c.draw(id, 5);
             let sway = sway0 + 0.34 * t * t;
-            // the same leaflet at every level: fewer of them are wider
+            // the same leaflet at every level: fewer of them stand on more of the stem
             let r = c.blade(root, tip, tan, a, lv.folded, mul(col, tone), mat, sway);
             out.push((root, r));
         }
@@ -405,29 +424,57 @@ fn fan(c: &mut Ctx, p: &Plan, lv: &Level, sway0: f32) -> Vec<(V3, std::ops::Rang
     let fwd = norm3(add(tan, [0.0, -0.15 - 0.25 * age, 0.0]));
     let span = k.plane_spread_deg.to_radians() * if p.dead { 0.45 } else { 1.0 };
     let da = span / n as f32;
-    // (the radius taken up for the chords' shortfall, so a coarse fan keeps the fine one's area)
-    let radius = k.leaflet_m * p.size.clamp(0.8, 1.2) * if p.skirt { 0.8 } else { 1.0 } * (da / da.sin()).sqrt();
     // a direction round the fan, folded up into a V at its sides, and the blade's length there
     let dir = |a: f32| {
         let x = a / span;
         norm3(add(add(mul(fwd, a.cos()), mul(side, a.sin())), mul(up, 0.55 * k.fold_deg.to_radians().sin() * (2.0 * x.abs()).powi(2) - 0.05)))
     };
-    let reach = |a: f32| radius * (1.0 - 0.3 * (2.0 * a / span).powi(2));
+    let reach = |a: f32| 1.0 - 0.3 * (2.0 * a / span).powi(2);
+    let joined = |a: f32| lerp(k.split[0], k.split[1], (2.0 * a / span).powi(2));
     // the joined blade's edge, the same point for both segments that meet there
-    let edge = |a: f32| add(hub, mul(dir(a), k.split * reach(a)));
+    let edge = |a: f32| mul(dir(a), joined(a) * reach(a));
+    // the free tip bends down from the split, its length kept
+    let tip = |a: f32, off: f32, long: f32, droop: f32| {
+        let d = dir(a + off);
+        mul(add(mul(d, joined(a)), mul(norm3(add(d, [0.0, -droop, 0.0])), 1.0 - joined(a))), long * reach(a))
+    };
+    let droop = k.leaflet_droop * if p.dead { 2.0 } else { 1.0 };
+    // the blade's leaf in `n` segments of a 1 m radius: a coarse one, its chords cutting the
+    // round edge, takes the radius that gives it the leaf of the record's own count
+    let leaf = |n: u32| -> f32 {
+        let da = span / n as f32;
+        (0..n).map(|j| {
+            let a = -0.5 * span + (j as f32 + 0.5) * da;
+            let (e0, e1, t) = (edge(a - 0.5 * da), edge(a + 0.5 * da), tip(a, 0.0, 1.0, droop));
+            0.5 * (len(cross3(e0, e1)) + len(cross3(sub(e0, t), sub(e1, t))))
+        }).sum()
+    };
+    let radius = k.leaflet_m * p.size.clamp(0.8, 1.2) * if p.skirt { 0.8 } else { 1.0 } * (leaf(k.leaflets) / leaf(n)).sqrt();
+    let pleat = PLEAT_DEG.to_radians().tan();
     let mut out = Vec::with_capacity(n as usize);
     for j in 0..n {
         let id = p.index * 997 + 100 + j;
         let a = -0.5 * span + (j as f32 + 0.5) * da;
-        let (e0, e1) = (edge(a - 0.5 * da), edge(a + 0.5 * da));
-        let l = reach(a) * (0.9 + 0.2 * c.draw(id, 2));
-        let droop = k.leaflet_droop * (0.5 + c.draw(id, 3)) * if p.dead { 2.0 } else { 1.0 };
-        let tip = add(hub, add(mul(dir(a + 0.3 * da * (c.draw(id, 1) - 0.5)), l), [0.0, -droop * (1.0 - k.split) * l, 0.0]));
+        let [e0, e1, tip] = [
+            edge(a - 0.5 * da),
+            edge(a + 0.5 * da),
+            tip(a, 0.3 * da * (c.draw(id, 1) - 0.5), 0.9 + 0.2 * c.draw(id, 2), droop * (0.5 + c.draw(id, 3))),
+        ].map(|q| add(hub, mul(q, radius)));
         let col = mul(col, 0.88 + 0.24 * c.draw(id, 4));
         let first = c.b.v.len() as u32;
+        let sway = sway0 + 0.3;
         // the joined part out to the split, then the free segment to its tip
-        c.tri([hub, e0, e1], col, mat, sway0 + 0.3);
-        c.tri_free([e0, tip, e1], [false, true, false], col, mat, sway0 + 0.3);
+        if lv.folded {
+            // the midrib runs at the bottom of the pleat
+            let mid = sub(mul(add(e0, e1), 0.5), mul(norm3(cross3(sub(e1, e0), sub(e0, hub))), pleat * 0.5 * len(sub(e1, e0))));
+            c.tri([hub, e0, mid], col, mat, sway);
+            c.tri([hub, mid, e1], col, mat, sway);
+            c.tri_free([e0, tip, mid], [false, true, false], col, mat, sway);
+            c.tri_free([mid, tip, e1], [false, true, false], col, mat, sway);
+        } else {
+            c.tri([hub, e0, e1], col, mat, sway);
+            c.tri_free([e0, tip, e1], [false, true, false], col, mat, sway);
+        }
         out.push((hub, first..c.b.v.len() as u32));
     }
     out
@@ -821,6 +868,9 @@ mod tests {
                     if root[1] > -0.35 {
                         assert!(off_path(&f.path, *root) < 2e-3, "{} level {lod}: a leaflet's root off its stem", kind.id);
                         let p: Vec<V3> = b.v[verts.start as usize..verts.end as usize].iter().map(|x| x.pos).collect();
+                        if p.iter().any(|q| q[1] <= -0.4) {
+                            continue; // (a corner of its base held at the ground's limit too)
+                        }
                         let at_root = len(sub(p[0], *root)) < 2e-3 || len(sub(mul(add(p[0], p[1]), 0.5), *root)) < 2e-3;
                         assert!(at_root, "{} level {lod}: a leaflet drawn away from its root", kind.id);
                     }
@@ -829,16 +879,37 @@ mod tests {
         });
     }
 
+    /// The leaf of material `m` a crown shows: a leaflet folded in a V counts for what is
+    /// [`seen`] of it, a fan's pleated segment for the flat one between its edges.
+    fn shown(kind: &Kind, b: &Builder, g: &Grown, m: u32, folded: bool) -> f32 {
+        match kind.form {
+            _ if !folded => area(b, m),
+            Form::Pinnate => area(b, m) * seen(kind.fold_deg),
+            Form::Fan => g.fronds.iter().flat_map(|f| &f.leaflets).filter(|(_, r)| b.v[r.start as usize].material == m).map(|(_, r)| {
+                assert_eq!(r.len(), 12, "a pleated segment is four triangles");
+                let p = |i: u32| b.v[(r.start + i) as usize].pos;
+                let of = |a: V3, x: V3, y: V3| 0.5 * len(cross3(sub(x, a), sub(y, a)));
+                let (hub, e0, e1, tip) = (p(0), p(1), p(5), p(7));
+                of(hub, e0, e1) + of(tip, e0, e1)
+            }).sum(),
+        }
+    }
+
+    /// Every level shows the same leaf: the near one's V-folded blades as seen, the flat ones
+    /// farther off in full.
     #[test]
-    fn the_levels_carry_the_same_leaf_area_within_their_triangle_budgets() {
+    fn the_levels_carry_the_same_leaf_as_seen_within_their_triangle_budgets() {
         let mut lines = Vec::new();
         for (k, kind) in eo_props::palm_kinds::table().kinds.iter().enumerate() {
             for v in 0..kind.heights_m.len() {
-                let built = [0, 1, 2].map(|lod| build(k, v, lod).0);
+                let fronds = build(k, v, 0).1.fronds.len() as u32;
+                let folded = level(kind, fronds, 0).folded;
+                let grown = [0, 1, 2].map(|lod| build(k, v, lod));
+                let built = grown.each_ref().map(|g| &g.0);
                 let tris = built.each_ref().map(|b| b.opaque.len() / 3);
                 assert!(built.iter().all(|b| b.cut.is_empty()), "opaque blades only");
                 for m in [MATS.leaf, MATS.dead] {
-                    let a = built.each_ref().map(|b| area(b, m));
+                    let a = [0, 1, 2].map(|i| shown(kind, &grown[i].0, &grown[i].1, m, folded && i == 0));
                     for lod in 1..3 {
                         assert!((a[lod] - a[0]).abs() <= 0.05 * a[0], "{} variant {v}: material {m} level {lod} {:.1} m2, near {:.1} m2", kind.id, a[lod], a[0]);
                     }
