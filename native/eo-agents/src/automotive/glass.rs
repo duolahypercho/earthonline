@@ -627,17 +627,15 @@ impl Cabin {
     /// Whether a triangle of the body is inside: its middle at least the margin inside every
     /// wall of the space (the windows, the roof over them), or nearer or a little past it and
     /// facing back into the cabin (a door card, the headlining, a cab's back wall). The body's
-    /// own skin (`skin`: paint and livery) is inside only where it faces the cabin's middle,
-    /// so no outer panel is ever taken for a lining.
+    /// own skin (`skin`: paint and livery) is inside only where it faces the cabin's middle or
+    /// stands `under_m` inside every wall, so no outer panel is ever taken for a lining.
     pub fn holds(&self, v: [&AgentVertex; 3], skin: bool, rules: CabinRules) -> bool {
         let q = v.map(|v| glam::Vec3::from(v.pos).as_dvec3());
         let n = v.iter().map(|v| unpack_normal_fine(v.normal)).sum::<glam::Vec3>().normalize_or_zero().as_dvec3();
         let p = (q[0] + q[1] + q[2]) / 3.0;
         let [x, y, z] = p.to_array();
         let middle = glam::DVec3::new(0.0, 0.5 * (self.y[0] + self.y[1]), 0.5 * (self.z[0] + self.z[1])) - p;
-        if skin && (n.dot(middle) <= 0.0 || (q[1] - q[0]).cross(q[2] - q[0]).dot(middle) <= 0.0) {
-            return false;
-        }
+        let faces_in = n.dot(middle) > 0.0 && (q[1] - q[0]).cross(q[2] - q[0]).dot(middle) > 0.0;
         let (margin, lining) = (f64::from(rules.margin_m), f64::from(rules.lining_m));
         let (sy, sz) = (y.clamp(self.y[0], self.y[1]), z.clamp(self.z[0], self.z[1]));
         let s = &self.side;
@@ -656,7 +654,11 @@ impl Cabin {
             (z - behind, under(self.foot[1]), back, glam::DVec3::new(ra[0], ra[1], -1.0)),
         ];
         let clear = f64::from(rules.arch * self.wheel_radius);
+        // (a post or a grab rail stands well inside every wall: its far side is in the cabin too,
+        // where an outer panel lies at a wall)
+        let deep = f64::from(rules.under_m);
         y > self.y[0] - f64::from(rules.depth_m)
+            && (!skin || faces_in || walls.iter().all(|(inset, ..)| *inset > deep))
             && walls.iter().all(|(inset, clear, past, out)| inset > clear || (*inset > -past && n.dot(out.normalize()) < -0.5))
             && self.wheels.iter().all(|w| (y - f64::from(w[1])).hypot(z - f64::from(w[2])) > clear)
     }

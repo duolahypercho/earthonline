@@ -3486,6 +3486,11 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         let ground_h = local.y - (piv.y - r);
         occ = occ * mix(0.42, 1.0, smoothstep(0.08, 0.52, ground_h));
     }
+// sf:CAR_DAY_GLASS+
+    // (`--car-day-glass`) the arches' and the underside's shade is the street side's: a cabin's
+    // surfaces are lit by its windows' share alone (`ag_dg_cabin`), not shaded a second time
+    occ = select(occ, 1.0, (role == AG_ROLE_INTERIOR) | (in.glass_pane == 8u));
+// sf:end
     (*g).s.ao = (*g).s.ao * clamp(occ, 0.0, 1.0);
     if (AG_FAM_LAMP && lamp != 0u) {
         if (base.layer == -3 || base.layer == -4) {
@@ -3631,7 +3636,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         drop = ag_cf_drop(local, nb, d.px, select(AG_CF_BEAD_M, AG_CF_DROP_M, glassy), select(AG_CF_BEAD_COVER, AG_CF_DROP_COVER, glassy) * rain);
         drop = ag_rotate(a.rot, drop);
     }
-// sf:CAR_GLASS+
+// sf:CAR_GLASS&!CAR_DAY_GLASS+
     // (`--car-glass-master`) the inside of the body's shell (its faces turned from the eye, seen
     // only through an opening, the windows; not round the wheel arches) sees the cabin, not the
     // sky: its light is scaled to the cabin's sky share through the cabin's glass (`ag_shade_all`)

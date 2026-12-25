@@ -278,6 +278,19 @@ fn a_cabins_light_came_in_through_its_glass() {
     println!("{}", shown.join("\n"));
 }
 
+/// (`--car-day-glass`) A cabin's surfaces are lit by the windows' share alone: the arches' and
+/// the underside's shade, the street side's, left a headliner (it faces down) a tenth of its
+/// light. The estimate the day glass replaces is no longer compiled beside it.
+#[test]
+fn a_cabins_ceiling_is_not_shaded_as_the_underside() {
+    let spared = "occ = select(occ, 1.0, (role == AG_ROLE_INTERIOR) | (in.glass_pane == 8u));";
+    for day in [true, false] {
+        let src = with_car_look(day, false, || module(0, true, features(false)));
+        assert_eq!(src.matches(spared).count(), usize::from(day), "day glass {day}");
+        assert!(!day || !src.contains("AG_CAR_CABIN_AO * ag_cg_cabin("), "the estimate, overwritten");
+    }
+}
+
 /// (`--car-sharp-reflections`) The composite takes `lk_cc_ind` out of the paint and puts a ray's
 /// light times `lk_cc_w` in. The first is what the colour holds, occlusion and all; the second is
 /// the lacquer's reflectance alone, since the ray met what stands before the paint. Two lines

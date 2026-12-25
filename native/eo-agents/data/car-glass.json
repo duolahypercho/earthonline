@@ -138,7 +138,7 @@
       "id": "car-glass/cabin/space",
       "master": "glass",
       "source": "measured: rays over every fleet body and level, eo-agents automotive/glass.rs test car_glass_marks_the_cabin_and_nothing_outside_it",
-      "note": "(--car-day-glass) Which surfaces are inside a cabin: those between the body's own windows (eo-agents glass.rs `Cabin`). Read once, when the cars load. Of the rays that meet a body from outside, 0.4 % meet a marked part (dark trim at a window's edge) and 0.06 % a marked painted one",
+      "note": "(--car-day-glass) Which surfaces are inside a cabin: those between the body's own windows (eo-agents glass.rs `Cabin`). Read once, when the cars load. Of the rays that meet a body from outside, 0.44 % meet a marked part (dark trim at a window's edge) and 0.07 % a marked painted one. A painted or livery part turned from the cabin's middle (a post's far side) is inside only `under_m` inside every wall",
       "params": {
         "margin_m": {"value": 0.02, "unit": "m", "bounds": [0.0, 0.2], "source": "measured: at 0.04 m 14.1 % of the surfaces seen through the windows kept the street's light, at 0.02 m 12.5 %, at 0.01 m 10.9 %; parts marked from outside 0.27, 0.43 and 0.66 %"},
         "lining_m": {"value": 0.1, "unit": "m", "bounds": [0.0, 0.5], "source": "estimate: the headlining's height over the side windows' top edge; it is taken only where it faces down, so a roof never is"},
