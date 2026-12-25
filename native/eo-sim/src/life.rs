@@ -2611,7 +2611,26 @@ impl LifeSim {
                 let dz = thief_pos[1] - cur[1];
                 let d = dx.hypot(dz);
 
-                if confront {
+                let bdir_crime = if self.enable_behavior {
+                    Some(self.behavior.directive_for(self.citizens[idx].id))
+                } else {
+                    None
+                };
+                let effective_confront = if let Some(bd) = bdir_crime {
+                    if bd.retreat_from.is_some() {
+                        false
+                    } else {
+                        confront
+                    }
+                } else {
+                    confront
+                };
+                let hold_crime = bdir_crime.is_some_and(|bd| bd.hold_position && bd.retreat_from.is_none());
+
+                if hold_crime {
+                    self.citizens[idx].speed = (self.citizens[idx].speed - 5.5 * dt).max(0.0);
+                    self.citizens[idx].yaw = dx.atan2(dz);
+                } else if effective_confront {
                     let prev_tick = ((timer_s - dt).max(0.0) / 2.2) as u32;
                     let cur_tick = (timer_s / 2.2) as u32;
                     if cur_tick > prev_tick || timer_s <= dt * 1.5 {
@@ -2635,16 +2654,21 @@ impl LifeSim {
                     let flee_spd = (self.citizens[idx].cruise_speed * 1.85).min(4.2);
                     let (fx, fz) = if d > 1e-3 { (-dx / d, -dz / d) } else { (1.0, 0.0) };
                     let desired = [fx * flee_spd, fz * flee_spd];
-                    let (vel, next_pos) = steer_local_avoidance(cur, desired, flee_spd, own_id, dog_id, own_r, all_peds, dt);
-                    let spd = vel[0].hypot(vel[1]);
+                    let (vel, mut next_pos) = steer_local_avoidance(cur, desired, flee_spd, own_id, dog_id, own_r, all_peds, dt);
+                    if self.enable_behavior {
+                        next_pos = clamp_sidewalk_and_walls(net, cur, next_pos, None, Some(thief_pos));
+                    }
+                    let spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
                     self.citizens[idx].pos = next_pos;
                     self.citizens[idx].speed = spd;
                     if spd > 0.08 {
-                        let dyaw = normalize_angle(vel[0].atan2(vel[1]) - self.citizens[idx].yaw);
+                        let move_yaw = (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1]);
+                        let dyaw = normalize_angle(move_yaw - self.citizens[idx].yaw);
                         self.citizens[idx].yaw = normalize_angle(
                             self.citizens[idx].yaw + js_clamp(dyaw, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
                         );
                     }
+                    let _ = vel;
                     self.citizens[idx].gait += std::f64::consts::PI * crate::pedestrians::cadence_for_speed(spd) * dt;
                 }
 
@@ -2809,6 +2833,14 @@ impl LifeSim {
             let cur = self.citizens[idx].pos;
             let look_t = ((prog + 1.6) / total.max(1e-3)).clamp(0.0, 1.0);
             let target = [from[0] + (to[0] - from[0]) * look_t, from[1] + (to[1] - from[1]) * look_t];
+            let abort_for_retreat = self.enable_behavior
+                && bdir.retreat_from.is_some_and(|tp| {
+                    geom::hypot(target[0] - tp[0], target[1] - tp[1]) + 0.05
+                        < geom::hypot(cur[0] - tp[0], cur[1] - tp[1])
+                });
+            if abort_for_retreat {
+                crossing_leg = None;
+            } else {
             let tdx = target[0] - cur[0];
             let tdz = target[1] - cur[1];
             let td = tdx.hypot(tdz).max(1e-4);
@@ -2846,6 +2878,7 @@ impl LifeSim {
                 };
                 return;
             }
+            }
         }
 
         // 3. Follow A* `FootRoute` steps along sidewalks with predictive anti-overlap steering.
@@ -2877,12 +2910,14 @@ impl LifeSim {
                             let fwd_x = dx * f64::from(dir);
                             let fwd_z = dz * f64::from(dir);
                             let away_along = away_x * fwd_x + away_z * fwd_z;
+                            let curb_away = away_x * curb_x + away_z * curb_z;
+                            let curb_nudge = if curb_away >= 0.0 { 0.55 } else { 0.0 };
                             if away_along < 0.0 {
-                                tx = cur[0] - fwd_x * 2.5 + curb_x * 0.55;
-                                tz = cur[1] - fwd_z * 2.5 + curb_z * 0.55;
+                                tx = cur[0] - fwd_x * 2.5 + curb_x * curb_nudge;
+                                tz = cur[1] - fwd_z * 2.5 + curb_z * curb_nudge;
                             } else {
-                                tx += curb_x * 0.55;
-                                tz += curb_z * 0.55;
+                                tx = cur[0] + fwd_x * 2.5 + curb_x * curb_nudge;
+                                tz = cur[1] + fwd_z * 2.5 + curb_z * curb_nudge;
                             }
                         } else if behavior_lat_shift.abs() > 1e-4 {
                             let (fs, fc) = self.citizens[idx].yaw.sin_cos();
@@ -2947,10 +2982,41 @@ impl LifeSim {
                     let lat_lim = if next_stuck > 1.5 { 1.80 } else { 1.35 };
                     let clamped_lat = lat_off.clamp(-lat_lim, lat_lim);
                     if (lat_off - clamped_lat).abs() > 1e-4 {
-                        // Gently steer back toward sidewalk corridor without snapping from doorways!
+                        // Gently steer back toward sidewalk corridor without snapping from doorways,
+                        // and NEVER pull an actively avoiding/fleeing citizen closer to their threat!
                         let pull = js_clamp(clamped_lat - lat_off, -walk_speed * dt, walk_speed * dt);
-                        next_pos[0] += lat_x * pull;
-                        next_pos[1] += lat_z * pull;
+                        let cand = [next_pos[0] + lat_x * pull, next_pos[1] + lat_z * pull];
+                        let pulls_closer = self.enable_behavior
+                            && bdir.retreat_from.is_some_and(|tp| {
+                                geom::hypot(cand[0] - tp[0], cand[1] - tp[1]) + 1e-4
+                                    < geom::hypot(cur[0] - tp[0], cur[1] - tp[1])
+                            });
+                        if !pulls_closer {
+                            next_pos = cand;
+                        }
+                    }
+                    if self.enable_behavior {
+                        if let Some(tp) = bdir.retreat_from {
+                            let d_cur = geom::hypot(cur[0] - tp[0], cur[1] - tp[1]);
+                            let d_next = geom::hypot(next_pos[0] - tp[0], next_pos[1] - tp[1]);
+                            if d_next < d_cur {
+                                // Project strictly onto the threat-away tangent/outward step so avoid/flee
+                                // citizens NEVER step inward toward an active incident!
+                                let step = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]).min(walk_speed * dt);
+                                if d_cur > 1e-4 && step > 1e-5 {
+                                    let ax = (cur[0] - tp[0]) / d_cur;
+                                    let az = (cur[1] - tp[1]) / d_cur;
+                                    let out = [cur[0] + ax * step, cur[1] + az * step];
+                                    next_pos = if !net.has_occluders() || !net.occluded_2d(cur, out) {
+                                        out
+                                    } else {
+                                        cur
+                                    };
+                                } else {
+                                    next_pos = cur;
+                                }
+                            }
+                        }
                     }
 
                     if let Some(map) = &net.walk_map {
@@ -3098,7 +3164,12 @@ impl LifeSim {
                     let (_, _, tdx, tdz, _) = geom::at_arc(&fw.pts, &fw.cum, clamp_arc(fp.arc, fw.length));
                     let (wdir_x, wdir_z) = footway_wall_dir(fw);
                     let along = if ux * tdx + uz * tdz >= 0.0 { 1.0 } else { -1.0 };
-                    aim = [cur[0] + tdx * along * 4.0 - wdir_x * 0.55, cur[1] + tdz * along * 4.0 - wdir_z * 0.55];
+                    let curb_away = ux * (-wdir_x) + uz * (-wdir_z);
+                    let curb_nudge = if curb_away >= 0.0 { 0.55 } else { 0.0 };
+                    aim = [
+                        cur[0] + tdx * along * 4.0 - wdir_x * curb_nudge,
+                        cur[1] + tdz * along * 4.0 - wdir_z * curb_nudge,
+                    ];
                 } else {
                     aim = [cur[0] + ux * 4.0, cur[1] + uz * 4.0];
                 }
@@ -4144,6 +4215,7 @@ impl LifeSim {
                 0.0
             };
             let mut expression = c.last_social.expression;
+            let mut valence = em.valence;
             let mut held_prop = c.held_prop;
             let mut final_activity_hint = activity_hint;
             let mut final_social_state = c.last_social.state;
@@ -4167,6 +4239,11 @@ impl LifeSim {
                 expression.sadness = expression.sadness.max(bdir.expression_delta.sadness);
                 expression.speaking = expression.speaking.max(bdir.expression_delta.speaking);
                 expression.flush = expression.flush.max(bdir.expression_delta.flush);
+                match cue.reaction {
+                    NpcReactionKind::WarmGreet => valence = valence.max(0.46),
+                    NpcReactionKind::BriefNod if expression.smile >= 0.45 => valence = valence.max(0.30),
+                    _ => {}
+                }
                 if let Some(st) = bdir.social_state_override {
                     if matches!(final_social_state, SocialState::None | SocialState::BystanderLook | SocialState::PanicFlee | SocialState::ConfrontThief) {
                         final_social_state = st;
@@ -4213,7 +4290,7 @@ impl LifeSim {
                 avatar_override: c.avatar_override,
                 body_kind,
                 hero_candidate: c.hero_candidate,
-                valence: em.valence,
+                valence,
                 arousal: em.arousal,
                 anger: em.anger,
                 stress: em.stress,
@@ -6144,21 +6221,7 @@ fn clamp_sidewalk_and_walls(
     fw_hint: Option<FootwayId>,
     retreat_from: Option<P2>,
 ) -> P2 {
-    // 1. Enforce strictly non-approaching movement during active threat retreat.
-    if let Some(tp) = retreat_from {
-        let d_cur = geom::hypot(cur[0] - tp[0], cur[1] - tp[1]);
-        let d_next = geom::hypot(next[0] - tp[0], next[1] - tp[1]);
-        if d_next < d_cur - 0.01 {
-            let step_len = geom::hypot(next[0] - cur[0], next[1] - cur[1]);
-            if d_cur > 1e-4 && step_len > 1e-4 {
-                let ax = (cur[0] - tp[0]) / d_cur;
-                let az = (cur[1] - tp[1]) / d_cur;
-                next = [cur[0] + ax * step_len, cur[1] + az * step_len];
-            }
-        }
-    }
-
-    // 2. Clamp building-wall side lateral offset strictly to walkable sidewalk bounds.
+    // 1. Clamp building-wall side lateral offset strictly to walkable sidewalk bounds.
     let fw_proj = fw_hint
         .and_then(|id| {
             let fw = net.footways.get(id as usize).filter(|f| f.alive && f.pts.len() >= 2)?;
@@ -6174,8 +6237,6 @@ fn clamp_sidewalk_and_walls(
         let (wx, wz) = footway_wall_dir(fw);
         let cur_wall_off = (cur[0] - center[0]) * wx + (cur[1] - center[1]) * wz;
         let next_wall_off = (next[0] - center[0]) * wx + (next[1] - center[1]) * wz;
-        // Only clamp wall-side penetration (allow doorway approaches if already deeper than 0.85 m,
-        // otherwise never push deeper than 0.55 m into the building-side margin).
         let wall_cap = cur_wall_off.max(0.55);
         if next_wall_off > wall_cap {
             let excess = next_wall_off - wall_cap;
@@ -6184,16 +6245,54 @@ fn clamp_sidewalk_and_walls(
         }
     }
 
-    // 3. Hard building-occluder barrier: never cross a mapped 2D facade wall segment!
+    // 2. Enforce strictly non-approaching movement AFTER wall clamping so a wall clamp
+    //    can NEVER push a retreating/avoiding pedestrian back toward `retreat_from`!
+    if let Some(tp) = retreat_from {
+        let d_cur = geom::hypot(cur[0] - tp[0], cur[1] - tp[1]);
+        let d_next = geom::hypot(next[0] - tp[0], next[1] - tp[1]);
+        if d_next < d_cur - 1e-4 {
+            let step_len = geom::hypot(next[0] - cur[0], next[1] - cur[1]);
+            if d_cur > 1e-4 && step_len > 1e-4 {
+                if let Some((fw, _)) = fw_proj {
+                    // Slide tangentially along the sidewalk away from the threat!
+                    let (wx, wz) = footway_wall_dir(fw);
+                    let (tx, tz) = (-wz, wx);
+                    let ax = cur[0] - tp[0];
+                    let az = cur[1] - tp[1];
+                    let sign = if ax * tx + az * tz >= 0.0 { 1.0 } else { -1.0 };
+                    let cand = [cur[0] + tx * sign * step_len, cur[1] + tz * sign * step_len];
+                    if geom::hypot(cand[0] - tp[0], cand[1] - tp[1]) >= d_cur - 1e-4 {
+                        next = cand;
+                    } else {
+                        let ux = ax / d_cur;
+                        let uz = az / d_cur;
+                        next = [cur[0] + ux * step_len, cur[1] + uz * step_len];
+                    }
+                } else {
+                    let ax = (cur[0] - tp[0]) / d_cur;
+                    let az = (cur[1] - tp[1]) / d_cur;
+                    next = [cur[0] + ax * step_len, cur[1] + az * step_len];
+                }
+            } else {
+                next = cur;
+            }
+        }
+    }
+
+    // 3. Hard building-occluder barrier: never cross a mapped 2D facade wall segment,
+    //    and never slide closer to `retreat_from`!
     if net.has_occluders() && net.occluded_2d(cur, next) {
         if let Some((fw, _)) = fw_proj {
             let (wx, wz) = footway_wall_dir(fw);
-            // Project step onto the wall-parallel sidewalk tangent!
             let sx = next[0] - cur[0];
             let sz = next[1] - cur[1];
             let dot_w = sx * wx + sz * wz;
             let slide = [cur[0] + sx - wx * dot_w, cur[1] + sz - wz * dot_w];
-            if !net.occluded_2d(cur, slide) {
+            let approaches = retreat_from.is_some_and(|tp| {
+                geom::hypot(slide[0] - tp[0], slide[1] - tp[1]) + 1e-4
+                    < geom::hypot(cur[0] - tp[0], cur[1] - tp[1])
+            });
+            if !approaches && !net.occluded_2d(cur, slide) {
                 return slide;
             }
         }

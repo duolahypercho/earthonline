@@ -940,7 +940,8 @@ pub fn score_reactions(ctx: &ReactionContext) -> ReactionScores {
     let peer_pen = |kind: NpcReactionKind| -> f32 {
         if ctx.incident_salience >= 0.25 && ctx.closing_threat < 0.35 {
             let n = ctx.peer_same_counts[kind as usize].min(4) as f32;
-            0.34 * n
+            let mult = if kind == NpcReactionKind::CrossStreetAvoid { 0.62 } else { 0.46 };
+            mult * n
         } else {
             0.0
         }
@@ -980,12 +981,12 @@ pub fn score_reactions(ctx: &ReactionContext) -> ReactionScores {
         || ctx.incident_salience > 0.30
         || ctx.direct_provocation > 0.22
     {
-        let u = 0.38
+        let u = 0.20
             + 0.98 * ctx.player_threat_memory
             + 0.80 * neg_aff
             + 0.95 * ctx.tail_intensity
-            + 1.05 * ctx.incident_salience
-            + 1.52 * (1.0 - cour)
+            + 0.92 * ctx.incident_salience
+            + 1.38 * (1.0 - cour)
             + 0.42 * stress
             - 0.92 * vol
             - 0.68 * cur
@@ -1020,13 +1021,13 @@ pub fn score_reactions(ctx: &ReactionContext) -> ReactionScores {
 
     // 7. PauseInspectOrFilm (high-curiosity witness stops at safe standoff and films with phone)
     if ctx.incident_salience > 0.22 || (ctx.stare_intensity > 0.60 && ctx.closing_threat < 0.20) {
-        let u = -0.10
-            + 2.05 * cur
-            + 0.88 * ctx.incident_salience
+        let u = 0.32
+            + 1.95 * cur
+            + 0.96 * ctx.incident_salience
             + 0.35 * ctx.crowd_backup
             + 0.25 * (1.0 - sched)
             - 0.22 * stress
-            - 0.48 * vol
+            - 0.42 * vol
             - 0.95 * ctx.closing_threat
             - 0.85 * ctx.direct_provocation
             - 0.45 * rain_exp
@@ -1840,12 +1841,20 @@ impl BehaviorEngine {
         for inp in &sorted {
             let m = self.mind_mut(inp.citizen_id);
             m.memories.prune(time);
-            // Active heated confrontations automatically register as observable street commotions.
+            // Active heated confrontations register as observable street commotions, unless
+            // they are already bystanders reacting to an active higher-severity incident nearby
+            // (so a confronting bystander on the perimeter never creates a rival epicenter that
+            // drives inner witnesses back toward the primary incident).
             if matches!(inp.social_state, SocialState::ArgueTalk | SocialState::ConfrontThief) {
-                let already = self.commotions.iter().any(|cm| {
-                    cm.source_actor == inp.citizen_id
-                        && geom::hypot(cm.pos[0] - inp.pos[0], cm.pos[2] - inp.pos[1]) < 4.0
+                let covered_by_primary = self.commotions.iter().any(|cm| {
+                    cm.severity >= 0.80
+                        && geom::hypot(cm.pos[0] - inp.pos[0], cm.pos[2] - inp.pos[1]) < 22.0
                 });
+                let already = covered_by_primary
+                    || self.commotions.iter().any(|cm| {
+                        cm.source_actor == inp.citizen_id
+                            && geom::hypot(cm.pos[0] - inp.pos[0], cm.pos[2] - inp.pos[1]) < 4.0
+                    });
                 if !already {
                     self.record_commotion(
                         [inp.pos[0], if inp.y.is_finite() { inp.y } else { 0.0 }, inp.pos[1]],
@@ -1948,12 +1957,21 @@ impl BehaviorEngine {
             }
             let crowd_backup = (nearby_people as f32 / 5.0).clamp(0.0, 1.0);
 
-            // Closest active street commotion within 20 m.
+            // Most salient active street commotion within 20 m (severity-weighted so a primary
+            // major incident dominates minor peripheral shouting).
             let mut best_commotion: Option<(f64, StreetCommotion)> = None;
+            let mut best_commotion_score = 0.0f32;
             for &cm in &commotions_snap {
                 let d = geom::hypot(cm.pos[0] - inp.pos[0], cm.pos[2] - inp.pos[1]);
-                if d <= 20.0 && best_commotion.is_none_or(|(bd, _)| d < bd) {
-                    best_commotion = Some((d, cm));
+                if d <= 20.0 {
+                    let score = cm.severity * (1.0 - (d / 24.0)).clamp(0.15, 1.0) as f32;
+                    if score > best_commotion_score + 1e-4
+                        || ((score - best_commotion_score).abs() <= 1e-4
+                            && best_commotion.is_none_or(|(bd, _)| d < bd))
+                    {
+                        best_commotion_score = score;
+                        best_commotion = Some((d, cm));
+                    }
                 }
             }
             let incident_salience = best_commotion.map_or(0.0, |(d, cm)| {
@@ -2189,6 +2207,7 @@ impl BehaviorEngine {
                 // Hysteresis dwell + urgent stimulus preemption so reactions never flicker.
                 mind.reaction_dwell_s = (mind.reaction_dwell_s - dt_clamped).max(0.0);
                 let urgent_override = (closing_threat >= 0.45 && mind.reaction != NpcReactionKind::WarySidestep)
+                    || (incident_salience >= 0.25 && mind.reaction == NpcReactionKind::None)
                     || (friendly_recognized
                         && player_calm_walk
                         && matches!(mind.reaction, NpcReactionKind::WarySidestep | NpcReactionKind::None))
@@ -2216,14 +2235,14 @@ impl BehaviorEngine {
                         mind.reaction = next_r;
                         mind.reaction_dwell_s = match next_r {
                             NpcReactionKind::None => 0.5,
-                            NpcReactionKind::WarySidestep => 1.6,
+                            NpcReactionKind::WarySidestep => if incident_salience >= 0.25 { 3.2 } else { 1.6 },
                             NpcReactionKind::BriefNod | NpcReactionKind::WarmGreet => 2.2,
-                            NpcReactionKind::VerbalSnap => 2.6,
+                            NpcReactionKind::VerbalSnap => 3.2,
                             NpcReactionKind::PauseInspectOrFilm => 5.5,
-                            NpcReactionKind::ConfrontOrFlee => 4.0,
+                            NpcReactionKind::ConfrontOrFlee => 4.2,
                             NpcReactionKind::CrossStreetAvoid => 4.5,
                             NpcReactionKind::RainShelter => 6.0,
-                            NpcReactionKind::IgnoreRushed => 2.5,
+                            NpcReactionKind::IgnoreRushed => 3.0,
                         };
                     }
                 }
@@ -2445,12 +2464,21 @@ impl BehaviorEngine {
                     }
                     NpcReactionKind::IgnoreRushed => {
                         dir.speed_scale = 1.08 + 0.10 * f64::from(mind.drives.schedule_pressure);
+                        // Even a rushed commuter skirts outside an active carjacking/commotion instead of
+                        // walking straight through the middle of the threat.
+                        if incident_salience >= 0.25 {
+                            if let Some(tp) = active_threat_pos {
+                                if geom::hypot(tp[0] - inp.pos[0], tp[1] - inp.pos[1]) < 6.5 {
+                                    dir.retreat_from = Some(tp);
+                                }
+                            }
+                        }
                     }
                     NpcReactionKind::WarySidestep => {
                         dir.speed_scale = 1.08 + 0.14 * f64::from(closing_threat);
                         dir.lateral_shift_m = f64::from(mind.sidestep_bias) * 1.25;
-                        // During an active street commotion, keep wary bystanders from walking inward into it.
-                        if incident_salience >= 0.25 {
+                        // During any active street commotion, keep wary bystanders from ever stepping inward into it.
+                        if incident_salience >= 0.15 {
                             dir.retreat_from = active_threat_pos;
                         }
                         dir.expression_delta.surprise = 0.45 * closing_threat;
@@ -2459,7 +2487,7 @@ impl BehaviorEngine {
                     NpcReactionKind::CrossStreetAvoid => {
                         // Calm negative-memory return uses a realistic visible wide-berth curve;
                         // active incidents / tailing retreat strictly away from threat!
-                        let urgent_incident = incident_salience >= 0.30 || tail_intensity >= 0.45;
+                        let urgent_incident = incident_salience >= 0.15 || tail_intensity >= 0.45;
                         dir.speed_scale = if urgent_incident { 1.24 } else { 1.12 };
                         dir.lateral_shift_m = f64::from(mind.sidestep_bias) * 1.35;
                         if urgent_incident {
@@ -2508,7 +2536,7 @@ impl BehaviorEngine {
                             if let Some(tp) = active_threat_pos {
                                 let td = geom::hypot(tp[0] - inp.pos[0], tp[1] - inp.pos[1]);
                                 dir.desired_yaw = (tp[0] - inp.pos[0]).atan2(tp[1] - inp.pos[1]);
-                                if td <= 4.2 {
+                                if td <= 16.0 {
                                     dir.hold_position = true;
                                 }
                             }
