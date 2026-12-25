@@ -19,9 +19,20 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+#[cfg(target_vendor = "apple")]
 use wgpu_hal::metal::frame_order::{counts, joined, set, Move};
 
 use crate::split_finish::FinishPool;
+
+/// A move as the Metal backend takes it. No other backend reorders a submission: `choose`
+/// returns no table there, so nothing is cut.
+#[cfg(not(target_vendor = "apple"))]
+#[allow(dead_code)]
+struct Move {
+    what: &'static str,
+    before: &'static str,
+    cross: &'static [&'static str],
+}
 
 /// The pair eo-app accepts. The last one given wins.
 pub const SWITCHES: [&str; 2] = ["--frame-order", "--no-frame-order"];
@@ -218,8 +229,12 @@ fn cuts(table: &[Move], label: &str) -> (bool, bool) {
 
 /// Makes the toggle's value the one in force and returns its table's length.
 fn choose() -> &'static [Move] {
+    if cfg!(not(target_vendor = "apple")) {
+        return table(0);
+    }
     let mode = crate::lab::toggle_u32("frame_order", if SWITCHED.load(Ordering::Relaxed) { LAUNCHED } else { 0 });
     let moves = table(mode);
+    #[cfg(target_vendor = "apple")]
     set(moves);
     moves
 }
@@ -271,12 +286,12 @@ pub(crate) fn before(enc: &mut wgpu::CommandEncoder, label: &str) {
 }
 
 /// A place a pass may go to: cuts, and leaves an empty pass with the place's name.
-pub(crate) fn mark(enc: &mut wgpu::CommandEncoder, place: &str) {
+pub(crate) fn mark(enc: &mut wgpu::CommandEncoder, place: &'static str) {
     ARMED.with(|a| {
         if let Some(armed) = a.borrow_mut().as_mut() {
             if cuts(armed.moves, place).0 {
                 cut_now(armed, enc);
-                enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(place), timestamp_writes: None });
+                enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(place), timestamp_writes: crate::pass_stamps::stamp(place).compute() });
             }
         }
     });
@@ -301,6 +316,13 @@ pub(crate) fn take(enc: wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
 }
 
 /// What the moves have done, for the status file.
+#[cfg(not(target_vendor = "apple"))]
+pub fn status() -> serde_json::Value {
+    serde_json::json!({ "switch": SWITCHED.load(Ordering::Relaxed), "kept_joined": 0, "moves": [] })
+}
+
+/// What the moves have done, for the status file.
+#[cfg(target_vendor = "apple")]
 pub fn status() -> serde_json::Value {
     let moves: Vec<_> = counts()
         .into_iter()

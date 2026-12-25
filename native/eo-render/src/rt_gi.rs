@@ -1203,7 +1203,7 @@ impl RtGi {
                 None => waves.and_then(|(w, targets)| w.observe(enc, targets)),
             };
             if let Some((filter, (_, group))) = pipeline.filter.as_ref().zip(lp.filtered.as_ref()) {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Lumen probe filter"), timestamp_writes: None });
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Lumen probe filter"), timestamp_writes: crate::pass_stamps::stamp("Lumen probe filter").compute() });
                 pass.set_bind_group(0, scene.bind_group(), &[]);
                 pass.set_bind_group(1, frame, &[]);
                 filter.encode(&mut pass, group, (size_full.0.div_ceil(16), size_full.1.div_ceil(16)));

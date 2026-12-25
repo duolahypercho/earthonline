@@ -166,7 +166,7 @@ impl PeopleCull {
         enc.clear_buffer(&self.cmds, 0, None);
         enc.clear_buffer(&self.counts, 0, None);
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("people page cull"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("people page cull"), timestamp_writes: crate::pass_stamps::stamp("people page cull").compute() });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.group, &[]);
             pass.dispatch_workgroups((self.meshes * PAGES as u32).div_ceil(64), 1, 1);

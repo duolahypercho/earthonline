@@ -551,6 +551,7 @@ impl Raster {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(crate::small_tiles::label("Nanite hardware visibility")),
                 depth_stencil_attachment: Some(depth(wgpu::StoreOp::Discard)),
+                timestamp_writes: crate::pass_stamps::stamp("Nanite hardware visibility").render(),
                 ..Default::default()
             });
             pass.set_pipeline(pipeline);
@@ -579,6 +580,7 @@ impl Raster {
                 },
             })],
             depth_stencil_attachment: Some(depth(wgpu::StoreOp::Store)),
+            timestamp_writes: crate::pass_stamps::stamp("Nanite scene ID and depth export").render(),
             ..Default::default()
         });
         pass.set_pipeline(&gpu.resolve);

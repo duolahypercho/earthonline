@@ -69,7 +69,9 @@ mod tests {
         assert_eq!(label("water"), "water [small-tiles]");
         assert_eq!(label("city-rest"), "city-rest");
         ASKED.set(Some(u32::MAX));
-        assert!(PASSES.iter().all(|(plain, marked)| label(plain) == *marked && marked.contains(wgpu_hal::metal::SMALL_TILES_LABEL_MARK)));
+        assert!(PASSES.iter().all(|(plain, marked)| label(plain) == *marked));
+        #[cfg(target_vendor = "apple")]
+        assert!(PASSES.iter().all(|(_, marked)| marked.contains(wgpu_hal::metal::SMALL_TILES_LABEL_MARK)));
         assert_eq!(label("post"), "post");
         ASKED.set(Some(0));
         assert!(PASSES.iter().all(|(plain, _)| label(plain) == *plain));

@@ -1,0 +1,5 @@
+ez-vegetation-atlas-v1.png: leaf sprigs, grass, flowers and bark in one picture.
+
+Leaf, grass and flower textures: ez-tree by Daniel Greenheck (https://github.com/dgreenheck/ez-tree), MIT licence. Bark: ambientCG Bark001 (https://ambientcg.com/a/Bark001), CC0 1.0. ez-vegetation-v1.LICENSE.txt holds the full licence and ez-vegetation-v1.provenance.json the record of the build.
+
+Output SHA-256 f3b162773028126967c3e97c341c28e4b6073f48d7825ff826e7cdca04d93030 (ez-vegetation-atlas-v1.png)

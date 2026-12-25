@@ -719,6 +719,7 @@ impl Stacks {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                     stencil_ops: None,
                 }),
+                timestamp_writes: crate::pass_stamps::stamp("scalp stacks record").render(),
                 ..Default::default()
             });
             for (group, bg) in lens.iter().chain([&record]).enumerate() {
@@ -733,6 +734,7 @@ impl Stacks {
                 label: Some("scalp stacks record"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: None, stencil_ops: None }),
+                timestamp_writes: crate::pass_stamps::stamp("scalp stacks record").render(),
                 ..Default::default()
             });
             pass.set_pipeline(&self.record);
@@ -743,7 +745,7 @@ impl Stacks {
         }
         crate::frame_order::before(enc, crate::frame_order::SCALP_ORDER);
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scalp stacks order"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scalp stacks order"), timestamp_writes: crate::pass_stamps::stamp("scalp stacks order").compute() });
             pass.set_bind_group(0, &target.order, &[]);
             let blocks = (size.0 * size.1).div_ceil(256);
             let tops = blocks.div_ceil(256);
@@ -811,7 +813,7 @@ impl Stacks {
             pass.draw_indirect(&self.args, at(TEXELS));
         }
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scalp stacks blend"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scalp stacks blend"), timestamp_writes: crate::pass_stamps::stamp("scalp stacks blend").compute() });
             pass.set_bind_group(0, &target.order, &[]);
             for (pipe, bg) in [(&self.blend, &blend), (&self.store, &store)] {
                 pass.set_pipeline(pipe);

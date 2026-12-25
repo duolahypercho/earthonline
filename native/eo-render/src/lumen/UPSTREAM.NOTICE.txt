@@ -1,0 +1,3 @@
+UPSTREAM.json: which files here are adapted from Unreal Engine sources, from which lines, and the digests of both.
+
+Licence of the records: Apache-2.0 (original work of Earth Online contributors). The code they describe is not under that licence: it is adapted from Unreal Engine and stays under the Unreal Engine End User License Agreement (LICENSE.txt beside this file).

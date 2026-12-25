@@ -71,7 +71,7 @@ impl WaterGpu {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth, depth_ops: None, stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: crate::pass_stamps::stamp("shot-water-receiver").render(),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

@@ -265,8 +265,12 @@ fn an_edit_is_heard_and_clearing_it_restores_the_sound() {
         assert!(!same(&own, &edited), "{name} is not heard");
         assert!(same(&own, &scene(set(serde_json::json!({})))), "{name} stays after it is cleared");
     }
-    let all: Vec<String> = store.settings().filter_map(|(n, ..)| n.strip_prefix("crash/sound.").map(str::to_owned)).collect();
-    assert_eq!(all, edits.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), "every setting of the record is tried");
+    // (a JSON map keeps its keys sorted, or as written once eo-kit's `preserve_order` is in the build)
+    let mut all: Vec<String> = store.settings().filter_map(|(n, ..)| n.strip_prefix("crash/sound.").map(str::to_owned)).collect();
+    let mut tried: Vec<String> = edits.as_object().unwrap().keys().cloned().collect();
+    all.sort();
+    tried.sort();
+    assert_eq!(all, tried, "every setting of the record is tried");
 }
 
 /// A scrape already sounding takes an edit to its level, and the numbers are read once an edit.

@@ -328,6 +328,7 @@ fn spread_record_times() {
 }
 
 /// A vertex function's location 15 is the layer of its triangle (wgpu-hal `layer_output.rs`).
+#[cfg(target_vendor = "apple")]
 #[test]
 fn layer_output_draws_each_quad_into_its_own_layer() {
     assert_eq!(LAYER_MARK, wgpu_hal::metal::LAYER_OUTPUT_LABEL_MARK);

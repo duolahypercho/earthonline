@@ -822,6 +822,13 @@ pub(crate) fn planet_options_for_test(raw: &[String]) -> Result<crate::planet::O
     parse_full(raw).map(|(_, opts, _)| opts.planet)
 }
 
+/// (tests) Whether this `--play` line starts the player at another place than the usual one.
+#[cfg(test)]
+pub(crate) fn starts_elsewhere_for_test(raw: &[String]) -> bool {
+    let o = parse_full(raw).unwrap_or_else(|e| panic!("{raw:?}: {e:#}")).1;
+    o.subway_spawn || o.beaver_spawn || o.gate_drive || o.dive.is_some() || o.spawn.is_some()
+}
+
 /// (tests) Whether `--play`'s parser takes this line.
 #[cfg(test)]
 pub(crate) fn parse_full_for_test(raw: &[String]) -> Result<()> {
@@ -4685,6 +4692,7 @@ mod window {
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
         let args = &resolved;
         let mut world = load_world(args)?;
+        #[cfg(unix)]
         if live.is_some() {
             crate::scoped_settings::set_city(&world.city);
         }

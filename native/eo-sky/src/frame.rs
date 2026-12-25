@@ -643,15 +643,31 @@ mod overcast_sky_light_tests {
         assert_eq!(before.key, f.key);
     }
 
+    /// The rig's colours go by the hour, as the sky was on the game's 22 September; the drawn sky
+    /// goes by the sun. So on that date the lobe is never the bluer one, and on a July evening its
+    /// dusk blue comes with the sun still 10 deg up.
     #[test]
-    fn the_rig_sky_lobe_is_bluer_than_the_drawn_sky_only_late_in_the_day() {
+    fn the_rig_sky_lobe_is_bluer_than_the_drawn_sky_only_late_on_a_longer_day() {
+        const NAME: &str = "frame::overcast_sky_light_tests::the_rig_sky_lobe_is_bluer_than_the_drawn_sky_only_late_on_a_longer_day";
+        const JULY: &str = "EO_TEST_RIG_SKY_LOBE_JULY";
         let blue = |v: [f64; 3]| v[2] / v[1];
         let ratio = |hour| {
             let (f, _) = frame(hour, crate::Kind::Overcast);
             blue(f.hemi_sky) / blue(eo_look::drawn_sky_colour(&f.model))
         };
-        assert!(ratio(14.0) < 1.0, "{}", ratio(14.0));
-        assert!(ratio(19.5) > 1.2, "{}", ratio(19.5));
+        // the date is the whole process's, so July has one of its own
+        if std::env::var_os(JULY).is_some() {
+            eo_look::sun::set_day_of_year(198.0);
+            assert!(ratio(14.0) < 1.0, "{}", ratio(14.0));
+            assert!(ratio(19.5) > 1.2, "{}", ratio(19.5));
+            return;
+        }
+        for hour in [7.5, 10.0, 14.0, 17.0, 18.5, 19.0] {
+            assert!(ratio(hour) < 1.0, "{hour}: {}", ratio(hour));
+        }
+        let july = std::process::Command::new(std::env::current_exe().unwrap()).env(JULY, "1").args(["--exact", NAME]).output().unwrap();
+        let out = String::from_utf8_lossy(&july.stdout);
+        assert!(july.status.success() && out.contains("1 passed"), "in July: {out}{}", String::from_utf8_lossy(&july.stderr));
     }
 
     #[test]

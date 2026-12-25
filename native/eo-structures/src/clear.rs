@@ -11,7 +11,8 @@
 //! vertex), so the envelope follows the meshes as drawn.
 //!
 //! * The deck: its whole section, roadway and both barriers (`half +
-//!   concrete-barrier-type-60m-base-width` either side), from the soffit
+//!   concrete-barrier-type-60m-base-width` either side of the drawn
+//!   roadway's middle, `Sweep::u_offset`), from the soffit
 //!   (the deck top less the superstructure depth, taken under the whole
 //!   width: the overhang and the battered webs are inside that box) up to
 //!   the barrier tops (`concrete-barrier-type-60m-height` over the deck top,
@@ -28,6 +29,9 @@
 //!   a capital block's, whichever is deeper) up to the barrier tops.
 //! * A column: its own disc, from its footing (`mesh::EMBED_M` under the
 //!   ground) to the soffit.
+//!
+//! * The Sutter-Stockton garage ramp's own concrete past its swept section
+//!   (`stockton_tunnel::ramp_boxes`), each box over its plan ring.
 //!
 //! Heights are taken over the disc's stretch of stations. Every solid is
 //! padded by `ENVELOPE_PAD_M` across and `ENVELOPE_PAD_Y_M` up and down
@@ -136,7 +140,7 @@ pub(crate) struct ClearIndex {
     /// 32 m cell of a column's centre -> index into `columns`.
     col_cells: HashMap<(i32, i32), Vec<u32>>,
     columns: Vec<Col>,
-    /// 32 m cell -> index into `wall_quads` (sidehill deck retaining walls).
+    /// 32 m cell -> index into `wall_quads` (sidehill deck retaining walls, the garage ramp's boxes).
     wall_cells: HashMap<(i32, i32), Vec<u32>>,
     wall_quads: Vec<WallQuad>,
     /// Drawn approach triangles outside the landmark deck, by centroid cell.
@@ -155,7 +159,8 @@ fn drawn(sw: &Option<Sweep>) -> Option<&Sweep> {
 
 /// The deck top's lowest and highest points across a station's roadway.
 fn top_range(sw: &Sweep, st: &Station) -> (f64, f64) {
-    let ys = [sw.top(st, -st.half), sw.top(st, 0.0), sw.top(st, st.half), st.y];
+    let off = sw.u_offset;
+    let ys = [sw.top(st, off - st.half), sw.top(st, off), sw.top(st, off + st.half), st.y];
     (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max))
 }
 
@@ -282,7 +287,6 @@ impl ClearIndex {
             crate::walls::Kind::Cut | crate::walls::Kind::Leg => crate::walls::COPING_H_M,
             crate::walls::Kind::Fill | crate::walls::Kind::Skirt => 0.0,
         };
-        let pad = ENVELOPE_PAD_M;
         let pad_y = ENVELOPE_PAD_Y_M;
         for pair in wall.secs.windows(2) {
             let (a, b) = (pair[0], pair[1]);
@@ -293,20 +297,26 @@ impl ClearIndex {
             let quad = [at(&a, d0), at(&a, da), at(&b, db), at(&b, d0)];
             let lo = a.foot.min(b.foot) - pad_y;
             let hi = a.top.max(b.top) + cope_h + pad_y;
-            let idx = self.wall_quads.len() as u32;
-            self.wall_quads.push(WallQuad { chain, quad, lo, hi });
-            let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
-            let (mut z0, mut z1) = (f64::INFINITY, f64::NEG_INFINITY);
-            for p in quad {
-                x0 = x0.min(p[0]);
-                x1 = x1.max(p[0]);
-                z0 = z0.min(p[1]);
-                z1 = z1.max(p[1]);
-            }
-            for gz in cell_of(z0 - pad)..=cell_of(z1 + pad) {
-                for gx in cell_of(x0 - pad)..=cell_of(x1 + pad) {
-                    self.wall_cells.entry((gx, gz)).or_default().push(idx);
-                }
+            self.add_quad(chain, quad, lo, hi);
+        }
+    }
+
+    /// Index an upright solid over the plan ring `quad`, from `lo` to `hi` (heights already padded).
+    fn add_quad(&mut self, chain: u32, quad: [[f64; 2]; 4], lo: f64, hi: f64) {
+        let pad = ENVELOPE_PAD_M;
+        let idx = self.wall_quads.len() as u32;
+        self.wall_quads.push(WallQuad { chain, quad, lo, hi });
+        let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut z0, mut z1) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in quad {
+            x0 = x0.min(p[0]);
+            x1 = x1.max(p[0]);
+            z0 = z0.min(p[1]);
+            z1 = z1.max(p[1]);
+        }
+        for gz in cell_of(z0 - pad)..=cell_of(z1 + pad) {
+            for gx in cell_of(x0 - pad)..=cell_of(x1 + pad) {
+                self.wall_cells.entry((gx, gz)).or_default().push(idx);
             }
         }
     }
@@ -325,8 +335,15 @@ impl ClearIndex {
             if c.kind != ChainKind::Deck || c.landmark.is_some() {
                 continue;
             }
+            // (the garage ramp's end slab, parapet, end wall and brackets stand past its swept section.)
+            if crate::stockton_tunnel::is_garage_ramp(c) && sw.levels[0].len() >= 2 {
+                for q in crate::stockton_tunnel::ramp_boxes(sw, &sw.levels[0]) {
+                    let (ring, lo, hi) = q.solid();
+                    ix.add_quad(c.id, ring, lo - ENVELOPE_PAD_Y_M, hi + ENVELOPE_PAD_Y_M);
+                }
+            }
             // how far across any of its solids reaches (section metres), and in the plan.
-            let mut reach = sw.st.iter().map(|s| s.half).fold(c.max_half(), f64::max) + barrier_base;
+            let mut reach = sw.st.iter().map(|s| s.half).fold(c.max_half(), f64::max) + barrier_base + sw.u_offset.abs();
             for b in &c.supports {
                 let st = sw.lerp(b.s);
                 let mut soffit = top_range(sw, &st).0 - drawn_depth(&st);
@@ -475,7 +492,7 @@ impl StructureWorld {
                 let st = sw.lerp(s);
                 let edge = st.half + ix.barrier_base;
                 let hi = a.top + ix.barrier_h + pad_y;
-                if u.abs() <= edge + r + pad {
+                if (u - sw.u_offset).abs() <= edge + r + pad {
                     let paved_end = (c.ends[0].kind == EndKind::Paved && s <= END_WALL_M + span) || (c.ends[1].kind == EndKind::Paved && s >= c.length() - END_WALL_M - span);
                     // (the abutment wall where the superstructure leaves its fill closes the section to the ground.)
                     let fill = a.fill || sw.lerp(s - END_WALL_M - span).fill || sw.lerp(s + END_WALL_M + span).fill;
@@ -495,7 +512,7 @@ impl StructureWorld {
                     }
                     let sb = sw.lerp(bent.s);
                     let eb = sb.half + ix.barrier_base;
-                    let (mut lo_u, mut hi_u) = (-eb, eb);
+                    let (mut lo_u, mut hi_u) = (sw.u_offset - eb, sw.u_offset + eb);
                     let mut deepest = bent.cap_depth;
                     for col in &bent.columns {
                         lo_u = lo_u.min(col.u - col.radius - CAP_PAST_COLUMN_M);
@@ -510,7 +527,7 @@ impl StructureWorld {
                         && let Some(tsw) = self.tiles.sweeps.get(tw.chain as usize).and_then(drawn)
                         && let Some(tb) = tc.supports.get(tw.bent as usize)
                     {
-                        let other = tsw.lerp(tb.s).half + ix.barrier_base;
+                        let other = tsw.lerp(tb.s).half + ix.barrier_base + tsw.u_offset.abs();
                         lo_u = lo_u.min(tw.u - other);
                         hi_u = hi_u.max(tw.u + other);
                         let o = about(tsw, tb.s, bent.cap_width / 2.0 + pad);
@@ -590,8 +607,8 @@ impl StructureWorld {
             if !st.barrier[k] {
                 continue;
             }
-            let p = st.at(sgn * (st.half + mount), 0.0);
-            let deck_y = sw.top(&st, sgn * st.half);
+            let p = st.at(sw.u_offset + sgn * (st.half + mount), 0.0);
+            let deck_y = sw.top(&st, sw.u_offset + sgn * st.half);
             out.push(BarrierPoint { chain, s, side: sgn as i8, x: p[0], z: p[2], deck_y, top_y: deck_y + ix.barrier_h, inward: [-sgn * st.nx, -sgn * st.nz] });
         }
         out

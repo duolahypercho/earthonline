@@ -215,6 +215,11 @@ fn on_the_city_nothing_placed_meets_a_structure() {
     let none = props_world(None);
     let with = props_world(Some(r.structures.clone()));
     let d = with.clear_dims();
+    // Allowed by the owner (2026-12-25): the two Muni 22 stop flags stand on the Fillmore
+    // bridge's own sidewalk, 0.65 m from the kerb. They are still checked against every other
+    // structure, and nothing else is let off.
+    let bridge = s.chains().iter().find(|c| c.ways().contains(&"254466689")).expect("the Fillmore bridge").id;
+    let mut flags_on_bridge = 0usize;
     let mut keys: Vec<(i32, i32)> = s.tile_keys();
     keys.sort_unstable();
     let (mut before, mut after): (BTreeMap<String, usize>, BTreeMap<String, usize>) = (BTreeMap::new(), BTreeMap::new());
@@ -258,7 +263,12 @@ fn on_the_city_nothing_placed_meets_a_structure() {
             } else {
                 *after.entry(format!("{:?}", p.model)).or_default() += 1;
             }
-            if meets(s, d, p, lamp) {
+            let mut except = lamp;
+            if p.model == Model::BusStopFlag && meets(s, d, p, None) && !meets(s, d, p, Some(bridge)) {
+                flags_on_bridge += 1;
+                except = Some(bridge);
+            }
+            if meets(s, d, p, except) {
                 meeting.push((p.model, p.pos));
             }
         }
@@ -306,6 +316,7 @@ fn on_the_city_nothing_placed_meets_a_structure() {
     println!("clearance: {stats:?}");
     println!("parked cars {parked_before} -> {parked_after}; district luminaires {lights_before} -> {} (+ {deck_lamps} deck luminaires in these tiles, {total_lamps} in the city)", lights_after - deck_lamps);
     assert!(meeting.is_empty(), "{} placed items meet a structure: {:?}", meeting.len(), &meeting[..meeting.len().min(10)]);
+    assert_eq!(flags_on_bridge, 2, "Muni 22 stop flags on the Fillmore bridge's sidewalk");
     assert!(total_lamps > 100, "deck luminaires: {total_lamps}");
     assert!(stats.dropped_total() + stats.trees_capped + stats.pedestals > 0, "nothing under any deck was touched");
     assert!(parked_after <= parked_before);

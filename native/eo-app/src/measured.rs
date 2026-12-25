@@ -266,7 +266,6 @@ const ENGINE: &[Row] = &[
     ("indoor-finish", &[]),
     ("trim-on-masonry", &[]),
     ("seamless-detail", &[]),
-    ("embarcadero", &[]),
     ("reflect-read-only", &[]),
     ("frontage-walk-tone", &[]),
     ("room-plaster", &[]),
@@ -368,6 +367,25 @@ mod tests {
             assert_eq!(rows().filter(|r| r.0 == *name).count(), 1, "{name} twice");
         }
         crate::play::parse_full_for_test(&completed(&line("--play --quality high")).unwrap()).unwrap();
+    }
+
+    /// The words go to every start of play: its captures and benchmarks read them with `main.rs`'s
+    /// parser, and none of them may choose where the player starts.
+    #[test]
+    fn measured_defaults_start_captures_and_leave_the_start_place_alone() {
+        for (name, _) in rows() {
+            for word in [format!("--{name}"), format!("--no-{name}")] {
+                crate::parse_args_from(&[line("--play-look"), vec![word.clone()]].concat()).unwrap_or_else(|e| panic!("{word} with --play-look: {e:#}"));
+            }
+        }
+        for start in ["--play-look", "--play-look --quality high"] {
+            crate::parse_args_from(&completed(&line(start)).unwrap()).unwrap_or_else(|e| panic!("{start}: {e:#}"));
+        }
+        // (`--drive-boat` refuses any other start place)
+        for start in ["--play", "--play --drive-boat"] {
+            assert!(!crate::play::starts_elsewhere_for_test(&completed(&line(start)).unwrap()), "{start}");
+        }
+        assert!(crate::play::starts_elsewhere_for_test(&line("--play --embarcadero")));
     }
 
     #[test]

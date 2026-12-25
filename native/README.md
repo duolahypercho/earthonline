@@ -4615,7 +4615,9 @@ With `EO_METAL_FRAME_TIMES=1`, add `EO_LAB_FRAME_DETAIL=1` and
 adds wall and render-thread CPU intervals from one redraw start to the
 next. The `gpu_frame_detail` record uses existing timestamp pairs. Join by
 `frame` because readback can trail the encoded frame. Missing endpoints
-remain null. Pass intervals may overlap and the signed gaps between them
+remain null. Its `passes` lists the passes without a slot of their own
+(`eo-render/src/pass_stamps.rs`) in the order they began. They are timed for
+this record only. `passes_left_out` counts those past the 64 pairs of a frame. Pass intervals may overlap and the signed gaps between them
 may include other work. The extra logging costs CPU time. Leave it off for
 ordinary timing comparisons.
 
