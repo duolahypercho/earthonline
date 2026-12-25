@@ -1004,8 +1004,16 @@ impl FacialInput {
             in_conversation,
             is_listening,
             head_turn_rate_rad_s: 0.0,
-            fear_terror: 0.0,
-            shove_pain: 0.0,
+            fear_terror: if live_on && rich.behavior.fear_terror.is_finite() {
+                rich.behavior.fear_terror.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            shove_pain: if live_on && rich.behavior.shove_pain.is_finite() {
+                rich.behavior.shove_pain.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
         }
     }
 }
@@ -1985,17 +1993,22 @@ impl FacialController {
 
         // Oral-cavity ambient occlusion drive `[0, 1]` derived from jaw opening + open visemes,
         // attenuated cleanly when bilabial closure (`VI_PP` / `AK_MOUTH_CLOSE`) seals the lips.
-        let open_vis = (self.smoothed[VI_AA] * 0.90
-            + self.smoothed[VI_O] * 0.72
-            + self.smoothed[VI_E] * 0.48
-            + self.smoothed[VI_U] * 0.42
-            + self.smoothed[VI_I] * 0.30)
-            .clamp(0.0, 1.0);
-        let lip_part = (self.smoothed[AK_JAW_OPEN] * 0.95)
-            .max(open_vis * 0.82)
-            .max(0.5 * (self.smoothed[AK_MOUTH_LOWER_DOWN_L] + self.smoothed[AK_MOUTH_LOWER_DOWN_R]) * 0.55);
-        let close_suppress = (1.0 - self.smoothed[AK_MOUTH_CLOSE] * 0.90 - self.smoothed[VI_PP] * 0.65).clamp(0.0, 1.0);
-        let mouth_open_ao = (lip_part * close_suppress).clamp(0.0, 1.0);
+        // Stays strictly `0.0` when `--npc-live-motion` is off and no opt-in viseme/fear/pain drive is active.
+        let mouth_open_ao = if living_face || fear_terror > 0.01 || shove_pain > 0.01 {
+            let open_vis = (self.smoothed[VI_AA] * 0.90
+                + self.smoothed[VI_O] * 0.72
+                + self.smoothed[VI_E] * 0.48
+                + self.smoothed[VI_U] * 0.42
+                + self.smoothed[VI_I] * 0.30)
+                .clamp(0.0, 1.0);
+            let lip_part = (self.smoothed[AK_JAW_OPEN] * 0.95)
+                .max(open_vis * 0.82)
+                .max(0.5 * (self.smoothed[AK_MOUTH_LOWER_DOWN_L] + self.smoothed[AK_MOUTH_LOWER_DOWN_R]) * 0.55);
+            let close_suppress = (1.0 - self.smoothed[AK_MOUTH_CLOSE] * 0.90 - self.smoothed[VI_PP] * 0.65).clamp(0.0, 1.0);
+            (lip_part * close_suppress).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
         FacialOutput {
             weights: self.smoothed,

@@ -1049,11 +1049,11 @@ mod npc_live_motion_suite {
     };
     use eo_agents::pose_pool::{
         J_HEAD, J_L_FARM, J_L_HAND, J_L_UARM, J_PELVIS, J_R_HAND, J_R_THIGH, J_SPINE2,
-        LIVE_POSE_JOINTS, LiveHeroRequest, LivePosePool,
+        LIVE_POSE_JOINTS, LiveHeroRequest, LivePosePool, action_choreography_from_behavior,
     };
-    use eo_agents::{CLASS_PERSON, GpuAgent, GpuMesh, GpuModel, HERO_MORPH_WEIGHTS, LODS};
+    use eo_agents::{CLASS_PERSON, CLIP_IDLE, CLIP_PHONE, GpuAgent, GpuMesh, GpuModel, HERO_MORPH_WEIGHTS, LODS};
     use eo_sim::output::{
-        AgentBuffer, AgentInstance, HeldPropKind, KIND_WALKER_BASE, NpcBehaviorCue,
+        AgentBuffer, AgentInstance, HeldPropKind, KIND_WALKER_BASE, NpcActionCue, NpcBehaviorCue,
         NpcReactionKind, NpcRichState, SocialState,
     };
     use eo_sim::world::Frame;
@@ -1565,6 +1565,7 @@ mod npc_live_motion_suite {
                 conversation_partner_pos: [1.5, 1.62, 2.0],
                 rain_wetness: 0.85,
                 sweat_exertion: 0.75,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -2935,5 +2936,571 @@ mod npc_live_motion_suite {
         assert!(ev.facial.weights[AK_BROW_INNER_UP] > 0.70, "fear raised inner brow: {}", ev.facial.weights[AK_BROW_INNER_UP]);
         assert!(ev.facial.weights[AK_MOUTH_STRETCH_L] > 0.55, "fear mouth stretch: {}", ev.facial.weights[AK_MOUTH_STRETCH_L]);
         assert!(ev.facial.mouth_open_ao > 0.14, "fear parted mouth AO: {}", ev.facial.mouth_open_ao);
+    }
+
+    fn make_synthetic_live_lib() -> Arc<Library> {
+        let bind = canonical_bip_bind();
+        let mut lib = Library::default();
+        lib.vertices.resize(8, eo_agents::AgentVertex::default());
+        lib.indices = vec![0, 1, 2, 2, 3, 0];
+        lib.meshes.push(GpuMesh {
+            first_index: 0,
+            index_count: 6,
+            base_vertex: 0,
+            pad: [0, LIVE_POSE_JOINTS as u32, 0],
+            ..Default::default()
+        });
+        lib.models.push(GpuModel {
+            meshes: [0; LODS],
+            class: CLASS_PERSON,
+            joints: LIVE_POSE_JOINTS as u32,
+            radius: 1.0,
+            ..Default::default()
+        });
+        lib.meta.people_models.push(0);
+        lib.meta.motion.person_group.push(0);
+        lib.meta.motion.group_bind.push(bind.to_vec());
+        lib.meta.clip_frames = [1, 1, 1, 1];
+        lib.meta.clip_seconds = [1.0; 4];
+        for _ in 0..LIVE_POSE_JOINTS {
+            lib.bones.push([1.0, 0.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 1.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 0.0, 1.0, 0.0]);
+        }
+        Arc::new(lib)
+    }
+
+    /// 22. Wave 2 `eo-agents` Integration: end-to-end `NpcActionCue` -> `LivePosePool` ->
+    ///     `ActionChoreography`, `FacialInput::from_rich` (`fear_terror`/`shove_pain`/`mouth_open_ao`),
+    ///     explicit `set_action_choreography` precedence, and bit-exact OFF-parity.
+    #[test]
+    fn npc_live_motion_action_cue_pool_facial_and_off_parity() {
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(false);
+        let lib = make_synthetic_live_lib();
+        let dt = 1.0f32 / 60.0;
+
+        // 1. Direct mapping unit checks: rotated world->local `action_dir_xz` & all cue variants.
+        let rot_east = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2); // facing +X
+        let shove_beh = NpcBehaviorCue {
+            action_cue: NpcActionCue::ShoveRecoil,
+            action_phase: 0.30,
+            action_dir_xz: [-1.0, 0.0], // pushed West = directly backward (-Z local)
+            shove_pain: 0.88,
+            ..Default::default()
+        };
+        match action_choreography_from_behavior(&shove_beh, rot_east, 2.0) {
+            ActionChoreography::ShoveRecoil { intensity, dir_local_xz, phase } => {
+                assert!((intensity - 0.88).abs() < 1e-4);
+                assert!((phase - 0.30).abs() < 1e-4);
+                assert!(
+                    dir_local_xz[0].abs() < 1e-3 && (dir_local_xz[1] - (-1.0)).abs() < 1e-3,
+                    "world -X push on +X-facing NPC maps to local -Z: {dir_local_xz:?}"
+                );
+            }
+            other => panic!("expected ShoveRecoil, got {other:?}"),
+        }
+        assert!(matches!(
+            action_choreography_from_behavior(
+                &NpcBehaviorCue { action_cue: NpcActionCue::SmokePuff, smoke_phase: 0.46, ..Default::default() },
+                Quat::IDENTITY,
+                2.0,
+            ),
+            ActionChoreography::SmokePuffIdle { phase } if (phase - 0.46).abs() < 1e-4
+        ));
+        assert!(matches!(
+            action_choreography_from_behavior(
+                &NpcBehaviorCue { action_cue: NpcActionCue::BrandishThreat, ..Default::default() },
+                Quat::IDENTITY,
+                2.0,
+            ),
+            ActionChoreography::BrawlGuard { .. }
+        ));
+        assert!(matches!(
+            action_choreography_from_behavior(
+                &NpcBehaviorCue { action_cue: NpcActionCue::PanicCower, action_phase: 0.5, ..Default::default() },
+                Quat::IDENTITY,
+                2.0,
+            ),
+            ActionChoreography::CrouchTakeCover { .. }
+        ));
+        for prop_cue in [NpcActionCue::None, NpcActionCue::CoffeeSip, NpcActionCue::CartPush, NpcActionCue::FilmPhone] {
+            assert_eq!(
+                action_choreography_from_behavior(
+                    &NpcBehaviorCue { action_cue: prop_cue, ..Default::default() },
+                    Quat::IDENTITY,
+                    2.0,
+                ),
+                ActionChoreography::None
+            );
+        }
+
+        // 2. Bit-exact OFF-parity on `FacialInput::from_rich` + `FacialController` + `LivePosePool`
+        //    even with every new Wave 2 `NpcBehaviorCue` field populated!
+        let agent = GpuAgent { pos: [0.0, 0.0, 0.0], model: 0, rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, ..Default::default() };
+        let rich_plain = NpcRichState {
+            citizen_id: 9101,
+            expression: eo_sim::output::ExpressionIntent { speaking: 0.80, ..Default::default() },
+            ..Default::default()
+        };
+        let rich_story_cued = NpcRichState {
+            citizen_id: 9101,
+            expression: eo_sim::output::ExpressionIntent { speaking: 0.80, ..Default::default() },
+            behavior: NpcBehaviorCue {
+                action_cue: NpcActionCue::HandsUpSurrender,
+                action_phase: 0.45,
+                action_dir_xz: [0.0, -1.0],
+                fear_terror: 0.94,
+                shove_pain: 0.82,
+                mouth_open_ao: 0.85,
+                is_unhoused: true,
+                smoke_phase: 0.46,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let fi_off_plain = FacialInput::from_rich(&rich_plain, 1.0, dt, None, 12.5, 0.0);
+        let fi_off_cued = FacialInput::from_rich(&rich_story_cued, 1.0, dt, None, 12.5, 0.0);
+        assert_eq!(fi_off_cued.fear_terror, 0.0, "OFF parity: fear_terror must stay 0.0");
+        assert_eq!(fi_off_cued.shove_pain, 0.0, "OFF parity: shove_pain must stay 0.0");
+        let mut fc_a = FacialController::default();
+        let mut fc_b = FacialController::default();
+        let fo_a = fc_a.step(&fi_off_plain);
+        let fo_b = fc_b.step(&fi_off_cued);
+        assert_eq!(fo_a.weights, fo_b.weights, "OFF parity: FacialController weights bit-exact");
+        assert_eq!(fo_a.flush, fo_b.flush, "OFF parity: FacialController flush bit-exact");
+        assert_eq!(fo_a.mouth_open_ao, 0.0, "OFF parity: mouth_open_ao must be 0.0 when live motion is off");
+        assert_eq!(fo_b.mouth_open_ao, 0.0, "OFF parity: cued mouth_open_ao must be 0.0 when live motion is off");
+
+        let req_plain = LiveHeroRequest {
+            citizen_key: 9101,
+            agent_index: 0,
+            agent: &agent,
+            rich: Some(&rich_plain),
+            region_origin: [0.0, 0.0],
+            dist_to_cam: 2.5,
+            seated_wheel_local: None,
+            seated_steer_rad: 0.0,
+            ev100: 12.5,
+            cold_fog: 0.0,
+            rain_wetness: 0.0,
+            wind_world: Vec3::ZERO,
+            dna: None,
+            emit_strands: false,
+            pose_override: None,
+        };
+        let req_cued = LiveHeroRequest { rich: Some(&rich_story_cued), ..req_plain };
+        let mut pool_a = LivePosePool::new(8);
+        let mut pool_b = LivePosePool::new(8);
+        let (out_a, _) = pool_a.evaluate(&lib, &[req_plain], 1.0, |_, _| 0.0);
+        let (out_b, _) = pool_b.evaluate(&lib, &[req_cued], 1.0, |_, _| 0.0);
+        assert_eq!(out_a.live_bones, out_b.live_bones, "OFF parity: live_bones bit-exact with NpcActionCue");
+        assert_eq!(out_a.morph_weights, out_b.morph_weights, "OFF parity: morph_weights bit-exact with NpcActionCue");
+        assert_eq!(out_a.instances, out_b.instances, "OFF parity: HeroInstanceData bit-exact with NpcActionCue");
+
+        // 3. Turn live motion ON: verify `FacialInput::from_rich` fear_terror & shove_pain directly.
+        npc_live_motion::set_enabled(true);
+
+        let rich_fear_only = NpcRichState {
+            citizen_id: 9102,
+            behavior: NpcBehaviorCue { fear_terror: 0.92, ..Default::default() },
+            ..Default::default()
+        };
+        let fi_fear = FacialInput::from_rich(&rich_fear_only, 1.0, dt, None, 13.0, 0.0);
+        assert!((fi_fear.fear_terror - 0.92).abs() < 1e-4);
+        assert_eq!(fi_fear.shove_pain, 0.0);
+        let mut fc_fear = FacialController::default();
+        let fo_fear = fc_fear.step(&fi_fear);
+        assert!(fo_fear.weights[AK_EYE_WIDE_L] > 0.72 && fo_fear.weights[AK_BROW_INNER_UP] > 0.72);
+        assert!(fo_fear.flush < -0.15, "from_rich fear_terror drives negative pallor flush: {}", fo_fear.flush);
+        assert!(fo_fear.mouth_open_ao > 0.14, "from_rich fear_terror drives mouth_open_ao: {}", fo_fear.mouth_open_ao);
+
+        let rich_pain_only = NpcRichState {
+            citizen_id: 9103,
+            behavior: NpcBehaviorCue { shove_pain: 0.90, ..Default::default() },
+            ..Default::default()
+        };
+        let fi_pain = FacialInput::from_rich(&rich_pain_only, 1.0, dt, None, 13.0, 0.0);
+        assert!((fi_pain.shove_pain - 0.90).abs() < 1e-4);
+        let mut fc_pain = FacialController::default();
+        let fo_pain = fc_pain.step(&fi_pain);
+        assert!(fo_pain.weights[AK_EYE_SQUINT_L] > 0.65 && fo_pain.weights[AK_BROW_DOWN_L] > 0.60);
+        assert!(fo_pain.mouth_open_ao > 0.18, "from_rich shove_pain drives grimace mouth_open_ao: {}", fo_pain.mouth_open_ao);
+
+        // 4. End-to-end `NpcActionCue` -> `LivePosePool` -> `ActionChoreography` for all 9 key cues!
+        let run_cue = |key: u64, beh: NpcBehaviorCue, steps: usize| -> (eo_agents::HeroFrameOutput, eo_agents::pose_pool::EvaluatedHero, Vec<NpcPoseTelemetry>) {
+            let mut pool = LivePosePool::new(8);
+            let rich = NpcRichState { citizen_id: key as u32, behavior: beh, ..Default::default() };
+            let req = LiveHeroRequest {
+                citizen_key: key,
+                agent_index: 0,
+                agent: &agent,
+                rich: Some(&rich),
+                region_origin: [0.0, 0.0],
+                dist_to_cam: 2.5,
+                seated_wheel_local: None,
+                seated_steer_rad: 0.0,
+                ev100: 12.5,
+                cold_fog: 0.0,
+                rain_wetness: 0.0,
+                wind_world: Vec3::ZERO,
+                dna: None,
+                emit_strands: false,
+                pose_override: None,
+            };
+            let mut last_out = None;
+            let mut last_ev = None;
+            let mut tels = Vec::with_capacity(steps);
+            for s in 0..steps {
+                let t = 1.0 + s as f64 * dt as f64;
+                let (out, evs) = pool.evaluate(&lib, &[req], t, |_, _| 0.0);
+                if let Some(tel) = pool.last_live_motion_telemetry(key) {
+                    tels.push(tel);
+                }
+                last_out = Some(out);
+                last_ev = evs.into_iter().next();
+            }
+            (last_out.unwrap(), last_ev.unwrap(), tels)
+        };
+
+        // 4a. ShoveRecoil
+        let (_out_shove, ev_shove, tels_shove) = run_cue(
+            9201,
+            NpcBehaviorCue {
+                action_cue: NpcActionCue::ShoveRecoil,
+                action_phase: 0.25,
+                action_dir_xz: [0.0, -1.0],
+                shove_pain: 0.90,
+                ..Default::default()
+            },
+            30,
+        );
+        assert_strict_story_gates("pool_cue_shove_recoil", &tels_shove);
+        assert!(ev_shove.facial.weights[AK_EYE_SQUINT_L] > 0.60, "ShoveRecoil pain squint");
+        assert!(ev_shove.facial.mouth_open_ao > 0.15, "ShoveRecoil grimace mouth_open_ao");
+
+        // 4b. BrawlStrike
+        let (out_strike, ev_strike, tels_strike) = run_cue(
+            9202,
+            NpcBehaviorCue {
+                action_cue: NpcActionCue::BrawlStrike,
+                action_phase: 0.35,
+                ..Default::default()
+            },
+            30,
+        );
+        assert_strict_story_gates("pool_cue_brawl_strike", &tels_strike);
+        assert!(ev_strike.right_hand.wrist.z > 0.40, "BrawlStrike right punch forward: {}", ev_strike.right_hand.wrist.z);
+        assert!(out_strike.instances[0].physiology[0] > 0.25, "BrawlStrike anger flush: {}", out_strike.instances[0].physiology[0]);
+
+        // 4c. HandsUpSurrender
+        let (out_surr, ev_surr, tels_surr) = run_cue(
+            9203,
+            NpcBehaviorCue {
+                action_cue: NpcActionCue::HandsUpSurrender,
+                fear_terror: 0.94,
+                ..Default::default()
+            },
+            30,
+        );
+        assert_strict_story_gates("pool_cue_hands_up", &tels_surr);
+        assert!(ev_surr.left_hand.wrist.y > 1.40 && ev_surr.right_hand.wrist.y > 1.40, "HandsUpSurrender wrists raised");
+        assert!(ev_surr.facial.weights[AK_EYE_WIDE_L] > 0.70 && ev_surr.facial.weights[AK_BROW_INNER_UP] > 0.70);
+        assert!(out_surr.instances[0].physiology[0] < -0.08, "HandsUpSurrender negative fear pallor: {}", out_surr.instances[0].physiology[0]);
+        assert!(ev_surr.facial.mouth_open_ao > 0.14 && out_surr.morph_weights[AK_JAW_OPEN] >= ev_surr.facial.mouth_open_ao - 1e-5);
+
+        // 4d. CrouchCover
+        let (out_cov, ev_cov, tels_cov) = run_cue(
+            9204,
+            NpcBehaviorCue {
+                action_cue: NpcActionCue::CrouchCover,
+                action_phase: 0.50,
+                fear_terror: 0.90,
+                ..Default::default()
+            },
+            30,
+        );
+        assert_strict_story_gates("pool_cue_crouch_cover", &tels_cov);
+        assert!(ev_cov.pelvis_world.y < 0.76, "CrouchCover drops pelvis: {}", ev_cov.pelvis_world.y);
+        assert!(out_cov.instances[0].physiology[0] < -0.05, "CrouchCover fear pallor: {}", out_cov.instances[0].physiology[0]);
+
+        // 4e. CarDoorStruggle
+        let (_out_car, _ev_car, tels_car) = run_cue(
+            9205,
+            NpcBehaviorCue { action_cue: NpcActionCue::CarDoorStruggle, action_phase: 0.4, ..Default::default() },
+            40,
+        );
+        assert_strict_story_gates("pool_cue_car_door_struggle", &tels_car);
+
+        // 4f. Dial911
+        let (_out_911, ev_911, tels_911) = run_cue(
+            9206,
+            NpcBehaviorCue { action_cue: NpcActionCue::Dial911, action_phase: 0.5, ..Default::default() },
+            40,
+        );
+        assert_strict_story_gates("pool_cue_dial_911", &tels_911);
+        assert!(ev_911.right_hand.wrist.y > 1.38, "Dial911 right hand raised to ear: {}", ev_911.right_hand.wrist.y);
+
+        // 4g. WallLean
+        let (_out_wall, _ev_wall, tels_wall) = run_cue(
+            9207,
+            NpcBehaviorCue { action_cue: NpcActionCue::WallLean, action_phase: 0.3, ..Default::default() },
+            30,
+        );
+        assert_strict_story_gates("pool_cue_wall_lean", &tels_wall);
+
+        // 4h. SmokePuff (low hold at smoke_phase=0.10 vs raised mouth inhale at smoke_phase=0.46)
+        let (_out_sm_lo, ev_sm_lo, tels_sm_lo) = run_cue(
+            9208,
+            NpcBehaviorCue { action_cue: NpcActionCue::SmokePuff, smoke_phase: 0.10, ..Default::default() },
+            25,
+        );
+        let (_out_sm_hi, ev_sm_hi, tels_sm_hi) = run_cue(
+            9209,
+            NpcBehaviorCue { action_cue: NpcActionCue::SmokePuff, smoke_phase: 0.46, ..Default::default() },
+            25,
+        );
+        assert_strict_story_gates("pool_cue_smoke_hold", &tels_sm_lo);
+        assert_strict_story_gates("pool_cue_smoke_inhale", &tels_sm_hi);
+        assert!(
+            ev_sm_hi.right_hand.wrist.y > ev_sm_lo.right_hand.wrist.y + 0.18,
+            "SmokePuff smoke_phase raises right hand to mouth: lo={:.3} hi={:.3}",
+            ev_sm_lo.right_hand.wrist.y,
+            ev_sm_hi.right_hand.wrist.y,
+        );
+
+        // 4i. UnhousedSit
+        let (_out_sit, ev_sit, tels_sit) = run_cue(
+            9210,
+            NpcBehaviorCue {
+                action_cue: NpcActionCue::UnhousedSit,
+                action_phase: 0.5,
+                is_unhoused: true,
+                ..Default::default()
+            },
+            30,
+        );
+        assert_strict_story_gates("pool_cue_unhoused_sit", &tels_sit);
+        assert!(ev_sit.pelvis_world.y < 0.55, "UnhousedSit grounded seated pelvis: {}", ev_sit.pelvis_world.y);
+
+        // 5. Explicit `LivePosePool::set_action_choreography` takes precedence over `rich.behavior.action_cue`!
+        let mut pool_ov = LivePosePool::new(8);
+        pool_ov.set_action_choreography(9211, ActionChoreography::HandsUpSurrender { tremble: 0.90 });
+        let rich_sit = NpcRichState {
+            citizen_id: 9211,
+            behavior: NpcBehaviorCue { action_cue: NpcActionCue::UnhousedSit, ..Default::default() },
+            ..Default::default()
+        };
+        let req_ov = LiveHeroRequest { citizen_key: 9211, rich: Some(&rich_sit), ..req_plain };
+        let mut last_ov = None;
+        for s in 0..25 {
+            let (_o, evs) = pool_ov.evaluate(&lib, &[req_ov], 1.0 + s as f64 * dt as f64, |_, _| 0.0);
+            last_ov = evs.into_iter().next();
+        }
+        let ev_ov = last_ov.unwrap();
+        assert!(
+            ev_ov.pelvis_world.y > 0.80 && ev_ov.right_hand.wrist.y > 1.40,
+            "explicit set_action_choreography overrides rich.behavior.action_cue: pel={:.3} r_hand={:.3}",
+            ev_ov.pelvis_world.y,
+            ev_ov.right_hand.wrist.y,
+        );
+    }
+
+    /// 23. Wave 2 `Feeder` Integration: non-hero crowd `Dial911`/`FilmPhone` -> `CLIP_PHONE`,
+    ///     `HeroFrameOutput` fear pallor + mouth-cavity AO propagation, live-pool sociability
+    ///     gesture asymmetry, and bit-exact OFF-parity across `Feeder`.
+    #[test]
+    fn npc_live_motion_feed_crowd_phone_cues_hero_pallor_mouth_ao_and_sociability() {
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(false);
+        let lib = make_synthetic_live_lib();
+        let dt = 1.0f32 / 60.0;
+
+        let build_frame = |with_cues: bool| Frame {
+            time: 2.0,
+            regions: vec![AgentBuffer {
+                origin: [0.0, 0.0],
+                walkers: vec![
+                    // 0: Near-field hero terrified robbery victim (2.5 m from camera)
+                    AgentInstance {
+                        pos: [0.0, 0.0, 2.5],
+                        heading: std::f32::consts::PI,
+                        speed: 0.0,
+                        anim: 0.0,
+                        kind: KIND_WALKER_BASE,
+                        flags: 0,
+                        id: 5001,
+                    },
+                    // 1: Distant non-hero crowd witness dialing 911 (40 m from camera)
+                    AgentInstance {
+                        pos: [0.0, 0.0, 40.0],
+                        heading: 0.0,
+                        speed: 0.0,
+                        anim: 0.0,
+                        kind: KIND_WALKER_BASE,
+                        flags: 0,
+                        id: 5002,
+                    },
+                    // 2: Distant non-hero crowd bystander filming with phone (42 m from camera)
+                    AgentInstance {
+                        pos: [2.0, 0.0, 42.0],
+                        heading: 0.0,
+                        speed: 0.0,
+                        anim: 0.0,
+                        kind: KIND_WALKER_BASE,
+                        flags: 0,
+                        id: 5003,
+                    },
+                ],
+                npc_rich: vec![
+                    NpcRichState {
+                        walker_id: 5001,
+                        citizen_id: 9301,
+                        behavior: if with_cues {
+                            NpcBehaviorCue {
+                                action_cue: NpcActionCue::HandsUpSurrender,
+                                fear_terror: 0.94,
+                                mouth_open_ao: 0.72,
+                                ..Default::default()
+                            }
+                        } else {
+                            NpcBehaviorCue::default()
+                        },
+                        ..Default::default()
+                    },
+                    NpcRichState {
+                        walker_id: 5002,
+                        citizen_id: 9302,
+                        behavior: if with_cues {
+                            NpcBehaviorCue { action_cue: NpcActionCue::Dial911, action_phase: 0.4, ..Default::default() }
+                        } else {
+                            NpcBehaviorCue::default()
+                        },
+                        ..Default::default()
+                    },
+                    NpcRichState {
+                        walker_id: 5003,
+                        citizen_id: 9303,
+                        behavior: if with_cues {
+                            NpcBehaviorCue { action_cue: NpcActionCue::FilmPhone, action_phase: 0.6, ..Default::default() }
+                        } else {
+                            NpcBehaviorCue::default()
+                        },
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let make_feeder = || {
+            let mut f = Feeder::new(Arc::clone(&lib), Ground::Flat, None, 11).unwrap();
+            f.hero = FeedHeroConfig { live_pose: true, max_live_slots: 16, live_radius_m: 12.0, ..Default::default() };
+            f.context = FeedContext { cam_pos: [0.0, 1.6, 0.0], ev100: 12.5, rain_wetness: 0.0, ..Default::default() };
+            f
+        };
+
+        // 1. OFF-PARITY: with npc_live_motion OFF, Dial911/FilmPhone/HandsUpSurrender are bit-exact baseline!
+        let f_plain_frame = build_frame(false);
+        let f_cued_frame = build_frame(true);
+        let mut f_off_plain = make_feeder();
+        let mut f_off_cued = make_feeder();
+        let (mut a_plain, mut a_cued) = (vec![], vec![]);
+        f_off_plain.build(&f_plain_frame, &mut a_plain);
+        f_off_cued.build(&f_cued_frame, &mut a_cued);
+        assert_eq!(a_plain, a_cued, "OFF parity: GpuAgent output bit-exact for hero & crowd cues");
+        assert_eq!(a_cued[1].clip, CLIP_IDLE, "OFF parity: Dial911 crowd walker stays CLIP_IDLE");
+        assert_eq!(a_cued[2].clip, CLIP_IDLE, "OFF parity: FilmPhone crowd walker stays CLIP_IDLE");
+        assert_eq!(f_off_plain.hero_output.live_bones, f_off_cued.hero_output.live_bones);
+        assert_eq!(f_off_plain.hero_output.morph_weights, f_off_cued.hero_output.morph_weights);
+        assert_eq!(f_off_plain.hero_output.instances, f_off_cued.hero_output.instances);
+
+        // 2. ON: crowd Dial911 & FilmPhone map to CLIP_PHONE, and hero HeroFrameOutput carries
+        //    signed fear pallor (`physiology[0] < 0`) + mouth-cavity AO (`morph_weights[AK_JAW_OPEN]`).
+        npc_live_motion::set_enabled(true);
+        let mut f_on = make_feeder();
+        let mut a_on = vec![];
+        f_on.build(&f_cued_frame, &mut a_on);
+        assert_eq!(a_on.len(), 3);
+        assert_eq!(a_on[1].clip, CLIP_PHONE, "ON: non-hero Dial911 crowd walker maps to CLIP_PHONE");
+        assert_eq!(a_on[2].clip, CLIP_PHONE, "ON: non-hero FilmPhone crowd walker maps to CLIP_PHONE");
+        assert_eq!(f_on.hero_output.instances.len(), 1, "only near-field walker promoted to hero");
+        let hero_inst = f_on.hero_output.instances[0];
+        assert!(
+            hero_inst.physiology[0] < -0.08,
+            "ON: HeroFrameOutput physiology[0] carries negative fear pallor: {}",
+            hero_inst.physiology[0],
+        );
+        assert!(
+            f_on.hero_output.morph_weights[AK_JAW_OPEN] > 0.14,
+            "ON: HeroFrameOutput morph_weights[AK_JAW_OPEN] carries fear/open-mouth AO: {}",
+            f_on.hero_output.morph_weights[AK_JAW_OPEN],
+        );
+
+        // 3. LivePosePool personality_sociability wiring: two distinct conversing citizens produce
+        //    asymmetric hand-gesture spans in the live pool without manual sociability overrides.
+        let tl = SpeechVisemeTimeline::from_text("Wait—did you see what just happened on Market Street?!", 1.0, 0.0, 0.35, 0.20);
+        let agent = GpuAgent { pos: [0.0, 0.0, 0.0], model: 0, rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, ..Default::default() };
+        let measure_live_span = |cid: u32| -> f32 {
+            let mut pool = LivePosePool::new(8);
+            let rich = NpcRichState {
+                citizen_id: cid,
+                social_state: SocialState::ChatTalk,
+                valence: 0.35,
+                arousal: 0.55,
+                behavior: NpcBehaviorCue {
+                    is_speaking: true,
+                    speaking_emphasis: 0.85,
+                    conversation_partner_pos: [0.0, 1.60, 1.4],
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let req = LiveHeroRequest {
+                citizen_key: u64::from(cid),
+                agent_index: 0,
+                agent: &agent,
+                rich: Some(&rich),
+                region_origin: [0.0, 0.0],
+                dist_to_cam: 2.5,
+                seated_wheel_local: None,
+                seated_steer_rad: 0.0,
+                ev100: 12.5,
+                cold_fog: 0.0,
+                rain_wetness: 0.0,
+                wind_world: Vec3::ZERO,
+                dna: None,
+                emit_strands: false,
+                pose_override: None,
+            };
+            let mut mn = Vec3::splat(f32::MAX);
+            let mut mx = Vec3::splat(f32::MIN);
+            for s in 0..120 {
+                let t = 1.0 + s as f64 * dt as f64;
+                let sv = tl.sample(((s as f32) * dt) % (tl.duration_s() + 0.05));
+                pool.set_speech_viseme(u64::from(cid), sv);
+                let (_out, evs) = pool.evaluate(&lib, &[req], t, |_, _| 0.0);
+                if s >= 15 {
+                    let p = evs[0].right_hand.wrist;
+                    mn = mn.min(p);
+                    mx = mx.max(p);
+                }
+            }
+            (mx - mn).length()
+        };
+        let low_soc_cid = (9400u32..9600)
+            .find(|&cid| eo_sim::social::Personality::for_citizen(cid, 0).sociability < 0.12)
+            .expect("find low-sociability citizen");
+        let high_soc_cid = (9400u32..9600)
+            .find(|&cid| eo_sim::social::Personality::for_citizen(cid, 0).sociability > 0.88)
+            .expect("find high-sociability citizen");
+        let span_low = measure_live_span(low_soc_cid);
+        let span_high = measure_live_span(high_soc_cid);
+        assert!(
+            span_low > 0.04 && span_high > 0.04 && (span_high - span_low).abs() > 0.015,
+            "LivePosePool personality_sociability yields asymmetric gesture spans: low({low_soc_cid})={span_low:.4} m high({high_soc_cid})={span_high:.4} m"
+        );
     }
 }

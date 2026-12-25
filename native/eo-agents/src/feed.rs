@@ -1910,7 +1910,33 @@ impl Feeder {
             self.pose_pool.clear_live_cues();
         }
         let (ground, plazas, decks, bridge_walk) = (&self.ground, self.plazas.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref());
-        let (hero_out, evaluated) = self.pose_pool.evaluate_with_attachment(lib, &reqs, frame.time, attached, radius, |wx, wz| walker_y_parts(ground, plazas, decks, bridge_walk, wx, wz, None));
+        let (mut hero_out, mut evaluated) = self.pose_pool.evaluate_with_attachment(lib, &reqs, frame.time, attached, radius, |wx, wz| walker_y_parts(ground, plazas, decks, bridge_walk, wx, wz, None));
+        if crate::npc_live_motion::enabled() {
+            for (slot, ev) in evaluated.iter_mut().enumerate() {
+                let flush = if ev.facial.flush.is_finite() {
+                    ev.facial.flush.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                if let Some(inst) = hero_out.instances.get_mut(slot) {
+                    inst.physiology[0] = flush;
+                    ev.instance.physiology[0] = flush;
+                }
+                let mouth_ao = if ev.facial.mouth_open_ao.is_finite() {
+                    ev.facial.mouth_open_ao.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if mouth_ao > 0.0 {
+                    let jaw_idx = slot
+                        .saturating_mul(crate::HERO_MORPH_WEIGHTS)
+                        .saturating_add(crate::morphs::AK_JAW_OPEN);
+                    if let Some(w) = hero_out.morph_weights.get_mut(jaw_idx) {
+                        *w = (*w).max(mouth_ao);
+                    }
+                }
+            }
+        }
         self.hero_output = hero_out;
         self.pose_pool.prune(frame.time);
         evaluated.into_iter().map(|ev| (ev.instance.mesh_slice[3] as usize, ev)).collect()
@@ -2930,10 +2956,23 @@ impl Feeder {
                     crowd.add_walker(&lib, w, y as f32, party, interior_y.is_some() || deck_offset.is_some());
                 }
                 let activity = a.kind.saturating_sub(KIND_WALKER_BASE);
-                let clip = match activity {
-                    2 => CLIP_TALK,
-                    3 => CLIP_PHONE,
-                    _ => CLIP_IDLE,
+                let live_phone_cue = crate::npc_live_motion::enabled()
+                    .then(|| rich.map(|nr| nr.behavior.action_cue))
+                    .flatten()
+                    .filter(|cue| {
+                        matches!(
+                            cue,
+                            eo_sim::output::NpcActionCue::Dial911 | eo_sim::output::NpcActionCue::FilmPhone
+                        )
+                    });
+                let clip = if live_phone_cue.is_some() {
+                    CLIP_PHONE
+                } else {
+                    match activity {
+                        2 => CLIP_TALK,
+                        3 => CLIP_PHONE,
+                        _ => CLIP_IDLE,
+                    }
                 };
                 let secs = lib.meta.clip_seconds[clip as usize].max(0.1) as f64;
                 let mut anim = fract(a.anim as f64 / std::f64::consts::TAU) as f32;
@@ -2968,7 +3007,7 @@ impl Feeder {
                     .map(|nr| nr.held_prop)
                     .filter(|&p| p != HeldPropKind::None)
                     .or(city_prop);
-                let on_phone = activity == 3 || effective_prop == Some(HeldPropKind::Phone);
+                let on_phone = activity == 3 || effective_prop == Some(HeldPropKind::Phone) || live_phone_cue.is_some();
                 let has_handheld_pool = self.life.handheld_props || (citywide_play && !lib.meta.handheld_prop_models.is_empty());
                 let carrying_non_phone_prop = has_handheld_pool
                     && (effective_prop.is_some_and(|p| !matches!(p, HeldPropKind::None | HeldPropKind::Phone))
@@ -3003,18 +3042,36 @@ impl Feeder {
                         None
                     };
                     if let Some(ws) = self.walkers.get_mut(&key) {
+                        // (`--npc-live-motion`) Dial911/FilmPhone action cues map crowd walkers onto phone loops.
+                        let phone_action_loop = live_phone_cue.and_then(|cue| {
+                            let fam = match cue {
+                                eo_sim::output::NpcActionCue::FilmPhone => crate::motion::Family::Photo,
+                                _ => crate::motion::Family::Call,
+                            };
+                            crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id)
+                                .or_else(|| crate::motion::standing_for_family(mo, &mut ws.motion, crate::motion::Family::Call, a.id))
+                        });
                         // (`--npc-life`) a resident's standing loop from its social state and errand;
                         // (`--no-corridor-life`) citywide sidewalk waiters, phone browsers & view admirers.
-                        let rich_loop = rich
-                            .and_then(crate::motion::MotionMeta::rich_standing_family)
-                            .and_then(|fam| crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id));
-                        let city_stand = if rich_loop.is_none() && citywide_play && a.speed <= 0.10 {
+                        let rich_loop = if phone_action_loop.is_some() {
+                            None
+                        } else {
+                            rich
+                                .and_then(crate::motion::MotionMeta::rich_standing_family)
+                                .and_then(|fam| crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id))
+                        };
+                        let city_stand = if phone_action_loop.is_none() && rich_loop.is_none() && citywide_play && a.speed <= 0.10 {
                             let fam = crate::corridor_life::everyday_standing_family(a.id, activity, a.flags as u32, on_phone);
                             crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id)
                         } else {
                             None
                         };
-                        if let Some((slot, l)) = rich_loop.or(city_stand).or_else(|| crate::motion::standing_with_props(mo, &mut ws.motion, activity, a.flags as u32, a.id, has_handheld_pool)) {
+                        let eff_activity = if live_phone_cue.is_some() { 3 } else { activity };
+                        if let Some((slot, l)) = phone_action_loop
+                            .or(rich_loop)
+                            .or(city_stand)
+                            .or_else(|| crate::motion::standing_with_props(mo, &mut ws.motion, eff_activity, a.flags as u32, a.id, has_handheld_pool))
+                        {
                             clip = slot as u32;
                             clip_phase = mo.clip_phase(slot, l, frame.time / mo.loop_seconds(slot, l).max(0.1) + w.offset as f64);
                         }
