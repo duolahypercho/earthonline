@@ -115,6 +115,7 @@ fn by_ray(s: &mut String) {
     };
     s.push_str(&format!("fn br_sky(o: vec3f, d: vec3f) -> vec3f {{\n    {sky}\n}}\n"));
     s.push_str(crate::wgsl!("bounce_by_ray.wgsl"));
+    crate::ray_turf::bounce(s);
 }
 
 /// The bounce's share of a lit hit, as the gather's own text adds it.
@@ -238,6 +239,7 @@ impl Rays {
         } else {
             crate::room_bounce_mean::find(&mut s);
         }
+        crate::ray_turf::find(&mut s);
         #[cfg(test)]
         if test_mode() == Some(TestMode::AllInFull) {
             swap(&mut s, "    // lh:all-in-full\n", "    if (true) { return; }\n");

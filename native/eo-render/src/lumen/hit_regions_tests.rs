@@ -103,6 +103,26 @@ fn light_by_cause_kernels_validate_and_add_no_buffer() {
     assert_eq!(count(true), count(false), "no buffer more");
 }
 
+/// With `--ray-turf-tone` a lawn seen from a room has cells of its own: every kernel validates and
+/// fits the stage, the one that finds the cells tells them apart, and without rooms or without the
+/// switch there is not one word of it.
+#[test]
+fn ray_turf_kernels_validate_and_keep_the_streets_cells() {
+    for on in [false, true] {
+        let (found, lit) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        crate::ray_turf::with(on, || {
+            each(|kernel, entry, text, _| {
+                let buffers = validate(text, entry);
+                assert!(buffers <= BUFFERS, "{kernel} {entry}: {buffers} buffers");
+                assert!(on && text.contains("fn rt_iv_eval(") || !text.contains("rtu_"), "{kernel}");
+                found.set(found.get() + text.matches("face.what ^ rtu_key(lh_ids(at)").count());
+                lit.set(lit.get() + text.matches("r.albedo = ray_turf(r.albedo)").count());
+            })
+        });
+        assert_eq!((found.get() > 0, lit.get() > 0), (on, on));
+    }
+}
+
 /// With `--bounce-by-ray` the kernel that lights the hits validates, with and without the
 /// regions and with the wide targets, fits the stage and holds the ray; without it, and in
 /// every other kernel, not one word of it.
