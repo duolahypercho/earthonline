@@ -141,17 +141,24 @@ fn the_volume_is_small() {
 /// The shader's haze in a weather is eo-sky's: the same two ends, the same way between them.
 #[test]
 fn the_haze_follows_the_weather() {
-    let [clear, mist] = extinction();
+    let [clear, mist, thick] = extinction();
     assert!((clear - 0.080e-3).abs() < 1e-9 && (mist * 1e3 - 0.5297).abs() < 1e-3, "{clear} {mist}");
-    for w in [eo_sky::weather::CLEAR, eo_sky::weather::OVERCAST, eo_sky::weather::DAMP, eo_sky::weather::MARINE, eo_sky::weather::FOG] {
-        let m = ((w.lamp_haze as f32 - 1.0) / (eo_sky::lit_fog::MIST_LAMP_HAZE as f32 - 1.0)).clamp(0.0, 1.0);
-        let want = eo_sky::lit_fog::street_haze_ext_per_km(w.lamp_haze) as f32 * 1e-3;
-        assert!((clear + (mist - clear) * m - want).abs() < 1e-9);
+    // (the pictures of r45 at a `lumen_haze_density` of 293 per cent are within 1 % of this one)
+    assert!((thick / mist - 2.912).abs() < 0.001, "{thick}");
+    use eo_sky::lit_fog::{MIST_LAMP_HAZE, NO_THICK_MIST_RAIN_MM_H, THIN_MIST_LAMP_HAZE, street_haze_ext_per_km};
+    use eo_sky::weather::{CLEAR, DAMP, DRIZZLE, FOG, MARINE, OVERCAST};
+    for (w, rain) in [(CLEAR, 0.0), (OVERCAST, 0.0), (DAMP, 0.0), (MARINE, 0.0), (MARINE, 0.2), (DRIZZLE, 0.5), (FOG, 0.0)] {
+        let (l, one, thin) = (w.lamp_haze as f32, MIST_LAMP_HAZE as f32, THIN_MIST_LAMP_HAZE as f32);
+        let dry = (1.0 - rain as f32 / NO_THICK_MIST_RAIN_MM_H as f32).clamp(0.0, 1.0);
+        let (m, t) = (((l - 1.0) / (one - 1.0)).clamp(0.0, 1.0), ((l - thin) / (one - thin)).clamp(0.0, 1.0) * dry);
+        let near = clear + (mist - clear) * m;
+        assert!((near + (thick - near) * t - street_haze_ext_per_km(w.lamp_haze, rain) as f32 * 1e-3).abs() < 1e-8);
     }
     with_launched(true, || {
         let s = crate::lit_fog::shader_source();
-        assert!(s.contains("mix(lhz.v.y, lhz.v.z, saturate((skyu.bloom_w2.w - 1.) / (LHZ_MIST_LAMP_HAZE - 1.)))"));
-        assert!(s.contains("const LHZ_MIST_LAMP_HAZE: f32 = 1.55;"));
+        assert!(s.contains("return mix(mix(lhz.v.y, lhz.v.z, mist), lhz.v.w, thick);"));
+        assert!(s.contains("const LHZ_MIST_LAMP_HAZE: f32 = 1.55;") && s.contains("const LHZ_THIN_LAMP_HAZE: f32 = 1.45;"));
+        assert!(s.contains("skyu.wet.z / LHZ_NO_THICK_RAIN") && s.contains("const LHZ_NO_THICK_RAIN: f32 = 0.5;"));
     });
 }
 
