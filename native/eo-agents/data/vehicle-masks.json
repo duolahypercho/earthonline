@@ -167,6 +167,20 @@
    },
    "corners": 1117113
   },
+  "/assets/vehicles/studio-cars/boxTruck-lod0.glb": {
+   "glb_sha256": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
+   "maps": {
+    "path": "studio-cars/boxTruck-lod0.masks.png",
+    "sha256": "d67db52eeb09eeb1922aadaf1a47a1c9925e2ef067aab72663c612f5f3ddddd1",
+    "bytes": 19532777
+   },
+   "uv": {
+    "path": "studio-cars/boxTruck-lod0.mask-uv.bin",
+    "sha256": "6394f452ccf7ef3679623a2baf865a27f68c8666ae87738ad5c748607476f619",
+    "bytes": 1763856
+   },
+   "corners": 440952
+  },
   "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
    "glb_sha256": "43e08c13b72aca41f9c4192cbf140d684dedde9be729f8061ece2839388a50c2",
    "maps": {

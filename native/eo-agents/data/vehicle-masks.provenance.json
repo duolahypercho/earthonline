@@ -698,6 +698,65 @@
     }
    }
   },
+  "/assets/vehicles/studio-cars/boxTruck-lod0.glb": {
+   "set": "studio-cars",
+   "body": "boxTruck",
+   "glb": {
+    "url": "/assets/vehicles/studio-cars/boxTruck-lod0.glb",
+    "sha256": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
+    "bytes": 7188072
+   },
+   "outputs": {
+    "maps": {
+     "path": "studio-cars/boxTruck-lod0.masks.png",
+     "sha256": "d67db52eeb09eeb1922aadaf1a47a1c9925e2ef067aab72663c612f5f3ddddd1",
+     "bytes": 19532777
+    },
+    "uv": {
+     "path": "studio-cars/boxTruck-lod0.mask-uv.bin",
+     "sha256": "6394f452ccf7ef3679623a2baf865a27f68c8666ae87738ad5c748607476f619",
+     "bytes": 1763856
+    }
+   },
+   "uv": {
+    "primitives": 96,
+    "triangles": 146984,
+    "corners": 440952,
+    "repeatedVertexTriangles": 0,
+    "zeroAreaTriangles": 83,
+    "collapsedSlivers": 358,
+    "largestCollapsedSliverTexels": 1.2757,
+    "widestCollapsedSliverTexels": 0.0618,
+    "uvDegenerateTriangles": 88,
+    "uvDegenerateOnNonZeroArea": 5,
+    "uvCutOutTriangles": 92,
+    "uvOverlappingTriangles": 0,
+    "coveredShare": 0.1666,
+    "texelsPerMetre": 114.8
+   },
+   "channels": {
+    "r_ao": {
+     "mean": 0.4548,
+     "p05": 0.0,
+     "p95": 1.0
+    },
+    "g_cavity": {
+     "mean": 0.2,
+     "p05": 0.0,
+     "p95": 0.9844
+    },
+    "b_edge": {
+     "mean": 0.0326,
+     "p05": 0.0,
+     "p95": 0.2316
+    },
+    "a_dirt": {
+     "mean": 0.293,
+     "p05": 0.0,
+     "p95": 0.7863
+    }
+   }
+  },
   "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
    "set": "studio-cars",
    "body": "compactHatch",

@@ -373,6 +373,39 @@
     }
    ]
   },
+  "/assets/vehicles/studio-cars/boxTruck-lod0.glb": {
+   "cage_points": 3336,
+   "cage_sha256": "81019bd7d23f8898a47cfb73279faa2d88dabeb8a627658b684bfbb70efd5a9f",
+   "lods": [
+    {
+     "url": "/assets/vehicles/studio-cars/boxTruck-lod0.glb",
+     "glb_sha256": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
+     "path": "studio-cars/boxTruck-lod0.cage.bin",
+     "sha256": "70141ffd1550d24f33fc7f949ed2739f84935abfc9163176c7c7d93128d7d97c",
+     "bytes": 6261472,
+     "vertices": 194381,
+     "rigid_vertices": 43894
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/boxTruck-lod1.glb",
+     "glb_sha256": "5b0d13c3f3ba1a6ec639278f55c6880faebf273961b2b86c4fa0ccba2725b36e",
+     "path": "studio-cars/boxTruck-lod1.cage.bin",
+     "sha256": "c2adee158880d4549e0209b6334d671b96e77bd117c0df337677b26900a4b778",
+     "bytes": 1436956,
+     "vertices": 43625,
+     "rigid_vertices": 11136
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/boxTruck-lod2.glb",
+     "glb_sha256": "254e633a2a61587593599c77c021c6ce93600b8aa69aa8c5fd389d3dadfee20a",
+     "path": "studio-cars/boxTruck-lod2.cage.bin",
+     "sha256": "04fd0e271ae8c7ae5c182367fb230bf05a06c5d8706512db8755b53dde229960",
+     "bytes": 448084,
+     "vertices": 12728,
+     "rigid_vertices": 4800
+    }
+   ]
+  },
   "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
    "cage_points": 610,
    "cage_sha256": "ad4f36c52c41725f8253dddc17aa1171353d5bcaeb794416efd82ecc699dce08",

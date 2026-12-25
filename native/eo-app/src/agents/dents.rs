@@ -467,7 +467,7 @@ mod tests {
             eprintln!("vehicle cages are not fetched; skipped");
             return;
         };
-        assert_eq!(bodies.len(), 15, "15 caged bodies");
+        assert_eq!(bodies.len(), 16, "16 caged bodies");
         // (evidence: `EO_CAR_DENTS_WRITE=FILE` writes each body's cage offsets as drawn, in CM11's
         // sheet's shape, for eo-render's tests/car_dents.rs to draw)
         if let Ok(path) = std::env::var("EO_CAR_DENTS_WRITE") {
