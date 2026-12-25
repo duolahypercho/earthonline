@@ -233,6 +233,7 @@ pub mod window_view; // (`--window-view`) the street through a window, seen from
 pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered to the pixel
 #[cfg(test)]
 mod window_suite_tests; // every window switch at once
+pub mod whole_panes; // (`--whole-panes`) a window's glass is one smooth sheet, with no joint where no bar stands
 pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
 pub mod room_glass; // (`--room-glass`) a clock's glass mirrors its room, not the sky
 pub mod room_pixels; // (`--room-pixels`) rooms behind glass filtered for this frame's pixels
