@@ -20,6 +20,20 @@ pub fn lift_ev(sun_alt_deg: f64) -> f64 {
     let night = crate::cine_post::camera_params(-90.0).max_lift_ev;
     night + (crate::cine_post::CAM_GARAGE_INDOOR_LIFT_EV - night) * crate::cine_post::day_share(sun_alt_deg)
 }
+/// (`--indoor-reach`) The darkest average the meter still puts at middle grey in a room by day, cd/m2:
+/// where the eye's day vision ends (CIE 191:2010: 0.005 to 5 cd/m2 is mesopic). A room under it looks
+/// as dim as it is.
+pub const DAY_VISION_CD_M2: f64 = 5.0;
+/// (`--indoor-reach`) How far the meter may open in a room over the hour's outdoor exposure, EV: by day
+/// until an average of `DAY_VISION_CD_M2` stands at middle grey, at night the street's own (`lift_ev`).
+/// `exposure` is the hour's, `cd_per_unit` the renderer's unit in cd/m2. Without it a room had the
+/// covered deck's 6.6 EV, which ends near 50 cd/m2 on a clear afternoon.
+pub fn reach_ev(sun_alt_deg: f64, exposure: f64, cd_per_unit: f64) -> f64 {
+    let night = crate::cine_post::camera_params(-90.0).max_lift_ev;
+    let hour_cd_m2 = 0.18 * cd_per_unit / exposure.max(1e-30);
+    let day = (hour_cd_m2 / DAY_VISION_CD_M2).log2().max(night);
+    night + (day - night) * crate::cine_post::day_share(sun_alt_deg)
+}
 /// How far it may stop down under the night street's: log2 of the 300 lx EN 12464-1 asks for at a
 /// counter over the 9 lx mean of a pedestrian-busy local street (IES RP-8).
 pub const CUT_EV: f64 = 5.06;
@@ -39,10 +53,33 @@ pub fn on() -> bool {
     crate::lab::toggle_bool("indoor_meter", on)
 }
 
+/// `--indoor-reach` (off by default), with `--indoor-meter`: a room's own limit (`reach_ev`).
+pub const REACH_SWITCHES: [&str; 2] = ["--indoor-reach", "--no-indoor-reach"];
+
+/// `--indoor-reach`, or a live A/B job's `indoor_reach` (lab.rs).
+pub fn reach_on() -> bool {
+    crate::lab::toggle_bool("indoor_reach", crate::facade::last_switch(crate::rt_gi::process_args(), REACH_SWITCHES[0], REACH_SWITCHES[1]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::interior_volumes::*;
+
+    /// By day the limit is a brightness, whatever the hour's exposure; at night it is the street's.
+    #[test]
+    fn a_room_by_day_is_read_down_to_the_end_of_day_vision() {
+        let k = 100_000.0;
+        for exposure in [0.3, 0.6, 2.4] {
+            let shown = DAY_VISION_CD_M2 / k * exposure * reach_ev(40.0, exposure, k).exp2();
+            assert!((shown - 0.18).abs() < 1e-9, "{exposure}: {shown}");
+        }
+        assert_eq!(reach_ev(-30.0, 0.6, k), lift_ev(-30.0));
+        // a brighter exposure than the limit asks for closes nothing
+        assert_eq!(reach_ev(40.0, 1e6, k), lift_ev(-90.0));
+        // a clear afternoon: over the covered deck's
+        assert!(reach_ev(29.5, 0.6093, k) > lift_ev(29.5) + 1.0);
+    }
 
     #[test]
     fn the_switch_is_opt_in_and_the_last_one_wins() {

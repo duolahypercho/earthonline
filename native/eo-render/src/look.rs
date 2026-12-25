@@ -9510,6 +9510,7 @@ impl LookGpu {
                 station_indoor,
                 (!regional && crate::indoor_meter::on()).then(|| self.eye_in_volumes(cam.eye.to_array())),
                 if !regional && crate::indoor_white::on() { self.eye_in_volumes(cam.eye.to_array()) } else { 0.0 },
+                exposure,
             );
         }
         let mut planes = [[0f32; 4]; 18];
