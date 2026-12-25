@@ -728,6 +728,7 @@ fn base_args() -> Args {
         rocketbox: true, // people
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        fleet_v5: false,
         sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
@@ -1304,6 +1305,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-rocketbox" => a.rocketbox = false, // people
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
+            "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (on in the play look)
             "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (off in the play look too)
             "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
             "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
@@ -2327,6 +2329,10 @@ fn play_look_defaults_with(
     // 2026-11-30 (blind A/B 6-1-2 against fleet-v3, no frame cost); `--no-fleet-v4` draws fleet-v3's.
     a.fleet_v4 = query("--fleet-v4", "--no-fleet-v4", None);
     a.studio_cars = query("--studio-cars", "--no-studio-cars", Some(("--fleet-v4", "--no-fleet-v4")));
+    // the next road cars (`--fleet-v5`): on in the play look on the owner's word of 2026-12-25;
+    // `--no-fleet-v5` draws the studio car it replaces. A line without the studio cars has none of
+    // these either, unless it asks for them.
+    a.fleet_v5 = query("--fleet-v5", "--no-fleet-v5", Some(("--studio-cars", "--no-studio-cars")));
     g.car_panels = Some(query("--car-panels", "--no-car-panels", Some(("--car-finish", "--no-car-finish"))));
     g.car_density = Some(query("--car-density", "--no-car-density", Some(("--car-finish", "--no-car-finish"))));
     let car_rt = query("--car-rt", "--no-car-rt", None);

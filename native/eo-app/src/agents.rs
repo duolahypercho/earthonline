@@ -4038,6 +4038,7 @@ impl AgentRuntime {
             shared_skeleton: opts.npc.human_skeleton,
             fleet_v4: args.fleet_v4,
             studio_cars: args.studio_cars,
+            fleet_v5: args.fleet_v5,
             sf_city_bus: args.sf_city_bus,
             realistic_gait: eo_agents::motion::realistic_gait(),
             npc_hero_gait: eo_agents::npc_gait::enabled(),

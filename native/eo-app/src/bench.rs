@@ -2849,6 +2849,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["car_detail"] = crate::quality::car_detail_json(args); // far bodies and nearer full-detail cars (`--car-detail`)
     out["fleet_v4"] = serde_json::json!(args.fleet_v4); // the fleet-v4 car bodies (`--fleet-v4`)
     out["studio_cars"] = serde_json::json!(args.studio_cars);
+    out["fleet_v5"] = serde_json::json!(args.fleet_v5); // the next road cars (`--fleet-v5`)
     out["sf_city_bus"] = serde_json::json!(args.sf_city_bus); // the city bus from its own files (`--sf-city-bus`)
     // the CC0 set A uses on (`--roof-bitumen`, ..., eo-render cc0.rs `SET_A_SWITCHES`; `--rock-variety`, eo-landmarks)
     let set_a = eo_render::cc0::set_a_uses();

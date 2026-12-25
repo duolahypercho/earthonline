@@ -15,6 +15,18 @@ pub const AGENTS_JS: &str = include_str!("../data/agents-js.json");
 /// beside the files.
 pub const FLEET_V4: &str = include_str!("../data/fleet-v4.json");
 pub const STUDIO_CARS: &str = include_str!("../data/studio-cars.json");
+/// (`--fleet-v5`) The next road cars, each with its own files, length and wheels, over the studio
+/// cars (public/assets/vehicles/fleet-v5). scripts/assets/pin-fleet-v5.py writes sizes and digests.
+/// Read at run time, so a better model needs no build.
+pub fn fleet_v5() -> Result<&'static str> {
+    eo_data::tables::text("eo-agents/data/fleet-v5.json")
+}
+
+/// The pinned SHA-256 of a `--fleet-v5` file, by its URL (None for any other file).
+pub fn fleet_v5_sha256(url: &str) -> Option<String> {
+    let overlay: Overlay = serde_json::from_str(fleet_v5().ok()?).ok()?;
+    overlay.vehicles.into_values().flat_map(|b| b.lods).find(|l| l.url == url).map(|l| l.sha256)
+}
 
 /// (`--sf-city-bus`) The city bus built from photographs (public/assets/vehicles/city-bus) in
 /// place of the fleet's, with its own length and wheels. Its files' digests are written by
@@ -155,6 +167,11 @@ impl AgentsJs {
         self.apply_overlay("studio-cars", STUDIO_CARS)
     }
 
+    /// (`--fleet-v5`) Each body it holds draws from its fleet-v5 files, in its own size.
+    pub fn apply_fleet_v5(&mut self) -> Result<()> {
+        self.apply_overlay("fleet-v5", fleet_v5()?)
+    }
+
     /// (`--sf-city-bus`) The new bus's files and sizes; an error while its files are not pinned.
     pub fn apply_city_bus(&mut self) -> Result<()> {
         city_bus_ready()?;
@@ -272,5 +289,27 @@ mod tests {
         let bus = &js.vehicles["cityBus"];
         assert!(bus_livery::fits(&bus.lods) && bus.lods.len() == 3);
         assert!((12.24..13.1).contains(&bus.length_m) && (bus.wheel_radius_m - 0.499).abs() < 0.013);
+    }
+
+    /// `--fleet-v5` changes the bodies it names and no other, each to three files of its own folder.
+    #[test]
+    fn fleet_v5_replaces_only_the_bodies_it_names() {
+        let before = AgentsJs::load().unwrap();
+        let mut js = before.clone();
+        js.apply_fleet_v5().unwrap();
+        let named: serde_json::Value = serde_json::from_str(fleet_v5().unwrap()).unwrap();
+        let named = named["vehicles"].as_object().unwrap();
+        assert!(named.contains_key("sedanSport"));
+        for (id, body) in &js.vehicles {
+            let old = &before.vehicles[id];
+            let own = body.lods.iter().all(|l| l.url.starts_with("/assets/vehicles/fleet-v5/"));
+            assert_eq!(own, named.contains_key(id), "{id}");
+            if own {
+                assert!((body.length_m / old.length_m - 1.0).abs() < 0.05, "{id}: near the length traffic keeps clear");
+                assert!((body.wheel_radius_m / old.wheel_radius_m - 1.0).abs() < 0.08, "{id}");
+            } else {
+                assert_eq!(body.length_m, old.length_m, "{id}");
+            }
+        }
     }
 }

@@ -926,6 +926,26 @@ fn fleet_v4_is_on_in_the_play_look_and_off_in_plain_runs() {
     }
 }
 
+/// `--fleet-v5` (the next road cars) is on in the play look at every tier since 2026-12-25, off
+/// in plain runs; it follows the studio cars and `--no-fleet-v5` wins when it comes last.
+#[test]
+fn fleet_v5_is_on_in_the_play_look_and_off_in_plain_runs() {
+    for tier in ["low", "medium", "high", "hyper"] {
+        assert!(!main_parse(&["--quality", tier]).fleet_v5, "--quality {tier}");
+        assert!(main_parse(&["--play-look", "--quality", tier]).fleet_v5, "--play-look --quality {tier}");
+        assert!(play(&["--quality", tier]).0.fleet_v5, "--play --quality {tier}");
+    }
+    assert!(!main_parse(&[]).fleet_v5);
+    assert!(play(&[]).0.fleet_v5);
+    assert!(!play(&["--no-fleet-v5"]).0.fleet_v5);
+    assert!(play(&["--no-fleet-v5"]).0.studio_cars);
+    assert!(!play(&["--no-studio-cars"]).0.fleet_v5);
+    assert!(play(&["--no-studio-cars", "--fleet-v5"]).0.fleet_v5);
+    assert!(!main_parse(&["--play-look", "--no-fleet-v5"]).fleet_v5);
+    assert!(main_parse(&["--fleet-v5"]).fleet_v5);
+    assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--fleet-v5"])).is_ok());
+}
+
 /// The CC0 set A switches (eo-render cc0.rs `SET_A_*`; eo-landmarks `rocks::scan`'s
 /// `--rock-variety`) are read from the line alone (models.rs and eo-landmarks), not from `Args`:
 /// no tier turns one on, and the play look turns on only `SET_A_PLAY_LOOK`'s (the leaf litter and
