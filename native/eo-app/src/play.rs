@@ -199,6 +199,8 @@ pub struct PlayGlobals {
     car_panels: Option<bool>,
     car_rt: Option<bool>,
     car_rt_maps: Option<bool>,
+    car_damage: Option<bool>,
+    crash_crumple: Option<bool>,
     traffic_street_plan: Option<bool>,
     traffic_incidents: Option<bool>,
     traffic_emergencies: Option<bool>,
@@ -363,6 +365,8 @@ impl PlayGlobals {
         if let Some(v) = self.car_panels { eo_render::agents::set_car_panels(v); }
         if let Some(v) = self.car_rt { eo_render::agents::set_car_rt(v); }
         if let Some(v) = self.car_rt_maps { eo_render::agents::set_car_rt_maps(v); }
+        if let Some(v) = self.car_damage { eo_player::damage::set_car_damage(v); }
+        if let Some(v) = self.crash_crumple { eo_player::vehicle::settings::set_crash_crumple(v); }
         if let Some(v) = self.traffic_street_plan { crate::agents::set_traffic_street_plan(v); }
         if let Some(v) = self.traffic_incidents { crate::agents::set_traffic_incidents(v); }
         if let Some(v) = self.traffic_emergencies { crate::agents::set_traffic_emergencies(v); }
@@ -1767,7 +1771,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
                 eo_render::agents::set_car_paint_master(s == "--car-paint-master");
                 eo_agents::car_paint::set_colour_shares(s == "--car-paint-master");
             }
-            // (`--car-damage`; off in the play look too) the per-car crash record (main.rs)
+            // (`--car-damage`; on in the play look) the per-car crash record (main.rs)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
             // (`--car-body-shape`; off in the play look too) cars collide as their lower body and cabin (main.rs)
             "--car-body-shape" | "--no-car-body-shape" => eo_player::vehicle::set_body_shapes(s == "--car-body-shape"),
@@ -1779,7 +1783,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
             // (`--struck-people`; on) a person whom a car hits is thrown as far as measured (main.rs)
             "--struck-people" | "--no-struck-people" => eo_player::people_contact::set_struck_people(s == "--struck-people"),
-            // (`--crash-crumple`; off in the play look too) a car folds up against what it hits (main.rs)
+            // (`--crash-crumple`; on in the play look) a car folds up against what it hits (main.rs)
             "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
             // (`--crash-sound`; off in the play look too) what the cars strike and scrape is heard (main.rs)
             "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
@@ -2306,6 +2310,11 @@ fn play_look_defaults_with(
     let car_rt = query("--car-rt", "--no-car-rt", None);
     g.car_rt = Some(car_rt);
     g.car_rt_maps = Some(car_rt && query("--car-rt-maps", "--no-car-rt-maps", None));
+    // cars fold up in a crash (the owner's word, 2026-12-24), with the crash record they fold and
+    // are drawn by; the rest of `--car-full` stays opt-in, and `--no-car-full` turns the record off
+    let car_damage = query("--car-damage", "--no-car-damage", Some(("--car-full", "--no-car-full")));
+    g.car_damage = Some(car_damage);
+    g.crash_crumple = Some(car_damage && query("--crash-crumple", "--no-crash-crumple", None));
     g.traffic_street_plan = Some(query("--traffic-street-plan", "--no-traffic-street-plan", None));
     if a.game.vehicle_materials || a.look.car_lamps > 0 || a.look.car_wet > 0 {
         a.look.car_materials = 1;
@@ -9909,6 +9918,32 @@ mod play_defaults_tests {
         assert!(names.iter().any(|n| n == "--mown-grass") && names.iter().any(|n| n == "--no-mown-grass"));
         // outside the play look it is left to the command line (eo_landmarks::ground_cover::mown_grass)
         assert_eq!(parse_full(&raw(&["--play", "--bench"])).unwrap().2.mown_grass, None);
+    }
+
+    #[test]
+    fn cars_fold_in_play_each_part_with_its_kill_switch() {
+        // (read from the line alone: the process's own switches stay as the tests beside this find them)
+        let of = |line: &[&str]| {
+            let mut g = PlayGlobals::default();
+            play_look_defaults(&raw(line), &mut base_args(), &mut g);
+            (g.car_damage, g.crash_crumple)
+        };
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(of(&["--play"]), (on, on));
+        assert_eq!(of(&["--play", "--no-crash-crumple"]), (on, off), "dents, from a car that stops as a box");
+        // nothing folds without the record the dents are kept in
+        for line in [&["--no-car-damage"][..], &["--no-car-damage", "--crash-crumple"], &["--no-car-full"], &["--car-full", "--no-car-damage"]] {
+            assert_eq!(of(line), (off, off), "{line:?}");
+        }
+        assert_eq!(of(&["--no-car-full", "--car-damage"]), (on, on), "the last word wins");
+        assert_eq!(of(&["--no-crash-crumple", "--crash-crumple"]), (on, on), "the last word wins");
+        let names = play_look_switches();
+        for name in ["--car-damage", "--no-car-damage", "--crash-crumple", "--no-crash-crumple"] {
+            assert!(names.iter().any(|n| n == name), "{name}");
+        }
+        // a bench without the play look leaves both to its line
+        let (_, _, g) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+        assert_eq!((g.car_damage, g.crash_crumple), (None, None));
     }
 
     #[test]
