@@ -3966,6 +3966,7 @@ impl SkyGpu {
             WeatherMode::Preset(_) => terms.weather,
         };
         let w = &w_now;
+        crate::lumen_haze::weather(w, o.seed);
         let vol_decks;
         let decks = if o.volumetric_clouds {
             vol_decks = eo_sky::clouds::volumetric_decks_with(w, o.fair_cumulus);

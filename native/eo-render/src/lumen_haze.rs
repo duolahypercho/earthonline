@@ -29,7 +29,7 @@
 //! frame's numbers are the same as without.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 pub(crate) mod beams; // the sun's beams in the near air
 
@@ -71,10 +71,31 @@ pub(crate) fn wanted() -> bool {
     launched() && crate::lab::toggle_bool("lumen_haze", true)
 }
 
+/// The visual range (km, the bits) of this spell's mist, 0 when the weather is not the marine
+/// layer's: `weather`, each frame.
+static MIST_KM: AtomicU32 = AtomicU32::new(0);
+
+/// The weather the frame is drawn in (sky.rs): in the marine layer the mist takes this spell's range.
+pub(crate) fn weather(w: &eo_sky::WeatherState, seed: u32) {
+    let km = if w.kind == eo_sky::Kind::Marine { eo_sky::weather::mist_spell_range_km(seed, w.clock_s) } else { 0.0 };
+    MIST_KM.store((km as f32).to_bits(), Ordering::Relaxed);
+}
+
+/// The mist's visual range in force (km): lab toggle `lumen_haze_range` (in 100 m) pins it for
+/// pictures; 0 when neither it nor the weather says.
+fn mist_km() -> f32 {
+    match crate::lab::toggle_u32("lumen_haze_range", 0) {
+        0 => f32::from_bits(MIST_KM.load(Ordering::Relaxed)),
+        pinned => pinned.min(1000) as f32 / 10.0,
+    }
+}
+
 /// The street haze's extinction (1/m) on a clear day, in mist and in thick mist; the toggle is in per cent.
 fn extinction() -> [f32; 3] {
     let k = crate::lab::toggle_u32("lumen_haze_density", 100).min(2000) as f32 / 100.0;
-    [eo_sky::lit_fog::STREET_HAZE_EXT_PER_KM, eo_sky::lit_fog::MIST_EXT_PER_KM, eo_sky::lit_fog::THICK_MIST_EXT_PER_KM].map(|e| e as f32 * 1e-3 * k)
+    let km = mist_km();
+    let thick = if km > 0.0 { eo_sky::lit_fog::mist_ext_per_km(f64::from(km)) } else { eo_sky::lit_fog::THICK_MIST_EXT_PER_KM };
+    [eo_sky::lit_fog::STREET_HAZE_EXT_PER_KM, eo_sky::lit_fog::MIST_EXT_PER_KM, thick].map(|e| e as f32 * 1e-3 * k)
 }
 
 /// The grids were filled in the frame being recorded.
@@ -94,6 +115,7 @@ pub fn status() -> serde_json::Value {
     serde_json::json!({
         "on": wanted(),
         "street_haze_per_km": extinction().map(|e| e * 1e3), // a clear day's, mist's, thick mist's
+        "mist_range_km": mist_km(), // this spell's in the marine layer (0: not mist weather)
         "frames": FRAMES.load(Ordering::Relaxed),
         "frames_without_grids": WITHOUT.load(Ordering::Relaxed),
         "needs": "--one-light-cache with --bounce-by-ray and --light-field",
