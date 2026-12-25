@@ -25,8 +25,13 @@
 //! Blinded A/B evaluation pack mode:
 //!   cargo run --manifest-path native/Cargo.toml --release -p eo-audio --example npc_voice_demo -- \
 //!       --out /tmp/blind_audio_r1 --backend neural --blind-pack --seed 777123
+//!
+//! Live CPU Qwen3 LLM -> MLX Qwen3-TTS end-to-end showcase mode (scenes L1..L5):
+//!   EO_NPC_TTS_USE_UV=1 EO_NPC_LLM_URL=http://127.0.0.1:8088/v1/chat/completions \
+//!   cargo run --manifest-path native/Cargo.toml --release -p eo-audio --example npc_voice_demo -- \
+//!       --live-llm-showcase --out /tmp/live_qwen3_r1
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use eo_audio::bank::Bank;
 use eo_audio::city::{CityInput, Director, Menu, Place, PlayerAudio, Weather};
 use eo_audio::cues::{Cue, CueKind};
@@ -36,7 +41,7 @@ use eo_audio::npc_voice::{
     VOICE_SAMPLE_RATE, VoiceBackendKind, VoiceRequest, VoiceSpec, VoiceSynthesizer,
 };
 use eo_audio::{Cmd, Engine, Listener};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
@@ -173,6 +178,134 @@ struct SecretScenarioEntry {
 struct SecretKeyManifest {
     seed: u64,
     scenarios: Vec<SecretScenarioEntry>,
+}
+
+#[derive(Clone)]
+struct LiveScriptLine {
+    id: u64,
+    citizen_id: u32,
+    speaker_role: &'static str,
+    min_speak_at_s: f64,
+    gap_after_prev_s: f64,
+    fallback_text: &'static str,
+    emotion: &'static str,
+    situation: &'static str,
+    require_911: bool,
+    arousal: f32,
+    anger: f32,
+    valence: f32,
+    exertion: f32,
+    priority: u8,
+    interrupt: bool,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+struct WorkerTelemetryEntry {
+    id: u64,
+    #[serde(default)]
+    backend: String,
+    #[serde(default)]
+    tts_synth_ms: f64,
+    #[serde(default)]
+    synth_ms: f64,
+    #[serde(default)]
+    total_ms: f64,
+    #[serde(default)]
+    rtf: f64,
+    #[serde(default)]
+    llm_used: bool,
+    #[serde(default)]
+    llm_ms: f64,
+    #[serde(default)]
+    llm_model: String,
+    #[serde(default)]
+    llm_text: Option<String>,
+    #[serde(default)]
+    llm_tok_s: f64,
+    #[serde(default)]
+    llm_prompt_tokens: u64,
+    #[serde(default)]
+    llm_completion_tokens: u64,
+    #[serde(default)]
+    llm_error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct LiveLineReport {
+    id: u64,
+    citizen_id: u32,
+    speaker_role: String,
+    emotion: String,
+    speak_at_s: f64,
+    clip_duration_s: f32,
+    fallback_line: String,
+    llm_line: Option<String>,
+    spoken_text: String,
+    word_count: usize,
+    llm_used: bool,
+    llm_model: String,
+    llm_ms: f64,
+    llm_tok_s: f64,
+    llm_prompt_tokens: u64,
+    llm_completion_tokens: u64,
+    llm_error: Option<String>,
+    tts_backend: String,
+    tts_synth_ms: f64,
+    rtf: f64,
+    total_ms: f64,
+    require_911: bool,
+    articulation_911_clean: bool,
+    zero_think_tags: bool,
+}
+
+#[derive(Serialize)]
+struct LiveSceneReport {
+    scene_id: String,
+    title: String,
+    location: String,
+    wav_path: String,
+    duration_s: f32,
+    peak_dbfs: f32,
+    rms_l_dbfs: f32,
+    rms_r_dbfs: f32,
+    rms_dbfs: f32,
+    stereo_lr_diff_db: f32,
+    limited_frames: u64,
+    max_simultaneous_voices: usize,
+    viseme_classes_active: usize,
+    viseme_frames_captured: usize,
+    all_lines_llm_used: bool,
+    all_lines_mlx_tts: bool,
+    zero_think_tags: bool,
+    articulation_911_clean: bool,
+    avg_llm_ms: f64,
+    avg_llm_tok_s: f64,
+    avg_tts_synth_ms: f64,
+    avg_rtf: f64,
+    lines: Vec<LiveLineReport>,
+}
+
+#[derive(Serialize)]
+struct LiveShowcaseReport {
+    llm_url: String,
+    llm_model: String,
+    tts_backend: String,
+    total_scenes: usize,
+    total_lines: usize,
+    llm_used_count: usize,
+    mlx_tts_count: usize,
+    all_llm_used: bool,
+    all_mlx_tts: bool,
+    zero_think_tags_ok: bool,
+    articulation_911_ok: bool,
+    avg_llm_ms: f64,
+    min_llm_ms: f64,
+    max_llm_ms: f64,
+    avg_llm_tok_s: f64,
+    avg_tts_synth_ms: f64,
+    avg_rtf: f64,
+    avg_total_ms: f64,
+    scenes: Vec<LiveSceneReport>,
 }
 
 struct RenderedScenario {
@@ -487,11 +620,1241 @@ fn record_viseme(out: &mut Vec<VisemeSampleRecord>, t_s: f32, citizen_id: u32, v
     });
 }
 
+fn rms_to_dbfs(rms: f32) -> f32 {
+    if rms > 1e-6 { 20.0 * rms.log10() } else { -120.0 }
+}
+
+fn has_raw_911_digits(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for i in 0..bytes.len() {
+        let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if !prev_ok {
+            continue;
+        }
+        if bytes[i..].starts_with(b"911") {
+            let end = i + 3;
+            if end == bytes.len() || !bytes[end].is_ascii_alphanumeric() {
+                return true;
+            }
+        }
+        if bytes[i..].starts_with(b"9-1-1") {
+            let end = i + 5;
+            if end == bytes.len() || !bytes[end].is_ascii_alphanumeric() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn check_zero_think_tags(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    !low.contains("<think") && !low.contains("</think")
+}
+
+fn load_worker_telemetry(path: &Path) -> BTreeMap<u64, WorkerTelemetryEntry> {
+    let mut map = BTreeMap::new();
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return map;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(entry) = serde_json::from_str::<WorkerTelemetryEntry>(trimmed) {
+            map.insert(entry.id, entry);
+        }
+    }
+    map
+}
+
+fn run_live_llm_scene(
+    scene_id: &str,
+    title: &str,
+    location: &str,
+    street_density: f32,
+    actors: &[ActorSpec],
+    lines: &[LiveScriptLine],
+    listener_fn: &dyn Fn(f32) -> Listener,
+    poses_fn: &dyn Fn(f32, &[ActorSpec], f32) -> Vec<SpeakerPose>,
+    cfg: &NpcVoiceConfig,
+    synth: &mut VoiceSynthesizer,
+    telemetry_path: &Path,
+    out_dir: &Path,
+) -> Result<LiveSceneReport> {
+    let mut scheduled: Vec<(f64, &LiveScriptLine, SynthesizedUtterance)> = Vec::with_capacity(lines.len());
+    let mut prev_spoken: Option<String> = None;
+    let mut prev_end_s = 0.0f64;
+    let pass_prev_line = matches!(scene_id, "L1" | "L5");
+
+    for line in lines {
+        let actor = actors.iter().find(|a| a.citizen_id == line.citizen_id).unwrap();
+        let speak_at_s = if scheduled.is_empty() {
+            line.min_speak_at_s
+        } else {
+            line.min_speak_at_s.max(prev_end_s + line.gap_after_prev_s)
+        };
+        let slm_ctx = serde_json::json!({
+            "scene_id": scene_id,
+            "scene": title,
+            "location": location,
+            "speaker_role": line.speaker_role,
+            "persona": actor.voice.persona_desc,
+            "emotion": line.emotion,
+            "situation": line.situation,
+            "previous_line": if pass_prev_line { prev_spoken.clone() } else { None },
+            "require_911": line.require_911,
+        });
+        let req = VoiceRequest {
+            utterance_id: line.id,
+            citizen_id: line.citizen_id,
+            text: line.fallback_text.into(),
+            voice: actor.voice.clone(),
+            emotion_tag: line.emotion.into(),
+            arousal: line.arousal,
+            anger: line.anger,
+            valence: line.valence,
+            exertion: line.exertion,
+            world_pos: actor.pos,
+            world_vel: actor.vel,
+            speaker_yaw: actor.yaw,
+            priority: line.priority,
+            lookahead_prebuffer: false,
+            interrupt_speaker: line.interrupt,
+            sim_time_s: speak_at_s,
+            slm_context_json: Some(slm_ctx.to_string()),
+        };
+        let utt = synth.synthesize(&req);
+        prev_end_s = speak_at_s + utt.duration_s as f64;
+        prev_spoken = Some(utt.spoken_text.clone());
+        scheduled.push((speak_at_s, line, utt));
+    }
+
+    let duration_s = (prev_end_s as f32 + 0.90).max(5.0);
+    let ticks = (duration_s * FPS as f32).ceil() as usize;
+
+    let mut rt_cfg = cfg.clone();
+    rt_cfg.enabled = true;
+    rt_cfg.street_density = street_density;
+    let (mut engine, mut offline) = Engine::offline(Arc::new(Bank::empty()), RATE);
+    let mut rt = NpcVoiceRuntime::new(NpcVoiceConfig {
+        backend: VoiceBackendKind::PureRustFallback,
+        ..rt_cfg
+    });
+    let mut pcm = Vec::with_capacity(ticks * FRAMES_PER_TICK * 2);
+    let mut fired = vec![false; scheduled.len()];
+    let mut max_simul = 0usize;
+    let mut viseme_seen = [false; VISEME_COUNT];
+    let mut viseme_frames = 0usize;
+
+    for tick in 0..ticks {
+        let t = tick as f32 * DT;
+        let t64 = tick as f64 * DT as f64;
+        let listener = listener_fn(t);
+        engine.send(Cmd::Listener(listener));
+
+        for (idx, (speak_at_s, line, utt)) in scheduled.iter().enumerate() {
+            if !fired[idx] && t64 >= *speak_at_s {
+                fired[idx] = true;
+                let actor = actors.iter().find(|a| a.citizen_id == line.citizen_id).unwrap();
+                let play_req = VoiceRequest {
+                    utterance_id: line.id,
+                    citizen_id: line.citizen_id,
+                    text: utt.spoken_text.clone(),
+                    voice: actor.voice.clone(),
+                    emotion_tag: line.emotion.into(),
+                    arousal: line.arousal,
+                    anger: line.anger,
+                    valence: line.valence,
+                    exertion: line.exertion,
+                    world_pos: actor.pos,
+                    world_vel: actor.vel,
+                    speaker_yaw: actor.yaw,
+                    priority: line.priority,
+                    lookahead_prebuffer: false,
+                    interrupt_speaker: line.interrupt,
+                    sim_time_s: t64,
+                    slm_context_json: None,
+                };
+                rt.inject_cached(&play_req, utt.clone(), false);
+                let _ = rt.submit(play_req, listener.pos);
+            }
+        }
+
+        let poses = poses_fn(t, actors, duration_s);
+        rt.frame(&mut engine, &listener, &poses, t64);
+        max_simul = max_simul.max(rt.active_speaker_count());
+
+        for actor in actors {
+            if let Some(vf) = rt.active_viseme_frame(actor.citizen_id, t64) {
+                viseme_frames += 1;
+                for (k, &w) in vf.visemes.iter().enumerate() {
+                    if w > 0.15 {
+                        viseme_seen[k] = true;
+                    }
+                }
+            }
+        }
+
+        offline.render(&mut pcm, FRAMES_PER_TICK);
+    }
+
+    let wav_path = out_dir.join(format!("{scene_id}_live.wav"));
+    write_wav_stereo_i16(&wav_path, &pcm)?;
+    let limited_frames = engine.stats.limited_frames.load(Ordering::Relaxed);
+    let metrics = measure_stereo(&pcm, &wav_path, limited_frames);
+    let rms_combined = ((metrics.rms_l * metrics.rms_l + metrics.rms_r * metrics.rms_r) * 0.5).sqrt();
+
+    let telemetry_map = load_worker_telemetry(telemetry_path);
+    let mut line_reports = Vec::with_capacity(scheduled.len());
+    for (speak_at_s, line, utt) in &scheduled {
+        let telem = telemetry_map.get(&line.id);
+        let llm_used = telem.map(|t| t.llm_used).unwrap_or(false);
+        let llm_ms = telem.map(|t| t.llm_ms).unwrap_or(0.0);
+        let llm_tok_s = telem.map(|t| t.llm_tok_s).unwrap_or(0.0);
+        let llm_model = telem.map(|t| t.llm_model.clone()).unwrap_or_default();
+        let llm_line = telem.and_then(|t| t.llm_text.clone());
+        let llm_prompt_tokens = telem.map(|t| t.llm_prompt_tokens).unwrap_or(0);
+        let llm_completion_tokens = telem.map(|t| t.llm_completion_tokens).unwrap_or(0);
+        let llm_error = telem.and_then(|t| t.llm_error.clone());
+        let tts_backend = telem
+            .map(|t| t.backend.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| utt.backend_used.name().to_string());
+        let tts_synth_ms = telem
+            .map(|t| if t.tts_synth_ms > 0.0 { t.tts_synth_ms } else { t.synth_ms })
+            .filter(|&v| v > 0.0)
+            .unwrap_or(utt.synth_ms);
+        let total_ms = telem
+            .map(|t| t.total_ms)
+            .filter(|&v| v > 0.0)
+            .unwrap_or(llm_ms + tts_synth_ms);
+        let rtf = telem.map(|t| t.rtf).filter(|&v| v > 0.0).unwrap_or(utt.rtf);
+
+        let spoken_text = utt.spoken_text.clone();
+        let zero_think = check_zero_think_tags(&spoken_text)
+            && llm_line.as_deref().is_none_or(check_zero_think_tags);
+        let no_raw_911 = !has_raw_911_digits(&spoken_text)
+            && llm_line.as_deref().is_none_or(|s| !has_raw_911_digits(s));
+        let articulated_911 = !line.require_911
+            || spoken_text.to_ascii_lowercase().contains("nine-one-one");
+        let articulation_911_clean = no_raw_911 && articulated_911;
+
+        line_reports.push(LiveLineReport {
+            id: line.id,
+            citizen_id: line.citizen_id,
+            speaker_role: line.speaker_role.into(),
+            emotion: line.emotion.into(),
+            speak_at_s: (*speak_at_s * 1000.0).round() / 1000.0,
+            clip_duration_s: (utt.duration_s * 1000.0).round() / 1000.0,
+            fallback_line: line.fallback_text.into(),
+            llm_line,
+            spoken_text: spoken_text.clone(),
+            word_count: spoken_text.split_whitespace().count(),
+            llm_used,
+            llm_model,
+            llm_ms,
+            llm_tok_s,
+            llm_prompt_tokens,
+            llm_completion_tokens,
+            llm_error,
+            tts_backend,
+            tts_synth_ms,
+            rtf,
+            total_ms,
+            require_911: line.require_911,
+            articulation_911_clean,
+            zero_think_tags: zero_think,
+        });
+    }
+
+    let n = line_reports.len().max(1) as f64;
+    let avg_llm_ms = line_reports.iter().map(|l| l.llm_ms).sum::<f64>() / n;
+    let avg_llm_tok_s = line_reports.iter().map(|l| l.llm_tok_s).sum::<f64>() / n;
+    let avg_tts_synth_ms = line_reports.iter().map(|l| l.tts_synth_ms).sum::<f64>() / n;
+    let avg_rtf = line_reports.iter().map(|l| l.rtf).sum::<f64>() / n;
+    let all_lines_llm_used = line_reports.iter().all(|l| l.llm_used);
+    let all_lines_mlx_tts = line_reports.iter().all(|l| l.tts_backend == "mlx_qwen3_tts");
+    let zero_think_tags = line_reports.iter().all(|l| l.zero_think_tags);
+    let articulation_911_clean = line_reports.iter().all(|l| l.articulation_911_clean);
+
+    Ok(LiveSceneReport {
+        scene_id: scene_id.into(),
+        title: title.into(),
+        location: location.into(),
+        wav_path: wav_path.display().to_string(),
+        duration_s: metrics.duration_s,
+        peak_dbfs: metrics.peak_dbfs,
+        rms_l_dbfs: rms_to_dbfs(metrics.rms_l),
+        rms_r_dbfs: rms_to_dbfs(metrics.rms_r),
+        rms_dbfs: rms_to_dbfs(rms_combined),
+        stereo_lr_diff_db: metrics.stereo_lr_diff_db,
+        limited_frames,
+        max_simultaneous_voices: max_simul,
+        viseme_classes_active: viseme_seen.iter().filter(|&&b| b).count(),
+        viseme_frames_captured: viseme_frames,
+        all_lines_llm_used,
+        all_lines_mlx_tts,
+        zero_think_tags,
+        articulation_911_clean,
+        avg_llm_ms: (avg_llm_ms * 100.0).round() / 100.0,
+        avg_llm_tok_s: (avg_llm_tok_s * 100.0).round() / 100.0,
+        avg_tts_synth_ms: (avg_tts_synth_ms * 100.0).round() / 100.0,
+        avg_rtf: (avg_rtf * 10000.0).round() / 10000.0,
+        lines: line_reports,
+    })
+}
+
+fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg: Option<String>, filter: &str) -> Result<()> {
+    let llm_url = llm_url_arg
+        .or_else(|| std::env::var("EO_NPC_LLM_URL").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .context("EO_NPC_LLM_URL (or --llm-url) must be set for --live-llm-showcase")?;
+
+    let telemetry_path = out_dir.join("worker_telemetry.jsonl");
+    let _ = std::fs::remove_file(&telemetry_path);
+
+    // Single-threaded setup before spawning the persistent Python neural TTS worker.
+    unsafe {
+        std::env::set_var("EO_NPC_VOICE_TELEMETRY_LOG", &telemetry_path);
+        std::env::set_var("EO_NPC_LLM_URL", &llm_url);
+        if std::env::var("EO_NPC_LLM_TIMEOUT").is_err() {
+            std::env::set_var("EO_NPC_LLM_TIMEOUT", "10.0");
+        }
+        if std::env::var("EO_NPC_TTS_PYTHON").is_err() && std::env::var("EO_NPC_TTS_USE_UV").is_err() {
+            let py_has_mlx = std::process::Command::new("python3")
+                .args(["-c", "import mlx_audio"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !py_has_mlx {
+                let has_uv = std::process::Command::new("uv")
+                    .arg("--version")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if has_uv {
+                    std::env::set_var("EO_NPC_TTS_USE_UV", "1");
+                }
+            }
+        }
+    }
+
+    let cfg = NpcVoiceConfig {
+        enabled: true,
+        backend,
+        llm_url: Some(llm_url.clone()),
+        ..Default::default()
+    };
+    let mut synth = VoiceSynthesizer::new(&cfg);
+    let want = |code: &str| filter == "all" || filter.split(',').any(|s| s.trim() == code.to_ascii_lowercase());
+    let mut scenes: Vec<LiveSceneReport> = Vec::new();
+
+    let static_listener = |_t: f32| Listener {
+        pos: [0.0, 1.6, 0.0],
+        forward: [0.0, 0.0, -1.0],
+        up: [0.0, 1.0, 0.0],
+        vel: [0.0; 3],
+    };
+
+    // --------------------------------------------------------- L1: Player Greets Sidewalk Stranger
+    if want("l1") {
+        let actors = vec![
+            ActorSpec {
+                citizen_id: 9101,
+                voice: VoiceSpec {
+                    citizen_id: 9101,
+                    persona_desc: "warm upbeat young woman carrying morning coffee, genuine friendly San Francisco sidewalk voice".into(),
+                    gender: "female".into(),
+                    age_band: "young".into(),
+                    pitch_scale: 1.03,
+                    speaking_rate: 1.01,
+                    expressiveness: 0.78,
+                },
+                pos: [-1.15, 1.6, -2.15],
+                vel: [0.0; 3],
+                yaw: 0.35,
+            },
+            ActorSpec {
+                citizen_id: 9102,
+                voice: VoiceSpec {
+                    citizen_id: 9102,
+                    persona_desc: "cheerful warm middle-aged man walking a dog, easygoing conversational baritone".into(),
+                    gender: "male".into(),
+                    age_band: "middle".into(),
+                    pitch_scale: 0.94,
+                    speaking_rate: 0.98,
+                    expressiveness: 0.74,
+                },
+                pos: [2.85, 1.6, -2.55],
+                vel: [-0.45, 0.0, 0.0],
+                yaw: -0.65,
+            },
+        ];
+        let lines = vec![
+            LiveScriptLine {
+                id: 91001,
+                citizen_id: 9101,
+                speaker_role: "Sidewalk stranger holding fresh coffee",
+                min_speak_at_s: 0.25,
+                gap_after_prev_s: 0.0,
+                fallback_text: "Morning! Feels great out here before the fog rolls back in.",
+                emotion: "warm",
+                situation: "A friendly pedestrian smiled and said good morning on Valencia Street.",
+                require_911: false,
+                arousal: 0.45,
+                anger: 0.0,
+                valence: 0.80,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 91002,
+                citizen_id: 9102,
+                speaker_role: "Passing neighbor walking a dog",
+                min_speak_at_s: 3.10,
+                gap_after_prev_s: 0.35,
+                fallback_text: "Right? Even my dog didn't want to head back inside today.",
+                emotion: "amused",
+                situation: "A passing dog-walker overhears the cheerful morning greeting and chimes in warmly.",
+                require_911: false,
+                arousal: 0.48,
+                anger: 0.0,
+                valence: 0.82,
+                exertion: 0.05,
+                priority: 4,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 91003,
+                citizen_id: 9101,
+                speaker_role: "Sidewalk stranger holding fresh coffee",
+                min_speak_at_s: 6.20,
+                gap_after_prev_s: 0.35,
+                fallback_text: "Enjoy the sunshine—hope you both have a great rest of your day!",
+                emotion: "warm",
+                situation: "The local smiles and wishes the player and neighbor a great sunny morning before heading off.",
+                require_911: false,
+                arousal: 0.44,
+                anger: 0.0,
+                valence: 0.85,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+            },
+        ];
+        let walk_up_listener = |t: f32| {
+            let z = (3.4 - 0.85 * t).clamp(0.0, 3.4);
+            Listener {
+                pos: [0.0, 1.6, z],
+                forward: [0.0, 0.0, -1.0],
+                up: [0.0, 1.0, 0.0],
+                vel: if z > 0.0 { [0.0, 0.0, -0.85] } else { [0.0; 3] },
+            }
+        };
+        let greet_poses = |t: f32, actors: &[ActorSpec], _dur: f32| -> Vec<SpeakerPose> {
+            actors
+                .iter()
+                .map(|a| {
+                    let mut pos = a.pos;
+                    let mut vel = [0.0; 3];
+                    if a.citizen_id == 9102 {
+                        let x = (2.85 - 0.35 * t).clamp(1.15, 2.85);
+                        pos[0] = x;
+                        vel = if x > 1.15 { [-0.35, 0.0, 0.0] } else { [0.0; 3] };
+                    }
+                    SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw: a.yaw }
+                })
+                .collect()
+        };
+        scenes.push(run_live_llm_scene(
+            "L1",
+            "Player Greets Sidewalk Stranger",
+            "Valencia Street morning sidewalk, San Francisco",
+            0.70,
+            &actors,
+            &lines,
+            &walk_up_listener,
+            &greet_poses,
+            &cfg,
+            &mut synth,
+            &telemetry_path,
+            out_dir,
+        )?);
+    }
+
+    // --------------------------------------------------------- L2: Escalating Shove Confrontation
+    if want("l2") {
+        let actors = vec![
+            ActorSpec {
+                citizen_id: 9201,
+                voice: VoiceSpec {
+                    citizen_id: 9201,
+                    persona_desc: "assertive adult San Francisco man, clear crisp baritone".into(),
+                    gender: "male".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.99,
+                    speaking_rate: 1.08,
+                    expressiveness: 0.88,
+                },
+                pos: [-1.60, 1.6, -2.1],
+                vel: [0.0; 3],
+                yaw: 0.85,
+            },
+            ActorSpec {
+                citizen_id: 9202,
+                voice: VoiceSpec {
+                    citizen_id: 9202,
+                    persona_desc: "deep gruff middle-aged man, rough heavy confrontational voice".into(),
+                    gender: "male".into(),
+                    age_band: "middle".into(),
+                    pitch_scale: 0.88,
+                    speaking_rate: 1.06,
+                    expressiveness: 0.88,
+                },
+                pos: [1.60, 1.6, -2.0],
+                vel: [0.0; 3],
+                yaw: -0.82,
+            },
+            ActorSpec {
+                citizen_id: 9203,
+                voice: VoiceSpec {
+                    citizen_id: 9203,
+                    persona_desc: "mature grounded middle-aged woman, warm deep contralto authoritative street voice".into(),
+                    gender: "female".into(),
+                    age_band: "middle".into(),
+                    pitch_scale: 0.93,
+                    speaking_rate: 1.03,
+                    expressiveness: 0.82,
+                },
+                pos: [-3.9, 1.6, -3.1],
+                vel: [0.0; 3],
+                yaw: 1.05,
+            },
+        ];
+        let lines = vec![
+            LiveScriptLine {
+                id: 92001,
+                citizen_id: 9201,
+                speaker_role: "Pedestrian bumped hard on the shoulder",
+                min_speak_at_s: 0.20,
+                gap_after_prev_s: 0.0,
+                fallback_text: "Hey! Watch where you're going, man!",
+                emotion: "startled",
+                situation: "Someone slammed hard into the pedestrian's shoulder on a crowded sidewalk.",
+                require_911: false,
+                arousal: 0.80,
+                anger: 0.60,
+                valence: -0.70,
+                exertion: 0.20,
+                priority: 6,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 92002,
+                citizen_id: 9201,
+                speaker_role: "Furious pedestrian shoved a second time",
+                min_speak_at_s: 2.00,
+                gap_after_prev_s: 0.30,
+                fallback_text: "Put your hands on me again and see what happens!",
+                emotion: "shove_furious",
+                situation: "Instead of apologizing, the stranger shoved the pedestrian's chest, triggering a furious warning.",
+                require_911: false,
+                arousal: 0.90,
+                anger: 0.88,
+                valence: -0.90,
+                exertion: 0.35,
+                priority: 6,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 92003,
+                citizen_id: 9202,
+                speaker_role: "Aggressive confrontational man squaring up",
+                min_speak_at_s: 4.50,
+                gap_after_prev_s: 0.25,
+                fallback_text: "Back off right now—you walked straight into me!",
+                emotion: "brawl_aggressive",
+                situation: "The aggressive man steps chest-to-chest ready to fight and shouts back.",
+                require_911: false,
+                arousal: 0.95,
+                anger: 0.94,
+                valence: -0.92,
+                exertion: 0.55,
+                priority: 7,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 92004,
+                citizen_id: 9203,
+                speaker_role: "Alarmed nearby bystander intervening",
+                min_speak_at_s: 7.20,
+                gap_after_prev_s: 0.30,
+                fallback_text: "Whoa, break it up! Both of you, knock it off right now!",
+                emotion: "panicked",
+                situation: "Two men are about to throw punches on the sidewalk; the bystander urgently yells to break it up.",
+                require_911: false,
+                arousal: 0.86,
+                anger: 0.25,
+                valence: -0.75,
+                exertion: 0.30,
+                priority: 6,
+                interrupt: false,
+            },
+        ];
+        let brawl_poses = |t: f32, actors: &[ActorSpec], _dur: f32| -> Vec<SpeakerPose> {
+            let clash = ((t - 4.2) / 1.0).clamp(0.0, 1.0);
+            let s = clash * clash * (3.0 - 2.0 * clash);
+            actors
+                .iter()
+                .map(|a| {
+                    let mut pos = a.pos;
+                    if a.citizen_id == 9201 {
+                        pos[0] += 0.55 * s;
+                    } else if a.citizen_id == 9202 {
+                        pos[0] -= 0.55 * s;
+                    }
+                    SpeakerPose { citizen_id: a.citizen_id, pos, vel: a.vel, yaw: a.yaw }
+                })
+                .collect()
+        };
+        scenes.push(run_live_llm_scene(
+            "L2",
+            "Escalating Shove Confrontation",
+            "Downtown San Francisco sidewalk near Powell Street",
+            0.85,
+            &actors,
+            &lines,
+            &static_listener,
+            &brawl_poses,
+            &cfg,
+            &mut synth,
+            &telemetry_path,
+            out_dir,
+        )?);
+    }
+
+    // --------------------------------------------------------- L3: Occupied Carjacking + Witness 911
+    if want("l3") {
+        let actors = vec![
+            ActorSpec {
+                citizen_id: 9301,
+                voice: VoiceSpec {
+                    citizen_id: 9301,
+                    persona_desc: "strained adult baritone man, panicked commuter struggling at car door".into(),
+                    gender: "male".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.95,
+                    speaking_rate: 1.08,
+                    expressiveness: 0.92,
+                },
+                pos: [-1.95, 1.4, -2.0],
+                vel: [0.0; 3],
+                yaw: 0.45,
+            },
+            ActorSpec {
+                citizen_id: 9302,
+                voice: VoiceSpec {
+                    citizen_id: 9302,
+                    persona_desc: "breathless young woman, urgent high-adrenaline crisis voice".into(),
+                    gender: "female".into(),
+                    age_band: "young".into(),
+                    pitch_scale: 1.07,
+                    speaking_rate: 1.12,
+                    expressiveness: 0.94,
+                },
+                pos: [2.05, 1.4, -2.1],
+                vel: [0.0; 3],
+                yaw: -0.50,
+            },
+            ActorSpec {
+                citizen_id: 9303,
+                voice: VoiceSpec {
+                    citizen_id: 9303,
+                    persona_desc: "urgent breathless middle-aged woman, fast alarmed emergency phone call".into(),
+                    gender: "female".into(),
+                    age_band: "middle".into(),
+                    pitch_scale: 0.96,
+                    speaking_rate: 1.12,
+                    expressiveness: 0.88,
+                },
+                pos: [-5.8, 1.6, -5.5],
+                vel: [0.0; 3],
+                yaw: 0.85,
+            },
+        ];
+        let lines = vec![
+            LiveScriptLine {
+                id: 93001,
+                citizen_id: 9301,
+                speaker_role: "Driver fighting off a carjacker at the driver door",
+                min_speak_at_s: 0.20,
+                gap_after_prev_s: 0.0,
+                fallback_text: "Hey, get your hands off my steering wheel—let go!",
+                emotion: "carjack_panic",
+                situation: "A carjacker yanked the driver's door open at a red light and is grabbing at the steering wheel.",
+                require_911: false,
+                arousal: 0.96,
+                anger: 0.78,
+                valence: -0.92,
+                exertion: 0.75,
+                priority: 7,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 93002,
+                citizen_id: 9302,
+                speaker_role: "Passenger bailing out the opposite door and sprinting",
+                min_speak_at_s: 2.35,
+                gap_after_prev_s: 0.20,
+                fallback_text: "Run! Get out of the car right now, move!",
+                emotion: "carjack_panic",
+                situation: "The passenger throws open the opposite door and sprints away, screaming for the driver to bail out.",
+                require_911: false,
+                arousal: 0.98,
+                anger: 0.15,
+                valence: -0.95,
+                exertion: 0.82,
+                priority: 7,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 93003,
+                citizen_id: 9301,
+                speaker_role: "Driver thrown onto the street yelling for help",
+                min_speak_at_s: 4.80,
+                gap_after_prev_s: 0.25,
+                fallback_text: "Somebody help! He's stealing my car right now!",
+                emotion: "carjack_panic",
+                situation: "The driver is yanked onto the asphalt as the thief jumps into the seat, shouting desperately for help.",
+                require_911: false,
+                arousal: 0.94,
+                anger: 0.65,
+                valence: -0.95,
+                exertion: 0.85,
+                priority: 6,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 93004,
+                citizen_id: 9303,
+                speaker_role: "Peripheral witness across Market Street calling 911",
+                min_speak_at_s: 7.10,
+                gap_after_prev_s: 0.30,
+                fallback_text: "911! Hurry, someone just carjacked a driver right here on Market Street!",
+                emotion: "panicked",
+                situation: "A terrified witness across Market Street calls 911 emergency dispatch to report the active carjacking.",
+                require_911: true,
+                arousal: 0.92,
+                anger: 0.0,
+                valence: -0.85,
+                exertion: 0.45,
+                priority: 6,
+                interrupt: false,
+            },
+        ];
+        let carjack_poses = |t: f32, actors: &[ActorSpec], _dur: f32| -> Vec<SpeakerPose> {
+            actors
+                .iter()
+                .map(|a| {
+                    let mut pos = a.pos;
+                    let mut vel = [0.0; 3];
+                    let mut yaw = a.yaw;
+                    if a.citizen_id == 9302 && t >= 2.35 {
+                        let dt = (t - 2.35).min(2.6);
+                        pos = [2.05 + 1.85 * dt, 1.6, -2.1 - 0.50 * dt];
+                        vel = if dt < 2.6 { [1.85, 0.0, -0.50] } else { [0.0; 3] };
+                        yaw = -0.35;
+                    } else if a.citizen_id == 9301 && t >= 4.50 {
+                        let u = ((t - 4.50) / 0.65).clamp(0.0, 1.0);
+                        pos = [-1.95 - 1.15 * u, 1.45, -2.0 - 0.25 * u];
+                    }
+                    SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw }
+                })
+                .collect()
+        };
+        scenes.push(run_live_llm_scene(
+            "L3",
+            "Occupied Carjacking + Witness 911",
+            "Market Street intersection, San Francisco",
+            0.88,
+            &actors,
+            &lines,
+            &static_listener,
+            &carjack_poses,
+            &cfg,
+            &mut synth,
+            &telemetry_path,
+            out_dir,
+        )?);
+    }
+
+    // --------------------------------------------------------- L4: Bay Market Store Robbery + Covert 911 Whisper
+    if want("l4") {
+        let actors = vec![
+            ActorSpec {
+                citizen_id: 9401,
+                voice: VoiceSpec {
+                    citizen_id: 9401,
+                    persona_desc: "adult man in his late twenties, distinct male baritone grocery cashier, shaky frightened voice".into(),
+                    gender: "male".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.96,
+                    speaking_rate: 1.05,
+                    expressiveness: 0.90,
+                },
+                pos: [-1.85, 1.6, -2.15],
+                vel: [0.0; 3],
+                yaw: 0.30,
+            },
+            ActorSpec {
+                citizen_id: 9402,
+                voice: VoiceSpec {
+                    citizen_id: 9402,
+                    persona_desc: "frightened adult woman shopper, breathless hurried urgent voice".into(),
+                    gender: "female".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 1.01,
+                    speaking_rate: 1.08,
+                    expressiveness: 0.88,
+                },
+                pos: [2.15, 1.6, -1.95],
+                vel: [0.0; 3],
+                yaw: -0.45,
+            },
+            ActorSpec {
+                citizen_id: 9403,
+                voice: VoiceSpec {
+                    citizen_id: 9403,
+                    persona_desc: "soft-spoken adult woman hiding in back aisle, quiet breathless stealth whisper".into(),
+                    gender: "female".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.97,
+                    speaking_rate: 1.06,
+                    expressiveness: 0.84,
+                },
+                pos: [1.65, 1.25, -1.45],
+                vel: [0.0; 3],
+                yaw: -0.35,
+            },
+        ];
+        let lines = vec![
+            LiveScriptLine {
+                id: 94001,
+                citizen_id: 9401,
+                speaker_role: "Terrified Bay Market cashier complying at register",
+                min_speak_at_s: 0.20,
+                gap_after_prev_s: 0.0,
+                fallback_text: "Okay, hands up—I'm opening the register, just stay calm!",
+                emotion: "terrified_robbery",
+                situation: "A robber demanded all the cash from the Bay Market register; the trembling cashier complies.",
+                require_911: false,
+                arousal: 0.92,
+                anger: 0.0,
+                valence: -0.90,
+                exertion: 0.45,
+                priority: 7,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 94002,
+                citizen_id: 9402,
+                speaker_role: "Panicked shopper bolting behind the back aisle",
+                min_speak_at_s: 3.50,
+                gap_after_prev_s: 0.25,
+                fallback_text: "Get down behind the shelves—stay low and don't move!",
+                emotion: "panicked",
+                situation: "A frightened shopper ducks behind the grocery aisle and urgently warns another customer to get low.",
+                require_911: false,
+                arousal: 0.90,
+                anger: 0.0,
+                valence: -0.85,
+                exertion: 0.65,
+                priority: 6,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 94003,
+                citizen_id: 9401,
+                speaker_role: "Terrified Bay Market cashier pleading",
+                min_speak_at_s: 6.00,
+                gap_after_prev_s: 0.30,
+                fallback_text: "Take every dollar in the drawer—just please don't hurt anyone!",
+                emotion: "terrified_robbery",
+                situation: "The trembling cashier hands over the cash drawer, pleading for nobody in the store to get hurt.",
+                require_911: false,
+                arousal: 0.90,
+                anger: 0.0,
+                valence: -0.92,
+                exertion: 0.55,
+                priority: 6,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 94004,
+                citizen_id: 9403,
+                speaker_role: "Crouched shopper covertly whispering to 911 in back aisle",
+                min_speak_at_s: 8.80,
+                gap_after_prev_s: 0.35,
+                fallback_text: "911, please hurry, someone's robbing Bay Market right now.",
+                emotion: "whispered_911",
+                situation: "Crouched behind the back aisle trying not to be heard, a shopper whispers an urgent 911 call about the Bay Market robbery.",
+                require_911: true,
+                arousal: 0.85,
+                anger: 0.0,
+                valence: -0.88,
+                exertion: 0.30,
+                priority: 7,
+                interrupt: false,
+            },
+        ];
+        let robbery_poses = |t: f32, actors: &[ActorSpec], _dur: f32| -> Vec<SpeakerPose> {
+            actors
+                .iter()
+                .map(|a| {
+                    let mut pos = a.pos;
+                    let mut vel = [0.0; 3];
+                    if a.citizen_id == 9402 && t >= 3.50 {
+                        let dt = (t - 3.50).min(2.4);
+                        pos = [2.15 + 1.15 * dt, 1.35, -1.95 - 0.55 * dt];
+                        vel = if dt < 2.4 { [1.15, 0.0, -0.55] } else { [0.0; 3] };
+                    }
+                    SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw: a.yaw }
+                })
+                .collect()
+        };
+        scenes.push(run_live_llm_scene(
+            "L4",
+            "Bay Market Store Robbery + Covert 911 Whisper",
+            "Bay Market corner grocery, San Francisco",
+            0.80,
+            &actors,
+            &lines,
+            &static_listener,
+            &robbery_poses,
+            &cfg,
+            &mut synth,
+            &telemetry_path,
+            out_dir,
+        )?);
+    }
+
+    // --------------------------------------------------------- L5: 3-Person Corner Hangout Smoke Break
+    if want("l5") {
+        let actors = vec![
+            ActorSpec {
+                citizen_id: 9501,
+                voice: VoiceSpec {
+                    citizen_id: 9501,
+                    persona_desc: "warm lively young woman, bright easygoing Bay Area laugh".into(),
+                    gender: "female".into(),
+                    age_band: "young".into(),
+                    pitch_scale: 1.04,
+                    speaking_rate: 1.03,
+                    expressiveness: 0.84,
+                },
+                pos: [-1.95, 1.6, -1.85],
+                vel: [0.0; 3],
+                yaw: 1.05,
+            },
+            ActorSpec {
+                citizen_id: 9502,
+                voice: VoiceSpec {
+                    citizen_id: 9502,
+                    persona_desc: "laid-back warm adult man, relaxed humorous storytelling voice".into(),
+                    gender: "male".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.98,
+                    speaking_rate: 1.02,
+                    expressiveness: 0.80,
+                },
+                pos: [0.15, 1.6, -2.45],
+                vel: [0.0; 3],
+                yaw: -0.30,
+            },
+            ActorSpec {
+                citizen_id: 9503,
+                voice: VoiceSpec {
+                    citizen_id: 9503,
+                    persona_desc: "deep mellow middle-aged man, warm smoky chuckle and relaxed exhale".into(),
+                    gender: "male".into(),
+                    age_band: "middle".into(),
+                    pitch_scale: 0.88,
+                    speaking_rate: 0.96,
+                    expressiveness: 0.78,
+                },
+                pos: [2.10, 1.6, -1.90],
+                vel: [0.0; 3],
+                yaw: -1.10,
+            },
+            ActorSpec {
+                citizen_id: 9504,
+                voice: VoiceSpec {
+                    citizen_id: 9504,
+                    persona_desc: "cheerful friendly adult woman neighbor, breezy upbeat sidewalk greeting".into(),
+                    gender: "female".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 1.00,
+                    speaking_rate: 1.05,
+                    expressiveness: 0.78,
+                },
+                pos: [-7.0, 1.6, -2.1],
+                vel: [2.45, 0.0, 0.0],
+                yaw: FRAC_PI_2,
+            },
+        ];
+        let lines = vec![
+            LiveScriptLine {
+                id: 95001,
+                citizen_id: 9501,
+                speaker_role: "Coworker laughing on afternoon smoke break",
+                min_speak_at_s: 0.20,
+                gap_after_prev_s: 0.0,
+                fallback_text: "No way, he actually said that right in front of everyone?",
+                emotion: "relaxed_corner_laugh",
+                situation: "Three coworkers are hanging out on a sunny sidewalk corner smoke break cracking up over a hilarious story about their boss.",
+                require_911: false,
+                arousal: 0.50,
+                anger: 0.0,
+                valence: 0.85,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 95002,
+                citizen_id: 9502,
+                speaker_role: "Storytelling friend grinning on corner break",
+                min_speak_at_s: 2.50,
+                gap_after_prev_s: 0.25,
+                fallback_text: "I swear, dead serious right in front of the manager!",
+                emotion: "relaxed_corner_laugh",
+                situation: "The storyteller confirms the absurd boss story with an easy laugh during the corner smoke break.",
+                require_911: false,
+                arousal: 0.56,
+                anger: 0.0,
+                valence: 0.82,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 95003,
+                citizen_id: 9503,
+                speaker_role: "Mellow older friend chuckling on the right",
+                min_speak_at_s: 5.10,
+                gap_after_prev_s: 0.25,
+                fallback_text: "Man, that's classic—only happens on a Friday shift!",
+                emotion: "relaxed_corner_laugh",
+                situation: "The older friend lets out a relaxed chuckle, joking that wild stuff only happens on a Friday shift.",
+                require_911: false,
+                arousal: 0.48,
+                anger: 0.0,
+                valence: 0.88,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 95004,
+                citizen_id: 9504,
+                speaker_role: "Friendly neighbor walking past left to right",
+                min_speak_at_s: 8.20,
+                gap_after_prev_s: 0.30,
+                fallback_text: "Hey guys! Enjoy the sun before the fog rolls in!",
+                emotion: "warm",
+                situation: "A cheerful neighbor walks past the three friends on the corner and calls out a sunny greeting.",
+                require_911: false,
+                arousal: 0.55,
+                anger: 0.0,
+                valence: 0.85,
+                exertion: 0.15,
+                priority: 5,
+                interrupt: false,
+            },
+            LiveScriptLine {
+                id: 95005,
+                citizen_id: 9502,
+                speaker_role: "Friend on corner waving back",
+                min_speak_at_s: 11.40,
+                gap_after_prev_s: 0.30,
+                fallback_text: "Hey, take it easy—catch you later this week!",
+                emotion: "warm",
+                situation: "The friend on the corner waves back warmly to the passing neighbor.",
+                require_911: false,
+                arousal: 0.46,
+                anger: 0.0,
+                valence: 0.82,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+            },
+        ];
+        let hangout_poses = |t: f32, actors: &[ActorSpec], _dur: f32| -> Vec<SpeakerPose> {
+            actors
+                .iter()
+                .map(|a| {
+                    let mut pos = a.pos;
+                    let mut vel = [0.0; 3];
+                    let mut yaw = a.yaw;
+                    if a.citizen_id == 9504 {
+                        let dt = (t - 8.00).max(0.0);
+                        let x = (-7.0 + 2.45 * dt).clamp(-7.0, 6.4);
+                        pos = [x, 1.6, -2.1];
+                        vel = if t >= 8.00 && x < 6.4 { [2.45, 0.0, 0.0] } else { [0.0; 3] };
+                        yaw = if x < 0.0 { 1.15 } else { 1.75 };
+                    }
+                    SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw }
+                })
+                .collect()
+        };
+        scenes.push(run_live_llm_scene(
+            "L5",
+            "3-Person Corner Hangout Smoke Break",
+            "Sunny Mission District corner sidewalk, San Francisco",
+            0.72,
+            &actors,
+            &lines,
+            &static_listener,
+            &hangout_poses,
+            &cfg,
+            &mut synth,
+            &telemetry_path,
+            out_dir,
+        )?);
+    }
+
+    let all_lines: Vec<&LiveLineReport> = scenes.iter().flat_map(|s| s.lines.iter()).collect();
+    let total_lines = all_lines.len();
+    let llm_used_count = all_lines.iter().filter(|l| l.llm_used).count();
+    let mlx_tts_count = all_lines.iter().filter(|l| l.tts_backend == "mlx_qwen3_tts").count();
+    let all_llm_used = total_lines > 0 && llm_used_count == total_lines;
+    let all_mlx_tts = total_lines > 0 && mlx_tts_count == total_lines;
+    let zero_think_tags_ok = all_lines.iter().all(|l| l.zero_think_tags);
+    let articulation_911_ok = all_lines.iter().all(|l| l.articulation_911_clean);
+
+    let llm_ms_vals: Vec<f64> = all_lines.iter().filter(|l| l.llm_used).map(|l| l.llm_ms).collect();
+    let avg_llm_ms = if llm_ms_vals.is_empty() { 0.0 } else { llm_ms_vals.iter().sum::<f64>() / llm_ms_vals.len() as f64 };
+    let min_llm_ms = llm_ms_vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_llm_ms = llm_ms_vals.iter().copied().fold(0.0f64, f64::max);
+    let tps_vals: Vec<f64> = all_lines.iter().filter(|l| l.llm_used && l.llm_tok_s > 0.0).map(|l| l.llm_tok_s).collect();
+    let avg_llm_tok_s = if tps_vals.is_empty() { 0.0 } else { tps_vals.iter().sum::<f64>() / tps_vals.len() as f64 };
+    let avg_tts_synth_ms = if total_lines == 0 { 0.0 } else { all_lines.iter().map(|l| l.tts_synth_ms).sum::<f64>() / total_lines as f64 };
+    let avg_rtf = if total_lines == 0 { 0.0 } else { all_lines.iter().map(|l| l.rtf).sum::<f64>() / total_lines as f64 };
+    let avg_total_ms = if total_lines == 0 { 0.0 } else { all_lines.iter().map(|l| l.total_ms).sum::<f64>() / total_lines as f64 };
+    let llm_model = all_lines
+        .iter()
+        .find(|l| l.llm_used && !l.llm_model.is_empty())
+        .or_else(|| all_lines.iter().find(|l| !l.llm_model.is_empty()))
+        .map(|l| l.llm_model.clone())
+        .unwrap_or_default();
+    let tts_backend = all_lines
+        .first()
+        .map(|l| l.tts_backend.clone())
+        .unwrap_or_else(|| backend.name().into());
+
+    let report = LiveShowcaseReport {
+        llm_url,
+        llm_model,
+        tts_backend,
+        total_scenes: scenes.len(),
+        total_lines,
+        llm_used_count,
+        mlx_tts_count,
+        all_llm_used,
+        all_mlx_tts,
+        zero_think_tags_ok,
+        articulation_911_ok,
+        avg_llm_ms: (avg_llm_ms * 100.0).round() / 100.0,
+        min_llm_ms: if min_llm_ms.is_finite() { (min_llm_ms * 100.0).round() / 100.0 } else { 0.0 },
+        max_llm_ms: (max_llm_ms * 100.0).round() / 100.0,
+        avg_llm_tok_s: (avg_llm_tok_s * 100.0).round() / 100.0,
+        avg_tts_synth_ms: (avg_tts_synth_ms * 100.0).round() / 100.0,
+        avg_rtf: (avg_rtf * 10000.0).round() / 10000.0,
+        avg_total_ms: (avg_total_ms * 100.0).round() / 100.0,
+        scenes,
+    };
+
+    let report_path = out_dir.join("live_llm_report.json");
+    std::fs::write(&report_path, serde_json::to_string_pretty(&report)?)?;
+
+    println!("=== Earth Online Live CPU Qwen3 LLM -> MLX Qwen3-TTS Showcase (L1-L5) ===");
+    println!("Output dir:  {}", out_dir.display());
+    println!("LLM model:   {} ({})", report.llm_model, report.llm_url);
+    println!("TTS backend: {}", report.tts_backend);
+    println!(
+        "Lines:       {}/{} llm_used | {}/{} mlx_qwen3_tts | zero_think={} | 911_clean={}",
+        report.llm_used_count,
+        report.total_lines,
+        report.mlx_tts_count,
+        report.total_lines,
+        report.zero_think_tags_ok,
+        report.articulation_911_ok
+    );
+    println!(
+        "Latency:     avg_llm={:.1}ms (min={:.1}ms, max={:.1}ms, {:.1} tok/s) | avg_tts={:.1}ms (RTF={:.3}) | avg_total={:.1}ms",
+        report.avg_llm_ms,
+        report.min_llm_ms,
+        report.max_llm_ms,
+        report.avg_llm_tok_s,
+        report.avg_tts_synth_ms,
+        report.avg_rtf,
+        report.avg_total_ms
+    );
+    for s in &report.scenes {
+        println!(
+            "[{}] {} ({:.2}s) | peak={:.1} dBFS rms={:.1} dBFS lim={} | llm={:.1}ms ({:.1} tok/s) tts={:.1}ms RTF={:.3} | wav={}",
+            s.scene_id,
+            s.title,
+            s.duration_s,
+            s.peak_dbfs,
+            s.rms_dbfs,
+            s.limited_frames,
+            s.avg_llm_ms,
+            s.avg_llm_tok_s,
+            s.avg_tts_synth_ms,
+            s.avg_rtf,
+            s.wav_path
+        );
+        for l in &s.lines {
+            println!(
+                "  turn {} [{} | {}] llm={} ({:.0}ms, {:.1} tok/s) tts={:.0}ms: {:?}",
+                l.id, l.speaker_role, l.emotion, l.llm_used, l.llm_ms, l.llm_tok_s, l.tts_synth_ms, l.spoken_text
+            );
+        }
+    }
+    println!("Report JSON: {}", report_path.display());
+
+    if !report.all_llm_used {
+        bail!("Live showcase failed: only {}/{} lines used live LLM", report.llm_used_count, report.total_lines);
+    }
+    if backend == VoiceBackendKind::NeuralWorker && !report.all_mlx_tts {
+        bail!("Live showcase failed: only {}/{} lines used mlx_qwen3_tts", report.mlx_tts_count, report.total_lines);
+    }
+    if !report.zero_think_tags_ok {
+        bail!("Live showcase failed: detected <think> tag residue in output");
+    }
+    if !report.articulation_911_ok {
+        bail!("Live showcase failed: 911 articulation check failed");
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut out_dir = PathBuf::from("/tmp/eo-npc-voice-demo");
     let mut backend = VoiceBackendKind::Auto;
+    let mut backend_explicit = false;
     let mut filter = String::from("all");
     let mut blind_pack = false;
+    let mut live_llm_showcase = false;
+    let mut llm_url_arg: Option<String> = None;
     let mut seed: u64 = 777_123;
 
     let mut args = std::env::args().skip(1);
@@ -505,6 +1868,7 @@ fn main() -> Result<()> {
             "--backend" => {
                 if let Some(v) = args.next() {
                     backend = parse_backend(&v);
+                    backend_explicit = true;
                 }
             }
             "--scenarios" => {
@@ -515,6 +1879,14 @@ fn main() -> Result<()> {
             "--blind-pack" => {
                 blind_pack = true;
             }
+            "--live-llm-showcase" => {
+                live_llm_showcase = true;
+            }
+            "--llm-url" => {
+                if let Some(v) = args.next() {
+                    llm_url_arg = Some(v);
+                }
+            }
             "--seed" => {
                 if let Some(v) = args.next() {
                     seed = v.parse().unwrap_or(seed);
@@ -524,6 +1896,11 @@ fn main() -> Result<()> {
         }
     }
     std::fs::create_dir_all(&out_dir).with_context(|| format!("create {}", out_dir.display()))?;
+
+    if live_llm_showcase {
+        let live_backend = if backend_explicit { backend } else { VoiceBackendKind::NeuralWorker };
+        return run_live_llm_showcase(&out_dir, live_backend, llm_url_arg, &filter);
+    }
 
     let cfg = NpcVoiceConfig {
         enabled: true,

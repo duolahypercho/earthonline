@@ -47,26 +47,25 @@ It is **OFF by default** (`NpcVoiceConfig::default().enabled == false`). When di
 
 ## Zero-GPU-Contention CPU-Only SLM Setup (`llama-server -ngl 0`)
 
-To enable optional live contextual dialogue rewriting (`slm_context_json`) **without stealing a single millisecond of Metal/wgpu GPU frame budget** from Earth Online's renderer or MLX TTS, run `llama-server` strictly on CPU cores (`-ngl 0` / `--n-gpu-layers 0`):
+To enable optional live contextual dialogue rewriting (`slm_context_json`) **without stealing a single millisecond of Metal/wgpu GPU frame budget** from Earth Online's renderer or MLX neural TTS, launch `llama-server` strictly on CPU cores (`-ngl 0 --device none`, `0/29` GPU layers, **0.00% GPU impact**) using the bundled zero-dependency launcher `native/tools/run_npc_llm.sh`:
 
 ```sh
-# 1. Start a compact 1B–3B quantized instruct GGUF strictly on CPU (0 GPU layers):
-llama-server \
-  -m /path/to/your-small-instruct.Q4_K_M.gguf \
-  -ngl 0 \
-  -t 8 \
-  -c 2048 \
-  -np 2 \
-  --host 127.0.0.1 \
-  --port 8080
+# 1. Cache an Apache-2.0 quantized Qwen3 GGUF strictly OUTSIDE the repository:
+mkdir -p "$HOME/.cache/earth-online/llm"
+curl -fL -o "$HOME/.cache/earth-online/llm/Qwen3-1.7B-Q4_K_M.gguf" \
+  "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf"
 
-# 2. Point Earth Online / npc_voice_worker.py at the local OpenAI-compatible endpoint:
-export EO_NPC_LLM_URL="http://127.0.0.1:8080/v1/chat/completions"
+# 2. Start CPU-only llama-server (0 GPU layers, thinking disabled, default 127.0.0.1:8088):
+./native/tools/run_npc_llm.sh
+
+# 3. Point Earth Online / npc_voice_worker.py at the local OpenAI-compatible endpoint:
+export EO_NPC_LLM_URL="http://127.0.0.1:8088/v1/chat/completions"
 export EO_NPC_LLM_MODEL="local"
 ```
 
-- **`-ngl 0` (`--n-gpu-layers 0`):** Pins 100% of LLM weights and KV cache to system RAM/CPU so GPU queues stay completely untouched during live gameplay and GPU frame benches.
-- **Fail-safe offline parity:** `npc_voice_worker.py` enforces a short HTTP timeout (`--llm-timeout 1.2`, `max_tokens: 32`, `stream: false`) and immediately falls back to the built-in scripted/contextual line if `llama-server` is stopped, slow, or unconfigured.
+- **Strict CPU isolation (`-ngl 0 --device none`):** Verified in `llama-server` startup logs (`offloaded 0/29 layers to GPU`, `CPU_REPACK` weights `1049.96 MiB`, `CPU KV` `224.00 MiB`, `CPU compute` `57.02 MiB`), keeping GPU queues at **0.00%** utilization during live gameplay and GPU frame benches.
+- **Deterministic spoken-dialogue hardening:** `npc_voice_worker.py` sends both `chat_template_kwargs: {"enable_thinking": false}` and `/no_think`, deterministically strips any `<think>...</think>` blocks, quotes, speaker labels, stage directions (`*laughs*`, `(whispers)`), markdown, narration, and multi-sentence overflow into crisp 4–18 word spoken street lines, and enforces `911` → `Nine-one-one` articulation normalization **both before and after** LLM rewriting.
+- **Hard telemetry & fail-safe offline parity:** Every JSON-lines response includes `llm_used`, `llm_ms`, `llm_model`, `llm_text`, `llm_tok_s`, `tts_synth_ms`, `synth_ms`, `total_ms`, and `rtf`. When `EO_NPC_LLM_URL` is unset, unreachable, or times out (`--llm-timeout`, default `4.0 s`), `npc_voice_worker.py` immediately falls back to the built-in line with `llm_used: false`.
 
 ## Environment Variables
 
@@ -81,7 +80,9 @@ All tool discovery is via `PATH` or environment variables (never hardcoded paths
 | `EO_NPC_TTS_MODEL` | HuggingFace repo or local model directory | `mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-4bit` |
 | `EO_NPC_TTS_ALLOW_DOWNLOAD` | Set to `1` to allow downloading uncached HF weights in `--stdio` mode | `0` (offline-safe fallback) |
 | `EO_NPC_LLM_URL` | Optional local OpenAI-compatible SLM URL (`llama-server -ngl 0`, etc.) | unset (disabled) |
-| `EO_NPC_LLM_MODEL` | Model name sent to `EO_NPC_LLM_URL` | `local` |
+| `EO_NPC_LLM_MODEL` | Model name sent to `EO_NPC_LLM_URL` (or GGUF path in `run_npc_llm.sh`) | `local` (`$HOME/.cache/earth-online/llm/Qwen3-1.7B-Q4_K_M.gguf`) |
+| `EO_NPC_LLM_TIMEOUT` | HTTP timeout in seconds for local SLM rewrite requests | `4.0` |
+| `EO_NPC_VOICE_TELEMETRY_LOG` | Optional JSONL file path to append per-request LLM/TTS telemetry | unset (disabled) |
 
 ## Testing & Audio Proof Demo
 
@@ -114,6 +115,28 @@ Standalone worker self-test & benchmark:
 python3 native/tools/npc_voice_worker.py --self-test --allow-download --out-dir /tmp/eo-voice-selftest
 ```
 
+Live end-to-end CPU Qwen3 LLM → MLX neural stereo showcase (`L1–L5`, writes `L1_live.wav..L5_live.wav` + `live_llm_report.json`):
+
+```sh
+# Terminal 1: start CPU-only llama-server (-ngl 0, 0.00% GPU usage)
+./native/tools/run_npc_llm.sh
+
+# Terminal 2: run live LLM -> neural VoiceDesign spatial stereo showcase
+EO_NPC_LLM_URL="http://127.0.0.1:8088/v1/chat/completions" \
+cargo run --manifest-path native/Cargo.toml --release -p eo-audio --example npc_voice_demo -- \
+  --live-llm-showcase --out /tmp/eo-live-qwen3-showcase
+```
+
+### Live LLM → Neural TTS Showcase Scenarios (`L1–L5`)
+
+| ID | Scene | Verifies |
+| --- | --- | --- |
+| `L1` | Player Greets Sidewalk Stranger | Live contextual greeting banter, passing dog-walker chime-in, listener walk-up spatialization |
+| `L2` | Escalating Shove Confrontation | Multi-stage escalation (`startled -> shove_furious -> brawl_aggressive -> panicked`), dynamic clash movement |
+| `L3` | Occupied Carjacking + Witness 911 | High-adrenaline `carjack_panic` driver/passenger split, peripheral Market Street witness `911` → `Nine-one-one` articulation |
+| `L4` | Bay Market Store Robbery + Covert 911 Whisper | Trembling cashier compliance, bolting shopper pan, `-23 dBFS` covert `whispered_911` call with `Nine-one-one` articulation |
+| `L5` | 3-Person Corner Hangout Smoke Break | 3-way wide L/C/R `relaxed_corner_laugh` banter + Left → Center → Right passing neighbor sweep |
+
 ### Scenarios in `npc_voice_demo` (`V1–V8`)
 
 | ID | Scenario | Verifies |
@@ -138,3 +161,16 @@ Measured via `npc_voice_demo` across all 8 scenarios (`V1..V8`, 34 lines total, 
 | **Tier C (`tier_c_rust_fallback`)** | **4.1–6.6 ms** | **0.001–0.002** | Zero external processes, 100% deterministic for Linux/CI/tests |
 
 With lookahead pre-buffering (`lookahead_prebuffer: true`) and the frequent-bark RAM cache (`<= 5 words`), cached turns and repeat street barks play with **0.0 ms synthesis latency** and zero worker GPU bursts.
+
+### Measured Live CPU-Only Qwen3 LLM → MLX Neural TTS End-to-End Benchmarks (`L1–L5`, Apple Silicon macOS)
+
+Measured across all 5 interactive showcase scenes (`L1–L5`, 20 live turns total, `20/20 llm_used: true`, `20/20 mlx_qwen3_tts`, `0` `<think>` residues, `100%` clean `Nine-one-one` articulation, `0` limited frames) using `Qwen3-1.7B-Q4_K_M.gguf` (1.11 GB Apache-2.0 GGUF) on `llama-server -ngl 0 --device none -t 8 -c 2048 -np 2`:
+
+| Metric | Measured Value | Notes |
+| --- | --- | --- |
+| **GPU Impact (LLM)** | **0.00% (`0/29` layers offloaded to GPU)** | Verified via `llama-server` (`CPU_REPACK` + `CPU KV` + `CPU compute`, zero Metal buffers) |
+| **LLM Latency / Line (CPU-only)** | **369.9 ms** mean (**257.2 ms** min, **800.3 ms** max) | Includes prompt eval + decode over HTTP loopback |
+| **LLM Decode Throughput (CPU-only)** | **109.0 tok/s** mean (up to **116.2 tok/s**) | 8 CPU threads (`CPU_REPACK` ARM64 kernels) |
+| **LLM RAM Footprint (`llama-server`)** | **2.40–2.44 GiB RSS** (`2462–2500 MiB`) | `1050 MiB` repacked weights + `224 MiB` KV (2 slots × 1024 ctx) + `57 MiB` compute + mapped buffers |
+| **Neural TTS Latency (`Qwen3-TTS-12Hz-1.7B-VoiceDesign-4bit`)** | **1060.7 ms** mean (**RTF = 0.263**, ~3.8× real-time) | 48 kHz spatialized stereo through `NpcVoiceRuntime` + `Mixer` |
+| **Combined End-to-End (LLM + TTS)** | **1430.7 ms** mean | Pre-buffered ahead of conversational turns via lookahead cache |
