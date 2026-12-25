@@ -134,6 +134,7 @@ pub mod landmarks; // landmarks
 pub mod deck_rooms; // the landmark decks' rooms: the camera meter's room and the player on a deck (look uniform)
 pub mod light_shadow; // the lamp and headlight shadow hook (lighting)
 pub mod lighting; // the lighting additions' timestamp set and slots
+mod pass_stamps; // timestamp pairs for the passes without a slot (`gpu_frame_detail`)
 #[cfg(all(test, target_vendor = "apple"))]
 mod lazy_command_buffers;
 #[cfg(all(test, target_vendor = "apple"))]

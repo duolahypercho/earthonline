@@ -905,7 +905,7 @@ impl CityBins {
         enc.clear_buffer(&self.state, FRAME_CLEAR.start, Some(FRAME_CLEAR.end - FRAME_CLEAR.start));
         enc.clear_buffer(&self.marks, 0, None);
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-old"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-old"), timestamp_writes: crate::pass_stamps::stamp("city-bins-old").compute() });
             pass.set_bind_group(0, &t.sort, &[]);
             pass.set_bind_group(2, &textures, &[]);
             pass.set_pipeline(&old.mark);
@@ -915,7 +915,7 @@ impl CityBins {
             pass.dispatch_workgroups(1, 1, 1);
         }
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-old-scatter"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-old-scatter"), timestamp_writes: crate::pass_stamps::stamp("city-bins-old-scatter").compute() });
             pass.set_bind_group(0, &t.sort, &[]);
             pass.set_pipeline(&self.kernels.scatter);
             pass.dispatch_workgroups_indirect(&self.commands, DISPATCH);
@@ -949,7 +949,7 @@ impl CityBins {
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: crate::pass_stamps::stamp("city-old-light").render(),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -1284,7 +1284,7 @@ impl CityBins {
         enc.clear_buffer(&self.state, FRAME_CLEAR.start, Some(FRAME_CLEAR.end - FRAME_CLEAR.start));
         enc.clear_buffer(&self.marks, 0, None);
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins"), timestamp_writes: crate::pass_stamps::stamp("city-bins").compute() });
             pass.set_bind_group(0, &t.sort, &[]);
             pass.set_pipeline(&self.kernels.record);
             pass.dispatch_workgroups(most.min(self.params.object_count).div_ceil(64), self.params.lists.len() as u32, 1);
@@ -1296,7 +1296,7 @@ impl CityBins {
         }
         {
             // (a pass of its own: `args` wrote the buffer this dispatch reads)
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-scatter"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("city-bins-scatter"), timestamp_writes: crate::pass_stamps::stamp("city-bins-scatter").compute() });
             pass.set_bind_group(0, &t.sort, &[]);
             pass.set_pipeline(&self.kernels.scatter);
             pass.dispatch_workgroups_indirect(&self.commands, DISPATCH);

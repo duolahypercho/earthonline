@@ -355,7 +355,7 @@ impl PageCull {
         enc.clear_buffer(&self.cmds, 0, None);
         enc.clear_buffer(&self.counts, 0, None);
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("prop page cull"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("prop page cull"), timestamp_writes: crate::pass_stamps::stamp("prop page cull").compute() });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &bg, &[]);
             pass.dispatch_workgroups((p.meshes * 16).div_ceil(64), 1, 1);

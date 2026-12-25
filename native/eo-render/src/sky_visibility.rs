@@ -437,7 +437,7 @@ impl SkyVisibility {
             let group = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("sky-visibility"), layout: &self.fill_layout, entries: &entries });
             *bound = Some((held, group));
         }
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-visibility"), timestamp_writes: None });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-visibility"), timestamp_writes: crate::pass_stamps::stamp("sky-visibility").compute() });
         pass.set_pipeline(&self.fill);
         pass.set_bind_group(0, scene, &[]);
         pass.set_bind_group(2, &bound.as_ref().expect("bound above").1, &[]);

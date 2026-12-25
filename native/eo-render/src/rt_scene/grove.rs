@@ -590,7 +590,7 @@ impl Plan<'_> {
             q.write_buffer(&gpu.jobs, 0, bytemuck::cast_slice(&jobs));
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("grove trace poses"), timestamp_writes: None,
+                    label: Some("grove trace poses"), timestamp_writes: crate::pass_stamps::stamp("grove trace poses").compute(),
                 });
                 pass.set_pipeline(&gpu.pipeline);
                 pass.set_bind_group(0, &gpu.bindings, &[]);

@@ -286,12 +286,12 @@ pub(crate) fn before(enc: &mut wgpu::CommandEncoder, label: &str) {
 }
 
 /// A place a pass may go to: cuts, and leaves an empty pass with the place's name.
-pub(crate) fn mark(enc: &mut wgpu::CommandEncoder, place: &str) {
+pub(crate) fn mark(enc: &mut wgpu::CommandEncoder, place: &'static str) {
     ARMED.with(|a| {
         if let Some(armed) = a.borrow_mut().as_mut() {
             if cuts(armed.moves, place).0 {
                 cut_now(armed, enc);
-                enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(place), timestamp_writes: None });
+                enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(place), timestamp_writes: crate::pass_stamps::stamp(place).compute() });
             }
         }
     });
