@@ -2825,9 +2825,57 @@ impl Default for LifeShared {
 #[derive(Clone, Copy, Debug, Default)]
 struct NpcRealismSnap {
     flush: f32,
+    fear_terror: f32,
     sweat_exertion: f32,
     sheltered: bool,
     rain_wetness: Option<f32>,
+    mouth_open_ao: f32,
+}
+
+/// (`--npc-live-motion`) Resolve fallback `(anger, valence, surprise)` overrides for
+/// `SpeechVisemeTimeline::from_text` from `DialogueEvent::emotion_tag`.
+fn fallback_speech_emotion(emotion_tag: &str, anger: f32, valence: f32) -> (f32, f32, f32) {
+    match emotion_tag {
+        "terrified_robbery" | "carjack_panic" => (anger, valence.min(-0.65), 0.85),
+        "startled" | "panicked" => (anger, valence, 0.70),
+        "shove_furious" | "brawl_aggressive" => (anger.max(0.85), valence.min(-0.60), 0.45),
+        "whispered_911" => (anger, valence.min(-0.45), 0.35),
+        "relaxed_corner_laugh" => (anger, valence.max(0.75), 0.15),
+        _ => (anger, valence, 0.0),
+    }
+}
+
+/// (`--npc-realism`) Pack extended bi-directional vascular response (`flush - fear_terror`)
+/// and dynamic mouth-cavity AO into crowd `GpuAgent` and hero `HeroFrameOutput`.
+fn apply_npc_realism_ext(
+    snap: NpcRealismSnap,
+    agent: Option<&mut GpuAgent>,
+    hero: Option<(&mut eo_agents::HeroInstanceData, &mut [f32])>,
+) {
+    let vascular = (snap.flush - snap.fear_terror).clamp(-1.0, 1.0);
+    if let Some(ag) = agent {
+        eo_render::agents::pack_crowd_person_realism_ext(
+            ag,
+            vascular,
+            snap.sweat_exertion,
+            snap.sheltered,
+            snap.rain_wetness,
+            snap.mouth_open_ao,
+        );
+    }
+    if let Some((inst, morph_weights)) = hero {
+        eo_render::people_hero::pack_hero_realism_ext(
+            inst,
+            vascular,
+            snap.sweat_exertion,
+            snap.sheltered,
+            snap.rain_wetness,
+        );
+        if snap.mouth_open_ao > 0.0 {
+            let hero_slot = inst.rig_info[0] as usize;
+            eo_render::people_hero::pack_hero_mouth_open(morph_weights, hero_slot, snap.mouth_open_ao);
+        }
+    }
 }
 
 /// (`--shots` `"frame": {"npc": ...}`) Lightweight per-walker metadata for framing live hero/conversing NPCs.
@@ -3131,12 +3179,14 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
     cfg.incidents.incidents = TRAFFIC_INCIDENTS.load(std::sync::atomic::Ordering::Relaxed);
     cfg.incidents.emergencies = TRAFFIC_EMERGENCIES.load(std::sync::atomic::Ordering::Relaxed);
     cfg.incidents.injury_fx = INJURY_FX.load(std::sync::atomic::Ordering::Relaxed);
-    // (`--npc-life` / `--npc-behavior`) the residents' parts; all off without them.
+    // (`--npc-life` / `--npc-behavior` / `--npc-stories`) the residents' parts; all off without them.
     cfg.npc_routines = npc.routines;
     cfg.npc_dogs = npc.dogs(); // (`--npc-life`, `--no-npc-dogs`) the dogs' actions
     cfg.npc_vehicles = npc.vehicles;
     cfg.npc_social = npc.social;
     cfg.npc_behavior = npc.behavior;
+    cfg.npc_stories = npc.stories;
+    cfg.npc_raw_dialogue = npc.raw_dialogue;
     cfg.joggers = eo_agents::motion::realistic_gait() || eo_agents::npc_gait::enabled();
     cfg
 }
@@ -4155,13 +4205,34 @@ impl AgentRuntime {
                 if want_realism {
                     let sheltered = nr.held_prop == HeldPropKind::Umbrella || nr.interior_y.is_finite();
                     let flush = nr.expression.flush.max(nr.anger * 0.45 + nr.behavior.exertion * 0.35).clamp(0.0, 1.0);
+                    let fear_terror = nr.behavior.fear_terror.clamp(0.0, 1.0);
                     let sweat_exertion = nr.behavior.sweat_exertion.max(nr.behavior.exertion * 0.55).clamp(0.0, 1.0);
-                    let rain_wetness = if self.opts.npc.behavior && (nr.behavior.rain_wetness > 0.0 || sheltered) {
+                    let audio_jaw = (nr.citizen_id != ID_NONE)
+                        .then(|| self.audio_visemes.get(&nr.citizen_id).map(|v| v.jaw_open))
+                        .flatten()
+                        .unwrap_or(0.0);
+                    let speak_open = if nr.behavior.is_speaking {
+                        nr.expression.speaking.max(0.35)
+                    } else {
+                        nr.expression.speaking
+                    };
+                    let mouth_open_ao = nr
+                        .behavior
+                        .mouth_open_ao
+                        .max(audio_jaw)
+                        .max(speak_open * 0.65)
+                        .clamp(0.0, 1.0);
+                    let rain_wetness = if (self.opts.npc.behavior || self.opts.npc.stories)
+                        && (nr.behavior.rain_wetness > 0.0 || sheltered)
+                    {
                         Some(if sheltered { nr.behavior.rain_wetness.min(0.15) } else { nr.behavior.rain_wetness })
                     } else {
                         None
                     };
-                    self.npc_realism_cache.insert(key, NpcRealismSnap { flush, sweat_exertion, sheltered, rain_wetness });
+                    self.npc_realism_cache.insert(
+                        key,
+                        NpcRealismSnap { flush, fear_terror, sweat_exertion, sheltered, rain_wetness, mouth_open_ao },
+                    );
                 }
                 if want_meta {
                     self.capture_npc_meta.insert(
@@ -4202,8 +4273,8 @@ impl AgentRuntime {
                     continue;
                 }
                 self.dialogue_timelines.entry(ev.utterance_id).or_insert_with(|| {
-                    let surprise = if matches!(ev.emotion_tag, "startled" | "panicked") { 0.7 } else { 0.0 };
-                    let tl = SpeechVisemeTimeline::from_text(&ev.text, ev.voice_profile.speaking_rate, ev.anger, ev.valence, surprise);
+                    let (anger, valence, surprise) = fallback_speech_emotion(ev.emotion_tag, ev.anger, ev.valence);
+                    let tl = SpeechVisemeTimeline::from_text(&ev.text, ev.voice_profile.speaking_rate, anger, valence, surprise);
                     (ev.started_at_s, tl)
                 });
                 let replace = active_dialogue.get(&ev.speaker_id).is_none_or(|&(uid, _)| ev.utterance_id > uid);
@@ -4260,7 +4331,9 @@ impl AgentRuntime {
                     .all(|v| v.is_finite())
                     .then_some([partner_pos[0] as f32, partner_pos[1] as f32, partner_pos[2] as f32]);
                 let sheltered = nr.held_prop == HeldPropKind::Umbrella || nr.interior_y.is_finite();
-                let rain_wetness_override = if self.opts.npc.behavior && (nr.behavior.rain_wetness > 0.0 || sheltered) {
+                let rain_wetness_override = if (self.opts.npc.behavior || self.opts.npc.stories)
+                    && (nr.behavior.rain_wetness > 0.0 || sheltered)
+                {
                     Some(if sheltered { nr.behavior.rain_wetness.min(0.15) } else { nr.behavior.rain_wetness })
                 } else {
                     None
@@ -5017,7 +5090,7 @@ impl AgentRuntime {
             if let Ok(mut slot) = self.life_shared.player_pos.lock() {
                 *slot = Some(pos);
             }
-            if self.opts.npc.behavior {
+            if self.opts.npc.behavior || self.opts.npc.stories {
                 let now = Instant::now();
                 let vel = match self.last_player_kinematics {
                     Some((prev, prev_t)) => {
@@ -5318,9 +5391,7 @@ impl AgentRuntime {
                     let mut idx_to_key: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
                     for slot in &o.walkers {
                         if let Some(&snap) = self.npc_realism_cache.get(&slot.id) {
-                            if let Some(ag) = agents_mut.get_mut(slot.index) {
-                                eo_render::agents::pack_crowd_person_realism(ag, snap.flush, snap.sweat_exertion, snap.sheltered, snap.rain_wetness);
-                            }
+                            apply_npc_realism_ext(snap, agents_mut.get_mut(slot.index), None);
                             idx_to_key.insert(slot.index, slot.id);
                         }
                     }
@@ -5330,7 +5401,7 @@ impl AgentRuntime {
                             let agent_idx = inst.mesh_slice[3] as usize;
                             if let Some(&key) = idx_to_key.get(&agent_idx) {
                                 if let Some(&snap) = self.npc_realism_cache.get(&key) {
-                                    eo_render::people_hero::pack_hero_realism(inst, snap.sweat_exertion, snap.sheltered, snap.rain_wetness);
+                                    apply_npc_realism_ext(snap, None, Some((inst, &mut hero_mut.morph_weights)));
                                 }
                             }
                         }
@@ -6143,24 +6214,51 @@ impl AgentRuntime {
         self.walk_map.as_ref().map(|_| self.walker_slots.as_slice())
     }
 
+    fn nearest_forward_walker(&self, feet: glam::DVec3, yaw: f64, max_dist_m: f64, min_dot: f64) -> Option<u32> {
+        let (fwd_x, fwd_z) = yaw.sin_cos();
+        self.walker_slots
+            .iter()
+            .filter_map(|s| {
+                let dx = f64::from(s.feet[0]) - feet.x;
+                let dz = f64::from(s.feet[2]) - feet.z;
+                let d = dx.hypot(dz);
+                if d < 0.3 || d > max_dist_m {
+                    return None;
+                }
+                let dot = (dx * fwd_x + dz * fwd_z) / d;
+                (dot > min_dot).then_some((d, (s.id & 0xffff_ffff) as u32))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
+    #[allow(dead_code)]
+    fn nearest_regional_vehicle(&self, feet: glam::DVec3, max_dist_m: f64) -> Option<u32> {
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        self.vehicle_slots
+            .iter()
+            .filter_map(|slot| {
+                if slot.id >> 63 != 0 || self.stolen_sim_vehicles.contains(&slot.id) {
+                    return None;
+                }
+                let pos = self
+                    .physical_traffic
+                    .get(&slot.id)
+                    .map(|&(p, _, _)| p)
+                    .or_else(|| drawn.get(slot.index).map(|a| a.pos))?;
+                let d = (f64::from(pos[0]) - feet.x).hypot(f64::from(pos[2]) - feet.z);
+                (d <= max_dist_m).then_some((d, (slot.id & 0xffff_ffff) as u32))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
     pub fn wave_at(&mut self, feet: glam::DVec3, yaw: f64) {
         if self.hide_people { return; }
         let target = if let Some(map) = &self.walk_map {
             greeting_target(&self.walker_slots, feet, yaw, map)
-        } else if self.opts.npc.behavior {
-            let (fwd_x, fwd_z) = yaw.sin_cos();
-            self.walker_slots
-                .iter()
-                .filter_map(|s| {
-                    let dx = f64::from(s.feet[0]) - feet.x;
-                    let dz = f64::from(s.feet[2]) - feet.z;
-                    let d = dx.hypot(dz);
-                    if d < 0.3 || d > 6.5 { return None; }
-                    let dot = (dx * fwd_x + dz * fwd_z) / d;
-                    (dot > 0.35).then_some((d, (s.id & 0xffff_ffff) as u32))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, id)| id)
+        } else if self.opts.npc.behavior || self.opts.npc.stories {
+            self.nearest_forward_walker(feet, yaw, 6.5, 0.35)
         } else {
             None
         };
@@ -6168,6 +6266,93 @@ impl AgentRuntime {
             && let Some(sim) = &mut self.sim {
             sim.push_command(eo_sim::output::SimCommand::Greet {walker_id, player_pos: feet.to_array()});
         }
+    }
+
+    /// (`--npc-stories`) Deliberately shove the nearest forward walker within reach.
+    /// Strict no-op unless `--npc-stories` is active.
+    #[allow(dead_code)]
+    pub fn shove_npc(&mut self, feet: glam::DVec3, yaw: f64) -> Option<u32> {
+        if !self.opts.npc.stories || self.hide_people {
+            return None;
+        }
+        let walker_id = self.nearest_forward_walker(feet, yaw, 2.8, 0.20)?;
+        let sim = self.sim.as_mut()?;
+        sim.push_command(eo_sim::output::SimCommand::ShoveNpc {
+            walker_id,
+            player_pos: feet.to_array(),
+            player_yaw: yaw,
+        });
+        Some(walker_id)
+    }
+
+    /// (`--npc-stories`) Strike the nearest forward walker within melee reach.
+    /// Strict no-op unless `--npc-stories` is active.
+    #[allow(dead_code)]
+    pub fn strike_npc(&mut self, feet: glam::DVec3, yaw: f64) -> Option<u32> {
+        if !self.opts.npc.stories || self.hide_people {
+            return None;
+        }
+        let walker_id = self.nearest_forward_walker(feet, yaw, 2.6, 0.20)?;
+        let sim = self.sim.as_mut()?;
+        sim.push_command(eo_sim::output::SimCommand::StrikeNpc {
+            walker_id,
+            player_pos: feet.to_array(),
+            player_yaw: yaw,
+        });
+        Some(walker_id)
+    }
+
+    /// (`--npc-stories`) Attempt to carjack the nearest regional vehicle within door reach.
+    /// Strict no-op unless `--npc-stories` is active.
+    #[allow(dead_code)]
+    pub fn attempt_carjack(&mut self, feet: glam::DVec3, yaw: f64, player_armed: bool) -> Option<u32> {
+        if !self.opts.npc.stories {
+            return None;
+        }
+        let vehicle_id = self.nearest_regional_vehicle(feet, 4.5)?;
+        let sim = self.sim.as_mut()?;
+        sim.push_command(eo_sim::output::SimCommand::AttemptCarjack {
+            vehicle_id,
+            player_pos: feet.to_array(),
+            player_yaw: yaw,
+            player_armed,
+        });
+        Some(vehicle_id)
+    }
+
+    /// (`--npc-stories`) Initiate a store robbery inside `venue_id`.
+    /// Strict no-op unless `--npc-stories` is active.
+    #[allow(dead_code)]
+    pub fn rob_store(&mut self, venue_id: u32, feet: glam::DVec3, player_armed: bool) -> bool {
+        if !self.opts.npc.stories {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::RobStore {
+            venue_id,
+            player_pos: feet.to_array(),
+            player_armed,
+        });
+        true
+    }
+
+    /// (`--npc-stories`) Brandish a weapon / intimidate nearby citizens (aborts in-progress 911 calls).
+    /// Strict no-op unless `--npc-stories` is active.
+    #[allow(dead_code)]
+    pub fn brandish_weapon(&mut self, feet: glam::DVec3, yaw: f64) -> bool {
+        if !self.opts.npc.stories {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::BrandishWeapon {
+            player_pos: feet.to_array(),
+            player_yaw: yaw,
+        });
+        true
     }
 
     pub fn set_extra_people(&mut self, extra: Vec<GpuAgent>) {
@@ -6549,7 +6734,7 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
         if let Some(r) = regions.first_mut() {
             r.set_rain_intensity(rain);
             r.set_player_pos(player_pos);
-            if r.cfg.npc_behavior {
+            if r.cfg.npc_behavior || r.cfg.npc_stories {
                 if let Some((pos, vel, yaw)) = player_kinematics {
                     r.set_player_kinematics(pos, vel, yaw);
                 }
@@ -10389,5 +10574,69 @@ mod tests {
         assert_eq!(clipped, 0, "Sheet A-01: {clipped} ground/1F walkers clipped obstacles");
         assert_eq!(stair_clipped, 0, "Sheet A-01: {stair_clipped} walkers clipped right-bay 1898 Grand Stone Staircase");
         assert_eq!(pedestal_clipped, 0, "Sheet A-01: {pedestal_clipped} walkers clipped 6 Corinthian column pedestals");
+    }
+
+    #[test]
+    fn npc_living_region_config_wires_stories_and_raw_dialogue() {
+        let off = region_config(1, None, None, crate::quality::NpcLifeOptions::OFF);
+        assert!(!off.npc_stories && !off.npc_raw_dialogue && !off.rich_life_enabled());
+
+        let mut npc = crate::quality::NpcLifeOptions::OFF;
+        npc.stories = true;
+        let stories_only = region_config(1, None, None, npc);
+        assert!(stories_only.npc_stories && !stories_only.npc_raw_dialogue && stories_only.rich_life_enabled());
+
+        npc.raw_dialogue = true;
+        let both = region_config(1, None, None, npc);
+        assert!(both.npc_stories && both.npc_raw_dialogue);
+    }
+
+    #[test]
+    fn npc_living_fallback_speech_emotion_covers_all_story_and_crime_tags() {
+        let (_, v_rob, s_rob) = fallback_speech_emotion("terrified_robbery", 0.1, 0.0);
+        assert!(s_rob >= 0.85 && v_rob <= -0.65);
+        let (_, v_car, s_car) = fallback_speech_emotion("carjack_panic", 0.1, 0.0);
+        assert!(s_car >= 0.85 && v_car <= -0.65);
+        let (a_shove, v_shove, s_shove) = fallback_speech_emotion("shove_furious", 0.2, 0.0);
+        assert!(a_shove >= 0.85 && v_shove <= -0.60 && (s_shove - 0.45).abs() < 1e-5);
+        let (a_brawl, v_brawl, s_brawl) = fallback_speech_emotion("brawl_aggressive", 0.3, 0.0);
+        assert!(a_brawl >= 0.85 && v_brawl <= -0.60 && (s_brawl - 0.45).abs() < 1e-5);
+        let (_, v_911, s_911) = fallback_speech_emotion("whispered_911", 0.0, 0.0);
+        assert!(v_911 <= -0.45 && (s_911 - 0.35).abs() < 1e-5);
+        let (_, v_laugh, s_laugh) = fallback_speech_emotion("relaxed_corner_laugh", 0.0, 0.1);
+        assert!(v_laugh >= 0.75 && (s_laugh - 0.15).abs() < 1e-5);
+        let (_, _, s_calm) = fallback_speech_emotion("calm", 0.0, 0.2);
+        assert_eq!(s_calm, 0.0);
+    }
+
+    #[test]
+    fn npc_living_extended_realism_packs_vascular_pallor_and_mouth_open_ao() {
+        let snap = NpcRealismSnap {
+            flush: 0.10,
+            fear_terror: 0.90,
+            sweat_exertion: 0.65,
+            sheltered: true,
+            rain_wetness: Some(0.15),
+            mouth_open_ao: 0.80,
+        };
+        let mut ag = GpuAgent::default();
+        let mut hero = eo_agents::HeroInstanceData {
+            rig_info: [2, 55, 0, 0],
+            ..Default::default()
+        };
+        let mut morph_weights = vec![0.0f32; 4 * eo_agents::HERO_MORPH_WEIGHTS];
+        apply_npc_realism_ext(snap, Some(&mut ag), Some((&mut hero, &mut morph_weights)));
+
+        // Crowd GpuAgent carries pallor bits (20..=21), mouth_open_ao bits (22..=23), shelter & sweat.
+        let pallor_q = (ag.flags >> eo_render::agents::AGENT_PERSON_PALLOR_SHIFT) & 3;
+        let mouth_q = (ag.flags >> eo_render::agents::AGENT_PERSON_MOUTH_AO_SHIFT) & 3;
+        assert!(pallor_q >= 2, "negative vascular (-0.8) packs adrenaline pallor bits: flags={:#x}", ag.flags);
+        assert!(mouth_q >= 2, "mouth_open_ao (0.8) packs mouth AO bits: flags={:#x}", ag.flags);
+        assert_ne!(ag.flags & eo_render::agents::AGENT_PERSON_SHELTERED, 0);
+
+        // Hero receives signed vascular physiology[0] == -0.8 and AK_JAW_OPEN boost in slot 2.
+        assert!((hero.physiology[0] - (-0.80)).abs() < 1e-4, "hero vascular={}", hero.physiology[0]);
+        let jaw_idx = 2 * eo_agents::HERO_MORPH_WEIGHTS + eo_agents::morphs::AK_JAW_OPEN;
+        assert!((morph_weights[jaw_idx] - 0.80).abs() < 1e-4, "hero jaw_open={}", morph_weights[jaw_idx]);
     }
 }
