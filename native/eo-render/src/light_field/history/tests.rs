@@ -92,7 +92,7 @@ fn light_field_link_history_needs_the_switch_and_the_native_cache() {
 
 /// history.wgsl `lf_hist_due`.
 fn due(hp: [u32; 2], frame: u32, shift: u32) -> bool {
-    ((hp[0] >> shift) + 3 * (hp[1] >> shift) + frame) & 7 == 0
+    ((hp[0] >> shift) + 3 * (hp[1] >> shift)).wrapping_add(frame) & 7 == 0
 }
 
 #[test]
