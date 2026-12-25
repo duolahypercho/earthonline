@@ -45,17 +45,17 @@ EMOTION_DIRECTIONS: dict[str, str] = {
     "calm": "relaxed, natural conversational outdoor voice, steady breath",
     "warm": "friendly, genuine warm smile in the voice, casual upbeat street tone",
     "annoyed": "irritated, clipped, defensive edge, elevated volume",
-    "startled": "sudden sharp surprised gasp and reactive urgent tone",
-    "panicked": "breathless, urgent, high tension, quick alarmed delivery",
+    "startled": "sudden sharp surprised reaction, alert urgent tone",
+    "panicked": "urgent, high tension, fast alarmed delivery",
     "amused": "light chuckle in the voice, bright playful cadence",
     "rushed": "hurried, brisk pace, slightly out of breath commuter",
-    "wet_miserable": "shivering, exasperated, slightly damp weary sighing delivery",
-    "shove_furious": "sharp explosive street anger, tense clipped warning projection, raised voice, clenched jaw",
-    "brawl_aggressive": "raw adrenaline-fueled street brawl shout, strained urgent vocal intensity, rapid confrontational energy",
+    "wet_miserable": "shivering, exasperated, slightly damp weary delivery",
+    "shove_furious": "angry elevated warning voice, firm urgent confrontation, tense raised volume",
+    "brawl_aggressive": "raw adrenaline-fueled street brawl shout, forceful urgent vocal intensity, rapid confrontational energy",
     "terrified_robbery": "shaking, trembling fearful voice on the verge of tears, uneven shaky breaths, pleading hurried compliance",
-    "carjack_panic": "frantic terrified shouting mid-struggle, adrenaline-spiked strained voice, breathless urgent terror",
+    "carjack_panic": "urgent loud frantic shouting, high-adrenaline fear, clear forceful projection",
     "whispered_911": "hushed urgent covert whisper, very quiet breathy voice close to a phone mic, trembling stealthy desperation trying not to be overheard",
-    "relaxed_corner_laugh": "warm laid-back street corner banter with a genuine airy laugh and amused exhale, effortless smiling Bay Area cadence",
+    "relaxed_corner_laugh": "warm laid-back street corner banter, light genuine smile and easy chuckle, crisp natural Bay Area cadence",
 }
 
 
@@ -90,9 +90,9 @@ _RE_SPEAKER_PREFIX = re.compile(
 _RE_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 _RE_NARRATION = re.compile(
     r"(?:\bI\s+(?:said|begged|yelled|shouted|whispered|pleaded|murmured|replied|answered|laughed|smiled|grinned|sipped|waved|laugh|smile|grin|sip|wave)\b|"
-    r"\b(?:you|he|she)\s+(?:grin|grinned|smile|smiled|sip|sipped|wave|waved|turns around)\b|"
-    r"^(?:a|the)\s+(?:dog-walker|bystander|shopper|cashier|driver|passenger|pedestrian|stranger|neighbor|local|friend|man|woman|worker|thief|robber)\b|"
-    r"\band say\s*:|\bturns around\b|\bechoes across\b|\bsigh,\b|\bwrap up the chat\b)",
+    r"\b(?:you|he|she)\s+(?:grin|grinned|smile|smiled|sip|sipped|wave|waved|turns around|steps|ducks|blames)\b|"
+    r"^(?:a|the)\s+(?:frightened|panicked|alarmed|angry|mellow|friendly|passing|crouched|terrified|men|coworker|dog-walker|bystander|shopper|cashier|driver|passenger|pedestrian|stranger|neighbor|local|friend|man|woman|worker|thief|robber)\b|"
+    r"\band say\s*:|\bturns around\b|\bechoes across\b|\bsigh,\b|\bwrap up the chat\b|\bgonna get angry\b|\bwant to greet\b)",
     re.IGNORECASE,
 )
 _RE_ARCHAIC_OR_CORRUPT = re.compile(
@@ -214,7 +214,11 @@ def sanitize_llm_dialogue(raw: str) -> str | None:
         if not line:
             continue
         low = line.lower()
-        if low.startswith(("here is", "here's", "sure,", "certainly,", "dialogue:", "spoken line:")):
+        if (
+            low.startswith(("dialogue:", "spoken line:"))
+            or (low.startswith(("sure,", "certainly,")) and (":" in line or "here is" in low or "here's" in low))
+            or (low.startswith(("here is", "here's")) and (":" in line or "line" in low or "dialogue" in low))
+        ):
             after = line.split(":", 1)[1].strip() if ":" in line else ""
             if after and sum(1 for c in after if c.isalpha()) >= 4:
                 chosen_line = after
@@ -299,7 +303,7 @@ def resolve_local_model_dir(model_id: str) -> Path | None:
     return None
 
 
-def build_voice_instruct(req: dict[str, Any]) -> str:
+def build_voice_instruct(req: dict[str, Any], crisp_retry: bool = False) -> str:
     persona = str(req.get("persona") or "").strip()
     gender = str(req.get("gender") or "").strip()
     age_band = str(req.get("age_band") or "").strip()
@@ -309,30 +313,29 @@ def build_voice_instruct(req: dict[str, Any]) -> str:
     exertion = float(req.get("exertion") or 0.0)
     rate = float(req.get("speaking_rate") or 1.0)
 
-    parts: list[str] = []
     if persona:
-        parts.append(persona)
+        identity = persona
     else:
-        desc = " ".join(x for x in (age_band, gender, "San Francisco street resident") if x)
-        parts.append(desc)
+        identity = " ".join(x for x in (age_band, gender, "San Francisco street resident") if x)
 
-    emo_desc = EMOTION_DIRECTIONS.get(emotion, EMOTION_DIRECTIONS["calm"])
-    parts.append(emo_desc)
+    delivery: list[str] = [EMOTION_DIRECTIONS.get(emotion, EMOTION_DIRECTIONS["calm"])]
     is_whisper = emotion in ("whispered_911", "whisper", "hushed")
     if is_whisper:
-        parts.append("strictly low whispered volume, soft breathy voice, never shouting")
+        delivery.append("strictly low whispered volume, soft breathy voice, never shouting")
     else:
         if anger > 0.55:
-            parts.append("sharp confrontational intensity")
+            delivery.append("firm confrontational intensity")
         elif arousal > 0.72:
-            parts.append("high vocal energy")
-    if exertion > 0.45 and not is_whisper:
-        parts.append("slightly out of breath")
+            delivery.append("high vocal energy")
+    if exertion > 0.45 and not is_whisper and emotion != "carjack_panic":
+        delivery.append("slightly out of breath")
     if rate > 1.12:
-        parts.append("speaking quickly")
+        delivery.append("speaking quickly")
     elif rate < 0.88:
-        parts.append("measured slower pace")
-    return ", ".join(parts) + "."
+        delivery.append("measured slower pace")
+    if crisp_retry:
+        delivery.append("crisp immediate delivery without long pauses or stuttering")
+    return f"{identity}. " + ", ".join(delivery) + "."
 
 
 _STOP_WORDS = {
@@ -379,17 +382,23 @@ def _build_slm_user_prompt(
     goal = ""
     prev = ""
     avoid_phrases: list[str] = []
+    avoid_openers: list[str] = []
+    must_reply = False
     if isinstance(slm_context, dict):
         role = str(slm_context.get("speaker_role") or role)
         emotion = str(slm_context.get("emotion") or emotion)
         location = str(slm_context.get("location") or slm_context.get("scene") or location)
         situation = str(slm_context.get("situation") or slm_context.get("scene") or "")
         goal = str(slm_context.get("goal") or "")
+        must_reply = bool(slm_context.get("must_reply"))
         if include_prev and slm_context.get("previous_line"):
             prev = str(slm_context["previous_line"]).strip()
         raw_avoid = slm_context.get("avoid_phrases")
         if isinstance(raw_avoid, list):
             avoid_phrases = [str(p).strip() for p in raw_avoid if str(p).strip()]
+        raw_openers = slm_context.get("avoid_openers")
+        if isinstance(raw_openers, list):
+            avoid_openers = [str(p).strip() for p in raw_openers if str(p).strip()]
     else:
         situation = str(slm_context)
 
@@ -397,16 +406,20 @@ def _build_slm_user_prompt(
     if situation:
         parts.append(f"Scene: {situation}")
     if prev:
-        parts.append(f"Just heard (reply with new words): {prev}")
+        parts.append(f"Just heard (reply naturally with fresh words): {prev}")
+        if must_reply:
+            parts.append("Reply rule: briefly answer what you just heard first, then add your closing remark.")
     if goal:
-        parts.append(f"Key points to say naturally in your own words: {goal}")
+        parts.append(f"Key points to say out loud in your own words: {goal}")
     else:
-        parts.append(f"Key points to say naturally in your own words: {base_text}")
+        parts.append(f"Key points to say out loud in your own words: {base_text}")
+    if avoid_openers:
+        parts.append("Do not start your line with: " + ", ".join(avoid_openers))
     if avoid_phrases:
-        parts.append("Do not repeat these overused phrases: " + ", ".join(avoid_phrases))
+        parts.append("Do not reuse these phrases: " + ", ".join(avoid_phrases))
     if require_911:
-        parts.append("Emergency rule: start with '911,' followed by a comma or exclamation mark.")
-    parts.append("Spoken line (5 to 14 words, proper punctuation, no em-dashes): /no_think")
+        parts.append("Emergency rule: start with '911,' followed by a comma or exclamation mark, and punctuate cleanly between clauses.")
+    parts.append("Spoken line (5 to 14 words, natural punctuation, no em-dashes): /no_think")
     return "\n".join(parts)
 
 
@@ -461,20 +474,27 @@ def maybe_rewrite_with_slm(
         for p in (slm_context.get("avoid_phrases") or [])
         if isinstance(slm_context, dict) and str(p).strip()
     ]
+    avoid_openers_lower = [
+        re.sub(r"[^a-z']+", "", str(p).strip().lower())
+        for p in (slm_context.get("avoid_openers") or [])
+        if isinstance(slm_context, dict) and str(p).strip()
+    ]
+    avoid_openers_lower = [o for o in avoid_openers_lower if o]
+    must_reply = bool(isinstance(slm_context, dict) and slm_context.get("must_reply"))
     # Strictly zero scene-specific few-shot examples so Qwen3 never leaks another scene's dialogue.
     system_prompt = (
         "You write ONE natural, spontaneous spoken line (5 to 14 words) for an NPC in San Francisco.\n"
         "Output ONLY the exact direct words the speaker says out loud right now.\n"
         "Sound like a real modern person: natural contractions, everyday words, complete grammatical sentence.\n"
-        "Use proper capitalization and only commas, periods, question marks, or exclamation marks.\n"
+        "Separate independent clauses with a comma, period, or exclamation mark; never write run-on sentences.\n"
         "NEVER write em-dashes, quotes, speaker labels, stage directions, narration, or <think> tags."
     )
 
     total_llm_ms = 0.0
     max_attempts = 3
     for attempt in range(max_attempts):
-        include_prev = (attempt == 0)
-        temp = 0.60 if attempt == 0 else (0.50 if attempt == 1 else 0.38)
+        include_prev = (attempt == 0) or (must_reply and attempt <= 1)
+        temp = 0.65 if attempt == 0 else (0.52 if attempt == 1 else 0.40)
         prompt_text = _build_slm_user_prompt(
             base_norm, slm_context, req, require_911, include_prev=include_prev
         )
@@ -536,6 +556,7 @@ def maybe_rewrite_with_slm(
             cleaned = sanitize_llm_dialogue(raw_content)
             if cleaned is None:
                 result["llm_error"] = "sanitized_rejected"
+                log(f"SLM attempt {attempt+1} rejected (sanitized_rejected): {raw_content[:100]!r}")
                 continue
             normalized = normalize_tts_text(cleaned)
             if _has_dangling_ending(normalized) or _RE_ARCHAIC_OR_CORRUPT.search(normalized):
@@ -543,6 +564,14 @@ def maybe_rewrite_with_slm(
                 continue
             if prev_line and _is_parroting(normalized, prev_line):
                 result["llm_error"] = "parroted_previous_line"
+                continue
+            first_word = re.sub(r"[^a-z']+", "", normalized.split()[0].lower()) if normalized.split() else ""
+            if (
+                avoid_openers_lower
+                and first_word in avoid_openers_lower
+                and not (require_911 and first_word.startswith("nine"))
+            ):
+                result["llm_error"] = "repeated_opener"
                 continue
             if avoid_phrases_lower and any(p in normalized.lower() for p in avoid_phrases_lower):
                 result["llm_error"] = "repeated_avoid_phrase"
@@ -665,6 +694,108 @@ def trim_isolated_tail_burst(samples: list[float], sample_rate: int, word_count:
     return samples
 
 
+def trim_leading_silence_and_sigh(samples: list[float], sample_rate: int, word_count: int) -> tuple[list[float], float]:
+    """Trim dead leading silence (>40 ms) and any isolated soft pre-speech breath/sigh burst.
+
+    Returns (trimmed_samples, lead_in_trimmed_s). Preserves real spoken opening words by only
+    dropping a leading burst when it sits before a >=350 ms silence valley, leaves full main
+    speech after the valley, and is clearly softer (>8.4 dB below main speech RMS) or
+    unvoiced breath-noise dominated.
+    """
+    if not samples or sample_rate <= 0:
+        return samples, 0.0
+    frame_len = max(1, int(round(sample_rate * 0.020)))
+    n_frames = len(samples) // frame_len
+    if n_frames < 20:
+        return samples, 0.0
+
+    sil_thr = 10.0 ** (-44.0 / 20.0)
+    frame_rms: list[float] = []
+    for f in range(n_frames):
+        seg = samples[f * frame_len : (f + 1) * frame_len]
+        frame_rms.append(math.sqrt(sum(x * x for x in seg) / float(frame_len)))
+
+    first_active = next((i for i in range(n_frames) if frame_rms[i] >= sil_thr), -1)
+    if first_active < 0:
+        return samples, 0.0
+
+    start_frame = max(0, first_active - 2)  # Keep 40 ms clean pre-roll
+    # Check for an isolated pre-speech sigh/breath burst before a >=350 ms silence valley.
+    burst_end = first_active
+    while burst_end < n_frames and frame_rms[burst_end] >= sil_thr:
+        burst_end += 1
+    burst_len_s = (burst_end - first_active) * 0.020
+
+    valley_end = burst_end
+    while valley_end < n_frames and frame_rms[valley_end] < sil_thr:
+        valley_end += 1
+    valley_len_s = (valley_end - burst_end) * 0.020
+
+    last_active = next((i for i in range(n_frames - 1, -1, -1) if frame_rms[i] >= sil_thr), valley_end)
+    main_speech_s = max(0.0, (last_active - valley_end + 1) * 0.020)
+    min_main_s = max(0.95, word_count * 0.22)
+
+    if valley_end < n_frames and 0.04 <= burst_len_s <= 1.25 and valley_len_s >= 0.35 and main_speech_s >= min_main_s:
+        burst_seg = samples[first_active * frame_len : burst_end * frame_len]
+        main_seg = samples[valley_end * frame_len : (last_active + 1) * frame_len]
+        burst_rms = math.sqrt(sum(x * x for x in burst_seg) / float(max(1, len(burst_seg))))
+        main_rms = math.sqrt(sum(x * x for x in main_seg) / float(max(1, len(main_seg))))
+        # Measure zero-crossing rate of the leading burst to spot breath/sigh hiss.
+        zc = sum(1 for k in range(1, len(burst_seg)) if (burst_seg[k] >= 0.0) != (burst_seg[k - 1] >= 0.0))
+        burst_zcr_hz = (zc * 0.5) / max(1e-3, len(burst_seg) / float(sample_rate))
+        is_soft_sigh = main_rms > 1e-5 and (
+            burst_rms < main_rms * 0.38 or (burst_rms < main_rms * 0.62 and burst_zcr_hz > 2800.0)
+        )
+        if is_soft_sigh:
+            start_frame = max(0, valley_end - 2)
+
+    cut_idx = min(len(samples), start_frame * frame_len)
+    if cut_idx <= frame_len * 2:
+        return samples, 0.0
+    trimmed = list(samples[cut_idx:])
+    fade_n = min(len(trimmed), max(1, int(round(sample_rate * 0.015))))
+    for k in range(fade_n):
+        gain = 0.5 * (1.0 - math.cos(math.pi * (k + 1) / float(fade_n)))
+        trimmed[k] *= gain
+    return trimmed, cut_idx / float(sample_rate)
+
+
+def has_choppy_pauses(samples: list[float], sample_rate: int, emotion: str) -> bool:
+    """Detect excessive internal dead gaps / choppy double-stuttering inside an utterance."""
+    if not samples or sample_rate <= 0 or emotion in ("whispered_911", "whisper", "hushed"):
+        return False
+    frame_len = max(1, int(round(sample_rate * 0.020)))
+    n_frames = len(samples) // frame_len
+    if n_frames < 25:
+        return False
+
+    sil_thr = 10.0 ** (-42.0 / 20.0)
+    frame_rms = [
+        math.sqrt(sum(x * x for x in samples[f * frame_len : (f + 1) * frame_len]) / float(frame_len))
+        for f in range(n_frames)
+    ]
+    first_active = next((i for i in range(n_frames) if frame_rms[i] >= sil_thr), -1)
+    last_active = next((i for i in range(n_frames - 1, -1, -1) if frame_rms[i] >= sil_thr), -1)
+    if first_active < 0 or last_active <= first_active + 10:
+        return False
+
+    long_gap_s = 1.05 if emotion in ("terrified_robbery", "whispered_911") else 0.78
+    med_gap_s = 0.55 if emotion in ("terrified_robbery", "whispered_911") else 0.44
+    med_count = 0
+    cur_sil = 0
+    for i in range(first_active, last_active + 1):
+        if frame_rms[i] < sil_thr:
+            cur_sil += 1
+        else:
+            gap_s = cur_sil * 0.020
+            if gap_s >= long_gap_s:
+                return True
+            if gap_s >= med_gap_s:
+                med_count += 1
+            cur_sil = 0
+    return med_count >= 2
+
+
 def is_end_clipped(samples: list[float], sample_rate: int, est_tokens: int) -> bool:
     """Detect mid-word truncation: strong voiced energy (>-26 dBFS) in final 100 ms or token cap hit."""
     if not samples or sample_rate <= 0:
@@ -750,7 +881,8 @@ class MlxNeuralSynthesizer:
 
     def synthesize(self, text: str, req: dict[str, Any]) -> tuple[list[float], int]:
         np = self.np
-        instruct = build_voice_instruct(req)
+        emotion = str(req.get("emotion") or "calm").strip().lower()
+        instruct = build_voice_instruct(req, crisp_retry=False)
         rate = float(req.get("speaking_rate") or 1.0)
         citizen_id = int(req.get("citizen_id") or 1)
         base_seed = ((citizen_id * 2654435761) & 0x7FFF_FFFF) or 1
@@ -758,26 +890,56 @@ class MlxNeuralSynthesizer:
         # Generous codec token headroom (12 Hz -> 12 tokens/s) so expressive chuckles/breaths
         # never hit the ceiling mid-word, while still bounding genuine EOS misses.
         est_tokens = max(120, min(260, word_count * 12 + 48))
-        runaway_s = max(8.5, word_count * 0.72 + 2.6)
+        if emotion == "whispered_911":
+            max_natural_s = max(4.2, word_count * 0.62 + 1.2)
+        elif emotion == "terrified_robbery":
+            max_natural_s = max(3.6, word_count * 0.52 + 1.1)
+        else:
+            max_natural_s = max(2.8, word_count * 0.46 + 0.9)
+
+        def _postprocess(raw_samples: list[float], sample_rate: int) -> tuple[list[float], float]:
+            trimmed_lead, lead_cut_s = trim_leading_silence_and_sigh(raw_samples, sample_rate, word_count)
+            trimmed_both = trim_isolated_tail_burst(trimmed_lead, sample_rate, word_count)
+            return trimmed_both, lead_cut_s
 
         mono, sr = self._generate_once(text, instruct, rate, est_tokens, base_seed)
         if mono is None:
             return [], TARGET_RATE
 
         raw_list = mono.tolist()
-        dur_s = len(raw_list) / float(sr)
-        if is_end_clipped(raw_list, sr, est_tokens) or dur_s > runaway_s:
+        clipped1 = is_end_clipped(raw_list, sr, est_tokens)
+        clean1, lead_cut1 = _postprocess(raw_list, sr)
+        dur1 = len(clean1) / float(sr)
+        choppy1 = has_choppy_pauses(clean1, sr, emotion)
+        needs_retry = clipped1 or dur1 > max_natural_s or lead_cut1 > 0.60 or choppy1
+
+        chosen = clean1
+        if needs_retry:
             retry_tokens = min(280, est_tokens + 48)
-            mono2, sr2 = self._generate_once(text, instruct, rate, retry_tokens, base_seed + 17)
+            retry_instruct = build_voice_instruct(req, crisp_retry=not clipped1)
+            mono2, sr2 = self._generate_once(text, retry_instruct, rate, retry_tokens, base_seed + 17)
             if mono2 is not None:
                 list2 = mono2.tolist()
-                clipped1 = is_end_clipped(raw_list, sr, est_tokens)
                 clipped2 = is_end_clipped(list2, sr2, retry_tokens)
-                if (clipped1 and not clipped2) or (not clipped2 and len(list2) / float(sr2) < dur_s):
-                    mono, sr, raw_list = mono2, sr2, list2
+                clean2, lead_cut2 = _postprocess(list2, sr2)
+                dur2 = len(clean2) / float(sr2)
+                choppy2 = has_choppy_pauses(clean2, sr2, emotion)
+                score1 = (
+                    (100.0 if clipped1 else 0.0)
+                    + (12.0 if choppy1 else 0.0)
+                    + max(0.0, dur1 - max_natural_s) * 4.0
+                    + max(0.0, lead_cut1 - 0.60) * 3.0
+                )
+                score2 = (
+                    (100.0 if clipped2 else 0.0)
+                    + (12.0 if choppy2 else 0.0)
+                    + max(0.0, dur2 - max_natural_s) * 4.0
+                    + max(0.0, lead_cut2 - 0.60) * 3.0
+                )
+                if score2 < score1:
+                    chosen, sr = clean2, sr2
 
-        trimmed = trim_isolated_tail_burst(raw_list, sr, word_count)
-        mono_clean = np.asarray(trimmed, dtype=np.float32)
+        mono_clean = np.asarray(chosen, dtype=np.float32)
         if sr != TARGET_RATE and mono_clean.size > 1:
             dst_len = max(1, int(round(mono_clean.size * (TARGET_RATE / float(sr)))))
             src_x = np.linspace(0.0, 1.0, mono_clean.size, dtype=np.float64)

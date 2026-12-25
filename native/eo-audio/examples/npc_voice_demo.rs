@@ -686,9 +686,25 @@ fn run_live_llm_scene(
 ) -> Result<LiveSceneReport> {
     let mut scheduled: Vec<(f64, &LiveScriptLine, SynthesizedUtterance)> = Vec::with_capacity(lines.len());
     let mut prev_spoken: Option<String> = None;
+    let mut prev_citizen_id: Option<u32> = None;
     let mut prev_end_s = 0.0f64;
-    let mut used_right_now = false;
-    let pass_prev_line = matches!(scene_id, "L1" | "L5");
+    let mut used_openers: Vec<String> = Vec::new();
+    let mut used_phrases: Vec<String> = Vec::new();
+    let pass_prev_line = matches!(scene_id, "L1" | "L2" | "L5");
+    const TRACKED_OPENERS: &[&str] = &[
+        "hey", "whoa", "man", "wait", "look", "listen", "back", "get", "stop",
+        "watch", "don't", "okay", "good", "morning", "afternoon", "right",
+        "yeah", "totally", "haha", "well", "break",
+    ];
+    const TRACKED_PHRASES: &[&str] = &[
+        "right now",
+        "back off",
+        "watch where",
+        "into me",
+        "hands off",
+        "fog rolls",
+        "fog returns",
+    ];
 
     for line in lines {
         let actor = actors.iter().find(|a| a.citizen_id == line.citizen_id).unwrap();
@@ -697,10 +713,7 @@ fn run_live_llm_scene(
         } else {
             line.min_speak_at_s.max(prev_end_s + line.gap_after_prev_s)
         };
-        let mut avoid_phrases: Vec<&str> = Vec::new();
-        if used_right_now {
-            avoid_phrases.push("right now");
-        }
+        let must_reply = line.id == 95005;
         let slm_ctx = serde_json::json!({
             "scene_id": scene_id,
             "scene": title,
@@ -710,8 +723,10 @@ fn run_live_llm_scene(
             "emotion": line.emotion,
             "situation": line.situation,
             "goal": line.goal,
-            "previous_line": if pass_prev_line { prev_spoken.clone() } else { None },
-            "avoid_phrases": avoid_phrases,
+            "previous_line": if pass_prev_line && prev_citizen_id != Some(line.citizen_id) { prev_spoken.clone() } else { None },
+            "must_reply": must_reply,
+            "avoid_openers": used_openers,
+            "avoid_phrases": used_phrases,
             "require_911": line.require_911,
         });
         let req = VoiceRequest {
@@ -734,11 +749,24 @@ fn run_live_llm_scene(
             slm_context_json: Some(slm_ctx.to_string()),
         };
         let utt = synth.synthesize(&req);
-        if utt.spoken_text.to_ascii_lowercase().contains("right now") {
-            used_right_now = true;
+        let low_spoken = utt.spoken_text.to_ascii_lowercase();
+        if let Some(first_raw) = low_spoken.split_whitespace().next() {
+            let opener: String = first_raw
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic() || *c == '\'')
+                .collect();
+            if TRACKED_OPENERS.contains(&opener.as_str()) && !used_openers.contains(&opener) {
+                used_openers.push(opener);
+            }
+        }
+        for &phrase in TRACKED_PHRASES {
+            if low_spoken.contains(phrase) && !used_phrases.iter().any(|p| p == phrase) {
+                used_phrases.push(phrase.to_string());
+            }
         }
         prev_end_s = speak_at_s + utt.duration_s as f64;
         prev_spoken = Some(utt.spoken_text.clone());
+        prev_citizen_id = Some(line.citizen_id);
         scheduled.push((speak_at_s, line, utt));
     }
 
@@ -982,10 +1010,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9101,
                 voice: VoiceSpec {
                     citizen_id: 9101,
-                    persona_desc: "twenty-six-year-old woman, clear warm mezzo-soprano register, friendly conversational San Francisco voice".into(),
+                    persona_desc: "twenty-eight-year-old woman, steady warm mid-range alto voice, natural relaxed San Francisco tone".into(),
                     gender: "female".into(),
                     age_band: "young".into(),
-                    pitch_scale: 1.03,
+                    pitch_scale: 1.01,
                     speaking_rate: 1.01,
                     expressiveness: 0.78,
                 },
@@ -997,7 +1025,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9102,
                 voice: VoiceSpec {
                     citizen_id: 9102,
-                    persona_desc: "cheerful warm middle-aged man walking a dog, easygoing conversational baritone".into(),
+                    persona_desc: "forty-five-year-old man walking a dog, cheerful warm conversational baritone voice".into(),
                     gender: "male".into(),
                     age_band: "middle".into(),
                     pitch_scale: 0.94,
@@ -1019,7 +1047,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Morning! Feels great out here before the fog rolls back in.",
                 emotion: "warm",
                 situation: "A friendly pedestrian smiled and said good morning on Valencia Street.",
-                goal: "Good morning! Love this sunshine on Valencia Street before the fog returns.",
+                goal: "Morning! Feels awesome out here while the sun's still shining.",
                 require_911: false,
                 arousal: 0.45,
                 anger: 0.0,
@@ -1037,7 +1065,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Right? Even my dog didn't want to head back inside today.",
                 emotion: "amused",
                 situation: "A passing neighbor walking a dog overhears the cheerful morning greeting.",
-                goal: "Yeah, right? Even my dog didn't want to head back inside today.",
+                goal: "Totally, even my dog practically dragged me out the front door today!",
                 require_911: false,
                 arousal: 0.48,
                 anger: 0.0,
@@ -1055,9 +1083,9 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Enjoy the sunshine, hope you both have a great rest of your day!",
                 emotion: "warm",
                 situation: "The local smiles warmly before heading down the block.",
-                goal: "Hope you both have an awesome rest of your morning!",
+                goal: "Enjoy the walk, hope you two have a great rest of the morning!",
                 require_911: false,
-                arousal: 0.44,
+                arousal: 0.45,
                 anger: 0.0,
                 valence: 0.85,
                 exertion: 0.0,
@@ -1066,12 +1094,12 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
             },
         ];
         let walk_up_listener = |t: f32| {
-            let z = (3.4 - 0.85 * t).clamp(0.0, 3.4);
+            let z = (1.6 - 0.50 * t).clamp(0.0, 1.6);
             Listener {
                 pos: [0.0, 1.6, z],
                 forward: [0.0, 0.0, -1.0],
                 up: [0.0, 1.0, 0.0],
-                vel: if z > 0.0 { [0.0, 0.0, -0.85] } else { [0.0; 3] },
+                vel: if z > 0.0 { [0.0, 0.0, -0.50] } else { [0.0; 3] },
             }
         };
         let greet_poses = |t: f32, actors: &[ActorSpec], turn_starts: &[f32]| -> Vec<SpeakerPose> {
@@ -1117,11 +1145,11 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9201,
                 voice: VoiceSpec {
                     citizen_id: 9201,
-                    persona_desc: "thirty-year-old man, crisp mid-tenor vocal register, lean clear San Francisco voice".into(),
+                    persona_desc: "thirty-year-old man, steady clear smooth mid-tenor voice, crisp San Francisco diction".into(),
                     gender: "male".into(),
                     age_band: "adult".into(),
                     pitch_scale: 1.00,
-                    speaking_rate: 1.07,
+                    speaking_rate: 1.06,
                     expressiveness: 0.86,
                 },
                 pos: [-1.60, 1.6, -2.1],
@@ -1132,7 +1160,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9202,
                 voice: VoiceSpec {
                     citizen_id: 9202,
-                    persona_desc: "forty-eight-year-old man, deep low bass-baritone register, heavy gruff confrontational voice".into(),
+                    persona_desc: "forty-eight-year-old man, deep low bass-baritone voice, heavy gruff confrontational rumble".into(),
                     gender: "male".into(),
                     age_band: "middle".into(),
                     pitch_scale: 0.87,
@@ -1147,7 +1175,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9203,
                 voice: VoiceSpec {
                     citizen_id: 9203,
-                    persona_desc: "mature grounded middle-aged woman, strong authoritative contralto street voice".into(),
+                    persona_desc: "fifty-year-old woman, strong authoritative contralto street voice".into(),
                     gender: "female".into(),
                     age_band: "middle".into(),
                     pitch_scale: 0.94,
@@ -1169,10 +1197,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Hey! Watch where you're going, man!",
                 emotion: "startled",
                 situation: "Someone slammed hard into the pedestrian's shoulder on a crowded sidewalk.",
-                goal: "Hey, watch where you're going, you just ran right into me!",
+                goal: "Whoa, watch where you're walking, you slammed right into my shoulder!",
                 require_911: false,
-                arousal: 0.80,
-                anger: 0.60,
+                arousal: 0.78,
+                anger: 0.58,
                 valence: -0.70,
                 exertion: 0.20,
                 priority: 6,
@@ -1187,12 +1215,12 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Don't touch me again, back off!",
                 emotion: "shove_furious",
                 situation: "Instead of apologizing, the stranger shoved the pedestrian hard in the chest.",
-                goal: "Hey, don't shove me again, back off!",
+                goal: "Hands off me! Shove me one more time and we're gonna have a real problem!",
                 require_911: false,
-                arousal: 0.90,
-                anger: 0.88,
+                arousal: 0.88,
+                anger: 0.85,
                 valence: -0.90,
-                exertion: 0.35,
+                exertion: 0.30,
                 priority: 6,
                 interrupt: false,
             },
@@ -1202,10 +1230,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 speaker_role: "Aggressive confrontational man squaring up",
                 min_speak_at_s: 4.80,
                 gap_after_prev_s: 0.25,
-                fallback_text: "Back off, man! You stepped straight into me!",
+                fallback_text: "Get out of my face! You stepped right in my path!",
                 emotion: "brawl_aggressive",
                 situation: "The aggressive man steps chest-to-chest ready to fight after the mutual shove.",
-                goal: "Back off, man! You walked straight into me!",
+                goal: "You stepped straight in my path, buddy, watch your mouth!",
                 require_911: false,
                 arousal: 0.95,
                 anger: 0.94,
@@ -1223,9 +1251,9 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Whoa, break it up! Both of you, knock it off!",
                 emotion: "panicked",
                 situation: "Two angry men are about to throw punches right on the Powell Street sidewalk.",
-                goal: "Hey, break it up! Both of you stop before somebody gets hurt!",
+                goal: "Knock it off, both of you! Step back before someone gets hurt!",
                 require_911: false,
-                arousal: 0.92,
+                arousal: 0.90,
                 anger: 0.35,
                 valence: -0.75,
                 exertion: 0.35,
@@ -1273,7 +1301,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9301,
                 voice: VoiceSpec {
                     citizen_id: 9301,
-                    persona_desc: "strained adult baritone man, panicked commuter struggling at car door".into(),
+                    persona_desc: "thirty-five-year-old man, strong resonant deep baritone voice, clear forceful male projection".into(),
                     gender: "male".into(),
                     age_band: "adult".into(),
                     pitch_scale: 0.95,
@@ -1288,10 +1316,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9302,
                 voice: VoiceSpec {
                     citizen_id: 9302,
-                    persona_desc: "breathless young woman, urgent high-adrenaline crisis voice".into(),
+                    persona_desc: "twenty-two-year-old young woman, bright high soprano voice, sharp panicked female crisis tone".into(),
                     gender: "female".into(),
                     age_band: "young".into(),
-                    pitch_scale: 1.07,
+                    pitch_scale: 1.08,
                     speaking_rate: 1.12,
                     expressiveness: 0.94,
                 },
@@ -1303,11 +1331,11 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9303,
                 voice: VoiceSpec {
                     citizen_id: 9303,
-                    persona_desc: "urgent breathless middle-aged woman, fast alarmed emergency phone call".into(),
+                    persona_desc: "fifty-two-year-old woman, mature deep husky contralto voice, urgent alarmed emergency phone call".into(),
                     gender: "female".into(),
                     age_band: "middle".into(),
-                    pitch_scale: 0.96,
-                    speaking_rate: 1.12,
+                    pitch_scale: 0.93,
+                    speaking_rate: 1.10,
                     expressiveness: 0.88,
                 },
                 pos: [-5.8, 1.6, -5.5],
@@ -1325,12 +1353,12 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Get off me! Let go of my steering wheel!",
                 emotion: "carjack_panic",
                 situation: "A carjacker yanked the driver's door open at a red light and is grabbing at the steering wheel.",
-                goal: "Get off me! Get out of my car and let go of the wheel!",
+                goal: "Get your hands off me! Let go of my steering wheel!",
                 require_911: false,
-                arousal: 0.96,
-                anger: 0.78,
+                arousal: 0.95,
+                anger: 0.75,
                 valence: -0.92,
-                exertion: 0.75,
+                exertion: 0.70,
                 priority: 7,
                 interrupt: false,
             },
@@ -1343,12 +1371,12 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Get out of the car! Run, hurry, move!",
                 emotion: "carjack_panic",
                 situation: "The passenger throws open the opposite door and sprints away from the carjacking.",
-                goal: "Get out of the car! Run, hurry, move!",
+                goal: "Jump out the door! Run, get away from the car!",
                 require_911: false,
-                arousal: 0.95,
+                arousal: 0.94,
                 anger: 0.15,
                 valence: -0.95,
-                exertion: 0.75,
+                exertion: 0.70,
                 priority: 7,
                 interrupt: false,
             },
@@ -1361,12 +1389,12 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Somebody help! He's stealing my car!",
                 emotion: "carjack_panic",
                 situation: "The driver was yanked onto the street as the thief jumps into the driver seat.",
-                goal: "Somebody help me! Stop him, he's stealing my car!",
+                goal: "Somebody stop him! Help, he's taking off with my car!",
                 require_911: false,
-                arousal: 0.94,
-                anger: 0.65,
+                arousal: 0.95,
+                anger: 0.75,
                 valence: -0.95,
-                exertion: 0.85,
+                exertion: 0.70,
                 priority: 6,
                 interrupt: false,
             },
@@ -1379,12 +1407,12 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "911! Please hurry, someone just carjacked a driver on Market Street!",
                 emotion: "panicked",
                 situation: "A terrified witness across Market Street is on the phone with emergency dispatch watching the carjacking.",
-                goal: "911, please hurry! Someone just carjacked a driver on Market Street!",
+                goal: "911, please send police fast, someone just carjacked a driver on Market Street!",
                 require_911: true,
                 arousal: 0.92,
                 anger: 0.0,
                 valence: -0.85,
-                exertion: 0.45,
+                exertion: 0.40,
                 priority: 6,
                 interrupt: false,
             },
@@ -1405,7 +1433,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                         yaw = -0.35;
                     } else if a.citizen_id == 9301 && t >= t_yank {
                         let u = ((t - t_yank) / 0.65).clamp(0.0, 1.0);
-                        pos = [-1.95 - 1.15 * u, 1.45, -2.0 - 0.25 * u];
+                        pos = [-1.95 - 0.55 * u, 1.45, -2.0 - 0.15 * u];
                     }
                     SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw }
                 })
@@ -1449,14 +1477,14 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9402,
                 voice: VoiceSpec {
                     citizen_id: 9402,
-                    persona_desc: "frightened adult woman shopper, breathless hurried urgent voice".into(),
+                    persona_desc: "frightened adult woman shopper ducking low behind grocery shelves, tense hushed urgent voice".into(),
                     gender: "female".into(),
                     age_band: "adult".into(),
                     pitch_scale: 1.01,
                     speaking_rate: 1.08,
                     expressiveness: 0.88,
                 },
-                pos: [2.45, 1.5, -2.35],
+                pos: [2.85, 1.45, -2.75],
                 vel: [0.0; 3],
                 yaw: -0.45,
             },
@@ -1486,7 +1514,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Okay, hands up, I'm opening the register, just stay calm!",
                 emotion: "terrified_robbery",
                 situation: "An armed robber just demanded all the cash from the Bay Market checkout register.",
-                goal: "Okay, my hands are up, I'm opening the register now, please stay calm!",
+                goal: "Okay, hands are up, I'm opening the drawer now, please stay calm!",
                 require_911: false,
                 arousal: 0.92,
                 anger: 0.0,
@@ -1504,12 +1532,12 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Get down behind the shelves, stay low and don't move!",
                 emotion: "panicked",
                 situation: "A frightened shopper ducks behind the grocery aisle during the Bay Market robbery.",
-                goal: "Get down behind the aisle, stay low and keep quiet!",
+                goal: "Duck down behind the shelves, stay low and don't make a sound!",
                 require_911: false,
-                arousal: 0.72,
+                arousal: 0.62,
                 anger: 0.0,
                 valence: -0.85,
-                exertion: 0.50,
+                exertion: 0.45,
                 priority: 6,
                 interrupt: false,
             },
@@ -1522,7 +1550,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Take every dollar in the register, just please don't hurt anyone!",
                 emotion: "terrified_robbery",
                 situation: "The trembling Bay Market cashier hands over the cash during the store robbery.",
-                goal: "Here's all the cash from the register, just please don't hurt anyone!",
+                goal: "Just please don't hurt anybody, I'm giving you all the cash in the register!",
                 require_911: false,
                 arousal: 0.90,
                 anger: 0.0,
@@ -1540,7 +1568,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "911, please hurry, someone's robbing Bay Market right now.",
                 emotion: "whispered_911",
                 situation: "Hiding quietly behind the back aisle of Bay Market trying not to be overheard, a shopper calls 911.",
-                goal: "911, please send police! Someone is robbing Bay Market right now.",
+                goal: "911, please send police to Bay Market right now, someone is robbing the store!",
                 require_911: true,
                 arousal: 0.85,
                 anger: 0.0,
@@ -1559,8 +1587,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                     let mut vel = [0.0; 3];
                     if a.citizen_id == 9402 && t >= t_bolt {
                         let dt = (t - t_bolt).min(2.4);
-                        pos = [2.15 + 1.15 * dt, 1.35, -1.95 - 0.55 * dt];
-                        vel = if dt < 2.4 { [1.15, 0.0, -0.55] } else { [0.0; 3] };
+                        pos = [2.85 + 1.05 * dt, 1.35, -2.75 - 0.55 * dt];
+                        vel = if dt < 2.4 { [1.05, 0.0, -0.55] } else { [0.0; 3] };
                     }
                     SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw: a.yaw }
                 })
@@ -1619,11 +1647,11 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9503,
                 voice: VoiceSpec {
                     citizen_id: 9503,
-                    persona_desc: "deep mellow middle-aged man, warm smoky chuckle and relaxed exhale".into(),
+                    persona_desc: "fifty-year-old man, deep mellow warm baritone voice, easygoing Bay Area cadence".into(),
                     gender: "male".into(),
                     age_band: "middle".into(),
                     pitch_scale: 0.88,
-                    speaking_rate: 0.96,
+                    speaking_rate: 1.00,
                     expressiveness: 0.78,
                 },
                 pos: [2.10, 1.6, -1.90],
@@ -1656,7 +1684,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "No way, he actually said that right in front of everyone?",
                 emotion: "relaxed_corner_laugh",
                 situation: "Three coworkers are hanging out on a sunny sidewalk corner smoke break cracking up over a hilarious work story.",
-                goal: "No way, he actually said that right in front of everybody?",
+                goal: "Wait, seriously? He really said that right in front of everybody?",
                 require_911: false,
                 arousal: 0.50,
                 anger: 0.0,
@@ -1674,7 +1702,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "I swear, dead serious right in front of the manager!",
                 emotion: "relaxed_corner_laugh",
                 situation: "The storyteller confirms the absurd boss story with an easy laugh during the corner smoke break.",
-                goal: "I swear, totally serious, right in front of the manager!",
+                goal: "I'm not kidding, totally deadpan right in front of the manager!",
                 require_911: false,
                 arousal: 0.56,
                 anger: 0.0,
@@ -1692,7 +1720,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Man, that's classic, only happens on a Friday shift!",
                 emotion: "relaxed_corner_laugh",
                 situation: "The older friend lets out a relaxed chuckle during the corner smoke break.",
-                goal: "Man, that's classic, crazy stuff like that only happens on a Friday!",
+                goal: "Man, wild work stories like that only ever happen on a Friday.",
                 require_911: false,
                 arousal: 0.48,
                 anger: 0.0,
@@ -1710,7 +1738,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Afternoon guys! Grabbing a quick break in the sun?",
                 emotion: "warm",
                 situation: "A cheerful neighbor walks past the three friends hanging out on the Mission corner.",
-                goal: "Afternoon guys! Grabbing some fresh air out here on your break?",
+                goal: "Afternoon guys! Catching a little sunshine out here on your break?",
                 require_911: false,
                 arousal: 0.55,
                 anger: 0.0,
@@ -1722,13 +1750,13 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
             LiveScriptLine {
                 id: 95005,
                 citizen_id: 9502,
-                speaker_role: "Coworker calling back a casual goodbye",
+                speaker_role: "Coworker answering the passing neighbor warmly",
                 min_speak_at_s: 11.40,
                 gap_after_prev_s: 0.30,
-                fallback_text: "You too! Have a great afternoon, see you around!",
+                fallback_text: "Yeah, soaking up the sun! Have a great afternoon!",
                 emotion: "warm",
-                situation: "The friend on the corner calls back a casual goodbye as the neighbor heads down the block.",
-                goal: "Yeah, you know it! Have a great afternoon, see you around!",
+                situation: "The passing neighbor just asked a friendly question while walking past; briefly answer yes and wish them a great afternoon.",
+                goal: "Yeah, soaking up five minutes of sun! Have a great afternoon!",
                 require_911: false,
                 arousal: 0.46,
                 anger: 0.0,
