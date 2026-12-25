@@ -650,9 +650,7 @@ mod tests {
         })
     }
 
-    const NEW_RULES: [&str; 10] = [
-        "stair-rail", "level-rail", "rail-post", "parapet-coping", "downpipe", "gable-vent", "number-plate", "front-door", "front-steps", "front-door-casing",
-    ];
+    const NEW_RULES: [&str; 7] = ["stair-rail", "level-rail", "rail-post", "parapet-coping", "downpipe", "gable-vent", "number-plate"];
 
     /// Kit buildings, those near 37th Avenue first, until every rule named has fitted `want` of
     /// them: (rule id -> building, its parts, its items, the replaced mask).
@@ -691,15 +689,24 @@ mod tests {
             let k = t.rules.iter().position(|r| r.id == id).expect("the rule");
             assert!(items.iter().any(|f| f.rule == k));
             let boxes = parts.iter().zip(gone).filter(|(p, g)| **g && t.rules[k].replaces.takes(p)).count();
-            // (a casing goes round the frame, which stays)
-            let adds = t.rules[k].replaces.kinds.is_empty() && t.rules[k].replaces.parts.is_empty();
-            assert_eq!(boxes == 0, adds, "{id} replaced {boxes}");
+            assert!(boxes > 0, "{id} replaced nothing");
         }
     }
 
     /// Along the avenue a made door takes the whole of the box door: its leaf, panels, lites and lock.
     #[test]
     fn a_made_front_door_leaves_nothing_of_the_box_door() {
+        let _flags = crate::house_plans::tests::FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::archetypes::stucco_row::{open_bay_windows, set_open_bay_windows};
+        /// Puts the switch back, also when a check below fails.
+        struct Before(bool);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                set_open_bay_windows(self.0);
+            }
+        }
+        let _before = Before(open_bay_windows());
+        set_open_bay_windows(true); // as with `--enterable-houses`, on in play
         let t = table();
         let rule = |id: &str| t.rules.iter().position(|r| r.id == id).expect("the rule");
         let (door, casing, steps) = (rule("front-door"), rule("front-door-casing"), rule("front-steps"));
