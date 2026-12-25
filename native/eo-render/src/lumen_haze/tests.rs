@@ -41,7 +41,7 @@ fn every_form_validates() {
         for f in [ShaderFeatures::NONE, ShaderFeatures::ALL, play(), ShaderFeatures { glass_reproject: true, tsr: true, ..play() }] {
             with_shader_features(f, || {
                 let m = validate("lit fog", &crate::lit_fog::shader_source());
-                assert_eq!(m.entry_points.len(), 2);
+                assert_eq!(m.entry_points.len(), 5);
                 validate("resolve", &crate::sky::resolve_source(&crate::look::look_common_source()));
             });
         }

@@ -28,6 +28,8 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+pub(crate) mod beams; // the sun's beams in the near air
+
 pub const SWITCHES: [&str; 2] = ["--lumen-haze", "--no-lumen-haze"];
 
 pub fn accepts(arg: &str) -> bool {
@@ -134,7 +136,7 @@ pub(crate) fn fog(mut text: String) -> String {
         "    var in_scat = sun_rgb * (sigma * near_clean);\n",
         "    var in_scat = sun_rgb * (sigma * near_clean);
     if (lhz_on()) {
-        return in_scat + skyu.sun_rad.xyz * (vis_sun * cloud_t * sun_atten * day_sun * ph_sun * LF_ALBEDO * lhz_haze(p));
+        return (in_scat + skyu.sun_rad.xyz * (vis_sun * cloud_t * sun_atten * day_sun * ph_sun * LF_ALBEDO * lhz_haze(p))) * lhz_bm_froxel(vd);
     }
 ",
     );
@@ -155,6 +157,7 @@ pub(crate) fn fog(mut text: String) -> String {
     text.push_str(&format!("\nconst LHZ_G: f32 = {:?};\nconst LHZ_MIST_LAMP_HAZE: f32 = {:?};\nconst LHZ_THIN_LAMP_HAZE: f32 = {:?};\nconst LHZ_NO_THICK_RAIN: f32 = {:?};\n", eo_sky::lit_fog::HAZE_G as f32, eo_sky::lit_fog::MIST_LAMP_HAZE as f32, eo_sky::lit_fog::THIN_MIST_LAMP_HAZE as f32, eo_sky::lit_fog::NO_THICK_MIST_RAIN_MM_H as f32));
     text.push_str(params());
     text.push_str(part("// lhz:fog\n", None));
+    text.push_str(&beams::fog_part());
     text
 }
 
@@ -277,8 +280,9 @@ impl Haze {
         Self { dims, params, view, layout, bind, pass: None }
     }
 
-    /// Writes whether the haze is drawn this frame, and makes its pipeline when it first is.
-    pub fn prepare(&mut self, d: &wgpu::Device, queue: &wgpu::Queue, source: Option<Source<'_>>) {
+    /// Writes whether the haze is drawn this frame (2: its near sun light by beams.rs), and makes
+    /// its pipeline when it first is.
+    pub fn prepare(&mut self, d: &wgpu::Device, queue: &wgpu::Queue, source: Option<Source<'_>>, beams: bool) {
         if let Some(s) = source {
             let layouts = (s.scene.bind_group_layout().clone(), s.grids.read_layout.clone());
             if self.pass.as_ref().is_none_or(|p| p.made_for != layouts) {
@@ -293,7 +297,7 @@ impl Haze {
             }
         }
         let [clear, mist, thick] = extinction();
-        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[f32::from(u8::from(source.is_some())), clear, mist, thick]));
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[source.map_or(0.0, |_| if beams { 2.0 } else { 1.0 }), clear, mist, thick]));
     }
 
     /// Fills the volume; the caller's pass then draws the fog that reads it.
@@ -321,3 +325,5 @@ pub(crate) fn source<'a>(scene: Option<&'a crate::rt_scene::RtScene>, grids: Opt
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_beams;
