@@ -26,6 +26,7 @@ const FINISH_PAINTED_STEEL: f32 = -2.;
 const FINISH_STAINLESS: f32 = -3.;
 const FINISH_COPPER: f32 = -4.;
 const FINISH_ALUMINIUM: f32 = -5.;
+const FINISH_COATED: vec2f = vec2f(0.3, 0.5); // under the first an aluminium is coated, over the second bare
 
 // See finish::Finish::apply. Other special-purpose materials own their existing values.
 fn finish_code(lane: f32) -> f32 {
@@ -79,7 +80,13 @@ fn finish_layer(color: vec3f, rm: vec2f, code: f32, p: vec3f, up: f32,
         let wear = mix(streak, pit, 0.32) + 0.39 * exposure;
         let paint = code == FINISH_PAINTED_STEEL;
         let chipped = smoothstep(0.91, 1.04, wear) * exposure;
+// sf:COATED_ALUMINIUM-
         let bare = select(saturate(rm.y), chipped, paint);
+// sf:COATED_ALUMINIUM+
+        // (`--coated-aluminium`, finish.rs) a dark aluminium wears a dyed coat, and only bare metal turns grey
+        let coat = select(1., smoothstep(FINISH_COATED.x, FINISH_COATED.y, dot(color, vec3f(0.2126, 0.7152, 0.0722))), code == FINISH_ALUMINIUM);
+        let bare = select(saturate(rm.y) * coat, chipped, paint);
+// sf:end
         let oxide = smoothstep(0.68, 0.95, wear) * exposure * bare;
         if (paint) {
             result.color = mix(color, vec3f(0.54, 0.55, 0.56), chipped);

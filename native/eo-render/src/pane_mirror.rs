@@ -26,8 +26,14 @@
 //! `--pane-hit-scan` (`--no-pane-hit-scan`): a building's wall or roof in the pane wears the scan the
 //! eye sees on it (cc0.wgsl), filtered to the ray's own footprint, not the small baked layer under it.
 //! No ray more.
+//!
+//! `--no-pane-past-stand-ins` (`--pane-past-stand-ins`, on by default; with `--glass-detail`): the
+//! mirror ray of every pane, see-through or not, passes over the closed stand-in of a tree whose own
+//! leaves it looks for. `--glass-detail` said so, but only the trace of `--photoreal` did it
+//! (rt_scene.wgsl `rt_solid_hit`): in the other one the ray met the smooth lobes of the stand-in
+//! first wherever they stood before a leaf, a flat grey tree with patches of leaves in it.
 
-pub const SWITCHES: [&str; 8] = [
+pub const SWITCHES: [&str; 10] = [
     "--pane-ray-on-line",
     "--no-pane-ray-on-line",
     "--pane-leaves",
@@ -36,6 +42,8 @@ pub const SWITCHES: [&str; 8] = [
     "--no-pane-hit-light",
     "--pane-hit-scan",
     "--no-pane-hit-scan",
+    "--pane-past-stand-ins",
+    "--no-pane-past-stand-ins",
 ];
 
 pub fn accepts(arg: &str) -> bool {
@@ -51,9 +59,25 @@ struct Parts {
     scan: bool,
 }
 
-/// The switches as `args` leave them, the last of each pair.
+/// The last of the pair at `k` that `args` name: on, off, or neither.
+fn named<S: AsRef<str>>(args: &[S], k: usize) -> Option<bool> {
+    args.iter().rev().find_map(|a| SWITCHES[k..k + 2].iter().position(|s| *s == a.as_ref())).map(|at| at == 0)
+}
+
+/// The four switches of the see-through panes as `args` leave them.
 fn asked<S: AsRef<str>>(args: &[S]) -> [bool; 4] {
-    [0, 2, 4, 6].map(|k| args.iter().rev().find_map(|a| SWITCHES[k..k + 2].iter().position(|s| *s == a.as_ref())) == Some(0))
+    [0, 2, 4, 6].map(|k| named(args, k) == Some(true))
+}
+
+/// Whether a pane's mirror ray passes over the stand-ins of trees that have leaves.
+pub(crate) fn past_stand_ins() -> bool {
+    #[cfg(test)]
+    if let Some(on) = PAST.with(|p| p.get()) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| named(&std::env::args().collect::<Vec<_>>(), 8) != Some(false));
+    crate::lab::toggle_bool("pane_past_stand_ins", on)
 }
 
 /// Whether a command line asks for the trees' own leaves.
@@ -64,6 +88,16 @@ pub fn leaves_requested<S: AsRef<str>>(args: &[S]) -> bool {
 #[cfg(test)]
 thread_local! {
     static FORCED: std::cell::Cell<Option<[bool; 4]>> = const { std::cell::Cell::new(None) };
+    static PAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `body` with [`past_stand_ins`] at `on`.
+#[cfg(test)]
+pub(crate) fn with_past<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let before = PAST.with(|p| p.replace(Some(on)));
+    let out = body();
+    PAST.with(|p| p.set(before));
+    out
 }
 
 /// `body` with the switches at `on` (in [`SWITCHES`]' order).

@@ -4284,6 +4284,8 @@ fn sf_select_receiver(
         "ROOM_PEOPLE" => crate::room_people::on(),
         // (`--window-habits`) their lamps, coverings and televisions (window_habits.wgsl)
         "WINDOW_HABITS" => crate::window_habits::on(),
+        "COVERING_RELIEF" => crate::window_habits::relief_on(),
+        "COATED_ALUMINIUM" => crate::finish::coated_on(),
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
         "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,
@@ -4373,6 +4375,7 @@ fn sf_select_receiver(
         // a pane's normal with three more bits (look_common.wgsl `lk_pane_pack`), in every shader that writes or traces glass
         "PANE_BITS" => f.glass_detail,
         "GLASS_DETAIL" => f.glass_detail && f.rt_shadows && f.rt_leaf_shadows, // rt_scene.wgsl, rt_reflect.wgsl
+        "PANE_PAST_STAND_INS" => f.glass_detail && f.rt_shadows && f.rt_leaf_shadows && crate::pane_mirror::past_stand_ins(), // rt_scene.wgsl
         "ADAPTIVE_GLASS" => f.adaptive_glass,
         // (`--glass-reproject`, opt-in, with `--glass-rt`) the glass's history read where its reflection was (sky_resolve.wgsl)
         "GLASS_REPROJECT" => f.glass_reproject,
@@ -6772,7 +6775,7 @@ pub fn look_common_source() -> String {
     let sf = shader_features();
     s.push_str(&sf.wgsl()); // the features compiled in (stage P1)
     if sf.physical_materials {
-        s.push_str(crate::wgsl!("finish.wgsl"));
+        s.push_str(&sf_select(crate::wgsl!("finish.wgsl")));
     }
     if sf.continuous_surfaces || sf.physical_materials {
         s.push_str(crate::wgsl!("surface_frame.wgsl"));

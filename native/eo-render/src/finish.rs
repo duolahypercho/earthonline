@@ -60,6 +60,35 @@ impl Finish {
     }
 }
 
+/// `--coated-aluminium` (off by default, `--no-coated-aluminium`; lab toggle `coated_aluminium`): no
+/// oxide on aluminium whose colour is dark. Aluminium itself reflects about nine tenths of the light, so a
+/// dark one wears a dyed anodic coat or a paint, and the coat keeps its colour: AAMA 611 allows an
+/// architectural (Class I) one at most 5 Delta E in ten years outdoors. The weathering gave every
+/// aluminium light grey spots 4 cm wide, which on the near-black frames of the city's windows read as
+/// flaking paint. estimate: the reflectances between which it counts as coated (finish.wgsl
+/// `FINISH_COATED`): bronze and black coats lie under them, bare and clear-coated metal over them.
+pub const COATED: [&str; 2] = ["--coated-aluminium", "--no-coated-aluminium"];
+
+fn coated_in(args: impl Iterator<Item = String>) -> bool {
+    args.filter(|a| COATED.contains(&a.as_str())).last().is_some_and(|a| a == COATED[0])
+}
+
+/// The switch, or the lab's toggle in a running engine.
+pub fn coated_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    #[cfg(test)]
+    if let Some(on) = COATED_HERE.get() {
+        return on;
+    }
+    crate::lab::toggle_bool("coated_aluminium", *ON.get_or_init(|| coated_in(std::env::args())))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) The switch for the shaders this thread builds.
+    static COATED_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// Preserve the original substrate for weathering. Mixed atlases retain
 /// their ORM coverage, including nonmetallic gaskets and painted inserts.
 pub fn mark_brushed(material: &mut GpuMaterial) {
@@ -120,6 +149,36 @@ mod shader_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`--coated-aluminium`) The kit's dark frames keep their coat, bare metal still turns grey, the
+    /// camera's shader and the rays' both follow, and without it not a letter of them changes.
+    #[test]
+    fn a_dark_aluminium_keeps_its_coat() {
+        let on = |a: &[&str]| coated_in(a.iter().map(|s| s.to_string()));
+        assert!(!on(&["--play"]) && on(&["--no-coated-aluminium", "--coated-aluminium"]) && !on(&["--coated-aluminium", "--no-coated-aluminium"]));
+
+        let text = crate::wgsl!("finish.wgsl");
+        let at = text.find("FINISH_COATED: vec2f = vec2f(").unwrap() + "FINISH_COATED: vec2f = vec2f(".len();
+        let lims: Vec<f32> = text[at..at + text[at..].find(')').unwrap()].split(',').map(|v| v.trim().parse().unwrap()).collect();
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        assert!(luma(crate::window_joinery::ALUMINIUM) < 0.5 * lims[0], "the kit's anodised frame is coated");
+        assert!(lims[0] < lims[1] && lims[1] < 0.9, "polished aluminium is bare");
+
+        use crate::look::{self, ShaderFeatures, with_shader_features};
+        let f = ShaderFeatures { physical_materials: true, surface_lighting: true, rt_shadows: true, glass_rt: true, ..ShaderFeatures::ALL };
+        let build = |coated| {
+            COATED_HERE.set(Some(coated));
+            let out = with_shader_features(f, || [look::city_shader_source(), look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2)), crate::rt_reflect::shader_source()]);
+            COATED_HERE.set(None);
+            out
+        };
+        for (k, (with, without)) in build(true).iter().zip(&build(false)).enumerate() {
+            crate::cache_visibility_test::validate(with);
+            crate::cache_visibility_test::validate(without);
+            assert_eq!([with.matches("saturate(rm.y) * coat").count(), without.matches("saturate(rm.y) * coat").count()], [1, 0], "{k}");
+            assert!(!with.contains("COATED_ALUMINIUM"), "{k}: a block left in");
+        }
+    }
 
     #[test]
     fn physical_materials_keep_coverage_and_mean_squared_roughness() {
