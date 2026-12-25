@@ -21,8 +21,8 @@ pub const SAME_PALM_M: f64 = 2.0;
 /// Another list record this near a corridor palm (m) repeats it (the list repeats a few
 /// records at one point; eo-landmarks `corridor_sites` keeps one by the same distance).
 const REPEAT_M: f64 = 1.0;
-/// A park specimen this near a palm record's point (m) is that record's plant (the planting
-/// nudges a row off the paving by up to 3.2 m).
+/// A park specimen is the palm of the row nearest it within this (m): the planting
+/// nudges a row off the paving by up to 3.2 m.
 const RECORD_M: f64 = 4.0;
 
 pub struct GrownPalms {
@@ -31,8 +31,8 @@ pub struct GrownPalms {
     /// The drawn height (m at scale 1) of each model a grown one takes the place of.
     tops: HashMap<u32, f32>,
     places: Places,
-    /// The park's palm records that name a species: the drawn point and its kind.
-    specimens: Vec<([f64; 2], usize)>,
+    /// The park's palms: the drawn point, and the kind where a record names the species.
+    specimens: Vec<([f64; 2], Option<usize>)>,
     corridor: Vec<CorridorPalm>,
     /// The corridor's points, by 16 m cell.
     near: HashMap<(i32, i32), Vec<[f64; 2]>>,
@@ -50,23 +50,29 @@ fn draw(x: f32, z: f32) -> u32 {
     ((h ^ (h >> 31)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 33) as u32
 }
 
-/// The park's palm records that name a species (`vegetation::DOLORES_PALM_RECORDS`, off with
-/// `--no-dolores-palm-records`), on the drawn plan.
-fn park_records() -> Vec<([f64; 2], usize)> {
+/// The park's palms on the drawn plan, each with its kind where a record names its species
+/// (`vegetation::DOLORES_PALM_RECORDS` and `DOLORES_PALM_SPECIES`, off with
+/// `--no-dolores-palm-records`).
+fn park_records() -> Vec<([f64; 2], Option<usize>)> {
     use eo_landmarks::vegetation as v;
     if !v::dolores_palm_records() {
         return vec![];
     }
     let scale = eo_data::groundscale::scale();
-    v::DOLORES_PALM_RECORDS
+    let named = |row: [f64; 2]| {
+        let record = v::DOLORES_PALM_RECORDS.iter().find(|f| f.row == row).and_then(|f| match f.record {
+            v::PalmRecord::DataSf { species, .. } | v::PalmRecord::Plan { species, .. } => Some(species),
+            v::PalmRecord::Osm { species, .. } => species,
+        });
+        record.or_else(|| v::DOLORES_PALM_SPECIES.iter().find(|s| s.0 == row).map(|s| s.1)).map(|s| table().kind_of(s))
+    };
+    v::DOLORES_PARK_PLANTS
         .iter()
-        .filter_map(|f| {
-            let species = match f.record {
-                v::PalmRecord::DataSf { species, .. } => species,
-                v::PalmRecord::Osm { species, .. } => species?,
-            };
-            Some(([f.row[0] * scale, f.row[1] * scale], table().kind_of(species)))
+        .filter(|r| {
+            let code = v::DOLORES_PALM_RECORDS.iter().find(|f| f.row == [r.0, r.1]).map_or(r.2, |f| f.code);
+            code.checked_sub(100).is_some_and(|k| table().specimen(k).is_some())
         })
+        .map(|r| ([r.0 * scale, r.1 * scale], named([r.0, r.1])))
         .collect()
 }
 
@@ -152,9 +158,9 @@ impl GrownPalms {
             } else {
                 // the species its record names, else the kind its specimen code is
                 let at = [x as f64, z as f64];
-                let off = |r: &([f64; 2], usize)| (r.0[0] - at[0]).hypot(r.0[1] - at[1]);
-                let named = self.specimens.iter().filter(|r| off(r) < RECORD_M).min_by(|a, b| off(a).total_cmp(&off(b)));
-                let Some(k) = named.map(|r| r.1).or_else(|| t.specimen((i.model - V_SPECIMEN) as u8)) else { continue };
+                let off = |r: &([f64; 2], Option<usize>)| (r.0[0] - at[0]).hypot(r.0[1] - at[1]);
+                let row = self.specimens.iter().filter(|r| off(r) < RECORD_M).min_by(|a, b| off(a).total_cmp(&off(b)));
+                let Some(k) = row.and_then(|r| r.1).or_else(|| t.specimen((i.model - V_SPECIMEN) as u8)) else { continue };
                 k
             };
             let (model, s) = self.model(kind, old * i.scale[1], draw(x, z));
@@ -266,6 +272,38 @@ mod tests {
             assert_eq!(drawn(&one[0]).0, want, "{:?}", f.row);
         }
         assert_eq!(seen, 4);
+    }
+
+    /// The park's fan palms by the city's plan of it: Guadalupe palms by the playground, Mexican
+    /// fan palms where Figure 12 marks them, a date palm in the promenade's circle; a palm no
+    /// record names keeps its code's kind though a named one stands a few metres off.
+    #[test]
+    fn the_parks_fan_palms_are_the_kinds_the_citys_plan_names() {
+        use eo_landmarks::vegetation as v;
+        if !v::dolores_palm_records() {
+            return;
+        }
+        let g = GrownPalms::of(5000, (0..v::PARK_SPECIMENS).filter(|&k| table().specimen(k).is_some()).map(|k| (V_SPECIMEN + k as u32, 10.0)).collect(), Places::default(), &[]);
+        let scale = eo_data::groundscale::scale();
+        let mut n = HashMap::new();
+        for r in v::DOLORES_PARK_PLANTS {
+            let code = v::DOLORES_PALM_RECORDS.iter().find(|f| f.row == [r.0, r.1]).map_or(r.2, |f| f.code);
+            if code < 100 || table().specimen(code - 100).is_none() {
+                continue;
+            }
+            let mut one = [GpuPropInstance { pos: [(r.0 * scale) as f32, 0.0, (r.1 * scale) as f32], scale: [1.0; 3], model: V_SPECIMEN + (code - 100) as u32, ..Default::default() }];
+            assert_eq!(g.take(&mut one), 1);
+            *n.entry(table().kinds[drawn(&one[0]).0].id.as_str()).or_insert(0) += 1;
+            let want = match [r.0, r.1] {
+                [-678.18, 2015.78] => "phoenix-canariensis",
+                p if v::DOLORES_PALM_SPECIES.iter().any(|s| s.0 == p) => "washingtonia-robusta",
+                _ if matches!(r.2, 100 | 106 | 109) => "brahea-edulis",
+                _ => continue,
+            };
+            assert_eq!(table().kinds[drawn(&one[0]).0].id, want, "{r:?}");
+        }
+        eprintln!("the park's palms: {n:?}");
+        assert!(!n.contains_key("washingtonia-filifera"), "{n:?}: the plan names none");
     }
 
     /// The corridor on the city's own data: every palm drawn today (the landmark's surveyed
