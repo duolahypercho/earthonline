@@ -886,6 +886,13 @@ pub struct FacialInput {
     pub is_listening: bool,
     /// (`--npc-live-motion`) Optional head yaw angular speed (rad/s) for natural turn-onset blinking.
     pub head_turn_rate_rad_s: f32,
+    /// (`--npc-live-motion`) Acute fear / robbery terror drive `[0, 1]` driving terrified wide eyes
+    /// (`AK_EYE_WIDE_L/R`), raised inner brow (`AK_BROW_INNER_UP`), lip stretch (`AK_MOUTH_STRETCH_L/R`),
+    /// adrenaline jaw tremble, and fear pallor.
+    pub fear_terror: f32,
+    /// (`--npc-live-motion`) Acute physical shove / stumble impact pain drive `[0, 1]` driving
+    /// wincing eye squint (`AK_EYE_SQUINT_L/R`), furrowed brow, nose sneer, and impact jaw grimace.
+    pub shove_pain: f32,
 }
 
 impl Default for FacialInput {
@@ -920,6 +927,8 @@ impl Default for FacialInput {
             in_conversation: false,
             is_listening: false,
             head_turn_rate_rad_s: 0.0,
+            fear_terror: 0.0,
+            shove_pain: 0.0,
         }
     }
 }
@@ -995,6 +1004,8 @@ impl FacialInput {
             in_conversation,
             is_listening,
             head_turn_rate_rad_s: 0.0,
+            fear_terror: 0.0,
+            shove_pain: 0.0,
         }
     }
 }
@@ -1030,6 +1041,9 @@ pub struct FacialOutput {
     pub wrinkles: [f32; 4],
     /// Deterministic iris color palette index `0..=4` (brown, hazel, blue, green, dark brown).
     pub eye_color_idx: u32,
+    /// Oral-cavity ambient occlusion drive `[0, 1]` derived from `AK_JAW_OPEN` and open speech
+    /// visemes (suppressed by bilabial closure), consumed by `eo-render` to deepen mouth interior AO.
+    pub mouth_open_ao: f32,
 }
 
 impl Default for FacialOutput {
@@ -1047,6 +1061,7 @@ impl Default for FacialOutput {
             flush: 0.0,
             wrinkles: [0.0; 4],
             eye_color_idx: 0,
+            mouth_open_ao: 0.0,
         }
     }
 }
@@ -1224,6 +1239,16 @@ impl FacialController {
         let live_on = crate::npc_live_motion::enabled();
         let has_viseme_in = inp.speech_viseme.is_some();
         let living_face = live_on || has_viseme_in;
+        let fear_terror = if inp.fear_terror.is_finite() {
+            inp.fear_terror.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let shove_pain = if inp.shove_pain.is_finite() {
+            inp.shove_pain.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
         // Effective emotional state (incorporating optional SpeechVisemeInput emotions when present).
         let (eff_anger_in, eff_valence_in, eff_surprise_in) = if let Some(sv) = inp.speech_viseme {
@@ -1662,6 +1687,55 @@ impl FacialController {
             }
         }
 
+        // 3e. Acute robbery fear / terror & physical shove-impact pain micro-expressions.
+        //     Strictly zero effect when both drives are 0.0 (bit-exact baseline off-parity).
+        let mut fear_pupil_boost = 0.0f32;
+        if fear_terror > 0.01 {
+            // Physiological 11.2..13.8 Hz adrenaline lip & jaw micro-tremor.
+            let f_trem = 11.2 + hash_unit(seed, 971) * 2.6;
+            let trem_wave = ((t as f32) * f_trem * std::f32::consts::TAU + hash_unit(seed, 972) * 6.283).sin();
+            let lip_trem = fear_terror * (0.045 + 0.045 * trem_wave);
+            let jaw_trem = fear_terror * (0.19 + 0.060 * (0.5 + 0.5 * trem_wave));
+
+            target[AK_EYE_WIDE_L] = (target[AK_EYE_WIDE_L] + fear_terror * 0.86).min(1.0);
+            target[AK_EYE_WIDE_R] = (target[AK_EYE_WIDE_R] + fear_terror * 0.86).min(1.0);
+            target[AK_BROW_INNER_UP] = (target[AK_BROW_INNER_UP] + fear_terror * 0.88).min(1.0);
+            target[AK_BROW_OUTER_UP_L] = (target[AK_BROW_OUTER_UP_L] + fear_terror * 0.34).min(1.0);
+            target[AK_BROW_OUTER_UP_R] = (target[AK_BROW_OUTER_UP_R] + fear_terror * 0.34).min(1.0);
+            target[AK_MOUTH_STRETCH_L] = (target[AK_MOUTH_STRETCH_L] + fear_terror * (0.74 + asym * 0.25) + lip_trem).clamp(0.0, 1.0);
+            target[AK_MOUTH_STRETCH_R] = (target[AK_MOUTH_STRETCH_R] + fear_terror * (0.74 - asym * 0.25) + lip_trem).clamp(0.0, 1.0);
+            target[AK_MOUTH_FROWN_L] = (target[AK_MOUTH_FROWN_L] + fear_terror * 0.34).min(1.0);
+            target[AK_MOUTH_FROWN_R] = (target[AK_MOUTH_FROWN_R] + fear_terror * 0.34).min(1.0);
+            target[AK_MOUTH_LOWER_DOWN_L] = (target[AK_MOUTH_LOWER_DOWN_L] + fear_terror * 0.22 + lip_trem * 0.8).clamp(0.0, 1.0);
+            target[AK_MOUTH_LOWER_DOWN_R] = (target[AK_MOUTH_LOWER_DOWN_R] + fear_terror * 0.22 + lip_trem * 0.8).clamp(0.0, 1.0);
+            target[AK_JAW_OPEN] = (target[AK_JAW_OPEN] + jaw_trem).min(0.92);
+            let fear_drape_cut = (1.0 - fear_terror * 1.6).clamp(0.0, 1.0);
+            target[AK_EYE_BLINK_L] = blink_l.max(target[AK_EYE_BLINK_L] * fear_drape_cut);
+            target[AK_EYE_BLINK_R] = blink_r.max(target[AK_EYE_BLINK_R] * fear_drape_cut);
+            fear_pupil_boost = fear_terror * 0.14;
+        }
+        if shove_pain > 0.01 {
+            // Wincing eye squint, furrowed brow, nose scrunch, and impact jaw grimace.
+            target[AK_EYE_SQUINT_L] = (target[AK_EYE_SQUINT_L] + shove_pain * (0.84 + asym * 0.25)).clamp(0.0, 1.0);
+            target[AK_EYE_SQUINT_R] = (target[AK_EYE_SQUINT_R] + shove_pain * (0.84 - asym * 0.25)).clamp(0.0, 1.0);
+            target[AK_CHEEK_SQUINT_L] = (target[AK_CHEEK_SQUINT_L] + shove_pain * 0.60).min(1.0);
+            target[AK_CHEEK_SQUINT_R] = (target[AK_CHEEK_SQUINT_R] + shove_pain * 0.60).min(1.0);
+            target[AK_EYE_BLINK_L] = target[AK_EYE_BLINK_L].max((shove_pain * 0.42).clamp(0.0, 0.72));
+            target[AK_EYE_BLINK_R] = target[AK_EYE_BLINK_R].max((shove_pain * 0.42).clamp(0.0, 0.72));
+            target[AK_BROW_DOWN_L] = (target[AK_BROW_DOWN_L] + shove_pain * 0.78).min(1.0);
+            target[AK_BROW_DOWN_R] = (target[AK_BROW_DOWN_R] + shove_pain * 0.78).min(1.0);
+            target[AK_BROW_INNER_UP] = (target[AK_BROW_INNER_UP] + shove_pain * 0.34).min(1.0);
+            target[AK_NOSE_SNEER_L] = (target[AK_NOSE_SNEER_L] + shove_pain * 0.56).min(1.0);
+            target[AK_NOSE_SNEER_R] = (target[AK_NOSE_SNEER_R] + shove_pain * 0.56).min(1.0);
+            target[AK_MOUTH_STRETCH_L] = (target[AK_MOUTH_STRETCH_L] + shove_pain * 0.56).min(1.0);
+            target[AK_MOUTH_STRETCH_R] = (target[AK_MOUTH_STRETCH_R] + shove_pain * 0.56).min(1.0);
+            target[AK_MOUTH_UPPER_UP_L] = (target[AK_MOUTH_UPPER_UP_L] + shove_pain * 0.44).min(1.0);
+            target[AK_MOUTH_UPPER_UP_R] = (target[AK_MOUTH_UPPER_UP_R] + shove_pain * 0.44).min(1.0);
+            target[AK_MOUTH_FROWN_L] = (target[AK_MOUTH_FROWN_L] + shove_pain * 0.45).min(1.0);
+            target[AK_MOUTH_FROWN_R] = (target[AK_MOUTH_FROWN_R] + shove_pain * 0.45).min(1.0);
+            target[AK_JAW_OPEN] = (target[AK_JAW_OPEN] + shove_pain * 0.34).min(0.92);
+        }
+
         // 4. Co-articulated 15-viseme lip-sync (audio-synced or fallback) + legacy oscillator when off.
         let speak = inp.speaking.clamp(0.0, 1.0);
         if inp.laughing {
@@ -1855,6 +1929,21 @@ impl FacialController {
                             | AK_MOUTH_LOWER_DOWN_R
                             | AK_MOUTH_STRETCH_L
                             | AK_MOUTH_STRETCH_R
+                    ))
+                || ((fear_terror > 0.01 || shove_pain > 0.01)
+                    && matches!(
+                        i,
+                        AK_EYE_WIDE_L
+                            | AK_EYE_WIDE_R
+                            | AK_EYE_SQUINT_L
+                            | AK_EYE_SQUINT_R
+                            | AK_BROW_INNER_UP
+                            | AK_BROW_DOWN_L
+                            | AK_BROW_DOWN_R
+                            | AK_MOUTH_STRETCH_L
+                            | AK_MOUTH_STRETCH_R
+                            | AK_MOUTH_LOWER_DOWN_L
+                            | AK_MOUTH_LOWER_DOWN_R
                     ));
             let a = if is_fast { fast_a } else { slow_a };
             self.smoothed[i] = (self.smoothed[i] + (target[i] - self.smoothed[i]) * a).clamp(0.0, 1.0);
@@ -1869,12 +1958,16 @@ impl FacialController {
         // 5. Pupil dilation (physical light reflex from EV100 + sympathetic arousal boost).
         // EV100 ~14.5 (noon sun) -> 0.22; EV100 ~2.0 (night streetlamp) -> 0.58.
         let dark_t = ((14.5 - inp.ev100) / 12.5).clamp(0.0, 1.0);
-        let want_pupil = (0.20 + dark_t * 0.38 + (inp.arousal.max(anger)) * 0.12 + live_pupil_boost).clamp(0.18, 0.72);
+        let want_pupil = (0.20 + dark_t * 0.38 + (inp.arousal.max(anger)) * 0.12 + live_pupil_boost + fear_pupil_boost).clamp(0.18, 0.72);
         let pupil_a = if self.initialized { 1.0 - (-dt / 0.25).exp() } else { 1.0 };
         self.pupil += (want_pupil - self.pupil) * pupil_a;
 
-        // 6. Physiological hemoglobin flush (slow vascular response ~1.2 s).
-        let want_flush = (inp.flush_drive.max(anger * 0.75 + inp.arousal * 0.20) - inp.cold_fog * 0.25).clamp(-0.30, 1.0);
+        // 6. Physiological hemoglobin flush (slow vascular response ~1.2 s; fear drives adrenaline pallor).
+        let want_flush = if fear_terror > 0.01 {
+            (inp.flush_drive.max(anger * 0.75 + inp.arousal * 0.20) - inp.cold_fog * 0.25 - fear_terror * 0.34).clamp(-0.45, 1.0)
+        } else {
+            (inp.flush_drive.max(anger * 0.75 + inp.arousal * 0.20) - inp.cold_fog * 0.25).clamp(-0.30, 1.0)
+        };
         let flush_a = if self.initialized { 1.0 - (-dt / 1.0).exp() } else { 1.0 };
         self.flush += (want_flush - self.flush) * flush_a;
 
@@ -1890,6 +1983,20 @@ impl FacialController {
         // Subtle rigid jaw bone assist complements the morph targets (clamped <= 14 deg).
         let jaw_open_rad = self.smoothed[AK_JAW_OPEN] * 0.22;
 
+        // Oral-cavity ambient occlusion drive `[0, 1]` derived from jaw opening + open visemes,
+        // attenuated cleanly when bilabial closure (`VI_PP` / `AK_MOUTH_CLOSE`) seals the lips.
+        let open_vis = (self.smoothed[VI_AA] * 0.90
+            + self.smoothed[VI_O] * 0.72
+            + self.smoothed[VI_E] * 0.48
+            + self.smoothed[VI_U] * 0.42
+            + self.smoothed[VI_I] * 0.30)
+            .clamp(0.0, 1.0);
+        let lip_part = (self.smoothed[AK_JAW_OPEN] * 0.95)
+            .max(open_vis * 0.82)
+            .max(0.5 * (self.smoothed[AK_MOUTH_LOWER_DOWN_L] + self.smoothed[AK_MOUTH_LOWER_DOWN_R]) * 0.55);
+        let close_suppress = (1.0 - self.smoothed[AK_MOUTH_CLOSE] * 0.90 - self.smoothed[VI_PP] * 0.65).clamp(0.0, 1.0);
+        let mouth_open_ao = (lip_part * close_suppress).clamp(0.0, 1.0);
+
         FacialOutput {
             weights: self.smoothed,
             eye_left_yaw_pitch: self.eye_left,
@@ -1903,6 +2010,7 @@ impl FacialController {
             flush: self.flush,
             wrinkles: [brow_furrow, smile_crows, nose_sneer, forehead_raise],
             eye_color_idx: citizen_eye_color(seed),
+            mouth_open_ao,
         }
     }
 }
@@ -2245,5 +2353,91 @@ mod tests {
         assert!(onset_blink_seen, "utterance onset should trigger natural blink");
         assert!(aversion_yaw_max > 0.085, "cognitive gaze aversion saccade expected during 6s speech: {aversion_yaw_max:.3} rad");
         assert!(eye_contact_hold_frames > 120, "majority of conversation holds partner eye contact: {eye_contact_hold_frames} frames");
+    }
+
+    #[test]
+    fn fear_terror_shove_pain_and_mouth_open_ao() {
+        // 1. Acute robbery fear/terror drives wide eyes, raised inner brow, trembling lip stretch, jaw tremor & pallor.
+        let mut fc_fear = FacialController::default();
+        let mut jaw_min = f32::MAX;
+        let mut jaw_max = f32::MIN;
+        let mut stretch_min = f32::MAX;
+        let mut stretch_max = f32::MIN;
+        let mut last_fear = FacialOutput::default();
+        for step in 0..90 {
+            let t = step as f64 / 60.0;
+            let out = fc_fear.step(&FacialInput {
+                citizen_id: 5001,
+                time: t,
+                dt: 1.0 / 60.0,
+                fear_terror: 0.92,
+                ev100: 13.0,
+                ..Default::default()
+            });
+            if step >= 20 {
+                jaw_min = jaw_min.min(out.weights[AK_JAW_OPEN]);
+                jaw_max = jaw_max.max(out.weights[AK_JAW_OPEN]);
+                stretch_min = stretch_min.min(out.weights[AK_MOUTH_STRETCH_L]);
+                stretch_max = stretch_max.max(out.weights[AK_MOUTH_STRETCH_L]);
+            }
+            last_fear = out;
+        }
+        assert!(last_fear.weights[AK_EYE_WIDE_L] > 0.72 && last_fear.weights[AK_EYE_WIDE_R] > 0.72, "terrified wide eyes");
+        assert!(last_fear.weights[AK_BROW_INNER_UP] > 0.72, "terrified raised inner brow");
+        assert!(last_fear.weights[AK_MOUTH_STRETCH_L] > 0.60 && last_fear.weights[AK_MOUTH_STRETCH_R] > 0.60, "fear lip stretch");
+        assert!(jaw_max - jaw_min > 0.015, "adrenaline jaw tremor span: {:.4}", jaw_max - jaw_min);
+        assert!(stretch_max - stretch_min > 0.020, "adrenaline lip stretch tremor span: {:.4}", stretch_max - stretch_min);
+        assert!(last_fear.flush < -0.15, "fear adrenaline pallor: {:.3}", last_fear.flush);
+        assert!(last_fear.mouth_open_ao > 0.15, "parted trembling mouth drives mild oral AO: {:.3}", last_fear.mouth_open_ao);
+
+        // 2. Shove impact pain drives wincing squint, brow furrow, nose sneer, and impact jaw grimace.
+        let mut fc_pain = FacialController::default();
+        let out_pain = fc_pain.step(&FacialInput {
+            citizen_id: 5002,
+            time: 0.5,
+            dt: 1.0 / 60.0,
+            shove_pain: 0.90,
+            ..Default::default()
+        });
+        assert!(out_pain.weights[AK_EYE_SQUINT_L] > 0.65 && out_pain.weights[AK_EYE_SQUINT_R] > 0.65, "shove wincing squint");
+        assert!(out_pain.weights[AK_BROW_DOWN_L] > 0.60 && out_pain.weights[AK_NOSE_SNEER_L] > 0.45, "shove pain furrow/sneer");
+        assert!(out_pain.weights[AK_MOUTH_STRETCH_L] > 0.45 && out_pain.weights[AK_JAW_OPEN] > 0.25, "shove grimace");
+
+        // 3. mouth_open_ao tracks open shouting/vowels cleanly and suppresses on bilabial closure / silence.
+        let mut fc_ao = FacialController::default();
+        let silent = fc_ao.step(&FacialInput { citizen_id: 5003, time: 0.1, dt: 1.0 / 60.0, ..Default::default() });
+        assert!(silent.mouth_open_ao < 0.01, "closed silent mouth has ~0 AO: {}", silent.mouth_open_ao);
+
+        let mut sv_pp = SpeechVisemeInput { is_speaking: true, vocal_energy: 0.85, ..Default::default() };
+        sv_pp.visemes[VI_SIL] = 0.0;
+        sv_pp.visemes[VI_PP] = 0.95;
+        let mut fc_pp = FacialController::default();
+        let pp_out = fc_pp.step(&FacialInput {
+            citizen_id: 5004,
+            time: 0.1,
+            dt: 1.0 / 60.0,
+            speech_viseme: Some(sv_pp),
+            ..Default::default()
+        });
+        assert!(pp_out.mouth_open_ao < 0.08, "bilabial VI_PP closure suppresses oral AO: {}", pp_out.mouth_open_ao);
+
+        let mut sv_aa = SpeechVisemeInput {
+            is_speaking: true,
+            vocal_energy: 0.95,
+            jaw_open: 0.78,
+            ..Default::default()
+        };
+        sv_aa.visemes[VI_SIL] = 0.0;
+        sv_aa.visemes[VI_AA] = 0.95;
+        let mut fc_aa = FacialController::default();
+        let aa_out = fc_aa.step(&FacialInput {
+            citizen_id: 5005,
+            time: 0.1,
+            dt: 1.0 / 60.0,
+            shouting: true,
+            speech_viseme: Some(sv_aa),
+            ..Default::default()
+        });
+        assert!(aa_out.mouth_open_ao > 0.65, "wide shouting VI_AA drives deep oral AO: {}", aa_out.mouth_open_ao);
     }
 }

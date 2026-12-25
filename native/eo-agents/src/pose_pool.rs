@@ -612,7 +612,7 @@ pub(crate) fn orient_hand_frame(pose: &mut BipPose, right: bool, want_fdir: Vec3
 /// Reset the 15 finger joints of left (`right=false`) or right (`right=true`) hand cleanly to
 /// their bind-relative open hand pose under `pose.dq[hand]` (wiping out Rocketbox clip finger
 /// splay/twist/hyper-extension).
-fn reset_fingers_to_bind(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool) {
+pub(crate) fn reset_fingers_to_bind(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool) {
     let base_idx = if right { J_R_FINGER0 } else { J_L_FINGER0 };
     let hand = if right { J_R_HAND } else { J_L_HAND };
     if let Some(b) = bind {
@@ -783,7 +783,7 @@ pub fn normalize_relaxed_hand(pose: &mut BipPose, bind: &[[f32; 3]], right: bool
 /// Reset the 15 finger joints cleanly to their bind-relative open hand pose under `pose.dq[hand]`
 /// (eliminating additive over-curl or twist from underlying idle clips), then apply natural
 /// anatomical curl inward toward the palm plus dedicated inward thumb opposition.
-fn apply_grip_fingers(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool, amount: f32, cylindrical: bool) {
+pub(crate) fn apply_grip_fingers(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool, amount: f32, cylindrical: bool) {
     let base_idx = if right { J_R_FINGER0 } else { J_L_FINGER0 };
     let sign = if right { 1.0f32 } else { -1.0f32 };
     reset_fingers_to_bind(pose, bind, right);
@@ -1121,6 +1121,7 @@ pub struct LiveCitizenSpeechCue {
 pub struct LivePosePool {
     states: HashMap<u64, LiveSlotState>,
     live_cues: HashMap<u64, LiveCitizenSpeechCue>,
+    action_cues: HashMap<u64, crate::npc_live_motion::ActionChoreography>,
     portrait_interrupted: bool,
     pub max_slots: usize,
 }
@@ -1130,6 +1131,7 @@ impl LivePosePool {
         Self {
             states: HashMap::new(),
             live_cues: HashMap::new(),
+            action_cues: HashMap::new(),
             portrait_interrupted: false,
             max_slots: max_slots.clamp(1, HERO_MAX_SLOTS),
         }
@@ -1149,6 +1151,27 @@ impl LivePosePool {
     /// Clear all per-citizen live speech/physiological cues.
     pub fn clear_live_cues(&mut self) {
         self.live_cues.clear();
+    }
+
+    /// (`--npc-live-motion`) Replace per-citizen physical action choreographies keyed by
+    /// `citizen_key` or `citizen_id`. Strictly ignored when `npc_live_motion::enabled()` is false.
+    pub fn set_action_choreographies(&mut self, actions: HashMap<u64, crate::npc_live_motion::ActionChoreography>) {
+        self.action_cues = actions;
+    }
+
+    /// (`--npc-live-motion`) Update a single citizen's active physical action choreography.
+    /// Strictly ignored when `npc_live_motion::enabled()` is false.
+    pub fn set_action_choreography(&mut self, citizen_key: u64, action: crate::npc_live_motion::ActionChoreography) {
+        if action.is_active() {
+            self.action_cues.insert(citizen_key, action);
+        } else {
+            self.action_cues.remove(&citizen_key);
+        }
+    }
+
+    /// Clear all per-citizen physical action choreographies.
+    pub fn clear_action_choreographies(&mut self) {
+        self.action_cues.clear();
     }
 
     pub(crate) fn interrupt_portrait(&mut self) {
@@ -1402,7 +1425,21 @@ impl LivePosePool {
             } else {
                 None
             };
+            let action_cue = if live_motion_on && !self.action_cues.is_empty() {
+                self.action_cues
+                    .get(&req.citizen_key)
+                    .copied()
+                    .or_else(|| {
+                        req.rich
+                            .filter(|r| r.citizen_id != eo_sim::output::ID_NONE)
+                            .and_then(|r| self.action_cues.get(&u64::from(r.citizen_id)).copied())
+                    })
+                    .unwrap_or_default()
+            } else {
+                crate::npc_live_motion::ActionChoreography::None
+            };
             let mut live_telemetry: Option<crate::npc_live_motion::NpcPoseTelemetry> = None;
+            let mut action_facial = crate::npc_live_motion::ActionFacialDrives::default();
             if live_motion_on {
                 let lm_dt = if is_new_slot { 1.0 / 60.0 } else { dt };
                 let flat_interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
@@ -1460,10 +1497,13 @@ impl LivePosePool {
                         .and_then(|c| c.conversation_partner_world)
                         .map(Vec3::from_array)
                         .or(beh_partner),
+                    personality_sociability: None,
+                    action: action_cue,
                 };
                 let (live_pose, tel) = crate::npc_live_motion::step_npc_pose(lm_state, &pose, bind, &lm_inp, &ground_fn);
                 pose = live_pose;
                 live_telemetry = Some(tel);
+                action_facial = lm_state.last_action_facial_drives();
                 slot_state.blend_elapsed = slot_state.blend_duration;
                 slot_state.last_state_key = state_key;
             } else if req.pose_override.is_none() {
@@ -1703,6 +1743,16 @@ impl LivePosePool {
                 facial_in.flush_drive = facial_in.flush_drive.max(facial_in.exertion * 0.42);
             }
             if live_motion_on {
+                if action_facial.any_active() {
+                    facial_in.fear_terror = facial_in.fear_terror.max(action_facial.fear_terror);
+                    facial_in.shove_pain = facial_in.shove_pain.max(action_facial.shove_pain);
+                    facial_in.anger = facial_in.anger.max(action_facial.anger);
+                    facial_in.surprise = facial_in.surprise.max(action_facial.surprise);
+                    facial_in.stress = facial_in.stress.max(action_facial.fear_terror * 0.75);
+                    facial_in.arousal = facial_in
+                        .arousal
+                        .max(action_facial.fear_terror.max(action_facial.anger).max(action_facial.shove_pain));
+                }
                 if let Some(rich) = req.rich {
                     let b = rich.behavior;
                     let has_partner = b.conversation_partner_pos.iter().all(|v| v.is_finite());
