@@ -376,13 +376,21 @@ impl LocalCoupe {
         let mut levels = [None, reduce(22_000, 0.035), reduce(6_000, 0.08)];
         // The lamps' strips are cut out of the body and added to it: its kit's parts are for
         // the GLB as it was.
-        let kit = if lamps.is_some() { None } else { Kitted::of(&self.sha256, &body, &levels, opts) };
+        let mut kit = if lamps.is_some() { None } else { Kitted::of(&self.sha256, &body, &levels, opts) };
         levels[0] = Some(body);
         if let Some(lamps) = lamps {
             // Add the narrow strips after reduction so the clusterer cannot
             // collapse an edge or join a brake segment to the running light.
             for (level, mesh) in levels.iter_mut().flatten().enumerate() {
                 lamps.build(mesh, level);
+            }
+        }
+        if opts.high_stop {
+            for mesh in levels.iter_mut().flatten() {
+                crate::automotive::high_stop::add(mesh);
+            }
+            if let (Some(k), Some(finest)) = (&mut kit, &levels[0]) {
+                k.opaque = k.opaque.take().and_then(|_| mask_runs(finest));
             }
         }
         let mut b = Builder {

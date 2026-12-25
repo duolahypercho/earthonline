@@ -503,6 +503,7 @@ pub(crate) fn cook_fleet(
     let mut body = cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission, &[], maps, opts.vehicle_materials.is_some())?;
     if !opts.gltf_materials { body.extensions.clear(); }
     if opts.cabin_windows { cabin_windows(&mut body); }
+    if opts.high_stop { crate::automotive::high_stop::add(&mut body); }
     Ok(body)
 }
 

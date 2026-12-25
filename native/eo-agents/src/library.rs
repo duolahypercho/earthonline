@@ -365,6 +365,9 @@ pub struct CookOptions {
     /// `--car-damage` (CM11's drawing): each caged body's dent weights and cage
     /// (`Library::dents`, `automotive::dent_stream`). Off: the library and its cache key are as before.
     pub car_damage: bool,
+    /// (`--car-lamp-master`) a high-mounted stop lamp on each road car whose mesh has none
+    /// (`automotive::high_stop`). Off: the library and its cache key are as before.
+    pub high_stop: bool,
 }
 
 impl CookOptions {
@@ -479,6 +482,10 @@ impl Builder {
             c => c,
         };
         let mut caged = cages.is_some();
+        // (`--car-damage`) the levels a dent bends, their long triangles cut (`dent_stream::split_long`),
+        // each with its weights, and the finest one's cuts
+        let mut cuts = vec![];
+        let mut bent: [Option<(CookedBody, Vec<[u32; 4]>)>; 3] = Default::default();
         for k in 0..3 {
             use crate::automotive::dent_stream::{SPLIT_M, body_words, point_words, split_long};
             let (Some(cages), Some(c)) = (cages, &lods[k]) else { continue };
@@ -511,10 +518,6 @@ impl Builder {
             };
             let (mesh, remap) = match level {
                 Some(c) if compact => {
-        // (`--car-damage`) the levels a dent bends, their long triangles cut (`dent_stream::split_long`),
-        // each with its weights, and the finest one's cuts
-        let mut cuts = vec![];
-        let mut bent: [Option<(CookedBody, Vec<[u32; 4]>)>; 3] = Default::default();
                     let (mesh, remap) = self.compact_body_remap(c, opts.vehicle_materials);
                     (mesh, Some(remap))
                 }
@@ -878,6 +881,11 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     if opts.car_damage {
         h.update(b"car-damage-dents-v1");
         h.update(include_bytes!("automotive/dent_stream.rs"));
+    }
+    // (`--car-lamp-master`) the high-mounted stop lamps the cook adds; nothing added without it.
+    if opts.high_stop {
+        h.update(b"high-stop");
+        h.update(include_bytes!("automotive/high_stop.rs"));
     }
     // (CM7) the tyres' measurements and tread maps: the check, the list, the records, the maps'
     // folder, and each listed map's presence, size and modification time there.
@@ -3426,7 +3434,9 @@ fn put_dents(payload: &mut Vec<u8>, dents: Option<&crate::automotive::dent_strea
         put(payload, &m.model.to_le_bytes());
         put(payload, bytemuck::cast_slice(&wheels));
         put(payload, bytemuck::cast_slice(&m.points));
+        put(payload, bytemuck::cast_slice(&m.cuts));
     }
+    put(payload, bytemuck::cast_slice(&d.cuts));
 }
 
 fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_stream::DentStream> {
@@ -3434,9 +3444,7 @@ fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_
     let meshes = bytemuck::pod_collect_to_vec(take(payload, at)?);
     let weights = bytemuck::pod_collect_to_vec(take(payload, at)?);
     let n = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model count"))?);
-        put(payload, bytemuck::cast_slice(&m.cuts));
     let mut models = vec![];
-    put(payload, bytemuck::cast_slice(&d.cuts));
     for _ in 0..n {
         let model = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model"))?);
         let w: Vec<f32> = bytemuck::pod_collect_to_vec(take(payload, at)?);

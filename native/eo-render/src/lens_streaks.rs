@@ -17,14 +17,15 @@ fn requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
     args.filter(|a| accepts(a.as_ref())).last().is_some_and(|a| a.as_ref() == SWITCHES[0])
 }
 
-/// Whether the command line asks for the line (off).
+/// Whether the line is asked for: the command line (off), or the resident lab's toggle
+/// `lens_streaks` (an A/B's side; outside the lab, unset).
 pub fn on() -> bool {
     #[cfg(test)]
     if let Some(forced) = FORCED.with(|f| f.get()) {
         return forced;
     }
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| requested(std::env::args()))
+    crate::lab::toggle_bool("lens_streaks", *ON.get_or_init(|| requested(std::env::args())))
 }
 
 #[cfg(test)]
@@ -45,6 +46,17 @@ mod tests {
         assert!(!requested(std::iter::empty::<&str>()), "off by default");
         assert!(requested(["--no-lens-streaks", "--lens-streaks"].into_iter()));
         assert!(!requested(["--lens-streaks", "--no-lens-streaks"].into_iter()));
+    }
+
+    #[test]
+    fn lens_streaks_follow_the_labs_side() {
+        let _held = crate::lab::test_toggles();
+        assert!(!on(), "off by default");
+        for side in [true, false] {
+            crate::lab::set_toggles(Some([("lens_streaks".to_string(), u8::from(side).to_string())].into()));
+            assert_eq!(on(), side);
+        }
+        crate::lab::set_toggles(None);
     }
 
     fn post(anamorphic: bool, streaks: bool) -> (String, String) {

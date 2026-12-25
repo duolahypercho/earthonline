@@ -4023,6 +4023,7 @@ impl AgentRuntime {
             corridor_life: eo_agents::corridor_life::enabled(),
             // (`--car-damage`) the cars' dent weights (their cages), drawn by agents_dents.wgsl
             car_damage: eo_player::damage::car_damage(),
+            high_stop: eo_render::car_lamp_master::car_lamp_master(),
         };
         let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, metahuman_actor: args.metahuman_actor.clone(), metahuman_fit: args.metahuman_fit.clone(), test_character, coupe, rail_ground: rt.ground.clone() };
         rt.recipe = Some(recipe.clone());

@@ -16,7 +16,7 @@
 use super::car_split::{H, HOURS, ONE, W, differing, frame, library, slab, vehicles};
 use eo_agents::GpuAgent;
 use eo_render::camera::Camera;
-use eo_render::car_lamp_master::with_car_lamp_master;
+use eo_render::car_lamp_master::{TEXELS, with_car_lamp_master};
 use eo_render::look::{self, LookOptions, ShaderFeatures};
 use eo_render::{GpuContext, GpuOptions, Renderer, wgpu};
 use glam::{Quat, Vec3};
@@ -130,10 +130,10 @@ fn car_lamp_master_lit_lens_is_the_whole_mesh_lens() {
     let areas = eo_render::car_lamp_master::lamp_areas(lib);
     let mut checked = 0;
     for (m, model) in lib.models.iter().enumerate() {
-        if model.class != eo_agents::CLASS_VEHICLE || model.meshes[0] == eo_agents::NO_MESH || areas[2 * m][0] == 0.0 {
+        if model.class != eo_agents::CLASS_VEHICLE || model.meshes[0] == eo_agents::NO_MESH || areas[TEXELS * m][0] == 0.0 {
             continue;
         }
-        let c = areas[2 * m + 1];
+        let c = areas[TEXELS * m + 1];
         let mesh = &lib.meshes[model.meshes[0] as usize];
         let idx = &lib.indices[mesh.first_index as usize..(mesh.first_index + mesh.index_count) as usize];
         let (mut sides, mut lo, mut hi) = ([0.0f64; 2], [f64::MAX; 2], [f64::MIN; 2]);
@@ -168,13 +168,13 @@ fn car_lamp_master_lit_lens_is_the_whole_mesh_lens() {
             lib.meta.model_names.get(m).map(String::as_str).unwrap_or("?"),
             sides[0],
             sides[1],
-            areas[2 * m][0],
+            areas[TEXELS * m][0],
             hi[0] - lo[0],
             hi[1] - lo[1],
             outline,
             100.0 * sides[0] / outline
         );
-        let (a, l, r) = (f64::from(areas[2 * m][0]), sides[0], sides[1]);
+        let (a, l, r) = (f64::from(areas[TEXELS * m][0]), sides[0], sides[1]);
         assert!(a >= 0.999 * l.min(r.max(l * 1e-3)) && a <= 1.001 * l.max(r), "model {m}: lamp_areas {a} outside the sides' {l} and {r}");
         checked += 1;
     }
@@ -204,7 +204,7 @@ fn car_lamp_master_lens_luminance_figures() {
     let areas = eo_render::car_lamp_master::lamp_areas(lib);
     let mut floored = 0;
     for (m, model) in lib.models.iter().enumerate() {
-        let (r, f) = (areas[2 * m].map(f64::from), areas[2 * m + 1].map(f64::from));
+        let (r, f) = (areas[TEXELS * m].map(f64::from), areas[TEXELS * m + 1].map(f64::from));
         if model.class != eo_agents::CLASS_VEHICLE || r.iter().chain(f.iter()).all(|&a| a == 0.0) {
             continue;
         }
@@ -250,7 +250,7 @@ fn car_lamp_master_lit_lens_areas_come_from_the_meshes() {
     let areas = eo_render::car_lamp_master::lamp_areas(lib);
     let mut tails = vec![];
     for (m, model) in lib.models.iter().enumerate() {
-        let (r, f) = (areas[2 * m], areas[2 * m + 1]);
+        let (r, f) = (areas[TEXELS * m], areas[TEXELS * m + 1]);
         if r.iter().chain(f.iter()).all(|&a| a == 0.0) {
             continue;
         }
@@ -262,13 +262,13 @@ fn car_lamp_master_lit_lens_areas_come_from_the_meshes() {
             tails.push(r[0]);
         }
     }
-    // (item 7) each body's high-mounted stop lamp: a tail lens on the centre line above the others.
-    // Bodies whose CHMSL is not a tail lens (or that have none) keep the stop on the tail lenses:
-    // flagging theirs is a re-export (plan 7.1 item 7).
+    // (item 7) each body's high-mounted stop lamp: a tail lens on the centre line above the others,
+    // or its own stop lens (the studio cars). This library is cooked without `CookOptions::high_stop`;
+    // with it, eo-agents `high_stop` gives the bodies that have none theirs, and its test checks each.
     let mut chmsl = 0;
     for (m, model) in lib.models.iter().enumerate() {
-        let f = areas[2 * m + 1];
-        if model.class != eo_agents::CLASS_VEHICLE || areas[2 * m][0] == 0.0 {
+        let f = areas[TEXELS * m + 1];
+        if model.class != eo_agents::CLASS_VEHICLE || areas[TEXELS * m][0] == 0.0 {
             continue;
         }
         let name = lib.meta.model_names.get(m).map(String::as_str).unwrap_or("?");
