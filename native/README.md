@@ -3994,7 +3994,7 @@ ground with its fences, plantings and kinds of ground). With
 `needs.storeys_above` a `fixed` template may stand under storeys that are not
 its own (a shop under flats); an exit has its own width and head, a five-panel
 leaf with a knob at its part's handle, and painted wood stairs; a lamp may
-aim any way. A `fixed` template brings its own light fittings: none is added.
+aim any way, and one marked `lit` is on, its switch with it, when the house opens. A `fixed` template brings its own light fittings: none is added.
 Plans are read from every `public/data/<place>/house-plans.json`, and the
 furnished house keeps its own furniture. Its front door also opens and shuts by
 hand (click or `E`), and an open door lets daylight in.

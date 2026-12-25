@@ -799,6 +799,10 @@ def furnish(front):
         x, y, z = at[owner]
         lamps.append({'id': id_, 'level': level[owner], 'at': [x, y, r(z + lift)], 'color': WARM_2700K, 'candela': candela,
                       'radius_m': BULB_R, 'belongs_to': owner})
+    # left on: the table lamp and the dining room, which gets its daylight through another room
+    for lamp in lamps:
+        if lamp['id'] in ('living_light', 'dining_light'):
+            lamp['lit'] = True
 
     # the fridge's own bulb, lit by its fresh-food door
     fx, fy, fz = at['fridge']

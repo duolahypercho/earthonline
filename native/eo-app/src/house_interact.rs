@@ -486,7 +486,10 @@ impl HouseInteraction {
         for spec in &plan.parts {
             let placement = spec.placement.as_ref().and_then(|id| plan.placements.iter().find(|p| p.id == *id));
             let nodes = spec.transforms(0.0).len().max(spec.nodes.len()).max(1);
-            let open = resolve(&thing_name(source_id, &spec.id), Thing::Part).open;
+            // the switch of a lamp someone left on stands switched
+            let lit = plan.lamps.iter().any(|l| l.lit && spec.drives.contains(&l.id));
+            let button = matches!(spec.motion, Motion::Press { .. });
+            let open = (lit && !button) || resolve(&thing_name(source_id, &spec.id), Thing::Part).open;
             self.parts.push(PlanPart {
                 exit: false,
                 building,
@@ -502,7 +505,7 @@ impl HouseInteraction {
                 edit_open: None,
                 plan_locked: spec.locked,
                 hidden: false,
-                latched: false,
+                latched: lit && button,
                 near: false,
                 by_approach: false,
                 dirty: false,
@@ -512,9 +515,8 @@ impl HouseInteraction {
             });
         }
         for lamp in &plan.lamps {
-            let driven = plan.parts.iter().any(|p| p.drives.contains(&lamp.id));
             // the plan's state: a lamp edit holds in the items' light list, not here
-            let on = !driven;
+            let on = plan.lit_at_first(lamp);
             self.plan_lamps.push(PlanLampState { building, id: lamp.id.clone(), on });
         }
     }
@@ -2316,6 +2318,37 @@ mod tests {
         assert!(hi.trigger(InteractTarget::Part(1), &mut player, None, &mut cw));
         assert_eq!(hi.plan_lamp_on(3, "glow"), Some(false));
         assert!(!hi.effect_on(3, "hum"));
+    }
+
+    #[test]
+    fn a_lamp_left_on_is_lit_and_its_switch_turns_it_off_at_the_first_touch() {
+        let (mut plan, mut cw) = (plan(), plan_world());
+        plan.lamps[0].lit = true;
+        let glows = |hi: &HouseInteraction| hi.plan_lamp_on(3, "glow");
+        let house = |plan: &HousePlan| {
+            let basis = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+            let mut hi = HouseInteraction::new(StuccoHouseDynamic::default());
+            hi.add_plan_house(3, "sf-building-3", plan, &PlanPose { basis, shift: 0.0, mirror: false, width: 6.0, floors: vec![0.0] });
+            hi
+        };
+        let mut player = Player::new(FAR, 0.0);
+        let mut hi = house(&plan);
+        assert_eq!(glows(&hi), Some(true));
+        assert!(hi.parts[1].open && hi.parts[1].frac == 1.0 && !hi.parts[0].open, "its switch alone stands switched");
+        hi.step(0.5, &mut player, false, None, &mut cw);
+        assert_eq!(glows(&hi), Some(true), "nothing puts it out");
+        assert!(hi.trigger(InteractTarget::Part(1), &mut player, None, &mut cw));
+        assert_eq!(glows(&hi), Some(false));
+        // the same lamp on a push button
+        plan.parts[1].drives.clear();
+        plan.parts[3].drives.push("glow".into());
+        let mut hi = house(&plan);
+        assert!(glows(&hi) == Some(true) && !hi.parts[3].open);
+        assert!(hi.trigger(InteractTarget::Part(3), &mut player, None, &mut cw));
+        assert_eq!(glows(&hi), Some(false));
+        // and a plan that says nothing keeps a switched lamp off
+        plan.lamps[0].lit = false;
+        assert_eq!(glows(&house(&plan)), Some(false));
     }
 
     #[test]

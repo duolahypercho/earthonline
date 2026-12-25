@@ -349,6 +349,10 @@ pub struct PlanLamp {
     /// The placement or part the light comes out of.
     #[serde(default)]
     pub belongs_to: String,
+    /// Someone left it on: it is lit, and the parts that drive it stand switched, when the house
+    /// opens. A lamp no part drives is always lit.
+    #[serde(default)]
+    pub lit: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -599,6 +603,11 @@ impl PartSpec {
 }
 
 impl HousePlan {
+    /// Whether `lamp` is lit before anyone has touched the house.
+    pub fn lit_at_first(&self, lamp: &PlanLamp) -> bool {
+        lamp.lit || !self.parts.iter().any(|p| p.drives.contains(&lamp.id))
+    }
+
     /// Checks the optional fields (a plan without them passes); the error names the id and rule.
     pub fn check(&self) -> Result<(), String> {
         let plan = &self.id;
