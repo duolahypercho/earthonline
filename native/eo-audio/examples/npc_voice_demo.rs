@@ -190,6 +190,7 @@ struct LiveScriptLine {
     fallback_text: &'static str,
     emotion: &'static str,
     situation: &'static str,
+    goal: &'static str,
     require_911: bool,
     arousal: f32,
     anger: f32,
@@ -677,7 +678,7 @@ fn run_live_llm_scene(
     actors: &[ActorSpec],
     lines: &[LiveScriptLine],
     listener_fn: &dyn Fn(f32) -> Listener,
-    poses_fn: &dyn Fn(f32, &[ActorSpec], f32) -> Vec<SpeakerPose>,
+    poses_fn: &dyn Fn(f32, &[ActorSpec], &[f32]) -> Vec<SpeakerPose>,
     cfg: &NpcVoiceConfig,
     synth: &mut VoiceSynthesizer,
     telemetry_path: &Path,
@@ -703,6 +704,7 @@ fn run_live_llm_scene(
             "persona": actor.voice.persona_desc,
             "emotion": line.emotion,
             "situation": line.situation,
+            "goal": line.goal,
             "previous_line": if pass_prev_line { prev_spoken.clone() } else { None },
             "require_911": line.require_911,
         });
@@ -733,6 +735,7 @@ fn run_live_llm_scene(
 
     let duration_s = (prev_end_s as f32 + 0.90).max(5.0);
     let ticks = (duration_s * FPS as f32).ceil() as usize;
+    let turn_starts: Vec<f32> = scheduled.iter().map(|(s, _, _)| *s as f32).collect();
 
     let mut rt_cfg = cfg.clone();
     rt_cfg.enabled = true;
@@ -782,7 +785,7 @@ fn run_live_llm_scene(
             }
         }
 
-        let poses = poses_fn(t, actors, duration_s);
+        let poses = poses_fn(t, actors, &turn_starts);
         rt.frame(&mut engine, &listener, &poses, t64);
         max_simul = max_simul.max(rt.active_speaker_count());
 
@@ -1007,6 +1010,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Morning! Feels great out here before the fog rolls back in.",
                 emotion: "warm",
                 situation: "A friendly pedestrian smiled and said good morning on Valencia Street.",
+                goal: "Good morning! Love this sunshine on Valencia Street before the fog returns.",
                 require_911: false,
                 arousal: 0.45,
                 anger: 0.0,
@@ -1023,7 +1027,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 gap_after_prev_s: 0.35,
                 fallback_text: "Right? Even my dog didn't want to head back inside today.",
                 emotion: "amused",
-                situation: "A passing dog-walker overhears the cheerful morning greeting and chimes in warmly.",
+                situation: "A passing neighbor walking a dog overhears the cheerful morning greeting.",
+                goal: "Right? Even my dog didn't want to head back inside today.",
                 require_911: false,
                 arousal: 0.48,
                 anger: 0.0,
@@ -1038,9 +1043,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 speaker_role: "Sidewalk stranger holding fresh coffee",
                 min_speak_at_s: 6.20,
                 gap_after_prev_s: 0.35,
-                fallback_text: "Enjoy the sunshine—hope you both have a great rest of your day!",
+                fallback_text: "Enjoy the sunshine, hope you both have a great rest of your day!",
                 emotion: "warm",
-                situation: "The local smiles and wishes the player and neighbor a great sunny morning before heading off.",
+                situation: "The local smiles warmly before heading down the block.",
+                goal: "Hope you both have an awesome rest of your morning!",
                 require_911: false,
                 arousal: 0.44,
                 anger: 0.0,
@@ -1059,18 +1065,23 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 vel: if z > 0.0 { [0.0, 0.0, -0.85] } else { [0.0; 3] },
             }
         };
-        let greet_poses = |t: f32, actors: &[ActorSpec], _dur: f32| -> Vec<SpeakerPose> {
+        let greet_poses = |t: f32, actors: &[ActorSpec], turn_starts: &[f32]| -> Vec<SpeakerPose> {
+            let t_pass = turn_starts.get(1).copied().unwrap_or(3.1) - 0.45;
             actors
                 .iter()
                 .map(|a| {
                     let mut pos = a.pos;
                     let mut vel = [0.0; 3];
+                    let mut yaw = a.yaw;
                     if a.citizen_id == 9102 {
-                        let x = (2.85 - 0.35 * t).clamp(1.15, 2.85);
-                        pos[0] = x;
-                        vel = if x > 1.15 { [-0.35, 0.0, 0.0] } else { [0.0; 3] };
+                        // Dog-walker sweeps smoothly Right (+5.4 m) -> Center -> Left (-3.6 m) while chiming in.
+                        let dt = (t - t_pass).max(0.0);
+                        let x = (5.4 - 2.15 * dt).clamp(-3.6, 5.4);
+                        pos = [x, 1.6, -2.25];
+                        vel = if t >= t_pass && x > -3.6 { [-2.15, 0.0, 0.0] } else { [0.0; 3] };
+                        yaw = if x > 0.0 { -0.95 } else { -1.45 };
                     }
-                    SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw: a.yaw }
+                    SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw }
                 })
                 .collect()
         };
@@ -1149,6 +1160,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Hey! Watch where you're going, man!",
                 emotion: "startled",
                 situation: "Someone slammed hard into the pedestrian's shoulder on a crowded sidewalk.",
+                goal: "Hey, watch where you're going, you just ran right into me!",
                 require_911: false,
                 arousal: 0.80,
                 anger: 0.60,
@@ -1165,7 +1177,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 gap_after_prev_s: 0.30,
                 fallback_text: "Put your hands on me again and see what happens!",
                 emotion: "shove_furious",
-                situation: "Instead of apologizing, the stranger shoved the pedestrian's chest, triggering a furious warning.",
+                situation: "Instead of apologizing, the stranger shoved the pedestrian hard in the chest.",
+                goal: "Don't lay a hand on me again, back off right now!",
                 require_911: false,
                 arousal: 0.90,
                 anger: 0.88,
@@ -1180,9 +1193,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 speaker_role: "Aggressive confrontational man squaring up",
                 min_speak_at_s: 4.50,
                 gap_after_prev_s: 0.25,
-                fallback_text: "Back off right now—you walked straight into me!",
+                fallback_text: "Back off right now! You stepped straight into me!",
                 emotion: "brawl_aggressive",
-                situation: "The aggressive man steps chest-to-chest ready to fight and shouts back.",
+                situation: "The aggressive man steps chest-to-chest ready to fight after the mutual shove.",
+                goal: "Back off, man! You stepped right in front of me!",
                 require_911: false,
                 arousal: 0.95,
                 anger: 0.94,
@@ -1199,7 +1213,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 gap_after_prev_s: 0.30,
                 fallback_text: "Whoa, break it up! Both of you, knock it off right now!",
                 emotion: "panicked",
-                situation: "Two men are about to throw punches on the sidewalk; the bystander urgently yells to break it up.",
+                situation: "Two angry men are about to throw punches right on the Powell Street sidewalk.",
+                goal: "Hey, break it up! Both of you stop before somebody gets hurt!",
                 require_911: false,
                 arousal: 0.86,
                 anger: 0.25,
@@ -1209,8 +1224,9 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 interrupt: false,
             },
         ];
-        let brawl_poses = |t: f32, actors: &[ActorSpec], _dur: f32| -> Vec<SpeakerPose> {
-            let clash = ((t - 4.2) / 1.0).clamp(0.0, 1.0);
+        let brawl_poses = |t: f32, actors: &[ActorSpec], turn_starts: &[f32]| -> Vec<SpeakerPose> {
+            let t_clash = turn_starts.get(2).copied().unwrap_or(4.5) - 0.3;
+            let clash = ((t - t_clash) / 0.9).clamp(0.0, 1.0);
             let s = clash * clash * (3.0 - 2.0 * clash);
             actors
                 .iter()
@@ -1297,9 +1313,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 speaker_role: "Driver fighting off a carjacker at the driver door",
                 min_speak_at_s: 0.20,
                 gap_after_prev_s: 0.0,
-                fallback_text: "Hey, get your hands off my steering wheel—let go!",
+                fallback_text: "Hey, get your hands off my steering wheel, let go!",
                 emotion: "carjack_panic",
                 situation: "A carjacker yanked the driver's door open at a red light and is grabbing at the steering wheel.",
+                goal: "Get off my car! Let go of the steering wheel right now!",
                 require_911: false,
                 arousal: 0.96,
                 anger: 0.78,
@@ -1316,7 +1333,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 gap_after_prev_s: 0.20,
                 fallback_text: "Run! Get out of the car right now, move!",
                 emotion: "carjack_panic",
-                situation: "The passenger throws open the opposite door and sprints away, screaming for the driver to bail out.",
+                situation: "The passenger throws open the opposite door and sprints away from the carjacking.",
+                goal: "Get out of the car! Run right now, move!",
                 require_911: false,
                 arousal: 0.98,
                 anger: 0.15,
@@ -1333,7 +1351,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 gap_after_prev_s: 0.25,
                 fallback_text: "Somebody help! He's stealing my car right now!",
                 emotion: "carjack_panic",
-                situation: "The driver is yanked onto the asphalt as the thief jumps into the seat, shouting desperately for help.",
+                situation: "The driver was yanked onto the street as the thief jumps into the driver seat.",
+                goal: "Somebody help me! He's stealing my car right now!",
                 require_911: false,
                 arousal: 0.94,
                 anger: 0.65,
@@ -1350,7 +1369,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 gap_after_prev_s: 0.30,
                 fallback_text: "911! Hurry, someone just carjacked a driver right here on Market Street!",
                 emotion: "panicked",
-                situation: "A terrified witness across Market Street calls 911 emergency dispatch to report the active carjacking.",
+                situation: "A terrified witness across Market Street is on the phone with emergency dispatch watching the carjacking.",
+                goal: "911, please hurry, someone just carjacked a driver on Market Street!",
                 require_911: true,
                 arousal: 0.92,
                 anger: 0.0,
@@ -1360,20 +1380,22 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 interrupt: false,
             },
         ];
-        let carjack_poses = |t: f32, actors: &[ActorSpec], _dur: f32| -> Vec<SpeakerPose> {
+        let carjack_poses = |t: f32, actors: &[ActorSpec], turn_starts: &[f32]| -> Vec<SpeakerPose> {
+            let t_bail = turn_starts.get(1).copied().unwrap_or(2.35);
+            let t_yank = turn_starts.get(2).copied().unwrap_or(4.80) - 0.3;
             actors
                 .iter()
                 .map(|a| {
                     let mut pos = a.pos;
                     let mut vel = [0.0; 3];
                     let mut yaw = a.yaw;
-                    if a.citizen_id == 9302 && t >= 2.35 {
-                        let dt = (t - 2.35).min(2.6);
+                    if a.citizen_id == 9302 && t >= t_bail {
+                        let dt = (t - t_bail).min(2.6);
                         pos = [2.05 + 1.85 * dt, 1.6, -2.1 - 0.50 * dt];
                         vel = if dt < 2.6 { [1.85, 0.0, -0.50] } else { [0.0; 3] };
                         yaw = -0.35;
-                    } else if a.citizen_id == 9301 && t >= 4.50 {
-                        let u = ((t - 4.50) / 0.65).clamp(0.0, 1.0);
+                    } else if a.citizen_id == 9301 && t >= t_yank {
+                        let u = ((t - t_yank) / 0.65).clamp(0.0, 1.0);
                         pos = [-1.95 - 1.15 * u, 1.45, -2.0 - 0.25 * u];
                     }
                     SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw }
@@ -1452,9 +1474,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 speaker_role: "Terrified Bay Market cashier complying at register",
                 min_speak_at_s: 0.20,
                 gap_after_prev_s: 0.0,
-                fallback_text: "Okay, hands up—I'm opening the register, just stay calm!",
+                fallback_text: "Okay, hands up, I'm opening the register, just stay calm!",
                 emotion: "terrified_robbery",
-                situation: "A robber demanded all the cash from the Bay Market register; the trembling cashier complies.",
+                situation: "An armed robber just demanded all the cash from the Bay Market checkout register.",
+                goal: "Okay, my hands are up, I'm opening the register now, please stay calm!",
                 require_911: false,
                 arousal: 0.92,
                 anger: 0.0,
@@ -1469,9 +1492,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 speaker_role: "Panicked shopper bolting behind the back aisle",
                 min_speak_at_s: 3.50,
                 gap_after_prev_s: 0.25,
-                fallback_text: "Get down behind the shelves—stay low and don't move!",
+                fallback_text: "Get down behind the shelves, stay low and don't move!",
                 emotion: "panicked",
-                situation: "A frightened shopper ducks behind the grocery aisle and urgently warns another customer to get low.",
+                situation: "A frightened shopper ducks behind the grocery aisle during the Bay Market robbery.",
+                goal: "Get down behind the aisle, stay low and keep quiet!",
                 require_911: false,
                 arousal: 0.90,
                 anger: 0.0,
@@ -1486,9 +1510,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 speaker_role: "Terrified Bay Market cashier pleading",
                 min_speak_at_s: 6.00,
                 gap_after_prev_s: 0.30,
-                fallback_text: "Take every dollar in the drawer—just please don't hurt anyone!",
+                fallback_text: "Take every dollar in the register, just please don't hurt anyone!",
                 emotion: "terrified_robbery",
-                situation: "The trembling cashier hands over the cash drawer, pleading for nobody in the store to get hurt.",
+                situation: "The trembling Bay Market cashier hands over the cash during the store robbery.",
+                goal: "Here's all the cash from the register, just please don't hurt anyone!",
                 require_911: false,
                 arousal: 0.90,
                 anger: 0.0,
@@ -1505,7 +1530,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 gap_after_prev_s: 0.35,
                 fallback_text: "911, please hurry, someone's robbing Bay Market right now.",
                 emotion: "whispered_911",
-                situation: "Crouched behind the back aisle trying not to be heard, a shopper whispers an urgent 911 call about the Bay Market robbery.",
+                situation: "Hiding quietly behind the back aisle of Bay Market trying not to be overheard, a shopper calls 911.",
+                goal: "911, please send police, someone is robbing Bay Market right now.",
                 require_911: true,
                 arousal: 0.85,
                 anger: 0.0,
@@ -1515,14 +1541,15 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 interrupt: false,
             },
         ];
-        let robbery_poses = |t: f32, actors: &[ActorSpec], _dur: f32| -> Vec<SpeakerPose> {
+        let robbery_poses = |t: f32, actors: &[ActorSpec], turn_starts: &[f32]| -> Vec<SpeakerPose> {
+            let t_bolt = turn_starts.get(1).copied().unwrap_or(3.50);
             actors
                 .iter()
                 .map(|a| {
                     let mut pos = a.pos;
                     let mut vel = [0.0; 3];
-                    if a.citizen_id == 9402 && t >= 3.50 {
-                        let dt = (t - 3.50).min(2.4);
+                    if a.citizen_id == 9402 && t >= t_bolt {
+                        let dt = (t - t_bolt).min(2.4);
                         pos = [2.15 + 1.15 * dt, 1.35, -1.95 - 0.55 * dt];
                         vel = if dt < 2.4 { [1.15, 0.0, -0.55] } else { [0.0; 3] };
                     }
@@ -1619,7 +1646,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 gap_after_prev_s: 0.0,
                 fallback_text: "No way, he actually said that right in front of everyone?",
                 emotion: "relaxed_corner_laugh",
-                situation: "Three coworkers are hanging out on a sunny sidewalk corner smoke break cracking up over a hilarious story about their boss.",
+                situation: "Three coworkers are hanging out on a sunny sidewalk corner smoke break cracking up over a hilarious work story.",
+                goal: "No way, he actually said that right in front of everybody?",
                 require_911: false,
                 arousal: 0.50,
                 anger: 0.0,
@@ -1637,6 +1665,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "I swear, dead serious right in front of the manager!",
                 emotion: "relaxed_corner_laugh",
                 situation: "The storyteller confirms the absurd boss story with an easy laugh during the corner smoke break.",
+                goal: "I swear, totally serious, right in front of the manager!",
                 require_911: false,
                 arousal: 0.56,
                 anger: 0.0,
@@ -1651,9 +1680,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 speaker_role: "Mellow older friend chuckling on the right",
                 min_speak_at_s: 5.10,
                 gap_after_prev_s: 0.25,
-                fallback_text: "Man, that's classic—only happens on a Friday shift!",
+                fallback_text: "Man, that's classic, only happens on a Friday shift!",
                 emotion: "relaxed_corner_laugh",
-                situation: "The older friend lets out a relaxed chuckle, joking that wild stuff only happens on a Friday shift.",
+                situation: "The older friend lets out a relaxed chuckle during the corner smoke break.",
+                goal: "Man, that's classic, crazy stuff like that only happens on a Friday!",
                 require_911: false,
                 arousal: 0.48,
                 anger: 0.0,
@@ -1670,7 +1700,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 gap_after_prev_s: 0.30,
                 fallback_text: "Hey guys! Enjoy the sun before the fog rolls in!",
                 emotion: "warm",
-                situation: "A cheerful neighbor walks past the three friends on the corner and calls out a sunny greeting.",
+                situation: "A cheerful neighbor walks past the three friends hanging out on the sunny corner.",
+                goal: "Hey guys, enjoy the sunshine before the fog rolls back in!",
                 require_911: false,
                 arousal: 0.55,
                 anger: 0.0,
@@ -1685,9 +1716,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 speaker_role: "Friend on corner waving back",
                 min_speak_at_s: 11.40,
                 gap_after_prev_s: 0.30,
-                fallback_text: "Hey, take it easy—catch you later this week!",
+                fallback_text: "Hey, take it easy, catch you later this week!",
                 emotion: "warm",
-                situation: "The friend on the corner waves back warmly to the passing neighbor.",
+                situation: "The friend on the corner waves back warmly as the neighbor walks down the block.",
+                goal: "Thanks, take it easy, catch you later this week!",
                 require_911: false,
                 arousal: 0.46,
                 anger: 0.0,
@@ -1697,7 +1729,9 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 interrupt: false,
             },
         ];
-        let hangout_poses = |t: f32, actors: &[ActorSpec], _dur: f32| -> Vec<SpeakerPose> {
+        let hangout_poses = |t: f32, actors: &[ActorSpec], turn_starts: &[f32]| -> Vec<SpeakerPose> {
+            // Anchor passing neighbor's L (-6.2 m) -> Center (0 m) -> R (+6.2 m) walk-by right onto turn 4!
+            let t_pass = turn_starts.get(3).copied().unwrap_or(8.20) - 0.65;
             actors
                 .iter()
                 .map(|a| {
@@ -1705,11 +1739,11 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                     let mut vel = [0.0; 3];
                     let mut yaw = a.yaw;
                     if a.citizen_id == 9504 {
-                        let dt = (t - 8.00).max(0.0);
-                        let x = (-7.0 + 2.45 * dt).clamp(-7.0, 6.4);
+                        let dt = (t - t_pass).max(0.0);
+                        let x = (-6.2 + 2.65 * dt).clamp(-6.2, 6.4);
                         pos = [x, 1.6, -2.1];
-                        vel = if t >= 8.00 && x < 6.4 { [2.45, 0.0, 0.0] } else { [0.0; 3] };
-                        yaw = if x < 0.0 { 1.15 } else { 1.75 };
+                        vel = if t >= t_pass && x < 6.4 { [2.65, 0.0, 0.0] } else { [0.0; 3] };
+                        yaw = if x < 0.0 { 1.10 } else { 1.75 };
                     }
                     SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw }
                 })
