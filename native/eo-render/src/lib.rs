@@ -87,6 +87,7 @@ pub mod trim_on_masonry; // (`--trim-on-masonry`) no stone trim on painted stucc
 pub mod foot_dirt; // (`--one-foot-dirt`) one film of dirt at a wall's foot, on the pavement's own line
 pub mod sill_runs; // (`--runs-from-sills`) no run-off where nothing sheds water
 pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a room
+pub mod lens_streaks; // (`--lens-streaks`) the anamorphic lens's long line through each lamp
 pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod lamp_maps_rest; // (`--idle-lamp-maps-rest`)

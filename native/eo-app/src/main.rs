@@ -1421,6 +1421,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
             s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
             s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
+            s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
             s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
@@ -2260,7 +2261,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --cinematic-surfaces Global material, reflection and daylight lens response (--no-cinematic-surfaces restores the prior look)\n\
     --cine-camera        Cinematic camera response, tone, white balance, halation, flare & photo mode (--look, --photo-finish, --no-photo-mode,\n\
                          --taa, --tsr, --cmaa2, --metalfx, --aniso-16x, --procedural-aa, --taa-polish, --render-scale <0.5..=2.0>, --taau, --ssaa [1.0..=2.0], --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
-    --anamorphic         Oval bokeh and metered horizontal flares (default in --play and --play-look)\n\
+    --anamorphic         Oval bokeh and lens ghosts (default in --play and --play-look)\n\
+    --lens-streaks       A long level line through each bright lamp under --anamorphic, in place of short spikes (off)\n\
     --no-anamorphic      Restore the standard aperture and diffraction\n\
     --no-close-camera    Restore the wider walking camera and scene autofocus in --play\n\
     --no-player-focus    Use scene autofocus with the close walking camera in --play\n\

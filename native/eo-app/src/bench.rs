@@ -712,7 +712,7 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
         "anamorphic": {
             "asked": look.anamorphic,
             "live": f.anamorphic,
-            "streaks": f.anamorphic && f.camera_bits & eo_render::cine_post::CAM_BIT_FLARE != 0,
+            "streaks": f.anamorphic && f.camera_bits & eo_render::cine_post::CAM_BIT_FLARE != 0 && eo_render::lens_streaks::on(),
             "bokeh": f.anamorphic && dof,
         },
         "cinematic_reflections": f.cinematic_reflections,
@@ -3353,7 +3353,8 @@ fn anamorphic_diagnostics_distinguish_camera_flare_aperture_and_ray_queries() {
     assert_eq!(lens["rt_reflect"]["live"], true);
     look.sky.cam_bits = eo_render::cine_post::CAM_BIT_FLARE;
     let photo = report(&look, true, Some(false));
-    assert_eq!(photo["anamorphic"], json!({"asked": true, "live": true, "streaks": true, "bokeh": false}));
+    // (the lamps' long line needs `--lens-streaks` too, eo-render lens_streaks.rs: this process has no such word)
+    assert_eq!(photo["anamorphic"], json!({"asked": true, "live": true, "streaks": false, "bokeh": false}));
     assert_eq!(report(&look, true, Some(true))["anamorphic"]["bokeh"], true);
 }
 

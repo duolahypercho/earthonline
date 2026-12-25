@@ -4352,6 +4352,8 @@ fn sf_select_receiver(
         "AIR_LENS" => f.air_lens,
         "ANAMORPHIC" => f.anamorphic,
         "ANAMORPHIC_FLARE" => f.anamorphic && f.camera_bits & crate::cine_post::CAM_BIT_FLARE != 0,
+        // (`--lens-streaks`) the lens's long line through each lamp in place of its short spikes
+        "LENS_STREAKS" => f.anamorphic && f.camera_bits & crate::cine_post::CAM_BIT_FLARE != 0 && crate::lens_streaks::on(),
         "CINEMATIC_REFLECTIONS" => f.cinematic_reflections,
         // (`--far-haze`) the skyline aerial's day pull-back toward the sun only (sky_resolve.wgsl)
         "FAR_HAZE" => f.far_haze,
