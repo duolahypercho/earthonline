@@ -50,8 +50,8 @@ pub(crate) fn image_size(depth: [u32; 2]) -> [u32; 2] {
 }
 
 /// The words before the image in the lit fog's state buffer: 0 the frame of the froxels, 1 the
-/// frame of the image, 2 and 3 its size, 4 the haze at the ground (far.rs), 5 its `factor`, the rest
-/// free.
+/// frame of the image, 2 and 3 its size, 4 the haze at the ground (far.rs), 5 its `factor`, 6
+/// and 7 the drawn pixels it was made for (the next frame reads the history at that size).
 pub(crate) const HEAD: u32 = 8;
 
 /// The lit fog's state buffer: its first words and two a half pixel.

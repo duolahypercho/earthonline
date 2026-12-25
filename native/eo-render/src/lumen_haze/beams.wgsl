@@ -146,19 +146,20 @@ fn lhz_bm_filter(@builtin(global_invocation_id) gid: vec3u) {
     let zr = .6 * c.a;
     let p = lf_world(v, zr);
     let clip = skyu.prev_vp * vec4f(p, 1.);
-    if (skyu.taa.y > .5 && lf_state[1] + 1u == skyu.flags.y && lf_state[5] == k && clip.w > 1e-3) {
+    if (skyu.taa.y > .5 && lf_state[1] + 1u == skyu.flags.y && lf_state[5] > 0u && clip.w > 1e-3) {
         let puv = vec2f(clip.x / clip.w * .5 + .5, .5 - clip.y / clip.w * .5);
         if (all(puv >= vec2f(0.)) && all(puv <= vec2f(1.))) {
             // the depth this surface had then
             let was = select(min(c.a + clip.w - zr, LHZ_BM_END_M), LHZ_BM_END_M, c.a >= LHZ_BM_END_M);
-            let g = puv * vec2f(full) * lhz_bm_scale(k) - .5;
+            // the history has the size it was drawn at: dynamic resolution changes it between frames
+            let g = puv * vec2f(vec2u(lf_state[6], lf_state[7])) * lhz_bm_scale(lf_state[5]) - .5;
             let base = vec2i(floor(g));
             let f = g - floor(g);
             var hist = vec3f(0.);
             var held = 0.;
             for (var i = 0u; i < 4u; i++) {
                 let o = vec2i(i32(i & 1u), i32(i >> 1u));
-                let q = clamp(base + o, vec2i(0), vec2i(half) - 1);
+                let q = clamp(base + o, vec2i(0), vec2i(vec2u(lf_state[2], lf_state[3])) - 1);
                 let h = textureLoad(lhz_bm_hist, q, 0);
                 let t = select(1. - f, f, o == vec2i(1));
                 let w = t.x * t.y * select(0., 1., abs(h.a - was) <= .1 * was + .5);
@@ -190,6 +191,9 @@ fn lhz_bm_stamp() {
     lf_state[2] = half.x;
     lf_state[3] = half.y;
     lf_state[5] = lhz_bm_factor();
+    let full = lhz_bm_active();
+    lf_state[6] = full.x;
+    lf_state[7] = full.y;
 }
 
 // lhz:beams_sky

@@ -91,6 +91,9 @@ fn at_a_factor_of_two_the_shader_takes_the_same_pixels_and_places() {
         }
         assert!(fog.contains("return max(2u, (lhz_bm_active().y + LHZ_BM_LINES - 1u) / LHZ_BM_LINES);"));
         assert!(fog.contains("var at = min(gid.xy * k + mid, full - 1u);") && fog.contains("vec2u(i % k, i / k)"));
+        // the history is read at the size it was drawn at, whatever dynamic resolution does between frames
+        assert!(fog.contains("puv * vec2f(vec2u(lf_state[6], lf_state[7])) * lhz_bm_scale(lf_state[5]) - .5"));
+        assert!(fog.contains("lf_state[6] = full.x;") && fog.contains("lf_state[7] = full.y;"));
     });
     // k = 2: the middle pixel is the first, then the other three row by row, as before
     let (k, mid) = (2u32, (2u32 - 1) / 2);
