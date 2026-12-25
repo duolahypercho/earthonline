@@ -1167,6 +1167,7 @@ impl Flags {
                 s if eo_render::rooms_reflect_rooms::accepts(s) => {} // read by eo-render (rooms_reflect_rooms.rs)
                 s if eo_render::rooms_traced_light::accepts(s) => {} // read by eo-render (rooms_traced_light.rs)
                 s if eo_render::room_bounce_mean::accepts(s) => {} // read by eo-render (room_bounce_mean.rs)
+                s if eo_render::room_light_frames::accepts(s) => {} // read by eo-render (room_light_frames.rs)
                 s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
                 s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
                 s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)

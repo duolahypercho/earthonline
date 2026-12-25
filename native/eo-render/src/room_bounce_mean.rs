@@ -71,7 +71,7 @@ pub fn sizes() -> (u32, u32) {
     (keep, crate::lab::toggle_u32("room_bounce_rays", RAYS).clamp(1, 8))
 }
 
-/// What the card reads from `RtWaterParams::lamps[3]`.
+/// What the card reads from `RtWaterParams::lamps[3]` (its low 12 bits; room_light_frames.rs has the next).
 pub(crate) fn card_word() -> u32 {
     match sizes() {
         (0, _) => 0,
@@ -150,7 +150,7 @@ fn rbm_here(p: vec3f) -> u32 {
 var<private> rbm_ray: u32 = 0u;
 // `br_incoming`, in a room the mean of a few rays of the cell's sequence.
 fn rbm_incoming(at: u32, p0: vec3f, n: vec3f, t0: f32) -> vec3f {
-    if (rbm_here(p0 + n * .004) != 0u) { rbm_rays = clamp(u32(rt_water.lamps.w + .5) >> 8u, 1u, 8u); }
+    if (rbm_here(p0 + n * .004) != 0u) { rbm_rays = clamp((u32(rt_water.lamps.w + .5) >> 8u) & 15u, 1u, 8u); }
     var sum = vec3f(0.);
     for (rbm_ray = 0u; rbm_ray < rbm_rays; rbm_ray++) { sum += br_incoming(at, p0, n, t0); }
     return sum / f32(rbm_rays);
