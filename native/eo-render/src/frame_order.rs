@@ -4,21 +4,21 @@
 //! vendored `wgpu-hal` submits those command buffers in the table's order
 //! (`vendor/wgpu-hal/src/metal/frame_order.rs`).
 //!
-//! 0: nothing is cut or moved. 1: the scalp's order pass (sorting its recorded fragments).
-//! 2: that, the sun receiver requests, the strand order and the lit fog.
+//! The toggle is a sum: 1 the scalp's order pass (sorting its recorded fragments), 2 the sun
+//! receiver requests, 4 the strand order, 8 the lit fog. 0: nothing is cut or moved.
 //!
 //! Metal starts one compute pass when the ones ahead of it that share a resource have ended.
 //! The scalp's order pass shares wgpu's scratch buffer for indirect dispatches with the Lumen
 //! probe trace, which therefore waits for the whole strand record ahead of it.
 //!
 //! A move is made only when every pass it would cross is on its list below; the lists are the
-//! passes that stood in between in the recorded frames r38-here and r38-market, none of which
+//! passes that stood in between in the recorded frames r38 and r43 (here, market), none of which
 //! shares a resource with the moved pass that either writes (`tools/framelab/order.py`). A pass
 //! that is new, renamed or switched on since keeps today's order and is named in the status.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use wgpu_hal::metal::frame_order::{counts, joined, set, Move};
 
 use crate::split_finish::FinishPool;
@@ -53,6 +53,7 @@ const SCALP: Move = Move {
     before: BEFORE_CONTACT,
     cross: &[
         "Lumen closest depth",
+        "Lumen probe filter",
         "Lumen probe integrate",
         "Lumen probe trace",
         "city-rest [small-tiles]",
@@ -140,6 +141,7 @@ const FOG: Move = Move {
     cross: &[
         "Lumen closest depth",
         "Lumen orthographic surface capture and lighting",
+        "Lumen probe filter",
         "Lumen probe integrate",
         "Lumen probe trace",
         "Lumen radiosity SH",
@@ -193,15 +195,19 @@ const FOG: Move = Move {
     ],
 };
 
-static SCALP_ONLY: [Move; 1] = [SCALP];
-static ALL: [Move; 4] = [SCALP, REQUESTS, GROOM, FOG];
+/// What the switch turns on. The strand order (4) cost time wherever it was measured.
+const LAUNCHED: u32 = 1 | 2 | 8;
 
+/// The moves of a sum, in the order they apply.
 fn table(mode: u32) -> &'static [Move] {
-    match mode {
-        0 => &[],
-        1 => &SCALP_ONLY,
-        _ => &ALL,
-    }
+    static TABLES: OnceLock<[Vec<Move>; 16]> = OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        std::array::from_fn(|sum| {
+            let all = [(1, SCALP), (2, REQUESTS), (4, GROOM), (8, FOG)];
+            all.into_iter().filter(|(bit, _)| sum & bit != 0).map(|(_, m)| m).collect()
+        })
+    });
+    &tables[(mode & 15) as usize]
 }
 
 /// The labels the encoder is cut before, and whether it is cut behind the pass too.
@@ -212,7 +218,7 @@ fn cuts(table: &[Move], label: &str) -> (bool, bool) {
 
 /// Makes the toggle's value the one in force and returns its table's length.
 fn choose() -> &'static [Move] {
-    let mode = crate::lab::toggle_u32("frame_order", if SWITCHED.load(Ordering::Relaxed) { 2 } else { 0 });
+    let mode = crate::lab::toggle_u32("frame_order", if SWITCHED.load(Ordering::Relaxed) { LAUNCHED } else { 0 });
     let moves = table(mode);
     set(moves);
     moves
