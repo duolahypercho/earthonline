@@ -223,7 +223,7 @@ impl Session {
         }
         if PAGES[idx].0 == "Flags" {
             let i = *crate::flags::matching(&self.drawer.flag_prefix()).get(row - base.len())?;
-            return Some(crate::flags::SPECS[i].name.to_owned());
+            return crate::flags::live_name(i).map(str::to_owned);
         }
         None
     }

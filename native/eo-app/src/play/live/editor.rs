@@ -181,10 +181,29 @@ fn sky_fields(look: &LookGpu) -> Patch {
     for spec in crate::flags::SPECS {
         fields.insert(spec.name.into(), json!((spec.get)(&options)));
     }
+    for spec in crate::flags::RUNTIME_SPECS {
+        fields.insert(spec.name.into(), json!((spec.get)()));
+    }
     fields
 }
 
+/// Apply any runtime-backed live flags (e.g., `npc_realism`) present in `patch`.
+pub(super) fn apply_runtime_flags(patch: &Patch) -> bool {
+    let mut changed = false;
+    for (k, v) in patch {
+        if let Some(i) = crate::flags::field_index(k)
+            && let Some(spec) = crate::flags::runtime_spec_at(i)
+            && let Some(on) = v.as_bool()
+        {
+            (spec.set)(on);
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub fn send(look: &mut LookGpu, patch: &Patch) {
+    let _ = apply_runtime_flags(patch);
     let mut options = look.options;
     options.sky = look.sky.options();
     let mut changed = false;
@@ -205,7 +224,9 @@ pub fn send(look: &mut LookGpu, patch: &Patch) {
                 let Some(i) = crate::flags::field_index(k) else {
                     continue;
                 };
-                let spec = &crate::flags::SPECS[i];
+                let Some(spec) = crate::flags::SPECS.get(i) else {
+                    continue;
+                };
                 (spec.set)(&mut options, v.as_bool().unwrap());
             }
         }
@@ -435,7 +456,7 @@ impl Scene {
                     .with_context(|| format!("{key} needs a boolean value"))?;
                 let target = if negated { !value } else { value };
                 resolved.insert(
-                    crate::flags::SPECS[i].name.to_owned(),
+                    crate::flags::live_name(i).unwrap().to_owned(),
                     json!(target),
                 );
                 continue;
