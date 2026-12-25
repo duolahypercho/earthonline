@@ -7,15 +7,17 @@ Protocol (`--stdio`):
   Request stdin line (one JSON object per line):
     {"id":42,"citizen_id":7,"text":"Watch where you're going!","persona":"warm hurried young woman","emotion":"annoyed","arousal":0.7,"anger":0.6,"valence":-0.4,"exertion":0.2,"speaking_rate":1.05,"slm_context":null}
   Response stdout line:
-    {"id":42,"ok":true,"text":"Watch where you're going!","wav_path":"/tmp/eo-npc-tts-42.wav","sample_rate":48000,"duration_s":1.42,"synth_ms":310.4,"rtf":0.218,"backend":"mlx_qwen3_tts","word_spans":[...]}
+    {"id":42,"ok":true,"text":"Watch where you're going!","wav_path":"/tmp/eo-npc-tts-42.wav","sample_rate":48000,"duration_s":1.42,"synth_ms":310.4,"tts_synth_ms":310.4,"total_ms":310.4,"rtf":0.218,"backend":"mlx_qwen3_tts","llm_used":false,"llm_ms":0.0,"llm_model":"","llm_text":null,"word_spans":[...]}
   Shutdown stdin line:
     {"cmd":"quit"}
 
 Environment variables (zero hardcoded paths):
   EO_NPC_TTS_MODEL          HuggingFace repo or local dir (default: mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-4bit)
   EO_NPC_TTS_ALLOW_DOWNLOAD Set to 1 to allow downloading uncached model weights (default: 0 in --stdio)
-  EO_NPC_LLM_URL            Optional OpenAI-compatible chat completions URL (e.g. http://127.0.0.1:8080/v1/chat/completions)
+  EO_NPC_LLM_URL            Optional OpenAI-compatible chat completions URL (e.g. http://127.0.0.1:8088/v1/chat/completions)
   EO_NPC_LLM_MODEL          Optional model id for the local SLM endpoint (default: local)
+  EO_NPC_LLM_TIMEOUT        Optional HTTP timeout in seconds for local SLM requests (default: 2.5)
+  EO_NPC_VOICE_TELEMETRY_LOG Optional JSONL file path to append per-request LLM/TTS telemetry
 """
 
 from __future__ import annotations
@@ -67,7 +69,33 @@ def log(msg: str) -> None:
     sys.stderr.flush()
 
 
-_RE_911 = re.compile(r"\b911\b")
+_RE_911 = re.compile(r"\b9-?1-?1\b")
+_RE_THINK_BLOCK = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
+_RE_THINK_UNCLOSED = re.compile(r"<think\b[^>]*>.*$", re.IGNORECASE | re.DOTALL)
+_RE_THINK_TAG = re.compile(r"</?think\b[^>]*>", re.IGNORECASE)
+_RE_CODE_FENCE = re.compile(r"```[a-zA-Z0-9_-]*\s*")
+_RE_BOLD_STAR = re.compile(r"\*\*([^*]+)\*\*")
+_RE_BOLD_UNDER = re.compile(r"__([^_]+)__")
+_RE_STAGE_STAR = re.compile(r"\*[^*]{1,56}\*")
+_RE_STAGE_BRACKET = re.compile(r"\[[^\]]{1,56}\]")
+_RE_STAGE_PAREN = re.compile(r"\([^)]{1,56}\)")
+_RE_SPEAKER_PREFIX = re.compile(
+    r"^(?:spoken|speaker\s*\d*|npc|cashier|witness|driver|passenger|shopper|stranger|bystander|"
+    r"caller|man|woman|friend\s*\d*|neighbor|local|commuter|clerk|line|dialogue|response|output)"
+    r"\s*:\s*",
+    re.IGNORECASE,
+)
+_RE_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+_RE_NARRATION = re.compile(
+    r"(?:\b(?:I|he|she|they|you)\s+(?:said|begged|yelled|shouted|whispered|pleaded|murmured|replied|answered|laughed|screamed|grin|grinned|smile|smiled|sip|sipped|feel|felt|grab|grabbed|wave|waved)\b|"
+    r"^(?:a|the)\s+(?:dog-walker|bystander|shopper|cashier|driver|passenger|pedestrian|stranger|neighbor|local|friend|man|woman|worker)\b|"
+    r"\band say\s*:|\bturns around\b|\bechoes across\b|\bsigh,\b)",
+    re.IGNORECASE,
+)
+
+LLM_MIN_WORDS = 4
+LLM_MAX_WORDS = 18
+LLM_MAX_CHARS = 160
 
 
 def normalize_tts_text(text: str) -> str:
@@ -79,6 +107,121 @@ def normalize_tts_text(text: str) -> str:
         return "nine-one-one"
 
     return _RE_911.sub(_repl_911, text)
+
+
+def _trim_to_word_budget(text: str, max_words: int = LLM_MAX_WORDS) -> str:
+    """Keep crisp spoken dialogue (at most 2 sentences, <= max_words) without mid-phrase junk."""
+    sentences = [s.strip() for s in _RE_SENTENCE_SPLIT.split(text) if s.strip()]
+    if not sentences:
+        return ""
+
+    words_all = text.split()
+    # Allow up to 3 ultra-short urgent exclamations (e.g. "Run! Get out! Move!") if <= 14 words;
+    # otherwise cap at 2 sentences to prevent multi-sentence monologues.
+    if len(sentences) > 2:
+        if len(sentences) == 3 and len(words_all) <= 14:
+            chosen = " ".join(sentences)
+        else:
+            s2 = " ".join(sentences[:2])
+            if len(s2.split()) <= max_words:
+                chosen = s2
+            else:
+                chosen = sentences[0]
+    else:
+        chosen = " ".join(sentences)
+
+    words = chosen.split()
+    if len(words) <= max_words:
+        return chosen
+
+    # Try first sentence alone if it fits cleanly.
+    s1_words = sentences[0].split()
+    if LLM_MIN_WORDS <= len(s1_words) <= max_words:
+        return sentences[0]
+
+    # Truncate cleanly to max_words, preferring a natural clause break in words [8..max_words].
+    clipped = words[:max_words]
+    for idx in range(len(clipped) - 1, max(LLM_MIN_WORDS - 1, 6), -1):
+        if clipped[idx].endswith((",", ";", "—", "-")):
+            clipped = clipped[: idx + 1]
+            clipped[-1] = clipped[-1].rstrip(",;—-") + "."
+            break
+    out = " ".join(clipped).rstrip(",;:-— ")
+    if out and out[-1] not in ".!?":
+        out += "."
+    return out
+
+
+def sanitize_llm_dialogue(raw: str) -> str | None:
+    """Deterministically strip thinking tags, quotes, stage directions, markdown, and overflow.
+
+    Returns a crisp 4..18 word spoken street dialogue line or None if unusable.
+    """
+    if not raw or not isinstance(raw, str):
+        return None
+
+    text = _RE_THINK_BLOCK.sub(" ", raw)
+    text = _RE_THINK_UNCLOSED.sub(" ", text)
+    text = _RE_THINK_TAG.sub(" ", text)
+    text = _RE_CODE_FENCE.sub(" ", text).replace("`", "")
+    text = _RE_BOLD_STAR.sub(r"\1", text)
+    text = _RE_BOLD_UNDER.sub(r"\1", text)
+    text = _RE_STAGE_STAR.sub(" ", text)
+    text = _RE_STAGE_BRACKET.sub(" ", text)
+    text = _RE_STAGE_PAREN.sub(" ", text)
+    text = text.replace("“", '"').replace("”", '"').replace("‘", "'").replace("’", "'")
+
+    # Select the first actual spoken line, skipping meta preambles or empty lines.
+    chosen_line = ""
+    for candidate in text.splitlines():
+        line = candidate.strip()
+        line = re.sub(r"^[\s>*#•\-]+", "", line).strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low.startswith(("here is", "here's", "sure,", "certainly,", "dialogue:", "spoken line:")):
+            after = line.split(":", 1)[1].strip() if ":" in line else ""
+            if after and sum(1 for c in after if c.isalpha()) >= 4:
+                chosen_line = after
+                break
+            continue
+        if sum(1 for c in line if c.isalpha()) >= 4:
+            chosen_line = line
+            break
+
+    if not chosen_line:
+        return None
+
+    # Strip speaker labels and enclosing/stray quotes or markdown tokens.
+    chosen_line = _RE_SPEAKER_PREFIX.sub("", chosen_line).strip()
+    for _ in range(3):
+        stripped = chosen_line.strip("\"' \t\r\n")
+        if stripped == chosen_line:
+            break
+        chosen_line = stripped
+    chosen_line = chosen_line.replace("*", "").replace('"', "")
+    chosen_line = " ".join(chosen_line.split())
+    if not chosen_line:
+        return None
+
+    chosen_line = _trim_to_word_budget(chosen_line, LLM_MAX_WORDS)
+    if not chosen_line:
+        return None
+
+    low = chosen_line.lower()
+    if "<think" in low or "</think" in low:
+        return None
+    if any(bad in low for bad in ("as an ai", "language model", "here is a line", "dialogue line")):
+        return None
+    if _RE_NARRATION.search(chosen_line):
+        return None
+
+    words = chosen_line.split()
+    if not (LLM_MIN_WORDS <= len(words) <= LLM_MAX_WORDS):
+        return None
+    if len(chosen_line) > LLM_MAX_CHARS:
+        return None
+    return chosen_line
 
 
 def resolve_local_model_dir(model_id: str) -> Path | None:
@@ -146,15 +289,99 @@ def build_voice_instruct(req: dict[str, Any]) -> str:
     return ", ".join(parts) + "."
 
 
+_STOP_WORDS = {
+    "the", "and", "for", "that", "this", "with", "you", "your", "out", "just",
+    "are", "was", "have", "from", "into", "here", "there", "right", "now",
+}
+
+
+def _content_words(text: str) -> set[str]:
+    return {
+        w for w in re.findall(r"[a-z]{3,}", text.lower())
+        if w not in _STOP_WORDS
+    }
+
+
+def _is_parroting(candidate: str, previous_line: str) -> bool:
+    if not previous_line:
+        return False
+    c_norm = re.sub(r"[^a-z0-9]+", " ", candidate.lower()).strip()
+    p_norm = re.sub(r"[^a-z0-9]+", " ", previous_line.lower()).strip()
+    if not c_norm or not p_norm:
+        return False
+    if c_norm == p_norm or c_norm in p_norm or p_norm in c_norm:
+        return True
+    cw = _content_words(candidate)
+    pw = _content_words(previous_line)
+    if not cw or not pw:
+        return False
+    overlap = len(cw & pw) / float(min(len(cw), len(pw)))
+    return overlap >= 0.55
+
+
+def _build_slm_user_prompt(
+    base_text: str,
+    slm_context: Any,
+    req: dict[str, Any] | None,
+    require_911: bool,
+    include_prev: bool = True,
+) -> str:
+    role = "San Francisco pedestrian"
+    emotion = str((req or {}).get("emotion") or "calm")
+    location = "San Francisco street"
+    beat = ""
+    prev = ""
+    if isinstance(slm_context, dict):
+        role = str(slm_context.get("speaker_role") or role)
+        emotion = str(slm_context.get("emotion") or emotion)
+        location = str(slm_context.get("location") or slm_context.get("scene") or location)
+        beat = str(slm_context.get("situation") or slm_context.get("scene") or "")
+        if include_prev and slm_context.get("previous_line"):
+            prev = str(slm_context["previous_line"]).strip()
+    else:
+        beat = str(slm_context)
+
+    parts = [f"Role: {role} | Emotion: {emotion} | Location: {location}"]
+    if prev:
+        parts.append(f"Other speaker just said (reply naturally, do not repeat): {prev}")
+    if beat:
+        parts.append(f"Beat: {beat}")
+    parts.append(f"Draft: {base_text}")
+    if require_911:
+        parts.append("Requirement: include '911' naturally in this emergency spoken call.")
+    parts.append("Spoken: /no_think")
+    return "\n".join(parts)
+
+
 def maybe_rewrite_with_slm(
     base_text: str,
     slm_context: Any,
     llm_url: str | None,
     llm_model: str,
     timeout_s: float,
-) -> str:
+    req: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Optionally rewrite dialogue via a local OpenAI-compatible Qwen3 llama-server.
+
+    Always normalizes 911 -> Nine-one-one both before and after rewrite, strips any
+    <think>...</think> blocks, quotes, stage directions, markdown, or overflow, and
+    returns hard telemetry alongside graceful offline fallback.
+    """
+    base_norm = normalize_tts_text(base_text)
+    result: dict[str, Any] = {
+        "text": base_norm,
+        "llm_used": False,
+        "llm_ms": 0.0,
+        "llm_model": llm_model if llm_url else "",
+        "llm_text": None,
+        "llm_prompt_tokens": 0,
+        "llm_completion_tokens": 0,
+        "llm_tok_s": 0.0,
+        "llm_error": None,
+    }
     if not llm_url or not slm_context:
-        return base_text
+        return result
+
     endpoint = llm_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         if endpoint.endswith("/v1"):
@@ -162,44 +389,117 @@ def maybe_rewrite_with_slm(
         else:
             endpoint = endpoint + "/v1/chat/completions"
 
+    require_911 = bool(
+        (isinstance(slm_context, dict) and slm_context.get("require_911"))
+        or bool(_RE_911.search(base_text))
+        or ("nine-one-one" in base_norm.lower())
+    )
+    prev_line = (
+        str(slm_context.get("previous_line") or "").strip()
+        if isinstance(slm_context, dict)
+        else ""
+    )
     system_prompt = (
-        "You write ONE ultra-natural spoken San Francisco street dialogue line (3 to 13 words). "
-        "Return ONLY the spoken words with natural contractions and punctuation, no quotes, no speaker labels."
+        "You rewrite a San Francisco pedestrian's draft line into ONE crisp, natural spoken street line (5 to 15 words).\n"
+        "Output ONLY the exact words spoken out loud in first person. Match the role, emotion, and urgency. "
+        "Paraphrase naturally so it sounds spontaneous, never narrate actions, use full street names (Street, not St), "
+        "and output no <think> tags, no quotes, no speaker labels, no stage directions, no markdown.\n\n"
+        "Example 1\n"
+        "Role: Hurried commuter | Emotion: annoyed | Location: Market Street\n"
+        "Beat: Someone stepped directly in front of the commuter at the crosswalk.\n"
+        "Draft: Hey, watch where you're walking!\n"
+        "Spoken: Whoa, hold up—you almost walked straight into me!\n\n"
+        "Example 2\n"
+        "Role: Corner store cashier | Emotion: terrified_robbery | Location: Bay Market\n"
+        "Beat: Complying with a robber at the checkout register.\n"
+        "Draft: Take the cash, just please don't hurt anyone!\n"
+        "Spoken: Alright, alright, I'm opening the drawer—just please keep calm!"
     )
-    user_prompt = json.dumps(
-        {"fallback_line": base_text, "context": slm_context},
-        ensure_ascii=False,
-    )
-    payload = json.dumps(
-        {
-            "model": llm_model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "max_tokens": 32,
-            "temperature": 0.7,
-            "stream": False,
-        }
-    ).encode("utf-8")
 
-    try:
-        http_req = urllib.request.Request(
-            endpoint,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
+    total_llm_ms = 0.0
+    max_attempts = 2
+    for attempt in range(max_attempts):
+        include_prev = (attempt == 0)
+        temp = 0.65 if attempt == 0 else 0.50
+        prompt_text = _build_slm_user_prompt(
+            base_norm, slm_context, req, require_911, include_prev=include_prev
         )
-        with urllib.request.urlopen(http_req, timeout=timeout_s) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        content = data["choices"][0]["message"]["content"].strip()
-        content = content.strip("\"' \n\r\t")
-        words = content.split()
-        if 1 <= len(words) <= 18 and len(content) <= 140:
-            return content
-    except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError) as exc:
-        log(f"SLM rewrite skipped ({exc}); using built-in line")
-    return base_text
+        if attempt > 0 and require_911:
+            prompt_text = prompt_text.replace(
+                "Spoken: /no_think",
+                "Requirement: explicitly include '911' in your spoken line.\nSpoken: /no_think",
+            )
+        payload = json.dumps(
+            {
+                "model": llm_model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt_text},
+                ],
+                "max_tokens": 36,
+                "temperature": temp,
+                "top_p": 0.88,
+                "presence_penalty": 0.25,
+                "frequency_penalty": 0.20,
+                "stream": False,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+        ).encode("utf-8")
+
+        t0 = time.perf_counter()
+        try:
+            http_req = urllib.request.Request(
+                endpoint,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(http_req, timeout=timeout_s) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            call_ms = (time.perf_counter() - t0) * 1000.0
+            total_llm_ms += call_ms
+
+            reported_model = str(data.get("model") or llm_model)
+            result["llm_model"] = reported_model
+            usage = data.get("usage") or {}
+            timings = data.get("timings") or {}
+            prompt_toks = int(usage.get("prompt_tokens") or timings.get("prompt_n") or 0)
+            comp_toks = int(usage.get("completion_tokens") or timings.get("predicted_n") or 0)
+            pred_tps = float(timings.get("predicted_per_second") or 0.0)
+            if pred_tps <= 0.0 and comp_toks > 0 and call_ms > 1.0:
+                pred_tps = comp_toks / (call_ms * 1e-3)
+            result["llm_prompt_tokens"] = prompt_toks
+            result["llm_completion_tokens"] = comp_toks
+            result["llm_tok_s"] = round(pred_tps, 2)
+            result["llm_ms"] = round(total_llm_ms, 2)
+
+            msg = data["choices"][0]["message"]
+            raw_content = str(msg.get("content") or "")
+            cleaned = sanitize_llm_dialogue(raw_content)
+            if cleaned is None:
+                result["llm_error"] = "sanitized_rejected"
+                continue
+            normalized = normalize_tts_text(cleaned)
+            if prev_line and _is_parroting(normalized, prev_line):
+                result["llm_error"] = "parroted_previous_line"
+                continue
+            if require_911 and "nine-one-one" not in normalized.lower():
+                result["llm_error"] = "missing_911"
+                continue
+            result["text"] = normalized
+            result["llm_used"] = True
+            result["llm_text"] = normalized
+            result["llm_error"] = None
+            return result
+        except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError, OSError) as exc:
+            total_llm_ms += (time.perf_counter() - t0) * 1000.0
+            result["llm_ms"] = round(total_llm_ms, 2)
+            result["llm_error"] = str(exc)
+            log(f"SLM rewrite skipped ({exc}); using built-in line")
+            return result
+
+    log(f"SLM rewrite rejected ({result['llm_error']}); using built-in line")
+    return result
 
 
 def estimate_word_spans(text: str, samples: list[float], sample_rate: int) -> list[dict[str, Any]]:
@@ -277,8 +577,8 @@ class MlxNeuralSynthesizer:
         instruct = build_voice_instruct(req)
         rate = float(req.get("speaking_rate") or 1.0)
         # Keep token budget tight for snappy street lines (12 Hz codec -> ~12 tokens/sec),
-        # with comfortable headroom for expressive laughs, sighs, and trembling pauses.
-        est_tokens = max(56, min(300, len(text.split()) * 15 + 36))
+        # preventing multi-second EOS misses while keeping room for laughs and urgent pauses.
+        est_tokens = max(44, min(115, len(text.split()) * 7 + 22))
         chunks = []
         sr = self.native_rate
         with contextlib.redirect_stdout(sys.stderr):
@@ -339,7 +639,25 @@ class MockSynthesizer:
         return out, TARGET_RATE
 
 
-def run_stdio_loop(synth: Any, model_id: str, llm_url: str | None, llm_model: str, llm_timeout: float) -> int:
+def _append_telemetry_log(log_path: Path | None, record: dict[str, Any]) -> None:
+    if log_path is None:
+        return
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as fp:
+            fp.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        log(f"telemetry log write skipped ({exc})")
+
+
+def run_stdio_loop(
+    synth: Any,
+    model_id: str,
+    llm_url: str | None,
+    llm_model: str,
+    llm_timeout: float,
+    telemetry_log: Path | None = None,
+) -> int:
     emit_json(
         {
             "type": "ready",
@@ -348,6 +666,7 @@ def run_stdio_loop(synth: Any, model_id: str, llm_url: str | None, llm_model: st
             "model": model_id,
             "sample_rate": TARGET_RATE,
             "llm_enabled": bool(llm_url),
+            "llm_model": llm_model if llm_url else "",
         }
     )
     tmp_dir = Path(tempfile.gettempdir())
@@ -370,12 +689,19 @@ def run_stdio_loop(synth: Any, model_id: str, llm_url: str | None, llm_model: st
             emit_json({"id": req_id, "ok": False, "error": "empty_text"})
             continue
 
-        t0 = time.perf_counter()
         try:
-            final_text = maybe_rewrite_with_slm(
-                base_text, req.get("slm_context"), llm_url, llm_model, llm_timeout
+            llm_info = maybe_rewrite_with_slm(
+                base_text,
+                req.get("slm_context"),
+                llm_url,
+                llm_model,
+                llm_timeout,
+                req=req,
             )
-            spoken_text = normalize_tts_text(final_text)
+            spoken_text = normalize_tts_text(llm_info["text"])
+            llm_text_norm = normalize_tts_text(llm_info["llm_text"]) if llm_info["llm_text"] else None
+
+            t_tts = time.perf_counter()
             samples, sr = synth.synthesize(spoken_text, req)
             if not samples:
                 emit_json({"id": req_id, "ok": False, "error": "empty_audio"})
@@ -383,23 +709,55 @@ def run_stdio_loop(synth: Any, model_id: str, llm_url: str | None, llm_model: st
             seq += 1
             wav_path = tmp_dir / f"eo-npc-tts-{pid}-{req_id}-{seq}.wav"
             write_wav_mono_i16(wav_path, samples, sr)
+            tts_synth_ms = (time.perf_counter() - t_tts) * 1000.0
             duration_s = len(samples) / float(sr)
-            synth_ms = (time.perf_counter() - t0) * 1000.0
-            rtf = (synth_ms * 1e-3) / duration_s if duration_s > 0.01 else 0.0
+            rtf = (tts_synth_ms * 1e-3) / duration_s if duration_s > 0.01 else 0.0
+            total_ms = llm_info["llm_ms"] + tts_synth_ms
             word_spans = estimate_word_spans(spoken_text, samples, sr)
-            emit_json(
+            resp_obj = {
+                "id": req_id,
+                "ok": True,
+                "text": spoken_text,
+                "wav_path": str(wav_path),
+                "sample_rate": sr,
+                "duration_s": round(duration_s, 4),
+                "synth_ms": round(tts_synth_ms, 2),
+                "tts_synth_ms": round(tts_synth_ms, 2),
+                "total_ms": round(total_ms, 2),
+                "rtf": round(rtf, 4),
+                "backend": synth.backend_name,
+                "llm_used": llm_info["llm_used"],
+                "llm_ms": llm_info["llm_ms"],
+                "llm_model": llm_info["llm_model"],
+                "llm_text": llm_text_norm,
+                "llm_tok_s": llm_info["llm_tok_s"],
+                "llm_prompt_tokens": llm_info["llm_prompt_tokens"],
+                "llm_completion_tokens": llm_info["llm_completion_tokens"],
+                "word_spans": word_spans,
+            }
+            emit_json(resp_obj)
+            _append_telemetry_log(
+                telemetry_log,
                 {
                     "id": req_id,
-                    "ok": True,
-                    "text": spoken_text,
-                    "wav_path": str(wav_path),
-                    "sample_rate": sr,
-                    "duration_s": round(duration_s, 4),
-                    "synth_ms": round(synth_ms, 2),
-                    "rtf": round(rtf, 4),
+                    "citizen_id": req.get("citizen_id", 0),
+                    "fallback_text": base_text,
+                    "spoken_text": spoken_text,
                     "backend": synth.backend_name,
-                    "word_spans": word_spans,
-                }
+                    "duration_s": round(duration_s, 4),
+                    "tts_synth_ms": round(tts_synth_ms, 2),
+                    "synth_ms": round(tts_synth_ms, 2),
+                    "total_ms": round(total_ms, 2),
+                    "rtf": round(rtf, 4),
+                    "llm_used": llm_info["llm_used"],
+                    "llm_ms": llm_info["llm_ms"],
+                    "llm_model": llm_info["llm_model"],
+                    "llm_text": llm_text_norm,
+                    "llm_tok_s": llm_info["llm_tok_s"],
+                    "llm_prompt_tokens": llm_info["llm_prompt_tokens"],
+                    "llm_completion_tokens": llm_info["llm_completion_tokens"],
+                    "llm_error": llm_info["llm_error"],
+                },
             )
         except Exception as exc:
             log(f"synthesis error for id={req_id}: {exc}")
@@ -463,7 +821,19 @@ def main() -> int:
     )
     parser.add_argument("--llm-url", default=os.environ.get("EO_NPC_LLM_URL", ""))
     parser.add_argument("--llm-model", default=os.environ.get("EO_NPC_LLM_MODEL", "local"))
-    parser.add_argument("--llm-timeout", type=float, default=1.2)
+    parser.add_argument(
+        "--llm-timeout",
+        type=float,
+        default=float(os.environ.get("EO_NPC_LLM_TIMEOUT", "4.0")),
+    )
+    parser.add_argument(
+        "--telemetry-log",
+        type=Path,
+        default=Path(os.environ["EO_NPC_VOICE_TELEMETRY_LOG"])
+        if os.environ.get("EO_NPC_VOICE_TELEMETRY_LOG", "").strip()
+        else None,
+        help="Optional JSONL path to append per-request LLM/TTS telemetry",
+    )
     parser.add_argument(
         "--mock",
         action="store_true",
@@ -487,7 +857,7 @@ def main() -> int:
 
     if args.self_test:
         return run_self_test(synth, args.out_dir)
-    return run_stdio_loop(synth, args.model, llm_url, args.llm_model, args.llm_timeout)
+    return run_stdio_loop(synth, args.model, llm_url, args.llm_model, args.llm_timeout, args.telemetry_log)
 
 
 if __name__ == "__main__":
