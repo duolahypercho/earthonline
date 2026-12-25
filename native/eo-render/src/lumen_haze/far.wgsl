@@ -21,10 +21,11 @@ fn rs_lhz_path(y0: f32, y1: f32, len: f32) -> f32 {
 // bank, the weather's veil) is haze it has counted, and is taken off. `raw` is the volume before the
 // skyline's pull-back: its light over what it hid is the far air's own light on this way, the sky
 // over the horizon in this azimuth. The far haze mixes toward what a sky pixel of that colour gets
-// (`rs_lhz_sky`), so the pixel ends neither darker nor brighter than the sky behind it. The ground
+// (`rs_lhz_sky` with the froxels' own light `own`, not `lit`, which for the sea already holds the
+// pixel's share of that sum), so the pixel ends neither darker nor brighter than the sky behind it. The ground
 // extinction comes from the lit fog's state (0: no lit fog, the air off, or the lab toggle
 // `lumen_haze_far` off). By night nothing is added.
-fn rs_lhz_far(lit: vec3f, keep: f32, kept: f32, raw: vec4f, dist: f32, ray: vec3f) -> vec4f {
+fn rs_lhz_far(lit: vec3f, own: vec3f, keep: f32, kept: f32, raw: vec4f, dist: f32, ray: vec3f) -> vec4f {
     let fresh = lk_lx_on(LX_BIT_LIT_FOG) && rs_lit_fog_state[0] == skyu.flags.y;
     let sigma = select(0., bitcast<f32>(rs_lit_fog_state[1]), fresh);
     // the froxels end at a view depth, so farther along a ray off the middle of the view
@@ -37,6 +38,6 @@ fn rs_lhz_far(lit: vec3f, keep: f32, kept: f32, raw: vec4f, dist: f32, ray: vec3
     let hid = 1. - raw.a;
     let k = exp(-max(street - taken, 0.) * smoothstep(.002, .01, hid));
     let air = rs_photo_sky(min(raw.rgb / max(hid, .01), vec3f(6e4)), ray);
-    let meet = air * keep + rs_lhz_sky(air, lit, keep);
+    let meet = air * keep + rs_lhz_sky(air, own, keep);
     return vec4f(mix(meet, lit, k), keep * k);
 }
