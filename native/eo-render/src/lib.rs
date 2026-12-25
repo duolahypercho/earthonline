@@ -1342,7 +1342,7 @@ pub struct Renderer {
     city_shaded: Option<city_probe::shaded::Pipelines>,
     /// (empty unless `--split-finish`) the workers that finish an armed
     /// frame's parts (split_finish.rs, `attach_split_finish`).
-    split_finish: std::sync::OnceLock<split_finish::FinishPool>,
+    split_finish: std::sync::OnceLock<std::sync::Arc<split_finish::FinishPool>>,
     /// (`--rt-gi`, `--rt-reflect`, `--rt-shadows`, `--radiance-cache`) the traced scene
     /// (rt_scene.rs), the 3-cascade DDGI radiance cache (radiance_cache.rs), the G-buffer
     /// and composite (rt_composite.rs), the ray-traced diffuse light (rt_gi.rs), reflections
@@ -5106,7 +5106,7 @@ impl Renderer {
     /// Finish armed frames' parts on worker threads (split_finish.rs; once, the
     /// pool stays). Off (the default; `--split-finish` turns it on): every frame one command buffer.
     pub fn attach_split_finish(&self, device: &wgpu::Device) {
-        let _ = self.split_finish.get_or_init(|| split_finish::FinishPool::new(device, split_finish::WORKERS));
+        let _ = self.split_finish.get_or_init(|| std::sync::Arc::new(split_finish::FinishPool::new(device, split_finish::WORKERS)));
     }
 
     /// Cut the next `encode` into parts the pool's workers finish (nothing
@@ -5117,14 +5117,17 @@ impl Renderer {
             p.set_hold(settled_uniforms::on());
             p.arm();
         }
-        frame_order::arm(self.gpu_device(), self.split_finish.get().is_some_and(|p| p.armed()));
+        frame_order::arm(self.gpu_device(), self.split_finish.get().filter(|p| p.armed()).cloned());
     }
 
     /// The frame's command buffers in their order: the armed frame's parts,
     /// then `enc` (what the caller recorded after `encode` goes in it) finished.
     pub fn finish_frame(&self, enc: wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
         match self.split_finish.get() {
-            Some(p) if p.armed() => p.take(enc),
+            Some(p) if p.armed() => {
+                frame_order::disarm();
+                p.take(enc)
+            }
             _ => frame_order::take(enc),
         }
     }

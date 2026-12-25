@@ -1,8 +1,8 @@
 use super::*;
-use wgpu_hal::metal::frame_order::{plan, Held, Outcome};
+use wgpu_hal::metal::frame_order::{arrange, plan, Held, Outcome};
 
 fn pass(label: &str) -> Held {
-    Held { passes: vec![label.to_string()], other: false }
+    Held { passes: vec![label.to_string()], ..Held::default() }
 }
 
 fn frame(labels: &[&str]) -> Vec<Held> {
@@ -82,7 +82,7 @@ fn frame_order_refuses_a_missing_or_doubled_label_and_a_shared_buffer() {
 fn frame_order_takes_wgpus_empty_buffers_along_and_leaves_its_copies() {
     let mut held = frame(&HERE);
     held.insert(1, Held::default()); // an empty buffer of the scalp's encoder
-    held.insert(1, Held { passes: Vec::new(), other: true }); // copies: they stay
+    held.insert(1, Held { copied: vec![7], ..Held::default() }); // copies: they stay
     let (order, did) = plan(&held, table(1));
     assert_eq!(did, [Outcome::Moved]);
     once_each(&order, held.len());
@@ -118,4 +118,74 @@ fn frame_order_no_list_names_its_own_pass_and_anchors_are_crossed_only_going_ear
         assert!(!m.cross.contains(&m.what), "{}", m.what);
         assert_ne!(m.what, m.before);
     }
+}
+
+#[test]
+fn frame_order_crosses_a_copy_only_when_it_shares_nothing_with_the_moved_pass() {
+    let with = |copy: Held| {
+        let mut held = frame(&HERE);
+        held[1].bound = vec![10, 11];
+        held.insert(3, copy);
+        plan(&held, table(1)).1
+    };
+    assert_eq!(with(Held { copied: vec![20, 21], ..Held::default() }), [Outcome::Moved]);
+    assert_eq!(with(Held { copied: vec![20, 11], ..Held::default() }), [Outcome::Shared]);
+    // work nothing is known about
+    assert_eq!(with(Held { other: true, ..Held::default() }), [Outcome::Shared]);
+    // a copy in the same buffer as a pass that is on the list
+    assert_eq!(with(Held { copied: vec![10], ..pass("Lumen probe trace") }), [Outcome::Shared]);
+    // a moved pass that binds an array of resources crosses no copy at all
+    let mut held = frame(&HERE);
+    held[1].loose = true;
+    held.insert(3, Held { copied: vec![20], ..Held::default() });
+    assert_eq!(plan(&held, table(1)).1, [Outcome::Shared]);
+}
+
+#[test]
+fn frame_order_keeps_unmade_buffers_behind_the_one_they_followed() {
+    // (`--lazy-command-buffers`) unmade ones stand at 0, 3 and 4
+    let labels = ["", "city-late [small-tiles]", SCALP_ORDER, "", "", "Lumen probe trace", BEFORE_CONTACT, "post"];
+    let held: Vec<Held> = labels.iter().map(|l| if l.is_empty() { Held::default() } else { pass(l) }).collect();
+    let made: Vec<bool> = labels.iter().map(|l| !l.is_empty()).collect();
+    let order = arrange(&held, &made, |own| plan(own, table(1)).0).expect("nothing joined");
+    assert_eq!(order, [0, 1, 5, 2, 3, 4, 6, 7]);
+    once_each(&order, held.len());
+    // (`--merge-command-buffers`) one without a buffer of its own that holds a pass
+    let mut joined = held.clone();
+    joined[3] = pass("rt-gi");
+    assert_eq!(arrange(&joined, &made, |own| plan(own, table(1)).0), None);
+}
+
+#[test]
+fn frame_order_cuts_are_parts_of_a_split_frame_and_of_a_whole_one() {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::NOOP;
+    descriptor.backend_options.noop.enable = true;
+    let instance = wgpu::Instance::new(descriptor);
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("the noop adapter");
+    let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("the noop device");
+    assert!(accepts("--frame-order"));
+    let frame = |enc: &mut wgpu::CommandEncoder| {
+        before(enc, SCALP_ORDER);
+        after(enc, SCALP_ORDER);
+        mark(enc, BEFORE_CONTACT);
+        before(enc, "a pass no table names");
+    };
+
+    let pool = Arc::new(FinishPool::new(&device, 2));
+    pool.arm();
+    arm(&device, Some(pool.clone()));
+    let mut enc = device.create_command_encoder(&Default::default());
+    frame(&mut enc);
+    disarm();
+    assert_eq!(pool.take(enc).len(), 4, "three cuts, four parts of the split frame");
+
+    arm(&device, None);
+    let mut enc = device.create_command_encoder(&Default::default());
+    frame(&mut enc);
+    assert_eq!(take(enc).len(), 4);
+    let mut enc = device.create_command_encoder(&Default::default());
+    frame(&mut enc);
+    assert_eq!(take(enc).len(), 1, "taken: no more cuts");
+    assert!(accepts("--no-frame-order"));
 }

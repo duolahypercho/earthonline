@@ -18,7 +18,10 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use wgpu_hal::metal::frame_order::{counts, set, unmade, Move};
+use std::sync::Arc;
+use wgpu_hal::metal::frame_order::{counts, joined, set, Move};
+
+use crate::split_finish::FinishPool;
 
 /// The pair eo-app accepts. The last one given wins.
 pub const SWITCHES: [&str; 2] = ["--frame-order", "--no-frame-order"];
@@ -219,6 +222,8 @@ struct Armed {
     device: wgpu::Device,
     moves: &'static [Move],
     parts: Vec<wgpu::CommandBuffer>,
+    /// With the frame armed for `--split-finish`: the cuts are its parts.
+    split: Option<Arc<FinishPool>>,
 }
 
 thread_local! {
@@ -226,14 +231,24 @@ thread_local! {
     static ARMED: RefCell<Option<Armed>> = const { RefCell::new(None) };
 }
 
-/// Before the frame's `encode`, whose encoder goes to `take`. `split`: the frame is already in
-/// parts (`--split-finish`), which this does not mix with.
-pub(crate) fn arm(device: &wgpu::Device, split: bool) {
+/// Before the frame's `encode`, whose encoder goes to `take`, or to `split`'s `take` when
+/// the frame is armed for `--split-finish` (then `disarm` follows).
+pub(crate) fn arm(device: &wgpu::Device, split: Option<Arc<FinishPool>>) {
     let moves = choose();
-    ARMED.with(|a| *a.borrow_mut() = (!split && !moves.is_empty()).then(|| Armed { device: device.clone(), moves, parts: Vec::new() }));
+    ARMED.with(|a| *a.borrow_mut() = (!moves.is_empty()).then(|| Armed { device: device.clone(), moves, parts: Vec::new(), split }));
+}
+
+/// The split frame is taken: no more cuts.
+pub(crate) fn disarm() {
+    ARMED.with(|a| a.borrow_mut().take());
 }
 
 fn cut_now(armed: &mut Armed, enc: &mut wgpu::CommandEncoder) {
+    // (split finish) the pool keeps the order, and holds the parts when it must
+    if let Some(pool) = &armed.split {
+        pool.cut(enc);
+        return;
+    }
     let part = std::mem::replace(enc, armed.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame-part") }));
     armed.parts.push(part.finish());
 }
@@ -286,11 +301,11 @@ pub fn status() -> serde_json::Value {
         .map(|c| {
             serde_json::json!({
                 "what": c.what, "moved": c.moved, "in_place": c.in_place, "no_anchor": c.no_anchor,
-                "twice": c.twice, "not_alone": c.not_alone, "unknown": c.unknown, "last_unknown": c.last_unknown,
+                "twice": c.twice, "not_alone": c.not_alone, "unknown": c.unknown, "shared": c.shared, "last_unknown": c.last_unknown,
             })
         })
         .collect();
-    serde_json::json!({ "switch": SWITCHED.load(Ordering::Relaxed), "kept_unmade": unmade(), "moves": moves })
+    serde_json::json!({ "switch": SWITCHED.load(Ordering::Relaxed), "kept_joined": joined(), "moves": moves })
 }
 
 #[cfg(test)]

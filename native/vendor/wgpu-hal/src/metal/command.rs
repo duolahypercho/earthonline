@@ -251,11 +251,46 @@ impl super::CommandEncoder {
         }
     }
 
+    /// Earth Online change (`frame_order.rs`): a copy, clear or build reads or writes this.
+    fn note_copied<T: ?Sized>(&mut self, resource: &T) {
+        if super::frame_order::on() {
+            self.held.copied.push(resource as *const T as *const u8 as usize);
+        }
+    }
+
+    /// Earth Online change (`frame_order.rs`): what a compute pass binds. A texture view
+    /// counts as the texture it looks into.
+    fn note_bound(&mut self, group: &super::BindGroup) {
+        if !super::frame_order::on() || self.state.compute.is_none() {
+            return;
+        }
+        for resource in &group.buffers {
+            match resource {
+                super::BufferLikeResource::Buffer { ptr, .. } => {
+                    self.held.bound.push(ptr.as_ptr() as *const u8 as usize);
+                }
+                super::BufferLikeResource::StorageBindingArray { .. } => self.held.loose = true,
+                super::BufferLikeResource::AccelerationStructure(ptr) => {
+                    self.held.bound.push(ptr.as_ptr() as *const u8 as usize);
+                }
+            }
+        }
+        for texture in &group.textures {
+            // SAFETY: the bind group holds its textures alive.
+            let texture = unsafe { texture.as_ref() };
+            let root = texture.parentTexture();
+            let root = root.as_deref().unwrap_or(texture);
+            self.held.bound.push(root as *const _ as *const u8 as usize);
+        }
+        self.held.loose |= !group.resources_to_use.is_empty();
+    }
+
     /// The Metal command buffer of the encoding in progress, for a caller that encodes
     /// into it itself.
     // Earth Online change: `&mut`, because the buffer may not exist until it is asked for.
     pub fn raw_command_buffer(&mut self) -> Option<&ProtocolObject<dyn MTLCommandBuffer>> {
         self.ensure_command_buffer(Work::Own);
+        self.held.other = true; // Earth Online change (`frame_order.rs`).
         self.raw_cmd_buf.as_deref()
     }
 
@@ -365,7 +400,6 @@ impl super::CommandEncoder {
     }
 
     fn enter_blit(&mut self) -> Retained<ProtocolObject<dyn MTLBlitCommandEncoder>> {
-        self.held.other = true; // Earth Online change (`frame_order.rs`).
         self.chain.transition_pending = false;
         if self.state.blit.is_none() {
             self.leave_acceleration_structure_builder();
@@ -476,7 +510,6 @@ impl super::CommandEncoder {
     fn enter_acceleration_structure_builder(
         &mut self,
     ) -> Retained<ProtocolObject<dyn MTLAccelerationStructureCommandEncoder>> {
-        self.held.other = true; // Earth Online change (`frame_order.rs`).
         if self.state.acceleration_structure_builder.is_none() {
             self.leave_blit();
             debug_assert!(
@@ -1062,6 +1095,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
     }
 
     unsafe fn clear_buffer(&mut self, buffer: &super::Buffer, range: crate::MemoryRange) {
+        // Earth Online change (`frame_order.rs`).
+        self.note_copied(&*buffer.raw);
         let encoder = self.enter_blit();
         encoder.fillBuffer_range_value(&buffer.raw, conv::map_range(&range), 0);
         self.state.hazards.bytes(
@@ -1085,6 +1120,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
     ) where
         T: Iterator<Item = crate::BufferCopy>,
     {
+        // Earth Online change (`frame_order.rs`).
+        self.note_copied(&*src.raw);
+        self.note_copied(&*dst.raw);
         let encoder = self.enter_blit();
         for copy in regions {
             unsafe {
@@ -1147,6 +1185,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         } else {
             Cow::Borrowed(&dst.raw)
         };
+        // Earth Online change (`frame_order.rs`).
+        self.note_copied(&*src.raw);
+        self.note_copied(&*dst.raw);
         let encoder = self.enter_blit();
         self.state
             .hazards
@@ -1183,6 +1224,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
     ) where
         T: Iterator<Item = crate::BufferTextureCopy>,
     {
+        // Earth Online change (`frame_order.rs`).
+        self.note_copied(&*src.raw);
+        self.note_copied(&*dst.raw);
         let encoder = self.enter_blit();
         self.state.hazards.bytes(
             hazard_log::COPY,
@@ -1242,6 +1286,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         if let Some(block) = &dst.settled {
             block.lost(0, dst.size); // Earth Online change.
         }
+        // Earth Online change (`frame_order.rs`).
+        self.note_copied(&*src.raw);
+        self.note_copied(&*dst.raw);
         let encoder = self.enter_blit();
         self.state
             .hazards
@@ -1289,6 +1336,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         dst: &super::AccelerationStructure,
         copy: wgt::AccelerationStructureCopy,
     ) {
+        // Earth Online change (`frame_order.rs`).
+        self.note_copied(&*src.raw);
+        self.note_copied(&*dst.raw);
         let command_encoder = self.enter_acceleration_structure_builder();
         self.state.hazards.resource(
             hazard_log::COPY,
@@ -1419,6 +1469,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
         if matches!(set.ty, wgt::QueryType::Timestamp) {
             self.gate_timestamp_resolve(set, &range); // Earth Online change.
         }
+        // Earth Online change (`frame_order.rs`).
+        self.note_copied(&*buffer.raw);
         let encoder = self.enter_blit();
         self.state.hazards.bytes(
             hazard_log::COPY,
@@ -1714,6 +1766,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         dynamic_offsets: &[wgt::DynamicOffset],
     ) {
         self.state.settled.group(group_index, group); // Earth Online change.
+        self.note_bound(group); // Earth Online change (`frame_order.rs`).
         let bg_info = layout.bind_group_infos[group_index as usize]
             .as_ref()
             .unwrap();
@@ -2474,6 +2527,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
             offset,
             offset + 12,
         ); // Earth Online change.
+        // Earth Online change (`frame_order.rs`).
+        if super::frame_order::on() {
+            self.held.bound.push(&*buffer.raw as *const _ as *const u8 as usize);
+        }
         let encoder = self.state.compute.as_ref().unwrap();
         unsafe {
             encoder
@@ -2532,6 +2589,36 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     descriptor.scratch_buffer_offset as usize,
                 ),
             };
+            // Earth Online change (`frame_order.rs`).
+            self.note_copied(&**scratch);
+            self.note_copied(&*descriptor.destination_acceleration_structure.raw);
+            match &descriptor.entries {
+                crate::AccelerationStructureEntries::Instances(instances) => {
+                    if let Some(buffer) = instances.buffer {
+                        self.note_copied(&*buffer.raw);
+                    }
+                }
+                crate::AccelerationStructureEntries::Triangles(all) => {
+                    for t in all {
+                        if let Some(buffer) = t.vertex_buffer {
+                            self.note_copied(&*buffer.raw);
+                        }
+                        if let Some(indices) = t.indices.as_ref().and_then(|i| i.buffer) {
+                            self.note_copied(&*indices.raw);
+                        }
+                        if let Some(transform) = &t.transform {
+                            self.note_copied(&*transform.buffer.raw);
+                        }
+                    }
+                }
+                crate::AccelerationStructureEntries::AABBs(all) => {
+                    for boxes in all {
+                        if let Some(buffer) = boxes.buffer {
+                            self.note_copied(&*buffer.raw);
+                        }
+                    }
+                }
+            }
             self.state.hazards.build(&descriptor, scratch); // Earth Online change.
             let acceleration_structure_descriptor =
                 conv::map_acceleration_structure_descriptor(descriptor.entries, descriptor.flags);

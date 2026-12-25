@@ -873,24 +873,21 @@ impl crate::Queue for Queue {
                 }
             }
 
-            // Earth Online change (`frame_order.rs`). Buffers that were never made, or that
-            // joined the one before (`merge.rs`), are not moved about.
+            // Earth Online change (`frame_order.rs`).
             let moved: Vec<&CommandBuffer>;
-            let movable = command_buffers.iter().all(|b| b.raw.is_some());
-            if frame_order::on() && !movable {
-                frame_order::kept_unmade();
-            }
-            let command_buffers = if frame_order::on() && movable {
+            let mut command_buffers = command_buffers;
+            if frame_order::on() {
                 let held: Vec<frame_order::Held> =
                     command_buffers.iter().map(|b| b.held.clone()).collect();
-                moved = frame_order::submission(&held)
-                    .into_iter()
-                    .map(|i| command_buffers[i])
-                    .collect();
-                &moved[..]
-            } else {
-                command_buffers
-            };
+                let made: Vec<bool> = command_buffers.iter().map(|b| b.raw.is_some()).collect();
+                match frame_order::arrange(&held, &made, frame_order::submission) {
+                    Some(order) => {
+                        moved = order.into_iter().map(|i| command_buffers[i]).collect();
+                        command_buffers = &moved;
+                    }
+                    None => frame_order::kept_joined(),
+                }
+            }
 
             let extra_command_buffer = {
                 let fence_sync = Arc::clone(&signal_fence.sync);

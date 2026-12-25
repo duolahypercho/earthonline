@@ -2,8 +2,9 @@
 //! their passes (eo-render `frame_order.rs` holds the table and cuts the frame into buffers).
 //!
 //! A buffer only ever moves whole, and only when its passes are the one named and nothing
-//! else, the pass it goes before is there once, and every pass it would cross is on the
-//! move's list. Anything else keeps the order the buffers were given in. With no table
+//! else, the pass it goes before is there once, every pass it would cross is on the move's
+//! list, and no copy, clear or structure build it would cross touches anything the moved
+//! pass binds. Anything else keeps the order the buffers were given in. With no table
 //! nothing is noted and nothing moves.
 
 use alloc::{string::String, vec::Vec};
@@ -24,7 +25,13 @@ pub struct Move {
 #[derive(Clone, Debug, Default)]
 pub struct Held {
     pub passes: Vec<String>,
-    /// Copies, clears or structure builds.
+    /// The buffers, textures and structures that compute passes bound.
+    pub bound: Vec<usize>,
+    /// Those that copies, clears and structure builds read or wrote.
+    pub copied: Vec<usize>,
+    /// A pass bound an array of resources, which `bound` does not spell out.
+    pub loose: bool,
+    /// The caller encoded into the Metal buffer itself: nothing is known about that work.
     pub other: bool,
 }
 
@@ -38,7 +45,17 @@ impl Held {
     }
 
     fn empty(&self) -> bool {
-        self.passes.is_empty() && !self.other
+        self.passes.is_empty() && self.copied.is_empty() && !self.other
+    }
+
+    /// Whether the work here that is not a pass may touch what `moved` uses.
+    fn shares(&self, moved: &[&Held]) -> bool {
+        self.other
+            || self.copied.iter().any(|r| {
+                moved
+                    .iter()
+                    .any(|m| m.loose || m.bound.contains(r) || m.copied.contains(r))
+            })
     }
 }
 
@@ -57,6 +74,8 @@ pub enum Outcome {
     NotAlone,
     /// This pass, which the list does not name, stands in between.
     Unknown(String),
+    /// A copy, clear or build in between may touch what the moved pass uses.
+    Shared,
 }
 
 fn one(order: &[usize], held: &[Held], label: &str) -> Result<Option<usize>, Outcome> {
@@ -105,9 +124,13 @@ fn apply(order: &mut Vec<usize>, held: &[Held], m: &Move) -> Outcome {
     } else {
         end..target
     };
+    let moved: Vec<&Held> = order[start..end].iter().map(|&b| &held[b]).collect();
     for &b in &order[crossed] {
         if let Some(l) = held[b].own().find(|l| !m.cross.contains(l)) {
             return Outcome::Unknown(l.into());
+        }
+        if held[b].shares(&moved) {
+            return Outcome::Shared;
         }
     }
     let unit: Vec<usize> = order.drain(start..end).collect();
@@ -123,6 +146,28 @@ pub fn plan(held: &[Held], moves: &[Move]) -> (Vec<usize>, Vec<Outcome>) {
     (order, did)
 }
 
+/// The order for a submission's buffers when some were never made (`--lazy-command-buffers`:
+/// an encoding without a command has none). Those stay right behind the made buffer they
+/// followed; the made ones are planned as `plan` does. `None`: one that was never made holds
+/// work of its own (it joined the buffer before, `--merge-command-buffers`), so none moves.
+pub fn arrange(
+    held: &[Held],
+    made: &[bool],
+    planned: impl FnOnce(&[Held]) -> Vec<usize>,
+) -> Option<Vec<usize>> {
+    if held.iter().zip(made).any(|(h, made)| !made && !h.empty()) {
+        return None;
+    }
+    let owners: Vec<usize> = (0..held.len()).filter(|&i| made[i]).collect();
+    let own: Vec<Held> = owners.iter().map(|&i| held[i].clone()).collect();
+    let mut out: Vec<usize> = (0..owners.first().copied().unwrap_or(held.len())).collect();
+    for j in planned(&own) {
+        let end = owners.get(j + 1).copied().unwrap_or(held.len());
+        out.extend(owners[j]..end);
+    }
+    Some(out)
+}
+
 /// What one move has done since its table was set.
 #[derive(Clone, Debug, Default)]
 pub struct Count {
@@ -133,20 +178,21 @@ pub struct Count {
     pub twice: u64,
     pub not_alone: u64,
     pub unknown: u64,
+    pub shared: u64,
     pub last_unknown: String,
 }
 
 static ON: AtomicBool = AtomicBool::new(false);
-static UNMADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static JOINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// A submission kept its order because a buffer in it was never made or joined the one
-/// before (`--lazy-command-buffers`, merged command buffers).
-pub(super) fn kept_unmade() {
-    UNMADE.fetch_add(1, Ordering::Relaxed);
+/// A submission kept its order because an encoding joined the buffer before it
+/// (`--merge-command-buffers`).
+pub(super) fn kept_joined() {
+    JOINED.fetch_add(1, Ordering::Relaxed);
 }
 
-pub fn unmade() -> u64 {
-    UNMADE.load(Ordering::Relaxed)
+pub fn joined() -> u64 {
+    JOINED.load(Ordering::Relaxed)
 }
 static TABLE: Mutex<(&[Move], Vec<Count>)> = Mutex::new((&[], Vec::new()));
 
@@ -193,6 +239,7 @@ pub(super) fn submission(held: &[Held]) -> Vec<usize> {
                 count.unknown += 1;
                 count.last_unknown = label;
             }
+            Outcome::Shared => count.shared += 1,
         }
     }
     order

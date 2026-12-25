@@ -572,8 +572,12 @@ its samples. `ensure_command_buffer`, `end_encoding` in `command.rs`; `submit` i
 
 `src/metal/frame_order.rs` (new): with a table of moves set, each encoding notes its
 passes' labels, and `Queue::submit` commits the command buffers in the order the table
-gives. A move is made only when every label it would cross is on its list. With no table
-nothing is noted and the order is the caller's. The table is eo-render's
+gives. A move is made only when every label it would cross is on its list and no copy,
+clear or build in between reads or writes anything the moved pass binds (compute bind
+groups and indirect arguments, noted while a table is set; `raw_command_buffer` work is
+unknown and never crossed). Buffers left unmade (`--lazy-command-buffers`) stay behind the
+one they followed; a submission with joined ones (`--merge-command-buffers`) is left as it
+is. With no table nothing is noted and the order is the caller's. The table is eo-render's
 (`frame_order.rs`, `--frame-order`). Changed: `command.rs` (notes), `mod.rs` (the field,
 the order before the fence is placed), `device.rs` (the field).
 
