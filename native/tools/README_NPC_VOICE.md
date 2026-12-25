@@ -40,7 +40,7 @@ It is **OFF by default** (`NpcVoiceConfig::default().enabled == false`). When di
 | `annoyed` | `-16.6 .. -15.2` | Irritated clipped defensive edge, elevated volume |
 | `startled` / `panicked` | `-15.8 .. -14.8` | Sharp surprised gasp / breathless high-tension alarm |
 | `terrified_robbery` | `-15.5` | Shaking, trembling fearful voice on verge of tears, pleading compliance |
-| `shove_furious` | `-14.0` | Explosive street anger, harsh chesty warning snarl, clenched jaw |
+| `shove_furious` | `-14.0` | Explosive street anger, harsh sharp warning snarl, clenched jaw |
 | `brawl_aggressive` | `-14.0` | Raw adrenaline street brawl shout, strained rough vocal cords |
 | `carjack_panic` | `-14.0` | Frantic terrified mid-struggle shouting, breathless urgent terror |
 | `whispered_911` | `-23.0` | Hushed covert stealth whisper close to phone mic (never shouts even at high arousal) |
@@ -64,7 +64,7 @@ export EO_NPC_LLM_MODEL="local"
 ```
 
 - **Strict CPU isolation (`-ngl 0 --device none`):** Verified in `llama-server` startup logs (`offloaded 0/29 layers to GPU`, `CPU_REPACK` weights `1049.96 MiB`, `CPU KV` `224.00 MiB`, `CPU compute` `57.02 MiB`), keeping GPU queues at **0.00%** utilization during live gameplay and GPU frame benches.
-- **Deterministic spoken-dialogue hardening:** `npc_voice_worker.py` sends both `chat_template_kwargs: {"enable_thinking": false}` and `/no_think` with strictly zero scene-specific few-shot examples (preventing cross-scene leakage), deterministically strips any `<think>...</think>` blocks, quotes, speaker labels, stage directions (`*laughs*`, `(whispers)`), markdown, narration, archaic/corrupt openers, and mid-clause truncations on dangling function words into complete 4–16 word modern spoken sentences; normalizes em-dashes/en-dashes to natural commas/periods and `911` → `Nine-one-one` **both before and after** LLM rewriting; and enforces a natural TTS duration pacing retry guard so short lines never stretch into runaway pauses.
+- **Deterministic spoken-dialogue & neural TTS hardening:** `npc_voice_worker.py` sends both `chat_template_kwargs: {"enable_thinking": false}` and `/no_think` with strictly zero scene-specific few-shot examples (preventing cross-scene leakage), supports per-turn `avoid_phrases` anti-repetition filtering across adjacent turns, and deterministically strips any `<think>...</think>` blocks, quotes, speaker labels, stage directions (`*laughs*`, `(whispers)`), markdown, narration, archaic/corrupt openers, and mid-clause truncations on dangling function words into complete 4–16 word modern spoken sentences. It normalizes em-dashes/en-dashes to natural commas/periods and `911` → `Nine-one-one` **both before and after** LLM rewriting. On the MLX TTS side, it seeds per-citizen RNG deterministically for multi-turn voice-identity continuity, reserves generous `max_tokens` headroom (`max(120, min(260, words * 12 + 48))`) paired with active end-clip cutoff detection (`is_end_clipped`) and a 1-retry guard so expressive intros never truncate final words, and trims isolated trailing post-silence breath/gasp bursts (`trim_isolated_tail_burst`) with a smooth cosine fade-out.
 - **Hard telemetry & fail-safe offline parity:** Every JSON-lines response includes `llm_used`, `llm_ms`, `llm_model`, `llm_text`, `llm_tok_s`, `tts_synth_ms`, `synth_ms`, `total_ms`, and `rtf`. When `EO_NPC_LLM_URL` is unset, unreachable, or times out (`--llm-timeout`, default `4.0 s`), `npc_voice_worker.py` immediately falls back to the built-in line with `llm_used: false`.
 
 ## Environment Variables
@@ -164,13 +164,13 @@ With lookahead pre-buffering (`lookahead_prebuffer: true`) and the frequent-bark
 
 ### Measured Live CPU-Only Qwen3 LLM → MLX Neural TTS End-to-End Benchmarks (`L1–L5`, Apple Silicon macOS)
 
-Measured across all 5 interactive showcase scenes (`L1–L5`, 20 live turns total, `20/20 llm_used: true`, `20/20 mlx_qwen3_tts`, `0` `<think>` residues, `0` em-dashes, `100%` clean `Nine-one-one` articulation, `0` limited frames) using `Qwen3-1.7B-Q4_K_M.gguf` (1.11 GB Apache-2.0 GGUF) on `llama-server -ngl 0 --device none -t 8 -c 2048 -np 2`:
+Measured across all 5 interactive showcase scenes (`L1–L5`, 20 live turns total, `20/20 llm_used: true`, `20/20 mlx_qwen3_tts`, `0` `<think>` residues, `0` em-dashes, `100%` clean `Nine-one-one` articulation, `0` limited frames, `-180.0 dBFS` clean silence tails on all 5 WAVs) using `Qwen3-1.7B-Q4_K_M.gguf` (1.11 GB Apache-2.0 GGUF) on `llama-server -ngl 0 --device none -t 8 -c 2048 -np 2`:
 
 | Metric | Measured Value | Notes |
 | --- | --- | --- |
 | **GPU Impact (LLM)** | **0.00% (`0/29` layers offloaded to GPU)** | Verified via `llama-server` (`CPU_REPACK` + `CPU KV` + `CPU compute`, zero Metal buffers) |
-| **LLM Latency / Line (CPU-only)** | **441.8 ms** mean (**305.9 ms** min, **691.6 ms** max) | Includes prompt eval + decode over HTTP loopback (`0` fallbacks, `20/20` complete sentences) |
-| **LLM Decode Throughput (CPU-only)** | **108.9 tok/s** mean (up to **119.5 tok/s**) | 8 CPU threads (`CPU_REPACK` ARM64 kernels) |
-| **LLM RAM Footprint (`llama-server`)** | **2.41–2.81 GiB RSS** (`2463–2879 MiB`) | `1050 MiB` repacked weights + `224 MiB` KV (2 slots × 1024 ctx) + `57 MiB` compute + mapped buffers |
-| **Neural TTS Latency (`Qwen3-TTS-12Hz-1.7B-VoiceDesign-4bit`)** | **2047.0 ms** mean (**RTF = 0.490**, >2× real-time; **796–1540 ms** / **RTF 0.22–0.40** without pacing retry) | Includes automatic 1-retry pacing guard preventing runaway pauses (`2.33–6.14 s` clips across all 20 turns) |
-| **Combined End-to-End (LLM + TTS)** | **2488.8 ms** mean | Pre-buffered ahead of conversational turns via lookahead cache |
+| **LLM Latency / Line (CPU-only)** | **677.7 ms** overall mean (**263.9 ms** min, **1657.7 ms** max under concurrent shared-host load; **328.8 ms** mean uncontended on `L4`) | Includes prompt eval + decode over HTTP loopback (`0` fallbacks, `20/20` complete sentences) |
+| **LLM Decode Throughput (CPU-only)** | **81.0 tok/s** overall mean (**113.2–116.5 tok/s** mean uncontended, up to **123.4 tok/s**) | 8 CPU threads (`CPU_REPACK` ARM64 kernels) |
+| **LLM RAM Footprint (`llama-server`)** | **2.41–2.77 GiB RSS** (`2463–2839 MiB`) | `1050 MiB` repacked weights + `224 MiB` KV (2 slots × 1024 ctx) + `57 MiB` compute + mapped buffers |
+| **Neural TTS Latency (`Qwen3-TTS-12Hz-1.7B-VoiceDesign-4bit`)** | **1485.7 ms** mean (**RTF = 0.355**, ~2.8× real-time; every clip **0.232–0.416 RTF**) | Generous `max_tokens` headroom + `is_end_clipped` 1-retry guard + `trim_isolated_tail_burst` (`1.80–7.71 s` natural clips, `0` mid-word cutoffs) |
+| **Combined End-to-End (LLM + TTS)** | **2163.5 ms** mean | Pre-buffered ahead of conversational turns via lookahead cache |
