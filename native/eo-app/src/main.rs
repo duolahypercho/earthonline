@@ -2444,6 +2444,7 @@ Display, world, capture, streaming & hardware:\n\
             "--tower-glass" | "--no-tower-glass" => {} // read by eo_render::tower_glass
             "--pane-weather" | "--no-pane-weather" => {} // read by eo_render::pane_weather
             "--whole-panes" | "--no-whole-panes" => {} // read by eo_render::whole_panes
+            "--mirrored-windows" | "--no-mirrored-windows" => {} // read by eo_render::mirrored_windows
             "--window-joinery" | "--no-window-joinery" => {} // read by eo_render::window_joinery
             "--insect-screens" | "--no-insect-screens" => {} // read by eo_render::window_openings
             "--open-windows" | "--no-open-windows" => {} // read by eo_render::window_openings

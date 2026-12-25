@@ -624,6 +624,8 @@ const CITY: &[&str] = &["the model preview"];
 /// the test scenes (tests/lab_rebuild.rs) do not have: agents, far trees, rocks, lawns, the far
 /// layer, ocean life, far shore, decals, lamp shadows, the cinematic look, traced extras.
 pub const REBUILT_ELSEWHERE: &[&str] = &[
+    "mirrored_windows.wgsl",
+    "whole_panes.wgsl",
     "agents_car_paint.wgsl",
     "agents_dents.wgsl",
     "agents_marks.wgsl",

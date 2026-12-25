@@ -133,7 +133,7 @@ pub(crate) fn with_past<R>(on: bool, body: impl FnOnce() -> R) -> R {
 
 /// `body` with the switches at `on` (in [`SWITCHES`]' order).
 #[cfg(test)]
-fn with<R>(on: [bool; 4], body: impl FnOnce() -> R) -> R {
+pub(crate) fn with<R>(on: [bool; 4], body: impl FnOnce() -> R) -> R {
     struct Restore(Option<[bool; 4]>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -249,6 +249,9 @@ fn pm_leaf(h: ptr<function, RtHit>, o: vec3f, d: vec3f) -> bool {
         // (look.rs `city_shader_source_variant_ex`)
         let scans = crate::look::sf_select(HIT_SCAN);
         more += &if crate::virtual_texture::enabled() { scans.replace("cc0_mats", "vt_materials.entries") } else { scans };
+    }
+    if light && scan {
+        crate::mirrored_windows::see_through(&mut scene, &mut more);
     }
     (text, scene + &more)
 }
