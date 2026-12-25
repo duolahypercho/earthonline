@@ -53,7 +53,7 @@ fn lhz_bm_march(@builtin(global_invocation_id) gid: vec3u) {
     for (var i = 1u; i < 4u; i++) {
         let q = min(gid.xy * 2u + vec2u(i & 1u, i >> 1u), full - 1u);
         let dq = textureLoad(lhz_bm_depth, q, 0);
-        if (select(dq < d, dq > d, near_turn)) { at = q; d = dq; }
+        if (select(dq < d, d < dq, near_turn)) { at = q; d = dq; }
     }
     let v = lhz_bm_view(at, full);
     let vlen = length(v);
