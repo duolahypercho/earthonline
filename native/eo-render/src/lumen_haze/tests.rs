@@ -62,9 +62,26 @@ fn a_frame_without_it_is_the_old_sum() {
         assert!(s.contains("lf_sun_scatter(p, z, -to_eye, di.x, di.y, di.z);\n        if (lhz_on())"));
         assert!(s.contains("select(1.0, exp(-street), lhz_on())"));
         let r = crate::sky::resolve_source("");
-        assert!(r.contains("c = c * lhz_air.a + lit;") && r.contains("return vec4f(0., 0., 0., 1.);"));
+        assert!(r.contains("c = c * lhz_keep + lit;") && r.contains("return vec4f(0., 0., 0., 1.);"));
+        assert!(r.contains("select(lhz_air.a, 1.0, lhz_air.a > 0.9998)") && !r.contains("lhz_air.a >= 1.0"));
         assert_eq!(r.matches("textureSampleLevel(rs_lit_fog_vol").count(), 4);
     });
+}
+
+/// The four taps' weights at every place over a column add up to 1 only up to rounding: a volume of
+/// ones must not read as haze (`lhz_keep`), and the first half float under 1 must.
+#[test]
+fn a_volume_of_ones_reads_as_no_haze() {
+    let sums = (0..4096).map(|i| {
+        let f = i as f32 / 4096.0;
+        let (f2, f3) = (f * f, f * f * f);
+        let g0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0 + (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+        let g1 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0 + f3 / 6.0;
+        g0 * g0 + g1 * g0 + g0 * g1 + g1 * g1
+    });
+    let least = sums.fold(f32::MAX, f32::min);
+    assert!(least < 1.0 && least > 0.9998, "{least}");
+    assert!(f32::from_bits(0x3f7f_e000) < 0.9998); // half float 0x3bff
 }
 
 #[test]

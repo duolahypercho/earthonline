@@ -176,8 +176,10 @@ pub(crate) fn resolve(text: String) -> String {
         &mut text,
         "    let lit = rs_lit_fog(uv, dist, ray) * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0);\n    c = c + lit;\n",
         "    let lhz_air = rs_lit_fog(uv, dist, ray);
-    let lit = lhz_air.rgb * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0 && lhz_air.a >= 1.0);
-    c = c * lhz_air.a + lit;
+    // (the spline's weights add up to 1 but for rounding; the volume's first step under 1 is 0.9995)
+    let lhz_keep = select(lhz_air.a, 1.0, lhz_air.a > 0.9998);
+    let lit = lhz_air.rgb * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0 && lhz_keep >= 1.0);
+    c = c * lhz_keep + lit;
 ",
     );
     text
