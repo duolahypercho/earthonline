@@ -234,6 +234,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["room_contact_shade"] = json!(eo_render::room_contact_shade::percent());
     status["thin_cloth_light"] = json!(eo_render::thin_cloth::percent());
     status["room_window_rays"] = json!(eo_render::room_window_rays::on());
+    status["room_air"] = json!(eo_render::room_air::on());
     // totals since the process began, by cache and cause, with the frames they cover
     status["cache_resets"] = eo_render::cache_log::status();
     if let Some(scene) = renderer.view_rt_scene() {
