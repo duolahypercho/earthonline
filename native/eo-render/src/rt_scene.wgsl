@@ -2174,6 +2174,14 @@ fn rt_lamp_segment(origin: vec3f, head: vec3f) -> vec4f {
     let dist = sqrt(max(dot(delta, delta), 1e-8));
     return vec4f(delta / dist, dist - min(0.02, 0.05 * dist));
 }
+// sf:BULB_LIGHT+
+// (`--bulb-light`) the same, up to a bulb's own glass `glass` metres round it
+fn rt_bulb_segment(origin: vec3f, head: vec3f, glass: f32) -> vec4f {
+    let delta = head - origin;
+    let dist = sqrt(max(dot(delta, delta), 1e-8));
+    return vec4f(delta / dist, dist - max(min(0.02, 0.05 * dist), glass));
+}
+// sf:end
 // sf:SOURCE_LIGHTING+
 // Zero in the deterministic reflection path. Probe updates provide an
 // independent frame/ray sequence without changing their emission calibration.
@@ -2184,6 +2192,9 @@ struct RtLamp {
     power: f32,
     rgb: vec3f,
     tint: u32,
+// sf:SOURCE_LIGHTING&BULB_LIGHT+
+    glass: f32,
+// sf:SOURCE_LIGHTING+
 }
 struct RtLampSet {
     key: RtLamp,
@@ -2210,8 +2221,13 @@ fn rt_lamp_precedes(a: RtLamp, b: RtLamp) -> bool {
 // contributors are exact, including mixed visibility and different colors.
 // For more lights, importance-sample only the remainder. Use emitter
 // coordinates, never the receiver's grid cell or the shortened ray endpoint.
+// sf:SOURCE_LIGHTING&!BULB_LIGHT+
 fn rt_offer_lamp(lamps: ptr<function, RtLampSet>, pos: vec3f, rgb: vec3f, color: vec3f, seed: u32) {
     var a = RtLamp(pos, lk_luma(rgb), rgb, pack4x8unorm(vec4f(color / max(max(color.r, color.g), max(color.b, 1e-6)), 1.)));
+// sf:SOURCE_LIGHTING&BULB_LIGHT+
+fn rt_offer_lamp(lamps: ptr<function, RtLampSet>, pos: vec3f, rgb: vec3f, color: vec3f, seed: u32, glass: f32) {
+    var a = RtLamp(pos, lk_luma(rgb), rgb, pack4x8unorm(vec4f(color / max(max(color.r, color.g), max(color.b, 1e-6)), 1.)), glass);
+// sf:SOURCE_LIGHTING+
     if (a.power <= 0.) { return; }
     if (rt_lamp_precedes(a, (*lamps).key)) {
         let b = (*lamps).key;
@@ -2243,7 +2259,11 @@ fn rt_offer_lamp(lamps: ptr<function, RtLampSet>, pos: vec3f, rgb: vec3f, color:
 
 fn rt_lamp_visible(a: RtLamp, p: vec3f, h: RtHit, v: vec3f, spec: ptr<function,vec3f>) -> vec3f {
     if (a.power <= 0.) { return vec3f(0.); }
+// sf:SOURCE_LIGHTING&!BULB_LIGHT+
     let ray = rt_lamp_segment(p, a.pos);
+// sf:SOURCE_LIGHTING&BULB_LIGHT+
+    let ray = rt_bulb_segment(p, a.pos, a.glass);
+// sf:SOURCE_LIGHTING+
     let dir = ray.xyz;
     let rgb = a.rgb * rt_local_vis(p, dir, ray.w);
 // sf:SOURCE_LIGHTING&SURFACE_LIGHTING+
@@ -2478,7 +2498,10 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
         let contrib = rt_lcol * rt_atten;
 // sf:end
 // sf:SOURCE_LIGHTING+
+// sf:SOURCE_LIGHTING&!BULB_LIGHT+
         rt_offer_lamp(&lamps, rt_lamp_head(li), contrib, li.color, light_seed);
+// sf:SOURCE_LIGHTING&BULB_LIGHT+
+        rt_offer_lamp(&lamps, rt_lamp_head(li), contrib, li.color, light_seed, max(-li.size, 0.));
 // sf:SOURCE_LIGHTING-
         sum = sum + contrib;
         if (select_lamps && li.kind != 5u) {

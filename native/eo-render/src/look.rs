@@ -4489,6 +4489,7 @@ fn sf_select_receiver(
         "PROBE_HANDOVER" => crate::probe_handover::wanted() && (f.unified_reflect || f.glass_rt) && weather_fx_floor,
         // (`--own-detail`) no made-up weave, glaze or pores over a material's own normal map
         "OWN_DETAIL" => crate::own_detail::wanted(),
+        "BULB_LIGHT" => crate::bulb_light::built(),
         // (`--trim-on-masonry`) stone trim off painted stucco: the city's near pipelines only
         "TRIM_ON_MASONRY" => crate::trim_on_masonry::wanted() && weather_fx_floor,
         // (`--one-foot-dirt`, `--runs-from-sills`) the walls' foot and their runs: the city's near pipelines only
