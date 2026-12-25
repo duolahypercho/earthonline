@@ -2,4 +2,4 @@ Per-body sticker and plate frames measured from the shipped fleet GLBs (eo-agent
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: 9ffae469e3da9fbbfcce3c08c3585a5e5df4ca981ba2632335f4fba241ac5302 (car-decal-frames.json)
+Output sha256: 67dc7626edc4a46f04e9b457866603088f9b706975e2885c7c44421a15719726 (car-decal-frames.json)
