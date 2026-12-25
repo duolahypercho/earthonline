@@ -18,6 +18,10 @@ use std::sync::Arc;
 
 use eo_data::places::{PlaceId, PlaceIndex, PlaceKind};
 
+use crate::behavior::{
+    BehaviorDirective, BehaviorEngine, BehaviorStats, CitizenBehaviorInput, CitizenDrives,
+    ExtendedPersonality, MemoryEntry, PLAYER_ACTOR_ID, ReplanAction,
+};
 use crate::consts::*;
 use crate::geom::{self, P2, js_clamp, normalize_angle};
 use crate::network::{ControlKind, FootwayId, JunctionId, LaneId, NONE, Network};
@@ -199,6 +203,8 @@ pub enum WalkPurpose {
     ToPlace(PlaceId),
     ToCar { stall_id: StallId, dest_place: PlaceId },
     Stroll,
+    /// Temporary avoidance detour waypoint that cleanly resumes walking to `PlaceId` upon arrival.
+    DetourPoint(PlaceId),
 }
 
 /// Signal / traffic wait state for a routed resident walker at a street crossing.
@@ -406,6 +412,10 @@ pub struct LifeSim {
     /// (`set_dog_spots`), poop, bark, crouch, flip in parks, slide down steep park grass
     /// (`set_dog_ground`), and their owners wait for them. Off, they only heel, as before.
     pub enable_dogs: bool,
+    /// (`--npc-behavior`; false by default) Predictive episodic memory, persistent player
+    /// relationships, 1.5 s kinematic intent prediction, Boltzmann utility reactions,
+    /// continuous cues, and dynamic need-driven routine replanning.
+    pub enable_behavior: bool,
     pub rain_intensity: f32,
     pub player_pos: Option<[f64; 3]>,
     /// Camera / focus look yaw (radians; `NaN` when undirected) used to prevent runtime
@@ -424,6 +434,8 @@ pub struct LifeSim {
     walk_stuck_s: HashMap<CitizenId, f64>,
     /// Per-resident-vehicle cross-traffic stall timer (seconds stopped for cross-corridor cars).
     drive_stall_s: HashMap<u32, f64>,
+    /// (`--npc-behavior`) Predictive behavior engine (inert while `enable_behavior == false`).
+    behavior: BehaviorEngine,
 }
 
 impl LifeSim {
@@ -452,6 +464,7 @@ impl LifeSim {
             enable_supermarket: true,
             enable_district_streaming: false,
             enable_dogs: false,
+            enable_behavior: false,
             rain_intensity: 0.0,
             player_pos: None,
             focus_yaw: f64::NAN,
@@ -465,7 +478,119 @@ impl LifeSim {
             dog_bark_calls: Vec::new(),
             walk_stuck_s: HashMap::new(),
             drive_stall_s: HashMap::new(),
+            behavior: BehaviorEngine::new(seed),
         }
+    }
+
+    /// (`--npc-behavior`) Explicitly provide player world position, velocity `[vx, vy, vz]` (m/s),
+    /// and horizontal look yaw (`atan2(dx, dz)`, radians) to the 1.5 s kinematic intent predictor.
+    /// Also updates `self.player_pos = Some(pos)`. When not called explicitly, velocity is derived
+    /// smoothly from consecutive `self.player_pos` updates.
+    pub fn set_player_kinematics(&mut self, pos: [f64; 3], vel: [f64; 3], look_yaw: f64) {
+        self.player_pos = Some(pos);
+        self.behavior.set_player_kinematics(pos, vel, look_yaw);
+    }
+
+    /// (`--npc-behavior`) Player waves or greets `citizen_id` (citizen ID or walker ID).
+    /// Builds persistent warmth/trust in `RelationshipGraph` under `PLAYER_ACTOR_ID` and
+    /// records a `WaveFromPlayer` episodic memory when `enable_behavior == true`.
+    pub fn player_wave_at(&mut self, citizen_id: CitizenId, player_pos: [f64; 3], time: f64) {
+        let (cid, pers, place_id) = match self
+            .citizens
+            .iter()
+            .find(|c| c.id == citizen_id || c.walker_id == citizen_id)
+        {
+            Some(c) => (
+                c.id,
+                c.personality,
+                c.schedule
+                    .get(c.active_block)
+                    .map_or(c.home_place, |b| b.place_id),
+            ),
+            None => (citizen_id, Personality::for_citizen(citizen_id, self.seed), ID_NONE),
+        };
+        if !self.enable_behavior {
+            self.social.greet(cid, player_pos, time);
+            return;
+        }
+        let existing_aff = self
+            .social
+            .graph
+            .get(cid, PLAYER_ACTOR_ID)
+            .map_or(0.0, |e| e.effective_affinity());
+        self.behavior
+            .record_player_wave(cid, pers, player_pos, place_id, time, &mut self.social);
+        if existing_aff > crate::social::HOSTILE_AFFINITY_THRESHOLD {
+            self.social.greet(cid, player_pos, time);
+        }
+    }
+
+    /// (`--npc-behavior`) Number of active episodic memories stored for `cid`.
+    pub fn citizen_memory_count(&self, cid: CitizenId) -> usize {
+        self.behavior.memory_count(cid)
+    }
+
+    /// (`--npc-behavior`) Snapshot of aggregate predictive behavior diagnostics.
+    pub fn behavior_stats(&self) -> BehaviorStats {
+        self.behavior.stats
+    }
+
+    /// (`--npc-behavior`) Latest computed `NpcBehaviorCue` for `cid` relative to `origin`
+    /// (`NpcBehaviorCue::default()` when `enable_behavior == false`).
+    pub fn citizen_behavior_cue(&self, cid: CitizenId, origin: [f64; 2]) -> NpcBehaviorCue {
+        if !self.enable_behavior {
+            return NpcBehaviorCue::default();
+        }
+        self.behavior.cue_for(cid, origin)
+    }
+
+    /// (`--npc-behavior`) Snapshot of active episodic memories for `cid`.
+    pub fn citizen_memories(&self, cid: CitizenId) -> Vec<MemoryEntry> {
+        self.behavior.memories_of(cid)
+    }
+
+    /// (`--npc-behavior`) Current continuous motivational drives for `cid`.
+    pub fn citizen_drives(&self, cid: CitizenId) -> Option<CitizenDrives> {
+        self.behavior.drives_of(cid)
+    }
+
+    /// (`--npc-behavior`) Deterministic extended personality (`base`, `courage`, `curiosity`) for `cid`.
+    pub fn citizen_extended_personality(&self, cid: CitizenId) -> ExtendedPersonality {
+        let base = self
+            .citizens
+            .iter()
+            .find(|c| c.id == cid)
+            .map_or_else(|| Personality::for_citizen(cid, self.seed), |c| c.personality);
+        ExtendedPersonality::for_citizen(cid, self.seed, base)
+    }
+
+    /// (`--npc-behavior`) Explicitly set whether `cid` carries an umbrella when rain starts.
+    pub fn set_citizen_umbrella(&mut self, cid: CitizenId, carries: bool) {
+        self.behavior.set_carries_umbrella(cid, carries);
+        if !carries {
+            if let Some(c) = self.citizens.iter_mut().find(|c| c.id == cid) {
+                if c.held_prop == HeldPropKind::Umbrella {
+                    c.held_prop = HeldPropKind::None;
+                }
+            }
+        }
+    }
+
+    /// (`--npc-behavior`) Record an episodic memory directly on `cid` (and synchronize the
+    /// persistent `PLAYER_ACTOR_ID` relationship edge when `entry.actor_id == PLAYER_ACTOR_ID`).
+    pub fn inject_citizen_memory(&mut self, cid: CitizenId, entry: MemoryEntry) {
+        if !self.enable_behavior {
+            return;
+        }
+        self.behavior.record_memory(cid, entry, &mut self.social.graph);
+    }
+
+    /// (`--npc-behavior`) Register an observable street commotion/incident for bystander reactions.
+    pub fn record_street_commotion(&mut self, pos: [f64; 3], severity: f32, source_actor: u32, time: f64) {
+        if !self.enable_behavior {
+            return;
+        }
+        self.behavior.record_commotion(pos, severity, source_actor, time);
     }
 
     /// (`--npc-life` dogs) The places a dog may pee at: poles, bollards, trees, hydrants, in
@@ -1095,6 +1220,36 @@ impl LifeSim {
             loudness: 1.35,
             source_citizen: cid,
         });
+        if self.enable_behavior {
+            let witness_info: Vec<(u32, f64, PlaceId)> = self
+                .citizens
+                .iter()
+                .filter(|o| {
+                    o.id != cid
+                        && o.materialized
+                        && !matches!(o.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. })
+                        && geom::hypot(o.pos[0] - car.pos[0], o.pos[1] - car.pos[1]) <= 24.0
+                })
+                .map(|o| {
+                    let d = geom::hypot(o.pos[0] - car.pos[0], o.pos[1] - car.pos[1]);
+                    let pid = o.schedule.get(o.active_block).map_or(o.home_place, |b| b.place_id);
+                    (o.id, d, pid)
+                })
+                .collect();
+            let v_place = self.citizens[idx]
+                .schedule
+                .get(self.citizens[idx].active_block)
+                .map_or(self.citizens[idx].home_place, |b| b.place_id);
+            self.behavior.record_car_theft(
+                cid,
+                owner_nearby,
+                &witness_info,
+                player_pos,
+                v_place,
+                time,
+                &mut self.social.graph,
+            );
+        }
         self.stats.cars_stolen += 1;
 
         Some(CarTheftOutcome {
@@ -1119,6 +1274,37 @@ impl LifeSim {
         if let Some(c) = self.citizens.iter_mut().find(|c| c.id == target_cid) {
             c.audio_events |= if intensity >= 0.75 { AUDIO_EVENT_ARGUE_SHOUT } else { AUDIO_EVENT_SCOFF };
         }
+        if self.enable_behavior {
+            let v_place = self
+                .citizens
+                .iter()
+                .find(|c| c.id == target_cid)
+                .map_or(ID_NONE, |c| c.schedule.get(c.active_block).map_or(c.home_place, |b| b.place_id));
+            let witness_info: Vec<(u32, f64, PlaceId)> = self
+                .citizens
+                .iter()
+                .filter(|o| {
+                    o.id != target_cid
+                        && o.materialized
+                        && !matches!(o.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. })
+                        && geom::hypot(o.pos[0] - player_pos[0], o.pos[1] - player_pos[2]) <= 16.0
+                })
+                .map(|o| {
+                    let d = geom::hypot(o.pos[0] - player_pos[0], o.pos[1] - player_pos[2]);
+                    let pid = o.schedule.get(o.active_block).map_or(o.home_place, |b| b.place_id);
+                    (o.id, d, pid)
+                })
+                .collect();
+            self.behavior.record_player_bump(
+                target_cid,
+                &witness_info,
+                player_pos,
+                intensity,
+                v_place,
+                time,
+                &mut self.social.graph,
+            );
+        }
         self.stats.player_bumps += 1;
     }
 
@@ -1141,6 +1327,24 @@ impl LifeSim {
             loudness: 1.2,
             source_citizen: ID_NONE,
         });
+        if self.enable_behavior {
+            let affected: Vec<(u32, f64, PlaceId)> = self
+                .citizens
+                .iter()
+                .filter(|c| {
+                    c.materialized
+                        && !matches!(c.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. })
+                        && geom::hypot(c.pos[0] - pos[0], c.pos[1] - pos[2]) <= 18.0
+                })
+                .map(|c| {
+                    let d = geom::hypot(c.pos[0] - pos[0], c.pos[1] - pos[2]);
+                    let pid = c.schedule.get(c.active_block).map_or(c.home_place, |b| b.place_id);
+                    (c.id, d, pid)
+                })
+                .collect();
+            self.behavior
+                .record_player_honk(&affected, pos, time, &mut self.social.graph);
+        }
     }
 
     /// All currently materialized on-foot citizen (and active dog) world capsules so ambient `Fleet`
@@ -1464,6 +1668,136 @@ impl LifeSim {
             }
         }
 
+        // 3.5 (`--npc-behavior`) Predictive memory, kinematic intent, Boltzmann utility & dynamic replanning.
+        if self.enable_behavior {
+            self.behavior.sync_player_pos(self.player_pos, time, dt);
+            let mut b_inputs = Vec::with_capacity(self.citizens.len());
+            for c in &self.citizens {
+                if !c.materialized || self.boarding.values().any(|id| *id == Some(c.id)) {
+                    continue;
+                }
+                let in_vehicle = matches!(
+                    c.leg,
+                    CitizenLeg::Driving { .. }
+                        | CitizenLeg::PullOutCar { .. }
+                        | CitizenLeg::ParkingCar { .. }
+                        | CitizenLeg::EnterCar { .. }
+                        | CitizenLeg::ExitCar { .. }
+                );
+                let in_portal = matches!(c.leg, CitizenLeg::InsidePortal { .. });
+                let in_venue = matches!(c.leg, CitizenLeg::InVenue { .. });
+                let visible_on_foot = !in_portal && !in_vehicle;
+                let outdoors = visible_on_foot && !in_venue;
+                let on_foot_walking = matches!(c.leg, CitizenLeg::Walking { .. });
+                let active_crossing = matches!(c.leg, CitizenLeg::Walking { crossing_leg: Some(_), .. });
+                let is_visiting = crate::activities::is_visiting(c);
+                let blk = c.schedule.get(c.active_block).copied();
+                let is_cashier_shift = blk.is_some_and(|b| b.is_cashier_shift);
+                let can_replan = on_foot_walking && !active_crossing && !is_visiting && !is_cashier_shift;
+                let cur_place_kind = match c.leg {
+                    CitizenLeg::InsidePortal { place_kind, .. } => place_kind,
+                    CitizenLeg::InVenue { place_id, .. } => {
+                        self.places.get(place_id).map_or(PlaceKind::Supermarket, |p| p.kind)
+                    }
+                    _ => blk.map_or(PlaceKind::Home, |b| b.place_kind),
+                };
+                let scheduled_place_id = blk.map_or(c.home_place, |b| b.place_id);
+                let is_work_or_shift = is_cashier_shift
+                    || matches!(cur_place_kind, PlaceKind::Workplace | PlaceKind::School);
+                b_inputs.push(CitizenBehaviorInput {
+                    citizen_id: c.id,
+                    pos: c.pos,
+                    y: c.y,
+                    yaw: c.yaw,
+                    speed: c.speed,
+                    cruise_speed: c.cruise_speed,
+                    personality: c.personality,
+                    emotion: self.social.emotion(c.id),
+                    social_state: c.last_social.state,
+                    social_partner: c.last_social.partner_id,
+                    visible_on_foot,
+                    outdoors,
+                    on_foot_walking,
+                    can_replan,
+                    in_venue_or_indoor: in_portal || in_venue,
+                    current_place_kind: cur_place_kind,
+                    scheduled_place_id,
+                    home_place: c.home_place,
+                    favorite_cafe: c.favorite_cafe,
+                    is_work_or_shift,
+                    held_prop: c.held_prop,
+                });
+            }
+            let nearby_sites: Vec<crate::activities::Site> = net
+                .walk_map
+                .as_ref()
+                .map(|m| {
+                    m.activities
+                        .nearby(focus, hour)
+                        .into_iter()
+                        .map(|s| (*s).clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.behavior.step(
+                &b_inputs,
+                &self.places,
+                &nearby_sites,
+                &mut self.social,
+                self.rain_intensity,
+                hour,
+                time,
+                dt,
+            );
+
+            // Apply deadlock-free dynamic routine replans from current position (zero teleports).
+            let n_cit = self.citizens.len();
+            for i in 0..n_cit {
+                if !self.citizens[i].materialized || crate::activities::is_visiting(&self.citizens[i]) {
+                    continue;
+                }
+                let cid = self.citizens[i].id;
+                let dir = self.behavior.directive_for(cid);
+                match dir.replan {
+                    ReplanAction::None => {}
+                    ReplanAction::DetourToPlace { place_id, .. } => {
+                        if let Some(p) = self.places.get(place_id).cloned() {
+                            let already_going = matches!(
+                                self.citizens[i].leg,
+                                CitizenLeg::Walking { purpose: WalkPurpose::ToPlace(pid), .. } if pid == place_id
+                            );
+                            if !already_going {
+                                self.start_walk_leg(net, i, p.door.pos, WalkPurpose::ToPlace(place_id));
+                            }
+                        }
+                    }
+                    ReplanAction::AvoidWaypoint { goal } => {
+                        let resume_place = self.citizens[i]
+                            .schedule
+                            .get(self.citizens[i].active_block)
+                            .map_or(self.citizens[i].home_place, |b| b.place_id);
+                        self.start_walk_leg(net, i, goal, WalkPurpose::DetourPoint(resume_place));
+                    }
+                    ReplanAction::ResumeSchedule => {
+                        if let Some(blk) = self.citizens[i].schedule.get(self.citizens[i].active_block).copied() {
+                            let target_place = self.resolve_weather_place(blk.place_id, blk.place_kind);
+                            let already_there = match self.citizens[i].leg {
+                                CitizenLeg::InsidePortal { place_id, macro_dest: None, .. } => place_id == target_place,
+                                CitizenLeg::InVenue { place_id, .. } => place_id == target_place,
+                                CitizenLeg::Walking { purpose: WalkPurpose::ToPlace(pid), .. } => pid == target_place,
+                                _ => false,
+                            };
+                            if !already_there {
+                                if let Some(p) = self.places.get(target_place).cloned() {
+                                    self.begin_trip_to(net, i, target_place, p.kind, p.door.pos);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 4. Snapshot resident vehicles & unified pedestrian/cart/player obstacles for steering & yielding.
         let other_cars: Vec<(u32, LaneId, f64, P2, f64, f64, f64)> = self
             .citizens
@@ -1481,9 +1815,9 @@ impl LifeSim {
         all_peds.extend_from_slice(extra_peds);
         if let Some(p) = self.player_pos {
             all_peds.push(PedObstacle {
-                id: u32::MAX - 1,
+                id: PLAYER_ACTOR_ID,
                 pos: [p[0], p[2]],
-                vel: [0.0, 0.0],
+                vel: if self.enable_behavior { self.behavior.player_vel_xz() } else { [0.0, 0.0] },
                 radius: 0.42,
                 is_player: true,
             });
@@ -1604,6 +1938,18 @@ impl LifeSim {
             }
         }
 
+        // 6. (`--npc-behavior`) Project real +0.20 / +0.40 / +0.60 s future XZ offsets after movement.
+        if self.enable_behavior {
+            for c in &self.citizens {
+                if !c.materialized {
+                    continue;
+                }
+                let cue = self.behavior.cue_for(c.id, [0.0, 0.0]);
+                let offsets = compute_future_offsets(net, c, cue.sidestep_bias);
+                self.behavior.set_future_offsets(c.id, offsets);
+            }
+        }
+
         social_directives
     }
 
@@ -1672,8 +2018,9 @@ impl LifeSim {
 
         // Equip contextual handheld prop when leaving.
         let rain = self.rain_intensity > 0.15;
+        let has_umbrella = !self.enable_behavior || self.behavior.carries_umbrella(cid);
         let prev_prop = self.citizens[idx].held_prop;
-        self.citizens[idx].held_prop = if rain {
+        self.citizens[idx].held_prop = if rain && has_umbrella {
             HeldPropKind::Umbrella
         } else if prev_prop == HeldPropKind::GroceryBag {
             HeldPropKind::GroceryBag
@@ -1767,12 +2114,17 @@ impl LifeSim {
 
         // Materialized citizen stepping.
         let social = self.citizens[idx].last_social;
+        let cid_for_umb = self.citizens[idx].id;
+        let allow_umbrella = !self.enable_behavior || self.behavior.carries_umbrella(cid_for_umb);
         if self.rain_intensity > 0.15
+            && allow_umbrella
             && matches!(self.citizens[idx].leg, CitizenLeg::Walking { .. })
             && self.citizens[idx].held_prop != HeldPropKind::ShoppingCart
         {
             self.citizens[idx].held_prop = HeldPropKind::Umbrella;
-        } else if self.rain_intensity <= 0.15 && self.citizens[idx].held_prop == HeldPropKind::Umbrella {
+        } else if (self.rain_intensity <= 0.15 || !allow_umbrella)
+            && self.citizens[idx].held_prop == HeldPropKind::Umbrella
+        {
             self.citizens[idx].held_prop = HeldPropKind::None;
         }
 
@@ -2257,11 +2609,32 @@ impl LifeSim {
         mut kerb_wait: Option<LifeKerbWait>,
         mut crossing_leg: Option<(P2, P2, f64, f64)>,
     ) {
-        // Hold position during F-formation chat, confrontation, or player glare!
-        if social.hold_position {
+        let cid = self.citizens[idx].id;
+        let bdir = if self.enable_behavior {
+            self.behavior.directive_for(cid)
+        } else {
+            BehaviorDirective::default()
+        };
+        if self.enable_behavior {
+            if let Some(prop) = bdir.held_prop_override {
+                self.citizens[idx].held_prop = prop;
+            } else if self.citizens[idx].held_prop == HeldPropKind::Phone {
+                self.citizens[idx].held_prop = HeldPropKind::None;
+            }
+        }
+
+        // Hold position during F-formation chat, confrontation, player glare, or behavior pause (never mid-crosswalk).
+        if social.hold_position || (self.enable_behavior && bdir.hold_position && crossing_leg.is_none()) {
             self.citizens[idx].speed = (self.citizens[idx].speed - 5.5 * dt).max(0.0);
-            if social.desired_yaw.is_finite() {
-                let diff = normalize_angle(social.desired_yaw - self.citizens[idx].yaw);
+            let target_yaw = if social.hold_position && social.desired_yaw.is_finite() {
+                social.desired_yaw
+            } else if self.enable_behavior && bdir.desired_yaw.is_finite() {
+                bdir.desired_yaw
+            } else {
+                f64::NAN
+            };
+            if target_yaw.is_finite() {
+                let diff = normalize_angle(target_yaw - self.citizens[idx].yaw);
                 self.citizens[idx].yaw = normalize_angle(
                     self.citizens[idx].yaw + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
                 );
@@ -2280,8 +2653,12 @@ impl LifeSim {
             return;
         }
 
-        let walk_speed = self.citizens[idx].cruise_speed * social.speed_scale;
-        let cid = self.citizens[idx].id;
+        let walk_speed = if self.enable_behavior {
+            (self.citizens[idx].cruise_speed * social.speed_scale * bdir.speed_scale).clamp(0.45, 4.2)
+        } else {
+            self.citizens[idx].cruise_speed * social.speed_scale
+        };
+        let behavior_lat_shift = if self.enable_behavior { bdir.lateral_shift_m } else { 0.0 };
         let own_id = self.citizens[idx].walker_id;
         let dog_id = self.citizens[idx].dog.as_ref().map(|d| d.walker_id);
         let own_r = if self.citizens[idx].profile.age_group == AgeGroup::Child { 0.30 } else { 0.36 };
@@ -2407,6 +2784,12 @@ impl LifeSim {
                         tx += -dz * shift;
                         tz += dx * shift;
                     }
+                    if behavior_lat_shift.abs() > 1e-4 {
+                        let (fs, fc) = self.citizens[idx].yaw.sin_cos();
+                        let shift = behavior_lat_shift.clamp(-1.35, 1.35);
+                        tx += -fc * shift;
+                        tz += fs * shift;
+                    }
                     if let Some(map) = &net.walk_map {
                         [tx,tz] = map.steer(cur, [tx,tz]);
                     }
@@ -2518,11 +2901,11 @@ impl LifeSim {
                     }
                 }
                 if !rerouted {
-                    arrived = self.advance_direct_walk(net, idx, goal, purpose, walk_speed, all_peds, dt);
+                    arrived = self.advance_direct_walk(net, idx, goal, purpose, walk_speed, behavior_lat_shift, all_peds, dt);
                 }
             }
         } else {
-            arrived = self.advance_direct_walk(net, idx, goal, purpose, walk_speed, all_peds, dt);
+            arrived = self.advance_direct_walk(net, idx, goal, purpose, walk_speed, behavior_lat_shift, all_peds, dt);
         }
 
         if arrived {
@@ -2535,6 +2918,7 @@ impl LifeSim {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn advance_direct_walk(
         &mut self,
         net: &Network,
@@ -2542,6 +2926,7 @@ impl LifeSim {
         goal: P2,
         purpose: WalkPurpose,
         walk_speed: f64,
+        behavior_lat_shift: f64,
         all_peds: &[PedObstacle],
         dt: f64,
     ) -> bool {
@@ -2561,7 +2946,7 @@ impl LifeSim {
         });
         let blocked_arrive_r = match purpose {
             WalkPurpose::ToCar { .. } => 0.88,
-            WalkPurpose::ToPlace(_) | WalkPurpose::Stroll => 1.25,
+            WalkPurpose::ToPlace(_) | WalkPurpose::Stroll | WalkPurpose::DetourPoint(_) => 1.25,
         };
         if d <= step.max(0.30) || (d <= blocked_arrive_r && (goal_occupied || stuck_s >= 1.2)) {
             if !goal_occupied && (net.walk_map.is_none() || d <= step) {
@@ -2572,7 +2957,13 @@ impl LifeSim {
             return true;
         }
         let own_r = if self.citizens[idx].profile.age_group == AgeGroup::Child { 0.30 } else { 0.36 };
-        let aim = net.walk_map.as_ref().map_or(goal, |map| map.steer(cur, goal));
+        let mut aim = net.walk_map.as_ref().map_or(goal, |map| map.steer(cur, goal));
+        if behavior_lat_shift.abs() > 1e-4 && d > 1.2 {
+            let (fs, fc) = self.citizens[idx].yaw.sin_cos();
+            let shift = behavior_lat_shift.clamp(-1.35, 1.35);
+            aim[0] += -fc * shift;
+            aim[1] += fs * shift;
+        }
         let len = (aim[0]-cur[0]).hypot(aim[1]-cur[1]).max(1e-6);
         let desired = [(aim[0]-cur[0]) / len * walk_speed, (aim[1]-cur[1]) / len * walk_speed];
         let (_, mut next_pos) =
@@ -2674,6 +3065,13 @@ impl LifeSim {
                     door_normal,
                     timer_s: 0.0,
                 };
+            }
+            WalkPurpose::DetourPoint(resume_place) => {
+                let dest_pos = self
+                    .places
+                    .get(resume_place)
+                    .map_or(self.citizens[idx].pos, |p| p.door.pos);
+                self.start_walk_leg(net, idx, dest_pos, WalkPurpose::ToPlace(resume_place));
             }
         }
     }
@@ -3566,7 +3964,7 @@ impl LifeSim {
             }
 
             let em = self.social.emotion(c.id);
-            let look_at = if c.last_social.look_at_world[0].is_finite() {
+            let mut look_at = if c.last_social.look_at_world[0].is_finite() {
                 [
                     (c.last_social.look_at_world[0] - origin[0]) as f32,
                     c.last_social.look_at_world[1] as f32,
@@ -3574,6 +3972,41 @@ impl LifeSim {
                 ]
             } else {
                 [f32::NAN; 3]
+            };
+            let mut look_at_weight = c.last_social.look_at_weight;
+            let mut expression = c.last_social.expression;
+            let mut held_prop = c.held_prop;
+            let mut final_activity_hint = activity_hint;
+            let behavior = if self.enable_behavior {
+                let cue = self.behavior.cue_for(c.id, origin);
+                let bdir = self.behavior.directive_for(c.id);
+                if !look_at[0].is_finite() && cue.alert_target[0].is_finite() && cue.alert_weight > 0.15 {
+                    look_at = cue.alert_target;
+                    look_at_weight = look_at_weight.max(cue.alert_weight);
+                }
+                expression.smile = expression.smile.max(bdir.expression_delta.smile);
+                expression.anger = expression.anger.max(bdir.expression_delta.anger);
+                expression.sneer = expression.sneer.max(bdir.expression_delta.sneer);
+                expression.surprise = expression.surprise.max(bdir.expression_delta.surprise);
+                expression.sadness = expression.sadness.max(bdir.expression_delta.sadness);
+                expression.speaking = expression.speaking.max(bdir.expression_delta.speaking);
+                expression.flush = expression.flush.max(bdir.expression_delta.flush);
+                if !seated {
+                    if let Some(p) = bdir.held_prop_override {
+                        held_prop = p;
+                    }
+                    if matches!(
+                        cue.reaction,
+                        NpcReactionKind::RainShelter | NpcReactionKind::CrossStreetAvoid
+                    ) && final_activity_hint == NpcActivityHint::Walk
+                        && c.speed > c.cruise_speed * 1.12
+                    {
+                        final_activity_hint = NpcActivityHint::WalkRushed;
+                    }
+                }
+                cue
+            } else {
+                NpcBehaviorCue::default()
             };
             let body_kind = if c.profile.age_group == AgeGroup::Child {
                 NpcBodyKind::Child
@@ -3597,11 +4030,11 @@ impl LifeSim {
                 arousal: em.arousal,
                 anger: em.anger,
                 stress: em.stress,
-                expression: c.last_social.expression,
+                expression,
                 look_at,
-                look_at_weight: c.last_social.look_at_weight,
-                held_prop: c.held_prop,
-                activity_hint,
+                look_at_weight,
+                held_prop,
+                activity_hint: final_activity_hint,
                 social_state: c.last_social.state,
                 social_partner: c.last_social.partner_id,
                 car_access,
@@ -3611,7 +4044,7 @@ impl LifeSim {
                 interior_y: if c.y.is_finite() { c.y as f32 } else { f32::NAN },
                 dog: None,
                 visibility,
-                behavior: NpcBehaviorCue::default(),
+                behavior,
             });
 
             // 3. Active companion dog trotting on-leash beside walking owner!
@@ -5205,4 +5638,189 @@ fn lane_corridor_ped_gap(
         }
     }
     best
+}
+
+/// (`--npc-behavior`) Project real `+0.20, +0.40, +0.60 s` world XZ trajectory offsets
+/// relative to `c.pos` from the citizen's actual active leg, footway route, or interior
+/// nav path plus their signed anticipatory lateral sidestep (`sidestep_bias`).
+fn compute_future_offsets(net: &Network, c: &Citizen, sidestep_bias: f32) -> [[f32; 2]; 3] {
+    const HORIZONS: [f64; 3] = [0.20, 0.40, 0.60];
+    match &c.leg {
+        CitizenLeg::InsidePortal { .. }
+        | CitizenLeg::Driving { .. }
+        | CitizenLeg::PullOutCar { .. }
+        | CitizenLeg::ParkingCar { .. } => [[f32::NAN; 2]; 3],
+        CitizenLeg::UnlockCar { .. }
+        | CitizenLeg::EnterCar { .. }
+        | CitizenLeg::ExitCar { .. }
+        | CitizenLeg::LockCar { .. }
+        | CitizenLeg::EnterBuilding { .. } => [[0.0, 0.0]; 3],
+        CitizenLeg::Walking {
+            goal,
+            route,
+            step_idx,
+            footway,
+            arc,
+            dir,
+            kerb_wait,
+            crossing_leg,
+            ..
+        } => {
+            if kerb_wait.is_some() || c.last_social.hold_position {
+                return [[0.0, 0.0]; 3];
+            }
+            let spd = c.speed.max(0.0);
+            if spd < 0.03 && sidestep_bias.abs() < 0.05 {
+                return [[0.0, 0.0]; 3];
+            }
+            let (fs, fc) = c.yaw.sin_cos();
+            let right_x = -fc;
+            let right_z = fs;
+
+            if let Some((from, to, prog, total)) = *crossing_leg {
+                let len = total.max(1e-3);
+                let ux = (to[0] - from[0]) / len;
+                let uz = (to[1] - from[1]) / len;
+                let mut out = [[0.0_f32; 2]; 3];
+                for (i, &t) in HORIZONS.iter().enumerate() {
+                    let p = (prog + spd * t).min(len);
+                    let fx = from[0] + ux * p;
+                    let fz = from[1] + uz * p;
+                    out[i] = [(fx - c.pos[0]) as f32, (fz - c.pos[1]) as f32];
+                }
+                return out;
+            }
+
+            if let Some(r) = route {
+                if let Some(step) = r.steps.get(*step_idx) {
+                    if let Some(fw) = net
+                        .footways
+                        .get(*footway as usize)
+                        .filter(|f| f.alive && f.pts.len() >= 2)
+                    {
+                        let (base_x, base_z, _, _, _) =
+                            geom::at_arc(&fw.pts, &fw.cum, clamp_arc(*arc, fw.length));
+                        let off_x = base_x - c.pos[0];
+                        let off_z = base_z - c.pos[1];
+                        let off_d = off_x.hypot(off_z);
+                        let mut out = [[0.0_f32; 2]; 3];
+                        for (i, &t) in HORIZONS.iter().enumerate() {
+                            let mut rem_d = spd * t;
+                            let mut s_idx = *step_idx;
+                            let mut cur_fw = fw;
+                            let mut cur_arc = *arc;
+                            let mut cur_dir = *dir;
+                            let mut cur_exit = step.exit_arc;
+                            let mut fx = base_x;
+                            let mut fz = base_z;
+                            for _ in 0..4 {
+                                let avail = ((cur_exit - cur_arc) * f64::from(cur_dir)).max(0.0);
+                                if rem_d <= avail || s_idx + 1 >= r.steps.len() {
+                                    let next_arc = clamp_arc(
+                                        cur_arc + f64::from(cur_dir) * rem_d.min(avail),
+                                        cur_fw.length,
+                                    );
+                                    let (px, pz, _, _, _) = geom::at_arc(&cur_fw.pts, &cur_fw.cum, next_arc);
+                                    fx = px;
+                                    fz = pz;
+                                    break;
+                                }
+                                rem_d -= avail;
+                                s_idx += 1;
+                                let next_step = &r.steps[s_idx];
+                                if next_step.transition == FootTransition::Cross {
+                                    // Anticipate kerb stop before crossing!
+                                    let (px, pz, _, _, _) = geom::at_arc(
+                                        &cur_fw.pts,
+                                        &cur_fw.cum,
+                                        clamp_arc(cur_exit, cur_fw.length),
+                                    );
+                                    fx = px;
+                                    fz = pz;
+                                    break;
+                                }
+                                if let Some(nfw) = net
+                                    .footways
+                                    .get(next_step.footway as usize)
+                                    .filter(|f| f.alive && f.pts.len() >= 2)
+                                {
+                                    cur_fw = nfw;
+                                    cur_arc = next_step.enter_arc;
+                                    cur_dir = next_step.dir;
+                                    cur_exit = next_step.exit_arc;
+                                    let (px, pz, _, _, _) = geom::at_arc(
+                                        &cur_fw.pts,
+                                        &cur_fw.cum,
+                                        clamp_arc(cur_arc, cur_fw.length),
+                                    );
+                                    fx = px;
+                                    fz = pz;
+                                } else {
+                                    break;
+                                }
+                            }
+                            // Combine along-footway progression with gradual convergence from doorway offset
+                            // and signed lateral sidestep so offsets never jump instantaneously to centerline.
+                            let pull_frac = if off_d > 1e-4 {
+                                (0.45 * spd * t / off_d).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let lat = f64::from(sidestep_bias) * (0.45 * (t / 0.60));
+                            let mut dx = (fx - base_x) + off_x * pull_frac + right_x * lat;
+                            let mut dz = (fz - base_z) + off_z * pull_frac + right_z * lat;
+                            let max_r = (spd.max(0.2) * t + 0.65).min(3.5);
+                            let mag = dx.hypot(dz);
+                            if mag > max_r && mag > 1e-6 {
+                                let s = max_r / mag;
+                                dx *= s;
+                                dz *= s;
+                            }
+                            out[i] = [dx as f32, dz as f32];
+                        }
+                        return out;
+                    }
+                }
+            }
+
+            let dx = goal[0] - c.pos[0];
+            let dz = goal[1] - c.pos[1];
+            let heading = if dx.hypot(dz) > 0.1 { dx.atan2(dz) } else { c.yaw };
+            crate::behavior::project_future_offsets_linear(c.pos, heading, spd, Some(*goal), sidestep_bias)
+        }
+        CitizenLeg::InVenue { nav_path, nav_idx, .. } => {
+            let spd = c.speed.max(0.0);
+            if spd < 0.03 || *nav_idx >= nav_path.len() {
+                return [[0.0, 0.0]; 3];
+            }
+            let mut out = [[0.0_f32; 2]; 3];
+            for (i, &t) in HORIZONS.iter().enumerate() {
+                let mut rem = spd * t;
+                let mut px = c.pos[0];
+                let mut pz = c.pos[1];
+                let mut k = *nav_idx;
+                while k < nav_path.len() && rem > 1e-4 {
+                    let wp = nav_path[k];
+                    let dx = wp[0] - px;
+                    let dz = wp[2] - pz;
+                    let d = dx.hypot(dz);
+                    if d <= rem {
+                        px = wp[0];
+                        pz = wp[2];
+                        rem -= d;
+                        k += 1;
+                    } else {
+                        px += dx / d * rem;
+                        pz += dz / d * rem;
+                        rem = 0.0;
+                    }
+                }
+                out[i] = [(px - c.pos[0]) as f32, (pz - c.pos[1]) as f32];
+            }
+            out
+        }
+        CitizenLeg::ReactingToCrime { .. } | CitizenLeg::Visit(_) => {
+            crate::behavior::project_future_offsets_linear(c.pos, c.yaw, c.speed, None, sidestep_bias)
+        }
+    }
 }

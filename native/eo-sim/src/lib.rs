@@ -23,6 +23,7 @@
 //!   `world`     the clock, the worker pool, the off-thread runner
 //!   `output`    the 32-byte instance record
 
+pub mod behavior; // (`--npc-behavior`) predictive memory, intent, utility & replanning engine
 pub mod bikes;
 pub mod consts;
 pub mod contract;
