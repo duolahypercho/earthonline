@@ -31,6 +31,10 @@
 /// Figs 5 and 7: fog ~ 0.9).
 pub const DROPLET_G: f64 = 0.9;
 
+/// The same of haze grains (Narasimhan and Nayar 2003, Figs 5 and 7: haze ~ 0.75): a lamp's halo in
+/// haze is wider and weaker at its middle than in fog of the same thickness.
+pub const HAZE_G: f64 = 0.75;
+
 /// Koschmieder's constant (2 % contrast threshold): sigma = 3.912 / V
 /// (WMO-No. 8, 2018, Vol. I Ch. 9, eqs 9.4-9.6).
 pub const KOSCHMIEDER: f64 = 3.912;
@@ -92,9 +96,13 @@ pub fn hg(cos: f64, g: f64) -> f64 {
 /// odds of having been scattered 0, 1 or more times before, the droplets'
 /// own lobe HG(g), twice HG(g^2), three or more HG(g^3). Integrates to 1.
 pub fn glow_phase(cos: f64, tau: f64) -> f64 {
+    lobe_after(cos, tau, DROPLET_G)
+}
+
+/// `glow_phase` for grains of asymmetry `g`.
+pub fn lobe_after(cos: f64, tau: f64, g: f64) -> f64 {
     let tau = tau.max(0.0);
     let e = (-tau).exp();
-    let g = DROPLET_G;
     e * hg(cos, g) + e * tau * hg(cos, g * g) + (1.0 - e * (1.0 + tau)).max(0.0) * hg(cos, g * g * g)
 }
 
@@ -165,6 +173,28 @@ pub fn point_glow(eye: [f64; 3], dir: [f64; 3], dist: f64, lamp: [f64; 3], inten
         acc += sigma * DROPLET_ALBEDO * (-sigma * t).exp() * intensity * spread_transmittance(sigma * d) / d2 * glow_phase(cos, sigma * (d + t)) * dt;
     }
     acc
+}
+
+/// (`--lumen-haze`) The street's own haze over the clear air's aerosol, as a share of it. The
+/// sky's tables hold a clear afternoon: 50 km of visual range, 78 Mm^-1 (`photo.rs`, IMPROVE at
+/// Point Reyes, a clean site upwind of the city). A street adds its traffic's particles and dust.
+/// INFERRED, not measured on a San Francisco street: 80 Mm^-1 more, so that street air as a whole
+/// is that series' haziest 2 to 3 % of days (20 to 25 km), over the 68 Mm^-1 of aerosol.
+pub const STREET_HAZE_SHARE: f64 = 0.080 / crate::photo::SF_AEROSOL_EXT_PER_KM;
+
+/// The sum over an axis box's six faces of the irradiance on them, over the light from the whole
+/// sphere: the mean of |x| + |y| + |z| over directions.
+pub const FACES_OVER_SPHERE: f64 = 1.5;
+
+/// The radiance a unit of haze sends to an eye looking along the unit `dir`, from the irradiance
+/// on the six faces +x -x +y -y +z -z of a small box round it: the light of the whole sphere over
+/// 4 pi, leaning toward what lies beyond the haze by the light's first moment (a forward lobe cut
+/// after its first order at mean cosine 1/3, the most that never goes below zero). In even light
+/// L it is L; over all `dir` it is the light's mean.
+pub fn haze_radiance(faces: [f64; 6], dir: [f64; 3]) -> f64 {
+    let around = faces.iter().sum::<f64>() / FACES_OVER_SPHERE;
+    let ahead: f64 = (0..3).map(|k| (faces[2 * k] - faces[2 * k + 1]) * dir[k]).sum();
+    (around + ahead).max(0.0) / (4.0 * std::f64::consts::PI)
 }
 
 /// The constants the renderer's lit-fog pass is built from (WGSL).
@@ -305,5 +335,68 @@ mod tests {
         assert!((m - want_m).abs() < 3e-3, "sun_shaft_phase mean cosine {m} vs {want_m}");
         assert!(sun_shaft_phase(1.0) > 20.0 * sun_shaft_phase(0.0));
         assert!(sun_shaft_phase(-1.0) > 0.01, "back-scatter lobe stays non-zero");
+    }
+
+    /// The irradiance on the six faces from `light` (direction to it, radiance x solid angle).
+    fn faces(light: impl Fn(&mut dyn FnMut([f64; 3], f64))) -> [f64; 6] {
+        let mut f = [0.0; 6];
+        light(&mut |d, e| {
+            for k in 0..3 {
+                f[2 * k] += d[k].max(0.0) * e;
+                f[2 * k + 1] += (-d[k]).max(0.0) * e;
+            }
+        });
+        f
+    }
+
+    fn sphere(n: u32) -> impl Iterator<Item = [f64; 3]> {
+        (0..n).map(move |i| {
+            let y = 1.0 - (2.0 * i as f64 + 1.0) / n as f64;
+            let (r, a) = ((1.0 - y * y).sqrt(), i as f64 * 2.399_963_229_728_653);
+            [r * a.cos(), y, r * a.sin()]
+        })
+    }
+
+    #[test]
+    fn a_lamps_halo_in_haze_is_wider_than_in_fog() {
+        let at = |deg: f64, g: f64| lobe_after(deg.to_radians().cos(), 0.01, g);
+        assert!((lobe_after(0.3, 0.4, DROPLET_G) - glow_phase(0.3, 0.4)).abs() < 1e-15);
+        assert!(at(0.0, HAZE_G) < 0.2 * at(0.0, DROPLET_G) && at(30.0, HAZE_G) > 1.5 * at(30.0, DROPLET_G));
+        let around: f64 = (0..20_000).map(|i| lobe_after(-1.0 + (i as f64 + 0.5) / 10_000.0, 0.5, HAZE_G)).sum::<f64>() / 10_000.0 * std::f64::consts::TAU;
+        assert!((around - 1.0).abs() < 1e-3, "{around}");
+    }
+
+    #[test]
+    fn haze_takes_the_rooms_light() {
+        let n = 20_000;
+        let w = 4.0 * std::f64::consts::PI / n as f64;
+        // even light: the haze is as bright as what is behind it, whichever way one looks
+        let even = faces(|add| sphere(n).for_each(|d| add(d, 0.7 * w)));
+        for d in sphere(50) {
+            assert!((haze_radiance(even, d) - 0.7).abs() < 2e-3);
+        }
+        // no light, no haze (a sealed dark room does not glow)
+        assert_eq!(haze_radiance([0.0; 6], [0.0, 0.0, 1.0]), 0.0);
+        // a window on one side: brighter against it than with it behind, never negative, and
+        // over every way of looking no more than half again the light that comes in (a box's
+        // faces see a slanting beam as up to sqrt(3) / 1.5 of it)
+        for window in sphere(40) {
+            let f = faces(|add| add(window, 5.0));
+            let toward = haze_radiance(f, window);
+            let away = haze_radiance(f, window.map(|v| -v));
+            assert!(toward > 1.5 * away && away >= 0.0, "{toward} {away}");
+            let mean = sphere(2000).map(|d| haze_radiance(f, d)).sum::<f64>() / 2000.0;
+            let exact = 5.0 / (4.0 * std::f64::consts::PI);
+            assert!(mean / exact > 0.66 && mean / exact < 1.17, "{window:?}: {}", mean / exact);
+        }
+    }
+
+    #[test]
+    fn street_haze_is_a_hazy_day_not_a_fog() {
+        let total = crate::photo::SF_AEROSOL_EXT_PER_KM * (1.0 + STREET_HAZE_SHARE) + crate::photo::IMPROVE_RAYLEIGH_PER_KM;
+        let range_km = KOSCHMIEDER / total;
+        assert!((20.0..=25.5).contains(&range_km), "{range_km} km");
+        // across a 25 m street it hides a quarter of a per cent of the far side
+        assert!(sigma_for_visibility(range_km * 1e3) * 25.0 < 0.005);
     }
 }

@@ -211,6 +211,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["bounce_by_ray"] = eo_render::bounce_by_ray::status();
     status["probe_aim"] = eo_render::rt_gi::probe_aim_status();
     status["one_light_cache"] = eo_render::one_light_cache::status();
+    status["lumen_haze"] = eo_render::lumen_haze::status();
     status["sky_visibility"] = eo_render::sky_visibility::status();
     status["thin_edges_keep_light"] = eo_render::thin_edges::status();
     status["fence_boards_vary"] = eo_render::fence_boards::on().into();
@@ -349,6 +350,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--hero-station-lamps".into(), "--no-hero-station-lamps".into()));
     registered.insert(("--hero-bounce-light".into(), "--no-hero-bounce-light".into()));
     registered.insert(("--hero-bounce-even".into(), "--no-hero-bounce-even".into()));
+    registered.insert(("--lumen-haze".into(), "--no-lumen-haze".into()));
     registered.insert(("--steady-rooms".into(), "--no-steady-rooms".into()));
     registered.insert(("--cutout-early-tests".into(), "--no-cutout-early-tests".into()));
     registered.insert(("--strand-core-skip".into(), "--no-strand-core-skip".into()));
