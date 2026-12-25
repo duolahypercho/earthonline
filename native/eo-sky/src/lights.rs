@@ -340,6 +340,9 @@ pub const REAR_REACH_LUX: f64 = 0.1;
 /// surfaces and the haze take `REAR_LOBE`.
 pub const REAR_INNER_DEG: f64 = 20.0;
 pub const REAR_OUTER_DEG: f64 = 70.0;
+/// The outer edge of the cone, full on the axis alone, that sends out as much light as
+/// `REAR_LOBE` (deg): the cone above sends out 12 times that (eo-render `--car-lamp-master`).
+pub const REAR_SAME_LIGHT_DEG: f64 = 20.04;
 /// A rear lamp's lit lens (m^2; its reflections' source size).
 pub const REAR_LENS_AREA_M2: f64 = 0.03;
 
@@ -620,6 +623,28 @@ mod tests {
         }
         // the road a metre behind a 0.8 m lamp (39 deg down) takes under a per cent
         assert!(REAR_LOBE.share(dir(38.7, 0.0), ax) < 0.01);
+    }
+
+    /// The light a rear lamp sends out, over its axis's intensity (sr): the lobe's, and a cone's.
+    #[test]
+    fn rear_cone_of_the_same_light_as_the_lobe() {
+        let (n, tau) = (400, std::f64::consts::TAU);
+        let mut lobe = 0.0;
+        for i in 0..n {
+            let y = -1.0 + (i as f64 + 0.5) * 2.0 / n as f64;
+            let r = (1.0 - y * y).sqrt();
+            for j in 0..n {
+                let p = tau * ((j as f64 + 0.5) / n as f64 - 0.5);
+                lobe += REAR_LOBE.share([r * p.sin(), y, r * p.cos()], [0.0, 0.0, 1.0]) * 2.0 / n as f64 * tau / n as f64;
+            }
+        }
+        let cone = |inner: f64, outer: f64| {
+            let (i, o) = (inner.to_radians().cos(), outer.to_radians().cos());
+            (0..4000).map(|k| o + (k as f64 + 0.5) * (1.0 - o) / 4000.0).map(|c| ((c - o) / (i - o)).min(1.0)).map(|t| t * t * (3.0 - 2.0 * t)).sum::<f64>() * tau * (1.0 - o) / 4000.0
+        };
+        let same = cone(0.0, REAR_SAME_LIGHT_DEG);
+        assert!((same / lobe - 1.0).abs() < 0.01, "cone {same}, lobe {lobe}");
+        assert!(cone(REAR_INNER_DEG, REAR_OUTER_DEG) > 10.0 * lobe, "what the wide cone sent out");
     }
 
     #[test]
