@@ -511,6 +511,14 @@ pub struct FacialInput {
     pub head_yaw_rad: f32,
     /// Ground locomotion speed (m/s) modulating respiratory nostril micro-flare.
     pub walking_speed: f32,
+    /// (`--npc-live-motion`) Continuous exertion `[0, 1]` from unified breathing/locomotion layer.
+    pub exertion: f32,
+    /// (`--npc-live-motion`) Guarded muscle tension `[0, 1]` driving brow knit & jaw clench.
+    pub tension: f32,
+    /// (`--npc-live-motion`) Acute startle recoil `[0, 1]` driving eye-widening & gasp jaw part.
+    pub startle: f32,
+    /// (`--npc-live-motion`) Synchronized respiration inhale phase `[0, 1]` for nostril flare & jaw part.
+    pub breath_inhale: f32,
 }
 
 impl Default for FacialInput {
@@ -537,6 +545,10 @@ impl Default for FacialInput {
             cold_fog: 0.0,
             head_yaw_rad: 0.0,
             walking_speed: 0.0,
+            exertion: 0.0,
+            tension: 0.0,
+            startle: 0.0,
+            breath_inhale: 0.0,
         }
     }
 }
@@ -570,6 +582,7 @@ impl FacialInput {
             rich.expression.smile
         };
         let anger = rich.anger.max(rich.expression.anger);
+        let live_on = crate::npc_live_motion::enabled();
         Self {
             citizen_id: u64::from(rich.citizen_id),
             time,
@@ -592,6 +605,10 @@ impl FacialInput {
             cold_fog,
             head_yaw_rad: 0.0,
             walking_speed: 0.0,
+            exertion: if live_on { rich.behavior.exertion.clamp(0.0, 1.0) } else { 0.0 },
+            tension: if live_on { rich.behavior.tension.clamp(0.0, 1.0) } else { 0.0 },
+            startle: if live_on { rich.behavior.startle.clamp(0.0, 1.0) } else { 0.0 },
+            breath_inhale: 0.0,
         }
     }
 }
@@ -949,6 +966,53 @@ impl FacialController {
             }
         }
 
+        // 3c. (`--npc-live-motion`) Exertion/respiration jaw part & nostril flare, guarded brow/jaw
+        //     tension, and acute startle eye-widening. Zero effect when `--npc-live-motion` is off.
+        let mut live_pupil_boost = 0.0f32;
+        if crate::npc_live_motion::enabled() {
+            let ex = inp.exertion.clamp(0.0, 1.0);
+            let ten = inp.tension.clamp(0.0, 1.0);
+            let st = inp.startle.clamp(0.0, 1.0);
+            let inh = if inp.breath_inhale > 0.0 {
+                inp.breath_inhale.clamp(0.0, 1.0)
+            } else {
+                inhale
+            };
+            if ex > 0.02 {
+                let jaw_breath = ex * (0.04 + 0.09 * inh);
+                let flare = ex * (0.04 + 0.10 * inh);
+                target[AK_JAW_OPEN] = (target[AK_JAW_OPEN] + jaw_breath).min(0.90);
+                target[AK_NOSE_SNEER_L] = (target[AK_NOSE_SNEER_L] + flare * (1.0 + asym * 0.5)).min(1.0);
+                target[AK_NOSE_SNEER_R] = (target[AK_NOSE_SNEER_R] + flare * (1.0 - asym * 0.5)).min(1.0);
+                target[AK_MOUTH_LOWER_DOWN_L] = (target[AK_MOUTH_LOWER_DOWN_L] + ex * 0.06 * inh).min(1.0);
+                target[AK_MOUTH_LOWER_DOWN_R] = (target[AK_MOUTH_LOWER_DOWN_R] + ex * 0.06 * inh).min(1.0);
+            }
+            if ten > 0.02 {
+                target[AK_BROW_DOWN_L] = (target[AK_BROW_DOWN_L] + ten * (0.34 + asym * 0.25)).min(1.0);
+                target[AK_BROW_DOWN_R] = (target[AK_BROW_DOWN_R] + ten * (0.34 - asym * 0.25)).min(1.0);
+                target[AK_BROW_INNER_UP] = (target[AK_BROW_INNER_UP] + ten * 0.16).min(1.0);
+                target[AK_EYE_SQUINT_L] = (target[AK_EYE_SQUINT_L] + ten * 0.20).min(1.0);
+                target[AK_EYE_SQUINT_R] = (target[AK_EYE_SQUINT_R] + ten * 0.20).min(1.0);
+                if !inp.shouting && inp.speaking < 0.12 {
+                    target[AK_MOUTH_PRESS_L] = (target[AK_MOUTH_PRESS_L] + ten * 0.26).min(1.0);
+                    target[AK_MOUTH_PRESS_R] = (target[AK_MOUTH_PRESS_R] + ten * 0.26).min(1.0);
+                }
+            }
+            if st > 0.02 {
+                // Acute startle widens eyes, lifts brows, parts jaw in a brief gasp, and lifts resting lid drape.
+                target[AK_EYE_WIDE_L] = (target[AK_EYE_WIDE_L] + st * 0.68).min(1.0);
+                target[AK_EYE_WIDE_R] = (target[AK_EYE_WIDE_R] + st * 0.68).min(1.0);
+                target[AK_BROW_INNER_UP] = (target[AK_BROW_INNER_UP] + st * 0.56).min(1.0);
+                target[AK_BROW_OUTER_UP_L] = (target[AK_BROW_OUTER_UP_L] + st * 0.50).min(1.0);
+                target[AK_BROW_OUTER_UP_R] = (target[AK_BROW_OUTER_UP_R] + st * 0.50).min(1.0);
+                target[AK_JAW_OPEN] = (target[AK_JAW_OPEN] + st * 0.24).min(0.92);
+                let drape_cut = (1.0 - st * 1.4).clamp(0.0, 1.0);
+                target[AK_EYE_BLINK_L] = blink_l.max(target[AK_EYE_BLINK_L] * drape_cut);
+                target[AK_EYE_BLINK_R] = blink_r.max(target[AK_EYE_BLINK_R] * drape_cut);
+                live_pupil_boost = st * 0.10;
+            }
+        }
+
         // 4. Procedural syllable viseme oscillator (speech, shouting, laughing).
         let speak = inp.speaking.clamp(0.0, 1.0);
         if inp.laughing {
@@ -1016,7 +1080,7 @@ impl FacialController {
         // 5. Pupil dilation (physical light reflex from EV100 + sympathetic arousal boost).
         // EV100 ~14.5 (noon sun) -> 0.22; EV100 ~2.0 (night streetlamp) -> 0.58.
         let dark_t = ((14.5 - inp.ev100) / 12.5).clamp(0.0, 1.0);
-        let want_pupil = (0.20 + dark_t * 0.38 + (inp.arousal.max(anger)) * 0.12).clamp(0.18, 0.72);
+        let want_pupil = (0.20 + dark_t * 0.38 + (inp.arousal.max(anger)) * 0.12 + live_pupil_boost).clamp(0.18, 0.72);
         let pupil_a = if self.initialized { 1.0 - (-dt / 0.25).exp() } else { 1.0 };
         self.pupil += (want_pupil - self.pupil) * pupil_a;
 
