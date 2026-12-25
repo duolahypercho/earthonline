@@ -73,6 +73,7 @@ pub fn percent() -> u32 {
 pub(crate) fn contact(mut s: String) -> String {
     if built() {
         s.push_str(SPREAD);
+        s.push_str(crate::rooms_traced_light::OUT_OF_DOORS);
     }
     s
 }
@@ -99,7 +100,11 @@ fn rcs_spread(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (first) {
         // rooms alone, and as far as a room reaches
         var room = 0.;
-        if (g0.w > 0. && g0.w < 40. && rt_iv_eval(ct_rel(hp, g0.w) + ct.cam.xyz).seal_sky > .05) { room = 1.; }
+        if (g0.w > 0. && g0.w < 40.) {
+            let p = ct_rel(hp, g0.w) + ct.cam.xyz;
+            // (a garage door set back in its opening is the street's)
+            if (rt_iv_eval(p).seal_sky > .05 && !room_faces_out(p, g0.xyz)) { room = 1.; }
+        }
         own = vec4f(own.x, own.x, g0.w, room);
     }
     if (!(own.w > 0.)) {
