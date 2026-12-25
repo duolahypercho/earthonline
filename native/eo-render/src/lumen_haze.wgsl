@@ -1,6 +1,6 @@
 // (`--lumen-haze`; lumen_haze.rs) Haze lit by the traced light: two parts, read by lumen_haze.rs.
 struct LhzParams {
-    // x 1: on (0: the lit fog as it was), the street haze's extinction (1/m): y on a clear day, z in mist, w in fog
+    // x 1: on (0: the lit fog as it was), the street haze's extinction (1/m): y on a clear day, z in mist, w in thick mist
     v: vec4f,
 };
 
@@ -133,10 +133,11 @@ fn lhz_on() -> bool {
 }
 
 // The street haze's extinction (1/m) at the ground in this weather (eo-sky
-// lit_fog::street_haze_ext_per_km; the weather's lamp haze moves with its change).
+// lit_fog::street_haze_ext_per_km; the weather's lamp haze and its rain, mm/h, move with its change).
 fn lhz_ground() -> f32 {
     let mist = saturate((skyu.bloom_w2.w - 1.) / (LHZ_MIST_LAMP_HAZE - 1.));
-    let thick = saturate((skyu.bloom_w2.w - LHZ_MIST_LAMP_HAZE) / (LHZ_THICK_LAMP_HAZE - LHZ_MIST_LAMP_HAZE));
+    let dry = saturate(1. - skyu.wet.z / LHZ_NO_THICK_RAIN);
+    let thick = saturate((skyu.bloom_w2.w - LHZ_THIN_LAMP_HAZE) / (LHZ_MIST_LAMP_HAZE - LHZ_THIN_LAMP_HAZE)) * dry;
     return mix(mix(lhz.v.y, lhz.v.z, mist), lhz.v.w, thick);
 }
 

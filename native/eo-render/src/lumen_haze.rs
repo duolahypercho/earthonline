@@ -6,8 +6,8 @@
 //!
 //! 1. The air holds a thin street haze over the clear air the sky's tables hold, by the weather
 //!    (eo-sky `lit_fog::street_haze_ext_per_km`): 25 km of visual range on a clear day, where the eye
-//!    hardly sees it, the 6.4 km of San Francisco's measured mist in the marine layer, and the 2.4 km
-//!    of its thickest tenth in fog weather. It hides as much of what is behind it as it scatters, but takes nothing from the sky:
+//!    hardly sees it, the 2.4 km of San Francisco's thickest mist in the marine layer and in fog, and
+//!    the 6.4 km of its median mist in drizzle. It hides as much of what is behind it as it scatters, but takes nothing from the sky:
 //!    the light along that way is already what a whole atmosphere of such air sends.
 //! 2. The sun lights that haze from the eye on, at its full strength, through the shadow maps the
 //!    lit fog reads: shafts through leaves, between houses, in at a window. The strips of extra
@@ -66,7 +66,7 @@ pub(crate) fn wanted() -> bool {
     launched() && crate::lab::toggle_bool("lumen_haze", true)
 }
 
-/// The street haze's extinction (1/m) on a clear day, in mist and in fog; the toggle is in per cent.
+/// The street haze's extinction (1/m) on a clear day, in mist and in thick mist; the toggle is in per cent.
 fn extinction() -> [f32; 3] {
     let k = crate::lab::toggle_u32("lumen_haze_density", 100).min(2000) as f32 / 100.0;
     [eo_sky::lit_fog::STREET_HAZE_EXT_PER_KM, eo_sky::lit_fog::MIST_EXT_PER_KM, eo_sky::lit_fog::THICK_MIST_EXT_PER_KM].map(|e| e as f32 * 1e-3 * k)
@@ -88,7 +88,7 @@ pub fn status() -> serde_json::Value {
     }
     serde_json::json!({
         "on": wanted(),
-        "street_haze_per_km": extinction().map(|e| e * 1e3), // a clear day's, mist's, fog's
+        "street_haze_per_km": extinction().map(|e| e * 1e3), // a clear day's, mist's, thick mist's
         "frames": FRAMES.load(Ordering::Relaxed),
         "frames_without_grids": WITHOUT.load(Ordering::Relaxed),
         "needs": "--one-light-cache with --bounce-by-ray and --light-field",
@@ -152,7 +152,7 @@ pub(crate) fn fog(mut text: String) -> String {
     swap(&mut text, "    var tr = 1.0;\n    var z0 = lf_depth(0.0, slices);\n", "    var tr = 1.0;\n    var street = 0.0;\n    let ray = lf_view(gid.xy, dims);\n    var z0 = lf_depth(0.0, slices);\n");
     swap(&mut text, "        tr = tr * t;\n", "        tr = tr * t;\n        street += lhz_haze(lf_world(ray, 0.5 * (z0 + z1))) * ds;\n");
     swap(&mut text, "vec4<f32>(l, tr));", "vec4<f32>(l, select(1.0, exp(-street), lhz_on())));");
-    text.push_str(&format!("\nconst LHZ_G: f32 = {:?};\nconst LHZ_MIST_LAMP_HAZE: f32 = {:?};\nconst LHZ_THICK_LAMP_HAZE: f32 = {:?};\n", eo_sky::lit_fog::HAZE_G as f32, eo_sky::lit_fog::MIST_LAMP_HAZE as f32, eo_sky::lit_fog::THICK_MIST_LAMP_HAZE as f32));
+    text.push_str(&format!("\nconst LHZ_G: f32 = {:?};\nconst LHZ_MIST_LAMP_HAZE: f32 = {:?};\nconst LHZ_THIN_LAMP_HAZE: f32 = {:?};\nconst LHZ_NO_THICK_RAIN: f32 = {:?};\n", eo_sky::lit_fog::HAZE_G as f32, eo_sky::lit_fog::MIST_LAMP_HAZE as f32, eo_sky::lit_fog::THIN_MIST_LAMP_HAZE as f32, eo_sky::lit_fog::NO_THICK_MIST_RAIN_MM_H as f32));
     text.push_str(params());
     text.push_str(part("// lhz:fog\n", None));
     text

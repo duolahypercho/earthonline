@@ -191,28 +191,35 @@ pub const MIST_RANGE_KM: f64 = 4.0 * 1.609_344;
 /// The street's haze (1/km) in mist: what that range leaves over the clear air.
 pub const MIST_EXT_PER_KM: f64 = KOSCHMIEDER / MIST_RANGE_KM - crate::photo::SF_AEROSOL_EXT_PER_KM - crate::photo::IMPROVE_RAYLEIGH_PER_KM;
 
-/// The visual range (km) of the thickest tenth of those hours, 1.5 statute miles: a street in fog
-/// weather, under the bank (`weather::MARINE_FOG_SIGMA`, 900 m) that weather has of its own.
+/// The visual range (km) of the thickest tenth of those hours, 1.5 statute miles: a street in the
+/// marine layer (the owner's pick of 2026-12-24 over the median) and in fog weather, under the bank
+/// (`weather::MARINE_FOG_SIGMA`, 900 m) those have of their own.
 pub const THICK_MIST_RANGE_KM: f64 = 1.5 * 1.609_344;
 
-/// The street's haze (1/km) in fog weather.
+/// The street's haze (1/km) in those two.
 pub const THICK_MIST_EXT_PER_KM: f64 = KOSCHMIEDER / THICK_MIST_RANGE_KM - crate::photo::SF_AEROSOL_EXT_PER_KM - crate::photo::IMPROVE_RAYLEIGH_PER_KM;
 
-/// The lamp haze (`weather::Profile::lamp_haze`) from which a weather's street air is mist: the
-/// marine layer's. Clear air has 1.
+/// The lamp haze (`weather::Profile::lamp_haze`) from which a weather's street air is mist, the thick
+/// one where no rain falls: the marine layer's. Clear air has 1.
 pub const MIST_LAMP_HAZE: f64 = 1.55;
 
-/// The fog weather's lamp haze: the thick mist's.
-pub const THICK_MIST_LAMP_HAZE: f64 = 2.0;
+/// The lamp haze under which no mist is thick (snow's; damp air has 1.3).
+pub const THIN_MIST_LAMP_HAZE: f64 = 1.45;
 
-/// The street haze's extinction (1/km) in a weather, by its lamp haze, so that it moves with a change
-/// of weather: a clear day's at 1, the mist's at `MIST_LAMP_HAZE`, the thick mist's from
-/// `THICK_MIST_LAMP_HAZE` on. Between them INFERRED: an
-/// overcast street comes to 14 km, KSFO's lowest quarter under decks up to 2,000 ft being 14.5 km.
-pub fn street_haze_ext_per_km(lamp_haze: f64) -> f64 {
+/// The rain (mm/h) in which no mist is thick, a drizzle's: KSFO's 1,686 hours of rain and 19 of
+/// drizzle see 11 and 13 km (medians).
+pub const NO_THICK_MIST_RAIN_MM_H: f64 = 0.5;
+
+/// The street haze's extinction (1/km) in a weather, by its lamp haze and its rain (mm/h), so that it
+/// moves with a change of weather: a clear day's at 1; from `MIST_LAMP_HAZE` on the mist's in rain and
+/// the thick mist's in the dry. Between them INFERRED: an overcast street comes to 14 km, KSFO's
+/// lowest quarter under decks up to 2,000 ft being 14.5 km.
+pub fn street_haze_ext_per_km(lamp_haze: f64, rain_mm_h: f64) -> f64 {
     let mist = ((lamp_haze - 1.0) / (MIST_LAMP_HAZE - 1.0)).clamp(0.0, 1.0);
-    let thick = ((lamp_haze - MIST_LAMP_HAZE) / (THICK_MIST_LAMP_HAZE - MIST_LAMP_HAZE)).clamp(0.0, 1.0);
-    STREET_HAZE_EXT_PER_KM + (MIST_EXT_PER_KM - STREET_HAZE_EXT_PER_KM) * mist + (THICK_MIST_EXT_PER_KM - MIST_EXT_PER_KM) * thick
+    let dry = (1.0 - rain_mm_h / NO_THICK_MIST_RAIN_MM_H).clamp(0.0, 1.0);
+    let thick = ((lamp_haze - THIN_MIST_LAMP_HAZE) / (MIST_LAMP_HAZE - THIN_MIST_LAMP_HAZE)).clamp(0.0, 1.0) * dry;
+    let thin = STREET_HAZE_EXT_PER_KM + (MIST_EXT_PER_KM - STREET_HAZE_EXT_PER_KM) * mist;
+    thin + (THICK_MIST_EXT_PER_KM - thin) * thick
 }
 
 /// The sum over an axis box's six faces of the irradiance on them, over the light from the whole
@@ -426,14 +433,16 @@ mod tests {
 
     #[test]
     fn street_haze_is_a_hazy_day_not_a_fog() {
-        let range = |w: &crate::weather::Profile| KOSCHMIEDER / (street_haze_ext_per_km(w.lamp_haze) + crate::photo::SF_AEROSOL_EXT_PER_KM + crate::photo::IMPROVE_RAYLEIGH_PER_KM);
+        let range = |w: &crate::weather::Profile| KOSCHMIEDER / (street_haze_ext_per_km(w.lamp_haze, if *w == crate::weather::DRIZZLE { 0.5 } else { 0.0 }) + crate::photo::SF_AEROSOL_EXT_PER_KM + crate::photo::IMPROVE_RAYLEIGH_PER_KM);
         let range_km = range(&crate::weather::CLEAR);
         assert!((20.0..=25.5).contains(&range_km), "{range_km} km");
         // across a 25 m street it hides a quarter of a per cent of the far side
         assert!(sigma_for_visibility(range_km * 1e3) * 25.0 < 0.005);
-        // the marine layer's street stands in KSFO's median mist, the fog's in its thickest tenth
-        assert!((range(&crate::weather::MARINE) - 6.44).abs() < 0.01 && (range(&crate::weather::FOG) - 2.41).abs() < 0.01);
-        assert!((5.0..6.44).contains(&range(&crate::weather::DRIZZLE)));
+        // the marine layer's street and the fog's stand in KSFO's thickest mist, a drizzle's in the median
+        assert!((range(&crate::weather::MARINE) - 2.41).abs() < 0.01 && (range(&crate::weather::FOG) - 2.41).abs() < 0.01);
+        assert!((range(&crate::weather::DRIZZLE) - 6.44).abs() < 0.01);
+        // damp air stays as thin as it was
+        assert!(range(&crate::weather::DAMP) > 9.0);
         // under a plain deck the air is nearer a clear day's
         assert!((12.0..=16.0).contains(&range(&crate::weather::OVERCAST)), "{} km", range(&crate::weather::OVERCAST));
     }
