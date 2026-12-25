@@ -1,0 +1,904 @@
+//! Canonical 55-joint `Bip01` bind skeleton, procedural CPU locomotion & reaction
+//! pose synthesis, `FacialController` 67-morph evaluation, and per-frame
+//! biomechanical telemetry extraction (`foot_slide_cm`, `ground_err_cm`,
+//! `bone_drift_mm`, `max_joint_vel_deg_s`, `hyper_ext_count`, 3-tier gaze angles).
+
+use eo_agents::morphs::{FacialController, FacialInput, FacialOutput};
+use eo_agents::pose_pool::{
+    BipPose, J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FINGER0, J_L_FOOT, J_L_HAND, J_L_THIGH,
+    J_L_TOE, J_L_UARM, J_LEYE, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FINGER0,
+    J_R_FOOT, J_R_HAND, J_R_THIGH, J_R_TOE, J_R_UARM, J_REYE, J_SPINE, J_SPINE1, J_SPINE2,
+    LIVE_POSE_JOINTS, apply_foot_slope_ik, apply_prop_upper_body_layer_with_bind,
+    normalize_relaxed_hand,
+};
+use eo_sim::output::{
+    AgentInstance, HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState, SocialState,
+};
+use glam::{Quat, Vec3};
+use serde::Serialize;
+
+/// Static parent table mirroring `eo_agents::pose_pool::JOINT_PARENT`.
+pub const JOINT_PARENT: [Option<usize>; LIVE_POSE_JOINTS] = [
+    None,     // 0 Pelvis
+    Some(0),  // 1 Spine
+    Some(1),  // 2 Spine1
+    Some(2),  // 3 Spine2
+    Some(3),  // 4 Neck
+    Some(4),  // 5 Head
+    Some(5),  // 6 MJaw
+    Some(5),  // 7 LEye
+    Some(5),  // 8 REye
+    Some(3),  // 9 L Clavicle
+    Some(9),  // 10 L UpperArm
+    Some(10), // 11 L Forearm
+    Some(11), // 12 L Hand
+    Some(12), // 13 L Finger0
+    Some(13), // 14 L Finger01
+    Some(14), // 15 L Finger02
+    Some(12), // 16 L Finger1
+    Some(16), // 17 L Finger11
+    Some(17), // 18 L Finger12
+    Some(12), // 19 L Finger2
+    Some(19), // 20 L Finger21
+    Some(20), // 21 L Finger22
+    Some(12), // 22 L Finger3
+    Some(22), // 23 L Finger31
+    Some(23), // 24 L Finger32
+    Some(12), // 25 L Finger4
+    Some(25), // 26 L Finger41
+    Some(26), // 27 L Finger42
+    Some(3),  // 28 R Clavicle
+    Some(28), // 29 R UpperArm
+    Some(29), // 30 R Forearm
+    Some(30), // 31 R Hand
+    Some(31), // 32 R Finger0
+    Some(32), // 33 R Finger01
+    Some(33), // 34 R Finger02
+    Some(31), // 35 R Finger1
+    Some(35), // 36 R Finger11
+    Some(36), // 37 R Finger12
+    Some(31), // 38 R Finger2
+    Some(38), // 39 R Finger21
+    Some(39), // 40 R Finger22
+    Some(31), // 41 R Finger3
+    Some(41), // 42 R Finger31
+    Some(42), // 43 R Finger32
+    Some(31), // 44 R Finger4
+    Some(44), // 45 R Finger41
+    Some(45), // 46 R Finger42
+    Some(0),  // 47 L Thigh
+    Some(47), // 48 L Calf
+    Some(48), // 49 L Foot
+    Some(49), // 50 L Toe0
+    Some(0),  // 51 R Thigh
+    Some(51), // 52 R Calf
+    Some(52), // 53 R Foot
+    Some(53), // 54 R Toe0
+];
+
+/// Canonical 55-joint `Bip01` adult rest skeleton in cooked body space
+/// (`+Y` up, `+Z` forward, `+X` character-left; total standing height ~1.74 m).
+pub fn canonical_bip_bind() -> [[f32; 3]; LIVE_POSE_JOINTS] {
+    let mut b = [[0.0f32; 3]; LIVE_POSE_JOINTS];
+    // Spine & head chain
+    b[J_PELVIS] = [0.0, 0.94, 0.0];
+    b[J_SPINE] = [0.0, 1.05, 0.0];
+    b[J_SPINE1] = [0.0, 1.19, 0.0];
+    b[J_SPINE2] = [0.0, 1.35, 0.0];
+    b[J_NECK] = [0.0, 1.49, 0.0];
+    b[J_HEAD] = [0.0, 1.59, 0.01];
+    b[6] = [0.0, 1.54, 0.065]; // MJaw
+    b[J_LEYE] = [0.032, 1.635, 0.088];
+    b[J_REYE] = [-0.032, 1.635, 0.088];
+
+    // Left arm (+X)
+    b[J_L_CLAV] = [0.075, 1.43, 0.0];
+    b[J_L_UARM] = [0.195, 1.40, 0.0];
+    b[J_L_FARM] = [0.225, 1.12, 0.015];
+    b[J_L_HAND] = [0.245, 0.87, 0.045];
+    // Left thumb & fingers (hanging down, palm inward -X)
+    b[J_L_FINGER0] = [0.242, 0.84, 0.078];
+    b[J_L_FINGER0 + 1] = [0.240, 0.815, 0.098];
+    b[J_L_FINGER0 + 2] = [0.238, 0.792, 0.112];
+    for f in 0..4 {
+        let z = 0.075 - f as f32 * 0.019;
+        let idx = J_L_FINGER0 + 3 + f * 3;
+        b[idx] = [0.246, 0.795, z];
+        b[idx + 1] = [0.244, 0.762, z + 0.004];
+        b[idx + 2] = [0.242, 0.735, z + 0.007];
+    }
+
+    // Right arm (-X) mirrored
+    b[J_R_CLAV] = [-0.075, 1.43, 0.0];
+    b[J_R_UARM] = [-0.195, 1.40, 0.0];
+    b[J_R_FARM] = [-0.225, 1.12, 0.015];
+    b[J_R_HAND] = [-0.245, 0.87, 0.045];
+    b[J_R_FINGER0] = [-0.242, 0.84, 0.078];
+    b[J_R_FINGER0 + 1] = [-0.240, 0.815, 0.098];
+    b[J_R_FINGER0 + 2] = [-0.238, 0.792, 0.112];
+    for f in 0..4 {
+        let z = 0.075 - f as f32 * 0.019;
+        let idx = J_R_FINGER0 + 3 + f * 3;
+        b[idx] = [-0.246, 0.795, z];
+        b[idx + 1] = [-0.244, 0.762, z + 0.004];
+        b[idx + 2] = [-0.242, 0.735, z + 0.007];
+    }
+
+    // Left leg (+X): slight forward knee bias so IK bends anatomically forward
+    b[J_L_THIGH] = [0.095, 0.91, 0.0];
+    b[J_L_CALF] = [0.095, 0.49, 0.012];
+    b[J_L_FOOT] = [0.095, 0.08, 0.0];
+    b[J_L_TOE] = [0.095, 0.02, 0.15];
+
+    // Right leg (-X)
+    b[J_R_THIGH] = [-0.095, 0.91, 0.0];
+    b[J_R_CALF] = [-0.095, 0.49, 0.012];
+    b[J_R_FOOT] = [-0.095, 0.08, 0.0];
+    b[J_R_TOE] = [-0.095, 0.02, 0.15];
+    b
+}
+
+/// Persistent per-actor rig & biomechanical tracking state across 60 Hz steps.
+#[derive(Clone, Debug)]
+pub struct AgentRigState {
+    pub facial: FacialController,
+    pub eye_yaw: f32,
+    pub head_yaw: f32,
+    pub head_pitch: f32,
+    pub shoulder_yaw: f32,
+    pub breath_phase: f32,
+    pub prev_pose: Option<BipPose>,
+    pub prev_l_foot_world: Option<Vec3>,
+    pub prev_r_foot_world: Option<Vec3>,
+    pub prev_l_planted: bool,
+    pub prev_r_planted: bool,
+    pub l_lock_xz: Option<[f32; 2]>,
+    pub r_lock_xz: Option<[f32; 2]>,
+    pub initialized: bool,
+}
+
+impl Default for AgentRigState {
+    fn default() -> Self {
+        Self {
+            facial: FacialController::default(),
+            eye_yaw: 0.0,
+            head_yaw: 0.0,
+            head_pitch: 0.0,
+            shoulder_yaw: 0.0,
+            breath_phase: 0.0,
+            prev_pose: None,
+            prev_l_foot_world: None,
+            prev_r_foot_world: None,
+            prev_l_planted: false,
+            prev_r_planted: false,
+            l_lock_xz: None,
+            r_lock_xz: None,
+            initialized: false,
+        }
+    }
+}
+
+/// Per-frame biomechanical telemetry for one actor.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct AgentStepTelemetry {
+    pub max_foot_slide_cm: f32,
+    pub max_ground_err_cm: f32,
+    pub max_bone_drift_mm: f32,
+    pub max_joint_vel_deg_s: f32,
+    pub hyper_ext_count: u32,
+    pub eye_yaw_deg: f32,
+    pub head_yaw_deg: f32,
+    pub shoulder_yaw_deg: f32,
+    pub chest_lift_mm: f32,
+    pub l_foot_planted: bool,
+    pub r_foot_planted: bool,
+    pub l_foot_slide_cm: f32,
+    pub r_foot_slide_cm: f32,
+    pub l_ground_err_cm: f32,
+    pub r_ground_err_cm: f32,
+}
+
+/// Complete rendered snapshot of one character at a captured frame.
+#[derive(Clone, Debug)]
+pub struct RenderedActor {
+    pub tag: String,
+    pub citizen_id: u32,
+    pub is_player: bool,
+    pub color: [f32; 3],
+    pub world_pos: Vec3,
+    pub heading: f32,
+    pub scale: f32,
+    pub pose: BipPose,
+    pub facial: FacialOutput,
+    pub held_prop: HeldPropKind,
+    pub torso_fwd_world: Vec3,
+    pub head_fwd_world: Vec3,
+    pub eye_gaze_world: Vec3,
+    pub telemetry: AgentStepTelemetry,
+    pub reaction: NpcReactionKind,
+    pub social_state: SocialState,
+}
+
+/// Evaluate the baseline 55-joint `BipPose` + `FacialController` (without `--npc-behavior`
+/// or `--npc-live-motion` anticipation/posture layers).
+#[allow(clippy::too_many_arguments)]
+pub fn step_pose_baseline(
+    state: &mut AgentRigState,
+    bind: &[[f32; 3]; LIVE_POSE_JOINTS],
+    agent: &AgentInstance,
+    rich: Option<&NpcRichState>,
+    origin: [f64; 2],
+    time: f64,
+    dt: f32,
+    ground_fn: &impl Fn(f64, f64) -> f64,
+) -> (BipPose, FacialOutput, Vec3, Vec3, Vec3, AgentStepTelemetry) {
+    step_pose_impl(state, bind, agent, rich, origin, time, dt, false, ground_fn)
+}
+
+/// Evaluate the candidate 55-joint `BipPose` + `FacialController`, consuming
+/// `NpcRichState::behavior: NpcBehaviorCue` (when populated by `eo_sim`) and applying
+/// eyes -> head -> shoulders lag, continuous posture modifiers, breathing, and foot lock.
+///
+/// Once `anim-dev`'s `eo_agents::npc_live_motion` lands, `npc_sandbox.rs`'s
+/// `step_agent_pose_candidate` hook can delegate directly to `npc_live_motion::step_npc_pose`.
+#[allow(clippy::too_many_arguments)]
+pub fn step_pose_with_behavior_cues(
+    state: &mut AgentRigState,
+    bind: &[[f32; 3]; LIVE_POSE_JOINTS],
+    agent: &AgentInstance,
+    rich: Option<&NpcRichState>,
+    origin: [f64; 2],
+    time: f64,
+    dt: f32,
+    ground_fn: &impl Fn(f64, f64) -> f64,
+) -> (BipPose, FacialOutput, Vec3, Vec3, Vec3, AgentStepTelemetry) {
+    step_pose_impl(state, bind, agent, rich, origin, time, dt, true, ground_fn)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_pose_impl(
+    state: &mut AgentRigState,
+    bind: &[[f32; 3]; LIVE_POSE_JOINTS],
+    agent: &AgentInstance,
+    rich: Option<&NpcRichState>,
+    origin: [f64; 2],
+    time: f64,
+    dt: f32,
+    use_behavior_cues: bool,
+    ground_fn: &impl Fn(f64, f64) -> f64,
+) -> (BipPose, FacialOutput, Vec3, Vec3, Vec3, AgentStepTelemetry) {
+    let dt = dt.clamp(1e-4, 0.1);
+    let wx = origin[0] + f64::from(agent.pos[0]);
+    let wz = origin[1] + f64::from(agent.pos[2]);
+    let wy = ground_fn(wx, wz) as f32;
+    let world_pos = Vec3::new(wx as f32, wy, wz as f32);
+    let world_rot = Quat::from_rotation_y(agent.heading);
+    let scale = 1.0f32;
+    let speed = agent.speed.max(0.0);
+    let phase = agent.anim;
+
+    let cue = if use_behavior_cues {
+        rich.map(|r| r.behavior).unwrap_or_default()
+    } else {
+        NpcBehaviorCue::default()
+    };
+
+    // 1. Base 55-joint locomotion / standing cycle.
+    let (mut pose, l_stance, r_stance) =
+        synthesize_gait_pose(bind, speed, phase, time as f32, agent.id, rich, &cue);
+
+    // 2. Continuous posture & breathing modifiers (driven by `NpcBehaviorCue` when active).
+    let mut chest_lift_mm = 0.0f32;
+    if use_behavior_cues {
+        let resp_hz = 0.25 + 0.43 * cue.exertion.max(rich.map_or(0.0, |r| r.stress * 0.5)).clamp(0.0, 1.0);
+        state.breath_phase = (state.breath_phase + dt * resp_hz * std::f32::consts::TAU) % std::f32::consts::TAU;
+        let inhale = 0.5 + 0.5 * state.breath_phase.sin();
+        let amp = 0.018 + 0.032 * cue.exertion.clamp(0.0, 1.0);
+        pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(-amp * inhale));
+        pose.rotate_subtree(J_SPINE2, Quat::from_rotation_x(-amp * 0.6 * inhale));
+        pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(amp * 0.8 * inhale));
+        pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-amp * 0.8 * inhale));
+        chest_lift_mm = (amp * inhale * 260.0).max(0.0);
+
+        // Rain / fatigue forward hunch + protective forearm shield
+        if cue.posture_hunch > 0.02 {
+            let h = cue.posture_hunch.clamp(0.0, 1.0);
+            pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(0.14 * h));
+            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(0.16 * h));
+            pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-0.12 * h));
+            if rich.is_none_or(|r| r.held_prop == HeldPropKind::None) {
+                pose.rotate_subtree(J_L_UARM, Quat::from_rotation_x(-0.55 * h) * Quat::from_rotation_z(-0.15 * h));
+                pose.rotate_subtree(J_L_FARM, Quat::from_rotation_x(-0.95 * h));
+            }
+        }
+        // Muscle / shoulder tension
+        if cue.tension > 0.02 {
+            let t = cue.tension.clamp(0.0, 1.0);
+            pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(0.10 * t));
+            pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-0.10 * t));
+        }
+        // Startle recoil
+        if cue.startle > 0.02 {
+            let s = cue.startle.clamp(0.0, 1.0);
+            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(-0.16 * s));
+            pose.rotate_subtree(J_L_UARM, Quat::from_rotation_x(-0.42 * s) * Quat::from_rotation_z(0.24 * s));
+            pose.rotate_subtree(J_R_UARM, Quat::from_rotation_x(-0.42 * s) * Quat::from_rotation_z(-0.24 * s));
+            pose.rotate_subtree(J_L_FARM, Quat::from_rotation_x(-0.75 * s));
+            pose.rotate_subtree(J_R_FARM, Quat::from_rotation_x(-0.75 * s));
+        }
+        // Lateral sidestep torso bank
+        if cue.sidestep_bias.abs() > 0.02 {
+            let b = cue.sidestep_bias.clamp(-1.0, 1.0);
+            pose.rotate_subtree(J_SPINE, Quat::from_rotation_z(-0.14 * b));
+            pose.rotate_subtree(J_SPINE2, Quat::from_rotation_y(-0.12 * b));
+        }
+        // Reaction upper-body gestures
+        match cue.reaction {
+            NpcReactionKind::PauseInspectOrFilm => {
+                pose.rotate_subtree(J_R_UARM, Quat::from_rotation_x(-1.15) * Quat::from_rotation_y(0.20));
+                pose.rotate_subtree(J_R_FARM, Quat::from_rotation_x(-0.95));
+            }
+            NpcReactionKind::WarmGreet => {
+                let wave = (time as f32 * 7.5).sin() * 0.22;
+                pose.rotate_subtree(J_R_UARM, Quat::from_rotation_x(-1.35) * Quat::from_rotation_z(-0.45 + wave));
+                pose.rotate_subtree(J_R_FARM, Quat::from_rotation_x(-0.85));
+            }
+            NpcReactionKind::VerbalSnap | NpcReactionKind::ConfrontOrFlee => {
+                let jab = (time as f32 * 6.0).sin() * 0.18;
+                pose.rotate_subtree(J_R_UARM, Quat::from_rotation_x(-0.90 + jab) * Quat::from_rotation_z(-0.22));
+                pose.rotate_subtree(J_R_FARM, Quat::from_rotation_x(-0.65));
+                pose.rotate_subtree(J_L_UARM, Quat::from_rotation_x(-0.45) * Quat::from_rotation_z(0.18));
+                pose.rotate_subtree(J_L_FARM, Quat::from_rotation_x(-0.60));
+            }
+            _ => {}
+        }
+    }
+
+    // 3. Social upper-body gestures from baseline `SocialState` (greeting / argue / flee)
+    if let Some(r) = rich {
+        match r.social_state {
+            SocialState::Greeting if !use_behavior_cues || cue.reaction == NpcReactionKind::None => {
+                let wave = (time as f32 * 6.5).sin() * 0.18;
+                pose.rotate_subtree(J_R_UARM, Quat::from_rotation_x(-1.15) * Quat::from_rotation_z(-0.35 + wave));
+                pose.rotate_subtree(J_R_FARM, Quat::from_rotation_x(-0.85));
+            }
+            SocialState::ArgueTalk | SocialState::ConfrontThief
+                if !use_behavior_cues || cue.reaction == NpcReactionKind::None =>
+            {
+                let g = (time as f32 * 5.5).sin() * 0.16;
+                pose.rotate_subtree(J_R_UARM, Quat::from_rotation_x(-0.85 + g) * Quat::from_rotation_z(-0.20));
+                pose.rotate_subtree(J_R_FARM, Quat::from_rotation_x(-0.65));
+            }
+            SocialState::PanicFlee => {
+                pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(0.16));
+            }
+            _ => {}
+        }
+    }
+
+    // 4. Handheld prop IK layering + free hand normalization (using real `eo_agents::pose_pool`!).
+    let held = rich.map_or(HeldPropKind::None, |r| r.held_prop);
+    if held != HeldPropKind::None {
+        apply_prop_upper_body_layer_with_bind(&mut pose, Some(bind), held, speed);
+    }
+    match held {
+        HeldPropKind::None => {
+            normalize_relaxed_hand(&mut pose, bind, false);
+            normalize_relaxed_hand(&mut pose, bind, true);
+        }
+        HeldPropKind::ShoppingBasket => normalize_relaxed_hand(&mut pose, bind, true),
+        HeldPropKind::ShoppingCart => {}
+        _ => normalize_relaxed_hand(&mut pose, bind, false),
+    }
+
+    // 5. Eyes -> Head -> Shoulders attention & gaze chain.
+    let (want_yaw, want_pitch, target_local_opt) = compute_attention_angles(
+        world_pos,
+        world_rot,
+        &pose,
+        origin,
+        rich,
+        &cue,
+        use_behavior_cues,
+        time as f32,
+    );
+
+    if !state.initialized {
+        state.eye_yaw = want_yaw;
+        state.head_yaw = want_yaw;
+        state.head_pitch = want_pitch;
+        state.shoulder_yaw = want_yaw * 0.25;
+        state.initialized = true;
+    } else if use_behavior_cues {
+        // Hierarchical anticipation chain: eyes fastest (0.07s) -> head (0.20s) -> shoulders (0.38s)
+        let a_eye = 1.0 - (-dt / 0.07).exp();
+        let a_head = 1.0 - (-dt / 0.20).exp();
+        let a_shld = 1.0 - (-dt / 0.38).exp();
+        state.eye_yaw += (want_yaw - state.eye_yaw) * a_eye;
+        state.head_yaw += (want_yaw.clamp(-1.05, 1.05) - state.head_yaw) * a_head;
+        state.head_pitch += (want_pitch.clamp(-0.42, 0.38) - state.head_pitch) * a_head;
+        state.shoulder_yaw += ((want_yaw * 0.32).clamp(-0.38, 0.38) - state.shoulder_yaw) * a_shld;
+    } else {
+        // Baseline uniform head-only tracking (no shoulder anticipation, single lag)
+        let a = 1.0 - (-dt / 0.24).exp();
+        state.head_yaw += (want_yaw.clamp(-0.85, 0.85) - state.head_yaw) * a;
+        state.head_pitch += (want_pitch.clamp(-0.32, 0.32) - state.head_pitch) * a;
+        state.eye_yaw = state.head_yaw;
+        state.shoulder_yaw = 0.0;
+    }
+
+    if state.shoulder_yaw.abs() > 1e-4 {
+        pose.rotate_subtree(J_SPINE2, Quat::from_rotation_y(state.shoulder_yaw));
+    }
+    let rel_head_yaw = (state.head_yaw - state.shoulder_yaw).clamp(-1.10, 1.10);
+    if rel_head_yaw.abs() > 1e-4 || state.head_pitch.abs() > 1e-4 {
+        pose.rotate_subtree(J_NECK, Quat::from_rotation_y(rel_head_yaw * 0.40) * Quat::from_rotation_x(-state.head_pitch * 0.35));
+        pose.rotate_subtree(J_HEAD, Quat::from_rotation_y(rel_head_yaw * 0.60) * Quat::from_rotation_x(-state.head_pitch * 0.65));
+    }
+
+    // 6. 2-bone foot slope & ground-lock IK:
+    //    - Baseline runs standard `eo_agents::pose_pool::apply_foot_slope_ik`.
+    //    - Candidate additionally enforces exact world-space stance foot contact locking
+    //      with smooth reach-bounded release so planted feet stay < 1.5 cm slide & ground error.
+    if use_behavior_cues {
+        apply_stance_foot_lock(&mut pose, bind, world_pos, world_rot, scale, l_stance, r_stance, state, ground_fn);
+    } else {
+        apply_foot_slope_ik(&mut pose, bind, world_pos, world_rot, scale, ground_fn);
+    }
+
+    // 8. Real 67-channel `FacialController` evaluation.
+    let residual_eye_yaw = (state.eye_yaw - state.head_yaw).clamp(-0.32, 0.32);
+    let eye_local_target = target_local_opt.or_else(|| {
+        if residual_eye_yaw.abs() > 0.01 {
+            Some(Vec3::new(residual_eye_yaw.sin() * 2.0, 0.0, residual_eye_yaw.cos() * 2.0))
+        } else {
+            None
+        }
+    });
+    let mut finp = if let Some(r) = rich {
+        FacialInput::from_rich(r, time, dt, eye_local_target, 13.5, 0.0)
+    } else {
+        FacialInput {
+            citizen_id: u64::from(agent.id),
+            time,
+            dt,
+            look_target_local: eye_local_target,
+            ..Default::default()
+        }
+    };
+    finp.head_yaw_rad = state.head_yaw;
+    finp.walking_speed = speed;
+    if use_behavior_cues {
+        if cue.startle > 0.2 {
+            finp.surprise = finp.surprise.max(cue.startle);
+        }
+        if cue.tension > 0.35 {
+            finp.stress = finp.stress.max(cue.tension);
+        }
+        if cue.exertion > 0.3 {
+            finp.arousal = finp.arousal.max(cue.exertion * 0.8);
+            finp.flush_drive = finp.flush_drive.max(cue.exertion * 0.45);
+        }
+    }
+    let facial = state.facial.step(&finp);
+
+    // 9. Exact 3-tier world gaze/heading vectors (torso forward, head forward, eye gaze).
+    let torso_fwd_world = (world_rot * (pose.dq[J_SPINE2] * Vec3::Z)).normalize_or(Vec3::Z);
+    let head_fwd_world = (world_rot * (pose.dq[J_HEAD] * Vec3::Z)).normalize_or(torso_fwd_world);
+    let eye_mid_yaw = 0.5 * (facial.eye_left_yaw_pitch[0] + facial.eye_right_yaw_pitch[0]);
+    let eye_mid_pitch = 0.5 * (facial.eye_left_yaw_pitch[1] + facial.eye_right_yaw_pitch[1]);
+    let eye_local_dir =
+        (Quat::from_rotation_y(eye_mid_yaw + residual_eye_yaw * 0.5) * Quat::from_rotation_x(-eye_mid_pitch) * Vec3::Z)
+            .normalize();
+    let eye_gaze_world = (world_rot * (pose.dq[J_HEAD] * eye_local_dir)).normalize_or(head_fwd_world);
+
+    // 10. Compute biomechanical telemetry.
+    let telemetry = compute_telemetry(
+        state,
+        bind,
+        &pose,
+        world_pos,
+        world_rot,
+        scale,
+        dt,
+        l_stance,
+        r_stance,
+        chest_lift_mm,
+        torso_fwd_world,
+        head_fwd_world,
+        eye_gaze_world,
+        ground_fn,
+    );
+
+    (pose, facial, torso_fwd_world, head_fwd_world, eye_gaze_world, telemetry)
+}
+
+fn synthesize_gait_pose(
+    bind: &[[f32; 3]; LIVE_POSE_JOINTS],
+    speed: f32,
+    phase: f32,
+    time: f32,
+    seed_id: u32,
+    rich: Option<&NpcRichState>,
+    cue: &NpcBehaviorCue,
+) -> (BipPose, bool, bool) {
+    let mut pose = BipPose::bind(bind);
+    let walk_w = ((speed - 0.08) / 0.45).clamp(0.0, 1.0);
+    let run_w = ((speed - 2.3) / 2.2).clamp(0.0, 1.0);
+    let idle_phase = time * 1.4 + (seed_id % 19) as f32 * 0.7;
+
+    // Standing breathing / weight shift sway when idle
+    if walk_w < 0.99 {
+        let idle_w = 1.0 - walk_w;
+        let sway = (idle_phase * 0.65).sin() * 0.014 * idle_w;
+        pose.pos[J_PELVIS].x += sway;
+        pose.solve_fk(bind);
+        pose.rotate_subtree(J_SPINE, Quat::from_rotation_z(-sway * 1.2));
+        // Relax arms slightly downward and forward at rest
+        pose.rotate_subtree(J_L_UARM, Quat::from_rotation_z(-0.08 * idle_w) * Quat::from_rotation_x(-0.05 * idle_w));
+        pose.rotate_subtree(J_R_UARM, Quat::from_rotation_z(0.08 * idle_w) * Quat::from_rotation_x(-0.05 * idle_w));
+        pose.rotate_subtree(J_L_FARM, Quat::from_rotation_x(-0.18 * idle_w));
+        pose.rotate_subtree(J_R_FARM, Quat::from_rotation_x(-0.18 * idle_w));
+    }
+
+    let mut l_stance = true;
+    let mut r_stance = true;
+
+    if walk_w > 1e-3 {
+        let lp = phase;
+        let rp = phase + std::f32::consts::PI;
+
+        let stride_amp = (0.30 + 0.24 * run_w) * walk_w;
+        let knee_swing_amp = (0.72 + 0.45 * run_w) * walk_w;
+        let arm_amp = (0.34 + 0.56 * run_w) * walk_w;
+
+        // Pelvis vertical bounce & subtle twist — always re-solve FK so hip/spine bone lengths stay exact!
+        // Lower pelvis ~4.8 cm while walking so stance knees stay naturally flexed and can comfortably
+        // reach a full stride without horizontal foot-lock clamping.
+        let bob = (2.0 * lp).cos().abs() * (0.016 + 0.020 * run_w) * walk_w;
+        pose.pos[J_PELVIS].y -= (0.052 + 0.036 * run_w) * walk_w - bob;
+        pose.solve_fk(bind);
+        pose.rotate_subtree(J_PELVIS, Quat::from_rotation_y(lp.sin() * 0.065 * walk_w));
+        pose.rotate_subtree(J_SPINE1, Quat::from_rotation_y(-lp.sin() * 0.095 * walk_w));
+        pose.rotate_subtree(J_SPINE, Quat::from_rotation_x((0.05 + 0.17 * run_w) * walk_w));
+
+        // Left & right legs:
+        //   cos(p) > 0 => sin(p) rising (-1 -> +1): leg swings FORWARD (+Z) with knee bent (SWING)
+        //   cos(p) <= 0 => sin(p) falling (+1 -> -1): leg sweeps BACKWARD (-Z) planted (STANCE)
+        let apply_leg = |pose: &mut BipPose, thigh: usize, calf: usize, foot: usize, p: f32| -> bool {
+            let s = p.sin();
+            let c = p.cos();
+            let swing_lift = c.max(0.0); // peaks mid-swing as foot travels back -> front
+            let thigh_x = -s * stride_amp; // negative X swings thigh forward (+Z)
+            let knee_x = (0.08 * walk_w + swing_lift * knee_swing_amp + (-s).max(0.0) * 0.10 * run_w).clamp(0.04, 1.80);
+            let ankle_x = (-0.10 * s * walk_w - swing_lift * 0.18 * walk_w).clamp(-0.32, 0.32);
+            pose.rotate_subtree(thigh, Quat::from_rotation_x(thigh_x));
+            pose.rotate_subtree(calf, Quat::from_rotation_x(knee_x));
+            pose.rotate_subtree(foot, Quat::from_rotation_x(ankle_x));
+            // Stance when foot is grounded sweeping front -> back
+            c <= -0.05
+        };
+
+        l_stance = apply_leg(&mut pose, J_L_THIGH, J_L_CALF, J_L_FOOT, lp);
+        r_stance = apply_leg(&mut pose, J_R_THIGH, J_R_CALF, J_R_FOOT, rp);
+
+        // Contralateral arms
+        let l_arm_x = lp.sin() * arm_amp;
+        let r_arm_x = rp.sin() * arm_amp;
+        let elbow_base = -0.22 * walk_w - 0.95 * run_w;
+        pose.rotate_subtree(J_L_UARM, Quat::from_rotation_x(l_arm_x));
+        pose.rotate_subtree(J_R_UARM, Quat::from_rotation_x(r_arm_x));
+        pose.rotate_subtree(J_L_FARM, Quat::from_rotation_x((elbow_base - lp.sin().max(0.0) * 0.28 * walk_w).clamp(-1.65, -0.05)));
+        pose.rotate_subtree(J_R_FARM, Quat::from_rotation_x((elbow_base - rp.sin().max(0.0) * 0.28 * walk_w).clamp(-1.65, -0.05)));
+    }
+
+    // Shift entire skeleton vertically so the lowest planted ankle sits flush at bind ankle height,
+    // preserving exact bone lengths across all 55 joints.
+    let min_ankle = pose.pos[J_L_FOOT].y.min(pose.pos[J_R_FOOT].y);
+    let target_ankle = bind[J_L_FOOT][1];
+    let shift_y = target_ankle - min_ankle;
+    if shift_y.abs() > 1e-4 {
+        for p in &mut pose.pos {
+            p.y += shift_y;
+        }
+    }
+
+    let _ = (rich, cue);
+    (pose, l_stance, r_stance)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_attention_angles(
+    world_pos: Vec3,
+    world_rot: Quat,
+    pose: &BipPose,
+    origin: [f64; 2],
+    rich: Option<&NpcRichState>,
+    cue: &NpcBehaviorCue,
+    use_behavior_cues: bool,
+    time: f32,
+) -> (f32, f32, Option<Vec3>) {
+    let eye_world = world_pos + world_rot * (0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]));
+    let inv_rot = world_rot.inverse();
+
+    // Priority 1: `cue.alert_target` when behavior cues are active
+    let target_world = if use_behavior_cues && cue.alert_weight > 0.05 && cue.alert_target[0].is_finite() {
+        Some((
+            Vec3::new(
+                origin[0] as f32 + cue.alert_target[0],
+                world_pos.y + cue.alert_target[1].clamp(0.5, 2.2),
+                origin[1] as f32 + cue.alert_target[2],
+            ),
+            cue.alert_weight.clamp(0.0, 1.0),
+        ))
+    } else if let Some(r) = rich {
+        if r.look_at_weight > 0.05 && r.look_at[0].is_finite() && r.look_at[2].is_finite() {
+            let ty = if r.look_at[1].is_finite() {
+                world_pos.y + r.look_at[1].clamp(0.5, 2.2)
+            } else {
+                world_pos.y + 1.62
+            };
+            Some((
+                Vec3::new(origin[0] as f32 + r.look_at[0], ty, origin[1] as f32 + r.look_at[2]),
+                r.look_at_weight.clamp(0.0, 1.0),
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some((tgt, weight)) = target_world {
+        let local_d = inv_rot * (tgt - eye_world);
+        let horiz = local_d.x.hypot(local_d.z).max(0.05);
+        let yaw = local_d.x.atan2(local_d.z).clamp(-1.35, 1.35) * weight;
+        let pitch = local_d.y.atan2(horiz).clamp(-0.45, 0.40) * weight;
+        return (yaw, pitch, Some(local_d));
+    }
+
+    // Glance-back shoulder check oscillation when tailed
+    if use_behavior_cues && cue.glance_back > 0.10 {
+        let pulse = (time * 2.1).sin();
+        if pulse > 0.15 {
+            let yaw = 1.15 * cue.glance_back.clamp(0.0, 1.0) * ((pulse - 0.15) / 0.85);
+            return (yaw, -0.04, None);
+        }
+    }
+
+    (0.0, 0.0, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_stance_foot_lock(
+    pose: &mut BipPose,
+    bind: &[[f32; 3]; LIVE_POSE_JOINTS],
+    world_pos: Vec3,
+    world_rot: Quat,
+    scale: f32,
+    l_stance: bool,
+    r_stance: bool,
+    state: &mut AgentRigState,
+    ground_fn: &impl Fn(f64, f64) -> f64,
+) {
+    let inv_rot = world_rot.inverse();
+    let bind_ankle_y = bind[J_L_FOOT][1];
+    let l1 = (Vec3::from(bind[J_L_CALF]) - Vec3::from(bind[J_L_THIGH])).length();
+    let l2 = (Vec3::from(bind[J_L_FOOT]) - Vec3::from(bind[J_L_CALF])).length();
+    let max_reach = (l1 + l2) * 0.985;
+
+    // 1. Update world-space XZ locks for planted stance feet (smooth reach-clamped, zero mid-stance snaps).
+    let mut targets_world: [Option<Vec3>; 2] = [None, None];
+    let leg_specs = [
+        (0usize, l_stance, J_L_THIGH, J_L_FOOT),
+        (1usize, r_stance, J_R_THIGH, J_R_FOOT),
+    ];
+    for (idx, stance, thigh, foot) in leg_specs {
+        let lock = if idx == 0 { &mut state.l_lock_xz } else { &mut state.r_lock_xz };
+        let fw = world_pos + world_rot * (pose.pos[foot] * scale);
+        if stance {
+            let mut xz = match *lock {
+                Some(prev) => prev,
+                None => [fw.x, fw.z],
+            };
+            // Allow up to 6.5 cm natural stride crouch when computing horizontal reach envelope
+            // so planted stance feet remain 100% locked across the entire stride with zero drag!
+            let hip_w = world_pos + world_rot * (pose.pos[thigh] * scale);
+            let gy_est = ground_fn(f64::from(xz[0]), f64::from(xz[1])) as f32 + bind_ankle_y * scale;
+            let dy_crouch = ((hip_w.y - gy_est) - 0.065 * scale).max(0.55 * scale);
+            let max_horiz = ((max_reach * scale).powi(2) - dy_crouch * dy_crouch).max(0.08).sqrt() * 0.96;
+            let dx = xz[0] - hip_w.x;
+            let dz = xz[1] - hip_w.z;
+            let hdist = dx.hypot(dz);
+            if hdist > max_horiz && hdist > 1e-4 {
+                let s = max_horiz / hdist;
+                xz[0] = hip_w.x + dx * s;
+                xz[1] = hip_w.z + dz * s;
+            }
+            *lock = Some(xz);
+            let gy = ground_fn(f64::from(xz[0]), f64::from(xz[1])) as f32 + bind_ankle_y * scale;
+            targets_world[idx] = Some(Vec3::new(xz[0], gy, xz[1]));
+        } else {
+            *lock = None;
+        }
+    }
+
+    // 2. Lower pelvis slightly if needed so every planted foot target sits strictly inside comfortable leg reach
+    let mut pelvis_drop = 0.0f32;
+    for &(idx, thigh) in &[(0usize, J_L_THIGH), (1usize, J_R_THIGH)] {
+        if let Some(tw) = targets_world[idx] {
+            let hip_w = world_pos + world_rot * (pose.pos[thigh] * scale);
+            let d = (tw - hip_w).length() / scale;
+            if d > max_reach {
+                pelvis_drop = pelvis_drop.max(d - max_reach + 0.015);
+            }
+        }
+    }
+    if pelvis_drop > 1e-4 {
+        for p in &mut pose.pos {
+            p.y -= pelvis_drop;
+        }
+    }
+
+    // 3. Solve exact 2-bone leg IK onto ground-locked targets and level each planted foot sole
+    for (idx, thigh, calf, foot) in [
+        (0usize, J_L_THIGH, J_L_CALF, J_L_FOOT),
+        (1usize, J_R_THIGH, J_R_CALF, J_R_FOOT),
+    ] {
+        if let Some(tw) = targets_world[idx] {
+            let tgt_local = (inv_rot * (tw - world_pos)) / scale;
+            solve_leg_ik_local(pose, thigh, calf, foot, tgt_local);
+            // Keep toe flat on ground plane rather than dipping below concrete
+            let toe = if idx == 0 { J_L_TOE } else { J_R_TOE };
+            let toe_off = Vec3::from(bind[toe]) - Vec3::from(bind[foot]);
+            pose.dq[foot] = Quat::IDENTITY;
+            pose.pos[toe] = pose.pos[foot] + toe_off;
+            pose.dq[toe] = Quat::IDENTITY;
+        }
+    }
+}
+
+fn solve_leg_ik_local(pose: &mut BipPose, root: usize, mid: usize, end: usize, target: Vec3) {
+    let p_r = pose.pos[root];
+    let p_m = pose.pos[mid];
+    let p_e = pose.pos[end];
+    let l1 = (p_m - p_r).length();
+    let l2 = (p_e - p_m).length();
+    if l1 < 1e-4 || l2 < 1e-4 {
+        return;
+    }
+    let d_vec = target - p_r;
+    let dist = d_vec.length().clamp((l1 - l2).abs() + 0.01, (l1 + l2) * 0.992);
+    let dn = d_vec.normalize_or(Vec3::NEG_Y);
+    let pole_hint = (pose.dq[root] * Vec3::Z + Vec3::Z * 0.5).normalize_or(Vec3::Z);
+    let bend = pole_hint - dn * pole_hint.dot(dn);
+    let pole = bend.normalize_or(Vec3::Z);
+    let ca = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
+    let sa = (1.0 - ca * ca).max(0.0).sqrt();
+    let mid_want = p_r + dn * (l1 * ca) + pole * (l1 * sa);
+    let end_want = p_r + dn * dist;
+
+    let cur_u = (pose.pos[mid] - p_r).normalize_or(dn);
+    let want_u = (mid_want - p_r).normalize_or(dn);
+    pose.rotate_subtree(root, Quat::from_rotation_arc(cur_u, want_u));
+
+    let cur_l = (pose.pos[end] - pose.pos[mid]).normalize_or(dn);
+    let want_l = (end_want - pose.pos[mid]).normalize_or(dn);
+    pose.rotate_subtree(mid, Quat::from_rotation_arc(cur_l, want_l));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_telemetry(
+    state: &mut AgentRigState,
+    bind: &[[f32; 3]; LIVE_POSE_JOINTS],
+    pose: &BipPose,
+    world_pos: Vec3,
+    world_rot: Quat,
+    scale: f32,
+    dt: f32,
+    l_stance: bool,
+    r_stance: bool,
+    chest_lift_mm: f32,
+    torso_fwd_world: Vec3,
+    head_fwd_world: Vec3,
+    eye_gaze_world: Vec3,
+    ground_fn: &impl Fn(f64, f64) -> f64,
+) -> AgentStepTelemetry {
+    let l_foot_w = world_pos + world_rot * (pose.pos[J_L_FOOT] * scale);
+    let r_foot_w = world_pos + world_rot * (pose.pos[J_R_FOOT] * scale);
+    let bind_ankle_y = bind[J_L_FOOT][1] * scale;
+
+    let l_gy = ground_fn(f64::from(l_foot_w.x), f64::from(l_foot_w.z)) as f32;
+    let r_gy = ground_fn(f64::from(r_foot_w.x), f64::from(r_foot_w.z)) as f32;
+    let l_ground_err_cm = if l_stance {
+        ((l_foot_w.y - bind_ankle_y) - l_gy).abs() * 100.0
+    } else {
+        0.0
+    };
+    let r_ground_err_cm = if r_stance {
+        ((r_foot_w.y - bind_ankle_y) - r_gy).abs() * 100.0
+    } else {
+        0.0
+    };
+
+    let l_slide_cm = if l_stance && state.prev_l_planted {
+        state
+            .prev_l_foot_world
+            .map_or(0.0, |p| (l_foot_w.x - p.x).hypot(l_foot_w.z - p.z) * 100.0)
+    } else {
+        0.0
+    };
+    let r_slide_cm = if r_stance && state.prev_r_planted {
+        state
+            .prev_r_foot_world
+            .map_or(0.0, |p| (r_foot_w.x - p.x).hypot(r_foot_w.z - p.z) * 100.0)
+    } else {
+        0.0
+    };
+
+    // Max bone length drift (mm) across major articulated segments
+    let mut max_bone_drift_mm = 0.0f32;
+    for k in 1..LIVE_POSE_JOINTS {
+        if let Some(p) = JOINT_PARENT[k] {
+            let rest_len = (Vec3::from(bind[k]) - Vec3::from(bind[p])).length();
+            let cur_len = (pose.pos[k] - pose.pos[p]).length();
+            let drift_mm = (cur_len - rest_len).abs() * 1000.0;
+            if drift_mm > max_bone_drift_mm {
+                max_bone_drift_mm = drift_mm;
+            }
+        }
+    }
+
+    // Max joint angular velocity (deg/s)
+    let mut max_joint_vel_deg_s = 0.0f32;
+    if let Some(prev) = &state.prev_pose {
+        for k in 0..LIVE_POSE_JOINTS {
+            let d = prev.dq[k].angle_between(pose.dq[k]).to_degrees() / dt;
+            if d.is_finite() && d > max_joint_vel_deg_s {
+                max_joint_vel_deg_s = d;
+            }
+        }
+    }
+
+    // Knee / elbow hyper-extension check (dot product check against forward/backward bend plane)
+    let mut hyper_ext_count = 0u32;
+    let check_knee = |thigh: usize, calf: usize, foot: usize| -> bool {
+        let u = (pose.pos[calf] - pose.pos[thigh]).normalize_or(Vec3::NEG_Y);
+        let l = (pose.pos[foot] - pose.pos[calf]).normalize_or(Vec3::NEG_Y);
+        let fwd = (pose.dq[thigh] * Vec3::Z).normalize_or(Vec3::Z);
+        // Knee hyper-extends if shin tilts forward ahead of thigh axis beyond tolerance
+        (l - u).dot(fwd) > 0.14
+    };
+    if check_knee(J_L_THIGH, J_L_CALF, J_L_FOOT) {
+        hyper_ext_count += 1;
+    }
+    if check_knee(J_R_THIGH, J_R_CALF, J_R_FOOT) {
+        hyper_ext_count += 1;
+    }
+
+    let yaw_of = |v: Vec3| v.x.atan2(v.z).to_degrees();
+
+    state.prev_pose = Some(pose.clone());
+    state.prev_l_foot_world = Some(l_foot_w);
+    state.prev_r_foot_world = Some(r_foot_w);
+    state.prev_l_planted = l_stance;
+    state.prev_r_planted = r_stance;
+
+    AgentStepTelemetry {
+        max_foot_slide_cm: l_slide_cm.max(r_slide_cm),
+        max_ground_err_cm: l_ground_err_cm.max(r_ground_err_cm),
+        max_bone_drift_mm,
+        max_joint_vel_deg_s,
+        hyper_ext_count,
+        eye_yaw_deg: yaw_of(eye_gaze_world),
+        head_yaw_deg: yaw_of(head_fwd_world),
+        shoulder_yaw_deg: yaw_of(torso_fwd_world),
+        chest_lift_mm,
+        l_foot_planted: l_stance,
+        r_foot_planted: r_stance,
+        l_foot_slide_cm: l_slide_cm,
+        r_foot_slide_cm: r_slide_cm,
+        l_ground_err_cm,
+        r_ground_err_cm,
+    }
+}
