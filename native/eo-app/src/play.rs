@@ -783,12 +783,12 @@ pub(crate) fn daily_life_options(raw: &[String], a: &mut Args) {
     a.vehicle_entry = flag_default(raw, "--vehicle-entry", "--no-vehicle-entry", true);
 }
 
-fn flag_default(raw: &[String], on: &str, off: &str, default: bool) -> bool {
+pub(crate) fn flag_default(raw: &[String], on: &str, off: &str, default: bool) -> bool {
     raw.iter().rev().find(|a| *a == on || *a == off).map_or(default, |a| a == on)
 }
 
 /// Like `flag_default`, where either an individual sub-flag or its canonical group switch may override `default`.
-fn group_flag_default(raw: &[String], on: &str, off: &str, g_on: &str, g_off: &str, default: bool) -> bool {
+pub(crate) fn group_flag_default(raw: &[String], on: &str, off: &str, g_on: &str, g_off: &str, default: bool) -> bool {
     raw.iter()
         .rev()
         .find(|a| *a == on || *a == off || *a == g_on || *a == g_off)
@@ -2318,6 +2318,7 @@ fn play_look_defaults_with(
     g.car_rt_maps = Some(car_rt && query("--car-rt-maps", "--no-car-rt-maps", None));
     // cars fold up in a crash (the owner's word, 2026-12-24), with the crash record they fold and
     // are drawn by; the rest of `--car-full` stays opt-in, and `--no-car-full` turns the record off
+    // (online: net.rs `cars_fold`)
     let car_damage = query("--car-damage", "--no-car-damage", Some(("--car-full", "--no-car-full")));
     g.car_damage = Some(car_damage);
     g.crash_crumple = Some(car_damage && query("--crash-crumple", "--no-crash-crumple", None));
