@@ -1213,7 +1213,10 @@ fn atlas_report(
             None
         };
         let expected_pad = if maps_enabled { slot.map_or(-1., |id| (id + 1) as f32) } else { -1. };
-        ensure!(light.pad == expected_pad
+        // (`storey_lamps.rs`) an interior practical without a map holds the height it stops at.
+        let storey = slot.is_none() && matches!(light.kind, crate::shop_lights::SHOP_LIGHT_KIND | crate::interior_volumes::INTERIOR_SHADOW_LIGHT_KIND) && light.pad < -500. && crate::storey_lamps::active()
+            && (-200. ..light.pos[1]).contains(&(light.pad + crate::storey_lamps::PAD_BASE));
+        ensure!(storey || light.pad == expected_pad
             || (matches!(light.kind, 0 | 3) && light.pad == expected_pad + 0.25),
             "local light {i} at {:?} has pad {} for selected tile {slot:?}", light.pos, light.pad);
         if light.pad < 1. { continue; }
