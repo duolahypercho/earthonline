@@ -4,37 +4,37 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1577,
-  "names": 2679,
+  "features": 1582,
+  "names": 2689,
   "kill_only": 319,
   "opt_in_only": 156,
-  "both_forms": 1102,
+  "both_forms": 1107,
   "play_look_on": 272,
-  "refused": 31,
+  "refused": 36,
   "other_program": 20,
   "accepted_unread": 25,
   "read_by_index": 0,
-  "documented_refused": 24
+  "documented_refused": 30
  },
  "by_stream": {
   "AU": 5,
-  "BU": 187,
+  "BU": 188,
   "CA": 71,
   "CH": 54,
   "DA": 2,
   "EN": 6,
   "GA": 449,
   "LF": 20,
-  "LI": 218,
+  "LI": 220,
   "ON": 8,
-  "PF": 65,
+  "PF": 66,
   "PH": 2,
   "PR": 1,
   "SK": 57,
   "ST": 68,
   "SU": 24,
   "TE": 53,
-  "VG": 136,
+  "VG": 137,
   "VH": 71,
   "WA": 80
  },
@@ -48,6 +48,7 @@
    "distant-road-surfaces",
    "east-span-optics",
    "east-span-shoulders",
+   "frame-order",
    "furniture",
    "golden-gate-deck-seals",
    "golden-gate-distant-lamps",
@@ -61,9 +62,13 @@
    "golden-gate-toll-canopy",
    "golden-gate-toll-cushions",
    "golden-gate-toll-lanes",
+   "hero-bounce-even",
    "highway-rock-clearance",
    "joined-road-decks",
+   "pane-leaves",
+   "pane-ray-on-line",
    "pane-transmittance",
+   "probe-class-turns",
    "room-blind-runs",
    "room-dim",
    "room-frames",
@@ -106,6 +111,7 @@
    "--check",
    "--frontage",
    "--glb",
+   "--hero-bounce-even",
    "--install",
    "--lawn-blades",
    "--measured-aerosol",
@@ -115,10 +121,15 @@
    "--no-frontage-plinth",
    "--no-frontage-stoops",
    "--no-frontage-walls",
+   "--no-hero-bounce-even",
    "--no-overlap",
+   "--no-probe-class-turns",
    "--no-victorian-clad-basement",
    "--no-victorian-post-fix",
    "--offline",
+   "--pane-leaves",
+   "--pane-ray-on-line",
+   "--probe-class-turns",
    "--rear",
    "--record",
    "--reference-key",
@@ -14288,6 +14299,46 @@
    "status": []
   },
   {
+   "feature": "frame-order",
+   "on": "--frame-order",
+   "off": "--no-frame-order",
+   "form": "both",
+   "stream": "PF",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/frame_order.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-25",
+   "added_commit": "0d4fa4cf",
+   "parser": {
+    "--frame-order": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-frame-order": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
+  },
+  {
    "feature": "frames",
    "on": "--frames",
    "off": null,
@@ -18394,6 +18445,46 @@
     "--help": {}
    },
    "status": []
+  },
+  {
+   "feature": "hero-bounce-even",
+   "on": "--hero-bounce-even",
+   "off": "--no-hero-bounce-even",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/people_hero/bounce_light.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-24",
+   "added_commit": "2ab960ef",
+   "parser": {
+    "--hero-bounce-even": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-hero-bounce-even": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "hero-bounce-light",
@@ -31408,6 +31499,82 @@
    "status": []
   },
   {
+   "feature": "pane-leaves",
+   "on": "--pane-leaves",
+   "off": "--no-pane-leaves",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/pane_mirror.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-24",
+   "added_commit": "4942cec0",
+   "parser": {
+    "--pane-leaves": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-pane-leaves": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
+  },
+  {
+   "feature": "pane-ray-on-line",
+   "on": "--pane-ray-on-line",
+   "off": "--no-pane-ray-on-line",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/pane_mirror.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-24",
+   "added_commit": "4942cec0",
+   "parser": {
+    "--pane-ray-on-line": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-pane-ray-on-line": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
+  },
+  {
    "feature": "pane-reflectance",
    "on": "--pane-reflectance",
    "off": "--no-pane-reflectance",
@@ -36550,6 +36717,44 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "probe-class-turns",
+   "on": "--probe-class-turns",
+   "off": "--no-probe-class-turns",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/class_turns.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-24",
+   "added_commit": "6a6e1662",
+   "parser": {
+    "--probe-class-turns": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-probe-class-turns": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "probe-defer",
