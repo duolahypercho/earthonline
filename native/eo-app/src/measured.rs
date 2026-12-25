@@ -106,6 +106,12 @@ const CARS: &[Row] = &[
     ("dented-car-rays", &[]),
 ];
 
+/// The camera, at every quality. The picture alone sets the exposure outdoors (the owner, 2026-12-25,
+/// after seeing a plain start: a street in the shade of its houses stayed too dark).
+const CAMERA: &[Row] = &[
+    ("one-exposure-meter", &[]),
+];
+
 /// One light for the whole scene (Lumen): the rays, the light they carry, the haze and the shafts in
 /// it, and what makes them cheaper without another picture. Together, as they were measured.
 /// (Not here: `--lumen-hit-cache` and `--light-field-link-history`, which trade some of the picture
@@ -283,7 +289,7 @@ const ENGINE: &[Row] = &[
 const TRACED: [&[Row]; 2] = [LIGHT, ENGINE];
 
 fn rows() -> impl Iterator<Item = &'static Row> {
-    [FASTER, WINDOWS, PLANTS, CARS, LIGHT, ENGINE].into_iter().flatten()
+    [FASTER, WINDOWS, PLANTS, CARS, CAMERA, LIGHT, ENGINE].into_iter().flatten()
 }
 
 /// `--quality low` and `medium` keep their own light and geometry.
@@ -377,6 +383,7 @@ mod tests {
         assert_eq!((has(&l, "--tower-glass"), has(&l, "--facade-sun")), (1, 1), "the last word wins");
         for q in ["low", "medium"] {
             let l = completed(&line(&format!("--play --quality {q}"))).unwrap();
+            assert_eq!(has(&l, "--one-exposure-meter"), 1, "{q}: the exposure is not a matter of the tier");
             assert_eq!((has(&l, "--lumen"), has(&l, "--nanite-city"), has(&l, "--one-lawn")), (0, 0, 1), "{q}");
         }
         let l = completed(&line("--play --quality low --quality high --no-lumen")).unwrap();
