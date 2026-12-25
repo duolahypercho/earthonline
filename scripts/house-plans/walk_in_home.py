@@ -141,8 +141,8 @@ SIZES = {
     'throw_blanket_dark_fringed': (1.247, 0.876, 0.752),   # shares the couch's origin
     'armchair_wood_leather_worn': (0.820, 0.987, 1.023),
     'rug_worn_bordered': (2.412, 1.714, 0.020),
-    'curtain_faded_gathered': (0.460, 0.111, 2.276),
-    'curtain_faded_drawn': (0.991, 0.105, 2.278),
+    'curtain_faded_gathered': (0.460, 0.107, 2.274),
+    'curtain_faded_drawn': (0.991, 0.103, 2.274),
     'curtain_rod_long': (4.190, 0.142, 0.043),
     'counter_short': (0.457, 0.635, 0.140),    # the top over one drawer base
     'cabinet_filler': (0.153, 0.088, 0.876),   # a counter less the sink cabinet, halved
@@ -155,7 +155,7 @@ SIZES = {
     'laundry_line': (3.060, 0.875, 1.946),
     'area_drain': (0.159, 0.159, 0.008),
     'grill': (0.533, 0.514, 0.914),
-    'bed_double_slept_in': (1.636, 1.965, 1.050),
+    'bed_double_slept_in': (1.626, 1.969, 1.050),
     'coat_on_hook': (0.549, 0.124, 0.880),
     'table_lamp_cloth_shade': (0.380, 0.382, 0.641),
     'cord_lamp_to_socket': (0.075, 0.159, 0.448),  # shares the lamp's origin
@@ -251,7 +251,7 @@ BOUNDS = {
     'fridge': (-0.438, FRIDGE_BACK, 0.0), 'mini_blind_122x107': (-0.045, 0.0, -0.537),
     'hose_wall_reel': (-0.250, 0.0, -0.279), 'throw_blanket_dark_fringed': (-0.388, 0.488, 0.093),
     'cabinet_filler': (-0.286, -0.198, 0.0), 'furnace_grille': (-0.035, 0.0, -0.835),
-    'bed_double_slept_in': (-0.980, 0.985, 0.0), 'laundry_line': (-0.448, 0.427, 0.0),
+    'bed_double_slept_in': (-0.984, 0.985, 0.0), 'laundry_line': (-0.448, 0.427, 0.0),
     'laundry_basket_full': (-0.261, 0.234, 0.0), 'coat_on_hook': (-0.124, 0.0, -0.857),
     'ladder': (-0.062, 0.454, 0.0), 'grill': (-0.278, 0.236, 0.0),
     'cord_lamp_to_socket': (0.055, 0.214, -0.432), 'outlet_plate': (-0.0074, 0.0, -0.057),
@@ -675,9 +675,8 @@ def furnish(front):
     rod_y = r(EXT + BAY_STOOL + 0.015 + folds / 2)   # the folds hang clear of the sill board
     put('curtain_rod', 'curtain_rod_long', 1, 'living', front.bay_x, rod_y, ROD_Z)
     for id_, asset, side in (('curtain_left', 'curtain_faded_gathered', -1), ('curtain_right', 'curtain_faded_drawn', 1)):
-        w, _, h = SIZES[asset]
-        x = front.bay_x + side * (rod[0] / 2 - 0.045 - w / 2)
-        put(id_, asset, 1, 'living', x, rod_y, ROD_Z + rod[2] - h)
+        x = front.bay_x + side * (rod[0] / 2 - 0.045 - SIZES[asset][0] / 2)
+        put(id_, asset, 1, 'living', x, rod_y, ROD_Z - 2.236)   # its rings lie on the rod (`rod` in its meta.json)
     # entry: the front door's swing takes most of it
     put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
     put('entry_boots', 'boots_rubber_pair', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)

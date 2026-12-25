@@ -13,6 +13,9 @@ costs one draw and a quarter of a texture layer. The plants' leaves are closed s
 - `plants2/`: `plant_leafy_tall`, a rubber plant (Ficus elastica) of 25 blades, and `plant_broadleaf_small`, a cast-iron
   plant (Aspidistra elatior) of 18, with yellowed, torn and dusty leaves in odd pots. Blade sizes follow the species; no
   source gave the pots, they are guesses.
+- `cloth3/`: the two curtains and the slept-in bed made again. The curtains are flat linen panels about twice as wide as they
+  hang, let down from their rings by Blender's cloth solver; the solved folds were pressed to 78 % and 56 % of their depth
+  to stay as deep as the old ones. The quilt was thrown over the bed by the same solver, the blanket by `clothlib.py`.
 - `soft/`: `jacket_over_chair`, `bag_cloth_slumped`, `towel_dish_on_hook`,
   `laundry_basket_full`, `towel_hand_crumpled`
 
@@ -41,7 +44,7 @@ A set named in `install.py` REMADE takes the place of the item of the same name 
 ## Running
 From `<set>/`: `sh ../../floor2/scripts/bl.sh scripts/<item>.py` in headless Blender, on the processor. Living: one script
 an item, then `render.py`, `contact.py` and `python3 -I scripts/verify.py`. Kitchen: `scripts/mk.py <item>` runs
-`it_<item>.py`, `look.py` renders. Plants2: `plant.py`, `check_item.py`. Soft: `bag.py`, `basket.py`, `jacket.py`, `towel.py`, then `check.py`.
+`it_<item>.py`, `look.py` renders. Plants2: `plant.py`, `check_item.py`. Cloth3: `curtain.py <item>`, `bed.py`, `check_item.py`. Soft: `bag.py`, `basket.py`, `jacket.py`, `towel.py`, then `check.py`.
 They read the scans, fonts and models the sets `items/` and `hard/` fetched (`hard/scripts/fetch_surfaces.py`,
 `fetch_fonts.py`); each item's provenance names every file with its author, link, licence and SHA-256.
 

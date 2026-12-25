@@ -37,7 +37,7 @@ import config
 SETS = ('items', 'hard', 'soft', 'front', 'floor', 'floor2', 'things/living', 'things/kitchen', 'things/soft',
         'things/rooms', 'things/ledge')
 # items made again: found here, one takes the place of the item of its name in SETS
-REMADE = ('front2', 'things/rack', 'things/cloth2', 'things/dining2', 'things/plants2')
+REMADE = ('front2', 'things/rack', 'things/cloth2', 'things/dining2', 'things/plants2', 'things/cloth3')
 THIN = 'things/thin/out'
 MANIFEST = 'native/assets/household-items.json'
 QUIET = os.environ.get('ITEMS_QUIET') or os.path.join(config.ROOT, '..', 'engine10', 'quiet')
