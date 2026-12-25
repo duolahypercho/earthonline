@@ -135,6 +135,66 @@ pub fn one_pole_coeff(cutoff_hz: f32, rate: f32) -> f32 {
     1.0 - (-2.0 * std::f32::consts::PI * c / rate).exp()
 }
 
+/// Convert an Earth Online world heading yaw (radians, `atan2(dx, dz)`) to a
+/// horizontal unit forward vector (`x` east, `y` up, `z` south).
+#[inline]
+pub fn speaker_forward_from_yaw(yaw: f32) -> [f32; 3] {
+    [yaw.sin(), 0.0, yaw.cos()]
+}
+
+/// Street-scale inverse-distance falloff for spatialized NPC speech:
+/// full clarity inside 1.5 m, -6 dB per doubling out to 20.8 m, smooth fade to silence at 26 m.
+pub const fn voice_falloff() -> Falloff {
+    Falloff::new(1.5, 26.0, 1.0)
+}
+
+/// Human voice head-orientation directional cone response: returns `(gain_scale, lowpass_hz)`.
+///
+/// Talking directly toward the listener keeps full level (`1.0`) and crisp consonant clarity
+/// (`16 kHz`); turning 90 degrees off-axis gently rolls off highs (`~7.2 kHz`, `-1.5 dB`);
+/// facing directly away from the listener muffles highs (`~2.2 kHz`, `-5 dB`) like real
+/// body-shadowed speech on a sidewalk.
+pub fn head_cone_response(speaker_pos: [f32; 3], speaker_forward: [f32; 3], listener_pos: [f32; 3]) -> (f32, f32) {
+    let to_listener = sub(listener_pos, speaker_pos);
+    let d = len(to_listener);
+    if d < 1e-4 {
+        return (1.0, 16_000.0);
+    }
+    let dir = [to_listener[0] / d, to_listener[1] / d, to_listener[2] / d];
+    let fwd = normalize(speaker_forward);
+    if dot(fwd, fwd) < 1e-6 {
+        return (1.0, 16_000.0);
+    }
+    let cos_theta = dot(fwd, dir).clamp(-1.0, 1.0);
+    // Map cos_theta in [-1.0, 0.45] -> u in [0.0, 1.0] (front ~126° cone is fully open).
+    let raw = ((cos_theta + 1.0) / 1.45).clamp(0.0, 1.0);
+    let u = raw * raw * (3.0 - 2.0 * raw);
+    let gain = 0.56 + 0.44 * u;
+    // Exponential perceptual frequency sweep from 2.2 kHz (rear) to 16.0 kHz (front).
+    let lp_hz = 2_200.0 * (16_000.0f32 / 2_200.0).powf(u);
+    (gain, lp_hz)
+}
+
+/// Outdoor street-canyon early-reflection parameters for human voices:
+/// returns `(delay_left_s, delay_right_s, tap_gain, tap_lowpass_hz)`.
+///
+/// Delays sit in the realistic 18–35 ms sidewalk-to-facade bounce window, slightly
+/// decorrelated between left and right ears for spatial width, and scale with urban
+/// canyon density (`0.0` open park .. `1.0` dense downtown facades).
+pub fn street_canyon_reflection(distance_m: f32, street_density: f32) -> (f32, f32, f32, f32) {
+    let density = street_density.clamp(0.0, 1.0);
+    let dist_t = (distance_m / 26.0).clamp(0.0, 1.0);
+    // Denser canyons have closer facades (~18-24 ms); wider streets/plazas sit near 26-35 ms.
+    let base_ms = 27.0 - 8.5 * density + 3.5 * dist_t;
+    let delay_l_s = base_ms.clamp(18.0, 31.0) * 1e-3;
+    let delay_r_s = (base_ms + 4.2 + 1.8 * (1.0 - density)).clamp(22.0, 35.0) * 1e-3;
+    // Early reflections sit ~-18 to -13 dB below direct sound up close and stay slightly
+    // more audible proportionally as distance grows (higher D/R ratio at range).
+    let tap_gain = (0.04 + 0.14 * density) * (0.75 + 0.45 * dist_t);
+    let tap_lp_hz = 3_400.0 - 900.0 * dist_t;
+    (delay_l_s, delay_r_s, tap_gain, tap_lp_hz)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +295,35 @@ mod tests {
         assert!(air_cutoff_hz(5000.0, 1.0) >= 1_500.0 * 0.55 - 1e-3);
         let a = one_pole_coeff(1000.0, 48_000.0);
         assert!(a > 0.0 && a < 1.0);
+    }
+
+    #[test]
+    fn head_cone_muffles_speaker_facing_away() {
+        let speaker = [0.0, 1.6, 0.0];
+        let listener = [0.0, 1.6, 4.0]; // listener is due south (+z) of speaker
+        let (g_front, lp_front) = head_cone_response(speaker, speaker_forward_from_yaw(0.0), listener);
+        let (g_side, lp_side) = head_cone_response(speaker, speaker_forward_from_yaw(std::f32::consts::FRAC_PI_2), listener);
+        let (g_back, lp_back) = head_cone_response(speaker, speaker_forward_from_yaw(std::f32::consts::PI), listener);
+        assert!(near(g_front, 1.0, 1e-5) && near(lp_front, 16_000.0, 1.0));
+        assert!(g_side < g_front && g_back < g_side, "gains {g_front} > {g_side} > {g_back}");
+        assert!(lp_side < lp_front && lp_back < lp_side, "cutoffs {lp_front} > {lp_side} > {lp_back}");
+        assert!(lp_back <= 2_300.0 && g_back >= 0.50);
+    }
+
+    #[test]
+    fn street_canyon_reflection_stays_in_realistic_tap_window() {
+        for density in [0.0f32, 0.5, 1.0] {
+            for dist in [1.5f32, 6.0, 20.0] {
+                let (dl, dr, g, lp) = street_canyon_reflection(dist, density);
+                assert!((0.018..=0.035).contains(&dl), "left delay {dl}");
+                assert!((0.018..=0.035).contains(&dr), "right delay {dr}");
+                assert!(dr > dl, "decorrelated L/R early taps");
+                assert!(g > 0.0 && g < 0.30, "subtle tap gain {g}");
+                assert!((2_000.0..=4_000.0).contains(&lp), "warm damped reflection {lp}");
+            }
+        }
+        let (_, _, g_park, _) = street_canyon_reflection(5.0, 0.0);
+        let (_, _, g_canyon, _) = street_canyon_reflection(5.0, 1.0);
+        assert!(g_canyon > g_park * 2.0, "dense downtown street canyon reflects more than open park");
     }
 }

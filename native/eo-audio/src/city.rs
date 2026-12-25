@@ -470,6 +470,8 @@ pub struct Director {
     pub stats: DirectorStats,
     /// (`--audio-cues`) the world's cues (cues.rs); None without it.
     pub cues: Option<Box<crate::cues::WorldCues>>,
+    /// (`--npc-voice`) real-time spatialized neural NPC voice & viseme runtime; None without it.
+    pub npc_voice: Option<Box<crate::npc_voice::NpcVoiceRuntime>>,
     /// How often the unseen pigeons call, of the usual (1). `--pigeons` lowers it:
     /// the flocks on the ground coo where they are (animals.rs).
     pub pigeon_calls: f32,
@@ -509,6 +511,7 @@ impl Director {
             master_sent: -1.0,
             stats: DirectorStats::default(),
             cues: None,
+            npc_voice: None,
             pigeon_calls: 1.0,
         };
         d.siren_t = d.rng.wait(90.0);
@@ -522,6 +525,13 @@ impl Director {
     /// (`--audio-cues`) Play the world's cues (cues.rs) from now on.
     pub fn enable_cues(&mut self) {
         self.cues.get_or_insert_with(Default::default);
+    }
+
+    /// (`--npc-voice`) Enable the real-time spatialized NPC voice & viseme runtime.
+    /// Off by default; when enabled it runs synthesis strictly off the audio/render thread.
+    pub fn enable_npc_voice(&mut self, mut config: crate::npc_voice::NpcVoiceConfig) {
+        config.enabled = true;
+        self.npc_voice = Some(Box::new(crate::npc_voice::NpcVoiceRuntime::new(config)));
     }
 
     /// Set the city and interface sound-effects gain, independent of the radio.
@@ -1181,6 +1191,9 @@ impl Director {
         self.siren = None;
         if let Some(c) = &mut self.cues {
             c.stopped();
+        }
+        if let Some(v) = &mut self.npc_voice {
+            v.stop_all(e, crate::npc_voice::VOICE_FADE_S);
         }
     }
 }

@@ -14,7 +14,7 @@
 
 use crate::bank::{Bank, ClipId};
 use crate::spatial::{self, Falloff, Listener};
-use crate::stream::{self, Chunk, Request, SlotEnds};
+use crate::stream::{self, Chunk, NPC_VOICE_SLOTS, Request, SlotEnds, VoiceMixerEnds, VoiceSlotMsg};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -30,6 +30,10 @@ const NO_SLOT: u16 = u16::MAX;
 const WIN: usize = 4096;
 /// Ground-reflection comb delay ring size per emitter slot (power of two).
 const COMB_LEN: usize = 64;
+/// Fixed ITD binaural delay ring per NPC voice slot (power of two, ~1.33 ms at 48 kHz).
+const VOICE_ITD_LEN: usize = 64;
+/// Fixed outdoor street-canyon early-reflection ring per NPC voice slot (~42.6 ms at 48 kHz).
+const VOICE_REFL_LEN: usize = 2048;
 /// Nominal dry tire-on-asphalt contact frequency at `rate = 1.0`, Hz.
 const TIRE_CONTACT_HZ: f32 = 920.0;
 /// `lowpass_hz` above which wet-road spray (> 2.5 kHz) blends in, Hz.
@@ -238,6 +242,70 @@ struct Em {
     t: [f32; 5],
 }
 
+struct NpcVoiceSlot {
+    utterance_id: u64,
+    citizen_id: u32,
+    pcm: Option<Arc<[f32]>>,
+    sample_rate: f32,
+    head: f64,
+    pos: [f32; 3],
+    vel: [f32; 3],
+    forward: [f32; 3],
+    gain_t: f32,
+    pitch_t: f32,
+    street_density: f32,
+    fade: f32,
+    fade_step: f32,
+    stopping: bool,
+    pcm_done: bool,
+    tail_rem: u32,
+    gl: f32,
+    gr: f32,
+    rate: f32,
+    lp_a: f32,
+    z1: f32,
+    pan_s: f32,
+    refl_z1: f32,
+    itd_buf: [f32; VOICE_ITD_LEN],
+    itd_idx: usize,
+    refl_buf: Vec<f32>,
+    refl_idx: usize,
+}
+
+impl NpcVoiceSlot {
+    fn new() -> Self {
+        Self {
+            utterance_id: 0,
+            citizen_id: 0,
+            pcm: None,
+            sample_rate: crate::NULL_RATE as f32,
+            head: 0.0,
+            pos: [0.0; 3],
+            vel: [0.0; 3],
+            forward: [0.0, 0.0, 1.0],
+            gain_t: 0.0,
+            pitch_t: 1.0,
+            street_density: 0.6,
+            fade: 0.0,
+            fade_step: 0.0,
+            stopping: false,
+            pcm_done: false,
+            tail_rem: 0,
+            gl: 0.0,
+            gr: 0.0,
+            rate: 1.0,
+            lp_a: 1.0,
+            z1: 0.0,
+            pan_s: 0.0,
+            refl_z1: 0.0,
+            itd_buf: [0.0; VOICE_ITD_LEN],
+            itd_idx: 0,
+            refl_buf: vec![0.0; VOICE_REFL_LEN],
+            refl_idx: 0,
+        }
+    }
+}
+
 pub struct Mixer {
     rate: f32,
     cmds: rtrb::Consumer<Cmd>,
@@ -265,6 +333,9 @@ pub struct Mixer {
     radio_slot: u16,
     /// Select at the next step (a new source, or a stream's first data).
     reselect: bool,
+    voice_io: Option<VoiceMixerEnds>,
+    voice_slots: Vec<NpcVoiceSlot>,
+    voice_active_mask: u8,
 }
 
 #[inline]
@@ -312,6 +383,18 @@ fn sample_mem(d: &[i16], p: f64, lo: i64, hi: i64) -> f32 {
     let i = p.floor() as i64;
     let t = (p - i as f64) as f32;
     hermite(at(d, i - 1, lo, hi), at(d, i, lo, hi), at(d, i + 1, lo, hi), at(d, i + 2, lo, hi), t)
+}
+
+#[inline]
+fn at_f32(d: &[f32], i: i64) -> f32 {
+    if i < 0 || i >= d.len() as i64 { 0.0 } else { d[i as usize] }
+}
+
+#[inline]
+fn sample_f32(d: &[f32], p: f64) -> f32 {
+    let i = p.floor() as i64;
+    let t = (p - i as f64) as f32;
+    hermite(at_f32(d, i - 1), at_f32(d, i), at_f32(d, i + 1), at_f32(d, i + 2), t)
 }
 
 impl Mixer {
@@ -377,7 +460,268 @@ impl Mixer {
             radio_id: 0,
             radio_slot: NO_SLOT,
             reselect: true,
+            voice_io: None,
+            voice_slots: Vec::new(),
+            voice_active_mask: 0,
         }
+    }
+
+    /// Attach lock-free dynamic NPC voice channels before entering the audio thread.
+    pub(crate) fn attach_voice_slots(&mut self, io: VoiceMixerEnds) {
+        self.voice_io = Some(io);
+        self.voice_slots = (0..NPC_VOICE_SLOTS).map(|_| NpcVoiceSlot::new()).collect();
+        self.voice_active_mask = 0;
+    }
+
+    fn drain_voice_msgs(&mut self) {
+        let Some(io) = self.voice_io.as_mut() else { return };
+        let rate = self.rate;
+        let mut count = 0;
+        while count < 128 {
+            let Ok(msg) = io.rx.pop() else { break };
+            count += 1;
+            match msg {
+                VoiceSlotMsg::Play {
+                    slot,
+                    utterance_id,
+                    citizen_id,
+                    pcm,
+                    sample_rate,
+                    pos,
+                    vel,
+                    forward,
+                    gain,
+                    pitch,
+                    street_density,
+                    fade_in_s,
+                } => {
+                    if slot >= self.voice_slots.len() || pcm.is_empty() {
+                        let _ = io.retire_tx.push(pcm);
+                        continue;
+                    }
+                    let v = &mut self.voice_slots[slot];
+                    if let Some(old) = v.pcm.take() {
+                        let _ = io.retire_tx.push(old);
+                    }
+                    v.utterance_id = utterance_id;
+                    v.citizen_id = citizen_id;
+                    v.pcm = Some(pcm);
+                    v.sample_rate = sample_rate.max(8_000) as f32;
+                    v.head = 0.0;
+                    v.pos = pos;
+                    v.vel = vel;
+                    v.forward = forward;
+                    v.gain_t = gain.max(0.0);
+                    v.pitch_t = pitch.clamp(0.5, 2.0);
+                    v.street_density = street_density.clamp(0.0, 1.0);
+                    v.fade = if fade_in_s > 0.0 { 0.0 } else { 1.0 };
+                    v.fade_step = if fade_in_s > 0.0 { 1.0 / (fade_in_s * rate) } else { 0.0 };
+                    v.stopping = false;
+                    v.pcm_done = false;
+                    v.tail_rem = (0.042 * rate) as u32;
+                    v.gl = 0.0;
+                    v.gr = 0.0;
+                    v.rate = (v.sample_rate / rate) * v.pitch_t;
+                    v.lp_a = 1.0;
+                    v.z1 = 0.0;
+                    v.pan_s = 0.0;
+                    v.refl_z1 = 0.0;
+                    v.itd_buf.fill(0.0);
+                    v.itd_idx = 0;
+                    v.refl_buf.fill(0.0);
+                    v.refl_idx = 0;
+                    self.voice_active_mask |= 1u8 << slot;
+                    io.cursors[slot].set(utterance_id, 0, true);
+                }
+                VoiceSlotMsg::Update { slot, utterance_id, pos, vel, forward, gain, street_density } => {
+                    if let Some(v) = self.voice_slots.get_mut(slot) {
+                        if v.pcm.is_some() && v.utterance_id == utterance_id {
+                            v.pos = pos;
+                            v.vel = vel;
+                            v.forward = forward;
+                            v.gain_t = gain.max(0.0);
+                            v.street_density = street_density.clamp(0.0, 1.0);
+                        }
+                    }
+                }
+                VoiceSlotMsg::Stop { slot, utterance_id, fade_out_s } => {
+                    if let Some(v) = self.voice_slots.get_mut(slot) {
+                        if v.pcm.is_some() && (utterance_id == 0 || v.utterance_id == utterance_id) {
+                            if fade_out_s <= 0.0 {
+                                if let Some(old) = v.pcm.take() {
+                                    let _ = io.retire_tx.push(old);
+                                }
+                                v.utterance_id = 0;
+                                v.stopping = false;
+                                self.voice_active_mask &= !(1u8 << slot);
+                                io.cursors[slot].set(0, 0, false);
+                            } else {
+                                v.stopping = true;
+                                v.fade_step = -1.0 / (fade_out_s * rate);
+                            }
+                        }
+                    }
+                }
+                VoiceSlotMsg::StopAll { fade_out_s } => {
+                    for (slot, v) in self.voice_slots.iter_mut().enumerate() {
+                        if v.pcm.is_some() {
+                            if fade_out_s <= 0.0 {
+                                if let Some(old) = v.pcm.take() {
+                                    let _ = io.retire_tx.push(old);
+                                }
+                                v.utterance_id = 0;
+                                v.stopping = false;
+                                self.voice_active_mask &= !(1u8 << slot);
+                                io.cursors[slot].set(0, 0, false);
+                            } else {
+                                v.stopping = true;
+                                v.fade_step = -1.0 / (fade_out_s * rate);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mix all active spatialized NPC voice slots (3D pan + binaural ITD + head-orientation
+    /// directional cone low-pass + air absorption + 18-35 ms street-canyon early reflections).
+    fn mix_npc_voices(&mut self, acc: &mut [f32], n: usize) -> u32 {
+        if self.voice_active_mask == 0 {
+            return 0;
+        }
+        let Some(io) = self.voice_io.as_mut() else {
+            return 0;
+        };
+        let bus = self.bus_g[Bus::Effects as usize];
+        let falloff = spatial::voice_falloff();
+        let inv_n = 1.0 / n as f32;
+        let max_itd_samples = (0.00062 * self.rate).min((VOICE_ITD_LEN - 3) as f32);
+        let mut mixed_voices = 0u32;
+
+        for slot in 0..self.voice_slots.len() {
+            if (self.voice_active_mask & (1u8 << slot)) == 0 {
+                continue;
+            }
+            let v = &mut self.voice_slots[slot];
+            let Some(pcm) = v.pcm.as_deref() else {
+                self.voice_active_mask &= !(1u8 << slot);
+                io.cursors[slot].set(0, 0, false);
+                continue;
+            };
+
+            let (d, pan_x, frontal) = spatial::locate(&self.listener, v.pos, falloff.ref_m);
+            let atten = spatial::attenuation(d, &falloff);
+            let (cone_g, cone_lp) = spatial::head_cone_response(v.pos, v.forward, self.listener.pos);
+            let air_lp = spatial::air_cutoff_hz(d, frontal);
+            let cut_hz = cone_lp.min(air_lp);
+            let lp_a_t = if cut_hz >= 18_000.0 { 1.0 } else { spatial::one_pole_coeff(cut_hz, self.rate) };
+            let (pl, pr) = spatial::pan_gains(pan_x);
+            let dop = spatial::doppler(&self.listener, v.pos, v.vel, 1.0);
+            let trate = (v.sample_rate / self.rate) * v.pitch_t * dop;
+            let (refl_dl_s, refl_dr_s, refl_g, refl_lp_hz) = spatial::street_canyon_reflection(d, v.street_density);
+            let refl_a = spatial::one_pole_coeff(refl_lp_hz, self.rate);
+            let refl_dl = (refl_dl_s * self.rate).clamp(4.0, (VOICE_REFL_LEN - 4) as f32) as usize;
+            let refl_dr = (refl_dr_s * self.rate).clamp(4.0, (VOICE_REFL_LEN - 4) as f32) as usize;
+
+            let f0 = v.fade;
+            let f1 = (f0 + v.fade_step * n as f32).clamp(0.0, 1.0);
+            v.fade = f1;
+
+            let direct_g = atten * cone_g * v.gain_t * bus;
+            let tgl = direct_g * pl * f1;
+            let tgr = direct_g * pr * f1;
+            // Reflections scatter off facades, so speaker rear shadow attenuates them less than direct path.
+            let refl_send_g = atten * (0.72 + 0.28 * cone_g) * v.gain_t * bus * f1 * refl_g;
+
+            let (dgl, dgr) = ((tgl - v.gl) * inv_n, (tgr - v.gr) * inv_n);
+            let dr = (trate - v.rate) * inv_n;
+            let da = (lp_a_t - v.lp_a) * inv_n;
+            let dpan = (pan_x - v.pan_s) * inv_n;
+
+            let (mut gl, mut gr, mut rate, mut a, mut pan) = (v.gl, v.gr, v.rate, v.lp_a, v.pan_s);
+            let mut z1 = v.z1;
+            let mut refl_z1 = v.refl_z1;
+            let mut p = v.head;
+            let len_f = pcm.len() as f64;
+            let mut itd_i = v.itd_idx;
+            let mut refl_i = v.refl_idx;
+
+            mixed_voices += 1;
+            for j in 0..n {
+                let raw = if !v.pcm_done && p < len_f {
+                    let s = sample_f32(pcm, p);
+                    p += rate as f64;
+                    if p >= len_f {
+                        v.pcm_done = true;
+                    }
+                    s
+                } else {
+                    v.tail_rem = v.tail_rem.saturating_sub(1);
+                    0.0
+                };
+                rate += dr;
+
+                // Direct voice path with head-cone + air-absorption low-pass filter.
+                z1 += a * (raw - z1);
+                a += da;
+
+                // Subtle binaural ITD (delays far ear up to 0.62 ms for realistic stereo cue).
+                v.itd_buf[itd_i] = z1;
+                let itd_samp = (pan.abs() * max_itd_samples).clamp(0.0, (VOICE_ITD_LEN - 3) as f32);
+                let itd_int = itd_samp.floor() as usize;
+                let itd_frac = itd_samp - itd_int as f32;
+                let r0 = itd_i.wrapping_sub(itd_int) & (VOICE_ITD_LEN - 1);
+                let r1 = r0.wrapping_sub(1) & (VOICE_ITD_LEN - 1);
+                let delayed_ear = v.itd_buf[r0] * (1.0 - itd_frac) + v.itd_buf[r1] * itd_frac;
+                itd_i = (itd_i + 1) & (VOICE_ITD_LEN - 1);
+
+                let (sig_l, sig_r) = if pan >= 0.0 {
+                    (delayed_ear, z1)
+                } else {
+                    (z1, delayed_ear)
+                };
+                pan += dpan;
+
+                // Outdoor street-canyon early reflections (18-35 ms decorrelated L/R taps, warm damped).
+                refl_z1 += refl_a * (raw * refl_send_g - refl_z1);
+                v.refl_buf[refl_i] = refl_z1;
+                let rl = v.refl_buf[refl_i.wrapping_sub(refl_dl) & (VOICE_REFL_LEN - 1)];
+                let rr = v.refl_buf[refl_i.wrapping_sub(refl_dr) & (VOICE_REFL_LEN - 1)];
+                refl_i = (refl_i + 1) & (VOICE_REFL_LEN - 1);
+
+                acc[2 * j] += sig_l * gl + rl;
+                acc[2 * j + 1] += sig_r * gr + rr;
+                gl += dgl;
+                gr += dgr;
+            }
+
+            v.head = p;
+            v.gl = tgl;
+            v.gr = tgr;
+            v.rate = trate;
+            v.lp_a = lp_a_t;
+            v.z1 = z1;
+            v.pan_s = pan_x;
+            v.refl_z1 = refl_z1;
+            v.itd_idx = itd_i;
+            v.refl_idx = refl_i;
+
+            let finished = (v.stopping && v.fade <= 0.0) || (v.pcm_done && v.tail_rem == 0);
+            if finished {
+                if let Some(old) = v.pcm.take() {
+                    let _ = io.retire_tx.push(old);
+                }
+                v.utterance_id = 0;
+                v.stopping = false;
+                self.voice_active_mask &= !(1u8 << slot);
+                io.cursors[slot].set(0, 0, false);
+            } else {
+                let cursor_samples = (v.head as u32).min(pcm.len() as u32);
+                io.cursors[slot].set(v.utterance_id, cursor_samples, !v.pcm_done && !v.stopping);
+            }
+        }
+        mixed_voices
     }
 
     pub fn rate(&self) -> u32 {
@@ -654,6 +998,9 @@ impl Mixer {
                 break;
             }
         }
+        if self.voice_io.is_some() {
+            self.drain_voice_msgs();
+        }
         let frames = out.len() / channels;
         let mut done = 0;
         let mut acc = std::mem::take(&mut self.acc);
@@ -702,9 +1049,12 @@ impl Mixer {
             self.bus_g[b] += (self.bus_t[b] - self.bus_g[b]) * k;
         }
         self.master_g += (self.master_t - self.master_g) * k;
-        let Some(bank) = self.bank.clone() else {
+        let bank = self.bank.clone();
+        if bank.is_none() && self.voice_active_mask == 0 {
             return;
-        };
+        }
+        let (mut mixed, mut active) = (0u32, 0u32);
+        if let Some(bank) = bank {
         // Estimates for the selection, then the selection.
         for i in 0..self.ems.len() {
             if self.ems[i].id == 0 {
@@ -725,7 +1075,6 @@ impl Mixer {
         }
         self.step_count = self.step_count.wrapping_add(1);
         let vstep = n as f32 / (0.012 * self.rate);
-        let (mut mixed, mut active) = (0u32, 0u32);
         for i in 0..self.ems.len() {
             if self.ems[i].id == 0 {
                 continue;
@@ -1061,6 +1410,12 @@ impl Mixer {
             if ended || faded_out {
                 self.free(i);
             }
+        }
+        }
+        if self.voice_active_mask != 0 {
+            let v_mixed = self.mix_npc_voices(acc, n);
+            mixed += v_mixed;
+            active += v_mixed;
         }
         // Master and limiter.
         let thr = 0.9f32;
