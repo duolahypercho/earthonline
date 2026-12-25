@@ -1,27 +1,29 @@
 {
- "version": "things-wall_calendar_paper-v1",
- "title": "open paper wall calendar with a drawn landscape and a month grid",
+ "version": "things-wall_calendar_paper-v2",
+ "title": "stapled wall calendar with a printed landscape photograph and a numbers-only month grid",
  "author": "this project",
  "page": "not published: original model",
  "licence": "CC0-1.0",
  "front": "+Z",
  "changes": [
-  "two curled pages, wire binding and nail, modelled by script; landscape, grid, lettering (OFL fonts) and pen notes drawn by script"
+  "September, 30 days, days struck through to the 21st",
+  "six fanned sheets, punched hole, two staples and a nail, modelled by script; hung 1.25 degrees crooked",
+  "picture: a view projected out of the CC0 Poly Haven panorama autumn_field; grid numbers and pen notes set with OFL fonts"
  ],
  "pivotAnchor": "middle of the back, on the wall; front +Z",
  "assets": {
   "wall_calendar_paper": {
-   "path": "external/household-items/wall_calendar_paper/wall_calendar_paper.glb",
-   "sha256": "7b5ed9b2f95c1f7a63db270a48abb57ac0894893c3bb584f55264ae565eaf4ad",
-   "bytes": 243772,
-   "triangles": 2076,
+   "path": "external/household-items/wall_calendar_paper/wall_calendar_paper-3d6521c5.glb",
+   "sha256": "3d6521c59f9571cd2c960bd8c62bd2c13082959c64ef68763e1a13b18d9c4e01",
+   "bytes": 1652140,
+   "triangles": 2482,
    "dimensionsM": [
-    0.279,
-    0.432,
-    0.0136
+    0.2823,
+    0.4403,
+    0.023
    ],
-   "sourceSha256": "7b5ed9b2f95c1f7a63db270a48abb57ac0894893c3bb584f55264ae565eaf4ad",
-   "sourceBytes": 243772
+   "sourceSha256": "3d6521c59f9571cd2c960bd8c62bd2c13082959c64ef68763e1a13b18d9c4e01",
+   "sourceBytes": 1652140
   }
  },
  "sourceFiles": [
@@ -87,6 +89,16 @@
    "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
    "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
    "bytes": 16545
+  },
+  {
+   "file": "prints/autumn_field.jpg",
+   "page": "https://polyhaven.com/a/autumn_field",
+   "author": "Sergej Majboroda",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/autumn_field.jpg",
+   "sha256": "5d4fdbc566ec070266145ee32dc484edd35d47ae1e0d627c71ab334a4eb2a416",
+   "bytes": 49484695,
+   "use": "printed picture on the calendar"
   }
  ],
  "fonts": [
@@ -102,17 +114,6 @@
    "copyright": "Copyright (c) 2010, James Grieshaber (james@typeco.com)"
   },
   {
-   "id": "librefranklin",
-   "file": "LibreFranklin.ttf",
-   "author": "Impallari Type",
-   "licence": "OFL-1.1",
-   "page": "https://github.com/google/fonts/tree/main/ofl/librefranklin",
-   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/librefranklin/LibreFranklin%5Bwght%5D.ttf",
-   "sha256": "2329f394b10ed1c71107df20fddc11e2bb1b68c1ecbb385f975b36fd64a971f8",
-   "bytes": "187436",
-   "copyright": "Copyright 2020 The Libre Franklin Project Authors (https://github.com/googlefonts/Libre-Franklin)"
-  },
-  {
    "id": "oswald",
    "file": "Oswald.ttf",
    "author": "Vernon Adams, Kalapi Gajjar, Cyreal",
@@ -126,14 +127,14 @@
  ],
  "generator": {
   "scripts": {
-   "setup.py": "5837547915140ee5b958834d0fd044c92187a4134f4b5b7edf89a805f3e77468",
    "lib.py": "f49583fc4de1bd940067b8b2c6059849b09f5fb2f0e2927e980437047e6184cf",
-   "kit.py": "d116da3bb1499b63a69de7a29623b0d1da36a1afecd13b2273aa3e4b6c009828",
+   "kit.py": "521668bcc58ee1905144964f715bc365cff5b9835ce779891cf723e34ccba29d",
    "build.py": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
-   "check.py": "9fe9fd6ab603e5c0c9b714cdbe47466b42a0d6f66cdf07f0ec06b8d9ae67cecf",
-   "wall_calendar_paper.py": "220d038b88ef42eb95aefa6278d13a1c0004d6f04a07350bb671ac6d45d4d327"
+   "check.py": "f7e0d008c968dc1a0e699fcfcae84e01c2eb56aadd99d93410519cbc9a7f3150",
+   "calendar.py": "16773fcaedc248738b2a0e094cc6cda62aa5b2fe7c85995da2b60eec93dc34ef",
+   "pano.py": "e94093cd29944d7dbdbac2637275b175456a96fb39dd9166b6b6e7ec4ddf0501"
   },
-  "blender": "5.3.0",
+  "blender": "4.5.3 LTS",
   "date": "2026-12-24"
  },
  "original": {
@@ -203,6 +204,16 @@
     "url": "https://ambientcg.com/get?file=Metal032_2K-JPG.zip (zip sha256 4b8884843c490963d5734be036c35639d064e7a817eb61145322f69c6c19895a)",
     "sha256": "b65d6b9091747bd81ee58adedcb6209d8ee21b2bde9298d7216989ada85ef622",
     "bytes": 16545
+   },
+   {
+    "file": "prints/autumn_field.jpg",
+    "page": "https://polyhaven.com/a/autumn_field",
+    "author": "Sergej Majboroda",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/autumn_field.jpg",
+    "sha256": "5d4fdbc566ec070266145ee32dc484edd35d47ae1e0d627c71ab334a4eb2a416",
+    "bytes": 49484695,
+    "use": "printed picture on the calendar"
    }
   ]
  }

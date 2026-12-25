@@ -23,6 +23,11 @@ A set named in `install.py` REMADE takes the place of the item of the same name 
   checked tea towel hang from three cords that sag under them, settled by a cloth solver in a light breeze, with pegs. Same size
   and origin. `laundry.py` builds, then `unshare.py 5498` gives the hem lips their own texels, then `check_item.py`. Towel and
   shirt sizes from shop listings; socks, sag and breeze chosen. The shirt is one layer and smoother than real washing.
+- `dining2/`: `cardboard_box_taped`, `wall_calendar_paper`, `desk_lamp_jointed`. The old box was a scan whose edges had melted, the
+  calendar a flat print with a drawn landscape and the wrong month, and the lamp's clamp went 3 cm into the cabinet's top. Now
+  folded corrugated board with one flap open (nothing can stand on it), six fanned sheets with a photograph and the month the
+  home is seen in, and a lamp on a round weighted foot, its origin under the foot. `box.py`, `calendar.py`, `lamp.py`, then
+  `check.py`. Board and sheet sizes recalled, not looked up; the lamp's foot (0.18 m) and its green are chosen.
 
 ## On the living window's ledge
 - `ledge/`: `things_window_ledge`, 2.36 m of a deep painted ledge: a jade plant, a spider plant and a pothos in odd pots, a

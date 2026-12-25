@@ -130,7 +130,7 @@ SIZES = {
     'range': (0.762, 0.680, 1.170),
     'cabinet_low_long': (2.440, 0.520, 0.680),
     'television_tube_small': (0.600, 0.471, 0.457),
-    'desk_lamp_jointed': (0.386, 0.614, 1.480),   # with the cord, which hangs to the floor
+    'desk_lamp_jointed': (0.392, 0.614, 1.510),   # with the cord, which hangs to the floor
     'table_wood_plain': (1.134, 0.706, 0.800),
     'ceiling_lamp_globe': (0.432, 0.432, 0.592),
     'ceiling_socket_bulb_pull_chain': (0.110, 0.110, 0.165),
@@ -183,7 +183,7 @@ SIZES = {
     'chair_wood_ladderback_blue': (0.503, 0.520, 0.993),
     'nightstand_painted': (0.505, 0.509, 0.616),
     'picture_frame_white_wide': (0.752, 0.033, 0.500),
-    'cardboard_box_taped': (0.516, 0.387, 0.342),
+    'cardboard_box_taped': (0.523, 0.386, 0.350),
     'basket_wicker_shallow': (0.383, 0.295, 0.117),
     'broom_push_leaning': (0.416, 0.567, 1.198),
     'alarm_clock_twin_bell': (0.132, 0.067, 0.174),
@@ -233,7 +233,7 @@ SIZES = {
     'towel_hand_crumpled': (0.289, 0.233, 0.048),
     'outlet_plate_with_plug_cord': (0.636, 0.054, 0.373),
     'ceiling_light_dining': (0.330, 0.330, 0.158),
-    'wall_calendar_paper': (0.279, 0.013, 0.432),
+    'wall_calendar_paper': (0.282, 0.023, 0.440),
     'papers_table_pile': (0.503, 0.375, 0.095),
     'picture_frame_thin_print': (0.435, 0.016, 0.564),
 }
@@ -269,8 +269,8 @@ BOUNDS = {
     'bag_cloth_slumped': (-0.115, 0.291, 0.0),
     'outlet_plate_with_plug_cord': (-0.0545, -0.0000, -0.3164),
     'ceiling_light_dining': (-0.1650, 0.1650, -0.1580),
-    'wall_calendar_paper': (-0.0134, 0.0001, -0.2160),
-    'papers_table_pile': (-0.2038, 0.1715, -0.0000), 'desk_lamp_jointed': (-0.3085, 0.3054, -0.5875),
+    'wall_calendar_paper': (-0.0229, 0.0001, -0.2201),
+    'papers_table_pile': (-0.2038, 0.1715, -0.0000), 'desk_lamp_jointed': (-0.3288, 0.2851, -0.6765),
     'picture_frame_thin_print': (-0.0157, -0.0000, -0.2819),
     'plant_broadleaf_small': (-0.278, 0.445, 0.0), 'plant_leafy_tall': (-0.328, 0.374, 0.0),
 }
@@ -660,8 +660,8 @@ def furnish(front):
     put('tv_cabinet', 'cabinet_low_long', 1, 'living', stand_x, 2.68, yaw=90.0)
     put('tv', 'television_tube_small', 1, 'living', stand_x, 2.25, top, 93.0)
     put('cabinet_things', 'things_cabinet_top', 1, 'living', stand_x, 2.90, top, 90.0)
-    # clamped on the cabinet's far end: the jaw's underside, 0.089 over the lamp's origin, lies on the top
-    put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 2.68 + SIZES['cabinet_low_long'][0] / 2 - 0.006, top - 0.089)
+    # on its round foot (0.18 across) at the cabinet's far end, the cord down behind the cabinet
+    put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 2.68 + SIZES['cabinet_low_long'][0] / 2 - 0.11, top)
     put('armchair', 'armchair_wood_leather_worn', 1, 'living', HALL_X1 + 0.62, 4.12, yaw=38.0)
     put('window_chair', 'chair_wood_white', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
     put('window_jacket', 'jacket_over_chair', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
@@ -770,7 +770,7 @@ def furnish(front):
     put('bedroom_cord', 'outlet_plate_with_plug_cord', 1, 'bedroom', X1 - 0.30 - 0.60, Y1, OUTLET_Z)
     put('bedroom_outlet', 'outlet_plate', 1, 'bedroom', window_x - 0.50, Y1, OUTLET_Z)
     put('garage_box_a', 'cardboard_box_taped', 0, 'garage', X1 - 0.34, Y1 - 0.40, yaw=98.0)
-    put('garage_box_b', 'cardboard_box_taped', 0, 'garage', X1 - 0.31, Y1 - 0.43, 0.342, 76.0)
+    put('garage_box_b', 'cardboard_box_taped', 0, 'garage', X1 - 0.36, Y1 - 1.01, yaw=76.0)   # beside it: an open flap carries nothing
     put('garage_dustpan', 'dustpan_painted', 0, 'garage', X1 - 0.90, Y1 - 0.30, yaw=31.0)
     # fixtures: switches and ceiling lamps
     put('switch_entry', 'switch_plate', 1, 'entry', X0, front.entry_y0 + 0.55, SWITCH_H, 90.0)
