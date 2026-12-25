@@ -3829,7 +3829,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         // (`--car-paint-master`) the base coat as pigment and flakes, under the layers to come
         // (`ag_cp_settle` ends it after them; the fleet's metallic
         // share is AG_CAR_FLAKE_METAL x its flakes; a custom, coupe or livery finish's is its coverage)
-        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY));
+        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY), !custom_paint && !coupe_paint && (base.flags & AG_M_PAINT) != 0u);
 // sf:end
         return k;
     }
@@ -4836,11 +4836,15 @@ const AG_CP_BARE_F0: f32 = 0.04;
 // `s.metal` holds the paint's share of the surface from here (1: all paint) until
 // `ag_cp_settle`: each layer over the paint (CM3's dirt and wear, CM9's stickers, CM11's
 // marks) already takes its own cover out of it.
-fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, local: vec3<f32>, nb: vec3<f32>, d: AgCarD, cov: f32) {
+fn ag_cp_paint(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, a: AgAgent, local: vec3<f32>, nb: vec3<f32>, d: AgCarD, cov: f32, coated: bool) {
     let c = saturate(cov);
     let share = c * AG_CP_FLAKE_SHARE;
     lk_cp_on = true;
-    lk_cp_flake = vec2<f32>(share / AG_CP_FLAKE_ALBEDO, 1.0 - share);
+    // car-paint.json: the flakes return the paint's colour, and the lacquer takes its own
+    // share (agents_car_paint.rs COAT). AG_CAR_BASE_COAT (car-finishes.json) also stands for
+    // that lacquer, so give it back on flake paint that had it (`coated`).
+    let back = select(1.0, 1.0 / mix(1.0, AG_CAR_BASE_COAT, c), coated);
+    lk_cp_flake = vec2<f32>(share / AG_CP_FLAKE_ALBEDO, 1.0 - share) * back;
     (*g).s.metal = 1.0;
     (*g).s.rough = max((*g).s.rough, ag_car_aa(AG_CP_FLAKE_ROUGH, d.dn));
     lk_cp_spark = vec4<f32>(d.px, AG_CP_FLAKE_DENSITY * c, AG_CP_FLAKE_SLOPE, AG_CP_GLINT_PX);
