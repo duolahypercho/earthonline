@@ -1425,16 +1425,25 @@ impl LivePosePool {
             } else {
                 None
             };
-            let action_cue = if live_motion_on && !self.action_cues.is_empty() {
-                self.action_cues
-                    .get(&req.citizen_key)
-                    .copied()
-                    .or_else(|| {
-                        req.rich
-                            .filter(|r| r.citizen_id != eo_sim::output::ID_NONE)
-                            .and_then(|r| self.action_cues.get(&u64::from(r.citizen_id)).copied())
+            let action_cue = if live_motion_on {
+                let explicit = if !self.action_cues.is_empty() {
+                    self.action_cues
+                        .get(&req.citizen_key)
+                        .copied()
+                        .or_else(|| {
+                            req.rich
+                                .filter(|r| r.citizen_id != eo_sim::output::ID_NONE)
+                                .and_then(|r| self.action_cues.get(&u64::from(r.citizen_id)).copied())
+                        })
+                        .filter(|a| a.is_active())
+                } else {
+                    None
+                };
+                explicit.unwrap_or_else(|| {
+                    req.rich.map_or(crate::npc_live_motion::ActionChoreography::None, |r| {
+                        action_choreography_from_behavior(&r.behavior, world_rot, time)
                     })
-                    .unwrap_or_default()
+                })
             } else {
                 crate::npc_live_motion::ActionChoreography::None
             };
@@ -1497,7 +1506,7 @@ impl LivePosePool {
                         .and_then(|c| c.conversation_partner_world)
                         .map(Vec3::from_array)
                         .or(beh_partner),
-                    personality_sociability: None,
+                    personality_sociability: Some(derive_personality_sociability(req.citizen_key, req.rich)),
                     action: action_cue,
                 };
                 let (live_pose, tel) = crate::npc_live_motion::step_npc_pose(lm_state, &pose, bind, &lm_inp, &ground_fn);
@@ -1853,6 +1862,10 @@ impl LivePosePool {
             // 6. Emit GPU live bones, morph weights, and HeroInstanceData.
             pose.write_skin_rows(bind, &mut out.live_bones);
             out.morph_weights.extend_from_slice(&facial.weights);
+            if live_motion_on && facial.mouth_open_ao.is_finite() && facial.mouth_open_ao > 0.0 {
+                let jaw_idx = out.morph_weights.len() - crate::HERO_MORPH_WEIGHTS + crate::morphs::AK_JAW_OPEN;
+                out.morph_weights[jaw_idx] = out.morph_weights[jaw_idx].max(facial.mouth_open_ao.clamp(0.0, 1.0));
+            }
 
             let hero_meta = lib.meta.hero_models.iter().find(|h| h.model == req.agent.model);
             let is_dna = hero_meta.is_some_and(|h| h.is_human_dna) || req.dna.is_some();
@@ -1968,12 +1981,17 @@ impl LivePosePool {
                 base_wetness
             };
             let out_slot = out.instances.len() as u32;
+            let flush_packed = if live_motion_on {
+                if facial.flush.is_finite() { facial.flush.clamp(-1.0, 1.0) } else { 0.0 }
+            } else {
+                facial.flush
+            };
             let inst = HeroInstanceData {
                 pos_scale: [world_pos.x, world_pos.y, world_pos.z, scale],
                 rot: world_rot.to_array(),
                 mesh_slice: [mesh.base_vertex as u32, vert_count, dyn_vb_offset, req.agent_index],
                 rig_info: [out_slot, JOINTS.len() as u32, hd_layer, flags],
-                physiology: [facial.flush, facial.pupil_dilation, facial.wrinkles[0], facial.wrinkles[1]],
+                physiology: [flush_packed, facial.pupil_dilation, facial.wrinkles[0], facial.wrinkles[1]],
                 eye_target: [world_eye_target.x, world_eye_target.y, world_eye_target.z, facial.blink],
                 hair_dynamics: [slot_state.hair_inertia.x, slot_state.hair_inertia.y, slot_state.hair_inertia.z, wetness],
                 // `hair_tint.rgb` carries exact sampled linear scalp/hair RGB for 3D micro-groom & fur/stubble,
@@ -2022,6 +2040,118 @@ impl LivePosePool {
         }
         (out, evaluated)
     }
+}
+
+/// Map `eo_sim`'s compact [`NpcBehaviorCue`](eo_sim::output::NpcBehaviorCue) action cue & phase
+/// fields into a body-local [`ActionChoreography`](crate::npc_live_motion::ActionChoreography).
+///
+/// Returns `ActionChoreography::None` when `behavior.action_cue` is `None` or handled by
+/// handheld prop layering (`CoffeeSip`, `CartPush`, `FilmPhone`).
+pub fn action_choreography_from_behavior(
+    behavior: &eo_sim::output::NpcBehaviorCue,
+    world_rot: Quat,
+    time: f64,
+) -> crate::npc_live_motion::ActionChoreography {
+    use crate::npc_live_motion::ActionChoreography;
+    use eo_sim::output::NpcActionCue;
+
+    let phase = if behavior.action_phase.is_finite() {
+        behavior.action_phase.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // Cyclic sway/groove poses expect a continuous non-wrapping phase so low-frequency
+    // oscillation never discontinuities when a 0..1 normalized cue wraps; fall back to `phase`
+    // when `time <= 0.0`.
+    let cyc_phase = if time.is_finite() && time > 0.0 {
+        time as f32
+    } else {
+        phase
+    };
+    match behavior.action_cue {
+        NpcActionCue::None
+        | NpcActionCue::CoffeeSip
+        | NpcActionCue::CartPush
+        | NpcActionCue::FilmPhone => ActionChoreography::None,
+        NpcActionCue::WallLean => ActionChoreography::WallLeanRelaxed { phase: cyc_phase },
+        NpcActionCue::SmokePuff => {
+            let sp = if behavior.smoke_phase.is_finite() && behavior.smoke_phase > 0.0 {
+                behavior.smoke_phase.rem_euclid(1.0)
+            } else {
+                phase
+            };
+            ActionChoreography::SmokePuffIdle { phase: sp }
+        }
+        NpcActionCue::UnhousedSit => ActionChoreography::UnhousedSitRest { phase: cyc_phase },
+        NpcActionCue::BuskerPlay => ActionChoreography::BuskerPlay { phase: cyc_phase },
+        NpcActionCue::AudienceClap => ActionChoreography::AudienceClap { phase: cyc_phase },
+        NpcActionCue::ShoveRecoil => {
+            let intensity = if behavior.shove_pain.is_finite() && behavior.shove_pain > 0.05 {
+                behavior.shove_pain.clamp(0.0, 1.0)
+            } else if behavior.startle.is_finite() && behavior.startle > 0.05 {
+                behavior.startle.clamp(0.0, 1.0)
+            } else {
+                0.85
+            };
+            let dx = if behavior.action_dir_xz[0].is_finite() { behavior.action_dir_xz[0] } else { 0.0 };
+            let dz = if behavior.action_dir_xz[1].is_finite() { behavior.action_dir_xz[1] } else { 0.0 };
+            let dir_local_xz = if dx.hypot(dz) > 1e-4 {
+                let rot_n = if world_rot.is_finite() && world_rot.length_squared() > 1e-8 {
+                    world_rot.normalize()
+                } else {
+                    Quat::IDENTITY
+                };
+                let loc = rot_n.inverse() * Vec3::new(dx, 0.0, dz);
+                let l = loc.x.hypot(loc.z);
+                if l > 1e-4 { [loc.x / l, loc.z / l] } else { [0.0, -1.0] }
+            } else {
+                [0.0, -1.0]
+            };
+            ActionChoreography::ShoveRecoil { intensity, dir_local_xz, phase }
+        }
+        NpcActionCue::PushBack => ActionChoreography::PushBack { phase },
+        NpcActionCue::BrawlGuard | NpcActionCue::BrandishThreat => {
+            ActionChoreography::BrawlGuard { phase: cyc_phase }
+        }
+        NpcActionCue::BrawlWindup => ActionChoreography::BrawlWindup { phase },
+        NpcActionCue::BrawlStrike => ActionChoreography::BrawlStrike { phase },
+        NpcActionCue::HandsUpSurrender => {
+            let tremble = if behavior.fear_terror.is_finite() && behavior.fear_terror > 0.01 {
+                behavior.fear_terror.clamp(0.0, 1.0)
+            } else {
+                0.65
+            };
+            ActionChoreography::HandsUpSurrender { tremble }
+        }
+        NpcActionCue::CrouchCover | NpcActionCue::PanicCower => {
+            ActionChoreography::CrouchTakeCover { phase }
+        }
+        NpcActionCue::CarDoorStruggle => ActionChoreography::CarDoorStruggle { phase: cyc_phase },
+        NpcActionCue::CurbTumble => ActionChoreography::CurbTumble { phase },
+        NpcActionCue::Dial911 => ActionChoreography::Dial911Covert { phase: cyc_phase },
+    }
+}
+
+/// Derive deterministic per-citizen sociability `[0, 1]` for asymmetric conversational gesture
+/// amplitude & cadence (`npc_live_motion::conversational_gesture_profile`), using `eo_sim`'s
+/// citizen personality hash when `rich` provides a valid `citizen_id` (modulated subtly by live
+/// emotional warmth) or falling back to a deterministic `citizen_key` hash.
+fn derive_personality_sociability(citizen_key: u64, rich: Option<&NpcRichState>) -> f32 {
+    let base = if let Some(r) = rich.filter(|r| r.citizen_id != eo_sim::output::ID_NONE) {
+        eo_sim::social::Personality::for_citizen(r.citizen_id, 0).sociability
+    } else {
+        eo_sim::social::Personality::for_citizen(
+            (citizen_key & 0xffff_ffff) as u32,
+            (citizen_key >> 32) as u32,
+        )
+        .sociability
+    };
+    let warmth = rich.map_or(0.0, |r| {
+        let v = if r.valence.is_finite() { r.valence.clamp(-1.0, 1.0) } else { 0.0 };
+        let sm = if r.expression.smile.is_finite() { r.expression.smile.clamp(0.0, 1.0) } else { 0.0 };
+        v * 0.10 + sm * 0.08
+    });
+    (base + warmth).clamp(0.0, 1.0)
 }
 
 /// Helper: does `social_state` want an expressive standing override even at low speed?
