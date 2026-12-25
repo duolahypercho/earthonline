@@ -1857,7 +1857,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::reflected_city::SWITCHES.contains(&s) => {}
             s if eo_render::tower_glass::SWITCHES.contains(&s) => {}
             s if eo_render::pane_weather::SWITCHES.contains(&s) => {}
-            s if eo_render::window_joinery::SWITCHES.contains(&s) => {}
+            s if eo_render::window_joinery::SWITCHES.contains(&s) || eo_render::whole_panes::SWITCHES.contains(&s) => {}
             s if eo_render::window_openings::SCREEN_SWITCHES.contains(&s) => {}
             s if eo_render::window_openings::OPEN_SWITCHES.contains(&s) => {}
             "--scene-light-capture" | "--no-scene-light-capture" | "--one-camera" | "--no-one-camera" | "--sensor-noise" | "--no-sensor-noise" | "--camera-colour" | "--no-camera-colour" | "--camera-curve" | "--no-camera-curve" => {}
