@@ -56,7 +56,9 @@ fn rooms_traced_light_reaches_each_kind_of_ray() {
         }
         // the world's probes gather, though they light their hits as a mirror does
         assert!(probes.contains(" * sky_cut * rtl_fixed();") && probes.contains("rtl_on(1u)"));
-        assert!(gather.contains("select(1.45, 1.0, rtl_on(2u))"));
+        // a face in an opening keeps its light from the street: by its ray where the ray's end is known
+        assert!(gather.contains("select(1.45, 1.0, rtl_on(2u) && !room_faces_out(world, n))"));
+        assert!(!mirror.contains("fn room_way_out(") && !probes.contains("fn room_way_out("));
         assert_eq!(mirror.matches("!rtl_on(8u)").count(), 3);
         assert_eq!(mirror.matches("rtl_on(4u) && rt_iv_eval(").count(), 1);
     });
@@ -80,6 +82,40 @@ fn rooms_traced_light_shaders_validate() {
             }
         });
     }
+}
+
+/// `OUT_OF_DOORS` on the processor, for a home's one volume, x across its front and z behind it.
+#[test]
+fn a_garage_door_set_back_in_its_front_is_the_streets_and_the_rooms_faces_are_not() {
+    let size = [7.0_f64, 13.6];
+    let inside = |p: [f64; 2]| (0..2).all(|k| (0.0..=size[k]).contains(&p[k]));
+    let way = |p: [f64; 2], d: [f64; 2]| -> (f64, f64) {
+        if !inside(p) {
+            return (1e9, -1.0);
+        }
+        let deep: [f64; 2] = std::array::from_fn(|k| if d[k] > 0.0 { size[k] - p[k] } else { p[k] });
+        let far: [f64; 2] = std::array::from_fn(|k| deep[k] / d[k].abs().max(1e-4));
+        if far[0] < far[1] { (deep[0], far[0]) } else { (deep[1], far[1]) }
+    };
+    let go = |p: [f64; 2], d: [f64; 2], t: f64| [p[0] + d[0] * t, p[1] + d[1] * t];
+    let faces_out = |p, n| {
+        let (deep, far) = way(p, n);
+        deep < 0.5 && far < 0.7 && way(go(p, n, far + 0.05), n).0 > 1e8
+    };
+    let left = |p, d, t: f64| {
+        let (deep, far) = way(p, d);
+        deep < 0.5 && t > far && way(go(p, d, t), d).0 > 1e8
+    };
+    let door = [3.0, 0.37];
+    assert!(faces_out(door, [0.0, -1.0]) && !faces_out(door, [0.0, 1.0]), "its outer face, not its inner");
+    let jamb = [1.0, 0.2];
+    let ray = [0.6, -0.8];
+    assert!(!faces_out(jamb, [1.0, 0.0]) && left(jamb, ray, 6.0) && !left(jamb, ray, 0.2), "the opening's side by its ray");
+    // the wall round a window, a side wall by the front and the ceiling's middle are the room's
+    let (wall, side) = ([3.0, 0.25], [0.05, 0.4]);
+    assert!(!faces_out(wall, [0.0, 1.0]) && !faces_out(side, [1.0, 0.0]) && !faces_out([3.0, 6.0], [0.0, -1.0]));
+    // a ray from the side wall that ends on the front wall's own face has not left
+    assert!(!left(side, [0.6, -0.8], 0.15 / 0.8));
 }
 
 #[test]
