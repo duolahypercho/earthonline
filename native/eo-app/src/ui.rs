@@ -450,7 +450,10 @@ pub(crate) fn apply_feature_overrides_with(
     }
     if let Some(v) = f.foliage_light {
         if !cli_has_any(raw, &["--foliage-light", "--no-foliage-light"]) {
-            args.look.nature = if v { ALL_NATURE_BITS } else { 0 };
+            // Play has chosen its parts already (the lawn's among them): on keeps them.
+            if !v || !play_defaults || args.look.nature == 0 {
+                args.look.nature = if v { ALL_NATURE_BITS } else { 0 };
+            }
             if apply_globals {
                 eo_landmarks::features::set_palm_detail(v);
             }
@@ -567,7 +570,11 @@ pub(crate) fn apply_feature_overrides_with(
                         | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE
                         | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER
                         | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
-                args.look.sky.cam_bits = ALL_CAM_BITS | keep_opt_in;
+                // Play has chosen its camera's parts already (the photo meter, the sunlit meter,
+                // the shade balance): on keeps them, this older and shorter list would drop them.
+                if !play_defaults || args.look.sky.cam_bits & ALL_CAM_BITS == 0 {
+                    args.look.sky.cam_bits = ALL_CAM_BITS | keep_opt_in;
+                }
                 if args.look.photo_finish == 0 {
                     args.look.photo_finish = 1;
                 }
