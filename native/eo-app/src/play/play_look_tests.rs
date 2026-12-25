@@ -1663,42 +1663,77 @@ fn npc_living_switches_are_opt_in_and_honor_kill_switches() {
         &["--bench"],
     ] {
         let a = main_parse(line);
-        assert!(!a.npc.behavior && !a.npc.live_motion && !a.npc.voice && !a.npc.realism, "{line:?}");
+        assert!(
+            !a.npc.behavior && !a.npc.live_motion && !a.npc.voice && !a.npc.realism && !a.npc.stories && !a.npc.raw_dialogue,
+            "{line:?}"
+        );
     }
     let (p, g) = play(&[]);
     let m = main_parse(&["--play-look"]);
-    assert!(!p.npc.behavior && !p.npc.live_motion && !p.npc.voice && !p.npc.realism);
+    assert!(!p.npc.behavior && !p.npc.live_motion && !p.npc.voice && !p.npc.realism && !p.npc.stories && !p.npc.raw_dialogue);
     assert_eq!(p.npc.mask(), NPC_HERO_MASK);
     assert_eq!(m.npc.mask(), NPC_HERO_MASK);
     assert_same_frame(&p, &g, &m, "default --play vs --play-look unchanged");
 
-    // Bundle `--npc-living` turns all 4 on; individual `--no-*` overrides win.
+    // Bundle `--npc-living` turns on behavior/live_motion/voice/realism/stories while keeping raw_dialogue explicit opt-in ONLY.
     let m_on = main_parse(&["--play-look", "--npc-living"]);
-    assert!(m_on.npc.behavior && m_on.npc.live_motion && m_on.npc.voice && m_on.npc.realism);
+    assert!(m_on.npc.behavior && m_on.npc.live_motion && m_on.npc.voice && m_on.npc.realism && m_on.npc.stories);
+    assert!(!m_on.npc.raw_dialogue, "--npc-living must NOT enable --npc-raw-dialogue automatically");
     assert_eq!(m_on.npc.mask(), NPC_HERO_MASK, "mask untouched by opt-in living fields");
     assert_ne!(
         crate::bench::shots::look_digest(&m),
         crate::bench::shots::look_digest(&m_on),
         "look_digest distinguishes --npc-living ON vs OFF"
     );
+    let sw_on = crate::bench::shots::switches_json(&m_on);
+    assert_eq!(sw_on["npc_stories"], true);
+    assert_eq!(sw_on["npc_raw_dialogue"], false);
+    assert_eq!(sw_on["npc_living"], true);
+    let lj_on = crate::quality::lighting_json(&m_on);
+    assert_eq!(lj_on["npc_stories"], true);
+    assert_eq!(lj_on["npc_raw_dialogue"], false);
 
+    // Individual `--no-*` kill switches override `--npc-living` cleanly.
     let m_sub = main_parse(&["--play-look", "--npc-living", "--no-npc-voice"]);
-    assert!(m_sub.npc.behavior && m_sub.npc.live_motion && !m_sub.npc.voice && m_sub.npc.realism);
+    assert!(m_sub.npc.behavior && m_sub.npc.live_motion && !m_sub.npc.voice && m_sub.npc.realism && m_sub.npc.stories && !m_sub.npc.raw_dialogue);
+
+    let m_no_stories = main_parse(&["--play-look", "--npc-living", "--no-npc-stories"]);
+    assert!(m_no_stories.npc.behavior && m_no_stories.npc.live_motion && m_no_stories.npc.voice && m_no_stories.npc.realism && !m_no_stories.npc.stories && !m_no_stories.npc.raw_dialogue);
+    assert_ne!(crate::bench::shots::look_digest(&m_on), crate::bench::shots::look_digest(&m_no_stories));
+    assert_eq!(crate::bench::shots::switches_json(&m_no_stories)["npc_stories"], false);
+    assert_eq!(crate::bench::shots::switches_json(&m_no_stories)["npc_living"], false);
+
+    // Explicit `--npc-raw-dialogue` opt-in & `--no-npc-raw-dialogue` kill switch.
+    let m_raw = main_parse(&["--play-look", "--npc-living", "--npc-raw-dialogue"]);
+    assert!(m_raw.npc.stories && m_raw.npc.raw_dialogue);
+    assert_ne!(crate::bench::shots::look_digest(&m_on), crate::bench::shots::look_digest(&m_raw));
+    assert_eq!(crate::bench::shots::switches_json(&m_raw)["npc_raw_dialogue"], true);
+    assert_eq!(crate::quality::lighting_json(&m_raw)["npc_raw_dialogue"], true);
+
+    let m_raw_off = main_parse(&["--play-look", "--npc-living", "--npc-raw-dialogue", "--no-npc-raw-dialogue"]);
+    assert!(!m_raw_off.npc.raw_dialogue && m_raw_off.npc.stories);
+    assert_eq!(crate::bench::shots::look_digest(&m_on), crate::bench::shots::look_digest(&m_raw_off));
 
     let m_off = main_parse(&["--play-look", "--npc-living", "--no-npc-living"]);
-    assert!(!m_off.npc.behavior && !m_off.npc.live_motion && !m_off.npc.voice && !m_off.npc.realism);
+    assert!(!m_off.npc.behavior && !m_off.npc.live_motion && !m_off.npc.voice && !m_off.npc.realism && !m_off.npc.stories && !m_off.npc.raw_dialogue);
     assert_eq!(crate::bench::shots::look_digest(&m), crate::bench::shots::look_digest(&m_off));
 
     // Individual opt-ins work independently and across --play, --connect, --ui.
-    let (p_one, _) = play(&["--npc-behavior", "--npc-realism"]);
-    assert!(p_one.npc.behavior && !p_one.npc.live_motion && !p_one.npc.voice && p_one.npc.realism);
+    let (p_one, _) = play(&["--npc-behavior", "--npc-realism", "--npc-stories"]);
+    assert!(p_one.npc.behavior && !p_one.npc.live_motion && !p_one.npc.voice && p_one.npc.realism && p_one.npc.stories && !p_one.npc.raw_dialogue);
+    assert!(p_one.npc.any_sim());
+    let (p_stories_only, _) = play(&["--npc-stories"]);
+    assert!(p_stories_only.npc.stories && p_stories_only.npc.any_sim() && !p_stories_only.npc.raw_dialogue);
+    let (p_raw_only, _) = play(&["--npc-raw-dialogue"]);
+    assert!(p_raw_only.npc.raw_dialogue && !p_raw_only.npc.stories);
     assert!(crate::net::parse_connect_for_test(&raw(&[
         "--connect", "local", "--npc-living", "--no-npc-living",
         "--npc-behavior", "--no-npc-behavior", "--npc-live-motion", "--no-npc-live-motion",
-        "--npc-voice", "--no-npc-voice", "--npc-realism", "--no-npc-realism"
+        "--npc-voice", "--no-npc-voice", "--npc-realism", "--no-npc-realism",
+        "--npc-stories", "--no-npc-stories", "--npc-raw-dialogue", "--no-npc-raw-dialogue"
     ])).is_ok());
-    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--npc-living", "--no-npc-realism"])).unwrap();
-    assert!(ui_on.npc.behavior && ui_on.npc.live_motion && ui_on.npc.voice && !ui_on.npc.realism);
+    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--npc-living", "--no-npc-realism", "--npc-raw-dialogue"])).unwrap();
+    assert!(ui_on.npc.behavior && ui_on.npc.live_motion && ui_on.npc.voice && !ui_on.npc.realism && ui_on.npc.stories && ui_on.npc.raw_dialogue);
 
     // The 6-pose SF play-look character realism shot list parses cleanly.
     let repo = eo_data::DataPaths::discover().expect("repo").repo_root;

@@ -202,6 +202,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--npc-live-motion".into(), "--no-npc-live-motion".into()));
     registered.insert(("--npc-voice".into(), "--no-npc-voice".into()));
     registered.insert(("--npc-realism".into(), "--no-npc-realism".into()));
+    registered.insert(("--npc-stories".into(), "--no-npc-stories".into()));
+    registered.insert(("--npc-raw-dialogue".into(), "--no-npc-raw-dialogue".into()));
     registered.insert(("--rt-wardrobe".into(), "--no-rt-wardrobe".into()));
     registered.insert(("--people-wardrobe".into(), "--no-people-wardrobe".into()));
     registered.insert(("--metahuman-trace-pose".into(), "--no-metahuman-trace-pose".into()));

@@ -2051,11 +2051,13 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --npc-interact       In --play: bump and shove walkers (off in all presets)\n\
     --no-car-theft       In --play: disable taking parked and slow traffic cars with F (on by default)\n\
     --npc-hero           Near-field hero people: live poses (IK, car entry and exit, seated drivers with --npc-life), HD heads, facial morphs, subsurface skin, eyes, hair, street bounce probe (on in --play / --play-look; opt-in in quality tiers; --no-npc-hero or granular --no-people-* / --no-hero-probe kill switches)\n\
-    --npc-living         Opt-in bundle enabling --npc-behavior, --npc-live-motion, --npc-voice and --npc-realism together (off in all presets; individual --no-npc-* overrides win)\n\
+    --npc-living         Opt-in bundle enabling --npc-behavior, --npc-live-motion, --npc-voice, --npc-realism and --npc-stories together (off in all presets; individual --no-npc-* overrides win; --npc-raw-dialogue stays explicit opt-in)\n\
     --npc-behavior       Opt-in predictive NPC memory, kinematic intent, Boltzmann tactical reactions, spoken dialogue director & micro-behavior cues (off in all presets)\n\
     --npc-live-motion    Opt-in near-field live NPC animation, inertialization, eyes->head->shoulders anticipation, co-articulated lip-sync & conversational gestures (off in all presets)\n\
     --npc-voice          Opt-in real-time spatialized neural NPC voice engine & 60 Hz viseme lip-sync pipeline (off in all presets)\n\
     --npc-realism        Opt-in photorealistic character skin/flush/sweat/eye/wetness/cloth/grounding shaders (off in all presets)\n\
+    --npc-stories        Opt-in autonomous street stories, corner hangouts, humane unhoused routines, escalating shove-to-brawl, occupied carjacking, store robbery & witness 911 police dispatch (off in all presets; included in --npc-living)\n\
+    --npc-raw-dialogue   Opt-in gritty street dialogue register for heated confrontations (explicit opt-in only; off in all presets even under --npc-living)\n\
     --portrait-dof       With --npc-hero or --player-dna, under the camera model: depth of field focused on the nearest hero's eyes (off in all presets)\n\
     --human-closeup / --no-human-closeup  Refine eyes, hairline, skin and hands with --human-sculpt.\n\
     --human-sculpt / --no-human-sculpt      Use the revised anatomy on fitted or training figures.\n\

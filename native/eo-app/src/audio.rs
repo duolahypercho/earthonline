@@ -501,6 +501,13 @@ impl RadioOutput {
 /// (`--audio-cues`) The source id of the market's sliding doors (a cue's cooldown is per source).
 const MARKET_DOORS: u32 = 0x7937_7222;
 
+/// (`--npc-voice`) Fold acute fear/terror into facial speech-viseme surprise `[0..1]`,
+/// preserving exact off-parity when `fear_terror == 0.0`.
+#[inline]
+fn speech_surprise_with_terror(base_surprise: f32, fear_terror: f32) -> f32 {
+    base_surprise.max(fear_terror * 0.85).clamp(0.0, 1.0)
+}
+
 /// (`--npc-voice`) Tracks submitted `DialogueEvent`s and reuses per-frame speaker pose scratch storage.
 struct NpcVoiceFeed {
     last_utterance_id: u64,
@@ -518,11 +525,13 @@ impl NpcVoiceFeed {
         fr: &eo_sim::world::Frame,
         elevation: &eo_data::ElevationGrid,
         listener: &Listener,
+        street_density: f32,
         engine: &mut Engine,
         nv: &mut eo_audio::npc_voice::NpcVoiceRuntime,
     ) -> std::collections::HashMap<u32, eo_agents::morphs::SpeechVisemeInput> {
         use eo_audio::npc_voice::{SpeakerPose, VoiceRequest, VoiceSpec};
         use eo_sim::output::ID_NONE;
+        nv.set_street_density(street_density);
         // Reset monotonic tracker if the simulation was rebuilt/restarted (utterance IDs restart at 1).
         let max_seen_in_frame = fr
             .regions
@@ -609,7 +618,12 @@ impl NpcVoiceFeed {
                     vel: [sn * w.speed, 0.0, cs * w.speed],
                     yaw: w.heading,
                 });
-                self.emotions.push((r.citizen_id, r.anger, r.valence, r.expression.surprise));
+                self.emotions.push((
+                    r.citizen_id,
+                    r.anger,
+                    r.valence,
+                    speech_surprise_with_terror(r.expression.surprise, r.behavior.fear_terror),
+                ));
             }
         }
         nv.frame(engine, listener, &self.poses, fr.time);
@@ -863,6 +877,7 @@ impl AudioRuntime {
         let want_animals = self.animals.is_some();
         self.animal_list.clear();
         let listener = Listener { pos: f.eye, forward: f.forward, up: [0.0, 1.0, 0.0], vel: [0.0; 3] };
+        let place = self.place.as_ref().map(|g| g.at(f.eye[0], f.eye[2])).unwrap_or(Place { density: 0.6, water: 0.0, green: 0.0 });
         let walkers = match f.agents {
             Some(a) => {
                 if want_animals {
@@ -879,7 +894,7 @@ impl AudioRuntime {
                             feed.step(fr, f.elevation, c); // (`--audio-cues`)
                         }
                         if let (Some(vfeed), Some(nv)) = (&mut self.npc_voice_feed, self.director.npc_voice.as_deref_mut()) {
-                            voice_visemes = Some(vfeed.step(fr, f.elevation, &listener, &mut self.engine, nv));
+                            voice_visemes = Some(vfeed.step(fr, f.elevation, &listener, place.density, &mut self.engine, nv));
                         }
                         cars_near(fr.regions.iter(), f.eye, f.elevation, Some(&a.physical_traffic), &mut self.cars)
                     }
@@ -921,7 +936,6 @@ impl AudioRuntime {
             Some(r) => (weather_of(&r.look.sky.weather()), r.look.time_of_day() as f32),
             None => (Weather::default(), 12.0),
         };
-        let place = self.place.as_ref().map(|g| g.at(f.eye[0], f.eye[2])).unwrap_or(Place { density: 0.6, water: 0.0, green: 0.0 });
         let player = f.player.map(|(p, cw)| player_audio(p, cw, surface)).unwrap_or_default();
         let input = CityInput {
             dt: f.dt as f32,
@@ -1108,6 +1122,33 @@ mod timing_tests {
     fn optional_cpu_counter_keeps_missing_readings_out_of_percentiles() {
         assert_eq!(on_cpu_summary([f64::NAN; 2].into_iter()), "unavailable");
         assert_eq!(on_cpu_summary([0.0, f64::NAN, 0.5, 1.0].into_iter()), "0.5000 / 1.0000 / 1.0000 ms");
+    }
+
+    #[test]
+    fn npc_living_speech_surprise_folds_fear_terror_and_preserves_off_parity() {
+        assert_eq!(super::speech_surprise_with_terror(0.25, 0.0), 0.25);
+        assert!((super::speech_surprise_with_terror(0.10, 1.0) - 0.85).abs() < 1e-6);
+        assert!((super::speech_surprise_with_terror(0.92, 0.5) - 0.92).abs() < 1e-6);
+    }
+
+    #[test]
+    fn npc_living_voice_feed_streams_live_place_density_to_runtime() {
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let elevation = eo_data::ElevationGrid::load(&paths).unwrap();
+        let (mut engine, _off) = eo_audio::Engine::offline(std::sync::Arc::new(eo_audio::Bank::empty()), eo_audio::NULL_RATE);
+        let cfg = eo_audio::npc_voice::NpcVoiceConfig {
+            enabled: false,
+            street_density: 0.65,
+            ..Default::default()
+        };
+        let mut nv = eo_audio::npc_voice::NpcVoiceRuntime::new(cfg);
+        let mut feed = super::NpcVoiceFeed::new();
+        let listener = eo_audio::Listener { pos: [0.0, 1.6, 0.0], forward: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], vel: [0.0; 3] };
+        let frame = eo_sim::world::Frame::default();
+        let _ = feed.step(&frame, &elevation, &listener, 0.12, &mut engine, &mut nv);
+        assert!((nv.config().street_density - 0.12).abs() < 1e-6);
+        let _ = feed.step(&frame, &elevation, &listener, 0.94, &mut engine, &mut nv);
+        assert!((nv.config().street_density - 0.94).abs() < 1e-6);
     }
 
     #[test]
