@@ -686,6 +686,15 @@ struct RtWaterParams {
     /// (lamps_once.rs `value`), rooms' light (rooms_traced_light.rs `bits`), their cells' means
     /// (room_bounce_mean.rs `card_word`)]`
     lamps: [f32; 4],
+    /// `[their number, 0, 0, 0]`, then the openings of the rooms about the eye (room_window_rays.rs).
+    openings_n: [f32; 4],
+    openings: [crate::room_window_rays::Opening; crate::room_window_rays::MOST],
+}
+
+/// (tests) Where the openings' number and their table lie in the uniform.
+#[cfg(test)]
+pub(crate) fn water_params_layout() -> (usize, usize) {
+    (std::mem::offset_of!(RtWaterParams, openings_n), std::mem::offset_of!(RtWaterParams, openings))
 }
 
 impl RtWaterParams {
@@ -2356,6 +2365,8 @@ impl RtScene {
             lights: [0.0, 1.0, crate::sky::FRAME_LIGHT_CAP as f32, 0.0],
             changes: Default::default(),
             lamps: [1.0, 0.0, 0.0, 0.0],
+            openings_n: [0.0; 4],
+            openings: Default::default(),
         };
         let water_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rt-water-params"),
@@ -3036,6 +3047,11 @@ impl RtScene {
         self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&params));
     }
 
+    /// (`--room-window-rays`) How many openings the shaders have now.
+    pub(crate) fn openings(&self) -> u32 {
+        self.state.lock().unwrap().water_params.openings_n[0] as u32
+    }
+
     /// What a lamp's face gives off this hour over the day's (sky.rs `lamp_face_gain`), for mirrors.
     pub fn sync_lamp_faces(&self, gain: f32) {
         let lamps = [gain, crate::lamps_once::value() as f32, (crate::rooms_traced_light::bits() + crate::thin_cloth::card_word()) as f32, (crate::room_bounce_mean::card_word() + crate::room_light_frames::card_word()) as f32];
@@ -3044,6 +3060,12 @@ impl RtScene {
             st.water_params.lamps = lamps;
             let at = std::mem::offset_of!(RtWaterParams, lamps) as u64;
             self.queue.write_buffer(&self.water_buf, at, bytemuck::bytes_of(&st.water_params.lamps));
+        }
+        let (n, openings) = crate::room_window_rays::uniform();
+        if (st.water_params.openings_n, st.water_params.openings) != (n, openings) {
+            (st.water_params.openings_n, st.water_params.openings) = (n, openings);
+            let at = std::mem::offset_of!(RtWaterParams, openings_n);
+            self.queue.write_buffer(&self.water_buf, at as u64, &bytemuck::bytes_of(&st.water_params)[at..]);
         }
     }
 
@@ -5004,6 +5026,8 @@ const RT_PASS_GI: bool = false;
             lights: [1.0, 1.0, 1024.0, 1.0],
             changes: [[[8.0, 9.0, 10.0, 0.0], [11.0, 12.0, 13.0, 0.0]]; 4],
             lamps: [1.0, 0.0, 0.0, 0.0],
+            openings_n: [0.0; 4],
+            openings: Default::default(),
         };
         let original = params;
         let clearance = 0.05 * crate::radiance_cache::CASCADE_SPACING[0];
