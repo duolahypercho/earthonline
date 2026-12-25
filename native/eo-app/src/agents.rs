@@ -2801,17 +2801,44 @@ fn scale_report_from_library(lib: &Library, catalog: &AgentsJs) -> Result<eo_sim
 }
 
 /// (`--npc-life`) What the render thread hands the simulation thread for the
-/// residents each frame: the rain (`f32` bits, 0..1) and the player's feet.
+/// residents each frame: the rain (`f32` bits, 0..1), the player's feet, and
+/// (`--npc-behavior`) full player kinematics `(pos, vel, look_yaw)`.
 struct LifeShared {
     parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>,
     rain_bits: std::sync::atomic::AtomicU32,
     player_pos: std::sync::Mutex<Option<[f64; 3]>>,
+    player_kinematics: std::sync::Mutex<Option<([f64; 3], [f64; 3], f64)>>,
 }
 
 impl Default for LifeShared {
     fn default() -> Self {
-        Self { parked_start: None, rain_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()), player_pos: std::sync::Mutex::new(None) }
+        Self {
+            parked_start: None,
+            rain_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()),
+            player_pos: std::sync::Mutex::new(None),
+            player_kinematics: std::sync::Mutex::new(None),
+        }
     }
+}
+
+/// (`--npc-realism`) Cached physiological & wetness fields per walker key `((region << 32) | walker_id)`.
+#[derive(Clone, Copy, Debug, Default)]
+struct NpcRealismSnap {
+    flush: f32,
+    sweat_exertion: f32,
+    sheltered: bool,
+    rain_wetness: Option<f32>,
+}
+
+/// (`--shots` `"frame": {"npc": ...}`) Lightweight per-walker metadata for framing live hero/conversing NPCs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CaptureNpcMeta {
+    pub citizen_id: u32,
+    pub social_state: eo_sim::output::SocialState,
+    pub social_partner: u32,
+    pub is_speaking: bool,
+    pub partner_pos: [f64; 3],
+    pub interior: bool,
 }
 
 /// (`--npc-life`) What a simulation build needs for the residents.
@@ -2828,6 +2855,8 @@ struct LifeContext {
     supermarket_floor: Option<f64>,
     /// The drawn hour the residents' day starts at (their routines follow the clock).
     hour: f64,
+    /// Initial precipitation intensity `[0, 1]` used to warm up rain umbrellas, wetness & shelter detours.
+    rain_intensity: f32,
     /// (`--npc-life` dogs) where a dog may pee (hydrants, post boxes, bike posts, bus-stop
     /// poles; world metres) and the ground it reads for SlideDown.
     dog_spots: Option<Arc<Vec<[f64; 2]>>>,
@@ -3034,6 +3063,16 @@ pub struct AgentRuntime {
     pub npc_interact: bool,
     /// Full feed IDs until the simulation and asynchronous draw feed both retire the car.
     stolen_sim_vehicles: std::collections::HashSet<u64>,
+    /// (`--npc-behavior`) Previous player position & timestamp for computing player velocity.
+    last_player_kinematics: Option<([f64; 3], Instant)>,
+    /// (`--npc-voice`) Latest 60 Hz audio-synced visemes pushed by `AudioRuntime::frame`, keyed by `citizen_id`.
+    audio_visemes: std::collections::HashMap<u32, eo_agents::morphs::SpeechVisemeInput>,
+    /// (`--npc-live-motion`) Cached text-to-viseme fallback timelines keyed by `utterance_id` (headless `--shots` & non-voice runs).
+    dialogue_timelines: std::collections::HashMap<u64, (f64, eo_agents::morphs::SpeechVisemeTimeline)>,
+    /// (`--npc-realism`) Latest per-walker physiological & wetness snapshot keyed by `((region << 32) | walker_id)`.
+    npc_realism_cache: std::collections::HashMap<u64, NpcRealismSnap>,
+    /// (`--shots`) Latest per-walker resident social/speech metadata for `frame_npc`.
+    capture_npc_meta: std::collections::HashMap<u64, CaptureNpcMeta>,
 }
 
 /// One region around `focus` at `density` times the default population;
@@ -3092,11 +3131,12 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
     cfg.incidents.incidents = TRAFFIC_INCIDENTS.load(std::sync::atomic::Ordering::Relaxed);
     cfg.incidents.emergencies = TRAFFIC_EMERGENCIES.load(std::sync::atomic::Ordering::Relaxed);
     cfg.incidents.injury_fx = INJURY_FX.load(std::sync::atomic::Ordering::Relaxed);
-    // (`--npc-life`) the residents' parts; all off without it.
+    // (`--npc-life` / `--npc-behavior`) the residents' parts; all off without them.
     cfg.npc_routines = npc.routines;
     cfg.npc_dogs = npc.dogs(); // (`--npc-life`, `--no-npc-dogs`) the dogs' actions
     cfg.npc_vehicles = npc.vehicles;
     cfg.npc_social = npc.social;
+    cfg.npc_behavior = npc.behavior;
     cfg.joggers = eo_agents::motion::realistic_gait() || eo_agents::npc_gait::enabled();
     cfg
 }
@@ -3871,6 +3911,11 @@ impl AgentRuntime {
             fauna: None,
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
+            last_player_kinematics: None,
+            audio_visemes: std::collections::HashMap::new(),
+            dialogue_timelines: std::collections::HashMap::new(),
+            npc_realism_cache: std::collections::HashMap::new(),
+            capture_npc_meta: std::collections::HashMap::new(),
             recipe: None,
         };
         if let Some(map) = &rt.walk_map {
@@ -3888,6 +3933,8 @@ impl AgentRuntime {
 
     fn start_mode(world: &World, args: &Args, focus: [f64; 3], remote_mode: bool, coupe: Option<eo_agents::library::local_coupe::LocalCoupe>, parked_start: Option<std::sync::Weak<eo_sim::stalls::ParkedStart>>) -> Self {
         let opts = AgentOpts { on: args.agents, occupants: args.vehicle_occupants, density: args.agent_density, car_detail: args.car_detail, crowd: crowd_on(), npc: args.npc, pigeons: args.pigeons, crows: args.crows, hero_hyper: args.quality == crate::quality::Quality::Hyper };
+        eo_agents::npc_live_motion::set_enabled(opts.on && opts.npc.live_motion);
+        eo_render::agents::set_npc_realism(opts.on && opts.npc.realism);
         let mut rt = Self::unloaded(world, args, opts, remote_mode, parked_start, None);
         if !opts.on {
             rt.model_footprints.set(None);
@@ -4025,13 +4072,226 @@ impl AgentRuntime {
     }
 
     fn life_context(&self) -> LifeContext {
-        LifeContext { parked_start: self.life_shared.parked_start.clone(), walk_map: self.walk_map.clone(), npc: self.opts.npc, places: self.places.clone(), paths: self.paths.clone(), beaver_door: self.beaver_door, supermarket_floor: self.supermarket_floor, hour: self.life_hour, dog_spots: self.dog_spots.clone(), dog_ground: self.dog_ground.clone() }
+        let rain_intensity = f32::from_bits(self.life_shared.rain_bits.load(Ordering::Relaxed));
+        LifeContext { parked_start: self.life_shared.parked_start.clone(), walk_map: self.walk_map.clone(), npc: self.opts.npc, places: self.places.clone(), paths: self.paths.clone(), beaver_door: self.beaver_door, supermarket_floor: self.supermarket_floor, hour: self.life_hour, rain_intensity, dog_spots: self.dog_spots.clone(), dog_ground: self.dog_ground.clone() }
     }
 
     /// (`--npc-life`) The drawn hour the next simulation build starts the residents' day at
     /// (a capture sets its shot's hour before it rebuilds the simulation).
     pub fn set_life_hour(&mut self, hour: f64) {
         self.life_hour = hour;
+    }
+
+    /// (`--npc-life` / `--npc-behavior`) Seed rain intensity `[0, 1]` before a capture rebuilds
+    /// the simulation so umbrellas, wetness, and shelter detours warm up during `WARMUP_STEPS`.
+    pub fn set_life_rain(&mut self, rain: f32) {
+        self.life_shared.rain_bits.store(rain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// (`--npc-voice`) Receive latest 60 Hz audio-synced speech visemes from `AudioRuntime::frame`.
+    pub fn set_audio_visemes(&mut self, visemes: std::collections::HashMap<u32, eo_agents::morphs::SpeechVisemeInput>) {
+        self.audio_visemes = visemes;
+    }
+
+    /// (`--shots`) Latest per-walker resident metadata for `frame_npc`.
+    pub(crate) fn capture_npc_meta(&self) -> &std::collections::HashMap<u64, CaptureNpcMeta> {
+        &self.capture_npc_meta
+    }
+
+    /// (`--shots`) Latest walker slots mapping walker keys to drawn `GpuAgent` indices.
+    pub(crate) fn capture_walker_slots(&self) -> &[eo_agents::feed::WalkerSlot] {
+        &self.walker_slots
+    }
+
+    /// (`--shots`) Force a single fresh feed evaluation at `cam` (after `frame_npc` moves the eye)
+    /// so newly framed near-field pedestrians are promoted to full HD Hero slots in frustum.
+    pub(crate) fn repost_feed_for_camera(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], cam: &eo_render::camera::Camera) {
+        let Some(sim) = &mut self.sim else { return };
+        let fr = sim.latest().clone();
+        self.refresh_npc_caches(&fr);
+        let live_speech = self.opts.npc.live_motion.then(|| self.build_live_speech_cues(&fr));
+        let collection = self.lib.as_ref().and_then(|l| l.meta.metahuman_actor.as_ref()).is_some_and(|c| c.uses_collection());
+        let needs_context = self.opts.npc.any_hero() || collection;
+        let view = AgentView::City(Some(cam));
+        if let Some(hero) = renderer.agents.get().and_then(|g| g.hero()) {
+            hero.set_selection_camera(cam);
+        }
+        let feed_ctx = needs_context.then(|| hero_feed_context(renderer, focus, self.last_hour, self.player_hero_input.clone(), collection, view));
+        if let Some(feed) = &self.feed {
+            let mut post_fr = fr;
+            deflect_frame_around_subway_openings(&mut post_fr, &self.ground, self.open_arcades.as_deref());
+            self.feed_posted = match live_speech {
+                Some(cues) => feed.post_visible_with_live_speech(post_fr, self.physical_traffic.clone(), self.driver_eye.filter(|_| self.opts.occupants), feed_ctx, cues),
+                None => feed.post_visible_with_context(post_fr, self.physical_traffic.clone(), self.driver_eye.filter(|_| self.opts.occupants), feed_ctx),
+            };
+        }
+        let t = Instant::now();
+        while !self.feed_caught_up() && t.elapsed().as_secs_f64() < 5.0 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            self.pump_for_view(ctx, renderer, focus, 0.0, Some(cam));
+        }
+        self.pump_for_view(ctx, renderer, focus, 0.0, Some(cam));
+    }
+
+    fn refresh_npc_caches(&mut self, fr: &eo_sim::world::Frame) {
+        use eo_sim::output::{HeldPropKind, ID_NONE};
+        let want_realism = self.opts.npc.realism;
+        let want_meta = self.opts.npc.any_sim();
+        if !want_realism && !want_meta {
+            return;
+        }
+        if want_realism {
+            self.npc_realism_cache.clear();
+        }
+        if want_meta {
+            self.capture_npc_meta.clear();
+        }
+        for (ri, b) in fr.regions.iter().enumerate() {
+            for nr in &b.npc_rich {
+                if nr.walker_id == ID_NONE {
+                    continue;
+                }
+                let key = ((ri as u64) << 32) | u64::from(nr.walker_id);
+                if want_realism {
+                    let sheltered = nr.held_prop == HeldPropKind::Umbrella || nr.interior_y.is_finite();
+                    let flush = nr.expression.flush.max(nr.anger * 0.45 + nr.behavior.exertion * 0.35).clamp(0.0, 1.0);
+                    let sweat_exertion = nr.behavior.sweat_exertion.max(nr.behavior.exertion * 0.55).clamp(0.0, 1.0);
+                    let rain_wetness = if self.opts.npc.behavior && (nr.behavior.rain_wetness > 0.0 || sheltered) {
+                        Some(if sheltered { nr.behavior.rain_wetness.min(0.15) } else { nr.behavior.rain_wetness })
+                    } else {
+                        None
+                    };
+                    self.npc_realism_cache.insert(key, NpcRealismSnap { flush, sweat_exertion, sheltered, rain_wetness });
+                }
+                if want_meta {
+                    self.capture_npc_meta.insert(
+                        key,
+                        CaptureNpcMeta {
+                            citizen_id: nr.citizen_id,
+                            social_state: nr.social_state,
+                            social_partner: nr.social_partner,
+                            is_speaking: nr.behavior.is_speaking || nr.expression.speaking > 0.05,
+                            partner_pos: nr.behavior.conversation_partner_pos,
+                            interior: nr.interior_y.is_finite(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// (`--npc-live-motion`) Build per-citizen live viseme, conversational gesture, listener, and
+    /// physiological cues for `FeedThread::post_visible_with_live_speech`.
+    /// Uses live 60 Hz audio visemes from `AudioRuntime` when `--npc-voice` is active, and falls
+    /// back seamlessly to `SpeechVisemeTimeline` from `AgentBuffer::npc_dialogue` (or speaking state)
+    /// so headless `--shots` and non-audio runs also animate authentic co-articulated lip-sync.
+    fn build_live_speech_cues(&mut self, fr: &eo_sim::world::Frame) -> std::collections::HashMap<u64, eo_agents::feed::LiveCitizenSpeechCue> {
+        use eo_agents::feed::LiveCitizenSpeechCue;
+        use eo_agents::morphs::SpeechVisemeTimeline;
+        use eo_sim::output::{HeldPropKind, ID_NONE, SocialState};
+
+        // Prune expired dialogue timelines (or reset if simulation clock went backward).
+        let now = fr.time;
+        self.dialogue_timelines.retain(|_, (started, tl)| now >= *started - 0.1 && now - *started <= tl.duration_s() as f64 + 1.5);
+
+        // Index latest non-prebuffer dialogue utterance per speaker.
+        let mut active_dialogue: std::collections::HashMap<u32, (u64, f64)> = std::collections::HashMap::new();
+        for b in &fr.regions {
+            for ev in &b.npc_dialogue {
+                if ev.lookahead_prebuffer || ev.text.is_empty() {
+                    continue;
+                }
+                self.dialogue_timelines.entry(ev.utterance_id).or_insert_with(|| {
+                    let surprise = if matches!(ev.emotion_tag, "startled" | "panicked") { 0.7 } else { 0.0 };
+                    let tl = SpeechVisemeTimeline::from_text(&ev.text, ev.voice_profile.speaking_rate, ev.anger, ev.valence, surprise);
+                    (ev.started_at_s, tl)
+                });
+                let replace = active_dialogue.get(&ev.speaker_id).is_none_or(|&(uid, _)| ev.utterance_id > uid);
+                if replace {
+                    active_dialogue.insert(ev.speaker_id, (ev.utterance_id, ev.started_at_s));
+                }
+            }
+        }
+
+        let mut out = std::collections::HashMap::new();
+        for (ri, b) in fr.regions.iter().enumerate() {
+            for nr in &b.npc_rich {
+                let mut speech_viseme = (nr.citizen_id != ID_NONE)
+                    .then(|| self.audio_visemes.get(&nr.citizen_id).copied())
+                    .flatten();
+                if speech_viseme.is_none() && nr.citizen_id != ID_NONE {
+                    if let Some(&(uid, started)) = active_dialogue.get(&nr.citizen_id) {
+                        if let Some((_, tl)) = self.dialogue_timelines.get(&uid) {
+                            let elapsed = (now - started).max(0.0) as f32;
+                            if !tl.is_finished(elapsed) {
+                                speech_viseme = Some(tl.sample(elapsed));
+                            }
+                        }
+                    }
+                }
+                if speech_viseme.is_none() && (nr.behavior.is_speaking || nr.expression.speaking > 0.05) {
+                    const FALLBACK_PHRASES: [&str; 6] = [
+                        "Hey, watch out on the crosswalk there!",
+                        "Did you see the fog rolling in off the bay?",
+                        "Grab a coffee before the rain picks up.",
+                        "Meet you down by the ferry plaza in five.",
+                        "Whoa, easy there, sidewalk is packed today!",
+                        "Yeah, that spot around the corner is great.",
+                    ];
+                    let idx = (nr.citizen_id as usize) % FALLBACK_PHRASES.len();
+                    let tl = SpeechVisemeTimeline::from_text(FALLBACK_PHRASES[idx], 1.0, nr.anger, nr.valence, nr.expression.surprise);
+                    let dur = tl.duration_s().max(0.5);
+                    let phase = ((now as f32 + (nr.citizen_id % 17) as f32 * 0.19) % dur).max(0.0);
+                    let mut v = tl.sample(phase);
+                    v.stress_beat = v.stress_beat.max(nr.behavior.speaking_emphasis);
+                    speech_viseme = Some(v);
+                }
+
+                let listening_engagement = match nr.social_state {
+                    SocialState::ChatListen => 0.85,
+                    SocialState::ArgueListen => 0.90,
+                    SocialState::Greeting | SocialState::Laugh => 0.55,
+                    _ if nr.behavior.listening_nod > 0.05 => 0.65,
+                    _ => 0.0,
+                };
+                let partner_pos = nr.behavior.conversation_partner_pos;
+                let conversation_partner_world = partner_pos
+                    .iter()
+                    .all(|v| v.is_finite())
+                    .then_some([partner_pos[0] as f32, partner_pos[1] as f32, partner_pos[2] as f32]);
+                let sheltered = nr.held_prop == HeldPropKind::Umbrella || nr.interior_y.is_finite();
+                let rain_wetness_override = if self.opts.npc.behavior && (nr.behavior.rain_wetness > 0.0 || sheltered) {
+                    Some(if sheltered { nr.behavior.rain_wetness.min(0.15) } else { nr.behavior.rain_wetness })
+                } else {
+                    None
+                };
+
+                let has_any = speech_viseme.is_some()
+                    || listening_engagement > 0.0
+                    || nr.behavior.listening_nod > 0.01
+                    || conversation_partner_world.is_some()
+                    || rain_wetness_override.is_some()
+                    || nr.behavior.sweat_exertion > 0.01;
+                if !has_any {
+                    continue;
+                }
+                let cue = LiveCitizenSpeechCue {
+                    speech_viseme,
+                    listening_engagement,
+                    listening_nod: nr.behavior.listening_nod,
+                    conversation_partner_world,
+                    rain_wetness_override,
+                    sweat_exertion: nr.behavior.sweat_exertion,
+                };
+                if nr.citizen_id != ID_NONE {
+                    out.insert(u64::from(nr.citizen_id), cue);
+                }
+                if nr.walker_id != ID_NONE {
+                    out.insert(((ri as u64) << 32) | u64::from(nr.walker_id), cue);
+                }
+            }
+        }
+        out
     }
 
     /// Set the drawn hour used to seed newly rebuilt corridor/fauna layers.
@@ -4751,10 +5011,29 @@ impl AgentRuntime {
             eo_player::Mode::OnFoot | eo_player::Mode::Boating(_) | eo_player::Mode::Cycling(_) => 0,
         };
         if self.opts.npc.any_sim() {
-            // (`--npc-life`) the player's feet, for the residents' gaze and the venues' doors.
+            // (`--npc-life` / `--npc-behavior`) the player's feet and kinematics, for gaze, venues & intent prediction.
             let feet = player.position(cw);
+            let pos = [feet.x, feet.y, feet.z];
             if let Ok(mut slot) = self.life_shared.player_pos.lock() {
-                *slot = Some([feet.x, feet.y, feet.z]);
+                *slot = Some(pos);
+            }
+            if self.opts.npc.behavior {
+                let now = Instant::now();
+                let vel = match self.last_player_kinematics {
+                    Some((prev, prev_t)) => {
+                        let dt = now.duration_since(prev_t).as_secs_f64();
+                        if dt > 1e-4 && dt < 0.5 {
+                            [(pos[0] - prev[0]) / dt, (pos[1] - prev[1]) / dt, (pos[2] - prev[2]) / dt]
+                        } else {
+                            [player.yaw.sin() * player.ground_speed, 0.0, player.yaw.cos() * player.ground_speed]
+                        }
+                    }
+                    None => [player.yaw.sin() * player.ground_speed, 0.0, player.yaw.cos() * player.ground_speed],
+                };
+                self.last_player_kinematics = Some((pos, now));
+                if let Ok(mut kslot) = self.life_shared.player_kinematics.lock() {
+                    *kslot = Some((pos, vel, player.yaw));
+                }
             }
         }
         if let Some(f) = &self.fauna {
@@ -4988,10 +5267,16 @@ impl AgentRuntime {
                         }
                     });
                 }
+                let post_fr_snap = fr.clone();
+                self.refresh_npc_caches(&post_fr_snap);
+                let live_speech = self.opts.npc.live_motion.then(|| self.build_live_speech_cues(&post_fr_snap));
                 if let Some(feed) = &self.feed {
-                    let mut post_fr = fr.clone();
+                    let mut post_fr = post_fr_snap;
                     deflect_frame_around_subway_openings(&mut post_fr, &self.ground, self.open_arcades.as_deref());
-                    let seq = feed.post_visible_with_context(post_fr, self.physical_traffic.clone(), self.driver_eye.filter(|_| self.opts.occupants), feed_ctx());
+                    let seq = match live_speech {
+                        Some(cues) => feed.post_visible_with_live_speech(post_fr, self.physical_traffic.clone(), self.driver_eye.filter(|_| self.opts.occupants), feed_ctx(), cues),
+                        None => feed.post_visible_with_context(post_fr, self.physical_traffic.clone(), self.driver_eye.filter(|_| self.opts.occupants), feed_ctx()),
+                    };
                     self.feed_posted = seq;
                     if self.cut_post == Some(0) {
                         self.cut_post = Some(seq); // `--crowd`: the cut's first frame
@@ -5027,6 +5312,29 @@ impl AgentRuntime {
                     (ferry_mezzanine_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, true),
                 ] {
                     clamp_fed_output_with_surfaces_layer(&mut o.agents, &mut o.walkers, &mut o.hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin, elevated_only);
+                }
+                if self.opts.npc.realism && !self.npc_realism_cache.is_empty() {
+                    let agents_mut = Arc::make_mut(&mut o.agents);
+                    let mut idx_to_key: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
+                    for slot in &o.walkers {
+                        if let Some(&snap) = self.npc_realism_cache.get(&slot.id) {
+                            if let Some(ag) = agents_mut.get_mut(slot.index) {
+                                eo_render::agents::pack_crowd_person_realism(ag, snap.flush, snap.sweat_exertion, snap.sheltered, snap.rain_wetness);
+                            }
+                            idx_to_key.insert(slot.index, slot.id);
+                        }
+                    }
+                    if let Some(hero_arc) = o.hero.as_mut() {
+                        let hero_mut = Arc::make_mut(hero_arc);
+                        for inst in &mut hero_mut.instances {
+                            let agent_idx = inst.mesh_slice[3] as usize;
+                            if let Some(&key) = idx_to_key.get(&agent_idx) {
+                                if let Some(&snap) = self.npc_realism_cache.get(&key) {
+                                    eo_render::people_hero::pack_hero_realism(inst, snap.sweat_exertion, snap.sheltered, snap.rain_wetness);
+                                }
+                            }
+                        }
+                    }
                 }
                 self.walker_slots = o.walkers;
                 self.dog_slots = o.dogs;
@@ -5836,9 +6144,27 @@ impl AgentRuntime {
     }
 
     pub fn wave_at(&mut self, feet: glam::DVec3, yaw: f64) {
-        let Some(map) = &self.walk_map else { return };
         if self.hide_people { return; }
-        if let Some(walker_id) = greeting_target(&self.walker_slots, feet, yaw, map)
+        let target = if let Some(map) = &self.walk_map {
+            greeting_target(&self.walker_slots, feet, yaw, map)
+        } else if self.opts.npc.behavior {
+            let (fwd_x, fwd_z) = yaw.sin_cos();
+            self.walker_slots
+                .iter()
+                .filter_map(|s| {
+                    let dx = f64::from(s.feet[0]) - feet.x;
+                    let dz = f64::from(s.feet[2]) - feet.z;
+                    let d = dx.hypot(dz);
+                    if d < 0.3 || d > 6.5 { return None; }
+                    let dot = (dx * fwd_x + dz * fwd_z) / d;
+                    (dot > 0.35).then_some((d, (s.id & 0xffff_ffff) as u32))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, id)| id)
+        } else {
+            None
+        };
+        if let Some(walker_id) = target
             && let Some(sim) = &mut self.sim {
             sim.push_command(eo_sim::output::SimCommand::Greet {walker_id, player_pos: feet.to_array()});
         }
@@ -6131,6 +6457,7 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
     }
     // (`--supermarket` with `--npc-life`) the residents shop in the walkable market (eo-sim `venues`).
     cfg.supermarket = life.npc.any_sim() && life.supermarket_floor.is_some();
+    cfg.rain_intensity = life.rain_intensity;
     let mut r = Region::new(&w.net, 0, cfg, f);
     if life.npc.any_sim() {
         let places = life.places.clone().unwrap_or_else(|| Arc::new(eo_data::places::PlaceIndex::default()));
@@ -6154,6 +6481,9 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
         }
         let resident_count = (48 * density.max(1) as usize).min(128);
         r.enable_life(&w.net, places, stalls, life_venues(life), resident_count);
+        if life.rain_intensity > 0.0 {
+            r.set_rain_intensity(life.rain_intensity);
+        }
         if let Some(l) = r.life.as_mut().filter(|_| life.npc.dogs()) {
             // (`--npc-life` dogs) the pee spots and the ground for SlideDown.
             if let Some(spots) = &life.dog_spots {
@@ -6214,10 +6544,16 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
         }
         let rain = f32::from_bits(life_shared.rain_bits.load(Ordering::Relaxed));
         let player_pos = life_shared.player_pos.lock().ok().and_then(|g| *g);
+        let player_kinematics = life_shared.player_kinematics.lock().ok().and_then(|g| *g);
         let SimWorld { net, regions, .. } = w;
         if let Some(r) = regions.first_mut() {
             r.set_rain_intensity(rain);
             r.set_player_pos(player_pos);
+            if r.cfg.npc_behavior {
+                if let Some((pos, vel, yaw)) = player_kinematics {
+                    r.set_player_kinematics(pos, vel, yaw);
+                }
+            }
             if ingest_props_stalls && !((f[0] - last_stalls[0]).hypot(f[1] - last_stalls[1]) < PROPS_STALL_RESTREAM_M) {
                 if let (Some(life), Some(pw)) = (r.life.as_mut(), crate::props::global_props_world()) {
                     let inputs = props_stall_inputs(&pw, f, PROPS_STALL_RADIUS_M, life.stalls.dims.curb_width_m);
@@ -8075,6 +8411,11 @@ mod tests {
             fauna: None,
             npc_interact: false,
             stolen_sim_vehicles: std::collections::HashSet::new(),
+            last_player_kinematics: None,
+            audio_visemes: std::collections::HashMap::new(),
+            dialogue_timelines: std::collections::HashMap::new(),
+            npc_realism_cache: std::collections::HashMap::new(),
+            capture_npc_meta: std::collections::HashMap::new(),
             recipe: None,
         }
     }
@@ -8717,7 +9058,7 @@ mod tests {
         let src = base_src.with_frontage(frontage_edges(&city)).with_paths(walks).with_sections(drawn_sections(&sw)).with_crossings(crossing_points(&paths)).with_zebras(drawn_zebras(&sw));
         let places = Arc::new(eo_data::places::PlaceIndex::load(&paths, &city).unwrap());
         let npc = crate::quality::NpcLifeOptions::life(true);
-        let life = LifeContext { parked_start: None, walk_map: None, npc, places: Some(places), paths: Some(paths.clone()), beaver_door: None, supermarket_floor: None, hour: 12.0, dog_spots: None, dog_ground: None };
+        let life = LifeContext { parked_start: None, walk_map: None, npc, places: Some(places), paths: Some(paths.clone()), beaver_door: None, supermarket_floor: None, hour: 12.0, rain_intensity: 0.0, dog_spots: None, dog_ground: None };
         // the play look's crowd (`--crowd`: groups, window stops, staggered lines, the evening's
         // footfall) and traffic by street class, set here without the process-wide statics.
         let mut cfg = region_config(1, Some(12.0), Some(12.0), npc);

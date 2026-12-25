@@ -1094,6 +1094,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // its blocks in the shared shaders (the crowd's cull, the portrait focus): all out without them.
     let hero = if args.agents { args.npc.hero_features() } else { eo_render::people_hero::HeroPeopleFeatures::NONE };
     eo_render::people_hero::set_hero_features(hero);
+    eo_render::agents::set_npc_realism(args.agents && args.npc.realism);
     features.npc_hero = hero.any_enabled();
     features.portrait_dof = hero.portrait_dof;
     eo_render::cc0_decals::set_world_decals_enabled(crate::world_decals_enabled());

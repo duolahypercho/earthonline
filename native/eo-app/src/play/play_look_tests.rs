@@ -1648,3 +1648,60 @@ fn local_coupe_is_offline_only_and_can_be_disabled() {
     let (_, other, _) = parse_full(&raw(&["--play", "--vehicle", "van", "--no-local-coupe"])).unwrap();
     assert_eq!(other.vehicle.model, VehicleModel::DeliveryVan);
 }
+
+#[test]
+fn npc_living_switches_are_opt_in_and_honor_kill_switches() {
+    use crate::quality::NPC_HERO_MASK;
+    // Strictly OFF by default across all quality tiers, --play, --play-look, --ui, and --connect.
+    for line in [
+        &[][..],
+        &["--quality", "low"],
+        &["--quality", "medium"],
+        &["--quality", "high"],
+        &["--quality", "hyper"],
+        &["--play-look"],
+        &["--bench"],
+    ] {
+        let a = main_parse(line);
+        assert!(!a.npc.behavior && !a.npc.live_motion && !a.npc.voice && !a.npc.realism, "{line:?}");
+    }
+    let (p, g) = play(&[]);
+    let m = main_parse(&["--play-look"]);
+    assert!(!p.npc.behavior && !p.npc.live_motion && !p.npc.voice && !p.npc.realism);
+    assert_eq!(p.npc.mask(), NPC_HERO_MASK);
+    assert_eq!(m.npc.mask(), NPC_HERO_MASK);
+    assert_same_frame(&p, &g, &m, "default --play vs --play-look unchanged");
+
+    // Bundle `--npc-living` turns all 4 on; individual `--no-*` overrides win.
+    let m_on = main_parse(&["--play-look", "--npc-living"]);
+    assert!(m_on.npc.behavior && m_on.npc.live_motion && m_on.npc.voice && m_on.npc.realism);
+    assert_eq!(m_on.npc.mask(), NPC_HERO_MASK, "mask untouched by opt-in living fields");
+    assert_ne!(
+        crate::bench::shots::look_digest(&m),
+        crate::bench::shots::look_digest(&m_on),
+        "look_digest distinguishes --npc-living ON vs OFF"
+    );
+
+    let m_sub = main_parse(&["--play-look", "--npc-living", "--no-npc-voice"]);
+    assert!(m_sub.npc.behavior && m_sub.npc.live_motion && !m_sub.npc.voice && m_sub.npc.realism);
+
+    let m_off = main_parse(&["--play-look", "--npc-living", "--no-npc-living"]);
+    assert!(!m_off.npc.behavior && !m_off.npc.live_motion && !m_off.npc.voice && !m_off.npc.realism);
+    assert_eq!(crate::bench::shots::look_digest(&m), crate::bench::shots::look_digest(&m_off));
+
+    // Individual opt-ins work independently and across --play, --connect, --ui.
+    let (p_one, _) = play(&["--npc-behavior", "--npc-realism"]);
+    assert!(p_one.npc.behavior && !p_one.npc.live_motion && !p_one.npc.voice && p_one.npc.realism);
+    assert!(crate::net::parse_connect_for_test(&raw(&[
+        "--connect", "local", "--npc-living", "--no-npc-living",
+        "--npc-behavior", "--no-npc-behavior", "--npc-live-motion", "--no-npc-live-motion",
+        "--npc-voice", "--no-npc-voice", "--npc-realism", "--no-npc-realism"
+    ])).is_ok());
+    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--npc-living", "--no-npc-realism"])).unwrap();
+    assert!(ui_on.npc.behavior && ui_on.npc.live_motion && ui_on.npc.voice && !ui_on.npc.realism);
+
+    // The 6-pose SF play-look character realism shot list parses cleanly.
+    let repo = eo_data::DataPaths::discover().expect("repo").repo_root;
+    let specs = crate::bench::shots::load_specs(&repo.join("native/tools/critic/cards/npc-realism-cards.shots.json")).expect("parse npc-realism-cards.shots.json");
+    assert_eq!(specs.len(), 6);
+}
