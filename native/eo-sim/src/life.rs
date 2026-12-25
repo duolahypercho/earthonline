@@ -1207,13 +1207,31 @@ impl LifeSim {
             .map(|o| o.id)
             .collect();
 
-        self.social.record_car_theft(
-            owner_nearby.then_some(cid),
-            owner_confronts,
-            &witnesses,
-            player_pos,
-            time,
-        );
+        if self.enable_behavior {
+            // Let behavior engine drive personality-diverse witness reactions (ConfrontThief, PanicFlee,
+            // PauseInspectOrFilm, WarySidestep, CrossStreetAvoid, VerbalSnap) instead of hardcoded wid%3 cloning.
+            self.social.record_car_theft(
+                owner_nearby.then_some(cid),
+                owner_confronts,
+                &[],
+                player_pos,
+                time,
+            );
+            for &wid in &witnesses {
+                let em = self.social.emotion_mut(wid);
+                em.arousal = em.arousal.max(0.58);
+                em.stress = em.stress.max(0.45);
+                em.valence = em.valence.min(-0.35);
+            }
+        } else {
+            self.social.record_car_theft(
+                owner_nearby.then_some(cid),
+                owner_confronts,
+                &witnesses,
+                player_pos,
+                time,
+            );
+        }
         self.pending_sounds.push(SoundImpulse {
             pos: car.pos,
             y: player_pos[1],
@@ -1270,11 +1288,50 @@ impl LifeSim {
             .map(|c| c.id)
             .unwrap_or(walker_id);
         let intensity = (impulse_speed / 4.5).clamp(0.4, 1.0);
-        self.social.record_player_bump(target_cid, player_pos, intensity, time);
-        if let Some(c) = self.citizens.iter_mut().find(|c| c.id == target_cid) {
-            c.audio_events |= if intensity >= 0.75 { AUDIO_EVENT_ARGUE_SHOUT } else { AUDIO_EVENT_SCOFF };
-        }
         if self.enable_behavior {
+            let pers = self
+                .citizens
+                .iter()
+                .find(|c| c.id == target_cid)
+                .map_or_else(|| Personality::for_citizen(target_cid, self.seed), |c| c.personality);
+            // Smoothly modulate bump escalation by volatility and impatience (zero ceiling saturation).
+            let esc_prob = (0.76 * pers.volatility + 0.24 * (1.0 - pers.patience) + 0.08 * (intensity - 0.6))
+                .clamp(0.05, 0.96);
+            let roll = Key::new()
+                .int(self.seed as u64)
+                .str("-bump-esc-")
+                .int(target_cid as u64)
+                .sep()
+                .int((time * 2.0) as u64)
+                .draw() as f32;
+            let state = if roll < esc_prob {
+                SocialState::ArgueTalk
+            } else if pers.volatility > 0.28 || intensity > 0.70 {
+                SocialState::Glare
+            } else {
+                SocialState::ColdAvoid
+            };
+            let anger_delta = (0.12 + 0.64 * pers.volatility) * intensity;
+            let arousal_delta = (0.30 + 0.36 * pers.volatility) * intensity;
+            let stress_delta = (0.28 + 0.28 * (1.0 - pers.patience)) * intensity;
+            let valence_delta = -(0.30 + 0.42 * pers.volatility) * intensity;
+            self.social.record_player_bump_modulated(
+                target_cid,
+                player_pos,
+                state,
+                anger_delta,
+                arousal_delta,
+                stress_delta,
+                valence_delta,
+                time,
+            );
+            if let Some(c) = self.citizens.iter_mut().find(|c| c.id == target_cid) {
+                c.audio_events |= match state {
+                    SocialState::ArgueTalk => AUDIO_EVENT_ARGUE_SHOUT,
+                    SocialState::Glare => AUDIO_EVENT_SCOFF,
+                    _ => AUDIO_EVENT_NONE,
+                };
+            }
             let v_place = self
                 .citizens
                 .iter()
@@ -1304,6 +1361,11 @@ impl LifeSim {
                 time,
                 &mut self.social.graph,
             );
+        } else {
+            self.social.record_player_bump(target_cid, player_pos, intensity, time);
+            if let Some(c) = self.citizens.iter_mut().find(|c| c.id == target_cid) {
+                c.audio_events |= if intensity >= 0.75 { AUDIO_EVENT_ARGUE_SHOUT } else { AUDIO_EVENT_SCOFF };
+            }
         }
         self.stats.player_bumps += 1;
     }
@@ -1686,8 +1748,10 @@ impl LifeSim {
                 );
                 let in_portal = matches!(c.leg, CitizenLeg::InsidePortal { .. });
                 let in_venue = matches!(c.leg, CitizenLeg::InVenue { .. });
+                let under_awning = matches!(c.leg, CitizenLeg::EnterBuilding { .. })
+                    && self.behavior.is_rain_sheltering(c.id);
                 let visible_on_foot = !in_portal && !in_vehicle;
-                let outdoors = visible_on_foot && !in_venue;
+                let outdoors = visible_on_foot && !in_venue && !under_awning;
                 let on_foot_walking = matches!(c.leg, CitizenLeg::Walking { .. });
                 let active_crossing = matches!(c.leg, CitizenLeg::Walking { crossing_leg: Some(_), .. });
                 let is_visiting = crate::activities::is_visiting(c);
@@ -1696,6 +1760,7 @@ impl LifeSim {
                 let can_replan = on_foot_walking && !active_crossing && !is_visiting && !is_cashier_shift;
                 let cur_place_kind = match c.leg {
                     CitizenLeg::InsidePortal { place_kind, .. } => place_kind,
+                    CitizenLeg::EnterBuilding { place_kind, .. } => place_kind,
                     CitizenLeg::InVenue { place_id, .. } => {
                         self.places.get(place_id).map_or(PlaceKind::Supermarket, |p| p.kind)
                     }
@@ -1719,7 +1784,7 @@ impl LifeSim {
                     outdoors,
                     on_foot_walking,
                     can_replan,
-                    in_venue_or_indoor: in_portal || in_venue,
+                    in_venue_or_indoor: in_portal || in_venue || under_awning,
                     current_place_kind: cur_place_kind,
                     scheduled_place_id,
                     home_place: c.home_place,
@@ -1760,23 +1825,29 @@ impl LifeSim {
                 let dir = self.behavior.directive_for(cid);
                 match dir.replan {
                     ReplanAction::None => {}
-                    ReplanAction::DetourToPlace { place_id, .. } => {
+                    ReplanAction::DetourToPlace { kind, place_id } => {
                         if let Some(p) = self.places.get(place_id).cloned() {
                             let already_going = matches!(
                                 self.citizens[i].leg,
                                 CitizenLeg::Walking { purpose: WalkPurpose::ToPlace(pid), .. } if pid == place_id
                             );
                             if !already_going {
-                                self.start_walk_leg(net, i, p.door.pos, WalkPurpose::ToPlace(place_id));
+                                let dest_pt = if kind == crate::behavior::DetourKind::RainShelter {
+                                    pick_spaced_shelter_slot(&self.citizens, i, p.door.pos, p.door.normal)
+                                } else {
+                                    p.door.pos
+                                };
+                                self.start_walk_leg(net, i, dest_pt, WalkPurpose::ToPlace(place_id));
                             }
                         }
                     }
-                    ReplanAction::AvoidWaypoint { goal } => {
+                    ReplanAction::AvoidWaypoint { threat_pos } => {
                         let resume_place = self.citizens[i]
                             .schedule
                             .get(self.citizens[i].active_block)
                             .map_or(self.citizens[i].home_place, |b| b.place_id);
-                        self.start_walk_leg(net, i, goal, WalkPurpose::DetourPoint(resume_place));
+                        let safe_goal = safe_avoid_goal_on_network(net, self.citizens[i].pos, threat_pos);
+                        self.start_walk_leg(net, i, safe_goal, WalkPurpose::DetourPoint(resume_place));
                     }
                     ReplanAction::ResumeSchedule => {
                         if let Some(blk) = self.citizens[i].schedule.get(self.citizens[i].active_block).copied() {
@@ -2496,12 +2567,23 @@ impl LifeSim {
             }
             CitizenLeg::EnterBuilding { place_id, place_kind, door_normal, mut timer_s } => {
                 timer_s += dt;
+                let cid = self.citizens[idx].id;
+                let shelter_hold = self.enable_behavior
+                    && self.behavior.is_rain_sheltering(cid)
+                    && self.rain_intensity >= 0.15;
                 let cit = &mut self.citizens[idx];
                 cit.speed = 0.0;
-                let face_yaw = (-door_normal[0]).atan2(-door_normal[1]);
+                // Citizens waiting under a rain awning face OUTWARD toward the street/rain rather than into the wall!
+                let face_yaw = if shelter_hold {
+                    door_normal[0].atan2(door_normal[1])
+                } else {
+                    (-door_normal[0]).atan2(-door_normal[1])
+                };
                 let dyaw = normalize_angle(face_yaw - cit.yaw);
                 cit.yaw = normalize_angle(cit.yaw + js_clamp(dyaw, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt));
-                if timer_s >= 0.80 {
+                if shelter_hold {
+                    cit.leg = CitizenLeg::EnterBuilding { place_id, place_kind, door_normal, timer_s };
+                } else if timer_s >= 0.80 {
                     cit.held_prop = if place_kind == PlaceKind::Supermarket {
                         HeldPropKind::GroceryBag
                     } else if place_kind == PlaceKind::Cafe {
@@ -2784,11 +2866,46 @@ impl LifeSim {
                         tx += -dz * shift;
                         tz += dx * shift;
                     }
-                    if behavior_lat_shift.abs() > 1e-4 {
-                        let (fs, fc) = self.citizens[idx].yaw.sin_cos();
-                        let shift = behavior_lat_shift.clamp(-1.35, 1.35);
-                        tx += -fc * shift;
-                        tz += fs * shift;
+                    if self.enable_behavior {
+                        let (wdir_x, wdir_z) = footway_wall_dir(fw);
+                        let curb_x = -wdir_x;
+                        let curb_z = -wdir_z;
+                        // Strictly threat-away retreat when escaping an incident/threat (never march inward!).
+                        if let Some(tp) = bdir.retreat_from {
+                            let away_x = cur[0] - tp[0];
+                            let away_z = cur[1] - tp[1];
+                            let fwd_x = dx * f64::from(dir);
+                            let fwd_z = dz * f64::from(dir);
+                            let away_along = away_x * fwd_x + away_z * fwd_z;
+                            if away_along < 0.0 {
+                                tx = cur[0] - fwd_x * 2.5 + curb_x * 0.55;
+                                tz = cur[1] - fwd_z * 2.5 + curb_z * 0.55;
+                            } else {
+                                tx += curb_x * 0.55;
+                                tz += curb_z * 0.55;
+                            }
+                        } else if behavior_lat_shift.abs() > 1e-4 {
+                            let (fs, fc) = self.citizens[idx].yaw.sin_cos();
+                            let mut shift_mag = behavior_lat_shift.clamp(-1.45, 1.45);
+                            // For WarySidestep passing a stopped/close actor, widen pass-around to >= 1.35 m.
+                            if bdir.reaction == NpcReactionKind::WarySidestep {
+                                if let Some(tp) = bdir.threat_pos {
+                                    if geom::hypot(tp[0] - cur[0], tp[1] - cur[1]) < 4.2 {
+                                        shift_mag = shift_mag.signum() * shift_mag.abs().max(1.38);
+                                    }
+                                }
+                            }
+                            let mut sx = -fc * shift_mag;
+                            let mut sz = fs * shift_mag;
+                            // Never shift into the building wall behind the sidewalk; redirect toward curb!
+                            let into_wall = sx * wdir_x + sz * wdir_z;
+                            if into_wall > 0.25 {
+                                sx = curb_x * shift_mag.abs().min(1.35);
+                                sz = curb_z * shift_mag.abs().min(1.35);
+                            }
+                            tx += sx;
+                            tz += sz;
+                        }
                     }
                     if let Some(map) = &net.walk_map {
                         [tx,tz] = map.steer(cur, [tx,tz]);
@@ -2800,6 +2917,9 @@ impl LifeSim {
                     let (vel, mut next_pos) = steer_local_avoidance_squeeze(
                         cur, desired, walk_speed, own_id, dog_id, own_r, all_peds, stuck_s, dt,
                     );
+                    if self.enable_behavior {
+                        next_pos = clamp_sidewalk_and_walls(net, cur, next_pos, Some(footway), bdir.retreat_from);
+                    }
 
                     // Project motion along footway so `arc` progresses smoothly while capping sidewalk lateral offset.
                     let (rx, rz, fdx, fdz, _) = geom::at_arc(&fw.pts, &fw.cum, clamp_arc(arc, fw.length));
@@ -2901,11 +3021,11 @@ impl LifeSim {
                     }
                 }
                 if !rerouted {
-                    arrived = self.advance_direct_walk(net, idx, goal, purpose, walk_speed, behavior_lat_shift, all_peds, dt);
+                    arrived = self.advance_direct_walk(net, idx, goal, purpose, walk_speed, bdir, all_peds, dt);
                 }
             }
         } else {
-            arrived = self.advance_direct_walk(net, idx, goal, purpose, walk_speed, behavior_lat_shift, all_peds, dt);
+            arrived = self.advance_direct_walk(net, idx, goal, purpose, walk_speed, bdir, all_peds, dt);
         }
 
         if arrived {
@@ -2926,7 +3046,7 @@ impl LifeSim {
         goal: P2,
         purpose: WalkPurpose,
         walk_speed: f64,
-        behavior_lat_shift: f64,
+        bdir: BehaviorDirective,
         all_peds: &[PedObstacle],
         dt: f64,
     ) -> bool {
@@ -2948,7 +3068,9 @@ impl LifeSim {
             WalkPurpose::ToCar { .. } => 0.88,
             WalkPurpose::ToPlace(_) | WalkPurpose::Stroll | WalkPurpose::DetourPoint(_) => 1.25,
         };
-        if d <= step.max(0.30) || (d <= blocked_arrive_r && (goal_occupied || stuck_s >= 1.2)) {
+        if !(self.enable_behavior && bdir.retreat_from.is_some())
+            && (d <= step.max(0.30) || (d <= blocked_arrive_r && (goal_occupied || stuck_s >= 1.2)))
+        {
             if !goal_occupied && (net.walk_map.is_none() || d <= step) {
                 self.citizens[idx].pos = goal;
             }
@@ -2958,16 +3080,59 @@ impl LifeSim {
         }
         let own_r = if self.citizens[idx].profile.age_group == AgeGroup::Child { 0.30 } else { 0.36 };
         let mut aim = net.walk_map.as_ref().map_or(goal, |map| map.steer(cur, goal));
-        if behavior_lat_shift.abs() > 1e-4 && d > 1.2 {
-            let (fs, fc) = self.citizens[idx].yaw.sin_cos();
-            let shift = behavior_lat_shift.clamp(-1.35, 1.35);
-            aim[0] += -fc * shift;
-            aim[1] += fs * shift;
+        if self.enable_behavior {
+            let near_fw = nearest_footway(net, cur, 6.0);
+            if let Some(tp) = bdir.retreat_from {
+                // Strictly move AWAY from active threat along walkable corridor or open radial direction!
+                let away_x = cur[0] - tp[0];
+                let away_z = cur[1] - tp[1];
+                let ad = away_x.hypot(away_z);
+                let (ux, uz) = if ad > 1e-4 {
+                    (away_x / ad, away_z / ad)
+                } else {
+                    let (fs, fc) = self.citizens[idx].yaw.sin_cos();
+                    (-fs, -fc)
+                };
+                if let Some(fp) = near_fw {
+                    let fw = &net.footways[fp.footway as usize];
+                    let (_, _, tdx, tdz, _) = geom::at_arc(&fw.pts, &fw.cum, clamp_arc(fp.arc, fw.length));
+                    let (wdir_x, wdir_z) = footway_wall_dir(fw);
+                    let along = if ux * tdx + uz * tdz >= 0.0 { 1.0 } else { -1.0 };
+                    aim = [cur[0] + tdx * along * 4.0 - wdir_x * 0.55, cur[1] + tdz * along * 4.0 - wdir_z * 0.55];
+                } else {
+                    aim = [cur[0] + ux * 4.0, cur[1] + uz * 4.0];
+                }
+            } else if bdir.lateral_shift_m.abs() > 1e-4 && d > 1.2 {
+                let (fs, fc) = self.citizens[idx].yaw.sin_cos();
+                let mut shift_mag = bdir.lateral_shift_m.clamp(-1.45, 1.45);
+                if bdir.reaction == NpcReactionKind::WarySidestep {
+                    if let Some(tp) = bdir.threat_pos {
+                        if geom::hypot(tp[0] - cur[0], tp[1] - cur[1]) < 4.2 {
+                            shift_mag = shift_mag.signum() * shift_mag.abs().max(1.38);
+                        }
+                    }
+                }
+                let mut sx = -fc * shift_mag;
+                let mut sz = fs * shift_mag;
+                if let Some(fp) = near_fw {
+                    let fw = &net.footways[fp.footway as usize];
+                    let (wdir_x, wdir_z) = footway_wall_dir(fw);
+                    if sx * wdir_x + sz * wdir_z > 0.25 {
+                        sx = -wdir_x * shift_mag.abs().min(1.35);
+                        sz = -wdir_z * shift_mag.abs().min(1.35);
+                    }
+                }
+                aim[0] += sx;
+                aim[1] += sz;
+            }
         }
         let len = (aim[0]-cur[0]).hypot(aim[1]-cur[1]).max(1e-6);
         let desired = [(aim[0]-cur[0]) / len * walk_speed, (aim[1]-cur[1]) / len * walk_speed];
         let (_, mut next_pos) =
             steer_local_avoidance_squeeze(cur, desired, walk_speed, own_id, dog_id, own_r, all_peds, stuck_s, dt);
+        if self.enable_behavior {
+            next_pos = clamp_sidewalk_and_walls(net, cur, next_pos, None, bdir.retreat_from);
+        }
         if let Some(map) = &net.walk_map {
             next_pos = map.constrain(cur, next_pos, step);
         }
@@ -3964,7 +4129,7 @@ impl LifeSim {
             }
 
             let em = self.social.emotion(c.id);
-            let mut look_at = if c.last_social.look_at_world[0].is_finite() {
+            let mut look_at = if c.last_social.look_at_world.iter().all(|v| v.is_finite()) {
                 [
                     (c.last_social.look_at_world[0] - origin[0]) as f32,
                     c.last_social.look_at_world[1] as f32,
@@ -3973,16 +4138,27 @@ impl LifeSim {
             } else {
                 [f32::NAN; 3]
             };
-            let mut look_at_weight = c.last_social.look_at_weight;
+            let mut look_at_weight = if look_at.iter().all(|v| v.is_finite()) {
+                c.last_social.look_at_weight
+            } else {
+                0.0
+            };
             let mut expression = c.last_social.expression;
             let mut held_prop = c.held_prop;
             let mut final_activity_hint = activity_hint;
+            let mut final_social_state = c.last_social.state;
             let behavior = if self.enable_behavior {
                 let cue = self.behavior.cue_for(c.id, origin);
                 let bdir = self.behavior.directive_for(c.id);
-                if !look_at[0].is_finite() && cue.alert_target[0].is_finite() && cue.alert_weight > 0.15 {
-                    look_at = cue.alert_target;
-                    look_at_weight = look_at_weight.max(cue.alert_weight);
+                if cue.alert_target.iter().all(|v| v.is_finite()) && cue.alert_weight > 0.15 {
+                    if !look_at.iter().all(|v| v.is_finite()) || cue.alert_weight > look_at_weight {
+                        look_at = cue.alert_target;
+                        look_at_weight = look_at_weight.max(cue.alert_weight);
+                    }
+                }
+                if !look_at.iter().all(|v| v.is_finite()) || look_at_weight <= 0.0 {
+                    look_at = [f32::NAN; 3];
+                    look_at_weight = 0.0;
                 }
                 expression.smile = expression.smile.max(bdir.expression_delta.smile);
                 expression.anger = expression.anger.max(bdir.expression_delta.anger);
@@ -3991,11 +4167,18 @@ impl LifeSim {
                 expression.sadness = expression.sadness.max(bdir.expression_delta.sadness);
                 expression.speaking = expression.speaking.max(bdir.expression_delta.speaking);
                 expression.flush = expression.flush.max(bdir.expression_delta.flush);
+                if let Some(st) = bdir.social_state_override {
+                    if matches!(final_social_state, SocialState::None | SocialState::BystanderLook | SocialState::PanicFlee | SocialState::ConfrontThief) {
+                        final_social_state = st;
+                    }
+                }
                 if !seated {
                     if let Some(p) = bdir.held_prop_override {
                         held_prop = p;
                     }
-                    if matches!(
+                    if final_social_state == SocialState::PanicFlee {
+                        final_activity_hint = NpcActivityHint::RunPanic;
+                    } else if matches!(
                         cue.reaction,
                         NpcReactionKind::RainShelter | NpcReactionKind::CrossStreetAvoid
                     ) && final_activity_hint == NpcActivityHint::Walk
@@ -4015,7 +4198,11 @@ impl LifeSim {
             };
 
             let visibility = if let CitizenLeg::EnterBuilding { timer_s, .. } = c.leg {
-                (1.0 - ((timer_s - 0.25) / 0.55).clamp(0.0, 1.0)) as f32
+                if self.enable_behavior && self.behavior.is_rain_sheltering(c.id) && self.rain_intensity >= 0.15 {
+                    1.0
+                } else {
+                    (1.0 - ((timer_s - 0.25) / 0.55).clamp(0.0, 1.0)) as f32
+                }
             } else {
                 1.0
             };
@@ -4035,7 +4222,7 @@ impl LifeSim {
                 look_at_weight,
                 held_prop,
                 activity_hint: final_activity_hint,
-                social_state: c.last_social.state,
+                social_state: final_social_state,
                 social_partner: c.last_social.partner_id,
                 car_access,
                 car_access_progress,
@@ -5823,4 +6010,195 @@ fn compute_future_offsets(net: &Network, c: &Citizen, sidestep_bias: f32) -> [[f
             crate::behavior::project_future_offsets_linear(c.pos, c.yaw, c.speed, None, sidestep_bias)
         }
     }
+}
+
+/// Unit vector pointing from a sidewalk's centerline toward the building facade (`road_side * normal`).
+/// The opposite vector `(-wx, -wz)` points toward the curb / street carriageway.
+#[inline]
+fn footway_wall_dir(fw: &crate::network::Footway) -> (f64, f64) {
+    let side = if fw.road_side < 0 { -1.0 } else { 1.0 };
+    let wx = fw.normal[0] * side;
+    let wz = fw.normal[1] * side;
+    let l = wx.hypot(wz);
+    if l > 1e-6 {
+        (wx / l, wz / l)
+    } else {
+        (0.0, 1.0)
+    }
+}
+
+/// Pick a shelter awning standing spot beside `door_pos` spaced >= 0.90 m from other citizens
+/// already sheltering or walking toward the same shelter doorway, standing slightly outward
+/// along `door_normal` so sheltered pedestrians face the street/rain rather than brick walls.
+fn pick_spaced_shelter_slot(citizens: &[Citizen], self_idx: usize, door_pos: P2, door_normal: P2) -> P2 {
+    let nl = door_normal[0].hypot(door_normal[1]).max(1e-6);
+    let nx = door_normal[0] / nl;
+    let nz = door_normal[1] / nl;
+    let tx = -nz;
+    let tz = nx;
+    let offsets = [0.0_f64, -1.05, 1.05, -2.10, 2.10, -3.15, 3.15];
+    for &off in &offsets {
+        let cand = [
+            door_pos[0] + tx * off + nx * 0.35,
+            door_pos[1] + tz * off + nz * 0.35,
+        ];
+        let crowded = citizens.iter().enumerate().any(|(j, o)| {
+            if j == self_idx || !o.materialized {
+                return false;
+            }
+            if geom::hypot(o.pos[0] - cand[0], o.pos[1] - cand[1]) < 0.90 {
+                return true;
+            }
+            if let CitizenLeg::Walking { goal, .. } = o.leg {
+                if geom::hypot(goal[0] - cand[0], goal[1] - cand[1]) < 0.90 {
+                    return true;
+                }
+            }
+            false
+        });
+        if !crowded {
+            return cand;
+        }
+    }
+    let idx_off = ((self_idx % 5) as f64 - 2.0) * 1.05;
+    [
+        door_pos[0] + tx * idx_off + nx * 0.35,
+        door_pos[1] + tz * idx_off + nz * 0.35,
+    ]
+}
+
+/// Compute a safe, walkable, unoccluded avoidance waypoint strictly AWAY from `threat`,
+/// staying on the curb/walkable side of any nearby footway (never marching into building walls).
+fn safe_avoid_goal_on_network(net: &Network, cur: P2, threat: P2) -> P2 {
+    let away_x = cur[0] - threat[0];
+    let away_z = cur[1] - threat[1];
+    let cur_dist = away_x.hypot(away_z);
+    let (ux, uz) = if cur_dist > 1e-4 {
+        (away_x / cur_dist, away_z / cur_dist)
+    } else {
+        (1.0, 0.0)
+    };
+
+    if let Some(fp) = nearest_footway(net, cur, 18.0) {
+        let fw = &net.footways[fp.footway as usize];
+        let (_, _, tdx, tdz, _) = geom::at_arc(&fw.pts, &fw.cum, clamp_arc(fp.arc, fw.length));
+        let (wdir_x, wdir_z) = footway_wall_dir(fw);
+        let curb_x = -wdir_x;
+        let curb_z = -wdir_z;
+        let along_sign = if ux * tdx + uz * tdz >= 0.0 { 1.0 } else { -1.0 };
+
+        // Prefer continuing away along the current sidewalk with a slight curb-side berth.
+        let target_arc = (fp.arc + along_sign * 11.0).clamp(0.5, (fw.length - 0.5).max(0.5));
+        let (gx, gz, _, _, _) = geom::at_arc(&fw.pts, &fw.cum, target_arc);
+        let cand = [gx + curb_x * 0.50, gz + curb_z * 0.50];
+        if !net.occluded_2d(cur, cand)
+            && geom::hypot(cand[0] - threat[0], cand[1] - threat[1]) > cur_dist + 0.5
+        {
+            return cand;
+        }
+
+        // If near the end of this footway block, check cross-street opposite sidewalk farther from threat.
+        let mut best_cross: Option<(f64, P2)> = None;
+        for &cid_fw in &fw.cross {
+            if cid_fw == NONE {
+                continue;
+            }
+            if let Some(cfw) = net.footways.get(cid_fw as usize).filter(|f| f.alive && f.pts.len() >= 2) {
+                let mid_arc = (cfw.length * 0.5).clamp(0.0, cfw.length);
+                let (cx, cz, _, _, _) = geom::at_arc(&cfw.pts, &cfw.cum, mid_arc);
+                let d_threat = geom::hypot(cx - threat[0], cz - threat[1]);
+                if d_threat > cur_dist + 1.0 && !net.occluded_2d(cur, [cx, cz]) {
+                    if best_cross.is_none_or(|(bd, _)| d_threat > bd) {
+                        best_cross = Some((d_threat, [cx, cz]));
+                    }
+                }
+            }
+        }
+        if let Some((_, pt)) = best_cross {
+            return pt;
+        }
+        return [gx, gz];
+    }
+
+    // Open ground (no footway within 18 m): step radially away without crossing any building occluder.
+    for deg in [0.0_f64, 30.0, -30.0, 55.0, -55.0] {
+        let rad = deg.to_radians();
+        let (s, c) = rad.sin_cos();
+        let rx = ux * c - uz * s;
+        let rz = ux * s + uz * c;
+        let cand = [cur[0] + rx * 10.0, cur[1] + rz * 10.0];
+        if !net.occluded_2d(cur, cand) {
+            return cand;
+        }
+    }
+    [cur[0] + ux * 8.0, cur[1] + uz * 8.0]
+}
+
+/// Hard post-step sidewalk wall & building-occluder guard (`--npc-behavior`).
+/// Prevents lateral avoidance from pushing a pedestrian into a building facade and prevents
+/// retreating walkers from stepping closer to `retreat_from`.
+fn clamp_sidewalk_and_walls(
+    net: &Network,
+    cur: P2,
+    mut next: P2,
+    fw_hint: Option<FootwayId>,
+    retreat_from: Option<P2>,
+) -> P2 {
+    // 1. Enforce strictly non-approaching movement during active threat retreat.
+    if let Some(tp) = retreat_from {
+        let d_cur = geom::hypot(cur[0] - tp[0], cur[1] - tp[1]);
+        let d_next = geom::hypot(next[0] - tp[0], next[1] - tp[1]);
+        if d_next < d_cur - 0.01 {
+            let step_len = geom::hypot(next[0] - cur[0], next[1] - cur[1]);
+            if d_cur > 1e-4 && step_len > 1e-4 {
+                let ax = (cur[0] - tp[0]) / d_cur;
+                let az = (cur[1] - tp[1]) / d_cur;
+                next = [cur[0] + ax * step_len, cur[1] + az * step_len];
+            }
+        }
+    }
+
+    // 2. Clamp building-wall side lateral offset strictly to walkable sidewalk bounds.
+    let fw_proj = fw_hint
+        .and_then(|id| {
+            let fw = net.footways.get(id as usize).filter(|f| f.alive && f.pts.len() >= 2)?;
+            nearest_footway(net, next, 8.0).filter(|fp| fp.footway == id).map(|fp| (fw, fp.pos))
+        })
+        .or_else(|| {
+            nearest_footway(net, cur, 6.0).and_then(|fp| {
+                let fw = net.footways.get(fp.footway as usize).filter(|f| f.alive && f.pts.len() >= 2)?;
+                Some((fw, fp.pos))
+            })
+        });
+    if let Some((fw, center)) = fw_proj {
+        let (wx, wz) = footway_wall_dir(fw);
+        let cur_wall_off = (cur[0] - center[0]) * wx + (cur[1] - center[1]) * wz;
+        let next_wall_off = (next[0] - center[0]) * wx + (next[1] - center[1]) * wz;
+        // Only clamp wall-side penetration (allow doorway approaches if already deeper than 0.85 m,
+        // otherwise never push deeper than 0.55 m into the building-side margin).
+        let wall_cap = cur_wall_off.max(0.55);
+        if next_wall_off > wall_cap {
+            let excess = next_wall_off - wall_cap;
+            next[0] -= wx * excess;
+            next[1] -= wz * excess;
+        }
+    }
+
+    // 3. Hard building-occluder barrier: never cross a mapped 2D facade wall segment!
+    if net.has_occluders() && net.occluded_2d(cur, next) {
+        if let Some((fw, _)) = fw_proj {
+            let (wx, wz) = footway_wall_dir(fw);
+            // Project step onto the wall-parallel sidewalk tangent!
+            let sx = next[0] - cur[0];
+            let sz = next[1] - cur[1];
+            let dot_w = sx * wx + sz * wz;
+            let slide = [cur[0] + sx - wx * dot_w, cur[1] + sz - wz * dot_w];
+            if !net.occluded_2d(cur, slide) {
+                return slide;
+            }
+        }
+        return cur;
+    }
+
+    next
 }

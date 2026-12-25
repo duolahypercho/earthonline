@@ -76,6 +76,7 @@ pub const ACTIVE_REACTIONS: [NpcReactionKind; 9] = [
 /// Semantic category of an episodic memory stored in a citizen's ring buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MemoryKind {
+    FriendlyGreeting,
     WaveFromPlayer,
     BumpedByPlayer,
     AggressiveHonk,
@@ -93,14 +94,15 @@ pub enum MemoryKind {
 
 impl MemoryKind {
     /// Exponential salience half-life in seconds.
-    /// High-trauma events persist across encounters for tens of minutes to hours.
+    /// High-salience social encounters persist across minutes to hours.
     pub const fn half_life_s(self) -> f64 {
         match self {
-            MemoryKind::CarStolenByPlayer => 3600.0,
+            MemoryKind::CarStolenByPlayer | MemoryKind::FriendlyGreeting => 3600.0,
+            MemoryKind::WaveFromPlayer => 2400.0,
             MemoryKind::BumpedByPlayer | MemoryKind::HostileArgument => 1800.0,
             MemoryKind::WitnessedCrime | MemoryKind::TailedByPlayer => 1500.0,
             MemoryKind::GossipWarning | MemoryKind::WitnessedBump => 1200.0,
-            MemoryKind::WaveFromPlayer | MemoryKind::GossipPraise | MemoryKind::FriendlyChat => 1200.0,
+            MemoryKind::GossipPraise | MemoryKind::FriendlyChat => 1200.0,
             MemoryKind::AggressiveHonk => 900.0,
             MemoryKind::WitnessedArgument | MemoryKind::RainCaught => 420.0,
         }
@@ -614,6 +616,8 @@ pub struct KinematicPrediction {
     pub cpa_dist_m: f64,
     /// Line-of-sight closing speed, m/s (positive when approaching).
     pub closing_speed_mps: f64,
+    /// Player horizontal ground speed, m/s.
+    pub player_speed_mps: f64,
     /// Normalized collision/approach threat `[0, 1]` before contact.
     pub closing_threat: f32,
     /// Imminent TTCA urgency `[0, 1]`.
@@ -640,6 +644,7 @@ pub fn predict_kinematic_intent(
 
     let pvx = player.vel[0];
     let pvz = player.vel[2];
+    let player_spd = geom::hypot(pvx, pvz);
     let rvx = pvx - npc_vel[0];
     let rvz = pvz - npc_vel[1];
 
@@ -659,20 +664,25 @@ pub fn predict_kinematic_intent(
     let cpa_z = rz + rvz * ttca_s;
     let cpa_dist = geom::hypot(cpa_x, cpa_z);
 
-    // Pre-contact threat activates well before `CONTACT_BUMP_DIST_M` (0.44 m):
-    // any player closing > 0.9 m/s whose 1.5 s trajectory passes within 1.45 m.
-    let (closing_threat, ttca_urgency) = if dist <= 11.5 && closing_speed > 0.85 && cpa_dist < 1.45 && ttca_s > 0.0 {
-        let speed_fac = ((closing_speed - 0.70) / 3.4).clamp(0.0, 1.0);
-        let cpa_fac = (1.0 - (cpa_dist / 1.45)).clamp(0.0, 1.0);
-        let time_fac = (1.0 - (ttca_s / KINEMATIC_HORIZON_S)).clamp(0.18, 1.0);
-        let dist_fac = (1.0 - ((dist - 1.5).max(0.0) / 10.0)).clamp(0.20, 1.0);
-        let threat = (speed_fac * (0.45 + 0.55 * cpa_fac) * (0.40 + 0.60 * time_fac) * dist_fac * 1.35)
+    // Pre-contact sprint/fast-approach threat activates well before `CONTACT_BUMP_DIST_M` (0.44 m),
+    // while keeping calm walking speeds (<= 2.15 m/s) non-threatening unless right at contact.
+    let fast_fac = ((player_spd - 2.15) / 2.15).clamp(0.0, 1.0);
+    let (closing_threat, ttca_urgency) = if fast_fac > 0.05
+        && dist <= 11.5
+        && closing_speed > 1.15
+        && cpa_dist < 1.65
+        && ttca_s > 0.0
+    {
+        let cpa_fac = (1.0 - (cpa_dist / 1.65)).clamp(0.0, 1.0);
+        let time_fac = (1.0 - (ttca_s / KINEMATIC_HORIZON_S)).clamp(0.28, 1.0);
+        let dist_fac = (1.0 - ((dist - 2.0).max(0.0) / 9.5)).clamp(0.28, 1.0);
+        let threat = (fast_fac * (0.58 + 0.42 * cpa_fac) * (0.48 + 0.52 * time_fac) * dist_fac * 1.55)
             .clamp(0.0, 1.0) as f32;
-        let urgency = (time_fac * speed_fac * (0.35 + 0.65 * cpa_fac) * 1.25).clamp(0.0, 1.0) as f32;
+        let urgency = (fast_fac * time_fac * (0.48 + 0.52 * cpa_fac) * 1.48).clamp(0.0, 1.0) as f32;
         (threat, urgency)
-    } else if dist < 1.35 && closing_speed > 0.25 {
-        let close_fac = (1.0 - (dist / 1.35)).clamp(0.0, 1.0) as f32;
-        (close_fac * 0.75, close_fac * 0.85)
+    } else if dist < 0.95 && closing_speed > 0.30 && cpa_dist < 0.65 {
+        let close_fac = ((0.95 - dist) / 0.55).clamp(0.0, 1.0) as f32;
+        (close_fac * 0.55, close_fac * 0.65)
     } else {
         (0.0, 0.0)
     };
@@ -682,7 +692,7 @@ pub fn predict_kinematic_intent(
     let right_x = -fc;
     let right_z = fs;
 
-    // Sidestep away from the side where the player's closest approach lies.
+    // Sidestep strictly away from the player / closest approach side.
     let cpa_side = cpa_x * right_x + cpa_z * right_z;
     let cur_side = rx * right_x + rz * right_z;
     let threat_side = if cpa_side.abs() > 0.08 { cpa_side } else { cur_side };
@@ -699,10 +709,9 @@ pub fn predict_kinematic_intent(
         false
     };
 
-    // Tailing check: player is behind the citizen (rear hemisphere), within 1.0..9.0 m,
-    // and moving in broadly the same travel direction (or persistently pacing behind).
+    // Tailing check: player is behind the citizen (rear hemisphere), within 0.9..9.0 m,
+    // and moving in broadly the same travel direction.
     let npc_spd = geom::hypot(npc_vel[0], npc_vel[1]);
-    let player_spd = geom::hypot(pvx, pvz);
     let player_tailing = if (0.9..=9.0).contains(&dist) && player_spd > 0.35 {
         let along = (rx * fs + rz * fc) / dist.max(1e-4);
         let behind = along < -0.25;
@@ -721,6 +730,7 @@ pub fn predict_kinematic_intent(
         ttca_s,
         cpa_dist_m: cpa_dist,
         closing_speed_mps: closing_speed,
+        player_speed_mps: player_spd,
         closing_threat,
         ttca_urgency,
         dodge_side,
@@ -752,6 +762,9 @@ pub struct ReactionContext {
     pub direct_provocation: f32,
     pub incident_salience: f32,
     pub crowd_backup: f32,
+    /// Number of nearby materialized witnesses (within 12 m) already exhibiting each reaction kind.
+    /// Drives gentle emergent spatial role dispersion during street incidents to prevent crowd cloning.
+    pub peer_same_counts: [u8; 10],
     pub rain_intensity: f32,
     pub has_umbrella: bool,
     pub outdoors: bool,
@@ -835,8 +848,14 @@ pub fn score_reactions(ctx: &ReactionContext) -> ReactionScores {
     };
     let rain_discomfort = ctx.drives.rain_discomfort.clamp(0.0, 1.0);
 
-    let player_near = ctx.player_dist <= 9.5;
-    let player_aware = player_near && (ctx.player_visible || ctx.wave_salience > 0.10 || ctx.closing_threat > 0.12 || ctx.tail_intensity > 0.25);
+    let player_near = ctx.player_dist <= 10.5;
+    let player_aware = player_near
+        && (ctx.player_visible
+            || ctx.wave_salience > 0.10
+            || ctx.closing_threat > 0.12
+            || ctx.tail_intensity > 0.25
+            || ctx.player_warmth_memory > 0.25
+            || ctx.player_affinity > 0.35);
     let neg_aff = (-ctx.player_affinity).max(0.0);
     let pos_aff = ctx.player_affinity.max(0.0);
 
@@ -859,17 +878,17 @@ pub fn score_reactions(ctx: &ReactionContext) -> ReactionScores {
         && ctx.direct_provocation < 0.15
         && ctx.closing_threat < 0.45
     {
-        let u = -0.15
-            + 1.15 * pos_aff
-            + 1.25 * ctx.wave_salience
+        let u = -0.10
+            + 1.65 * pos_aff
+            + 1.35 * ctx.wave_salience
+            + 1.25 * ctx.player_warmth_memory
             + 0.65 * soc
-            + 0.55 * ctx.player_warmth_memory
-            + 0.28 * valence.max(0.0)
-            - 0.85 * sched
-            - 0.60 * stress
-            - 1.50 * ctx.closing_threat
-            - 1.60 * ctx.player_threat_memory
-            - 0.70 * ctx.incident_salience;
+            + 0.45 * valence.max(0.0)
+            - 0.70 * sched
+            - 0.55 * stress
+            - 1.60 * ctx.closing_threat
+            - 1.70 * ctx.player_threat_memory
+            - 0.80 * ctx.incident_salience;
         out.eligible[NpcReactionKind::WarmGreet as usize] = true;
         out.utilities[NpcReactionKind::WarmGreet as usize] = u;
     }
@@ -881,17 +900,17 @@ pub fn score_reactions(ctx: &ReactionContext) -> ReactionScores {
         && ctx.direct_provocation < 0.20
         && ctx.closing_threat < 0.50
     {
-        let u = 0.22
+        let u = 0.24
             + 0.45 * pat
             + 0.35 * soc
-            + 0.40 * ctx.player_affinity.clamp(-0.30, 0.55)
-            + 0.35 * ctx.wave_salience
-            + 0.20 * ctx.player_warmth_memory
-            - 0.35 * sched
+            + 0.75 * ctx.player_affinity.clamp(-0.30, 0.65)
+            + 0.45 * ctx.wave_salience
+            + 0.65 * ctx.player_warmth_memory
+            - 0.30 * sched
             - 0.55 * anger
-            - 1.35 * ctx.closing_threat
-            - 1.35 * ctx.player_threat_memory
-            - 0.60 * ctx.incident_salience;
+            - 1.45 * ctx.closing_threat
+            - 1.45 * ctx.player_threat_memory
+            - 0.70 * ctx.incident_salience;
         out.eligible[NpcReactionKind::BriefNod as usize] = true;
         out.utilities[NpcReactionKind::BriefNod as usize] = u;
     }
@@ -899,62 +918,84 @@ pub fn score_reactions(ctx: &ReactionContext) -> ReactionScores {
     // 3. IgnoreRushed
     {
         let u = 0.42
-            + 1.05 * sched
-            + 0.55 * punc
-            + 0.35 * (1.0 - soc)
-            + 0.38 * (1.0 - cur)
-            - 1.35 * vol
+            + 1.08 * sched
+            + 0.58 * punc
+            + 0.38 * (1.0 - soc)
+            + 0.42 * (1.0 - cur)
+            - 1.45 * vol
             - 0.75 * anger
-            - 1.80 * ctx.closing_threat
-            - 1.35 * ctx.direct_provocation
-            - 0.45 * ctx.incident_salience
-            - 0.90 * ctx.player_threat_memory
-            - 0.85 * neg_aff
+            - 1.90 * ctx.closing_threat
+            - 1.25 * ctx.direct_provocation
+            - 0.30 * ctx.incident_salience
+            - 0.85 * ctx.player_threat_memory
+            - 0.80 * neg_aff
+            - 0.80 * pos_aff
             - 0.95 * rain_exp;
         out.eligible[NpcReactionKind::IgnoreRushed as usize] = true;
         out.utilities[NpcReactionKind::IgnoreRushed as usize] = u;
     }
 
-    // 4. WarySidestep
+    // Spatial role dispersion during street incidents: gently discourages adjacent bystanders
+    // from cloning the exact same reaction (zero effect when isolated or during non-incident routines).
+    let peer_pen = |kind: NpcReactionKind| -> f32 {
+        if ctx.incident_salience >= 0.25 && ctx.closing_threat < 0.35 {
+            let n = ctx.peer_same_counts[kind as usize].min(4) as f32;
+            0.34 * n
+        } else {
+            0.0
+        }
+    };
+
+    // 4. WarySidestep (pre-contact sprint dodge, moderate-courage/patient incident dodge, or wary return)
     if ctx.closing_threat > 0.08
         || ctx.stare_intensity > 0.30
         || ctx.tail_intensity > 0.20
         || (player_near && (ctx.player_threat_memory > 0.14 || ctx.player_affinity < -0.14))
         || ctx.incident_salience > 0.20
+        || ctx.direct_provocation > 0.12
     {
-        let u = 0.14
-            + 2.15 * ctx.closing_threat
-            + 1.15 * ctx.ttca_urgency
-            + 1.35 * ctx.player_threat_memory
-            + 1.15 * neg_aff
-            + 0.72 * ctx.tail_intensity
+        let mid_courage = 1.0 - (cour - 0.5).abs() * 2.0;
+        let u = 0.36
+            + 2.35 * ctx.closing_threat
+            + 1.30 * ctx.ttca_urgency
+            + 1.05 * ctx.player_threat_memory
+            + 0.90 * neg_aff
+            + 0.78 * ctx.tail_intensity
             + 0.45 * ctx.stare_intensity
-            + 0.52 * ctx.incident_salience
-            + 0.35 * stress
-            + 0.28 * (1.0 - cour)
-            - 0.35 * vol;
+            + 0.95 * ctx.incident_salience
+            + 0.65 * pat
+            + 0.60 * mid_courage
+            + 0.25 * stress
+            - 0.88 * vol
+            - 0.52 * cur
+            - 1.20 * pos_aff
+            - peer_pen(NpcReactionKind::WarySidestep);
         out.eligible[NpcReactionKind::WarySidestep as usize] = true;
         out.utilities[NpcReactionKind::WarySidestep as usize] = u;
     }
 
-    // 5. CrossStreetAvoid
+    // 5. CrossStreetAvoid (low-courage / low-curiosity / low-volatility cautious detour)
     if (player_near && (ctx.player_threat_memory > 0.22 || ctx.player_affinity < -0.22))
         || ctx.tail_intensity > 0.42
         || ctx.incident_salience > 0.30
+        || ctx.direct_provocation > 0.22
     {
-        let u = 0.02
-            + 1.45 * ctx.player_threat_memory
-            + 1.15 * neg_aff
-            + 0.90 * ctx.tail_intensity
-            + 0.68 * ctx.incident_salience
-            + 0.62 * (1.0 - cour)
-            + 0.45 * stress
-            - 0.58 * vol;
+        let u = 0.38
+            + 0.98 * ctx.player_threat_memory
+            + 0.80 * neg_aff
+            + 0.95 * ctx.tail_intensity
+            + 1.05 * ctx.incident_salience
+            + 1.52 * (1.0 - cour)
+            + 0.42 * stress
+            - 0.92 * vol
+            - 0.68 * cur
+            - 1.20 * pos_aff
+            - peer_pen(NpcReactionKind::CrossStreetAvoid);
         out.eligible[NpcReactionKind::CrossStreetAvoid as usize] = true;
         out.utilities[NpcReactionKind::CrossStreetAvoid as usize] = u;
     }
 
-    // 6. VerbalSnap
+    // 6. VerbalSnap (high-volatility, impatient vocal pushback; smoothly scaled by volatility)
     if ctx.direct_provocation > 0.12
         || (player_near && (ctx.player_threat_memory > 0.22 || ctx.player_affinity < -0.22))
         || ctx.stare_intensity > 0.40
@@ -962,49 +1003,55 @@ pub fn score_reactions(ctx: &ReactionContext) -> ReactionScores {
         || ctx.incident_salience > 0.28
         || (ctx.closing_threat > 0.55 && vol > 0.55)
     {
-        let u = -0.40
-            + 1.55 * vol
-            + 0.95 * anger
+        let u = -0.62
+            + 2.65 * vol
+            + 0.90 * anger
             + 0.62 * (1.0 - pat)
-            + 0.78 * ctx.direct_provocation
-            + 0.52 * ctx.player_threat_memory
-            + 0.55 * ctx.incident_salience
+            + 0.82 * ctx.direct_provocation
+            + 0.32 * ctx.player_threat_memory
+            + 0.42 * ctx.incident_salience
             + 0.35 * ctx.stare_intensity
-            + 0.30 * ctx.crowd_backup;
+            + 0.25 * ctx.crowd_backup
+            - 0.38 * cur
+            - peer_pen(NpcReactionKind::VerbalSnap);
         out.eligible[NpcReactionKind::VerbalSnap as usize] = true;
         out.utilities[NpcReactionKind::VerbalSnap as usize] = u;
     }
 
-    // 7. PauseInspectOrFilm
+    // 7. PauseInspectOrFilm (high-curiosity witness stops at safe standoff and films with phone)
     if ctx.incident_salience > 0.22 || (ctx.stare_intensity > 0.60 && ctx.closing_threat < 0.20) {
-        let u = -0.15
-            + 1.62 * cur
+        let u = -0.10
+            + 2.05 * cur
             + 0.88 * ctx.incident_salience
             + 0.35 * ctx.crowd_backup
             + 0.25 * (1.0 - sched)
-            - 0.55 * stress
+            - 0.22 * stress
+            - 0.48 * vol
             - 0.95 * ctx.closing_threat
-            - 0.70 * ctx.direct_provocation
-            - 0.45 * rain_exp;
+            - 0.85 * ctx.direct_provocation
+            - 0.45 * rain_exp
+            - peer_pen(NpcReactionKind::PauseInspectOrFilm);
         out.eligible[NpcReactionKind::PauseInspectOrFilm as usize] = true;
         out.utilities[NpcReactionKind::PauseInspectOrFilm as usize] = u;
     }
 
-    // 8. ConfrontOrFlee
+    // 8. ConfrontOrFlee (extreme courage -> ConfrontThief, extreme fear + high vol/incident -> PanicFlee)
     if ctx.direct_provocation > 0.22
         || ctx.incident_salience > 0.32
         || (player_near && ctx.player_threat_memory > 0.42)
     {
         let extreme_courage_or_fear = (cour - 0.5).abs() * 2.0;
-        let u = -0.45
-            + 1.32 * vol
-            + 0.98 * ctx.direct_provocation
-            + 0.86 * ctx.incident_salience
+        let u = -0.78
+            + 1.80 * vol
             + 0.68 * anger
-            + 0.55 * ctx.player_threat_memory
-            + 0.45 * extreme_courage_or_fear
+            + 0.56 * ctx.direct_provocation
+            + 1.12 * ctx.incident_salience
+            + 0.25 * ctx.player_threat_memory
+            + 1.48 * extreme_courage_or_fear
             + 0.25 * ctx.crowd_backup
-            - 0.42 * pat;
+            - 0.42 * pat
+            - 0.42 * cur
+            - peer_pen(NpcReactionKind::ConfrontOrFlee);
         out.eligible[NpcReactionKind::ConfrontOrFlee as usize] = true;
         out.utilities[NpcReactionKind::ConfrontOrFlee as usize] = u;
     }
@@ -1098,9 +1145,9 @@ pub enum ReplanAction {
         kind: DetourKind,
         place_id: PlaceId,
     },
-    /// Dynamically detour around a distrusted player toward an offset waypoint.
+    /// Dynamically detour along walkable sidewalk/curb strictly away from `threat_pos`.
     AvoidWaypoint {
-        goal: P2,
+        threat_pos: P2,
     },
     /// Cleanly resume the citizen's normal scheduled destination.
     ResumeSchedule,
@@ -1125,6 +1172,12 @@ pub struct BehaviorDirective {
     pub speed_scale: f64,
     /// Signed lateral shift in metres along NPC right vector (`+right`, `-left`).
     pub lateral_shift_m: f64,
+    /// Active threat world XZ position for pass-around clearance and curb-side steering.
+    pub threat_pos: Option<P2>,
+    /// When `Some(threat)`, motion must move strictly away from `threat` along walkable corridors.
+    pub retreat_from: Option<P2>,
+    /// Optional social state override (splits `ConfrontOrFlee` into `ConfrontThief` vs `PanicFlee`).
+    pub social_state_override: Option<SocialState>,
     pub held_prop_override: Option<HeldPropKind>,
     pub expression_delta: ExpressionIntent,
     pub replan: ReplanAction,
@@ -1138,6 +1191,9 @@ impl Default for BehaviorDirective {
             desired_yaw: f64::NAN,
             speed_scale: 1.0,
             lateral_shift_m: 0.0,
+            threat_pos: None,
+            retreat_from: None,
+            social_state_override: None,
             held_prop_override: None,
             expression_delta: ExpressionIntent::default(),
             replan: ReplanAction::None,
@@ -1199,6 +1255,9 @@ struct CitizenMind {
     memories: MemoryRing,
     drives: CitizenDrives,
     carries_umbrella: bool,
+    prev_rain_intensity: f32,
+    rain_onset_timer_s: f64,
+    last_pos: P2,
     stare_timer_s: f64,
     tail_timer_s: f64,
     last_wave_time_s: f64,
@@ -1250,8 +1309,11 @@ impl CitizenMind {
                 curiosity: 0.35,
                 schedule_pressure: 0.30,
             },
-            // ~35% carry an umbrella; ~65% are caught unprepared when rain starts.
-            carries_umbrella: umb_draw < 0.35,
+            // ~20% carry an umbrella; ~80% shelter/hunch when rain starts.
+            carries_umbrella: umb_draw < 0.20,
+            prev_rain_intensity: 0.0,
+            rain_onset_timer_s: 0.0,
+            last_pos: [f64::NAN; 2],
             stare_timer_s: 0.0,
             tail_timer_s: 0.0,
             last_wave_time_s: f64::NEG_INFINITY,
@@ -1277,30 +1339,56 @@ impl CitizenMind {
     }
 
     fn to_cue(&self, origin: [f64; 2]) -> NpcBehaviorCue {
-        let alert_target = if self.alert_target_world[0].is_finite()
-            && self.alert_target_world[1].is_finite()
-            && self.alert_target_world[2].is_finite()
-            && self.alert_weight > 0.02
+        let san = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+        let raw_w = san(self.alert_weight, 0.0, 1.0);
+        let rel_ok = if raw_w > 0.02
+            && self.alert_target_world.iter().all(|v| v.is_finite())
+            && origin.iter().all(|v| v.is_finite())
         {
-            [
-                (self.alert_target_world[0] - origin[0]) as f32,
-                self.alert_target_world[1] as f32,
-                (self.alert_target_world[2] - origin[1]) as f32,
-            ]
+            let rx = (self.alert_target_world[0] - origin[0]) as f32;
+            let ry = self.alert_target_world[1] as f32;
+            let rz = (self.alert_target_world[2] - origin[1]) as f32;
+            let non_degenerate = if self.last_pos[0].is_finite() && self.last_pos[1].is_finite() {
+                let hdist = geom::hypot(
+                    self.alert_target_world[0] - self.last_pos[0],
+                    self.alert_target_world[2] - self.last_pos[1],
+                );
+                hdist >= 0.08 || self.alert_target_world[1] >= 2.2
+            } else {
+                true
+            };
+            if non_degenerate && rx.is_finite() && ry.is_finite() && rz.is_finite() {
+                Some([rx, ry, rz])
+            } else {
+                None
+            }
         } else {
-            [f32::NAN; 3]
+            None
+        };
+        let (alert_target, alert_weight) = match rel_ok {
+            Some(t) => (t, raw_w),
+            None => ([f32::NAN; 3], 0.0),
+        };
+        let all_offsets_finite = self
+            .future_offsets_xz
+            .iter()
+            .all(|o| o[0].is_finite() && o[1].is_finite());
+        let future_offsets_xz = if all_offsets_finite {
+            self.future_offsets_xz
+        } else {
+            [[f32::NAN; 2]; 3]
         };
         NpcBehaviorCue {
             reaction: self.reaction,
-            exertion: self.exertion.clamp(0.0, 1.0),
-            posture_hunch: self.posture_hunch.clamp(0.0, 1.0),
-            tension: self.tension.clamp(0.0, 1.0),
-            startle: self.startle.clamp(0.0, 1.0),
-            glance_back: self.glance_back.clamp(0.0, 1.0),
-            sidestep_bias: self.sidestep_bias.clamp(-1.0, 1.0),
+            exertion: san(self.exertion, 0.0, 1.0),
+            posture_hunch: san(self.posture_hunch, 0.0, 1.0),
+            tension: san(self.tension, 0.0, 1.0),
+            startle: san(self.startle, 0.0, 1.0),
+            glance_back: san(self.glance_back, 0.0, 1.0),
+            sidestep_bias: san(self.sidestep_bias, -1.0, 1.0),
             alert_target,
-            alert_weight: self.alert_weight.clamp(0.0, 1.0),
-            future_offsets_xz: self.future_offsets_xz,
+            alert_weight,
+            future_offsets_xz,
         }
     }
 }
@@ -1454,6 +1542,13 @@ impl BehaviorEngine {
             .map_or_else(BehaviorDirective::default, |m| m.directive)
     }
 
+    /// True if `cid` is currently executing a `DetourKind::RainShelter` detour.
+    pub fn is_rain_sheltering(&self, cid: u32) -> bool {
+        self.minds
+            .get(&cid)
+            .is_some_and(|m| m.active_detour.is_some_and(|d| d.kind == DetourKind::RainShelter))
+    }
+
     /// Update predicted short-horizon XZ trajectory offsets `(+0.20, +0.40, +0.60 s)` for `cid`.
     pub fn set_future_offsets(&mut self, cid: u32, offsets: [[f32; 2]; 3]) {
         self.mind_mut(cid).future_offsets_xz = offsets;
@@ -1514,14 +1609,14 @@ impl BehaviorEngine {
             return;
         }
 
-        let warmth_gain = 0.22 + 0.16 * personality.sociability;
+        let warmth_gain = 0.50 + 0.16 * personality.sociability;
         let edge = match social.graph.get(cid, PLAYER_ACTOR_ID).copied() {
             Some(mut e) => {
-                e.affinity = (e.affinity + warmth_gain).clamp(-1.0, 1.0);
-                e.familiarity = (e.familiarity + 0.18).min(1.0);
-                e.grievance = (e.grievance - 0.12).max(0.0);
+                e.affinity = (e.affinity + warmth_gain).max(0.52).clamp(-1.0, 1.0);
+                e.familiarity = (e.familiarity + 0.25).min(1.0);
+                e.grievance = (e.grievance - 0.18).max(0.0);
                 e.last_interaction_s = time;
-                if e.affinity >= 0.50 {
+                if e.affinity >= 0.48 {
                     e.kind = RelationKind::Friend;
                 } else if e.affinity >= 0.18 {
                     e.kind = RelationKind::Acquaintance;
@@ -1529,13 +1624,9 @@ impl BehaviorEngine {
                 e
             }
             None => RelationshipEdge {
-                affinity: warmth_gain.clamp(-1.0, 1.0),
-                familiarity: 0.30,
-                kind: if warmth_gain >= 0.35 {
-                    RelationKind::Friend
-                } else {
-                    RelationKind::Acquaintance
-                },
+                affinity: warmth_gain.max(0.52).clamp(-1.0, 1.0),
+                familiarity: 0.40,
+                kind: RelationKind::Friend,
                 grievance: 0.0,
                 last_interaction_s: time,
             },
@@ -1543,8 +1634,9 @@ impl BehaviorEngine {
         social.graph.set_edge(cid, PLAYER_ACTOR_ID, edge);
 
         let em = social.emotion_mut(cid);
-        em.valence = (em.valence + 0.35).clamp(-1.0, 1.0);
-        em.stress = (em.stress - 0.15).max(0.0);
+        em.valence = (em.valence + 0.45).max(0.42).clamp(-1.0, 1.0);
+        em.stress = (em.stress - 0.20).max(0.0);
+        em.anger = (em.anger - 0.15).max(0.0);
 
         let mind = self.mind_mut(cid);
         mind.last_wave_time_s = time;
@@ -1554,10 +1646,10 @@ impl BehaviorEngine {
         mind.memories.push(MemoryEntry {
             time,
             actor_id: PLAYER_ACTOR_ID,
-            kind: MemoryKind::WaveFromPlayer,
+            kind: MemoryKind::FriendlyGreeting,
             place_id,
-            salience: 0.65,
-            valence: 0.70,
+            salience: 0.88,
+            valence: 0.85,
             confidence: 1.0,
         });
         self.stats.memories_recorded += 1;
@@ -1676,16 +1768,16 @@ impl BehaviorEngine {
                 actor_id: PLAYER_ACTOR_ID,
                 kind: MemoryKind::WitnessedCrime,
                 place_id: w_place,
-                salience: 0.88 * atten,
-                valence: -0.78 * atten,
-                confidence: 0.85,
+                salience: 0.62 * atten,
+                valence: -0.62 * atten,
+                confidence: 0.80,
             };
             self.record_memory(wid, entry, graph);
             let wm = self.mind_mut(wid);
-            wm.startle = wm.startle.max(0.70 * atten);
-            wm.tension = (wm.tension + 0.45 * atten).min(1.0);
+            wm.startle = wm.startle.max(0.65 * atten);
+            wm.tension = (wm.tension + 0.35 * atten).min(1.0);
             wm.alert_target_world = [player_pos[0], player_pos[1] + 1.55, player_pos[2]];
-            wm.alert_weight = wm.alert_weight.max(0.88 * atten);
+            wm.alert_weight = wm.alert_weight.max(0.85 * atten);
             wm.reaction_dwell_s = 0.0;
         }
     }
@@ -1815,6 +1907,8 @@ impl BehaviorEngine {
                         None,
                         ActorMemorySummary::default(),
                         0.0,
+                        0.0,
+                        0.0,
                         rain_intensity,
                         true,
                         hour,
@@ -1832,14 +1926,24 @@ impl BehaviorEngine {
                 continue;
             }
 
-            // Crowd backup count: nearby non-hostile materialized citizens within 10 m.
+            // Crowd backup count & spatial role-dispersion peer reaction counts (within 12 m).
             let mut nearby_people = 0u32;
+            let mut peer_same_counts = [0u8; 10];
             for (j, other) in sorted.iter().enumerate() {
                 if j == idx || !other.outdoors {
                     continue;
                 }
-                if geom::hypot(other.pos[0] - inp.pos[0], other.pos[1] - inp.pos[1]) <= 10.0 {
+                let d_peer = geom::hypot(other.pos[0] - inp.pos[0], other.pos[1] - inp.pos[1]);
+                if d_peer <= 10.0 {
                     nearby_people += 1;
+                }
+                if d_peer <= 14.0 {
+                    if let Some(om) = self.minds.get(&other.citizen_id) {
+                        let k = om.reaction as usize;
+                        if k > 0 && k < 10 {
+                            peer_same_counts[k] = peer_same_counts[k].saturating_add(1);
+                        }
+                    }
                 }
             }
             let crowd_backup = (nearby_people as f32 / 5.0).clamp(0.0, 1.0);
@@ -1876,11 +1980,22 @@ impl BehaviorEngine {
             let mut new_resumption_count = 0u64;
             let mut new_pre_contact_alert = false;
             let mut picked_reaction_to_count: Option<NpcReactionKind> = None;
+            let mut recalled_positive_valence: Option<f32> = None;
+            let mut recalled_negative_emotion: Option<(f32, f32)> = None;
 
             {
                 let mind = self.minds.entry(cid).or_insert_with(|| CitizenMind::new(seed, cid));
-                let has_umbrella = mind.carries_umbrella && inp.held_prop == HeldPropKind::Umbrella
+                mind.last_pos = inp.pos;
+                let has_umbrella = (mind.carries_umbrella && inp.held_prop == HeldPropKind::Umbrella)
                     || (mind.carries_umbrella && rain_intensity > 0.15 && inp.outdoors);
+
+                // Brief ~0.40 s rain-onset upward sky-glance beat when rain begins outdoors.
+                if inp.outdoors && rain_intensity >= 0.18 && mind.prev_rain_intensity < 0.15 {
+                    mind.rain_onset_timer_s = 0.40;
+                } else {
+                    mind.rain_onset_timer_s = (mind.rain_onset_timer_s - dt_clamped).max(0.0);
+                }
+                mind.prev_rain_intensity = rain_intensity;
 
                 // Update stare and tailing timers.
                 if let Some(k) = kin {
@@ -1969,13 +2084,88 @@ impl BehaviorEngine {
                 };
                 let stare_intensity = (mind.stare_timer_s / 4.0).clamp(0.0, 1.0) as f32;
                 let tail_intensity = (mind.tail_timer_s / 6.0).clamp(0.0, 1.0) as f32;
-                let closing_threat = kin.map_or(0.0, |k| k.closing_threat);
-                let ttca_urgency = kin.map_or(0.0, |k| k.ttca_urgency);
                 let player_dist = kin.map_or(f32::INFINITY, |k| k.dist_m as f32);
+                let player_calm_walk = kin.is_some_and(|k| k.player_speed_mps <= 2.25);
+
+                // Suppress false collision threat when a friendly recognized player walks calmly nearby.
+                let friendly_recognized = (player_affinity >= 0.30 || pmem.warmth_salience >= 0.25)
+                    && pmem.threat_salience < 0.15
+                    && player_dist <= 11.5;
+                let closing_threat = if friendly_recognized && player_calm_walk {
+                    0.0
+                } else {
+                    kin.map_or(0.0, |k| k.closing_threat)
+                };
+                let ttca_urgency = if friendly_recognized && player_calm_walk {
+                    0.0
+                } else {
+                    kin.map_or(0.0, |k| k.ttca_urgency)
+                };
+
+                // Episodic emotional recall when spotting a remembered player on a later encounter!
+                let mut eff_emotion = inp.emotion;
+                if friendly_recognized && (player_visible || player_dist <= 9.5) {
+                    let target_val = (0.30 + 0.22 * player_affinity.max(pmem.warmth_salience)).clamp(0.28, 0.55);
+                    if eff_emotion.valence < target_val {
+                        eff_emotion.valence = target_val;
+                    }
+                    eff_emotion.stress = eff_emotion.stress.min(0.18);
+                    eff_emotion.anger = eff_emotion.anger.min(0.05);
+                    recalled_positive_valence = Some(target_val);
+                } else if player_dist <= 10.5
+                    && (pmem.threat_salience >= 0.30 || player_affinity <= HOSTILE_AFFINITY_THRESHOLD)
+                {
+                    let neg_v = -(0.30 + 0.30 * pmem.threat_salience.max((-player_affinity).max(0.0))).clamp(0.28, 0.72);
+                    let min_ang = (0.24 + 0.25 * pmem.threat_salience).clamp(0.22, 0.55);
+                    eff_emotion.valence = eff_emotion.valence.min(neg_v);
+                    eff_emotion.anger = eff_emotion.anger.max(min_ang);
+                    recalled_negative_emotion = Some((neg_v, min_ang));
+                }
+
+                // Unified primary threat position (player OR street commotion) so avoidance is ALWAYS threat-away!
+                let player_is_threat = player_kin.is_some()
+                    && (closing_threat >= 0.15
+                        || tail_intensity >= 0.25
+                        || direct_provocation >= 0.15
+                        || pmem.threat_salience >= 0.18
+                        || player_affinity <= -0.18);
+                let active_threat_pos: Option<P2> = if let Some((_, cm)) = best_commotion {
+                    if incident_salience >= closing_threat && incident_salience >= 0.20 {
+                        Some([cm.pos[0], cm.pos[2]])
+                    } else if player_is_threat {
+                        player_kin.map(|pk| [pk.pos[0], pk.pos[2]])
+                    } else {
+                        Some([cm.pos[0], cm.pos[2]])
+                    }
+                } else if player_is_threat {
+                    player_kin.map(|pk| [pk.pos[0], pk.pos[2]])
+                } else {
+                    None
+                };
+
+                // Signed lateral dodge side strictly away from `active_threat_pos`.
+                let right_x = -fc;
+                let right_z = fs;
+                let threat_dodge_side: f32 = if let Some(tp) = active_threat_pos {
+                    let away_x = inp.pos[0] - tp[0];
+                    let away_z = inp.pos[1] - tp[1];
+                    if closing_threat >= 0.20 {
+                        kin.map_or_else(
+                            || if away_x * right_x + away_z * right_z >= 0.0 { 1.0 } else { -1.0 },
+                            |k| k.dodge_side,
+                        )
+                    } else if away_x * right_x + away_z * right_z >= 0.0 {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                } else {
+                    0.0
+                };
 
                 let rctx = ReactionContext {
                     personality: ext,
-                    emotion: inp.emotion,
+                    emotion: eff_emotion,
                     drives: mind.drives,
                     player_dist,
                     player_visible,
@@ -1990,6 +2180,7 @@ impl BehaviorEngine {
                     direct_provocation,
                     incident_salience,
                     crowd_backup,
+                    peer_same_counts,
                     rain_intensity,
                     has_umbrella,
                     outdoors: inp.outdoors,
@@ -1998,8 +2189,14 @@ impl BehaviorEngine {
                 // Hysteresis dwell + urgent stimulus preemption so reactions never flicker.
                 mind.reaction_dwell_s = (mind.reaction_dwell_s - dt_clamped).max(0.0);
                 let urgent_override = (closing_threat >= 0.45 && mind.reaction != NpcReactionKind::WarySidestep)
-                    || (direct_provocation >= 0.40 && !matches!(mind.reaction, NpcReactionKind::VerbalSnap | NpcReactionKind::ConfrontOrFlee))
-                    || (rain_intensity >= 0.25 && !has_umbrella && inp.outdoors && mind.drives.rain_discomfort >= 0.35 && mind.reaction == NpcReactionKind::None);
+                    || (friendly_recognized
+                        && player_calm_walk
+                        && matches!(mind.reaction, NpcReactionKind::WarySidestep | NpcReactionKind::None))
+                    || (rain_intensity >= 0.25
+                        && !has_umbrella
+                        && inp.outdoors
+                        && mind.drives.rain_discomfort >= 0.35
+                        && mind.reaction == NpcReactionKind::None);
 
                 if mind.reaction_dwell_s <= 0.0 || urgent_override {
                     let scores = score_reactions(&rctx);
@@ -2011,7 +2208,7 @@ impl BehaviorEngine {
                         .sep()
                         .int(mind.reaction_epoch as u64)
                         .draw();
-                    let next_r = sample_reaction(&scores, mind.drives.stress.max(inp.emotion.stress), draw);
+                    let next_r = sample_reaction(&scores, mind.drives.stress.max(eff_emotion.stress), draw);
                     if next_r != mind.reaction || next_r != NpcReactionKind::None {
                         if next_r != mind.reaction {
                             picked_reaction_to_count = Some(next_r);
@@ -2034,30 +2231,36 @@ impl BehaviorEngine {
                 // Update continuous physiological, anticipation, and postural cues.
                 let speed_ratio = (inp.speed / inp.cruise_speed.max(0.6)).clamp(0.0, 2.5) as f32;
                 let exertion_target = ((speed_ratio - 0.55).max(0.0) * 0.48
-                    + inp.emotion.arousal * 0.30
-                    + inp.emotion.anger * 0.22
-                    + (1.0 - mind.drives.energy) * 0.25
+                    + eff_emotion.arousal * 0.30
+                    + eff_emotion.anger * 0.22
+                    + ((0.45 - mind.drives.energy).max(0.0) / 0.45) * 0.25
                     + closing_threat * 0.20)
                     .clamp(0.0, 1.0);
                 let ex_rate = if exertion_target > mind.exertion { 2.8 } else { 0.45 };
                 mind.exertion += (exertion_target - mind.exertion) * (1.0 - (-ex_rate * dt_f32).exp());
 
+                // Dry fresh citizens keep posture_hunch == 0.0; fatigue hunch only below 0.45 energy.
                 let rain_hunch = if inp.outdoors && !has_umbrella {
-                    (rain_intensity * 0.40 + mind.drives.rain_discomfort * 0.34).clamp(0.0, 0.76)
+                    (rain_intensity * 0.42 + mind.drives.rain_discomfort * 0.36).clamp(0.0, 0.78)
                 } else {
                     0.0
                 };
+                let fatigue_hunch = ((0.45 - mind.drives.energy).max(0.0) / 0.45) * 0.28;
                 let hunch_target = (rain_hunch
-                    + (1.0 - mind.drives.energy) * 0.24
-                    + if mind.reaction == NpcReactionKind::CrossStreetAvoid { 0.16 } else { 0.0 }
+                    + fatigue_hunch
+                    + if mind.reaction == NpcReactionKind::CrossStreetAvoid { 0.14 } else { 0.0 }
                     + if mind.reaction == NpcReactionKind::RainShelter { 0.12 } else { 0.0 })
                 .clamp(0.0, 0.95);
-                mind.posture_hunch += (hunch_target - mind.posture_hunch) * (1.0 - (-2.6 * dt_f32).exp());
+                if hunch_target <= 1e-4 && mind.posture_hunch <= 0.01 {
+                    mind.posture_hunch = 0.0;
+                } else {
+                    mind.posture_hunch += (hunch_target - mind.posture_hunch) * (1.0 - (-2.6 * dt_f32).exp());
+                }
 
-                let tension_target = (mind.drives.stress * 0.48
-                    + inp.emotion.anger * 0.45
+                let tension_target = (mind.drives.stress * 0.46
+                    + eff_emotion.anger * 0.45
                     + closing_threat * 0.65
-                    + tail_intensity * 0.55
+                    + tail_intensity * 0.58
                     + stare_intensity * 0.35
                     + pmem.threat_salience * 0.52
                     + incident_salience * 0.30)
@@ -2065,8 +2268,8 @@ impl BehaviorEngine {
                 mind.tension += (tension_target - mind.tension) * (1.0 - (-4.0 * dt_f32).exp());
 
                 // Startle impulse decays crisply unless refreshed by sudden threat.
-                let startle_impulse = if closing_threat >= 0.55 && ttca_urgency >= 0.45 {
-                    (closing_threat * 0.85).min(0.95)
+                let startle_impulse = if closing_threat >= 0.48 && ttca_urgency >= 0.42 {
+                    (closing_threat * 0.90).min(0.95)
                 } else {
                     0.0
                 };
@@ -2079,49 +2282,56 @@ impl BehaviorEngine {
                     }
                 }
 
-                // Glance-back shoulder-check vigilance when tailed, avoiding, fleeing, or storming off.
-                let glance_base = if tail_intensity > 0.20 {
-                    (0.35 + 0.65 * tail_intensity).clamp(0.0, 1.0)
+                // Periodic pre-cut over-the-shoulder glance-back windows when tailed (> 2.5 s):
+                // ~0.85 s clear shoulder-check every 1.80 s with glance_back >= 0.85!
+                let tail_glance_window = mind.tail_timer_s >= 2.5
+                    && ((mind.tail_timer_s - 2.5) % 1.80) < 0.85;
+                let (glance_base, glance_rate) = if tail_glance_window {
+                    (0.94_f32, 16.0_f32)
+                } else if mind.tail_timer_s >= 2.5 {
+                    (0.16_f32, 6.0_f32)
+                } else if tail_intensity > 0.20 {
+                    ((0.30 + 0.50 * tail_intensity).clamp(0.0, 0.85), 4.5_f32)
                 } else if matches!(
                     mind.reaction,
                     NpcReactionKind::CrossStreetAvoid | NpcReactionKind::ConfrontOrFlee
                 ) || inp.social_state == SocialState::StormOff
                 {
-                    0.45 + 0.35 * mind.tension
+                    (0.45 + 0.35 * mind.tension, 3.5_f32)
                 } else if mind.reaction == NpcReactionKind::WarySidestep && pmem.threat_salience > 0.25 {
-                    0.32
+                    (0.32, 3.5_f32)
                 } else {
-                    0.0
+                    (0.0, 4.0_f32)
                 };
-                mind.glance_back += (glance_base - mind.glance_back) * (1.0 - (-3.5 * dt_f32).exp());
+                mind.glance_back += (glance_base - mind.glance_back) * (1.0 - (-glance_rate * dt_f32).exp());
+                if tail_glance_window {
+                    mind.glance_back = mind.glance_back.max(0.88);
+                }
 
-                // Signed lateral sidestep bias `[-1, +1]` (+right, -left).
+                // Signed lateral sidestep bias `[-1, +1]` (+right, -left) strictly away from active threat.
                 let sidestep_target = match mind.reaction {
                     NpcReactionKind::WarySidestep => {
-                        let side = kin.map_or(1.0, |k| k.dodge_side);
-                        let mag = (0.45 + 0.55 * closing_threat.max(pmem.threat_salience).max(incident_salience))
-                            .clamp(0.35, 1.0);
-                        side * mag
+                        let mag = (0.55 + 0.45 * closing_threat.max(pmem.threat_salience).max(incident_salience))
+                            .clamp(0.45, 1.0);
+                        threat_dodge_side * mag
                     }
-                    NpcReactionKind::CrossStreetAvoid => {
-                        let side = kin.map_or(1.0, |k| k.dodge_side);
-                        side * 0.95
-                    }
-                    _ if closing_threat > 0.30 => {
-                        kin.map_or(0.0, |k| k.dodge_side * closing_threat * 0.75)
-                    }
+                    NpcReactionKind::CrossStreetAvoid => threat_dodge_side * 0.95,
+                    _ if closing_threat > 0.28 => threat_dodge_side * closing_threat * 0.80,
                     _ => 0.0,
                 };
                 mind.sidestep_bias += (sidestep_target - mind.sidestep_bias) * (1.0 - (-6.5 * dt_f32).exp());
 
-                // Pre-contact & event anticipation target (eyes -> head -> shoulders chain).
+                // Pre-contact, tailing-glance, rain-onset sky-glance, and event anticipation target.
                 let mut target_world = [f64::NAN; 3];
                 let mut target_weight = 0.0_f32;
+                let mut snap_alert = false;
+
                 if let (Some(pk), Some(k)) = (player_kin, kin) {
                     let player_eye = [pk.pos[0], pk.pos[1] + 1.62, pk.pos[2]];
-                    if k.closing_threat >= 0.20 {
+                    if closing_threat >= 0.18 {
                         target_world = player_eye;
-                        target_weight = (0.48 + 0.52 * k.closing_threat.max(k.ttca_urgency)).clamp(0.0, 1.0);
+                        target_weight = (0.58 + 0.42 * closing_threat.max(ttca_urgency)).clamp(0.0, 1.0);
+                        snap_alert = true;
                         if target_weight > 0.5
                             && k.dist_m > CONTACT_BUMP_DIST_M
                             && !mind.counted_pre_contact_for_approach
@@ -2129,51 +2339,78 @@ impl BehaviorEngine {
                             mind.counted_pre_contact_for_approach = true;
                             new_pre_contact_alert = true;
                         }
+                    } else if tail_glance_window {
+                        target_world = player_eye;
+                        target_weight = 0.92;
+                        snap_alert = true;
                     } else if tail_intensity > 0.25 || stare_intensity > 0.35 || wave_salience > 0.15 {
                         target_world = player_eye;
                         target_weight = (0.45
                             + 0.45 * tail_intensity.max(stare_intensity).max(wave_salience))
                             .clamp(0.0, 0.95);
-                    } else if k.dist_m <= 11.0 && (pmem.threat_salience > 0.18 || player_affinity.abs() > 0.22) {
+                    } else if k.dist_m <= 11.0
+                        && (pmem.threat_salience > 0.18
+                            || pmem.warmth_salience > 0.25
+                            || player_affinity.abs() > 0.22)
+                    {
                         target_world = player_eye;
-                        let proximity = (1.0 - (k.dist_m / 12.0)).clamp(0.2, 1.0) as f32;
-                        target_weight = (0.35 + 0.55 * pmem.threat_salience.max(player_affinity.abs()) * proximity)
-                            .clamp(0.0, 0.92);
+                        let proximity = (1.0 - (k.dist_m / 12.0)).clamp(0.35, 1.0) as f32;
+                        let sal = pmem
+                            .threat_salience
+                            .max(pmem.warmth_salience)
+                            .max(player_affinity.abs());
+                        target_weight = (0.48 + 0.48 * sal * proximity).clamp(0.0, 0.96);
+                        if pmem.threat_salience >= 0.35 && k.dist_m <= 10.0 {
+                            target_weight = target_weight.max(0.82);
+                            snap_alert = true;
+                        }
                     }
                 }
                 if let Some((_, cm)) = best_commotion {
-                    let cm_w = (0.45 + 0.50 * incident_salience).clamp(0.0, 0.95);
+                    let cm_w = (0.48 + 0.48 * incident_salience).clamp(0.0, 0.95);
                     if cm_w > target_weight {
                         target_world = [cm.pos[0], cm.pos[1] + 1.45, cm.pos[2]];
                         target_weight = cm_w;
                     }
                 }
-                if target_weight > 0.02 {
+                // Brief rain-onset upward sky-glance beat (~0.40 s) when no urgent threat overrides.
+                if target_weight < 0.35 && mind.rain_onset_timer_s > 0.0 && inp.outdoors {
+                    let base_y = if inp.y.is_finite() { inp.y } else { 0.0 };
+                    target_world = [inp.pos[0] + fs * 2.5, base_y + 4.8, inp.pos[1] + fc * 2.5];
+                    target_weight = 0.78;
+                    snap_alert = true;
+                }
+                // IgnoreRushed clears lingering low-priority gaze cleanly so it never produces degenerate look-at.
+                if mind.reaction == NpcReactionKind::IgnoreRushed && closing_threat < 0.25 && !tail_glance_window {
+                    mind.alert_weight = 0.0;
+                    mind.alert_target_world = [f64::NAN; 3];
+                } else if target_weight > 0.02 && target_world.iter().all(|v| v.is_finite()) {
                     mind.alert_target_world = target_world;
-                    mind.alert_weight += (target_weight - mind.alert_weight) * (1.0 - (-8.0 * dt_f32).exp());
-                    // Snap rapidly on urgent pre-contact threats so anticipation leads contact immediately.
-                    if closing_threat >= 0.45 {
+                    mind.alert_weight += (target_weight - mind.alert_weight) * (1.0 - (-9.0 * dt_f32).exp());
+                    if snap_alert {
                         mind.alert_weight = mind.alert_weight.max(target_weight);
                     }
                 } else {
-                    mind.alert_weight *= (-3.5 * dt_f32).exp();
-                    if mind.alert_weight < 0.02 {
+                    mind.alert_weight *= (-4.0 * dt_f32).exp();
+                    if mind.alert_weight <= 0.025 {
                         mind.alert_weight = 0.0;
                         mind.alert_target_world = [f64::NAN; 3];
                     }
                 }
 
-                // Dynamic need-driven routine replanning (deadlock-free, cooldown-gated).
+                // Dynamic need-driven routine replanning (deadlock-free, cooldown-gated, wall-safe).
                 let replan = evaluate_replanning(
                     mind,
                     inp,
                     ext,
                     places,
                     &site_ads,
-                    player_kin,
+                    active_threat_pos,
                     kin,
                     pmem,
                     player_affinity,
+                    incident_salience,
+                    tail_intensity,
                     rain_intensity,
                     has_umbrella,
                     hour,
@@ -2186,16 +2423,17 @@ impl BehaviorEngine {
                 // Assemble per-step steering & presentation directive.
                 let mut dir = BehaviorDirective {
                     reaction: mind.reaction,
+                    threat_pos: active_threat_pos,
                     replan,
                     ..BehaviorDirective::default()
                 };
                 match mind.reaction {
                     NpcReactionKind::WarmGreet => {
-                        dir.speed_scale = 0.78;
-                        dir.expression_delta.smile = 0.72;
+                        dir.speed_scale = 0.84;
+                        dir.expression_delta.smile = 0.78;
                         dir.expression_delta.speaking = 0.40;
                         if let Some(pk) = player_kin {
-                            if kin.is_some_and(|k| k.dist_m < 3.8) && wave_salience > 0.35 {
+                            if kin.is_some_and(|k| k.dist_m < 3.6) && wave_salience > 0.35 {
                                 dir.hold_position = true;
                                 dir.desired_yaw = (pk.pos[0] - inp.pos[0]).atan2(pk.pos[2] - inp.pos[1]);
                             }
@@ -2203,22 +2441,33 @@ impl BehaviorEngine {
                     }
                     NpcReactionKind::BriefNod => {
                         dir.speed_scale = 0.94;
-                        dir.expression_delta.smile = 0.35;
+                        dir.expression_delta.smile = if friendly_recognized { 0.55 } else { 0.38 };
                     }
                     NpcReactionKind::IgnoreRushed => {
                         dir.speed_scale = 1.08 + 0.10 * f64::from(mind.drives.schedule_pressure);
                     }
                     NpcReactionKind::WarySidestep => {
-                        dir.speed_scale = 1.06 + 0.14 * f64::from(closing_threat);
-                        dir.lateral_shift_m = f64::from(mind.sidestep_bias) * 0.92;
+                        dir.speed_scale = 1.08 + 0.14 * f64::from(closing_threat);
+                        dir.lateral_shift_m = f64::from(mind.sidestep_bias) * 1.25;
+                        // During an active street commotion, keep wary bystanders from walking inward into it.
+                        if incident_salience >= 0.25 {
+                            dir.retreat_from = active_threat_pos;
+                        }
                         dir.expression_delta.surprise = 0.45 * closing_threat;
-                        dir.expression_delta.anger = 0.25 * pmem.threat_salience;
+                        dir.expression_delta.anger = 0.35 * pmem.threat_salience;
                     }
                     NpcReactionKind::CrossStreetAvoid => {
-                        dir.speed_scale = 1.22;
-                        dir.lateral_shift_m = f64::from(mind.sidestep_bias) * 1.25;
-                        dir.expression_delta.sadness = 0.25;
-                        dir.expression_delta.anger = 0.35 * pmem.threat_salience;
+                        // Calm negative-memory return uses a realistic visible wide-berth curve;
+                        // active incidents / tailing retreat strictly away from threat!
+                        let urgent_incident = incident_salience >= 0.30 || tail_intensity >= 0.45;
+                        dir.speed_scale = if urgent_incident { 1.24 } else { 1.12 };
+                        dir.lateral_shift_m = f64::from(mind.sidestep_bias) * 1.35;
+                        if urgent_incident {
+                            dir.retreat_from = active_threat_pos;
+                        }
+                        dir.expression_delta.sadness = 0.20;
+                        dir.expression_delta.anger = (0.45 * pmem.threat_salience).max(0.25);
+                        dir.expression_delta.sneer = 0.32 * pmem.threat_salience;
                     }
                     NpcReactionKind::VerbalSnap => {
                         dir.speed_scale = 0.85;
@@ -2226,39 +2475,49 @@ impl BehaviorEngine {
                         dir.expression_delta.sneer = 0.50;
                         dir.expression_delta.speaking = 0.85;
                         dir.expression_delta.flush = 0.55;
-                        if let Some(pk) = player_kin {
-                            if kin.is_some_and(|k| k.dist_m < 4.5) && direct_provocation > 0.25 {
+                        if let Some(tp) = active_threat_pos {
+                            let td = geom::hypot(tp[0] - inp.pos[0], tp[1] - inp.pos[1]);
+                            if td <= 12.0 && (direct_provocation > 0.20 || incident_salience > 0.25) {
+                                // Hold ground facing threat rather than walking inward into an incident!
                                 dir.hold_position = true;
-                                dir.desired_yaw = (pk.pos[0] - inp.pos[0]).atan2(pk.pos[2] - inp.pos[1]);
+                                dir.desired_yaw = (tp[0] - inp.pos[0]).atan2(tp[1] - inp.pos[1]);
                             }
                         }
                     }
                     NpcReactionKind::PauseInspectOrFilm => {
+                        dir.social_state_override = Some(SocialState::BystanderLook);
+                        if inp.held_prop != HeldPropKind::ShoppingCart {
+                            dir.held_prop_override = Some(HeldPropKind::Phone);
+                        }
                         if let Some((d, cm)) = best_commotion {
-                            if (2.5..=14.0).contains(&d) {
+                            if (2.2..=18.0).contains(&d) {
                                 dir.hold_position = true;
                                 dir.desired_yaw = (cm.pos[0] - inp.pos[0]).atan2(cm.pos[2] - inp.pos[1]);
-                                if ext.curiosity > 0.42 && inp.held_prop != HeldPropKind::ShoppingCart {
-                                    dir.held_prop_override = Some(HeldPropKind::Phone);
-                                }
                                 dir.expression_delta.surprise = 0.62;
                             }
                         }
                     }
                     NpcReactionKind::ConfrontOrFlee => {
                         if ext.courage >= 0.48 {
-                            // Confront: turn squarely toward threat with stern posture.
-                            dir.speed_scale = 1.15;
+                            // Confront: assertive stance facing threat without charging blindly inside it.
+                            dir.social_state_override = Some(SocialState::ConfrontThief);
+                            dir.speed_scale = 1.05;
                             dir.expression_delta.anger = 0.92;
                             dir.expression_delta.speaking = 0.85;
                             dir.expression_delta.flush = 0.72;
-                            if target_world[0].is_finite() {
-                                dir.desired_yaw = (target_world[0] - inp.pos[0]).atan2(target_world[2] - inp.pos[1]);
+                            if let Some(tp) = active_threat_pos {
+                                let td = geom::hypot(tp[0] - inp.pos[0], tp[1] - inp.pos[1]);
+                                dir.desired_yaw = (tp[0] - inp.pos[0]).atan2(tp[1] - inp.pos[1]);
+                                if td <= 4.2 {
+                                    dir.hold_position = true;
+                                }
                             }
                         } else {
-                            // Flee / urgent retreat away from threat.
+                            // Flee: urgent retreat strictly AWAY from threat!
+                            dir.social_state_override = Some(SocialState::PanicFlee);
                             dir.speed_scale = 1.55;
                             dir.lateral_shift_m = f64::from(mind.sidestep_bias) * 1.15;
+                            dir.retreat_from = active_threat_pos;
                             dir.expression_delta.surprise = 0.88;
                             dir.expression_delta.sadness = 0.30;
                         }
@@ -2272,6 +2531,17 @@ impl BehaviorEngine {
                 mind.directive = dir;
             }
 
+            if let Some(val) = recalled_positive_valence {
+                let em = social.emotion_mut(cid);
+                em.valence = em.valence.max(val);
+                em.stress = em.stress.min(0.18);
+                em.anger = em.anger.min(0.05);
+            }
+            if let Some((neg_v, min_ang)) = recalled_negative_emotion {
+                let em = social.emotion_mut(cid);
+                em.valence = em.valence.min(neg_v);
+                em.anger = em.anger.max(min_ang);
+            }
             if recorded_tail_memory {
                 self.stats.memories_recorded += 1;
                 let _ = social.graph.record_grievance(
@@ -2545,13 +2815,15 @@ fn update_drives(
 fn evaluate_replanning(
     mind: &mut CitizenMind,
     inp: &CitizenBehaviorInput,
-    _ext: ExtendedPersonality,
+    ext: ExtendedPersonality,
     places: &PlaceIndex,
     site_ads: &[SmartAdvertisement],
-    player_kin: Option<PlayerKinematics>,
+    active_threat_pos: Option<P2>,
     kin: Option<KinematicPrediction>,
     pmem: ActorMemorySummary,
-    player_affinity: f32,
+    _player_affinity: f32,
+    incident_salience: f32,
+    tail_intensity: f32,
     rain_intensity: f32,
     has_umbrella: bool,
     hour: f64,
@@ -2635,24 +2907,17 @@ fn evaluate_replanning(
         };
     }
 
-    // 4. Spotting a distrusted/feared player ahead -> proactive wide-berth detour waypoint.
-    if mind.reaction == NpcReactionKind::CrossStreetAvoid
-        && (pmem.threat_salience >= 0.30 || player_affinity <= HOSTILE_AFFINITY_THRESHOLD)
-    {
-        if let (Some(pk), Some(k)) = (player_kin, kin) {
-            if k.dist_m <= 14.0 {
-                let (fs, fc) = inp.yaw.sin_cos();
-                let right_x = -fc;
-                let right_z = fs;
-                let side = f64::from(k.dodge_side);
-                // Steer 10 m ahead and 8 m away to the opposite side of the corridor from the player.
-                let away_x = inp.pos[0] - pk.pos[0];
-                let away_z = inp.pos[1] - pk.pos[2];
-                let alen = geom::hypot(away_x, away_z).max(1e-3);
-                let goal = [
-                    inp.pos[0] + right_x * side * 8.0 + (away_x / alen) * 7.0,
-                    inp.pos[1] + right_z * side * 8.0 + (away_z / alen) * 7.0,
-                ];
+    // 4. Urgent active incident or sustained tailing -> safe sidewalk/curb detour strictly AWAY from threat.
+    //    (Calm negative-memory encounters use a visible wide-berth curb curve instead of bolting off-screen.)
+    let urgent_avoid = (mind.reaction == NpcReactionKind::CrossStreetAvoid
+        && (incident_salience >= 0.30 || tail_intensity >= 0.50))
+        || (mind.reaction == NpcReactionKind::ConfrontOrFlee
+            && ext.courage < 0.48
+            && incident_salience >= 0.30);
+    if urgent_avoid {
+        if let Some(threat_pos) = active_threat_pos {
+            let td = geom::hypot(inp.pos[0] - threat_pos[0], inp.pos[1] - threat_pos[1]);
+            if td <= 16.0 {
                 mind.active_detour = Some(ActiveDetour {
                     kind: DetourKind::AvoidPlayer,
                     target_place: None,
@@ -2663,7 +2928,7 @@ fn evaluate_replanning(
                 });
                 mind.last_replan_s = time;
                 *detours_started += 1;
-                return ReplanAction::AvoidWaypoint { goal };
+                return ReplanAction::AvoidWaypoint { threat_pos };
             }
         }
     }

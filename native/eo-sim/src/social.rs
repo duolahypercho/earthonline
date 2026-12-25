@@ -643,6 +643,44 @@ impl SocialEngine {
         self.storm_off_until.insert(citizen_id, time + 35.0);
     }
 
+    /// (`--npc-behavior`) Personality-modulated player bump reaction allowing calm, high-patience
+    /// citizens to sidestep or glare while volatile citizens escalate into `ArgueTalk`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_player_bump_modulated(
+        &mut self,
+        citizen_id: u32,
+        player_pos: [f64; 3],
+        state: SocialState,
+        anger_delta: f32,
+        arousal_delta: f32,
+        stress_delta: f32,
+        valence_delta: f32,
+        time: f64,
+    ) {
+        let em = self.emotions.entry(citizen_id).or_default();
+        em.anger = (em.anger + anger_delta).clamp(0.0, 1.0);
+        em.arousal = (em.arousal + arousal_delta).clamp(0.0, 1.0);
+        em.stress = (em.stress + stress_delta).clamp(0.0, 1.0);
+        em.valence = (em.valence + valence_delta).clamp(-1.0, 1.0);
+        let (dur, audio) = match state {
+            SocialState::ArgueTalk => (3.0, AUDIO_EVENT_ARGUE_SHOUT),
+            SocialState::Glare => (1.8, AUDIO_EVENT_SCOFF),
+            _ => (1.4, AUDIO_EVENT_NONE),
+        };
+        self.player_reactions.insert(
+            citizen_id,
+            PlayerReaction {
+                state,
+                target_pos: player_pos,
+                until_s: time + dur,
+                audio_pending: audio,
+            },
+        );
+        if state == SocialState::ArgueTalk {
+            self.storm_off_until.insert(citizen_id, time + 30.0);
+        }
+    }
+
     /// Trigger victim & witness reactions when the player steals/carjacks an NPC vehicle.
     pub fn record_car_theft(
         &mut self,
