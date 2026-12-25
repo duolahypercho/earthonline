@@ -3996,7 +3996,8 @@ ground with its fences, plantings and kinds of ground). With
 its own (a shop under flats); an exit has its own width and head, a five-panel
 leaf with a knob at its part's handle, and painted wood stairs; a lamp may
 aim any way, and one marked `lit` is on, its switch with it, when the house opens;
-a part with `open_at_first` (0 to 1, default 0) stands that far open then. A
+a doorway of `style` "plain" gets no boards round it from the game (plastered, or
+cased by an item of the plan's own); a part with `open_at_first` (0 to 1, default 0) stands that far open then. A
 part's `prompt` is what the player reads while it is shut ("Open drawer"); "Open",
 "Raise", "Lift" and "... on" are turned round for the open one. A `fixed` template brings its own light fittings: none is added.
 Plans are read from every `public/data/<place>/house-plans.json`, and the

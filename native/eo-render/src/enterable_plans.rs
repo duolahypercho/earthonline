@@ -2777,7 +2777,9 @@ pub fn fit_template(hp: &'static HousePlan, planned: &eo_kit::pipeline::Planned,
                                 [l_lo - cw, l_hi + cw, w_lo, w_hi],
                             ]
                         };
-                        for (ci, cb) in casing_boxes.into_iter().enumerate() {
+                        // a "plain" doorway: plastered, or cased by an item of the plan's own
+                        let cased = d.style.as_deref() != Some("plain");
+                        for (ci, cb) in casing_boxes.into_iter().enumerate().filter(|_| cased) {
                             let (y0, y1) = if ci < 2 { (y, head_y + cw) } else { (head_y, head_y + cw) };
                             let pieces = if is_vest_door { vec![cb] } else { less_recess(cb, y0) };
                             for piece in pieces {
@@ -4471,6 +4473,26 @@ mod tests {
             let lid = inner.walls.iter().any(|w| w.s0 < 4.4 && w.s1 > 4.4 && w.w0 < -0.3 && w.w1 > -0.3 && (w.y0 - (10.02 + head)).abs() < 1e-9);
             assert_eq!((covered, lid), if head < 2.4 { (true, false) } else { (false, true) });
         }
+    }
+
+    /// A doorway the plan cases itself (or leaves plastered) loses the kit's own three boards and
+    /// nothing else: the wall over it and every other board stay.
+    #[test]
+    fn a_plain_doorway_has_no_boards_of_the_kits_own() {
+        let _held = crate::lab::test_toggles(); // another test turns the houses' detail off and on
+        let boxes = |style: Option<&str>| {
+            let mut hp = fixed_plan("t-plain").clone();
+            hp.levels[0].doors[1].style = style.map(Into::into);
+            let (planned, door) = house(&LOT, 1.4, 0.0, Some(4.4));
+            let inner = fit_template(Box::leak(Box::new(hp)), &planned, &door, 10.0, &LOT, 1).expect("fits");
+            let trim: Vec<String> = inner.trim_boxes.iter().map(|t| format!("{:?} {:x}", t.bx, t.rgb)).collect();
+            (trim, format!("{:?}", inner.walls))
+        };
+        let (cased, walls) = boxes(None);
+        let (plain, plain_walls) = boxes(Some("plain"));
+        assert_eq!(walls, plain_walls);
+        assert!(plain.iter().all(|t| cased.contains(t)), "nothing new");
+        assert_eq!(cased.len() - plain.len(), 3, "two sides and a head");
     }
 
     #[test]

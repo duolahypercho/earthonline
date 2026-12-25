@@ -955,7 +955,8 @@ pub struct Door {
     pub height_m: Option<f64>,
     #[serde(default)]
     pub swing_into: Option<String>,
-    /// Optional doorway style (e.g., `Some("arched")` for scalloped dining/foyer arches).
+    /// Optional doorway style: "arched" for scalloped dining/foyer arches, "plain" for one with no
+    /// wood round it (plastered, or cased by an item of the plan's own).
     #[serde(default)]
     pub style: Option<String>,
 }
