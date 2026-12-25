@@ -155,6 +155,7 @@ pub(crate) fn fog(mut text: String) -> String {
     text.push_str(&format!("\nconst LHZ_G: f32 = {:?};\nconst LHZ_MIST_LAMP_HAZE: f32 = {:?};\nconst LHZ_THIN_LAMP_HAZE: f32 = {:?};\nconst LHZ_NO_THICK_RAIN: f32 = {:?};\n", eo_sky::lit_fog::HAZE_G as f32, eo_sky::lit_fog::MIST_LAMP_HAZE as f32, eo_sky::lit_fog::THIN_MIST_LAMP_HAZE as f32, eo_sky::lit_fog::NO_THICK_MIST_RAIN_MM_H as f32));
     text.push_str(params());
     text.push_str(part("// lhz:fog\n", None));
+    far::fog(&mut text);
     text
 }
 
@@ -183,7 +184,7 @@ pub(crate) fn resolve(text: String) -> String {
         "    let lit = rs_lit_fog(uv, dist, ray) * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0);\n    c = c + lit;\n",
         "    let lhz_air = rs_lit_fog(uv, dist, ray);
     // (the spline's weights add up to 1 but for rounding; the volume's first step under 1 is 0.9995)
-    let lhz_keep = select(lhz_air.a, 1.0, lhz_air.a > 0.9998);
+    var lhz_keep = select(lhz_air.a, 1.0, lhz_air.a > 0.9998);
     var lit = lhz_air.rgb * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0 && lhz_keep >= 1.0);
     if (d <= 0.0 && lhz_keep < 1.0) { lit = rs_lhz_sky(c, lit, lhz_keep); }
     let lhz_bare = c;
@@ -197,10 +198,12 @@ pub(crate) fn resolve(text: String) -> String {
         "let fullres_add = select(c - c_before_fullres, lit, ",
         "let fullres_add = select(lhz_bare * lhz_keep + lit - c_before_fullres * lhz_keep, lit, ",
     );
-    text.replace(
+    let mut text = text.replace(
         "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) + chroma_delta + fullres_add;",
         "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) * lhz_keep + chroma_delta + fullres_add;",
-    )
+    );
+    far::resolve(&mut text);
+    text
 }
 
 // ---- the coarse volume ----
@@ -293,7 +296,7 @@ impl Haze {
             }
         }
         let [clear, mist, thick] = extinction();
-        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[f32::from(u8::from(source.is_some())), clear, mist, thick]));
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[if source.is_some() { far::on_value() } else { 0.0 }, clear, mist, thick]));
     }
 
     /// Fills the volume; the caller's pass then draws the fog that reads it.
@@ -319,5 +322,8 @@ pub(crate) fn source<'a>(scene: Option<&'a crate::rt_scene::RtScene>, grids: Opt
     source
 }
 
+mod far;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_far;
