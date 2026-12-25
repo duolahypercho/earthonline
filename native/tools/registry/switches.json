@@ -4,15 +4,15 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1590,
-  "names": 2705,
+  "features": 1592,
+  "names": 2709,
   "kill_only": 319,
   "opt_in_only": 156,
-  "both_forms": 1115,
+  "both_forms": 1117,
   "play_look_on": 274,
   "refused": 31,
   "other_program": 20,
-  "accepted_unread": 27,
+  "accepted_unread": 28,
   "read_by_index": 0,
   "documented_refused": 24
  },
@@ -23,7 +23,7 @@
   "CH": 54,
   "DA": 2,
   "EN": 6,
-  "GA": 450,
+  "GA": 452,
   "LF": 20,
   "LI": 222,
   "ON": 8,
@@ -77,6 +77,7 @@
    "camera-style",
    "coated-aluminium",
    "covering-relief",
+   "even-slats",
    "ground-contact",
    "ground-green",
    "ground-hills",
@@ -12176,6 +12177,46 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "even-slats",
+   "on": "--even-slats",
+   "off": "--no-even-slats",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-render/src/room_pixels.rs"
+   ],
+   "read": false,
+   "read_by": null,
+   "play_look_default": null,
+   "added": "2026-12-25",
+   "added_commit": "767afd0f",
+   "parser": {
+    "--even-slats": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-even-slats": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "accepted_unread"
+   ]
   },
   {
    "feature": "exact",
@@ -38454,6 +38495,44 @@
      "ui": "accepted"
     },
     "--no-rays-in-turn": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "rays-leave-stand-ins",
+   "on": "--rays-leave-stand-ins",
+   "off": "--no-rays-leave-stand-ins",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/rays_leave_stand_ins.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-25",
+   "added_commit": "83e0bdb8",
+   "parser": {
+    "--rays-leave-stand-ins": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-rays-leave-stand-ins": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
