@@ -390,7 +390,7 @@ mod tests {
     fn automotive_registration_masks_list_every_masked_body() {
         let masks = Masks::compiled().unwrap();
         let lods = masked_lods();
-        assert_eq!(lods.len(), 15, "ten fleet-v4 bodies and five studio cars");
+        assert_eq!(lods.len(), 16, "ten fleet-v4 bodies and six studio cars");
         // The list pins exactly these bodies, each for its shipped GLB, inside the masks' folder.
         let mut want: Vec<&str> = lods.iter().map(|(_, l)| l.url.as_str()).collect();
         want.sort();

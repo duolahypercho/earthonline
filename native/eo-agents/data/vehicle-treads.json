@@ -4693,6 +4693,202 @@
     }
    ]
   },
+  "/assets/vehicles/studio-cars/boxTruck-lod0.glb": {
+   "set": "studio-cars",
+   "body": "boxTruck",
+   "glb_sha256": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
+   "type": "bus_truck",
+   "brake": "car/brake/box_truck",
+   "tread": "ribbed",
+   "tread_face": "off",
+   "why": "[3, 4] modelled grooves, the bus_truck map has 4: sidewall map only",
+   "lods": [
+    {
+     "url": "/assets/vehicles/studio-cars/boxTruck-lod0.glb",
+     "sha256": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
+     "wheels": {
+      "FL": [
+       {
+        "axial_mm": [-148.6, 150.0],
+        "band_mm": [-106.0, 106.0],
+        "outer_radius_mm": 459.82,
+        "bead_radius_mm": 264.81,
+        "shoulder_radius_mm": [459.82, 459.82],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-73.36, -25.5, 25.5, 73.36],
+        "groove_depths_mm": [10.28, 9.33, 9.33, 10.28],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, -106.0], [-61.5, -73.36], [-20.5, -25.5], [20.5, 25.5], [61.5, 73.36], [110.0, 106.0]]
+       }
+      ],
+      "FR": [
+       {
+        "axial_mm": [-148.6, 150.0],
+        "band_mm": [-106.0, 106.0],
+        "outer_radius_mm": 459.82,
+        "bead_radius_mm": 264.81,
+        "shoulder_radius_mm": [459.82, 459.82],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-73.36, -25.5, 25.5, 73.36],
+        "groove_depths_mm": [10.28, 9.33, 9.33, 10.28],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, -106.0], [-61.5, -73.36], [-20.5, -25.5], [20.5, 25.5], [61.5, 73.36], [110.0, 106.0]]
+       }
+      ],
+      "RL": [
+       {
+        "axial_mm": [-316.6, -19.4],
+        "band_mm": [-270.0, -66.0],
+        "outer_radius_mm": 459.99,
+        "bead_radius_mm": 268.7,
+        "shoulder_radius_mm": [459.99, 459.99],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-234.51, -168.0, -101.49],
+        "groove_depths_mm": [14.79, 14.0, 14.79],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, -270.0], [110.0, -66.0]]
+       },
+       {
+        "axial_mm": [19.4, 318.0],
+        "band_mm": [66.0, 270.0],
+        "outer_radius_mm": 459.99,
+        "bead_radius_mm": 264.81,
+        "shoulder_radius_mm": [459.99, 459.99],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [101.49, 168.0, 234.51],
+        "groove_depths_mm": [14.79, 14.0, 14.79],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, 66.0], [110.0, 270.0]]
+       }
+      ],
+      "RR": [
+       {
+        "axial_mm": [-316.6, -19.4],
+        "band_mm": [-270.0, -66.0],
+        "outer_radius_mm": 459.99,
+        "bead_radius_mm": 268.7,
+        "shoulder_radius_mm": [459.99, 459.99],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-234.51, -168.0, -101.49],
+        "groove_depths_mm": [14.79, 14.0, 14.79],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, -270.0], [110.0, -66.0]]
+       },
+       {
+        "axial_mm": [19.4, 318.0],
+        "band_mm": [66.0, 270.0],
+        "outer_radius_mm": 459.99,
+        "bead_radius_mm": 264.81,
+        "shoulder_radius_mm": [459.99, 459.99],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [101.49, 168.0, 234.51],
+        "groove_depths_mm": [14.79, 14.0, 14.79],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, 66.0], [110.0, 270.0]]
+       }
+      ]
+     }
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/boxTruck-lod1.glb",
+     "sha256": "5b0d13c3f3ba1a6ec639278f55c6880faebf273961b2b86c4fa0ccba2725b36e",
+     "wheels": {
+      "FL": [
+       {
+        "axial_mm": [-148.6, 150.0],
+        "band_mm": [-1.0, 2.0],
+        "outer_radius_mm": 459.82,
+        "bead_radius_mm": 266.68,
+        "shoulder_radius_mm": [455.5, 459.82],
+        "tread": "slick",
+        "cut_share": 0.0,
+        "grooves_mm": [],
+        "groove_depths_mm": [],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, -1.0], [110.0, 2.0]]
+       }
+      ],
+      "FR": [
+       {
+        "axial_mm": [-148.6, 150.0],
+        "band_mm": [-1.0, 2.0],
+        "outer_radius_mm": 459.82,
+        "bead_radius_mm": 266.68,
+        "shoulder_radius_mm": [455.5, 459.82],
+        "tread": "slick",
+        "cut_share": 0.0,
+        "grooves_mm": [],
+        "groove_depths_mm": [],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, -1.0], [110.0, 2.0]]
+       }
+      ],
+      "RL": [
+       {
+        "axial_mm": [-316.6, -19.4],
+        "band_mm": [-169.0, -166.0],
+        "outer_radius_mm": 459.99,
+        "bead_radius_mm": 266.68,
+        "shoulder_radius_mm": [459.99, 455.5],
+        "tread": "slick",
+        "cut_share": 0.0,
+        "grooves_mm": [],
+        "groove_depths_mm": [],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, -169.0], [110.0, -166.0]]
+       },
+       {
+        "axial_mm": [19.4, 318.0],
+        "band_mm": [167.0, 170.0],
+        "outer_radius_mm": 459.99,
+        "bead_radius_mm": 266.68,
+        "shoulder_radius_mm": [455.5, 459.99],
+        "tread": "slick",
+        "cut_share": 0.0,
+        "grooves_mm": [],
+        "groove_depths_mm": [],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, 167.0], [110.0, 170.0]]
+       }
+      ],
+      "RR": [
+       {
+        "axial_mm": [-316.6, -19.4],
+        "band_mm": [-169.0, -166.0],
+        "outer_radius_mm": 459.99,
+        "bead_radius_mm": 266.68,
+        "shoulder_radius_mm": [459.99, 455.5],
+        "tread": "slick",
+        "cut_share": 0.0,
+        "grooves_mm": [],
+        "groove_depths_mm": [],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, -169.0], [110.0, -166.0]]
+       },
+       {
+        "axial_mm": [19.4, 318.0],
+        "band_mm": [167.0, 170.0],
+        "outer_radius_mm": 459.99,
+        "bead_radius_mm": 266.68,
+        "shoulder_radius_mm": [455.5, 459.99],
+        "tread": "slick",
+        "cut_share": 0.0,
+        "grooves_mm": [],
+        "groove_depths_mm": [],
+        "tread_tiles": 13,
+        "knots_mm": [[-110.0, 167.0], [110.0, 170.0]]
+       }
+      ]
+     }
+    }
+   ]
+  },
   "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
    "set": "studio-cars",
    "body": "compactHatch",

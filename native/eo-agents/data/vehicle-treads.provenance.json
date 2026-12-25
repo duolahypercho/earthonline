@@ -97,7 +97,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.8138,
      "normal_tilt_deg_p99": 85.0,
-     "seconds": 94.1
+     "seconds": 71.6
     }
    },
    "sidewall": {
@@ -131,7 +131,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.2908,
      "normal_tilt_deg_p99": 37.69,
-     "seconds": 85.1
+     "seconds": 65.5
     }
    }
   },
@@ -170,7 +170,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.7392,
      "normal_tilt_deg_p99": 82.0,
-     "seconds": 87.3
+     "seconds": 80.8
     }
    },
    "sidewall": {
@@ -204,7 +204,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.2795,
      "normal_tilt_deg_p99": 36.78,
-     "seconds": 68.4
+     "seconds": 64.0
     }
    }
   },
@@ -244,7 +244,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.8688,
      "normal_tilt_deg_p99": 75.0,
-     "seconds": 62.2
+     "seconds": 69.2
     }
    },
    "sidewall": {
@@ -278,7 +278,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.263,
      "normal_tilt_deg_p99": 31.71,
-     "seconds": 52.6
+     "seconds": 58.9
     }
    }
   }
@@ -346,6 +346,8 @@
   "/assets/vehicles/fleet-v4/sedanLuxe-lod1.glb": "a97bd3b566a882aab0a1380a3d01938ef77fe08ebdc310ac1717768a7abb8946",
   "/assets/vehicles/fleet-v4/sedanSport-lod0.glb": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
   "/assets/vehicles/fleet-v4/sedanSport-lod1.glb": "bf0340e9c4e6805e655e99fd51dcf84620efea6147499ecd07cf9fbabb4d345a",
+  "/assets/vehicles/studio-cars/boxTruck-lod0.glb": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
+  "/assets/vehicles/studio-cars/boxTruck-lod1.glb": "5b0d13c3f3ba1a6ec639278f55c6880faebf273961b2b86c4fa0ccba2725b36e",
   "/assets/vehicles/studio-cars/compactHatch-lod0.glb": "43e08c13b72aca41f9c4192cbf140d684dedde9be729f8061ece2839388a50c2",
   "/assets/vehicles/studio-cars/compactHatch-lod1.glb": "9dc33a222bc63cd789cfdf48f89587fbd0ba08b7ce1e0747a04174aaac59e318",
   "/assets/vehicles/studio-cars/compactHatchSport-lod0.glb": "7ca9a88178dd03ab88201478d7c628e529e1a966d7a85260735f62b2f99b784c",

@@ -381,7 +381,7 @@ mod tests {
     fn automotive_registration_cages_list_every_caged_body() {
         let cages = Cages::compiled().unwrap();
         let bodies = caged_bodies();
-        assert_eq!(bodies.len(), 15, "ten fleet-v4 bodies and five studio cars");
+        assert_eq!(bodies.len(), 16, "ten fleet-v4 bodies and six studio cars");
         let mut want: Vec<&str> = bodies.iter().map(|(_, l)| l[0].url.as_str()).collect();
         want.sort();
         assert_eq!(cages.bodies.keys().map(String::as_str).collect::<Vec<_>>(), want);
