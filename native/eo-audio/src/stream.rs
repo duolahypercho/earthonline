@@ -19,6 +19,101 @@ pub const MAX_STREAMS: usize = 20;
 /// A request that frees the slot.
 pub const STOP_CLIP: ClipId = ClipId::MAX;
 
+/// Physical dynamic NPC voice slots inside the mixer (3 concurrent active speakers
+/// plus 3 fade-out tail slots so 40 ms barge-in cuts never click or starve a slot).
+pub const NPC_VOICE_SLOTS: usize = 6;
+/// Lock-free command ring capacity for dynamic NPC voice playback messages.
+pub const VOICE_MSG_RING: usize = 64;
+/// Lock-free retire ring so the audio thread never deallocates finished PCM buffers.
+pub const VOICE_RETIRE_RING: usize = 64;
+
+/// Lock-free message from `Engine` / `NpcVoiceRuntime` to `Mixer` for dynamic
+/// synthesized NPC voice playback (zero mutexes, zero audio-thread allocations).
+#[derive(Clone, Debug)]
+pub enum VoiceSlotMsg {
+    Play {
+        slot: usize,
+        utterance_id: u64,
+        citizen_id: u32,
+        pcm: Arc<[f32]>,
+        sample_rate: u32,
+        pos: [f32; 3],
+        vel: [f32; 3],
+        forward: [f32; 3],
+        gain: f32,
+        pitch: f32,
+        street_density: f32,
+        fade_in_s: f32,
+    },
+    Update {
+        slot: usize,
+        utterance_id: u64,
+        pos: [f32; 3],
+        vel: [f32; 3],
+        forward: [f32; 3],
+        gain: f32,
+        street_density: f32,
+    },
+    Stop {
+        slot: usize,
+        utterance_id: u64,
+        fade_out_s: f32,
+    },
+    StopAll {
+        fade_out_s: f32,
+    },
+}
+
+/// Atomic playback cursor updated by the audio mixer thread and read lock-free by
+/// `NpcVoiceRuntime::active_viseme_frame` for sample-accurate 60 Hz lip-sync.
+#[derive(Debug, Default)]
+pub struct VoiceCursorAtomic {
+    pub utterance_id: std::sync::atomic::AtomicU64,
+    /// Current source sample cursor (in source PCM frames).
+    pub sample_cursor: std::sync::atomic::AtomicU32,
+    /// Non-zero while this slot is actively playing (not yet finished/freed).
+    pub active: AtomicBool,
+}
+
+impl VoiceCursorAtomic {
+    pub fn set(&self, utterance_id: u64, sample_cursor: u32, active: bool) {
+        self.sample_cursor.store(sample_cursor, Ordering::Relaxed);
+        self.utterance_id.store(utterance_id, Ordering::Relaxed);
+        self.active.store(active, Ordering::Release);
+    }
+
+    pub fn load(&self) -> (u64, u32, bool) {
+        let active = self.active.load(Ordering::Acquire);
+        let id = self.utterance_id.load(Ordering::Relaxed);
+        let cursor = self.sample_cursor.load(Ordering::Relaxed);
+        (id, cursor, active)
+    }
+}
+
+/// Engine-side endpoints for lock-free dynamic NPC voice playback.
+pub struct VoiceEngineEnds {
+    pub tx: rtrb::Producer<VoiceSlotMsg>,
+    pub retire_rx: rtrb::Consumer<Arc<[f32]>>,
+    pub cursors: Arc<[VoiceCursorAtomic; NPC_VOICE_SLOTS]>,
+}
+
+/// Mixer-side endpoints for lock-free dynamic NPC voice playback.
+pub struct VoiceMixerEnds {
+    pub rx: rtrb::Consumer<VoiceSlotMsg>,
+    pub retire_tx: rtrb::Producer<Arc<[f32]>>,
+    pub cursors: Arc<[VoiceCursorAtomic; NPC_VOICE_SLOTS]>,
+}
+
+pub fn voice_channels() -> (VoiceEngineEnds, VoiceMixerEnds) {
+    let (tx, rx) = rtrb::RingBuffer::new(VOICE_MSG_RING);
+    let (retire_tx, retire_rx) = rtrb::RingBuffer::new(VOICE_RETIRE_RING);
+    let cursors = Arc::new(std::array::from_fn(|_| VoiceCursorAtomic::default()));
+    (
+        VoiceEngineEnds { tx, retire_rx, cursors: cursors.clone() },
+        VoiceMixerEnds { rx, retire_tx, cursors },
+    )
+}
+
 #[derive(Clone, Copy)]
 pub struct Chunk {
     pub generation: u32,
