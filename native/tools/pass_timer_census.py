@@ -43,10 +43,15 @@ STATES = ("timed", "conditional", "untimed", "unknown")
 RULE = 2  # 2: an Option expression is `conditional`, not `timed`; `let x = None` is untimed
 
 
+# `#[cfg(test)]`, alone or with more conditions: `#[cfg(all(test, target_vendor = "apple"))]`
+CFG_TEST = r"#\[cfg\((?:test|all\(test,[^\]]*\))\)\]"
+
+
 def test_module_files(src_files: list[Path]) -> set[Path]:
-    """Files declared as `#[cfg(test)] mod x;` (including `#[path = "..."]`) and files they `include!`."""
+    """Files declared as `#[cfg(test)] mod x;` (including `#[path = "..."]`), the modules those
+    declare in turn, and files they `include!`."""
     out: set[Path] = set()
-    decl = re.compile(r'#\[cfg\(test\)\]\s*(?:#\[path\s*=\s*"([^"]+)"\]\s*|#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;')
+    decl = re.compile(CFG_TEST + r'\s*(?:#\[path\s*=\s*"([^"]+)"\]\s*|#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;')
     for f in src_files:
         try:
             text = f.read_text(errors="replace")
@@ -62,13 +67,18 @@ def test_module_files(src_files: list[Path]) -> set[Path]:
                     out.add(cand.resolve())
     # Files included only from test modules (`include!("gi_visibility_tests.rs")`).
     inc = re.compile(r'include!\(\s*"([^"]+)"\s*\)')
+    inner = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;', re.M)
     queue = list(out)
     while queue:
         f = queue.pop()
         if not f.is_file():
             continue
-        for m in inc.finditer(f.read_text(errors="replace")):
-            target = (f.parent / m.group(1)).resolve()
+        text = f.read_text(errors="replace")
+        targets = [(f.parent / m.group(1)).resolve() for m in inc.finditer(text)]
+        base = f.parent if f.name == "mod.rs" else f.parent / f.stem
+        for m in inner.finditer(text):
+            targets += [(base / f"{m.group(1)}.rs").resolve(), (base / m.group(1) / "mod.rs").resolve()]
+        for target in targets:
             if target not in out:
                 out.add(target)
                 queue.append(target)
@@ -81,7 +91,7 @@ def strip_tests(text: str) -> str:
     keep: list[str] = []
     i, n = 0, len(lines)
     while i < n:
-        if re.match(r"\s*#\[cfg\(test\)\]", lines[i]):
+        if re.match(r"\s*" + CFG_TEST, lines[i]):
             j = i + 1
             while j < n and re.match(r"\s*#\[", lines[j]):
                 j += 1
