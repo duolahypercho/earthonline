@@ -85,6 +85,36 @@ fn the_neighbours_stand_behind_the_haze_too() {
     });
 }
 
+/// The haze takes no light from the sky (`rs_lhz_sky`): the pixel is at least as bright as before,
+/// brighter where the haze's own light is more than it hides, by night by all of the lamps' light,
+/// and a broken pixel stays the resolve's.
+#[test]
+fn the_sky_is_never_darker_behind_the_haze() {
+    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let sky = |c: [f32; 3], lit: [f32; 3], keep: f32, day: f32| {
+        let l = luma(c);
+        let owed = (l * (1.0 - keep) - luma(lit) * day).max(0.0) / l;
+        std::array::from_fn::<f32, 3, _>(|i| c[i] * keep + lit[i] + c[i] * owed)
+    };
+    let blue = [0.3, 0.5, 0.9];
+    for keep in [0.98, 0.8, 0.5] {
+        for k in [0.0, 0.05, 0.4, 3.0] {
+            let lit = [0.5 * k, 0.45 * k, 0.4 * k];
+            let (got, plain) = (luma(sky(blue, lit, keep, 1.0)), luma(blue) * keep + luma(lit));
+            assert!((got - plain.max(luma(blue))).abs() < 1e-5, "{keep} {k}: {got}");
+            assert!((luma(sky(blue, lit, keep, 0.0)) - luma(blue) - luma(lit)).abs() < 1e-5);
+        }
+    }
+    let grey = sky(blue, [0.05; 3], 0.8, 1.0);
+    assert!(grey[0] / grey[2] > blue[0] / blue[2], "haze takes some of the blue");
+    with_launched(true, || {
+        let s = crate::sky::resolve_source("");
+        assert!(s.contains("return lit + c * (max(sky * (1. - keep) - lk_luma(lit) * day, 0.) / sky);"));
+        assert!(s.contains("if (d <= 0.0 && lhz_keep < 1.0) { lit = rs_lhz_sky(c, lit, lhz_keep); }"));
+        assert!(s.contains("if (!(sky > 0. && sky < 1e9)) { return lit; }"));
+    });
+}
+
 /// The four taps' weights at every place over a column add up to 1 only up to rounding: a volume of
 /// ones must not read as haze (`lhz_keep`), and the first half float under 1 must.
 #[test]
@@ -106,7 +136,23 @@ fn the_volume_is_small() {
     assert_eq!(dims([160, 90, 64]), [80, 45, 32]);
     assert_eq!(dims([240, 135, 96]), [120, 68, 48]);
     assert_eq!(bytes([160, 90, 64]), 80 * 45 * 32 * 8 + 16); // 0.9 MB
-    assert!((share() - 1.176).abs() < 0.01);
+}
+
+/// The shader's haze in a weather is eo-sky's: the same two ends, the same way between them.
+#[test]
+fn the_haze_follows_the_weather() {
+    let [clear, mist] = extinction();
+    assert!((clear - 0.080e-3).abs() < 1e-9 && (mist * 1e3 - 0.5297).abs() < 1e-3, "{clear} {mist}");
+    for w in [eo_sky::weather::CLEAR, eo_sky::weather::OVERCAST, eo_sky::weather::DAMP, eo_sky::weather::MARINE, eo_sky::weather::FOG] {
+        let m = ((w.lamp_haze as f32 - 1.0) / (eo_sky::lit_fog::MIST_LAMP_HAZE as f32 - 1.0)).clamp(0.0, 1.0);
+        let want = eo_sky::lit_fog::street_haze_ext_per_km(w.lamp_haze) as f32 * 1e-3;
+        assert!((clear + (mist - clear) * m - want).abs() < 1e-9);
+    }
+    with_launched(true, || {
+        let s = crate::lit_fog::shader_source();
+        assert!(s.contains("mix(lhz.v.y, lhz.v.z, saturate((skyu.bloom_w2.w - 1.) / (LHZ_MIST_LAMP_HAZE - 1.)))"));
+        assert!(s.contains("const LHZ_MIST_LAMP_HAZE: f32 = 1.55;"));
+    });
 }
 
 /// `lhz_cell` on the card against eo-sky's `haze_radiance`, for six lights and forty directions.
@@ -114,7 +160,7 @@ fn the_volume_is_small() {
 fn the_shader_takes_a_cells_light_as_the_model_does_gpu() {
     let options = crate::GpuOptions::default();
     let ctx = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options).expect("a GPU adapter is required");
-    let part = part("// lhz:light\n", Some("// lhz:fog\n"));
+    let part = part("// lhz:light\n", Some("// lhz:sky\n"));
     let from = part.find("fn lhz_cell(").unwrap();
     let cell = &part[from..from + part[from..].find("\n}\n").unwrap() + 3];
     let source = format!(

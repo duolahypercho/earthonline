@@ -175,12 +175,33 @@ pub fn point_glow(eye: [f64; 3], dir: [f64; 3], dist: f64, lamp: [f64; 3], inten
     acc
 }
 
-/// (`--lumen-haze`) The street's own haze over the clear air's aerosol, as a share of it. The
+/// (`--lumen-haze`) The street's own haze over the clear air's aerosol (1/km), on a clear day. The
 /// sky's tables hold a clear afternoon: 50 km of visual range, 78 Mm^-1 (`photo.rs`, IMPROVE at
 /// Point Reyes, a clean site upwind of the city). A street adds its traffic's particles and dust.
 /// INFERRED, not measured on a San Francisco street: 80 Mm^-1 more, so that street air as a whole
-/// is that series' haziest 2 to 3 % of days (20 to 25 km), over the 68 Mm^-1 of aerosol.
-pub const STREET_HAZE_SHARE: f64 = 0.080 / crate::photo::SF_AEROSOL_EXT_PER_KM;
+/// is that series' haziest 2 to 3 % of days (20 to 25 km), over the 68 Mm^-1 of aerosol. KSFO bounds
+/// it from below: 94 % of its dry hours without a low deck read 16 km or more, where the reports end.
+pub const STREET_HAZE_EXT_PER_KM: f64 = 0.080;
+
+/// The visual range (km) in mist: 4 statute miles, the median of the 382 dry hours with BR reported at
+/// KSFO from 2020-12-01 to 2025-12-01 (43,798 hourly METARs, Iowa Environmental Mesonet; a tenth
+/// of them under 2.4 km, a quarter over 8.0 km; haze, HZ, has a median of 8.0 km, fog, FG, of 0.4 km).
+pub const MIST_RANGE_KM: f64 = 4.0 * 1.609_344;
+
+/// The street's haze (1/km) in mist: what that range leaves over the clear air.
+pub const MIST_EXT_PER_KM: f64 = KOSCHMIEDER / MIST_RANGE_KM - crate::photo::SF_AEROSOL_EXT_PER_KM - crate::photo::IMPROVE_RAYLEIGH_PER_KM;
+
+/// The lamp haze (`weather::Profile::lamp_haze`) from which a weather's street air is mist: the
+/// marine layer's. Clear air has 1.
+pub const MIST_LAMP_HAZE: f64 = 1.55;
+
+/// The street haze's extinction (1/km) in a weather, by its lamp haze, so that it moves with a change
+/// of weather: a clear day's at 1, the mist's from `MIST_LAMP_HAZE` on. Between them INFERRED: an
+/// overcast street comes to 14 km, KSFO's lowest quarter under decks up to 2,000 ft being 14.5 km.
+pub fn street_haze_ext_per_km(lamp_haze: f64) -> f64 {
+    let mist = ((lamp_haze - 1.0) / (MIST_LAMP_HAZE - 1.0)).clamp(0.0, 1.0);
+    STREET_HAZE_EXT_PER_KM + (MIST_EXT_PER_KM - STREET_HAZE_EXT_PER_KM) * mist
+}
 
 /// The sum over an axis box's six faces of the irradiance on them, over the light from the whole
 /// sphere: the mean of |x| + |y| + |z| over directions.
@@ -393,10 +414,14 @@ mod tests {
 
     #[test]
     fn street_haze_is_a_hazy_day_not_a_fog() {
-        let total = crate::photo::SF_AEROSOL_EXT_PER_KM * (1.0 + STREET_HAZE_SHARE) + crate::photo::IMPROVE_RAYLEIGH_PER_KM;
-        let range_km = KOSCHMIEDER / total;
+        let range = |w: &crate::weather::Profile| KOSCHMIEDER / (street_haze_ext_per_km(w.lamp_haze) + crate::photo::SF_AEROSOL_EXT_PER_KM + crate::photo::IMPROVE_RAYLEIGH_PER_KM);
+        let range_km = range(&crate::weather::CLEAR);
         assert!((20.0..=25.5).contains(&range_km), "{range_km} km");
         // across a 25 m street it hides a quarter of a per cent of the far side
         assert!(sigma_for_visibility(range_km * 1e3) * 25.0 < 0.005);
+        // the marine layer's street, and the fog's under its own bank, stand in KSFO's median mist
+        assert!((range(&crate::weather::MARINE) - 6.44).abs() < 0.01 && (range(&crate::weather::FOG) - 6.44).abs() < 0.01);
+        // under a plain deck the air is nearer a clear day's
+        assert!((12.0..=16.0).contains(&range(&crate::weather::OVERCAST)), "{} km", range(&crate::weather::OVERCAST));
     }
 }

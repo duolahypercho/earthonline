@@ -4,8 +4,11 @@
 //! The lit fog (lit_fog.rs) had the sun and the lamps but no bounced light, and its sun haze began
 //! 32 m from the eye in clear weather, at a fifth of its strength. With the switch:
 //!
-//! 1. The air holds a thin street haze (eo-sky `lit_fog::STREET_HAZE_SHARE`) over the clear air the
-//!    sky's tables hold. It hides as much of what is behind it as it scatters.
+//! 1. The air holds a thin street haze over the clear air the sky's tables hold, by the weather
+//!    (eo-sky `lit_fog::street_haze_ext_per_km`): 25 km of visual range on a clear day, where the eye
+//!    hardly sees it, and the 6.4 km of San Francisco's measured mist in the marine layer, drizzle
+//!    and fog. It hides as much of what is behind it as it scatters, but takes nothing from the sky:
+//!    the light along that way is already what a whole atmosphere of such air sends.
 //! 2. The sun lights that haze from the eye on, at its full strength, through the shadow maps the
 //!    lit fog reads: shafts through leaves, between houses, in at a window. The strips of extra
 //!    haze that stood in for it at 24 to 260 m (`lf_sun_scatter`'s rays, glow and dust) are not drawn.
@@ -63,9 +66,10 @@ pub(crate) fn wanted() -> bool {
     launched() && crate::lab::toggle_bool("lumen_haze", true)
 }
 
-/// The street haze as a share of the air's own aerosol; the toggle is in per cent of the default.
-fn share() -> f32 {
-    eo_sky::lit_fog::STREET_HAZE_SHARE as f32 * crate::lab::toggle_u32("lumen_haze_density", 100).min(2000) as f32 / 100.0
+/// The street haze's extinction (1/m) on a clear day and in mist; the toggle is in per cent of both.
+fn extinction() -> [f32; 2] {
+    let k = crate::lab::toggle_u32("lumen_haze_density", 100).min(2000) as f32 / 100.0;
+    [eo_sky::lit_fog::STREET_HAZE_EXT_PER_KM, eo_sky::lit_fog::MIST_EXT_PER_KM].map(|e| e as f32 * 1e-3 * k)
 }
 
 /// The grids were filled in the frame being recorded.
@@ -84,7 +88,7 @@ pub fn status() -> serde_json::Value {
     }
     serde_json::json!({
         "on": wanted(),
-        "street_haze_share": share(),
+        "street_haze_per_km": extinction().map(|e| e * 1e3), // a clear day's, mist's
         "frames": FRAMES.load(Ordering::Relaxed),
         "frames_without_grids": WITHOUT.load(Ordering::Relaxed),
         "needs": "--one-light-cache with --bounce-by-ray and --light-field",
@@ -110,7 +114,7 @@ pub(crate) fn light_source() -> String {
         crate::sky_visibility::read_source(),
         eo_sky::lit_fog::FACES_OVER_SPHERE as f32,
         params(),
-        part("// lhz:light\n", Some("// lhz:fog\n")),
+        part("// lhz:light\n", Some("// lhz:sky\n")),
     ))
 }
 
@@ -148,7 +152,7 @@ pub(crate) fn fog(mut text: String) -> String {
     swap(&mut text, "    var tr = 1.0;\n    var z0 = lf_depth(0.0, slices);\n", "    var tr = 1.0;\n    var street = 0.0;\n    let ray = lf_view(gid.xy, dims);\n    var z0 = lf_depth(0.0, slices);\n");
     swap(&mut text, "        tr = tr * t;\n", "        tr = tr * t;\n        street += lhz_haze(lf_world(ray, 0.5 * (z0 + z1))) * ds;\n");
     swap(&mut text, "vec4<f32>(l, tr));", "vec4<f32>(l, select(1.0, exp(-street), lhz_on())));");
-    text.push_str(&format!("\nconst LHZ_G: f32 = {:?};\n", eo_sky::lit_fog::HAZE_G as f32));
+    text.push_str(&format!("\nconst LHZ_G: f32 = {:?};\nconst LHZ_MIST_LAMP_HAZE: f32 = {:?};\n", eo_sky::lit_fog::HAZE_G as f32, eo_sky::lit_fog::MIST_LAMP_HAZE as f32));
     text.push_str(params());
     text.push_str(part("// lhz:fog\n", None));
     text
@@ -171,7 +175,7 @@ pub(crate) fn resolve(text: String) -> String {
         "return select(max(l, vec3<f32>(0.0)), vec3<f32>(0.0), any(l != l));",
         "return select(max(l, vec4f(0.)), vec4f(0., 0., 0., 1.), any(l != l));",
     );
-    let mut text = format!("{before}{}{body}\n}}\n{after}", head.replace("-> vec3<f32> {", "-> vec4f {"));
+    let mut text = format!("{before}{}{}{body}\n}}\n{after}", part("// lhz:sky\n", Some("// lhz:fog\n")), head.replace("-> vec3<f32> {", "-> vec4f {"));
     // (`gl_in`: a garage kept clear of the fog's light, which is not shadowed by its walls; the
     // street haze's is, so with it the garage takes its own)
     swap(
@@ -180,7 +184,8 @@ pub(crate) fn resolve(text: String) -> String {
         "    let lhz_air = rs_lit_fog(uv, dist, ray);
     // (the spline's weights add up to 1 but for rounding; the volume's first step under 1 is 0.9995)
     let lhz_keep = select(lhz_air.a, 1.0, lhz_air.a > 0.9998);
-    let lit = lhz_air.rgb * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0 && lhz_keep >= 1.0);
+    var lit = lhz_air.rgb * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0 && lhz_keep >= 1.0);
+    if (d <= 0.0 && lhz_keep < 1.0) { lit = rs_lhz_sky(c, lit, lhz_keep); }
     let lhz_bare = c;
     c = c * lhz_keep + lit;
 ",
@@ -287,7 +292,8 @@ impl Haze {
                 self.pass = Some(Pass { pipe, made_for: layouts });
             }
         }
-        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[f32::from(u8::from(source.is_some())), share(), 0.0, 0.0]));
+        let [clear, mist] = extinction();
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[f32::from(u8::from(source.is_some())), clear, mist, 0.0]));
     }
 
     /// Fills the volume; the caller's pass then draws the fog that reads it.

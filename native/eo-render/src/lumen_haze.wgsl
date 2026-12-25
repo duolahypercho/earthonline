@@ -1,6 +1,6 @@
 // (`--lumen-haze`; lumen_haze.rs) Haze lit by the traced light: two parts, read by lumen_haze.rs.
 struct LhzParams {
-    // x 1: on (0: the lit fog as it was), y the street haze as a share of the air's own aerosol
+    // x 1: on (0: the lit fog as it was), the street haze's extinction (1/m): y on a clear day, z in mist
     v: vec4f,
 };
 
@@ -111,6 +111,19 @@ fn lhz_light(@builtin(global_invocation_id) gid: vec3u) {
     textureStore(lhz_out, gid, vec4f(min(light, vec3f(6e4)), more));
 }
 
+// lhz:sky
+// The haze's light before a sky pixel `c` of which it lets `keep` through. The sky's tables hold the
+// air along the whole way, this haze's kind too, and near the horizon they stand at its limit: a
+// little more of it adds light toward the sun and mixes its colour in, but makes no sky darker. So
+// what the sun's light in the haze falls short of what it hides is made up in the sky's colour. By
+// night the haze's light is the lamps', which no table holds: the sky keeps its own under it.
+fn rs_lhz_sky(c: vec3f, lit: vec3f, keep: f32) -> vec3f {
+    let sky = lk_luma(c);
+    if (!(sky > 0. && sky < 1e9)) { return lit; }
+    let day = smoothstep(-.07, 0., skyu.atmo.y);
+    return lit + c * (max(sky * (1. - keep) - lk_luma(lit) * day, 0.) / sky);
+}
+
 // lhz:fog
 @group(0) @binding(20) var<uniform> lhz: LhzParams;
 @group(0) @binding(21) var lhz_vol: texture_3d<f32>;
@@ -119,14 +132,20 @@ fn lhz_on() -> bool {
     return lhz.v.x > .5;
 }
 
-// The street haze's extinction (1/m) at `p`: a share of the clear air's aerosol
-// (`lf_density_info`'s last term), with its height law and its rise under a low sun.
+// The street haze's extinction (1/m) at the ground in this weather (eo-sky
+// lit_fog::street_haze_ext_per_km; the weather's lamp haze moves with its change).
+fn lhz_ground() -> f32 {
+    return mix(lhz.v.y, lhz.v.z, saturate((skyu.bloom_w2.w - 1.) / (LHZ_MIST_LAMP_HAZE - 1.)));
+}
+
+// The same at `p`, with the height law of the clear air's aerosol (`lf_density_info`'s last term)
+// and its rise under a low sun.
 fn lhz_haze(p: vec3f) -> f32 {
     if (!lhz_on() || skyu.atmo2.x <= .5) { return 0.; }
     let alt = asin(clamp(skyu.atmo.y, -1., 1.)) * 57.29578;
     let low = smoothstep(25., 8., alt) * smoothstep(-4., 0., alt);
     let h = select(LF_CINE_HAZE_H_M, skyu.atmo_o.w, skyu.atmo_o.w > 0.);
-    return lhz.v.y * skyu.atmo3.y * (1. + LF_CINE_GOLDEN_GAIN * low) * exp(-max(p.y - LF_CINE_HAZE_DEAD_M, 0.) / h);
+    return lhz_ground() * (1. + LF_CINE_GOLDEN_GAIN * low) * exp(-max(p.y - LF_CINE_HAZE_DEAD_M, 0.) / h);
 }
 
 // How much of the air at the point `lf_inject` lights is haze (the street's and the clear air's own)
@@ -135,7 +154,7 @@ var<private> lhz_grains: f32;
 
 fn lhz_set_grains(street: f32, sigma: f32) {
     lhz_grains = 0.;
-    if (street > 0.) { lhz_grains = saturate(street * (1. + 1. / lhz.v.y) / sigma); }
+    if (street > 0.) { lhz_grains = saturate(street * (1. + skyu.atmo3.y / lhz_ground()) / sigma); }
 }
 
 // `lf_phase` for air that is part haze: its grains throw a lamp's light less far forward (eo-sky
