@@ -13,6 +13,23 @@ struct LhzParams {
 @group(1) @binding(0) var<uniform> lhz_sky: Sky;
 @group(1) @binding(1) var<uniform> lhz: LhzParams;
 @group(1) @binding(2) var lhz_out: texture_storage_3d<rgba16float, write>;
+// each cell's wall table (sky_visibility/walls.wgsl)
+@group(2) @binding(4) var<storage, read> lhz_walls: array<u32>;
+
+// A wall is taken as this thick a step (m), so the cut does not crawl as the eye moves.
+const LHZ_WALL_SOFT: f32 = .05;
+// The least share a cell in sight has, however far: one is enough to answer for a point.
+const LHZ_SEEN_FLOOR: f32 = 1e-3;
+
+// How far (0 .. 1) the cell in `slot` sees the point `v` metres from its own.
+fn lhz_seen(slot: u32, v: vec3f) -> f32 {
+    let t = min(vec2u(sv_oct_enc(v) * f32(SV_WALL_SIDE)), vec2u(SV_WALL_SIDE - 1u));
+    let word = lhz_walls[slot * SV_WALL_TEXELS + t.y * SV_WALL_SIDE + t.x];
+    let far = word >> 20u;
+    if (far == SV_WALL_NONE) { return 1.; }
+    let n = sv_oct_dec(vec2f(vec2u(word, word >> 10u) & vec2u(1023u)) / 1023.);
+    return saturate((f32(far) / SV_WALL_STEPS_PER_M + LHZ_WALL_SOFT - dot(n, v)) / (2. * LHZ_WALL_SOFT));
+}
 
 // eo-sky lit_fog::haze_radiance for a cell: its faces are +x -x +y -y +z -z.
 fn lhz_cell(slot: u32, d: vec3f) -> vec3f {
@@ -34,11 +51,13 @@ fn lhz_cell(slot: u32, d: vec3f) -> vec3f {
     return max(around / LHZ_FACES_OVER_SPHERE + ahead, vec3f(0.)) / (4. * LK_PI);
 }
 
-// One grid at `p`: rgb the light, w how far its cells hold it; y of the second value how far `p`
-// lies inside the window (0 outside, over its last four cells to 1).
-struct LhzTap { light: vec3f, held: f32, inside: f32 }
+// One grid at `p`: rgb the light of its cells that see `p`, w how far they hold it; `inside` how
+// far `p` lies inside the window (0 outside, over its last four cells to 1). `blind` and `bheld`
+// are the same with no wall asked for.
+struct LhzTap { light: vec3f, held: f32, inside: f32, blind: vec3f, bheld: f32 }
 
 fn lhz_grid(level: u32, p: vec3f, d: vec3f) -> LhzTap {
+    let walls = lhz.v.x > 1.5;
     let g = p / SV_CELL[level] - .5;
     let base = vec3i(floor(g));
     let f = g - floor(g);
@@ -47,6 +66,8 @@ fn lhz_grid(level: u32, p: vec3f, d: vec3f) -> LhzTap {
     var out: LhzTap;
     out.inside = saturate(min(edge.x, edge.z) / 4.) * saturate(edge.y);
     if (out.inside <= 0.) { return out; }
+    var all = 0.;
+    var seen = 0.;
     for (var i = 0u; i < 8u; i++) {
         let q = vec3i(vec3u(i, i >> 1u, i >> 2u) & vec3u(1u));
         let c = base + q;
@@ -55,12 +76,55 @@ fn lhz_grid(level: u32, p: vec3f, d: vec3f) -> LhzTap {
         if (sv_cells[slot].tag != (sv_tag(level, c) | SV_VALID | SV_FILLED)) { continue; }
         let t = select(vec3f(1.) - f, f, q == vec3i(1));
         let w = t.x * t.y * t.z;
-        out.light += w * lhz_cell(slot, d);
-        out.held += w;
+        let light = lhz_cell(slot, d);
+        out.blind += w * light;
+        all += w;
+        if (walls) {
+            let s = (w + LHZ_SEEN_FLOOR) * lhz_seen(slot, p - (vec3f(c) + .5) * SV_CELL[level]);
+            out.light += s * light;
+            seen += s;
+        }
     }
-    out.light /= max(out.held, 1e-6);
-    out.held = saturate(out.held * 4.) * out.inside;
+    out.blind /= max(all, 1e-6);
+    out.bheld = saturate(all * 4.) * out.inside;
+    if (walls) {
+        out.light /= max(seen, 1e-6);
+        out.held = saturate(seen / LHZ_SEEN_FLOOR) * out.inside;
+    } else {
+        out.light = out.blind;
+        out.held = out.bheld;
+    }
     return out;
+}
+
+// The light at `p` toward `d` from the two grids, and past them from the open sky (`open`).
+fn lhz_at(p: vec3f, d: vec3f, open: vec3f) -> vec3f {
+    let fine = lhz_grid(0u, p, d);
+    var light = fine.light * fine.held;
+    var held = fine.held;
+    var inside = fine.inside;
+    var blind = fine.blind * fine.bheld;
+    var bheld = fine.bheld;
+    if (held < 1.) {
+        let coarse = lhz_grid(1u, p, d);
+        let w = (1. - held) * coarse.held;
+        light += coarse.light * w;
+        held += w;
+        inside = max(inside, coarse.inside);
+        let b = (1. - bheld) * coarse.bheld;
+        blind += coarse.blind * b;
+        bheld += b;
+    }
+    // No cell of either grid sees the point: a space narrower than the cells, an alley or a gap,
+    // takes the cells round it as if no wall were asked for, and is not black.
+    if (lhz.v.x > 1.5) {
+        let w = max(min(bheld, inside) - held, 0.);
+        light += blind / max(bheld, 1e-6) * w;
+        held += w;
+    }
+    // Inside the grids only what they hold counts: a place none of their cells answers for is
+    // walled in, and stays dark. Past them the air is under the open sky.
+    return light / max(held, 1e-6) * saturate(held / max(inside, 1e-6)) * inside + open * (1. - inside);
 }
 
 // The same from an open sky over open ground (the rig's own), for the air past the grids.
@@ -90,21 +154,8 @@ fn lhz_light(@builtin(global_invocation_id) gid: vec3u) {
     let ray = lhz_sky.cam_right.xyz * v.x + lhz_sky.cam_up.xyz * v.y + lhz_sky.cam_fwd.xyz;
     let p = lhz_sky.eye.xyz + ray * z;
     let d = normalize(ray);
-    let fine = lhz_grid(0u, p, d);
-    var light = fine.light * fine.held;
-    var held = fine.held;
-    var inside = fine.inside;
-    if (held < 1.) {
-        let coarse = lhz_grid(1u, p, d);
-        let w = (1. - held) * coarse.held;
-        light += coarse.light * w;
-        held += w;
-        inside = max(inside, coarse.inside);
-    }
-    // Inside the grids only what they hold counts: a place none of their cells answers for is
-    // walled in, and stays dark. Past them the air is under the open sky.
     let open = lhz_open(d);
-    light = light / max(held, 1e-6) * saturate(held / max(inside, 1e-6)) * inside + open * (1. - inside);
+    var light = lhz_at(p, d, open);
     let l = lk_luma(light);
     let more = saturate((l - lk_luma(open)) / max(l, 1e-8));
     if (any(light != light)) { light = vec3f(0.); }

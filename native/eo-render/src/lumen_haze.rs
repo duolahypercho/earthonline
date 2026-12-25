@@ -15,6 +15,9 @@
 //! 3. The traced light fills it: a coarse volume (lumen_haze.wgsl `lhz_light`) reads the two grids
 //!    round the eye that hold the light of the gather's hit cells and the sky (sky_visibility.rs).
 //!    A tunnel's haze is as dark as the tunnel, a red wall's is red. No ray is cast for it.
+//!    A cell speaks for a point only if it sees it (sky_visibility/walls.wgsl: a plane a direction,
+//!    kept from the fill's own rays; lab toggle `lumen_haze_walls`), so a street's light does not
+//!    stand in a closed room.
 //! 4. Lamps, signals and headlights light it as they light the fog, in the wider lobe of haze.
 //!
 //! The grids need `--one-light-cache` with `--bounce-by-ray` and `--light-field`; without them, and in
@@ -111,7 +114,7 @@ fn params() -> &'static str {
 pub(crate) fn light_source() -> String {
     crate::rt_scene::module_source(&format!(
         "{}\nconst LHZ_FACES_OVER_SPHERE: f32 = {:?};\n{}{}",
-        crate::sky_visibility::read_source(),
+        format!("{}{}", crate::sky_visibility::read_source(), crate::sky_visibility::walls_source()),
         eo_sky::lit_fog::FACES_OVER_SPHERE as f32,
         params(),
         part("// lhz:light\n", Some("// lhz:sky\n")),
@@ -280,7 +283,7 @@ impl Haze {
     /// Writes whether the haze is drawn this frame, and makes its pipeline when it first is.
     pub fn prepare(&mut self, d: &wgpu::Device, queue: &wgpu::Queue, source: Option<Source<'_>>) {
         if let Some(s) = source {
-            let layouts = (s.scene.bind_group_layout().clone(), s.grids.read_layout.clone());
+            let layouts = (s.scene.bind_group_layout().clone(), s.grids.walls.as_ref().expect("made with the switch").layout.clone());
             if self.pass.as_ref().is_none_or(|p| p.made_for != layouts) {
                 let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lumen_haze.wgsl"), source: wgpu::ShaderSource::Wgsl(light_source().into()) });
                 let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -293,7 +296,9 @@ impl Haze {
             }
         }
         let [clear, mist, thick] = extinction();
-        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[f32::from(u8::from(source.is_some())), clear, mist, thick]));
+        // 0: no haze; 1: the grids' cells blended as they lie; 2: only those that see the point
+        let on = source.map_or(0.0, |_| if crate::lab::toggle_bool("lumen_haze_walls", true) { 2.0 } else { 1.0 });
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[on, clear, mist, thick]));
     }
 
     /// Fills the volume; the caller's pass then draws the fog that reads it.
@@ -302,7 +307,7 @@ impl Haze {
         pass.set_pipeline(&p.pipe);
         pass.set_bind_group(0, s.scene.bind_group(), &[]);
         pass.set_bind_group(1, &self.bind, &[]);
-        pass.set_bind_group(2, &s.grids.read_bind, &[]);
+        pass.set_bind_group(2, &s.grids.walls.as_ref().expect("made with the switch").bind, &[]);
         let [x, y, z] = self.dims.map(|n| n.div_ceil(4));
         pass.dispatch_workgroups(x, y, z);
     }
@@ -321,3 +326,5 @@ pub(crate) fn source<'a>(scene: Option<&'a crate::rt_scene::RtScene>, grids: Opt
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_rooms;
