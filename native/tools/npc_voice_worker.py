@@ -70,6 +70,8 @@ def log(msg: str) -> None:
 
 
 _RE_911 = re.compile(r"\b9-?1-?1\b")
+_RE_DASH_SPLIT = re.compile(r"\s*(?:—|–|--+)\s*")
+_RE_SPACED_HYPHEN = re.compile(r"\s+-\s+")
 _RE_THINK_BLOCK = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
 _RE_THINK_UNCLOSED = re.compile(r"<think\b[^>]*>.*$", re.IGNORECASE | re.DOTALL)
 _RE_THINK_TAG = re.compile(r"</?think\b[^>]*>", re.IGNORECASE)
@@ -87,69 +89,102 @@ _RE_SPEAKER_PREFIX = re.compile(
 )
 _RE_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 _RE_NARRATION = re.compile(
-    r"(?:\b(?:I|he|she|they|you)\s+(?:said|begged|yelled|shouted|whispered|pleaded|murmured|replied|answered|laughed|screamed|grin|grinned|smile|smiled|sip|sipped|feel|felt|grab|grabbed|wave|waved)\b|"
-    r"^(?:a|the)\s+(?:dog-walker|bystander|shopper|cashier|driver|passenger|pedestrian|stranger|neighbor|local|friend|man|woman|worker)\b|"
-    r"\band say\s*:|\bturns around\b|\bechoes across\b|\bsigh,\b)",
+    r"(?:\bI\s+(?:said|begged|yelled|shouted|whispered|pleaded|murmured|replied|answered|laughed|smiled|grinned|sipped|waved|laugh|smile|grin|sip|wave)\b|"
+    r"\b(?:you|he|she)\s+(?:grin|grinned|smile|smiled|sip|sipped|wave|waved|turns around)\b|"
+    r"^(?:a|the)\s+(?:dog-walker|bystander|shopper|cashier|driver|passenger|pedestrian|stranger|neighbor|local|friend|man|woman|worker|thief|robber)\b|"
+    r"\band say\s*:|\bturns around\b|\bechoes across\b|\bsigh,\b|\bwrap up the chat\b)",
     re.IGNORECASE,
 )
+_RE_ARCHAIC_OR_CORRUPT = re.compile(
+    r"(?:\b(?:blast|bitchin'?|ridin'?)\b|^(?:bump|ride|crash|shelves|sunshine is bright)\b|"
+    r"^hold (?:on|up)[,\s]+(?:nine-one-one|9-?1-?1)\b)",
+    re.IGNORECASE,
+)
+_RE_DANGLING_PAIR = re.compile(
+    r"\b(?:when|if|that|while|because|before|after|until|unless|though|although)\s+"
+    r"(?:you|i|he|she|they|we|it)[.!?]*$",
+    re.IGNORECASE,
+)
+_DANGLING_END_WORDS = {
+    "to", "the", "a", "an", "when", "and", "or", "if", "with", "for",
+    "of", "at", "but", "so", "as", "by", "from", "into", "while",
+    "because", "before", "after", "my", "your", "his", "their", "our",
+    "these", "those", "he", "she", "they", "we", "i", "is", "are", "was",
+    "were", "be", "have", "has", "had", "will", "would", "could", "should",
+    "can", "very", "just", "than", "then", "about", "what", "who",
+    "where", "which",
+}
 
 LLM_MIN_WORDS = 4
-LLM_MAX_WORDS = 18
-LLM_MAX_CHARS = 160
+LLM_MAX_WORDS = 16
+LLM_MAX_CHARS = 140
+
+
+def normalize_dashes_for_tts(text: str) -> str:
+    """Replace em-dashes/en-dashes with natural commas or periods so TTS never fuses clauses."""
+    def _repl(match: re.Match[str]) -> str:
+        after = text[match.end():].lstrip()
+        if after and after[0].isupper() and not after.startswith("I ") and not after.startswith("I'"):
+            return ". "
+        return ", "
+
+    out = _RE_DASH_SPLIT.sub(_repl, text)
+    out = _RE_SPACED_HYPHEN.sub(", ", out)
+    out = re.sub(r"\s+([,.;!?])", r"\1", out)
+    out = re.sub(r",\s*([.!?])", r"\1", out)
+    return " ".join(out.split())
 
 
 def normalize_tts_text(text: str) -> str:
-    """Expand ambiguous short digit sequences so neural TTS articulates every digit cleanly."""
+    """Normalize dashes and expand 911 so neural TTS articulates every digit & clause cleanly."""
+    clean = normalize_dashes_for_tts(text)
+
     def _repl_911(match: re.Match[str]) -> str:
-        prefix = text[: match.start()].rstrip()
+        prefix = clean[: match.start()].rstrip()
         if not prefix or prefix.endswith((".", "!", "?", "—", "-", ":", "\"", "'")):
             return "Nine-one-one"
         return "nine-one-one"
 
-    return _RE_911.sub(_repl_911, text)
+    out = _RE_911.sub(_repl_911, clean)
+    # Give neural TTS a clean micro-pause after a leading "Nine-one-one " if unpunctuated.
+    out = re.sub(r"^(Nine-one-one)\s+(?=[A-Za-z])", r"\1, ", out)
+    return out
+
+
+def _has_dangling_ending(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return True
+    if _RE_DANGLING_PAIR.search(stripped):
+        return True
+    last_token = re.sub(r"[^a-zA-Z']+$", "", stripped.split()[-1]).lower()
+    return last_token in _DANGLING_END_WORDS
 
 
 def _trim_to_word_budget(text: str, max_words: int = LLM_MAX_WORDS) -> str:
-    """Keep crisp spoken dialogue (at most 2 sentences, <= max_words) without mid-phrase junk."""
+    """Keep crisp complete-sentence spoken dialogue (<= max_words) without mid-clause cuts."""
     sentences = [s.strip() for s in _RE_SENTENCE_SPLIT.split(text) if s.strip()]
     if not sentences:
         return ""
 
     words_all = text.split()
-    # Allow up to 3 ultra-short urgent exclamations (e.g. "Run! Get out! Move!") if <= 14 words;
-    # otherwise cap at 2 sentences to prevent multi-sentence monologues.
     if len(sentences) > 2:
-        if len(sentences) == 3 and len(words_all) <= 14:
+        if len(sentences) == 3 and len(words_all) <= 13:
             chosen = " ".join(sentences)
         else:
             s2 = " ".join(sentences[:2])
-            if len(s2.split()) <= max_words:
-                chosen = s2
-            else:
-                chosen = sentences[0]
+            chosen = s2 if len(s2.split()) <= max_words else sentences[0]
     else:
         chosen = " ".join(sentences)
 
-    words = chosen.split()
-    if len(words) <= max_words:
+    if len(chosen.split()) <= max_words:
         return chosen
 
-    # Try first sentence alone if it fits cleanly.
+    # Keep only complete grammatical sentences that fit cleanly within the budget.
     s1_words = sentences[0].split()
     if LLM_MIN_WORDS <= len(s1_words) <= max_words:
         return sentences[0]
-
-    # Truncate cleanly to max_words, preferring a natural clause break in words [8..max_words].
-    clipped = words[:max_words]
-    for idx in range(len(clipped) - 1, max(LLM_MIN_WORDS - 1, 6), -1):
-        if clipped[idx].endswith((",", ";", "—", "-")):
-            clipped = clipped[: idx + 1]
-            clipped[-1] = clipped[-1].rstrip(",;—-") + "."
-            break
-    out = " ".join(clipped).rstrip(",;:-— ")
-    if out and out[-1] not in ".!?":
-        out += "."
-    return out
+    return ""
 
 
 def sanitize_llm_dialogue(raw: str) -> str | None:
@@ -200,9 +235,16 @@ def sanitize_llm_dialogue(raw: str) -> str | None:
             break
         chosen_line = stripped
     chosen_line = chosen_line.replace("*", "").replace('"', "")
-    chosen_line = " ".join(chosen_line.split())
+    chosen_line = normalize_dashes_for_tts(chosen_line)
     if not chosen_line:
         return None
+
+    # Clean capitalization of first char and standalone pronoun "I" / contractions.
+    chosen_line = re.sub(r"\bi(?=(?:'(?:m|ll|ve|d)\b|\b))", "I", chosen_line)
+    if chosen_line and chosen_line[0].islower():
+        chosen_line = chosen_line[0].upper() + chosen_line[1:]
+    if chosen_line and chosen_line[-1] not in ".!?":
+        chosen_line += "."
 
     chosen_line = _trim_to_word_budget(chosen_line, LLM_MAX_WORDS)
     if not chosen_line:
@@ -214,6 +256,10 @@ def sanitize_llm_dialogue(raw: str) -> str | None:
     if any(bad in low for bad in ("as an ai", "language model", "here is a line", "dialogue line")):
         return None
     if _RE_NARRATION.search(chosen_line):
+        return None
+    if _RE_ARCHAIC_OR_CORRUPT.search(chosen_line):
+        return None
+    if _has_dangling_ending(chosen_line):
         return None
 
     words = chosen_line.split()
@@ -329,27 +375,32 @@ def _build_slm_user_prompt(
     role = "San Francisco pedestrian"
     emotion = str((req or {}).get("emotion") or "calm")
     location = "San Francisco street"
-    beat = ""
+    situation = ""
+    goal = ""
     prev = ""
     if isinstance(slm_context, dict):
         role = str(slm_context.get("speaker_role") or role)
         emotion = str(slm_context.get("emotion") or emotion)
         location = str(slm_context.get("location") or slm_context.get("scene") or location)
-        beat = str(slm_context.get("situation") or slm_context.get("scene") or "")
+        situation = str(slm_context.get("situation") or slm_context.get("scene") or "")
+        goal = str(slm_context.get("goal") or "")
         if include_prev and slm_context.get("previous_line"):
             prev = str(slm_context["previous_line"]).strip()
     else:
-        beat = str(slm_context)
+        situation = str(slm_context)
 
-    parts = [f"Role: {role} | Emotion: {emotion} | Location: {location}"]
+    parts = [f"Speaker: {role} ({location}, {emotion})"]
+    if situation:
+        parts.append(f"Scene: {situation}")
     if prev:
-        parts.append(f"Other speaker just said (reply naturally, do not repeat): {prev}")
-    if beat:
-        parts.append(f"Beat: {beat}")
-    parts.append(f"Draft: {base_text}")
+        parts.append(f"Just heard (reply with new words): {prev}")
+    if goal:
+        parts.append(f"Key points to say naturally in your own words: {goal}")
+    else:
+        parts.append(f"Key points to say naturally in your own words: {base_text}")
     if require_911:
-        parts.append("Requirement: include '911' naturally in this emergency spoken call.")
-    parts.append("Spoken: /no_think")
+        parts.append("Emergency rule: start with '911' naturally.")
+    parts.append("Spoken line (5 to 14 words, proper punctuation, no em-dashes): /no_think")
     return "\n".join(parts)
 
 
@@ -363,9 +414,9 @@ def maybe_rewrite_with_slm(
 ) -> dict[str, Any]:
     """Optionally rewrite dialogue via a local OpenAI-compatible Qwen3 llama-server.
 
-    Always normalizes 911 -> Nine-one-one both before and after rewrite, strips any
-    <think>...</think> blocks, quotes, stage directions, markdown, or overflow, and
-    returns hard telemetry alongside graceful offline fallback.
+    Always normalizes dashes & 911 -> Nine-one-one both before and after rewrite, strips any
+    <think>...</think> blocks, quotes, stage directions, markdown, narration, archaic openers,
+    or truncated dangling clauses, and returns hard telemetry alongside graceful offline fallback.
     """
     base_norm = normalize_tts_text(base_text)
     result: dict[str, Any] = {
@@ -399,36 +450,28 @@ def maybe_rewrite_with_slm(
         if isinstance(slm_context, dict)
         else ""
     )
+    # Strictly zero scene-specific few-shot examples so Qwen3 never leaks another scene's dialogue.
     system_prompt = (
-        "You rewrite a San Francisco pedestrian's draft line into ONE crisp, natural spoken street line (5 to 15 words).\n"
-        "Output ONLY the exact words spoken out loud in first person. Match the role, emotion, and urgency. "
-        "Paraphrase naturally so it sounds spontaneous, never narrate actions, use full street names (Street, not St), "
-        "and output no <think> tags, no quotes, no speaker labels, no stage directions, no markdown.\n\n"
-        "Example 1\n"
-        "Role: Hurried commuter | Emotion: annoyed | Location: Market Street\n"
-        "Beat: Someone stepped directly in front of the commuter at the crosswalk.\n"
-        "Draft: Hey, watch where you're walking!\n"
-        "Spoken: Whoa, hold up—you almost walked straight into me!\n\n"
-        "Example 2\n"
-        "Role: Corner store cashier | Emotion: terrified_robbery | Location: Bay Market\n"
-        "Beat: Complying with a robber at the checkout register.\n"
-        "Draft: Take the cash, just please don't hurt anyone!\n"
-        "Spoken: Alright, alright, I'm opening the drawer—just please keep calm!"
+        "You write ONE natural, spontaneous spoken line (5 to 14 words) for an NPC in San Francisco.\n"
+        "Output ONLY the exact direct words the speaker says out loud right now.\n"
+        "Sound like a real modern person: natural contractions, everyday words, complete grammatical sentence.\n"
+        "Use proper capitalization and only commas, periods, question marks, or exclamation marks.\n"
+        "NEVER write em-dashes, quotes, speaker labels, stage directions, narration, or <think> tags."
     )
 
     total_llm_ms = 0.0
-    max_attempts = 2
+    max_attempts = 3
     for attempt in range(max_attempts):
         include_prev = (attempt == 0)
-        temp = 0.65 if attempt == 0 else 0.50
+        temp = 0.60 if attempt == 0 else (0.50 if attempt == 1 else 0.38)
         prompt_text = _build_slm_user_prompt(
             base_norm, slm_context, req, require_911, include_prev=include_prev
         )
-        if attempt > 0 and require_911:
-            prompt_text = prompt_text.replace(
-                "Spoken: /no_think",
-                "Requirement: explicitly include '911' in your spoken line.\nSpoken: /no_think",
-            )
+        if attempt > 0:
+            extra_hint = "Write one complete natural spoken sentence (5 to 13 words)."
+            if require_911:
+                extra_hint += " Start with '911'."
+            prompt_text = prompt_text.replace("/no_think", f"{extra_hint} /no_think")
         payload = json.dumps(
             {
                 "model": llm_model,
@@ -436,11 +479,11 @@ def maybe_rewrite_with_slm(
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt_text},
                 ],
-                "max_tokens": 36,
+                "max_tokens": 52,
                 "temperature": temp,
-                "top_p": 0.88,
-                "presence_penalty": 0.25,
-                "frequency_penalty": 0.20,
+                "top_p": 0.90,
+                "presence_penalty": 0.0,
+                "frequency_penalty": 0.15,
                 "stream": False,
                 "chat_template_kwargs": {"enable_thinking": False},
             }
@@ -473,13 +516,20 @@ def maybe_rewrite_with_slm(
             result["llm_tok_s"] = round(pred_tps, 2)
             result["llm_ms"] = round(total_llm_ms, 2)
 
-            msg = data["choices"][0]["message"]
-            raw_content = str(msg.get("content") or "")
+            choice = data["choices"][0]
+            finish_reason = str(choice.get("finish_reason") or "")
+            raw_content = str(choice["message"].get("content") or "")
+            if finish_reason == "length" and raw_content.rstrip()[-1:] not in ".!?":
+                result["llm_error"] = "truncated_max_tokens"
+                continue
             cleaned = sanitize_llm_dialogue(raw_content)
             if cleaned is None:
                 result["llm_error"] = "sanitized_rejected"
                 continue
             normalized = normalize_tts_text(cleaned)
+            if _has_dangling_ending(normalized) or _RE_ARCHAIC_OR_CORRUPT.search(normalized):
+                result["llm_error"] = "post_guard_rejected"
+                continue
             if prev_line and _is_parroting(normalized, prev_line):
                 result["llm_error"] = "parroted_previous_line"
                 continue
@@ -572,13 +622,8 @@ class MlxNeuralSynthesizer:
         cfg = getattr(self.model, "config", None)
         self.tts_model_type = getattr(cfg, "tts_model_type", "")
 
-    def synthesize(self, text: str, req: dict[str, Any]) -> tuple[list[float], int]:
+    def _generate_once(self, text: str, instruct: str, rate: float, est_tokens: int) -> tuple[Any, int]:
         np = self.np
-        instruct = build_voice_instruct(req)
-        rate = float(req.get("speaking_rate") or 1.0)
-        # Keep token budget tight for snappy street lines (12 Hz codec -> ~12 tokens/sec),
-        # preventing multi-second EOS misses while keeping room for laughs and urgent pauses.
-        est_tokens = max(44, min(115, len(text.split()) * 7 + 22))
         chunks = []
         sr = self.native_rate
         with contextlib.redirect_stdout(sys.stderr):
@@ -606,8 +651,32 @@ class MlxNeuralSynthesizer:
                 if arr.size > 0:
                     chunks.append(arr)
         if not chunks:
+            return None, sr
+        return np.concatenate(chunks), sr
+
+    def synthesize(self, text: str, req: dict[str, Any]) -> tuple[list[float], int]:
+        np = self.np
+        instruct = build_voice_instruct(req)
+        rate = float(req.get("speaking_rate") or 1.0)
+        emotion = str(req.get("emotion") or "calm").strip().lower()
+        word_count = max(1, len(text.split()))
+        # Expected natural duration ceiling (guards against runaway multi-second gasps/pauses).
+        whisper_bonus = 0.8 if emotion in ("whispered_911", "whisper", "hushed") else 0.0
+        max_natural_s = max(2.6, min(5.8, word_count * 0.42 + 1.15 + whisper_bonus))
+        target_s = max(1.4, word_count * 0.33 + 0.55)
+        est_tokens = max(36, min(88, int(round((max_natural_s + 0.6) * 12.0))))
+
+        mono, sr = self._generate_once(text, instruct, rate, est_tokens)
+        if mono is None:
             return [], TARGET_RATE
-        mono = np.concatenate(chunks)
+        dur_s = mono.size / float(sr)
+        if dur_s > max_natural_s:
+            mono2, sr2 = self._generate_once(text, instruct, rate, est_tokens)
+            if mono2 is not None:
+                dur2 = mono2.size / float(sr2)
+                if abs(dur2 - target_s) < abs(dur_s - target_s):
+                    mono, sr = mono2, sr2
+
         if sr != TARGET_RATE and mono.size > 1:
             dst_len = max(1, int(round(mono.size * (TARGET_RATE / float(sr)))))
             src_x = np.linspace(0.0, 1.0, mono.size, dtype=np.float64)
