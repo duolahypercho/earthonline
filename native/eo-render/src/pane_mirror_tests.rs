@@ -227,3 +227,40 @@ fn the_opaque_panes_leaf_validates() {
         crate::cache_visibility_test::validate(&text);
     });
 }
+
+/// (`--pane-leaf-depth`) It comes with the leaves and their light, both glass passes build with it, and
+/// without it they are as they were.
+#[test]
+fn a_mirrored_leaf_stands_in_its_crown() {
+    assert!(!depth_asked::<&str>(&[]) && !depth_asked(&["--pane-leaves"]) && depth_asked(&["--pane-leaves", "--pane-hit-light"]));
+    assert!(!depth_asked(&["--pane-leaves", "--pane-hit-light", "--no-pane-leaf-depth"]));
+    let f = ShaderFeatures {
+        glass_rt: true,
+        glass_detail: true,
+        rt_reflect: true,
+        rt_shadows: true,
+        rt_leaf_shadows: true,
+        source_lighting: true,
+        dynamic_lighting: true,
+        radiance_cache: true,
+        ..ShaderFeatures::ALL
+    };
+    let build = |deep: bool| {
+        DEPTH.with(|d| d.set(Some(deep)));
+        let out = with_shader_features(f, || {
+            let pass = opaque_leaf(String::from(crate::wgsl!("rt_reflect.wgsl")));
+            let opaque = crate::rt_scene::module_source(&format!("{}\n{pass}{}", crate::radiance_cache::sample_wgsl_at(3), crate::lamp_glow::mirrors_wgsl()));
+            let clear = with([true; 4], || crate::look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2)));
+            [opaque, clear]
+        });
+        DEPTH.with(|d| d.set(None));
+        out
+    };
+    for (deep, plain) in build(true).iter().zip(&build(false)) {
+        crate::cache_visibility_test::validate(deep);
+        crate::cache_visibility_test::validate(plain);
+        assert!(!plain.contains("pm_crown."));
+        assert_eq!([deep.matches("    pm_crown = vec2f(").count(), deep.matches("h.albedo * pm_crown.y").count()], [1, 1]);
+        assert!(deep.contains("exp(pm_crown.x - 1.0)") && !deep.contains("* PM_CROWN_SKY"), "no leaf keeps the even share");
+    }
+}
