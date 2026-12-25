@@ -2,6 +2,7 @@
 //! point truly gets come from a small ray caster over boxes here; the wall table, the cells' say and
 //! the two grids' blend are the shaders' own text, run on the processor (`wgsl_cpu`).
 use super::*;
+use crate::people_hero::f32_to_f16_bits as half;
 use crate::wgsl_cpu::{Shader, V};
 use glam::{IVec3, Vec3, vec3};
 use std::collections::HashMap;
