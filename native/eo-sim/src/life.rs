@@ -3611,6 +3611,7 @@ impl LifeSim {
                 interior_y: if c.y.is_finite() { c.y as f32 } else { f32::NAN },
                 dog: None,
                 visibility,
+                behavior: NpcBehaviorCue::default(),
             });
 
             // 3. Active companion dog trotting on-leash beside walking owner!

@@ -2125,6 +2125,7 @@ impl Region {
                     interior_y: f32::NAN,
                     dog: None,
                     visibility: 1.0,
+                    behavior: NpcBehaviorCue::default(),
                 });
             }
         }

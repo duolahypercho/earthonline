@@ -57,7 +57,7 @@ pub mod world;
 
 pub use life::{Citizen, CitizenId, LifeSim, LifeStats};
 pub use network::{Network, NetworkBuild, TileKey};
-pub use output::{AgentBuffer, AgentInstance, NpcRichState, VehicleRichState};
+pub use output::{AgentBuffer, AgentInstance, NpcBehaviorCue, NpcReactionKind, NpcRichState, VehicleRichState};
 pub use region::{Focus, People, Region, RegionConfig};
 pub use stalls::{ParkingDims, StallId, StallInput, StallKind, StallRegistry};
 pub use standards::{SignalTiming, Standards, StreetDims};

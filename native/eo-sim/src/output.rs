@@ -297,6 +297,79 @@ pub const AUDIO_EVENT_DOG_BARK: u32 = 1 << 12;
 pub const AVATAR_DEFAULT: u16 = u16::MAX;
 /// Sentinel for "none" on entity/citizen/vehicle IDs.
 pub const ID_NONE: u32 = u32::MAX;
+/// High-level tactical reaction chosen by the opt-in predictive NPC behavior layer (`--npc-behavior`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum NpcReactionKind {
+    #[default]
+    None = 0,
+    /// Warm greeting / nod toward a recognized friendly actor.
+    WarmGreet = 1,
+    /// Quick polite acknowledgement while continuing routine.
+    BriefNod = 2,
+    /// Focused/rushed commuter ignoring low-salience interruptions.
+    IgnoreRushed = 3,
+    /// Pre-contact wary lateral sidestep with watchful glance.
+    WarySidestep = 4,
+    /// Proactive cross-street / wide-berth detour to avoid a distrusted actor.
+    CrossStreetAvoid = 5,
+    /// Sharp irritated verbal snap / defensive gesture.
+    VerbalSnap = 6,
+    /// Curious stop-and-observe / hold phone up to record an incident.
+    PauseInspectOrFilm = 7,
+    /// Active confrontation or rapid defensive retreat.
+    ConfrontOrFlee = 8,
+    /// Dynamic weather detour / rushing to shelter from rain.
+    RainShelter = 9,
+}
+
+/// Compact continuous motion, posture, anticipation, and physiological state emitted
+/// by the opt-in predictive NPC behavior layer (`--npc-behavior`) for `eo-agents` (`--npc-live-motion`).
+/// All zeroes / NaN targets when `--npc-behavior` is off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NpcBehaviorCue {
+    /// Active chosen tactical reaction.
+    pub reaction: NpcReactionKind,
+    /// Continuous physical exertion / breathing drive `[0, 1]`.
+    pub exertion: f32,
+    /// Forward spine hunch / weather shelter / fatigue posture `[0, 1]`.
+    pub posture_hunch: f32,
+    /// Muscle / shoulder tension & guardedness `[0, 1]`.
+    pub tension: f32,
+    /// Short startle / recoil impulse `[0, 1]` decaying after a sudden threat or bump.
+    pub startle: f32,
+    /// Glance-back / vigilance intensity `[0, 1]` when tailed or leaving an encounter.
+    pub glance_back: f32,
+    /// Signed lateral lean / sidestep bias `[-1, +1]` (+right, -left) for anticipatory dodging.
+    pub sidestep_bias: f32,
+    /// World-space anticipation target relative to `AgentBuffer::origin` (`[f32::NAN; 3]` = none).
+    /// Drives the fast eyes -> head -> shoulders attention chain before physical contact.
+    pub alert_target: [f32; 3],
+    /// Attention urgency `[0, 1]` scaling eyes/head/shoulder turn speed.
+    pub alert_weight: f32,
+    /// Short-horizon predicted world XZ offsets `[(dx, dz); 3]` at `+0.20, +0.40, +0.60 s`
+    /// relative to the walker's current position (`[f32::NAN; 2]` if unset).
+    /// Consumed by near-field Motion Matching when `--npc-live-motion` is enabled.
+    pub future_offsets_xz: [[f32; 2]; 3],
+}
+
+impl Default for NpcBehaviorCue {
+    fn default() -> Self {
+        Self {
+            reaction: NpcReactionKind::None,
+            exertion: 0.0,
+            posture_hunch: 0.0,
+            tension: 0.0,
+            startle: 0.0,
+            glance_back: 0.0,
+            sidestep_bias: 0.0,
+            alert_target: [f32::NAN; 3],
+            alert_weight: 0.0,
+            future_offsets_xz: [[f32::NAN; 2]; 3],
+        }
+    }
+}
+
 /// Sentinel for "none" on parking stall IDs.
 pub const STALL_NONE: u64 = u64::MAX;
 
@@ -350,6 +423,8 @@ pub struct NpcRichState {
     /// Per-NPC visibility multiplier `[0, 1]` (1.0 normally; ramps smoothly `1 -> 0` when
     /// stepping into a Tier-2 building portal so transitions dither-fade instead of popping).
     pub visibility: f32,
+    /// (`--npc-behavior`) Opt-in predictive reaction, posture, anticipation, and trajectory cues.
+    pub behavior: NpcBehaviorCue,
 }
 
 /// (`--npc-life` dogs) What a resident's leashed dog is doing: one clip of the rigged
@@ -467,6 +542,7 @@ impl Default for NpcRichState {
             body_kind: NpcBodyKind::Adult,
             dog: None,
             visibility: 1.0,
+            behavior: NpcBehaviorCue::default(),
         }
     }
 }
