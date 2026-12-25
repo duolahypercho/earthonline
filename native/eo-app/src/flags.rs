@@ -236,6 +236,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["room_shared_weights"] = json!(eo_render::room_shared_weights::on());
     status["room_window_rays"] = json!(eo_render::room_window_rays::on());
     status["room_air"] = json!(eo_render::room_air::on());
+    status["coat_ledger"] = json!(eo_render::coat_ledger::on());
     status["ray_turf_tone"] = json!(eo_render::ray_turf::on());
     status["indoor_reach"] = json!(eo_render::indoor_meter::reach_on());
     // totals since the process began, by cache and cause, with the frames they cover

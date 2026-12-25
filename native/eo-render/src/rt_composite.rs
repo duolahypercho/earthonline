@@ -229,7 +229,7 @@ pub fn splice_look_light(src: &str, on: bool) -> String {
         return src.to_string();
     }
     assert!(src.contains(HOOK_MARKER), "look_light.wgsl lost its RT_GI_HOOK marker");
-    src.replace(HOOK_MARKER, &crate::thin_cloth::hook(crate::rooms_reflect_rooms::hook(HOOK).into_owned()))
+    crate::coat_ledger::look_light(src.replace(HOOK_MARKER, &crate::thin_cloth::hook(crate::rooms_reflect_rooms::hook(HOOK).into_owned())))
 }
 
 /// The city shader's G-buffer values and `fs_rtg` writing those the options
