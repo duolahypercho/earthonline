@@ -83,7 +83,7 @@ pub const J_R_FOOT: usize = 53;
 pub const J_R_TOE: usize = 54;
 
 /// Static parent table for the 55 Bip01 joints (matches `rocketbox::JOINTS`, parents always < child).
-const JOINT_PARENT: [Option<usize>; LIVE_POSE_JOINTS] = [
+pub const JOINT_PARENT: [Option<usize>; LIVE_POSE_JOINTS] = [
     None,     // 0 Pelvis
     Some(0),  // 1 Spine
     Some(1),  // 2 Spine1
@@ -992,6 +992,7 @@ struct LiveSlotState {
     prev_yaw: f32,
     hair_inertia: Vec3,
     last_time: f64,
+    live_motion: Option<Box<crate::npc_live_motion::LiveMotionState>>,
 }
 
 /// Request for evaluating one near-field person (Player or NPC — identical pipeline!) inside `LivePosePool`.
@@ -1076,6 +1077,14 @@ impl LivePosePool {
         if self.states.len() > HERO_MAX_SLOTS * 4 {
             self.states.retain(|_, s| now - s.last_time < 4.0);
         }
+    }
+
+    /// (`--npc-live-motion`) Return the last biomechanical pose telemetry recorded for `citizen_key`, if any.
+    pub fn last_live_motion_telemetry(&self, citizen_key: u64) -> Option<crate::npc_live_motion::NpcPoseTelemetry> {
+        self.states
+            .get(&citizen_key)
+            .and_then(|s| s.live_motion.as_deref())
+            .map(|lm| lm.last_telemetry())
     }
 
     /// Evaluate up to `self.max_slots` nearest hero requests, filling `HeroFrameOutput`
@@ -1183,6 +1192,7 @@ impl LivePosePool {
                 req.agent.flags & crate::AGENT_PLAYER == 0
                     && crate::props::prop_slot(kind).is_some_and(|i| lib.meta.carry_grip[i])
             });
+            let live_motion_on = crate::npc_live_motion::enabled() && req.pose_override.is_none();
             let portrait = portrait_model == Some(req.agent.model);
             let mut baked = None;
             let mut pose = if let Some(ov) = req.pose_override {
@@ -1236,8 +1246,9 @@ impl LivePosePool {
                         }
                     }
                     // Foot-locking 2-bone IK on SF slopes & curbs (skip inside flat interiors with explicit interior_y).
+                    // When `--npc-live-motion` is enabled, `npc_live_motion::step_npc_pose` owns world-space foot-locking.
                     let flat_interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
-                    if rest.is_none() && !flat_interior {
+                    if rest.is_none() && !flat_interior && !live_motion_on {
                         apply_foot_slope_ik(&mut base, bind, world_pos, world_rot, scale, &ground_fn);
                     }
                 }
@@ -1259,6 +1270,7 @@ impl LivePosePool {
                 || portrait && !(0.0..4.0).contains(&(time - s.last_time))) {
                 self.states.remove(&req.citizen_key);
             }
+            let is_new_slot = !self.states.contains_key(&req.citizen_key);
             let slot_state = self.states.entry(req.citizen_key).or_insert_with(|| LiveSlotState {
                 fitted: rest.is_some(),
                 carry: None,
@@ -1275,6 +1287,7 @@ impl LivePosePool {
                 prev_yaw: yaw,
                 hair_inertia: Vec3::ZERO,
                 last_time: time,
+                live_motion: None,
             });
             let elapsed = time - slot_state.last_time;
             if portrait {
@@ -1291,7 +1304,35 @@ impl LivePosePool {
                 }
             }
             let dt = elapsed.clamp(1e-4, 0.1) as f32;
-            if req.pose_override.is_none() {
+            let mut live_telemetry: Option<crate::npc_live_motion::NpcPoseTelemetry> = None;
+            if live_motion_on {
+                let lm_dt = if is_new_slot { 1.0 / 60.0 } else { dt };
+                let flat_interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
+                let lm_state = slot_state
+                    .live_motion
+                    .get_or_insert_with(|| Box::new(crate::npc_live_motion::LiveMotionState::new(req.citizen_key)));
+                let lm_inp = crate::npc_live_motion::LiveMotionInput {
+                    citizen_key: req.citizen_key,
+                    world_pos,
+                    world_rot,
+                    scale,
+                    speed: req.agent.speed,
+                    gait_phase: req.agent.anim,
+                    time,
+                    dt: lm_dt,
+                    region_origin: req.region_origin,
+                    state_key,
+                    rich: req.rich,
+                    is_seated,
+                    in_car_transfer: car_transfer.is_some(),
+                    flat_interior,
+                };
+                let (live_pose, tel) = crate::npc_live_motion::step_npc_pose(lm_state, &pose, bind, &lm_inp, &ground_fn);
+                pose = live_pose;
+                live_telemetry = Some(tel);
+                slot_state.blend_elapsed = slot_state.blend_duration;
+                slot_state.last_state_key = state_key;
+            } else if req.pose_override.is_none() {
                 if slot_state.last_state_key != state_key {
                     slot_state.blend_from = slot_state.last_pose.clone();
                     slot_state.blend_elapsed = 0.0;
@@ -1333,14 +1374,23 @@ impl LivePosePool {
             let mut want_head_yaw = 0.0f32;
             let mut want_head_pitch = 0.0f32;
             if let Some(rich) = req.rich {
-                if rich.look_at_weight > 0.02 && rich.look_at[0].is_finite() && rich.look_at[2].is_finite() {
-                    let tx = req.region_origin[0] as f32 + rich.look_at[0];
-                    let tz = req.region_origin[1] as f32 + rich.look_at[2];
-                    let ty = if rich.look_at[1].is_finite() {
+                let (raw_tgt, raw_w) = if live_motion_on
+                    && rich.behavior.alert_weight > 0.02
+                    && rich.behavior.alert_target[0].is_finite()
+                    && rich.behavior.alert_target[2].is_finite()
+                {
+                    (rich.behavior.alert_target, rich.behavior.alert_weight)
+                } else {
+                    (rich.look_at, rich.look_at_weight)
+                };
+                if raw_w > 0.02 && raw_tgt[0].is_finite() && raw_tgt[2].is_finite() {
+                    let tx = req.region_origin[0] as f32 + raw_tgt[0];
+                    let tz = req.region_origin[1] as f32 + raw_tgt[2];
+                    let ty = if raw_tgt[1].is_finite() {
                         if rich.interior_y.is_finite() {
-                            rich.look_at[1]
+                            raw_tgt[1]
                         } else {
-                            world_pos.y + rich.look_at[1]
+                            world_pos.y + raw_tgt[1]
                         }
                     } else {
                         world_pos.y + 1.62 * scale
@@ -1358,44 +1408,46 @@ impl LivePosePool {
                         let rel_horiz = to_tgt_baked_head.x.hypot(to_tgt_baked_head.z).max(0.05);
                         let rel_yaw = to_tgt_baked_head.x.atan2(to_tgt_baked_head.z);
                         let rel_pitch = to_tgt_baked_head.y.atan2(rel_horiz);
-                        let w = rich.look_at_weight.clamp(0.0, 1.0);
+                        let w = raw_w.clamp(0.0, 1.0);
                         want_head_yaw = (rel_yaw * 0.86 * w).clamp(-0.95, 0.95);
                         want_head_pitch = (rel_pitch * 0.70 * w).clamp(-0.40, 0.35);
                         look_local_for_eyes = Some(to_tgt_body);
                     }
                 }
             }
-            // Snap head turn on first frame (still captures & freshly promoted heroes) so eyes
-            // never over-rotate to compensate for a lagged head_yaw == 0.0!
-            let head_alpha = if slot_state.head_initialized {
-                1.0 - (-dt / 0.11).exp()
-            } else {
-                slot_state.head_initialized = true;
-                1.0
-            };
-            slot_state.head_yaw += (want_head_yaw - slot_state.head_yaw) * head_alpha;
-            slot_state.head_pitch += (want_head_pitch - slot_state.head_pitch) * head_alpha;
-            if slot_state.head_yaw.abs() > 1e-4 || slot_state.head_pitch.abs() > 1e-4 {
-                // Coupled cervical mechanics: turning the head induces subtle contralateral
-                // sternocleidomastoid (SCM) axial counter-roll (~7% of yaw) in the neck.
-                let scm_roll = -slot_state.head_yaw * 0.065;
-                let q_neck = Quat::from_rotation_y(slot_state.head_yaw * 0.35)
-                    * Quat::from_rotation_x(-slot_state.head_pitch * 0.35)
-                    * Quat::from_rotation_z(scm_roll);
-                let q_head = Quat::from_rotation_y(slot_state.head_yaw * 0.65)
-                    * Quat::from_rotation_x(-slot_state.head_pitch * 0.65)
-                    * Quat::from_rotation_z(-scm_roll * 0.55);
-                pose.rotate_subtree(J_NECK, q_neck);
-                pose.rotate_subtree(J_HEAD, q_head);
-            }
-            // Subtle organic thoracic/clavicle breathing lift (~0.26 Hz) when standing/idle.
-            if !is_seated && car_transfer.is_none() && req.agent.speed < 0.35 {
-                let phase = (time * (0.25 + ((req.citizen_key % 7) as f64) * 0.012) * std::f64::consts::TAU
-                    + (req.citizen_key as f64 * 0.73)) as f32;
-                let breath = 0.5 + 0.5 * phase.sin();
-                let lift = breath * 0.0085;
-                pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(lift));
-                pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-lift));
+            if !live_motion_on {
+                // Snap head turn on first frame (still captures & freshly promoted heroes) so eyes
+                // never over-rotate to compensate for a lagged head_yaw == 0.0!
+                let head_alpha = if slot_state.head_initialized {
+                    1.0 - (-dt / 0.11).exp()
+                } else {
+                    slot_state.head_initialized = true;
+                    1.0
+                };
+                slot_state.head_yaw += (want_head_yaw - slot_state.head_yaw) * head_alpha;
+                slot_state.head_pitch += (want_head_pitch - slot_state.head_pitch) * head_alpha;
+                if slot_state.head_yaw.abs() > 1e-4 || slot_state.head_pitch.abs() > 1e-4 {
+                    // Coupled cervical mechanics: turning the head induces subtle contralateral
+                    // sternocleidomastoid (SCM) axial counter-roll (~7% of yaw) in the neck.
+                    let scm_roll = -slot_state.head_yaw * 0.065;
+                    let q_neck = Quat::from_rotation_y(slot_state.head_yaw * 0.35)
+                        * Quat::from_rotation_x(-slot_state.head_pitch * 0.35)
+                        * Quat::from_rotation_z(scm_roll);
+                    let q_head = Quat::from_rotation_y(slot_state.head_yaw * 0.65)
+                        * Quat::from_rotation_x(-slot_state.head_pitch * 0.65)
+                        * Quat::from_rotation_z(-scm_roll * 0.55);
+                    pose.rotate_subtree(J_NECK, q_neck);
+                    pose.rotate_subtree(J_HEAD, q_head);
+                }
+                // Subtle organic thoracic/clavicle breathing lift (~0.26 Hz) when standing/idle.
+                if !is_seated && car_transfer.is_none() && req.agent.speed < 0.35 {
+                    let phase = (time * (0.25 + ((req.citizen_key % 7) as f64) * 0.012) * std::f64::consts::TAU
+                        + (req.citizen_key as f64 * 0.73)) as f32;
+                    let breath = 0.5 + 0.5 * phase.sin();
+                    let lift = breath * 0.0085;
+                    pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(lift));
+                    pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-lift));
+                }
             }
             // Breathing moves the shoulders after the clip crossfade. Keep
             // this constraint out of the next frame's blend history.
@@ -1507,6 +1559,12 @@ impl LivePosePool {
             }
             facial_in.head_yaw_rad = total_head_yaw;
             facial_in.walking_speed = req.agent.speed;
+            if let Some(tel) = live_telemetry {
+                facial_in.exertion = tel.exertion;
+                facial_in.tension = tel.tension;
+                facial_in.startle = tel.startle_recoil;
+                facial_in.breath_inhale = tel.breath_inhale;
+            }
             // Conversation's lip motion only where it can be read (gone past 6 m from the eye): further
             // off, a parted mouth is a few dark pixels, a hole in the face (round 3's blind pass, Geary
             // Street at 5-8 m). A shout still shows.
@@ -1517,12 +1575,16 @@ impl LivePosePool {
             let facial = slot_state.facial.step(&facial_in);
 
             // Apply binocular eye bone rotations + subtle jaw pitch in exact post-IK head-local axes.
+            // When `--npc-live-motion` is active, `step_npc_pose` already posed `J_LEYE`/`J_REYE` via
+            // the fast eyes->head->shoulders anticipation chain; avoid double-rotating the eyeballs.
             let q_head_post = pose.dq[J_HEAD];
             let q_head_inv = q_head_post.inverse();
-            let q_le_local = Quat::from_rotation_y(facial.eye_left_yaw_pitch[0]) * Quat::from_rotation_x(-facial.eye_left_yaw_pitch[1]);
-            let q_re_local = Quat::from_rotation_y(facial.eye_right_yaw_pitch[0]) * Quat::from_rotation_x(-facial.eye_right_yaw_pitch[1]);
-            pose.rotate_subtree(J_LEYE, (q_head_post * q_le_local * q_head_inv).normalize());
-            pose.rotate_subtree(J_REYE, (q_head_post * q_re_local * q_head_inv).normalize());
+            if !live_motion_on {
+                let q_le_local = Quat::from_rotation_y(facial.eye_left_yaw_pitch[0]) * Quat::from_rotation_x(-facial.eye_left_yaw_pitch[1]);
+                let q_re_local = Quat::from_rotation_y(facial.eye_right_yaw_pitch[0]) * Quat::from_rotation_x(-facial.eye_right_yaw_pitch[1]);
+                pose.rotate_subtree(J_LEYE, (q_head_post * q_le_local * q_head_inv).normalize());
+                pose.rotate_subtree(J_REYE, (q_head_post * q_re_local * q_head_inv).normalize());
+            }
             if facial.jaw_open_rad > 1e-4 {
                 let q_jaw_local = Quat::from_rotation_x(facial.jaw_open_rad);
                 pose.rotate_subtree(J_JAW, (q_head_post * q_jaw_local * q_head_inv).normalize());

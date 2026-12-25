@@ -1027,3 +1027,587 @@ fn hanging_arms_hang_plumb() {
     }
     assert!(measured > 0);
 }
+
+// ------------------------------------------------------------------ (`--npc-live-motion`) CPU Biomechanical Rollout Tests
+
+#[cfg(test)]
+mod npc_live_motion_suite {
+    use eo_agents::gait;
+    use eo_agents::library::Library;
+    use eo_agents::morphs::{
+        AK_BROW_DOWN_L, AK_EYE_WIDE_L, AK_JAW_OPEN, AK_NOSE_SNEER_L, FacialController, FacialInput,
+    };
+    use eo_agents::npc_live_motion::{
+        self, LiveMotionInput, LiveMotionState, NpcPoseTelemetry, audit_pose_frames,
+        canonical_bip_bind, synthesize_locomotion_base_pose,
+    };
+    use eo_agents::pose_pool::{
+        J_HEAD, J_L_HAND, J_PELVIS, J_R_HAND, J_SPINE2, LIVE_POSE_JOINTS, LiveHeroRequest,
+        LivePosePool,
+    };
+    use eo_agents::{CLASS_PERSON, GpuAgent, GpuMesh, GpuModel, LODS};
+    use eo_sim::output::{HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState};
+    use glam::{Quat, Vec3};
+    use std::sync::Mutex;
+
+    static TOGGLE_LOCK: Mutex<()> = Mutex::new(());
+
+    struct LiveMotionGuard;
+    impl LiveMotionGuard {
+        fn set(on: bool) -> Self {
+            npc_live_motion::set_enabled(on);
+            Self
+        }
+    }
+    impl Drop for LiveMotionGuard {
+        fn drop(&mut self) {
+            npc_live_motion::set_enabled(false);
+        }
+    }
+
+    fn print_and_assert_audit(name: &str, frames: &[NpcPoseTelemetry]) -> eo_agents::npc_live_motion::BiomechAudit {
+        let audit = audit_pose_frames(frames);
+        println!(
+            "npc_live_motion [{name:<24}] n={:3} slide={:.3}cm (p95={:.3}cm) ground={:.3}cm bone={:.4}mm vel={:.1}deg/s hyper={} breath=[{:.2}..{:.2}]mm inert={} pass={}",
+            audit.frame_count,
+            audit.max_foot_slide_cm,
+            audit.p95_foot_slide_cm,
+            audit.max_ground_err_cm,
+            audit.max_bone_drift_mm,
+            audit.max_joint_vel_deg_s,
+            audit.hyper_ext_count,
+            audit.breath_lift_min_mm,
+            audit.breath_lift_max_mm,
+            audit.inertialization_count,
+            audit.passed,
+        );
+        assert!(
+            audit.passed,
+            "npc_live_motion [{name}] failed biomechanical audit: {:?}",
+            audit.failure_summary()
+        );
+        audit
+    }
+
+    /// 1. Straight 60 Hz walk across a sloped SF sidewalk (4.0 s = 240 frames).
+    #[test]
+    fn npc_live_motion_straight_walk_audit() {
+        let bind = canonical_bip_bind();
+        let mut state = LiveMotionState::new(101);
+        let rich = NpcRichState::default();
+        let dt = 1.0f32 / 60.0;
+        let speed = 1.38f32;
+        let slope = 0.14f32; // 14% SF hill rising along +Z
+        let ground = |_x: f64, z: f64| z * slope as f64;
+
+        let mut phase = 0.0f64;
+        let mut z = 0.0f32;
+        let mut frames = Vec::with_capacity(240);
+        for step in 0..240 {
+            let t = step as f64 * dt as f64;
+            let y = ground(0.0, z as f64) as f32;
+            let base = synthesize_locomotion_base_pose(&bind, speed, phase as f32, slope, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 101,
+                world_pos: Vec3::new(0.0, y, z),
+                world_rot: Quat::IDENTITY,
+                scale: 1.0,
+                speed,
+                gait_phase: phase as f32,
+                time: t,
+                dt,
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (_pose, tel) = npc_live_motion::step_npc_pose(&mut state, &base, &bind, &inp, ground);
+            frames.push(tel);
+            z += speed * dt;
+            phase = gait::advance_phase(phase, speed as f64, dt as f64, 1.72);
+        }
+        let audit = print_and_assert_audit("straight_walk_hill", &frames);
+        assert!(frames.iter().any(|f| f.l_contact) && frames.iter().any(|f| f.r_contact), "both feet plant cleanly");
+        assert!(audit.breath_lift_span_mm > 1.5, "visible continuous breathing chest lift: {:.2} mm", audit.breath_lift_span_mm);
+    }
+
+    /// 2. Sudden 180-degree startled turn (walk forward -> sudden threat behind -> 180 deg pivot & retreat).
+    #[test]
+    fn npc_live_motion_sudden_180_startled_turn() {
+        let bind = canonical_bip_bind();
+        let mut state = LiveMotionState::new(202);
+        let dt = 1.0f32 / 60.0;
+        let mut phase = 0.0f64;
+        let mut pos = Vec3::ZERO;
+        let mut yaw = 0.0f32;
+        let mut frames = Vec::with_capacity(240);
+
+        for step in 0..240 {
+            let t = step as f64 * dt as f64;
+            let mut rich = NpcRichState::default();
+            let (speed, state_key) = if step < 60 {
+                (1.35f32, 1u64)
+            } else if step < 96 {
+                // Rapid 180 deg turn over 0.60 s with high startle impulse.
+                let u = (step - 60) as f32 / 36.0;
+                yaw = std::f32::consts::PI * (u * u * (3.0 - 2.0 * u));
+                rich.behavior.reaction = NpcReactionKind::ConfrontOrFlee;
+                rich.behavior.startle = (1.0 - u * 0.7).clamp(0.0, 1.0);
+                rich.behavior.tension = 0.85;
+                rich.behavior.exertion = 0.75;
+                rich.behavior.alert_target = [pos.x, 1.62, pos.z - 2.5];
+                rich.behavior.alert_weight = 1.0;
+                (0.45 * (1.0 - u) + 0.15, 2u64)
+            } else {
+                yaw = std::f32::consts::PI;
+                let u = ((step - 96) as f32 / 40.0).min(1.0);
+                rich.behavior.reaction = NpcReactionKind::ConfrontOrFlee;
+                rich.behavior.startle = (0.3 * (1.0 - u)).max(0.0);
+                rich.behavior.tension = 0.75;
+                rich.behavior.exertion = 0.85;
+                rich.behavior.glance_back = 0.80;
+                (1.2 + 1.4 * u, 3u64)
+            };
+            let rot = Quat::from_rotation_y(yaw);
+            let fwd = rot * Vec3::Z;
+            let base = synthesize_locomotion_base_pose(&bind, speed, phase as f32, 0.0, rich.behavior.reaction, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 202,
+                world_pos: pos,
+                world_rot: rot,
+                speed,
+                gait_phase: phase as f32,
+                time: t,
+                dt,
+                state_key,
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (_pose, tel) = npc_live_motion::step_npc_pose(&mut state, &base, &bind, &inp, |_, _| 0.0);
+            frames.push(tel);
+            pos += fwd * (speed * dt);
+            phase = gait::advance_phase(phase, speed as f64, dt as f64, 1.72);
+        }
+        let audit = print_and_assert_audit("sudden_180_startled", &frames);
+        assert!(audit.inertialization_count >= 2, "inertializer must fire on reaction/state switches");
+        assert!(frames.iter().any(|f| f.startle_recoil > 0.35), "startle recoil spring activated");
+    }
+
+    /// 3. Sprint-stop curb halt (4.4 m/s sprint braking to 0.0 m/s right onto a 15 cm SF curb edge).
+    #[test]
+    fn npc_live_motion_sprint_stop_curb_halt() {
+        let bind = canonical_bip_bind();
+        let mut state = LiveMotionState::new(303);
+        let dt = 1.0f32 / 60.0;
+        // Sidewalk curb at z >= 5.2 m rises 0.15 m above street asphalt (0.0 m).
+        let ground = |_x: f64, z: f64| if z >= 5.2 { 0.15 } else { 0.0 };
+
+        let mut phase = 0.0f64;
+        let mut z = 0.0f32;
+        let mut speed = 4.4f32;
+        let mut frames = Vec::with_capacity(210);
+
+        for step in 0..210 {
+            let t = step as f64 * dt as f64;
+            let mut rich = NpcRichState::default();
+            if step >= 60 && step < 115 {
+                let u = (step - 60) as f32 / 55.0;
+                speed = 4.4 * (1.0 - u).powf(1.2);
+            } else if step >= 115 {
+                speed = 0.0;
+            }
+            // Populate predicted future_offsets_xz reflecting braking deceleration.
+            let mut fut = [[0.0f32; 2]; 3];
+            for (hi, &h) in [0.20f32, 0.40, 0.60].iter().enumerate() {
+                let decel = if step >= 50 && step < 115 { 6.5 } else { 0.0 };
+                let v_end = (speed - decel * h).max(0.0);
+                let dz = 0.5 * (speed + v_end) * h;
+                fut[hi] = [0.0, dz];
+            }
+            rich.behavior.future_offsets_xz = fut;
+            rich.behavior.exertion = (speed / 4.4).clamp(0.15, 1.0);
+            let y = ground(0.0, z as f64) as f32;
+            let state_key = if speed > 0.25 { 1 } else { 2 };
+            let base = synthesize_locomotion_base_pose(&bind, speed, phase as f32, 0.0, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 303,
+                world_pos: Vec3::new(0.0, y, z),
+                world_rot: Quat::IDENTITY,
+                speed,
+                gait_phase: phase as f32,
+                time: t,
+                dt,
+                state_key,
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (_pose, tel) = npc_live_motion::step_npc_pose(&mut state, &base, &bind, &inp, ground);
+            frames.push(tel);
+            z += speed * dt;
+            phase = gait::advance_phase(phase, speed as f64, dt as f64, 1.72);
+        }
+        let audit = print_and_assert_audit("sprint_stop_curb", &frames);
+        let peak_hz = frames.iter().map(|f| f.breath_hz).fold(0.0f32, f32::max);
+        assert!(peak_hz > 0.50, "sprint exertion escalates breathing rate: {peak_hz:.3} Hz");
+        assert!(audit.max_ground_err_cm <= 1.5);
+    }
+
+    /// 4. Rain hunch + protective forearm shield while hurrying down a wet street.
+    #[test]
+    fn npc_live_motion_rain_hunch_and_shield() {
+        let bind = canonical_bip_bind();
+        let mut state_clear = LiveMotionState::new(404);
+        let mut state_rain = LiveMotionState::new(404);
+        let dt = 1.0f32 / 60.0;
+        let speed = 1.65f32;
+        let mut phase = 0.0f64;
+        let mut z = 0.0f32;
+        let mut frames = Vec::with_capacity(180);
+        let mut last_clear = None;
+        let mut last_rain = None;
+
+        for step in 0..180 {
+            let t = step as f64 * dt as f64;
+            let rich_clear = NpcRichState::default();
+            let mut rich_rain = NpcRichState::default();
+            if step >= 30 {
+                rich_rain.behavior.reaction = NpcReactionKind::RainShelter;
+                rich_rain.behavior.posture_hunch = 0.88;
+                rich_rain.behavior.tension = 0.45;
+                rich_rain.behavior.exertion = 0.40;
+            }
+            let base_c = synthesize_locomotion_base_pose(&bind, speed, phase as f32, 0.0, NpcReactionKind::None, &rich_clear, t as f32);
+            let base_r = synthesize_locomotion_base_pose(&bind, speed, phase as f32, 0.0, rich_rain.behavior.reaction, &rich_rain, t as f32);
+            let inp_c = LiveMotionInput {
+                citizen_key: 404,
+                world_pos: Vec3::new(0.0, 0.0, z),
+                speed,
+                gait_phase: phase as f32,
+                time: t,
+                dt,
+                rich: Some(&rich_clear),
+                ..Default::default()
+            };
+            let inp_r = LiveMotionInput {
+                state_key: if step >= 30 { 2 } else { 1 },
+                rich: Some(&rich_rain),
+                ..inp_c
+            };
+            let (pc, _) = npc_live_motion::step_npc_pose(&mut state_clear, &base_c, &bind, &inp_c, |_, _| 0.0);
+            let (pr, tel) = npc_live_motion::step_npc_pose(&mut state_rain, &base_r, &bind, &inp_r, |_, _| 0.0);
+            frames.push(tel);
+            last_clear = Some(pc);
+            last_rain = Some(pr);
+            z += speed * dt;
+            phase = gait::advance_phase(phase, speed as f64, dt as f64, 1.72);
+        }
+        print_and_assert_audit("rain_hunch_shield", &frames);
+        let pc = last_clear.unwrap();
+        let pr = last_rain.unwrap();
+        // Rain posture hunches head/spine forward and raises right hand to shield brow/collar.
+        assert!(
+            pr.pos[J_HEAD].z > pc.pos[J_HEAD].z + 0.04,
+            "rain hunch pushes head/spine forward: clear={:.3} rain={:.3}",
+            pc.pos[J_HEAD].z,
+            pr.pos[J_HEAD].z
+        );
+        assert!(
+            pr.pos[J_R_HAND].y > pr.pos[J_SPINE2].y + 0.05 && pr.pos[J_R_HAND].y > pc.pos[J_R_HAND].y + 0.35,
+            "rain shield raises right forearm near collar/brow: clear={:.3} rain={:.3} chest={:.3}",
+            pc.pos[J_R_HAND].y,
+            pr.pos[J_R_HAND].y,
+            pr.pos[J_SPINE2].y
+        );
+    }
+
+    /// 5. Phone-filming while walking (`PauseInspectOrFilm` composes cleanly over walking legs).
+    #[test]
+    fn npc_live_motion_phone_filming_while_walking() {
+        let bind = canonical_bip_bind();
+        let mut state = LiveMotionState::new(505);
+        let dt = 1.0f32 / 60.0;
+        let speed = 1.05f32;
+        let mut phase = 0.0f64;
+        let mut z = 0.0f32;
+        let mut frames = Vec::with_capacity(180);
+        let mut last_pose = None;
+
+        for step in 0..180 {
+            let t = step as f64 * dt as f64;
+            let mut rich = NpcRichState::default();
+            rich.held_prop = HeldPropKind::Phone;
+            rich.behavior.reaction = NpcReactionKind::PauseInspectOrFilm;
+            rich.behavior.alert_target = [2.5, 1.55, z + 3.0];
+            rich.behavior.alert_weight = 0.90;
+            let base = synthesize_locomotion_base_pose(&bind, speed, phase as f32, 0.0, rich.behavior.reaction, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 505,
+                world_pos: Vec3::new(0.0, 0.0, z),
+                speed,
+                gait_phase: phase as f32,
+                time: t,
+                dt,
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut state, &base, &bind, &inp, |_, _| 0.0);
+            frames.push(tel);
+            last_pose = Some(pose);
+            z += speed * dt;
+            phase = gait::advance_phase(phase, speed as f64, dt as f64, 1.72);
+        }
+        print_and_assert_audit("phone_film_walking", &frames);
+        let p = last_pose.unwrap();
+        assert!(
+            p.pos[J_R_HAND].y > p.pos[J_SPINE2].y && p.pos[J_R_HAND].z > p.pos[J_SPINE2].z + 0.18,
+            "filming right hand held up ahead of chest/eyes: hand={:?} spine2={:?}",
+            p.pos[J_R_HAND],
+            p.pos[J_SPINE2]
+        );
+        assert!(frames.iter().any(|f| f.l_contact) && frames.iter().any(|f| f.r_contact));
+    }
+
+    /// 6. Bump flinch + recoil + anticipatory sidestep dodge + gesture transitions.
+    #[test]
+    fn npc_live_motion_bump_flinch_recoil_and_sidestep() {
+        let bind = canonical_bip_bind();
+        let mut state = LiveMotionState::new(606);
+        let dt = 1.0f32 / 60.0;
+        let mut phase = 0.0f64;
+        let mut pos = Vec3::ZERO;
+        let mut frames = Vec::with_capacity(240);
+        let mut peak_hand_raise = 0.0f32;
+        let mut max_right_shift = 0.0f32;
+
+        for step in 0..240 {
+            let t = step as f64 * dt as f64;
+            let mut rich = NpcRichState::default();
+            let (speed, state_key) = if step < 60 {
+                // Anticipatory wary sidestep right (+1.0 -> -X in body frame).
+                rich.behavior.reaction = NpcReactionKind::WarySidestep;
+                rich.behavior.sidestep_bias = 0.90;
+                rich.behavior.tension = 0.65;
+                rich.behavior.alert_target = [1.2, 1.62, pos.z + 2.0];
+                rich.behavior.alert_weight = 0.9;
+                (1.15f32, 1u64)
+            } else if step < 120 {
+                // Sudden physical bump -> sharp startle impulse decaying over 1.0 s + VerbalSnap!
+                let u = (step - 60) as f32 / 60.0;
+                rich.behavior.reaction = NpcReactionKind::VerbalSnap;
+                rich.behavior.startle = (1.0 - u * 1.4).max(0.0);
+                rich.behavior.tension = 0.90;
+                rich.behavior.exertion = 0.70;
+                rich.behavior.alert_target = [0.4, 1.62, pos.z + 1.2];
+                rich.behavior.alert_weight = 1.0;
+                (0.25 * (1.0 - u), 2u64)
+            } else if step < 180 {
+                // Recovery -> WarmGreet & BriefNod transition test.
+                rich.behavior.reaction = if step < 150 {
+                    NpcReactionKind::WarmGreet
+                } else {
+                    NpcReactionKind::BriefNod
+                };
+                rich.behavior.tension = 0.15;
+                (0.0, if step < 150 { 3 } else { 4 })
+            } else {
+                // Resuming walk with glance-back vigilance.
+                rich.behavior.reaction = NpcReactionKind::None;
+                rich.behavior.glance_back = 0.85;
+                rich.behavior.alert_target = [-0.5, 1.62, pos.z - 3.0];
+                rich.behavior.alert_weight = 0.65;
+                (1.25, 5u64)
+            };
+            let base = synthesize_locomotion_base_pose(&bind, speed, phase as f32, 0.0, rich.behavior.reaction, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 606,
+                world_pos: pos,
+                speed,
+                gait_phase: phase as f32,
+                time: t,
+                dt,
+                state_key,
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut state, &base, &bind, &inp, |_, _| 0.0);
+            if step < 60 {
+                max_right_shift = max_right_shift.max(-pose.pos[J_PELVIS].x);
+            }
+            if (60..90).contains(&step) {
+                peak_hand_raise = peak_hand_raise.max(pose.pos[J_L_HAND].y.max(pose.pos[J_R_HAND].y));
+            }
+            frames.push(tel);
+            pos.z += speed * dt;
+            phase = gait::advance_phase(phase, speed as f64, dt as f64, 1.72);
+        }
+        print_and_assert_audit("bump_flinch_sidestep", &frames);
+        assert!(max_right_shift > 0.03, "sidestep right shifts pelvis toward -X: {max_right_shift:.3} m");
+        assert!(peak_hand_raise > 1.15, "bump flinch raises hands defensively: {peak_hand_raise:.3} m");
+        let max_glance = frames[180..].iter().map(|f| f.head_yaw_deg.abs()).fold(0.0f32, f32::max);
+        assert!(max_glance > 25.0, "glance_back triggers over-the-shoulder head turn: {max_glance:.1} deg");
+    }
+
+    /// 7. Strict Eyes -> Head -> Shoulders anticipation lag-order verification (both left & right targets).
+    #[test]
+    fn npc_live_motion_eyes_head_shoulders_lag_order() {
+        let bind = canonical_bip_bind();
+        let dt = 1.0f32 / 60.0;
+        for &(side_label, tx) in &[("left_50deg", 3.5f32), ("right_50deg", -3.5f32)] {
+            let mut state = LiveMotionState::new(707);
+            let mut rich = NpcRichState::default();
+            rich.behavior.alert_target = [tx, 1.62, 3.0];
+            rich.behavior.alert_weight = 1.0;
+
+            let mut frames = Vec::with_capacity(150);
+            for step in 0..150 {
+                let t = step as f64 * dt as f64;
+                let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+                let inp = LiveMotionInput {
+                    citizen_key: 707,
+                    time: t,
+                    dt,
+                    rich: Some(&rich),
+                    ..Default::default()
+                };
+                let (_pose, tel) = npc_live_motion::step_npc_pose(&mut state, &base, &bind, &inp, |_, _| 0.0);
+                frames.push(tel);
+            }
+            print_and_assert_audit(side_label, &frames);
+            let sign = tx.signum();
+            let last = frames.last().unwrap();
+            let target_eye = (last.eye_yaw_deg * sign) * 0.5;
+            let target_head = (last.head_yaw_deg * sign) * 0.5;
+            let target_sh = (last.shoulder_yaw_deg * sign) * 0.5;
+            let t_eye = frames.iter().find(|f| f.eye_yaw_deg * sign >= target_eye).unwrap().time_s;
+            let t_head = frames.iter().find(|f| f.head_yaw_deg * sign >= target_head).unwrap().time_s;
+            let t_sh = frames.iter().find(|f| f.shoulder_yaw_deg * sign >= target_sh).unwrap().time_s;
+            println!("  lag order [{side_label}]: t_eye={t_eye:.3}s < t_head={t_head:.3}s < t_shoulder={t_sh:.3}s (steady eye={:.1} head={:.1} sh={:.1} deg)", last.eye_yaw_deg, last.head_yaw_deg, last.shoulder_yaw_deg);
+            assert!(
+                t_eye < t_head && t_head < t_sh,
+                "{side_label}: expected t_eye ({t_eye:.3}s) < t_head ({t_head:.3}s) < t_shoulder ({t_sh:.3}s)"
+            );
+        }
+    }
+
+    /// 8. Exact off-parity when `npc_live_motion::set_enabled(false)` AND live-motion activation
+    ///    when `set_enabled(true)` across both `LivePosePool` and `FacialController` (zero external/ assets).
+    #[test]
+    fn npc_live_motion_off_parity_and_pool_facial_integration() {
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(false);
+        assert!(!npc_live_motion::enabled());
+
+        // Build minimal synthetic 55-joint Library on CPU (no external/ required).
+        let bind = canonical_bip_bind();
+        let mut lib = Library::default();
+        lib.vertices.resize(8, eo_agents::AgentVertex::default());
+        lib.indices = vec![0, 1, 2, 2, 3, 0];
+        lib.meshes.push(GpuMesh {
+            first_index: 0,
+            index_count: 6,
+            base_vertex: 0,
+            pad: [0, LIVE_POSE_JOINTS as u32, 0],
+            ..Default::default()
+        });
+        lib.models.push(GpuModel {
+            meshes: [0; LODS],
+            class: CLASS_PERSON,
+            joints: LIVE_POSE_JOINTS as u32,
+            radius: 1.0,
+            ..Default::default()
+        });
+        lib.meta.people_models.push(0);
+        lib.meta.motion.person_group.push(0);
+        lib.meta.motion.group_bind.push(bind.to_vec());
+        lib.meta.clip_frames = [1, 1, 1, 1];
+        lib.meta.clip_seconds = [1.0; 4];
+        for _ in 0..LIVE_POSE_JOINTS {
+            lib.bones.push([1.0, 0.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 1.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 0.0, 1.0, 0.0]);
+        }
+
+        let agent = GpuAgent {
+            pos: [0.0, 0.0, 0.0],
+            model: 0,
+            rot: [0.0, 0.0, 0.0, 1.0],
+            speed: 1.2,
+            scale: 1.0,
+            anim: 0.25,
+            ..Default::default()
+        };
+        let rich_plain = NpcRichState { citizen_id: 901, ..Default::default() };
+        let rich_cued = NpcRichState {
+            citizen_id: 901,
+            behavior: NpcBehaviorCue {
+                reaction: NpcReactionKind::RainShelter,
+                exertion: 0.85,
+                posture_hunch: 0.90,
+                tension: 0.80,
+                startle: 0.90,
+                glance_back: 0.70,
+                sidestep_bias: 0.75,
+                alert_target: [3.0, 1.62, 3.0],
+                alert_weight: 1.0,
+                future_offsets_xz: [[0.1, 0.25], [0.2, 0.5], [0.3, 0.75]],
+            },
+            ..Default::default()
+        };
+
+        // OFF-PARITY CHECK: with live_motion OFF, rich_plain vs rich_cued must produce BIT-EXACT
+        // LivePosePool output and BIT-EXACT FacialController output!
+        let mut pool_a = LivePosePool::new(8);
+        let mut pool_b = LivePosePool::new(8);
+        let req_a = LiveHeroRequest {
+            citizen_key: 901,
+            agent_index: 0,
+            agent: &agent,
+            rich: Some(&rich_plain),
+            region_origin: [0.0, 0.0],
+            dist_to_cam: 4.0,
+            seated_wheel_local: None,
+            seated_steer_rad: 0.0,
+            ev100: 12.0,
+            cold_fog: 0.0,
+            rain_wetness: 0.0,
+            wind_world: Vec3::ZERO,
+            dna: None,
+            emit_strands: false,
+            pose_override: None,
+        };
+        let req_b = LiveHeroRequest { rich: Some(&rich_cued), ..req_a };
+        let (out_a, _) = pool_a.evaluate(&lib, &[req_a], 1.0, |_, _| 0.0);
+        let (out_b, _) = pool_b.evaluate(&lib, &[req_b], 1.0, |_, _| 0.0);
+        assert_eq!(out_a.live_bones, out_b.live_bones, "OFF parity: live_bones must be bit-exact");
+        assert_eq!(out_a.morph_weights, out_b.morph_weights, "OFF parity: morph_weights must be bit-exact");
+        assert_eq!(out_a.instances, out_b.instances, "OFF parity: HeroInstanceData must be bit-exact");
+        assert!(pool_b.last_live_motion_telemetry(901).is_none());
+
+        let mut fc_off_a = FacialController::default();
+        let mut fc_off_b = FacialController::default();
+        let fa = fc_off_a.step(&FacialInput::from_rich(&rich_plain, 1.0, 1.0 / 60.0, None, 12.0, 0.0));
+        let fb = fc_off_b.step(&FacialInput::from_rich(&rich_cued, 1.0, 1.0 / 60.0, None, 12.0, 0.0));
+        assert_eq!(fa.weights, fb.weights, "OFF parity: FacialController weights must be bit-exact");
+
+        // ON CHECK: enabling `--npc-live-motion` activates pose + facial coupling cleanly.
+        npc_live_motion::set_enabled(true);
+        let mut pool_on = LivePosePool::new(8);
+        let mut tels = Vec::new();
+        for step in 0..30 {
+            let t = 1.0 + step as f64 * (1.0 / 60.0);
+            let _ = pool_on.evaluate(&lib, &[req_b], t, |_, _| 0.0);
+            if let Some(tel) = pool_on.last_live_motion_telemetry(901) {
+                tels.push(tel);
+            }
+        }
+        assert_eq!(tels.len(), 30);
+        print_and_assert_audit("live_pose_pool_on", &tels);
+
+        let mut fc_on = FacialController::default();
+        let mut f_in = FacialInput::from_rich(&rich_cued, 1.0, 1.0 / 60.0, None, 12.0, 0.0);
+        f_in.breath_inhale = 1.0;
+        let out_on = fc_on.step(&f_in);
+        assert!(out_on.weights[AK_EYE_WIDE_L] > fb.weights[AK_EYE_WIDE_L] + 0.40, "startle widens eyes");
+        assert!(out_on.weights[AK_BROW_DOWN_L] > fb.weights[AK_BROW_DOWN_L] + 0.20, "tension knits brows");
+        assert!(out_on.weights[AK_JAW_OPEN] > fb.weights[AK_JAW_OPEN] + 0.20, "exertion/startle parts jaw");
+        assert!(out_on.weights[AK_NOSE_SNEER_L] > fb.weights[AK_NOSE_SNEER_L] + 0.08, "exertion flares nostrils");
+    }
+}

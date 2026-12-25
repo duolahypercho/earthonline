@@ -37,6 +37,7 @@ pub mod morphs; // (`--npc-hero`) the 67 facial blendshapes (ARKit + visemes) an
 pub mod locomotion;
 pub mod motion;
 pub mod npc_gait; // (`--npc-hero-gait`) 4 distinct Vicon NPC walk types + 4 distinct Vicon NPC run types baked into slot 0
+pub mod npc_live_motion; // (`--npc-live-motion`) opt-in near-field NPC inertialization, anticipation, respiration, posture layers & foot-lock IK
 pub mod occupants;
 pub mod packed_glb; // people
 pub mod people;
