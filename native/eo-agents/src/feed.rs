@@ -115,6 +115,9 @@ pub struct FeedContext {
     /// `GROUND_EYE_M`, found by the feed's thread (the street surface's lookup can take tens of
     /// milliseconds, too long for the render thread).
     pub cam_on_ground: bool,
+    /// (`--struck-joints`) The walkers (`WalkerSlot::id`) whom a car knocked down: posed live
+    /// before anyone nearer.
+    pub struck: Vec<u64>,
 }
 
 /// (`FeedContext::cam_on_ground`) The eye's height over the ground.
@@ -122,7 +125,7 @@ pub const GROUND_EYE_M: f64 = 1.65;
 
 impl Default for FeedContext {
     fn default() -> Self {
-        Self { cam_pos: [0.0; 3], cam_planes: None, ev100: 13.0, cold_fog: 0.0, rain_wetness: 0.0, wind_world: [0.0; 3], player: None, cam_on_ground: false }
+        Self { cam_pos: [0.0; 3], cam_planes: None, ev100: 13.0, cold_fog: 0.0, rain_wetness: 0.0, wind_world: [0.0; 3], player: None, cam_on_ground: false, struck: Vec::new() }
     }
 }
 
@@ -1941,6 +1944,11 @@ impl Feeder {
         let wind = Vec3::from(self.context.wind_world);
         let emit_strands = self.hero.strand_hair && !lib.strand_grooms.is_empty();
         let portrait = lib.meta.metahuman_actor.as_ref().and_then(|c| c.models.first().copied());
+        self.pose_pool.first.clear();
+        if !self.context.struck.is_empty() {
+            self.pose_pool.first.extend(self.walker_slots.iter().filter(|s| self.context.struck.contains(&s.id)).map(|s| s.index as u32));
+        }
+        let first = |p: &PendingPerson, d: f32| d <= crate::pose_pool::STRUCK_RADIUS_M && self.pose_pool.first.contains(&(p.agent_index as u32));
         let reqs: Vec<LiveHeroRequest<'_>> = pending
             .iter()
             .filter_map(|p| {
@@ -1955,7 +1963,7 @@ impl Feeder {
                 } else {
                     (Vec3::from(a.pos) - cam).length()
                 };
-                (d <= radius || p.seated_wheel_local.is_some() && d <= radius * 1.4).then_some(LiveHeroRequest {
+                (d <= radius || p.seated_wheel_local.is_some() && d <= radius * 1.4 || first(p, d)).then_some(LiveHeroRequest {
                     citizen_key: p.citizen_key,
                     agent_index: p.agent_index as u32,
                     agent: a,
@@ -4270,6 +4278,33 @@ mod generated_people_tests {
             lib.meta.family_heights.push(1.87);
         }
         lib
+    }
+
+    /// (`--struck-joints`) With one live slot the nearest walker has it, until a car knocks the
+    /// other one down; from beyond `STRUCK_RADIUS_M` nobody takes it.
+    #[test]
+    fn a_struck_walker_is_posed_live_before_anyone_nearer() {
+        let mut lib = library();
+        lib.meta.motion.group_bind.push(vec![[0.0, 1.0, 0.0]; crate::pose_pool::LIVE_POSE_JOINTS]);
+        let mut feed = Feeder::new(Arc::new(lib), Ground::Flat, None, 42).unwrap();
+        feed.hero.live_pose = true;
+        feed.hero.max_live_slots = 1;
+        feed.hero.live_radius_m = 16.;
+        feed.corridor_life = false;
+        let walker = |id, z| AgentInstance { id, kind: KIND_WALKER_BASE, pos: [0., 0., z], ..Default::default() };
+        let mut region = AgentBuffer::default();
+        region.walkers = vec![walker(7, -2.), walker(8, -30.), walker(9, -50.)];
+        let mut frame = Frame { regions: vec![region], ..Default::default() };
+        let mut posed = |struck: &[u64]| {
+            feed.context.struck = struck.to_vec();
+            frame.time += 1. / 60.;
+            let mut out = Vec::new();
+            feed.build(&frame, &mut out);
+            assert_eq!(feed.hero_output.instances.len(), 1);
+            let agent = feed.hero_output.instances[0].mesh_slice[3] as usize;
+            feed.walker_slots.iter().find(|s| s.index == agent).unwrap().id
+        };
+        assert_eq!([posed(&[]), posed(&[8]), posed(&[9]), posed(&[])], [7, 8, 7, 7]);
     }
 
     #[test]

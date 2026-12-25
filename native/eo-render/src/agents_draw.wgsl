@@ -647,6 +647,7 @@ fn ag_sig_emissive(world_n: vec3<f32>, local: vec3<f32>, agent_idx: u32) -> vec3
     let rad = max(ag_models[mid].radius, 1.2);
     var add = vec3<f32>(0.0);
 
+// sf:CAR_SIGNALS&!CAR_LAMP_MASTER+
     // 1. CHMSL (Center High-Mounted Stop Lamp): horizontal LED crimson bar on upper rear center.
     if (!parked && (flags & AG_FLAG_BRAKING) != 0u && local.z < center.z - rad * 0.28 && nb.z < -0.18) {
         let strip = (1.0 - smoothstep(0.11, 0.15, abs(local.x)))
@@ -658,6 +659,11 @@ fn ag_sig_emissive(world_n: vec3<f32>, local: vec3<f32>, agent_idx: u32) -> vec3
 
     // 2. Emergency roof lightbar strobes + colored upper-body spill wash (active even when parked).
     if ((flags & AG_FLAG_EMERGENCY_STROBE) != 0u) {
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+    // (`--car-lamp-master`: the high-mounted stop lamp is a lens of the body's, `ag_lm_emit`, and
+    // so are the warning lamps, `ag_lm_warn`; a body with no such lens keeps the painted bar)
+    if ((flags & AG_FLAG_EMERGENCY_STROBE) != 0u && all(ag_lm_area(mid, 2u) <= vec4<f32>(0.0))) {
+// sf:CAR_SIGNALS+
         let pulse = ag_sig_strobe(flags, ag_agents[agent_idx].color, mid);
         let skind = (flags >> AG_FLAG_STROBE_KIND_SHIFT) & 3u;
         let col_l = ag_sig_strobe_color(skind, true);
@@ -677,6 +683,29 @@ fn ag_sig_emissive(world_n: vec3<f32>, local: vec3<f32>, agent_idx: u32) -> vec3
     }
     return add;
 }
+
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+// (`--car-lamp-master`) A warning lamp's lens (`mflags`' role) toward the eye `v` (world): the lit
+// side's Class C intensity there (car/lamp/warning) over the side's lenses seen from there.
+fn ag_lm_warn(agent_idx: u32, mflags: u32, local: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let a = ag_agents[agent_idx];
+    if ((a.flags & AG_FLAG_EMERGENCY_STROBE) == 0u || ((mflags >> AG_ROLE_SHIFT) & 15u) != AG_ROLE_EMERGENCY) {
+        return vec3<f32>(0.0);
+    }
+    let right = local.x <= 0.0;
+    if (right != ag_lm_warning_right(ag.lamp_misc.z, ag_sig_stagger(a.color, a.model), (a.flags & AG_FLAG_STROBE_PHASE) != 0u)) {
+        return vec3<f32>(0.0);
+    }
+    let e = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), v);
+    let areas = ag_lm_area(a.model, 2u) * (a.scale * a.scale);
+    let side = select(areas.xz, areas.yw, right);
+    let area = max(select(side.y, side.x, e.z >= 0.0), 1e-3);
+    let along = abs(e.z);
+    let lamp = ag_lm_warning((a.flags >> AG_FLAG_STROBE_KIND_SHIFT) & 3u, right);
+    let cd = lamp.w * ag_lm_cd(6u, degrees(atan2(e.x, max(along, 1e-4))), degrees(asin(clamp(e.y, -1.0, 1.0))));
+    return lamp.rgb * (cd * ag_lm_units() / (max(along, 0.2) * area));
+}
+// sf:CAR_SIGNALS+
 
 // Optional incident smoke/steam & debris decals (strictly gated by `--no-injury-fx`).
 fn ag_sig_incident(albedo: vec3<f32>, rough: f32, world_n: vec3<f32>, local: vec3<f32>, agent_idx: u32, is_window: bool) -> vec4<f32> {
@@ -1933,6 +1962,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:CAR_SIGNALS+
     if (SF_CAR_SIGNALS && ag_car_signals_on() && ag_is_car) {
         g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_sig_emissive(g.n, in.local, in.agent), 0.0);
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+        g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_lm_warn(in.agent, materials[in.material].flags, in.local, g.v), 0.0);
+// sf:CAR_SIGNALS+
         let inc = ag_sig_incident(g.s.albedo, g.s.rough, g.n, in.local, in.agent, ag_is_window);
         g.s.albedo = inc.rgb;
         g.s.rough = inc.a;
@@ -2549,9 +2581,9 @@ const AG_LM_SIGNAL: u32 = AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_REVERSE
 // sf:CAR_LAMP_AREAS+
 @group(2) @binding(17) var ag_lm_areas: texture_2d<f32>;
 // The model's lit lens per lamp (m^2, 0 where its mesh has none): texel 0 tail, stop, rear
-// turn, reverse; texel 1 front turn.
+// turn, reverse; texel 1 front turn and the high-mounted stop's; texel 2 the warning lamps'.
 fn ag_lm_area(model: u32, k: u32) -> vec4<f32> {
-    let t = model * 2u + k;
+    let t = model * AG_LM_AREAS_TEXELS + k;
     return textureLoad(ag_lm_areas, vec2<i32>(i32(t % AG_LM_AREAS_WIDE), i32(t / AG_LM_AREAS_WIDE)), 0);
 }
 // sf:CAR_LAMP_MASTER&!CAR_LAMP_AREAS+
@@ -2632,10 +2664,10 @@ fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<
     // cd to radiance over 1 m^2 of lens seen from the eye (the lens never thinner than at 78 deg)
     let k = ag_lm_units() / max(along, 0.2);
     var out = vec3<f32>(0.0);
-    // (item 7) the high-mounted stop lamp: a tail lens on the centre line above the others
+    // (item 7) the high-mounted stop lamp: a tail or stop lens on the centre line above the others
     // (car_lamp_master.rs `lamp_areas`), lit with the stop only
     let c = ag_lm_area(a.model, 1u);
-    if (!front && (mflags & AG_M_TAIL) != 0u && c.y > 0.0 && abs(local.x) <= c.w + 0.01 && local.y >= c.z - 0.01) {
+    if (!front && (mflags & (AG_M_TAIL | AG_M_BRAKE)) != 0u && c.y > 0.0 && abs(local.x) <= c.w + 0.01 && local.y >= c.z - 0.01) {
         return AG_LM_RED * (st.y * ag_lm_cd(5u, h, vd) * k / max(c.y * s2, AG_CAR_HIGH_STOP_LENS_MIN_M2));
     }
     if (!front && (mflags & AG_M_TAIL) != 0u) {
@@ -3515,6 +3547,11 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         let ground_h = local.y - (piv.y - r);
         occ = occ * mix(0.42, 1.0, smoothstep(0.08, 0.52, ground_h));
     }
+// sf:CAR_DAY_GLASS+
+    // (`--car-day-glass`) the arches' and the underside's shade is the street side's: a cabin's
+    // surfaces are lit by its windows' share alone (`ag_dg_cabin`), not shaded a second time
+    occ = select(occ, 1.0, (role == AG_ROLE_INTERIOR) | (in.glass_pane == 8u));
+// sf:end
     (*g).s.ao = (*g).s.ao * clamp(occ, 0.0, 1.0);
     if (AG_FAM_LAMP && lamp != 0u) {
         if (base.layer == -3 || base.layer == -4) {
@@ -3671,7 +3708,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         drop = ag_cf_drop(local, nb, d.px, select(AG_CF_BEAD_M, AG_CF_DROP_M, glassy), select(AG_CF_BEAD_COVER, AG_CF_DROP_COVER, glassy) * rain);
         drop = ag_rotate(a.rot, drop);
     }
-// sf:CAR_GLASS+
+// sf:CAR_GLASS&!CAR_DAY_GLASS+
     // (`--car-glass-master`) the inside of the body's shell (its faces turned from the eye, seen
     // only through an opening, the windows; not round the wheel arches) sees the cabin, not the
     // sky: its light is scaled to the cabin's sky share through the cabin's glass (`ag_shade_all`)
@@ -5200,6 +5237,9 @@ fn ag_shade_bore_all(in: AgOut) -> vec4<f32> {
         let m_sig = ag_models[ag_agents[in.agent].model];
         if (m_sig.model_class == AG_VEHICLE) {
             g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_sig_emissive(g.n, in.local, in.agent), 0.0);
+// sf:CAR_SIGNALS&CAR_LAMP_MASTER+
+            g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_lm_warn(in.agent, materials[in.material].flags, in.local, g.v), 0.0);
+// sf:CAR_SIGNALS+
             let inc = ag_sig_incident(g.s.albedo, g.s.rough, g.n, in.local, in.agent, ag_fam_glass(g.m.flags));
             g.s.albedo = inc.rgb;
             g.s.rough = inc.a;

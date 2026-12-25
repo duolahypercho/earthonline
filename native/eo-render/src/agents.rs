@@ -512,7 +512,8 @@ const CAR_RT_SSR_IV_AT: &str = "    if (!lk_satin_wheel && !iv_thin_glass_ssr &&
 /// (`--car-rt`) The cars' colour module `cars` (the agents' module, `AG_PIPE` 1)
 /// with the traced reflections in: the ray-query extension, the three calls
 /// spliced in (`CAR_RT_*_AT`), the traced scene at group 3 (rt_scene.rs
-/// `blend_trace_wgsl`) and agents_rt.wgsl. None when a splice point is not
+/// `blend_trace_wgsl`) with what the cars are compiled without
+/// (`common_left_out`), and agents_rt.wgsl. None when a splice point is not
 /// found (a shader changed under it): the cars then keep their pipelines.
 pub fn car_rt_source(cars: &str) -> Option<String> {
     let ssr_at = if cars.matches(CAR_RT_SSR_AT).count() == 1 {
@@ -535,9 +536,10 @@ pub fn car_rt_source(cars: &str) -> Option<String> {
         .replacen(CAR_RT_BASE_AT, &format!("{CAR_RT_BASE_AT}    indirect_s = ag_rt_base(indirect_s, rad * env_s, rad_e, fss, spec_occ); // (`--car-rt`)\n"), 1)
         .replacen(CAR_RT_COAT_AT, "        rad_c = ag_rt_coat(mix(rad_ce, ssr.rgb, ssr.a), rad_c * env_s); // (`--car-rt`) the street it stands on as the trace finds it\n", 1)
         .replacen(CAR_RT_COAT_OCC_AT, "        let coat_occ = ag_rt_coat_occ(select(ao, mix(mix(0.32, 1.0, spec_occ), 1.0, ssr.a), SF_REF_LOOKDEV), spec_occ);\n        let f0_c = ag_rt_coat_f0();\n        let fcc_rt = f0_c + (1.0 - f0_c) * pow(1.0 - nvc, 5.0);\n        lit = lit * (1.0 - sky_coat * fcc_rt) + sky_coat * (rad_c * (f0_c * dfg_c.x + dfg_c.y) * coat_occ + cc_dir * (f0_c / 0.04) + coat_l);\n", 1);
+    let traced = crate::rt_scene::blend_trace_wgsl(3);
     Some(format!(
-        "enable wgpu_ray_query;\n{s}\nconst RT_PASS_GI: bool = false;\n{}\n{}",
-        crate::rt_scene::blend_trace_wgsl(3),
+        "enable wgpu_ray_query;\n{s}\n{}const RT_PASS_GI: bool = false;\n{traced}\n{}",
+        common_left_out(&traced, &s),
         crate::look::sf_select(crate::wgsl!("agents_rt.wgsl"))
     ))
 }
@@ -575,8 +577,8 @@ fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
 }
 
 /// The functions of look_common.wgsl that the traced scene calls and the cars' module `cars` is
-/// compiled without: a car has no shop's lamps of its own (`agents_city_source_for`), what a
-/// window mirrors has.
+/// compiled without: a car has no shop's lamps of its own (`agents_city_source_for`), what it
+/// mirrors has.
 fn common_left_out(traced: &str, cars: &str) -> String {
     let common = crate::look::sf_select(crate::wgsl!("look_common.wgsl"));
     let mut out = String::new();

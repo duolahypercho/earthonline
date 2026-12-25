@@ -75,7 +75,7 @@ impl Cars {
         match self.mode {
             DamageMode::Record => {}
             DamageMode::Off => bail!("{REPAIR}: this run keeps no crash record (--car-damage), so no car is damaged"),
-            DamageMode::Measure => bail!("{REPAIR}: the server keeps the crash record"),
+            DamageMode::Measure | DamageMode::Fold => bail!("{REPAIR}: the server keeps the crash record"),
         }
         let text = which.as_str().with_context(|| format!("{REPAIR} is \"player\", \"all\" or a car's id from earth_status player.cars"))?;
         let said = if preview { "would_repair" } else { "repaired" };

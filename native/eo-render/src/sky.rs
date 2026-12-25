@@ -2042,7 +2042,7 @@ pub fn cine_lamps_wgsl(on: bool) -> String {
     if streaks_on {
         // (stage L3 / `--streetscape-look`) the streak lights' pick (sky.rs `streaks_pipe`)
         src += &format!("const LT_STREAK_CAP: u32 = {STREAK_CAP}u;\n");
-        src += crate::wgsl!("sky_streaks.wgsl");
+        src += &crate::car_lamp_master::streaks_wgsl(crate::wgsl!("sky_streaks.wgsl"));
         if sf.lamp_streaks {
             src += &crate::sky_reflect::lamp_streaks_gather_wgsl(); // (`--lamp-streaks`, the reflect track)
         }

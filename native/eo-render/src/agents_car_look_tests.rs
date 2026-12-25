@@ -109,9 +109,17 @@ fn every_module(what: &str) {
             let (src, _) = specialise(&module(bits, true, features(true)), kinds).unwrap_or_else(|| panic!("{what} {list}: not specialised"));
             check(&format!("{what} {list}"), &src);
             with(bits, || {
+                // play's city has a market, whose lamps light what a car mirrors
+                let market = ShaderFeatures {
+                    supermarket: true, interior_pbr: true, interior_volumes: true, source_lighting: true, rt_interior_emitters: true, ..features(true)
+                };
+                assert!(market.rt_interior_emitters_active());
                 with_shader_features(features(true), || {
                     let traced = crate::agents::car_rt_source(&src).expect("the --car-rt splice points");
                     check(&format!("{what} traced {list}"), &traced);
+                    let traced = with_shader_features(market, || crate::agents::car_rt_source(&src)).expect("the --car-rt splice points");
+                    assert!(traced.contains("= lk_interior_diffuser_d2("), "{what} traced {list}: the market's lamps");
+                    check(&format!("{what} traced {list} by the market"), &traced);
                     let maps = crate::agents::car_rt_maps_source(&src).expect("the --car-rt-maps splice points");
                     check(&format!("{what} traced maps {list}"), &maps);
                     if part == 1 {
@@ -121,11 +129,6 @@ fn every_module(what: &str) {
                         let rays = crate::agents::car_rt_glass_source(&src).expect("the windows' splice point");
                         assert_eq!(rays.contains("ag_dg_open = select(1.0, ag_dg_saw("), day, "{what}: the windows' rays");
                         check(&format!("{what} window rays"), &rays);
-                        // play's city has a market, whose lamps light what a window mirrors
-                        let market = ShaderFeatures {
-                            supermarket: true, interior_pbr: true, interior_volumes: true, source_lighting: true, rt_interior_emitters: true, ..features(true)
-                        };
-                        assert!(market.rt_interior_emitters_active());
                         let rays = with_shader_features(market, || crate::agents::car_rt_glass_source(&src)).expect("the windows' splice point");
                         assert!(rays.contains("= lk_interior_diffuser_d2("), "{what}: the market's lamps");
                         check(&format!("{what} window rays by the market"), &rays);
@@ -275,6 +278,19 @@ fn a_cabins_light_came_in_through_its_glass() {
         }
     }
     println!("{}", shown.join("\n"));
+}
+
+/// (`--car-day-glass`) A cabin's surfaces are lit by the windows' share alone: the arches' and
+/// the underside's shade, the street side's, left a headliner (it faces down) a tenth of its
+/// light. The estimate the day glass replaces is no longer compiled beside it.
+#[test]
+fn a_cabins_ceiling_is_not_shaded_as_the_underside() {
+    let spared = "occ = select(occ, 1.0, (role == AG_ROLE_INTERIOR) | (in.glass_pane == 8u));";
+    for day in [true, false] {
+        let src = with_car_look(day, false, || module(0, true, features(false)));
+        assert_eq!(src.matches(spared).count(), usize::from(day), "day glass {day}");
+        assert!(!day || !src.contains("AG_CAR_CABIN_AO * ag_cg_cabin("), "the estimate, overwritten");
+    }
 }
 
 /// (`--car-sharp-reflections`) The composite takes `lk_cc_ind` out of the paint and puts a ray's

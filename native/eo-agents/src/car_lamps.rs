@@ -55,10 +55,12 @@ pub enum Kind {
     Drl,
     LowBeam,
     HighBeam,
+    /// An emergency vehicle's roof warning lamp (California's Class C, red).
+    Warning,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 14] = [
         Kind::Tail,
         Kind::Stop,
         Kind::HighMountedStop,
@@ -72,6 +74,7 @@ impl Kind {
         Kind::Drl,
         Kind::LowBeam,
         Kind::HighBeam,
+        Kind::Warning,
     ];
 
     pub fn id(self) -> &'static str {
@@ -89,6 +92,7 @@ impl Kind {
             Kind::Drl => "car/lamp/drl",
             Kind::LowBeam => "car/lamp/low-beam",
             Kind::HighBeam => "car/lamp/high-beam",
+            Kind::Warning => "car/lamp/warning",
         }
     }
 
@@ -595,6 +599,12 @@ mod tests {
         // Table XVIII UB2: H-V 40,000 to 75,000; 4D-V at most 12,000
         assert_eq!((at(Kind::HighBeam, 0.0, 0.0).min_cd, at(Kind::HighBeam, 0.0, 0.0).max_cd), (Some(40000.0), Some(75000.0)));
         assert_eq!(at(Kind::HighBeam, 0.0, -4.0).max_cd, Some(12000.0));
+        // 13 CCR 817(a) Table I, Class C red: H-V 600, 5D-V 450, 30 to the side 30; yellow
+        // 1500 and blue 300 at H-V; 813(a): 60 to 120 flashes a minute, lit 40 to 60 percent
+        assert_eq!(at(Kind::Warning, 0.0, 0.0).min_cd, Some(600.0));
+        assert_eq!((at(Kind::Warning, 0.0, -5.0).min_cd, at(Kind::Warning, -30.0, 0.0).min_cd), (Some(450.0), Some(30.0)));
+        assert_eq!((600.0 * l.number(Kind::Warning, "yellow_share"), 600.0 * l.number(Kind::Warning, "blue_share")), (1500.0, 300.0));
+        assert!((60.0..=120.0).contains(&l.number(Kind::Warning, "flashes_per_min")) && (0.4..=0.6).contains(&l.number(Kind::Warning, "lit_share")));
         // S7.7.13 plate: 8 lx at each station, 20:1
         let plate = l.set.get(Kind::Plate.id()).unwrap();
         assert_eq!(plate.param("illuminance_min_lx").unwrap().number().unwrap(), 8.0);

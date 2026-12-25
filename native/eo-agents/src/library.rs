@@ -368,6 +368,9 @@ pub struct CookOptions {
     /// `--car-damage` (CM11's drawing): each caged body's dent weights and cage
     /// (`Library::dents`, `automotive::dent_stream`). Off: the library and its cache key are as before.
     pub car_damage: bool,
+    /// (`--car-lamp-master`) a high-mounted stop lamp on each road car whose mesh has none
+    /// (`automotive::high_stop`). Off: the library and its cache key are as before.
+    pub high_stop: bool,
 }
 
 impl CookOptions {
@@ -482,8 +485,41 @@ impl Builder {
             c => c,
         };
         let mut caged = cages.is_some();
+        // (`--car-damage`) the levels a dent bends, their long triangles cut (`dent_stream::split_long`),
+        // each with its weights, and the finest one's cuts
+        let mut cuts = vec![];
+        let mut bent: [Option<(CookedBody, Vec<[u32; 4]>)>; 3] = Default::default();
         for k in 0..3 {
-            let (mesh, remap) = match &lods[k] {
+            use crate::automotive::dent_stream::{SPLIT_M, body_words, point_words, split_long};
+            let (Some(cages), Some(c)) = (cages, &lods[k]) else { continue };
+            let made = match words {
+                Some(w) => Ok(w[k].clone()),
+                None => cages.get(k).context("no cage for this level").and_then(|cage| body_words(cage, &c.prims)),
+            };
+            match made {
+                Ok(mut w) => {
+                    // (a part the cook added is in no cage file)
+                    let mut c = c.clone();
+                    w.extend(c.vertices[w.len().min(c.vertices.len())..].iter().map(|v| point_words(&cages[0].points, v.pos.into())));
+                    // (not the far level: at its distance no part shows through)
+                    let rows = if k < 2 { split_long(&mut c, &mut w, &cages[0].points, SPLIT_M) } else { vec![] };
+                    if k == 0 {
+                        cuts = rows;
+                    }
+                    bent[k] = Some((c, w));
+                }
+                Err(e) => {
+                    self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (level {k}: {e:#})"));
+                    caged = false;
+                }
+            }
+        }
+        for k in 0..3 {
+            let (level, words) = match &mut bent[k] {
+                Some((c, w)) => (Some(&*c), Some(std::mem::take(w))),
+                None => (lods[k].as_ref(), None),
+            };
+            let (mesh, remap) = match level {
                 Some(c) if compact => {
                     let (mesh, remap) = self.compact_body_remap(c, opts.vehicle_materials);
                     (mesh, Some(remap))
@@ -492,15 +528,11 @@ impl Builder {
                 None => (self.body_with_presets(&boxed, opts.vehicle_materials), None),
             };
             meshes[k] = mesh;
-            if let (Some(cages), Some(c)) = (cages, &lods[k]) {
-                let words = match words {
-                    Some(w) => Ok(w[k].clone()),
-                    None => cages.get(k).context("no cage for this level").and_then(|cage| crate::automotive::dent_stream::body_words(cage, &c.prims, c.vertices.len())),
-                };
-                if let Err(e) = words.and_then(|w| self.dent_weights(mesh, w, remap.as_deref())) {
-                    self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (level {k}: {e:#})"));
-                    caged = false;
-                }
+            if let Some(words) = words
+                && let Err(e) = self.dent_weights(mesh, words, remap.as_deref())
+            {
+                self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (level {k}: {e:#})"));
+                caged = false;
             }
         }
         // The far slot: the three boxes, or (`--car-detail`) the coarsest cooked
@@ -542,11 +574,17 @@ impl Builder {
         self.lib.models.push(GpuModel { meshes, wheel, center: c, radius: r, class: CLASS_VEHICLE, skeleton: 0, joints: 0, wheel_radius: wheel_radius, driver_door, pad });
         self.lib.meta.model_names.push(id.to_owned());
         self.lib.meta.vehicle_models.insert(id.to_owned(), m);
-        // (`--car-damage`) the model's cage: its rest points and its tyres (the finest level's).
-        if let (true, Some(cage), Some(finest)) = (caged, cages.and_then(|c| c.first()), lods.iter().flatten().next()) {
+        // (`--car-damage`) the model's cage: its rest points and its tyres (the finest level's), and
+        // where its cut triangles lie for the masks (kept with a level refused above: they are drawn).
+        if let (Some(cage), Some(finest)) = (cages.and_then(|c| c.first()), lods.iter().flatten().next())
+            && (caged || !cuts.is_empty())
+        {
             use crate::automotive::dent_stream::{DentModel, wheel_solids};
             let dents = self.lib.dents.get_or_insert_with(Default::default);
-            dents.models.push(DentModel { model: m, points: cage.points.clone(), wheels: wheel_solids(&finest.vertices) });
+            let run = [dents.cuts.len() as u32, cuts.len() as u32];
+            dents.cuts.extend(cuts);
+            let points = if caged { cage.points.clone() } else { vec![] };
+            dents.models.push(DentModel { model: m, points, wheels: wheel_solids(&finest.vertices), cuts: run });
         }
     }
 
@@ -846,6 +884,11 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     if opts.car_damage {
         h.update(b"car-damage-dents-v1");
         h.update(include_bytes!("automotive/dent_stream.rs"));
+    }
+    // (`--car-lamp-master`) the high-mounted stop lamps the cook adds; nothing added without it.
+    if opts.high_stop {
+        h.update(b"high-stop");
+        h.update(include_bytes!("automotive/high_stop.rs"));
     }
     // (CM7) the tyres' measurements and tread maps: the check, the list, the records, the maps'
     // folder, and each listed map's presence, size and modification time there.
@@ -3378,7 +3421,7 @@ pub(crate) mod tests_support {
 }
 
 /// (`--car-damage`) The dents' section of a cache (`Library::dents`), after the others.
-const DENTS_TAG: &[u8] = b"DNT1";
+const DENTS_TAG: &[u8] = b"DNT2";
 /// The cars' bound rows (`Library::bound`).
 const BOUND_TAG: &[u8] = b"BND1";
 
@@ -3400,7 +3443,9 @@ fn put_dents(payload: &mut Vec<u8>, dents: Option<&crate::automotive::dent_strea
         put(payload, &m.model.to_le_bytes());
         put(payload, bytemuck::cast_slice(&wheels));
         put(payload, bytemuck::cast_slice(&m.points));
+        put(payload, bytemuck::cast_slice(&m.cuts));
     }
+    put(payload, bytemuck::cast_slice(&d.cuts));
 }
 
 fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_stream::DentStream> {
@@ -3414,9 +3459,13 @@ fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_
         let w: Vec<f32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
         ensure!(w.len() == 20, "dent wheels: {} numbers", w.len());
         let wheels = std::array::from_fn(|i| WheelSolid { centre: [w[5 * i], w[5 * i + 1], w[5 * i + 2]], radius: w[5 * i + 3], half_width: w[5 * i + 4] });
-        models.push(DentModel { model, points: bytemuck::pod_collect_to_vec(take(payload, at)?), wheels });
+        let points = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        let cuts: Vec<u32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        let cuts = cuts.try_into().map_err(|_| anyhow!("dent model cuts"))?;
+        models.push(DentModel { model, points, wheels, cuts });
     }
-    Ok(DentStream { meshes, weights, models })
+    let cuts = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    Ok(DentStream { meshes, weights, models, cuts })
 }
 
 pub fn read_cache(path: &Path) -> Result<Library> {

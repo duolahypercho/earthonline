@@ -75,6 +75,9 @@ pub(super) struct Object {
     /// A vehicle's: metallic, gloss, pearl or satin; none, as the body is made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<String>,
+    /// A vehicle's lit lamps (`LAMPS`); none, as it is placed: all off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lamps: Vec<String>,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
@@ -97,6 +100,11 @@ pub(super) fn is_prop(asset: &str) -> bool {
 }
 const SCALE: std::ops::RangeInclusive<f32> = 0.1..=10.;
 pub const CLIPS: &[&str] = &["walk", "idle", "talk", "phone"];
+/// The lamps a placed vehicle may have lit: the flags that light the traffic's (eo-sim `output`).
+pub const LAMPS: &[(&str, u16)] = {
+    use eo_sim::output::*;
+    &[("brake", FLAG_BRAKING), ("headlamps", FLAG_HEADLAMPS), ("left", FLAG_TURN_LEFT), ("right", FLAG_TURN_RIGHT), ("reverse", FLAG_REVERSE), ("warning", FLAG_EMERGENCY_STROBE)]
+};
 fn unit() -> f32 {
     1.0
 }
@@ -306,6 +314,10 @@ impl Object {
             ensure!(self.asset.starts_with("vehicle/"), "finish is a vehicle's");
             paint::finish(name)?;
         }
+        for name in &self.lamps {
+            ensure!(self.asset.starts_with("vehicle/"), "lamps are a vehicle's");
+            ensure!(LAMPS.iter().any(|(n, _)| n == name), "lamps are of {}", LAMPS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "));
+        }
         ensure!(
             (self.asset.starts_with("person/") || (self.clip.is_none() && self.phase.is_none()))
                 && self
@@ -337,8 +349,8 @@ impl Object {
             "invalid position or yaw"
         );
         ensure!(
-            self.color.eq_ignore_ascii_case("ffffff") && self.finish.is_none() && self.clip.is_none() && self.phase.is_none(),
-            "a plant or planter has no color, finish, clip or phase"
+            self.color.eq_ignore_ascii_case("ffffff") && self.finish.is_none() && self.lamps.is_empty() && self.clip.is_none() && self.phase.is_none(),
+            "a plant or planter has no color, finish, lamps, clip or phase"
         );
         match self.height_m {
             Some(h) => {
@@ -363,6 +375,17 @@ impl Object {
     /// The model's scale: from `height_m` when it is given.
     fn size(&self, plant: &PlantModel) -> f32 {
         self.height_m.map_or(self.scale, |h| h / plant.height_m)
+    }
+
+    /// The agent's flags of a placed vehicle: it stands, its `lamps` lit. The turn signals blink
+    /// and the warning lamps flash as the traffic's; a patrol car's are a police car's, any
+    /// other body's a tow truck's.
+    fn vehicle_flags(&self, time: f64) -> u32 {
+        use eo_sim::output::{FLAG_STOPPED, KIND_POLICE, KIND_TOW_TRUCK};
+        let lit = LAMPS.iter().filter(|(n, _)| self.lamps.iter().any(|l| l == n)).fold(FLAG_STOPPED, |f, (_, b)| f | b);
+        let kind = if self.asset.starts_with("vehicle/patrol") { KIND_POLICE } else { KIND_TOW_TRUCK };
+        let on = |hz: f64| (time * hz).rem_euclid(1.) < 0.5;
+        eo_agents::feed::pack_vehicle_gpu_flags(lit, kind, on(eo_agents::feed::BLINK_HZ), on(eo_agents::feed::STROBE_HZ), None, false, 0)
     }
 
     pub fn instance(&self, catalog: &Catalog, time: f64) -> GpuAgent {
@@ -392,11 +415,7 @@ impl Object {
             rot: glam::Quat::from_rotation_y(self.yaw.to_radians()).to_array(),
             scale: scale * self.scale,
             color: (rgb.swap_bytes() >> 8) | 0xff000000,
-            flags: if vehicle {
-                eo_sim::output::FLAG_STOPPED as u32
-            } else {
-                0
-            },
+            flags: if vehicle { self.vehicle_flags(time) } else { 0 },
             clip,
             clip_phase: phase,
             anim: phase,
