@@ -25,9 +25,12 @@ fn class_turns_probe_shaders_validate_and_write_metal_in_every_form() {
         assert_eq!(now.contains("fn lp_turn()"), jitter, "jitter {jitter} even {even} trace {trace}");
         assert!(!now.contains(PARITY), "a class that does not turn: jitter {jitter}");
         let module = naga::front::wgsl::parse_str(&now).unwrap_or_else(|e| panic!("{jitter} {even} {trace}: {}", e.emit_to_string(&now)));
-        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("sound");
-        let options = naga::back::msl::Options { lang_version: (3, 1), ..Default::default() };
-        naga::back::msl::write_string(&module, &info, &options, &Default::default()).expect("Metal text");
+        let _info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("sound");
+        #[cfg(target_os = "macos")]
+        {
+            let options = naga::back::msl::Options { lang_version: (3, 1), ..Default::default() };
+            naga::back::msl::write_string(&module, &_info, &options, &Default::default()).expect("Metal text");
+        }
     }
 }
 

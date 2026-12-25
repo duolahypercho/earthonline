@@ -4692,6 +4692,7 @@ mod window {
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
         let args = &resolved;
         let mut world = load_world(args)?;
+        #[cfg(unix)]
         if live.is_some() {
             crate::scoped_settings::set_city(&world.city);
         }
