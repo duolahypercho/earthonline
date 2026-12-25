@@ -298,6 +298,11 @@ impl LightField {
         }
     }
 
+    /// (`--one-light-cache`) the grids of light round the eye.
+    pub(crate) fn grids(&self) -> Option<&crate::sky_visibility::SkyVisibility> {
+        self.sky.as_ref().map(|(volume, _)| volume)
+    }
+
     pub(crate) fn skip_evidence(&self) {
         if self.history.is_some() {
             self.state.lock().unwrap().links.forget(); // a frame without the feed
@@ -437,12 +442,14 @@ impl LightField {
         }
         // (`--one-light-cache` bit 128) the grids in place of the probes, filled first
         // (without the hit cache's cells the probes' feed runs)
-        let sky = self.sky.as_ref().filter(|_| crate::sky_visibility::active()).zip(cells);
-        if let Some(((volume, _), cells)) = sky {
+        // (`--lumen-haze`) and for the haze that takes its light from them
+        let filled = self.sky.as_ref().filter(|_| crate::sky_visibility::active() || crate::lumen_haze::wanted()).zip(cells);
+        if let Some(((volume, _), cells)) = filled {
             let forward = vp.row(3).truncate().normalize_or_zero();
             volume.encode(&self.device, &self.queue, enc, scene.bind_group(), cells, eye, forward);
+            crate::lumen_haze::grids_filled();
         }
-        let sky = sky.map(|(s, _)| s);
+        let sky = filled.map(|(s, _)| s).filter(|_| crate::sky_visibility::active());
         // The lab can time the two feeds in one process; neither appears without the switch.
         let history = self.history.as_ref().filter(|_| sky.is_none() && crate::lab::toggle_bool("lf_link_history", true));
         let kept = match history {

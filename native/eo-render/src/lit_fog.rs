@@ -145,7 +145,7 @@ pub fn shader_source() -> String {
         "{}\n{}\n{}\n// (lighting) the light shadow atlas, its table and the comparison sampler (light_shadow_use.wgsl)\n@group(0) @binding(14) var lx_light_shadow_atlas: texture_depth_2d_array;\n@group(0) @binding(15) var<storage, read> lx_light_shadow_table: array<vec4<f32>>;\n@group(0) @binding(16) var lk_shadow_cmp: sampler_comparison;\n{}",
         crate::look::look_common_source(),
         wgsl(),
-        crate::wgsl!("lit_fog.wgsl"),
+        crate::lumen_haze::fog(crate::wgsl!("lit_fog.wgsl").to_string()),
         crate::light_shadow::use_wgsl(true)
     )
 }
@@ -181,6 +181,8 @@ struct Fog {
     froxel_views: [wgpu::TextureView; 2],
     inject_bgl: wgpu::BindGroupLayout,
     shadows: (wgpu::TextureView, wgpu::Buffer, wgpu::TextureView, wgpu::TextureView),
+    /// (`--lumen-haze`) the traced light the haze takes, None without the switch.
+    haze: Option<crate::lumen_haze::Haze>,
 }
 
 impl Fog {
@@ -218,35 +220,36 @@ impl Fog {
         let samp = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let store = wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: FORMAT, view_dimension: wgpu::TextureViewDimension::D3 };
         let (d2, d3) = (wgpu::TextureViewDimension::D2, wgpu::TextureViewDimension::D3);
-        let inject_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("lit-fog-inject-bgl"),
-            entries: &[
-                entry(0, ubuf),
-                entry(1, ubuf),
-                entry(2, sbuf(true)),
-                entry(3, sbuf(true)),
-                entry(4, tex(d2, true)),
-                entry(5, tex(d3, true)),
-                entry(6, tex(d3, true)),
-                entry(7, samp),
-                entry(8, tex(d3, true)),
-                entry(9, samp),
-                entry(10, store),
-                entry(11, sbuf(false)),
-                // (lighting) the light shadow atlas, its table, the comparison sampler
-                entry(14, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
-                entry(15, sbuf(true)),
-                entry(16, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
-                // (`--god-rays`) cascaded sun shadows, far sun shadow rings, and cloud shadow map
-                entry(17, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
-                entry(18, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
-                entry(19, tex(d2, true)),
-            ],
-        });
-        let integrate_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("lit-fog-integrate-bgl"),
-            entries: &[entry(1, ubuf), entry(11, sbuf(false)), entry(12, tex(d3, false)), entry(13, store)],
-        });
+        let haze = crate::lumen_haze::launched().then(|| crate::lumen_haze::Haze::new(d, &sky.uniform, dims));
+        let mut inject_entries = vec![
+            entry(0, ubuf),
+            entry(1, ubuf),
+            entry(2, sbuf(true)),
+            entry(3, sbuf(true)),
+            entry(4, tex(d2, true)),
+            entry(5, tex(d3, true)),
+            entry(6, tex(d3, true)),
+            entry(7, samp),
+            entry(8, tex(d3, true)),
+            entry(9, samp),
+            entry(10, store),
+            entry(11, sbuf(false)),
+            // (lighting) the light shadow atlas, its table, the comparison sampler
+            entry(14, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
+            entry(15, sbuf(true)),
+            entry(16, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
+            // (`--god-rays`) cascaded sun shadows, far sun shadow rings, and cloud shadow map
+            entry(17, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
+            entry(18, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
+            entry(19, tex(d2, true)),
+        ];
+        let mut integrate_entries = vec![entry(1, ubuf), entry(11, sbuf(false)), entry(12, tex(d3, false)), entry(13, store)];
+        if haze.is_some() {
+            inject_entries.extend([entry(20, ubuf), entry(21, tex(d3, true))]);
+            integrate_entries.push(entry(20, ubuf));
+        }
+        let inject_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lit-fog-inject-bgl"), entries: &inject_entries });
+        let integrate_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lit-fog-integrate-bgl"), entries: &integrate_entries });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lit_fog.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
         let pipe = |label: &str, bgl: &wgpu::BindGroupLayout, entry_point: &str| {
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(bgl)], immediate_size: 0 });
@@ -257,22 +260,20 @@ impl Fog {
         let res = |binding, r| wgpu::BindGroupEntry { binding, resource: r };
         let lb = look.lighting_bindings();
         let shadows = (lb.light_shadow_atlas.clone(), lb.light_shadow_table.clone(), lb.far_shadow_map.clone(), look.shadow_array.clone());
-        let inject_bg = inject_groups(d, look, &inject_bgl, &fv, &state, &shadows);
+        let inject_bg = inject_groups(d, look, &inject_bgl, &fv, &state, &shadows, haze.as_ref());
         let integrate_bg = std::array::from_fn(|p: usize| {
-            d.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("lit-fog-integrate-bg"),
-                layout: &integrate_bgl,
-                entries: &[
-                    res(1, sky.uniform.as_entire_binding()),
-                    res(11, state.as_entire_binding()),
-                    res(12, wgpu::BindingResource::TextureView(&fv[p])),
-                    res(13, wgpu::BindingResource::TextureView(&integ_view)),
-                ],
-            })
+            let mut entries = vec![
+            res(1, sky.uniform.as_entire_binding()),
+            res(11, state.as_entire_binding()),
+            res(12, wgpu::BindingResource::TextureView(&fv[p])),
+            res(13, wgpu::BindingResource::TextureView(&integ_view)),
+            ];
+            entries.extend(haze.as_ref().map(|h| res(20, h.params.as_entire_binding())));
+            d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lit-fog-integrate-bg"), layout: &integrate_bgl, entries: &entries })
         });
         crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 4);
         let [a, b] = froxels;
-        Self { level, dims, inject_pipe, integrate_pipe, inject_bg, integrate_bg, integ_view, state, parity: 0, integ, _textures: vec![a, b], froxel_views: fv, inject_bgl, shadows }
+        Self { level, dims, inject_pipe, integrate_pipe, inject_bg, integrate_bg, integ_view, state, parity: 0, integ, _textures: vec![a, b], froxel_views: fv, inject_bgl, shadows, haze }
     }
 }
 
@@ -286,34 +287,35 @@ fn inject_groups(
     fv: &[wgpu::TextureView; 2],
     state: &wgpu::Buffer,
     shadows: &(wgpu::TextureView, wgpu::Buffer, wgpu::TextureView, wgpu::TextureView),
+    haze: Option<&crate::lumen_haze::Haze>,
 ) -> [wgpu::BindGroup; 2] {
     let sky = &look.sky;
     let res = |binding, r| wgpu::BindGroupEntry { binding, resource: r };
     std::array::from_fn(|p: usize| {
-        d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lit-fog-inject-bg"),
-            layout,
-            entries: &[
-                res(0, look.look_buffer().as_entire_binding()),
-                res(1, sky.uniform.as_entire_binding()),
-                res(2, sky.frame_lights.as_entire_binding()),
-                res(3, sky.clusters.as_entire_binding()),
-                res(4, wgpu::BindingResource::TextureView(&sky.sheet_view)),
-                res(5, wgpu::BindingResource::TextureView(&sky.noise_view)),
-                res(6, wgpu::BindingResource::TextureView(&sky.clouds.base_view)),
-                res(7, wgpu::BindingResource::Sampler(&sky.rep)),
-                res(8, wgpu::BindingResource::TextureView(&fv[p ^ 1])),
-                res(9, wgpu::BindingResource::Sampler(sky.linear_sampler())),
-                res(10, wgpu::BindingResource::TextureView(&fv[p])),
-                res(11, state.as_entire_binding()),
-                res(14, wgpu::BindingResource::TextureView(&shadows.0)),
-                res(15, shadows.1.as_entire_binding()),
-                res(16, wgpu::BindingResource::Sampler(&look.cmp_sampler)),
-                res(17, wgpu::BindingResource::TextureView(&shadows.3)),
-                res(18, wgpu::BindingResource::TextureView(&shadows.2)),
-                res(19, wgpu::BindingResource::TextureView(&sky.clouds.shadow_view)),
-            ],
-        })
+        let mut entries = vec![
+            res(0, look.look_buffer().as_entire_binding()),
+            res(1, sky.uniform.as_entire_binding()),
+            res(2, sky.frame_lights.as_entire_binding()),
+            res(3, sky.clusters.as_entire_binding()),
+            res(4, wgpu::BindingResource::TextureView(&sky.sheet_view)),
+            res(5, wgpu::BindingResource::TextureView(&sky.noise_view)),
+            res(6, wgpu::BindingResource::TextureView(&sky.clouds.base_view)),
+            res(7, wgpu::BindingResource::Sampler(&sky.rep)),
+            res(8, wgpu::BindingResource::TextureView(&fv[p ^ 1])),
+            res(9, wgpu::BindingResource::Sampler(sky.linear_sampler())),
+            res(10, wgpu::BindingResource::TextureView(&fv[p])),
+            res(11, state.as_entire_binding()),
+            res(14, wgpu::BindingResource::TextureView(&shadows.0)),
+            res(15, shadows.1.as_entire_binding()),
+            res(16, wgpu::BindingResource::Sampler(&look.cmp_sampler)),
+            res(17, wgpu::BindingResource::TextureView(&shadows.3)),
+            res(18, wgpu::BindingResource::TextureView(&shadows.2)),
+            res(19, wgpu::BindingResource::TextureView(&sky.clouds.shadow_view)),
+        ];
+        if let Some(h) = haze {
+            entries.extend([res(20, h.params.as_entire_binding()), res(21, wgpu::BindingResource::TextureView(&h.view))]);
+        }
+        d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lit-fog-inject-bg"), layout, entries: &entries })
     })
 }
 
@@ -362,7 +364,12 @@ impl LitFogGpu {
     /// it must not call). `chain`: whether the volume and the resolve run
     /// this frame (false: the sky chain is off or the depth is not usable,
     /// nothing would composite it). Timed in `lighting::Q_LIT_FOG`.
-    pub fn encode(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, _depth: &wgpu::TextureView, chain: bool, ts: Ts<'_>) {
+    pub fn encode(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, depth: &wgpu::TextureView, chain: bool, ts: Ts<'_>) {
+        self.encode_with(enc, look, depth, chain, ts, None);
+    }
+
+    /// `encode` with (`--lumen-haze`) the traced light the haze takes this frame.
+    pub(crate) fn encode_with(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, _depth: &wgpu::TextureView, chain: bool, ts: Ts<'_>, haze: Option<(&wgpu::Queue, Option<crate::lumen_haze::Source<'_>>)>) {
         let level = look.options.lighting.lit_fog;
         let sky = &look.sky;
         if level == 0 {
@@ -375,7 +382,8 @@ impl LitFogGpu {
             return;
         }
         let god_rays = sky.god_rays_on();
-        if !chain || (!sky.local_lights_on() && !god_rays) {
+        let traced = haze.and_then(|(_, source)| source);
+        if !chain || (!sky.local_lights_on() && !god_rays && traced.is_none()) {
             // nothing to scatter (day with no local lights and `--god-rays` off) or nothing to
             // composite it into: the resolve's state check fails this frame, and the next frame
             // that runs starts without history.
@@ -387,7 +395,7 @@ impl LitFogGpu {
         if g.as_ref().is_none_or(|f| f.level != level.min(2)) {
             let f = Fog::new(&self.device, look, level.min(2));
             sky.set_lit_fog_volume(Some((&f.integ_view, &f.state)));
-            let bytes = bytes_for(f.level);
+            let bytes = bytes_for(f.level) + f.haze.as_ref().map_or(0, |_| crate::lumen_haze::bytes(f.dims));
             eprintln!("lit fog: level {}, {} x {} x {} froxels over {:.1}-{:.0} m, {:.1} MB", f.level, f.dims[0], f.dims[1], f.dims[2], crate::sky::CLUSTER_NEAR_M, crate::sky::CLUSTER_FAR_M, bytes as f64 / 1e6);
             let mut s = self.stats.lock().unwrap();
             (s.level, s.dims, s.bytes) = (f.level, f.dims, bytes);
@@ -398,12 +406,21 @@ impl LitFogGpu {
         let lb = look.lighting_bindings();
         if f.shadows.0 != lb.light_shadow_atlas || f.shadows.1 != lb.light_shadow_table || f.shadows.2 != lb.far_shadow_map || f.shadows.3 != look.shadow_array {
             f.shadows = (lb.light_shadow_atlas.clone(), lb.light_shadow_table.clone(), lb.far_shadow_map.clone(), look.shadow_array.clone());
-            f.inject_bg = inject_groups(&self.device, look, &f.inject_bgl, &f.froxel_views, &f.state, &f.shadows);
+            f.inject_bg = inject_groups(&self.device, look, &f.inject_bgl, &f.froxel_views, &f.state, &f.shadows, f.haze.as_ref());
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 2);
         }
-        crate::frame_order::before(enc, crate::frame_order::LIT_FOG);
+        if let (Some(h), Some((queue, source))) = (&mut f.haze, haze) {
+            h.prepare(&self.device, queue, source);
+        }
+        // (`--frame-order`) with the traced light the pass reads grids filled late in the frame: it stays here
+        if traced.is_none() {
+            crate::frame_order::before(enc, crate::frame_order::LIT_FOG);
+        }
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("lit fog"), timestamp_writes: lighting::compute_writes(ts, lighting::Q_LIT_FOG) });
+            if let (Some(h), Some(source)) = (&f.haze, traced) {
+                h.draw(&mut pass, source);
+            }
             pass.set_pipeline(&f.inject_pipe);
             pass.set_bind_group(0, &f.inject_bg[f.parity], &[]);
             pass.dispatch_workgroups(f.dims[0].div_ceil(8), f.dims[1].div_ceil(8), f.dims[2]);
@@ -411,7 +428,9 @@ impl LitFogGpu {
             pass.set_bind_group(0, &f.integrate_bg[f.parity], &[]);
             pass.dispatch_workgroups(f.dims[0].div_ceil(8), f.dims[1].div_ceil(8), 1);
         }
-        crate::frame_order::after(enc, crate::frame_order::LIT_FOG);
+        if traced.is_none() {
+            crate::frame_order::after(enc, crate::frame_order::LIT_FOG);
+        }
         f.parity ^= 1;
         self.stats.lock().unwrap().frames += 1;
     }
