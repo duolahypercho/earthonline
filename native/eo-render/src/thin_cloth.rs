@@ -112,7 +112,7 @@ const HELPERS: &str = "
 // back; 0: no thin cloth there, or none of it asked for.
 fn tl_ratio(px: vec2i) -> f32 {
     let a = textureLoad(rt_gb_finish, px, 0).a;
-    return select(0., (a - 1.) * 4. * f32(u32(rt_water.lamps.z + .5) >> 4u) * .01, a > 1.002);
+    return select(0., (a - 1.) * 4. * f32((u32(rt_water.lamps.z + .5) >> 4u) & 4095u) * .01, a > 1.002);
 }
 // The ray at hand starts behind the sheet that is drawn: the screen shows nothing of its way.
 var<private> tl_behind: bool;

@@ -1175,6 +1175,7 @@ impl Flags {
                 s if eo_render::room_shared_weights::accepts(s) => {} // read by eo-render (room_shared_weights.rs)
                 s if eo_render::room_window_rays::accepts(s) => {} // read by eo-render (room_window_rays.rs)
                 s if eo_render::indoor_meter::REACH_SWITCHES.contains(&s) => {} // read by eo-render (indoor_meter.rs)
+                s if eo_render::ray_turf::accepts(s) => {} // read by eo-render (ray_turf.rs)
                 s if eo_render::room_air::accepts(s) => {} // read by eo-render (room_air.rs)
                 s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
                 s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)

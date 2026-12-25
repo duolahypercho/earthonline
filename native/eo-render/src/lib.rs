@@ -212,6 +212,7 @@ pub mod drawn_ground; // (`--drawn-ground-plane`) the ground here from the drawn
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod room_bounce_mean; // (`--room-bounce-mean`) a room's hit cells average more bounce rays
 pub mod room_contact_shade; // (`--room-contact-shade`) small things in rooms shade the floor they stand on
+pub mod ray_turf; // (`--ray-turf-tone`) the rays see a lawn in the colour it is drawn
 pub mod room_air; // (`--room-air`) no outdoor air between the eye and its room's walls
 pub mod room_shared_weights; // (`--room-shared-weights`) the gather weighs a shared probe cell as it was shared
 pub mod room_window_rays; // (`--room-window-rays`) a room's probes send a ray at its windows
