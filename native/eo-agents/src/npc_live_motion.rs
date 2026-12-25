@@ -56,7 +56,7 @@ const TAU_SHOULDER_S: f32 = 0.36;
 const MAX_EYE_RATE_RAD_S: f32 = 10.8;
 
 // Strict parent-relative anatomical gaze bounds (radians).
-const MAX_SHOULDER_YAW_RAD: f32 = 28.0_f32.to_radians();
+const MAX_SHOULDER_YAW_RAD: f32 = 20.0_f32.to_radians();
 const MAX_HEAD_REL_YAW_RAD: f32 = 68.0_f32.to_radians();
 const MAX_EYE_REL_YAW_RAD: f32 = 34.0_f32.to_radians();
 const MAX_EYE_REL_PITCH_RAD: f32 = 24.0_f32.to_radians();
@@ -1615,13 +1615,15 @@ where
         {
             let mut guarded = pose.clone();
             let pel = guarded.pos[J_PELVIS];
-            let tight_l = Vec3::new(0.20, pel.y + 0.04, 0.13);
-            let tight_r = Vec3::new(-0.20, pel.y + 0.04, 0.13);
-            // Inward-downward elbow poles prevent outward shoulder/elbow flare during turns!
-            solve_two_bone_ik(&mut guarded, J_L_UARM, J_L_FARM, J_L_HAND, tight_l, Vec3::new(0.14, -0.82, -0.55));
-            solve_two_bone_ik(&mut guarded, J_R_UARM, J_R_FARM, J_R_HAND, tight_r, Vec3::new(-0.14, -0.82, -0.55));
+            // Natural lowered tension carriage (slight asymmetric hand readiness near hip/rib height,
+            // never stiff symmetric 90-deg "tray-holding" elbows).
+            let tight_l = Vec3::new(0.21, pel.y - 0.11, 0.08);
+            let tight_r = Vec3::new(-0.20, pel.y - 0.15, 0.06);
+            // Strictly downward-inward elbow poles prevent any outward shoulder flare!
+            solve_two_bone_ik(&mut guarded, J_L_UARM, J_L_FARM, J_L_HAND, tight_l, Vec3::new(0.08, -0.92, -0.38));
+            solve_two_bone_ik(&mut guarded, J_R_UARM, J_R_FARM, J_R_HAND, tight_r, Vec3::new(-0.08, -0.92, -0.38));
             let mut mask = [0.0f32; LIVE_POSE_JOINTS];
-            let tw = (state.tension * 0.38).clamp(0.0, 0.40);
+            let tw = (state.tension * 0.28).clamp(0.0, 0.30);
             for k in J_L_UARM..=J_L_HAND {
                 mask[k] = tw;
             }
@@ -1631,17 +1633,17 @@ where
             pose.blend_masked(&guarded, bind, &mask, 0.0);
         }
 
-        // 4c. Startle defensive forearm flinch raise (elbows tucked naturally, never flared outward).
+        // 4c. Startle defensive forearm guard (elbows tucked tightly to ribs — zero chicken-wing flare).
         if state.recoil > 0.08 && held_prop == HeldPropKind::None {
             let mut flinch = pose.clone();
             let chest = flinch.pos[J_SPINE2];
-            let fl = Vec3::new(0.20, chest.y - 0.05, 0.27);
-            let fr = Vec3::new(-0.20, chest.y - 0.05, 0.27);
-            solve_two_bone_ik(&mut flinch, J_L_UARM, J_L_FARM, J_L_HAND, fl, Vec3::new(0.16, -0.84, -0.52));
-            solve_two_bone_ik(&mut flinch, J_R_UARM, J_R_FARM, J_R_HAND, fr, Vec3::new(-0.16, -0.84, -0.52));
+            let fl = Vec3::new(0.17, chest.y - 0.13, 0.22);
+            let fr = Vec3::new(-0.17, chest.y - 0.15, 0.20);
+            solve_two_bone_ik(&mut flinch, J_L_UARM, J_L_FARM, J_L_HAND, fl, Vec3::new(0.08, -0.93, -0.35));
+            solve_two_bone_ik(&mut flinch, J_R_UARM, J_R_FARM, J_R_HAND, fr, Vec3::new(-0.08, -0.93, -0.35));
             orient_hand_frame(&mut flinch, false, Vec3::new(-0.15, 0.85, 0.50), Vec3::new(0.0, -0.35, 0.94));
             orient_hand_frame(&mut flinch, true, Vec3::new(0.15, 0.85, 0.50), Vec3::new(0.0, -0.35, 0.94));
-            let rw = (state.recoil * 0.72).clamp(0.0, 0.75);
+            let rw = (state.recoil * 0.55).clamp(0.0, 0.58);
             let mut mask = [0.0f32; LIVE_POSE_JOINTS];
             for k in J_L_UARM..=J_L_HAND {
                 mask[k] = rw;
@@ -2170,7 +2172,14 @@ where
                 let l1 = (pose.pos[calf] - pose.pos[thigh]).length() * scale;
                 let l2 = (pose.pos[foot] - pose.pos[calf]).length() * scale;
                 let hip_horiz = (st.anchor_xz[0] - hip_w.x).hypot(st.anchor_xz[1] - hip_w.z);
-                if drift > max_drift || hip_horiz > (l1 + l2) * 0.50 {
+                let root_pos_snap = (world_pos - state.last_world_pos).length() > 0.30 * scale;
+                if root_pos_snap || dyaw.abs() > 0.35 || root_yaw_snap {
+                    // Abrupt root position or heading snap in the sim: lift out of stance for this frame
+                    // so the pre-snap world anchor is never dragged across the body while planted.
+                    st.phase = NpcFootPhase::Swing;
+                    st.lock_weight = 0.0;
+                    st.released_until_swing = false;
+                } else if drift > max_drift || hip_horiz > (l1 + l2) * 0.50 {
                     st.phase = NpcFootPhase::Swing;
                     st.released_until_swing = true;
                 }
@@ -2180,7 +2189,11 @@ where
         // Continuous grounded ball-of-foot pivot guarantee: when grounded and not sprinting
         // (`speed < 2.6 m/s`), never allow a double-unplanted mid-turn gap (`l_contact || r_contact`!)
         // while keeping both feet strictly inside physical leg reach and near ground height.
+        let root_snap = (world_pos - state.last_world_pos).length() > 0.30 * scale
+            || dyaw.abs() > 0.35
+            || root_yaw_snap;
         if speed < 2.6
+            && !root_snap
             && state.feet[0].phase == NpcFootPhase::Swing
             && state.feet[1].phase == NpcFootPhase::Swing
         {
@@ -2369,10 +2382,20 @@ where
     if !was_first_frame {
         let max_upper_rad = MAX_UPPER_SLEW_DEG_S.to_radians() * dt;
         let max_leg_rad = MAX_LEG_SLEW_DEG_S.to_radians() * dt;
+        let max_planted_leg_rad = 745.0_f32.to_radians() * dt;
         let mut slew_applied = false;
         for k in 0..LIVE_POSE_JOINTS {
-            let is_leg = k >= J_L_THIGH;
-            let limit = if is_leg { max_leg_rad } else { max_upper_rad };
+            let is_l_leg = (J_L_THIGH..=J_L_TOE).contains(&k);
+            let is_r_leg = (J_R_THIGH..=J_R_TOE).contains(&k);
+            let is_leg = is_l_leg || is_r_leg;
+            let is_planted_leg = (is_l_leg && l_contact) || (is_r_leg && r_contact);
+            let limit = if is_planted_leg {
+                max_planted_leg_rad
+            } else if is_leg {
+                max_leg_rad
+            } else {
+                max_upper_rad
+            };
             let prev_q = safe_quat(state.prev_final_loc[k]);
             let cur_q = safe_quat(final_loc[k]);
             let d = safe_quat(prev_q.inverse() * cur_q);
@@ -2387,6 +2410,41 @@ where
             if count_hyper_extensions(&pose) > 0 {
                 enforce_anatomical_joint_limits(&mut pose);
                 pose.solve_fk(bind);
+            }
+            // If angular slew clamping shifted a planted stance foot slightly off its world anchor
+            // or surface, compensate strictly via bounded pelvis translation (zero extra joint
+            // angular velocity, exact bone lengths preserved, planted sole locked cleanly!).
+            if !inp.is_seated && !inp.in_car_transfer && (l_contact || r_contact) {
+                let mut sum_err_w = Vec3::ZERO;
+                let mut cnt = 0.0f32;
+                for (idx, &(foot, contact)) in [(J_L_FOOT, l_contact), (J_R_FOOT, r_contact)].iter().enumerate() {
+                    if contact {
+                        let ankle_w = world_pos + world_rot * (pose.pos[foot] * scale);
+                        let sole_y = ankle_w.y - bind[foot][1] * scale;
+                        let gy = sample_ground(ankle_w.x as f64, ankle_w.z as f64);
+                        let (ex, ez) = if !just_touched_down[idx] {
+                            let td = state.feet[idx].touchdown_xz;
+                            (ankle_w.x - td[0], ankle_w.z - td[1])
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        sum_err_w += Vec3::new(ex, sole_y - gy, ez);
+                        cnt += 1.0;
+                    }
+                }
+                if cnt > 0.0 {
+                    let mean_w = sum_err_w / cnt;
+                    let horiz = Vec3::new(mean_w.x, 0.0, mean_w.z);
+                    let hlen = horiz.length();
+                    let clamped_h = if hlen > 0.035 * scale {
+                        horiz * ((0.035 * scale) / hlen)
+                    } else {
+                        horiz
+                    };
+                    let clamped_w = Vec3::new(clamped_h.x, mean_w.y.clamp(-0.14 * scale, 0.14 * scale), clamped_h.z);
+                    pose.pos[J_PELVIS] -= world_rot_inv * (clamped_w / scale);
+                    pose.solve_fk(bind);
+                }
             }
             sanitize_pose_finite(&mut pose, bind);
             final_loc = pose_to_local_quats(&pose);

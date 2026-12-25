@@ -1306,6 +1306,7 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
     let eval_memory = |mode: MemCohort| -> (f32, f32) {
         let mut sim = world.make_life_sim(602);
         sim.enable_supermarket = false;
+        sim.enable_social = false;
         configure_life_sim_candidate(&mut sim, candidate);
         let n = 50usize;
         for i in 0..n {
@@ -1337,7 +1338,7 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
         for k in 0..120 {
             sim.step_with_world(&world.network, &fleet, [46.0, 0.0], 12.0, 2.0 + k as f64, 1.0, &[], &[], None);
         }
-        // Place cohort back outdoors on active sidewalk trips for the 120 s return encounter
+        // Place cohort back outdoors within visual recognition range (10 m around x=46, north curb)
         let reset_leg = CitizenLeg::InsidePortal {
             place_id: world.home_places[0],
             place_kind: PlaceKind::Home,
@@ -1345,15 +1346,15 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
             macro_progress: 0.0,
         };
         for i in 0..n {
-            let x = 20.0 + (i % 25) as f64 * 2.2;
-            let z = if i < 25 { NORTH_SIDEWALK_Z } else { SOUTH_SIDEWALK_Z };
+            let x = 38.5 + (i % 10) as f64 * 1.4;
+            let z = NORTH_SIDEWALK_Z - 0.35 + (i / 10) as f64 * 0.18;
             sim.citizens[i].leg = reset_leg.clone();
             sim.citizens[i].pos = [x, z];
             sim.citizens[i].materialized = true;
             sim.dispatch_citizen_to(&world.network, i as u32, world.home_places[1]);
         }
-        // Return near cohort at calm normal walking speed (`1.4 m/s <= 2.2 m/s`)
-        update_player_kinematics_hook(&mut sim, candidate, [46.0, 0.15, NORTH_SIDEWALK_Z + 0.5], [-1.4, 0.0, 0.0], -1.57);
+        // Return near cohort at calm normal walking speed (`1.15 m/s`), offset cleanly on curb edge
+        update_player_kinematics_hook(&mut sim, candidate, [46.0, 0.15, NORTH_SIDEWALK_Z + 1.4], [-1.15, 0.0, 0.0], -1.57);
         for k in 0..15 {
             sim.step_with_world(&world.network, &fleet, [46.0, 0.0], 12.035, 122.0 + k as f64 * 0.1, 0.1, &[], &[], None);
         }
@@ -1444,6 +1445,7 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
             sim.dispatch_citizen_to(&world.network, i as u32, world.market_place);
         }
         let mut px = 45.0f64;
+        let mut peak_alert = vec![0.0f32; n];
         for k in 0..24 {
             let t = k as f64 * 0.05;
             px = (px - spd * 0.05).max(42.2);
@@ -1457,10 +1459,16 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
                 is_player: true,
             }];
             sim.step_with_world(&world.network, &fleet, [41.0, NORTH_SIDEWALK_Z], 11.0, t, 0.05, &[], &obs, None);
+            let mut buf = AgentBuffer::default();
+            sim.write_output(&mut buf, [0.0, 0.0]);
+            for r in &buf.npc_rich {
+                let idx = r.citizen_id as usize;
+                if idx < n {
+                    peak_alert[idx] = peak_alert[idx].max(r.behavior.alert_weight);
+                }
+            }
         }
-        let mut buf = AgentBuffer::default();
-        sim.write_output(&mut buf, [0.0, 0.0]);
-        buf.npc_rich.iter().map(|r| r.behavior.alert_weight).sum::<f32>() / n as f32
+        peak_alert.iter().sum::<f32>() / n as f32
     };
     let close_calm = eval_closing(1.2);
     let close_sprint = eval_closing(5.5);
