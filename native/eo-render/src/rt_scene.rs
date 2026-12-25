@@ -439,7 +439,7 @@ const _: () = assert!(DYN_VERT_BASE_W % 5 == 0);
 /// only with `--rt-shadows` (mirrored in `rt_scene.wgsl`; its own tables, so the shared pool's
 /// room for props, vehicles and people is today's):
 /// - `[LEAF_GEO_BASE_W .. LEAF_VERT_BASE_W)`: `LEAF_GEO_CAP` part descriptors
-///   `[v_rel, i_rel, RT_DYN_PART_LEAF_CARDS, mask descriptor]`
+///   `[v_rel, i_rel, RT_DYN_PART_LEAF_CARDS (`--pane-leaf-depth`: the crown's height, f32), mask descriptor]`
 /// - `[LEAF_VERT_BASE_W .. LEAF_IDX_BASE_W)`: `LEAF_VERT_CAP` 16-byte card vertices (`rt_leaf::LeafVertex`)
 /// - `[LEAF_IDX_BASE_W .. LEAF_MASK_BASE_W)`: `LEAF_IDX_CAP` u32 indices
 /// - `[LEAF_MASK_BASE_W .. LEAF_TOTAL_WORDS)`: a `LEAF_MASK_HEADER_W`-word header (word 0 the
@@ -2952,7 +2952,9 @@ impl RtScene {
                 let i_abs = LEAF_IDX_BASE_W as u32 + cursor;
                 self.queue.write_buffer(&self.dyn_buf, i_abs as u64 * 4, bytemuck::cast_slice(&p.indices[..count as usize]));
                 let desc = if p.mask == crate::rt_leaf::MASK_OPAQUE { crate::rt_leaf::MASK_OPAQUE } else { mask_desc.get(p.mask as usize).copied().unwrap_or(crate::rt_leaf::MASK_OPAQUE) };
-                geo_words.push([v_rel, cursor, RT_DYN_PART_LEAF_CARDS, desc]);
+                // no query reads a card's part word: (`--pane-leaf-depth`) there it is the crown's height
+                let part = if crate::pane_mirror::leaf_depth_packed() { m.height().to_bits() } else { RT_DYN_PART_LEAF_CARDS };
+                geo_words.push([v_rel, cursor, part, desc]);
                 metas.push((v_first, nv, i_abs, count, desc == crate::rt_leaf::MASK_OPAQUE));
                 cursor += count;
                 tris += (count / 3) as u64;

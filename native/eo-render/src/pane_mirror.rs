@@ -33,7 +33,16 @@
 //! (rt_scene.wgsl `rt_solid_hit`): in the other one the ray met the smooth lobes of the stand-in
 //! first wherever they stood before a leaf, a flat grey tree with patches of leaves in it.
 
-pub const SWITCHES: [&str; 10] = [
+//!
+//! `--no-pane-leaf-depth` (`--pane-leaf-depth`, on with `--pane-leaves` and `--pane-hit-light`): a
+//! mirrored leaf stands as deep in its crown as the leaf in the street does. Every tree's cards carry
+//! the light their own crown leaves them, worked out from its leaf area (eo-props `crown_bake.rs`), and
+//! the street darkens a leaf by its height as well (props_draw.wgsl `PR_CROWN_KL`). The ray's copy of the
+//! cards had neither, and a leaf that lets half its light through hardly changes with its tilt: the
+//! inside of every mirrored tree was one even tone. The light is packed at the start
+//! ([`crate::rt_leaf::pack_shade`]); the lab toggle `pane_leaf_depth` takes it out of the shaders.
+
+pub const SWITCHES: [&str; 12] = [
     "--pane-ray-on-line",
     "--no-pane-ray-on-line",
     "--pane-leaves",
@@ -44,6 +53,8 @@ pub const SWITCHES: [&str; 10] = [
     "--no-pane-hit-scan",
     "--pane-past-stand-ins",
     "--no-pane-past-stand-ins",
+    "--pane-leaf-depth",
+    "--no-pane-leaf-depth",
 ];
 
 pub fn accepts(arg: &str) -> bool {
@@ -80,6 +91,25 @@ pub(crate) fn past_stand_ins() -> bool {
     crate::lab::toggle_bool("pane_past_stand_ins", on)
 }
 
+/// Whether the traced cards carry their light from the crown: decided at the start, where they are packed.
+pub(crate) fn leaf_depth_packed() -> bool {
+    #[cfg(test)]
+    if let Some(on) = DEPTH.with(|p| p.get()) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| depth_asked(&std::env::args().collect::<Vec<_>>()))
+}
+
+fn depth_asked<S: AsRef<str>>(args: &[S]) -> bool {
+    let on = asked(args);
+    named(args, 10).unwrap_or(on[1] && on[2])
+}
+
+fn leaf_depth() -> bool {
+    leaf_depth_packed() && crate::lab::toggle_bool("pane_leaf_depth", true)
+}
+
 /// Whether a command line asks for the trees' own leaves.
 pub fn leaves_requested<S: AsRef<str>>(args: &[S]) -> bool {
     asked(args)[1]
@@ -89,6 +119,7 @@ pub fn leaves_requested<S: AsRef<str>>(args: &[S]) -> bool {
 thread_local! {
     static FORCED: std::cell::Cell<Option<[bool; 4]>> = const { std::cell::Cell::new(None) };
     static PAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(crate) static DEPTH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// `body` with [`past_stand_ins`] at `on`.
@@ -206,6 +237,9 @@ fn pm_leaf(h: ptr<function, RtHit>, o: vec3f, d: vec3f) -> bool {
             more += &leaf_measure();
             more += VOLUME_LEAF;
             more += LEAF_LIGHT;
+            if leaf_depth() {
+                deepen(&mut more);
+            }
         }
     }
     if scan {
@@ -229,8 +263,35 @@ pub(crate) fn opaque(body: String) -> String {
 fn opaque_leaf(mut body: String) -> String {
     let at = "        rad = rr_bounced_hit(hit, o, l, spec_hit);\n";
     swap(&mut body, at, "        if (on_leaf) { rad = pm_leaf_light(hit, o, l); } else { rad = rr_bounced_hit(hit, o, l, spec_hit); }\n", 1);
-    body + &leaf_measure() + CACHE_LEAF + LEAF_LIGHT
+    body = body + &leaf_measure() + CACHE_LEAF + LEAF_LIGHT;
+    if leaf_depth() {
+        deepen(&mut body);
+    }
+    body
 }
+
+/// (`--pane-leaf-depth`) The leaf search and the leaf's light in `text`, with the crown's own light at the
+/// card the ray met: its height in the tree, and the light its tree's leaves leave it over their mean.
+fn deepen(text: &mut String) {
+    let found = "    return vec4f(select(n, -n, dot(n, d) > 0.0), h.t);\n";
+    swap(text, found, &format!("{LEAF_DEPTH}{found}"), 1);
+    // the light cache's rays met the crown as a whole, so there the height keeps its mean
+    for (at, to) in [
+        ("near.rgb * known", "near.rgb * (known * exp(pm_crown.x - 1.0) / PM_CROWN_SKY)"),
+        ("(rr.params.z * PM_CROWN_SKY * ", "(rr.params.z * exp(pm_crown.x - 1.0) * "),
+        ("pm_irradiance(p, n) * PM_CROWN_SKY", "pm_irradiance(p, n) * exp(pm_crown.x - 1.0)"),
+    ] {
+        *text = text.replace(at, to);
+    }
+    swap(text, "return h.albedo * (faces[0]", "return h.albedo * pm_crown.y * (faces[0]", 1);
+    *text += "\nvar<private> pm_crown: vec2f = vec2f(1.0);\n";
+}
+
+/// Reads what [`crate::rt_leaf::pack_shade`] packed; in the names of rt_reflect.wgsl `rr_leaf_hit`.
+const LEAF_DEPTH: &str = "    let up = p[0].y + (p[1].y - p[0].y) * h.barycentrics.x + (p[2].y - p[0].y) * h.barycentrics.y;
+    let low = rt_dyn[RT_LEAF_VERT_BASE_W + (rt_dyn[gb] + rt_dyn[ia]) * 4u + 3u];
+    pm_crown = vec2f(saturate(up / max(bitcast<f32>(rt_dyn[gb + 2u]), 1.0)), f32(((low & 15u) << 4u) | ((low >> 16u) & 15u)) / 127.5);
+";
 
 /// draw.wgsl's measured leaf (`PL_LEAF_*`, there only with `--palm-leaf-light`) under this module's names.
 fn leaf_measure() -> String {
