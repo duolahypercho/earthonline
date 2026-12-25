@@ -224,8 +224,8 @@ SIZES = {
     'bin_swing_top': (0.299, 0.249, 0.619),
     'mat_woven_small': (0.773, 0.465, 0.050),
     'wall_clock_steel': (0.321, 0.047, 0.321),
-    'plant_broadleaf_small': (0.748, 0.723, 0.853),
-    'plant_leafy_tall': (0.585, 0.702, 1.347),
+    'plant_broadleaf_small': (0.720, 0.683, 0.789),
+    'plant_leafy_tall': (0.577, 0.608, 1.349),
     'jacket_over_chair': (0.532, 0.356, 0.738),   # shares the white chair's origin
     'bag_cloth_slumped': (0.434, 0.406, 0.485),
     'laundry_basket_full': (0.663, 0.495, 0.398),
@@ -272,7 +272,7 @@ BOUNDS = {
     'wall_calendar_paper': (-0.0229, 0.0001, -0.2201),
     'papers_table_pile': (-0.2038, 0.1715, -0.0000), 'desk_lamp_jointed': (-0.3288, 0.2851, -0.6765),
     'picture_frame_thin_print': (-0.0157, -0.0000, -0.2819),
-    'plant_broadleaf_small': (-0.278, 0.445, 0.0), 'plant_leafy_tall': (-0.328, 0.374, 0.0),
+    'plant_broadleaf_small': (-0.269, 0.414, 0.0), 'plant_leafy_tall': (-0.254, 0.354, 0.0),
 }
 LAID_Z = 0.003                    # a laid floor's underside: the game's plain floor face lies this high
 LAID_TOP = LAID_Z + 0.002         # thin things lie on it
