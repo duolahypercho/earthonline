@@ -1,6 +1,6 @@
 // (`--lumen-haze`; lumen_haze.rs) Haze lit by the traced light: two parts, read by lumen_haze.rs.
 struct LhzParams {
-    // x 1: on (0: the lit fog as it was), the street haze's extinction (1/m): y on a clear day, z in mist
+    // x 1: on (0: the lit fog as it was), the street haze's extinction (1/m): y on a clear day, z in mist, w in fog
     v: vec4f,
 };
 
@@ -135,7 +135,9 @@ fn lhz_on() -> bool {
 // The street haze's extinction (1/m) at the ground in this weather (eo-sky
 // lit_fog::street_haze_ext_per_km; the weather's lamp haze moves with its change).
 fn lhz_ground() -> f32 {
-    return mix(lhz.v.y, lhz.v.z, saturate((skyu.bloom_w2.w - 1.) / (LHZ_MIST_LAMP_HAZE - 1.)));
+    let mist = saturate((skyu.bloom_w2.w - 1.) / (LHZ_MIST_LAMP_HAZE - 1.));
+    let thick = saturate((skyu.bloom_w2.w - LHZ_MIST_LAMP_HAZE) / (LHZ_THICK_LAMP_HAZE - LHZ_MIST_LAMP_HAZE));
+    return mix(mix(lhz.v.y, lhz.v.z, mist), lhz.v.w, thick);
 }
 
 // The same at `p`, with the height law of the clear air's aerosol (`lf_density_info`'s last term)

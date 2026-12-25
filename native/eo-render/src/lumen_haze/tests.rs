@@ -141,17 +141,21 @@ fn the_volume_is_small() {
 /// The shader's haze in a weather is eo-sky's: the same two ends, the same way between them.
 #[test]
 fn the_haze_follows_the_weather() {
-    let [clear, mist] = extinction();
+    let [clear, mist, thick] = extinction();
     assert!((clear - 0.080e-3).abs() < 1e-9 && (mist * 1e3 - 0.5297).abs() < 1e-3, "{clear} {mist}");
-    for w in [eo_sky::weather::CLEAR, eo_sky::weather::OVERCAST, eo_sky::weather::DAMP, eo_sky::weather::MARINE, eo_sky::weather::FOG] {
-        let m = ((w.lamp_haze as f32 - 1.0) / (eo_sky::lit_fog::MIST_LAMP_HAZE as f32 - 1.0)).clamp(0.0, 1.0);
+    // (the pictures of r45 at a `lumen_haze_density` of 293 per cent are within 1 % of this one)
+    assert!((thick / mist - 2.912).abs() < 0.001, "{thick}");
+    for w in [eo_sky::weather::CLEAR, eo_sky::weather::OVERCAST, eo_sky::weather::DAMP, eo_sky::weather::MARINE, eo_sky::weather::DRIZZLE, eo_sky::weather::FOG] {
+        let (l, one, two) = (w.lamp_haze as f32, eo_sky::lit_fog::MIST_LAMP_HAZE as f32, eo_sky::lit_fog::THICK_MIST_LAMP_HAZE as f32);
+        let (m, t) = (((l - 1.0) / (one - 1.0)).clamp(0.0, 1.0), ((l - one) / (two - one)).clamp(0.0, 1.0));
+        let near = clear + (mist - clear) * m;
         let want = eo_sky::lit_fog::street_haze_ext_per_km(w.lamp_haze) as f32 * 1e-3;
-        assert!((clear + (mist - clear) * m - want).abs() < 1e-9);
+        assert!((near + (thick - near) * t - want).abs() < 1e-9);
     }
     with_launched(true, || {
         let s = crate::lit_fog::shader_source();
-        assert!(s.contains("mix(lhz.v.y, lhz.v.z, saturate((skyu.bloom_w2.w - 1.) / (LHZ_MIST_LAMP_HAZE - 1.)))"));
-        assert!(s.contains("const LHZ_MIST_LAMP_HAZE: f32 = 1.55;"));
+        assert!(s.contains("return mix(mix(lhz.v.y, lhz.v.z, mist), lhz.v.w, thick);"));
+        assert!(s.contains("const LHZ_MIST_LAMP_HAZE: f32 = 1.55;") && s.contains("const LHZ_THICK_LAMP_HAZE: f32 = 2.0;"));
     });
 }
 
