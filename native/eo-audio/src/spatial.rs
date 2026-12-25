@@ -151,8 +151,8 @@ pub const fn voice_falloff() -> Falloff {
 /// Human voice head-orientation directional cone response: returns `(gain_scale, lowpass_hz)`.
 ///
 /// Talking directly toward the listener keeps full level (`1.0`) and crisp consonant clarity
-/// (`16 kHz`); turning 90 degrees off-axis gently rolls off highs (`~7.2 kHz`, `-1.5 dB`);
-/// facing directly away from the listener muffles highs (`~2.2 kHz`, `-5 dB`) like real
+/// (`16 kHz`); turning 90 degrees off-axis gently warms highs (`~5.4 kHz`, `-2.4 dB`);
+/// facing directly away from the listener muffles highs (`~1.75 kHz`, `-7.5 dB`) like real
 /// body-shadowed speech on a sidewalk.
 pub fn head_cone_response(speaker_pos: [f32; 3], speaker_forward: [f32; 3], listener_pos: [f32; 3]) -> (f32, f32) {
     let to_listener = sub(listener_pos, speaker_pos);
@@ -166,13 +166,38 @@ pub fn head_cone_response(speaker_pos: [f32; 3], speaker_forward: [f32; 3], list
         return (1.0, 16_000.0);
     }
     let cos_theta = dot(fwd, dir).clamp(-1.0, 1.0);
-    // Map cos_theta in [-1.0, 0.45] -> u in [0.0, 1.0] (front ~126° cone is fully open).
-    let raw = ((cos_theta + 1.0) / 1.45).clamp(0.0, 1.0);
-    let u = raw * raw * (3.0 - 2.0 * raw);
-    let gain = 0.56 + 0.44 * u;
-    // Exponential perceptual frequency sweep from 2.2 kHz (rear) to 16.0 kHz (front).
-    let lp_hz = 2_200.0 * (16_000.0f32 / 2_200.0).powf(u);
+    // Map cos_theta in [-1.0, 0.70] -> u in [0.0, 1.0] (front ~90° vocal mouth cone is fully open;
+    // 90° side off-axis drops ~2.6 dB and rolls highs to ~5.8 kHz; 180° rear drops ~7.5 dB / 1.75 kHz).
+    let raw = ((cos_theta + 1.0) / 1.70).clamp(0.0, 1.0);
+    let smooth = raw * raw * (3.0 - 2.0 * raw);
+    let u = smooth.powf(1.25);
+    let gain = 0.42 + 0.58 * u;
+    // Exponential perceptual frequency sweep from 1.75 kHz (rear) to 16.0 kHz (front).
+    let lp_hz = 1_750.0 * (16_000.0f32 / 1_750.0).powf(u);
     (gain, lp_hz)
+}
+
+/// Outdoor street-scale voice distance attenuation and air/boundary HF absorption:
+/// returns `(distance_gain, air_lowpass_hz)`.
+///
+/// Follows inverse-distance (`1.5 m .. 9 m`), then steepens gently beyond `9 m` to model
+/// urban ground/clutter excess attenuation and stronger HF air rolloff (`~5.6 kHz` at 16 m,
+/// `~2.4 kHz` near 24 m) so approaching and receding sidewalk speech clearly emerges from
+/// down the block before blooming at 2 m.
+pub fn voice_distance_response(distance_m: f32, frontal: f32) -> (f32, f32) {
+    let f = voice_falloff();
+    let base = attenuation(distance_m, &f);
+    let far_excess = if distance_m > 9.0 {
+        (9.0 / distance_m).powf(0.55)
+    } else {
+        1.0
+    };
+    let gain = base * far_excess;
+    let d = distance_m.max(0.0);
+    // Voice-band outdoor air & ground absorption: 18 kHz up close, ~5.6 kHz at 16 m, ~2.4 kHz at 24 m.
+    let air = (18_000.0 / (1.0 + (d / 11.0).powf(1.85))).clamp(1_600.0, 18_000.0);
+    let rear = if frontal < 0.0 { 1.0 - 0.48 * (-frontal) } else { 1.0 };
+    (gain, (air * rear).clamp(1_100.0, 18_000.0))
 }
 
 /// Outdoor street-canyon early-reflection parameters for human voices:
@@ -307,7 +332,19 @@ mod tests {
         assert!(near(g_front, 1.0, 1e-5) && near(lp_front, 16_000.0, 1.0));
         assert!(g_side < g_front && g_back < g_side, "gains {g_front} > {g_side} > {g_back}");
         assert!(lp_side < lp_front && lp_back < lp_side, "cutoffs {lp_front} > {lp_side} > {lp_back}");
-        assert!(lp_back <= 2_300.0 && g_back >= 0.50);
+        assert!(lp_back <= 1_900.0 && g_back >= 0.35 && g_back <= 0.48);
+        assert!(lp_side < 6_500.0 && g_side < 0.82, "clear side off-axis contrast: {g_side}, {lp_side}");
+    }
+
+    #[test]
+    fn voice_distance_response_steepens_and_absorbs_highs_beyond_10m() {
+        let (g2, lp2) = voice_distance_response(2.0, 1.0);
+        let (g16, lp16) = voice_distance_response(16.0, 1.0);
+        let (g26, _) = voice_distance_response(26.0, 1.0);
+        let drop_db = 20.0 * (g16 / g2).log10();
+        assert!(drop_db < -20.5, "16 m should sit noticeably deeper than pure 1/d: {drop_db:.1} dB");
+        assert!(lp2 > 14_000.0 && lp16 < 7_000.0, "HF air absorption at 16 m: {lp2:.0} -> {lp16:.0} Hz");
+        assert_eq!(g26, 0.0, "silent at 26 m cutoff");
     }
 
     #[test]

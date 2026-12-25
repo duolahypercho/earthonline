@@ -277,6 +277,7 @@ fn run_scenario(
     actors: &[ActorSpec],
     lines: &[ScriptLine],
     listener_fn: &dyn Fn(f32) -> Listener,
+    poses_fn: &dyn Fn(f32, &[ActorSpec]) -> Vec<SpeakerPose>,
     cfg: &NpcVoiceConfig,
     synth: &mut VoiceSynthesizer,
     out_dir: &Path,
@@ -398,10 +399,7 @@ fn run_scenario(
             }
         }
 
-        let poses: Vec<SpeakerPose> = actors
-            .iter()
-            .map(|a| SpeakerPose { citizen_id: a.citizen_id, pos: a.pos, vel: a.vel, yaw: a.yaw })
-            .collect();
+        let poses = poses_fn(t, actors);
         rt.frame(&mut cand_engine, &listener, &poses, t64);
         max_simul = max_simul.max(rt.active_speaker_count());
 
@@ -523,6 +521,13 @@ fn main() -> Result<()> {
     let mut rendered: Vec<RenderedScenario> = Vec::new();
     let write_labeled = !blind_pack;
 
+    let static_poses = |_t: f32, actors: &[ActorSpec]| -> Vec<SpeakerPose> {
+        actors
+            .iter()
+            .map(|a| SpeakerPose { citizen_id: a.citizen_id, pos: a.pos, vel: a.vel, yaw: a.yaw })
+            .collect()
+    };
+
     // --------------------------------------------------------- V1: Sidewalk Cafe Banter + Listener Walk-By (16m -> 2m -> 12m)
     if want("v1") {
         let actors = vec![
@@ -641,6 +646,7 @@ fn main() -> Result<()> {
             &actors,
             &lines,
             &walk_listener,
+            &static_poses,
             &cfg,
             &mut synth,
             &out_dir,
@@ -685,16 +691,17 @@ fn main() -> Result<()> {
                 citizen_id: 203,
                 voice: VoiceSpec {
                     citizen_id: 203,
-                    persona_desc: "expressive young woman, hushed curious gossip tone".into(),
+                    persona_desc: "grounded casual adult woman, low-key amused street murmur".into(),
                     gender: "female".into(),
-                    age_band: "young".into(),
-                    pitch_scale: 1.02,
-                    speaking_rate: 1.00,
-                    expressiveness: 0.78,
+                    age_band: "adult".into(),
+                    pitch_scale: 0.98,
+                    speaking_rate: 0.97,
+                    expressiveness: 0.62,
                 },
-                pos: [2.8, 1.6, -3.0],
+                // Peripheral bystander slightly further off-axis to the right & deeper on the sidewalk.
+                pos: [4.3, 1.6, -4.5],
                 vel: [0.0; 3],
-                yaw: -0.70,
+                yaw: -1.18,
             },
         ];
         let lines = vec![
@@ -748,11 +755,11 @@ fn main() -> Result<()> {
                 citizen_id: 203,
                 prebuffer_at_s: Some(5.4),
                 speak_at_s: 7.4,
-                text: "Whoa, did you just see that guy slam right into her shoulder?",
-                emotion: "amused",
-                arousal: 0.58,
-                anger: 0.05,
-                valence: -0.15,
+                text: "Did you just see that guy slam right into her shoulder?",
+                emotion: "calm",
+                arousal: 0.40,
+                anger: 0.0,
+                valence: -0.10,
                 exertion: 0.0,
                 priority: 4,
                 interrupt: false,
@@ -773,6 +780,7 @@ fn main() -> Result<()> {
             &actors,
             &lines,
             &static_listener,
+            &static_poses,
             &cfg,
             &mut synth,
             &out_dir,
@@ -786,23 +794,23 @@ fn main() -> Result<()> {
             ActorSpec {
                 citizen_id: 301,
                 voice: VoiceSpec::for_citizen(301),
-                pos: [-2.8, 1.6, -3.2],
+                pos: [-3.9, 1.6, -4.4],
                 vel: [-0.8, 0.0, 0.0],
-                yaw: 0.45,
+                yaw: 0.55,
             },
             ActorSpec {
                 citizen_id: 302,
                 voice: VoiceSpec::for_citizen(302),
-                pos: [0.2, 1.6, -2.5],
+                pos: [0.3, 1.6, -2.1],
                 vel: [0.0, 0.0, -0.5],
-                yaw: 0.0,
+                yaw: 0.05,
             },
             ActorSpec {
                 citizen_id: 303,
                 voice: VoiceSpec::for_citizen(303),
-                pos: [3.1, 1.6, -3.6],
+                pos: [4.2, 1.6, -5.2],
                 vel: [0.9, 0.0, 0.0],
-                yaw: -0.5,
+                yaw: -0.55,
             },
             ActorSpec {
                 citizen_id: 304,
@@ -889,6 +897,7 @@ fn main() -> Result<()> {
             &actors,
             &lines,
             &static_listener,
+            &static_poses,
             &cfg,
             &mut synth,
             &out_dir,
@@ -951,6 +960,27 @@ fn main() -> Result<()> {
             up: [0.0, 1.0, 0.0],
             vel: [0.0; 3],
         };
+        // Rapid physical head-snap (~78 deg toward incoming street hazard at t=1.85s) so the
+        // head-orientation directivity cone subtly shifts high-frequency timbre across the alarm.
+        let head_snap_poses = |t: f32, actors: &[ActorSpec]| -> Vec<SpeakerPose> {
+            actors
+                .iter()
+                .map(|a| {
+                    let yaw = if t < 1.85 {
+                        0.0
+                    } else if t < 2.00 {
+                        let u = (t - 1.85) / 0.15;
+                        1.36 * u * u * (3.0 - 2.0 * u)
+                    } else if t < 2.65 {
+                        1.36
+                    } else {
+                        let u = ((t - 2.65) / 0.70).clamp(0.0, 1.0);
+                        1.36 - 0.82 * u * u * (3.0 - 2.0 * u)
+                    };
+                    SpeakerPose { citizen_id: a.citizen_id, pos: a.pos, vel: a.vel, yaw }
+                })
+                .collect()
+        };
         rendered.push(run_scenario(
             "V4",
             "Mid-sentence barge-in interruption (40 ms smooth ramp cut)",
@@ -959,6 +989,7 @@ fn main() -> Result<()> {
             &actors,
             &lines,
             &static_listener,
+            &head_snap_poses,
             &cfg,
             &mut synth,
             &out_dir,
