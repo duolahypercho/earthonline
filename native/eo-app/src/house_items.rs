@@ -951,7 +951,11 @@ impl HouseItems {
                 let aim = DVec3::from_array(pose.world_dir(l.aim)).normalize_or(DVec3::NEG_Y).as_vec3().to_array();
                 let colour = s.color.map(|c| c as f32);
                 let light = interior_practical(at, aim, colour, s.candela as f32, LAMP_REACH_M, l.radius_m as f32, INTERIOR_TUBE_Y_KIND, false);
-                Some((item, if plan.true_lux { in_true_lux(light) } else { light }))
+                Some((item, match plan.true_lux {
+                    true if eo_render::bulb_light::on() => eo_render::bulb_light::bulb(in_true_lux(light), l.aim),
+                    true => in_true_lux(light),
+                    false => light,
+                }))
             })
             .collect()
     }
