@@ -102,17 +102,20 @@ fn heye_cornea_sun_env(
         // Single wet interface, complementary to transmitted iris radiance.
         return spec + incident * (fresnel * lid_shadow);
     }
-    let env_sharp = env_r0 * (fresnel * 0.60);
+    let env_sharp = env_r0 * (fresnel * select(0.60, 0.72, HF_NPC_REALISM));
     let env_soft = env_r1 * (fresnel * 0.08);
     let day_w = smoothstep(0.12, 0.55, lk_luma(look.key.xyz)) * (1.0 - sm_enc);
     let l_win = normalize(l_key * 0.45 + vec3<f32>(0.0, 0.85, 0.25));
     let nl_win = max(dot(n_c, l_win), 0.0);
+    let win_gain = select(0.16, 0.24, HF_NPC_REALISM);
     let win_pin = select(
         vec3<f32>(0.0),
-        look.hemi_sky.xyz * (nl_win * 0.16 * day_w) * hero_ggx(n_c, v, l_win, f0_wet, 0.014),
+        look.hemi_sky.xyz * (nl_win * win_gain * day_w) * hero_ggx(n_c, v, l_win, f0_wet, select(0.014, 0.011, HF_NPC_REALISM)),
         nl_win > 0.0 && day_w > 0.01,
     );
-    let env = min(env_sharp + env_soft + win_pin, vec3<f32>(2.40));
+    // (`--npc-realism`) Photographic upper-sky vs lower-ground corneal horizon contrast so close-up eyes read alive.
+    let horizon_contrast = select(1.0, mix(0.68, 1.18, smoothstep(-0.08, 0.26, r.y)), HF_NPC_REALISM);
+    let env = min((env_sharp * horizon_contrast) + env_soft + win_pin, vec3<f32>(select(2.40, 2.60, HF_NPC_REALISM)));
     spec = spec + env * mix(0.12, 1.0, lid_shadow);
     return spec;
 }
@@ -689,8 +692,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             // Subtle warm golden-amber collarette depth
             iris_rich = iris_rich + iris_rich * vec3<f32>(0.16, 0.10, 0.03) * (fib.y * 0.24 * detail_fade);
         }
-        let limbus = smoothstep(0.78, 0.98, r_norm);
-        iris_rich = mix(iris_rich, iris_rich * vec3<f32>(0.18, 0.20, 0.26), limbus * 0.85);
+        let limbus = smoothstep(select(0.78, 0.80, HF_NPC_REALISM), 0.98, r_norm);
+        iris_rich = mix(iris_rich, iris_rich * vec3<f32>(0.18, 0.20, 0.26), limbus * select(0.85, 0.90, HF_NPC_REALISM));
         // Razor-sharp, perfectly circular velvet optical-cavity jet-black pupil!
         let pupil_edge = smoothstep(pupil_r * 0.90, pupil_r * 1.06, r_norm);
         iris_rich = mix(vec3<f32>(0.003, 0.003, 0.003), iris_rich, pupil_edge);
@@ -798,7 +801,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     let shell_sclera_w = select(0.45, 0.12, is_human_dna);
     let cornea_weight = select(1.0, select(0.18, shell_sclera_w, is_iris_px < 0.5), has_hero_cast_shell);
     let tear_y = smoothstep(-0.16, -0.38, ey_up) * (1.0 - smoothstep(-0.48, -0.74, ey_up));
-    let do_tear = !direct_eye && !is_human_dna && tear_y > 0.01 && dist < 5.0;
+    let do_tear = !direct_eye && (!is_human_dna || HF_NPC_REALISM) && tear_y > 0.01 && dist < 5.0;
     let n_meniscus = normalize(ng + eye_up * 0.46);
 
     let wet_base = select(HEYE_CORNEA_ROUGH, HEYE_SOURCE_ROUGH, direct_eye);
@@ -874,7 +877,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     } else {
         diffuse = (diffuse + ind_irr * (base_albedo / HERO_PI)) * (eff_lid_ao * socket_ao * corner_ao);
     }
-    let tear_glint = select(vec3<f32>(0.0), tear_spec * (tear_y * 0.88), do_tear);
+    let tear_scale = select(0.88, select(0.56, 0.94, !is_human_dna) * mix(1.0, 1.24, smoothstep(0.40, 0.95, max(inst.physiology.x, arousal))), HF_NPC_REALISM);
+    let tear_glint = select(vec3<f32>(0.0), tear_spec * (tear_y * tear_scale), do_tear);
     let lit_raw = diffuse + cornea_spec * cornea_weight + tear_glint;
     let lit = min(select(vec3<f32>(0.0), max(lit_raw, vec3<f32>(0.0)), all(lit_raw == lit_raw)), vec3<f32>(18.0));
     let final_rgb = hero_apply_fog_iv(world, lit, iv);

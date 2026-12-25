@@ -282,7 +282,11 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         return out;
     }
 
-    let wet = clamp(max(select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET)), inst.hair_dynamics.w), 0.0, 1.0);
+    let wet = select(
+        clamp(max(select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET)), inst.hair_dynamics.w), 0.0, 1.0),
+        hero_effective_wetness(inst, hero_sm_enclosure(in.world_thick.xyz)),
+        HF_NPC_REALISM,
+    );
 
     // ---- Fast Path for Procedural 3D Micro-Groom Strands & Unified DNA Hair-Card LOD (`#117`, `#155`, `#209`) ----
     // Handles: 1=flyaway, 2=eyebrow, 3=eyelash, 4=3D slanted stubble, 5=layered 3D scalp cards,

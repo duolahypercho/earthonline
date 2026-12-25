@@ -330,9 +330,11 @@ struct HeroSkinSample {
     sss_strength: f32,
     body_skin_mask: f32,
     alpha: f32,
+    flush_scatter: f32,
+    sole_env_damp: f32,
 };
 
-fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bool, for_sss_mask: bool) -> HeroSkinSample {
+fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bool, for_sss_mask: bool, sky_seal: f32) -> HeroSkinSample {
     let pixel_span = vec2<f32>(length(dpdx(in.world_thick.xyz)), length(dpdy(in.world_thick.xyz)));
     let mat = h_materials[hero_mat_id(in.packed_tag)];
     let vflags = hero_vflags(in.packed_tag);
@@ -363,6 +365,8 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
     out.sss_strength = 0.0;
     out.body_skin_mask = 1.0;
     out.is_dna = false;
+    out.flush_scatter = 0.0;
+    out.sole_env_damp = 1.0;
 
     var role = hero_role_id(in.packed_tag);
     if (role == HERO_ROLE_UNKNOWN) {
@@ -537,7 +541,8 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         out.ao = in.normal_root.w;
     }
     let dist = length(in.world_thick.xyz - hframe.cam_pos.xyz);
-    let rain_wet = clamp(select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET)), 0.0, 1.0);
+    let rain_wet = hero_effective_wetness(inst, sky_seal);
+    let sweat_exert = hero_sweat_exertion(inst);
     let up_expo = smoothstep(-0.15, 0.55, ng.y);
 
     let is_face = role == HERO_ROLE_FACE_SKIN;
@@ -801,18 +806,43 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         // Physiological Hemoglobin Emotional Flush & Cold SF Fog Pallor
         let fog_cold = clamp(skyu.cloud4.z * 140.0, 0.0, 0.35);
         let flush = clamp(inst.physiology.x - select(0.0, fog_cold * 0.42, inst.physiology.x <= 0.05), -0.5, 1.0);
-        let vasc = clamp(mix(0.35, 1.0, 1.0 - out.thickness * 0.65) * select(0.42, 1.0, is_face || is_lips), 0.0, 1.0);
+        let cheek_m = exp(-hskin_sq((ax - 0.19) / 0.12) - hskin_sq((hy + 0.12) / 0.12)) * front * head_env;
+        let forehead_dna = exp(-hskin_sq(ax / 0.29) - hskin_sq((hy - 0.27) / 0.14)) * front * head_env;
+        let nose_dna = exp(-hskin_sq(ax / 0.080) - hskin_sq((hy + 0.11) / 0.12)) * smoothstep(0.02, 0.16, hz) * head_env;
+        let temple_dna = exp(-hskin_sq((ax - 0.24) / 0.085) - hskin_sq((hy - 0.10) / 0.10)) * smoothstep(-0.12, 0.10, hz) * head_env;
+        let base_vasc = clamp(mix(0.35, 1.0, 1.0 - out.thickness * 0.65) * select(0.42, 1.0, is_face || is_lips), 0.0, 1.0);
+        let real_vasc = clamp(mix(base_vasc * 0.65, 1.0, clamp(cheek_m * 0.95 + nose_dna * 0.85 + ear_m * 0.90, 0.0, 1.0)), 0.28, 1.0) * select(0.46, 1.0, is_face || is_lips);
+        let vasc = select(base_vasc, real_vasc, HF_NPC_REALISM);
         if (flush > 0.0) {
             out.albedo = mix(out.albedo, out.albedo * vec3<f32>(1.08, 0.85, 0.80), flush * vasc * 0.40 * chrom_s);
             out.rough_broad = max(out.rough_broad - flush * vasc * 0.05, 0.20);
+            if (HF_NPC_REALISM) {
+                out.flush_scatter = clamp(flush * vasc * chrom_s, 0.0, 1.0);
+            }
         } else if (flush < 0.0) {
             out.albedo = mix(out.albedo, out.albedo * vec3<f32>(0.94, 0.98, 1.05), (-flush) * vasc * 0.28 * chrom_s);
         }
 
+        // (`--npc-realism`) Exertion sweat micro-specular concentrated on forehead, temples, nose bridge & cheekbones.
+        if (HF_NPC_REALISM && sweat_exert > 0.01 && !out.profile_skin) {
+            let sweat_zone = select(
+                0.38,
+                clamp(forehead_dna * 1.0 + temple_dna * 0.85 + nose_dna * 0.78 + cheek_m * 0.52, 0.0, 1.0) * (1.0 - lip_w * 0.85),
+                is_face || is_lips,
+            );
+            let sweat_eff = sweat_exert * sweat_zone;
+            out.rough_broad = mix(out.rough_broad, max(out.rough_broad * 0.66, 0.24), sweat_eff * 0.55);
+            out.rough_sharp = mix(out.rough_sharp, 0.11, sweat_eff * 0.72);
+            out.sharp_w = clamp(out.sharp_w + sweat_eff * 0.26, 0.0, 0.58);
+            out.skin_f0 = mix(out.skin_f0, 0.036, sweat_eff * 0.50);
+        }
+
         // Vellus peach-fuzz & melanin-adaptive SSSS diffusion mask
-        let cheek_m = exp(-hskin_sq((ax - 0.19) / 0.12) - hskin_sq((hy + 0.12) / 0.12)) * front * head_env;
         out.vellus_mask = select(0.24, clamp(cheek_m * 0.92 + ear_m * 0.78 + 0.24 * head_env, 0.0, 1.0), is_face)
             * smoothstep(0.28, 0.46, out.rough_broad);
+        if (HF_NPC_REALISM && sweat_exert > 0.01) {
+            out.vellus_mask = out.vellus_mask * (1.0 - clamp(sweat_exert * 0.65, 0.0, 0.65));
+        }
         // MI_skin_unified_MH_preset_Baked has Fuzz Opacity 0. The
         // regional skin already supplies the authored split specular.
         if (regions && out.profile_skin) {
@@ -822,6 +852,9 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         if (is_face || is_lips) {
             let tight_zone = max(max(socket_m, nostril_m), mouth_slit);
             out.sss_strength = mix(0.72, 1.0, 1.0 - out.thickness * 0.32) * mix(1.0, 0.48, tight_zone) * mel_sss;
+            if (HF_NPC_REALISM && out.flush_scatter > 0.01) {
+                out.sss_strength = min(out.sss_strength * mix(1.0, 1.12, out.flush_scatter), 1.0);
+            }
         } else {
             out.sss_strength = 0.76 * mel_sss * smoothstep(0.45, 0.82, out.body_skin_mask);
         }
@@ -1062,21 +1095,48 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         // ---- 9. Physiological Hemoglobin Emotional Flush & Cold SF Fog Pallor ----
         let fog_cold = clamp(skyu.cloud4.z * 140.0, 0.0, 0.35);
         let flush = clamp(inst.physiology.x - select(0.0, fog_cold * 0.42, inst.physiology.x <= 0.05), -0.5, 1.0);
-        let vasc = clamp(mix(0.35, 1.0, 1.0 - out.thickness * 0.65) * select(0.42, 1.0, is_face || is_lips), 0.0, 1.0);
+        let base_vasc = clamp(mix(0.35, 1.0, 1.0 - out.thickness * 0.65) * select(0.42, 1.0, is_face || is_lips), 0.0, 1.0);
+        let real_vasc = clamp(mix(base_vasc * 0.65, 1.0, clamp(cheek_m * 0.95 + nose_tip_m * 0.90 + ear_m * 0.85, 0.0, 1.0)), 0.28, 1.0) * select(0.46, 1.0, is_face || is_lips);
+        let vasc = select(base_vasc, real_vasc, HF_NPC_REALISM);
         if (flush > 0.0) {
             out.albedo = mix(out.albedo, out.albedo * vec3<f32>(1.10, 0.82, 0.77), flush * vasc * 0.46 * chrom_s);
             out.rough_broad = max(out.rough_broad - flush * vasc * 0.055, 0.20);
+            if (HF_NPC_REALISM) {
+                out.flush_scatter = clamp(flush * vasc * chrom_s, 0.0, 1.0);
+            }
         } else if (flush < 0.0) {
             out.albedo = mix(out.albedo, out.albedo * vec3<f32>(0.94, 0.98, 1.05), (-flush) * vasc * 0.30 * chrom_s);
+        }
+
+        // (`--npc-realism`) Exertion sweat micro-specular on forehead, temples, nose bridge & cheekbones.
+        if (HF_NPC_REALISM && sweat_exert > 0.01) {
+            let temple_m = exp(-hskin_sq((ax - 0.24) / 0.085) - hskin_sq((hy - 0.10) / 0.10)) * smoothstep(-0.12, 0.10, hz) * head_env;
+            let sweat_zone = select(
+                0.38,
+                clamp(forehead_m * 1.0 + temple_m * 0.85 + nose_bridge_m * 0.75 + cheek_m * 0.55, 0.0, 1.0) * (1.0 - lip_zone * 0.85) * (1.0 - philtrum_m * 0.75),
+                is_face || is_lips,
+            );
+            let sweat_eff = sweat_exert * sweat_zone;
+            let sweat_bead = mix(0.75, 1.20, p1_a * 0.6 + p2_b * 0.4);
+            out.rough_broad = mix(out.rough_broad, max(out.rough_broad * 0.66, 0.24), sweat_eff * 0.55);
+            out.rough_sharp = mix(out.rough_sharp, 0.11, sweat_eff * 0.72);
+            out.sharp_w = clamp(out.sharp_w + sweat_eff * 0.26 * sweat_bead, 0.0, 0.58);
+            out.skin_f0 = mix(out.skin_f0, 0.036, sweat_eff * 0.50);
         }
 
         // ---- 10. Vellus Peach-Fuzz Mask & Melanin-Adaptive SSSS Diffusion Weight ----
         let vellus_face = clamp(cheek_m * 0.95 + ear_m * 0.80 + (1.0 - t_zone) * 0.55, 0.0, 1.0) * (1.0 - lip_zone);
         out.vellus_mask = select(0.28, vellus_face, is_face) * smoothstep(0.26, 0.44, out.rough_broad);
+        if (HF_NPC_REALISM && sweat_exert > 0.01) {
+            out.vellus_mask = out.vellus_mask * (1.0 - clamp(sweat_exert * 0.65, 0.0, 0.65));
+        }
         let mel_sss = mix(1.0, 0.66, out.melanin);
         if (is_face || is_lips) {
             let tight_zone = max(max(socket_m, nostril_m), mouth_slit);
             out.sss_strength = mix(0.72, 1.0, 1.0 - out.thickness * 0.32) * mix(1.0, 0.48, tight_zone) * mel_sss;
+            if (HF_NPC_REALISM && out.flush_scatter > 0.01) {
+                out.sss_strength = min(out.sss_strength * mix(1.0, 1.12, out.flush_scatter), 1.0);
+            }
         } else {
             // Smoothly feather SSSS radius across collar/wrist `body_skin_mask` (zero abrupt 1-px SSSS cliff!)
             let body_mask_w = smoothstep(0.45, 0.82, out.body_skin_mask);
@@ -1153,6 +1213,13 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 // Shoes and hems keep their own material: a forced gloss (roughness 0.42) and the
                 // skin's pore grain lit them cream in every backlit view.
                 out.sheen_str = 0.0;
+                if (HF_NPC_REALISM && rain_wet > 0.02) {
+                    let shoe_wet = rain_wet * mix(0.45, 1.0, up_expo);
+                    out.albedo = out.albedo * mix(1.0, 0.72, shoe_wet);
+                    out.rough_broad = mix(out.rough_broad, 0.18, shoe_wet * 0.68);
+                    out.rough_sharp = 0.10;
+                    out.sharp_w = shoe_wet * 0.26;
+                }
             } else {
                 // Lift dark tailored fabric/blazer albedo floor & ensure natural wool/twill sheen!
                 if (!cloth_page) {
@@ -1194,16 +1261,44 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 out.cloth_trans = c_trans;
 
                 if (rain_wet > 0.02) {
-                    let wet_f = rain_wet * mix(0.30, 1.0, up_expo);
-                    out.albedo = out.albedo * mix(1.0, 0.58, wet_f);
-                    out.rough_broad = mix(out.rough_broad, 0.52, wet_f * 0.65);
-                    out.sheen_str = out.sheen_str * mix(1.0, 0.45, wet_f);
+                    if (HF_NPC_REALISM) {
+                        // Porous fabric water absorption (`porosity * wetness`) + realistic rain-film sheen.
+                        var porosity = 0.82;
+                        if (cloth_kind == 1u) {
+                            porosity = 0.90;
+                        } else if (cloth_kind == 2u) {
+                            porosity = 0.95;
+                        } else if (cloth_kind == 3u) {
+                            porosity = 0.92;
+                        }
+                        let wet_f = rain_wet * mix(0.28, 1.0, up_expo);
+                        out.albedo = out.albedo * mix(1.0, 1.0 - 0.50 * porosity, wet_f);
+                        out.rough_broad = mix(out.rough_broad, 0.44, wet_f * 0.72);
+                        out.rough_sharp = mix(0.26, 0.14, up_expo);
+                        out.sharp_w = clamp(out.sharp_w + wet_f * 0.24, 0.0, 0.36);
+                        out.sheen_str = out.sheen_str * mix(1.0, 0.35, wet_f);
+                    } else {
+                        let wet_f = rain_wet * mix(0.30, 1.0, up_expo);
+                        out.albedo = out.albedo * mix(1.0, 0.58, wet_f);
+                        out.rough_broad = mix(out.rough_broad, 0.52, wet_f * 0.65);
+                        out.sheen_str = out.sheen_str * mix(1.0, 0.45, wet_f);
+                    }
                 }
             }
         } else {
             if (rain_wet > 0.02) {
                 out.rough_broad = mix(out.rough_broad, 0.18, rain_wet * 0.55);
             }
+        }
+
+        // (`--npc-realism`) Physically grounded foot-to-pavement sole contact AO on standing/walking heroes.
+        if (HF_NPC_REALISM && (iflags & HERO_IFLAG_SEATED) == 0u && role != HERO_ROLE_TEETH && local_h < 0.24) {
+            let h_foot = max(local_h, 0.0);
+            let h_t = smoothstep(0.0, 0.22, h_foot);
+            let down_w = mix(1.0, 0.60, clamp(ng.y, 0.0, 1.0));
+            let foot_ao = mix(1.0 - 0.52 * down_w, 1.0, h_t);
+            out.ao = clamp(out.ao * foot_ao, 0.18, 1.0);
+            out.sole_env_damp = mix(0.35, 1.0, smoothstep(0.0, 0.08, h_foot));
         }
 
         let nw0 = normalize(t_vec * comb_xy.x - b_vec * comb_xy.y + ng * max(nt.z, 0.16));
@@ -1267,6 +1362,11 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
         mix(s.albedo * 1.45 + vec3<f32>(0.012), sqrt(max(s.albedo, vec3<f32>(0.008))), 0.26),
         s.is_dna && s.is_cloth,
     );
+    let flush_sss_tint = select(
+        vec3<f32>(1.0),
+        vec3<f32>(1.0 + 0.28 * s.flush_scatter, 1.0 - 0.14 * s.flush_scatter, 1.0 - 0.22 * s.flush_scatter),
+        HF_NPC_REALISM && s.flush_scatter > 0.005,
+    );
 
     var diffuse_acc = vec3<f32>(0.0);
     var spec_acc = vec3<f32>(0.0);
@@ -1282,7 +1382,7 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
 
     if (s.is_skin) {
         let lambert = max(nl_key_d, 0.0);
-        let sss_raw = hskin_terminator(nl_key_d, sigma, s.melanin) * wrap_gain;
+        let sss_raw = hskin_terminator(nl_key_d, sigma, s.melanin) * wrap_gain * flush_sss_tint;
         let sss_wrap = mix(sss_raw, vec3<f32>(lk_luma(sss_raw)) * vec3<f32>(1.06, 0.98, 0.95), select(0.0, 0.54, s.is_dna));
         let dir_ao = mix(vec3<f32>(1.0), hskin_cavity_tint(s.ao, s.melanin), 0.20);
         let pore_dir = mix(1.0, s.pore_cav, 0.34);
@@ -1291,7 +1391,7 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
             // Use Earth Online's light, visibility and current exposure once.
             diffuse_acc += e_key * out_w * s.profile_transmission * s.albedo * mh_profile_phase(n_d, v, l_key);
         } else {
-            diffuse_acc = diffuse_acc + e_key_back * hskin_backlit(n_d, v, l_key, s.thickness, s.albedo, s.melanin);
+            diffuse_acc = diffuse_acc + e_key_back * hskin_backlit(n_d, v, l_key, s.thickness, s.albedo, s.melanin) * flush_sss_tint;
         }
         if (with_spec) {
             if (nl_key_s > 0.0) {
@@ -1365,14 +1465,14 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
         let nl_d = dot(n_d, l);
         let nl_s = dot(n_s, l);
         if (s.is_skin) {
-            let sss_l_raw = hskin_terminator(nl_d, sigma, s.melanin) * wrap_gain;
+            let sss_l_raw = hskin_terminator(nl_d, sigma, s.melanin) * wrap_gain * flush_sss_tint;
             let sss_l = mix(sss_l_raw, vec3<f32>(lk_luma(sss_l_raw)) * vec3<f32>(1.06, 0.98, 0.95), select(0.0, 0.54, s.is_dna));
             let dir_ao = mix(vec3<f32>(1.0), hskin_cavity_tint(s.ao, s.melanin), 0.20);
             local_diff = local_diff + rad * (vec3<f32>(max(nl_d, 0.0)) + sss_l) * (s.albedo / HERO_PI) * dir_ao;
             if (s.profile_skin) {
                 local_diff += min(rad, vec3<f32>(2.0)) * s.profile_transmission * s.albedo * mh_profile_phase(n_d, v, l);
             } else {
-                local_diff = local_diff + min(rad, vec3<f32>(2.0)) * hskin_backlit(n_d, v, l, s.thickness, s.albedo, s.melanin) * (0.65 * is_thin_cart);
+                local_diff = local_diff + min(rad, vec3<f32>(2.0)) * hskin_backlit(n_d, v, l, s.thickness, s.albedo, s.melanin) * flush_sss_tint * (0.65 * is_thin_cart);
             }
             if (with_spec) {
                 if (nl_s > 0.0) {
@@ -1446,7 +1546,7 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
     }
     let env_teeth_scale = select(1.0, 0.06, s.role == HERO_ROLE_TEETH);
     let env_vis = hskin_environment_visibility(s, nv_s, in.head_local_ao.w);
-    spec_acc = spec_acc + (env_broad * env_vis.x + env_sharp * env_vis.y) * (ao_spec * env_teeth_scale * s.mouth_env_damp);
+    spec_acc = spec_acc + (env_broad * env_vis.x + env_sharp * env_vis.y) * (ao_spec * env_teeth_scale * s.mouth_env_damp * s.sole_env_damp);
 
     if (s.vellus_mask > 0.01) {
         spec_acc = spec_acc + ind_irr_s * pow(1.0 - nv_s, 3.8) * s.vellus_mask * 0.042 * vellus_col * s.ao * env_vis.z;
@@ -1580,10 +1680,10 @@ fn hero_skin_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     let duvy = dpdy(in.uv);
     // Solid opaque skin/cloth/teeth/gear mesh (hair/brows/lashes are split into `hair_core`/`hair_fringe`):
     // no fragment `discard` here so Apple TBDR hardware Early-Z/HSR rejects occluded pedestrians!
-    let s = hskin_resolve(in, duvx, duvy, is_front, false);
     let world = in.world_thick.xyz;
     let dist = length(world - hframe.cam_pos.xyz);
     let iv = hero_eval_iv(world);
+    let s = hskin_resolve(in, duvx, duvy, is_front, false, iv.seal_sky);
     let want_spec = !(HF_SSS && s.is_skin && s.sss_strength > 0.001);
     let lit = hskin_shade_combined(in, s, iv, dist, want_spec);
     return vec4<f32>(hero_apply_fog_iv(world, lit, iv), 1.0);
@@ -1614,11 +1714,11 @@ fn hero_sss_mask_fs(in: HeroVertOut, @builtin(front_facing) is_front: bool) -> H
         || (early_role == HERO_ROLE_CLOTH && (early_vflags & HERO_VF_HD_BODY) == 0u)) {
         discard;
     }
-    let s = hskin_resolve(in, duvx, duvy, is_front, true);
+    let iv = hero_eval_iv(world);
+    let s = hskin_resolve(in, duvx, duvy, is_front, true, iv.seal_sky);
     if (s.alpha < 0.5 || !s.is_skin || s.sss_strength <= 0.001) {
         discard;
     }
-    let iv = hero_eval_iv(world);
     let z_view = max(dot(world - look.cam_pos.xyz, look.cam_fwd.xyz), 0.01);
     let oct_n = hero_oct_encode(normalize(s.n_diff));
     let fog_f = hero_fog_factor_iv(world, iv);
