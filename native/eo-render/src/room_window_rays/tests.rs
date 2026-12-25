@@ -30,20 +30,26 @@ fn validate(source: &str, entry: &str) {
     assert!(module.entry_points.iter().any(|e| e.name == entry), "{entry}");
 }
 
+/// The names the switch brings into a text. (The weathering has functions called `wr_run` and `wr_seam` too.)
+const OURS: [&str; 5] = ["openings_n", "wr_side(", "wr_left(", "wr_light(", "struct WrLight"];
+
 #[test]
 fn room_window_rays_off_leaves_every_text_and_the_atlas_as_they_were() {
     gather(|| {
         with(false, || {
             for trace in [true, false] {
                 let text = rt_gi::lumen_source(trace, false);
-                assert!(!text.contains("wr_") && !text.contains("openings"));
+                assert!(OURS.iter().all(|name| !text.contains(name)));
+                // (nothing else in the text goes by these names, and all of it is there with the switch)
+                let text = with(true, || rt_gi::lumen_source(trace, false));
+                assert!(text.contains(OURS[0]) && OURS.iter().any(|name| name.ends_with('(') && text.contains(name)));
             }
             assert_eq!(atlas_size((960, 544)), (960, 544));
             assert_eq!(uniform().0, [0.0; 4]);
         });
         with(true, || assert_eq!(atlas_size((960, 544)), (960, 612)));
         // the rays need to know how far a probe's ray went
-        with(true, || lumen::probe_filter::with(false, || assert!(!built() && !rt_gi::lumen_source(true, false).contains("wr_"))));
+        with(true, || lumen::probe_filter::with(false, || assert!(!built() && !rt_gi::lumen_source(true, false).contains(OURS[0]))));
     });
 }
 
