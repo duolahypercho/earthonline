@@ -132,7 +132,7 @@ mod tests {
         };
         let texts = |on: bool| {
             FORCED.set(Some(on));
-            let t = with_shader_features(f, || [crate::rt_scene::module_source(&crate::restir_di::shader_source()), crate::rt_gi::shader_source()]);
+            let t = with_shader_features(f, || [crate::restir_di::shader_source(), crate::rt_gi::shader_source()]);
             FORCED.set(None);
             t
         };
