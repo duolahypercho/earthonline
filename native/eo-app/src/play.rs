@@ -1836,7 +1836,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // (scene_light, one_camera, indoor_meter, sensor_noise, camera_colour, camera_curve)
             s if eo_render::indoor_meter::SWITCHES.contains(&s) => {}
             s if eo_render::room_glass::SWITCHES.contains(&s) => {}
-            s if eo_render::room_pixels::SWITCHES.contains(&s) => {}
+            s if eo_render::room_pixels::SWITCHES.contains(&s) || eo_render::room_pixels::SLATS.contains(&s) => {}
             s if eo_render::furnished_rooms::SWITCHES.contains(&s) => {}
             s if eo_render::window_habits::SWITCHES.contains(&s) || eo_render::window_habits::RELIEF.contains(&s) => {}
             s if eo_render::finish::COATED.contains(&s) => {}

@@ -4286,6 +4286,7 @@ fn sf_select_receiver(
         "WINDOW_HABITS" => crate::window_habits::on(),
         "COVERING_RELIEF" => crate::window_habits::relief_on(),
         "COATED_ALUMINIUM" => crate::finish::coated_on(),
+        "EVEN_SLATS" => crate::room_pixels::even_slats(),
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
         "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,

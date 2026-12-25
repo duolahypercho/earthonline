@@ -2429,7 +2429,7 @@ Display, world, capture, streaming & hardware:\n\
             "--one-camera" | "--no-one-camera" => {}
             "--indoor-meter" | "--no-indoor-meter" => {} // read by eo_render::indoor_meter::on
             "--room-glass" | "--no-room-glass" => {} // read by eo_render::room_glass
-            "--room-pixels" | "--no-room-pixels" => {} // read by eo_render::room_pixels
+            "--room-pixels" | "--no-room-pixels" | "--even-slats" | "--no-even-slats" => {} // read by eo_render::room_pixels
             "--furnished-rooms" | "--no-furnished-rooms" => {} // read by eo_render::furnished_rooms
             "--window-habits" | "--no-window-habits" | "--covering-relief" | "--no-covering-relief" => {} // read by eo_render::window_habits
             "--coated-aluminium" | "--no-coated-aluminium" => {} // read by eo_render::finish
