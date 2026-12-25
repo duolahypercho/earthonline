@@ -946,6 +946,8 @@ Rebuild the checker and regenerate the menu whenever the registry changes.
 Assign each surface in Material Properties → Earth Online. Preserve the
 base pigment and texture maps for factory finishes. A compatible explicit
 preset such as `VehicleLeather@tan-leather` can override a finish.
+`@own` (`VehicleInterior@own:dial-mark`) keeps the part's own base colour on
+a fleet body, where the slot's standard finish replaces it otherwise.
 Use `VehiclePaint`, window glass, `VehicleTyre`, `VehicleHeadlamp` and
 `VehicleTaillamp` on the actual parts. Assign each additional lamp and
 cover separately. Use triangle geometry with unit normals, finite UV0
