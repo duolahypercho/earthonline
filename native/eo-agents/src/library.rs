@@ -301,6 +301,9 @@ pub struct CookOptions {
     /// `--fleet-v4`: the bodies fleet-v4 holds cooked from its files
     /// (`catalog::AgentsJs::load_fleet`) instead of fleet-v3's. Off: no
     /// fleet-v4 file is read, and the library and its cache key are as before.
+    /// `--sf-patrol-sedan`: the patrol sedan from its new files (`catalog::PATROL_SEDAN`). Off:
+    /// no file of it is read, and the library and its cache key are as before.
+    pub sf_patrol_sedan: bool,
     pub fleet_v4: bool,
     /// Replace the four studio bodies at all three authored detail levels.
     pub studio_cars: bool,
@@ -890,6 +893,9 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(crate::catalog::STUDIO_CARS.as_bytes());
         h.update(b"metro-vertices-v1");
     }
+    if opts.sf_patrol_sedan {
+        h.update(crate::catalog::PATROL_SEDAN.as_bytes());
+    }
     // Which vehicle files this checkout holds (a body left out of it is not drawn).
     for b in js.vehicles.values() {
         for l in &b.lods {
@@ -1346,6 +1352,10 @@ impl Library {
         if opts.studio_cars {
             js.apply_studio_cars()?;
         }
+        if opts.sf_patrol_sedan {
+            js.apply_sf_patrol_sedan()?;
+        }
+        crate::catalog::PATROL_SEDAN_LOADED.store(opts.sf_patrol_sedan, std::sync::atomic::Ordering::Relaxed);
         // the Rocketbox clips and the 100STYLE walks, when present and not switched off
         // (`--shared-skeleton`: they move the original cast too).
         let wants_motions = matches!(people, PeopleSource::Rocketbox(_)) || (opts.generate_outfits && opts.shared_skeleton);
@@ -3675,6 +3685,31 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--sf-patrol-sedan` as the play look cooks it: all three of its files pass registration
+    /// with their treads, masks and cages, and the fleet's patrol sedan is left as it was without.
+    #[test]
+    fn sf_patrol_sedan_draws_all_three_levels() {
+        let root = eo_data::DataPaths::discover().expect("repo root").repo_root;
+        let opts = CookOptions {
+            gltf_materials: true,
+            far_body: true,
+            car_materials: true,
+            car_panels: true,
+            car_damage: true,
+            vehicle_materials: Some(Default::default()),
+            fleet_v4: true,
+            sf_patrol_sedan: true,
+            ..Default::default()
+        };
+        let lib = Library::load_opts(&root, None, &PeopleSource::Off, opts).expect("the library with the new patrol sedan");
+        let said: Vec<_> = lib.meta.missing.iter().filter(|m| m.contains("patrol-sedan") || m.contains("patrolSedan")).collect();
+        assert!(said.is_empty(), "{said:?}");
+        let car = lib.model("patrolSedan").expect("the new patrol sedan is in the library") as usize;
+        let tris: Vec<u32> = lib.models[car].meshes.iter().map(|&slot| lib.triangles(slot)).collect();
+        assert!(tris[0] > 100_000 && tris[1] < tris[0] / 5 && tris[2] < tris[1] / 2 && tris[2] > 1_000, "{tris:?}");
+        assert!(lib.meta.vehicle_masks.contains_key("patrolSedan"));
+    }
 
     #[test]
     fn vehicle_chassis_bounds_excludes_side_mirror_overhang_on_fleet_v4() {

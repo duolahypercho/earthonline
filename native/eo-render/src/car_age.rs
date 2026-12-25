@@ -172,7 +172,11 @@ pub fn model_handles(lib: &eo_agents::library::Library) -> Vec<[[f32; 3]; 4]> {
     let Some(rec) = set.get("car/wear/handles") else { return out };
     for (id, &model) in &lib.meta.vehicle_models {
         let Some(p) = rec.params.get(id) else { continue };
-        let Ok(v) = p.value.components() else { continue };
+        let Ok(mut v) = p.value.components() else { continue };
+        // (`--sf-patrol-sedan`) a replaced body's handles are its own
+        if let Some(own) = eo_agents::catalog::own_handles(id) {
+            v = own.map(Into::into).to_vec();
+        }
         if v.len() != 12 {
             continue;
         }

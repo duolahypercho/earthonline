@@ -25,7 +25,7 @@ Writes (from the repository root):
   native/eo-agents/data/vehicle-cages.provenance.json
 
 Usage:
-  python3 scripts/assets/enhance-vehicles/build_cages.py --blender <Blender 4.5.3> [--set fleet-v4|studio-cars|all]
+  python3 scripts/assets/enhance-vehicles/build_cages.py --blender <Blender 4.5.3> [--set fleet-v4|studio-cars|patrol-sedan|all]
           [--bodies sedan,coupe] [--staging DIR] [--jobs 4]
   python3 scripts/assets/enhance-vehicles/build_cages.py --check
   python3 scripts/assets/enhance-vehicles/build_cages.py --blender <Blender 4.5.3> --verify [--bodies ...]
@@ -70,6 +70,7 @@ STORE = ("Not in the repository. Get the cages from the asset store that EO_ASSE
 SETS = {
     "fleet-v4": ROOT / "native" / "eo-agents" / "data" / "fleet-v4.json",
     "studio-cars": ROOT / "native" / "eo-agents" / "data" / "studio-cars.json",
+    "patrol-sedan": ROOT / "native" / "eo-agents" / "data" / "patrol-sedan.json",
 }
 PINNED_BLENDER = "Blender 4.5.3"
 PACKING = dict(

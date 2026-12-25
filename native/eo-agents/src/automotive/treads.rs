@@ -36,7 +36,8 @@ pub const CAR_WHEELS: &str = include_str!("../../data/car-wheels.json");
 pub const VEHICLE_TREADS: &str = include_str!("../../data/vehicle-treads.json");
 
 /// The body folders whose bodies must have measured tyres: every shipped car.
-pub const TREAD_SETS: [&str; 3] = ["/assets/vehicles/fleet-v3/", "/assets/vehicles/fleet-v4/", "/assets/vehicles/studio-cars/"];
+pub const TREAD_SETS: [&str; 4] =
+    ["/assets/vehicles/fleet-v3/", "/assets/vehicles/fleet-v4/", "/assets/vehicles/studio-cars/", "/assets/vehicles/patrol-sedan/"];
 
 /// The tyre types, each with its four maps.
 pub const TYPES: [&str; 3] = ["passenger", "light_truck", "bus_truck"];
@@ -360,7 +361,9 @@ mod tests {
         let v4 = AgentsJs::load_fleet(true).unwrap();
         let mut studio = AgentsJs::load_fleet(true).unwrap();
         studio.apply_studio_cars().unwrap();
-        for js in [&v3, &v4, &studio] {
+        let mut patrol = AgentsJs::load_fleet(true).unwrap();
+        patrol.apply_sf_patrol_sedan().unwrap();
+        for js in [&v3, &v4, &studio, &patrol] {
             for (id, b) in &js.vehicles {
                 if Treads::required(&b.lods[0].url) && !out.iter().any(|(_, l)| l[0].url == b.lods[0].url) {
                     out.push((id.clone(), b.lods.clone()));
@@ -428,7 +431,7 @@ mod tests {
     fn automotive_registration_treads_list_every_body() {
         let treads = Treads::compiled().unwrap();
         let bodies = tread_bodies();
-        assert_eq!(bodies.len(), 36, "21 fleet-v3 bodies, ten fleet-v4 and five studio cars");
+        assert_eq!(bodies.len(), 37, "21 fleet-v3 bodies, ten fleet-v4 and five studio cars, and the new patrol sedan");
         let mut want: Vec<&str> = bodies.iter().map(|(_, l)| l[0].url.as_str()).collect();
         want.sort();
         assert_eq!(treads.bodies.keys().map(String::as_str).collect::<Vec<_>>(), want);

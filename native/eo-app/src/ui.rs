@@ -1476,6 +1476,7 @@ fn default_args() -> Args {
         bicycle: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
         lounge_motions: true, // `--no-lounge` turns off

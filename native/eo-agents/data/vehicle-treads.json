@@ -4693,6 +4693,150 @@
     }
    ]
   },
+  "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb": {
+   "set": "patrol-sedan",
+   "body": "patrolSedan",
+   "glb_sha256": "ed13cd0c33593f69028dabe733426dedca576094df51f0cb66edde7fae7f4bc9",
+   "type": "passenger",
+   "brake": "car/brake/police_sedan",
+   "tread": "ribbed",
+   "tread_face": "off",
+   "why": "[4] modelled grooves, the passenger map has 3: sidewall map only",
+   "lods": [
+    {
+     "url": "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb",
+     "sha256": "ed13cd0c33593f69028dabe733426dedca576094df51f0cb66edde7fae7f4bc9",
+     "wheels": {
+      "FL": [
+       {
+        "axial_mm": [-122.5, 122.5],
+        "band_mm": [-74.0, 71.0],
+        "outer_radius_mm": 360.0,
+        "bead_radius_mm": 240.67,
+        "shoulder_radius_mm": [360.0, 360.0],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-57.72, -22.02, 22.02, 57.72],
+        "groove_depths_mm": [7.98, 7.63, 7.63, 7.98],
+        "tread_tiles": 11,
+        "knots_mm": [[-100.0, -74.0], [100.0, 71.0]]
+       }
+      ],
+      "FR": [
+       {
+        "axial_mm": [-122.5, 122.5],
+        "band_mm": [-74.0, 71.0],
+        "outer_radius_mm": 360.0,
+        "bead_radius_mm": 240.67,
+        "shoulder_radius_mm": [360.0, 360.0],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-57.72, -22.02, 22.02, 57.72],
+        "groove_depths_mm": [7.98, 7.63, 7.63, 7.98],
+        "tread_tiles": 11,
+        "knots_mm": [[-100.0, -74.0], [100.0, 71.0]]
+       }
+      ],
+      "RL": [
+       {
+        "axial_mm": [-122.5, 122.5],
+        "band_mm": [-74.0, 71.0],
+        "outer_radius_mm": 360.0,
+        "bead_radius_mm": 240.67,
+        "shoulder_radius_mm": [360.0, 360.0],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-57.72, -22.02, 22.02, 57.72],
+        "groove_depths_mm": [7.98, 7.63, 7.63, 7.98],
+        "tread_tiles": 11,
+        "knots_mm": [[-100.0, -74.0], [100.0, 71.0]]
+       }
+      ],
+      "RR": [
+       {
+        "axial_mm": [-122.5, 122.5],
+        "band_mm": [-74.0, 71.0],
+        "outer_radius_mm": 360.0,
+        "bead_radius_mm": 240.67,
+        "shoulder_radius_mm": [360.0, 360.0],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-57.72, -22.02, 22.02, 57.72],
+        "groove_depths_mm": [7.98, 7.63, 7.63, 7.98],
+        "tread_tiles": 11,
+        "knots_mm": [[-100.0, -74.0], [100.0, 71.0]]
+       }
+      ]
+     }
+    },
+    {
+     "url": "/assets/vehicles/patrol-sedan/patrolSedan-lod1.glb",
+     "sha256": "0ae73ba544711b9e848c4cabcd85cc42f80abfc8c0cd8b6606bbc7d03f3ea9c4",
+     "wheels": {
+      "FL": [
+       {
+        "axial_mm": [-120.7, 122.5],
+        "band_mm": [-74.0, 74.0],
+        "outer_radius_mm": 360.0,
+        "bead_radius_mm": 239.68,
+        "shoulder_radius_mm": [356.0, 356.0],
+        "tread": "slick",
+        "cut_share": 0.0,
+        "grooves_mm": [],
+        "groove_depths_mm": [],
+        "tread_tiles": 11,
+        "knots_mm": [[-100.0, -74.0], [100.0, 74.0]]
+       }
+      ],
+      "FR": [
+       {
+        "axial_mm": [-120.7, 122.5],
+        "band_mm": [-74.0, 74.0],
+        "outer_radius_mm": 360.0,
+        "bead_radius_mm": 239.68,
+        "shoulder_radius_mm": [356.0, 356.0],
+        "tread": "slick",
+        "cut_share": 0.0,
+        "grooves_mm": [],
+        "groove_depths_mm": [],
+        "tread_tiles": 11,
+        "knots_mm": [[-100.0, -74.0], [100.0, 74.0]]
+       }
+      ],
+      "RL": [
+       {
+        "axial_mm": [-120.7, 122.5],
+        "band_mm": [-74.0, 74.0],
+        "outer_radius_mm": 360.0,
+        "bead_radius_mm": 239.68,
+        "shoulder_radius_mm": [356.0, 356.0],
+        "tread": "slick",
+        "cut_share": 0.0,
+        "grooves_mm": [],
+        "groove_depths_mm": [],
+        "tread_tiles": 11,
+        "knots_mm": [[-100.0, -74.0], [100.0, 74.0]]
+       }
+      ],
+      "RR": [
+       {
+        "axial_mm": [-120.7, 122.5],
+        "band_mm": [-74.0, 74.0],
+        "outer_radius_mm": 360.0,
+        "bead_radius_mm": 239.68,
+        "shoulder_radius_mm": [356.0, 356.0],
+        "tread": "slick",
+        "cut_share": 0.0,
+        "grooves_mm": [],
+        "groove_depths_mm": [],
+        "tread_tiles": 11,
+        "knots_mm": [[-100.0, -74.0], [100.0, 74.0]]
+       }
+      ]
+     }
+    }
+   ]
+  },
   "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
    "set": "studio-cars",
    "body": "compactHatch",

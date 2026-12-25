@@ -2845,6 +2845,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["street_glare"] = serde_json::json!(street_pbr_on || crate::street_glare()); // the polished binder's layer toward grazing (`--street-glare`)
     out["quay_fill"] = serde_json::json!(crate::quay_fill()); // the promenade paved on to the street's walk (`--quay-fill`)
     out["car_detail"] = crate::quality::car_detail_json(args); // far bodies and nearer full-detail cars (`--car-detail`)
+    out["sf_patrol_sedan"] = serde_json::json!(args.sf_patrol_sedan); // the new patrol sedan (`--sf-patrol-sedan`)
     out["fleet_v4"] = serde_json::json!(args.fleet_v4); // the fleet-v4 car bodies (`--fleet-v4`)
     out["studio_cars"] = serde_json::json!(args.studio_cars);
     // the CC0 set A uses on (`--roof-bitumen`, ..., eo-render cc0.rs `SET_A_SWITCHES`; `--rock-variety`, eo-landmarks)

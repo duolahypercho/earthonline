@@ -4012,6 +4012,7 @@ impl AgentRuntime {
             generate_outfits: opts.npc.human_generator.is_some(),
             human_body: opts.npc.human_body,
             shared_skeleton: opts.npc.human_skeleton,
+            sf_patrol_sedan: args.sf_patrol_sedan,
             fleet_v4: args.fleet_v4,
             studio_cars: args.studio_cars,
             realistic_gait: eo_agents::motion::realistic_gait(),

@@ -284,6 +284,8 @@ pub struct Args {
     /// holds draw from its files instead of fleet-v3's (eo-agents
     /// `CookOptions::fleet_v4`); `--no-fleet-v4`: fleet-v3's, as before.
     pub fleet_v4: bool,
+    /// `--sf-patrol-sedan`: the patrol sedan from its new files (eo-agents `catalog::PATROL_SEDAN`).
+    pub sf_patrol_sedan: bool,
     pub studio_cars: bool,
     /// (`--lounge` / `--no-lounge`; on by default) baked ground-lounging loops (`eo-agents`
     /// `CookOptions::lounge_motions`) and player lounging controls (`L`, `5..8`); `--no-lounge`
@@ -786,6 +788,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
         lounge_motions: true, // `--no-lounge` turns off
@@ -1645,6 +1648,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if a.props2.parse_flag(s) => {}
             "--no-rocketbox" => a.rocketbox = false, // people
             // the fleet-v4 car bodies (`--fleet-v4`; off in plain runs and tiers, on in the play look)
+            // (`--sf-patrol-sedan`; off by default, in every tier and the play look) the new patrol sedan
+            "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan",
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4",
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge",
