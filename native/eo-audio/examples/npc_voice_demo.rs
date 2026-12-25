@@ -17,6 +17,10 @@
 //! Usage:
 //!   cargo run --manifest-path native/Cargo.toml --release -p eo-audio --example npc_voice_demo -- \
 //!       --out /tmp/eo-npc-voice-demo --backend auto
+//!
+//! Blinded A/B evaluation pack mode:
+//!   cargo run --manifest-path native/Cargo.toml --release -p eo-audio --example npc_voice_demo -- \
+//!       --out /tmp/blind_audio_r1 --backend neural --blind-pack --seed 777123
 
 use anyhow::{Context, Result};
 use eo_audio::bank::Bank;
@@ -24,8 +28,8 @@ use eo_audio::city::{CityInput, Director, Menu, Place, PlayerAudio, Weather};
 use eo_audio::cues::{Cue, CueKind};
 use eo_audio::npc_voice::{
     NpcVoiceConfig, NpcVoiceRuntime, SpeakerPose, SpeechVisemeFrame, SubmitOutcome,
-    SynthesizedUtterance, VI_AA, VI_O, VI_PP, VI_SS, VOICE_SAMPLE_RATE, VoiceBackendKind,
-    VoiceRequest, VoiceSpec, VoiceSynthesizer,
+    SynthesizedUtterance, VI_AA, VI_O, VI_PP, VI_SS, VISEME_COUNT, VOICE_FADE_S,
+    VOICE_SAMPLE_RATE, VoiceBackendKind, VoiceRequest, VoiceSpec, VoiceSynthesizer,
 };
 use eo_audio::{Cmd, Engine, Listener};
 use serde::Serialize;
@@ -33,6 +37,7 @@ use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 const RATE: u32 = VOICE_SAMPLE_RATE;
 const FPS: usize = 60;
@@ -100,6 +105,7 @@ struct ScenarioReport {
     backend_used: String,
     baseline: AudioMetrics,
     candidate: AudioMetrics,
+    baseline_max_simultaneous_voices: usize,
     lines_synthesized: usize,
     avg_synth_ms: f64,
     avg_rtf: f64,
@@ -108,10 +114,73 @@ struct ScenarioReport {
     barge_ins: u64,
     evicted_lower_priority: u64,
     max_simultaneous_voices: usize,
+    viseme_classes_active: usize,
     viseme_frames_captured: usize,
     peak_jaw_open: f32,
     peak_stress_beat: f32,
     viseme_dump_path: String,
+}
+
+#[derive(Serialize)]
+struct BlindSideTelemetry {
+    wav_file: String,
+    duration_s: f32,
+    peak_dbfs: f32,
+    rms_l: f32,
+    rms_r: f32,
+    stereo_lr_diff_db: f32,
+    hf_energy_ratio: f32,
+    limited_frames: u64,
+    max_simultaneous_voices: usize,
+    barge_in_cut_ms: Option<f32>,
+    viseme_classes_active: usize,
+    viseme_frames_captured: usize,
+    peak_jaw_open: f32,
+    peak_stress_beat: f32,
+}
+
+#[derive(Serialize)]
+struct BlindScenarioTelemetry {
+    scenario: String,
+    title: String,
+    duration_s: f32,
+    alpha: BlindSideTelemetry,
+    beta: BlindSideTelemetry,
+}
+
+#[derive(Serialize)]
+struct SecretScenarioEntry {
+    scenario: String,
+    title: String,
+    alpha: &'static str,
+    beta: &'static str,
+    candidate_backend: String,
+    candidate_avg_synth_ms: f64,
+    candidate_avg_rtf: f64,
+    lookahead_hits: u64,
+    barge_ins: u64,
+    max_simultaneous_voices: usize,
+    viseme_classes_active: usize,
+}
+
+#[derive(Serialize)]
+struct SecretKeyManifest {
+    seed: u64,
+    scenarios: Vec<SecretScenarioEntry>,
+}
+
+struct RenderedScenario {
+    report: ScenarioReport,
+    base_pcm: Vec<f32>,
+    cand_pcm: Vec<f32>,
+    viseme_records: Vec<VisemeSampleRecord>,
+}
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
 }
 
 fn parse_backend(s: &str) -> VoiceBackendKind {
@@ -211,7 +280,8 @@ fn run_scenario(
     cfg: &NpcVoiceConfig,
     synth: &mut VoiceSynthesizer,
     out_dir: &Path,
-) -> Result<ScenarioReport> {
+    write_labeled: bool,
+) -> Result<RenderedScenario> {
     let ticks = (duration_s * FPS as f32).ceil() as usize;
 
     // --------------------------------------------------------- 1) Baseline (procedural synth-npc-*)
@@ -257,8 +327,11 @@ fn run_scenario(
         base_off.render(&mut base_pcm, FRAMES_PER_TICK);
     }
     let base_wav = out_dir.join(format!("{code}_baseline.wav"));
-    write_wav_stereo_i16(&base_wav, &base_pcm)?;
-    let base_limited = base_engine.stats.limited_frames.load(std::sync::atomic::Ordering::Relaxed);
+    if write_labeled {
+        write_wav_stereo_i16(&base_wav, &base_pcm)?;
+    }
+    let base_limited = base_engine.stats.limited_frames.load(Ordering::Relaxed);
+    let base_max_simul = base_engine.stats.max_mixed.load(Ordering::Relaxed) as usize;
     let baseline_metrics = measure_stereo(&base_pcm, &base_wav, base_limited);
 
     // --------------------------------------------------------- 2) Candidate (real spoken spatial NPC voices)
@@ -293,6 +366,7 @@ fn run_scenario(
     let mut max_simul = 0usize;
     let mut peak_jaw = 0.0f32;
     let mut peak_stress = 0.0f32;
+    let mut viseme_seen = [false; VISEME_COUNT];
 
     for tick in 0..ticks {
         let t = tick as f32 * DT;
@@ -335,6 +409,11 @@ fn run_scenario(
             if let Some(vf) = rt.active_viseme_frame(actor.citizen_id, t64) {
                 peak_jaw = peak_jaw.max(vf.jaw_open);
                 peak_stress = peak_stress.max(vf.stress_beat);
+                for (k, &w) in vf.visemes.iter().enumerate() {
+                    if w > 0.15 {
+                        viseme_seen[k] = true;
+                    }
+                }
                 record_viseme(&mut viseme_records, t, actor.citizen_id, vf);
             }
         }
@@ -343,21 +422,24 @@ fn run_scenario(
     }
 
     let cand_wav = out_dir.join(format!("{code}_candidate.wav"));
-    write_wav_stereo_i16(&cand_wav, &cand_pcm)?;
-    let cand_limited = cand_engine.stats.limited_frames.load(std::sync::atomic::Ordering::Relaxed);
-    let candidate_metrics = measure_stereo(&cand_pcm, &cand_wav, cand_limited);
-
     let viseme_path = out_dir.join(format!("{code}_visemes.json"));
-    std::fs::write(&viseme_path, serde_json::to_string_pretty(&viseme_records)?)?;
+    if write_labeled {
+        write_wav_stereo_i16(&cand_wav, &cand_pcm)?;
+        std::fs::write(&viseme_path, serde_json::to_string_pretty(&viseme_records)?)?;
+    }
+    let cand_limited = cand_engine.stats.limited_frames.load(Ordering::Relaxed);
+    let candidate_metrics = measure_stereo(&cand_pcm, &cand_wav, cand_limited);
 
     let st = rt.stats();
     let n_lines = lines.len().max(1);
-    Ok(ScenarioReport {
+    let viseme_classes_active = viseme_seen.iter().filter(|&&b| b).count();
+    let report = ScenarioReport {
         scenario: code.into(),
         title: title.into(),
         backend_used: backend_used.name().into(),
         baseline: baseline_metrics,
         candidate: candidate_metrics,
+        baseline_max_simultaneous_voices: base_max_simul,
         lines_synthesized: lines.len(),
         avg_synth_ms: synth_ms_sum / n_lines as f64,
         avg_rtf: rtf_sum / n_lines as f64,
@@ -366,11 +448,13 @@ fn run_scenario(
         barge_ins: st.barge_ins,
         evicted_lower_priority: st.evicted_lower_priority,
         max_simultaneous_voices: max_simul,
+        viseme_classes_active,
         viseme_frames_captured: viseme_records.len(),
         peak_jaw_open: peak_jaw,
         peak_stress_beat: peak_stress,
         viseme_dump_path: viseme_path.display().to_string(),
-    })
+    };
+    Ok(RenderedScenario { report, base_pcm, cand_pcm, viseme_records })
 }
 
 fn record_viseme(out: &mut Vec<VisemeSampleRecord>, t_s: f32, citizen_id: u32, vf: SpeechVisemeFrame) {
@@ -394,6 +478,8 @@ fn main() -> Result<()> {
     let mut out_dir = PathBuf::from("/tmp/eo-npc-voice-demo");
     let mut backend = VoiceBackendKind::Auto;
     let mut filter = String::from("all");
+    let mut blind_pack = false;
+    let mut seed: u64 = 777_123;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -413,6 +499,14 @@ fn main() -> Result<()> {
                     filter = v.to_ascii_lowercase();
                 }
             }
+            "--blind-pack" => {
+                blind_pack = true;
+            }
+            "--seed" => {
+                if let Some(v) = args.next() {
+                    seed = v.parse().unwrap_or(seed);
+                }
+            }
             _ => {}
         }
     }
@@ -426,7 +520,8 @@ fn main() -> Result<()> {
     let mut synth = VoiceSynthesizer::new(&cfg);
 
     let want = |code: &str| filter == "all" || filter.split(',').any(|s| s.trim() == code.to_ascii_lowercase());
-    let mut reports = Vec::new();
+    let mut rendered: Vec<RenderedScenario> = Vec::new();
+    let write_labeled = !blind_pack;
 
     // --------------------------------------------------------- V1: Sidewalk Cafe Banter + Listener Walk-By (16m -> 2m -> 12m)
     if want("v1") {
@@ -482,7 +577,7 @@ fn main() -> Result<()> {
                 id: 1002,
                 citizen_id: 102,
                 prebuffer_at_s: Some(1.0),
-                speak_at_s: 3.8,
+                speak_at_s: 3.9,
                 text: "Yeah! Sold out by nine though—had to settle for an espresso.",
                 emotion: "amused",
                 arousal: 0.48,
@@ -496,8 +591,8 @@ fn main() -> Result<()> {
             ScriptLine {
                 id: 1003,
                 citizen_id: 101,
-                prebuffer_at_s: Some(4.4),
-                speak_at_s: 7.5,
+                prebuffer_at_s: Some(4.8),
+                speak_at_s: 8.2,
                 text: "Classic Mission morning. Let's beat the lunch crowd tomorrow.",
                 emotion: "warm",
                 arousal: 0.40,
@@ -511,8 +606,8 @@ fn main() -> Result<()> {
             ScriptLine {
                 id: 1004,
                 citizen_id: 102,
-                prebuffer_at_s: Some(8.0),
-                speak_at_s: 10.7,
+                prebuffer_at_s: Some(8.6),
+                speak_at_s: 11.6,
                 text: "Deal—I'll text you before the fog even burns off.",
                 emotion: "calm",
                 arousal: 0.35,
@@ -524,24 +619,24 @@ fn main() -> Result<()> {
                 baseline_cue: CueKind::Greet,
             },
         ];
-        // Listener walks past along x = 0.0 from z = +16.0 -> +2.0 (at t=6.8s) -> -12.0 (at t=13.6s).
+        // Listener walks past along x = 0.0 from z = +16.0 -> +2.0 (at t=7.5s) -> -12.0 (at t=15.0s).
         let walk_listener = |t: f32| {
-            let z = if t <= 6.8 {
-                16.0 - (14.0 * (t / 6.8))
+            let z = if t <= 7.5 {
+                16.0 - (14.0 * (t / 7.5))
             } else {
-                2.0 - (14.0 * ((t - 6.8) / 6.8).min(1.0))
+                2.0 - (14.0 * ((t - 7.5) / 7.5).min(1.0))
             };
             Listener {
                 pos: [0.0, 1.6, z],
                 forward: [0.0, 0.0, -1.0],
                 up: [0.0, 1.0, 0.0],
-                vel: [0.0, 0.0, -2.06],
+                vel: [0.0, 0.0, -1.87],
             }
         };
-        reports.push(run_scenario(
+        rendered.push(run_scenario(
             "V1",
             "Sidewalk cafe banter (A<->B) with listener walk-by 16m -> 2m -> 12m",
-            14.0,
+            15.0,
             0.72,
             &actors,
             &lines,
@@ -549,6 +644,7 @@ fn main() -> Result<()> {
             &cfg,
             &mut synth,
             &out_dir,
+            write_labeled,
         )?);
     }
 
@@ -669,7 +765,7 @@ fn main() -> Result<()> {
             up: [0.0, 1.0, 0.0],
             vel: [0.0; 3],
         };
-        reports.push(run_scenario(
+        rendered.push(run_scenario(
             "V2",
             "Bump + heated argument + bystander witness gossip",
             11.0,
@@ -680,6 +776,7 @@ fn main() -> Result<()> {
             &cfg,
             &mut synth,
             &out_dir,
+            write_labeled,
         )?);
     }
 
@@ -720,7 +817,7 @@ fn main() -> Result<()> {
                 id: 3001,
                 citizen_id: 301,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 0.30,
+                speak_at_s: 0.25,
                 text: "Ugh, seriously? I forgot my umbrella again!",
                 emotion: "wet_miserable",
                 arousal: 0.65,
@@ -735,7 +832,7 @@ fn main() -> Result<()> {
                 id: 3002,
                 citizen_id: 302,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 0.75,
+                speak_at_s: 1.15,
                 text: "Quick, grab a spot under the awning before it pours!",
                 emotion: "rushed",
                 arousal: 0.78,
@@ -750,7 +847,7 @@ fn main() -> Result<()> {
                 id: 3003,
                 citizen_id: 303,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 1.25,
+                speak_at_s: 2.05,
                 text: "Of course it starts dumping the second I leave work!",
                 emotion: "annoyed",
                 arousal: 0.70,
@@ -766,7 +863,7 @@ fn main() -> Result<()> {
                 id: 3004,
                 citizen_id: 304,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 1.35,
+                speak_at_s: 2.15,
                 text: "Anyone have a spare poncho down this block?",
                 emotion: "wet_miserable",
                 arousal: 0.50,
@@ -784,10 +881,10 @@ fn main() -> Result<()> {
             up: [0.0, 1.0, 0.0],
             vel: [0.0; 3],
         };
-        reports.push(run_scenario(
+        rendered.push(run_scenario(
             "V3",
             "Sudden rain onset chatter & umbrella scramble (max-3 cap)",
-            5.5,
+            6.2,
             0.78,
             &actors,
             &lines,
@@ -795,6 +892,7 @@ fn main() -> Result<()> {
             &cfg,
             &mut synth,
             &out_dir,
+            write_labeled,
         )?);
     }
 
@@ -853,7 +951,7 @@ fn main() -> Result<()> {
             up: [0.0, 1.0, 0.0],
             vel: [0.0; 3],
         };
-        reports.push(run_scenario(
+        rendered.push(run_scenario(
             "V4",
             "Mid-sentence barge-in interruption (40 ms smooth ramp cut)",
             4.5,
@@ -864,28 +962,142 @@ fn main() -> Result<()> {
             &cfg,
             &mut synth,
             &out_dir,
+            write_labeled,
         )?);
     }
 
-    let summary_path = out_dir.join("summary.json");
-    std::fs::write(&summary_path, serde_json::to_string_pretty(&reports)?)?;
-    println!("=== Earth Online NPC Voice A/B Audio Proof ===");
-    println!("Output dir: {}", out_dir.display());
-    for r in &reports {
-        println!(
-            "[{}] {} | backend={} | avg_synth={:.1}ms (RTF={:.3}) | lookahead_hits={} barge_ins={} max_simul={} | cand_peak={:.1} dBFS visemes={}",
-            r.scenario,
-            r.title,
-            r.backend_used,
-            r.avg_synth_ms,
-            r.avg_rtf,
-            r.lookahead_hits,
-            r.barge_ins,
-            r.max_simultaneous_voices,
-            r.candidate.peak_dbfs,
-            r.viseme_frames_captured
-        );
+    if blind_pack {
+        let pack_dir = out_dir.join("blind_pack");
+        std::fs::create_dir_all(&pack_dir)?;
+        let brief = "\
+BLIND STEREO AUDIO A/B EVALUATION PACK
+======================================
+
+This folder contains four matched 48 kHz stereo street-voice scenarios (v1-v4).
+Each scenario provides two anonymized mixes (`alpha` and `beta`), randomized
+independently per scenario, plus anonymized acoustic/lip-sync telemetry JSON.
+
+Evaluate each scenario (`alpha` vs `beta`) purely on listening quality and
+objective telemetry:
+  - Vocal naturalness, intelligibility, persona variety, and emotional realism
+  - 3D spatial accuracy (stereo panning, distance rolloff, head-turn muffling,
+    outdoor street reflections)
+  - Turn-taking pacing, multi-speaker clarity, and interruption smoothness
+  - Mix cleanliness (zero clipping, balanced headroom, lip-sync viseme coverage)
+
+Scenarios
+---------
+v1: Sidewalk cafe conversation (2 speakers facing each other) while the listener
+    walks past along the sidewalk from 16 m -> 2 m -> 12 m (15.0 s).
+v2: Sidewalk shoulder bump escalating into a brief argument, followed by a
+    nearby bystander commenting to the side (11.0 s).
+v3: Sudden rain onset on a busy sidewalk with 3 nearby pedestrians reacting
+    rapidly and a 4th farther speaker testing active voice management (6.2 s).
+v4: Mid-sentence interruption where a calm speaker at 2.2 m is abruptly cut off
+    at 1.85 s by an urgent startled exclamation (4.5 s).
+";
+        std::fs::write(pack_dir.join("README_AUDIO_BRIEF.txt"), brief)?;
+
+        let mut secret_entries = Vec::new();
+        for (idx, item) in rendered.iter().enumerate() {
+            let code_lo = item.report.scenario.to_ascii_lowercase();
+            let candidate_is_alpha = (splitmix64(seed ^ ((idx as u64 + 1).wrapping_mul(0x517c_c1b7_2722_0a95))) & 1) == 0;
+            let (alpha_pcm, beta_pcm) = if candidate_is_alpha {
+                (&item.cand_pcm, &item.base_pcm)
+            } else {
+                (&item.base_pcm, &item.cand_pcm)
+            };
+            let alpha_name = format!("{code_lo}_alpha.wav");
+            let beta_name = format!("{code_lo}_beta.wav");
+            write_wav_stereo_i16(&pack_dir.join(&alpha_name), alpha_pcm)?;
+            write_wav_stereo_i16(&pack_dir.join(&beta_name), beta_pcm)?;
+
+            let make_side = |is_cand: bool, wav_file: String| {
+                let m = if is_cand { &item.report.candidate } else { &item.report.baseline };
+                BlindSideTelemetry {
+                    wav_file,
+                    duration_s: m.duration_s,
+                    peak_dbfs: m.peak_dbfs,
+                    rms_l: m.rms_l,
+                    rms_r: m.rms_r,
+                    stereo_lr_diff_db: m.stereo_lr_diff_db,
+                    hf_energy_ratio: m.hf_energy_ratio,
+                    limited_frames: m.limited_frames,
+                    max_simultaneous_voices: if is_cand {
+                        item.report.max_simultaneous_voices
+                    } else {
+                        item.report.baseline_max_simultaneous_voices
+                    },
+                    barge_in_cut_ms: if is_cand && item.report.barge_ins > 0 {
+                        Some(VOICE_FADE_S * 1000.0)
+                    } else {
+                        None
+                    },
+                    viseme_classes_active: if is_cand { item.report.viseme_classes_active } else { 0 },
+                    viseme_frames_captured: if is_cand { item.report.viseme_frames_captured } else { 0 },
+                    peak_jaw_open: if is_cand { item.report.peak_jaw_open } else { 0.0 },
+                    peak_stress_beat: if is_cand { item.report.peak_stress_beat } else { 0.0 },
+                }
+            };
+
+            let telem = BlindScenarioTelemetry {
+                scenario: code_lo.clone(),
+                title: item.report.title.clone(),
+                duration_s: item.report.candidate.duration_s,
+                alpha: make_side(candidate_is_alpha, alpha_name),
+                beta: make_side(!candidate_is_alpha, beta_name),
+            };
+            std::fs::write(
+                pack_dir.join(format!("{code_lo}_telemetry.json")),
+                serde_json::to_string_pretty(&telem)?,
+            )?;
+
+            secret_entries.push(SecretScenarioEntry {
+                scenario: code_lo,
+                title: item.report.title.clone(),
+                alpha: if candidate_is_alpha { "candidate" } else { "baseline" },
+                beta: if candidate_is_alpha { "baseline" } else { "candidate" },
+                candidate_backend: item.report.backend_used.clone(),
+                candidate_avg_synth_ms: item.report.avg_synth_ms,
+                candidate_avg_rtf: item.report.avg_rtf,
+                lookahead_hits: item.report.lookahead_hits,
+                barge_ins: item.report.barge_ins,
+                max_simultaneous_voices: item.report.max_simultaneous_voices,
+                viseme_classes_active: item.report.viseme_classes_active,
+            });
+            let _ = &item.viseme_records;
+        }
+        let secret_path = out_dir.join("secret_key.json");
+        std::fs::write(
+            &secret_path,
+            serde_json::to_string_pretty(&SecretKeyManifest { seed, scenarios: secret_entries })?,
+        )?;
+        println!("=== Blinded Stereo Audio A/B Pack Ready ===");
+        println!("Blind pack: {}", pack_dir.display());
+        println!("Secret key: {}", secret_path.display());
+    } else {
+        let reports: Vec<&ScenarioReport> = rendered.iter().map(|r| &r.report).collect();
+        let summary_path = out_dir.join("summary.json");
+        std::fs::write(&summary_path, serde_json::to_string_pretty(&reports)?)?;
+        println!("=== Earth Online NPC Voice A/B Audio Proof ===");
+        println!("Output dir: {}", out_dir.display());
+        for r in &reports {
+            println!(
+                "[{}] {} | backend={} | avg_synth={:.1}ms (RTF={:.3}) | lookahead_hits={} barge_ins={} max_simul={} | cand_peak={:.1} dBFS visemes={} ({}/15 classes)",
+                r.scenario,
+                r.title,
+                r.backend_used,
+                r.avg_synth_ms,
+                r.avg_rtf,
+                r.lookahead_hits,
+                r.barge_ins,
+                r.max_simultaneous_voices,
+                r.candidate.peak_dbfs,
+                r.viseme_frames_captured,
+                r.viseme_classes_active
+            );
+        }
+        println!("Summary JSON: {}", summary_path.display());
     }
-    println!("Summary JSON: {}", summary_path.display());
     Ok(())
 }
