@@ -9055,6 +9055,7 @@ impl LookGpu {
                 f.exposure
             }
         };
+        self.sky.set_rooms(queue, cam.eye.to_array(), &self.interior_volumes.lock().unwrap());
         let render_size = self.render_size();
         let out_h = render_size.1 as f32;
         let focal_px = 0.5 * out_h / (0.5 * cam.fov_y_deg.to_radians()).tan();
