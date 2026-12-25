@@ -2416,16 +2416,17 @@ impl StreetWorld {
             if n < 2 || e.structure_leg.is_some() {
                 continue;
             }
-            // Two residential carriageways can sit at different heights on a hill
-            // (Carolina Street). Keep both surveyed walks unless the run is
-            // grade-separated or tied to an actual structure.
-            if e.highway == "residential"
-                && e.walks.iter().all(|&width| width >= min_walk)
-                && e.structure_ends.iter().all(Option::is_none)
-                && e.structure_ramps.is_empty()
-                && e.landings.is_empty()
-                && e.pieces.iter().all(|&i| !self.city.segments[i].separated)
-            {
+            // Streets on a hill lie at different heights too (Carolina Street) and
+            // keep their surveyed walks. Only two kinds of run have a trench side:
+            // one tied to a structure, and one carriageway of a divided road, one
+            // way with a walk on one side only (that walk is the frontage road's).
+            let tied = e.structure_ends.iter().any(Option::is_some)
+                || !e.structure_ramps.is_empty()
+                || !e.landings.is_empty()
+                || e.pieces.iter().any(|&i| self.city.segments[i].separated);
+            let one_way = !matches!(self.city.segments[e.road].oneway.as_str(), "both" | "" | "no" | "false");
+            let divided = one_way && e.walks.iter().any(|&width| !(width >= min_walk));
+            if !tied && !divided {
                 continue;
             }
             let mut ww = g.walk_w.clone();
