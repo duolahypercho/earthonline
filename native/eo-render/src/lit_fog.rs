@@ -398,7 +398,7 @@ impl LitFogGpu {
         }
         let mut g = self.fog.lock().unwrap();
         let size = depth.texture().size();
-        let half = crate::lumen_haze::beams::half([size.width, size.height]);
+        let half = crate::lumen_haze::beams::image_size([size.width, size.height]);
         if g.as_ref().is_none_or(|f| f.level != level.min(2) || f.beams.as_ref().is_some_and(|b| b.half != half)) {
             let f = Fog::new(&self.device, look, level.min(2), half);
             sky.set_lit_fog_volume(Some((&f.integ_view, &f.state)));
