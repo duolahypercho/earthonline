@@ -291,10 +291,16 @@ fn run_blind_pack_mode(out_dir: &Path, seed: u64) -> Result<()> {
 
     let mut key_map: BTreeMap<String, SecretScenarioMap> = BTreeMap::new();
 
+    // Deterministic balanced Fisher-Yates shuffle guaranteeing a genuine ~50/50 (3/4 or 4/3)
+    // randomized Alpha/Beta assignment across S1..S7 for every `--seed` (never accidentally 7-0).
+    let mut assign = [true, true, true, false, false, false, (splitmix64(seed ^ 0x517C_C1B7_2722_0A95) & 1) == 1];
+    for i in (1..assign.len()).rev() {
+        let j = (splitmix64(seed.wrapping_add((i as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93))) as usize) % (i + 1);
+        assign.swap(i, j);
+    }
+
     for sid in 1..=7u8 {
-        // Deterministically choose whether Alpha = candidate or Alpha = baseline
-        let h = splitmix64(seed ^ (u64::from(sid).wrapping_mul(0xD6E8_FEB8_6659_FD93)));
-        let alpha_is_candidate = (h & 1) == 1;
+        let alpha_is_candidate = assign[(sid - 1) as usize];
 
         let alpha_title = format!("{}  |  VARIANT ALPHA", scenario_short_name(sid));
         let beta_title = format!("{}  |  VARIANT BETA", scenario_short_name(sid));

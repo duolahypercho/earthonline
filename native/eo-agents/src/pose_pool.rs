@@ -1410,6 +1410,27 @@ impl LivePosePool {
                     .live_motion
                     .get_or_insert_with(|| Box::new(crate::npc_live_motion::LiveMotionState::new(req.citizen_key)));
                 let sv_opt = live_cue.and_then(|c| c.speech_viseme);
+                let beh_opt = req.rich.map(|r| r.behavior);
+                let beh_partner = beh_opt.and_then(|b| {
+                    b.conversation_partner_pos
+                        .iter()
+                        .all(|v| v.is_finite())
+                        .then(|| {
+                            Vec3::new(
+                                b.conversation_partner_pos[0] as f32,
+                                b.conversation_partner_pos[1] as f32,
+                                b.conversation_partner_pos[2] as f32,
+                            )
+                        })
+                });
+                let beh_listen_nod = beh_opt.map_or(0.0, |b| b.listening_nod.clamp(0.0, 1.0));
+                let beh_listen_eng = beh_opt.map_or(0.0, |b| {
+                    if b.listening_nod > 0.02 || (!b.is_speaking && beh_partner.is_some()) {
+                        0.88
+                    } else {
+                        0.0
+                    }
+                });
                 let lm_inp = crate::npc_live_motion::LiveMotionInput {
                     citizen_key: req.citizen_key,
                     world_pos,
@@ -1425,13 +1446,20 @@ impl LivePosePool {
                     is_seated,
                     in_car_transfer: car_transfer.is_some(),
                     flat_interior,
-                    speaking_emphasis: sv_opt.filter(|s| s.is_speaking).map_or(0.0, |s| s.stress_beat),
-                    speaking_energy: sv_opt.filter(|s| s.is_speaking).map_or(0.0, |s| s.vocal_energy),
-                    listening_engagement: live_cue.map_or(0.0, |c| c.listening_engagement),
-                    listening_nod: live_cue.map_or(0.0, |c| c.listening_nod),
+                    speaking_emphasis: sv_opt
+                        .filter(|s| s.is_speaking)
+                        .map_or(0.0, |s| s.stress_beat)
+                        .max(beh_opt.map_or(0.0, |b| b.speaking_emphasis.clamp(0.0, 1.0))),
+                    speaking_energy: sv_opt
+                        .filter(|s| s.is_speaking)
+                        .map_or(0.0, |s| s.vocal_energy)
+                        .max(beh_opt.map_or(0.0, |b| if b.is_speaking { 0.72 } else { 0.0 })),
+                    listening_engagement: live_cue.map_or(0.0, |c| c.listening_engagement).max(beh_listen_eng),
+                    listening_nod: live_cue.map_or(0.0, |c| c.listening_nod).max(beh_listen_nod),
                     conversation_partner_world: live_cue
                         .and_then(|c| c.conversation_partner_world)
-                        .map(Vec3::from_array),
+                        .map(Vec3::from_array)
+                        .or(beh_partner),
                 };
                 let (live_pose, tel) = crate::npc_live_motion::step_npc_pose(lm_state, &pose, bind, &lm_inp, &ground_fn);
                 pose = live_pose;
@@ -1666,7 +1694,8 @@ impl LivePosePool {
             facial_in.head_yaw_rad = total_head_yaw;
             facial_in.walking_speed = req.agent.speed;
             if let Some(tel) = live_telemetry {
-                let sweat_ex = live_cue.map_or(0.0, |c| c.sweat_exertion.clamp(0.0, 1.0));
+                let beh_sweat = req.rich.map_or(0.0, |r| r.behavior.sweat_exertion.clamp(0.0, 1.0));
+                let sweat_ex = live_cue.map_or(0.0, |c| c.sweat_exertion.clamp(0.0, 1.0)).max(beh_sweat);
                 facial_in.exertion = tel.exertion.max(sweat_ex);
                 facial_in.tension = tel.tension;
                 facial_in.startle = tel.startle_recoil;
@@ -1674,6 +1703,16 @@ impl LivePosePool {
                 facial_in.flush_drive = facial_in.flush_drive.max(facial_in.exertion * 0.42);
             }
             if live_motion_on {
+                if let Some(rich) = req.rich {
+                    let b = rich.behavior;
+                    let has_partner = b.conversation_partner_pos.iter().all(|v| v.is_finite());
+                    if b.is_speaking || has_partner || b.listening_nod > 0.02 {
+                        facial_in.in_conversation = true;
+                    }
+                    if !b.is_speaking && (b.listening_nod > 0.02 || has_partner) {
+                        facial_in.is_listening = true;
+                    }
+                }
                 if let Some(cue) = live_cue {
                     if cue.listening_engagement > 0.05 {
                         facial_in.is_listening = true;
@@ -1856,7 +1895,18 @@ impl LivePosePool {
             let base_wetness = if live_motion_on {
                 live_cue
                     .and_then(|c| c.rain_wetness_override)
-                    .map_or(req.rain_wetness, |w| w.clamp(0.0, 1.0))
+                    .map_or_else(
+                        || {
+                            req.rich.map_or(req.rain_wetness, |r| {
+                                if r.behavior.rain_wetness.is_finite() && r.behavior.rain_wetness > 0.0 {
+                                    r.behavior.rain_wetness.clamp(0.0, 1.0)
+                                } else {
+                                    req.rain_wetness
+                                }
+                            })
+                        },
+                        |w| w.clamp(0.0, 1.0),
+                    )
             } else {
                 req.rain_wetness
             };
