@@ -1433,6 +1433,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::bulb_light::accepts(s) => {} // read by eo-render (bulb_light.rs)
             s if eo_render::room_contact_shade::accepts(s) => {} // read by eo-render (room_contact_shade.rs)
             s if eo_render::thin_cloth::accepts(s) => {} // read by eo-render (thin_cloth.rs)
+            s if eo_render::room_window_rays::accepts(s) => {} // read by eo-render (room_window_rays.rs)
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
