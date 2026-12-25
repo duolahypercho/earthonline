@@ -11,10 +11,18 @@
 //! that state and replays inputs `k+1..` again. The jump that makes on
 //! screen is not shown at once: the drawn body and camera carry an offset
 //! that decays over `SMOOTH_S`.
+//!
+//! (`--crash-crumple` on the server, `game::fold_cars`) A crash takes several steps and is
+//! no part of the player state: how far the metal is in is kept with each input, and a
+//! correction goes back to it before it replays. Without that the replayed car would meet a
+//! front already folded, and run on.
 
 use crate::game::{check_of, step_player_in_weather};
 use crate::snapshot::{Correction, Own};
 use crate::wire::{NetInput, read_player_state};
+use eo_player::crash_marks::Dent;
+use eo_player::crumple::Moment;
+use eo_player::damage::PLAYER_KEY;
 use eo_player::world::CollisionWorld;
 use eo_player::{Player, StepInput};
 use glam::DVec3;
@@ -34,6 +42,8 @@ struct Hist {
     seq: u32,
     input: NetInput,
     pos_mm: [i32; 3],
+    /// The crashes under way after it.
+    crashes: Option<Box<Moment>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -57,6 +67,8 @@ pub struct Predictor {
     pub seq: u32,
     pub weather: crate::weather::RoadWeather,
     history: VecDeque<Hist>,
+    /// The crashes under way after the last input forgotten.
+    acked_crashes: Option<Box<Moment>>,
     acc: f64,
     tap_jump: bool,
     tap_toggle: bool,
@@ -78,7 +90,7 @@ impl Predictor {
     pub fn with_weather(mut player: Player, cw: CollisionWorld, seq: u32, weather: crate::weather::WeatherEpoch) -> Self {
         let mut weather = crate::weather::RoadWeather::new(weather);
         player.set_weather(weather.at(seq));
-        Self { player, cw, seq, weather, history: VecDeque::new(), acc: 0.0, tap_jump: false, tap_toggle: false, tap_shift: false, tap_interact: false, smooth: DVec3::ZERO, applied: 0, stats: PredictStats::default() }
+        Self { player, cw, seq, weather, history: VecDeque::new(), acked_crashes: None, acc: 0.0, tap_jump: false, tap_toggle: false, tap_shift: false, tap_interact: false, smooth: DVec3::ZERO, applied: 0, stats: PredictStats::default() }
     }
 
     /// Reset to a player rebuilt from the state the server sent (a reconnect),
@@ -114,7 +126,7 @@ impl Predictor {
             self.seq = self.seq.wrapping_add(1);
             step_player_in_weather(&mut self.player, &mut self.cw, &q, self.seq, &mut self.weather);
             let c = check_of(self.seq, &self.player, &self.cw);
-            self.history.push_back(Hist { seq: self.seq, input: q, pos_mm: c.pos_mm });
+            self.history.push_back(Hist { seq: self.seq, input: q, pos_mm: c.pos_mm, crashes: self.cw.damage.crumple.moment() });
             if self.history.len() > 600 {
                 self.history.pop_front();
             }
@@ -144,8 +156,14 @@ impl Predictor {
             self.stats.error_mm.push(d);
         }
         while self.history.front().is_some_and(|h| h.seq <= own.ack_input) {
-            self.history.pop_front();
+            self.acked_crashes = self.history.pop_front().and_then(|h| h.crashes);
         }
+    }
+
+    /// The settled dents of the player's car `car` as the server sent them: its front stands
+    /// there, and folds on only past them.
+    pub fn know_dents(&mut self, car: usize, dents: Vec<Dent>) {
+        self.cw.damage.tell(PLAYER_KEY | car as u64, dents);
     }
 
     /// Apply a correction (once): the server's state after input `c.seq`,
@@ -158,6 +176,8 @@ impl Predictor {
         let t0 = Instant::now();
         let before = self.player.position(&self.cw) + self.smooth;
         self.player.set_state(&mut self.cw, &state);
+        let crashes = self.history.iter().find(|h| h.seq == c.seq).map_or(&self.acked_crashes, |h| &h.crashes);
+        self.cw.damage.crumple.go_back(crashes.as_deref());
         // A state somewhere this world has no ground yet (an arrival): its
         // tiles in, and the broad phase told, before the first replayed step.
         let at = self.player.position(&self.cw);
@@ -181,7 +201,8 @@ impl Predictor {
         let t0 = Instant::now();
         let before = self.player.position(&self.cw) + self.smooth;
         self.player = player;
-        self.cw = cw;
+        let old = std::mem::replace(&mut self.cw, cw);
+        self.cw.damage.take_over(old.damage);
         self.weather.epoch = c.weather;
         self.player.set_weather(self.weather.at(c.seq));
         let replayed = self.replay_after(c.seq);
@@ -202,6 +223,7 @@ impl Predictor {
             }
             step_player_in_weather(&mut self.player, &mut self.cw, &h.input, h.seq, &mut self.weather);
             h.pos_mm = check_of(h.seq, &self.player, &self.cw).pos_mm;
+            h.crashes = self.cw.damage.crumple.moment();
             replayed += 1;
         }
         replayed
