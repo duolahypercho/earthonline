@@ -47,6 +47,36 @@ pub const PRIORITY_ARGUMENT: u8 = 80;
 pub const PRIORITY_BARGE_IN: u8 = 95;
 pub const PRIORITY_EMERGENCY: u8 = 100;
 
+/// Expressive emotion tags aligned 1:1 with neural VoiceDesign profiles in `eo-audio`.
+pub const EMOTION_SHOVE_FURIOUS: &str = "shove_furious";
+pub const EMOTION_BRAWL_AGGRESSIVE: &str = "brawl_aggressive";
+pub const EMOTION_TERRIFIED_ROBBERY: &str = "terrified_robbery";
+pub const EMOTION_CARJACK_PANIC: &str = "carjack_panic";
+pub const EMOTION_WHISPERED_911: &str = "whispered_911";
+pub const EMOTION_RELAXED_CORNER_LAUGH: &str = "relaxed_corner_laugh";
+
+/// Configurable spoken dialogue register controlling street intensity on heated confrontations,
+/// shoves, brawls, carjackings, robberies, and road rage.
+///
+/// - `Everyday` (default): crisp, vivid, natural street speech without heavy profanity.
+/// - `RawStreet` (opt-in): authentic gritty street intensity for heated moments (realistic,
+///   cinematic, never slurs or hate speech).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DialogueRegister {
+    #[default]
+    Everyday,
+    RawStreet,
+}
+
+impl DialogueRegister {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DialogueRegister::Everyday => "everyday",
+            DialogueRegister::RawStreet => "raw_street",
+        }
+    }
+}
+
 /// Coarse age band driving pitch, cadence, and VoiceDesign persona synthesis.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VoiceAgeBand {
@@ -328,9 +358,66 @@ pub enum DialogueTopic {
     MarketBanter,
     CrosswalkRush,
     DogWalk,
+    /// Repeated player push/shove escalation ladder (turn 0 bump snap -> turn 1 heated warning -> turn 2 brawl roar).
+    ShoveEscalation,
+    /// Occupied vehicle carjacking door struggle, curb tumble chase, and passenger bailout screams.
+    CarjackingStruggle,
+    /// Terrified hands-up vehicle surrender compliance during an occupied carjacking.
+    CarjackingComply,
+    /// Store robbery cashier lines: trembling register compliance, covert silent-alarm whisper, or rare defiant clerk.
+    StoreRobberyCashier,
+    /// Store robbery shopper reactions: diving for cover, warning each other, bolting for the door, or hiding covertly.
+    StoreRobberyCustomer,
+    /// Realistic witness 911 dispatcher calls grounded in active location and crime type (open-street or covert whisper).
+    Witness911Call,
+    /// 3–4 person casual neighborhood corner hangout banter, stories, laughs, and overlapping backchannel replies.
+    CornerHangout,
+    /// Relaxed corner smoke/coffee shift break dialogue (offering a light, shift/weather gripes).
+    SmokeBreak,
+    /// Autonomous NPC-vs-NPC sidewalk friction escalating from glare/shove to fists plus bystander reactions.
+    NpcBrawl,
+    /// Curbside driver vs jaywalker / double-parked delivery vehicle road-rage spat.
+    RoadRage,
+    /// Street performer warm patter and plaza audience appreciation (plus rain pack-up).
+    StreetBusker,
+    /// Respectful, authentic, humane street exchanges between unhoused residents and passersby.
+    UnhousedExchange,
+    /// Citizens two blocks later gossiping about a carjacking, store robbery, or street brawl they heard about.
+    CrimeAftermathGossip,
 }
 
 impl DialogueTopic {
+    /// Complete list of all dialogue topics (useful for exhaustive verification and tooling).
+    pub const ALL: &'static [DialogueTopic] = &[
+        DialogueTopic::SmallTalk,
+        DialogueTopic::RainWeather,
+        DialogueTopic::WitnessGossip,
+        DialogueTopic::MemoryRecognition,
+        DialogueTopic::FriendlyGreeting,
+        DialogueTopic::BumpReaction,
+        DialogueTopic::SprintStartle,
+        DialogueTopic::HonkStartle,
+        DialogueTopic::CarTheftShock,
+        DialogueTopic::HostileArgument,
+        DialogueTopic::CafeBanter,
+        DialogueTopic::MarketBanter,
+        DialogueTopic::CrosswalkRush,
+        DialogueTopic::DogWalk,
+        DialogueTopic::ShoveEscalation,
+        DialogueTopic::CarjackingStruggle,
+        DialogueTopic::CarjackingComply,
+        DialogueTopic::StoreRobberyCashier,
+        DialogueTopic::StoreRobberyCustomer,
+        DialogueTopic::Witness911Call,
+        DialogueTopic::CornerHangout,
+        DialogueTopic::SmokeBreak,
+        DialogueTopic::NpcBrawl,
+        DialogueTopic::RoadRage,
+        DialogueTopic::StreetBusker,
+        DialogueTopic::UnhousedExchange,
+        DialogueTopic::CrimeAftermathGossip,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             DialogueTopic::SmallTalk => "small_talk",
@@ -347,7 +434,38 @@ impl DialogueTopic {
             DialogueTopic::MarketBanter => "market_banter",
             DialogueTopic::CrosswalkRush => "crosswalk_rush",
             DialogueTopic::DogWalk => "dog_walk",
+            DialogueTopic::ShoveEscalation => "shove_escalation",
+            DialogueTopic::CarjackingStruggle => "carjacking_struggle",
+            DialogueTopic::CarjackingComply => "carjacking_comply",
+            DialogueTopic::StoreRobberyCashier => "store_robbery_cashier",
+            DialogueTopic::StoreRobberyCustomer => "store_robbery_customer",
+            DialogueTopic::Witness911Call => "witness_911_call",
+            DialogueTopic::CornerHangout => "corner_hangout",
+            DialogueTopic::SmokeBreak => "smoke_break",
+            DialogueTopic::NpcBrawl => "npc_brawl",
+            DialogueTopic::RoadRage => "road_rage",
+            DialogueTopic::StreetBusker => "street_busker",
+            DialogueTopic::UnhousedExchange => "unhoused_exchange",
+            DialogueTopic::CrimeAftermathGossip => "crime_aftermath_gossip",
         }
+    }
+
+    /// True when the topic represents hostility, violent escalation, or an active crisis
+    /// where listeners must never exhibit relaxed friendly head-nods.
+    pub const fn is_hostile_or_crisis(self) -> bool {
+        matches!(
+            self,
+            DialogueTopic::HostileArgument
+                | DialogueTopic::ShoveEscalation
+                | DialogueTopic::CarjackingStruggle
+                | DialogueTopic::CarjackingComply
+                | DialogueTopic::StoreRobberyCashier
+                | DialogueTopic::StoreRobberyCustomer
+                | DialogueTopic::Witness911Call
+                | DialogueTopic::NpcBrawl
+                | DialogueTopic::RoadRage
+                | DialogueTopic::CarTheftShock
+        )
     }
 }
 
@@ -448,6 +566,14 @@ pub struct SlmDialogueContext<'a> {
     pub has_umbrella: bool,
     pub street_context: &'a str,
     pub fallback_line: &'a str,
+    /// Active spoken register (`"everyday"` or `"raw_street"`).
+    pub register: &'a str,
+    /// Active autonomous street story tag, if driven by `StoryDirector` or 911 witness flow.
+    pub active_story: Option<&'a str>,
+    /// Active crime stage or crime kind tag, if driven by `CrimeDirector` or aftermath gossip.
+    pub crime_stage: Option<&'a str>,
+    /// Numeric conflict/crisis escalation tier (`0..=4`), when applicable.
+    pub escalation_level: Option<u8>,
 }
 
 /// Serialize a compact, guaranteed-valid JSON prompt payload for optional SLM dialogue generation.
@@ -467,6 +593,133 @@ pub enum BargeInKind {
     HeavyRainOnset,
 }
 
+/// Direct event-driven parameters for `DialogueDirector::emit_story_line` (ready for `stories.rs` wiring).
+#[derive(Clone, Debug)]
+pub struct StoryDialogueRequest<'a> {
+    pub topic: DialogueTopic,
+    /// Story kind tag serialized into `SlmDialogueContext::active_story` (e.g. `"corner_hangout"`, `"npc_brawl"`).
+    pub story_kind: &'a str,
+    pub listener_id: Option<u32>,
+    pub partner_pos: [f64; 3],
+    pub partner_last_line: Option<&'a str>,
+    /// Relationship descriptor (e.g. `"friend"`, `"neighbor"`, `"rival"`, `"bystander"`, `"stranger"`).
+    pub relationship: &'a str,
+    pub turn_index: u8,
+    /// Escalation tier (`0..=4`); values `>= 2` automatically elevate priority and barge in.
+    pub escalation_level: u8,
+    /// Secondary role flag (e.g. bystander yelling at a brawl, busker performer vs audience, covert note).
+    pub is_bystander: bool,
+    /// Optional explicit neural TTS emotion tag override (when `None`, derived from topic/escalation/actor).
+    pub emotion_override: Option<&'static str>,
+    /// Force barge-in cutoff of any in-flight line on this speaker.
+    pub interrupt: bool,
+    /// World-space listener/camera position for hearing-range culling (`[f64::NAN; 3]` bypasses culling).
+    pub listener_pos: [f64; 3],
+    pub rain_intensity: f32,
+    pub recent_memory: Option<&'static str>,
+    /// Optional crime/event label when narrating `CrimeAftermathGossip`.
+    pub crime_stage: Option<&'a str>,
+}
+
+impl Default for StoryDialogueRequest<'_> {
+    fn default() -> Self {
+        Self {
+            topic: DialogueTopic::CornerHangout,
+            story_kind: "corner_hangout",
+            listener_id: None,
+            partner_pos: [f64::NAN; 3],
+            partner_last_line: None,
+            relationship: "friend",
+            turn_index: 0,
+            escalation_level: 0,
+            is_bystander: false,
+            emotion_override: None,
+            interrupt: false,
+            listener_pos: [f64::NAN; 3],
+            rain_intensity: 0.0,
+            recent_memory: None,
+            crime_stage: None,
+        }
+    }
+}
+
+/// Direct event-driven parameters for `DialogueDirector::emit_crime_line` (ready for `crime.rs` wiring).
+#[derive(Clone, Debug)]
+pub struct CrimeDialogueRequest<'a> {
+    pub topic: DialogueTopic,
+    /// Fine-grained crime stage serialized into `SlmDialogueContext::crime_stage`
+    /// (e.g. `"shove_recoil"`, `"push_back"`, `"melee_brawl"`, `"carjack_pull_out"`, `"robbery_hands_up"`).
+    pub crime_stage: &'a str,
+    /// Conflict/crisis escalation tier (`0` initial bump/threat, `1` heated push-back/struggle, `2+` full brawl/emergency).
+    pub escalation_level: u8,
+    pub listener_id: Option<u32>,
+    /// World-space position of the threat, player, or vehicle door.
+    pub event_pos: [f64; 3],
+    /// World-space listener/camera position for hearing-range culling (`[f64::NAN; 3]` bypasses culling).
+    pub listener_pos: [f64; 3],
+    /// Secondary role selector (passenger bailout in carjacking, defiant clerk / covert aisle shopper in robbery).
+    pub is_secondary_role: bool,
+    /// True when the threat involves a visible weapon or armed intimidation.
+    pub is_armed_threat: bool,
+    /// Optional explicit neural TTS emotion tag override.
+    pub emotion_override: Option<&'static str>,
+    pub rain_intensity: f32,
+    pub recent_memory: Option<&'static str>,
+}
+
+impl Default for CrimeDialogueRequest<'_> {
+    fn default() -> Self {
+        Self {
+            topic: DialogueTopic::ShoveEscalation,
+            crime_stage: "shove_recoil",
+            escalation_level: 0,
+            listener_id: None,
+            event_pos: [f64::NAN; 3],
+            listener_pos: [f64::NAN; 3],
+            is_secondary_role: false,
+            is_armed_threat: false,
+            emotion_override: None,
+            rain_intensity: 0.0,
+            recent_memory: None,
+        }
+    }
+}
+
+/// Direct event-driven parameters for `DialogueDirector::emit_911_call` (witness police dispatch report).
+#[derive(Clone, Debug)]
+pub struct Witness911Request<'a> {
+    /// Crime type tag (e.g. `"store_robbery"`, `"carjacking"`, `"street_brawl"`, `"armed_standoff"`, `"petty_theft"`).
+    pub crime_kind: &'a str,
+    /// Human-readable street/venue location woven into the spoken dispatch report (e.g. `"Bay Market"`, `"Market Street"`).
+    pub location_label: &'a str,
+    /// World-space incident coordinates.
+    pub incident_pos: [f64; 3],
+    /// World-space listener/camera position for hearing-range culling (`[f64::NAN; 3]` bypasses culling).
+    pub listener_pos: [f64; 3],
+    /// When `true`, emits hushed stealth delivery (`"whispered_911"`, e.g. hiding inside Bay Market).
+    pub covert_whisper: bool,
+    /// `0` for initial urgent report, `1+` for dispatcher follow-up details.
+    pub turn_index: u8,
+    /// Incident severity (`0.0..=1.0`).
+    pub severity: f32,
+    pub rain_intensity: f32,
+}
+
+impl Default for Witness911Request<'_> {
+    fn default() -> Self {
+        Self {
+            crime_kind: "street_brawl",
+            location_label: "the corner",
+            incident_pos: [f64::NAN; 3],
+            listener_pos: [f64::NAN; 3],
+            covert_whisper: false,
+            turn_index: 0,
+            severity: 0.85,
+            rain_intensity: 0.0,
+        }
+    }
+}
+
 /// Aggregate diagnostics reported by `LifeSim::dialogue_stats()`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DialogueStats {
@@ -475,6 +728,9 @@ pub struct DialogueStats {
     pub barge_in_interrupts: u64,
     pub multi_turn_exchanges: u64,
     pub witness_gossip_lines: u64,
+    pub story_lines_emitted: u64,
+    pub crime_lines_emitted: u64,
+    pub calls_911_emitted: u64,
 }
 
 /// Conversational micro-behavior overlay merged into `NpcBehaviorCue`.
@@ -583,6 +839,7 @@ struct ConversationThread {
 #[derive(Clone, Debug)]
 pub struct DialogueDirector {
     seed: u32,
+    register: DialogueRegister,
     next_utterance_id: u64,
     recent_events: VecDeque<DialogueEvent>,
     recent_texts: VecDeque<(String, f64)>,
@@ -608,11 +865,13 @@ const CD_CROSSWALK: u8 = 4;
 const CD_DOG: u8 = 5;
 const CD_WITNESS_SOLO: u8 = 6;
 const CD_GREET: u8 = 7;
+const CD_CALL_911: u8 = 8;
 
 impl DialogueDirector {
     pub fn new(seed: u32) -> Self {
         Self {
             seed,
+            register: DialogueRegister::Everyday,
             next_utterance_id: 1,
             recent_events: VecDeque::new(),
             recent_texts: VecDeque::new(),
@@ -627,6 +886,17 @@ impl DialogueDirector {
             last_listener_traits: HashMap::new(),
             stats: DialogueStats::default(),
         }
+    }
+
+    /// Configure the active spoken street register (`DialogueRegister::Everyday` default vs
+    /// `DialogueRegister::RawStreet` opt-in).
+    pub fn set_register(&mut self, register: DialogueRegister) {
+        self.register = register;
+    }
+
+    /// Currently active spoken street dialogue register.
+    pub fn register(&self) -> DialogueRegister {
+        self.register
     }
 
     /// Recent dialogue events retained in the last `DIALOGUE_EVENT_KEEP_S` seconds,
@@ -696,7 +966,7 @@ impl DialogueDirector {
                     sp.arousal,
                     sp.anger,
                 );
-                partner_hostile = sp.topic == DialogueTopic::HostileArgument || sp.anger > 0.55;
+                partner_hostile = sp.topic.is_hostile_or_crisis() || sp.anger > 0.55;
                 break;
             }
         }
@@ -706,11 +976,11 @@ impl DialogueDirector {
                 if time < thread.expires_at_s {
                     if thread.pair.0 == citizen_id {
                         active_partner_id = Some(thread.pair.1);
-                        partner_hostile = thread.topic == DialogueTopic::HostileArgument;
+                        partner_hostile = thread.topic.is_hostile_or_crisis();
                         break;
                     } else if thread.pair.1 == citizen_id {
                         active_partner_id = Some(thread.pair.0);
-                        partner_hostile = thread.topic == DialogueTopic::HostileArgument;
+                        partner_hostile = thread.topic.is_hostile_or_crisis();
                         break;
                     }
                 }
@@ -1637,6 +1907,390 @@ impl DialogueDirector {
         self.cooldowns.insert((cid, CD_MEMORY), time + 20.0);
     }
 
+    /// Emit a direct event-driven street-story line (corner hangout, smoke break, autonomous NPC brawl,
+    /// road rage, street busker, unhoused exchange, or crime aftermath gossip).
+    ///
+    /// Returns `None` if outside hearing range or if the speaker is already mid-utterance and
+    /// `req.interrupt` is `false` (and `req.escalation_level < 2`).
+    pub fn emit_story_line(
+        &mut self,
+        actor: &DialogueActorInput,
+        req: &StoryDialogueRequest<'_>,
+        time: f64,
+    ) -> Option<DialogueEvent> {
+        self.last_time = self.last_time.max(time);
+        self.prune_expired(time);
+
+        let high_volume = req.topic.is_hostile_or_crisis() || req.escalation_level >= 2;
+        let max_hear = if high_volume {
+            DIALOGUE_PREBUFFER_RADIUS_M
+        } else {
+            DIALOGUE_HEAR_RADIUS_M
+        };
+        if req.listener_pos[0].is_finite() && req.listener_pos[2].is_finite() {
+            let d = geom::hypot(
+                actor.pos[0] - req.listener_pos[0],
+                actor.pos[1] - req.listener_pos[2],
+            );
+            if d > max_hear {
+                return None;
+            }
+        }
+
+        let cid = actor.citizen_id;
+        let was_speaking = self.is_citizen_speaking(cid, time);
+        let should_interrupt = req.interrupt || req.escalation_level >= 2;
+        if was_speaking && !should_interrupt {
+            return None;
+        }
+
+        let had_thread = self.is_in_conversation(cid);
+        let interrupt_speaker = if should_interrupt {
+            self.active_speech.remove(&cid);
+            if had_thread {
+                self.conversations.retain(|&(a, b), _| a != cid && b != cid);
+            }
+            was_speaking || had_thread
+        } else {
+            false
+        };
+        if interrupt_speaker {
+            self.stats.barge_in_interrupts += 1;
+        }
+
+        self.last_eye_pos.insert(cid, actor.eye_pos());
+        self.last_listener_traits
+            .insert(cid, (actor.personality.sociability, actor.emotion.valence));
+
+        let voice = NpcVoiceProfile::for_citizen(
+            cid,
+            self.seed,
+            actor.age_group,
+            actor.occupation,
+            actor.personality,
+        );
+        let emotion_tag = req.emotion_override.unwrap_or_else(|| {
+            emotion_tag_for_story(
+                actor,
+                req.topic,
+                req.turn_index,
+                req.escalation_level,
+                req.is_bystander,
+                req.rain_intensity,
+            )
+        });
+        let street_ctx = street_context_for_topic(actor, req.topic, req.is_bystander);
+        let utt = self.compose_utterance_detailed(
+            cid,
+            req.listener_id,
+            &voice,
+            actor,
+            req.topic,
+            req.turn_index,
+            emotion_tag,
+            req.relationship,
+            req.recent_memory,
+            req.partner_last_line,
+            req.rain_intensity,
+            street_ctx,
+            req.is_bystander,
+            Some(req.story_kind),
+            req.crime_stage,
+            Some(req.escalation_level),
+            None,
+            time,
+        );
+
+        let priority = match req.topic {
+            DialogueTopic::NpcBrawl if req.escalation_level >= 2 => PRIORITY_BARGE_IN,
+            DialogueTopic::NpcBrawl | DialogueTopic::RoadRage => PRIORITY_ARGUMENT,
+            DialogueTopic::CrimeAftermathGossip | DialogueTopic::WitnessGossip => PRIORITY_GOSSIP,
+            DialogueTopic::StreetBusker | DialogueTopic::UnhousedExchange => PRIORITY_GREETING,
+            _ => PRIORITY_AMBIENT_CHAT,
+        };
+        if req.topic == DialogueTopic::CrimeAftermathGossip || req.topic == DialogueTopic::WitnessGossip {
+            self.stats.witness_gossip_lines += 1;
+        }
+        self.stats.story_lines_emitted += 1;
+
+        let ev = self.emit_event(
+            actor,
+            req.listener_id,
+            req.partner_pos,
+            voice,
+            utt,
+            priority,
+            false,
+            interrupt_speaker,
+            time,
+            time,
+        );
+        Some(ev)
+    }
+
+    /// Emit a direct event-driven player-crime or confrontation line (shove escalation turns 0->2,
+    /// occupied carjacking struggle/compliance/passenger bail, or store robbery cashier/customer).
+    ///
+    /// Live crisis events cleanly barge in over any in-flight chatter with `interrupt_speaker = true`.
+    pub fn emit_crime_line(
+        &mut self,
+        actor: &DialogueActorInput,
+        req: &CrimeDialogueRequest<'_>,
+        time: f64,
+    ) -> Option<DialogueEvent> {
+        self.last_time = self.last_time.max(time);
+        self.prune_expired(time);
+
+        let max_hear = if req.topic == DialogueTopic::CrimeAftermathGossip {
+            DIALOGUE_HEAR_RADIUS_M
+        } else {
+            DIALOGUE_PREBUFFER_RADIUS_M
+        };
+        if req.listener_pos[0].is_finite() && req.listener_pos[2].is_finite() {
+            let d = geom::hypot(
+                actor.pos[0] - req.listener_pos[0],
+                actor.pos[1] - req.listener_pos[2],
+            );
+            if d > max_hear {
+                return None;
+            }
+        }
+
+        let cid = actor.citizen_id;
+        let is_live_crisis = req.topic != DialogueTopic::CrimeAftermathGossip;
+        let was_speaking = self.is_citizen_speaking(cid, time)
+            || matches!(
+                actor.social_state,
+                SocialState::ChatTalk | SocialState::ArgueTalk | SocialState::Greeting
+            );
+        let had_thread = self.is_in_conversation(cid);
+
+        let interrupt_speaker = if is_live_crisis {
+            self.active_speech.remove(&cid);
+            if had_thread {
+                self.conversations.retain(|&(a, b), _| a != cid && b != cid);
+            }
+            was_speaking || had_thread
+        } else if was_speaking {
+            return None;
+        } else {
+            false
+        };
+        if interrupt_speaker {
+            self.stats.barge_in_interrupts += 1;
+        }
+
+        self.last_eye_pos.insert(cid, actor.eye_pos());
+        self.last_listener_traits
+            .insert(cid, (actor.personality.sociability, actor.emotion.valence));
+
+        let voice = NpcVoiceProfile::for_citizen(
+            cid,
+            self.seed,
+            actor.age_group,
+            actor.occupation,
+            actor.personality,
+        );
+        let turn_index = req.escalation_level;
+        let emotion_tag = req.emotion_override.unwrap_or_else(|| {
+            emotion_tag_for_crime(
+                actor,
+                req.topic,
+                req.escalation_level,
+                req.is_secondary_role,
+                req.is_armed_threat,
+            )
+        });
+        let street_ctx = street_context_for_topic(actor, req.topic, req.is_secondary_role);
+        let rel = if req.topic == DialogueTopic::CrimeAftermathGossip {
+            "neighbor"
+        } else if req.is_armed_threat {
+            "armed_assailant"
+        } else {
+            relationship_to_player_label(actor.player_affinity, actor.strongest_player_memory)
+        };
+        let utt = self.compose_utterance_detailed(
+            cid,
+            req.listener_id,
+            &voice,
+            actor,
+            req.topic,
+            turn_index,
+            emotion_tag,
+            rel,
+            req.recent_memory,
+            None,
+            req.rain_intensity,
+            street_ctx,
+            req.is_secondary_role || req.is_armed_threat,
+            None,
+            Some(req.crime_stage),
+            Some(req.escalation_level),
+            None,
+            time,
+        );
+
+        let priority = match req.topic {
+            DialogueTopic::StoreRobberyCashier
+            | DialogueTopic::StoreRobberyCustomer
+            | DialogueTopic::CarjackingStruggle
+            | DialogueTopic::CarjackingComply
+            | DialogueTopic::CarTheftShock => PRIORITY_EMERGENCY,
+            DialogueTopic::ShoveEscalation => {
+                if req.escalation_level >= 2 {
+                    PRIORITY_EMERGENCY
+                } else {
+                    PRIORITY_BARGE_IN
+                }
+            }
+            DialogueTopic::CrimeAftermathGossip => PRIORITY_GOSSIP,
+            _ => PRIORITY_BARGE_IN,
+        };
+        if req.topic == DialogueTopic::CrimeAftermathGossip {
+            self.stats.witness_gossip_lines += 1;
+        }
+        self.stats.crime_lines_emitted += 1;
+
+        let partner_pos = if req.event_pos.iter().all(|v| v.is_finite()) {
+            [req.event_pos[0], req.event_pos[1] + 1.55, req.event_pos[2]]
+        } else {
+            [f64::NAN; 3]
+        };
+
+        let ev = self.emit_event(
+            actor,
+            req.listener_id,
+            partner_pos,
+            voice,
+            utt,
+            priority,
+            false,
+            interrupt_speaker,
+            time,
+            time,
+        );
+        Some(ev)
+    }
+
+    /// Emit a high-priority witness 911 dispatcher phone call grounded in the active location
+    /// and crime type (`PRIORITY_EMERGENCY`, clean barge-in, `"whispered_911"` when covert).
+    pub fn emit_911_call(
+        &mut self,
+        actor: &DialogueActorInput,
+        req: &Witness911Request<'_>,
+        time: f64,
+    ) -> Option<DialogueEvent> {
+        self.last_time = self.last_time.max(time);
+        self.prune_expired(time);
+
+        if req.listener_pos[0].is_finite() && req.listener_pos[2].is_finite() {
+            let d = geom::hypot(
+                actor.pos[0] - req.listener_pos[0],
+                actor.pos[1] - req.listener_pos[2],
+            );
+            if d > DIALOGUE_PREBUFFER_RADIUS_M {
+                return None;
+            }
+        }
+
+        let cid = actor.citizen_id;
+        if req.turn_index == 0 && self.on_cooldown(cid, CD_CALL_911, time) {
+            return None;
+        }
+
+        let was_speaking = self.is_citizen_speaking(cid, time)
+            || matches!(
+                actor.social_state,
+                SocialState::ChatTalk | SocialState::ArgueTalk | SocialState::Greeting
+            );
+        let had_thread = self.is_in_conversation(cid);
+        self.active_speech.remove(&cid);
+        if had_thread {
+            self.conversations.retain(|&(a, b), _| a != cid && b != cid);
+        }
+        let interrupt_speaker = was_speaking || had_thread;
+        if interrupt_speaker {
+            self.stats.barge_in_interrupts += 1;
+        }
+
+        self.last_eye_pos.insert(cid, actor.eye_pos());
+        self.last_listener_traits
+            .insert(cid, (actor.personality.sociability, actor.emotion.valence));
+
+        let voice = NpcVoiceProfile::for_citizen(
+            cid,
+            self.seed,
+            actor.age_group,
+            actor.occupation,
+            actor.personality,
+        );
+        let emotion_tag = if req.covert_whisper {
+            EMOTION_WHISPERED_911
+        } else {
+            "panicked"
+        };
+        let street_ctx = if req.covert_whisper {
+            "covert_store_hiding_911"
+        } else {
+            "street_emergency_911"
+        };
+        let esc_level = if req.severity >= 0.85 {
+            3
+        } else if req.severity >= 0.55 {
+            2
+        } else {
+            1
+        };
+        let loc = if req.location_label.trim().is_empty() {
+            "the corner"
+        } else {
+            req.location_label.trim()
+        };
+        let utt = self.compose_utterance_detailed(
+            cid,
+            None,
+            &voice,
+            actor,
+            DialogueTopic::Witness911Call,
+            req.turn_index,
+            emotion_tag,
+            "dispatcher_911",
+            None,
+            None,
+            req.rain_intensity,
+            street_ctx,
+            req.covert_whisper,
+            Some("witness_911_call"),
+            Some(req.crime_kind),
+            Some(esc_level),
+            Some(loc),
+            time,
+        );
+
+        self.stats.calls_911_emitted += 1;
+        self.cooldowns.insert((cid, CD_CALL_911), time + 6.0);
+
+        let partner_pos = if req.incident_pos.iter().all(|v| v.is_finite()) {
+            [req.incident_pos[0], req.incident_pos[1] + 1.55, req.incident_pos[2]]
+        } else {
+            [f64::NAN; 3]
+        };
+
+        let ev = self.emit_event(
+            actor,
+            None,
+            partner_pos,
+            voice,
+            utt,
+            PRIORITY_EMERGENCY,
+            false,
+            interrupt_speaker,
+            time,
+            time,
+        );
+        Some(ev)
+    }
+
     /// Compose a natural, colloquial, non-repetitive 3–14 word spoken utterance (2–8 words for
     /// punchy barge-in exclamations) grounded in real simulation state + compact `slm_context_json`.
     #[allow(clippy::too_many_arguments)]
@@ -1657,15 +2311,63 @@ impl DialogueDirector {
         special_flag: bool,
         time: f64,
     ) -> DialogueUtterance {
+        self.compose_utterance_detailed(
+            speaker_id,
+            listener_id,
+            voice,
+            actor,
+            topic,
+            turn_index,
+            emotion_tag,
+            relationship,
+            recent_memory,
+            partner_last_line,
+            rain_intensity,
+            street_context,
+            special_flag,
+            None,
+            None,
+            None,
+            None,
+            time,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compose_utterance_detailed(
+        &mut self,
+        speaker_id: u32,
+        listener_id: Option<u32>,
+        voice: &NpcVoiceProfile,
+        actor: &DialogueActorInput,
+        topic: DialogueTopic,
+        turn_index: u8,
+        emotion_tag: &'static str,
+        relationship: &str,
+        recent_memory: Option<&'static str>,
+        partner_last_line: Option<&str>,
+        rain_intensity: f32,
+        street_context: &'static str,
+        special_flag: bool,
+        active_story: Option<&str>,
+        crime_stage: Option<&str>,
+        escalation_level: Option<u8>,
+        location_label: Option<&str>,
+        time: f64,
+    ) -> DialogueUtterance {
         let mut chosen = String::new();
-        for attempt in 0..28u32 {
+        for attempt in 0..40u32 {
             let candidate = generate_colloquial_line(
                 self.seed,
+                self.register,
                 speaker_id,
+                voice.age_band,
                 topic,
                 turn_index,
                 actor,
                 recent_memory,
+                crime_stage,
+                location_label,
                 rain_intensity,
                 special_flag,
                 attempt,
@@ -1726,6 +2428,10 @@ impl DialogueDirector {
             has_umbrella: actor.has_umbrella,
             street_context,
             fallback_line: &chosen,
+            register: self.register.as_str(),
+            active_story,
+            crime_stage,
+            escalation_level,
         };
         let slm_context_json = build_slm_context_json(&slm_ctx);
 
@@ -1905,7 +2611,7 @@ pub fn estimate_speech_duration_s(text: &str, speaking_rate: f32, arousal: f32) 
     let rate = (speaking_rate.clamp(0.80, 1.30)) * (1.0 + 0.14 * arousal.clamp(0.0, 1.0));
     let syl_per_sec = 3.85 * rate;
     let raw = (syllables.max(2) as f32) / syl_per_sec + pause_s + 0.18;
-    raw.clamp(0.65, 4.80)
+    raw.clamp(0.65, 5.40)
 }
 
 fn count_word_syllables(word: &str) -> u32 {
@@ -2113,16 +2819,16 @@ fn emotion_tag_for(actor: &DialogueActorInput, topic: DialogueTopic, rain_intens
         }
         DialogueTopic::SprintStartle | DialogueTopic::HonkStartle => "startled",
         DialogueTopic::CarTheftShock => {
-            if actor.emotion.anger > 0.70 { "annoyed" } else { "panicked" }
+            if actor.emotion.anger > 0.70 { "annoyed" } else { EMOTION_CARJACK_PANIC }
         }
         DialogueTopic::CrosswalkRush => "rushed",
         DialogueTopic::RainWeather => {
             if !actor.has_umbrella && rain_intensity >= 0.25 { "wet_miserable" } else { "calm" }
         }
-        DialogueTopic::WitnessGossip => {
+        DialogueTopic::WitnessGossip | DialogueTopic::CrimeAftermathGossip => {
             if actor.emotion.stress > 0.50 { "startled" } else { "annoyed" }
         }
-        DialogueTopic::FriendlyGreeting | DialogueTopic::DogWalk => "warm",
+        DialogueTopic::FriendlyGreeting | DialogueTopic::DogWalk | DialogueTopic::UnhousedExchange => "warm",
         DialogueTopic::CafeBanter | DialogueTopic::MarketBanter | DialogueTopic::SmallTalk => {
             if actor.social_state == SocialState::Laugh || actor.emotion.valence > 0.55 {
                 "amused"
@@ -2135,6 +2841,242 @@ fn emotion_tag_for(actor: &DialogueActorInput, topic: DialogueTopic, rain_intens
         DialogueTopic::MemoryRecognition => {
             if actor.player_affinity < -0.15 { "annoyed" } else { "warm" }
         }
+        DialogueTopic::ShoveEscalation => {
+            if actor.age_group == AgeGroup::Child
+                || (actor.emotion.stress > 0.65 && actor.personality.volatility < 0.35)
+            {
+                "panicked"
+            } else if actor.emotion.anger > 0.65 {
+                EMOTION_BRAWL_AGGRESSIVE
+            } else {
+                EMOTION_SHOVE_FURIOUS
+            }
+        }
+        DialogueTopic::CarjackingStruggle | DialogueTopic::CarjackingComply => EMOTION_CARJACK_PANIC,
+        DialogueTopic::StoreRobberyCashier | DialogueTopic::StoreRobberyCustomer => {
+            EMOTION_TERRIFIED_ROBBERY
+        }
+        DialogueTopic::Witness911Call => {
+            if actor.in_venue { EMOTION_WHISPERED_911 } else { "panicked" }
+        }
+        DialogueTopic::CornerHangout => {
+            if actor.emotion.valence >= 0.10 || actor.personality.sociability >= 0.45 {
+                EMOTION_RELAXED_CORNER_LAUGH
+            } else {
+                "warm"
+            }
+        }
+        DialogueTopic::SmokeBreak => {
+            if actor.emotion.valence > 0.35 {
+                EMOTION_RELAXED_CORNER_LAUGH
+            } else {
+                "calm"
+            }
+        }
+        DialogueTopic::NpcBrawl => {
+            if actor.emotion.anger > 0.55 {
+                EMOTION_BRAWL_AGGRESSIVE
+            } else {
+                EMOTION_SHOVE_FURIOUS
+            }
+        }
+        DialogueTopic::RoadRage => {
+            if actor.emotion.anger > 0.50 || actor.personality.volatility > 0.55 {
+                EMOTION_SHOVE_FURIOUS
+            } else {
+                "annoyed"
+            }
+        }
+        DialogueTopic::StreetBusker => {
+            if rain_intensity >= 0.25 && actor.outdoors && !actor.has_umbrella {
+                "wet_miserable"
+            } else if actor.emotion.valence > 0.25 {
+                EMOTION_RELAXED_CORNER_LAUGH
+            } else {
+                "warm"
+            }
+        }
+    }
+}
+
+fn emotion_tag_for_story(
+    actor: &DialogueActorInput,
+    topic: DialogueTopic,
+    turn_index: u8,
+    escalation_level: u8,
+    is_bystander: bool,
+    rain_intensity: f32,
+) -> &'static str {
+    match topic {
+        DialogueTopic::NpcBrawl => {
+            if is_bystander || turn_index >= 3 {
+                if actor.emotion.stress > 0.55 { "panicked" } else { "startled" }
+            } else if escalation_level >= 2 || turn_index >= 2 {
+                EMOTION_BRAWL_AGGRESSIVE
+            } else if escalation_level == 1 || turn_index == 1 {
+                EMOTION_SHOVE_FURIOUS
+            } else {
+                "annoyed"
+            }
+        }
+        DialogueTopic::RoadRage => {
+            if escalation_level >= 1 || turn_index <= 1 {
+                EMOTION_SHOVE_FURIOUS
+            } else {
+                "annoyed"
+            }
+        }
+        DialogueTopic::CornerHangout => {
+            if turn_index >= 1 || actor.emotion.valence >= 0.0 || actor.personality.sociability >= 0.40 {
+                EMOTION_RELAXED_CORNER_LAUGH
+            } else {
+                "warm"
+            }
+        }
+        DialogueTopic::SmokeBreak => {
+            if turn_index == 1 || actor.emotion.valence > 0.30 {
+                EMOTION_RELAXED_CORNER_LAUGH
+            } else {
+                "calm"
+            }
+        }
+        DialogueTopic::StreetBusker => {
+            if rain_intensity >= 0.25 && actor.outdoors {
+                "wet_miserable"
+            } else if !is_bystander && turn_index >= 1 {
+                EMOTION_RELAXED_CORNER_LAUGH
+            } else {
+                "warm"
+            }
+        }
+        DialogueTopic::UnhousedExchange => {
+            if actor.schedule_pressure > 0.70 { "rushed" } else { "warm" }
+        }
+        DialogueTopic::CrimeAftermathGossip => {
+            if actor.emotion.stress > 0.45 { "startled" } else { "annoyed" }
+        }
+        _ => emotion_tag_for(actor, topic, rain_intensity),
+    }
+}
+
+fn emotion_tag_for_crime(
+    actor: &DialogueActorInput,
+    topic: DialogueTopic,
+    escalation_level: u8,
+    is_secondary_role: bool,
+    is_armed_threat: bool,
+) -> &'static str {
+    match topic {
+        DialogueTopic::ShoveEscalation => {
+            if actor.age_group == AgeGroup::Child
+                || (escalation_level >= 1
+                    && actor.emotion.stress > 0.65
+                    && actor.personality.volatility < 0.35)
+            {
+                "panicked"
+            } else if escalation_level >= 2 {
+                EMOTION_BRAWL_AGGRESSIVE
+            } else if escalation_level == 1 {
+                EMOTION_SHOVE_FURIOUS
+            } else if actor.personality.volatility > 0.55 || actor.emotion.anger > 0.45 {
+                EMOTION_SHOVE_FURIOUS
+            } else {
+                "startled"
+            }
+        }
+        DialogueTopic::CarjackingStruggle => {
+            if is_secondary_role || escalation_level == 0 {
+                EMOTION_CARJACK_PANIC
+            } else if actor.emotion.anger > 0.55 || actor.personality.volatility > 0.55 {
+                EMOTION_SHOVE_FURIOUS
+            } else {
+                EMOTION_CARJACK_PANIC
+            }
+        }
+        DialogueTopic::CarjackingComply => {
+            if is_armed_threat {
+                EMOTION_TERRIFIED_ROBBERY
+            } else {
+                EMOTION_CARJACK_PANIC
+            }
+        }
+        DialogueTopic::StoreRobberyCashier => {
+            if is_secondary_role || escalation_level >= 2 {
+                EMOTION_SHOVE_FURIOUS
+            } else if escalation_level == 1 {
+                EMOTION_WHISPERED_911
+            } else {
+                EMOTION_TERRIFIED_ROBBERY
+            }
+        }
+        DialogueTopic::StoreRobberyCustomer => {
+            if is_secondary_role || escalation_level >= 3 {
+                EMOTION_WHISPERED_911
+            } else {
+                EMOTION_TERRIFIED_ROBBERY
+            }
+        }
+        DialogueTopic::Witness911Call => {
+            if is_secondary_role {
+                EMOTION_WHISPERED_911
+            } else {
+                "panicked"
+            }
+        }
+        DialogueTopic::CrimeAftermathGossip => "startled",
+        _ => emotion_tag_for(actor, topic, 0.0),
+    }
+}
+
+fn street_context_for_topic(
+    actor: &DialogueActorInput,
+    topic: DialogueTopic,
+    secondary_flag: bool,
+) -> &'static str {
+    match topic {
+        DialogueTopic::ShoveEscalation => "sidewalk_shove_escalation",
+        DialogueTopic::CarjackingStruggle | DialogueTopic::CarjackingComply => {
+            if secondary_flag {
+                "occupied_carjacking_passenger_bail"
+            } else {
+                "occupied_carjacking_curbside"
+            }
+        }
+        DialogueTopic::StoreRobberyCashier => {
+            if secondary_flag {
+                "store_robbery_counter_defiant"
+            } else {
+                "store_robbery_register"
+            }
+        }
+        DialogueTopic::StoreRobberyCustomer => {
+            if secondary_flag {
+                "store_robbery_aisle_covert"
+            } else {
+                "store_robbery_shopper_panic"
+            }
+        }
+        DialogueTopic::Witness911Call => {
+            if secondary_flag {
+                "covert_store_hiding_911"
+            } else {
+                "street_emergency_911"
+            }
+        }
+        DialogueTopic::CornerHangout => "neighborhood_corner_hangout",
+        DialogueTopic::SmokeBreak => "sidewalk_shift_smoke_break",
+        DialogueTopic::NpcBrawl => {
+            if secondary_flag {
+                "street_brawl_bystander_ring"
+            } else {
+                "sidewalk_npc_brawl"
+            }
+        }
+        DialogueTopic::RoadRage => "curbside_road_rage_spat",
+        DialogueTopic::StreetBusker => "plaza_street_busker_circle",
+        DialogueTopic::UnhousedExchange => "san_francisco_street_exchange",
+        DialogueTopic::CrimeAftermathGossip => "neighborhood_crime_aftermath",
+        _ => street_context_label(actor, false),
     }
 }
 
@@ -2217,14 +3159,55 @@ fn street_context_label(actor: &DialogueActorInput, is_incident: bool) -> &'stat
     }
 }
 
+fn join_parts(opener: &str, core: &str, tail: &str) -> String {
+    let capitalize_core = opener.is_empty()
+        || opener.ends_with("! ")
+        || opener.ends_with("? ")
+        || opener.ends_with(". ");
+    let mut s = String::with_capacity(opener.len() + core.len() + tail.len() + 2);
+    s.push_str(opener);
+    if capitalize_core {
+        let mut chars = core.chars();
+        if let Some(first) = chars.next() {
+            for up in first.to_uppercase() {
+                s.push(up);
+            }
+            s.push_str(chars.as_str());
+        }
+    } else {
+        s.push_str(core);
+    }
+    let ends_punct = s.ends_with('.') || s.ends_with('!') || s.ends_with('?');
+    let tail_starts_punct = tail.starts_with('.') || tail.starts_with('!') || tail.starts_with('?');
+    if ends_punct && tail_starts_punct {
+        if let Some(rest) = tail
+            .strip_prefix('.')
+            .or_else(|| tail.strip_prefix('!'))
+            .or_else(|| tail.strip_prefix('?'))
+        {
+            s.push_str(rest);
+        }
+    } else {
+        s.push_str(tail);
+    }
+    if s.ends_with("..") && !s.ends_with("...") {
+        s.pop();
+    }
+    s
+}
+
 #[allow(clippy::too_many_arguments)]
 fn generate_colloquial_line(
     seed: u32,
+    register: DialogueRegister,
     speaker_id: u32,
+    age_band: VoiceAgeBand,
     topic: DialogueTopic,
     turn_index: u8,
     actor: &DialogueActorInput,
     recent_memory: Option<&'static str>,
+    crime_stage: Option<&str>,
+    location_label: Option<&str>,
     rain_intensity: f32,
     special_flag: bool,
     attempt: u32,
@@ -2250,12 +3233,14 @@ fn generate_colloquial_line(
         let o = openers[pick("o", openers.len())];
         let c = cores[pick("c", cores.len())];
         let t = tails[pick("t", tails.len())];
-        let mut s = format!("{o}{c}{t}");
-        if s.ends_with("..") {
-            s.pop();
-        }
-        s
+        join_parts(o, c, t)
     };
+
+    // Children never use adult gritty street profanity even when RawStreet is enabled.
+    let raw_adult = register == DialogueRegister::RawStreet && age_band != VoiceAgeBand::Child;
+    let is_child = age_band == VoiceAgeBand::Child || actor.age_group == AgeGroup::Child;
+    let is_senior = age_band == VoiceAgeBand::Senior || actor.occupation == Occupation::Retiree;
+    let is_youth = age_band == VoiceAgeBand::YoungAdult || actor.occupation == Occupation::Student;
 
     match topic {
         DialogueTopic::RainWeather => match turn_index {
@@ -2504,7 +3489,23 @@ fn generate_colloquial_line(
         }
 
         DialogueTopic::BumpReaction => {
-            if actor.personality.volatility > 0.55 || actor.emotion.anger > 0.45 {
+            if raw_adult && (actor.personality.volatility > 0.50 || actor.emotion.anger > 0.40) {
+                const OPEN: [&str; 5] = ["", "Yo, ", "Hey—", "Whoa! ", "Seriously?! "];
+                const CORE: [&str; 10] = [
+                    "what the hell is wrong with you",
+                    "watch where the hell you're walking",
+                    "get your damn shoulder off me",
+                    "back the hell up—you ran right into me",
+                    "open your damn eyes on this sidewalk",
+                    "watch your ass before you knock somebody down",
+                    "are you freaking blind or looking for trouble",
+                    "don't slam into people like a damn maniac",
+                    "move your ass around instead of bulldozing me",
+                    "what the hell?! Give people some damn room",
+                ];
+                const TAIL: [&str; 3] = ["!", "?!", " right now!"];
+                compose(&OPEN, &CORE, &TAIL)
+            } else if actor.personality.volatility > 0.55 || actor.emotion.anger > 0.45 {
                 const CORE: [&str; 10] = [
                     "Whoa—hey! Watch where you're going!",
                     "Hey, watch it!",
@@ -2567,15 +3568,27 @@ fn generate_colloquial_line(
 
         DialogueTopic::CarTheftShock => {
             if special_flag {
-                const CORE: [&str; 6] = [
-                    "Hey! Get out of my car right now!",
-                    "Stop! That's my car—somebody help!",
-                    "Are you kidding me?! Get back here!",
-                    "Hey! Hands off my car—call the police!",
-                    "No way—stop that car right now!",
-                    "Get out of the driver's seat, that's mine!",
-                ];
-                CORE[pick("c", CORE.len())].to_string()
+                if raw_adult {
+                    const CORE: [&str; 6] = [
+                        "Hey! Get the hell out of my car right now!",
+                        "Stop! Get your damn hands off my car—somebody help!",
+                        "What the hell?! Get your ass back here!",
+                        "Screw you—that's my damn car! Call the cops!",
+                        "No way—stop that damn car right now!",
+                        "Get the hell out of my driver's seat, that's mine!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                } else {
+                    const CORE: [&str; 6] = [
+                        "Hey! Get out of my car right now!",
+                        "Stop! That's my car—somebody help!",
+                        "Are you kidding me?! Get back here!",
+                        "Hey! Hands off my car—call the police!",
+                        "No way—stop that car right now!",
+                        "Get out of the driver's seat, that's mine!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                }
             } else if actor.emotion.stress > 0.60 {
                 const CORE: [&str; 6] = [
                     "Whoa—get back, they're stealing that car!",
@@ -2601,52 +3614,104 @@ fn generate_colloquial_line(
 
         DialogueTopic::HostileArgument => match turn_index {
             0 => {
-                const CORE: [&str; 8] = [
-                    "Are you seriously going to pretend you didn't see me?",
-                    "I told you last week to stay out of my way.",
-                    "Unbelievable—you never take responsibility for anything.",
-                    "Of course I have to run into you on this block.",
-                    "Don't even start acting innocent right now.",
-                    "You really thought I'd forget what you pulled?",
-                    "Great, just the person I didn't want to see.",
-                    "We are not brushing past what happened yesterday.",
-                ];
-                CORE[pick("c", CORE.len())].to_string()
+                if raw_adult {
+                    const CORE: [&str; 8] = [
+                        "Are you damn kidding me right now? You saw me standing here!",
+                        "I told your ass last week to stay out of my way!",
+                        "What the hell is wrong with you—never own up to anything!",
+                        "Cut the bullshit—don't act like you didn't just pull that!",
+                        "Of course I run into your sorry ass on this block!",
+                        "Don't even start that innocent crap with me today!",
+                        "You really thought I'd let that damn stunt slide?!",
+                        "We're not walking past that bullshit from yesterday!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                } else {
+                    const CORE: [&str; 8] = [
+                        "Are you seriously going to pretend you didn't see me?",
+                        "I told you last week to stay out of my way.",
+                        "Unbelievable—you never take responsibility for anything.",
+                        "Of course I have to run into you on this block.",
+                        "Don't even start acting innocent right now.",
+                        "You really thought I'd forget what you pulled?",
+                        "Great, just the person I didn't want to see.",
+                        "We are not brushing past what happened yesterday.",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                }
             }
             1 => {
-                const CORE: [&str; 8] = [
-                    "Oh please, don't start this right here on the street!",
-                    "Save it—I'm not doing this with you today.",
-                    "You're the one who always blows everything out of proportion!",
-                    "Keep your voice down, you're making a scene.",
-                    "Yeah, blame me again—classic move.",
-                    "Don't point at me like that on the sidewalk!",
-                    "Seriously, get over yourself and keep walking.",
-                    "I don't owe you a single word of explanation.",
-                ];
-                CORE[pick("c", CORE.len())].to_string()
+                if raw_adult {
+                    const CORE: [&str; 8] = [
+                        "Save that bullshit—I'm not doing this on the street!",
+                        "Get the hell out of my face and keep walking!",
+                        "You always blow every damn thing out of proportion!",
+                        "Don't point your damn finger at me on this sidewalk!",
+                        "Yeah, blame me again—same tired crap every week!",
+                        "I don't owe you a damn word of explanation!",
+                        "Chill the hell out—half the block is staring at you!",
+                        "Screw your attitude—leave me out of your drama!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                } else {
+                    const CORE: [&str; 8] = [
+                        "Oh please, don't start this right here on the street!",
+                        "Save it—I'm not doing this with you today.",
+                        "You're the one who always blows everything out of proportion!",
+                        "Keep your voice down, you're making a scene.",
+                        "Yeah, blame me again—classic move.",
+                        "Don't point at me like that on the sidewalk!",
+                        "Seriously, get over yourself and keep walking.",
+                        "I don't owe you a single word of explanation.",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                }
             }
             2 => {
-                const CORE: [&str; 6] = [
-                    "Every single time with you, it's the exact same excuse.",
-                    "Yeah, keep talking—half the block can hear you anyway.",
-                    "Maybe try owning up to your mess for once.",
-                    "You always walk away the second you're called out.",
-                    "Unbelievable—you never listen to anybody.",
-                    "I've had enough of your attitude this whole month.",
-                ];
-                CORE[pick("c", CORE.len())].to_string()
+                if raw_adult {
+                    const CORE: [&str; 6] = [
+                        "Every damn time with you, it's the exact same bullshit excuse!",
+                        "Keep running your mouth—I'm pissed enough as it is!",
+                        "Maybe try fixing your own damn mess for once!",
+                        "You always bolt the second somebody calls out your crap!",
+                        "I've had it up to here with your freaking attitude!",
+                        "Not another damn word—I'm sick of listening to you!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                } else {
+                    const CORE: [&str; 6] = [
+                        "Every single time with you, it's the exact same excuse.",
+                        "Yeah, keep talking—half the block can hear you anyway.",
+                        "Maybe try owning up to your mess for once.",
+                        "You always walk away the second you're called out.",
+                        "Unbelievable—you never listen to anybody.",
+                        "I've had enough of your attitude this whole month.",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                }
             }
             _ => {
-                const CORE: [&str; 6] = [
-                    "Whatever—I'm done wasting my breath on this.",
-                    "Forget it, I'm out of here.",
-                    "Just leave me alone already!",
-                    "We're done here—stay on your side of the street.",
-                    "Not worth my time—have a terrible afternoon.",
-                    "Save the lecture for someone who cares!",
-                ];
-                CORE[pick("c", CORE.len())].to_string()
+                if raw_adult {
+                    const CORE: [&str; 6] = [
+                        "Screw this—I'm done wasting my damn breath on you!",
+                        "Get the hell away from me—we're done!",
+                        "Save that crap for somebody who cares!",
+                        "Keep your ass on your own side of the street!",
+                        "Hell with this—I'm walking away before I lose it!",
+                        "Forget this bullshit—I'm out of here!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                } else {
+                    const CORE: [&str; 6] = [
+                        "Whatever—I'm done wasting my breath on this.",
+                        "Forget it, I'm out of here.",
+                        "Just leave me alone already!",
+                        "We're done here—stay on your side of the street.",
+                        "Not worth my time—have a terrible afternoon.",
+                        "Save the lecture for someone who cares!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                }
             }
         },
 
@@ -2900,6 +3965,1444 @@ fn generate_colloquial_line(
                 CORE[pick("c", CORE.len())].to_string()
             }
         },
+
+        // -------------------------------------------------------------------
+        // Real-Earth High-Intensity Street Conflict, Crime & 911 Line Banks
+        // -------------------------------------------------------------------
+
+        DialogueTopic::ShoveEscalation => {
+            if is_child {
+                match turn_index {
+                    0 => {
+                        const CORE: [&str; 6] = [
+                            "Hey—watch it! You bumped right into me!",
+                            "Ouch—hey, slow down!",
+                            "Whoa, quit pushing!",
+                            "Hey, be careful—you almost knocked me down!",
+                            "Watch out! That hurt!",
+                            "Hey! Look where you're running!",
+                        ];
+                        CORE[pick("c", CORE.len())].to_string()
+                    }
+                    1 => {
+                        const CORE: [&str; 5] = [
+                            "Stop it! Don't shove me again!",
+                            "Hey! Leave me alone!",
+                            "Quit pushing me—back off!",
+                            "Somebody help—they won't stop pushing me!",
+                            "Stop! Get away from me!",
+                        ];
+                        CORE[pick("c", CORE.len())].to_string()
+                    }
+                    _ => {
+                        const CORE: [&str; 4] = [
+                            "Help! Somebody help me!",
+                            "Stop! Get away from me right now!",
+                            "Somebody call 911—help!",
+                            "Leave me alone! Run!",
+                        ];
+                        CORE[pick("c", CORE.len())].to_string()
+                    }
+                }
+            } else if is_senior || (turn_index >= 1 && actor.emotion.stress > 0.65 && actor.personality.volatility < 0.35) {
+                match turn_index {
+                    0 => {
+                        const OPEN: [&str; 4] = ["Good grief—", "Whoa now, ", "My goodness—", "Hey! "];
+                        const CORE: [&str; 8] = [
+                            "watch where you're going on this sidewalk",
+                            "you nearly knocked me clean off my feet",
+                            "slow down before you hurt somebody",
+                            "have some manners and look ahead",
+                            "easy there—give people room to walk",
+                            "that was completely uncalled for",
+                            "you almost sent me straight into the curb",
+                            "careful! Some of us are just trying to walk",
+                        ];
+                        const TAIL: [&str; 2] = ["!", "."];
+                        compose(&OPEN, &CORE, &TAIL)
+                    }
+                    1 => {
+                        const OPEN: [&str; 4] = ["Hey! ", "Stay back—", "Whoa, ", "Stop! "];
+                        const CORE: [&str; 8] = [
+                            "back off right now—I'm calling the police",
+                            "don't you dare lay a hand on me again",
+                            "I don't want any trouble—just leave me alone",
+                            "step away from me before I call 911",
+                            "that's assault—get away from me right now",
+                            "somebody see this?! Back off immediately",
+                            "stay clear—I'm dialing emergency right now",
+                            "leave me be and keep walking down the block",
+                        ];
+                        const TAIL: [&str; 2] = ["!", "—help!"];
+                        compose(&OPEN, &CORE, &TAIL)
+                    }
+                    _ => {
+                        const OPEN: [&str; 4] = ["Help! ", "Somebody call 911! ", "Police! ", "Stay back! "];
+                        const CORE: [&str; 6] = [
+                            "this person is attacking people on the sidewalk",
+                            "get away from me right now",
+                            "somebody help over here—they're swinging",
+                            "I'm getting out of here—stay back",
+                            "stop them before somebody gets hurt",
+                            "clear the sidewalk—they're out of control",
+                        ];
+                        const TAIL: [&str; 2] = ["!", "!"];
+                        compose(&OPEN, &CORE, &TAIL)
+                    }
+                }
+            } else {
+                match turn_index {
+                    0 => {
+                        if raw_adult {
+                            const OPEN: [&str; 6] = ["Yo, ", "Whoa—", "Hey! ", "What the hell—", "Damn, ", ""];
+                            const CORE: [&str; 12] = [
+                                "what the hell is wrong with you",
+                                "watch where the hell you're walking",
+                                "get your damn shoulder off me",
+                                "you blind or just looking for trouble",
+                                "back the hell up—you just slammed right into me",
+                                "watch your ass on the sidewalk",
+                                "open your damn eyes before you bulldoze somebody",
+                                "are you freaking kidding me with that shove",
+                                "check yourself before I lose my damn patience",
+                                "who the hell do you think you're shoving",
+                                "sidewalk's ten feet wide—watch your damn step",
+                                "don't run your ass straight into me like that",
+                            ];
+                            const TAIL: [&str; 3] = ["?!", "!", "—relax!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        } else {
+                            const OPEN: [&str; 6] = ["Whoa—", "Hey! ", "Yo, ", "Seriously?! ", "Oof—", ""];
+                            const CORE: [&str; 12] = [
+                                "watch where you're going",
+                                "you just shoulder-checked me out of nowhere",
+                                "open your eyes on the sidewalk",
+                                "slow down before you knock someone over",
+                                "what's your deal, slamming into people",
+                                "easy there—you clipped me hard",
+                                "hands off—watch where you're stepping",
+                                "you ran straight into my shoulder",
+                                "sidewalk's wide enough for both of us",
+                                "check yourself before you bulldoze somebody",
+                                "didn't even try to step aside",
+                                "back up—give people some space out here",
+                            ];
+                            const TAIL: [&str; 3] = ["!", "?!", "—easy!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        }
+                    }
+                    1 => {
+                        if raw_adult {
+                            const OPEN: [&str; 6] = ["Yo—", "Hey! ", "Alright, ", "Listen—", "Screw this—", ""];
+                            const CORE: [&str; 12] = [
+                                "back the hell off before I lay you out",
+                                "touch me one more damn time and see what happens",
+                                "get your damn hands off me right now",
+                                "what the hell's your problem—get out of my face",
+                                "cut the bullshit and step back right now",
+                                "shove me again and I'm dropping your ass",
+                                "you're pissed off at the wrong damn person today",
+                                "put your damn hands on me again, I dare you",
+                                "keep your ass moving before this gets ugly",
+                                "I swear to god, push me one more time",
+                                "back the hell up—I'm not telling you twice",
+                                "try that crap one more time, see how it goes",
+                            ];
+                            const TAIL: [&str; 3] = ["!", "—I mean it!", " right now!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        } else {
+                            const OPEN: [&str; 6] = ["Hey! ", "Yo—", "Alright, ", "Seriously—", "Listen—", ""];
+                            const CORE: [&str; 12] = [
+                                "touch me one more time and see what happens",
+                                "put your hands on me again, I dare you",
+                                "back off right now before this gets ugly",
+                                "shove me again and we're gonna have a real problem",
+                                "that's twice—step back right now",
+                                "don't push your luck, keep walking",
+                                "you really want to start something right here",
+                                "get out of my face before I drop you",
+                                "hands off—I'm not gonna tell you again",
+                                "one more shove and I'm swinging",
+                                "back up—you picked the wrong person today",
+                                "try that one more time, see how it goes",
+                            ];
+                            const TAIL: [&str; 3] = ["!", "—I mean it!", " right now!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        }
+                    }
+                    _ => {
+                        if raw_adult {
+                            const OPEN: [&str; 5] = ["That's it! ", "Alright—", "Screw talking—", "Come on! ", ""];
+                            const CORE: [&str; 12] = [
+                                "I'm kicking your ass right on this corner",
+                                "square the hell up—let's go right now",
+                                "you asked for this bullshit—hands up",
+                                "I warned your ass twice—bring it",
+                                "hell yeah, you want a fight? You got one",
+                                "no more damn warnings—I'm laying you out",
+                                "alright tough ass—come get it right now",
+                                "you're about to regret this damn afternoon",
+                                "hands up—I'm dropping you right here on the pavement",
+                                "screw walking away—step the hell up",
+                                "talk all that crap now—come on",
+                                "you pushed the wrong damn person—let's go",
+                            ];
+                            const TAIL: [&str; 2] = ["!", "!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        } else {
+                            const OPEN: [&str; 5] = ["Alright—", "That's it! ", "Okay, ", "Come on! ", ""];
+                            const CORE: [&str; 12] = [
+                                "you asked for it—hands up",
+                                "we're doing this right now—let's go",
+                                "now you've crossed the line—square up",
+                                "alright, you want a fight? You got one",
+                                "that's it—I'm laying you out right here",
+                                "bring it then—step up",
+                                "I warned you twice—come on",
+                                "you're not walking away from that",
+                                "square up—let's see what you've got",
+                                "no more talking—hands up right now",
+                                "should've kept walking—let's go",
+                                "okay tough guy—come get it",
+                            ];
+                            const TAIL: [&str; 2] = ["!", "!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        }
+                    }
+                }
+            }
+        }
+
+        DialogueTopic::CarjackingStruggle => {
+            if is_child {
+                const CORE: [&str; 5] = [
+                    "Help! Somebody help—they're taking the car!",
+                    "Get out! Run onto the sidewalk!",
+                    "Let go of the door! Somebody help us!",
+                    "Whoa—jump out the other side, hurry!",
+                    "Stop! Leave our car alone!",
+                ];
+                CORE[pick("c", CORE.len())].to_string()
+            } else if special_flag || turn_index >= 2 {
+                // Passenger screaming while bailing out the opposite door!
+                if raw_adult {
+                    const OPEN: [&str; 4] = ["Oh hell no—", "Move! ", "Screw the bag—", ""];
+                    const CORE: [&str; 10] = [
+                        "get the hell out of the car right now",
+                        "bail out the passenger door—move your ass",
+                        "jump out before they floor the damn gas",
+                        "unlock the damn door—run, run",
+                        "they just ripped the driver out—get the hell out",
+                        "leave your stuff and bail—go, go",
+                        "get out on the sidewalk—they're taking the damn car",
+                        "what the hell—jump out before we crash",
+                        "don't touch me—I'm bailing out right now",
+                        "clear the damn door and run",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "—hurry!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 4] = ["Run! ", "Move! ", "Oh my god—", ""];
+                    const CORE: [&str; 10] = [
+                        "get out of the car right now",
+                        "unlock the door—bail out, bail out",
+                        "they're taking the car—jump out",
+                        "leave your bag and get out the passenger side",
+                        "somebody help us—they pulled the driver out",
+                        "go, go—out the other door, onto the sidewalk",
+                        "don't grab me—I'm getting out right now",
+                        "clear the door—jump out before they hit the gas",
+                        "out the passenger side—run to the corner",
+                        "everybody out—they're stealing the car",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "—hurry!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            } else if turn_index == 1 {
+                // Driver tumbling onto curb / furious chase after car!
+                if raw_adult {
+                    const OPEN: [&str; 4] = ["Hey! ", "Damn it—", "What the hell—", ""];
+                    const CORE: [&str; 10] = [
+                        "get your ass back here with my damn car",
+                        "somebody stop that car—my bag's still inside",
+                        "they just threw me onto the damn curb—stop them",
+                        "grab that plate—cops are gonna nail your ass",
+                        "stop that damn vehicle—somebody block the lane",
+                        "you're not getting away with my ride—call the cops",
+                        "screw this—somebody call 911 right now",
+                        "hey—my phone and wallet are on the damn seat",
+                        "stop! That bastard just jacked my car",
+                        "get out of my damn car—somebody help",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 4] = ["Hey! ", "Stop! ", "Whoa—", ""];
+                    const CORE: [&str; 10] = [
+                        "come back here with my car",
+                        "stop that car—somebody block the street",
+                        "my phone and wallet are still in there—stop",
+                        "somebody get their plate—they just jacked my car",
+                        "you're not getting away with this—I'm calling the police",
+                        "help! They just dragged me onto the curb",
+                        "stop right there—that's my car",
+                        "somebody call 911—they're taking off down the block",
+                        "hey—pull over right now, that's my vehicle",
+                        "help! My bag is still in the front seat",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            } else {
+                // Turn 0: driver struggling as thief yanks open the door!
+                if raw_adult {
+                    const OPEN: [&str; 5] = ["Hey! ", "What the hell—", "Get off! ", "No—", ""];
+                    const CORE: [&str; 10] = [
+                        "get your damn hands off my car",
+                        "let go of my damn door—what are you doing",
+                        "get the hell off me—somebody help",
+                        "screw you—you're not taking my ride",
+                        "get your ass out of my doorway right now",
+                        "let go of my damn jacket—that's my car",
+                        "get your hands off the damn steering wheel",
+                        "what the hell are you doing—back off my vehicle",
+                        "stop pulling—somebody get this lunatic off me",
+                        "hell no—get away from my driver's door",
+                    ];
+                    const TAIL: [&str; 3] = ["!", "?!", " right now!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 5] = ["Hey! ", "Get off—", "Whoa! ", "Stop! ", ""];
+                    const CORE: [&str; 10] = [
+                        "get your hands off my car",
+                        "let go of the door—what are you doing",
+                        "get off me—somebody help, they're taking my car",
+                        "stop pulling—get away from my wheel",
+                        "let go of my jacket—that's my vehicle",
+                        "back off—you're not taking my car",
+                        "get out of my doorway—somebody help",
+                        "hands off the steering wheel right now",
+                        "no—let go of my arm, call the police",
+                        "get away from my door—help",
+                    ];
+                    const TAIL: [&str; 3] = ["!", "?!", " right now!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            }
+        }
+
+        DialogueTopic::CarjackingComply => {
+            if is_child {
+                const CORE: [&str; 4] = [
+                    "Please don't hurt us—I'm getting out!",
+                    "Okay, okay—we're leaving the car!",
+                    "Don't hurt my mom—take the car!",
+                    "We're stepping back—please let us go!",
+                ];
+                CORE[pick("c", CORE.len())].to_string()
+            } else if raw_adult {
+                const OPEN: [&str; 5] = ["Okay, okay—", "Alright, alright—", "Hands up—", "Hell, ", ""];
+                const CORE: [&str; 10] = [
+                    "take the damn keys—just don't hurt me",
+                    "screw the car, it's all yours—I'm stepping back",
+                    "take the freaking ride, engine's running—I'm out",
+                    "it's all yours—keys are in it, just let me walk away",
+                    "don't do anything crazy—take the damn car and go",
+                    "take everything, I'm not fighting you over a damn car",
+                    "hands are up—let my passenger out and take the damn thing",
+                    "alright, it's yours—just keep your cool and let me back off",
+                    "take the damn keys, my wallet's in the console—don't hurt me",
+                    "no hero crap here—take the vehicle, I'm backing away",
+                ];
+                const TAIL: [&str; 2] = ["!", "."];
+                compose(&OPEN, &CORE, &TAIL)
+            } else {
+                const OPEN: [&str; 5] = ["Okay, okay—", "All right, all right—", "Please, ", "Hands up—", ""];
+                const CORE: [&str; 10] = [
+                    "take the keys! Just don't hurt me",
+                    "it's yours—I'm stepping back right now",
+                    "take the car, I'm not fighting you",
+                    "it's running, just let me walk away safe",
+                    "take everything, just don't touch me",
+                    "keys are in the ignition—I'm backing off slowly",
+                    "don't hurt anyone—I'm getting out slow, hands up",
+                    "take the whole car, just let my passenger out first",
+                    "keep calm—it's all yours, I'm clearing the curb",
+                    "just take the vehicle and go—nobody needs to get hurt",
+                ];
+                const TAIL: [&str; 2] = ["!", "."];
+                compose(&OPEN, &CORE, &TAIL)
+            }
+        }
+
+        DialogueTopic::StoreRobberyCashier => {
+            if special_flag || turn_index >= 2 {
+                // Rare defiant clerk!
+                if raw_adult {
+                    const OPEN: [&str; 4] = ["Hey! ", "Screw you—", "Not in my shop—", ""];
+                    const CORE: [&str; 8] = [
+                        "get the hell out of my store right now",
+                        "you're on four damn cameras—walk out while you still can",
+                        "step back from my damn counter—cops are already rolling",
+                        "drop that bullshit and get your ass out of Bay Market",
+                        "try grabbing my damn till and see what happens",
+                        "I'm not handing you a damn cent—get out",
+                        "get the hell away from my register before I lose it",
+                        "you picked the wrong damn clerk today—leave now",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 4] = ["Hey! ", "Not today—", "Back off! ", ""];
+                    const CORE: [&str; 8] = [
+                        "put that away and get out of my store right now",
+                        "you're on four cameras—walk out while you still can",
+                        "drop it and get out of Bay Market immediately",
+                        "step back from my counter—police are already on the way",
+                        "try grabbing that till and see what happens—get out",
+                        "I'm not handing you a cent—leave my shop right now",
+                        "stay back from the register—everybody saw your face",
+                        "walk straight out that door before officers surround this block",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            } else if turn_index == 1 {
+                // Whispered covert silent-alarm tension behind the counter!
+                const OPEN: [&str; 4] = ["Shh... ", "Stay low... ", "Easy... ", ""];
+                const CORE: [&str; 8] = [
+                    "stay down behind the counter—hitting the silent alarm",
+                    "don't move—panic button's pressed, police are on the way",
+                    "keep your head down—silent alarm just went through",
+                    "please don't look behind the counter—dispatch has the alert",
+                    "quiet now—button's lit, cruisers should be minutes away",
+                    "stay behind the register—alarm tripped, just hold tight",
+                    "keep breathing slow—help's coming, don't give it away",
+                    "crouch right here—silent alarm's active, stay out of sight",
+                ];
+                const TAIL: [&str; 2] = ["...", "."];
+                compose(&OPEN, &CORE, &TAIL)
+            } else {
+                // Turn 0: hands up, trembling register compliance!
+                if raw_adult {
+                    const OPEN: [&str; 5] = ["Okay, okay—", "Hands up—", "Alright, alright—", "Please—", ""];
+                    const CORE: [&str; 10] = [
+                        "take the damn cash, just don't hurt anybody",
+                        "I don't get paid enough for this bullshit—take the drawer",
+                        "popping the damn register right now—just stay calm",
+                        "take the freaking till—my hands are up, just leave us alone",
+                        "every damn bill is right here—don't do anything crazy",
+                        "my hands are shaking—give me two damn seconds to open it",
+                        "take it all, I'm not playing hero for this crap",
+                        "opening the damn cash tray—just let everyone stay safe",
+                        "it's all yours—putting the bills in the bag, don't hurt me",
+                        "please—take the damn register and walk straight out",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "."];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 5] = ["Okay, okay—", "Hands up—", "Please—", "Alright, alright—", ""];
+                    const CORE: [&str; 10] = [
+                        "I'm opening the register, just stay calm",
+                        "don't hurt anyone—I'm popping the drawer right now",
+                        "take the cash, it's all here—just keep calm",
+                        "hands are up—don't hurt me, hitting the register key",
+                        "I'm putting all the bills in the bag right now",
+                        "I'm just a clerk—take the till and go",
+                        "my hands are shaking—give me two seconds to open it",
+                        "it's all in the drawer—nobody's gonna be a hero here",
+                        "clearing the cash tray for you—please just stay calm",
+                        "take everything in the register—just leave everybody safe",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "."];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            }
+        }
+
+        DialogueTopic::StoreRobberyCustomer => {
+            if special_flag || turn_index >= 3 {
+                // Hushed covert whisper from behind an aisle!
+                const OPEN: [&str; 4] = ["Shh... ", "Quiet... ", "Stay low... ", ""];
+                const CORE: [&str; 8] = [
+                    "stay behind the shelves, I'm calling 911 quietly",
+                    "don't make a sound—wait till they turn toward the door",
+                    "crouch right here—I think the cashier tripped the silent alarm",
+                    "keep low behind this aisle—don't let them spot us",
+                    "stay right behind the display—police have to be close",
+                    "hold still... don't drop anything, keep out of sight",
+                    "whisper only—I can see the register from the end cap",
+                    "stay down behind the boxes till it's clear to run",
+                ];
+                const TAIL: [&str; 2] = ["...", "."];
+                compose(&OPEN, &CORE, &TAIL)
+            } else if turn_index == 2 {
+                // Bolting for the exit!
+                if raw_adult {
+                    const OPEN: [&str; 4] = ["Move! ", "Go, go—", "Screw waiting—", ""];
+                    const CORE: [&str; 8] = [
+                        "door's clear—get the hell out of here now",
+                        "run for the damn exit—don't look back",
+                        "move your ass—out onto the sidewalk right now",
+                        "bolt for the front door—leave the damn basket",
+                        "now's our chance—get the hell outside",
+                        "clear the damn doorway and run down the block",
+                        "get outside and warn people off the damn entrance",
+                        "out the door—go, go, go",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 4] = ["Run! ", "Move, move—", "Go! ", ""];
+                    const CORE: [&str; 8] = [
+                        "door's clear—get outside right now",
+                        "bolt for the exit—don't look back",
+                        "get out onto the sidewalk—hurry",
+                        "now's our chance—out the front door",
+                        "leave the cart and run outside",
+                        "go warn people outside—active robbery inside",
+                        "front sliding doors are open—move",
+                        "clear the aisle and sprint for the street",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            } else if turn_index == 1 {
+                // Warning fellow shoppers!
+                if raw_adult {
+                    const OPEN: [&str; 4] = ["Hey! ", "Whoa—", "Stop! ", ""];
+                    const CORE: [&str; 8] = [
+                        "stay the hell back from the registers—it's a robbery",
+                        "turn your ass around—they're holding up the cashier",
+                        "duck into this damn aisle and keep quiet",
+                        "don't walk up there—somebody's robbing the damn store",
+                        "get your head down—don't make a damn sound",
+                        "back aisle's clear—move your ass this way",
+                        "stay the hell out of sight behind the shelves",
+                        "pull back—they're right by the damn counter",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 4] = ["Hey—", "Stop! ", "Whoa—", ""];
+                    const CORE: [&str; 8] = [
+                        "don't walk up there—turn around, it's a robbery",
+                        "stay back from the registers—duck in here",
+                        "keep quiet, keep quiet—don't draw their attention",
+                        "pull back behind the display—stay low",
+                        "back aisle's clear—crawl this way",
+                        "warning everyone—someone's holding up the cashier",
+                        "get behind the shelves—stay out of sight",
+                        "don't go near the checkout—hide right here",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            } else {
+                // Turn 0: diving for cover!
+                if raw_adult {
+                    const OPEN: [&str; 4] = ["Get down! ", "Oh hell—", "Whoa—", ""];
+                    const CORE: [&str; 8] = [
+                        "move your ass—get behind the aisle",
+                        "they're robbing the damn counter—stay low",
+                        "stay the hell down behind the shelves",
+                        "screw the groceries—hit the damn floor",
+                        "duck! Somebody's holding up the damn cashier",
+                        "get your head down—don't make eye contact",
+                        "drop the damn basket and get behind cover",
+                        "everybody stay the hell down right now",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 4] = ["Get down! ", "Whoa—", "Oh my god—", ""];
+                    const CORE: [&str; 8] = [
+                        "behind the aisle—stay low",
+                        "they're robbing the counter—hit the floor",
+                        "everybody get down—keep your head low",
+                        "they're holding up the cashier—duck right now",
+                        "drop the basket and get behind the shelves",
+                        "stay down—don't make eye contact",
+                        "crouch behind the produce stand—hurry",
+                        "get behind cover—someone's robbing the store",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            }
+        }
+
+        DialogueTopic::Witness911Call => {
+            let stage = crime_stage.or(recent_memory).unwrap_or("street_brawl");
+            let is_robbery = stage.contains("robbery") || stage.contains("store") || stage.contains("market");
+            let is_carjack = stage.contains("carjack") || stage.contains("vehicle") || stage.contains("car_stolen");
+            let is_armed = stage.contains("armed") || stage.contains("weapon") || stage.contains("shot");
+            let is_theft = stage.contains("theft") || stage.contains("snatch") || stage.contains("bag");
+
+            let loc = location_label.unwrap_or_else(|| {
+                if is_robbery {
+                    "Bay Market"
+                } else if is_carjack {
+                    "Market"
+                } else if is_theft {
+                    "the plaza"
+                } else {
+                    "the corner"
+                }
+            });
+
+            if turn_index >= 1 {
+                const FOLLOW_OPEN: [&str; 4] = ["Yeah, ", "Copy that—", "Still here—", "Yes, "];
+                const FOLLOW_CORE: [&str; 8] = [
+                    "I'm still on the line—they're moving fast toward the next block",
+                    "staying back at a safe distance—please get a cruiser down here fast",
+                    "crowd's scattering off the sidewalk—sirens would clear this right out",
+                    "I can still see them from here—people are ducking into doorways",
+                    "no serious injuries that I can tell yet, just hurry with officers",
+                    "keeping my head down and watching—they're still right near",
+                    "yes, right out front—everybody's backing away from the scene",
+                    "please hurry—things are getting tense fast right around",
+                ];
+                let o = FOLLOW_OPEN[pick("o", FOLLOW_OPEN.len())];
+                let idx = pick("c", FOLLOW_CORE.len());
+                let c = FOLLOW_CORE[idx];
+                if idx == 5 || idx == 7 {
+                    format!("{o}{c} {loc}!")
+                } else {
+                    join_parts(o, c, "!")
+                }
+            } else if special_flag {
+                // Covert hushed 911 call (e.g. hiding behind a store aisle -> "whispered_911").
+                if is_robbery {
+                    const OPEN: [&str; 4] = ["911, please hurry—", "Shh—911? ", "Please hurry—", "911... "];
+                    const CORE: [&str; 6] = [
+                        "someone's robbing {LOC} right now, I'm hiding behind an aisle",
+                        "active robbery inside {LOC}, cashier has their hands up",
+                        "send police to {LOC} fast—someone's holding up the register",
+                        "I can't talk loud—there's a robbery happening inside {LOC}",
+                        "we're crouched in the back of {LOC}, somebody's robbing the till",
+                        "please send officers to {LOC}, shoppers are hiding behind shelves",
+                    ];
+                    let o = OPEN[pick("o", OPEN.len())];
+                    let c = CORE[pick("c", CORE.len())].replace("{LOC}", loc);
+                    format!("{o}{c}...")
+                } else {
+                    const OPEN: [&str; 4] = ["911, please hurry—", "Shh—911? ", "Whispering—", "911... "];
+                    const CORE: [&str; 6] = [
+                        "send police to {LOC} immediately, I'm staying out of sight",
+                        "there's a dangerous situation right at {LOC}, please send units",
+                        "I'm ducked behind cover near {LOC}—we need officers fast",
+                        "can't speak loud—emergency unfolding right outside {LOC}",
+                        "please get cruisers to {LOC}, people are hiding everywhere",
+                        "active crisis at {LOC}—staying hidden until officers arrive",
+                    ];
+                    let o = OPEN[pick("o", OPEN.len())];
+                    let c = CORE[pick("c", CORE.len())].replace("{LOC}", loc);
+                    format!("{o}{c}...")
+                }
+            } else if is_robbery {
+                const OPEN: [&str; 5] = ["911? Yeah, ", "Hello, 911? ", "911! ", "Dispatch—", "911? "];
+                const CORE: [&str; 8] = [
+                    "I'm right outside {LOC}—someone's robbing the register right now",
+                    "send police to {LOC} immediately—active store robbery inside",
+                    "someone's holding up the cashier at {LOC}, shoppers are bolting",
+                    "active robbery in progress at {LOC}—people are running out the doors",
+                    "we need officers at {LOC} fast—somebody's robbing the counter",
+                    "cashier's got their hands up inside {LOC}—please hurry",
+                    "somebody's cleaning out the till at {LOC} right now",
+                    "shoppers are pouring onto the sidewalk at {LOC}—send police now",
+                ];
+                let o = OPEN[pick("o", OPEN.len())];
+                let c = CORE[pick("c", CORE.len())].replace("{LOC}", loc);
+                join_parts(o, &c, "!")
+            } else if is_carjack {
+                const OPEN: [&str; 5] = ["911? ", "Hello, 911—", "911! ", "Dispatch, hurry—", "911? Yeah, "];
+                const CORE: [&str; 8] = [
+                    "someone just yanked a driver right out of their car on {LOC}, send police",
+                    "active carjacking right here on {LOC}—driver's down on the curb",
+                    "send cruisers to {LOC} fast—somebody just stole an occupied car",
+                    "a carjacker just threw a driver into the street near {LOC}",
+                    "someone just pulled a motorist out of their seat on {LOC}, hurry",
+                    "passenger bailed out into the lane on {LOC}—active carjacking",
+                    "they just ripped the driver off the wheel on {LOC} and floored it",
+                    "occupied vehicle just got jacked in broad daylight on {LOC}",
+                ];
+                let o = OPEN[pick("o", OPEN.len())];
+                let c = CORE[pick("c", CORE.len())].replace("{LOC}", loc);
+                join_parts(o, &c, "!")
+            } else if is_armed {
+                const OPEN: [&str; 4] = ["911! ", "Emergency, 911—", "Dispatch! ", "911, hurry—"];
+                const CORE: [&str; 6] = [
+                    "somebody pulled a weapon near {LOC}—people are running everywhere",
+                    "armed standoff right on {LOC}—send police units immediately",
+                    "someone's flashing a weapon at {LOC}, crowd's ducking for cover",
+                    "get officers to {LOC} right now—armed confrontation on the sidewalk",
+                    "people are screaming and running from {LOC}—suspect looks armed",
+                    "code emergency at {LOC}—somebody just brandished a weapon",
+                ];
+                let o = OPEN[pick("o", OPEN.len())];
+                let c = CORE[pick("c", CORE.len())].replace("{LOC}", loc);
+                join_parts(o, &c, "!")
+            } else if is_theft {
+                const OPEN: [&str; 4] = ["911? ", "Hello, 911—", "911? Yeah, ", "Dispatch—"];
+                const CORE: [&str; 6] = [
+                    "someone just snatched a bag right off the sidewalk near {LOC}",
+                    "a thief just grabbed somebody's bag at {LOC} and sprinted east",
+                    "send an officer near {LOC}—active snatch-and-run chase right now",
+                    "someone's chasing a bag snatcher down the block from {LOC}",
+                    "opportunistic theft right outside {LOC}—victim's shouting for help",
+                    "somebody just ripped a purse off a walker at {LOC} and took off",
+                ];
+                let o = OPEN[pick("o", OPEN.len())];
+                let c = CORE[pick("c", CORE.len())].replace("{LOC}", loc);
+                join_parts(o, &c, "!")
+            } else {
+                // Street brawl / assault!
+                const OPEN: [&str; 5] = ["911? ", "Hello, 911? ", "911! ", "Dispatch—", "911? Yeah, "];
+                const CORE: [&str; 8] = [
+                    "two guys are throwing punches on {LOC}, somebody's gonna get hurt",
+                    "full street fight broke out right on {LOC}—send police",
+                    "someone just assaulted a pedestrian on {LOC}, crowd's scattering",
+                    "people are brawling right on {LOC}—send officers and maybe EMS",
+                    "fistfight happening right on the sidewalk at {LOC}, send a unit",
+                    "two people went from shoving to swinging on {LOC}—hurry",
+                    "big sidewalk brawl erupting at {LOC}, bystanders can't break it up",
+                    "need police at {LOC} right away—active assault in the middle of the block",
+                ];
+                let o = OPEN[pick("o", OPEN.len())];
+                let c = CORE[pick("c", CORE.len())].replace("{LOC}", loc);
+                join_parts(o, &c, "!")
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // Everyday Street Life: Corner Hangouts, Smoke Breaks, Buskers, Aftermath
+        // -------------------------------------------------------------------
+
+        DialogueTopic::CornerHangout => {
+            if is_child {
+                const CORE: [&str; 6] = [
+                    "Did you see that huge dog at the park earlier?",
+                    "Race you to the corner mailbox—ready, go!",
+                    "Wait, seriously? That's so cool!",
+                    "No way! Tell me what happened next!",
+                    "I swear the ice cream truck came down this hill yesterday!",
+                    "Look at how steep that street goes all the way to the bay!",
+                ];
+                CORE[pick("c", CORE.len())].to_string()
+            } else {
+                match turn_index {
+                    0 => {
+                        if raw_adult {
+                            const OPEN: [&str; 5] = ["Yo, ", "Man, ", "Damn, ", "Swear to god, ", ""];
+                            const CORE: [&str; 12] = [
+                                "my landlord bumped rent again and the damn heater still rattles",
+                                "my manager pulled that Friday afternoon meeting bullshit again",
+                                "that late-night taco truck saves my ass every single Friday",
+                                "you missed the fourth quarter last night—whole damn bar went nuts",
+                                "the 38 bus crawled three blocks in twenty damn minutes today",
+                                "I'm too damn tired to cook tonight—let's grab dumplings",
+                                "screw staying late on a Friday—I'm clocking out at five sharp",
+                                "my upstairs neighbor's been blasting bass since seven damn AM",
+                                "coffee prices went up again—damn robbery on every corner",
+                                "weekend weather's finally decent, hell yeah we're hitting the park",
+                                "told myself I'd save money and blew it all on damn burritos",
+                                "half the crew called out today and left me running the damn floor",
+                            ];
+                            const TAIL: [&str; 3] = [".", "!", "—unreal."];
+                            compose(&OPEN, &CORE, &TAIL)
+                        } else if is_senior {
+                            const OPEN: [&str; 4] = ["Honestly, ", "You know, ", "Well, ", ""];
+                            const CORE: [&str; 8] = [
+                                "forty years in this neighborhood and that bakery still smells the same",
+                                "they repaved the corner last month and it's already bumpy again",
+                                "caught the whole ballgame on the radio while sitting out front",
+                                "my neighbor's lemon tree finally started dropping fruit over the fence",
+                                "best sourdough in the city is still two blocks down the hill",
+                                "good crowd out on the corner today, nice seeing everyone chatting",
+                                "weather's warmer here than out by the beach, that's for sure",
+                                "never thought I'd see coffee cost seven dollars a cup",
+                            ];
+                            const TAIL: [&str; 2] = [".", "!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        } else if matches!(actor.occupation, Occupation::BaristaChef | Occupation::Cashier | Occupation::NightShiftWorker) {
+                            const OPEN: [&str; 5] = ["Man, ", "Yo, ", "Wait till you hear—", "Seriously, ", ""];
+                            const CORE: [&str; 10] = [
+                                "rush hour hit right at eight and the espresso steamer jammed twice",
+                                "someone ordered six custom drinks right as we were mopping up",
+                                "my manager really changed the weekend schedule an hour before close",
+                                "just wrapped a double shift and all I want is a burrito and a nap",
+                                "tip jar actually went crazy today—must be payday across the street",
+                                "night shift had my sleep schedule completely upside down all week",
+                                "swapped shifts so I finally get a Saturday afternoon out in the sun",
+                                "best part of closing early is hitting the taco spot before the line",
+                                "feet are barking after ten hours behind the counter today",
+                                "regular tipped twenty bucks just because we remembered their order",
+                            ];
+                            const TAIL: [&str; 3] = [".", "!", "—crazy."];
+                            compose(&OPEN, &CORE, &TAIL)
+                        } else {
+                            const OPEN: [&str; 6] = ["Yo, ", "Man, ", "Honestly, ", "Wait—", "Dude, ", ""];
+                            const CORE: [&str; 14] = [
+                                "my landlord raised rent again and the heater still rattles all night",
+                                "you missed the fourth quarter last night—whole bar lost its mind",
+                                "that late-night taco spot on the next block hits different after work",
+                                "my manager scheduled a Friday four-thirty check-in and showed up late",
+                                "you should've seen what went down on the 38 bus this morning",
+                                "best weekend weather we've had all month—we gotta hit the park",
+                                "my neighbor's been rehearsing drums at eight AM every Saturday",
+                                "told myself I'd cook all week and folded by Tuesday for dumplings",
+                                "three back-to-back calls and my calendar still looks like Tetris",
+                                "parking enforcement ticketed the entire block in under four minutes",
+                                "found a corner deli with ten-dollar sandwiches that actually fill you up",
+                                "tried taking the steep shortcut up the hill and instantly regretted it",
+                                "heard that live band practicing down in the plaza all afternoon",
+                                "finally cleared my Saturday—ready to do absolutely nothing in the sun",
+                            ];
+                            const TAIL: [&str; 3] = [".", "!", "—no joke."];
+                            compose(&OPEN, &CORE, &TAIL)
+                        }
+                    }
+                    1 => {
+                        if raw_adult {
+                            const OPEN: [&str; 4] = ["No way—", "Damn, ", "Wait, seriously? ", "Right?! "];
+                            const CORE: [&str; 8] = [
+                                "he actually pulled that bullshit right in front of everybody",
+                                "after you covered their whole damn shift last weekend",
+                                "I would've walked my ass straight out the front door",
+                                "that's literally the same crap I've been dealing with all month",
+                                "hell no, tell me you didn't let that slide",
+                                "classic—only on this damn block, I swear",
+                                "what the hell did you even say back to that",
+                                "that beats every damn story I've heard all week",
+                            ];
+                            const TAIL: [&str; 2] = ["?!", "!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        } else {
+                            const OPEN: [&str; 5] = ["No way—", "Wait, seriously? ", "Right?! ", "For real?! ", "Haha, stop—"];
+                            const CORE: [&str; 10] = [
+                                "he actually said that right in front of the manager",
+                                "after you covered their whole shift last weekend",
+                                "that's literally what I've been saying all week",
+                                "I would've packed my stuff right then and there",
+                                "you're making half of that up, there's no way",
+                                "wait, what did you even say back to that",
+                                "classic—only in this neighborhood, I swear",
+                                "that officially tops my entire week",
+                                "tell me you at least grabbed food after all that",
+                                "my jaw would've hit the floor right on the spot",
+                            ];
+                            const TAIL: [&str; 3] = ["?!", "!", "."];
+                            compose(&OPEN, &CORE, &TAIL)
+                        }
+                    }
+                    2 => {
+                        const OPEN: [&str; 5] = ["Swear to god, ", "Haha, ", "Honestly, ", "Facts—", ""];
+                        const CORE: [&str; 10] = [
+                            "whole room went dead quiet for five straight seconds",
+                            "alright, you win—that officially beats my whole week",
+                            "I'm crying laughing right now, pass me a napkin",
+                            "I respect the audacity—couldn't be me though",
+                            "that's exactly why you never answer work texts after six",
+                            "every single time with that spot, worth the line though",
+                            "we really need a long weekend before we all lose it",
+                            "couldn't write a better comedy sketch if we tried",
+                            "saved the whole story just to tell you guys on the corner",
+                            "next round of tacos is officially on whoever shows up last",
+                        ];
+                        const TAIL: [&str; 2] = ["!", "."];
+                        compose(&OPEN, &CORE, &TAIL)
+                    }
+                    3 => {
+                        // Crisp natural overlapping backchannels & passing neighbor greetings!
+                        if is_youth {
+                            const CORE: [&str; 10] = [
+                                "No way.",
+                                "Wait, seriously?",
+                                "Right?!",
+                                "For real?",
+                                "Say less, I'm in.",
+                                "Haha, fair enough.",
+                                "Yo, morning guys—still holding down the corner?",
+                                "Hold up—tell that part again!",
+                                "Lowkey, best plan I've heard all week.",
+                                "Bet—grabbing coffee then I'm right behind you.",
+                            ];
+                            CORE[pick("c", CORE.len())].to_string()
+                        } else {
+                            const CORE: [&str; 10] = [
+                                "No way.",
+                                "Wait, seriously?",
+                                "Right?!",
+                                "Haha, fair enough.",
+                                "You can't make this stuff up.",
+                                "Yo, morning guys—good seeing you all out here!",
+                                "Hold on, let me grab another coffee before we head out.",
+                                "Seriously though, we gotta hit that taco spot after work.",
+                                "Alright, count me in for Saturday.",
+                                "True that—couldn't agree more.",
+                            ];
+                            CORE[pick("c", CORE.len())].to_string()
+                        }
+                    }
+                    _ => {
+                        const CORE: [&str; 6] = [
+                            "No way.",
+                            "Right?!",
+                            "Wait, seriously?",
+                            "Haha, I'm dying—catch you after work!",
+                            "Alright, gotta bounce before the bus rolls past—later!",
+                            "See you guys back on the corner tomorrow!",
+                        ];
+                        CORE[pick("c", CORE.len())].to_string()
+                    }
+                }
+            }
+        }
+
+        DialogueTopic::SmokeBreak => match turn_index {
+            0 => {
+                if raw_adult {
+                    const OPEN: [&str; 4] = ["Man, ", "Damn, ", "Hey, ", ""];
+                    const CORE: [&str; 10] = [
+                        "you got a damn light on you? Wind keeps killing mine",
+                        "five minutes outside feels like heaven after that crap shift",
+                        "my feet are killing me—damn lunch rush never stopped",
+                        "swear the damn fog waits until my ten-minute break to roll in",
+                        "need a quick smoke and some coffee before I lose my damn mind",
+                        "boss been breathing down my neck since eight damn o'clock",
+                        "fingers are freezing out here—still beats that cramped back room",
+                        "got ten minutes before I'm back on that damn register",
+                        "wind off the bay keeps blowing my lighter straight out",
+                        "grabbed a quick smoke break before the afternoon wave hits",
+                    ];
+                    const TAIL: [&str; 2] = [".", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 5] = ["Hey, ", "Man, ", "Whew—", "Honestly, ", ""];
+                    const CORE: [&str; 12] = [
+                        "you got a light on you",
+                        "five minutes of fresh air never felt so good",
+                        "my feet are killing me—feels like a twelve-hour shift already",
+                        "wind keeps killing my lighter every time I step round this corner",
+                        "need a quick smoke and a sip of coffee before the lunch rush",
+                        "swear the fog rolls in the exact minute I clock out for break",
+                        "got ten minutes before I'm back behind the counter",
+                        "hands are freezing out here, still beats those fluorescent lights",
+                        "that morning rush felt like three Mondays stacked together",
+                        "quiet little corner out here when the street clears out",
+                        "coffee's the only thing holding this shift together today",
+                        "finally caught a breather—place has been packed since nine",
+                    ];
+                    let o = OPEN[pick("o", OPEN.len())];
+                    let idx = pick("c", CORE.len());
+                    let tail = if idx == 0 { "?" } else { "." };
+                    join_parts(o, CORE[idx], tail)
+                }
+            }
+            1 => {
+                const OPEN: [&str; 4] = ["Yeah, ", "Right? ", "Same here—", ""];
+                const CORE: [&str; 8] = [
+                    "here, shield it from the breeze off the street",
+                    "keep the lighter if you need it, I've got a spare in my pocket",
+                    "we've been slammed nonstop since eight o'clock",
+                    "one more rush like that and I'm sleeping twelve hours tonight",
+                    "at least the sun peeked through the clouds for five minutes",
+                    "coffee's already lukewarm and I barely took two sips",
+                    "my manager kept adding tasks right before my break started",
+                    "nothing beats leaning against the brick wall for ten quiet minutes",
+                ];
+                const TAIL: [&str; 2] = [".", "!"];
+                compose(&OPEN, &CORE, &TAIL)
+            }
+            2 => {
+                const CORE: [&str; 6] = [
+                    "Three more hours and I'm straight onto the couch.",
+                    "Heard Friday's supposed to be warm—finally no jacket weather.",
+                    "Thanks for the light—saved me walking to the corner store.",
+                    "Half the crew's running on cold brew and pure stubbornness today.",
+                    "Definitely grabbing takeout on the way home tonight.",
+                    "Best ten minutes of the whole workday right here.",
+                ];
+                CORE[pick("c", CORE.len())].to_string()
+            }
+            _ => {
+                const CORE: [&str; 5] = [
+                    "Alright, break's up—back into the trenches.",
+                    "Better head back inside before the boss starts looking around.",
+                    "Catch you on the afternoon break—hang in there!",
+                    "See ya after closing—survive the rush!",
+                    "Back to it—take it easy out here.",
+                ];
+                CORE[pick("c", CORE.len())].to_string()
+            }
+        },
+
+        DialogueTopic::NpcBrawl => {
+            if special_flag || turn_index >= 3 {
+                // Bystanders watching, shouting "Break it up!", or filming!
+                if raw_adult {
+                    const OPEN: [&str; 5] = ["Yo, ", "Whoa! ", "Damn—", "Hey! ", ""];
+                    const CORE: [&str; 10] = [
+                        "break that crap up before somebody goes to jail",
+                        "hold on, I'm getting this whole damn fight on video",
+                        "back the hell up—they're throwing real punches",
+                        "chill the hell out—somebody pull them apart",
+                        "watch out! Don't get caught in this damn mess",
+                        "somebody grab him—they're swinging right on the sidewalk",
+                        "hell no, clear the corner before somebody hits the pavement",
+                        "yo, break it up—it's not worth catching a damn charge",
+                        "damn, he almost connected—somebody call the cops",
+                        "get back! They're actually brawling out here",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 5] = ["Yo, ", "Whoa—", "Hey! ", "Hold on, ", ""];
+                    const CORE: [&str; 10] = [
+                        "break it up—it's not worth it",
+                        "I'm recording this right now",
+                        "chill—somebody pull them apart",
+                        "back up, back up—they're actually swinging",
+                        "stop it—someone's already calling the police",
+                        "give them space, don't get caught in the middle",
+                        "right in the middle of the sidewalk—break it up",
+                        "oh man, he almost landed that—somebody step in",
+                        "clear the corner—full fight just broke out",
+                        "somebody stop them before somebody gets hurt",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            } else {
+                match turn_index {
+                    0 => {
+                        if raw_adult {
+                            const OPEN: [&str; 4] = ["Yo—", "Hey! ", "What the hell—", ""];
+                            const CORE: [&str; 8] = [
+                                "you got a damn problem bumping into me like that",
+                                "watch where the hell you're walking, pal",
+                                "don't shoulder-check me and give me that damn look",
+                                "who the hell do you think you're glaring at",
+                                "open your damn eyes—sidewalk's ten feet wide",
+                                "you just clipped my shoulder on purpose—what's your deal",
+                                "keep staring like that and we're gonna have a damn problem",
+                                "watch your ass before you bump the wrong guy",
+                            ];
+                            const TAIL: [&str; 2] = ["?!", "!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        } else {
+                            const OPEN: [&str; 4] = ["Hey—", "Yo, ", "Excuse you—", ""];
+                            const CORE: [&str; 8] = [
+                                "did you just walk straight into me on purpose",
+                                "watch where you're going, pal—sidewalk's wide enough",
+                                "don't bump into me and keep glaring",
+                                "you got a problem, or do you shove everybody",
+                                "keep talking like that and see where it gets you",
+                                "apologize or keep walking—your choice",
+                                "step aside next time instead of barging through",
+                                "don't look at me like that after you bumped me",
+                            ];
+                            const TAIL: [&str; 2] = ["?!", "!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        }
+                    }
+                    1 => {
+                        if raw_adult {
+                            const OPEN: [&str; 4] = ["Yo—", "Hey! ", "Screw this—", ""];
+                            const CORE: [&str; 8] = [
+                                "touch me one more damn time—see what happens",
+                                "back the hell off before I put you on the ground",
+                                "you really just shoved me?! Let's go right now",
+                                "get your damn hands off my chest",
+                                "say that bullshit one more time, I dare you",
+                                "step the hell back before I swing on you",
+                                "don't push your damn luck with me today",
+                                "put your hands on me again and you're hitting pavement",
+                            ];
+                            const TAIL: [&str; 2] = ["!", "!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        } else {
+                            const OPEN: [&str; 4] = ["Hey! ", "Yo—", "Alright—", ""];
+                            const CORE: [&str; 8] = [
+                                "don't put your hands on me—step back right now",
+                                "say that one more time and see what happens",
+                                "you just shoved me?! We're not walking away from this",
+                                "back off—I'm warning you",
+                                "keep your hands to yourself before this escalates",
+                                "push me one more time and I'm swinging",
+                                "get out of my face right now",
+                                "you really want to do this in the middle of the street",
+                            ];
+                            const TAIL: [&str; 2] = ["!", "!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        }
+                    }
+                    _ => {
+                        if raw_adult {
+                            const OPEN: [&str; 4] = ["Come on! ", "Alright—", "Screw it—", ""];
+                            const CORE: [&str; 8] = [
+                                "square the hell up—let's go right now",
+                                "I'm about to drop your ass right on this corner",
+                                "talk all that crap now—hands up",
+                                "bring it—you picked the wrong damn fight",
+                                "that's it—let's go, right here",
+                                "keep your damn guard up—here it comes",
+                                "you asked for this bullshit—step up",
+                                "no backing down now—come get it",
+                            ];
+                            const TAIL: [&str; 2] = ["!", "!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        } else {
+                            const OPEN: [&str; 4] = ["Alright, ", "Come on! ", "Let's go—", ""];
+                            const CORE: [&str; 8] = [
+                                "square up then—let's go",
+                                "keep your hands up—come on",
+                                "you started this—now deal with it",
+                                "step up—let's see what you've got",
+                                "hands up—you asked for this",
+                                "you're not walking away from that swing",
+                                "come on then—bring it",
+                                "guard up—right here on the corner",
+                            ];
+                            const TAIL: [&str; 2] = ["!", "!"];
+                            compose(&OPEN, &CORE, &TAIL)
+                        }
+                    }
+                }
+            }
+        }
+
+        DialogueTopic::RoadRage => match turn_index {
+            0 => {
+                if raw_adult {
+                    const OPEN: [&str; 4] = ["Hey! ", "What the hell—", "Move it! ", ""];
+                    const CORE: [&str; 8] = [
+                        "get your ass out of the lane—there's a damn crosswalk right there",
+                        "you can't park your damn van in a live traffic lane",
+                        "light's been green for ten damn seconds—put the phone down",
+                        "watch where the hell you're stepping—nearly took off my mirror",
+                        "move that damn truck—traffic's backed up half a block",
+                        "who the hell taught you to cross a street like that",
+                        "clear the damn intersection already",
+                        "get the hell off the asphalt before you get clipped",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 4] = ["Hey! ", "Come on—", "Hello?! ", ""];
+                    const CORE: [&str; 8] = [
+                        "crosswalk's ten feet down—get out of the lane",
+                        "you're blocking the whole street right here",
+                        "green light—put the phone down and move",
+                        "you can't just double-park in a live traffic lane",
+                        "look before you step off the curb",
+                        "move the van already, traffic's backed up half a block",
+                        "clear the lane—we've all got places to be",
+                        "wait for the walk signal before darting into traffic",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            }
+            1 => {
+                if actor.occupation == Occupation::DeliveryDriver {
+                    if raw_adult {
+                        const CORE: [&str; 4] = [
+                            "Chill the hell out—I'm unloading crates for thirty seconds, go around!",
+                            "Lay off the damn horn—hazards are on, two lanes are wide open!",
+                            "Got twenty drops left on this damn block—take a breath and pass!",
+                            "Screw your horn—I'll be out of your way in twenty seconds!",
+                        ];
+                        CORE[pick("c", CORE.len())].to_string()
+                    } else {
+                        const CORE: [&str; 4] = [
+                            "Relax! I'm unloading for thirty seconds—go around!",
+                            "Hazards are on—there's a whole open lane right beside me!",
+                            "Two more boxes off the ramp and I'm pulling out—take a breath!",
+                            "Lay off the horn, I'm working here—just merge left!",
+                        ];
+                        CORE[pick("c", CORE.len())].to_string()
+                    }
+                } else if raw_adult {
+                    const CORE: [&str; 6] = [
+                        "Slow your ass down—it's a city street, not a damn freeway!",
+                        "Lay off the damn horn—I'm moving as fast as I can!",
+                        "Chill the hell out—you almost clipped me in the crosswalk!",
+                        "Screw you—honking isn't gonna clear the whole damn block!",
+                        "Learn to use your damn brakes before yelling at pedestrians!",
+                        "Watch your damn turn—pedestrians have the right of way!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                } else {
+                    const CORE: [&str; 6] = [
+                        "Slow down, it's a city street, not a freeway!",
+                        "Lay off the horn, I'm already out of your way!",
+                        "Pedestrians have the right of way—check your brakes!",
+                        "Take a breath, pal—we're all stuck in the same traffic!",
+                        "Relax! Honking isn't going to move the cars ahead of you!",
+                        "Watch your turn—you nearly clipped the curb!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                }
+            }
+            _ => {
+                if raw_adult {
+                    const CORE: [&str; 4] = [
+                        "Screw this—not worth catching a damn ticket over you!",
+                        "Damn traffic turns everybody crazy out here!",
+                        "Keep your ass moving—I'm done arguing!",
+                        "Hell with this—green light, I'm out!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                } else {
+                    const CORE: [&str; 4] = [
+                        "Whatever—just watch the street next time!",
+                        "Unbelievable—every single afternoon on this block.",
+                        "Alright, fine—keep moving already.",
+                        "Not worth my blood pressure—have a nice drive!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                }
+            }
+        },
+
+        DialogueTopic::StreetBusker => {
+            if rain_intensity >= 0.25 && actor.outdoors {
+                const CORE: [&str; 5] = [
+                    "Whoa—rain's coming down, gotta pack the guitar before the wood warps! Thanks everyone!",
+                    "Looks like the Bay weather wins this set—catch you all when the sun's back!",
+                    "Quick cover on the case—appreciate you all sticking around before the drizzle!",
+                    "Saving the strings from the rain—see you back on the plaza tomorrow!",
+                    "Thanks for listening in the mist—everybody get somewhere dry!",
+                ];
+                CORE[pick("c", CORE.len())].to_string()
+            } else if special_flag || turn_index == 0 {
+                // Street performer warm patter / crowd interaction!
+                const OPEN: [&str; 4] = ["", "Appreciate you all—", "Thank you, folks! ", "Good afternoon—"];
+                const CORE: [&str; 8] = [
+                    "this next one's an old San Francisco favorite",
+                    "feel free to clap along if you know the rhythm",
+                    "thanks for stopping by the plaza for a couple songs",
+                    "taking requests if anybody's got a classic in mind",
+                    "shoutout to everyone keeping the groove over there",
+                    "really keeps the music alive out here on the block",
+                    "let's bring the energy up for this chorus",
+                    "best street audience in the Bay right here today",
+                ];
+                const TAIL: [&str; 2] = ["!", "."];
+                compose(&OPEN, &CORE, &TAIL)
+            } else if turn_index == 1 {
+                if is_child {
+                    const CORE: [&str; 4] = [
+                        "Whoa, listen to that guitar—they're so good!",
+                        "Can we stay for one more song?",
+                        "Look how fast their fingers move on the strings!",
+                        "Yay! That song was awesome!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                } else {
+                    const OPEN: [&str; 4] = ["Whoa, ", "Honestly, ", "Love this—", ""];
+                    const CORE: [&str; 8] = [
+                        "they've got serious soul—listen to that groove",
+                        "let me drop a couple bucks in the guitar case",
+                        "always love catching live music on the walk home",
+                        "that chord change was so clean—great tone",
+                        "makes the whole plaza feel alive when someone's playing",
+                        "way better than listening to my headphones today",
+                        "stopped in my tracks the second I heard that riff",
+                        "this neighborhood always has hidden talent on the corner",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "."];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            } else {
+                const CORE: [&str; 5] = [
+                    "Play one more before you wrap up!",
+                    "Right? Best spot on the block on a sunny afternoon.",
+                    "Bravo! Thanks for brightening up the commute!",
+                    "Alright, gotta run—enjoy the rest of the set!",
+                    "Definitely tipping for that encore!",
+                ];
+                CORE[pick("c", CORE.len())].to_string()
+            }
+        }
+
+        DialogueTopic::UnhousedExchange => match turn_index {
+            0 => {
+                if rain_intensity >= 0.25 {
+                    const OPEN: [&str; 4] = ["Hey friend—", "Morning—", "Careful out there—", ""];
+                    const CORE: [&str; 6] = [
+                        "plenty of dry room under this awning if you need out of the rain",
+                        "rain's coming down sideways today—glad this overhang stays dry",
+                        "stay dry out here, looks like a real squall rolling off the bay",
+                        "good shelter spot right here until the heavy stuff passes",
+                        "mind the puddle by the curb—sidewalk's slick today",
+                        "hope you've got a warm coat for this breeze",
+                    ];
+                    const TAIL: [&str; 2] = [".", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                } else {
+                    const OPEN: [&str; 4] = ["Morning—", "Hey friend, ", "Good afternoon—", ""];
+                    const CORE: [&str; 8] = [
+                        "stay warm out there, that bay breeze is picking up",
+                        "happen to have a spare dollar or a hot coffee today",
+                        "nice seeing folks smile walking down this block",
+                        "mind the cart edge—keeping the sidewalk clear for everyone",
+                        "hope your day's treating you kindly out here",
+                        "sun feels pretty good on this side of the street today",
+                        "any spare change for a warm meal down at the deli",
+                        "quiet afternoon on the corner—hope work's going smoothly",
+                    ];
+                    let o = OPEN[pick("o", OPEN.len())];
+                    let idx = pick("c", CORE.len());
+                    let t = if idx == 1 || idx == 6 { "?" } else { "." };
+                    join_parts(o, CORE[idx], t)
+                }
+            }
+            1 => {
+                if actor.schedule_pressure > 0.65 {
+                    const CORE: [&str; 5] = [
+                        "Sorry, no cash on me today—take care out there, though.",
+                        "Running late for my shift, sorry friend—hope you have a good afternoon.",
+                        "Only carrying my transit card today, sorry—stay warm out here.",
+                        "Wish I had cash on me—stay safe on this block, alright?",
+                        "No change in my pocket today, sorry—hope the weather holds up for you.",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                } else {
+                    const OPEN: [&str; 4] = ["Here you go—", "Morning! ", "Of course—", ""];
+                    const CORE: [&str; 8] = [
+                        "grab yourself something hot at the corner cafe",
+                        "I've got an extra warm coffee right here if you'd like it",
+                        "stay warm out here today—glad you found a good spot",
+                        "here's a few bucks—take good care of yourself, alright",
+                        "picked up an extra sandwich from the deli if you're hungry",
+                        "stay dry under that overhang till the clouds clear",
+                        "hope the rest of your afternoon stays peaceful out here",
+                        "always happy to help a neighbor—have a warm day",
+                    ];
+                    const TAIL: [&str; 2] = [".", "!"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+            }
+            _ => {
+                const CORE: [&str; 6] = [
+                    "Really appreciate you—have a good rest of your day.",
+                    "All good, no worries at all—stay safe out there.",
+                    "Thank you kindly—take good care of yourself.",
+                    "Appreciate the kindness—hope your week goes well.",
+                    "Means a lot, truly—enjoy the walk home.",
+                    "No problem at all—have a blessed afternoon.",
+                ];
+                CORE[pick("c", CORE.len())].to_string()
+            }
+        },
+
+        DialogueTopic::CrimeAftermathGossip => {
+            let stage = crime_stage.or(recent_memory).unwrap_or("");
+            let is_robbery = stage.contains("robbery") || stage.contains("store") || stage.contains("market");
+            let is_carjack = stage.contains("carjack") || stage.contains("car_stolen") || stage.contains("vehicle");
+            let is_brawl = stage.contains("brawl") || stage.contains("shove") || stage.contains("fight");
+
+            match turn_index {
+                0 => {
+                    if is_robbery {
+                        const OPEN: [&str; 5] = ["Did you hear? ", "Whoa—", "No way—", "Hey, ", ""];
+                        const CORE: [&str; 8] = [
+                            "somebody just robbed Bay Market two blocks back",
+                            "cops are flying toward Bay Market—someone held up the register",
+                            "my friend was inside the market when a robber hit the till",
+                            "shoppers were pouring straight out of Bay Market five minutes ago",
+                            "heard the cashier hit the silent alarm during a robbery down the street",
+                            "whole corner outside the market cleared out when sirens rolled up",
+                            "someone actually tried holding up the grocery store in broad daylight",
+                            "people down the block said everybody dove behind the aisles",
+                        ];
+                        const TAIL: [&str; 2] = ["!", "—wild."];
+                        compose(&OPEN, &CORE, &TAIL)
+                    } else if is_carjack {
+                        const OPEN: [&str; 5] = ["No way—", "Did you hear? ", "Whoa—", "Hey, ", ""];
+                        const CORE: [&str; 8] = [
+                            "somebody just carjacked a driver right off Market two blocks ago",
+                            "heard tires screeching—apparently they pulled a guy right out of his car",
+                            "whole corner saw a carjacker take off downtown a couple minutes back",
+                            "everyone's buzzing about that carjacking—driver barely cleared the curb",
+                            "passenger literally had to bail out the side door while it was rolling",
+                            "police cruisers went tearing down the avenue after a stolen sedan",
+                            "someone boosted an occupied car right at the red light back there",
+                            "half the sidewalk called 911 when that driver got yanked out",
+                        ];
+                        const TAIL: [&str; 2] = ["!", "—unreal."];
+                        compose(&OPEN, &CORE, &TAIL)
+                    } else if is_brawl {
+                        const OPEN: [&str; 5] = ["Did you see that? ", "Whoa—", "Hey, ", "Man, ", ""];
+                        const CORE: [&str; 8] = [
+                            "two guys got into a full-on brawl two blocks back by the corner",
+                            "somebody started shoving people down the block and it turned into fists",
+                            "half the sidewalk stopped to film a street fight two blocks over",
+                            "heard sirens heading to the corner after a huge fight outside the cafe",
+                            "whole crowd backed up into the street when punches started flying",
+                            "someone tried breaking up a sidewalk brawl and nearly got clipped",
+                            "word down the block is two rivals went straight at it by the bus stop",
+                            "never seen a shoulder bump escalate into a full fight that fast",
+                        ];
+                        const TAIL: [&str; 2] = ["!", "—crazy."];
+                        compose(&OPEN, &CORE, &TAIL)
+                    } else {
+                        const OPEN: [&str; 5] = ["Did you hear? ", "Whoa—", "Hey, ", "Man, ", ""];
+                        const CORE: [&str; 8] = [
+                            "sirens went flying past—somebody snatched a bag and sprinted down the block",
+                            "word travels fast—everyone's talking about the commotion two blocks back",
+                            "police just rolled past with lights on—sounds like things got wild down there",
+                            "heard folks yelling around the corner before half the crowd scattered",
+                            "everyone coming up the hill is talking about what just happened down the street",
+                            "two cruisers flew through the intersection a minute ago—must've been big",
+                            "somebody caused a massive scene two blocks back before taking off",
+                            "neighborhood chat's already lighting up about what went down back there",
+                        ];
+                        const TAIL: [&str; 2] = ["!", "."];
+                        compose(&OPEN, &CORE, &TAIL)
+                    }
+                }
+                1 => {
+                    const OPEN: [&str; 5] = ["Wait, seriously?! ", "No way—", "Right?! ", "Whoa—", ""];
+                    const CORE: [&str; 8] = [
+                        "right here in the middle of the afternoon",
+                        "I was literally just about to walk down that exact block",
+                        "is everyone alright? That explains all the sirens just now",
+                        "thought I heard people shouting a couple minutes ago",
+                        "glad I took the side street instead of cutting past the corner",
+                        "my coworker literally just texted me the same thing",
+                        "I wondered why everyone started walking twice as fast up the hill",
+                        "unbelievable how fast a quiet street flips into chaos",
+                    ];
+                    const TAIL: [&str; 2] = ["!", "?"];
+                    compose(&OPEN, &CORE, &TAIL)
+                }
+                2 => {
+                    const CORE: [&str; 6] = [
+                        "Sounds like nobody got badly hurt, just everyone rattled.",
+                        "Half the block called 911 at once, so police got there quick.",
+                        "Definitely keeping my head on a swivel walking home today.",
+                        "Crazy how fast a calm afternoon turns upside down out here.",
+                        "Apparently a bunch of witnesses got clear video for the cops.",
+                        "Let's grab coffee up this way instead of heading back down there.",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                }
+                _ => {
+                    const CORE: [&str; 5] = [
+                        "Thanks for the heads-up—stay safe walking home!",
+                        "Yeah, let's steer clear of that intersection for a bit.",
+                        "Keep an eye out—catch you later!",
+                        "Glad we're two blocks away from all that—take care!",
+                        "Stay sharp out here, see you tomorrow!",
+                    ];
+                    CORE[pick("c", CORE.len())].to_string()
+                }
+            }
+        }
     }
 }
 
@@ -3068,5 +5571,856 @@ mod tests {
             "expected >= 40 unique spoken lines across 50 citizens, got {}",
             unique.len()
         );
+    }
+
+    fn contains_whole_word(text: &str, needles: &[&str]) -> Option<String> {
+        for raw_word in text.split(|c: char| !c.is_ascii_alphabetic()) {
+            if raw_word.is_empty() {
+                continue;
+            }
+            let lower = raw_word.to_ascii_lowercase();
+            if needles.iter().any(|&n| n == lower) {
+                return Some(lower);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn all_topics_everyday_vs_raw_street_separation_and_zero_slurs() {
+        const RAW_MARKERS: &[&str] = &[
+            "hell", "damn", "bullshit", "crap", "ass", "screw", "freaking", "bastard", "pissed",
+            "shit", "fuck", "bitch",
+        ];
+        // Guard strictly against slurs and hate speech (stored reversed so no raw slur literals appear in source).
+        const REVERSED_SLUR_GUARD: &[&str] = &[
+            "reggin", "aggin", "toggaf", "gaf", "drater", "dedrater", "cips", "knihc", "ekik",
+            "kcabtew", "ynnart", "ekyd", "tuls", "erohw", "tnuc",
+        ];
+        let slur_guard_owned: Vec<String> = REVERSED_SLUR_GUARD
+            .iter()
+            .map(|s| s.chars().rev().collect())
+            .collect();
+        let slur_guard: Vec<&str> = slur_guard_owned.iter().map(String::as_str).collect();
+
+        assert_eq!(DialogueTopic::ALL.len(), 27, "expected 14 original + 13 new DialogueTopic variants");
+
+        let mut dir_everyday = DialogueDirector::new(2026);
+        assert_eq!(dir_everyday.register(), DialogueRegister::Everyday);
+
+        let mut dir_raw = DialogueDirector::new(2026);
+        dir_raw.set_register(DialogueRegister::RawStreet);
+        assert_eq!(dir_raw.register(), DialogueRegister::RawStreet);
+
+        let mut conflict_differences = 0usize;
+        let conflict_topics = [
+            DialogueTopic::ShoveEscalation,
+            DialogueTopic::CarjackingStruggle,
+            DialogueTopic::CarjackingComply,
+            DialogueTopic::StoreRobberyCashier,
+            DialogueTopic::StoreRobberyCustomer,
+            DialogueTopic::NpcBrawl,
+            DialogueTopic::RoadRage,
+            DialogueTopic::HostileArgument,
+            DialogueTopic::BumpReaction,
+        ];
+
+        for &topic in DialogueTopic::ALL {
+            assert!(!topic.as_str().is_empty());
+            for turn in 0..=3u8 {
+                for cid in 0..16u32 {
+                    let mut a = sample_actor(cid, [0.0, 0.0]);
+                    a.personality.volatility = if cid % 2 == 0 { 0.80 } else { 0.25 };
+                    a.emotion.anger = if cid % 2 == 0 { 0.70 } else { 0.15 };
+                    a.occupation = match cid % 6 {
+                        0 => Occupation::OfficeWorker,
+                        1 => Occupation::BaristaChef,
+                        2 => Occupation::Cashier,
+                        3 => Occupation::DeliveryDriver,
+                        4 => Occupation::Student,
+                        _ => Occupation::Retiree,
+                    };
+                    let v = NpcVoiceProfile::for_citizen(
+                        cid,
+                        2026,
+                        a.age_group,
+                        a.occupation,
+                        a.personality,
+                    );
+                    let u_ev = dir_everyday.compose_utterance(
+                        cid,
+                        Some(cid + 100),
+                        &v,
+                        &a,
+                        topic,
+                        turn,
+                        emotion_tag_for(&a, topic, 0.0),
+                        "neighbor",
+                        None,
+                        None,
+                        0.0,
+                        "san_francisco_sidewalk",
+                        cid % 4 == 3,
+                        10.0 + cid as f64 * 0.1,
+                    );
+                    let u_raw = dir_raw.compose_utterance(
+                        cid,
+                        Some(cid + 100),
+                        &v,
+                        &a,
+                        topic,
+                        turn,
+                        emotion_tag_for(&a, topic, 0.0),
+                        "neighbor",
+                        None,
+                        None,
+                        0.0,
+                        "san_francisco_sidewalk",
+                        cid % 4 == 3,
+                        10.0 + cid as f64 * 0.1,
+                    );
+
+                    assert!(!u_ev.text.trim().is_empty(), "empty Everyday line on {topic:?} t={turn}");
+                    assert!(!u_raw.text.trim().is_empty(), "empty RawStreet line on {topic:?} t={turn}");
+                    assert!(
+                        !u_ev.text.ends_with("..") || u_ev.text.ends_with("..."),
+                        "malformed punctuation in {:?}",
+                        u_ev.text
+                    );
+
+                    if let Some(bad) = contains_whole_word(&u_ev.text, RAW_MARKERS) {
+                        panic!(
+                            "Everyday register must stay free of raw profanity ({bad:?}) on {topic:?} t={turn}: {:?}",
+                            u_ev.text
+                        );
+                    }
+                    if let Some(slur) = contains_whole_word(&u_ev.text, &slur_guard) {
+                        panic!("Forbidden slur token {slur:?} found in Everyday line: {:?}", u_ev.text);
+                    }
+                    if let Some(slur) = contains_whole_word(&u_raw.text, &slur_guard) {
+                        panic!("Forbidden slur token {slur:?} found in RawStreet line: {:?}", u_raw.text);
+                    }
+
+                    if conflict_topics.contains(&topic) && u_ev.text != u_raw.text {
+                        conflict_differences += 1;
+                    }
+
+                    // Verify register is embedded accurately in SLM JSON context.
+                    let j_ev: serde_json::Value = serde_json::from_str(&u_ev.slm_context_json).unwrap();
+                    let j_raw: serde_json::Value = serde_json::from_str(&u_raw.slm_context_json).unwrap();
+                    assert_eq!(j_ev["register"], "everyday");
+                    assert_eq!(j_raw["register"], "raw_street");
+                }
+            }
+        }
+        assert!(
+            conflict_differences >= 200,
+            "RawStreet must materially differ from Everyday on conflict topics, got {conflict_differences} diffs"
+        );
+
+        // Verify children NEVER emit adult profanity even when RawStreet is enabled.
+        for cid in 0..25u32 {
+            let mut child = sample_actor(cid, [0.0, 0.0]);
+            child.age_group = AgeGroup::Child;
+            child.personality.volatility = 0.90;
+            let v = NpcVoiceProfile::for_citizen(cid, 2026, AgeGroup::Child, Occupation::Student, child.personality);
+            for &topic in &[
+                DialogueTopic::ShoveEscalation,
+                DialogueTopic::CarjackingStruggle,
+                DialogueTopic::CarjackingComply,
+                DialogueTopic::CornerHangout,
+            ] {
+                for turn in 0..=2u8 {
+                    let u = dir_raw.compose_utterance(
+                        cid,
+                        None,
+                        &v,
+                        &child,
+                        topic,
+                        turn,
+                        "panicked",
+                        "stranger",
+                        None,
+                        None,
+                        0.0,
+                        "san_francisco_sidewalk",
+                        false,
+                        5.0,
+                    );
+                    assert!(
+                        contains_whole_word(&u.text, RAW_MARKERS).is_none(),
+                        "Child speaker must never emit raw profanity: {:?}",
+                        u.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fifty_citizens_non_repetition_across_street_and_crime_banks() {
+        let cases: &[(DialogueTopic, u8, usize)] = &[
+            (DialogueTopic::CornerHangout, 0, 36),
+            (DialogueTopic::ShoveEscalation, 0, 36),
+            (DialogueTopic::ShoveEscalation, 1, 36),
+            (DialogueTopic::ShoveEscalation, 2, 34),
+            (DialogueTopic::CarjackingStruggle, 0, 34),
+            (DialogueTopic::CarjackingComply, 0, 32),
+            (DialogueTopic::StoreRobberyCashier, 0, 32),
+            (DialogueTopic::StoreRobberyCustomer, 0, 30),
+            (DialogueTopic::Witness911Call, 0, 30),
+            (DialogueTopic::SmokeBreak, 0, 34),
+            (DialogueTopic::NpcBrawl, 3, 30),
+            (DialogueTopic::CrimeAftermathGossip, 0, 32),
+        ];
+
+        for &(topic, turn, min_unique) in cases {
+            let mut dir = DialogueDirector::new(7777);
+            let mut unique = HashSet::new();
+            for cid in 0..50u32 {
+                let mut a = sample_actor(cid, [cid as f64 * 0.2, 0.0]);
+                a.personality.volatility = 0.65;
+                a.occupation = match cid % 4 {
+                    0 => Occupation::OfficeWorker,
+                    1 => Occupation::BaristaChef,
+                    2 => Occupation::Cashier,
+                    _ => Occupation::Student,
+                };
+                let v = NpcVoiceProfile::for_citizen(cid, 7777, a.age_group, a.occupation, a.personality);
+                let u = dir.compose_utterance(
+                    cid,
+                    Some(cid + 100),
+                    &v,
+                    &a,
+                    topic,
+                    turn,
+                    emotion_tag_for(&a, topic, 0.0),
+                    "friend",
+                    None,
+                    None,
+                    0.0,
+                    "san_francisco_sidewalk",
+                    topic == DialogueTopic::NpcBrawl && turn == 3,
+                    1.0 + cid as f64 * 0.05,
+                );
+                unique.insert(u.text);
+            }
+            assert!(
+                unique.len() >= min_unique,
+                "expected >= {min_unique} unique lines across 50 citizens for {topic:?} turn {turn}, got {}",
+                unique.len()
+            );
+        }
+    }
+
+    #[test]
+    fn shove_escalation_ladder_turns_zero_to_two_and_barge_in() {
+        let mut dir = DialogueDirector::new(4242);
+        dir.set_register(DialogueRegister::RawStreet);
+
+        let mut target = sample_actor(15, [2.0, 0.0]);
+        target.personality.volatility = 0.78;
+        target.emotion.anger = 0.65;
+
+        // First put the citizen mid-sentence in a relaxed corner hangout!
+        let hangout_ev = dir
+            .emit_story_line(
+                &target,
+                &StoryDialogueRequest {
+                    topic: DialogueTopic::CornerHangout,
+                    story_kind: "corner_hangout",
+                    listener_id: Some(16),
+                    partner_pos: [3.2, 1.6, 0.0],
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                10.0,
+            )
+            .expect("hangout opener must emit");
+        assert!(!hangout_ev.interrupt_speaker);
+        assert!(dir.is_citizen_speaking(15, 10.2));
+
+        // 1st shove (turn 0): immediately interrupts mid-sentence hangout!
+        let shove0 = dir
+            .emit_crime_line(
+                &target,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::ShoveEscalation,
+                    crime_stage: "shove_recoil",
+                    escalation_level: 0,
+                    event_pos: [1.2, 0.0, 0.0],
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                10.3,
+            )
+            .expect("1st shove must emit");
+        assert!(shove0.interrupt_speaker, "1st shove must barge in on mid-sentence chat");
+        assert_eq!(shove0.turn_index, 0);
+        assert_eq!(shove0.priority, PRIORITY_BARGE_IN);
+        assert_eq!(shove0.emotion_tag, EMOTION_SHOVE_FURIOUS);
+
+        // 2nd shove (turn 1): heated warning/push-back!
+        let shove1 = dir
+            .emit_crime_line(
+                &target,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::ShoveEscalation,
+                    crime_stage: "push_back",
+                    escalation_level: 1,
+                    event_pos: [1.2, 0.0, 0.0],
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                11.0,
+            )
+            .expect("2nd shove must emit");
+        assert!(shove1.interrupt_speaker);
+        assert_eq!(shove1.turn_index, 1);
+        assert_eq!(shove1.priority, PRIORITY_BARGE_IN);
+        assert_eq!(shove1.emotion_tag, EMOTION_SHOVE_FURIOUS);
+        assert_ne!(shove1.text, shove0.text);
+
+        // 3rd shove (turn 2): full brawl roar at PRIORITY_EMERGENCY!
+        let shove2 = dir
+            .emit_crime_line(
+                &target,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::ShoveEscalation,
+                    crime_stage: "melee_brawl",
+                    escalation_level: 2,
+                    event_pos: [1.2, 0.0, 0.0],
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                11.8,
+            )
+            .expect("3rd shove brawl roar must emit");
+        assert_eq!(shove2.turn_index, 2);
+        assert_eq!(shove2.priority, PRIORITY_EMERGENCY);
+        assert_eq!(shove2.emotion_tag, EMOTION_BRAWL_AGGRESSIVE);
+        let parsed: serde_json::Value = serde_json::from_str(&shove2.slm_context_json).unwrap();
+        assert_eq!(parsed["register"], "raw_street");
+        assert_eq!(parsed["crime_stage"], "melee_brawl");
+        assert_eq!(parsed["escalation_level"], 2);
+        assert_eq!(dir.stats.crime_lines_emitted, 3);
+        assert!(dir.stats.barge_in_interrupts >= 3);
+    }
+
+    #[test]
+    fn corner_hangout_multi_turn_back_and_forth_and_backchannels() {
+        let mut dir = DialogueDirector::new(3131);
+        let crew: Vec<DialogueActorInput> = (0..4u32)
+            .map(|i| {
+                let mut a = sample_actor(100 + i, [2.0 + i as f64 * 0.6, 0.0]);
+                a.emotion.valence = 0.45;
+                a.personality.sociability = 0.85;
+                a
+            })
+            .collect();
+
+        let mut last_line: Option<String> = None;
+        let mut emitted = Vec::new();
+        for turn in 0..=4u8 {
+            let speaker = &crew[(turn as usize) % crew.len()];
+            let listener = &crew[((turn as usize) + 1) % crew.len()];
+            let ev = dir
+                .emit_story_line(
+                    speaker,
+                    &StoryDialogueRequest {
+                        topic: DialogueTopic::CornerHangout,
+                        story_kind: "corner_hangout",
+                        listener_id: Some(listener.citizen_id),
+                        partner_pos: [listener.pos[0], 1.6, listener.pos[1]],
+                        partner_last_line: last_line.as_deref(),
+                        relationship: "friend",
+                        turn_index: turn,
+                        listener_pos: [0.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    20.0 + turn as f64 * 3.5,
+                )
+                .expect("each hangout turn must emit");
+            assert_eq!(ev.topic, DialogueTopic::CornerHangout);
+            assert_eq!(ev.turn_index, turn);
+            assert_eq!(ev.emotion_tag, EMOTION_RELAXED_CORNER_LAUGH);
+            let j: serde_json::Value = serde_json::from_str(&ev.slm_context_json).unwrap();
+            assert_eq!(j["active_story"], "corner_hangout");
+            if let Some(prev) = &last_line {
+                assert_eq!(j["partner_last_line"].as_str(), Some(prev.as_str()));
+            }
+            last_line = Some(ev.text.clone());
+            emitted.push(ev);
+        }
+
+        assert_eq!(emitted.len(), 5);
+        assert_eq!(dir.stats.story_lines_emitted, 5);
+
+        // Verify short natural backchannels appear across turn 3/4 speakers!
+        let mut saw_short_backchannel = false;
+        for cid in 0..40u32 {
+            let a = sample_actor(cid, [1.0, 0.0]);
+            let v = NpcVoiceProfile::from_id(cid, 3131);
+            let u = dir.compose_utterance(
+                cid,
+                Some(cid + 1),
+                &v,
+                &a,
+                DialogueTopic::CornerHangout,
+                3,
+                EMOTION_RELAXED_CORNER_LAUGH,
+                "friend",
+                None,
+                None,
+                0.0,
+                "neighborhood_corner_hangout",
+                false,
+                40.0 + cid as f64 * 0.1,
+            );
+            if u.text.split_whitespace().count() <= 3 {
+                saw_short_backchannel = true;
+                break;
+            }
+        }
+        assert!(saw_short_backchannel, "CornerHangout turn 3 must include crisp short backchannel replies");
+    }
+
+    #[test]
+    fn witness_911_call_high_priority_location_covert_and_barge_in() {
+        let mut dir = DialogueDirector::new(9110);
+        let shopper = sample_actor(50, [3.0, 2.0]);
+        let witness = sample_actor(51, [5.0, -1.0]);
+        let brawl_caller = sample_actor(52, [4.0, 1.0]);
+
+        // Put `witness` mid-sentence so 911 call proves barge-in!
+        let _ = dir.emit_story_line(
+            &witness,
+            &StoryDialogueRequest {
+                topic: DialogueTopic::SmokeBreak,
+                story_kind: "smoke_break",
+                listener_pos: [0.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            5.0,
+        );
+        assert!(dir.is_citizen_speaking(51, 5.1));
+
+        // 1. Urgent open-street carjacking 911 call on Market Street.
+        let carjack_911 = dir
+            .emit_911_call(
+                &witness,
+                &Witness911Request {
+                    crime_kind: "carjacking",
+                    location_label: "Market",
+                    incident_pos: [7.0, 0.0, -2.0],
+                    listener_pos: [0.0, 0.0, 0.0],
+                    covert_whisper: false,
+                    turn_index: 0,
+                    severity: 0.92,
+                    rain_intensity: 0.0,
+                },
+                5.3,
+            )
+            .expect("carjacking 911 call must emit");
+        assert_eq!(carjack_911.priority, PRIORITY_EMERGENCY);
+        assert_eq!(carjack_911.topic, DialogueTopic::Witness911Call);
+        assert_eq!(carjack_911.emotion_tag, "panicked");
+        assert!(carjack_911.interrupt_speaker, "911 call must interrupt mid-sentence smoke break");
+        assert!(
+            carjack_911.text.contains("Market"),
+            "carjacking 911 report must ground on location label, got {:?}",
+            carjack_911.text
+        );
+        let j1: serde_json::Value = serde_json::from_str(&carjack_911.slm_context_json).unwrap();
+        assert_eq!(j1["active_story"], "witness_911_call");
+        assert_eq!(j1["crime_stage"], "carjacking");
+        assert_eq!(j1["escalation_level"], 3);
+        assert_eq!(j1["relationship"], "dispatcher_911");
+
+        // Duplicate turn-0 call within cooldown is suppressed; turn-1 follow-up is allowed!
+        assert!(
+            dir.emit_911_call(
+                &witness,
+                &Witness911Request {
+                    crime_kind: "carjacking",
+                    location_label: "Market",
+                    listener_pos: [0.0, 0.0, 0.0],
+                    turn_index: 0,
+                    ..Default::default()
+                },
+                6.0,
+            )
+            .is_none(),
+            "duplicate turn-0 911 call within cooldown must be deduped"
+        );
+        let follow = dir
+            .emit_911_call(
+                &witness,
+                &Witness911Request {
+                    crime_kind: "carjacking",
+                    location_label: "Market",
+                    listener_pos: [0.0, 0.0, 0.0],
+                    turn_index: 1,
+                    ..Default::default()
+                },
+                8.5,
+            )
+            .expect("turn-1 911 follow-up must emit");
+        assert_eq!(follow.turn_index, 1);
+        assert_eq!(follow.priority, PRIORITY_EMERGENCY);
+
+        // 2. Covert whispered 911 call inside Bay Market during store robbery!
+        let robbery_911 = dir
+            .emit_911_call(
+                &shopper,
+                &Witness911Request {
+                    crime_kind: "store_robbery",
+                    location_label: "Bay Market",
+                    incident_pos: [3.0, 0.0, 0.0],
+                    listener_pos: [0.0, 0.0, 0.0],
+                    covert_whisper: true,
+                    turn_index: 0,
+                    severity: 0.95,
+                    rain_intensity: 0.0,
+                },
+                6.0,
+            )
+            .expect("covert Bay Market 911 whisper must emit");
+        assert_eq!(robbery_911.priority, PRIORITY_EMERGENCY);
+        assert_eq!(robbery_911.emotion_tag, EMOTION_WHISPERED_911);
+        assert!(
+            robbery_911.text.contains("Bay Market"),
+            "store robbery 911 call must name Bay Market, got {:?}",
+            robbery_911.text
+        );
+
+        // 3. Street brawl 911 call.
+        let brawl_911 = dir
+            .emit_911_call(
+                &brawl_caller,
+                &Witness911Request {
+                    crime_kind: "street_brawl",
+                    location_label: "the corner",
+                    incident_pos: [6.0, 0.0, 2.0],
+                    listener_pos: [0.0, 0.0, 0.0],
+                    covert_whisper: false,
+                    turn_index: 0,
+                    severity: 0.70,
+                    rain_intensity: 0.0,
+                },
+                7.0,
+            )
+            .expect("street brawl 911 call must emit");
+        assert_eq!(brawl_911.priority, PRIORITY_EMERGENCY);
+        assert!(brawl_911.text.contains("the corner"));
+        assert_eq!(dir.stats.calls_911_emitted, 4);
+    }
+
+    #[test]
+    fn carjacking_robbery_brawl_and_story_helpers_cover_roles_culling_and_nods() {
+        let mut dir = DialogueDirector::new(6060);
+        let driver = sample_actor(20, [4.0, 0.0]);
+        let passenger = sample_actor(21, [4.5, 1.0]);
+        let cashier = sample_actor(22, [3.0, 0.0]);
+        let shopper = sample_actor(23, [3.5, 2.0]);
+        let far_npc = sample_actor(24, [80.0, 80.0]);
+
+        // Distance culling works cleanly on all three helpers.
+        assert!(
+            dir.emit_story_line(
+                &far_npc,
+                &StoryDialogueRequest {
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                1.0,
+            )
+            .is_none()
+        );
+        assert!(
+            dir.emit_crime_line(
+                &far_npc,
+                &CrimeDialogueRequest {
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                1.0,
+            )
+            .is_none()
+        );
+        assert!(
+            dir.emit_911_call(
+                &far_npc,
+                &Witness911Request {
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                1.0,
+            )
+            .is_none()
+        );
+
+        // Carjacking: driver struggle + passenger bailout + terrified compliance.
+        let cj_drv = dir
+            .emit_crime_line(
+                &driver,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::CarjackingStruggle,
+                    crime_stage: "carjack_pull_out",
+                    escalation_level: 0,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                2.0,
+            )
+            .unwrap();
+        assert_eq!(cj_drv.emotion_tag, EMOTION_CARJACK_PANIC);
+        assert_eq!(cj_drv.priority, PRIORITY_EMERGENCY);
+
+        let cj_pass = dir
+            .emit_crime_line(
+                &passenger,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::CarjackingStruggle,
+                    crime_stage: "carjack_passenger_bail",
+                    escalation_level: 0,
+                    is_secondary_role: true,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                2.2,
+            )
+            .unwrap();
+        assert_eq!(cj_pass.emotion_tag, EMOTION_CARJACK_PANIC);
+        assert_ne!(cj_drv.text, cj_pass.text);
+
+        let cj_comply = dir
+            .emit_crime_line(
+                &driver,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::CarjackingComply,
+                    crime_stage: "carjack_comply_armed",
+                    escalation_level: 1,
+                    is_armed_threat: true,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                4.0,
+            )
+            .unwrap();
+        assert_eq!(cj_comply.emotion_tag, EMOTION_TERRIFIED_ROBBERY);
+
+        // Store robbery: cashier hands-up -> silent alarm whisper -> rare defiant clerk.
+        let rob_hands = dir
+            .emit_crime_line(
+                &cashier,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::StoreRobberyCashier,
+                    crime_stage: "robbery_hands_up",
+                    escalation_level: 0,
+                    listener_id: Some(shopper.citizen_id),
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                5.0,
+            )
+            .unwrap();
+        assert_eq!(rob_hands.emotion_tag, EMOTION_TERRIFIED_ROBBERY);
+        // Listener in an active robbery crisis must NEVER perform warm friendly nodding!
+        let ov = dir.cue_overlay_for(shopper.citizen_id, 5.3);
+        assert_eq!(ov.listening_nod, 0.0, "listener must not nod warmly during a robbery");
+
+        let rob_alarm = dir
+            .emit_crime_line(
+                &cashier,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::StoreRobberyCashier,
+                    crime_stage: "robbery_silent_alarm",
+                    escalation_level: 1,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                7.0,
+            )
+            .unwrap();
+        assert_eq!(rob_alarm.emotion_tag, EMOTION_WHISPERED_911);
+
+        let rob_defy = dir
+            .emit_crime_line(
+                &cashier,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::StoreRobberyCashier,
+                    crime_stage: "robbery_defiant",
+                    escalation_level: 2,
+                    is_secondary_role: true,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                9.0,
+            )
+            .unwrap();
+        assert_eq!(rob_defy.emotion_tag, EMOTION_SHOVE_FURIOUS);
+
+        // Store robbery shopper: cover + covert aisle hide.
+        let cust_cover = dir
+            .emit_crime_line(
+                &shopper,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::StoreRobberyCustomer,
+                    crime_stage: "robbery_shopper_cover",
+                    escalation_level: 0,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                5.1,
+            )
+            .unwrap();
+        assert_eq!(cust_cover.emotion_tag, EMOTION_TERRIFIED_ROBBERY);
+
+        let cust_hide = dir
+            .emit_crime_line(
+                &shopper,
+                &CrimeDialogueRequest {
+                    topic: DialogueTopic::StoreRobberyCustomer,
+                    crime_stage: "robbery_shopper_covert",
+                    escalation_level: 3,
+                    is_secondary_role: true,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                8.0,
+            )
+            .unwrap();
+        assert_eq!(cust_hide.emotion_tag, EMOTION_WHISPERED_911);
+
+        // Autonomous NPC brawl + bystander + RoadRage + StreetBusker (rain packup) + Unhoused + AftermathGossip.
+        let b_fight = dir
+            .emit_story_line(
+                &driver,
+                &StoryDialogueRequest {
+                    topic: DialogueTopic::NpcBrawl,
+                    story_kind: "npc_brawl",
+                    turn_index: 2,
+                    escalation_level: 2,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                12.0,
+            )
+            .unwrap();
+        assert_eq!(b_fight.emotion_tag, EMOTION_BRAWL_AGGRESSIVE);
+        assert_eq!(b_fight.priority, PRIORITY_BARGE_IN);
+
+        let b_watch = dir
+            .emit_story_line(
+                &passenger,
+                &StoryDialogueRequest {
+                    topic: DialogueTopic::NpcBrawl,
+                    story_kind: "npc_brawl",
+                    turn_index: 3,
+                    escalation_level: 2,
+                    is_bystander: true,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                12.4,
+            )
+            .unwrap();
+        assert!(matches!(b_watch.emotion_tag, "startled" | "panicked"));
+
+        let busker_rain = dir
+            .emit_story_line(
+                &cashier,
+                &StoryDialogueRequest {
+                    topic: DialogueTopic::StreetBusker,
+                    story_kind: "street_busker",
+                    rain_intensity: 0.60,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                15.0,
+            )
+            .unwrap();
+        assert_eq!(busker_rain.emotion_tag, "wet_miserable");
+
+        let unhoused = dir
+            .emit_story_line(
+                &shopper,
+                &StoryDialogueRequest {
+                    topic: DialogueTopic::UnhousedExchange,
+                    story_kind: "unhoused_exchange",
+                    turn_index: 1,
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                18.0,
+            )
+            .unwrap();
+        assert_eq!(unhoused.topic, DialogueTopic::UnhousedExchange);
+
+        let aftermath = dir
+            .emit_story_line(
+                &driver,
+                &StoryDialogueRequest {
+                    topic: DialogueTopic::CrimeAftermathGossip,
+                    story_kind: "crime_aftermath",
+                    crime_stage: Some("store_robbery"),
+                    listener_pos: [0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                22.0,
+            )
+            .unwrap();
+        assert_eq!(aftermath.priority, PRIORITY_GOSSIP);
+        let j_af: serde_json::Value = serde_json::from_str(&aftermath.slm_context_json).unwrap();
+        assert_eq!(j_af["crime_stage"], "store_robbery");
+        assert_eq!(j_af["active_story"], "crime_aftermath");
+
+        // RoadRage persona-aware reply (delivery driver vs pedestrian) & deterministic replay.
+        let run_road_rage = || {
+            let mut d = DialogueDirector::new(8844);
+            d.set_register(DialogueRegister::RawStreet);
+            let mut deliv = sample_actor(31, [2.0, 0.0]);
+            deliv.occupation = Occupation::DeliveryDriver;
+            let ped = sample_actor(32, [3.0, 0.0]);
+            let e0 = d
+                .emit_story_line(
+                    &ped,
+                    &StoryDialogueRequest {
+                        topic: DialogueTopic::RoadRage,
+                        story_kind: "road_rage_spat",
+                        turn_index: 0,
+                        escalation_level: 1,
+                        listener_pos: [0.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    10.0,
+                )
+                .unwrap();
+            let e1 = d
+                .emit_story_line(
+                    &deliv,
+                    &StoryDialogueRequest {
+                        topic: DialogueTopic::RoadRage,
+                        story_kind: "road_rage_spat",
+                        listener_id: Some(ped.citizen_id),
+                        partner_last_line: Some(&e0.text),
+                        turn_index: 1,
+                        escalation_level: 1,
+                        listener_pos: [0.0, 0.0, 0.0],
+                        ..Default::default()
+                    },
+                    12.5,
+                )
+                .unwrap();
+            (e0, e1)
+        };
+        let (rr_a0, rr_a1) = run_road_rage();
+        let (rr_b0, rr_b1) = run_road_rage();
+        assert_eq!(rr_a0, rr_b0, "RoadRage turn 0 must be bit-for-bit deterministic");
+        assert_eq!(rr_a1, rr_b1, "RoadRage turn 1 must be bit-for-bit deterministic");
+        assert_eq!(rr_a0.emotion_tag, EMOTION_SHOVE_FURIOUS);
+        assert_eq!(rr_a1.emotion_tag, EMOTION_SHOVE_FURIOUS);
+        assert_ne!(rr_a0.text, rr_a1.text);
     }
 }
