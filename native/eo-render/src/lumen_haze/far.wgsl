@@ -17,27 +17,30 @@ fn rs_lhz_path(y0: f32, y1: f32, len: f32) -> f32 {
 }
 
 // `lit` and `keep` (rgb, a) with the haze from the lit fog's far to `dist` (< 0, the sky: as they
-// were). `kept` is what the sky's volume lets through here: what it took over the clear air (a fog
-// bank, the weather's veil) is haze it has counted, and is taken off. `raw` is the volume before the
-// skyline's pull-back: its light over what it hid is the far air's own light on this way, the sky
-// over the horizon in this azimuth. The far haze mixes toward what a sky pixel of that colour gets
-// (`rs_lhz_sky` with the froxels' own light `own`, not `lit`, which for the sea already holds the
-// pixel's share of that sum), so the pixel ends neither darker nor brighter than the sky behind it. The ground
-// extinction comes from the lit fog's state (0: no lit fog, the air off, or the lab toggle
-// `lumen_haze_far` off). By night nothing is added.
-fn rs_lhz_far(lit: vec3f, own: vec3f, keep: f32, kept: f32, raw: vec4f, dist: f32, ray: vec3f) -> vec4f {
+// were), by day and night alike: the lamps the frame has drawn by now dim with what stands behind
+// them (Allard). `vol` is the sky's volume as the pixel takes it: what it took over the clear air (a
+// fog bank, the weather's veil) is haze it has counted, and is taken off. The far air's own light on
+// this way is a volume's light over what it hid: by day `raw`'s, the volume before the skyline's
+// pull-back (the sky over the horizon in this azimuth); by night `vol`'s, with the night's grade on
+// it as the far land is drawn (the dome's horizon, the fog bank's city-lit ambient, the city's glow).
+// The far haze mixes toward what a sky pixel of that colour gets (`rs_lhz_sky` with the froxels' own
+// light `own`, not `lit`, which for the sea already holds the pixel's share of that sum): by day that
+// colour's brightness, by night that colour and the froxels' light. The ground extinction comes from
+// the lit fog's state (0: no lit fog, the air off, or the lab toggle `lumen_haze_far` off).
+fn rs_lhz_far(lit: vec3f, own: vec3f, keep: f32, vol: vec4f, raw: vec4f, dist: f32, ray: vec3f) -> vec4f {
     let fresh = lk_lx_on(LX_BIT_LIT_FOG) && rs_lit_fog_state[0] == skyu.flags.y;
     let sigma = select(0., bitcast<f32>(rs_lit_fog_state[4]), fresh);
     // the froxels end at a view depth, so farther along a ray off the middle of the view
     let t0 = skyu.cluster.y / max(dot(ray, skyu.cam_fwd.xyz), 1e-3);
     let t1 = max(dist, t0);
     let day = smoothstep(-.07, 0., skyu.atmo.y);
-    let street = sigma * day * rs_lhz_path(skyu.eye.y + ray.y * t0, skyu.eye.y + ray.y * t1, t1 - t0);
+    let street = sigma * rs_lhz_path(skyu.eye.y + ray.y * t0, skyu.eye.y + ray.y * t1, t1 - t0);
     let clear_air = rs_spectral_air_tau(t1, ray).g;
-    let taken = max(-log(max(kept, 1e-6)) - clear_air, 0.);
-    let hid = 1. - raw.a;
+    let taken = max(-log(max(vol.a, 1e-6)) - clear_air, 0.);
+    let src = mix(vol, raw, day);
+    let hid = 1. - src.a;
     let k = exp(-max(street - taken, 0.) * smoothstep(.002, .01, hid));
-    let air = rs_photo_sky(min(raw.rgb / max(hid, .01), vec3f(6e4)), ray);
+    let air = rs_photo_sky(min(src.rgb / max(hid, .01), vec3f(6e4)), ray);
     let meet = air * keep + rs_lhz_sky(air, own, keep);
     return vec4f(mix(meet, lit, k), keep * k);
 }

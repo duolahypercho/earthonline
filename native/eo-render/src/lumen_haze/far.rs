@@ -24,7 +24,7 @@ pub(super) fn resolve(text: &mut String) {
     swap(
         text,
         "    let lhz_bare = c;\n",
-        "    let lhz_past = rs_lhz_far(lit, lhz_air.rgb, lhz_keep, vol.a, lhz_raw, dist, ray);
+        "    let lhz_past = rs_lhz_far(lit, lhz_air.rgb, lhz_keep, vol, lhz_raw, dist, ray);
     lit = lhz_past.rgb;
     lhz_keep = lhz_past.a;
     let lhz_bare = c;

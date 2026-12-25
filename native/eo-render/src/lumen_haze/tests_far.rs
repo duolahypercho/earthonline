@@ -36,7 +36,11 @@ fn the_mirror_is_the_shader() {
     for line in [
         "return min(y, RS_AIR_HAZE_DEAD_M) + h * (1. - exp(-max(y - RS_AIR_HAZE_DEAD_M, 0.) / h));",
         "let level = abs(dy) < 1.;",
-        "let taken = max(-log(max(kept, 1e-6)) - clear_air, 0.);",
+        "let taken = max(-log(max(vol.a, 1e-6)) - clear_air, 0.);",
+        // no sun's height in the extinction, only in which of the two volumes lights it
+        "let street = sigma * rs_lhz_path(skyu.eye.y + ray.y * t0, skyu.eye.y + ray.y * t1, t1 - t0);",
+        "let day = smoothstep(-.07, 0., skyu.atmo.y);",
+        "let src = mix(vol, raw, day);",
         "let k = exp(-max(street - taken, 0.) * smoothstep(.002, .01, hid));",
         "return vec4f(mix(meet, lit, k), keep * k);",
     ] {
@@ -53,7 +57,7 @@ fn the_switch_adds_the_far_part() {
     with_launched(true, || {
         let r = crate::sky::resolve_source("");
         assert!(r.contains("vol = rs_aaa_vol(lhz_raw, uv, dist, ray, d, sea_t);"));
-        assert!(r.contains("let lhz_past = rs_lhz_far(lit, lhz_air.rgb, lhz_keep, vol.a, lhz_raw, dist, ray);"));
+        assert!(r.contains("let lhz_past = rs_lhz_far(lit, lhz_air.rgb, lhz_keep, vol, lhz_raw, dist, ray);"));
         assert!(r.contains("fn rs_lhz_far("));
         let f = crate::lit_fog::shader_source();
         assert!(f.contains("lf_state[4] = bitcast<u32>(lhz_haze(vec3f(0.)) * lhz.parts.y);"));
@@ -288,6 +292,52 @@ fn the_day_sky_loses_the_air_that_was_counted_twice() {
             let on = sky * keep + luma(lhz_sky([sky; 3], [lit; 3], keep, 1.0));
             assert!((on - off - (-old).max(haze - sky * (1.0 - keep))).abs() < 1e-12);
             assert!((on - sky).abs() < 1e-12 && on < off, "the sky as the volume drew it");
+        }
+    }
+}
+
+/// Night, dusk and day: the far city hides by the same extinction at every sun height, a lamp on it
+/// with it (Allard), and as the sun goes down the pixel changes by small steps from the day's sky to
+/// the night's air with the froxels' lamps in it.
+#[test]
+fn the_mist_stays_through_dusk() {
+    let marine = &Air::all()[2];
+    let keep = (-marine.street * 300.0).exp();
+    let dists = [500.0, 1500.0, 2400.0, 5000.0];
+    for d in dists {
+        let got = marine.contrast(d)[2];
+        let want = marine.want(d);
+        println!("marine {d:6.0} m  contrast {got:.4}  Koschmieder {want:.4}  (every sun height)");
+        assert!(got <= want * 1.1, "{d}: {got} {want}");
+        // (at 500 m the sky volume's bank and the froxels' haze lie on the same air: less than the range)
+        assert!(d < 1000.0 || (got / want - 1.0).abs() < 0.1, "{d}: {got} {want}");
+    }
+    // the day's volume bright, the night's dim, the lamps' froxel light the other way round
+    let (raw, night, own) = ([0.6, 0.65, 0.75], [0.012, 0.011, 0.016], [0.004, 0.003, 0.002]);
+    for hill in [[0.001; 3], [0.5, 0.4, 0.3]] {
+        for d in dists {
+            let k = keep_past(marine.street, 2.0, 0.0, d, marine.volume(d), marine.clear * d);
+            let pixel = |sun_y: f64| {
+                let day = smooth(-0.07, 0.0, sun_y);
+                let air: [f64; 3] = std::array::from_fn(|i| night[i] + (raw[i] - night[i]) * day);
+                let sum = lhz_sky(air, own, keep, day);
+                std::array::from_fn::<f64, 3, _>(|i| {
+                    let (meet, lit) = (air[i] * keep + sum[i], hill[i] * keep + own[i]);
+                    meet + (lit - meet) * k
+                })
+            };
+            // by night the far end is the air and the lamps, by day the sky's brightness
+            let far = keep_past(marine.street, 2.0, 0.0, 1e5, marine.volume(1e5), marine.clear * 1e5);
+            assert!(far < 1e-20);
+            let mut last = luma(pixel(-0.3));
+            for i in 0..=400 {
+                let sun_y = -0.3 + 0.6 * i as f64 / 400.0;
+                let now = luma(pixel(sun_y));
+                assert!((now - last).abs() < 0.05 * luma(raw), "{d} {sun_y}: {last} {now}");
+                assert!(now >= last - 1e-12 || luma(hill) * keep > luma(night), "{d} {sun_y}");
+                last = now;
+            }
+            assert!(pixel(-0.3) == pixel(-0.07) && pixel(0.0) == pixel(0.3));
         }
     }
 }
