@@ -50,19 +50,28 @@ fn sv_dir(i: u32) -> vec3f {
     return vec3f(r * cos(phi), y, r * sin(phi));
 }
 
-// The sun on a hit that no cell holds, with its one shadow ray, and the hit's own glow.
-fn sv_sun(h: RtHit, p: vec3f) -> vec3f {
+// A hit that no cell holds: the sun on it with its one shadow ray, its own glow, and the sky
+// that one more ray from it meets, so a shaded wall out of the gather's sight is not black.
+// The ray's direction is cosine-weighted about the face, one of a fixed low-discrepancy set by
+// the thread (no random term): over a cell's rays the hits' share of the sky comes out.
+fn sv_sun(h: RtHit, p: vec3f, lane: u32) -> vec3f {
     var e = vec3f(0.);
     let l = look.key_dir.xyz;
     let nl = max(dot(h.n, l), 0.);
     if (nl > 0. && look.sun.y > -.04 && look.key_dir.w > 0.) {
         e = look.key.xyz * (nl * rt_sun_visible(p + h.n * .004, l, SV_REACH) * rt_solar_transmission());
     }
-    return clamp(h.albedo, vec3f(0.), vec3f(.92)) * e / LK_PI + rt_emitted(h);
+    var sky = vec3f(0.);
+    let u = fract(f32(lane) * .7548777 + .5);
+    let phi = 6.2831853 * fract(f32(lane) * .5698403 + .5);
+    let side = normalize(cross(h.n, select(vec3f(1., 0., 0.), vec3f(0., 1., 0.), abs(h.n.x) > .9)));
+    let up = h.n * sqrt(1. - u) + sqrt(u) * (side * cos(phi) + cross(h.n, side) * sin(phi));
+    if (up.y > 0.) { sky = rt_sky_radiance(up) * rt_sun_visible(p + h.n * .01, up, SV_REACH); }
+    return clamp(h.albedo, vec3f(0.), vec3f(.92)) * (e / LK_PI + sky) + rt_emitted(h);
 }
 
 // The light one ray brings to `p`.
-fn sv_light(p: vec3f, d: vec3f) -> vec4f {
+fn sv_light(p: vec3f, d: vec3f, lane: u32) -> vec4f {
     var h: RtHit;
     var start = 1e-3;
     var first = true;
@@ -81,7 +90,7 @@ fn sv_light(p: vec3f, d: vec3f) -> vec4f {
     let q = p + d * h.t;
     let slot = br_hit(q, d, h.t);
     if (slot != LH_NONE) { return vec4f(lh_cells[slot].light, 0.); }
-    return vec4f(sv_sun(h, q), 0.);
+    return vec4f(sv_sun(h, q, lane), 0.);
 }
 
 // One group a cell, one thread a ray: rays traced one after another in one thread are a
@@ -91,7 +100,7 @@ fn sv_fill(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
     let ask = sv_asks[group.x];
     let level = u32(ask.w);
     let p = (vec3f(ask.xyz) + .5) * SV_CELL[level];
-    sv_ray[lane] = sv_light(p, sv_dir(lane));
+    sv_ray[lane] = sv_light(p, sv_dir(lane), lane);
     workgroupBarrier();
     if (lane != 0u) { return; }
     var sum: array<vec3f, 6>;
