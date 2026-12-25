@@ -20,7 +20,14 @@
 //! frame counts double, so what was gathered while the room was still finding its light fades. The
 //! average is held to what the last `RECENT` frames say, within three of their standard errors,
 //! not to the newest frame. It is stored rounded up or down by chance: an average this slow moves
-//! by less than the texture's step. No ray more, no pass more. Unchanged: every surface outside the
+//! by less than the texture's step. No ray more, no pass more.
+//!
+//! It keeps them at the edges of walls as well. The guard on the history (lumen/probe_visibility.wgsl)
+//! gives a pixel's frames up when last frame's sample touched a pixel that shares no probe with it, which
+//! a camera moved by a part of a pixel a frame does at every left and upper edge; the proof that saves them
+//! (lumen/history_support.wgsl) knows placed models alone, and no wall. So the corner of a room carried a
+//! ragged line, 5 % rough where the wall beside it was 0.4 %. In a room the frames stay where last frame's
+//! sample lies on the pixel's own plane, one pixel away at most. Unchanged: every surface outside the
 //! volumes, the short history near a changed lamp or thing, and the short one while the sun or sky
 //! moves fast.
 use crate::rt_waves::swap;
@@ -87,12 +94,29 @@ const START: &str = "    var hist = vec4<f32>(0.0);\n    var mom = vec4<f32>(0.0
 const LIMITS: [&str; 2] = ["let limit = select(7., select(", "let limit = select(select(7., 15., rt.jitter.w > 0.), select("];
 const COUNT: &str = "    let n = min(mom.x + 1.0, rt.params.w);\n";
 const CLAMPS: [&str; 2] = ["hist = clamp(hist, max(mean - sigma * 2.75,", "hist = clamp(hist, max(mean - sigma_t * 2.75,"];
+/// The guard that gives the frames up (rt_gi.wgsl, with `--lumen-probe-visibility`).
+/// (Without that switch the line is a comment, with one space before `let`.)
+const REUSE: &str = "    let lp_reuse = lp_history_supported(uv, lp_center, rt.size.zw);";
+/// The mean over the neighbours that share a probe, and how many it takes.
+const MEAN: &str = "                if (cnt >= 3.0) {\n";
+const ENOUGH: &str = "if (cnt >= 6.) {";
 const HELD: &str = "    textureStore(rt_out_a, hp, mix(hist, cur, 1.0 / n));\n";
 const MOMENTS: &str = "mix(mom.yz, vec2<f32>(gs, gs * gs), 1.0 / n)";
 /// `RtGiConfig::max_frames`: below it the sun or the sky is moving (rt_gi.rs `TemporalResponsiveness`).
 const STILL: &str = "24.";
 
 const MOMENTS_IN_ROOMS: &str = "mix(mom.yz, vec2<f32>(gs, gs * gs), 1.0 / select(n, min(n, RLF_RECENT), rlf > 0.))";
+
+const SAME: &str = "
+// (`--room-light-frames`) last frame's sample `q` lies on this pixel's own plane, one pixel away at most.
+fn rlf_same(uv: vec2f, q: vec2i, c: vec3f, world: vec3f, g: vec4f) -> bool {
+    if (!(rlf_frames(world) > 0.)) { return false; }
+    let pg = textureLoad(rt_in_c, q, 0);
+    if (!(pg.w > 0. && dot(pg.xyz, g.xyz) > .95 && all(abs(uv * vec2f(rt.size.zw) - .5 - 2. * vec2f(q)) < vec2f(1.5)))) { return false; }
+    let away = rt.prev_cam.xyz - rt.cam.xyz + lp_history_ray(vec2u(q) * 2u, rt.size.zw, pg.w) - c;
+    return abs(dot(away, g.xyz)) < .002 + .001 * g.w;
+}
+";
 
 /// The temporal stage's source.
 pub(crate) fn temporal(mut s: String) -> String {
@@ -108,6 +132,16 @@ pub(crate) fn temporal(mut s: String) -> String {
     swap(&mut s, COUNT, "    let n = min(mom.x + select(1., .5, rlf > 0. && mom.x >= 16.), max(rt.params.w, rlf));\n");
     let clamp = CLAMPS.into_iter().find(|c| s.contains(c)).expect("the history's clamp");
     swap(&mut s, clamp, &format!("if (!(rlf > 0.)) {{ {clamp}"));
+    if s.contains(REUSE) {
+        swap(&mut s, REUSE, &REUSE.replace(';', " || rlf_same(uv, lp_center, c.xyz, world, g);"));
+        s.push_str(SAME);
+    }
+    swap(&mut s, ENOUGH, "if (cnt >= 6. || rlf_frames(world) > 0.) {");
+    // (a pixel that shares its probes with hardly any other)
+    swap(&mut s, MEAN, &format!("                if (cnt < 3.) {{
+                    rlf = rlf_frames(world);
+                    if (rlf > 0. && rt_changed_near(world, g.xyz, rt.fwd.w)) {{ mom.x = min(mom.x, select(3., 0., mom.y <= 1e-6)); }}
+                }}\n{MEAN}"));
     let from = s.find(&format!("{{ {clamp}")).unwrap();
     let end = from + s[from..].find(";\n").unwrap() + 1;
     s.insert_str(end, " }");
