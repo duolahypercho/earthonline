@@ -251,6 +251,22 @@ fn rm_filtered(pattern: f32, mean: f32, footprint: f32, period: f32) -> f32 {
     return mix(pattern, mean, rm_ss(period * 0.25, period, footprint));
 }
 
+// The share of a pixel that is the gap between a blind's slats: `slat` runs 0..1 over a slat and its gap, the
+// gap from `lo`..`hi` to 1. `fp` the pixel and `period` the slats' pitch, metres.
+// sf:EVEN_SLATS-
+fn rm_slats(lo: f32, hi: f32, mean: f32, slat: f32, fp: f32, period: f32) -> f32 {
+    return rm_filtered(rm_ss(lo, hi, slat), mean, fp, period);
+}
+// sf:EVEN_SLATS+
+// (`--even-slats`, room_pixels.rs) the gap's share of the pixel, not whether the pixel's middle is in it
+fn rm_slats(lo: f32, hi: f32, mean: f32, slat: f32, fp: f32, period: f32) -> f32 {
+    let open = 1.0 - 0.5 * (lo + hi);
+    let px = fp / period;
+    // one pixel wide on slats of five pixels and more, two on slats of 2.5 and less: none are left at two
+    return rm_pulse(slat + open, open, max(px * (1.0 + rm_ss(0.2, 0.4, px)), hi - lo));
+}
+// sf:end
+
 fn rm_filtered3(pattern: vec3<f32>, mean: vec3<f32>, footprint: f32, period: f32) -> vec3<f32> {
     return mix(pattern, mean, rm_ss(period * 0.25, period, footprint));
 }
@@ -1105,7 +1121,7 @@ fn rm_atlas_room(
             if (covered > 0.005) {
                 let solar = rm_h(seed, 35.0) < FG_SOLAR_SCREENS;
                 let slat = fract(cov_xy.y / 0.042);
-                let gap = select(rm_filtered(rm_ss(0.74, 0.86, slat), 0.18, glass_fp, 0.042) * detail, FG_SCREEN_OPEN, solar);
+                let gap = select(rm_slats(0.74, 0.86, 0.18, slat, glass_fp, 0.042) * detail, FG_SCREEN_OPEN, solar);
                 let bcol = select(mix(vec3<f32>(0.78, 0.77, 0.74), vec3<f32>(0.58, 0.59, 0.60), step(0.55, rm_h(seed, 36.0))), FG_SCREEN_COL, solar);
                 // Slat shading + warm interior backlight translucency (stronger near lit ceiling)
                 let backlit = (0.34 + 0.36 * uy) * light_rad;
@@ -1145,7 +1161,7 @@ fn rm_atlas_room(
                 let covered = rm_ss(1.0 - drop - 0.015, 1.0 - drop + 0.015, uy);
                 if (covered > 0.005) {
                     let slat = fract(cov_xy.y / 0.044);
-                    let gap = rm_filtered(rm_ss(0.72, 0.84, slat), 0.20, glass_fp, 0.044) * detail;
+                    let gap = rm_slats(0.72, 0.84, 0.20, slat, glass_fp, 0.044) * detail;
                     let bcol = mix(vec3<f32>(0.78, 0.75, 0.68), vec3<f32>(0.48, 0.35, 0.22), step(0.68, rm_h(seed, 36.0)));
                     radiance = mix(radiance, mix(bcol * light_rad * 0.42, radiance * 0.72, gap), covered);
                     day_room = mix(day_room, mix(bcol * 0.25, day_room * 0.58, gap), covered);
@@ -2019,7 +2035,7 @@ fn rm_hybrid_room(
             if (covered > 0.005) {
                 let solar = !blind_venetian;
                 let slat = fract(cov_xy.y / 0.044);
-                let gap = select(rm_filtered(rm_ss(0.74, 0.86, slat), 0.18, glass_fp, 0.044) * detail, FG_SCREEN_OPEN, solar);
+                let gap = select(rm_slats(0.74, 0.86, 0.18, slat, glass_fp, 0.044) * detail, FG_SCREEN_OPEN, solar);
                 let bcol = select(mix(vec3<f32>(0.78, 0.77, 0.74), vec3<f32>(0.58, 0.59, 0.60), step(0.55, rm_h(seed, 36.0))), FG_SCREEN_COL, solar);
                 let backlit = (0.34 + 0.36 * uy) * light_rad;
                 radiance = mix(radiance, mix(bcol * backlit * 0.65, radiance * 0.72, gap), covered);
@@ -2048,7 +2064,7 @@ fn rm_hybrid_room(
             let covered = rm_ss(1.0 - blind_drop - 0.015, 1.0 - blind_drop + 0.015, uy);
             if (covered > 0.005) {
                 let slat = fract(cov_xy.y / 0.044);
-                let gap = rm_filtered(rm_ss(0.72, 0.84, slat), 0.20, glass_fp, 0.044) * detail;
+                let gap = rm_slats(0.72, 0.84, 0.20, slat, glass_fp, 0.044) * detail;
                 let bcol = mix(vec3<f32>(0.78, 0.75, 0.68), vec3<f32>(0.48, 0.35, 0.22), step(0.68, rm_h(seed, 36.0)));
                 radiance = mix(radiance, mix(bcol * light_rad * (0.42 * rw_cov_e), radiance * 0.72, gap), covered);
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
@@ -2080,7 +2096,7 @@ fn rm_hybrid_room(
         var gap = wh_c.gap;
         if (wh_c.kind == 1u) {
             let edge = 1.0 - wh_c.gap;
-            gap = rm_filtered(rm_ss(edge - 0.06, edge + 0.06, fract(cov_xy.y / 0.044)), wh_c.gap, glass_fp, 0.044);
+            gap = rm_slats(edge - 0.06, edge + 0.06, wh_c.gap, fract(cov_xy.y / 0.044), glass_fp, 0.044);
             fold = 0.92;
         } else if (wh_c.kind == 2u) {
             on_it = max(1.0 - rm_ss(wh_c.lr.x - 0.02, wh_c.lr.x + 0.02, ux), rm_ss(1.0 - wh_c.lr.y - 0.02, 1.0 - wh_c.lr.y + 0.02, ux));
@@ -3178,7 +3194,7 @@ fn rm_room(local_in: vec2<f32>, size: vec2<f32>, dir: vec3<f32>, seed_kind: vec4
         let covered = step(1.0 - blind_to, uy) * blind_style;
         let slat = fract(local.y / 0.045);
         // a solar screen's open weave lets FG_SCREEN_OPEN of the room through, with no slats.
-        let gap = mix(rm_filtered(rm_ss(0.78, 0.86, slat), 0.17, glass_footprint, 0.045) * detail, FG_SCREEN_OPEN, screen);
+        let gap = mix(rm_slats(0.78, 0.86, 0.17, slat, glass_footprint, 0.045) * detail, FG_SCREEN_OPEN, screen);
         let blind = mix(blind_col * 0.42 * light_radiance * select(1.0, RD_SLATS * e_glass, rd_on), radiance * 0.7, gap);
         radiance = mix(radiance, blind, covered);
         day_room = mix(day_room, mix(blind_col * 0.7, day_room * 0.7, gap), covered);
@@ -4159,7 +4175,7 @@ fn rm_authored_glass(s: ptr<function, Surface>, m: ptr<function, Material>, worl
         let drop = clamp(mix(0.20, 0.92, rm_h(rseed, 34.0)) + pane_drop, 0.08, 1.0);
         let cov = rm_ss(1.0 - drop - 0.015, 1.0 - drop + 0.015, uy);
         let slat = fract(ly / 0.045);
-        let gap = rm_filtered(rm_ss(0.76, 0.86, slat), 0.18, fp_glass, 0.045);
+        let gap = rm_slats(0.76, 0.86, 0.18, slat, fp_glass, 0.045);
         let bcol = mix(vec3<f32>(0.84, 0.81, 0.76), vec3<f32>(0.66, 0.65, 0.62), step(0.65, rm_h(rseed, 36.0)));
         day_room = mix(day_room, mix(bcol * 0.76, day_room * 0.65, gap), cov);
         rad = mix(rad, mix(bcol * 0.36 * light_rad, rad * 0.7, gap), cov);
