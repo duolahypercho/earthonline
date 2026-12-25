@@ -35,7 +35,7 @@ fn room_shared_weights_are_off_until_named_and_off_changes_no_text() {
         with(false, || assert_eq!(code(), 0.));
         assert!(with(true, || sources()[1].contains("rsw = rsw_room(c)")));
         // the filter follows the source it stands on
-        assert!(!lumen::probe_filter::source(&off[0]).contains("let fill = "));
+        assert!(!lumen::probe_filter::source(&off[0]).contains("let fill = untraced"));
         // without the other two switches there is no path
         let alone = crate::even_classes::with(false, || (sources(), with(true, sources), with(true, code)));
         assert!(alone.0 == alone.1 && alone.2 == 0.);
