@@ -40,6 +40,11 @@ const HERO_AGE_SHIFT: u32 = 13u;
 const HERO_IFLAG_STUBBLE: u32 = 32768u;
 const HERO_IFLAG_FRECKLES: u32 = 65536u;
 const HERO_IFLAG_HUMAN_DNA: u32 = 131072u;
+// (`--npc-realism`; packed in unused bits 18..23 of HeroInstance::rig_info.w, zero extra bytes)
+const HERO_IFLAG_SWEAT_SHIFT: u32 = 18u;
+const HERO_IFLAG_SWEAT_MASK: u32 = 0x3c0000u;
+const HERO_IFLAG_SHELTERED: u32 = 4194304u;
+const HERO_IFLAG_EXPLICIT_WETNESS: u32 = 8388608u;
 const HERO_MELANIN_SHIFT: u32 = 24u;
 
 // Procedural 3D Micro-Groom kinds encoded as `world_thick.w = 2.0 + kind` (locked #117, #155, #209).
@@ -207,6 +212,43 @@ fn hero_skin_melanin(iflags: u32, albedo: vec3<f32>) -> f32 {
     }
     let lum = lk_luma(albedo);
     return clamp(1.0 - smoothstep(0.035, 0.46, lum), 0.0, 1.0);
+}
+
+// (`--npc-realism`) Effective per-person rain wetness [0..1] respecting umbrella/awning shelter,
+// interior sky sealing, tunnel bores, and authoritative `hair_dynamics.w` wetness.
+// When `HF_NPC_REALISM == false`, returns exact prior global `skyu.wet.x`.
+fn hero_effective_wetness(inst: HeroInstance, sky_seal: f32) -> f32 {
+    let sky_raw = clamp(select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET)), 0.0, 1.0);
+    if (!HF_NPC_REALISM) {
+        return sky_raw;
+    }
+    let iflags = inst.rig_info.w;
+    let sheltered = (iflags & HERO_IFLAG_SHELTERED) != 0u;
+    if ((iflags & HERO_IFLAG_EXPLICIT_WETNESS) != 0u) {
+        return clamp(inst.hair_dynamics.w * select(1.0, 0.15, sheltered), 0.0, 1.0);
+    }
+    let in_bore = (iflags & HERO_IFLAG_IN_BORE) != 0u;
+    let outdoor = 1.0 - max(clamp(sky_seal, 0.0, 1.0), select(0.0, 1.0, in_bore));
+    let inst_wet = clamp(inst.hair_dynamics.w, 0.0, 1.0);
+    // `pose_pool.rs` scales `hair_dynamics.w` to `0.25 * rain` under umbrellas; respect it directly
+    // instead of clobbering it with `max(sky_raw, inst_wet)`.
+    let base_wet = select(sky_raw, inst_wet, inst_wet > 0.001);
+    return clamp(base_wet * outdoor * select(1.0, 0.12, sheltered), 0.0, 1.0);
+}
+
+// (`--npc-realism`) Per-person physiological exertion sweat [0..1]: prefers 4-bit packed
+// `rig_info.w` bits 18..21 (`pack_hero_realism`), falling back smoothly to strong flush + motion inertia.
+fn hero_sweat_exertion(inst: HeroInstance) -> f32 {
+    if (!HF_NPC_REALISM) {
+        return 0.0;
+    }
+    let packed = f32((inst.rig_info.w >> HERO_IFLAG_SWEAT_SHIFT) & 15u) / 15.0;
+    if (packed > 0.001) {
+        return packed;
+    }
+    let flush_heat = smoothstep(0.32, 0.95, inst.physiology.x) * 0.55;
+    let motion_heat = smoothstep(0.06, 0.16, length(inst.hair_dynamics.xyz)) * 0.35;
+    return clamp(flush_heat + motion_heat, 0.0, 0.85);
 }
 
 // Octahedral unit-vector encoding/decoding for compact normal storage in SSSS mask.
