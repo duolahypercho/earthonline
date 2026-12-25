@@ -124,6 +124,12 @@ fn bounce_by_ray_kernels_validate_and_fit_the_stage() {
     each(|kernel, _, text, _| assert!(!text.contains("br_"), "{kernel}"));
 }
 
+/// As a running game has them: the lab builds in every edit a toggle may ask for.
+#[test]
+fn room_bounce_mean_kernels_validate_in_a_lab() {
+    crate::lab::with_lab(room_bounce_mean_kernels_validate_and_add_no_buffer);
+}
+
 /// With `--room-bounce-mean` the kernels that find a cell and that light a hit validate with no
 /// buffer more; the others, and those with the regions, are as without it.
 #[test]

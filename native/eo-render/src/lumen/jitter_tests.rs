@@ -46,6 +46,12 @@ fn probe_direction_jitter_switch_is_off_until_named_and_off_changes_no_text() {
     assert_eq!(appended("lp_directions[lane] = lp_direction(coord);".into()), "lp_directions[lane] = lp_direction(coord);");
 }
 
+/// As a running game has them: the lab builds in every edit a toggle may ask for.
+#[test]
+fn room_light_frames_kernels_validate_in_a_lab() {
+    crate::lab::with_lab(probe_direction_jitter_kernels_validate_in_every_form);
+}
+
 /// Every kernel that reads the directions, with the switch, in the main shader
 /// forms: it validates, and its group memory fits in the default 16 KiB.
 #[test]

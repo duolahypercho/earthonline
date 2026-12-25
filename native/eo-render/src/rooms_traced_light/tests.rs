@@ -62,6 +62,12 @@ fn rooms_traced_light_reaches_each_kind_of_ray() {
     });
 }
 
+/// As a running game has them: the lab builds in every edit a toggle may ask for.
+#[test]
+fn rooms_traced_light_shaders_validate_in_a_lab() {
+    crate::lab::with_lab(rooms_traced_light_shaders_validate);
+}
+
 #[test]
 fn rooms_traced_light_shaders_validate() {
     use wgpu::naga;

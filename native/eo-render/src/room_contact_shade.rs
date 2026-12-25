@@ -191,6 +191,12 @@ mod tests {
         m
     }
 
+    /// As a running game has them: the lab builds in every edit a toggle may ask for.
+    #[test]
+    fn room_contact_shade_text_changes_in_a_lab_alike() {
+        crate::lab::with_lab(rooms_take_the_near_field_back_and_without_the_switch_no_text_changes);
+    }
+
     #[test]
     fn rooms_take_the_near_field_back_and_without_the_switch_no_text_changes() {
         let base = crate::look::ShaderFeatures {
