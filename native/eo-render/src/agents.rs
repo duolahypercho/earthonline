@@ -267,6 +267,12 @@ pub const AGENT_PERSON_SWEAT_SHIFT: u32 = 11;
 pub const AGENT_PERSON_WET_SHIFT: u32 = 13;
 pub const AGENT_PERSON_REALISM_MASK: u32 = 0x7f00;
 
+/// Extended non-bore crowd realism channels packed into `GpuAgent::flags` bits 20..=23
+/// ONLY when `AGENT_IN_BORE` is clear (zero collision with tunnel `BORE_DEPTH`).
+pub const AGENT_PERSON_PALLOR_SHIFT: u32 = 20;
+pub const AGENT_PERSON_MOUTH_AO_SHIFT: u32 = 22;
+pub const AGENT_PERSON_EXT_MASK: u32 = 0xf << AGENT_PERSON_PALLOR_SHIFT;
+
 const _: () = assert!(
     AGENT_PERSON_REALISM_MASK
         & (0x00ff
@@ -278,9 +284,22 @@ const _: () = assert!(
             | (eo_agents::BORE_DEPTH_MAX_Q << eo_agents::BORE_DEPTH_SHIFT))
         == 0
 );
+const _: () = assert!(
+    AGENT_PERSON_EXT_MASK
+        & (0x00ff
+            | AGENT_PERSON_REALISM_MASK
+            | eo_agents::AGENT_HERO_CLAIMED
+            | eo_agents::AGENT_PLAYER
+            | eo_agents::AGENT_BLINK_ON
+            | eo_agents::AGENT_IN_BORE
+            | eo_agents::AGENT_CORRIDOR)
+        == 0
+);
 
 /// Pack per-person crowd physiological & rain-wetness state into `GpuAgent::flags`
 /// bits 8..=14 without inflating `GpuAgent`'s 64-byte layout.
+/// Negative `flush` (`-1.0..0.0`) encodes adrenaline fear pallor in bits 20..=21 when
+/// `AGENT_IN_BORE` is clear (preserving tunnel bore depth whenever `AGENT_IN_BORE` is set).
 /// Ignored by shaders unless `npc_realism()` is enabled.
 #[inline]
 pub fn pack_crowd_person_realism(
@@ -291,6 +310,7 @@ pub fn pack_crowd_person_realism(
     wetness_override: Option<f32>,
 ) {
     let q_flush = (flush.clamp(0.0, 1.0) * 3.0).round() as u32;
+    let q_pallor = ((-flush).clamp(0.0, 1.0) * 3.0).round() as u32;
     let q_sweat = (sweat_exertion.clamp(0.0, 1.0) * 3.0).round() as u32;
     let q_wet = wetness_override.map_or(0u32, |w| {
         let clamped = w.clamp(0.0, 1.0);
@@ -303,7 +323,32 @@ pub fn pack_crowd_person_realism(
     flags |= (q_flush & 3) << AGENT_PERSON_FLUSH_SHIFT;
     flags |= (q_sweat & 3) << AGENT_PERSON_SWEAT_SHIFT;
     flags |= (q_wet & 3) << AGENT_PERSON_WET_SHIFT;
+    if (flags & eo_agents::AGENT_IN_BORE) == 0 {
+        flags = (flags & !(3u32 << AGENT_PERSON_PALLOR_SHIFT)) | ((q_pallor & 3) << AGENT_PERSON_PALLOR_SHIFT);
+    }
     agent.flags = flags;
+}
+
+/// Extended crowd person realism packer supporting bi-directional vascular response
+/// (`vascular` in `-1.0..=1.0`: `< 0` adrenaline fear pallor, `> 0` anger/brawl/exertion flush)
+/// and dynamic mouth-open cavity AO (`mouth_open_ao` in `0.0..=1.0`), alongside exertion sweat,
+/// umbrella/awning shelter, and optional rain wetness override.
+/// Preserves `GpuAgent`'s 64-byte layout; extended bits 20..=23 are written only when `AGENT_IN_BORE` is clear.
+#[inline]
+pub fn pack_crowd_person_realism_ext(
+    agent: &mut eo_agents::GpuAgent,
+    vascular: f32,
+    sweat_exertion: f32,
+    sheltered: bool,
+    wetness_override: Option<f32>,
+    mouth_open_ao: f32,
+) {
+    pack_crowd_person_realism(agent, vascular, sweat_exertion, sheltered, wetness_override);
+    if (agent.flags & eo_agents::AGENT_IN_BORE) == 0 {
+        let q_mouth = (mouth_open_ao.clamp(0.0, 1.0) * 3.0).round() as u32;
+        agent.flags = (agent.flags & !(3u32 << AGENT_PERSON_MOUTH_AO_SHIFT))
+            | ((q_mouth & 3) << AGENT_PERSON_MOUTH_AO_SHIFT);
+    }
 }
 
 /// Specialize `agents_draw.wgsl` with `SF_NPC_REALISM = true` and the flat per-vertex anatomical
@@ -4114,7 +4159,14 @@ impl AgentsGpu {
         let bored = agents[..n].iter().any(|a| a.flags & eo_agents::AGENT_IN_BORE != 0);
         if n > 0 {
             if bored && self.bore.get().is_none() {
-                let plain: Vec<GpuAgent> = agents[..n].iter().map(|a| GpuAgent { flags: a.flags & !(eo_agents::AGENT_IN_BORE | (eo_agents::BORE_DEPTH_MAX_Q << eo_agents::BORE_DEPTH_SHIFT)), ..*a }).collect();
+                let plain: Vec<GpuAgent> = agents[..n].iter().map(|a| {
+                    let flags = if a.flags & eo_agents::AGENT_IN_BORE != 0 {
+                        a.flags & !(eo_agents::AGENT_IN_BORE | (eo_agents::BORE_DEPTH_MAX_Q << eo_agents::BORE_DEPTH_SHIFT))
+                    } else {
+                        a.flags
+                    };
+                    GpuAgent { flags, ..*a }
+                }).collect();
                 queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&plain));
             } else {
                 queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&agents[..n]));
@@ -5420,6 +5472,40 @@ mod tests {
         super::pack_crowd_person_realism(&mut a, 0.0, 0.0, false, None);
         assert_eq!(a.flags & super::AGENT_PERSON_REALISM_MASK, 0);
         assert_eq!(a.flags, preserved);
+    }
+
+    #[test]
+    fn pack_crowd_person_realism_ext_roundtrips_pallor_mouth_ao_and_protects_bore_depth() {
+        assert_eq!(std::mem::size_of::<eo_agents::GpuAgent>(), 64);
+
+        // Outdoor pedestrian (AGENT_IN_BORE clear): fear pallor (<0) and mouth_open_ao pack cleanly in bits 20..=23.
+        let base_outdoor = 0x30u32 | eo_agents::AGENT_PLAYER;
+        let mut outdoor = eo_agents::GpuAgent { flags: base_outdoor, ..Default::default() };
+        super::pack_crowd_person_realism_ext(&mut outdoor, -0.85, 0.34, false, Some(0.95), 0.70);
+        assert_eq!(outdoor.flags & !(super::AGENT_PERSON_REALISM_MASK | super::AGENT_PERSON_EXT_MASK), base_outdoor);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 0);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_PALLOR_SHIFT) & 3, 3);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_MOUTH_AO_SHIFT) & 3, 2);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_SWEAT_SHIFT) & 3, 1);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_WET_SHIFT) & 3, 3);
+
+        // Switching to anger flush (+1.0) clears pallor bits cleanly while keeping mouth_open_ao updated.
+        super::pack_crowd_person_realism_ext(&mut outdoor, 1.0, 0.67, true, None, 1.0);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 3);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_PALLOR_SHIFT) & 3, 0);
+        assert_eq!((outdoor.flags >> super::AGENT_PERSON_MOUTH_AO_SHIFT) & 3, 3);
+        assert_ne!(outdoor.flags & super::AGENT_PERSON_SHELTERED, 0);
+
+        // Clearing back to neutral restores exact base flags.
+        super::pack_crowd_person_realism_ext(&mut outdoor, 0.0, 0.0, false, None, 0.0);
+        assert_eq!(outdoor.flags, base_outdoor);
+
+        // In-bore pedestrian: bore depth bits 20..=31 MUST remain untouched even when pallor/mouth_ao are non-zero.
+        let bore = eo_agents::bore_flags(48.0);
+        let mut in_bore = eo_agents::GpuAgent { flags: 0x10u32 | bore, ..Default::default() };
+        super::pack_crowd_person_realism_ext(&mut in_bore, -1.0, 0.5, false, None, 1.0);
+        assert_eq!(eo_agents::bore_depth_of_flags(in_bore.flags), Some(48.0));
+        assert_eq!((in_bore.flags >> super::AGENT_PERSON_FLUSH_SHIFT) & 3, 0);
     }
 
     #[test]

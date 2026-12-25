@@ -282,10 +282,16 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         return out;
     }
 
-    let wet = select(
+    let wet_raw = select(
         clamp(max(select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET)), inst.hair_dynamics.w), 0.0, 1.0),
         hero_effective_wetness(inst, hero_sm_enclosure(in.world_thick.xyz)),
         HF_NPC_REALISM,
+    );
+    // (`--npc-realism`) Top-down crown soak: upper/outer crown strands darken & slick glossy faster than shaded nape.
+    let wet = select(
+        wet_raw,
+        wet_raw * mix(0.45, 1.0, smoothstep(-0.22, 0.58, ng.y)) * mix(0.72, 1.0, smoothstep(0.0, 0.65, 1.0 - out.root_to_tip)),
+        HF_NPC_REALISM && wet_raw > 0.02,
     );
 
     // ---- Fast Path for Procedural 3D Micro-Groom Strands & Unified DNA Hair-Card LOD (`#117`, `#155`, `#209`) ----
