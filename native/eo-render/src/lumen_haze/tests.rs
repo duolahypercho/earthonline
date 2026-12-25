@@ -1,0 +1,179 @@
+use super::*;
+use crate::look::{ShaderFeatures, with_shader_features};
+use wgpu::naga;
+use crate::people_hero::f32_to_f16_bits as half;
+
+fn validate(label: &str, text: &str) -> naga::Module {
+    let module = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(text)));
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(text)));
+    module
+}
+
+/// The features the play look's traced light is made with.
+fn play() -> ShaderFeatures {
+    ShaderFeatures { rt_shadows: true, rt_gi: true, light_field: true, radiance_cache: true, ..ShaderFeatures::ALL }
+}
+
+#[test]
+fn off_until_named_and_the_last_switch_wins() {
+    let [on, off] = SWITCHES;
+    assert!(!requested(&["eo-app", "--lumen"]) && requested(&[off, on]) && !requested(&[on, off]));
+    assert!(accepts(on) && accepts(off) && !accepts("--lumen"));
+    assert!(!launched() && !wanted() && status().is_null());
+    assert!(with_launched(true, wanted));
+}
+
+/// Without the switch both texts are the files' own.
+#[test]
+fn off_leaves_the_shaders_as_they_were() {
+    for text in [crate::wgsl!("../lit_fog.wgsl"), crate::wgsl!("../sky_resolve.wgsl")] {
+        assert_eq!(fog(text.to_string()), text);
+        assert_eq!(resolve(text.to_string()), text);
+    }
+    assert!(!crate::lit_fog::shader_source().contains("lhz"));
+}
+
+#[test]
+fn every_form_validates() {
+    with_launched(true, || {
+        for f in [ShaderFeatures::NONE, ShaderFeatures::ALL, play(), ShaderFeatures { glass_reproject: true, tsr: true, ..play() }] {
+            with_shader_features(f, || {
+                let m = validate("lit fog", &crate::lit_fog::shader_source());
+                assert_eq!(m.entry_points.len(), 2);
+                validate("resolve", &crate::sky::resolve_source(&crate::look::look_common_source()));
+            });
+        }
+        with_shader_features(play(), || {
+            let m = validate("light", &light_source());
+            assert_eq!(m.entry_points[0].name, "lhz_light");
+        });
+    });
+}
+
+/// With the haze off for a frame (the toggle, or no grids) each line the switch touched comes to
+/// what it was: no street haze, no traced light, nothing taken from the scene.
+#[test]
+fn a_frame_without_it_is_the_old_sum() {
+    with_launched(true, || {
+        let s = crate::lit_fog::shader_source();
+        assert!(s.contains("if (!lhz_on() || skyu.atmo2.x <= .5) { return 0.; }"));
+        assert!(s.contains("lf_sun_scatter(p, z, -to_eye, di.x, di.y, di.z);\n        if (lhz_on())"));
+        assert!(s.contains("select(1.0, exp(-street), lhz_on())"));
+        assert!(s.contains("if (lhz_grains <= 0.) { return drops; }") && s.contains("const LHZ_G: f32 = 0.75;"));
+        let r = crate::sky::resolve_source("");
+        assert!(r.contains("c = c * lhz_keep + lit;") && r.contains("return vec4f(0., 0., 0., 1.);"));
+        assert!(r.contains("select(lhz_air.a, 1.0, lhz_air.a > 0.9998)") && !r.contains("lhz_air.a >= 1.0"));
+        assert_eq!(r.matches("textureSampleLevel(rs_lit_fog_vol").count(), 4);
+    });
+}
+
+/// Whatever else the resolve compares or adds up with the pixel stands behind the same haze: no use
+/// of the fog's light, nor of the neighbours, is left without it.
+#[test]
+fn the_neighbours_stand_behind_the_haze_too() {
+    let raw = crate::wgsl!("../sky_resolve.wgsl");
+    let uses = |s: &str| s.matches("rs_tm(sn_rgb").count();
+    assert_eq!((uses(raw), raw.matches("rs_tm(sn_rgb + lit + ").count()), (3, 3));
+    with_launched(true, || {
+        let s = resolve(raw.to_string());
+        assert_eq!((uses(&s), s.matches("rs_tm(sn_rgb * lhz_keep + lit + ").count()), (3, 3));
+        assert!(s.contains("lhz_bare * lhz_keep + lit - c_before_fullres * lhz_keep, lit, "));
+        assert!(s.contains("vec3<f32>(0.0)) * lhz_keep + chroma_delta + fullres_add;"));
+        assert!(!s.contains("c - c_before_fullres"));
+    });
+}
+
+/// The four taps' weights at every place over a column add up to 1 only up to rounding: a volume of
+/// ones must not read as haze (`lhz_keep`), and the first half float under 1 must.
+#[test]
+fn a_volume_of_ones_reads_as_no_haze() {
+    let sums = (0..4096).map(|i| {
+        let f = i as f32 / 4096.0;
+        let (f2, f3) = (f * f, f * f * f);
+        let g0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0 + (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+        let g1 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0 + f3 / 6.0;
+        g0 * g0 + g1 * g0 + g0 * g1 + g1 * g1
+    });
+    let least = sums.fold(f32::MAX, f32::min);
+    assert!(least < 1.0 && least > 0.9998, "{least}");
+    assert!(f32::from_bits(0x3f7f_e000) < 0.9998); // half float 0x3bff
+}
+
+#[test]
+fn the_volume_is_small() {
+    assert_eq!(dims([160, 90, 64]), [80, 45, 32]);
+    assert_eq!(dims([240, 135, 96]), [120, 68, 48]);
+    assert_eq!(bytes([160, 90, 64]), 80 * 45 * 32 * 8 + 16); // 0.9 MB
+    assert!((share() - 1.176).abs() < 0.01);
+}
+
+/// `lhz_cell` on the card against eo-sky's `haze_radiance`, for six lights and forty directions.
+#[test]
+fn the_shader_takes_a_cells_light_as_the_model_does_gpu() {
+    let options = crate::GpuOptions::default();
+    let ctx = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options).expect("a GPU adapter is required");
+    let part = part("// lhz:light\n", Some("// lhz:fog\n"));
+    let from = part.find("fn lhz_cell(").unwrap();
+    let cell = &part[from..from + part[from..].find("\n}\n").unwrap() + 3];
+    let source = format!(
+        "const LK_PI = 3.14159265;\nconst LHZ_FACES_OVER_SPHERE: f32 = {:?};\nstruct SvCell {{ e: array<u32, 9>, tag: u32 }}
+@group(0) @binding(0) var<storage, read> sv_cells: array<SvCell>;
+@group(0) @binding(1) var<storage, read> dirs: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> got: array<vec4f>;
+{cell}
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) g: vec3u) {{ got[g.y * 40u + g.x] = vec4f(lhz_cell(g.y, dirs[g.x].xyz), 0.); }}",
+        eo_sky::lit_fog::FACES_OVER_SPHERE as f32
+    );
+    let faces: [[f64; 6]; 6] = [[1.0; 6], [2.0, 0.0, 0.5, 0.5, 0.0, 1.0], [0.0, 0.0, 9.0, 0.25, 0.0, 0.0], [0.0; 6], [0.001, 0.002, 0.004, 0.0, 0.03, 0.5], [40.0, 1.0, 2.0, 3.0, 4.0, 5.0]];
+    let tint = [1.0f32, 0.5, 0.25];
+    let words: Vec<u32> = faces
+        .iter()
+        .flat_map(|f| {
+            let v: Vec<f32> = f.iter().flat_map(|&e| tint.map(|t| e as f32 * t)).collect();
+            v.chunks(2).map(|c| u32::from(half(c[0])) | u32::from(half(c[1])) << 16).chain([0]).collect::<Vec<_>>()
+        })
+        .collect();
+    let dirs: Vec<[f32; 4]> = (0..40)
+        .map(|i| {
+            let y = 1.0 - (2.0 * i as f32 + 1.0) / 40.0;
+            let (r, a) = ((1.0 - y * y).sqrt(), i as f32 * 2.399_963_2);
+            [r * a.cos(), y, r * a.sin(), 0.0]
+        })
+        .collect();
+    use wgpu::util::DeviceExt;
+    let d = &ctx.device;
+    let held = |data: &[u8]| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: data, usage: wgpu::BufferUsages::STORAGE });
+    let (cells, ways) = (held(bytemuck::cast_slice(&words)), held(bytemuck::cast_slice(&dirs)));
+    let size = 6 * 40 * 16;
+    let got = d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+    let back = d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) });
+    let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
+    let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipe.get_bind_group_layout(0),
+        entries: &[&cells, &ways, &got].iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect::<Vec<_>>(),
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipe);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(40, 6, 1);
+    }
+    enc.copy_buffer_to_buffer(&got, 0, &back, 0, size);
+    ctx.queue.submit([enc.finish()]);
+    let raw = crate::read_mapped(&ctx, &back).unwrap();
+    let values: &[[f32; 4]] = bytemuck::cast_slice(&raw);
+    for (c, f) in faces.iter().enumerate() {
+        for (i, dir) in dirs.iter().enumerate() {
+            let want = eo_sky::lit_fog::haze_radiance(*f, [dir[0] as f64, dir[1] as f64, dir[2] as f64]) as f32;
+            for (k, t) in tint.iter().enumerate() {
+                let g = values[c * 40 + i][k];
+                assert!((g - want * t).abs() <= 2e-3 * (want * t).abs() + 1e-5, "cell {c}, way {i}: {g} for {}", want * t);
+            }
+        }
+    }
+}

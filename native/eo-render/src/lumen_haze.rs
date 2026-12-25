@@ -1,0 +1,317 @@
+//! `--lumen-haze` (`--no-lumen-haze`, the default; lab toggles `lumen_haze` and `lumen_haze_density`):
+//! the air of a street or a room, lit by what the traced light finds there.
+//!
+//! The lit fog (lit_fog.rs) had the sun and the lamps but no bounced light, and its sun haze began
+//! 32 m from the eye in clear weather, at a fifth of its strength. With the switch:
+//!
+//! 1. The air holds a thin street haze (eo-sky `lit_fog::STREET_HAZE_SHARE`) over the clear air the
+//!    sky's tables hold. It hides as much of what is behind it as it scatters.
+//! 2. The sun lights that haze from the eye on, at its full strength, through the shadow maps the
+//!    lit fog reads: shafts through leaves, between houses, in at a window. The strips of extra
+//!    haze that stood in for it at 24 to 260 m (`lf_sun_scatter`'s rays, glow and dust) are not drawn.
+//! 3. The traced light fills it: a coarse volume (lumen_haze.wgsl `lhz_light`) reads the two grids
+//!    round the eye that hold the light of the gather's hit cells and the sky (sky_visibility.rs).
+//!    A tunnel's haze is as dark as the tunnel, a red wall's is red. No ray is cast for it.
+//! 4. Lamps, signals and headlights light it as they light the fog, in the wider lobe of haze.
+//!
+//! The grids need `--one-light-cache` with `--bounce-by-ray` and `--light-field`; without them, and in
+//! a frame that did not fill them, the lit fog is drawn as without the switch. While the feed itself
+//! does not read the grids (`one_light_cache` without bits 64 and 128) they are filled for the haze
+//! alone, which is most of its cost then.
+//!
+//! Without the switch no shader text, layout or resource differs. With it and the toggle at 0 the
+//! frame's numbers are the same as without.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+pub const SWITCHES: [&str; 2] = ["--lumen-haze", "--no-lumen-haze"];
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
+/// Whether a command line asks for it (the last of the pair wins).
+pub fn requested<S: AsRef<str>>(args: &[S]) -> bool {
+    args.iter().rev().find(|a| accepts(a.as_ref())).is_some_and(|a| a.as_ref() == SWITCHES[0])
+}
+
+/// The launch asks for it: the shaders and the layouts hold it.
+pub(crate) fn launched() -> bool {
+    #[cfg(test)]
+    if let Some(on) = FORCED.with(std::cell::Cell::get) {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(&std::env::args().collect::<Vec<_>>()))
+}
+
+#[cfg(test)]
+thread_local! { static FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
+
+/// (tests) `body` as if launched with the switch (`on`) or without.
+#[cfg(test)]
+pub(crate) fn with_launched<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let before = FORCED.with(|f| f.replace(Some(on)));
+    let out = body();
+    FORCED.with(|f| f.set(before));
+    out
+}
+
+/// Whether this frame's grids are to be filled for the haze.
+pub(crate) fn wanted() -> bool {
+    launched() && crate::lab::toggle_bool("lumen_haze", true)
+}
+
+/// The street haze as a share of the air's own aerosol; the toggle is in per cent of the default.
+fn share() -> f32 {
+    eo_sky::lit_fog::STREET_HAZE_SHARE as f32 * crate::lab::toggle_u32("lumen_haze_density", 100).min(2000) as f32 / 100.0
+}
+
+/// The grids were filled in the frame being recorded.
+static FILLED: AtomicBool = AtomicBool::new(false);
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+static WITHOUT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn grids_filled() {
+    FILLED.store(true, Ordering::Relaxed);
+}
+
+/// Frames drawn with it and frames that had to go without; `null` without the switch.
+pub fn status() -> serde_json::Value {
+    if !launched() {
+        return serde_json::Value::Null;
+    }
+    serde_json::json!({
+        "on": wanted(),
+        "street_haze_share": share(),
+        "frames": FRAMES.load(Ordering::Relaxed),
+        "frames_without_grids": WITHOUT.load(Ordering::Relaxed),
+        "needs": "--one-light-cache with --bounce-by-ray and --light-field",
+    })
+}
+
+// ---- the shaders ----
+
+fn part(from: &str, to: Option<&str>) -> &'static str {
+    let text = crate::wgsl!("lumen_haze.wgsl");
+    let rest = text.split_once(from).expect("lumen_haze.wgsl parts").1;
+    to.map_or(rest, |to| rest.split_once(to).expect("lumen_haze.wgsl parts").0)
+}
+
+fn params() -> &'static str {
+    crate::wgsl!("lumen_haze.wgsl").split_once("// lhz:light\n").expect("lumen_haze.wgsl parts").0
+}
+
+/// The coarse volume's pass.
+pub(crate) fn light_source() -> String {
+    crate::rt_scene::module_source(&format!(
+        "{}\nconst LHZ_FACES_OVER_SPHERE: f32 = {:?};\n{}{}",
+        crate::sky_visibility::read_source(),
+        eo_sky::lit_fog::FACES_OVER_SPHERE as f32,
+        params(),
+        part("// lhz:light\n", Some("// lhz:fog\n")),
+    ))
+}
+
+fn swap(text: &mut String, at: &str, to: &str) {
+    assert_eq!(text.matches(at).count(), 1, "--lumen-haze: {at}");
+    *text = text.replace(at, to);
+}
+
+/// lit_fog.wgsl with the haze in it; as it is without the switch.
+pub(crate) fn fog(mut text: String) -> String {
+    if !launched() {
+        return text;
+    }
+    // the sun: the street haze in place of the strips that follow
+    swap(
+        &mut text,
+        "    var in_scat = sun_rgb * (sigma * near_clean);\n",
+        "    var in_scat = sun_rgb * (sigma * near_clean);
+    if (lhz_on()) {
+        return in_scat + skyu.sun_rad.xyz * (vis_sun * cloud_t * sun_atten * day_sun * ph_sun * LF_ALBEDO * lhz_haze(p));
+    }
+",
+    );
+    // the lamps meet both, the sun's own pass takes the fog alone as before
+    swap(&mut text, "    let sigma = di.x;\n", "    let street = lhz_haze(p);\n    let sigma = di.x + street;\n    lhz_set_grains(street, sigma);\n");
+    swap(&mut text, "min(lf_phase(dot(lt, to_eye), tau_l + sigma * t_eye), phase_cap)", "min(lhz_lobe(dot(lt, to_eye), tau_l + sigma * t_eye), phase_cap)");
+    swap(
+        &mut text,
+        "        let in_scat = lf_rgb * sigma + lf_sun_scatter(p, z, -to_eye, sigma, di.y, di.z);\n",
+        "        var in_scat = lf_rgb * sigma + lf_sun_scatter(p, z, -to_eye, di.x, di.y, di.z);
+        if (lhz_on()) { in_scat += lhz_room(ndc, z, street, di.x); }
+",
+    );
+    // what the street haze lets through, for the resolve (1: none of it)
+    swap(&mut text, "    var tr = 1.0;\n    var z0 = lf_depth(0.0, slices);\n", "    var tr = 1.0;\n    var street = 0.0;\n    let ray = lf_view(gid.xy, dims);\n    var z0 = lf_depth(0.0, slices);\n");
+    swap(&mut text, "        tr = tr * t;\n", "        tr = tr * t;\n        street += lhz_haze(lf_world(ray, 0.5 * (z0 + z1))) * ds;\n");
+    swap(&mut text, "vec4<f32>(l, tr));", "vec4<f32>(l, select(1.0, exp(-street), lhz_on())));");
+    text.push_str(&format!("\nconst LHZ_G: f32 = {:?};\n", eo_sky::lit_fog::HAZE_G as f32));
+    text.push_str(params());
+    text.push_str(part("// lhz:fog\n", None));
+    text
+}
+
+/// The resolve's text with the street haze over the scene; as it is without the switch.
+pub(crate) fn resolve(text: String) -> String {
+    if !launched() {
+        return text;
+    }
+    let head = "fn rs_lit_fog(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec3<f32> {";
+    let (before, rest) = text.split_once(head).expect("sky_resolve.wgsl rs_lit_fog");
+    let (body, after) = rest.split_once("\n}\n").expect("sky_resolve.wgsl rs_lit_fog");
+    let mut body = body.to_owned();
+    swap(&mut body, "        return vec3<f32>(0.0);\n", "        return vec4f(0., 0., 0., 1.);\n");
+    assert_eq!(body.matches(".rgb * (g").count(), 4, "--lumen-haze: rs_lit_fog's taps");
+    body = body.replace(".rgb * (g", " * (g");
+    swap(
+        &mut body,
+        "return select(max(l, vec3<f32>(0.0)), vec3<f32>(0.0), any(l != l));",
+        "return select(max(l, vec4f(0.)), vec4f(0., 0., 0., 1.), any(l != l));",
+    );
+    let mut text = format!("{before}{}{body}\n}}\n{after}", head.replace("-> vec3<f32> {", "-> vec4f {"));
+    // (`gl_in`: a garage kept clear of the fog's light, which is not shadowed by its walls; the
+    // street haze's is, so with it the garage takes its own)
+    swap(
+        &mut text,
+        "    let lit = rs_lit_fog(uv, dist, ray) * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0);\n    c = c + lit;\n",
+        "    let lhz_air = rs_lit_fog(uv, dist, ray);
+    // (the spline's weights add up to 1 but for rounding; the volume's first step under 1 is 0.9995)
+    let lhz_keep = select(lhz_air.a, 1.0, lhz_air.a > 0.9998);
+    let lit = lhz_air.rgb * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0 && lhz_keep >= 1.0);
+    let lhz_bare = c;
+    c = c * lhz_keep + lit;
+",
+    );
+    // the pixels round it that the history is held to, and the ones an upscaled pixel is made of, lie
+    // behind the same haze (which of these passes the text holds depends on the launch)
+    text = text.replace("rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt + sun_opt, ", "rs_tm(sn_rgb * lhz_keep + lit + select(vec3<f32>(0.0), (lunar_opt + sun_opt) * lhz_keep, ");
+    text = text.replace(
+        "let fullres_add = select(c - c_before_fullres, lit, ",
+        "let fullres_add = select(lhz_bare * lhz_keep + lit - c_before_fullres * lhz_keep, lit, ",
+    );
+    text.replace(
+        "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) + chroma_delta + fullres_add;",
+        "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) * lhz_keep + chroma_delta + fullres_add;",
+    )
+}
+
+// ---- the coarse volume ----
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// What a frame gives the haze: the traced scene and the grids.
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
+    pub scene: &'a crate::rt_scene::RtScene,
+    pub grids: &'a crate::sky_visibility::SkyVisibility,
+}
+
+struct Pass {
+    pipe: wgpu::ComputePipeline,
+    /// The layouts it was made for: a rebuilt scene has new ones.
+    made_for: (wgpu::BindGroupLayout, wgpu::BindGroupLayout),
+}
+
+/// The volume and its pass, held by the lit fog at its level.
+pub(crate) struct Haze {
+    dims: [u32; 3],
+    pub params: wgpu::Buffer,
+    pub view: wgpu::TextureView,
+    layout: wgpu::BindGroupLayout,
+    bind: wgpu::BindGroup,
+    pass: Option<Pass>,
+}
+
+/// Half the lit fog's froxels each way.
+pub(crate) fn dims(fog: [u32; 3]) -> [u32; 3] {
+    fog.map(|n| n.div_ceil(2))
+}
+
+pub(crate) fn bytes(fog: [u32; 3]) -> u64 {
+    dims(fog).iter().map(|&n| u64::from(n)).product::<u64>() * 8 + 16
+}
+
+impl Haze {
+    pub fn new(d: &wgpu::Device, sky: &wgpu::Buffer, fog: [u32; 3]) -> Self {
+        let dims = dims(fog);
+        let params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("lumen-haze"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let view = d
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("lumen-haze-light"),
+                size: wgpu::Extent3d { width: dims[0], height: dims[1], depth_or_array_layers: dims[2] },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: FORMAT,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
+        let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("lumen-haze"),
+            entries: &[
+                entry(0, uniform),
+                entry(1, uniform),
+                entry(2, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: FORMAT, view_dimension: wgpu::TextureViewDimension::D3 }),
+            ],
+        });
+        let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("lumen-haze"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: sky.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view) },
+            ],
+        });
+        Self { dims, params, view, layout, bind, pass: None }
+    }
+
+    /// Writes whether the haze is drawn this frame, and makes its pipeline when it first is.
+    pub fn prepare(&mut self, d: &wgpu::Device, queue: &wgpu::Queue, source: Option<Source<'_>>) {
+        if let Some(s) = source {
+            let layouts = (s.scene.bind_group_layout().clone(), s.grids.read_layout.clone());
+            if self.pass.as_ref().is_none_or(|p| p.made_for != layouts) {
+                let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lumen_haze.wgsl"), source: wgpu::ShaderSource::Wgsl(light_source().into()) });
+                let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("lumen-haze"),
+                    bind_group_layouts: &[Some(&layouts.0), Some(&self.layout), Some(&layouts.1)],
+                    immediate_size: 0,
+                });
+                let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("lhz_light"), layout: Some(&layout), module: &module, entry_point: Some("lhz_light"), compilation_options: Default::default(), cache: None });
+                self.pass = Some(Pass { pipe, made_for: layouts });
+            }
+        }
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[f32::from(u8::from(source.is_some())), share(), 0.0, 0.0]));
+    }
+
+    /// Fills the volume; the caller's pass then draws the fog that reads it.
+    pub fn draw(&self, pass: &mut wgpu::ComputePass<'_>, s: Source<'_>) {
+        let Some(p) = &self.pass else { return };
+        pass.set_pipeline(&p.pipe);
+        pass.set_bind_group(0, s.scene.bind_group(), &[]);
+        pass.set_bind_group(1, &self.bind, &[]);
+        pass.set_bind_group(2, &s.grids.read_bind, &[]);
+        let [x, y, z] = self.dims.map(|n| n.div_ceil(4));
+        pass.dispatch_workgroups(x, y, z);
+    }
+}
+
+/// The frame's source, if the haze is on and the grids were filled for it. Once a frame.
+pub(crate) fn source<'a>(scene: Option<&'a crate::rt_scene::RtScene>, grids: Option<&'a crate::sky_visibility::SkyVisibility>) -> Option<Source<'a>> {
+    let filled = FILLED.swap(false, Ordering::Relaxed);
+    if !wanted() {
+        return None;
+    }
+    let source = scene.zip(grids).filter(|_| filled).map(|(scene, grids)| Source { scene, grids });
+    if source.is_some() { &FRAMES } else { &WITHOUT }.fetch_add(1, Ordering::Relaxed);
+    source
+}
+
+#[cfg(test)]
+mod tests;

@@ -139,6 +139,7 @@ mod kept_residency_tests;
 mod finish_cost;
 pub mod lab_smoke;
 pub mod lit_fog; // the lit fog hook (lighting)
+pub mod lumen_haze; // (`--lumen-haze`) street haze lit by the traced light, in the lit fog
 pub mod look;
 #[cfg(test)]
 mod agents_swap_test;
@@ -6651,7 +6652,11 @@ impl Renderer {
             &hdr,
             self.agents.get().filter(|_| self.planet.is_none()),
             ts,
-            &mut |enc, chain| self.lit_fog.encode(enc, &self.look, active_depth, chain, lts),
+            &mut |enc, chain| {
+                // (`--lumen-haze`) with the traced scene and the grids this frame filled
+                let haze = lumen_haze::launched().then(|| (&self.queue, lumen_haze::source(rt.as_ref().map(|(scene, ..)| *scene), self.light_field.as_ref().and_then(|f| f.grids()))));
+                self.lit_fog.encode_with(enc, &self.look, active_depth, chain, lts, haze);
+            },
             &mut |pass, all_motion| {
                 if self.planet.is_some() { return; }
                 if let Some(p) = self.props.get() {
