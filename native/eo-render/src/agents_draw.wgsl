@@ -2461,7 +2461,9 @@ const AG_CAR_LENS_TINTED: f32 = 0.6;
 // across the cover (a red or amber cover; a clear headlamp cover over its
 // projector or bowl); by day what a red or amber cover over its bowl sends
 // back (the cover's transmittance in its colour twice, x the bowl's ~0.6).
-const AG_CAR_LENS_FILL: f32 = 0.08;
+// Low, since this share is the same all over the cover: a real cover glows beside
+// its light guide and is nearly dark 2 cm away (the record names the photograph).
+const AG_CAR_LENS_FILL: f32 = 0.02;
 // A red cover lower than this share of the body's mid-height is a bumper's
 // passive reflector (the tail lamps sit at 0.55-0.75 of the body's height).
 const AG_CAR_LAMP_LOWEST: f32 = 0.9;

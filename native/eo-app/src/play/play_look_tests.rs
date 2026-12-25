@@ -1517,6 +1517,36 @@ fn restir_di_is_default_in_play_and_opt_in_elsewhere() {
     assert!(!ui_off.look.restir_di, "--ui --restir-di --no-megalights");
 }
 
+/// Stored settings with the cinematic camera and the foliage light ON leave the camera's and the
+/// plants' parts as fresh play has them (2026-12-25: they fell back to an older, shorter list, and
+/// a noon street in SoMa came out at 32 of 255 instead of 50). A part turned off on the line stays
+/// off, and a stored OFF still turns the whole group off.
+#[test]
+fn stored_camera_and_foliage_keep_the_parts_of_fresh_play() {
+    use eo_render::cine_post::{CAM_BIT_METER, CAM_BIT_SHADE_BAL, CAM_BIT_SUNLIT};
+    let with = |line: &[&str], camera: bool, foliage: bool| {
+        let line = raw(&[&["--play"][..], line].concat());
+        let mut a = parse_full(&line).unwrap().0;
+        let fresh = (a.look.sky.cam_bits, a.look.nature);
+        let mut saved = eo_ui::settings::Settings::default();
+        saved.features.preset = Some("custom".into());
+        saved.performance.lighting = "hyper".into();
+        saved.features.cine_camera = Some(camera);
+        saved.features.foliage_light = Some(foliage);
+        crate::ui::apply_play_settings(&saved, &line, &mut a);
+        (fresh, (a.look.sky.cam_bits, a.look.nature))
+    };
+    for line in [&["--quality", "high"][..], &["--quality", "high", "--no-sunlit-meter", "--no-lawn-tone"], &[]] {
+        let (fresh, stored) = with(line, true, true);
+        assert_eq!(fresh, stored, "{line:?}");
+        assert_eq!(with(line, false, false).1, (0, 0), "{line:?}");
+    }
+    let (fresh, _) = with(&["--quality", "high"], true, true);
+    for part in [CAM_BIT_METER, CAM_BIT_SUNLIT, CAM_BIT_SHADE_BAL] {
+        assert_ne!(fresh.0 & part, 0);
+    }
+}
+
 /// Transient dark-to-light eye-adaptation glare (`--adapt-glare` / `--no-adapt-glare`) is
 /// ON by default in interactive `--play` and `--play-look`, OFF in plain `medium`, every
 /// `--quality` tier, `--bench`, `--play --bench`, `--ui`, and `--connect` unless requested,

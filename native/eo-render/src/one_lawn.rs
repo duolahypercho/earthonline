@@ -5,6 +5,8 @@
 //!   the same function of the place (one_lawn.wgsl `ol_turf`): the measured turf colour of
 //!   data/lawn-care.json, its straw share by the lawn's use, the lawn field's patches round it.
 //!   Blades vary round that with a mean of one. Soil shows only where the field finds wear.
+//!   Near the eye, where single blades can be told apart, the ground between them is the 4K
+//!   scan's floor (`ol_floor`); past 30 m it is the canopy's mean.
 //! - **One light.** The blades take the sun and the sky by the leaf area above the point
 //!   (lawn_blades_sward_light.rs: FAO-56 leaf area, Campbell's leaf angles, Beer-Lambert), each
 //!   term's mean over the blades seen being 1, on the terrain's normal, with the ground's
@@ -230,6 +232,36 @@ const BLADE_LIGHT: &str = "    // (the canopy model holds the blades' shade on e
 
 ";
 
+/// What the blades leave in the scene colour's alpha, which nothing else in the frame reads
+/// (opaque draws leave 1): exact in 16 bits.
+pub const BLADE_ALPHA: f32 = 1.0 - 1.0 / 512.0;
+
+/// The light field's scene colour (group 1; 7 to 9 are `--light-field-link-history`'s).
+pub const FIELD_BINDING: u32 = 10;
+
+/// The light field's feed (light_field.wgsl) with the blades' texels free of the screen's own
+/// occlusion. The composite gives the ground between the blades the traced light whole; the
+/// blades, drawn after it, took theirs times what the screen's rays found between blades, on top
+/// of the canopy model's shade: in a tree's shadow they stood at a third of the ground's light.
+/// What stands near still counts: the traced contact pass follows the feed.
+pub fn field(source: &str) -> String {
+    let s = swap(source, "    let src = textureLoad(lf_ao_in, hp, 0);\n", "    let src = ol_open(hp, textureLoad(lf_ao_in, hp, 0));\n");
+    format!(
+        "{s}
+@group(1) @binding({FIELD_BINDING}) var ol_scene: texture_2d<f32>;
+// (`--one-lawn`) lf.cam.w: 1 with the repair
+fn ol_open(hp: vec2<i32>, src: vec4<f32>) -> vec4<f32> {{
+    let last = vec2<i32>(lf.size.zw) - 1;
+    var lawn = false;
+    for (var k = 0; k < 4; k++) {{
+        lawn = lawn || textureLoad(ol_scene, min(hp * 2 + vec2<i32>(k & 1, k >> 1), last), 0).a == {BLADE_ALPHA:?};
+    }}
+    return vec4<f32>(src.rgb, select(src.a, 1.0, lawn && lf.cam.w > 0.5));
+}}
+"
+    )
+}
+
 /// The clump blades' draw source with the switch (the city's, not the surveyed cut's).
 pub fn blades(src: &str) -> String {
     let s = swap(
@@ -250,6 +282,7 @@ pub fn blades(src: &str) -> String {
     let s = swap(&s, wall, &format!("{BLADE_ALBEDO}{wall}"));
     let s = swap(&s, "    out.edge_info = vec3<f32>(flush_edge_w, wall_k, f_stress);", "    out.edge_info = vec3<f32>(tuft_h, ol_cured, f_stress);");
     let s = span(&s, "    // Physical direct-vs-sky contrast gate", "    return look_light(s, m, v, in.world, n_terr, 0u);", BLADE_LIGHT);
+    let s = swap(&s, "        discard;\n    }\n    return c;\n", &format!("        discard;\n    }}\n    return vec4<f32>(c.rgb, {BLADE_ALPHA:?});\n"));
     format!("{s}{}", wgsl())
 }
 
@@ -357,7 +390,7 @@ pub fn cull(src: &str) -> String {
 /// The ground's lawn with the switch: the blades' own albedo and roughness, no painted
 /// crevice shade, distance darkening or sky tint; the trees' mulch as before.
 const GROUND: &str = "    let ol_lane = ol_care(look.veil_tint.w);
-    let ol_a = ol_ground_albedo(f, p, fw, ol_lane);
+    let ol_a = ol_floor(ol_ground_albedo(f, p, fw, ol_lane), ol_scan, scan_ao, dist);
     let ol_k = mask * (1.0 - mulch_w);
     (*s).albedo = mix((*s).albedo, mix(ol_a, col, mulch_w), mask);
     (*s).rough = mix((*s).rough, mix(ol_rough(ol_cure(f, ol_lane.x)), target_rough, mulch_w), mask);
@@ -375,9 +408,11 @@ pub fn ground(src: &str) -> String {
         "    (*s).albedo = mix((*s).albedo, col, mask);\n    (*s).rough = mix((*s).rough, target_rough, mask);\n    (*s).ao = mix((*s).ao, target_ao, mask);\n}\n",
         GROUND,
     );
+    let scan = "        scan_ao = clamp(p_ao, 0.26, 1.02);\n";
+    let s = swap(&s, scan, &format!("{scan}        ol_scan = vec4<f32>(p_alb, 2.0 - clamp(self_cover, 0.0, 1.0));\n"));
     let call = "cs_apply_ground(&s, in.world, n, in.color, canopy, dpx, dpy, is_park, pre_lw);";
     let s = swap(&s, call, &format!("{call}\n        m.emissive = vec4<f32>(m.emissive.rgb + ol_emit / max(lk_practical_gain(), 1e-4), m.emissive.w);"));
-    format!("{s}\n// sf:TURF&CLUMP_SWARD+\nvar<private> ol_emit: vec3<f32>;\n{}\n// sf:end\n", wgsl())
+    format!("{s}\n// sf:TURF&CLUMP_SWARD+\nvar<private> ol_emit: vec3<f32>;\nvar<private> ol_scan: vec4<f32>;\n{}\n// sf:end\n", wgsl())
 }
 
 #[cfg(test)]

@@ -223,6 +223,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["own_shader_archives"] = eo_render::pipeline_threads::own_archives_status();
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
+    status["far_shade_by_ray"] = json!(eo_render::far_shade_by_ray::on());
+    status["rays_leave_stand_ins"] = json!(eo_render::rays_leave_stand_ins::on());
     status["probe_share_rest"] = json!(eo_render::probe_rest::mode());
     status["rooms_reflect_rooms"] = json!(eo_render::rooms_reflect_rooms::active());
     // totals since the process began, by cache and cause, with the frames they cover
@@ -303,11 +305,14 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--plain-front-paths".into(), "--no-plain-front-paths".into()));
     registered.insert(("--fit-front-to-slope".into(), "--no-fit-front-to-slope".into()));
     registered.insert(("--frontage-walk-tone".into(), "--no-frontage-walk-tone".into()));
+    registered.insert(("--lens-streaks".into(), "--no-lens-streaks".into()));
     registered.insert(("--indoor-finish".into(), "--no-indoor-finish".into()));
     registered.insert(("--local-light-updates".into(), "--no-local-light-updates".into()));
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
     registered.insert(("--sealed-rooms".into(), "--no-sealed-rooms".into()));
     registered.insert(("--quiet-probe-faces".into(), "--no-quiet-probe-faces".into()));
+    registered.insert(("--far-shade-by-ray".into(), "--no-far-shade-by-ray".into()));
+    registered.insert(("--rays-leave-stand-ins".into(), "--no-rays-leave-stand-ins".into()));
     registered.insert(("--probe-share-rest".into(), "--no-probe-share-rest".into()));
     registered.insert(("--rooms-reflect-rooms".into(), "--no-rooms-reflect-rooms".into()));
     registered.insert(("--drop-replaced-light".into(), "--no-drop-replaced-light".into()));

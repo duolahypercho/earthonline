@@ -450,7 +450,10 @@ pub(crate) fn apply_feature_overrides_with(
     }
     if let Some(v) = f.foliage_light {
         if !cli_has_any(raw, &["--foliage-light", "--no-foliage-light"]) {
-            args.look.nature = if v { ALL_NATURE_BITS } else { 0 };
+            // Play has chosen its parts already (the lawn's among them): on keeps them.
+            if !v || !play_defaults || args.look.nature == 0 {
+                args.look.nature = if v { ALL_NATURE_BITS } else { 0 };
+            }
             if apply_globals {
                 eo_landmarks::features::set_palm_detail(v);
             }
@@ -567,7 +570,11 @@ pub(crate) fn apply_feature_overrides_with(
                         | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE
                         | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER
                         | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
-                args.look.sky.cam_bits = ALL_CAM_BITS | keep_opt_in;
+                // Play has chosen its camera's parts already (the photo meter, the sunlit meter,
+                // the shade balance): on keeps them, this older and shorter list would drop them.
+                if !play_defaults || args.look.sky.cam_bits & ALL_CAM_BITS == 0 {
+                    args.look.sky.cam_bits = ALL_CAM_BITS | keep_opt_in;
+                }
                 if args.look.photo_finish == 0 {
                     args.look.photo_finish = 1;
                 }
@@ -1145,6 +1152,7 @@ impl Flags {
                 s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
                 s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
                 s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
+                s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
                 s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
                 s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
                 s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
@@ -1153,6 +1161,8 @@ impl Flags {
                 s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
                 s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
                 s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
+                s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
+                s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
                 s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
                 s if eo_render::rooms_reflect_rooms::accepts(s) => {} // read by eo-render (rooms_reflect_rooms.rs)
                 s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)

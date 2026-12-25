@@ -60,6 +60,19 @@ fn ol_ground_albedo(f: CsField, p: vec2<f32>, fw: f32, care: vec2<f32>) -> vec3<
     return mix(ol_turf(f, p, fw, care.x), cs_soil_albedo(f.moisture, 0.5), ol_open(f, care.y));
 }
 
+// The floor between the blades near the eye. `turf` is the whole canopy's mean and holds only
+// where the blades are too fine to be told apart. Where they stand as single blades the ground
+// between them is the 4K scan's: its soil and thatch where the scan has a gap, its light and
+// dark everywhere. `scan` its albedo, w 1 + its open share (0: no scan here); `cavity` its
+// occlusion, 0.74 in the mean. INFERRED: the distances (a 4 mm blade is a pixel wide at 5.5 m)
+// and the amounts, by eye on Pioneer Park's shaded slope.
+fn ol_floor(turf: vec3<f32>, scan: vec4<f32>, cavity: f32, d: f32) -> vec3<f32> {
+    let near = select(0.0, 1.0 - smoothstep(6.0, 30.0, d), scan.w > 0.5);
+    let gap = smoothstep(0.25, 0.75, scan.w - 1.0);
+    let relief = clamp(1.0 + 1.5 * (cavity - 0.74), 0.5, 1.3);
+    return mix(turf, mix(turf, scan.rgb, 0.85 * gap) * relief, near);
+}
+
 // One blade: straw where its draw `pick` (uniform 0-1) falls under the cured share, its own
 // shade (`jitter`, uniform 0-1) round the mean, and drawn towards the soil in worn places.
 fn ol_blade_albedo(f: CsField, p: vec2<f32>, pick: f32, jitter: f32, care: vec2<f32>) -> vec3<f32> {

@@ -1421,6 +1421,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
             s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
             s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
+            s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
             s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
@@ -1429,6 +1430,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
             s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
             s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
+            s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
+            s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
             s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
             s if eo_render::rooms_reflect_rooms::accepts(s) => {} // read by eo-render (rooms_reflect_rooms.rs)
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
@@ -2260,7 +2263,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --cinematic-surfaces Global material, reflection and daylight lens response (--no-cinematic-surfaces restores the prior look)\n\
     --cine-camera        Cinematic camera response, tone, white balance, halation, flare & photo mode (--look, --photo-finish, --no-photo-mode,\n\
                          --taa, --tsr, --cmaa2, --metalfx, --aniso-16x, --procedural-aa, --taa-polish, --render-scale <0.5..=2.0>, --taau, --ssaa [1.0..=2.0], --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
-    --anamorphic         Oval bokeh and metered horizontal flares (default in --play and --play-look)\n\
+    --anamorphic         Oval bokeh and lens ghosts (default in --play and --play-look)\n\
+    --lens-streaks       A long level line through each bright lamp under --anamorphic, in place of short spikes (off)\n\
     --no-anamorphic      Restore the standard aperture and diffraction\n\
     --no-close-camera    Restore the wider walking camera and scene autofocus in --play\n\
     --no-player-focus    Use scene autofocus with the close walking camera in --play\n\
@@ -5893,21 +5897,15 @@ mod tests {
         // (eo-render `street_render::SWITCHES`, read by that crate) the shots, `--play` and `--connect`
         for form in eo_render::street_render::SWITCHES.iter().chain(eo_render::street_render::ASPHALT_DETAIL_SWITCHES)
             .chain(eo_render::street_render::PAVING_FEEDBACK_SWITCHES)
-            .chain(&eo_render::virtual_texture::visible::SWITCHES)
-            .chain(&eo_render::virtual_texture::resolved::SWITCHES)
-            .chain(&eo_render::rt_scene::local::SWITCHES)
-            .chain(&eo_render::early_tests::SWITCHES)
+            .chain(eo_render::virtual_texture::visible::SWITCHES.iter().chain(&eo_render::virtual_texture::resolved::SWITCHES))
+            .chain(eo_render::rt_scene::local::SWITCHES.iter().chain(&eo_render::early_tests::SWITCHES))
             .chain(&eo_render::quiet_probe_faces::SWITCHES)
-            .chain(&eo_render::probe_rest::SWITCHES)
-            .chain(&eo_render::rooms_reflect_rooms::SWITCHES)
-            .chain(&eo_render::small_tiles::SWITCHES)
-            .chain(&eo_render::people_hero::station_lamps::SWITCHES)
-            .chain(&eo_render::people_hero::bounce_light::SWITCHES)
-            .chain(&eo_render::rooms::STEADY_SWITCHES)
-            .chain(&eo_render::people_strands::CORE_SKIP_SWITCHES)
-            .chain(&eo_render::people_strands::STACKS_SWITCHES)
-            .chain(&eo_render::people_strands::RECORD_EARLY_SWITCHES)
-            .chain(&eo_render::people_strands::SPREAD_SWITCHES)
+            .chain(eo_render::far_shade_by_ray::SWITCHES.iter().chain(&eo_render::rays_leave_stand_ins::SWITCHES))
+            .chain(eo_render::probe_rest::SWITCHES.iter().chain(&eo_render::rooms_reflect_rooms::SWITCHES))
+            .chain(eo_render::small_tiles::SWITCHES.iter().chain(&eo_render::people_hero::station_lamps::SWITCHES))
+            .chain(eo_render::people_hero::bounce_light::SWITCHES.iter().chain(&eo_render::rooms::STEADY_SWITCHES))
+            .chain(eo_render::people_strands::CORE_SKIP_SWITCHES.iter().chain(&eo_render::people_strands::STACKS_SWITCHES))
+            .chain(eo_render::people_strands::RECORD_EARLY_SWITCHES.iter().chain(&eo_render::people_strands::SPREAD_SWITCHES))
             .chain(&eo_render::city_solid::SWITCHES)
             .chain(&eo_render::city_bins::SWITCHES)
             .chain(&eo_render::city_counts::SWITCHES)

@@ -4296,6 +4296,8 @@ fn sf_select_receiver(
         "FOLIAGE_VEL" => f.foliage_velocity,
         // (`--shade-fix`) the traced sun shadow only darkens (rt_composite.wgsl; shade_fix.rs)
         "SHADE_FIX" => crate::shade_fix::enabled(),
+        "FAR_SHADE_BY_RAY" => crate::far_shade_by_ray::on(),
+        "RAYS_LEAVE_STAND_INS" => crate::rays_leave_stand_ins::on(),
         // (`--turf-sward`) the lawn sward's material, with the turf (`--no-turf` drops it as it drops the blades)
         "TURF_SWARD" => f.turf_sward && f.nature & NATURE_TURF != 0,
         // (`--lawn-mix`, `--lawn-kinds`, `--lawn-photoreal`) warm SF lawn palette/mix, blade botanical kinds, and photoreal turf
@@ -4357,6 +4359,8 @@ fn sf_select_receiver(
         "AIR_LENS" => f.air_lens,
         "ANAMORPHIC" => f.anamorphic,
         "ANAMORPHIC_FLARE" => f.anamorphic && f.camera_bits & crate::cine_post::CAM_BIT_FLARE != 0,
+        // (`--lens-streaks`) the lens's long line through each lamp in place of its short spikes
+        "LENS_STREAKS" => f.anamorphic && f.camera_bits & crate::cine_post::CAM_BIT_FLARE != 0 && crate::lens_streaks::on(),
         "CINEMATIC_REFLECTIONS" => f.cinematic_reflections,
         // (`--far-haze`) the skyline aerial's day pull-back toward the sun only (sky_resolve.wgsl)
         "FAR_HAZE" => f.far_haze,

@@ -87,11 +87,14 @@ pub mod trim_on_masonry; // (`--trim-on-masonry`) no stone trim on painted stucc
 pub mod foot_dirt; // (`--one-foot-dirt`) one film of dirt at a wall's foot, on the pavement's own line
 pub mod sill_runs; // (`--runs-from-sills`) no run-off where nothing sheds water
 pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a room
+pub mod lens_streaks; // (`--lens-streaks`) the anamorphic lens's long line through each lamp
 pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
 pub mod lamp_maps_rest; // (`--idle-lamp-maps-rest`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
+pub mod far_shade_by_ray; // (`--far-shade-by-ray`)
+pub mod rays_leave_stand_ins; // (`--rays-leave-stand-ins`)
 #[path = "lumen/probe_rest.rs"]
 pub mod probe_rest; // (`--probe-share-rest`)
 pub mod receivers_first; // (`--receivers-first`)
@@ -6627,7 +6630,7 @@ impl Renderer {
         // (`--one-light-cache` bit 64) no feed: the occlusion target keeps the screen's own
         let no_feed = lab::leaves_out(lab::part::LIGHT_FIELD) || (one_light_cache::bits() & one_light_cache::FEED != 0 && !sky_visibility::active());
         if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, no_feed) {
-            f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, drs_active_size, lts, self.rt_gi.as_ref().and_then(|g| g.hit_cells()).map(|c| c.lookup())); // (`--light-field`) the cache into the occlusion target
+            f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, &hdr, drs_active_size, lts, self.rt_gi.as_ref().and_then(|g| g.hit_cells()).map(|c| c.lookup())); // (`--light-field`) the cache into the occlusion target
         } else {
             if let Some(f) = &self.light_field {
                 f.skip_evidence();

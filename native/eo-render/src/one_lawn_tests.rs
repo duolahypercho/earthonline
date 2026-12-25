@@ -75,7 +75,27 @@ fn off_the_shaders_hold_none_of_it_and_on_they_compile() {
 #[test]
 fn the_ground_s_anchors_are_in_draw_wgsl_as_it_is_written() {
     let g = ground(crate::wgsl!("draw.wgsl"));
-    assert!(g.contains("ol_ground_albedo(f, p, fw, ol_lane)"));
+    assert!(g.contains("ol_ground_albedo(f, p, fw, ol_lane)") && g.contains("ol_scan = vec4<f32>(p_alb, "));
+}
+
+/// Far away and without a scan the ground is the canopy's mean; near, a gap in the scan shows
+/// the scan's own soil, and the scan's light and dark leave the mean where it was.
+#[test]
+fn the_floor_between_near_blades_is_the_scan_s_and_the_far_lawn_the_canopy_s() {
+    let sh = shader();
+    let (turf, soil) = ([0.05, 0.09, 0.03], [0.11, 0.10, 0.07]);
+    let floor = |w: f32, cavity: f32, d: f32| {
+        let scan = V::vec(&[soil[0], soil[1], soil[2], w]);
+        sh.call("ol_floor", vec![V::vec(&turf), scan, V::F(cavity), V::F(d)]).unwrap().floats()
+    };
+    let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
+    assert!(near(&floor(1.9, 0.4, 30.0), &turf), "far");
+    assert!(near(&floor(0.0, 0.4, 2.0), &turf), "no scan");
+    assert!(near(&floor(1.0, 0.74, 2.0), &turf), "the scan's grass at its mean light");
+    let gap = floor(2.0, 0.74, 2.0);
+    assert!((0..3).all(|i| (gap[i] - (turf[i] + 0.85 * (soil[i] - turf[i]))).abs() < 1e-5), "{gap:?}");
+    let (dark, light) = (floor(1.0, 0.60, 2.0), floor(1.0, 0.88, 2.0));
+    assert!((0..3).all(|i| dark[i] < turf[i] && ((dark[i] + light[i]) * 0.5 - turf[i]).abs() < 1e-5), "{dark:?} {light:?}");
 }
 
 #[test]
@@ -499,4 +519,19 @@ fn the_blades_and_gaps_have_the_ground_s_light_and_colour_at_every_distance() {
     println!("worst after: {:.4} ({}); most dark blade pixels after: {dark_after:.4}", worst.0, worst.1);
     assert!(worst.0 < 0.05, "{}", worst.1);
     assert!(dark_after < 0.01, "{dark_after}");
+}
+
+#[test]
+fn the_feed_leaves_the_screen_s_occlusion_out_where_blades_stand() {
+    // the feed as every launch composes it, and the blades that mark their pixels
+    let plain = crate::light_field::shader_source();
+    let lawn = field(&plain);
+    assert!(!plain.contains("ol_scene") && lawn.contains("textureLoad(ol_scene,"));
+    assert_eq!(lawn.replace("ol_open(hp, textureLoad(lf_ao_in, hp, 0))", "textureLoad(lf_ao_in, hp, 0)").strip_prefix(plain.as_str()).map(|rest| rest.contains("fn ol_open(")), Some(true), "one line and the helper");
+    assert_eq!((BLADE_ALPHA * 512.0).fract(), 0.0);
+    let slot = format!("@group(1) @binding({FIELD_BINDING})");
+    assert_eq!((plain.matches(&slot).count(), lawn.matches(&slot).count()), (0, 1), "the slot was free");
+    use wgpu::naga;
+    let module = naga::front::wgsl::parse_str(&lawn).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&lawn)));
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
 }
