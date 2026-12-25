@@ -53,7 +53,7 @@ fn the_resolve_takes_the_march_only_with_the_switch() {
 fn the_images_and_the_buffer_are_half_size() {
     let h = super::beams::half([1920, 1080]);
     assert_eq!(h, [960, 540]);
-    assert_eq!(state_bytes(h), 16 + 8 * 960 * 540); // 4.1 MB
+    assert_eq!(state_bytes(h), 32 + 8 * 960 * 540); // 4.1 MB
     assert_eq!(super::beams::bytes(h), 32 * 960 * 540); // 16.6 MB
 }
 

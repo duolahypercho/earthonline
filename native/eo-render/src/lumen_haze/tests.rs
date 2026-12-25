@@ -135,7 +135,7 @@ fn a_volume_of_ones_reads_as_no_haze() {
 fn the_volume_is_small() {
     assert_eq!(dims([160, 90, 64]), [80, 45, 32]);
     assert_eq!(dims([240, 135, 96]), [120, 68, 48]);
-    assert_eq!(bytes([160, 90, 64]), 80 * 45 * 32 * 8 + 16); // 0.9 MB
+    assert_eq!(bytes([160, 90, 64]), 80 * 45 * 32 * 8 + 32); // 0.9 MB
 }
 
 /// The shader's haze in a weather is eo-sky's: the same two ends, the same way between them.

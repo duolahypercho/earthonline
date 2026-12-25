@@ -15,9 +15,9 @@
 // Set by the march: `lf_sun_scatter` then gives all of its light.
 var<private> lhz_bm_marching: bool;
 
-// The froxels' share of the sun's light at view depth `vd` (`lhz.v.x` 2: the march draws the rest).
+// The froxels' share of the sun's light at view depth `vd` (`lhz.parts.x`: the march draws the rest).
 fn lhz_bm_froxel(vd: f32) -> f32 {
-    if (lhz_bm_marching || lhz.v.x <= 1.5) { return 1.; }
+    if (lhz_bm_marching || lhz.parts.x < .5) { return 1.; }
     return smoothstep(LHZ_BM_NEAR_M, LHZ_BM_END_M, vd);
 }
 
@@ -159,7 +159,7 @@ fn lhz_bm_filter(@builtin(global_invocation_id) gid: vec3u) {
     }
     if (any(res != res)) { res = vec3f(0.); }
     textureStore(lhz_bm_hist_out, gid.xy, vec4f(res, c.a));
-    let at = 4u + 2u * (gid.y * half.x + gid.x);
+    let at = LHZ_BM_HEAD + 2u * (gid.y * half.x + gid.x);
     lf_state[at] = pack2x16float(res.rg);
     lf_state[at + 1u] = pack2x16float(vec2f(res.b, c.a));
 }
@@ -176,7 +176,7 @@ fn lhz_bm_stamp() {
 // lhz:beams_sky
 // The marched light at a pixel (view distance `dist`, < 0 the sky, along the unit `ray`): the four
 // half pixels round it, those marched to another depth counting little. Read from the lit fog's state
-// buffer behind its four words. Everything is read and then chosen: no branch in the large shader.
+// buffer behind its first words. Everything is read and then chosen: no branch in the large shader.
 fn rs_lhz_beams(uv: vec2f, dist: f32, ray: vec3f) -> vec3f {
     let drawn = lk_lx_on(LX_BIT_LIT_FOG) && rs_lit_fog_state[0] == skyu.flags.y && rs_lit_fog_state[1] == skyu.flags.y;
     let size = max(vec2u(rs_lit_fog_state[2], rs_lit_fog_state[3]), vec2u(1u));
@@ -189,7 +189,7 @@ fn rs_lhz_beams(uv: vec2f, dist: f32, ray: vec3f) -> vec3f {
     for (var i = 0u; i < 4u; i++) {
         let o = vec2i(i32(i & 1u), i32(i >> 1u));
         let q = vec2u(clamp(base + o, vec2i(0), vec2i(size) - 1));
-        let at = 4u + 2u * (q.y * size.x + q.x);
+        let at = LHZ_BM_HEAD + 2u * (q.y * size.x + q.x);
         let a = unpack2x16float(rs_lit_fog_state[at]);
         let b = unpack2x16float(rs_lit_fog_state[at + 1u]);
         let t = select(1. - f, f, o == vec2i(1));
