@@ -7,7 +7,7 @@
  "sourcePixels": "none: drawn from numbers (car-wheels.json); occlusion baked from the drawn heights",
  "location": "not in the repository: external/vehicle-treads/<type>/ (or EO_VEHICLE_TREADS_ROOT), from the asset store by SHA-256 (--fetch)",
  "generator": "scripts/assets/enhance-vehicles/build_treads.py",
- "generatorSha256": "36ba91924d9e3df14f14a2f12c62707d125e5a41cb031f766799758b25b53bbe",
+ "generatorSha256": "1d954511f22fbb87ccfdd986e23b2b3f1d6021fee4140e79d7deecb508aeb1aa",
  "recipeSha256": {
   "scripts/assets/enhance-vehicles/bake_treads.py": "3b06e8cf8365ea1481d2a56c3a2aeeb4aec117b07dc82b23a8750985145e8932"
  },
@@ -97,7 +97,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.8138,
      "normal_tilt_deg_p99": 85.0,
-     "seconds": 94.1
+     "seconds": 73.6
     }
    },
    "sidewall": {
@@ -131,7 +131,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.2908,
      "normal_tilt_deg_p99": 37.69,
-     "seconds": 85.1
+     "seconds": 64.3
     }
    }
   },
@@ -170,7 +170,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.7392,
      "normal_tilt_deg_p99": 82.0,
-     "seconds": 87.3
+     "seconds": 100.7
     }
    },
    "sidewall": {
@@ -204,7 +204,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.2795,
      "normal_tilt_deg_p99": 36.78,
-     "seconds": 68.4
+     "seconds": 76.4
     }
    }
   },
@@ -244,7 +244,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.8688,
      "normal_tilt_deg_p99": 75.0,
-     "seconds": 62.2
+     "seconds": 97.1
     }
    },
    "sidewall": {
@@ -278,7 +278,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.263,
      "normal_tilt_deg_p99": 31.71,
-     "seconds": 52.6
+     "seconds": 81.2
     }
    }
   }
@@ -355,6 +355,8 @@
   "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
   "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb": "fd4be92afb90d166e89a66bace4a9c53539f2bbf3f11cc70919676c490ec9a30",
   "/assets/vehicles/studio-cars/sedanSport-lod0.glb": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
-  "/assets/vehicles/studio-cars/sedanSport-lod1.glb": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37"
+  "/assets/vehicles/studio-cars/sedanSport-lod1.glb": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37",
+  "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb": "ed13cd0c33593f69028dabe733426dedca576094df51f0cb66edde7fae7f4bc9",
+  "/assets/vehicles/patrol-sedan/patrolSedan-lod1.glb": "0ae73ba544711b9e848c4cabcd85cc42f80abfc8c0cd8b6606bbc7d03f3ea9c4"
  }
 }

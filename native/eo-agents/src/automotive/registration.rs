@@ -254,7 +254,7 @@ mod tests {
             .unwrap()
             .repo_root
             .join("public/assets/vehicles");
-        for set in ["fleet-v3", "fleet-v4", "studio-cars"] {
+        for set in ["fleet-v3", "fleet-v4", "studio-cars", "patrol-sedan"] {
             let mut checked = 0;
             for entry in std::fs::read_dir(root.join(set)).unwrap() {
                 let path = entry.unwrap().path();

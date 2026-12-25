@@ -1,0 +1,13 @@
+{
+ "note": "--sf-patrol-sedan: the new patrol sedan in place of the fleet's. Written by scripts/assets/pin-patrol-sedan.py.",
+ "handles_m": [0.883, 0.907, -0.002, -0.883, 0.907, -0.002, 0.892, 0.924, -0.977, -0.892, 0.924, -0.977],
+ "vehicles": {
+  "patrolSedan": {
+   "lods": [
+    {"url": "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb", "sha256": "ed13cd0c33593f69028dabe733426dedca576094df51f0cb66edde7fae7f4bc9", "bytes": 12719772},
+    {"url": "/assets/vehicles/patrol-sedan/patrolSedan-lod1.glb", "sha256": "0ae73ba544711b9e848c4cabcd85cc42f80abfc8c0cd8b6606bbc7d03f3ea9c4", "bytes": 1707084},
+    {"url": "/assets/vehicles/patrol-sedan/patrolSedan-lod2.glb", "sha256": "4269d1e0432a520607cd3020d4d7e9b17a4ade649a487b4d648e5ecdc49df3b5", "bytes": 607708}
+   ]
+  }
+ }
+}

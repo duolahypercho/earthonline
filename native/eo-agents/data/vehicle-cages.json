@@ -340,6 +340,39 @@
     }
    ]
   },
+  "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb": {
+   "cage_points": 765,
+   "cage_sha256": "80b023e921afebd1001b7781e7ebd7237db32b8d96b99c54ad7943f0c104994b",
+   "lods": [
+    {
+     "url": "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb",
+     "glb_sha256": "ed13cd0c33593f69028dabe733426dedca576094df51f0cb66edde7fae7f4bc9",
+     "path": "patrol-sedan/patrolSedan-lod0.cage.bin",
+     "sha256": "d36c14cdf085b423acf4b526748a3855622e84285a95e55c297ee5643338ed37",
+     "bytes": 11366340,
+     "vertices": 354669,
+     "rigid_vertices": 48316
+    },
+    {
+     "url": "/assets/vehicles/patrol-sedan/patrolSedan-lod1.glb",
+     "glb_sha256": "0ae73ba544711b9e848c4cabcd85cc42f80abfc8c0cd8b6606bbc7d03f3ea9c4",
+     "path": "patrol-sedan/patrolSedan-lod1.cage.bin",
+     "sha256": "b746d593f5f41f941df36d7e440f397f6d10c5c0f74c4deecbeea0eae0504cbb",
+     "bytes": 1475516,
+     "vertices": 45772,
+     "rigid_vertices": 12468
+    },
+    {
+     "url": "/assets/vehicles/patrol-sedan/patrolSedan-lod2.glb",
+     "glb_sha256": "4269d1e0432a520607cd3020d4d7e9b17a4ade649a487b4d648e5ecdc49df3b5",
+     "path": "patrol-sedan/patrolSedan-lod2.cage.bin",
+     "sha256": "9ef1e653f028f884e527a1e826e8922b00e0bd739d57f139f5ccb611da262464",
+     "bytes": 479068,
+     "vertices": 14639,
+     "rigid_vertices": 3816
+    }
+   ]
+  },
   "/assets/vehicles/studio-cars/compactHatch-lod0.glb": {
    "cage_points": 610,
    "cage_sha256": "ad4f36c52c41725f8253dddc17aa1171353d5bcaeb794416efd82ecc699dce08",

@@ -284,6 +284,8 @@ pub struct Args {
     /// holds draw from its files instead of fleet-v3's (eo-agents
     /// `CookOptions::fleet_v4`); `--no-fleet-v4`: fleet-v3's, as before.
     pub fleet_v4: bool,
+    /// `--sf-patrol-sedan`: the patrol sedan from its new files (eo-agents `catalog::PATROL_SEDAN`).
+    pub sf_patrol_sedan: bool,
     pub studio_cars: bool,
     /// (`--fleet-v5`; off in plain runs, on in the play look) the next road cars from their own files (eo-agents `catalog::FLEET_V5`).
     pub fleet_v5: bool,
@@ -790,6 +792,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
         fleet_v5: false,
@@ -1651,6 +1654,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if a.props2.parse_flag(s) => {}
             "--no-rocketbox" => a.rocketbox = false, // people
             // the fleet-v4 car bodies (`--fleet-v4`; off in plain runs and tiers, on in the play look)
+            // (`--sf-patrol-sedan`; off by default, in every tier and the play look) the new patrol sedan
+            "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan",
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4",
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
             "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (off in plain runs, on in the play look)

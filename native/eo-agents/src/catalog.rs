@@ -6,6 +6,7 @@ use eo_assets::AssetRef;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const AGENTS_JS: &str = include_str!("../data/agents-js.json");
 
@@ -40,6 +41,25 @@ pub fn city_bus_ready() -> Result<()> {
     let pinned = overlay.vehicles.values().flat_map(|b| &b.lods).all(|l| l.sha256 != NOT_PINNED);
     anyhow::ensure!(pinned, "--sf-city-bus: the new bus's model files are not in this build yet (once they are, scripts/assets/pin-city-bus.py pins them)");
     Ok(())
+}
+
+/// (`--sf-patrol-sedan`) The new patrol sedan (public/assets/vehicles/patrol-sedan) in place of
+/// the fleet's: its three files and its door handles' centres, the length and wheels unchanged.
+/// Written by scripts/assets/pin-patrol-sedan.py.
+pub const PATROL_SEDAN: &str = include_str!("../data/patrol-sedan.json");
+
+/// Whether the library last loaded draws the new patrol sedan (`own_handles`).
+pub(crate) static PATROL_SEDAN_LOADED: AtomicBool = AtomicBool::new(false);
+
+/// A replaced body's own door handle centres in body space [FL, FR, RL, RR], in place of
+/// car-age.json's (`car/wear/handles`), while the library last loaded draws that replacement.
+pub fn own_handles(id: &str) -> Option<[f32; 12]> {
+    #[derive(Deserialize)]
+    struct Handles {
+        handles_m: [f32; 12],
+    }
+    (id == "patrolSedan" && PATROL_SEDAN_LOADED.load(Ordering::Relaxed))
+        .then(|| serde_json::from_str::<Handles>(PATROL_SEDAN).expect("eo-agents/data/patrol-sedan.json").handles_m)
 }
 
 #[derive(Deserialize)]
@@ -176,6 +196,10 @@ impl AgentsJs {
     pub fn apply_city_bus(&mut self) -> Result<()> {
         city_bus_ready()?;
         self.apply_overlay("city-bus", CITY_BUS)
+    }
+
+    pub fn apply_sf_patrol_sedan(&mut self) -> Result<()> {
+        self.apply_overlay("patrol-sedan", PATROL_SEDAN)
     }
 
     fn apply_overlay(&mut self, name: &str, data: &str) -> Result<()> {

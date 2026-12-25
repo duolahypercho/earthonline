@@ -33,7 +33,7 @@ use std::path::{Component, Path, PathBuf};
 pub const VEHICLE_CAGES: &str = include_str!("../../data/vehicle-cages.json");
 
 /// The body folders whose bodies must carry cages: the masked sets (fleet-v4, the studio cars).
-pub const CAGED_SETS: [&str; 2] = super::masks::MASKED_SETS;
+pub const CAGED_SETS: [&str; 3] = super::masks::MASKED_SETS;
 
 const MAGIC: &[u8; 8] = b"EOCAGE01";
 const VERSION: u32 = 1;
@@ -333,7 +333,9 @@ mod tests {
         let v4 = AgentsJs::load_fleet(true).unwrap();
         let mut studio = AgentsJs::load_fleet(true).unwrap();
         studio.apply_studio_cars().unwrap();
-        for js in [&v4, &studio] {
+        let mut patrol = AgentsJs::load_fleet(true).unwrap();
+        patrol.apply_sf_patrol_sedan().unwrap();
+        for js in [&v4, &studio, &patrol] {
             for (id, b) in &js.vehicles {
                 if Cages::required(&b.lods[0].url) && !out.iter().any(|(_, l)| l[0].url == b.lods[0].url) {
                     out.push((id.clone(), b.lods.clone()));
@@ -381,7 +383,7 @@ mod tests {
     fn automotive_registration_cages_list_every_caged_body() {
         let cages = Cages::compiled().unwrap();
         let bodies = caged_bodies();
-        assert_eq!(bodies.len(), 15, "ten fleet-v4 bodies and five studio cars");
+        assert_eq!(bodies.len(), 16, "ten fleet-v4 bodies and five studio cars, and the new patrol sedan");
         let mut want: Vec<&str> = bodies.iter().map(|(_, l)| l[0].url.as_str()).collect();
         want.sort();
         assert_eq!(cages.bodies.keys().map(String::as_str).collect::<Vec<_>>(), want);
