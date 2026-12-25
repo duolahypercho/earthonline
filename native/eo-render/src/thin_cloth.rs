@@ -131,7 +131,8 @@ fn tl_sun(o: vec3f, n: vec3f) -> vec3f {
 const SCREEN: &str = "fn lumen_trace_screen(eye_origin: vec3f, direction: vec3f, t_max: f32, jitter: f32) -> LumenScreenHit {\n";
 const TRACED: &str = "    let d = lp_direction(gid.xy % 8u);\n";
 const ORIGIN: &str = "    let o = world + n * (";
-const ACCEPTED: &str = "    let result = lp_integral(stencil, n, normalize(-c), roughness);\n";
+/// The receiver's own integral; the second form where a blocked probe may drop out (probe_rest.rs, in every lab).
+const STENCILS: [&str; 2] = ["stencil", "lp_used(stencil)"];
 const PROPOSALS: &str = "    var multi_total = vec4f(0.);\n";
 const PROPOSAL: &str = "        let multi_u = rt_isolated_stratum(multi_base, multi_index);\n";
 const GUIDED: &str = "rt_sample_guided(n, g_alpha, u_main, u_aux.y)";
@@ -156,14 +157,16 @@ pub(crate) fn specialize(mut s: String) -> String {
     }
     s.push_str(SUN);
     // a receiver that takes its probes: their other half, against the sheet's back
-    swap(&mut s, ACCEPTED, "    var result = lp_integral(stencil, n, normalize(-c), roughness);
+    let accepted = |with: &str| format!("    let result = lp_integral({with}, n, normalize(-c), roughness);\n");
+    let with = STENCILS.into_iter().find(|w| s.contains(&accepted(w))).unwrap_or(STENCILS[0]);
+    swap(&mut s, &accepted(with), &format!("    var result = lp_integral({with}, n, normalize(-c), roughness);
     let tl_r = tl_ratio(pixel);
-    if (tl_r > 0.) {
-        let behind = lp_integral(stencil, -n, normalize(-c), roughness).irradiance + tl_sun(lp_origin(c, -n, depth), -n);
+    if (tl_r > 0.) {{
+        let behind = lp_integral({with}, -n, normalize(-c), roughness).irradiance + tl_sun(lp_origin(c, -n, depth), -n);
         result.irradiance += behind * tl_r;
         result.angular += vec2f(lk_luma(behind) * tl_r);
-    }
-");
+    }}
+"));
     // one that refuses them: each second ray of its own goes behind
     swap(&mut s, PROPOSALS, &format!("{PROPOSALS}    let tl_r = tl_ratio(px);\n"));
     swap(&mut s, PROPOSAL, &format!("{PROPOSAL}        let tl_back = tl_r > 0. && (multi_index & 1u) == 1u;

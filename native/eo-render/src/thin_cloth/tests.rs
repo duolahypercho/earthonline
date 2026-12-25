@@ -77,8 +77,25 @@ fn thin_cloth_marks_even_opaque_sheets_alone() {
 /// Every kernel that is made of the probe trace or of the gather still composes and is valid.
 #[test]
 fn thin_cloth_kernels_validate() {
+    gather(kernels);
+}
+
+/// A running game has the lab on, and with it the shader holds every edit that a toggle may ask for.
+#[test]
+fn thin_cloth_kernels_validate_in_a_lab() {
+    crate::lab::with_lab(|| {
+        gather(|| {
+            // the receiver that drops its blocked probes, on both sides of the sheet
+            let gather = with(true, || rt_gi::lumen_source(false, false));
+            assert!(gather.contains("var result = lp_integral(lp_used(stencil), n,") && gather.contains("let behind = lp_integral(lp_used(stencil), -n,"));
+            kernels();
+        });
+    });
+}
+
+fn kernels() {
     use lumen::{history, speed, waves, wide};
-    gather(|| with(true, || {
+    with(true, || {
         let trace = rt_gi::lumen_source(true, false);
         let gather = rt_gi::lumen_source(false, false);
         assert_eq!(trace.matches("select(n, -n, tl_behind) * (").count(), 1);
@@ -106,7 +123,7 @@ fn thin_cloth_kernels_validate() {
             validate(&prepare, "lo_prepare");
             validate(&waves::list_rays(&gather), "rt_wave_rays");
         }
-    }));
+    });
 }
 
 /// What the gather adds up, worked out: a sheet before a bright window in a dim room.
