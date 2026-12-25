@@ -1250,6 +1250,15 @@ pub struct CitizenBehaviorInput {
     pub held_prop: HeldPropKind,
 }
 
+/// Record of one witness/friendly gossip transfer emitted during `BehaviorEngine::step`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GossipTransfer {
+    pub speaker_id: u32,
+    pub listener_id: u32,
+    pub memory: MemoryEntry,
+    pub source_kind: MemoryKind,
+}
+
 /// Persistent per-citizen behavior state inside `BehaviorEngine`.
 #[derive(Clone, Debug)]
 struct CitizenMind {
@@ -1261,6 +1270,8 @@ struct CitizenMind {
     last_pos: P2,
     stare_timer_s: f64,
     tail_timer_s: f64,
+    last_closing_threat: f32,
+    last_tail_intensity: f32,
     last_wave_time_s: f64,
     last_provocation_time_s: f64,
     last_provocation_sev: f32,
@@ -1273,6 +1284,8 @@ struct CitizenMind {
     startle: f32,
     glance_back: f32,
     sidestep_bias: f32,
+    rain_wetness: f32,
+    sweat_exertion: f32,
     alert_target_world: [f64; 3],
     alert_weight: f32,
     future_offsets_xz: [[f32; 2]; 3],
@@ -1317,6 +1330,8 @@ impl CitizenMind {
             last_pos: [f64::NAN; 2],
             stare_timer_s: 0.0,
             tail_timer_s: 0.0,
+            last_closing_threat: 0.0,
+            last_tail_intensity: 0.0,
             last_wave_time_s: f64::NEG_INFINITY,
             last_provocation_time_s: f64::NEG_INFINITY,
             last_provocation_sev: 0.0,
@@ -1329,6 +1344,8 @@ impl CitizenMind {
             startle: 0.0,
             glance_back: 0.0,
             sidestep_bias: 0.0,
+            rain_wetness: 0.0,
+            sweat_exertion: 0.0,
             alert_target_world: [f64::NAN; 3],
             alert_weight: 0.0,
             future_offsets_xz: [[f32::NAN; 2]; 3],
@@ -1390,6 +1407,12 @@ impl CitizenMind {
             alert_target,
             alert_weight,
             future_offsets_xz,
+            is_speaking: false,
+            speaking_emphasis: 0.0,
+            listening_nod: 0.0,
+            conversation_partner_pos: [f64::NAN; 3],
+            rain_wetness: san(self.rain_wetness, 0.0, 1.0),
+            sweat_exertion: san(self.sweat_exertion, 0.0, 1.0),
         }
     }
 }
@@ -1402,6 +1425,7 @@ pub struct BehaviorEngine {
     player_kin: Option<PlayerKinematics>,
     commotions: Vec<StreetCommotion>,
     gossip_cooldowns: HashMap<(u32, u32), f64>,
+    last_gossip_transfers: Vec<GossipTransfer>,
     pub stats: BehaviorStats,
 }
 
@@ -1413,8 +1437,40 @@ impl BehaviorEngine {
             player_kin: None,
             commotions: Vec::new(),
             gossip_cooldowns: HashMap::new(),
+            last_gossip_transfers: Vec::new(),
             stats: BehaviorStats::default(),
         }
+    }
+
+    /// Gossip transfers executed on the most recent `BehaviorEngine::step`.
+    pub fn last_gossip_transfers(&self) -> &[GossipTransfer] {
+        &self.last_gossip_transfers
+    }
+
+    /// Strongest active episodic memory concerning `PLAYER_ACTOR_ID` for `cid` at `now`.
+    pub fn strongest_player_memory(&self, cid: u32, now: f64) -> Option<MemoryEntry> {
+        let mind = self.minds.get(&cid)?;
+        let mut best: Option<(f32, MemoryEntry)> = None;
+        for &m in mind.memories.iter() {
+            if m.actor_id != PLAYER_ACTOR_ID {
+                continue;
+            }
+            let w = m.effective_weight(now);
+            if w < 0.05 {
+                continue;
+            }
+            if best.is_none_or(|(bw, _)| w > bw) {
+                best = Some((w, m));
+            }
+        }
+        best.map(|(_, m)| m)
+    }
+
+    /// Latest kinematic `(closing_threat, tail_intensity)` tracked for `cid`.
+    pub fn closing_threat_and_tail(&self, cid: u32) -> (f32, f32) {
+        self.minds
+            .get(&cid)
+            .map_or((0.0, 0.0), |m| (m.last_closing_threat, m.last_tail_intensity))
     }
 
     fn mind_mut(&mut self, cid: u32) -> &mut CitizenMind {
@@ -1832,6 +1888,7 @@ impl BehaviorEngine {
         let dt_clamped = dt.clamp(0.0, 0.5);
         let dt_f32 = dt_clamped as f32;
         self.commotions.retain(|c| time < c.expires_at_s);
+        self.last_gossip_transfers.clear();
 
         // Deterministic citizen ordering independent of map iteration.
         let mut sorted: Vec<CitizenBehaviorInput> = inputs.to_vec();
@@ -1902,7 +1959,17 @@ impl BehaviorEngine {
                     mind.alert_weight = 0.0;
                     mind.alert_target_world = [f64::NAN; 3];
                     mind.sidestep_bias = 0.0;
+                    mind.last_closing_threat = 0.0;
+                    mind.last_tail_intensity = 0.0;
                     mind.startle *= (-2.0 * dt_f32).exp();
+                    mind.rain_wetness = (mind.rain_wetness - 0.022 * dt_f32).max(0.0);
+                    if mind.rain_wetness < 0.001 {
+                        mind.rain_wetness = 0.0;
+                    }
+                    mind.sweat_exertion = (mind.sweat_exertion - 0.040 * dt_f32).max(0.0);
+                    if mind.sweat_exertion < 0.001 {
+                        mind.sweat_exertion = 0.0;
+                    }
                     mind.future_offsets_xz = [[f32::NAN; 2]; 3];
                     let mut dummy_d = 0u64;
                     let mut dummy_rd = 0u64;
@@ -2248,6 +2315,9 @@ impl BehaviorEngine {
                 }
 
                 // Update continuous physiological, anticipation, and postural cues.
+                mind.last_closing_threat = closing_threat;
+                mind.last_tail_intensity = tail_intensity;
+
                 let speed_ratio = (inp.speed / inp.cruise_speed.max(0.6)).clamp(0.0, 2.5) as f32;
                 let exertion_target = ((speed_ratio - 0.55).max(0.0) * 0.48
                     + eff_emotion.arousal * 0.30
@@ -2257,6 +2327,51 @@ impl BehaviorEngine {
                     .clamp(0.0, 1.0);
                 let ex_rate = if exertion_target > mind.exertion { 2.8 } else { 0.45 };
                 mind.exertion += (exertion_target - mind.exertion) * (1.0 - (-ex_rate * dt_f32).exp());
+
+                // Rain wetness [0, 1]: ramps when outdoors in rain without umbrella;
+                // caps low under an umbrella; dries smoothly indoors, under awnings, or once rain clears.
+                if inp.outdoors && rain_intensity > 0.10 {
+                    if has_umbrella {
+                        let umb_cap = (0.14 * rain_intensity).clamp(0.0, 0.20);
+                        if mind.rain_wetness < umb_cap {
+                            mind.rain_wetness = (mind.rain_wetness + 0.012 * rain_intensity * dt_f32).min(umb_cap);
+                        } else {
+                            mind.rain_wetness = (mind.rain_wetness - 0.008 * dt_f32).max(umb_cap);
+                        }
+                    } else {
+                        let wet_cap = rain_intensity.clamp(0.0, 1.0);
+                        let rate = 0.048 * rain_intensity;
+                        if mind.rain_wetness < wet_cap {
+                            mind.rain_wetness = (mind.rain_wetness + rate * dt_f32).min(wet_cap);
+                        }
+                    }
+                } else {
+                    let dry_rate = if inp.in_venue_or_indoor { 0.022 } else { 0.010 };
+                    mind.rain_wetness = (mind.rain_wetness - dry_rate * dt_f32).max(0.0);
+                    if mind.rain_wetness < 0.001 {
+                        mind.rain_wetness = 0.0;
+                    }
+                }
+
+                // Physiological exertion sweat sheen [0, 1]: builds during sprinting/fleeing,
+                // high-adrenaline confrontations, or sustained heavy exertion; cools down smoothly at rest.
+                let speed_push = ((speed_ratio - 1.08).max(0.0) * 0.68).clamp(0.0, 0.85);
+                let adrenaline_push = (eff_emotion.anger * 0.36
+                    + eff_emotion.arousal * 0.28
+                    + closing_threat * 0.22)
+                    .clamp(0.0, 0.70);
+                let exertion_push = ((mind.exertion - 0.35).max(0.0) * 0.72).clamp(0.0, 0.60);
+                let sweat_target = (speed_push + adrenaline_push * 0.65 + exertion_push * 0.50).clamp(0.0, 1.0);
+                if sweat_target > mind.sweat_exertion {
+                    mind.sweat_exertion =
+                        (mind.sweat_exertion + (sweat_target - mind.sweat_exertion) * (1.0 - (-0.28 * dt_f32).exp()))
+                            .clamp(0.0, 1.0);
+                } else {
+                    mind.sweat_exertion = (mind.sweat_exertion - 0.035 * dt_f32).max(sweat_target).max(0.0);
+                    if mind.sweat_exertion < 0.001 {
+                        mind.sweat_exertion = 0.0;
+                    }
+                }
 
                 // Dry fresh citizens keep posture_hunch == 0.0; fatigue hunch only below 0.45 energy.
                 let rain_hunch = if inp.outdoors && !has_umbrella {
@@ -2598,7 +2713,7 @@ impl BehaviorEngine {
         graph: &mut RelationshipGraph,
         time: f64,
     ) {
-        let mut transfers: Vec<(u32, u32, MemoryEntry)> = Vec::new();
+        let mut transfers: Vec<(u32, u32, MemoryEntry, MemoryKind)> = Vec::new();
         let n = sorted.len();
 
         for i in 0..n {
@@ -2662,7 +2777,7 @@ impl BehaviorEngine {
                             && ma.kind.is_negative()
                     });
                     if !b_already {
-                        transfers.push((b.citizen_id, a.citizen_id, attenuate_for_gossip(ma, time)));
+                        transfers.push((b.citizen_id, a.citizen_id, attenuate_for_gossip(ma, time), ma.kind));
                         transferred = true;
                     }
                 }
@@ -2673,7 +2788,7 @@ impl BehaviorEngine {
                             && mb.kind.is_negative()
                     });
                     if !a_already {
-                        transfers.push((a.citizen_id, b.citizen_id, attenuate_for_gossip(mb, time)));
+                        transfers.push((a.citizen_id, b.citizen_id, attenuate_for_gossip(mb, time), mb.kind));
                         transferred = true;
                     }
                 }
@@ -2683,13 +2798,19 @@ impl BehaviorEngine {
             }
         }
 
-        for (listener, _speaker, mem) in transfers {
+        for (listener, speaker, mem, source_kind) in transfers {
             self.record_memory(listener, mem, graph);
             let m = self.mind_mut(listener);
             if mem.kind == MemoryKind::GossipWarning {
                 m.tension = (m.tension + 0.25 * mem.salience).min(1.0);
                 m.reaction_dwell_s = 0.0;
             }
+            self.last_gossip_transfers.push(GossipTransfer {
+                speaker_id: speaker,
+                listener_id: listener,
+                memory: mem,
+                source_kind,
+            });
             self.stats.gossip_propagations += 1;
         }
     }

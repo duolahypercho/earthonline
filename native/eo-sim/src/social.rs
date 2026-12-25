@@ -545,6 +545,29 @@ impl Default for SocialDirective {
     }
 }
 
+/// Read-only public classification of an active pairwise social encounter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocialEncounterKind {
+    FriendlyChat,
+    FriendlyWaveOnly,
+    HostileColdAvoid,
+    HostileConfrontation,
+}
+
+/// Read-only snapshot of an active pairwise encounter for downstream dialogue orchestration.
+#[derive(Clone, Copy, Debug)]
+pub struct SocialEncounterSnapshot {
+    pub a: u32,
+    pub b: u32,
+    pub kind: SocialEncounterKind,
+    pub elapsed_s: f64,
+    pub duration_s: f64,
+    pub speaker_is_a: bool,
+    pub turn_remaining_s: f64,
+    pub mid: P2,
+    pub mid_y: f64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EncounterKind {
     FriendlyChat,
@@ -790,6 +813,29 @@ impl SocialEngine {
             .iter()
             .filter(|e| e.kind == EncounterKind::HostileConfrontation)
             .count()
+    }
+
+    /// Read-only snapshot of active pairwise social encounters for spoken dialogue orchestration.
+    pub fn active_encounters(&self) -> Vec<SocialEncounterSnapshot> {
+        self.encounters
+            .iter()
+            .map(|e| SocialEncounterSnapshot {
+                a: e.a,
+                b: e.b,
+                kind: match e.kind {
+                    EncounterKind::FriendlyChat => SocialEncounterKind::FriendlyChat,
+                    EncounterKind::FriendlyWaveOnly => SocialEncounterKind::FriendlyWaveOnly,
+                    EncounterKind::HostileColdAvoid => SocialEncounterKind::HostileColdAvoid,
+                    EncounterKind::HostileConfrontation => SocialEncounterKind::HostileConfrontation,
+                },
+                elapsed_s: e.elapsed_s,
+                duration_s: e.duration_s,
+                speaker_is_a: e.speaker_is_a,
+                turn_remaining_s: e.turn_timer_s.max(0.0),
+                mid: e.mid,
+                mid_y: e.mid_y,
+            })
+            .collect()
     }
 
     /// Advance perception, encounters, emotions, and bystander reactions for all materialized actors.

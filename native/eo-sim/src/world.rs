@@ -369,6 +369,9 @@ impl Frame {
             dst.npc_rich.extend_from_slice(&r.out.npc_rich);
             dst.vehicle_rich.clear();
             dst.vehicle_rich.extend_from_slice(&r.out.vehicle_rich);
+            if !r.out.npc_dialogue.is_empty() || !dst.npc_dialogue.is_empty() {
+                dst.npc_dialogue.clone_from(&r.out.npc_dialogue);
+            }
         }
         self.corridor.clear();
         self.corridor_steps = world.corridor_steps;

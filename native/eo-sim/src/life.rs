@@ -22,6 +22,10 @@ use crate::behavior::{
     BehaviorDirective, BehaviorEngine, BehaviorStats, CitizenBehaviorInput, CitizenDrives,
     ExtendedPersonality, MemoryEntry, PLAYER_ACTOR_ID, ReplanAction,
 };
+use crate::dialogue::{
+    BargeInKind, DialogueActorInput, DialogueDirector, DialogueEvent, DialogueStats,
+    NpcVoiceProfile,
+};
 use crate::consts::*;
 use crate::geom::{self, P2, js_clamp, normalize_angle};
 use crate::network::{ControlKind, FootwayId, JunctionId, LaneId, NONE, Network};
@@ -436,6 +440,10 @@ pub struct LifeSim {
     drive_stall_s: HashMap<u32, f64>,
     /// (`--npc-behavior`) Predictive behavior engine (inert while `enable_behavior == false`).
     behavior: BehaviorEngine,
+    /// (`--npc-behavior`) Spoken dialogue director & voice identity manager (inert while `enable_behavior == false`).
+    dialogue: DialogueDirector,
+    /// Most recent simulation clock seen by `LifeSim` (used to evaluate prosodic emphasis overlays).
+    last_time: f64,
 }
 
 impl LifeSim {
@@ -479,6 +487,8 @@ impl LifeSim {
             walk_stuck_s: HashMap::new(),
             drive_stall_s: HashMap::new(),
             behavior: BehaviorEngine::new(seed),
+            dialogue: DialogueDirector::new(seed),
+            last_time: 0.0,
         }
     }
 
@@ -523,6 +533,12 @@ impl LifeSim {
         if existing_aff > crate::social::HOSTILE_AFFINITY_THRESHOLD {
             self.social.greet(cid, player_pos, time);
         }
+        self.last_time = self.last_time.max(time);
+        if let Some(c) = self.citizens.iter().find(|c| c.id == cid).cloned() {
+            let inp = self.dialogue_actor_input(&c, time);
+            self.dialogue
+                .record_player_wave_response(&inp, player_pos, self.rain_intensity, time);
+        }
     }
 
     /// (`--npc-behavior`) Number of active episodic memories stored for `cid`.
@@ -535,13 +551,126 @@ impl LifeSim {
         self.behavior.stats
     }
 
+    /// (`--npc-behavior`) Snapshot of aggregate spoken dialogue diagnostics.
+    pub fn dialogue_stats(&self) -> DialogueStats {
+        self.dialogue.stats
+    }
+
+    /// (`--npc-behavior`) Recent dialogue events retained in the active window (empty when off).
+    pub fn recent_dialogue_events(&self) -> Vec<DialogueEvent> {
+        if !self.enable_behavior {
+            return Vec::new();
+        }
+        self.dialogue.recent_events().cloned().collect()
+    }
+
+    /// (`--npc-behavior`) Deterministic `NpcVoiceProfile` for `cid`.
+    pub fn citizen_voice_profile(&self, cid: CitizenId) -> NpcVoiceProfile {
+        if let Some(c) = self.citizens.iter().find(|c| c.id == cid) {
+            NpcVoiceProfile::for_citizen(
+                c.id,
+                self.seed,
+                c.profile.age_group,
+                c.profile.occupation,
+                c.personality,
+            )
+        } else {
+            NpcVoiceProfile::from_id(cid, self.seed)
+        }
+    }
+
     /// (`--npc-behavior`) Latest computed `NpcBehaviorCue` for `cid` relative to `origin`
     /// (`NpcBehaviorCue::default()` when `enable_behavior == false`).
     pub fn citizen_behavior_cue(&self, cid: CitizenId, origin: [f64; 2]) -> NpcBehaviorCue {
         if !self.enable_behavior {
             return NpcBehaviorCue::default();
         }
-        self.behavior.cue_for(cid, origin)
+        let mut cue = self.behavior.cue_for(cid, origin);
+        let ov = self.dialogue.cue_overlay_for(cid, self.last_time);
+        cue.is_speaking = ov.is_speaking;
+        cue.speaking_emphasis = ov.speaking_emphasis;
+        cue.listening_nod = ov.listening_nod;
+        cue.conversation_partner_pos = ov.conversation_partner_pos;
+        cue
+    }
+
+    fn dialogue_actor_input(&self, c: &Citizen, time: f64) -> DialogueActorInput {
+        let in_venue = matches!(c.leg, CitizenLeg::InVenue { .. });
+        let under_awning = matches!(c.leg, CitizenLeg::EnterBuilding { .. })
+            && self.behavior.is_rain_sheltering(c.id);
+        let in_portal = matches!(c.leg, CitizenLeg::InsidePortal { .. });
+        let in_vehicle = matches!(
+            c.leg,
+            CitizenLeg::Driving { .. }
+                | CitizenLeg::PullOutCar { .. }
+                | CitizenLeg::ParkingCar { .. }
+                | CitizenLeg::EnterCar { .. }
+                | CitizenLeg::ExitCar { .. }
+        );
+        let visible_on_foot = !in_portal && !in_vehicle;
+        let outdoors = visible_on_foot && !in_venue && !under_awning;
+        let (waiting_at_kerb, crossing_street) = match &c.leg {
+            CitizenLeg::Walking { kerb_wait, crossing_leg, .. } => {
+                (kerb_wait.is_some(), crossing_leg.is_some())
+            }
+            _ => (false, false),
+        };
+        let cur_place_kind = match c.leg {
+            CitizenLeg::InsidePortal { place_kind, .. } => place_kind,
+            CitizenLeg::EnterBuilding { place_kind, .. } => place_kind,
+            CitizenLeg::InVenue { place_id, .. } => {
+                self.places.get(place_id).map_or(PlaceKind::Supermarket, |p| p.kind)
+            }
+            _ => c
+                .schedule
+                .get(c.active_block)
+                .map_or(PlaceKind::Home, |b| b.place_kind),
+        };
+        let cue = self.behavior.cue_for(c.id, [0.0, 0.0]);
+        let (closing_threat, tail_intensity) = self.behavior.closing_threat_and_tail(c.id);
+        let schedule_pressure = self
+            .behavior
+            .drives_of(c.id)
+            .map_or(0.3, |d| d.schedule_pressure);
+        let player_affinity = self
+            .social
+            .graph
+            .get(c.id, PLAYER_ACTOR_ID)
+            .map_or(0.0, |e| e.effective_affinity());
+        let strongest_player_memory = self.behavior.strongest_player_memory(c.id, time);
+        let has_umbrella = c.held_prop == HeldPropKind::Umbrella;
+        DialogueActorInput {
+            citizen_id: c.id,
+            pos: c.pos,
+            y: c.y,
+            yaw: c.yaw,
+            speed: c.speed,
+            cruise_speed: c.cruise_speed,
+            personality: c.personality,
+            age_group: c.profile.age_group,
+            occupation: c.profile.occupation,
+            emotion: self.social.emotion(c.id),
+            social_state: c.last_social.state,
+            social_partner: c.last_social.partner_id,
+            reaction: cue.reaction,
+            exertion: cue.exertion,
+            startle: cue.startle,
+            tension: cue.tension,
+            closing_threat,
+            tail_intensity,
+            outdoors,
+            has_umbrella,
+            is_sheltering: under_awning,
+            in_venue,
+            waiting_at_kerb,
+            crossing_street,
+            has_active_dog: c.dog.as_ref().is_some_and(|d| d.active),
+            held_prop: c.held_prop,
+            current_place_kind: cur_place_kind,
+            schedule_pressure,
+            strongest_player_memory,
+            player_affinity,
+        }
     }
 
     /// (`--npc-behavior`) Snapshot of active episodic memories for `cid`.
@@ -1267,6 +1396,36 @@ impl LifeSim {
                 time,
                 &mut self.social.graph,
             );
+            self.last_time = self.last_time.max(time);
+            if owner_nearby {
+                let owner_inp = self.dialogue_actor_input(&self.citizens[idx], time);
+                let kind = if owner_confronts {
+                    BargeInKind::CarTheftVictimConfront
+                } else {
+                    BargeInKind::CarTheftVictimFlee
+                };
+                let _ = self
+                    .dialogue
+                    .trigger_barge_in(&owner_inp, kind, player_pos, self.rain_intensity, time);
+            }
+            let mut sorted_w = witness_info.clone();
+            sorted_w.sort_by(|a, b| {
+                let a_sp = self.dialogue.is_citizen_speaking(a.0, time);
+                let b_sp = self.dialogue.is_citizen_speaking(b.0, time);
+                b_sp.cmp(&a_sp).then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0))
+            });
+            for &(wid, _, _) in sorted_w.iter().take(3) {
+                if let Some(wc) = self.citizens.iter().find(|c| c.id == wid).cloned() {
+                    let winp = self.dialogue_actor_input(&wc, time);
+                    let _ = self.dialogue.trigger_barge_in(
+                        &winp,
+                        BargeInKind::CarTheftWitness,
+                        player_pos,
+                        self.rain_intensity,
+                        time,
+                    );
+                }
+            }
         }
         self.stats.cars_stolen += 1;
 
@@ -1361,6 +1520,31 @@ impl LifeSim {
                 time,
                 &mut self.social.graph,
             );
+            self.last_time = self.last_time.max(time);
+            if let Some(vc) = self.citizens.iter().find(|c| c.id == target_cid).cloned() {
+                let vinp = self.dialogue_actor_input(&vc, time);
+                let _ = self.dialogue.trigger_barge_in(
+                    &vinp,
+                    BargeInKind::Bump,
+                    player_pos,
+                    self.rain_intensity,
+                    time,
+                );
+            }
+            for &(wid, dist, _) in &witness_info {
+                if dist <= 10.0 && self.dialogue.is_citizen_speaking(wid, time) {
+                    if let Some(wc) = self.citizens.iter().find(|c| c.id == wid).cloned() {
+                        let winp = self.dialogue_actor_input(&wc, time);
+                        let _ = self.dialogue.trigger_barge_in(
+                            &winp,
+                            BargeInKind::Bump,
+                            player_pos,
+                            self.rain_intensity,
+                            time,
+                        );
+                    }
+                }
+            }
         } else {
             self.social.record_player_bump(target_cid, player_pos, intensity, time);
             if let Some(c) = self.citizens.iter_mut().find(|c| c.id == target_cid) {
@@ -1406,6 +1590,25 @@ impl LifeSim {
                 .collect();
             self.behavior
                 .record_player_honk(&affected, pos, time, &mut self.social.graph);
+            self.last_time = self.last_time.max(time);
+            let mut honk_targets = affected;
+            honk_targets.sort_by(|a, b| {
+                let a_sp = self.dialogue.is_citizen_speaking(a.0, time);
+                let b_sp = self.dialogue.is_citizen_speaking(b.0, time);
+                b_sp.cmp(&a_sp).then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0))
+            });
+            for &(cid, _, _) in honk_targets.iter().take(3) {
+                if let Some(hc) = self.citizens.iter().find(|c| c.id == cid).cloned() {
+                    let hinp = self.dialogue_actor_input(&hc, time);
+                    let _ = self.dialogue.trigger_barge_in(
+                        &hinp,
+                        BargeInKind::LoudHonk,
+                        pos,
+                        self.rain_intensity,
+                        time,
+                    );
+                }
+            }
         }
     }
 
@@ -1732,6 +1935,7 @@ impl LifeSim {
 
         // 3.5 (`--npc-behavior`) Predictive memory, kinematic intent, Boltzmann utility & dynamic replanning.
         if self.enable_behavior {
+            self.last_time = time;
             self.behavior.sync_player_pos(self.player_pos, time, dt);
             let mut b_inputs = Vec::with_capacity(self.citizens.len());
             for c in &self.citizens {
@@ -1809,6 +2013,41 @@ impl LifeSim {
                 &self.places,
                 &nearby_sites,
                 &mut self.social,
+                self.rain_intensity,
+                hour,
+                time,
+                dt,
+            );
+
+            // 3.6 (`--npc-behavior`) Spoken dialogue director, lookahead pre-buffering & multi-turn speech.
+            let mut d_inputs = Vec::with_capacity(b_inputs.len());
+            for c in &self.citizens {
+                if !c.materialized || self.boarding.values().any(|id| *id == Some(c.id)) {
+                    continue;
+                }
+                if matches!(
+                    c.leg,
+                    CitizenLeg::InsidePortal { .. }
+                        | CitizenLeg::Driving { .. }
+                        | CitizenLeg::PullOutCar { .. }
+                        | CitizenLeg::ParkingCar { .. }
+                        | CitizenLeg::EnterCar { .. }
+                        | CitizenLeg::ExitCar { .. }
+                ) {
+                    continue;
+                }
+                d_inputs.push(self.dialogue_actor_input(c, time));
+            }
+            let encounters = self.social.active_encounters();
+            let gossip_transfers = self.behavior.last_gossip_transfers().to_vec();
+            let listener_pos = self.player_pos.unwrap_or([focus[0], 0.0, focus[1]]);
+            self.dialogue.step(
+                &d_inputs,
+                &encounters,
+                &gossip_transfers,
+                &self.social.graph,
+                listener_pos,
+                self.player_pos,
                 self.rain_intensity,
                 hour,
                 time,
@@ -4062,6 +4301,10 @@ impl LifeSim {
     /// Append materialized resident vehicles, walkers (including children & active companion dogs),
     /// and rich side-channels into `out`.
     pub fn write_output(&self, out: &mut AgentBuffer, origin: [f64; 2]) {
+        out.npc_dialogue.clear();
+        if self.enable_behavior {
+            out.npc_dialogue.extend(self.dialogue.recent_events().cloned());
+        }
         for c in &self.citizens {
             if !c.materialized {
                 continue;
@@ -4220,8 +4463,16 @@ impl LifeSim {
             let mut final_activity_hint = activity_hint;
             let mut final_social_state = c.last_social.state;
             let behavior = if self.enable_behavior {
-                let cue = self.behavior.cue_for(c.id, origin);
+                let mut cue = self.behavior.cue_for(c.id, origin);
+                let ov = self.dialogue.cue_overlay_for(c.id, self.last_time);
+                cue.is_speaking = ov.is_speaking;
+                cue.speaking_emphasis = ov.speaking_emphasis;
+                cue.listening_nod = ov.listening_nod;
+                cue.conversation_partner_pos = ov.conversation_partner_pos;
                 let bdir = self.behavior.directive_for(c.id);
+                if cue.is_speaking {
+                    expression.speaking = expression.speaking.max(0.45 + 0.55 * cue.speaking_emphasis);
+                }
                 if cue.alert_target.iter().all(|v| v.is_finite()) && cue.alert_weight > 0.15 {
                     if !look_at.iter().all(|v| v.is_finite()) || cue.alert_weight > look_at_weight {
                         look_at = cue.alert_target;
