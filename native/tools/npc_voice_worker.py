@@ -50,8 +50,8 @@ EMOTION_DIRECTIONS: dict[str, str] = {
     "amused": "light chuckle in the voice, bright playful cadence",
     "rushed": "hurried, brisk pace, slightly out of breath commuter",
     "wet_miserable": "shivering, exasperated, slightly damp weary sighing delivery",
-    "shove_furious": "explosive street anger, harsh chesty warning snarl, clipped aggressive projection, clenched jaw tension",
-    "brawl_aggressive": "raw adrenaline-fueled street brawl shout, strained rough vocal cords, rapid confrontational energy",
+    "shove_furious": "sharp explosive street anger, tense clipped warning projection, raised voice, clenched jaw",
+    "brawl_aggressive": "raw adrenaline-fueled street brawl shout, strained urgent vocal intensity, rapid confrontational energy",
     "terrified_robbery": "shaking, trembling fearful voice on the verge of tears, uneven shaky breaths, pleading hurried compliance",
     "carjack_panic": "frantic terrified shouting mid-struggle, adrenaline-spiked strained voice, breathless urgent terror",
     "whispered_911": "hushed urgent covert whisper, very quiet breathy voice close to a phone mic, trembling stealthy desperation trying not to be overheard",
@@ -378,6 +378,7 @@ def _build_slm_user_prompt(
     situation = ""
     goal = ""
     prev = ""
+    avoid_phrases: list[str] = []
     if isinstance(slm_context, dict):
         role = str(slm_context.get("speaker_role") or role)
         emotion = str(slm_context.get("emotion") or emotion)
@@ -386,6 +387,9 @@ def _build_slm_user_prompt(
         goal = str(slm_context.get("goal") or "")
         if include_prev and slm_context.get("previous_line"):
             prev = str(slm_context["previous_line"]).strip()
+        raw_avoid = slm_context.get("avoid_phrases")
+        if isinstance(raw_avoid, list):
+            avoid_phrases = [str(p).strip() for p in raw_avoid if str(p).strip()]
     else:
         situation = str(slm_context)
 
@@ -398,8 +402,10 @@ def _build_slm_user_prompt(
         parts.append(f"Key points to say naturally in your own words: {goal}")
     else:
         parts.append(f"Key points to say naturally in your own words: {base_text}")
+    if avoid_phrases:
+        parts.append("Do not repeat these overused phrases: " + ", ".join(avoid_phrases))
     if require_911:
-        parts.append("Emergency rule: start with '911' naturally.")
+        parts.append("Emergency rule: start with '911,' followed by a comma or exclamation mark.")
     parts.append("Spoken line (5 to 14 words, proper punctuation, no em-dashes): /no_think")
     return "\n".join(parts)
 
@@ -450,6 +456,11 @@ def maybe_rewrite_with_slm(
         if isinstance(slm_context, dict)
         else ""
     )
+    avoid_phrases_lower = [
+        str(p).strip().lower()
+        for p in (slm_context.get("avoid_phrases") or [])
+        if isinstance(slm_context, dict) and str(p).strip()
+    ]
     # Strictly zero scene-specific few-shot examples so Qwen3 never leaks another scene's dialogue.
     system_prompt = (
         "You write ONE natural, spontaneous spoken line (5 to 14 words) for an NPC in San Francisco.\n"
@@ -533,6 +544,9 @@ def maybe_rewrite_with_slm(
             if prev_line and _is_parroting(normalized, prev_line):
                 result["llm_error"] = "parroted_previous_line"
                 continue
+            if avoid_phrases_lower and any(p in normalized.lower() for p in avoid_phrases_lower):
+                result["llm_error"] = "repeated_avoid_phrase"
+                continue
             if require_911 and "nine-one-one" not in normalized.lower():
                 result["llm_error"] = "missing_911"
                 continue
@@ -597,6 +611,77 @@ def write_wav_mono_i16(path: Path, samples: list[float], sample_rate: int) -> No
         wf.writeframes(pcm)
 
 
+def trim_isolated_tail_burst(samples: list[float], sample_rate: int, word_count: int) -> list[float]:
+    """Trim an isolated trailing post-speech gasp/breath burst after >=320 ms near-silence.
+
+    Leaves genuine multi-clause speech intact by requiring sufficient spoken duration before
+    the silence valley and a short (<1.0 s) isolated final burst, then applies a smooth 15 ms
+    cosine fade-out.
+    """
+    if not samples or sample_rate <= 0:
+        return samples
+    frame_len = max(1, int(round(sample_rate * 0.020)))  # 20 ms frames
+    n_frames = len(samples) // frame_len
+    if n_frames < 30:
+        return samples
+
+    sil_thr = 10.0 ** (-44.0 / 20.0)  # -44 dBFS (~0.00631)
+    frame_rms: list[float] = []
+    for f in range(n_frames):
+        seg = samples[f * frame_len : (f + 1) * frame_len]
+        rms = math.sqrt(sum(x * x for x in seg) / float(frame_len))
+        frame_rms.append(rms)
+
+    # Locate last active frame above silence threshold.
+    last_active = next((i for i in range(n_frames - 1, -1, -1) if frame_rms[i] >= sil_thr), -1)
+    if last_active < 20:
+        return samples
+
+    # Walk backward from last_active to measure the final active burst.
+    burst_start = last_active
+    while burst_start > 0 and frame_rms[burst_start - 1] >= sil_thr:
+        burst_start -= 1
+    burst_len_s = (last_active - burst_start + 1) * 0.020
+
+    # Walk backward across the silence valley preceding the final burst.
+    valley_start = burst_start
+    while valley_start > 0 and frame_rms[valley_start - 1] < sil_thr:
+        valley_start -= 1
+    valley_len_s = (burst_start - valley_start) * 0.020
+
+    # Measure speech duration before the valley.
+    first_active = next((i for i in range(valley_start) if frame_rms[i] >= sil_thr), valley_start)
+    speech_before_s = max(0.0, (valley_start - first_active) * 0.020)
+    min_main_speech_s = max(0.65, word_count * 0.22)
+
+    if valley_len_s >= 0.32 and 0.02 <= burst_len_s < 1.00 and speech_before_s >= min_main_speech_s:
+        cut_idx = min(len(samples), int(round((valley_start * 0.020 + 0.050) * sample_rate)))
+        trimmed = list(samples[:cut_idx])
+        fade_n = min(len(trimmed), max(1, int(round(sample_rate * 0.015))))
+        for k in range(fade_n):
+            gain = 0.5 * (1.0 + math.cos(math.pi * (k + 1) / float(fade_n)))
+            trimmed[len(trimmed) - fade_n + k] *= gain
+        return trimmed
+    return samples
+
+
+def is_end_clipped(samples: list[float], sample_rate: int, est_tokens: int) -> bool:
+    """Detect mid-word truncation: strong voiced energy (>-26 dBFS) in final 100 ms or token cap hit."""
+    if not samples or sample_rate <= 0:
+        return True
+    dur_s = len(samples) / float(sample_rate)
+    ceiling_s = est_tokens / 12.0
+    tail_n = min(len(samples), max(1, int(round(sample_rate * 0.100))))
+    tail = samples[-tail_n:]
+    tail_rms = math.sqrt(sum(x * x for x in tail) / float(tail_n))
+    tail_dbfs = 20.0 * math.log10(max(tail_rms, 1e-9))
+    if tail_dbfs > -26.0:
+        return True
+    if dur_s >= ceiling_s - 0.35 and tail_dbfs > -34.0:
+        return True
+    return False
+
+
 class MlxNeuralSynthesizer:
     def __init__(self, model_id: str, allow_download: bool) -> None:
         self.model_id = model_id
@@ -622,11 +707,20 @@ class MlxNeuralSynthesizer:
         cfg = getattr(self.model, "config", None)
         self.tts_model_type = getattr(cfg, "tts_model_type", "")
 
-    def _generate_once(self, text: str, instruct: str, rate: float, est_tokens: int) -> tuple[Any, int]:
+    def _generate_once(
+        self,
+        text: str,
+        instruct: str,
+        rate: float,
+        est_tokens: int,
+        citizen_seed: int,
+    ) -> tuple[Any, int]:
         np = self.np
         chunks = []
         sr = self.native_rate
         with contextlib.redirect_stdout(sys.stderr):
+            # Deterministic per-citizen seed keeps base vocal timbre consistent across consecutive turns.
+            self.mx.random.seed(citizen_seed)
             if self.tts_model_type == "voice_design" and hasattr(self.model, "generate_voice_design"):
                 gen = self.model.generate_voice_design(
                     text=text,
@@ -658,32 +752,39 @@ class MlxNeuralSynthesizer:
         np = self.np
         instruct = build_voice_instruct(req)
         rate = float(req.get("speaking_rate") or 1.0)
-        emotion = str(req.get("emotion") or "calm").strip().lower()
+        citizen_id = int(req.get("citizen_id") or 1)
+        base_seed = ((citizen_id * 2654435761) & 0x7FFF_FFFF) or 1
         word_count = max(1, len(text.split()))
-        # Expected natural duration ceiling (guards against runaway multi-second gasps/pauses).
-        whisper_bonus = 0.8 if emotion in ("whispered_911", "whisper", "hushed") else 0.0
-        max_natural_s = max(2.6, min(5.8, word_count * 0.42 + 1.15 + whisper_bonus))
-        target_s = max(1.4, word_count * 0.33 + 0.55)
-        est_tokens = max(36, min(88, int(round((max_natural_s + 0.6) * 12.0))))
+        # Generous codec token headroom (12 Hz -> 12 tokens/s) so expressive chuckles/breaths
+        # never hit the ceiling mid-word, while still bounding genuine EOS misses.
+        est_tokens = max(120, min(260, word_count * 12 + 48))
+        runaway_s = max(8.5, word_count * 0.72 + 2.6)
 
-        mono, sr = self._generate_once(text, instruct, rate, est_tokens)
+        mono, sr = self._generate_once(text, instruct, rate, est_tokens, base_seed)
         if mono is None:
             return [], TARGET_RATE
-        dur_s = mono.size / float(sr)
-        if dur_s > max_natural_s:
-            mono2, sr2 = self._generate_once(text, instruct, rate, est_tokens)
-            if mono2 is not None:
-                dur2 = mono2.size / float(sr2)
-                if abs(dur2 - target_s) < abs(dur_s - target_s):
-                    mono, sr = mono2, sr2
 
-        if sr != TARGET_RATE and mono.size > 1:
-            dst_len = max(1, int(round(mono.size * (TARGET_RATE / float(sr)))))
-            src_x = np.linspace(0.0, 1.0, mono.size, dtype=np.float64)
+        raw_list = mono.tolist()
+        dur_s = len(raw_list) / float(sr)
+        if is_end_clipped(raw_list, sr, est_tokens) or dur_s > runaway_s:
+            retry_tokens = min(280, est_tokens + 48)
+            mono2, sr2 = self._generate_once(text, instruct, rate, retry_tokens, base_seed + 17)
+            if mono2 is not None:
+                list2 = mono2.tolist()
+                clipped1 = is_end_clipped(raw_list, sr, est_tokens)
+                clipped2 = is_end_clipped(list2, sr2, retry_tokens)
+                if (clipped1 and not clipped2) or (not clipped2 and len(list2) / float(sr2) < dur_s):
+                    mono, sr, raw_list = mono2, sr2, list2
+
+        trimmed = trim_isolated_tail_burst(raw_list, sr, word_count)
+        mono_clean = np.asarray(trimmed, dtype=np.float32)
+        if sr != TARGET_RATE and mono_clean.size > 1:
+            dst_len = max(1, int(round(mono_clean.size * (TARGET_RATE / float(sr)))))
+            src_x = np.linspace(0.0, 1.0, mono_clean.size, dtype=np.float64)
             dst_x = np.linspace(0.0, 1.0, dst_len, dtype=np.float64)
-            mono = np.interp(dst_x, src_x, mono).astype(np.float32)
+            mono_clean = np.interp(dst_x, src_x, mono_clean).astype(np.float32)
             sr = TARGET_RATE
-        return mono.tolist(), sr
+        return mono_clean.tolist(), sr
 
 
 class MockSynthesizer:
