@@ -228,6 +228,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["probe_share_rest"] = json!(eo_render::probe_rest::mode());
     status["rooms_reflect_rooms"] = json!(eo_render::rooms_reflect_rooms::active());
     status["rooms_by_traced_light"] = json!(eo_render::rooms_traced_light::bits());
+    status["room_bounce_mean"] = json!(eo_render::room_bounce_mean::sizes());
     // totals since the process began, by cache and cause, with the frames they cover
     status["cache_resets"] = eo_render::cache_log::status();
     if let Some(scene) = renderer.view_rt_scene() {

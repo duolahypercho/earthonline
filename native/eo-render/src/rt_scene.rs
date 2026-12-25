@@ -683,7 +683,8 @@ struct RtWaterParams {
     /// Pairs of world-space corners, only consulted when a sparse history goes dark.
     changes: [[[f32; 4]; 2]; 4],
     /// `[a lamp face's light this hour over its light by day (sky.rs `lamp_face_gain`), listed lamps' faces
-    /// (lamps_once.rs `value`), rooms' light (rooms_traced_light.rs `bits`), 0]`
+    /// (lamps_once.rs `value`), rooms' light (rooms_traced_light.rs `bits`), their cells' means
+    /// (room_bounce_mean.rs `card_word`)]`
     lamps: [f32; 4],
 }
 
@@ -3037,11 +3038,10 @@ impl RtScene {
 
     /// What a lamp's face gives off this hour over the day's (sky.rs `lamp_face_gain`), for mirrors.
     pub fn sync_lamp_faces(&self, gain: f32) {
-        let once = crate::lamps_once::value() as f32;
-        let rooms = crate::rooms_traced_light::bits() as f32;
+        let lamps = [gain, crate::lamps_once::value() as f32, crate::rooms_traced_light::bits() as f32, crate::room_bounce_mean::card_word() as f32];
         let mut st = self.state.lock().unwrap();
-        if st.water_params.lamps[..3] != [gain, once, rooms] {
-            st.water_params.lamps[..3].copy_from_slice(&[gain, once, rooms]);
+        if st.water_params.lamps != lamps {
+            st.water_params.lamps = lamps;
             let at = std::mem::offset_of!(RtWaterParams, lamps) as u64;
             self.queue.write_buffer(&self.water_buf, at, bytemuck::bytes_of(&st.water_params.lamps));
         }

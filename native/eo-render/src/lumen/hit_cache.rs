@@ -235,6 +235,8 @@ impl Rays {
         }
         if regions {
             swap(&mut s, "if (lh_wants(state)) { atomicMax", "if (lr_wants(state, p)) { atomicMax");
+        } else {
+            crate::room_bounce_mean::find(&mut s);
         }
         #[cfg(test)]
         if test_mode() == Some(TestMode::AllInFull) {
@@ -316,6 +318,9 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
             }
             if ol_misses {
                 s.push_str(crate::wgsl!("one_light_cache.wgsl"));
+            }
+            if !misses {
+                crate::room_bounce_mean::light(&mut s, self.at);
             }
             return s;
         }
