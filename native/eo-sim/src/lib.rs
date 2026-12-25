@@ -53,6 +53,7 @@ pub mod social; // (`--npc-life`) relationships, awareness, chats and conflicts
 pub mod stalls; // (`--npc-life`) the kerb and lot stall registry residents park in (not `parking`, the manoeuvres)
 pub mod standards;
 pub mod stats;
+pub mod stories; // (`--npc-behavior`) autonomous street stories, corner hangouts, unhoused routines & micro-drama
 pub mod vehicle_catalogue;
 pub mod vehicles;
 pub mod venues; // (`--npc-life`) venue interiors, slots and queues residents visit
