@@ -62,8 +62,9 @@ pub mod world;
 pub use life::{Citizen, CitizenId, LifeSim, LifeStats};
 pub use network::{Network, NetworkBuild, TileKey};
 pub use output::{
-    AgentBuffer, AgentInstance, DialogueEvent, DialogueTopic, DialogueUtterance, NpcBehaviorCue,
-    NpcReactionKind, NpcRichState, NpcVoiceProfile, VehicleRichState, VoiceAgeBand, VoiceGender,
+    AgentBuffer, AgentInstance, DialogueEvent, DialogueTopic, DialogueUtterance, NpcActionCue,
+    NpcBehaviorCue, NpcReactionKind, NpcRichState, NpcVoiceProfile, VehicleRichState,
+    VoiceAgeBand, VoiceGender,
 };
 pub use region::{Focus, People, Region, RegionConfig};
 pub use stalls::{ParkingDims, StallId, StallInput, StallKind, StallRegistry};

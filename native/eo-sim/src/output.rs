@@ -295,6 +295,20 @@ pub const AUDIO_EVENT_SLIDING_DOOR: u32 = 1 << 10;
 pub const AUDIO_EVENT_HORN_ANGRY: u32 = 1 << 11;
 /// (`--npc-life` dogs) A companion dog began to bark this step (on the dog's own `NpcRichState`).
 pub const AUDIO_EVENT_DOG_BARK: u32 = 1 << 12;
+/// (`--npc-stories`) Physical shove/bump impact sound.
+pub const AUDIO_EVENT_SHOVE_IMPACT: u32 = 1 << 13;
+/// (`--npc-stories`) Melee brawl punch/strike impact sound.
+pub const AUDIO_EVENT_BRAWL_STRIKE: u32 = 1 << 14;
+/// (`--npc-stories`) Witness dialing 911 emergency tone / urgent call cue.
+pub const AUDIO_EVENT_DIAL_911: u32 = 1 << 15;
+/// (`--npc-stories`) Store silent alarm / panic button triggered.
+pub const AUDIO_EVENT_SILENT_ALARM: u32 = 1 << 16;
+/// (`--npc-stories`) Carjacking door yank / struggle cue.
+pub const AUDIO_EVENT_CAR_DOOR_STRUGGLE: u32 = 1 << 17;
+/// (`--npc-stories`) Panic-evasion tire chirp on carjacking escape.
+pub const AUDIO_EVENT_TIRE_CHIRP: u32 = 1 << 18;
+/// (`--npc-stories`) Street busker live acoustic music cue.
+pub const AUDIO_EVENT_BUSKER_MUSIC: u32 = 1 << 19;
 
 /// Sentinel for "no override" on `avatar_override`.
 pub const AVATAR_DEFAULT: u16 = u16::MAX;
@@ -326,9 +340,39 @@ pub enum NpcReactionKind {
     RainShelter = 9,
 }
 
+/// Compact choreography / action cue emitted by `StoryDirector` & `CrimeDirector`
+/// (`--npc-stories`) for `eo-agents` live motion layering. `None` when disabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum NpcActionCue {
+    #[default]
+    None = 0,
+    WallLean = 1,
+    SmokePuff = 2,
+    CoffeeSip = 3,
+    UnhousedSit = 4,
+    CartPush = 5,
+    BuskerPlay = 6,
+    AudienceClap = 7,
+    ShoveRecoil = 8,
+    PushBack = 9,
+    BrawlGuard = 10,
+    BrawlWindup = 11,
+    BrawlStrike = 12,
+    HandsUpSurrender = 13,
+    CrouchCover = 14,
+    CarDoorStruggle = 15,
+    CurbTumble = 16,
+    Dial911 = 17,
+    FilmPhone = 18,
+    BrandishThreat = 19,
+    PanicCower = 20,
+}
+
 /// Compact continuous motion, posture, anticipation, and physiological state emitted
-/// by the opt-in predictive NPC behavior layer (`--npc-behavior`) for `eo-agents` (`--npc-live-motion`).
-/// All zeroes / NaN targets when `--npc-behavior` is off.
+/// by the opt-in predictive NPC behavior layer (`--npc-behavior`) and street stories
+/// (`--npc-stories`) for `eo-agents` (`--npc-live-motion`).
+/// All zeroes / `None` / NaN targets when both `--npc-behavior` and `--npc-stories` are off.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NpcBehaviorCue {
     /// Active chosen tactical reaction.
@@ -366,6 +410,22 @@ pub struct NpcBehaviorCue {
     pub rain_wetness: f32,
     /// Physiological exertion sweat sheen `[0, 1]` for skin micro-specular shading.
     pub sweat_exertion: f32,
+    /// (`--npc-stories`) Active story or crime choreography cue (`NpcActionCue::None` when off).
+    pub action_cue: NpcActionCue,
+    /// (`--npc-stories`) Normalized phase `[0, 1]` within the active choreography stage.
+    pub action_phase: f32,
+    /// (`--npc-stories`) Directional push/impulse/facing vector in world XZ (`[0.0, 0.0]` when none).
+    pub action_dir_xz: [f32; 2],
+    /// (`--npc-stories`) Acute fear / terror intensity `[0, 1]` driving fear morphs & skin pallor.
+    pub fear_terror: f32,
+    /// (`--npc-stories`) Acute physical impact / wince intensity `[0, 1]` driving shove/tumble pain morphs.
+    pub shove_pain: f32,
+    /// (`--npc-behavior` / `--npc-stories`) Oral-cavity darkening drive `[0, 1]` from open mouth / shouting.
+    pub mouth_open_ao: f32,
+    /// (`--npc-stories`) True when this resident follows humane outdoor unhoused street routines.
+    pub is_unhoused: bool,
+    /// (`--npc-stories`) Continuous cigarette puff cycle `[0, 1)` during `NpcActionCue::SmokePuff`.
+    pub smoke_phase: f32,
 }
 
 impl Default for NpcBehaviorCue {
@@ -387,6 +447,14 @@ impl Default for NpcBehaviorCue {
             conversation_partner_pos: [f64::NAN; 3],
             rain_wetness: 0.0,
             sweat_exertion: 0.0,
+            action_cue: NpcActionCue::None,
+            action_phase: 0.0,
+            action_dir_xz: [0.0, 0.0],
+            fear_terror: 0.0,
+            shove_pain: 0.0,
+            mouth_open_ao: 0.0,
+            is_unhoused: false,
+            smoke_phase: 0.0,
         }
     }
 }
@@ -641,6 +709,36 @@ pub enum SimCommand {
     /// The player sounded a horn at `pos`, startling nearby walkers and drivers.
     PlayerHonk {
         pos: [f64; 3],
+    },
+    /// (`--npc-stories`) The player deliberately shoves a walker (feeds shove-to-brawl escalation).
+    ShoveNpc {
+        walker_id: u32,
+        player_pos: [f64; 3],
+        player_yaw: f64,
+    },
+    /// (`--npc-stories`) The player strikes/punches a walker (immediate brawl or panic flee).
+    StrikeNpc {
+        walker_id: u32,
+        player_pos: [f64; 3],
+        player_yaw: f64,
+    },
+    /// (`--npc-stories`) The player attempts to carjack a vehicle (occupied 3-way branch or theft).
+    AttemptCarjack {
+        vehicle_id: u32,
+        player_pos: [f64; 3],
+        player_yaw: f64,
+        player_armed: bool,
+    },
+    /// (`--npc-stories`) The player initiates a store robbery inside a venue (cashiers + shoppers + silent alarm).
+    RobStore {
+        venue_id: u32,
+        player_pos: [f64; 3],
+        player_armed: bool,
+    },
+    /// (`--npc-stories`) The player brandishes a weapon / intimidates nearby citizens (aborts in-progress 911 calls).
+    BrandishWeapon {
+        player_pos: [f64; 3],
+        player_yaw: f64,
     },
 }
 

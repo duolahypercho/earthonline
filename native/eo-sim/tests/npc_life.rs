@@ -3408,6 +3408,14 @@ fn behavior_disabled_preserves_exact_off_parity() {
                 assert!(b.conversation_partner_pos.iter().all(|v| v.is_nan()));
                 assert_eq!(b.rain_wetness, 0.0);
                 assert_eq!(b.sweat_exertion, 0.0);
+                assert_eq!(b.action_cue, eo_sim::output::NpcActionCue::None);
+                assert_eq!(b.action_phase, 0.0);
+                assert_eq!(b.action_dir_xz, [0.0, 0.0]);
+                assert_eq!(b.fear_terror, 0.0);
+                assert_eq!(b.shove_pain, 0.0);
+                assert_eq!(b.mouth_open_ao, 0.0);
+                assert!(!b.is_unhoused);
+                assert_eq!(b.smoke_phase, 0.0);
             }
             if step % 30 == 0 {
                 for a in &reg.out.walkers {
@@ -4634,4 +4642,1087 @@ fn behavior_dialogue_rain_wetness_and_sweat_exertion_accumulation_and_drying() {
         prev_sweat < sweat_sprint - 0.18,
         "sweat_exertion must noticeably decay over 12 s of rest ({sweat_sprint:.3} -> {prev_sweat:.3})"
     );
+}
+
+// ---------------------------------------------------------------------------
+// (`--npc-stories` / `--npc-raw-dialogue`) Wave 2 End-to-End Integration Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stories_disabled_preserves_exact_off_parity() {
+    use eo_sim::crime::CrimeStats;
+    use eo_sim::output::NpcActionCue;
+    use eo_sim::stories::StoryStats;
+    use std::hash::{Hash, Hasher};
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+
+    let run_once = |enable_behavior: bool| -> u64 {
+        let mut cfg = RegionConfig::js_pool(6123, 10);
+        cfg.npc_routines = true;
+        cfg.npc_social = true;
+        cfg.npc_behavior = enable_behavior;
+        cfg.npc_stories = false;
+        cfg.npc_raw_dialogue = false;
+        assert!(!cfg.npc_stories && !cfg.npc_raw_dialogue);
+
+        let mut reg = Region::new(&net, 0, cfg, Focus { x: 60.0, z: 0.0, yaw: 0.0 });
+        reg.enable_life(
+            &net,
+            places.clone(),
+            StallRegistry::new(ParkingDims::bundled().unwrap()),
+            VenueRegistry::new(),
+            16,
+        );
+        {
+            let life = reg.life.as_ref().unwrap();
+            assert!(!life.enable_stories);
+            assert!(!life.raw_dialogue);
+            assert!(
+                life.citizens.iter().all(|c| !c.profile.is_unhoused),
+                "populate_near must spawn zero unhoused citizens when enable_stories is false"
+            );
+        }
+
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for step in 1..=90 {
+            let t = step as f64 * FIXED_STEP_S;
+            reg.set_player_pos(Some([50.0, 0.0, -5.0]));
+            // Every opt-in story/crime SimCommand must be a clean no-op when npc_stories is off.
+            match step {
+                10 => reg.apply_command(
+                    &net,
+                    SimCommand::ShoveNpc {
+                        walker_id: RESIDENT_WALKER_ID_BASE,
+                        player_pos: [50.0, 0.0, -5.0],
+                        player_yaw: 0.0,
+                    },
+                    t,
+                ),
+                20 => reg.apply_command(
+                    &net,
+                    SimCommand::StrikeNpc {
+                        walker_id: RESIDENT_WALKER_ID_BASE,
+                        player_pos: [50.0, 0.0, -5.0],
+                        player_yaw: 0.0,
+                    },
+                    t,
+                ),
+                30 => reg.apply_command(
+                    &net,
+                    SimCommand::AttemptCarjack {
+                        vehicle_id: eo_sim::life::RESIDENT_VEHICLE_ID_BASE,
+                        player_pos: [50.0, 0.0, -5.0],
+                        player_yaw: 0.0,
+                        player_armed: true,
+                    },
+                    t,
+                ),
+                40 => reg.apply_command(
+                    &net,
+                    SimCommand::RobStore {
+                        venue_id: 0,
+                        player_pos: [50.0, 0.0, -5.0],
+                        player_armed: true,
+                    },
+                    t,
+                ),
+                50 => reg.apply_command(
+                    &net,
+                    SimCommand::BrandishWeapon {
+                        player_pos: [50.0, 0.0, -5.0],
+                        player_yaw: 0.0,
+                    },
+                    t,
+                ),
+                _ => {}
+            }
+            reg.step(&net, t, FIXED_STEP_S);
+
+            assert!(
+                reg.emergency_director.units.is_empty()
+                    && reg.emergency_director.stats.units_dispatched == 0,
+                "EmergencyDirector must stay completely untouched when npc_stories is off"
+            );
+            for r in &reg.out.npc_rich {
+                let b = r.behavior;
+                assert_eq!(b.action_cue, NpcActionCue::None);
+                assert_eq!(b.action_phase, 0.0);
+                assert_eq!(b.action_dir_xz, [0.0, 0.0]);
+                assert_eq!(b.fear_terror, 0.0);
+                assert_eq!(b.shove_pain, 0.0);
+                assert!(!b.is_unhoused);
+                assert_eq!(b.smoke_phase, 0.0);
+                if !enable_behavior {
+                    assert_eq!(b.mouth_open_ao, 0.0);
+                }
+            }
+            if step % 30 == 0 {
+                for a in &reg.out.walkers {
+                    a.pos.map(f32::to_bits).hash(&mut h);
+                    (a.heading.to_bits(), a.speed.to_bits(), a.kind, a.flags, a.id).hash(&mut h);
+                }
+                for r in &reg.out.npc_rich {
+                    (r.citizen_id, r.walker_id, r.social_state as u8, r.held_prop as u8).hash(&mut h);
+                }
+            }
+        }
+        let life = reg.life.as_mut().unwrap();
+        assert_eq!(life.story_stats(), StoryStats::default());
+        assert_eq!(life.crime_stats(), CrimeStats::default());
+        assert!(life.drain_crime_dispatches().is_empty());
+        h.finish()
+    };
+
+    // Bit-identical determinism both with behavior OFF and with behavior ON (stories OFF).
+    assert_eq!(run_once(false), run_once(false));
+    assert_eq!(run_once(true), run_once(true));
+}
+
+#[test]
+fn stories_corner_hangout_smoking_friendship_and_unhoused_rain_shelter() {
+    use eo_sim::dialogue::DialogueTopic;
+    use eo_sim::output::NpcActionCue;
+    use eo_sim::stories::UnhousedState;
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    let mut life = LifeSim::new(
+        7101,
+        places,
+        StallRegistry::new(ParkingDims::bundled().unwrap()),
+        VenueRegistry::new(),
+    );
+    life.enable_routines = false;
+    life.enable_vehicles = false;
+    life.enable_social = true;
+    life.enable_behavior = true;
+    life.enable_stories = true;
+
+    // 5 sociable adult corner regulars clustered near Corner Espresso ([45.0, -5.0]).
+    let spots = [
+        [45.6, -3.4],
+        [46.8, -3.2],
+        [47.9, -3.5],
+        [46.2, -2.3],
+        [47.4, -2.2],
+    ];
+    for (idx, pos) in spots.iter().enumerate() {
+        let cid = idx as u32;
+        let mut c = make_walking_citizen(cid, 7101, *pos, [145.0, -5.0], 0.0, 2, PlaceKind::Cafe);
+        // Sociability in [0.42, 0.56] keeps them as neighborhood CornerRegulars rather than buskers.
+        c.personality = Personality {
+            sociability: 0.52,
+            patience: 0.78,
+            volatility: 0.16,
+            punctuality: 0.35,
+        };
+        c.speed = 0.9;
+        c.profile.occupation = Occupation::OfficeWorker;
+        life.add_citizen(c);
+    }
+    // Seed initial acquaintance/friend ties among the cluster so hangout spawns cleanly.
+    for i in 0..5u32 {
+        for j in (i + 1)..5u32 {
+            life.social.graph.set_edge(
+                i,
+                j,
+                RelationshipEdge {
+                    affinity: 0.42,
+                    familiarity: 0.45,
+                    kind: RelationKind::Acquaintance,
+                    grievance: 0.0,
+                    last_interaction_s: f64::NEG_INFINITY,
+                },
+            );
+        }
+    }
+    let initial_affinity_sum: f32 = (0..5u32)
+        .flat_map(|i| ((i + 1)..5u32).map(move |j| (i, j)))
+        .filter_map(|(i, j)| life.social.graph.get(i, j).map(|e| e.affinity + e.familiarity))
+        .sum();
+
+    // Unhoused resident resting nearby with a cart, outdoors near Corner Espresso awning.
+    let unhoused_id = 10u32;
+    let mut unhoused = make_walking_citizen(
+        unhoused_id,
+        7101,
+        [52.0, -3.2],
+        [52.0, -3.2],
+        0.0,
+        4,
+        PlaceKind::ParkPlaza,
+    );
+    unhoused.profile.occupation = Occupation::Unemployed;
+    unhoused.profile.is_unhoused = true;
+    unhoused.held_prop = HeldPropKind::ShoppingCart;
+    life.add_citizen(unhoused);
+
+    life.player_pos = Some([46.5, 0.0, -1.5]);
+
+    let mut saw_hangout_cue = false;
+    let mut saw_smoke_puff = false;
+    let mut saw_hangout_dialogue = false;
+    let mut saw_unhoused_cue = false;
+
+    // Phase 1: 35 s dry weather -> corner hangout with wall-lean/smoke/coffee, friendship growth & unhoused routine.
+    for step in 1..=350 {
+        let t = step as f64 * 0.1;
+        life.step(&net, &fleet, [47.0, -3.0], 14.0, t, 0.1, &[]);
+        let mut buf = AgentBuffer::default();
+        life.write_output(&mut buf, [0.0, 0.0]);
+        for r in &buf.npc_rich {
+            if matches!(
+                r.behavior.action_cue,
+                NpcActionCue::WallLean | NpcActionCue::SmokePuff | NpcActionCue::CoffeeSip
+            ) {
+                saw_hangout_cue = true;
+            }
+            if r.behavior.action_cue == NpcActionCue::SmokePuff && r.behavior.smoke_phase > 0.0 {
+                saw_smoke_puff = true;
+            }
+            if r.citizen_id == unhoused_id {
+                assert!(r.behavior.is_unhoused, "unhoused flag must flow to NpcBehaviorCue");
+                if matches!(
+                    r.behavior.action_cue,
+                    NpcActionCue::UnhousedSit | NpcActionCue::CartPush
+                ) {
+                    saw_unhoused_cue = true;
+                }
+            }
+        }
+        for ev in &buf.npc_dialogue {
+            if matches!(ev.topic, DialogueTopic::CornerHangout | DialogueTopic::SmokeBreak) {
+                saw_hangout_dialogue = true;
+            }
+        }
+    }
+
+    let after_affinity_sum: f32 = (0..5u32)
+        .flat_map(|i| ((i + 1)..5u32).map(move |j| (i, j)))
+        .filter_map(|(i, j)| life.social.graph.get(i, j).map(|e| e.affinity + e.familiarity))
+        .sum();
+    let stats_dry = life.story_stats();
+
+    assert!(
+        stats_dry.hangouts_spawned >= 1,
+        "expected CornerHangout to spawn among corner regulars (stats={stats_dry:?})"
+    );
+    assert!(saw_hangout_cue, "expected WallLean/SmokePuff/CoffeeSip action_cue on hangout members");
+    assert!(saw_smoke_puff, "expected active SmokePuff cycle with smoke_phase > 0");
+    assert!(saw_hangout_dialogue, "expected CornerHangout/SmokeBreak spoken dialogue events");
+    assert!(
+        stats_dry.relationship_deltas_emitted >= 1 && after_affinity_sum > initial_affinity_sum,
+        "hangout must organically grow affinity/familiarity ({initial_affinity_sum:.2} -> {after_affinity_sum:.2})"
+    );
+    assert!(saw_unhoused_cue, "expected UnhousedSit/CartPush action_cue for unhoused resident");
+
+    // Phase 2: Rain onset (`0.72 >= 0.25`) -> unhoused resident proactively seeks Corner Espresso awning
+    // without spawning a commuter umbrella!
+    life.rain_intensity = 0.72;
+    let mut saw_rain_shelter = false;
+    let mut dist_to_awning_start = f64::NAN;
+    let awning_pos = [45.0, -5.0];
+    for step in 1..=160 {
+        let t = 35.0 + step as f64 * 0.1;
+        if step == 1 {
+            let p = life.citizen_pos(unhoused_id).unwrap();
+            dist_to_awning_start = (p[0] - awning_pos[0]).hypot(p[2] - awning_pos[1]);
+        }
+        life.step(&net, &fleet, [47.0, -3.0], 14.0, t, 0.1, &[]);
+        if matches!(
+            life.story_director().unhoused_state(unhoused_id),
+            Some(UnhousedState::SeekingRainShelter { .. })
+        ) {
+            saw_rain_shelter = true;
+        }
+        let uc = life.citizens.iter().find(|c| c.id == unhoused_id).unwrap();
+        assert_ne!(
+            uc.held_prop,
+            HeldPropKind::Umbrella,
+            "unhoused resident seeks awning shelter rather than spawning a commuter umbrella"
+        );
+    }
+    let end_p = life.citizen_pos(unhoused_id).unwrap();
+    let dist_to_awning_end = (end_p[0] - awning_pos[0]).hypot(end_p[2] - awning_pos[1]);
+    assert!(
+        saw_rain_shelter && life.story_stats().unhoused_shelter_seeks >= 1,
+        "rain >= 0.25 must trigger UnhousedState::SeekingRainShelter"
+    );
+    assert!(
+        dist_to_awning_end < dist_to_awning_start - 1.5 || dist_to_awning_end <= 2.5,
+        "unhoused resident must physically move toward awning shelter ({dist_to_awning_start:.2}m -> {dist_to_awning_end:.2}m)"
+    );
+}
+
+#[test]
+fn stories_autonomous_npc_brawl_gossip_and_witness_911_police_dispatch() {
+    use eo_sim::dialogue::DialogueTopic;
+    use eo_sim::output::{FLAG_EMERGENCY_STROBE, KIND_POLICE, NpcActionCue};
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+
+    let mut cfg = RegionConfig::js_pool(7202, 0);
+    cfg.vehicle_pool = 4;
+    cfg.npc_routines = false;
+    cfg.npc_vehicles = false;
+    cfg.npc_social = true;
+    cfg.npc_behavior = true;
+    cfg.npc_stories = true;
+    // Deliberately leave `--traffic-emergencies` OFF to prove standalone 911 police dispatch!
+    cfg.incidents.incidents = false;
+    cfg.incidents.emergencies = false;
+
+    let mut reg = Region::new(&net, 0, cfg, Focus { x: 60.0, z: -5.0, yaw: 0.0 });
+    let mut life = LifeSim::new(
+        7202,
+        places,
+        StallRegistry::new(ParkingDims::bundled().unwrap()),
+        VenueRegistry::new(),
+    );
+    life.enable_routines = false;
+    life.enable_vehicles = false;
+    life.enable_social = true;
+    life.enable_behavior = true;
+    life.enable_stories = true;
+
+    // Two volatile enemies meeting face-to-face on the sidewalk at x = 60, z = -5.
+    for (cid, pos, yaw) in [
+        (0u32, [59.0, -5.0], std::f64::consts::FRAC_PI_2),
+        (1u32, [61.0, -5.0], -std::f64::consts::FRAC_PI_2),
+    ] {
+        let mut c = make_walking_citizen(cid, 7202, pos, [145.0, -5.0], yaw, 1, PlaceKind::Workplace);
+        c.personality = Personality {
+            sociability: 0.25,
+            patience: 0.06,
+            volatility: 0.96,
+            punctuality: 0.30,
+        };
+        life.add_citizen(c);
+    }
+    life.social.graph.set_edge(
+        0,
+        1,
+        RelationshipEdge {
+            affinity: -0.95,
+            familiarity: 0.90,
+            kind: RelationKind::Enemy,
+            grievance: 0.90,
+            last_interaction_s: f64::NEG_INFINITY,
+        },
+    );
+
+    // 8 adult outdoor bystanders nearby to witness, film, scatter, dial 911, and absorb gossip!
+    for i in 0..8u32 {
+        let cid = 10 + i;
+        let angle = (i as f64) * std::f64::consts::TAU / 8.0;
+        let pos = [60.0 + angle.cos() * 7.5, -5.0 + angle.sin() * 5.0];
+        let mut b = make_walking_citizen(cid, 7202, pos, [145.0, -5.0], 0.0, 4, PlaceKind::ParkPlaza);
+        b.personality = Personality {
+            sociability: 0.35 + (i as f32) * 0.07,
+            patience: 0.65,
+            volatility: 0.22,
+            punctuality: 0.45,
+        };
+        life.add_citizen(b);
+    }
+    life.player_pos = Some([60.0, 0.0, -2.0]);
+    reg.install_life(life);
+
+    let mut saw_brawl_cue = false;
+    let mut saw_bystander_cue = false;
+    let mut saw_911_dialogue = false;
+    let mut saw_police_cruiser = false;
+
+    for step in 1..=650 {
+        let t = step as f64 * 0.05;
+        reg.step(&net, t, 0.05);
+        for r in &reg.out.npc_rich {
+            if matches!(
+                r.behavior.action_cue,
+                NpcActionCue::ShoveRecoil
+                    | NpcActionCue::BrawlGuard
+                    | NpcActionCue::BrawlWindup
+                    | NpcActionCue::BrawlStrike
+                    | NpcActionCue::BrandishThreat
+            ) {
+                saw_brawl_cue = true;
+            }
+            if matches!(
+                r.behavior.action_cue,
+                NpcActionCue::FilmPhone | NpcActionCue::Dial911 | NpcActionCue::PanicCower
+            ) {
+                saw_bystander_cue = true;
+            }
+        }
+        for ev in &reg.out.npc_dialogue {
+            if ev.topic == DialogueTopic::Witness911Call {
+                saw_911_dialogue = true;
+            }
+        }
+        if reg
+            .out
+            .vehicles
+            .iter()
+            .any(|v| v.kind == KIND_POLICE && (v.flags & FLAG_EMERGENCY_STROBE != 0))
+        {
+            saw_police_cruiser = true;
+        }
+    }
+
+    let life = reg.life.as_ref().unwrap();
+    let sstats = life.story_stats();
+    let bystander_memories: usize = (10..18u32).map(|id| life.citizen_memory_count(id)).sum();
+
+    assert!(sstats.brawls_spawned >= 1, "rivals must spawn autonomous NpcFrictionAndBrawl (stats={sstats:?})");
+    assert!(saw_brawl_cue, "combatants must emit ShoveRecoil/Brawl action cues");
+    assert!(saw_bystander_cue, "bystanders must emit FilmPhone/Dial911/PanicCower cues");
+    assert!(sstats.gossip_seeds_emitted >= 1 && bystander_memories >= 1, "brawl aftermath must seed episodic gossip memories");
+    assert!(sstats.witness_911_calls >= 1, "witnesses must complete 911 call on brawl");
+    assert!(saw_911_dialogue, "Witness911 event must emit spoken Witness911Call dialogue");
+    assert!(
+        reg.emergency_director.stats.units_dispatched >= 1 && saw_police_cruiser,
+        "autonomous brawl 911 call must dispatch KIND_POLICE cruiser with strobe via EmergencyDirector"
+    );
+}
+
+#[test]
+fn crime_escalating_shove_to_brawl_and_raw_dialogue_register() {
+    use eo_sim::behavior::ExtendedPersonality;
+    use eo_sim::crime::ShoveEscalationStage;
+    use eo_sim::dialogue::DialogueTopic;
+    use eo_sim::output::{FLAG_EMERGENCY_STROBE, KIND_POLICE, NpcActionCue};
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+
+    // Find a deterministic citizen ID with high courage (`>= 0.60`) so 2nd shove pushes back
+    // and 3rd shove enters `MeleeBrawl` reliably.
+    let seed = 7303u32;
+    let target_cid = (1..200u32)
+        .find(|&id| {
+            let ext = ExtendedPersonality::for_citizen(
+                id,
+                seed,
+                Personality { sociability: 0.4, patience: 0.15, volatility: 0.88, punctuality: 0.4 },
+            );
+            ext.courage >= 0.65
+        })
+        .expect("high-courage citizen ID");
+
+    let run_escalation = |raw_dialogue: bool| -> (Vec<String>, Vec<String>, bool, bool, bool, u64) {
+        let mut cfg = RegionConfig::js_pool(seed, 0);
+        cfg.vehicle_pool = 2;
+        cfg.npc_routines = false;
+        cfg.npc_vehicles = false;
+        cfg.npc_social = true;
+        cfg.npc_behavior = true;
+        cfg.npc_stories = true;
+        cfg.npc_raw_dialogue = raw_dialogue;
+
+        let mut reg = Region::new(&net, 0, cfg, Focus { x: 50.0, z: -5.0, yaw: 0.0 });
+        let mut life = LifeSim::new(
+            seed,
+            places.clone(),
+            StallRegistry::new(ParkingDims::bundled().unwrap()),
+            VenueRegistry::new(),
+        );
+        life.enable_routines = false;
+        life.enable_vehicles = false;
+        life.enable_social = true;
+        life.enable_behavior = true;
+        life.enable_stories = true;
+        life.set_raw_dialogue(raw_dialogue);
+
+        let mut target = make_walking_citizen(
+            target_cid,
+            seed,
+            [50.0, -5.0],
+            [145.0, -5.0],
+            0.0,
+            1,
+            PlaceKind::Workplace,
+        );
+        target.personality = Personality {
+            sociability: 0.35,
+            patience: 0.12,
+            volatility: 0.90,
+            punctuality: 0.40,
+        };
+        let target_wid = target.walker_id;
+        life.add_citizen(target);
+
+        // 5 nearby adult witnesses so brawl triggers witness scatter/film/911 dispatch.
+        for i in 0..5u32 {
+            let wid_cid = 300 + i;
+            let pos = [54.0 + (i as f64) * 1.5, -5.0 + if i % 2 == 0 { 2.5 } else { -2.5 }];
+            let w = make_walking_citizen(wid_cid, seed, pos, [145.0, -5.0], 0.0, 4, PlaceKind::ParkPlaza);
+            life.add_citizen(w);
+        }
+        life.player_pos = Some([49.0, 0.0, -5.0]);
+        reg.install_life(life);
+
+        let mut texts = Vec::new();
+        let mut registers = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut saw_recoil = false;
+        let mut saw_push_back = false;
+        let mut saw_brawl_strike = false;
+
+        // 1st shove at t = 0.1 s -> ShoveRecoil
+        reg.apply_command(
+            &net,
+            SimCommand::ShoveNpc { walker_id: target_wid, player_pos: [49.0, 0.0, -5.0], player_yaw: 0.0 },
+            0.1,
+        );
+        for s in 1..=8 {
+            let t = 0.1 + s as f64 * 0.05;
+            reg.step(&net, t, 0.05);
+            if let Some(r) = reg.out.npc_rich.iter().find(|r| r.citizen_id == target_cid) {
+                if r.behavior.action_cue == NpcActionCue::ShoveRecoil && r.behavior.shove_pain > 0.5 {
+                    saw_recoil = true;
+                }
+            }
+            for ev in &reg.out.npc_dialogue {
+                if ev.topic == DialogueTopic::ShoveEscalation && seen_ids.insert(ev.utterance_id) {
+                    let v: serde_json::Value = serde_json::from_str(&ev.slm_context_json).unwrap();
+                    registers.push(v["register"].as_str().unwrap_or("").to_string());
+                    texts.push(ev.text.clone());
+                }
+            }
+        }
+        assert_eq!(
+            reg.life.as_ref().unwrap().crime_director().shove_state(target_cid).map(|s| s.stage),
+            Some(ShoveEscalationStage::ShoveRecoil)
+        );
+
+        // 2nd shove at t = 0.6 s -> AggressivePushBack
+        reg.apply_command(
+            &net,
+            SimCommand::ShoveNpc { walker_id: target_wid, player_pos: [49.0, 0.0, -5.0], player_yaw: 0.0 },
+            0.6,
+        );
+        for s in 1..=8 {
+            let t = 0.6 + s as f64 * 0.05;
+            reg.step(&net, t, 0.05);
+            if let Some(r) = reg.out.npc_rich.iter().find(|r| r.citizen_id == target_cid) {
+                if r.behavior.action_cue == NpcActionCue::PushBack {
+                    saw_push_back = true;
+                }
+            }
+            for ev in &reg.out.npc_dialogue {
+                if ev.topic == DialogueTopic::ShoveEscalation && seen_ids.insert(ev.utterance_id) {
+                    let v: serde_json::Value = serde_json::from_str(&ev.slm_context_json).unwrap();
+                    registers.push(v["register"].as_str().unwrap_or("").to_string());
+                    texts.push(ev.text.clone());
+                }
+            }
+        }
+        assert_eq!(
+            reg.life.as_ref().unwrap().crime_director().shove_state(target_cid).map(|s| s.stage),
+            Some(ShoveEscalationStage::AggressivePushBack)
+        );
+
+        // 3rd shove at t = 1.2 s -> MeleeBrawl + witnesses + 911 completion -> police dispatch!
+        reg.apply_command(
+            &net,
+            SimCommand::ShoveNpc { walker_id: target_wid, player_pos: [49.0, 0.0, -5.0], player_yaw: 0.0 },
+            1.2,
+        );
+        for s in 1..=120 {
+            let t = 1.2 + s as f64 * 0.05;
+            reg.step(&net, t, 0.05);
+            if let Some(r) = reg.out.npc_rich.iter().find(|r| r.citizen_id == target_cid) {
+                if r.behavior.action_cue == NpcActionCue::BrawlStrike {
+                    saw_brawl_strike = true;
+                }
+            }
+            for ev in &reg.out.npc_dialogue {
+                if ev.topic == DialogueTopic::ShoveEscalation && seen_ids.insert(ev.utterance_id) {
+                    let v: serde_json::Value = serde_json::from_str(&ev.slm_context_json).unwrap();
+                    registers.push(v["register"].as_str().unwrap_or("").to_string());
+                    texts.push(ev.text.clone());
+                }
+            }
+        }
+
+        let police_count = reg
+            .out
+            .vehicles
+            .iter()
+            .filter(|v| v.kind == KIND_POLICE && (v.flags & FLAG_EMERGENCY_STROBE != 0))
+            .count() as u64;
+        assert!(reg.life.as_ref().unwrap().crime_stats().brawls_started >= 1);
+        (texts, registers, saw_recoil, saw_push_back, saw_brawl_strike, police_count)
+    };
+
+    let (everyday_lines, everyday_regs, r1, p1, b1, pol1) = run_escalation(false);
+    let (raw_lines, raw_regs, r2, p2, b2, pol2) = run_escalation(true);
+
+    assert!(r1 && r2, "1st shove must emit ShoveRecoil cue with shove_pain");
+    assert!(p1 && p2, "2nd shove must emit PushBack cue");
+    assert!(b1 && b2, "3rd shove must cycle through MeleeBrawl BrawlStrike cue");
+    assert!(pol1 >= 1 && pol2 >= 1, "brawl witnesses must call 911 and dispatch police");
+    assert!(everyday_lines.len() >= 3 && raw_lines.len() >= 3, "expected >= 3 shove escalation lines");
+    assert!(everyday_regs.iter().all(|r| r == "everyday"), "default register must be everyday: {everyday_regs:?}");
+    assert!(raw_regs.iter().all(|r| r == "raw_street"), "opt-in raw register must be raw_street: {raw_regs:?}");
+    assert_ne!(everyday_lines, raw_lines, "raw_street register must produce distinct gritty escalation lines");
+}
+
+#[test]
+fn crime_occupied_carjacking_outcomes_and_passenger_bail() {
+    use eo_sim::behavior::ExtendedPersonality;
+    use eo_sim::crime::CarjackOutcome;
+    use eo_sim::dialogue::DialogueTopic;
+    use eo_sim::output::{AUDIO_EVENT_TIRE_CHIRP, NpcActionCue};
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+    let seed = 7404u32;
+
+    let lane = net.alive_lanes().find(|&l| net.lanes[l as usize].length >= 80.0).unwrap();
+    let lref = &net.lanes[lane as usize];
+    let (lx, lz, ldx, ldz, _) = eo_sim::geom::at_arc(&lref.pts, &lref.cum, 20.0);
+    let lyaw = ldx.atan2(ldz);
+
+    let make_driving_life = |driver_id: u32, driver_pers: Personality, braking: bool, speed: f64| -> (LifeSim, u32) {
+        let mut life = LifeSim::new(
+            seed,
+            places.clone(),
+            StallRegistry::new(ParkingDims::bundled().unwrap()),
+            VenueRegistry::new(),
+        );
+        life.enable_routines = false;
+        life.enable_vehicles = true;
+        life.enable_social = true;
+        life.enable_behavior = true;
+        life.enable_stories = true;
+
+        let vid = eo_sim::life::RESIDENT_VEHICLE_ID_BASE + driver_id;
+        let mut c = make_walking_citizen(driver_id, seed, [lx, lz], [lx + 60.0, lz], lyaw, 1, PlaceKind::Workplace);
+        c.personality = driver_pers;
+        c.owned_car = Some(OwnedVehicle {
+            vehicle_id: vid,
+            kind: 0,
+            body_hint: VehicleBodyHint::Sedan,
+            len: 4.6,
+            wid: 1.9,
+            home_stall: None,
+            current_stall: None,
+            pos: [lx, lz],
+            heading: lyaw,
+            speed,
+            travelled: 0.0,
+            lane,
+            arc: 20.0,
+            braking,
+            turn_side: 0,
+            driver_door_open: 0.0,
+            passenger_door_open: 0.0,
+            lock_flash: false,
+            parked: false,
+            stop_hold_s: 0.0,
+            stop_released: true,
+            horn_timer_s: 0.0,
+        });
+        c.leg = CitizenLeg::Driving {
+            dest_place: 1,
+            dest_stall: None,
+            route: eo_sim::routing::LaneRoute {
+                steps: vec![eo_sim::routing::LaneStep { lane, next_link: eo_sim::vehicles::NO_LINK }],
+                start_arc: 20.0,
+                goal_arc: net.lanes[lane as usize].length - 5.0,
+                total_length_m: net.lanes[lane as usize].length - 25.0,
+                estimated_time_s: 10.0,
+            },
+            step_idx: 0,
+        };
+        life.add_citizen(c);
+        life.player_pos = Some([lx + 1.5, 0.0, lz]);
+        (life, vid)
+    };
+
+    // --- Branch A: LockAndPanicDrive (engine running, clear lane, unarmed) ---
+    let drv_lock = (1..200u32)
+        .find(|&id| {
+            let p = Personality { sociability: 0.5, patience: 0.65, volatility: 0.40, punctuality: 0.5 };
+            let ext = ExtendedPersonality::for_citizen(id, seed, p);
+            ext.courage >= 0.40 && ext.courage <= 0.70
+        })
+        .unwrap();
+    let (mut life_a, vid_a) = make_driving_life(
+        drv_lock,
+        Personality { sociability: 0.5, patience: 0.65, volatility: 0.40, punctuality: 0.5 },
+        false,
+        4.0,
+    );
+    let enc_a = life_a
+        .player_attempt_carjack(vid_a, [lx + 1.5, 0.0, lz], lyaw, false, 0.1)
+        .expect("occupied carjacking must start encounter");
+    assert_eq!(
+        life_a.crime_director().carjacking(enc_a).unwrap().outcome,
+        CarjackOutcome::LockAndPanicDrive
+    );
+    let mut peak_speed_a = 0.0_f64;
+    let mut saw_tire_chirp = false;
+    for s in 1..=60 {
+        let t = 0.1 + s as f64 * 0.05;
+        life_a.step(&net, &fleet, [lx, lz], 12.0, t, 0.05, &[]);
+        if let Some(car) = &life_a.citizens[0].owned_car {
+            peak_speed_a = peak_speed_a.max(car.speed);
+        }
+        if life_a.citizens[0].car_audio_events & AUDIO_EVENT_TIRE_CHIRP != 0 {
+            saw_tire_chirp = true;
+        }
+    }
+    assert!(
+        life_a.citizens[0].owned_car.is_some(),
+        "LockAndPanicDrive driver must keep owned_car and speed away"
+    );
+    assert!(peak_speed_a >= 10.5, "evading car must accelerate to panic escape speed (peak={peak_speed_a:.2})");
+    assert!(saw_tire_chirp, "LockAndPanicDrive must emit AUDIO_EVENT_TIRE_CHIRP");
+    assert_eq!(life_a.crime_stats().carjack_lock_escapes, 1);
+
+    // --- Branch B: PullOutStruggle + CurbTumble + 3 Passengers bailing opposite door ---
+    let drv_struggle = (1..200u32)
+        .find(|&id| {
+            let p = Personality { sociability: 0.4, patience: 0.25, volatility: 0.72, punctuality: 0.5 };
+            ExtendedPersonality::for_citizen(id, seed, p).courage >= 0.60
+        })
+        .unwrap();
+    let (mut life_b, vid_b) = make_driving_life(
+        drv_struggle,
+        Personality { sociability: 0.4, patience: 0.25, volatility: 0.72, punctuality: 0.5 },
+        true,
+        0.0,
+    );
+    // Add 3 passengers registered inside the occupied car!
+    let pax_ids = vec![501u32, 502, 503];
+    for &pid in &pax_ids {
+        let mut p = make_walking_citizen(pid, seed, [lx, lz], [lx + 20.0, lz], lyaw, 1, PlaceKind::Workplace);
+        p.materialized = false;
+        p.leg = CitizenLeg::InsidePortal {
+            place_id: 0,
+            place_kind: PlaceKind::Home,
+            macro_dest: None,
+            macro_progress: 0.0,
+        };
+        life_b.add_citizen(p);
+    }
+    life_b.set_vehicle_passengers(vid_b, pax_ids.clone());
+    let enc_b = life_b
+        .player_attempt_carjack(vid_b, [lx + 1.5, 0.0, lz], lyaw, false, 0.1)
+        .expect("boxed-in occupied carjacking must start encounter");
+    assert_eq!(
+        life_b.crime_director().carjacking(enc_b).unwrap().outcome,
+        CarjackOutcome::PullOutStruggle
+    );
+    let mut saw_door_struggle = false;
+    let mut saw_curb_tumble = false;
+    for s in 1..=100 {
+        let t = 0.1 + s as f64 * 0.05;
+        life_b.step(&net, &fleet, [lx, lz], 12.0, t, 0.05, &[]);
+        let mut buf = AgentBuffer::default();
+        life_b.write_output(&mut buf, [0.0, 0.0]);
+        if let Some(r) = buf.npc_rich.iter().find(|r| r.citizen_id == drv_struggle) {
+            if r.behavior.action_cue == NpcActionCue::CarDoorStruggle {
+                saw_door_struggle = true;
+            }
+            if r.behavior.action_cue == NpcActionCue::CurbTumble && r.behavior.shove_pain > 0.5 {
+                saw_curb_tumble = true;
+            }
+        }
+    }
+    assert!(saw_door_struggle, "PullOutStruggle must emit CarDoorStruggle action_cue");
+    assert!(saw_curb_tumble, "PullOutStruggle must transition into CurbTumble with shove_pain");
+    assert!(life_b.citizens[0].owned_car.is_none(), "driver must be ejected and car captured after struggle");
+    for &pid in &pax_ids {
+        let pc = life_b.citizens.iter().find(|c| c.id == pid).unwrap();
+        assert!(pc.materialized, "passenger {pid} must materialize & bail out onto street");
+    }
+
+    // --- Branch C: ComplyAndBail (armed player) ---
+    let drv_comply = (1..200u32)
+        .find(|&id| {
+            let p = Personality { sociability: 0.6, patience: 0.70, volatility: 0.25, punctuality: 0.5 };
+            ExtendedPersonality::for_citizen(id, seed, p).courage <= 0.45
+        })
+        .unwrap();
+    let (mut life_c, vid_c) = make_driving_life(
+        drv_comply,
+        Personality { sociability: 0.6, patience: 0.70, volatility: 0.25, punctuality: 0.5 },
+        true,
+        0.0,
+    );
+    let enc_c = life_c
+        .player_attempt_carjack(vid_c, [lx + 1.5, 0.0, lz], lyaw, true, 0.1)
+        .expect("armed carjacking must start encounter");
+    assert_eq!(
+        life_c.crime_director().carjacking(enc_c).unwrap().outcome,
+        CarjackOutcome::ComplyAndBail
+    );
+    let mut saw_hands_up = false;
+    let mut saw_comply_line = false;
+    for s in 1..=60 {
+        let t = 0.1 + s as f64 * 0.05;
+        life_c.step(&net, &fleet, [lx, lz], 12.0, t, 0.05, &[]);
+        let mut buf = AgentBuffer::default();
+        life_c.write_output(&mut buf, [0.0, 0.0]);
+        if let Some(r) = buf.npc_rich.iter().find(|r| r.citizen_id == drv_comply) {
+            if r.behavior.action_cue == NpcActionCue::HandsUpSurrender && r.behavior.fear_terror >= 0.85 {
+                saw_hands_up = true;
+            }
+        }
+        if buf.npc_dialogue.iter().any(|ev| ev.topic == DialogueTopic::CarjackingComply) {
+            saw_comply_line = true;
+        }
+    }
+    assert!(saw_hands_up, "ComplyAndBail must emit HandsUpSurrender with high fear_terror");
+    assert!(saw_comply_line, "ComplyAndBail must emit CarjackingComply spoken dialogue");
+    assert!(life_c.citizens[0].owned_car.is_none(), "ComplyAndBail must release car cleanly");
+}
+
+#[test]
+fn crime_store_robbery_cashier_shoppers_silent_alarm_and_emergency_dispatch() {
+    use eo_sim::behavior::ExtendedPersonality;
+    use eo_sim::crime::{CashierRobberyStage, classify_cashier_branch};
+    use eo_sim::dialogue::{DialogueTopic, EMOTION_WHISPERED_911};
+    use eo_sim::emergency::ResponderPhase;
+    use eo_sim::output::{
+        AUDIO_EVENT_SILENT_ALARM, FLAG_EMERGENCY_STROBE, KIND_POLICE, NpcActionCue,
+    };
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let seed = 7505u32;
+
+    // Register a walkable Bay Market-style supermarket venue right beside the synthetic street (`[110.0, 5.0]`).
+    let mut bm = bay_market_layout(1.0, 0.0);
+    let shift_x = 110.0 - bm.door_center[0];
+    let shift_z = 5.0 - bm.door_center[2];
+    bm.door_center[0] += shift_x;
+    bm.door_center[2] += shift_z;
+    bm.entrance_outside[0] += shift_x;
+    bm.entrance_outside[2] += shift_z;
+    bm.entrance_inside[0] += shift_x;
+    bm.entrance_inside[2] += shift_z;
+    for sl in &mut bm.slots {
+        sl.pos[0] += shift_x;
+        sl.pos[2] += shift_z;
+    }
+    for nd in &mut bm.nav_nodes {
+        nd.pos[0] += shift_x;
+        nd.pos[2] += shift_z;
+    }
+    let store_x = bm.door_center[0];
+    let store_z = bm.door_center[2];
+    let mut venues = VenueRegistry::new();
+    let venue_id = venues.register(bm);
+
+    let mut cfg = RegionConfig::js_pool(seed, 0);
+    cfg.vehicle_pool = 4;
+    cfg.npc_routines = false;
+    cfg.npc_vehicles = false;
+    cfg.npc_social = true;
+    cfg.npc_behavior = true;
+    cfg.npc_stories = true;
+    cfg.supermarket = true;
+    cfg.incidents.incidents = false;
+    cfg.incidents.emergencies = false;
+
+    let mut reg = Region::new(&net, 0, cfg, Focus { x: store_x, z: store_z, yaw: 0.0 });
+    let mut life = LifeSim::new(
+        seed,
+        places,
+        StallRegistry::new(ParkingDims::bundled().unwrap()),
+        venues,
+    );
+    life.enable_routines = false;
+    life.enable_vehicles = false;
+    life.enable_social = true;
+    life.enable_behavior = true;
+    life.enable_stories = true;
+    life.enable_supermarket = true;
+
+    // Pick 1 cashier guaranteed to choose `DuckBehindCounterAlarm` and 1 guaranteed to choose `HandsUpComply`.
+    let p_alarm = Personality { sociability: 0.45, patience: 0.85, volatility: 0.25, punctuality: 0.70 };
+    let cashier_alarm_id = (1..300u32)
+        .find(|&id| {
+            let ext = ExtendedPersonality::for_citizen(id, seed, p_alarm);
+            classify_cashier_branch(seed, id, ext, false, true)
+                == CashierRobberyStage::DuckBehindCounterAlarm
+        })
+        .expect("silent-alarm cashier ID");
+    let p_comply = Personality { sociability: 0.55, patience: 0.30, volatility: 0.20, punctuality: 0.50 };
+    let cashier_comply_id = (1..300u32)
+        .find(|&id| {
+            id != cashier_alarm_id && {
+                let ext = ExtendedPersonality::for_citizen(id, seed, p_comply);
+                classify_cashier_branch(seed, id, ext, false, true)
+                    == CashierRobberyStage::HandsUpComply
+            }
+        })
+        .expect("comply cashier ID");
+
+    for (lane_idx, (cid, pers)) in [
+        (cashier_alarm_id, p_alarm),
+        (cashier_comply_id, p_comply),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut c = make_walking_citizen(
+            cid,
+            seed,
+            [store_x + (lane_idx as f64) * 2.0, store_z + 2.0],
+            [store_x, store_z],
+            0.0,
+            3,
+            PlaceKind::Supermarket,
+        );
+        c.profile.occupation = Occupation::Cashier;
+        c.personality = pers;
+        c.y = 0.0;
+        c.leg = CitizenLeg::InVenue {
+            venue_id,
+            place_id: 3,
+            stage: eo_sim::life::VenueStage::CashierDuty,
+            nav_path: Vec::new(),
+            nav_idx: 0,
+            slot_id: None,
+            dwell_s: 3600.0,
+            shelves_left: 0,
+            checkout_lane: Some(lane_idx as u16),
+        };
+        life.add_citizen(c);
+    }
+
+    // 8 shoppers browsing inside the store so anti-clone role splitting covers floor cover, exit bolt,
+    // aisle hiding, and covert whispered 911!
+    for i in 0..8u32 {
+        let sid = 400 + i;
+        let mut s = make_walking_citizen(
+            sid,
+            seed,
+            [store_x - 3.0 + (i as f64) * 0.9, store_z + 4.0],
+            [store_x, store_z],
+            0.0,
+            3,
+            PlaceKind::Supermarket,
+        );
+        s.y = 0.0;
+        s.leg = CitizenLeg::InVenue {
+            venue_id,
+            place_id: 3,
+            stage: eo_sim::life::VenueStage::BrowseShelf,
+            nav_path: Vec::new(),
+            nav_idx: 0,
+            slot_id: None,
+            dwell_s: 30.0,
+            shelves_left: 2,
+            checkout_lane: None,
+        };
+        life.add_citizen(s);
+    }
+
+    let player_pos = [store_x, 0.0, store_z + 1.0];
+    life.player_pos = Some(player_pos);
+    reg.install_life(life);
+
+    // Trigger armed store robbery via SimCommand!
+    reg.apply_command(
+        &net,
+        SimCommand::RobStore { venue_id, player_pos, player_armed: true },
+        0.1,
+    );
+
+    let mut saw_hands_up = false;
+    let mut saw_crouch_cover = false;
+    let mut saw_covert_dial_911 = false;
+    let mut saw_whispered_911_line = false;
+    let mut saw_cashier_or_customer_line = false;
+    let mut saw_silent_alarm_audio = false;
+    let mut saw_high_fear_and_mouth_ao = false;
+    let mut saw_police_strobe = false;
+
+    for step in 1..=360 {
+        let t = 0.1 + step as f64 * 0.05;
+        reg.step(&net, t, 0.05);
+        for r in &reg.out.npc_rich {
+            if r.behavior.action_cue == NpcActionCue::HandsUpSurrender {
+                saw_hands_up = true;
+            }
+            if r.behavior.action_cue == NpcActionCue::CrouchCover {
+                saw_crouch_cover = true;
+            }
+            if r.behavior.action_cue == NpcActionCue::Dial911 && r.held_prop == HeldPropKind::Phone {
+                saw_covert_dial_911 = true;
+            }
+            if r.audio_events & AUDIO_EVENT_SILENT_ALARM != 0 {
+                saw_silent_alarm_audio = true;
+            }
+            if r.behavior.fear_terror >= 0.85 && r.behavior.mouth_open_ao >= 0.50 {
+                saw_high_fear_and_mouth_ao = true;
+            }
+        }
+        for ev in &reg.out.npc_dialogue {
+            if ev.topic == DialogueTopic::Witness911Call && ev.emotion_tag == EMOTION_WHISPERED_911 {
+                saw_whispered_911_line = true;
+            }
+            if matches!(
+                ev.topic,
+                DialogueTopic::StoreRobberyCashier | DialogueTopic::StoreRobberyCustomer
+            ) {
+                saw_cashier_or_customer_line = true;
+            }
+        }
+        if reg
+            .out
+            .vehicles
+            .iter()
+            .any(|v| v.kind == KIND_POLICE && (v.flags & FLAG_EMERGENCY_STROBE != 0))
+        {
+            saw_police_strobe = true;
+        }
+    }
+
+    let cstats = reg.life.as_ref().unwrap().crime_stats();
+    let arrived_or_enroute = reg
+        .emergency_director
+        .units
+        .iter()
+        .filter(|u| u.kind == KIND_POLICE)
+        .count();
+    let any_arrived = reg
+        .emergency_director
+        .units
+        .iter()
+        .any(|u| matches!(u.phase, ResponderPhase::OnScene | ResponderPhase::Completed));
+
+    assert_eq!(cstats.store_robberies_started, 1);
+    assert!(cstats.silent_alarms_triggered >= 1, "silent-alarm cashier must trigger alarm at ~2.15 s");
+    assert!(cstats.loot_handed_over_count >= 1, "complying cashier must finish register handover");
+    assert!(saw_hands_up, "complying cashier must emit HandsUpSurrender cue");
+    assert!(saw_crouch_cover, "cowering cashier / floor-cover shoppers must emit CrouchCover cue");
+    assert!(saw_covert_dial_911, "covert shopper must emit Dial911 cue with Phone prop");
+    assert!(saw_whispered_911_line, "covert shopper must speak with whispered_911 emotion tag");
+    assert!(saw_cashier_or_customer_line, "robbery must emit StoreRobberyCashier/Customer dialogue");
+    assert!(saw_silent_alarm_audio, "silent alarm must set AUDIO_EVENT_SILENT_ALARM");
+    assert!(saw_high_fear_and_mouth_ao, "robbery terror must drive fear_terror >= 0.85 and mouth_open_ao");
+    assert!(
+        arrived_or_enroute >= 2 && saw_police_strobe,
+        "armed store robbery silent alarm must dispatch >= 2 KIND_POLICE units with strobe (got {arrived_or_enroute})"
+    );
+    assert!(any_arrived, "dispatched police units must advance smoothly via EmergencyDirector and arrive on scene");
 }
