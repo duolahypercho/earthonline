@@ -35,9 +35,9 @@ pub mod far_facade; // the far box's facade from the archetype's own spec
 pub mod fillmore_geary_buildings; // Fillmore St Bridge & Geary Blvd R1-R7 real-world buildings (`--no-fillmore-geary-detail`)
 pub mod frame;
 pub mod grammar;
+pub mod front_profile; // (`--stucco-front-profile`) a stucco front's bay foot and stair mouth as photographed
 pub mod frontage_fit; // the street-to-house planner's datum and per-opening levels (eo-frontage)
 pub mod fittings; // library items in the box parts' place on a front (`--front-fittings`)
-pub mod bay_foot; // (`--bay-foot-moulding`) the moulded band a hanging bay window ends in
 pub mod free_edges; // (`--bevel-free-edges`) only a box's edges that nothing touches are bevelled
 pub mod house_plans; // floor-plan templates for walk-in houses (`--enterable-houses`)
 pub mod interiors; // Tier A 3D interior room-slot planner (`--hybrid-rooms`)
@@ -80,7 +80,7 @@ pub fn rules_cache_tag() -> String {
         pipeline::low_frontage_cache_tag(),
         relief::cache_tag(),
         mesh::edge_bevel_cache_tag().to_string(),
-        bay_foot::cache_tag().to_string(),
+        front_profile::cache_tag().to_string(),
         garages::cache_tag(),
         archetypes::victorian_row::post_fix_cache_tag().to_string(),
         archetypes::victorian_row::clad_basement_cache_tag().to_string(),

@@ -1,7 +1,13 @@
-//! (`--bay-foot-moulding`) What a bay window that hangs over the street wall ends in below. The planner
-//! draws a plain slab there, which from the walk, looking up, is one flat plate. Here the slab is a
-//! moulded band: a lip, a fascia, a groove that keeps a line of shade, a smaller band under it, and a
-//! strip where the underside meets the wall.
+//! (`--stucco-front-profile`) What stands out of a stucco row house's front, as photographs show it.
+//!
+//! What a bay window that hangs over the street wall ends in below: the planner draws a plain slab
+//! there, which from the walk, looking up, is one flat plate. Here the slab is a moulded band: a lip,
+//! a fascia, a groove that keeps a line of shade, a smaller band under it, and a strip where the
+//! underside meets the wall.
+//!
+//! The mouth of an open front stair: the planner stands two capped stubs, 16 cm wide and 26 cm deep,
+//! against the wall on each side. None of the 19 fronts in the stucco home's photographs has them; the
+//! wall runs down to the walk. They are left out (`stucco_row.rs`).
 //!
 //! Sizes: read off a photograph of a San Francisco stucco house's canted bay over its garage
 //! (`l115846991`, stucco home's `refs/REFS.md`), scaled by the 2.44 m garage opening: fascia 75 mm,
@@ -14,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// (`--bay-foot-moulding` / `--no-bay-foot-moulding`) Off by default.
+/// (`--stucco-front-profile` / `--no-stucco-front-profile`) Off by default.
 pub fn set(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
@@ -25,7 +31,7 @@ pub fn enabled() -> bool {
 
 /// Cache key suffix contributed to `eo_kit::rules_cache_tag()`.
 pub fn cache_tag() -> &'static str {
-    if enabled() { "bay-foot-moulding-v1" } else { "" }
+    if enabled() { "stucco-front-profile-v1" } else { "" }
 }
 
 /// A band's foot and top over the bay's base, and how far it stands out of the bay's faces (m).
@@ -49,8 +55,8 @@ pub struct Under<'a> {
     pub floor_y: f64,
 }
 
-/// Draws the foot. `outline(d)` is the bay's plan with its faces `d` further out.
-pub fn draw(plan: &mut Plan, at: &Under, outline: &dyn Fn(f64) -> Vec<P2>, meta: &J) {
+/// Draws a bay's foot. `outline(d)` is the bay's plan with its faces `d` further out.
+pub fn draw_bay_foot(plan: &mut Plan, at: &Under, outline: &dyn Fn(f64) -> Vec<P2>, meta: &J) {
     let fine = |on: bool| {
         let mut m = meta.clone();
         if on {
@@ -80,7 +86,7 @@ mod tests {
         let outline = |d: f64| vec![P2::new(-d, -0.06), P2::new(0.5 - d, 0.65 + d), P2::new(4.5 + d, 0.65 + d), P2::new(5.0 + d, -0.06)];
         for (room, floor_y, count) in [(0.2, 2.3, 5), (0.04, 2.3, 5), (0.2, 2.45, 4)] {
             let mut plan = Plan::empty();
-            draw(&mut plan, &Under { basis: &basis, s: [0.3, 4.7], base_y: 2.64, room, floor_y }, &outline, &json!({ "part": "canted-bay-sill" }));
+            draw_bay_foot(&mut plan, &Under { basis: &basis, s: [0.3, 4.7], base_y: 2.64, room, floor_y }, &outline, &json!({ "part": "canted-bay-sill" }));
             assert_eq!(plan.parts.len(), count);
             let mut heights: Vec<[f64; 2]> = plan.parts.iter().map(|p| [p.y0, p.y1]).collect();
             heights.sort_by(|a, b| a[0].total_cmp(&b[0]));

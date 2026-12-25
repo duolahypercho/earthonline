@@ -1806,10 +1806,10 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
     let outline = |grow: f64| {
         vec![on_edge(&fb, b0 - grow, -0.05), on_edge(&fb, f0 - grow * 0.4, depth + grow), on_edge(&fb, f1 + grow * 0.4, depth + grow), on_edge(&fb, b1 + grow, -0.05)]
     };
-    if crate::bay_foot::enabled() {
+    if crate::front_profile::enabled() {
         let room = frame_allowance(frame).min(allowance_of(front)) - depth - 0.02;
-        let under = crate::bay_foot::Under { basis: &fb, s: [f0, f1], base_y: y_base + 0.02, room, floor_y: lift + BAY_HEADROOM_M - 0.05 };
-        crate::bay_foot::draw(plan, &under, &outline, &tag("canted-bay-sill"));
+        let under = crate::front_profile::Under { basis: &fb, s: [f0, f1], base_y: y_base + 0.02, room, floor_y: lift + BAY_HEADROOM_M - 0.05 };
+        crate::front_profile::draw_bay_foot(plan, &under, &outline, &tag("canted-bay-sill"));
     } else {
         plan.add_prism(prism_args("bay-sill", "trim", outline(0.025), y_base - 0.06, y_base + 0.04, tag("canted-bay-sill"), None));
     }
@@ -2701,10 +2701,10 @@ fn add_doelger_barrel_bay(
     };
 
     // 1. Two-step curved lower corbel soffit ledge under the floating barrel bay
-    if crate::bay_foot::enabled() {
-        let under = crate::bay_foot::Under { basis: &fb, s: [s0 + 0.25 * half, s1 - 0.25 * half], base_y: y_base, room: max_allow - 0.02 - depth, floor_y: lift + BAY_HEADROOM_M - 0.05 };
+    if crate::front_profile::enabled() {
+        let under = crate::front_profile::Under { basis: &fb, s: [s0 + 0.25 * half, s1 - 0.25 * half], base_y: y_base, room: max_allow - 0.02 - depth, floor_y: lift + BAY_HEADROOM_M - 0.05 };
         let outline = |grow: f64| barrel_arc_polygon(&fb, s_mid, half, depth, grow, smooth_segs);
-        crate::bay_foot::draw(plan, &under, &outline, &smooth_tag("barrel-bay-corbel", false));
+        crate::front_profile::draw_bay_foot(plan, &under, &outline, &smooth_tag("barrel-bay-corbel", false));
     } else {
         plan.add_prism(prism_args(
             "bay-sill",
@@ -3211,7 +3211,7 @@ fn add_sunset_open_stair_alcove(
         set(&mut cm, "belowFloor", json!(true));
     }
     for (cs0, cs1) in [(entry.s0 - 0.16, entry.s0), (entry.s1, entry.s1 + 0.16)] {
-        if cs0 < -0.02 || cs1 > front.length + 0.02 {
+        if cs0 < -0.02 || cs1 > front.length + 0.02 || crate::front_profile::enabled() {
             continue;
         }
         // Lower sidewalk pier step
@@ -3319,9 +3319,9 @@ fn add_doelger_canted_bay(
         ]
     };
 
-    if crate::bay_foot::enabled() {
-        let under = crate::bay_foot::Under { basis: &fb, s: [f0, f1], base_y: y_base, room: max_allow - 0.02 - depth, floor_y: lift + BAY_HEADROOM_M - 0.05 };
-        crate::bay_foot::draw(plan, &under, &outline, &tag("canted-bay-sill"));
+    if crate::front_profile::enabled() {
+        let under = crate::front_profile::Under { basis: &fb, s: [f0, f1], base_y: y_base, room: max_allow - 0.02 - depth, floor_y: lift + BAY_HEADROOM_M - 0.05 };
+        crate::front_profile::draw_bay_foot(plan, &under, &outline, &tag("canted-bay-sill"));
     } else {
         plan.add_prism(prism_args("bay-sill", "trim", outline(0.035), y_base - 0.08, y_base + 0.02, tag("canted-bay-sill"), None));
     }
@@ -5609,6 +5609,30 @@ mod tests {
             }
         }
         assert!(opt_a >= 5 && opt_b >= 5, "expected authentic Option A/B mix on 37th Ave, got A={opt_a}, B={opt_b}");
+
+        // (`--stucco-front-profile`) the bays end in moulded bands over the garage heads and the open
+        // stairs lose their stubs; nothing else of a row changes, and off is as before.
+        let ours = |p: &Part| ["bay-foot", "stoop-cheek"].contains(&p.kind.as_str()) || (p.kind == "bay-sill" && !p.is_box());
+        let boxes = |parts: &[Part], want: bool| parts.iter().filter(|p| ours(p) == want).map(|p| (p.kind.clone(), p.y0, p.y1, p.w0, p.w1)).collect::<Vec<_>>();
+        let (mut footed, mut stubs) = (0usize, 0usize);
+        for &i in &picks {
+            let plan = || plan_building(&kc.records[i], &kc.world, i as u32, 0.0).filter(|p| p.classified.archetype == crate::classify::STUCCO_ROW).map(|p| p.plan.parts);
+            let Some(before) = plan() else { continue };
+            crate::front_profile::set(true);
+            let after = plan().expect("the same row");
+            crate::front_profile::set(false);
+            assert_eq!(boxes(&before, false), boxes(&after, false), "{}", kc.records[i].id);
+            stubs += before.iter().filter(|p| p.kind == "stoop-cheek").count();
+            assert!(after.iter().all(|p| p.kind != "stoop-cheek"));
+            let Some(foot) = after.iter().filter(|p| p.kind == "bay-foot").map(|p| p.y0).reduce(f64::min) else { continue };
+            footed += 1;
+            let head = after.iter().filter(|p| p.kind == "roller-door").map(|p| p.y1).fold(f64::NEG_INFINITY, f64::max);
+            assert!(foot > head + 0.05, "{}: the bay's foot {foot:.2} over the garage door {head:.2}", kc.records[i].id);
+            let wall = after.iter().filter(|p| p.kind == "bay" && p.slot == "wall").map(|p| p.y0).fold(f64::INFINITY, f64::min);
+            assert!(after.iter().any(|p| p.kind == "bay-sill" && !p.is_box() && (p.y0..=p.y1 + 1e-6).contains(&(wall - 1e-6))), "{}: no gap under the bay's wall", kc.records[i].id);
+        }
+        println!("bays with a moulded foot: {footed}; stub parts left out: {stubs}");
+        assert!(footed >= 10 && stubs >= 20);
 
         // 4. Kill switch OFF again: exact 1:1 parity restored.
         crate::house_plans::set_doelger_blueprint(false);
