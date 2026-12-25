@@ -3380,6 +3380,56 @@ fn ag_fleet_choice(g: ptr<function, AgSurf>, a: AgAgent) {
     ag_controls.rough_flatten = select(ag_controls.rough_flatten, 1.0, chosen);
 }
 
+// sf:BUS_LIVERY+
+// (`--bus-livery`) The city bus's paint scheme at a point of its body (eo-agents bus_livery.rs):
+// whether it has one, the paint there and the share of it with flake, and the window frames'
+// paint (a 0: bare metal). Without a scheme, the instance's own colour, flake and all.
+struct AgLivery {
+    on: bool,
+    coat: vec4<f32>,
+    frame: vec4<f32>,
+};
+
+// The share of a pixel `w` wide at `x` that lies between `lo` and `hi`.
+fn ag_livery_span(x: f32, lo: f32, hi: f32, w: f32) -> f32 {
+    // Measured from x, so that it is exactly 1 inside, however narrow the pixel is.
+    return saturate((min(hi - x, 0.5 * w) + min(x - lo, 0.5 * w)) / w);
+}
+
+// The share of a pixel `px` wide (m) at `p` that the zone's row covers: its limits along the body
+// lean with the height, its height limits with the length and the bow across it.
+fn ag_livery_zone(z: Material, p: vec3<f32>, px: f32) -> f32 {
+    let along = p.z - z.params.y * (p.y - z.base.z);
+    let up = p.y - z.params.x * p.z - z.params.z * p.x * p.x;
+    let w = max(px, 1e-4);
+    return ag_livery_span(along, z.base.x, z.base.y, w * length(vec2<f32>(1.0, z.params.y)))
+        * ag_livery_span(up, z.base.z, z.base.w, w * length(vec3<f32>(1.0, z.params.x, 2.0 * z.params.z * p.x)));
+}
+
+// The scheme's number is in the lowest bits of the instance's colour (0: none), the schemes' rows
+// in `materials` from the model's `joints` - 1 (0: none), nine to a scheme.
+fn ag_livery(color: u32, table: u32, p: vec3<f32>, px: f32) -> AgLivery {
+    let own = ag_unpack_srgb(color);
+    let id = (color & 1u) | ((color >> 7u) & 2u) | ((color >> 14u) & 12u);
+    let on = (table != 0u) & (id != 0u);
+    let head = select(0u, table + id * 9u - 10u, on);
+    // From the last zone, which wins, back to the first: each takes what is left of the pixel, so
+    // two zones that meet show none of the base between them.
+    var left = 1.0;
+    var coat = vec4<f32>(0.0);
+    // Without a scheme the loop has no turns: a car of another model runs none of it.
+    for (var i = select(0u, 8u, on); i > 0u; i = i - 1u) {
+        let z = materials[head + i];
+        let share = min(ag_livery_zone(z, p, px), left);
+        coat += share * vec4<f32>(select(z.emissive.rgb, own, z.params.w > 0.5), z.emissive.a);
+        left -= share;
+    }
+    let h = materials[head];
+    coat += left * vec4<f32>(own, h.params.x);
+    let frame = vec4<f32>(select(h.base.rgb, own, h.base.a > 1.5), min(h.base.a, 1.0));
+    return AgLivery(on, select(vec4<f32>(own, 1.0), coat, on), select(vec4<f32>(0.0), frame, on));
+}
+
 // sf:end
 // The surface and material of a car's fragment by its role, and the lacquer
 // (sky_coat) for look_light; what `ag_car_finish` needs after it.
@@ -3418,6 +3468,17 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // (`--vehicle-materials`): the records' share of it keeps the flakes, the rest is a solid gloss
     ag_paint_finish = select(ag_paint_finish, 2u, (base.params.w == -1.0) & ((base.flags & AG_M_PAINT) != 0u)
         & ((a.clip >> 24u) == 0u) & (base.layer != -2) & (base.layer != -6) & !(h < AG_CAR_FLAKE_BOUND));
+// sf:end
+// sf:BUS_LIVERY+
+    // (`--bus-livery`) the scheme's paint here, on the window frames (eo-agents `M_WINDOW_FRAME`)
+    // a satin one over their bare metal; the scheme says where there is flake, not the fleet's share
+    let lv = ag_livery(a.color, md.joints, local, d.px);
+    let lv_frame = lv.frame.a * f32((base.flags >> 17u) & 1u);
+    (*g).s.albedo = mix((*g).s.albedo, lv.frame.rgb * AG_CAR_BASE_COAT, lv_frame);
+    (*g).s.metal *= 1.0 - lv_frame;
+    (*g).s.rough = mix((*g).s.rough, 0.42, lv_frame);
+    ag_treatment = select(ag_treatment, 0u, lv_frame > 0.0);
+    ag_paint_finish = select(ag_paint_finish, 1u, lv.on & ((a.clip >> 24u) == 0u));
 // sf:end
     let finish = max(1u, ag_paint_finish);
     let age = select(smoothstep(0.25, 1.0, st_hash(hs + vec2<f32>(7.7, 2.1))), 0., coupe_paint);
@@ -3515,11 +3576,18 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (muni) {
         (*g).s.albedo = ag_muni_albedo(muni_red); // (`--muni-livery`) the livery in place of the instance's paint
     }
+// sf:BUS_LIVERY+
+    (*g).s.albedo = select((*g).s.albedo, lv.coat.rgb, lv.on & ((base.flags & AG_M_PAINT) != 0u));
+// sf:end
     // Use only scalar variation from an authored atlas. Its original
     // pigment must not tint the instance, even at grazing angles.
     var painted_fraction = 1.;
     if (custom_paint && !muni) {
+// sf:BUS_LIVERY-
         let rgb = ag_unpack_srgb(a.color);
+// sf:BUS_LIVERY+
+        let rgb = lv.coat.rgb;
+// sf:end
         let pigment = min(rgb * (0.85 / max(0.85, max(rgb.r, max(rgb.g, rgb.b)))) + 0.003, vec3f(0.86));
         let face = saturate(dot((*g).s.n, (*g).v));
         let coverage = select(0., clamp((*g).s.metal - 0.46, -0.20, 0.20), base.layer == -2);
@@ -3542,6 +3610,10 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         } else if (finish == 4u) {
             metal = 0.12; rough = 0.51;
         }
+// sf:BUS_LIVERY+
+        metal *= lv.coat.a; // a colour without flake is the plain gloss
+        rough = select(rough, mix(0.38, rough, lv.coat.a), finish == 1u);
+// sf:end
         // Panel joints and recessed handles share the coupe's atlas.
         // Its bare channels peak at 46/255 and its two pigment plates
         // start near 158/255. Keep the neutral recesses and mip transitions.
@@ -3643,6 +3715,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         if (muni) {
             flake = select(1.0, 0.0, muni_red); // (`--muni-livery`) a metallic silver, a solid red
         }
+// sf:BUS_LIVERY+
+        flake = select(flake, lv.coat.a, lv.on);
+// sf:end
         if (custom_paint && !muni) {
             flake = (*g).s.metal;
         } else if (coupe_paint) {
@@ -4792,6 +4867,7 @@ const AG_CG_PRIVACY_SHARE: f32 = 0.65;
 const AG_CG_T_PRIVACY: vec2<f32> = vec2<f32>(0.16, 0.29);
 const AG_CG_FILM_SHARE: f32 = 0.12;
 const AG_CG_T_FILM: f32 = 0.32;
+const AG_CG_T_BUS: f32 = 0.55;
 const AG_CG_MPV_TOP: f32 = 1.5;
 const AG_CG_BUS_TOP: f32 = 2.5;
 const AG_CG_SIDE_NX: f32 = 0.6;
@@ -4816,14 +4892,14 @@ fn ag_cg_eye_inside(a: AgAgent) -> bool {
 }
 
 // The car's glass behind its front doors, head-on: privacy glass on a multipurpose vehicle
-// by the records' share (each such car its own value between the meters' two), else film
-// by its share (not on a bus), else clear. `hs`: the car's own numbers (`ag_car_prepare`).
+// by the records' share (each such car its own value between the meters' two), a bus's own
+// tint, else film by its share, else clear. `hs`: the car's own numbers (`ag_car_prepare`).
 fn ag_cg_behind(fr: vec4<f32>, hs: vec2<f32>) -> f32 {
     let mpv = fr.y > AG_CG_MPV_TOP && fr.y <= AG_CG_BUS_TOP;
     // (selects, no branch: `ag_cp_settle`)
     let private_glass = mpv & (st_hash(hs + vec2<f32>(23.1, 7.9)) < AG_CG_PRIVACY_SHARE);
     let filmed = (fr.y <= AG_CG_BUS_TOP) & (st_hash(hs + vec2<f32>(5.7, 31.3)) < AG_CG_FILM_SHARE);
-    let film = select(AG_CG_T_REAR, AG_CG_T_FILM, filmed);
+    let film = select(select(AG_CG_T_REAR, AG_CG_T_FILM, filmed), AG_CG_T_BUS, fr.y > AG_CG_BUS_TOP);
     return select(film, mix(AG_CG_T_PRIVACY.x, AG_CG_T_PRIVACY.y, st_hash(hs + vec2<f32>(17.3, 2.9))), private_glass);
 }
 

@@ -285,6 +285,8 @@ pub struct Args {
     /// `CookOptions::fleet_v4`); `--no-fleet-v4`: fleet-v3's, as before.
     pub fleet_v4: bool,
     pub studio_cars: bool,
+    /// `--sf-city-bus`: the city bus from its own files (eo-agents `catalog::CITY_BUS`).
+    pub sf_city_bus: bool,
     /// (`--lounge` / `--no-lounge`; on by default) baked ground-lounging loops (`eo-agents`
     /// `CookOptions::lounge_motions`) and player lounging controls (`L`, `5..8`); `--no-lounge`
     /// restores the pre-lounge cook/cache key and upright visitor fallback.
@@ -788,6 +790,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         rocketbox: true, // people
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true, // props
@@ -1647,6 +1650,12 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // the fleet-v4 car bodies (`--fleet-v4`; off in plain runs and tiers, on in the play look)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4",
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
+            // (`--sf-city-bus`; off by default, in every tier and the play look) the new city bus
+            "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = sf_city_bus(s)?,
+            // (`--bus-livery`; off by default, in every tier and the play look) the new city bus's
+            // paint schemes (eo-agents bus_livery.rs, eo-render agents_draw.wgsl `// sf:BUS_LIVERY+`)
+            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)),
+            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge",
             "--no-rocketbox-motions" => eo_agents::motion::set_enabled(false), // no motion, so no people
             // (`--npc-interact`; off by default) interactive play's bumps and car theft (play.rs); nothing here.
@@ -2350,6 +2359,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --bus-sign           The city bus's front destination sign as a 16 x 160 LED matrix showing the photographed bus's route (49) from the Muni feed (opt-in; off: the model's own lettering, as before)\n\
     --bus-sign-route R   --bus-sign with the feed route whose route_short_name is R\n\
     --muni-livery        The city bus in the Muni livery measured on a real Muni bus: silver with red bands (opt-in; off: the bus's own paint, as before)\n\
+    --sf-city-bus        The city bus as the new 40 ft body built from photographs, in its true size (opt-in; refuses until its files are pinned; --no-sf-city-bus: the fleet's bus, as before)\n\
+    --bus-livery NAME    The new city bus in one of its paint schemes, or 'mixed': each bus its own, by how many wear each (eo-agents/data/bus-liveries.json; opt-in; with --sf-city-bus; turns --car-materials on; the live settings car/bus change it as the game runs; --no-bus-livery: as before)\n\
     --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\
     --car-split          Each car pipeline (opaque list, glass list) compiled for the materials it draws, the same pixels (opt-in; with --car-finish; --no-car-split: one module, as before)\n\
     --car-glass-master   The cars' windows pass light by position and body type (privacy glass on SUVs, vans and pickups, film), at the angle seen, with the film and water spots of days since a wash (opt-in; with --car-materials; --no-car-glass-master: as before)\n\
@@ -2570,6 +2581,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::agents::set_people_depth_contact(people_depth_contact_from_args(raw));
     eo_agents::motion::set_player_stance(player_stance_from_args(raw));
     if a.game.vehicle_materials { a.look.car_materials = 1; }
+    bus_livery_needs(raw, &mut a);
     flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any || a.look.trace_authored));
@@ -2821,6 +2833,24 @@ fn ferry_corridor_flags() {
 fn last_switch_in(args: &[String], name: &str) -> Option<bool> {
     let (on, off) = (format!("--{name}"), format!("--no-{name}"));
     args.iter().rev().find(|a| a.as_str() == on || a.as_str() == off).map(|a| a.as_str() == on)
+}
+
+/// (`--sf-city-bus`, `--no-sf-city-bus`) Whether the new city bus is drawn; an error while this
+/// build has no pins of its files.
+pub(crate) fn sf_city_bus(switch: &str) -> Result<bool> {
+    let on = switch == "--sf-city-bus";
+    if on {
+        eo_agents::catalog::city_bus_ready()?;
+    }
+    Ok(on)
+}
+
+/// (`--bus-livery`) Its zones are compiled into the cars' materials (look.rs `BUS_LIVERY`), so
+/// it turns `--car-materials` on, as `--car-lamps` does.
+pub(crate) fn bus_livery_needs(raw: &[String], a: &mut Args) {
+    if raw.iter().rev().find(|s| *s == "--bus-livery" || *s == "--no-bus-livery").is_some_and(|s| s == "--bus-livery") {
+        a.look.car_materials = 1;
+    }
 }
 
 /// The last of `--<name>` and `--no-<name>` on the command line: on, off or not given.

@@ -1131,8 +1131,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                     let rotation = (glam::Quat::from_rotation_y(car.yaw) * glam::Quat::from_rotation_x(-car.pitch))
                         .to_array().map(f64::from);
                     let paint = &catalogue.pick_paint(crate::agents::SEED_INT, car.id, &car.model).hex;
-                    let body = eo_agents::feed::player_car(lib, &car.model, car.datum, rotation, 0.0, 0.0, car.speed, car.braking, paint)
+                    let mut body = eo_agents::feed::player_car(lib, &car.model, car.datum, rotation, 0.0, 0.0, car.speed, car.braking, paint)
                         .with_context(|| format!("vehicle capture model {} is unavailable", car.model))?;
+                    crate::agents::bus_livery::launched(&mut body, lib); // (`--bus-livery`)
                     agents.extras.push(body);
                 }
                 agents.mark_bores();
@@ -2743,6 +2744,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["car_glass_master"] = serde_json::json!(eo_render::agents::car_glass_master()); // their windows by position and body type (`--car-glass-master`)
     out["car_day_glass"] = serde_json::json!(eo_render::agents::car_day_glass()); // their cabins lit through the glass (`--car-day-glass`)
     out["car_fleet_finish"] = serde_json::json!(eo_render::agents::car_fleet_finish()); // the fleet's metallic paint by record (`--car-fleet-finish`)
+    out["bus_livery"] = serde_json::json!(eo_render::agents::bus_livery()); // the city bus's paint schemes (`--bus-livery`)
     out["car_lamp_master"] = serde_json::json!(eo_render::car_lamp_master::car_lamp_master()); // the lamps from their records (`--car-lamp-master`)
     out["car_wheel_master"] = serde_json::json!(eo_render::car_wheel_master::car_wheel_master()); // the wheels from their records (`--car-wheel-master`)
     out["car_paint_master"] = serde_json::json!(eo_render::agents::car_paint_master()); // the layered paint (`--car-paint-master`)
@@ -2847,6 +2849,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["car_detail"] = crate::quality::car_detail_json(args); // far bodies and nearer full-detail cars (`--car-detail`)
     out["fleet_v4"] = serde_json::json!(args.fleet_v4); // the fleet-v4 car bodies (`--fleet-v4`)
     out["studio_cars"] = serde_json::json!(args.studio_cars);
+    out["sf_city_bus"] = serde_json::json!(args.sf_city_bus); // the city bus from its own files (`--sf-city-bus`)
     // the CC0 set A uses on (`--roof-bitumen`, ..., eo-render cc0.rs `SET_A_SWITCHES`; `--rock-variety`, eo-landmarks)
     let set_a = eo_render::cc0::set_a_uses();
     let mut cc0_set_a: Vec<&str> = eo_render::cc0::SET_A_SWITCHES.iter().filter(|(_, b)| set_a & b != 0).map(|(n, _)| *n).collect();

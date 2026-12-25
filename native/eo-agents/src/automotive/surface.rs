@@ -8,6 +8,12 @@ pub fn catalog() -> impl Iterator<Item = &'static Instance> {
     super::records::current().catalog.iter()
 }
 
+/// A slot's name without the words after a bar, which say what part of the vehicle it is
+/// (`VehicleBrushed | window frame`). Any other name (`Lamp | Ruby polycarbonate`) stays whole.
+pub fn without_words(name: &str) -> &str {
+    name.split_once(" | ").map_or(name, |(slot, _)| if slot.starts_with("Vehicle") { slot } else { name })
+}
+
 /// Accept duplicated Blender names and a preset after @. Unrelated glTF
 /// materials stay authored. Do not classify arbitrary substrings as glass.
 pub fn blender_slot(raw: &str) -> (&str, Option<&str>) {
@@ -19,6 +25,7 @@ pub fn blender_slot(raw: &str) -> (&str, Option<&str>) {
     let (key, preset) = name
         .split_once('@')
         .map_or((name, None), |(n, p)| (n, Some(p)));
+    let key = without_words(key);
     let semantic = match key {
         "Car Paint" | "Body Paint" | "BodyPaint" => "VehiclePaint",
         "Windshield" | "Windscreen" => "VehicleWindshield",
@@ -161,6 +168,13 @@ mod tests {
         assert_eq!(SLOTS[slot_of(&m).unwrap()].0, "VehicleLeather");
         assert_eq!(blender_slot("VehicleGlass.001").0, "VehicleGlass");
         assert_eq!(blender_slot("Window Frame").0, "Window Frame");
+        assert_eq!(blender_slot("VehicleBrushed | window frame.002"), ("VehicleBrushed", None));
+        assert_eq!(blender_slot("VehiclePaint | roof@white"), ("VehiclePaint", Some("white")));
+        assert_eq!(blender_slot("VehicleInteriorTrim | ceiling@own"), ("VehicleInteriorTrim", Some("own")));
+        let mut m = AgentMaterial { base: [0.7, 0.6, 0.1, 1.], ..Default::default() };
+        set.bind("VehicleInteriorTrim | ceiling@own", &mut m);
+        assert_eq!(m.base, [0.7, 0.6, 0.1, 1.], "the part keeps its file's colour");
+        assert_eq!(blender_slot("Lamp | Ruby polycarbonate").0, "Lamp | Ruby polycarbonate");
         for (i, (name, preset)) in SLOTS.iter().enumerate() {
             let mut m = AgentMaterial::default();
             set.bind(name, &mut m);

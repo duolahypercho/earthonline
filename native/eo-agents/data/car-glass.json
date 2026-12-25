@@ -77,6 +77,15 @@
       }
     },
     {
+      "id": "car-glass/body/bus",
+      "master": "tint",
+      "source": "SFMTA contract SFMTA-2024-74-FTA, mid-life overhaul of its New Flyer hybrid coaches (https://www.sfmta.com/media/43472/download), the builder's build records of all four orders (SR-2043, SR-2116, SR-2117, SR-2118; PDF pages 135, 150, 163, 179), option 460-010e: non-flush window glazing grey, 55 % light transmittance, laminated",
+      "note": "A bus's glass behind the driver (car-glass/body/split bus_ahead_m): every bus the same, no privacy or film share. Clear acrylic liners lie on the inside of these windows (option 460-010p, 0.12 inch) and are not counted. The front door's glass is ahead of the split and takes the front side windows' value: the records say 72 % green (option 490-030, PDF pages 137, 151, 164, 181). The exit door's value is not in the build records; the same contract asks 55 % of passenger windows and door glass when replaced (section 2.4, PDF page 92). SFMTA's battery buses may be darker: at least 28 % (https://www.sfmta.com/media/41575/download, PDF page 548)",
+      "params": {
+        "transmittance": {"value": 0.55, "bounds": [0.28, 0.75], "wgsl": "AG_CG_T_BUS", "source": "SFMTA contract SFMTA-2024-74-FTA, New Flyer build records, option 460-010e (PDF pages 135, 150, 163, 179): 55 % light transmittance"}
+      }
+    },
+    {
       "id": "car-glass/body/film",
       "master": "tint",
       "source": "Virginia report RD375 (2012), Table 1 p10: aftermarket film over factory glass on its two test cars, rear windows and rear sides 30-34 %",
@@ -90,7 +99,7 @@
       "id": "car-glass/body/type",
       "master": "glass",
       "source": "measured: the top of each fleet body's glass (cm5/tools/door_hinges.py on public/assets/vehicles: fleet-v3, fleet-v4 and studio-cars LOD 0): passenger cars 1.26-1.45 m (the taxis and the patrol sedan 1.44-1.45 under their roof lamps), SUVs, minivans and pickups 1.57-1.88 m, vans and trucks 2.22-2.36 m, the bus 2.86 m",
-      "note": "A body's type for the law from its glass's top (eo-agents glass.rs `frames`, y): a passenger car to mpv_top, a multipurpose vehicle, van or truck above it, a bus above bus_top (no privacy share found for buses: their glass is drawn clear)",
+      "note": "A body's type for the law from its glass's top (eo-agents glass.rs `frames`, y): a passenger car to mpv_top, a multipurpose vehicle, van or truck above it, a bus above bus_top (its glass behind the driver: car-glass/body/bus)",
       "params": {
         "mpv_top": {"value": 1.5, "unit": "m", "bounds": [1.45, 1.57], "wgsl": "AG_CG_MPV_TOP", "source": "measured: between the highest passenger-car glass (1.45 m, the patrol sedan) and the lowest SUV glass (1.57 m, compactSuv)"},
         "bus_top": {"value": 2.5, "unit": "m", "bounds": [2.36, 2.86], "wgsl": "AG_CG_BUS_TOP", "source": "measured: between the highest van glass (2.36 m, deliveryVan) and the bus's (2.86 m, cityBus)"}
@@ -109,13 +118,20 @@
       "id": "car-glass/body/split",
       "master": "glass",
       "source": "measured: where each fleet body's front doors' glass ends and the glass behind begins, z in the body frame (cm5/tools/door_hinges.py, side_edges.py): the driver's door glass ends 0.3-12 cm ahead of the next glass back on every 4-door body",
-      "note": "The B-pillar: the front side windows are the glass at or ahead of the driver's door glass's rearmost point (the cooked door's part, eo-agents PART_DRIVER_DOOR). A body without a hinged driver's door falls back to a fraction of its wheelbase behind the front axle",
+      "note": "The B-pillar: the front side windows are the glass at or ahead of the driver's door glass's rearmost point (the cooked door's part, eo-agents PART_DRIVER_DOOR). A body without a hinged driver's door falls back to a fraction of its wheelbase behind the front axle, a bus to a place ahead of the axle: its driver sits before the front wheels",
       "params": {
         "wheelbase_share": {
           "value": 0.6,
           "bounds": [0.45, 0.67],
           "source": "measured: the front doors' glass's rear end and the next glass's front end as fractions of the wheelbase behind the front axle, fleet-v4 sedan 0.595/0.638, compactSuv 0.561/0.623, compactHatchCross 0.613/0.648, studio sedanLuxe 0.583/0.599, compactHatch 0.610/0.633; the larger fleet-v3 bodies lower (pickup 0.448/0.490, fullSizeSuv 0.468/0.491)",
-          "note": "the fallback only: no fleet body lacks the hinged door"
+          "note": "the fallback only: of the fleet's bodies the city bus of --sf-city-bus alone lacks the hinged door, and a bus takes bus_ahead_m"
+        },
+        "bus_ahead_m": {
+          "value": 0.66,
+          "unit": "m",
+          "bounds": [0.51, 0.81],
+          "source": "measured: the city bus's LOD 0 (--sf-city-bus), front axle at z 4.03 m: the driver's window ends at 4.85 m and the front door's rear leaf at 4.83 m, the first passenger windows begin at 4.53 m; the middle of the gap, 4.69 m",
+          "note": "a bus (glass above car-glass/body/type bus_top) without a hinged driver's door: how far ahead of its front axle the passengers' windows begin"
         },
         "double_share": {
           "value": 0.25,

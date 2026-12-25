@@ -4225,6 +4225,8 @@ fn sf_select_receiver(
         "CAR_DAY_GLASS" => f.car_materials && crate::agents::car_day_glass(),
         // (`--car-fleet-finish`) which ordinary cars are metallic, by record and by car
         "CAR_FLEET_FINISH" => f.car_materials && crate::agents::car_fleet_finish(),
+        // (`--bus-livery`) the city bus's paint schemes
+        "BUS_LIVERY" => f.car_materials && crate::agents::bus_livery(),
         // (`--car-lamp-master`, CM6) the cars' lamps from their records: the shader as before without it
         "CAR_LAMP_MASTER" => crate::car_lamp_master::car_lamp_master(),
         // (`--car-wheel-master`, CM7) the wheels from their records and the tyres' maps, in the

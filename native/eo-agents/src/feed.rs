@@ -2335,7 +2335,9 @@ impl Feeder {
                 .or_else(|| lib.traffic_model(&self.js, self.seed_int, id, kind))?;
             let paint = self.js.pick_paint(self.seed_int, id, body);
             let m = &lib.models[model as usize];
-            (model, hex_packed(&paint.hex), f64::from(m.wheel_radius).max(0.2), car_half_base(m))
+            // (`--bus-livery`) a bus that carries the paint schemes has one of its own
+            let color = if crate::bus_livery::first_row(m).is_some() { crate::bus_livery::drawn_color(self.seed_int, id) } else { hex_packed(&paint.hex) };
+            (model, color, f64::from(m.wheel_radius).max(0.2), car_half_base(m))
         };
         let c = Car {
             kind,

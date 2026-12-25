@@ -11,14 +11,16 @@ use crate::wgsl_cpu::{Shader, V};
 const DAY: &str = "ag_dg_";
 const FLEET: &str = "ag_fleet_";
 
-/// `raw` without the blocks the two switches add, and with what they leave out in their place.
-fn without(raw: &str) -> String {
+const SWITCHES: [&str; 2] = ["// sf:CAR_DAY_GLASS", "// sf:CAR_FLEET_FINISH"];
+
+/// `raw` without the blocks the `switches` add, and with what they leave out in their place.
+pub(super) fn without(raw: &str, switches: &[&str]) -> String {
     let (mut out, mut dropping, mut open) = (String::new(), false, false);
     for line in raw.split_inclusive('\n') {
         let t = line.trim();
         if t.starts_with("// sf:") {
             dropping = false;
-            if t.starts_with("// sf:CAR_DAY_GLASS") || t.starts_with("// sf:CAR_FLEET_FINISH") {
+            if switches.iter().any(|s| t.starts_with(s)) {
                 // (a marker ends the block before it)
                 if std::mem::take(&mut open) {
                     out.push_str("// sf:end\n");
@@ -44,7 +46,7 @@ fn without(raw: &str) -> String {
 #[test]
 fn the_car_look_switches_off_leave_the_text() {
     let raw = crate::wgsl!("agents_draw.wgsl");
-    let bare = without(raw);
+    let bare = without(raw, &SWITCHES);
     assert!(raw.contains(DAY) && raw.contains(FLEET) && !bare.contains(DAY) && !bare.contains(FLEET));
     assert!(!crate::agents::car_day_glass() && !crate::agents::car_fleet_finish(), "off by default");
     let jobs: Vec<(u32, bool, bool)> = [0, GLASS, ALL].into_iter().flat_map(|b| [(b, true, false), (b, false, false), (b, true, true)]).collect();

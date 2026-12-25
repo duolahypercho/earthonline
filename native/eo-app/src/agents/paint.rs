@@ -25,6 +25,29 @@ struct Preview {
     tuning: Tuning,
     page: usize,
     parts: Vec<usize>,
+    /// (`--bus-livery`) The colour with no scheme, which resetting the Livery page gives back.
+    bare: u32,
+}
+
+impl Preview {
+    /// One step of the page's control, 0 its reset. A bus's scheme brings its own base colour.
+    fn turn(&mut self, step: i32) {
+        if !tuning::is_livery(self.page, &self.parts) {
+            self.tuning.adjust(self.page, &self.parts, step);
+            return;
+        }
+        let before = self.tuning.livery();
+        if before.is_none() {
+            self.bare = self.choice.rgb;
+        }
+        self.tuning.adjust(self.page, &self.parts, step);
+        match self.tuning.livery() {
+            Some((_, scheme)) => self.choice.rgb = scheme.base(),
+            // (a colour typed over the scheme's own stays)
+            None if before.is_some_and(|(_, s)| s.base() == self.choice.rgb & 0x00ff_ffff) => self.choice.rgb = self.bare,
+            None => {}
+        }
+    }
 }
 
 impl PaintEditor {
@@ -78,6 +101,10 @@ impl PaintEditor {
             }
         }
     }
+    /// (`--bus-livery`) The paint scheme chosen for car `i` here.
+    pub(super) fn livery(&self, i: usize) -> Option<u8> {
+        self.adjustments(i)?.livery().map(|(n, _)| n)
+    }
     pub(crate) fn flush(
         &mut self,
         gpu: &eo_render::agents::AgentsGpu,
@@ -123,13 +150,18 @@ impl PaintEditor {
     }
     fn begin(&mut self, i: usize, original: PaintChoice) {
         self.save_error = false;
+        let choice = self.get(i).unwrap_or(original);
+        let tuning = self.tuning.get(&i).cloned().unwrap_or_default();
+        // a saved scheme's own base is not the bus's colour without one
+        let schemed = tuning.livery().is_some_and(|(_, s)| s.base() == choice.rgb & 0x00ff_ffff);
         self.preview = Some(Preview {
             index: i,
-            choice: self.get(i).unwrap_or(original),
+            bare: if schemed { original.rgb } else { choice.rgb },
+            choice,
             digits: String::new(),
             parts: Vec::new(),
             page: 0,
-            tuning: self.tuning.get(&i).cloned().unwrap_or_default(),
+            tuning,
         });
     }
     pub(crate) fn active(&self) -> bool {
@@ -187,12 +219,12 @@ impl PaintEditor {
                 } else {
                     1
                 };
-                p.tuning.adjust(p.page, &p.parts, step);
+                p.turn(step);
                 p.digits.clear();
             }
-            Backspace if p.page != 0 && p.digits.is_empty() => p.tuning.adjust(p.page, &p.parts, 0),
+            Backspace if p.page != 0 && p.digits.is_empty() => p.turn(0),
             KeyR if p.page != 0 => {
-                p.tuning.adjust(p.page, &p.parts, 0);
+                p.turn(0);
                 p.digits.clear();
             }
             Escape => self.preview = None,
@@ -325,15 +357,22 @@ impl PlayerVisual {
                 || super::workshop_or_factory_paint(v.spec.config.model, lib),
                 |(_, color)| color.as_str(),
             );
-        self.paint.begin(
-            i,
-            PaintChoice::parse(original).unwrap_or_else(|_| PaintChoice::preset(0)),
-        );
-        if let Some(lib) = lib {
-            let name = self
-                .override_body(i)
-                .unwrap_or_else(|| v.spec.config.model.body());
-            let slots = eo_agents::automotive::parts(lib, name);
+        let mut original = PaintChoice::parse(original).unwrap_or_else(|_| PaintChoice::preset(0));
+        let name = self
+            .override_body(i)
+            .unwrap_or_else(|| v.spec.config.model.body());
+        // (`--bus-livery`) a bus that carries paint schemes has the Livery control too
+        let bus = lib.and_then(|lib| super::bus_livery::as_built(lib, name));
+        if let Some(rgb) = bus.filter(|_| self.override_body(i).is_none()) {
+            original.rgb = rgb;
+        }
+        let slots = lib.map(|lib| {
+            let mut slots = eo_agents::automotive::parts(lib, name);
+            slots.extend(bus.map(|_| tuning::LIVERY));
+            slots
+        });
+        self.paint.begin(i, original);
+        if let Some(slots) = slots {
             if let Some(p) = &mut self.paint.preview {
                 p.parts = slots;
             }
@@ -450,6 +489,57 @@ mod tests {
         assert_eq!(agent.clip, ((PROFILE_START as u32) << 24) | 0x008022af);
         std::fs::remove_file(path).unwrap();
     }
+    #[test]
+    fn bus_livery_is_chosen_and_kept_with_the_garage_record() {
+        let path = std::env::temp_dir().join(format!("eo-bus-livery-{}.json", std::process::id()));
+        let open = || {
+            let mut e = PaintEditor { garage: Some(Garage::open(path.clone())), ..Default::default() };
+            e.bind(0, "workshop/city-bus/0".into());
+            e.begin(0, PaintChoice::preset(0));
+            e.preview.as_mut().unwrap().parts = vec![tuning::LIVERY];
+            e
+        };
+        let schemes = eo_agents::bus_livery::schemes();
+        let mut e = open();
+        e.key(BracketLeft); // the last page
+        assert!(e.livery(0).is_none() && e.prompt().unwrap().0.ends_with("As launched"));
+        e.key(ArrowRight);
+        assert_eq!((e.livery(0), e.get(0).unwrap().rgb), (Some(1), schemes[0].base()));
+        e.key(ArrowLeft);
+        assert_eq!(e.livery(0), Some(schemes.len() as u8), "round to the last");
+        e.key(ArrowRight);
+        e.key(ArrowRight);
+        assert!(e.prompt().unwrap().0.ends_with(&schemes[1].title));
+        for k in [Tab, Digit2, Digit0, Digit5, Digit0, Digit8, Digit7, Enter] {
+            e.key(k);
+        }
+        let mut again = open();
+        again.key(Escape);
+        assert_eq!((again.livery(0), again.get(0).unwrap().hex()), (Some(2), "205087".into()), "the first page's colour is the base");
+
+        // resetting the page gives back the colour it began with, or had before a saved scheme
+        let began = PaintChoice::preset(0);
+        let mut e = PaintEditor::default();
+        let open_page = |e: &mut PaintEditor| {
+            e.begin(0, began);
+            e.preview.as_mut().unwrap().parts = vec![tuning::LIVERY];
+            e.key(BracketLeft);
+        };
+        open_page(&mut e);
+        for reset in [Backspace, KeyR] {
+            e.key(ArrowRight);
+            e.key(ArrowRight);
+            e.key(reset);
+            assert_eq!((e.livery(0), e.get(0).unwrap().rgb), (None, began.rgb), "{reset:?}");
+        }
+        e.key(ArrowRight);
+        e.key(Enter);
+        open_page(&mut e);
+        e.key(Backspace);
+        assert_eq!((e.livery(0), e.get(0).unwrap().rgb), (None, began.rgb), "after a saved scheme");
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn automotive_editor_preview_cancel_apply_and_reset() {
         let mut e = PaintEditor::default();

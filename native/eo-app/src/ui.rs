@@ -1478,6 +1478,7 @@ fn default_args() -> Args {
         rocketbox: true, // people
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true, // props

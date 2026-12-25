@@ -304,6 +304,9 @@ pub struct CookOptions {
     pub fleet_v4: bool,
     /// Replace the four studio bodies at all three authored detail levels.
     pub studio_cars: bool,
+    /// `--sf-city-bus`: the city bus from its own files (`catalog::CITY_BUS`). Off: no file of
+    /// it is read, and the library and its cache key are as before.
+    pub sf_city_bus: bool,
     /// `--npc-life`: the residents' clips (`motion::RICH_ROLES`) and walk
     /// (`motion::RICH_STYLES`) baked after the others, the child avatars cooked,
     /// and room kept for the props. Off: the bake and the cache key are as before.
@@ -890,6 +893,9 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(crate::catalog::STUDIO_CARS.as_bytes());
         h.update(b"metro-vertices-v1");
     }
+    if opts.sf_city_bus {
+        h.update(crate::catalog::CITY_BUS.as_bytes());
+    }
     // Which vehicle files this checkout holds (a body left out of it is not drawn).
     for b in js.vehicles.values() {
         for l in &b.lods {
@@ -1345,6 +1351,9 @@ impl Library {
         let mut js = AgentsJs::load_fleet(opts.fleet_v4)?;
         if opts.studio_cars {
             js.apply_studio_cars()?;
+        }
+        if opts.sf_city_bus {
+            js.apply_city_bus()?;
         }
         // the Rocketbox clips and the 100STYLE walks, when present and not switched off
         // (`--shared-skeleton`: they move the original cast too).
@@ -3675,6 +3684,38 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--sf-city-bus` as the play look cooks it: this checkout holds the new bus's files, and the
+    /// library draws all three levels of it. In another checkout's folder (`EO_REPO_ROOT`) the
+    /// body is left out with one line in the log, which is how a whole capture missed it.
+    #[test]
+    fn bus_livery_body_loads_from_its_own_files() {
+        let root = eo_data::DataPaths::discover().expect("repo root").repo_root;
+        let opts = CookOptions {
+            gltf_materials: true,
+            gltf_transmission: true,
+            far_body: true,
+            car_materials: true,
+            car_panels: true,
+            vehicle_materials: Some(Default::default()),
+            fleet_v4: true,
+            sf_city_bus: true,
+            ..Default::default()
+        };
+        let mut lib = Library::load_opts(&root, None, &PeopleSource::Off, opts).expect("the library with the new bus");
+        let said: Vec<_> = lib.meta.missing.iter().filter(|m| m.contains("city-bus") || m.contains("cityBus")).collect();
+        assert!(said.is_empty(), "{said:?}");
+        let bus = lib.model("cityBus").expect("the new bus is in the library") as usize;
+        let tris: Vec<u32> = lib.models[bus].meshes.iter().map(|&slot| lib.triangles(slot)).collect();
+        assert!(tris[0] > 140_000 && tris[1] < tris[0] / 5 && tris[2] < tris[1] / 3 && tris[2] > 1_000, "{tris:?}");
+        // the tint begins between the driver's window and the first passenger window (z 4.85 and 4.53 m),
+        // and the windscreen stands well ahead of it
+        let rules = crate::automotive::glass::FrameRules::from_records().unwrap();
+        let [split, top, _, ahead] = crate::automotive::glass::frame(&lib.models[bus], &lib.meshes, &lib.indices, &lib.vertices, &lib.materials, rules);
+        assert!(split > 4.55 && split < 4.83 && top > rules.bus_top && ahead > split + 0.4, "{split} {top} {ahead}");
+        assert_eq!(crate::bus_livery::install(&mut lib), 1, "and carries the paint schemes");
+        assert!(crate::bus_livery::first_row(&lib.models[bus]).is_some());
+    }
 
     #[test]
     fn vehicle_chassis_bounds_excludes_side_mirror_overhang_on_fleet_v4() {

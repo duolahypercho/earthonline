@@ -73,6 +73,10 @@ fn number(set: &RecordSet, id: &str, name: &str) -> Result<f64> {
 pub struct FrameRules {
     /// Without a hinged driver's door: the B-pillar this share of the wheelbase behind the front axle.
     pub wheelbase_share: f32,
+    /// A body whose glass reaches above this height is a bus, m.
+    pub bus_top: f32,
+    /// A bus without a hinged driver's door: its passengers' windows begin this far ahead of the front axle, m.
+    pub bus_ahead_m: f32,
     /// Inward-facing glass over outward-facing glass, by area, above which a body's panes are two faces.
     pub double_share: f32,
 }
@@ -82,6 +86,8 @@ impl FrameRules {
         let set = records()?;
         Ok(Self {
             wheelbase_share: number(&set, "car-glass/body/split", "wheelbase_share")? as f32,
+            bus_top: number(&set, "car-glass/body/type", "bus_top")? as f32,
+            bus_ahead_m: number(&set, "car-glass/body/split", "bus_ahead_m")? as f32,
             double_share: number(&set, "car-glass/body/split", "double_share")? as f32,
         })
     }
@@ -130,7 +136,6 @@ pub fn frames(lib: &Library, rules: FrameRules) -> Vec<[f32; 4]> {
 /// The frame of one model from its finest level's glass (materials with the glass or tint
 /// role: a library cooked with `--car-materials`).
 pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[AgentVertex], materials: &[AgentMaterial], rules: FrameRules) -> [f32; 4] {
-    let fallback_split = m.wheel[0][2] - rules.wheelbase_share * (m.wheel[0][2] - m.wheel[2][2]);
     if m.class != CLASS_VEHICLE || m.meshes[0] == NO_MESH {
         return [0.0; 4];
     }
@@ -167,7 +172,13 @@ pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[Agen
     if !top.is_finite() {
         return [0.0; 4];
     }
-    let split = if split.is_finite() { split } else { fallback_split };
+    let split = if split.is_finite() {
+        split
+    } else if top > rules.bus_top {
+        m.wheel[0][2] + rules.bus_ahead_m
+    } else {
+        m.wheel[0][2] - rules.wheelbase_share * (m.wheel[0][2] - m.wheel[2][2])
+    };
     let double = outward > 0.0 && inward > rules.double_share as f64 * outward;
     [split, top, if double { 1.0 } else { 0.0 }, ahead]
 }
@@ -819,11 +830,11 @@ mod tests {
         assert!(code(&car, bus_door, 4).iter().all(|&c| c == 2), "tagged front door is front side: {:?}", code(&car, bus_door, 4));
     }
 
-    /// One pane as one face or two; the B-pillar from the driver's door glass, else the wheelbase.
+    /// One pane as one face or two; the B-pillar from the driver's door glass, else the wheelbase, on a bus ahead of the front axle.
     #[test]
     fn car_glass_frame_reads_the_door_and_the_faces() {
         let glass = AgentMaterial { flags: ROLE_GLASS << M_ROLE_SHIFT, ..Default::default() };
-        let rules = FrameRules { wheelbase_share: 0.6, double_share: 0.25 };
+        let rules = FrameRules { wheelbase_share: 0.6, bus_top: 2.5, bus_ahead_m: 0.66, double_share: 0.25 };
         // a side pane at x = 0.8 (z from -0.5 to 0.5, y 0.9 to 1.3); the part tag on its front half
         let quad = |x: f32, out: bool, door_from: f32| -> Vec<AgentVertex> {
             let n = pack_normal_fine(Vec3::new(if out { x.signum() } else { -x.signum() }, 0.0, 0.0));
@@ -843,6 +854,9 @@ mod tests {
         let f = one([quad(0.8, true, 9.0), quad(0.797, false, 9.0)].concat());
         assert_eq!(f[2], 1.0, "two faces");
         assert!((f[0] - (1.4 - 0.6 * 2.7)).abs() < 1e-6, "no door: the wheelbase's share, {}", f[0]);
+        let tall = |door_from: f32| one(quad(0.8, true, door_from).into_iter().map(|v| AgentVertex { pos: [v.pos[0], v.pos[1] + 1.6, v.pos[2]], ..v }).collect());
+        assert!((tall(9.0)[0] - (1.4 + 0.66)).abs() < 1e-6, "a bus without the door: ahead of its front axle, {}", tall(9.0)[0]);
+        assert_eq!(tall(0.5)[0], 0.5, "a bus with a hinged door: the door's glass");
         let person = GpuModel { class: crate::CLASS_PERSON, ..model };
         assert_eq!(frame(&person, &[], &[], &[], &[], rules), [0.0; 4]);
     }

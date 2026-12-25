@@ -82,10 +82,10 @@ pub const OWN: usize = KEYS_ROW as usize - 1;
 /// Models the header row can mark (one bit each after its first texel).
 const MODELS: usize = (WIDTH as usize - 1) * 128;
 
-/// A fleet body: police, taxi and delivery van models, washed on the fleet's intervals
+/// A fleet body: police, taxi, delivery van and city bus models, washed on the fleet's intervals
 /// (car-age.json `car/wear/washing` `fleet_interval_days`).
 pub fn fleet_body(id: &str) -> bool {
-    id.starts_with("taxi") || id.starts_with("patrol") || id.starts_with("police") || id == "deliveryVan"
+    id.starts_with("taxi") || id.starts_with("patrol") || id.starts_with("police") || id == "deliveryVan" || id == "cityBus"
 }
 
 /// The textures' finest level on the GPU, as a step down their 4096 chain (2048).
@@ -504,7 +504,7 @@ mod tests {
         assert!(washed(1) < washed(0) / 2.0, "fleet cars are washed more often ({} against {} days)", washed(1), washed(0));
         let head = (HEADER_ROW * WIDTH) as usize;
         assert_eq!(t[head + 1][0], 0b1010);
-        assert!(fleet_body("patrolSuv") && fleet_body("taxiCheckered") && fleet_body("deliveryVan") && !fleet_body("sedan"));
+        assert!(fleet_body("patrolSuv") && fleet_body("taxiCheckered") && fleet_body("deliveryVan") && fleet_body("cityBus") && !fleet_body("sedan"));
     }
 
     /// `car/wear.dirt` washes every car and leaves its years, `car/wear.age` the other way round;

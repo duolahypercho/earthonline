@@ -405,6 +405,10 @@ impl Object {
         if let Some(p) = self.paint() {
             p.apply(&mut a);
         }
+        // (`--bus-livery`) its colour is a colour: no paint scheme's number in its lowest bits
+        if matches!(self.asset.as_str(), "vehicle/cityBus" | "vehicle/localCoupe") && eo_agents::bus_livery::chosen().is_some() {
+            a.color = eo_agents::bus_livery::encode(a.color, 0);
+        }
         a
     }
 }
