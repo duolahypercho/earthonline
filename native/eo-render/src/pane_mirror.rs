@@ -61,7 +61,29 @@ pub fn leaves_requested<S: AsRef<str>>(args: &[S]) -> bool {
     asked(args)[1]
 }
 
+#[cfg(test)]
+thread_local! {
+    static FORCED: std::cell::Cell<Option<[bool; 4]>> = const { std::cell::Cell::new(None) };
+}
+
+/// `body` with the switches at `on` (in [`SWITCHES`]' order).
+#[cfg(test)]
+fn with<R>(on: [bool; 4], body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<[bool; 4]>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FORCED.with(|f| f.set(self.0));
+        }
+    }
+    let _restore = Restore(FORCED.with(|f| f.replace(Some(on))));
+    body()
+}
+
 fn at_start() -> [bool; 4] {
+    #[cfg(test)]
+    if let Some(on) = FORCED.with(|f| f.get()) {
+        return on;
+    }
     static ON: std::sync::OnceLock<[bool; 4]> = std::sync::OnceLock::new();
     *ON.get_or_init(|| asked(&std::env::args().collect::<Vec<_>>()))
 }
@@ -155,7 +177,10 @@ fn pm_leaf(h: ptr<function, RtHit>, o: vec3f, d: vec3f) -> bool {
     if scan {
         swap(&mut text, "            var b_orig = world + ng * b_bias;\n", "            var b_orig = world + ng * b_bias;\n            pm_cone = vec2f(b_vd, 1.0) * pm_pixel_angle(v, b_vd);\n", 1);
         swap(&mut scene, "r.albedo = rt_albedo(kind, m_hit, colour, hit_p, n, h.t);", "r.albedo = pm_albedo(mi, kind, m_hit, colour, hit_p, n, d, h.t);", 1);
-        more += &crate::look::sf_select(HIT_SCAN);
+        // the city's text comes here with its materials' table already under the virtual textures' name
+        // (look.rs `city_shader_source_variant_ex`)
+        let scans = crate::look::sf_select(HIT_SCAN);
+        more += &if crate::virtual_texture::enabled() { scans.replace("cc0_mats", "vt_materials.entries") } else { scans };
     }
     (text, scene + &more)
 }
