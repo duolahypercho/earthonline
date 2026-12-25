@@ -3300,6 +3300,13 @@ fn behavior_multi_hour_replanning_stability() {
                 assert!(b.glance_back.is_finite() && (0.0..=1.0).contains(&b.glance_back));
                 assert!(b.sidestep_bias.is_finite() && (-1.0..=1.0).contains(&b.sidestep_bias));
                 assert!(b.alert_weight.is_finite() && (0.0..=1.0).contains(&b.alert_weight));
+                assert!(b.speaking_emphasis.is_finite() && (0.0..=1.0).contains(&b.speaking_emphasis));
+                assert!(b.listening_nod.is_finite() && (0.0..=1.0).contains(&b.listening_nod));
+                assert!(b.rain_wetness.is_finite() && (0.0..=1.0).contains(&b.rain_wetness));
+                assert!(b.sweat_exertion.is_finite() && (0.0..=1.0).contains(&b.sweat_exertion));
+                let partner_fin = b.conversation_partner_pos.iter().all(|v| v.is_finite());
+                let partner_nan = b.conversation_partner_pos.iter().all(|v| v.is_nan());
+                assert!(partner_fin || partner_nan, "mixed NaN/finite conversation_partner_pos: {:?}", b.conversation_partner_pos);
                 if b.future_offsets_xz[0][0].is_finite() {
                     for off in b.future_offsets_xz {
                         assert!(off[0].is_finite() && off[1].is_finite());
@@ -3381,7 +3388,8 @@ fn behavior_disabled_preserves_exact_off_parity() {
             }
             reg.step(&net, t, FIXED_STEP_S);
 
-            // Every NpcRichState must carry untouched NpcBehaviorCue::default()!
+            // Every NpcRichState must carry untouched NpcBehaviorCue::default(), and zero dialogue events!
+            assert!(reg.out.npc_dialogue.is_empty(), "off-mode must emit zero dialogue events");
             for r in &reg.out.npc_rich {
                 let b = r.behavior;
                 assert_eq!(b.reaction, NpcReactionKind::None);
@@ -3394,6 +3402,12 @@ fn behavior_disabled_preserves_exact_off_parity() {
                 assert_eq!(b.alert_weight, 0.0);
                 assert!(b.alert_target.iter().all(|v| v.is_nan()));
                 assert!(b.future_offsets_xz.iter().flatten().all(|v| v.is_nan()));
+                assert!(!b.is_speaking);
+                assert_eq!(b.speaking_emphasis, 0.0);
+                assert_eq!(b.listening_nod, 0.0);
+                assert!(b.conversation_partner_pos.iter().all(|v| v.is_nan()));
+                assert_eq!(b.rain_wetness, 0.0);
+                assert_eq!(b.sweat_exertion, 0.0);
             }
             if step % 30 == 0 {
                 for a in &reg.out.walkers {
@@ -3407,6 +3421,8 @@ fn behavior_disabled_preserves_exact_off_parity() {
             }
         }
         let life = reg.life.as_ref().unwrap();
+        assert_eq!(life.dialogue_stats(), eo_sim::dialogue::DialogueStats::default());
+        assert!(life.recent_dialogue_events().is_empty());
         let total_mem: usize = life.citizens.iter().map(|c| life.citizen_memory_count(c.id)).sum();
         let any_player_edge = life
             .citizens
@@ -3988,4 +4004,634 @@ fn behavior_round2_s3_return_and_s1_s4_s5_s6_polish() {
     eprintln!("ROUND2 S5 TAILING: high_glance_frames={high_glance_frames}, relaxed_between={relaxed_frames_after_onset}");
     assert!(high_glance_frames >= 20, "must show unmistakable periodic >=0.85 pre-cut tailing glances (got {high_glance_frames})");
     assert!(relaxed_frames_after_onset >= 15, "tailing glances must relax between periodic windows (got {relaxed_frames_after_onset})");
+}
+
+// ---------------------------------------------------------------------------
+// (`--npc-behavior`) Spoken Dialogue, Multi-Turn Speech, Gossip, Barge-In & Physiology Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn behavior_dialogue_multi_turn_ab_turn_taking_and_micro_behaviors() {
+    use eo_sim::dialogue::{DIALOGUE_LOOKAHEAD_MAX_S, DIALOGUE_LOOKAHEAD_MIN_S};
+    use std::collections::BTreeMap;
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    let run_chat = || -> (Vec<DialogueEvent>, bool, bool, bool, bool) {
+        let mut life = LifeSim::new(
+            8101,
+            places.clone(),
+            StallRegistry::new(ParkingDims::bundled().unwrap()),
+            VenueRegistry::new(),
+        );
+        life.enable_routines = false;
+        life.enable_vehicles = false;
+        life.enable_social = true;
+        life.enable_behavior = true;
+
+        let mut a = make_walking_citizen(1, 8101, [44.0, -5.0], [80.0, -5.0], std::f64::consts::FRAC_PI_2, 2, PlaceKind::Cafe);
+        a.personality = Personality { sociability: 0.90, patience: 0.80, volatility: 0.12, punctuality: 0.30 };
+        a.held_prop = HeldPropKind::CoffeeCup;
+        let mut b = make_walking_citizen(2, 8101, [46.2, -5.0], [10.0, -5.0], -std::f64::consts::FRAC_PI_2, 2, PlaceKind::Cafe);
+        b.personality = Personality { sociability: 0.88, patience: 0.82, volatility: 0.15, punctuality: 0.30 };
+        life.add_citizen(a);
+        life.add_citizen(b);
+        life.social.graph.set_edge(
+            1,
+            2,
+            RelationshipEdge {
+                affinity: 0.86,
+                familiarity: 0.92,
+                kind: RelationKind::Friend,
+                grievance: 0.0,
+                last_interaction_s: f64::NEG_INFINITY,
+            },
+        );
+
+        // Player standing 5 m away inside 14 m hearing radius.
+        life.set_player_kinematics([45.0, 0.0, 0.0], [0.0, 0.0, 0.0], std::f64::consts::PI);
+
+        let mut seen: BTreeMap<u64, DialogueEvent> = BTreeMap::new();
+        let mut saw_a_speaking_b_nodding = false;
+        let mut saw_b_speaking_a_nodding = false;
+        let mut saw_valid_partner_pos = false;
+        let mut saw_prebuffer_before_reply = false;
+
+        let mut buf = AgentBuffer::default();
+        for step in 1..=260 {
+            let t = step as f64 * 0.05; // 13.0 seconds
+            life.step(&net, &fleet, [45.0, -5.0], 10.0, t, 0.05, &[]);
+            life.write_output(&mut buf, [0.0, 0.0]);
+            for ev in &buf.npc_dialogue {
+                if !seen.contains_key(&ev.utterance_id) {
+                    if ev.lookahead_prebuffer && ev.turn_index >= 1 {
+                        let lead = ev.started_at_s - t;
+                        if (DIALOGUE_LOOKAHEAD_MIN_S - 0.1..=DIALOGUE_LOOKAHEAD_MAX_S + 0.1).contains(&lead) {
+                            saw_prebuffer_before_reply = true;
+                        }
+                    }
+                    seen.insert(ev.utterance_id, ev.clone());
+                }
+            }
+            let ca = life.citizen_behavior_cue(1, [0.0, 0.0]);
+            let cb = life.citizen_behavior_cue(2, [0.0, 0.0]);
+            if ca.is_speaking && ca.speaking_emphasis > 0.15 && !cb.is_speaking {
+                if cb.listening_nod > 0.05 {
+                    saw_a_speaking_b_nodding = true;
+                }
+                if ca.conversation_partner_pos.iter().all(|v| v.is_finite())
+                    && cb.conversation_partner_pos.iter().all(|v| v.is_finite())
+                {
+                    saw_valid_partner_pos = true;
+                }
+            }
+            if cb.is_speaking && cb.speaking_emphasis > 0.15 && !ca.is_speaking && ca.listening_nod > 0.05 {
+                saw_b_speaking_a_nodding = true;
+            }
+        }
+        (
+            seen.into_values().collect(),
+            saw_a_speaking_b_nodding,
+            saw_b_speaking_a_nodding,
+            saw_valid_partner_pos,
+            saw_prebuffer_before_reply,
+        )
+    };
+
+    let (events, a_sp_b_nod, b_sp_a_nod, partner_pos_ok, prebuf_ok) = run_chat();
+    let (events_replay, _, _, _, _) = run_chat();
+    assert_eq!(events, events_replay, "multi-turn dialogue sequence must be bit-for-bit deterministic");
+
+    let live_turns: Vec<&DialogueEvent> = events
+        .iter()
+        .filter(|e| !e.lookahead_prebuffer && e.listener_id.is_some())
+        .collect();
+    assert!(
+        live_turns.len() >= 3,
+        "expected >= 3 live A/B turns in 13 s chat, got {}: {:?}",
+        live_turns.len(),
+        live_turns.iter().map(|e| (e.speaker_id, e.turn_index, &e.text)).collect::<Vec<_>>()
+    );
+    // Verify alternating speakers A <-> B and monotonic turn indices 0, 1, 2...
+    for w in live_turns.windows(2) {
+        assert_ne!(w[0].speaker_id, w[1].speaker_id, "consecutive multi-turn speakers must alternate");
+        assert_eq!(w[1].turn_index, w[0].turn_index + 1, "turn_index must increment monotonically");
+        assert_eq!(w[1].listener_id, Some(w[0].speaker_id), "reply listener_id must address previous speaker");
+        // Verify reply's SLM context JSON embeds the partner's actual previous line!
+        let parsed: serde_json::Value =
+            serde_json::from_str(&w[1].slm_context_json).expect("valid slm_context_json");
+        assert_eq!(
+            parsed["partner_last_line"].as_str(),
+            Some(w[0].text.as_str()),
+            "reply slm_context_json must ground on partner's last spoken line"
+        );
+    }
+    // Verify pre-buffered reply text matches the exact live turn spoken when due!
+    let prebuf_t1 = events.iter().find(|e| e.lookahead_prebuffer && e.turn_index == 1);
+    let live_t1 = live_turns.iter().find(|e| e.turn_index == 1);
+    assert!(prebuf_t1.is_some() && live_t1.is_some(), "turn 1 must be pre-buffered before playing live");
+    assert_eq!(
+        prebuf_t1.unwrap().text,
+        live_t1.unwrap().text,
+        "pre-buffered text must match live playback text for 0 ms cache hit"
+    );
+    assert!(prebuf_ok, "reply pre-buffer must fire 2..4 s ahead");
+    assert!(a_sp_b_nod || b_sp_a_nod, "active listener must nod while partner speaks");
+    assert!(partner_pos_ok, "conversation_partner_pos must be finite during active speech");
+}
+
+#[test]
+fn behavior_dialogue_witness_gossip_spoken_aloud_after_incident() {
+    use std::collections::BTreeMap;
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    let mut life = LifeSim::new(
+        8202,
+        places,
+        StallRegistry::new(ParkingDims::bundled().unwrap()),
+        VenueRegistry::new(),
+    );
+    life.enable_routines = false;
+    life.enable_vehicles = false;
+    life.enable_social = true;
+    life.enable_behavior = true;
+
+    let victim = make_walking_citizen(0, 8202, [10.0, -5.0], [120.0, -5.0], std::f64::consts::FRAC_PI_2, 1, PlaceKind::Workplace);
+    let mut neighbor = make_walking_citizen(1, 8202, [60.0, -5.0], [5.0, -5.0], -std::f64::consts::FRAC_PI_2, 4, PlaceKind::ParkPlaza);
+    neighbor.personality = Personality { sociability: 0.85, patience: 0.70, volatility: 0.25, punctuality: 0.35 };
+    life.add_citizen(victim);
+    life.add_citizen(neighbor);
+    life.social.graph.set_edge(
+        0,
+        1,
+        RelationshipEdge {
+            affinity: 0.82,
+            familiarity: 0.90,
+            kind: RelationKind::Neighbor,
+            grievance: 0.0,
+            last_interaction_s: f64::NEG_INFINITY,
+        },
+    );
+
+    // 1. Player shoves Victim (0) while Neighbor (1) is 50 m away.
+    life.set_player_kinematics([10.4, 0.0, -5.0], [0.0, 0.0, 0.0], 0.0);
+    life.bump_walker(0, [10.4, 0.0, -5.0], 4.2, 1.0);
+
+    // 2. Victim (0) walks over and meets Neighbor (1) at x ~ 59, player listening 6 m away.
+    life.citizens[0].pos = [58.0, -5.0];
+    life.citizens[0].yaw = std::f64::consts::FRAC_PI_2;
+    life.citizens[1].pos = [60.0, -5.0];
+    life.citizens[1].yaw = -std::f64::consts::FRAC_PI_2;
+    life.set_player_kinematics([59.0, 0.0, 1.0], [0.0, 0.0, 0.0], std::f64::consts::PI);
+
+    let mut seen: BTreeMap<u64, DialogueEvent> = BTreeMap::new();
+    let mut buf = AgentBuffer::default();
+    for step in 1..=160 {
+        let t = 10.0 + step as f64 * 0.05;
+        life.step(&net, &fleet, [59.0, -5.0], 12.0, t, 0.05, &[]);
+        life.write_output(&mut buf, [0.0, 0.0]);
+        for ev in &buf.npc_dialogue {
+            seen.entry(ev.utterance_id).or_insert_with(|| ev.clone());
+        }
+    }
+
+    let gossip_live: Vec<&DialogueEvent> = seen
+        .values()
+        .filter(|e| !e.lookahead_prebuffer && e.topic == DialogueTopic::WitnessGossip)
+        .collect();
+    assert!(
+        gossip_live.len() >= 2,
+        "witness gossip must be spoken aloud in multi-turn A->B exchange, got {:?}",
+        gossip_live.iter().map(|e| (e.speaker_id, e.listener_id, e.turn_index, &e.text)).collect::<Vec<_>>()
+    );
+    assert!(life.dialogue_stats().witness_gossip_lines >= 2);
+    assert!(
+        gossip_live.iter().any(|e| e.speaker_id == 0 && e.listener_id == Some(1)),
+        "victim must tell neighbor about the shove"
+    );
+    assert!(
+        gossip_live.iter().any(|e| e.speaker_id == 1 && e.listener_id == Some(0) && e.turn_index >= 1),
+        "neighbor must reply to victim's gossip"
+    );
+}
+
+#[test]
+fn behavior_dialogue_barge_in_interruption_on_bump_sprint_honk_and_rain() {
+    use eo_sim::dialogue::PRIORITY_BARGE_IN;
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    // Helper: create a chatting pair and advance until one citizen is actively mid-sentence.
+    let setup_mid_sentence = |seed: u32| -> (LifeSim, u32, f64) {
+        let mut life = LifeSim::new(
+            seed,
+            places.clone(),
+            StallRegistry::new(ParkingDims::bundled().unwrap()),
+            VenueRegistry::new(),
+        );
+        life.enable_routines = false;
+        life.enable_vehicles = false;
+        life.enable_social = true;
+        life.enable_behavior = true;
+
+        let mut a = make_walking_citizen(1, seed, [44.0, -5.0], [80.0, -5.0], std::f64::consts::FRAC_PI_2, 2, PlaceKind::Cafe);
+        a.personality = Personality { sociability: 0.92, patience: 0.70, volatility: 0.65, punctuality: 0.30 };
+        let mut b = make_walking_citizen(2, seed, [46.0, -5.0], [10.0, -5.0], -std::f64::consts::FRAC_PI_2, 2, PlaceKind::Cafe);
+        b.personality = Personality { sociability: 0.90, patience: 0.70, volatility: 0.55, punctuality: 0.30 };
+        life.add_citizen(a);
+        life.add_citizen(b);
+        life.set_citizen_umbrella(1, false);
+        life.set_citizen_umbrella(2, false);
+        life.social.graph.set_edge(
+            1,
+            2,
+            RelationshipEdge {
+                affinity: 0.85,
+                familiarity: 0.9,
+                kind: RelationKind::Friend,
+                grievance: 0.0,
+                last_interaction_s: f64::NEG_INFINITY,
+            },
+        );
+        life.set_player_kinematics([45.0, 0.0, 2.0], [0.0, 0.0, 0.0], std::f64::consts::PI);
+
+        for step in 1..=80 {
+            let t = step as f64 * 0.05;
+            life.step(&net, &fleet, [45.0, -5.0], 12.0, t, 0.05, &[]);
+            if life.citizen_behavior_cue(1, [0.0, 0.0]).is_speaking {
+                return (life, 1, t);
+            }
+            if life.citizen_behavior_cue(2, [0.0, 0.0]).is_speaking {
+                return (life, 2, t);
+            }
+        }
+        panic!("expected a mid-sentence speaker within 4 seconds");
+    };
+
+    // 1. Mid-sentence BUMP barge-in!
+    let (mut life_bump, sp_bump, t_bump) = setup_mid_sentence(8301);
+    let sp_pos = life_bump.citizens.iter().find(|c| c.id == sp_bump).unwrap().pos;
+    life_bump.bump_walker(sp_bump, [sp_pos[0] + 0.3, 0.0, sp_pos[1]], 4.0, t_bump + 0.05);
+    let mut buf = AgentBuffer::default();
+    life_bump.write_output(&mut buf, [0.0, 0.0]);
+    let bump_ev = buf
+        .npc_dialogue
+        .iter()
+        .rev()
+        .find(|e| e.speaker_id == sp_bump && e.topic == DialogueTopic::BumpReaction)
+        .expect("bump barge-in event must fire immediately");
+    assert!(bump_ev.interrupt_speaker, "mid-sentence bump must set interrupt_speaker=true");
+    assert!(bump_ev.priority >= PRIORITY_BARGE_IN);
+    assert!(life_bump.dialogue_stats().barge_in_interrupts >= 1);
+
+    // 2. Mid-sentence CLOSE SPRINT THREAT barge-in (strictly before physical contact)!
+    let (mut life_spr, sp_spr, t_spr) = setup_mid_sentence(8302);
+    let sp_idx = life_spr.citizens.iter().position(|c| c.id == sp_spr).unwrap();
+    let sp_p = life_spr.citizens[sp_idx].pos;
+    let sp_yaw = life_spr.citizens[sp_idx].yaw;
+    let (fs, fc) = sp_yaw.sin_cos();
+    // Sprint straight toward speaker from 3.5 m ahead at 5.2 m/s!
+    let mut saw_sprint_interrupt = false;
+    for k in 1..=10 {
+        let t = t_spr + k as f64 * 0.05;
+        let dist = 3.5 - k as f64 * 0.24;
+        life_spr.set_player_kinematics(
+            [sp_p[0] + fs * dist, 0.0, sp_p[1] + fc * dist],
+            [-fs * 5.2, 0.0, -fc * 5.2],
+            eo_sim::geom::normalize_angle(sp_yaw + std::f64::consts::PI),
+        );
+        life_spr.step(&net, &fleet, sp_p, 12.0, t, 0.05, &[]);
+        life_spr.write_output(&mut buf, [0.0, 0.0]);
+        if buf
+            .npc_dialogue
+            .iter()
+            .any(|e| e.speaker_id == sp_spr && e.topic == DialogueTopic::SprintStartle && e.interrupt_speaker)
+        {
+            saw_sprint_interrupt = true;
+            break;
+        }
+    }
+    assert!(saw_sprint_interrupt, "close sprint threat must barge in on mid-sentence speaker");
+
+    // 3. Mid-sentence LOUD HONK barge-in!
+    let (mut life_honk, sp_honk, t_honk) = setup_mid_sentence(8303);
+    let h_pos = life_honk.citizens.iter().find(|c| c.id == sp_honk).unwrap().pos;
+    life_honk.player_honk([h_pos[0], 0.0, h_pos[1] + 2.5], t_honk + 0.05);
+    life_honk.write_output(&mut buf, [0.0, 0.0]);
+    assert!(
+        buf.npc_dialogue
+            .iter()
+            .any(|e| e.speaker_id == sp_honk && e.topic == DialogueTopic::HonkStartle && e.interrupt_speaker),
+        "loud horn must interrupt mid-sentence speaker"
+    );
+
+    // 4. Mid-sentence SUDDEN HEAVY RAIN barge-in!
+    let (mut life_rain, sp_rain, t_rain) = setup_mid_sentence(8304);
+    life_rain.rain_intensity = 0.90;
+    life_rain.step(&net, &fleet, [45.0, -5.0], 12.0, t_rain + 0.05, 0.05, &[]);
+    life_rain.write_output(&mut buf, [0.0, 0.0]);
+    assert!(
+        buf.npc_dialogue.iter().any(|e| {
+            e.speaker_id == sp_rain
+                && e.topic == DialogueTopic::RainWeather
+                && e.interrupt_speaker
+                && e.emotion_tag == "wet_miserable"
+        }),
+        "sudden heavy rain without umbrella must interrupt mid-sentence speaker"
+    );
+}
+
+#[test]
+fn behavior_dialogue_lookahead_prebuffer_radius_and_far_culling() {
+    use eo_sim::dialogue::{DIALOGUE_LOOKAHEAD_MAX_S, DIALOGUE_LOOKAHEAD_MIN_S};
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    let mut life = LifeSim::new(
+        8401,
+        places,
+        StallRegistry::new(ParkingDims::bundled().unwrap()),
+        VenueRegistry::new(),
+    );
+    life.enable_routines = false;
+    life.enable_vehicles = false;
+    life.enable_social = true;
+    life.enable_behavior = true;
+
+    let mut a = make_walking_citizen(1, 8401, [44.0, -5.0], [80.0, -5.0], std::f64::consts::FRAC_PI_2, 2, PlaceKind::Cafe);
+    a.personality = Personality { sociability: 0.92, patience: 0.80, volatility: 0.12, punctuality: 0.30 };
+    let mut b = make_walking_citizen(2, 8401, [46.0, -5.0], [10.0, -5.0], -std::f64::consts::FRAC_PI_2, 2, PlaceKind::Cafe);
+    b.personality = Personality { sociability: 0.92, patience: 0.80, volatility: 0.12, punctuality: 0.30 };
+    life.add_citizen(a);
+    life.add_citizen(b);
+    life.social.graph.set_edge(
+        1,
+        2,
+        RelationshipEdge {
+            affinity: 0.88,
+            familiarity: 0.95,
+            kind: RelationKind::Friend,
+            grievance: 0.0,
+            last_interaction_s: f64::NEG_INFINITY,
+        },
+    );
+
+    let mut buf = AgentBuffer::default();
+
+    // 1. Player 32 m away (> 24 m prebuffer radius): ZERO dialogue events!
+    life.set_player_kinematics([45.0, 0.0, 27.0], [0.0, 0.0, 0.0], std::f64::consts::PI);
+    for step in 1..=20 {
+        life.step(&net, &fleet, [45.0, -5.0], 12.0, step as f64 * 0.05, 0.05, &[]);
+        life.write_output(&mut buf, [0.0, 0.0]);
+        assert!(buf.npc_dialogue.is_empty(), "beyond 24 m must emit zero dialogue events");
+    }
+
+    // 2. Player steps into lookahead ring at 19 m (14 m < d <= 24 m): emits lookahead_prebuffer=true 2..4 s ahead, NO live events yet!
+    life.set_player_kinematics([45.0, 0.0, 14.0], [0.0, 0.0, 0.0], std::f64::consts::PI);
+    let mut prebuf_ev: Option<DialogueEvent> = None;
+    for step in 21..=45 {
+        let t = step as f64 * 0.05;
+        life.step(&net, &fleet, [45.0, -5.0], 12.0, t, 0.05, &[]);
+        life.write_output(&mut buf, [0.0, 0.0]);
+        for ev in &buf.npc_dialogue {
+            assert!(
+                ev.lookahead_prebuffer,
+                "outside 14 m hearing radius must only emit lookahead_prebuffer=true, got live {:?}",
+                ev.text
+            );
+            if prebuf_ev.is_none() {
+                let lead = ev.started_at_s - t;
+                assert!(
+                    (DIALOGUE_LOOKAHEAD_MIN_S - 0.1..=DIALOGUE_LOOKAHEAD_MAX_S + 0.1).contains(&lead),
+                    "lookahead lead must be 2..4 s, got {lead:.2} s"
+                );
+                prebuf_ev = Some(ev.clone());
+            }
+        }
+    }
+    let pre = prebuf_ev.expect("must emit lookahead pre-buffer in 14..24 m ring");
+
+    // 3. Player walks inside 14 m (10 m away) and clock reaches started_at_s: exact pre-buffered line plays LIVE!
+    life.set_player_kinematics([45.0, 0.0, 5.0], [0.0, 0.0, 0.0], std::f64::consts::PI);
+    let mut matched_live = false;
+    for step in 46..=140 {
+        let t = step as f64 * 0.05;
+        life.step(&net, &fleet, [45.0, -5.0], 12.0, t, 0.05, &[]);
+        life.write_output(&mut buf, [0.0, 0.0]);
+        if buf
+            .npc_dialogue
+            .iter()
+            .any(|e| !e.lookahead_prebuffer && e.speaker_id == pre.speaker_id && e.text == pre.text)
+        {
+            matched_live = true;
+            break;
+        }
+    }
+    assert!(matched_live, "pre-buffered line must fire live with exact matching text upon entering 14 m");
+}
+
+#[test]
+fn behavior_dialogue_non_repetition_across_50_citizens_and_voice_diversity() {
+    use std::collections::{BTreeMap, HashSet};
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    let mut life = LifeSim::new(
+        8501,
+        places,
+        StallRegistry::new(ParkingDims::bundled().unwrap()),
+        VenueRegistry::new(),
+    );
+    life.enable_routines = false;
+    life.enable_vehicles = false;
+    life.enable_social = false;
+    life.enable_behavior = true;
+    life.rain_intensity = 0.85;
+
+    let mut voice_descs = HashSet::new();
+    for i in 0..50u32 {
+        let ang = (i as f64) * std::f64::consts::TAU / 50.0;
+        let r = 3.0 + (i % 5) as f64 * 1.4;
+        let c = make_walking_citizen(
+            i,
+            8501,
+            [45.0 + ang.sin() * r, -5.0 + ang.cos() * r],
+            [120.0, -5.0],
+            std::f64::consts::FRAC_PI_2,
+            2,
+            PlaceKind::Cafe,
+        );
+        life.add_citizen(c);
+        life.set_citizen_umbrella(i, i % 5 == 0);
+        voice_descs.insert(life.citizen_voice_profile(i).timbre_descriptor);
+    }
+    assert!(
+        voice_descs.len() >= 42,
+        "expected >= 42 unique VoiceDesign descriptors across 50 citizens, got {}",
+        voice_descs.len()
+    );
+
+    life.set_player_kinematics([45.0, 0.0, -5.0], [0.0, 0.0, 0.0], 0.0);
+    let mut seen: BTreeMap<u64, DialogueEvent> = BTreeMap::new();
+    let mut buf = AgentBuffer::default();
+    for step in 1..=20 {
+        let t = step as f64 * 0.05;
+        life.step(&net, &fleet, [45.0, -5.0], 12.0, t, 0.05, &[]);
+        life.write_output(&mut buf, [0.0, 0.0]);
+        for ev in &buf.npc_dialogue {
+            seen.entry(ev.utterance_id).or_insert_with(|| ev.clone());
+        }
+    }
+
+    let mut unique_lines = HashSet::new();
+    for ev in seen.values() {
+        let wc = ev.text.split_whitespace().count();
+        assert!((2..=14).contains(&wc), "unexpected word count {wc} in {:?}", ev.text);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&ev.slm_context_json).expect("valid slm_context_json");
+        assert_eq!(parsed["weather"], "heavy_rain");
+        assert!(ev.world_pos.iter().all(|v| v.is_finite()));
+        assert!(ev.speaker_yaw.is_finite());
+        assert!(ev.est_duration_s > 0.4 && ev.est_duration_s.is_finite());
+        unique_lines.insert(ev.text.clone());
+    }
+    assert!(
+        seen.len() >= 45,
+        "expected >= 45 citizens to react aloud in heavy rain, got {}",
+        seen.len()
+    );
+    assert!(
+        unique_lines.len() >= 38,
+        "expected >= 38 unique non-repetitive lines across 50 citizens, got {} / {}",
+        unique_lines.len(),
+        seen.len()
+    );
+}
+
+#[test]
+fn behavior_dialogue_rain_wetness_and_sweat_exertion_accumulation_and_drying() {
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    let mut life = LifeSim::new(
+        8601,
+        places,
+        StallRegistry::new(ParkingDims::bundled().unwrap()),
+        VenueRegistry::new(),
+    );
+    life.enable_routines = false;
+    life.enable_vehicles = false;
+    life.enable_social = true;
+    life.enable_behavior = true;
+
+    // Citizen 0: outdoors, NO umbrella. Citizen 1: outdoors, WITH umbrella.
+    let c0 = make_walking_citizen(0, 8601, [15.0, -5.0], [140.0, -5.0], std::f64::consts::FRAC_PI_2, 1, PlaceKind::Workplace);
+    let c1 = make_walking_citizen(1, 8601, [15.0, 5.0], [140.0, 5.0], std::f64::consts::FRAC_PI_2, 1, PlaceKind::Workplace);
+    // Citizen 2: sprinting/exerting vs Citizen 3: calm strolling.
+    let mut c2 = make_walking_citizen(2, 8601, [15.0, 20.0], [140.0, 20.0], std::f64::consts::FRAC_PI_2, 1, PlaceKind::Workplace);
+    c2.speed = 3.2;
+    let mut c3 = make_walking_citizen(3, 8601, [15.0, 30.0], [140.0, 30.0], std::f64::consts::FRAC_PI_2, 4, PlaceKind::ParkPlaza);
+    c3.speed = 0.8;
+    life.add_citizen(c0);
+    life.add_citizen(c1);
+    life.add_citizen(c2);
+    life.add_citizen(c3);
+    life.set_citizen_umbrella(0, false);
+    life.set_citizen_umbrella(1, true);
+    life.set_citizen_umbrella(2, true);
+    life.set_citizen_umbrella(3, true);
+
+    // Phase 1: 15 seconds of heavy rain (`0.90`); citizen 2 fleeing at high speed & high arousal.
+    life.rain_intensity = 0.90;
+    for step in 1..=150 {
+        let t = step as f64 * 0.1;
+        life.citizens[0].pos = [20.0, -5.0];
+        life.citizens[1].pos = [20.0, 5.0];
+        life.citizens[2].pos = [20.0, 20.0];
+        life.citizens[2].speed = 3.1;
+        {
+            let em2 = life.social.emotion_mut(2);
+            em2.arousal = 0.90;
+            em2.anger = 0.75;
+        }
+        life.citizens[3].pos = [20.0, 30.0];
+        life.citizens[3].speed = 0.7;
+        life.step(&net, &fleet, [20.0, 0.0], 12.0, t, 0.1, &[]);
+    }
+    let wet_exposed = life.citizen_behavior_cue(0, [0.0, 0.0]).rain_wetness;
+    let wet_umbrella = life.citizen_behavior_cue(1, [0.0, 0.0]).rain_wetness;
+    let sweat_sprint = life.citizen_behavior_cue(2, [0.0, 0.0]).sweat_exertion;
+    let sweat_calm = life.citizen_behavior_cue(3, [0.0, 0.0]).sweat_exertion;
+
+    assert!(
+        wet_exposed >= 0.50,
+        "exposed citizen without umbrella must accumulate rain_wetness >= 0.50 (got {wet_exposed:.3})"
+    );
+    assert!(
+        wet_umbrella <= 0.18 && wet_exposed > wet_umbrella + 0.35,
+        "umbrella carrier must stay much drier ({wet_umbrella:.3} vs exposed {wet_exposed:.3})"
+    );
+    assert!(
+        sweat_sprint >= 0.35,
+        "sprinting/aroused citizen must build sweat_exertion >= 0.35 (got {sweat_sprint:.3})"
+    );
+    assert!(
+        sweat_calm <= 0.05 && sweat_sprint > sweat_calm + 0.30,
+        "calm strolling citizen must stay low sweat ({sweat_calm:.3} vs sprint {sweat_sprint:.3})"
+    );
+
+    // Phase 2: Citizen 0 ducks indoors at Corner Espresso while rain still falls outside;
+    // Citizen 2 calms down and rests indoors. Both rain_wetness and sweat_exertion must dry monotonically!
+    life.citizens[0].leg = CitizenLeg::InsidePortal {
+        place_id: 2,
+        place_kind: PlaceKind::Cafe,
+        macro_dest: None,
+        macro_progress: 0.0,
+    };
+    {
+        let em2 = life.social.emotion_mut(2);
+        em2.arousal = 0.0;
+        em2.anger = 0.0;
+        em2.stress = 0.0;
+    }
+    let mut prev_wet = wet_exposed;
+    let mut prev_sweat = sweat_sprint;
+    for step in 1..=120 {
+        let t = 15.0 + step as f64 * 0.1;
+        life.citizens[2].speed = 0.0;
+        life.citizens[2].pos = [20.0, 20.0];
+        life.step(&net, &fleet, [20.0, 0.0], 12.0, t, 0.1, &[]);
+        let cur_wet = life.citizen_behavior_cue(0, [0.0, 0.0]).rain_wetness;
+        let cur_sweat = life.citizen_behavior_cue(2, [0.0, 0.0]).sweat_exertion;
+        assert!(cur_wet <= prev_wet + 1e-5, "rain_wetness must dry monotonically indoors");
+        assert!(cur_sweat <= prev_sweat + 1e-5, "sweat_exertion must cool down monotonically at rest");
+        prev_wet = cur_wet;
+        prev_sweat = cur_sweat;
+    }
+    assert!(
+        prev_wet < wet_exposed - 0.20,
+        "rain_wetness must noticeably dry over 12 s indoors ({wet_exposed:.3} -> {prev_wet:.3})"
+    );
+    assert!(
+        prev_sweat < sweat_sprint - 0.18,
+        "sweat_exertion must noticeably decay over 12 s of rest ({sweat_sprint:.3} -> {prev_sweat:.3})"
+    );
 }

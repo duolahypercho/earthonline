@@ -28,6 +28,7 @@ pub mod bikes;
 pub mod consts;
 pub mod contract;
 pub mod corridor;
+pub mod dialogue; // (`--npc-behavior`) spoken NPC dialogue, voice identity & lookahead pre-buffering
 pub mod emergency;
 pub mod fauna; // (`--pigeons`) rock-pigeon flocks where rock pigeons live
 pub mod geom;
@@ -58,7 +59,10 @@ pub mod world;
 
 pub use life::{Citizen, CitizenId, LifeSim, LifeStats};
 pub use network::{Network, NetworkBuild, TileKey};
-pub use output::{AgentBuffer, AgentInstance, NpcBehaviorCue, NpcReactionKind, NpcRichState, VehicleRichState};
+pub use output::{
+    AgentBuffer, AgentInstance, DialogueEvent, DialogueTopic, DialogueUtterance, NpcBehaviorCue,
+    NpcReactionKind, NpcRichState, NpcVoiceProfile, VehicleRichState, VoiceAgeBand, VoiceGender,
+};
 pub use region::{Focus, People, Region, RegionConfig};
 pub use stalls::{ParkingDims, StallId, StallInput, StallKind, StallRegistry};
 pub use standards::{SignalTiming, Standards, StreetDims};

@@ -20,6 +20,9 @@
 
 use bytemuck::{Pod, Zeroable};
 pub use eo_data::sim_source::TRAFFIC_SURFACE_Y as FLAG_SURFACE_Y;
+pub use crate::dialogue::{
+    DialogueEvent, DialogueTopic, DialogueUtterance, NpcVoiceProfile, VoiceAgeBand, VoiceGender,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
@@ -351,6 +354,18 @@ pub struct NpcBehaviorCue {
     /// relative to the walker's current position (`[f32::NAN; 2]` if unset).
     /// Consumed by near-field Motion Matching when `--npc-live-motion` is enabled.
     pub future_offsets_xz: [[f32; 2]; 3],
+    /// True while this citizen is actively delivering a spoken utterance (`--npc-behavior`).
+    pub is_speaking: bool,
+    /// Prosodic vocal stress beat `[0, 1]` driving conversational hand gestures and brow coupling.
+    pub speaking_emphasis: f32,
+    /// Active listener head-nod cadence `[0, 1]` during friendly/attentive conversations.
+    pub listening_nod: f32,
+    /// World-space head/eye position `[x, y, z]` of the active conversation partner (`[f64::NAN; 3]` when none).
+    pub conversation_partner_pos: [f64; 3],
+    /// Accumulated rain wetness `[0, 1]` (ramps outdoors in rain without umbrella; dries slowly indoors/under awning).
+    pub rain_wetness: f32,
+    /// Physiological exertion sweat sheen `[0, 1]` for skin micro-specular shading.
+    pub sweat_exertion: f32,
 }
 
 impl Default for NpcBehaviorCue {
@@ -366,6 +381,12 @@ impl Default for NpcBehaviorCue {
             alert_target: [f32::NAN; 3],
             alert_weight: 0.0,
             future_offsets_xz: [[f32::NAN; 2]; 3],
+            is_speaking: false,
+            speaking_emphasis: 0.0,
+            listening_nod: 0.0,
+            conversation_partner_pos: [f64::NAN; 3],
+            rain_wetness: 0.0,
+            sweat_exertion: 0.0,
         }
     }
 }
@@ -641,6 +662,9 @@ pub struct AgentBuffer {
     pub npc_rich: Vec<NpcRichState>,
     /// (`--npc-life`) Rich per-vehicle side-channel; empty when off.
     pub vehicle_rich: Vec<VehicleRichState>,
+    /// (`--npc-behavior`) Recent spoken NPC dialogue & lookahead pre-buffer events
+    /// (retained for ~2 s, ordered by monotonic `utterance_id`); always empty when off.
+    pub npc_dialogue: Vec<DialogueEvent>,
 }
 
 impl AgentBuffer {
