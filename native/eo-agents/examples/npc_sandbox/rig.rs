@@ -3,7 +3,7 @@
 //! biomechanical telemetry extraction (`foot_slide_cm`, `ground_err_cm`,
 //! `bone_drift_mm`, `max_joint_vel_deg_s`, `hyper_ext_count`, 3-tier gaze angles).
 
-use eo_agents::morphs::{FacialController, FacialInput, FacialOutput};
+use eo_agents::morphs::{FacialController, FacialInput, FacialOutput, SpeechVisemeInput};
 use eo_agents::npc_live_motion::{
     LiveMotionInput, LiveMotionState, step_npc_pose, synthesize_locomotion_base_pose,
 };
@@ -176,6 +176,16 @@ pub struct RenderedActor {
     pub social_state: SocialState,
 }
 
+/// Optional conversational lip-sync & listener overrides (used by S7 close-up scenario).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConversationStepInput {
+    pub speech_viseme: Option<SpeechVisemeInput>,
+    pub listening_engagement: f32,
+    pub listening_nod: f32,
+    pub conversation_partner_world: Option<Vec3>,
+    pub in_conversation: bool,
+}
+
 /// Evaluate the baseline 55-joint `BipPose` + `FacialController` (without `--npc-behavior`
 /// or `--npc-live-motion` anticipation/posture layers).
 #[allow(clippy::too_many_arguments)]
@@ -203,6 +213,24 @@ pub fn step_pose_live_motion(
     origin: [f64; 2],
     time: f64,
     dt: f32,
+    ground_fn: &impl Fn(f64, f64) -> f64,
+) -> (BipPose, FacialOutput, Vec3, Vec3, Vec3, AgentStepTelemetry) {
+    step_pose_live_motion_with_conv(state, bind, agent, rich, origin, time, dt, None, ground_fn)
+}
+
+/// Evaluate the production `eo_agents::npc_live_motion::step_npc_pose` +
+/// `eo_agents::morphs::FacialController` pipeline with optional audio-synchronized
+/// speech viseme & conversational listening cues.
+#[allow(clippy::too_many_arguments)]
+pub fn step_pose_live_motion_with_conv(
+    state: &mut AgentRigState,
+    bind: &[[f32; 3]; LIVE_POSE_JOINTS],
+    agent: &AgentInstance,
+    rich: Option<&NpcRichState>,
+    origin: [f64; 2],
+    time: f64,
+    dt: f32,
+    conv: Option<ConversationStepInput>,
     ground_fn: &impl Fn(f64, f64) -> f64,
 ) -> (BipPose, FacialOutput, Vec3, Vec3, Vec3, AgentStepTelemetry) {
     let dt = dt.clamp(1e-4, 0.1);
@@ -264,6 +292,7 @@ pub fn step_pose_live_motion(
         | ((rich_ref.activity_hint as u64) << 2)
         | speed_bucket;
 
+    let conv_sv = conv.and_then(|c| c.speech_viseme);
     let inp = LiveMotionInput {
         citizen_key: u64::from(rich.map_or(agent.id, |r| r.citizen_id)),
         world_pos,
@@ -279,6 +308,11 @@ pub fn step_pose_live_motion(
         is_seated: false,
         in_car_transfer: false,
         flat_interior: false,
+        speaking_emphasis: conv_sv.filter(|s| s.is_speaking).map_or(0.0, |s| s.stress_beat),
+        speaking_energy: conv_sv.filter(|s| s.is_speaking).map_or(0.0, |s| s.vocal_energy),
+        listening_engagement: conv.map_or(0.0, |c| c.listening_engagement),
+        listening_nod: conv.map_or(0.0, |c| c.listening_nod),
+        conversation_partner_world: conv.and_then(|c| c.conversation_partner_world),
     };
 
     // 2. Production `eo_agents::npc_live_motion::step_npc_pose`!
@@ -314,16 +348,23 @@ pub fn step_pose_live_motion(
     finp.tension = nt.tension;
     finp.startle = nt.startle_recoil;
     finp.breath_inhale = nt.breath_inhale;
+    if let Some(c) = conv {
+        finp.speech_viseme = c.speech_viseme;
+        finp.in_conversation = c.in_conversation;
+        finp.is_listening = c.listening_engagement > 0.05;
+    }
     let facial = state.facial.step(&finp);
 
     // 4. World 3-tier gaze vectors anchored strictly to `pose.dq[J_SPINE2]` and `pose.dq[J_HEAD]`
     //    with eye gaze strictly clamped within `+-34 deg` yaw / `+-25 deg` pitch of head forward.
     let torso_fwd_world = safe_unit(world_rot * (pose.dq[J_SPINE2] * Vec3::Z), world_rot * Vec3::Z);
     let head_fwd_world = safe_unit(world_rot * (pose.dq[J_HEAD] * Vec3::Z), torso_fwd_world);
+    let eye_total_yaw = (residual_eye_yaw + facial.gaze_offset_yaw_pitch[0])
+        .clamp(-34.0_f32.to_radians(), 34.0_f32.to_radians());
     let eye_pitch = (0.5 * (facial.eye_left_yaw_pitch[1] + facial.eye_right_yaw_pitch[1]))
         .clamp(-25.0_f32.to_radians(), 25.0_f32.to_radians());
     let eye_local_dir =
-        (Quat::from_rotation_y(residual_eye_yaw) * Quat::from_rotation_x(-eye_pitch) * Vec3::Z).normalize_or(Vec3::Z);
+        (Quat::from_rotation_y(eye_total_yaw) * Quat::from_rotation_x(-eye_pitch) * Vec3::Z).normalize_or(Vec3::Z);
     let eye_gaze_world = safe_unit(world_rot * (pose.dq[J_HEAD] * eye_local_dir), head_fwd_world);
 
     // 5. Translate production `NpcPoseTelemetry` into `AgentStepTelemetry`.

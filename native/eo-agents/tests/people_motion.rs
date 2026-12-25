@@ -1032,10 +1032,14 @@ fn hanging_arms_hang_plumb() {
 
 #[cfg(test)]
 mod npc_live_motion_suite {
+    use eo_agents::feed::{FeedContext, FeedHeroConfig, Feeder, Ground, LiveCitizenSpeechCue};
     use eo_agents::gait;
     use eo_agents::library::Library;
     use eo_agents::morphs::{
-        AK_BROW_DOWN_L, AK_EYE_WIDE_L, AK_JAW_OPEN, AK_NOSE_SNEER_L, FacialController, FacialInput,
+        AK_BROW_DOWN_L, AK_BROW_INNER_UP, AK_BROW_OUTER_UP_L, AK_BROW_OUTER_UP_R,
+        AK_CHEEK_SQUINT_L, AK_EYE_WIDE_L, AK_JAW_OPEN, AK_MOUTH_CLOSE, AK_MOUTH_FUNNEL,
+        AK_MOUTH_PUCKER, AK_NOSE_SNEER_L, FacialController, FacialInput, SpeechVisemeInput,
+        SpeechVisemeTimeline, VI_AA, VI_FF, VI_O, VI_PP, VI_SIL,
     };
     use eo_agents::npc_live_motion::{
         self, LiveMotionInput, LiveMotionState, NpcPoseTelemetry, audit_pose_frames,
@@ -1045,10 +1049,15 @@ mod npc_live_motion_suite {
         J_HEAD, J_L_FARM, J_L_HAND, J_L_UARM, J_PELVIS, J_R_HAND, J_R_THIGH, J_SPINE2,
         LIVE_POSE_JOINTS, LiveHeroRequest, LivePosePool,
     };
-    use eo_agents::{CLASS_PERSON, GpuAgent, GpuMesh, GpuModel, LODS};
-    use eo_sim::output::{HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState, SocialState};
+    use eo_agents::{CLASS_PERSON, GpuAgent, GpuMesh, GpuModel, HERO_MORPH_WEIGHTS, LODS};
+    use eo_sim::output::{
+        AgentBuffer, AgentInstance, HeldPropKind, KIND_WALKER_BASE, NpcBehaviorCue,
+        NpcReactionKind, NpcRichState, SocialState,
+    };
+    use eo_sim::world::Frame;
     use glam::{Quat, Vec3};
-    use std::sync::Mutex;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
 
     static TOGGLE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1925,5 +1934,364 @@ mod npc_live_motion_suite {
         }
         print_and_assert_audit("confront_animated", &conf_frames);
         assert!((c_max - c_min).length() > 0.06, "ConfrontThief pointing gesture should animate cleanly");
+    }
+
+    /// 13. Audio-synchronized 15-viseme co-articulation (anticipation, crisp bilabial VI_PP closure,
+    ///     rounded O/U funnel/pucker, stress-peak brow/cheek coupling, and living conversation eyes/blinks).
+    #[test]
+    fn npc_live_motion_lip_sync_coarticulation_and_conversation_eyes() {
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+
+        let tl = SpeechVisemeTimeline::from_text(
+            "Oh mama, pay for coffee before the fog!",
+            0.95,
+            0.0,
+            0.38,
+            0.20,
+        );
+        // 40–70 ms anticipatory co-articulation precedes phoneme onset at t = 0.
+        let lead = tl.sample(-0.032);
+        assert!(
+            lead.visemes[VI_O] > 0.15 && lead.lip_round > 0.15,
+            "expected anticipatory co-articulation before t=0: {lead:?}"
+        );
+
+        let mut fc = FacialController::default();
+        let dt = 1.0f32 / 60.0;
+        let mut peaks = [0.0f32; 15];
+        let mut max_close = 0.0f32;
+        let mut max_funnel = 0.0f32;
+        let mut max_pucker = 0.0f32;
+        let mut max_brow_up = 0.0f32;
+        let mut max_cheek = 0.0f32;
+        let mut min_jaw_on_pp = 1.0f32;
+        let mut max_jaw_on_aa = 0.0f32;
+        let mut onset_blink = false;
+        let mut turn_blink = false;
+        let mut max_aversion = 0.0f32;
+
+        for step in 0..340 {
+            let t = step as f64 * dt as f64;
+            let sv = if step < 15 {
+                SpeechVisemeInput::default()
+            } else {
+                tl.sample(((step - 15) as f32 * dt) % (tl.duration_s() + 0.12))
+            };
+            let head_yaw = if (160..172).contains(&step) {
+                (step - 160) as f32 * 0.04 // ~2.4 rad/s brisk head turn triggers natural blink
+            } else {
+                0.0
+            };
+            let out = fc.step(&FacialInput {
+                citizen_id: 951,
+                time: t,
+                dt,
+                valence: 0.35,
+                look_target_local: Some(Vec3::new(0.0, 0.0, 1.25)),
+                head_yaw_rad: head_yaw,
+                speech_viseme: Some(sv),
+                in_conversation: true,
+                ..Default::default()
+            });
+            for k in 0..15 {
+                peaks[k] = peaks[k].max(out.weights[k]);
+            }
+            if out.weights[VI_PP] > 0.60 {
+                min_jaw_on_pp = min_jaw_on_pp.min(out.weights[AK_JAW_OPEN]);
+            }
+            if out.weights[VI_AA] > 0.60 {
+                max_jaw_on_aa = max_jaw_on_aa.max(out.weights[AK_JAW_OPEN]);
+            }
+            max_close = max_close.max(out.weights[AK_MOUTH_CLOSE]);
+            max_funnel = max_funnel.max(out.weights[AK_MOUTH_FUNNEL]);
+            max_pucker = max_pucker.max(out.weights[AK_MOUTH_PUCKER]);
+            max_brow_up = max_brow_up.max(
+                out.weights[AK_BROW_INNER_UP]
+                    .max(out.weights[AK_BROW_OUTER_UP_L])
+                    .max(out.weights[AK_BROW_OUTER_UP_R]),
+            );
+            max_cheek = max_cheek.max(out.weights[AK_CHEEK_SQUINT_L]);
+            max_aversion = max_aversion.max(out.gaze_offset_yaw_pitch[0].abs());
+            if (15..32).contains(&step) && out.blink > 0.45 {
+                onset_blink = true;
+            }
+            if (160..180).contains(&step) && out.blink > 0.45 {
+                turn_blink = true;
+            }
+        }
+        assert!(peaks[VI_PP] > 0.70 && peaks[VI_AA] > 0.70 && peaks[VI_O] > 0.75 && peaks[VI_FF] > 0.65 && peaks[VI_SIL] > 0.90);
+        assert!(min_jaw_on_pp < 0.16 && max_jaw_on_aa > 0.28, "PP jaw={min_jaw_on_pp:.3} AA jaw={max_jaw_on_aa:.3}");
+        assert!(max_close > 0.50 && max_funnel > 0.50 && max_pucker > 0.45);
+        assert!(max_brow_up > 0.22 && max_cheek > 0.22, "stress brow={max_brow_up:.3} cheek={max_cheek:.3}");
+        assert!(onset_blink && turn_blink, "natural blink on onset={onset_blink} & brisk turn={turn_blink}");
+        assert!(max_aversion > 0.08, "cognitive gaze-aversion saccade: {max_aversion:.3} rad");
+    }
+
+    /// 14. Conversational speech-synced hand beats (clear of torso & held props) and active listener
+    ///     head-nods, micro-torso lean, and relaxed standing weight-shift sway with locked feet.
+    #[test]
+    fn npc_live_motion_conversational_gestures_and_active_listener() {
+        let bind = canonical_bip_bind();
+        let dt = 1.0f32 / 60.0;
+
+        // Speaker with speech-synced stress beats (both free hands and carrying a CoffeeCup!).
+        let tl = SpeechVisemeTimeline::from_text("Wait—did you pay for coffee before the fog?!", 1.0, 0.0, 0.35, 0.20);
+        let mut st_spk = LiveMotionState::new(961);
+        let mut rich_spk = NpcRichState::default();
+        rich_spk.social_state = SocialState::ChatTalk;
+        rich_spk.valence = 0.35;
+        let mut hand_min = Vec3::splat(f32::MAX);
+        let mut hand_max = Vec3::splat(f32::MIN);
+        let mut spk_frames = Vec::new();
+        for step in 0..180 {
+            let t = step as f64 * dt as f64;
+            let sv = tl.sample((t as f32) % (tl.duration_s() + 0.05));
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich_spk, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 961,
+                time: t,
+                dt,
+                rich: Some(&rich_spk),
+                speaking_emphasis: sv.stress_beat,
+                speaking_energy: sv.vocal_energy,
+                conversation_partner_world: Some(Vec3::new(0.0, 1.60, 1.25)),
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_spk, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose));
+            if step >= 20 {
+                hand_min = hand_min.min(pose.pos[J_R_HAND]);
+                hand_max = hand_max.max(pose.pos[J_R_HAND]);
+                // Strictly clear of torso (never clipping inside chest!).
+                assert!(
+                    pose.pos[J_R_HAND].z >= pose.pos[J_SPINE2].z + 0.14,
+                    "speaker right hand clipped torso: hand={:?} spine2={:?}",
+                    pose.pos[J_R_HAND],
+                    pose.pos[J_SPINE2]
+                );
+            }
+            spk_frames.push(tel);
+        }
+        let spk_audit = print_and_assert_audit("conv_speaker_gestures", &spk_frames);
+        assert!((hand_max - hand_min).length() > 0.08, "speaker hand gesture span");
+        assert!(spk_audit.max_foot_slide_cm < 0.05 && spk_audit.max_joint_vel_deg_s <= 620.0);
+
+        // Active listener: rhythmic nods, micro-torso lean, and pelvis weight-shift over locked feet.
+        let mut st_lst = LiveMotionState::new(962);
+        let mut rich_lst = NpcRichState::default();
+        rich_lst.social_state = SocialState::ChatListen;
+        rich_lst.valence = 0.30;
+        let mut pitch_min = f32::MAX;
+        let mut pitch_max = f32::MIN;
+        let mut pel_x_min = f32::MAX;
+        let mut pel_x_max = f32::MIN;
+        let mut lst_frames = Vec::new();
+        for step in 0..240 {
+            let t = step as f64 * dt as f64;
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich_lst, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 962,
+                time: t,
+                dt,
+                rich: Some(&rich_lst),
+                listening_engagement: 0.92,
+                conversation_partner_world: Some(Vec3::new(0.0, 1.60, 1.25)),
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_lst, &base, &bind, &inp, |_, _| 0.0);
+            if step >= 20 {
+                let hf = pose.dq[J_HEAD] * Vec3::Z;
+                let pitch = hf.y.atan2(hf.x.hypot(hf.z).max(0.05)).to_degrees();
+                pitch_min = pitch_min.min(pitch);
+                pitch_max = pitch_max.max(pitch);
+                pel_x_min = pel_x_min.min(pose.pos[J_PELVIS].x);
+                pel_x_max = pel_x_max.max(pose.pos[J_PELVIS].x);
+            }
+            lst_frames.push(tel);
+        }
+        let lst_audit = print_and_assert_audit("conv_active_listener", &lst_frames);
+        assert!(pitch_max - pitch_min > 3.5, "listener head nod span: {:.2} deg", pitch_max - pitch_min);
+        assert!(pel_x_max - pel_x_min > 0.015, "standing hold weight-shift sway: {:.4} m", pel_x_max - pel_x_min);
+        assert!(lst_audit.max_foot_slide_cm < 0.05 && lst_audit.max_joint_vel_deg_s <= 620.0);
+    }
+
+    /// 15. Softer joint velocity band (`<= 620 deg/s`) and earlier warm greet initiation during
+    ///     `BriefNod` approach (including free-left-hand wave when carrying a right-hand `CoffeeCup`).
+    #[test]
+    fn npc_live_motion_softer_velocity_band_and_early_warm_greet() {
+        let bind = canonical_bip_bind();
+        let dt = 1.0f32 / 60.0;
+        let mut state = LiveMotionState::new(971);
+        let mut phase = 0.0f64;
+        let mut z = 0.0f32;
+        let mut frames = Vec::with_capacity(120);
+        let mut max_l_hand_y = 0.0f32;
+        let mut r_hand_stay_coffee = true;
+
+        for step in 0..120 {
+            let t = step as f64 * dt as f64;
+            let mut rich = NpcRichState::default();
+            rich.held_prop = HeldPropKind::CoffeeCup;
+            rich.valence = 0.25;
+            rich.expression.smile = 0.55;
+            rich.behavior.reaction = NpcReactionKind::BriefNod;
+            rich.behavior.alert_target = [0.2, 1.62, z + 2.8];
+            rich.behavior.alert_weight = 0.65;
+            let base = synthesize_locomotion_base_pose(&bind, 1.05, phase as f32, 0.0, rich.behavior.reaction, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 971,
+                world_pos: Vec3::new(0.0, 0.0, z),
+                speed: 1.05,
+                gait_phase: phase as f32,
+                time: t,
+                dt,
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut state, &base, &bind, &inp, |_, _| 0.0);
+            if step >= 30 {
+                max_l_hand_y = max_l_hand_y.max(pose.pos[J_L_HAND].y);
+                if pose.pos[J_R_HAND].y > pose.pos[J_HEAD].y - 0.15 {
+                    r_hand_stay_coffee = false;
+                }
+            }
+            frames.push(tel);
+            z += 1.05 * dt;
+            phase = gait::advance_phase(phase, 1.05, dt as f64, 1.72);
+        }
+        let audit = print_and_assert_audit("early_warm_greet_cup", &frames);
+        assert!(audit.max_joint_vel_deg_s <= 620.0, "vel {:.1} > 620 deg/s", audit.max_joint_vel_deg_s);
+        assert!(audit.max_foot_slide_cm < 0.25 && audit.max_ground_err_cm < 0.40);
+        assert!(
+            max_l_hand_y > 1.38,
+            "early warm approach with CoffeeCup should raise free left hand to greet: max_l_hand_y={max_l_hand_y:.3}"
+        );
+        assert!(r_hand_stay_coffee, "coffee-holding right hand must not wave awkwardly overhead");
+    }
+
+    /// 16. `Feeder` live-speech bridge: bit-exact OFF-parity when `npc_live_motion::enabled() == false`,
+    ///     and full audio-synced viseme + physiological sweat/wetness plumbing into `HeroFrameOutput` when ON.
+    #[test]
+    fn npc_live_motion_feed_bridge_speech_visemes_and_off_parity() {
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(false);
+
+        let bind = canonical_bip_bind();
+        let mut lib = Library::default();
+        lib.vertices.resize(8, eo_agents::AgentVertex::default());
+        lib.indices = vec![0, 1, 2, 2, 3, 0];
+        lib.meshes.push(GpuMesh {
+            first_index: 0,
+            index_count: 6,
+            base_vertex: 0,
+            pad: [0, LIVE_POSE_JOINTS as u32, 0],
+            ..Default::default()
+        });
+        lib.models.push(GpuModel {
+            meshes: [0; LODS],
+            class: CLASS_PERSON,
+            joints: LIVE_POSE_JOINTS as u32,
+            radius: 1.0,
+            ..Default::default()
+        });
+        lib.meta.people_models.push(0);
+        lib.meta.motion.person_group.push(0);
+        lib.meta.motion.group_bind.push(bind.to_vec());
+        lib.meta.clip_frames = [1, 1, 1, 1];
+        lib.meta.clip_seconds = [1.0; 4];
+        for _ in 0..LIVE_POSE_JOINTS {
+            lib.bones.push([1.0, 0.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 1.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 0.0, 1.0, 0.0]);
+        }
+        let lib = Arc::new(lib);
+
+        let frame = Frame {
+            time: 2.0,
+            regions: vec![AgentBuffer {
+                origin: [0.0, 0.0],
+                walkers: vec![AgentInstance {
+                    pos: [0.0, 0.0, 2.2],
+                    heading: std::f32::consts::PI,
+                    speed: 0.0,
+                    anim: 0.0,
+                    kind: KIND_WALKER_BASE,
+                    flags: 0,
+                    id: 4001,
+                }],
+                npc_rich: vec![NpcRichState {
+                    walker_id: 4001,
+                    citizen_id: 8080,
+                    social_state: SocialState::ChatTalk,
+                    valence: 0.35,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let mut sv = SpeechVisemeInput {
+            jaw_open: 0.52,
+            lip_round: 0.90,
+            vocal_energy: 0.92,
+            stress_beat: 0.85,
+            is_speaking: true,
+            emotion_valence: 0.40,
+            ..Default::default()
+        };
+        sv.visemes[VI_SIL] = 0.0;
+        sv.visemes[VI_O] = 0.95;
+
+        let mut cues = HashMap::new();
+        cues.insert(
+            8080u64,
+            LiveCitizenSpeechCue {
+                speech_viseme: Some(sv),
+                listening_engagement: 0.0,
+                listening_nod: 0.0,
+                conversation_partner_world: Some([0.0, 1.60, 0.9]),
+                rain_wetness_override: Some(0.82),
+                sweat_exertion: 0.78,
+            },
+        );
+
+        let make_feeder = || {
+            let mut f = Feeder::new(Arc::clone(&lib), Ground::Flat, None, 7).unwrap();
+            f.hero = FeedHeroConfig { live_pose: true, max_live_slots: 16, live_radius_m: 22.0, ..Default::default() };
+            f.context = FeedContext { cam_pos: [0.0, 1.6, 0.0], ev100: 12.0, rain_wetness: 0.10, ..Default::default() };
+            f
+        };
+
+        // 1. OFF-PARITY: with npc_live_motion OFF, populated live_speech produces BIT-EXACT baseline output.
+        let mut f_off_plain = make_feeder();
+        let mut f_off_cued = make_feeder();
+        f_off_cued.set_live_speech(cues.clone());
+        let (mut a_plain, mut a_cued) = (vec![], vec![]);
+        f_off_plain.build(&frame, &mut a_plain);
+        f_off_cued.build(&frame, &mut a_cued);
+        assert_eq!(a_plain, a_cued, "OFF parity: GpuAgent output must be bit-exact");
+        assert_eq!(f_off_plain.hero_output.live_bones, f_off_cued.hero_output.live_bones, "OFF parity: live_bones");
+        assert_eq!(f_off_plain.hero_output.morph_weights, f_off_cued.hero_output.morph_weights, "OFF parity: morph_weights");
+        assert_eq!(f_off_plain.hero_output.instances, f_off_cued.hero_output.instances, "OFF parity: HeroInstanceData");
+        assert!(f_off_cued.last_live_motion_telemetry(8080).is_none());
+
+        // 2. ON: audio-synced visemes, ARKit rounding/jaw, exertion flush, and per-citizen wetness flow cleanly!
+        npc_live_motion::set_enabled(true);
+        let mut f_on = make_feeder();
+        f_on.set_live_speech(cues);
+        let mut a_on = vec![];
+        f_on.build(&frame, &mut a_on);
+        assert_eq!(f_on.hero_output.instances.len(), 1);
+        assert_eq!(f_on.hero_output.morph_weights.len(), HERO_MORPH_WEIGHTS);
+        let w = &f_on.hero_output.morph_weights;
+        assert!(w[VI_O] > 0.70, "VI_O viseme flowed through Feeder -> HeroFrameOutput: {}", w[VI_O]);
+        assert!(w[AK_MOUTH_FUNNEL] > 0.55, "AK_MOUTH_FUNNEL coupled: {}", w[AK_MOUTH_FUNNEL]);
+        assert!(w[AK_JAW_OPEN] > 0.25, "AK_JAW_OPEN coupled: {}", w[AK_JAW_OPEN]);
+        let inst = f_on.hero_output.instances[0];
+        assert!((inst.hair_dynamics[3] - 0.82).abs() < 1e-4, "per-citizen rain wetness override: {}", inst.hair_dynamics[3]);
+        assert!(inst.physiology[0] > 0.25, "exertion/sweat flush flowed to HeroInstanceData: {}", inst.physiology[0]);
+        assert!(f_on.last_live_motion_telemetry(8080).is_some());
     }
 }

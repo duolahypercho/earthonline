@@ -1,16 +1,16 @@
 //! 100% CPU-only 3D NPC Simulation & Biomechanical Evaluation Sandbox.
 //!
-//! Runs 6 deterministic 60 Hz street-life scenarios with real `eo_sim::LifeSim`,
+//! Runs 7 deterministic 60 Hz street-life scenarios with real `eo_sim::LifeSim`,
 //! real 55-joint `eo_agents::pose_pool::BipPose`, and real 67-channel
 //! `eo_agents::morphs::FacialController` — strictly CPU-only with pure-software
 //! 3D rendering and ZERO `external/` asset requirements.
 //!
 //! Modes:
 //!   1. `--audit --out <dir>`
-//!      Runs S1..S6 for both `baseline` and `candidate`, prints a comparison
+//!      Runs S1..S7 for both `baseline` and `candidate`, prints a comparison
 //!      summary table, and writes PNG contact sheets + full JSON audit data.
 //!   2. `--blind-pack <dir> --seed <u64>`
-//!      Runs S1..S6 for both variants, deterministically randomizes `Alpha` vs
+//!      Runs S1..S7 for both variants, deterministically randomizes `Alpha` vs
 //!      `Beta` per scenario, writes ONLY anonymized PNGs, telemetry JSONs, and
 //!      `README_BRIEF.txt` into `<dir>/blind_pack/`, and writes `<dir>/secret_key.json`
 //!      OUTSIDE `blind_pack/`.
@@ -234,14 +234,14 @@ fn run_audit_mode(out_dir: &Path) -> Result<()> {
     let t0 = Instant::now();
     fs::create_dir_all(out_dir)?;
 
-    let mut pairs = Vec::with_capacity(6);
+    let mut pairs = Vec::with_capacity(7);
     println!(
-        "{:<4} | {:<38} | {:>10} | {:>10} | {:>9} | {:>9}",
-        "SCEN", "TITLE", "SLIDE(B/C)", "GERR(B/C)", "BONE_MM", "HYPER_EXT"
+        "{:<4} | {:<38} | {:>10} | {:>10} | {:>13} | {:>9} | {:>9}",
+        "SCEN", "TITLE", "SLIDE(B/C)", "GERR(B/C)", "JVEL(B/C)", "BONE_MM", "HYPER_EXT"
     );
-    println!("{}", "-".repeat(96));
+    println!("{}", "-".repeat(112));
 
-    for sid in 1..=6u8 {
+    for sid in 1..=7u8 {
         let base_title = format!("{}  |  BASELINE", scenario_short_name(sid));
         let cand_title = format!("{}  |  CANDIDATE", scenario_short_name(sid));
 
@@ -252,13 +252,15 @@ fn run_audit_mode(out_dir: &Path) -> Result<()> {
         cand.image.save_png(&out_dir.join(format!("scenario_{sid}_candidate.png")))?;
 
         println!(
-            "S{:<3} | {:<38} | {:>4.2}/{:<5.2} | {:>4.2}/{:<5.2} | {:>4.2}/{:<4.2} | {:>4}/{:<4}",
+            "S{:<3} | {:<38} | {:>4.2}/{:<5.2} | {:>4.2}/{:<5.2} | {:>6.1}/{:<6.1} | {:>4.2}/{:<4.2} | {:>4}/{:<4}",
             sid,
             scenario_short_name(sid).chars().take(38).collect::<String>(),
             base.telemetry.biomech.max_foot_slide_cm,
             cand.telemetry.biomech.max_foot_slide_cm,
             base.telemetry.biomech.max_ground_err_cm,
             cand.telemetry.biomech.max_ground_err_cm,
+            base.telemetry.biomech.max_joint_vel_deg_s,
+            cand.telemetry.biomech.max_joint_vel_deg_s,
             base.telemetry.biomech.max_bone_drift_mm,
             cand.telemetry.biomech.max_bone_drift_mm,
             base.telemetry.biomech.hyper_ext_count,
@@ -289,7 +291,7 @@ fn run_blind_pack_mode(out_dir: &Path, seed: u64) -> Result<()> {
 
     let mut key_map: BTreeMap<String, SecretScenarioMap> = BTreeMap::new();
 
-    for sid in 1..=6u8 {
+    for sid in 1..=7u8 {
         // Deterministically choose whether Alpha = candidate or Alpha = baseline
         let h = splitmix64(seed ^ (u64::from(sid).wrapping_mul(0xD6E8_FEB8_6659_FD93)));
         let alpha_is_candidate = (h & 1) == 1;
@@ -399,6 +401,14 @@ SCENARIOS
    Top-down 50-witness incident trajectories, reaction diversity entropy, and 4 causal
    ablation panels (volatility sweep, 120 s memory A/B, rain A/B, closing speed A/B).
    Evaluate: Causal monotonicity, anti-clone reaction entropy, and trajectory realism.
+
+7. S7 — Close-Up Spoken Conversation, Lip-Sync & Barge-In (10 close-up frames across 4.5 s)
+   Two citizens converse face-to-face outside the cafe in a close-up two-shot (Turn 1: P1 speaks,
+   P2 listens & nods; Turn 2: P2 speaks, P1 listens; t = 3.58 s: SUBJ sprints past forcing a
+   mid-sentence startled barge-in interruption).
+   Evaluate: Co-articulated mouth visemes (bilabial closure, rounded O/U, labiodental F/V, open A),
+   vocal-stress brow/cheek coupling, conversational hand beats, active listener head-nods, natural
+   eye-contact rhythm, and crisp startled barge-in interruption.
 
 EVALUATION RUBRIC (SCORE ALPHA vs BETA PER SCENARIO, 1-5)
 ---------------------------------------------------------
