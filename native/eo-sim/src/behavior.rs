@@ -1413,6 +1413,7 @@ impl CitizenMind {
             conversation_partner_pos: [f64::NAN; 3],
             rain_wetness: san(self.rain_wetness, 0.0, 1.0),
             sweat_exertion: san(self.sweat_exertion, 0.0, 1.0),
+            ..NpcBehaviorCue::default()
         }
     }
 }

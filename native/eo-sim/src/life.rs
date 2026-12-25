@@ -20,11 +20,21 @@ use eo_data::places::{PlaceId, PlaceIndex, PlaceKind};
 
 use crate::behavior::{
     BehaviorDirective, BehaviorEngine, BehaviorStats, CitizenBehaviorInput, CitizenDrives,
-    ExtendedPersonality, MemoryEntry, PLAYER_ACTOR_ID, ReplanAction,
+    ExtendedPersonality, MemoryEntry, MemoryKind, PLAYER_ACTOR_ID, ReplanAction,
+};
+use crate::crime::{
+    CarjackOutcome, CrimeCitizenInput, CrimeDialogueKind, CrimeDialogueTrigger, CrimeDirective,
+    CrimeDirector, CrimeDispatchOrder, CrimeKind, CrimePoseHint, CrimeStats, CrimeVehicleDirective,
+    PlayerAction, ShoveEscalationStage,
 };
 use crate::dialogue::{
-    BargeInKind, DialogueActorInput, DialogueDirector, DialogueEvent, DialogueStats,
-    NpcVoiceProfile,
+    BargeInKind, CrimeDialogueRequest, DialogueActorInput, DialogueDirector, DialogueEvent,
+    DialogueRegister, DialogueStats, DialogueTopic, EMOTION_WHISPERED_911, NpcVoiceProfile,
+    StoryDialogueRequest, Witness911Request,
+};
+use crate::stories::{
+    AnchorKind, StoryAnchor, StoryCitizenInput, StoryDirective, StoryDirector, StoryEvent,
+    StoryKind, StoryPoseHint, StoryRole, StoryStats, StoryStepContext, StoryTopicHint,
 };
 use crate::consts::*;
 use crate::geom::{self, P2, js_clamp, normalize_angle};
@@ -119,6 +129,9 @@ pub struct CitizenProfile {
     pub school_place: Option<PlaceId>,
     pub favorite_park: Option<PlaceId>,
     pub has_dog: bool,
+    /// (`--npc-stories`; false by default) True when this resident follows humane outdoor
+    /// unhoused street routines (plazas, storefronts, awning rain shelter, optional cart).
+    pub is_unhoused: bool,
 }
 
 /// Leashed companion dog accompanying its owner on neighborhood/park walks.
@@ -420,6 +433,13 @@ pub struct LifeSim {
     /// relationships, 1.5 s kinematic intent prediction, Boltzmann utility reactions,
     /// continuous cues, and dynamic need-driven routine replanning.
     pub enable_behavior: bool,
+    /// (`--npc-stories`; false by default) Autonomous street stories, corner hangouts,
+    /// humane unhoused routines, escalating shove-to-brawl, occupied carjacking,
+    /// store robbery, and witness 911 police dispatch.
+    pub enable_stories: bool,
+    /// (`--npc-raw-dialogue`; false by default) Opt-in gritty street register
+    /// (`DialogueRegister::RawStreet`) for heated confrontations.
+    pub raw_dialogue: bool,
     pub rain_intensity: f32,
     pub player_pos: Option<[f64; 3]>,
     /// Camera / focus look yaw (radians; `NaN` when undirected) used to prevent runtime
@@ -440,8 +460,28 @@ pub struct LifeSim {
     drive_stall_s: HashMap<u32, f64>,
     /// (`--npc-behavior`) Predictive behavior engine (inert while `enable_behavior == false`).
     behavior: BehaviorEngine,
-    /// (`--npc-behavior`) Spoken dialogue director & voice identity manager (inert while `enable_behavior == false`).
+    /// (`--npc-behavior` / `--npc-stories`) Spoken dialogue director & voice identity manager.
     dialogue: DialogueDirector,
+    /// (`--npc-stories`) Autonomous street stories & unhoused resident director (inert while off).
+    stories: StoryDirector,
+    /// (`--npc-stories`) Player crime, shove escalation, carjacking, robbery & 911 director (inert while off).
+    crime: CrimeDirector,
+    /// (`--npc-stories`) Pending 911 / silent-alarm emergency dispatch orders drained by `Region`.
+    pending_crime_dispatches: Vec<CrimeDispatchOrder>,
+    /// Latest per-citizen `StoryDirective` emitted during the most recent step.
+    last_story_directives: HashMap<CitizenId, StoryDirective>,
+    /// Latest per-citizen `CrimeDirective` emitted during the most recent step.
+    last_crime_directives: HashMap<CitizenId, CrimeDirective>,
+    /// Active carjacking evasion boosts per `vehicle_id`: `(evade_speed_mps, remaining_s, evade_heading)`.
+    carjack_evade_boosts: HashMap<u32, (f32, f32, f64)>,
+    /// Registered passengers riding in occupied resident vehicles (`vehicle_id -> Vec<CitizenId>`).
+    vehicle_passengers: HashMap<u32, Vec<CitizenId>>,
+    /// Carjacking encounters whose vehicle capture/ejection has already been applied.
+    applied_carjack_captures: HashSet<u32>,
+    /// Per-citizen story dialogue turn counter for multi-turn story banter progression.
+    story_dialogue_turns: HashMap<CitizenId, u8>,
+    /// Next synthetic incident ID for `StoryEvent::Witness911` dispatches (disjoint from `CrimeDirector`).
+    next_story_911_incident_id: u32,
     /// Most recent simulation clock seen by `LifeSim` (used to evaluate prosodic emphasis overlays).
     last_time: f64,
 }
@@ -473,6 +513,8 @@ impl LifeSim {
             enable_district_streaming: false,
             enable_dogs: false,
             enable_behavior: false,
+            enable_stories: false,
+            raw_dialogue: false,
             rain_intensity: 0.0,
             player_pos: None,
             focus_yaw: f64::NAN,
@@ -488,7 +530,101 @@ impl LifeSim {
             drive_stall_s: HashMap::new(),
             behavior: BehaviorEngine::new(seed),
             dialogue: DialogueDirector::new(seed),
+            stories: StoryDirector::new(seed, false),
+            crime: CrimeDirector::new(seed, false),
+            pending_crime_dispatches: Vec::new(),
+            last_story_directives: HashMap::new(),
+            last_crime_directives: HashMap::new(),
+            carjack_evade_boosts: HashMap::new(),
+            vehicle_passengers: HashMap::new(),
+            applied_carjack_captures: HashSet::new(),
+            story_dialogue_turns: HashMap::new(),
+            next_story_911_incident_id: 0x0100_0001,
             last_time: 0.0,
+        }
+    }
+
+    #[inline]
+    fn sync_story_switches(&mut self) {
+        if self.stories.is_enabled() != self.enable_stories {
+            self.stories.set_enabled(self.enable_stories);
+            if !self.enable_stories {
+                self.last_story_directives.clear();
+            }
+        }
+        if self.crime.is_enabled() != self.enable_stories {
+            self.crime.set_enabled(self.enable_stories);
+            if !self.enable_stories {
+                self.last_crime_directives.clear();
+                self.pending_crime_dispatches.clear();
+                self.carjack_evade_boosts.clear();
+                self.applied_carjack_captures.clear();
+            }
+        }
+        let want_reg = if self.raw_dialogue {
+            DialogueRegister::RawStreet
+        } else {
+            DialogueRegister::Everyday
+        };
+        if self.dialogue.register() != want_reg {
+            self.dialogue.set_register(want_reg);
+        }
+    }
+
+    /// (`--npc-raw-dialogue`) Toggle gritty street register (`DialogueRegister::RawStreet`)
+    /// vs everyday street speech (`DialogueRegister::Everyday`).
+    pub fn set_raw_dialogue(&mut self, on: bool) {
+        self.raw_dialogue = on;
+        self.dialogue.set_register(if on {
+            DialogueRegister::RawStreet
+        } else {
+            DialogueRegister::Everyday
+        });
+    }
+
+    /// (`--npc-stories`) Drain queued 911 / silent-alarm police & EMS dispatch orders
+    /// for forwarding into `EmergencyDirector`.
+    pub fn drain_crime_dispatches(&mut self) -> Vec<CrimeDispatchOrder> {
+        std::mem::take(&mut self.pending_crime_dispatches)
+    }
+
+    /// (`--npc-stories`) Snapshot of autonomous street story diagnostics.
+    pub fn story_stats(&self) -> StoryStats {
+        self.stories.stats()
+    }
+
+    /// (`--npc-stories`) Snapshot of player crime, shove escalation, carjacking, robbery & 911 diagnostics.
+    pub fn crime_stats(&self) -> CrimeStats {
+        self.crime.stats
+    }
+
+    /// (`--npc-stories`) Read-only reference to the embedded `StoryDirector`.
+    pub fn story_director(&self) -> &StoryDirector {
+        &self.stories
+    }
+
+    /// (`--npc-stories`) Read-only reference to the embedded `CrimeDirector`.
+    pub fn crime_director(&self) -> &CrimeDirector {
+        &self.crime
+    }
+
+    /// (`--npc-stories`) Latest active `StoryDirective` for `cid`, if any.
+    pub fn active_story_directive(&self, cid: CitizenId) -> Option<StoryDirective> {
+        self.last_story_directives.get(&cid).copied()
+    }
+
+    /// (`--npc-stories`) Latest active `CrimeDirective` for `cid`, if any.
+    pub fn active_crime_directive(&self, cid: CitizenId) -> Option<CrimeDirective> {
+        self.last_crime_directives.get(&cid).copied()
+    }
+
+    /// (`--npc-stories`) Register passengers currently riding inside an occupied vehicle
+    /// so occupied carjacking triggers independent passenger bail/freeze/scream outcomes.
+    pub fn set_vehicle_passengers(&mut self, vehicle_id: u32, passengers: Vec<CitizenId>) {
+        if passengers.is_empty() {
+            self.vehicle_passengers.remove(&vehicle_id);
+        } else {
+            self.vehicle_passengers.insert(vehicle_id, passengers);
         }
     }
 
@@ -556,9 +692,9 @@ impl LifeSim {
         self.dialogue.stats
     }
 
-    /// (`--npc-behavior`) Recent dialogue events retained in the active window (empty when off).
+    /// (`--npc-behavior` / `--npc-stories`) Recent dialogue events retained in the active window (empty when off).
     pub fn recent_dialogue_events(&self) -> Vec<DialogueEvent> {
-        if !self.enable_behavior {
+        if !self.enable_behavior && !self.enable_stories {
             return Vec::new();
         }
         self.dialogue.recent_events().cloned().collect()
@@ -579,18 +715,74 @@ impl LifeSim {
         }
     }
 
-    /// (`--npc-behavior`) Latest computed `NpcBehaviorCue` for `cid` relative to `origin`
-    /// (`NpcBehaviorCue::default()` when `enable_behavior == false`).
+    /// (`--npc-behavior` / `--npc-stories`) Latest computed `NpcBehaviorCue` for `cid` relative to `origin`
+    /// (`NpcBehaviorCue::default()` when both `enable_behavior` and `enable_stories` are `false`).
     pub fn citizen_behavior_cue(&self, cid: CitizenId, origin: [f64; 2]) -> NpcBehaviorCue {
-        if !self.enable_behavior {
+        if !self.enable_behavior && !self.enable_stories {
             return NpcBehaviorCue::default();
         }
-        let mut cue = self.behavior.cue_for(cid, origin);
+        let mut cue = if self.enable_behavior {
+            self.behavior.cue_for(cid, origin)
+        } else {
+            NpcBehaviorCue::default()
+        };
         let ov = self.dialogue.cue_overlay_for(cid, self.last_time);
         cue.is_speaking = ov.is_speaking;
         cue.speaking_emphasis = ov.speaking_emphasis;
         cue.listening_nod = ov.listening_nod;
         cue.conversation_partner_pos = ov.conversation_partner_pos;
+        if self.enable_stories {
+            let (pos, is_unhoused, speaking_expr) = self
+                .citizens
+                .iter()
+                .find(|c| c.id == cid)
+                .map_or(([0.0, 0.0], false, 0.0), |c| {
+                    (c.pos, c.profile.is_unhoused, c.last_social.expression.speaking)
+                });
+            cue.is_unhoused = is_unhoused;
+            if let Some(cd) = self.last_crime_directives.get(&cid) {
+                cue.action_cue = crime_pose_to_action_cue(cd.pose_hint);
+                cue.action_phase = cd.pose_phase.clamp(0.0, 1.0);
+                cue.action_dir_xz = cd.impulse_dir_xz;
+                cue.fear_terror = cd.fear_intensity.clamp(0.0, 1.0);
+                cue.shove_pain = cd.shove_pain.clamp(0.0, 1.0);
+                cue.tension = cue.tension.max(cd.anger_intensity.max(cd.fear_intensity));
+                cue.startle = cue.startle.max(cd.shove_pain.max(cd.fear_intensity * 0.6));
+            } else if let Some(sd) = self.last_story_directives.get(&cid) {
+                cue.action_cue = story_pose_to_action_cue(sd.pose_hint);
+                cue.action_phase = sd.action_phase.clamp(0.0, 1.0);
+                cue.smoke_phase = if sd.pose_hint == StoryPoseHint::SmokePuff {
+                    sd.smoke_phase.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                cue.action_dir_xz = dir_xz_between(pos, sd.face_pos);
+                if matches!(sd.pose_hint, StoryPoseHint::PanicCower)
+                    || sd.role == StoryRole::BystanderScatter
+                {
+                    cue.fear_terror = cue.fear_terror.max(0.85);
+                }
+                if matches!(sd.pose_hint, StoryPoseHint::ShoveRecoil | StoryPoseHint::StumbleBack) {
+                    cue.shove_pain = cue.shove_pain.max(0.75);
+                }
+            }
+            let speak_open = if cue.is_speaking {
+                (0.30 + 0.60 * cue.speaking_emphasis).clamp(0.0, 1.0)
+            } else {
+                speaking_expr * 0.75
+            };
+            cue.mouth_open_ao = speak_open
+                .max(cue.fear_terror * 0.75)
+                .max(cue.shove_pain * 0.65)
+                .clamp(0.0, 1.0);
+        } else {
+            let speak_open = if cue.is_speaking {
+                (0.30 + 0.60 * cue.speaking_emphasis).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            cue.mouth_open_ao = speak_open;
+        }
         cue
     }
 
@@ -934,12 +1126,18 @@ impl LifeSim {
                 (Occupation::Unemployed, WealthTier::WorkingClass)
             };
 
+            let is_unhoused = self.enable_stories
+                && !is_cashier
+                && occupation == Occupation::Unemployed
+                && draw("unhoused") < 0.45;
+
             let wants_child = !is_cashier
+                && !is_unhoused
                 && !matches!(occupation, Occupation::Student | Occupation::Retiree)
                 && spawned + 1 < count
                 && draw("kid") < 0.24;
             let child_cid = wants_child.then_some(cid + 1);
-            let has_dog = !is_cashier && draw("dog") < 0.26;
+            let has_dog = !is_cashier && !is_unhoused && draw("dog") < 0.26;
 
             let home_pos = self.places.get(home_place).map_or(focus, |p| p.door.pos);
             let car_prob = match wealth {
@@ -949,7 +1147,7 @@ impl LifeSim {
                 WealthTier::StudentBudget => 0.22,
             };
             let mut owned_car = None;
-            if self.enable_vehicles && !is_cashier && draw("car") < car_prob {
+            if self.enable_vehicles && !is_cashier && !is_unhoused && draw("car") < car_prob {
                 let (veh_kind, body_hint) = pick_vehicle_for_profile(wealth, occupation, wants_child, draw("vbody"));
                 let vlen = f64::from(PRESENTED_LENGTH[veh_kind as usize % PRESENTED_LENGTH.len()]).min(5.2);
                 let vwid = f64::from(PRESENTED_WIDTH[veh_kind as usize % PRESENTED_WIDTH.len()]).min(2.05);
@@ -993,24 +1191,28 @@ impl LifeSim {
             }
 
             let wake = 6.75 + (1.0 - f64::from(personality.punctuality)) * 1.15;
-            let schedule = build_adult_schedule(
-                occupation,
-                wealth,
-                wants_child,
-                has_dog,
-                wake,
-                draw("lunch"),
-                draw("shop"),
-                draw("ret"),
-                home_place,
-                work_place,
-                school_place,
-                favorite_supermarket,
-                bay_market_place,
-                favorite_cafe,
-                favorite_restaurant,
-                favorite_park,
-            );
+            let schedule = if is_unhoused {
+                build_unhoused_schedule(favorite_park, favorite_supermarket, favorite_cafe)
+            } else {
+                build_adult_schedule(
+                    occupation,
+                    wealth,
+                    wants_child,
+                    has_dog,
+                    wake,
+                    draw("lunch"),
+                    draw("shop"),
+                    draw("ret"),
+                    home_place,
+                    work_place,
+                    school_place,
+                    favorite_supermarket,
+                    bay_market_place,
+                    favorite_cafe,
+                    favorite_restaurant,
+                    favorite_park,
+                )
+            };
 
             let block_idx = active_schedule_block(&schedule, start_hour);
             let cur_block = schedule[block_idx];
@@ -1027,10 +1229,38 @@ impl LifeSim {
                 mind: DogMind::default(),
             });
 
+            let initial_held_prop = if is_unhoused && draw("unhoused_cart") < 0.55 {
+                HeldPropKind::ShoppingCart
+            } else {
+                HeldPropKind::None
+            };
+            let initial_leg = if is_unhoused {
+                CitizenLeg::Walking {
+                    goal: start_pos,
+                    purpose: WalkPurpose::Stroll,
+                    route: None,
+                    step_idx: 0,
+                    footway: NONE,
+                    arc: 0.0,
+                    dir: 1,
+                    kerb_wait: None,
+                    crossing_leg: None,
+                }
+            } else {
+                CitizenLeg::InsidePortal {
+                    place_id: cur_block.place_id,
+                    place_kind: cur_block.place_kind,
+                    macro_dest: None,
+                    macro_progress: 0.0,
+                }
+            };
+            let initial_materialized = is_unhoused
+                && geom::hypot(start_pos[0] - focus[0], start_pos[1] - focus[1]) <= MATERIALIZE_RADIUS_M;
+
             let mut citizen = Citizen {
                 id: cid,
                 walker_id: RESIDENT_WALKER_ID_BASE + cid,
-                home_place,
+                home_place: if is_unhoused { favorite_park } else { home_place },
                 work_place,
                 favorite_supermarket,
                 favorite_cafe,
@@ -1044,6 +1274,7 @@ impl LifeSim {
                     school_place: Some(school_place),
                     favorite_park: Some(favorite_park),
                     has_dog,
+                    is_unhoused,
                 },
                 dog,
                 avatar_override: if cid < 12 { (cid % 4) as u16 } else { AVATAR_DEFAULT },
@@ -1053,19 +1284,14 @@ impl LifeSim {
                 schedule,
                 active_block: block_idx,
                 owned_car,
-                leg: CitizenLeg::InsidePortal {
-                    place_id: cur_block.place_id,
-                    place_kind: cur_block.place_kind,
-                    macro_dest: None,
-                    macro_progress: 0.0,
-                },
-                materialized: false,
+                leg: initial_leg,
+                materialized: initial_materialized,
                 pos: start_pos,
                 y: f64::NAN,
                 yaw: 0.0,
                 speed: 0.0,
                 gait: draw("gait") * std::f64::consts::TAU,
-                held_prop: HeldPropKind::None,
+                held_prop: initial_held_prop,
                 last_social: SocialDirective::default(),
                 audio_events: AUDIO_EVENT_NONE,
                 car_audio_events: AUDIO_EVENT_NONE,
@@ -1096,7 +1322,7 @@ impl LifeSim {
                     }
                 }
                 cashiers_assigned += 1;
-            } else if (6.5..22.5).contains(&(((start_hour % 24.0) + 24.0) % 24.0)) && draw("active0") < 0.42 {
+            } else if !is_unhoused && (6.5..22.5).contains(&(((start_hour % 24.0) + 24.0) % 24.0)) && draw("active0") < 0.42 {
                 // Start ~42% of daytime neighborhood residents actively heading to an errand,
                 // dog walk, car commute, supermarket trip, or returning home so streets feel immediately alive!
                 // During runtime district streaming (`respect_view`), avoid hard-popping someone onto a
@@ -1154,6 +1380,7 @@ impl LifeSim {
                         school_place: Some(school_place),
                         favorite_park: Some(favorite_park),
                         has_dog: false,
+                        is_unhoused: false,
                     },
                     dog: None,
                     avatar_override: AVATAR_DEFAULT,
@@ -1261,6 +1488,11 @@ impl LifeSim {
     /// Steal or carjack a resident-owned vehicle by `vehicle_id`.
     /// Releases its stall, strips `owned_car`, safely ejects an occupied driver onto the curb,
     /// alerts nearby witnesses, and transitions the owner into `ReactingToCrime` before walking home.
+    ///
+    /// When `enable_stories` is active and the vehicle is occupied, runs `CrimeDirector::attempt_carjack`
+    /// BEFORE removing `owned_car`: on `LockAndPanicDrive`, the driver keeps their car and speeds away
+    /// (returning `None`); on `PullOutStruggle`/`ComplyAndBail`, the driver is ejected onto the curb
+    /// with active crime choreography, passenger bailouts, and witness 911 escalation.
     pub fn steal_vehicle(
         &mut self,
         vehicle_id: u32,
@@ -1269,6 +1501,41 @@ impl LifeSim {
     ) -> Option<CarTheftOutcome> {
         let idx = self.citizens.iter().position(|c| c.owned_car.as_ref().is_some_and(|v| v.vehicle_id == vehicle_id))?;
         let cid = self.citizens[idx].id;
+        let was_occupied = matches!(
+            self.citizens[idx].leg,
+            CitizenLeg::Driving { .. }
+                | CitizenLeg::PullOutCar { .. }
+                | CitizenLeg::ParkingCar { .. }
+                | CitizenLeg::EnterCar { .. }
+                | CitizenLeg::ExitCar { .. }
+        );
+
+        if self.enable_stories && was_occupied {
+            self.sync_story_switches();
+            if let Some(enc_id) = self.start_occupied_carjack(idx, player_pos, false, time) {
+                if let Some(enc) = self.crime.carjacking(enc_id).cloned() {
+                    if enc.outcome == CarjackOutcome::LockAndPanicDrive {
+                        // Driver locks doors, chirps tires, and floors the gas — keep `owned_car`!
+                        self.carjack_evade_boosts.insert(
+                            vehicle_id,
+                            (enc.evade_speed_mps, enc.evade_duration_s, enc.evade_heading),
+                        );
+                        self.citizens[idx].car_audio_events |=
+                            AUDIO_EVENT_TIRE_CHIRP | AUDIO_EVENT_CAR_LOCK_CHIRP | AUDIO_EVENT_HORN_ANGRY;
+                        if let Some(car) = &mut self.citizens[idx].owned_car {
+                            car.lock_flash = true;
+                            car.horn_timer_s = 6.0;
+                        }
+                        return None;
+                    }
+                    // For PullOutStruggle / ComplyAndBail via legacy `steal_vehicle`, mark capture applied
+                    // so `step_with_world` doesn't double-eject, and bail passengers immediately.
+                    self.applied_carjack_captures.insert(enc_id);
+                    self.bail_carjack_passengers(&enc, player_pos);
+                }
+            }
+        }
+
         let car = self.citizens[idx].owned_car.take()?;
 
         if let Some(sid) = car.current_stall {
@@ -1280,15 +1547,6 @@ impl LifeSim {
         {
             self.stalls.release(sid, cid);
         }
-
-        let was_occupied = matches!(
-            self.citizens[idx].leg,
-            CitizenLeg::Driving { .. }
-                | CitizenLeg::PullOutCar { .. }
-                | CitizenLeg::ParkingCar { .. }
-                | CitizenLeg::EnterCar { .. }
-                | CitizenLeg::ExitCar { .. }
-        );
 
         let (s, c) = car.heading.sin_cos();
         let eject_side = car.wid * 0.5 + 0.95;
@@ -1551,6 +1809,24 @@ impl LifeSim {
                 c.audio_events |= if intensity >= 0.75 { AUDIO_EVENT_ARGUE_SHOUT } else { AUDIO_EVENT_SCOFF };
             }
         }
+        if self.enable_stories && impulse_speed >= 2.2 {
+            self.sync_story_switches();
+            if let Some(target_idx) = self.citizens.iter().position(|c| c.id == target_cid) {
+                let target_inp = self.crime_citizen_input(&self.citizens[target_idx]);
+                let nearby = self.nearby_crime_witnesses(target_cid, [player_pos[0], player_pos[2]], 24.0);
+                if let Some(_stage) = self.crime.record_player_action(
+                    &target_inp,
+                    PlayerAction::Shove,
+                    [player_pos[0], player_pos[2]],
+                    false,
+                    &nearby,
+                    time,
+                ) {
+                    self.citizens[target_idx].audio_events |= AUDIO_EVENT_SHOVE_IMPACT;
+                    self.behavior.record_commotion(player_pos, intensity, target_cid, time);
+                }
+            }
+        }
         self.stats.player_bumps += 1;
     }
 
@@ -1610,6 +1886,707 @@ impl LifeSim {
                 }
             }
         }
+    }
+
+    /// (`--npc-stories`) Deliberate player shove on a walker (`walker_id` or `citizen_id`).
+    /// Feeds the 25 s decaying shove-to-brawl state machine (`ShoveRecoil` -> `AggressivePushBack`/
+    /// `SternWarningHold`/`PanicRetreat` -> `MeleeBrawl`/`PanicFlee`). No-op when `!enable_stories`.
+    pub fn player_shove(
+        &mut self,
+        walker_id: u32,
+        player_pos: [f64; 3],
+        _player_yaw: f64,
+        time: f64,
+    ) -> Option<ShoveEscalationStage> {
+        if !self.enable_stories {
+            return None;
+        }
+        self.record_player_crime_hit(walker_id, PlayerAction::Shove, player_pos, false, time)
+    }
+
+    /// (`--npc-stories`) Deliberate player punch/strike on a walker (`walker_id` or `citizen_id`).
+    /// Immediately escalates to `MeleeBrawl` (if `courage >= 0.48` & adult) or `PanicFlee` + witnesses.
+    /// No-op when `!enable_stories`.
+    pub fn player_strike(
+        &mut self,
+        walker_id: u32,
+        player_pos: [f64; 3],
+        _player_yaw: f64,
+        time: f64,
+    ) -> Option<ShoveEscalationStage> {
+        if !self.enable_stories {
+            return None;
+        }
+        self.record_player_crime_hit(walker_id, PlayerAction::Strike, player_pos, false, time)
+    }
+
+    /// (`--npc-stories`) Attempt to carjack a resident vehicle (`vehicle_id`).
+    /// For occupied vehicles, initiates `CrimeDirector::attempt_carjack` (`LockAndPanicDrive`,
+    /// `PullOutStruggle` + `CurbTumble`, or `ComplyAndBail`, plus independent passenger outcomes)
+    /// and returns `Some(encounter_id)`. For unoccupied parked cars, delegates to `steal_vehicle`.
+    /// No-op when `!enable_stories`.
+    pub fn player_attempt_carjack(
+        &mut self,
+        vehicle_id: u32,
+        player_pos: [f64; 3],
+        _player_yaw: f64,
+        player_armed: bool,
+        time: f64,
+    ) -> Option<u32> {
+        if !self.enable_stories {
+            return None;
+        }
+        self.sync_story_switches();
+        let idx = self
+            .citizens
+            .iter()
+            .position(|c| c.owned_car.as_ref().is_some_and(|v| v.vehicle_id == vehicle_id))?;
+        let was_occupied = matches!(
+            self.citizens[idx].leg,
+            CitizenLeg::Driving { .. }
+                | CitizenLeg::PullOutCar { .. }
+                | CitizenLeg::ParkingCar { .. }
+                | CitizenLeg::EnterCar { .. }
+                | CitizenLeg::ExitCar { .. }
+        );
+        if !was_occupied {
+            let _ = self.steal_vehicle(vehicle_id, player_pos, time);
+            return None;
+        }
+        self.start_occupied_carjack(idx, player_pos, player_armed, time)
+    }
+
+    /// (`--npc-stories`) Initiate a store robbery inside `venue_id` (e.g. Bay Market).
+    /// Cashiers branch across `HandsUpComply` -> `OpenRegisterHandCash`, `DuckBehindCounterAlarm`
+    /// (1.8 s silent alarm -> police dispatch), or rare `BraveResist`; shoppers split across
+    /// `DropToFloorCover`, `BoltForExit`, `HideBehindAisle`, and `CovertDial911`.
+    /// No-op when `!enable_stories`.
+    pub fn player_rob_store(
+        &mut self,
+        venue_id: VenueId,
+        player_pos: [f64; 3],
+        player_armed: bool,
+        time: f64,
+    ) -> Option<u32> {
+        if !self.enable_stories {
+            return None;
+        }
+        self.sync_story_switches();
+        let (store_pos, radius_m) = if let Some(v) = self.venues.get(venue_id) {
+            ([v.door_center[0], v.door_center[2]], v.radius_m.max(22.0))
+        } else if let Some(p) = self.places.get(venue_id) {
+            (p.door.pos, 22.0)
+        } else {
+            ([player_pos[0], player_pos[2]], 22.0)
+        };
+
+        let mut cashier_ids = Vec::new();
+        let mut shopper_ids = Vec::new();
+        let mut profiles = Vec::new();
+        for c in &self.citizens {
+            if !c.materialized {
+                continue;
+            }
+            let in_this_venue =
+                matches!(c.leg, CitizenLeg::InVenue { venue_id: vid, .. } if vid == venue_id);
+            let near_store = geom::hypot(c.pos[0] - store_pos[0], c.pos[1] - store_pos[1]) <= radius_m;
+            if !in_this_venue && !near_store {
+                continue;
+            }
+            if matches!(c.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. }) {
+                continue;
+            }
+            profiles.push((c.id, self.crime_citizen_input(c).profile()));
+            let is_cashier = matches!(c.leg, CitizenLeg::InVenue { stage: VenueStage::CashierDuty, .. })
+                || c.profile.occupation == Occupation::Cashier;
+            if is_cashier {
+                cashier_ids.push(c.id);
+            } else {
+                shopper_ids.push(c.id);
+            }
+        }
+        for (cid, prof) in profiles {
+            self.crime.register_citizen_profile(cid, prof);
+        }
+        cashier_ids.sort_unstable();
+        shopper_ids.sort_unstable();
+
+        let enc_id = self.crime.trigger_store_robbery(
+            venue_id,
+            store_pos,
+            &cashier_ids,
+            &shopper_ids,
+            [player_pos[0], player_pos[2]],
+            player_armed,
+            time,
+        )?;
+
+        self.behavior
+            .record_commotion(player_pos, if player_armed { 0.98 } else { 0.85 }, PLAYER_ACTOR_ID, time);
+        self.pending_sounds.push(SoundImpulse {
+            pos: store_pos,
+            y: player_pos[1],
+            loudness: 1.4,
+            source_citizen: ID_NONE,
+        });
+        Some(enc_id)
+    }
+
+    /// (`--npc-stories`) Brandish a weapon / intimidate nearby citizens at `player_pos`,
+    /// immediately aborting in-progress witness 911 calls within armed intimidation range.
+    /// Returns the sorted list of caller `CitizenId`s whose 911 calls were aborted.
+    /// No-op when `!enable_stories`.
+    pub fn player_brandish_weapon(
+        &mut self,
+        player_pos: [f64; 3],
+        _player_yaw: f64,
+        time: f64,
+    ) -> Vec<CitizenId> {
+        if !self.enable_stories {
+            return Vec::new();
+        }
+        self.sync_story_switches();
+        let p2 = [player_pos[0], player_pos[2]];
+        let aborted = self.crime.intimidate_nearby(p2, true, time);
+        let nearest = self
+            .citizens
+            .iter()
+            .filter(|c| {
+                c.materialized
+                    && !matches!(c.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. })
+                    && geom::hypot(c.pos[0] - p2[0], c.pos[1] - p2[1]) <= 10.0
+            })
+            .min_by(|a, b| {
+                let da = geom::hypot(a.pos[0] - p2[0], a.pos[1] - p2[1]);
+                let db = geom::hypot(b.pos[0] - p2[0], b.pos[1] - p2[1]);
+                da.total_cmp(&db).then(a.id.cmp(&b.id))
+            })
+            .map(|c| self.crime_citizen_input(c));
+        if let Some(target) = nearest {
+            let nearby = self.nearby_crime_witnesses(target.citizen_id, p2, 24.0);
+            let _ = self.crime.record_player_action(
+                &target,
+                PlayerAction::Intimidate,
+                p2,
+                true,
+                &nearby,
+                time,
+            );
+        }
+        self.behavior.record_commotion(player_pos, 0.92, PLAYER_ACTOR_ID, time);
+        self.pending_sounds.push(SoundImpulse {
+            pos: p2,
+            y: player_pos[1],
+            loudness: 1.3,
+            source_citizen: ID_NONE,
+        });
+        aborted
+    }
+
+    fn crime_citizen_input(&self, c: &Citizen) -> CrimeCitizenInput {
+        let voice = NpcVoiceProfile::for_citizen(
+            c.id,
+            self.seed,
+            c.profile.age_group,
+            c.profile.occupation,
+            c.personality,
+        );
+        let ext = ExtendedPersonality::for_citizen(c.id, self.seed, c.personality);
+        let in_vehicle = matches!(
+            c.leg,
+            CitizenLeg::Driving { .. }
+                | CitizenLeg::PullOutCar { .. }
+                | CitizenLeg::ParkingCar { .. }
+                | CitizenLeg::EnterCar { .. }
+                | CitizenLeg::ExitCar { .. }
+        );
+        let outdoors = !in_vehicle
+            && !matches!(c.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::InVenue { .. });
+        CrimeCitizenInput {
+            citizen_id: c.id,
+            pos: c.pos,
+            yaw: c.yaw,
+            personality: ext,
+            age_group: c.profile.age_group,
+            age_band: voice.age_band,
+            occupation: c.profile.occupation,
+            outdoors,
+            in_vehicle,
+        }
+    }
+
+    fn nearby_crime_witnesses(
+        &self,
+        exclude_cid: CitizenId,
+        center: P2,
+        radius_m: f64,
+    ) -> Vec<CrimeCitizenInput> {
+        let mut out: Vec<CrimeCitizenInput> = self
+            .citizens
+            .iter()
+            .filter(|o| {
+                o.id != exclude_cid
+                    && o.materialized
+                    && !matches!(o.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::Driving { .. })
+                    && geom::hypot(o.pos[0] - center[0], o.pos[1] - center[1]) <= radius_m
+            })
+            .map(|o| self.crime_citizen_input(o))
+            .collect();
+        out.sort_unstable_by_key(|w| w.citizen_id);
+        out
+    }
+
+    fn record_player_crime_hit(
+        &mut self,
+        walker_id: u32,
+        action: PlayerAction,
+        player_pos: [f64; 3],
+        player_armed: bool,
+        time: f64,
+    ) -> Option<ShoveEscalationStage> {
+        self.sync_story_switches();
+        let idx = self
+            .citizens
+            .iter()
+            .position(|c| c.walker_id == walker_id || c.id == walker_id)?;
+        let target_cid = self.citizens[idx].id;
+        let target_inp = self.crime_citizen_input(&self.citizens[idx]);
+        let nearby = self.nearby_crime_witnesses(target_cid, [player_pos[0], player_pos[2]], 24.0);
+        let stage = self.crime.record_player_action(
+            &target_inp,
+            action,
+            [player_pos[0], player_pos[2]],
+            player_armed,
+            &nearby,
+            time,
+        )?;
+
+        self.citizens[idx].audio_events |= match action {
+            PlayerAction::Strike => AUDIO_EVENT_BRAWL_STRIKE | AUDIO_EVENT_ARGUE_SHOUT,
+            _ => AUDIO_EVENT_SHOVE_IMPACT | AUDIO_EVENT_ARGUE_SHOUT,
+        };
+        let em = self.social.emotion_mut(target_cid);
+        match stage {
+            ShoveEscalationStage::PanicRetreat | ShoveEscalationStage::PanicFlee => {
+                em.stress = em.stress.max(0.90);
+                em.arousal = em.arousal.max(0.92);
+                em.valence = em.valence.min(-0.85);
+            }
+            ShoveEscalationStage::MeleeBrawl => {
+                em.anger = 1.0;
+                em.arousal = 1.0;
+                em.stress = em.stress.max(0.85);
+                em.valence = -1.0;
+            }
+            _ => {
+                em.anger = (em.anger + 0.45).min(1.0);
+                em.arousal = (em.arousal + 0.50).min(1.0);
+                em.stress = (em.stress + 0.35).min(1.0);
+                em.valence = (em.valence - 0.45).max(-1.0);
+            }
+        }
+        let place_id = self.citizens[idx]
+            .schedule
+            .get(self.citizens[idx].active_block)
+            .map_or(self.citizens[idx].home_place, |b| b.place_id);
+        self.behavior.record_memory(
+            target_cid,
+            MemoryEntry {
+                time,
+                actor_id: PLAYER_ACTOR_ID,
+                kind: MemoryKind::BumpedByPlayer,
+                place_id,
+                salience: if action == PlayerAction::Strike { 0.95 } else { 0.72 },
+                valence: if action == PlayerAction::Strike { -0.95 } else { -0.68 },
+                confidence: 1.0,
+            },
+            &mut self.social.graph,
+        );
+        self.behavior.record_commotion(
+            player_pos,
+            if action == PlayerAction::Strike { 0.88 } else { 0.55 },
+            target_cid,
+            time,
+        );
+        self.pending_sounds.push(SoundImpulse {
+            pos: self.citizens[idx].pos,
+            y: player_pos[1],
+            loudness: if action == PlayerAction::Strike { 1.3 } else { 0.95 },
+            source_citizen: target_cid,
+        });
+        self.stats.player_bumps += 1;
+        Some(stage)
+    }
+
+    fn start_occupied_carjack(
+        &mut self,
+        idx: usize,
+        player_pos: [f64; 3],
+        player_armed: bool,
+        time: f64,
+    ) -> Option<u32> {
+        let car = self.citizens[idx].owned_car.as_ref()?.clone();
+        let driver_id = self.citizens[idx].id;
+        let driver_inp = self.crime_citizen_input(&self.citizens[idx]);
+        self.crime.register_citizen_profile(driver_id, driver_inp.profile());
+
+        let engine_running = !car.parked
+            || matches!(
+                self.citizens[idx].leg,
+                CitizenLeg::Driving { .. }
+                    | CitizenLeg::PullOutCar { .. }
+                    | CitizenLeg::ParkingCar { .. }
+            );
+        let blocked_ahead = self.citizens.iter().any(|o| {
+            o.id != driver_id
+                && o.owned_car.as_ref().is_some_and(|ov| {
+                    ov.lane == car.lane
+                        && ov.arc > car.arc
+                        && (ov.arc - car.arc) < (car.len + ov.len) * 0.5 + 8.0
+                })
+        });
+        let lane_clear_ahead =
+            engine_running && !car.parked && !(car.braking && car.speed <= 0.1) && !blocked_ahead;
+
+        let passenger_ids: Vec<CitizenId> = self
+            .vehicle_passengers
+            .get(&car.vehicle_id)
+            .cloned()
+            .unwrap_or_default();
+        for &pid in &passenger_ids {
+            if let Some(pc) = self.citizens.iter().find(|c| c.id == pid) {
+                let pinp = self.crime_citizen_input(pc);
+                self.crime.register_citizen_profile(pid, pinp.profile());
+            }
+        }
+
+        let enc_id = self.crime.attempt_carjack(
+            car.vehicle_id,
+            driver_id,
+            &passenger_ids,
+            car.pos,
+            car.heading,
+            lane_clear_ahead,
+            engine_running,
+            driver_inp.personality,
+            player_armed,
+            time,
+        )?;
+        self.behavior.record_commotion(
+            player_pos,
+            if player_armed { 0.96 } else { 0.85 },
+            driver_id,
+            time,
+        );
+        self.pending_sounds.push(SoundImpulse {
+            pos: car.pos,
+            y: player_pos[1],
+            loudness: 1.35,
+            source_citizen: driver_id,
+        });
+        Some(enc_id)
+    }
+
+    fn bail_carjack_passengers(&mut self, enc: &crate::crime::CarjackingEncounter, player_pos: [f64; 3]) {
+        for p in &enc.passengers {
+            if let Some(pc) = self.citizens.iter_mut().find(|c| c.id == p.citizen_id) {
+                pc.pos = p.opposite_door_pos;
+                pc.y = f64::NAN;
+                pc.yaw = (p.opposite_door_pos[0] - player_pos[0])
+                    .atan2(p.opposite_door_pos[1] - player_pos[2]);
+                pc.speed = 0.0;
+                pc.materialized = true;
+                self.pinned_citizens.insert(pc.id);
+                if matches!(pc.leg, CitizenLeg::InsidePortal { .. }) {
+                    pc.leg = CitizenLeg::Walking {
+                        goal: p.opposite_door_pos,
+                        purpose: WalkPurpose::Stroll,
+                        route: None,
+                        step_idx: 0,
+                        footway: NONE,
+                        arc: 0.0,
+                        dir: 1,
+                        kerb_wait: None,
+                        crossing_leg: None,
+                    };
+                }
+            }
+        }
+        self.vehicle_passengers.remove(&enc.vehicle_id);
+    }
+
+    fn apply_carjack_capture(&mut self, vd: CrimeVehicleDirective, player_pos: [f64; 3]) {
+        if !self.applied_carjack_captures.insert(vd.encounter_id) {
+            return;
+        }
+        let Some(enc) = self.crime.carjacking(vd.encounter_id).cloned() else {
+            return;
+        };
+        if let Some(idx) = self.citizens.iter().position(|c| {
+            c.id == enc.driver_id
+                && c.owned_car.as_ref().is_some_and(|v| v.vehicle_id == vd.vehicle_id)
+        }) {
+            if let Some(car) = self.citizens[idx].owned_car.take() {
+                if let Some(sid) = car.current_stall {
+                    self.stalls.release(sid, enc.driver_id);
+                }
+            }
+            if let CitizenLeg::Driving { dest_stall: Some(sid), .. }
+            | CitizenLeg::PullOutCar { dest_stall: Some(sid), .. }
+            | CitizenLeg::ParkingCar { stall_id: sid, .. } = self.citizens[idx].leg
+            {
+                self.stalls.release(sid, enc.driver_id);
+            }
+            let eject = enc.curb_eject_pos;
+            self.citizens[idx].pos = eject;
+            self.citizens[idx].y = f64::NAN;
+            self.citizens[idx].yaw = (player_pos[0] - eject[0]).atan2(player_pos[2] - eject[1]);
+            self.citizens[idx].speed = 0.0;
+            self.citizens[idx].materialized = true;
+            self.pinned_citizens.insert(enc.driver_id);
+            self.citizens[idx].audio_events |= AUDIO_EVENT_ARGUE_SHOUT;
+            self.citizens[idx].leg = CitizenLeg::ReactingToCrime {
+                thief_pos: [player_pos[0], player_pos[2]],
+                confront: enc.driver_post_confront,
+                timer_s: 0.0,
+                duration_s: 8.5,
+            };
+            self.stats.cars_stolen += 1;
+        }
+        self.bail_carjack_passengers(&enc, player_pos);
+    }
+
+    fn dispatch_crime_dialogue(
+        &mut self,
+        trig: &CrimeDialogueTrigger,
+        listener_pos: [f64; 3],
+        time: f64,
+    ) {
+        let Some(speaker) = self.citizens.iter().find(|c| c.id == trig.speaker_id).cloned() else {
+            return;
+        };
+        let actor = self.dialogue_actor_input(&speaker, time);
+        if trig.kind == CrimeDialogueKind::Witness911Call {
+            let loc = self.location_label_near(trig.pos);
+            let crime_kind = if trig.context_hint.contains("store_robbery") {
+                "store_robbery"
+            } else if trig.context_hint.contains("carjacking") {
+                "carjacking"
+            } else if trig.context_hint.contains("street_brawl") {
+                "street_brawl"
+            } else if trig.context_hint.contains("armed") {
+                "armed_threat"
+            } else {
+                "assault_shove"
+            };
+            let req = Witness911Request {
+                crime_kind,
+                location_label: loc.as_str(),
+                incident_pos: [trig.pos[0], 0.0, trig.pos[1]],
+                listener_pos,
+                covert_whisper: trig.emotion_tag == EMOTION_WHISPERED_911,
+                turn_index: 0,
+                severity: 0.88,
+                rain_intensity: self.rain_intensity,
+            };
+            let _ = self.dialogue.emit_911_call(&actor, &req, time);
+            return;
+        }
+
+        let (topic, stage, secondary, armed) = match trig.kind {
+            CrimeDialogueKind::ShoveEscalation => {
+                (DialogueTopic::ShoveEscalation, "shove_escalation", false, false)
+            }
+            CrimeDialogueKind::CarjackingStruggle => {
+                (DialogueTopic::CarjackingStruggle, "carjack_pull_out", false, false)
+            }
+            CrimeDialogueKind::CarjackingComply => {
+                (DialogueTopic::CarjackingComply, "carjack_comply", false, true)
+            }
+            CrimeDialogueKind::CarjackingLockFlee => {
+                (DialogueTopic::CarjackingStruggle, "carjack_lock_flee", false, false)
+            }
+            CrimeDialogueKind::PassengerBailScream => {
+                (DialogueTopic::CarjackingStruggle, "passenger_bail", true, false)
+            }
+            CrimeDialogueKind::StoreRobberyCashierComply => {
+                (DialogueTopic::StoreRobberyCashier, "robbery_hands_up", false, true)
+            }
+            CrimeDialogueKind::StoreRobberyCashierAlarm => {
+                (DialogueTopic::StoreRobberyCashier, "robbery_silent_alarm", false, true)
+            }
+            CrimeDialogueKind::StoreRobberyCashierResist => {
+                (DialogueTopic::StoreRobberyCashier, "robbery_brave_resist", true, false)
+            }
+            CrimeDialogueKind::StoreRobberyCustomer => {
+                (DialogueTopic::StoreRobberyCustomer, "robbery_customer", false, true)
+            }
+            CrimeDialogueKind::WitnessBystanderReact => {
+                (DialogueTopic::WitnessGossip, "crime_witness", true, false)
+            }
+            CrimeDialogueKind::Witness911Call => unreachable!(),
+        };
+        let req = CrimeDialogueRequest {
+            topic,
+            crime_stage: stage,
+            escalation_level: trig.escalation_turn,
+            listener_id: trig.target_id,
+            event_pos: [trig.pos[0], 0.0, trig.pos[1]],
+            listener_pos,
+            is_secondary_role: secondary,
+            is_armed_threat: armed,
+            emotion_override: Some(trig.emotion_tag),
+            rain_intensity: self.rain_intensity,
+            recent_memory: None,
+        };
+        let _ = self.dialogue.emit_crime_line(&actor, &req, time);
+    }
+
+    fn dispatch_story_dialogue(
+        &mut self,
+        speaker_id: CitizenId,
+        listener_id: Option<CitizenId>,
+        topic_hint: StoryTopicHint,
+        emotion_tag: &'static str,
+        text_context: &str,
+        listener_pos: [f64; 3],
+        time: f64,
+    ) {
+        let Some(speaker) = self.citizens.iter().find(|c| c.id == speaker_id).cloned() else {
+            return;
+        };
+        let actor = self.dialogue_actor_input(&speaker, time);
+        if topic_hint == StoryTopicHint::Witness911Call {
+            let loc = self.location_label_near(speaker.pos);
+            let req = Witness911Request {
+                crime_kind: if text_context.contains("armed") { "armed_standoff" } else { "street_brawl" },
+                location_label: loc.as_str(),
+                incident_pos: [speaker.pos[0], 0.0, speaker.pos[1]],
+                listener_pos,
+                covert_whisper: emotion_tag == EMOTION_WHISPERED_911,
+                turn_index: 0,
+                severity: 0.86,
+                rain_intensity: self.rain_intensity,
+            };
+            let _ = self.dialogue.emit_911_call(&actor, &req, time);
+            return;
+        }
+
+        let partner_pos = listener_id
+            .and_then(|lid| self.citizens.iter().find(|c| c.id == lid))
+            .map_or([f64::NAN; 3], |p| {
+                let y = if p.y.is_finite() { p.y } else { 0.0 };
+                [p.pos[0], y + 1.60, p.pos[1]]
+            });
+        let relationship = listener_id
+            .and_then(|lid| self.social.graph.get(speaker_id, lid))
+            .map_or("stranger", |e| match e.kind {
+                crate::social::RelationKind::Friend | crate::social::RelationKind::Family => "friend",
+                crate::social::RelationKind::Neighbor | crate::social::RelationKind::Coworker => "neighbor",
+                crate::social::RelationKind::Rival | crate::social::RelationKind::Enemy => "rival",
+                _ => "stranger",
+            });
+        let sd = self.last_story_directives.get(&speaker_id).copied();
+        let escalation_level = sd.map_or(0, |d| d.escalation_level);
+        let is_bystander = sd.is_some_and(|d| {
+            matches!(
+                d.role,
+                StoryRole::BystanderFilm
+                    | StoryRole::Bystander911
+                    | StoryRole::BystanderScatter
+                    | StoryRole::BystanderIntervene
+                    | StoryRole::Audience
+            )
+        });
+        let turn_entry = self.story_dialogue_turns.entry(speaker_id).or_insert(0);
+        let turn_index = *turn_entry;
+        *turn_entry = (*turn_entry + 1) % 5;
+
+        let topic = match topic_hint {
+            StoryTopicHint::CornerHangout => DialogueTopic::CornerHangout,
+            StoryTopicHint::SmokeBreak => DialogueTopic::SmokeBreak,
+            StoryTopicHint::NpcBrawl => DialogueTopic::NpcBrawl,
+            StoryTopicHint::ShoveEscalation => DialogueTopic::ShoveEscalation,
+            StoryTopicHint::RoadRage => DialogueTopic::RoadRage,
+            StoryTopicHint::PettyTheftChase => DialogueTopic::NpcBrawl,
+            StoryTopicHint::StreetBusker => DialogueTopic::StreetBusker,
+            StoryTopicHint::JoggerMeetup => {
+                if speaker.dog.as_ref().is_some_and(|d| d.active) {
+                    DialogueTopic::DogWalk
+                } else {
+                    DialogueTopic::FriendlyGreeting
+                }
+            }
+            StoryTopicHint::UnhousedExchange => DialogueTopic::UnhousedExchange,
+            StoryTopicHint::CrimeAftermathGossip => DialogueTopic::CrimeAftermathGossip,
+            StoryTopicHint::Witness911Call => unreachable!(),
+        };
+        let req = StoryDialogueRequest {
+            topic,
+            story_kind: topic_hint.as_str(),
+            listener_id,
+            partner_pos,
+            partner_last_line: None,
+            relationship,
+            turn_index,
+            escalation_level,
+            is_bystander,
+            emotion_override: Some(emotion_tag),
+            interrupt: escalation_level >= 2,
+            listener_pos,
+            rain_intensity: self.rain_intensity,
+            recent_memory: None,
+            crime_stage: if topic == DialogueTopic::CrimeAftermathGossip {
+                Some("street_incident")
+            } else {
+                None
+            },
+        };
+        let _ = self.dialogue.emit_story_line(&actor, &req, time);
+    }
+
+    fn location_label_near(&self, pos: P2) -> String {
+        for v in self.venues.all() {
+            if geom::hypot(v.door_center[0] - pos[0], v.door_center[2] - pos[1]) <= v.radius_m + 12.0 {
+                return v.name.clone();
+            }
+        }
+        "the corner".to_string()
+    }
+
+    fn local_story_anchors(&self, focus: P2) -> Vec<StoryAnchor> {
+        let mut ids = self.places.places_in_radius(focus[0], focus[1], 95.0);
+        ids.sort_unstable();
+        let mut anchors = Vec::with_capacity(ids.len().min(64) * 2);
+        for pid in ids.into_iter().take(48) {
+            let Some(p) = self.places.get(pid) else {
+                continue;
+            };
+            let n = p.door.normal;
+            let pos = p.door.pos;
+            let front = [pos[0] + n[0] * 1.1, pos[1] + n[1] * 1.1];
+            match p.kind {
+                PlaceKind::ParkPlaza | PlaceKind::Landmark => {
+                    anchors.push(StoryAnchor::new(front, n, AnchorKind::PlazaEdge));
+                }
+                PlaceKind::Supermarket | PlaceKind::Convenience => {
+                    anchors.push(StoryAnchor::new(front, n, AnchorKind::MarketEntrance));
+                    anchors.push(StoryAnchor::new(pos, n, AnchorKind::Awning));
+                }
+                PlaceKind::Cafe | PlaceKind::Restaurant | PlaceKind::Bar => {
+                    anchors.push(StoryAnchor::new(front, n, AnchorKind::Storefront));
+                    anchors.push(StoryAnchor::new(pos, n, AnchorKind::Awning));
+                }
+                PlaceKind::Workplace | PlaceKind::School => {
+                    anchors.push(StoryAnchor::new(front, n, AnchorKind::SidewalkCorner));
+                }
+                PlaceKind::Home => {
+                    anchors.push(StoryAnchor::new(front, n, AnchorKind::CurbStop));
+                }
+                _ => {}
+            }
+        }
+        anchors
     }
 
     /// All currently materialized on-foot citizen (and active dog) world capsules so ambient `Fleet`
@@ -2018,11 +2995,403 @@ impl LifeSim {
                 time,
                 dt,
             );
+        }
 
-            // 3.6 (`--npc-behavior`) Spoken dialogue director, lookahead pre-buffering & multi-turn speech.
-            let mut d_inputs = Vec::with_capacity(b_inputs.len());
+        // 3.55 (`--npc-stories`) CrimeDirector (priority 1) & StoryDirector (priority 2).
+        if self.enable_stories {
+            self.sync_story_switches();
+            self.last_time = self.last_time.max(time);
+
+            // Decay active carjacking panic-evasion speed boosts.
+            self.carjack_evade_boosts.retain(|_, (_, rem, _)| {
+                *rem -= dt as f32;
+                *rem > 0.0
+            });
+
+            let listener_pos = self.player_pos.unwrap_or([focus[0], 0.0, focus[1]]);
+            let player_p2 = self.player_pos.map_or(focus, |p| [p[0], p[2]]);
+
+            // 3.55a: Step CrimeDirector.
+            let mut crime_inputs = Vec::with_capacity(self.citizens.len());
             for c in &self.citizens {
                 if !c.materialized || self.boarding.values().any(|id| *id == Some(c.id)) {
+                    continue;
+                }
+                if matches!(c.leg, CitizenLeg::InsidePortal { .. }) {
+                    continue;
+                }
+                crime_inputs.push(self.crime_citizen_input(c));
+            }
+            let crime_out = self.crime.step(&crime_inputs, player_p2, false, dt, time);
+
+            self.last_crime_directives.clear();
+            for cd in crime_out.directives {
+                self.last_crime_directives.insert(cd.citizen_id, cd);
+                let em = self.social.emotion_mut(cd.citizen_id);
+                em.anger = em.anger.max(cd.anger_intensity);
+                em.stress = em.stress.max(cd.fear_intensity);
+                em.arousal = em.arousal.max(cd.anger_intensity.max(cd.fear_intensity));
+                if cd.fear_intensity > 0.45 || cd.anger_intensity > 0.45 {
+                    em.valence = em.valence.min(-0.45);
+                }
+                if let Some(c) = self.citizens.iter_mut().find(|c| c.id == cd.citizen_id) {
+                    match cd.pose_hint {
+                        CrimePoseHint::ShoveRecoil => c.audio_events |= AUDIO_EVENT_SHOVE_IMPACT,
+                        CrimePoseHint::BrawlStrike => c.audio_events |= AUDIO_EVENT_BRAWL_STRIKE,
+                        CrimePoseHint::Dial911 => c.audio_events |= AUDIO_EVENT_DIAL_911,
+                        CrimePoseHint::CarDoorStruggle => c.audio_events |= AUDIO_EVENT_CAR_DOOR_STRUGGLE,
+                        _ => {}
+                    }
+                }
+            }
+
+            for vd in crime_out.vehicle_directives {
+                if let Some(c) = self.citizens.iter_mut().find(|c| {
+                    c.owned_car.as_ref().is_some_and(|v| v.vehicle_id == vd.vehicle_id)
+                }) {
+                    if let Some(car) = &mut c.owned_car {
+                        car.driver_door_open = if vd.driver_door_open { 0.85 } else { 0.0 };
+                        car.passenger_door_open = if vd.passenger_door_open { 0.85 } else { 0.0 };
+                        car.lock_flash = vd.doors_locked;
+                    }
+                    if vd.tires_chirp {
+                        c.car_audio_events |= AUDIO_EVENT_TIRE_CHIRP | AUDIO_EVENT_HORN_ANGRY;
+                    }
+                    if vd.driver_door_open {
+                        c.car_audio_events |= AUDIO_EVENT_CAR_DOOR_OPEN;
+                    }
+                }
+                if vd.evade_speed_mps > 0.0 {
+                    self.carjack_evade_boosts.insert(
+                        vd.vehicle_id,
+                        (vd.evade_speed_mps, vd.evade_duration_s.max(0.5), vd.evade_heading),
+                    );
+                }
+                if vd.vehicle_captured {
+                    self.apply_carjack_capture(vd, listener_pos);
+                }
+            }
+
+            for trig in &crime_out.dialogue_triggers {
+                self.dispatch_crime_dialogue(trig, listener_pos, time);
+            }
+
+            for cm in crime_out.commotions {
+                sounds.push(SoundImpulse {
+                    pos: cm.pos,
+                    y: 0.0,
+                    loudness: 0.65 + f64::from(cm.severity) * 0.80,
+                    source_citizen: cm.source_id,
+                });
+                self.behavior
+                    .record_commotion([cm.pos[0], 0.0, cm.pos[1]], cm.severity, cm.source_id, cm.time);
+            }
+
+            for rep in crime_out.gossip_reports {
+                let recipients: Vec<(CitizenId, PlaceId)> = self
+                    .citizens
+                    .iter()
+                    .filter(|c| {
+                        c.materialized
+                            && !matches!(c.leg, CitizenLeg::InsidePortal { .. })
+                            && (c.id == rep.reporter_id
+                                || geom::hypot(c.pos[0] - rep.pos[0], c.pos[1] - rep.pos[1]) <= 28.0)
+                    })
+                    .map(|c| {
+                        let pid = c
+                            .schedule
+                            .get(c.active_block)
+                            .map_or(c.home_place, |b| b.place_id);
+                        (c.id, pid)
+                    })
+                    .collect();
+                for (rid, pid) in recipients {
+                    let sev = rep.severity.clamp(0.35, 1.0);
+                    self.behavior.record_memory(
+                        rid,
+                        MemoryEntry {
+                            time: rep.reported_at_s,
+                            actor_id: PLAYER_ACTOR_ID,
+                            kind: MemoryKind::WitnessedCrime,
+                            place_id: pid,
+                            salience: sev,
+                            valence: -0.78 * sev,
+                            confidence: if rid == rep.reporter_id { 0.95 } else { 0.78 },
+                        },
+                        &mut self.social.graph,
+                    );
+                }
+            }
+
+            for order in crime_out.dispatch_orders {
+                if order.crime_kind == CrimeKind::StoreRobbery
+                    && order.suspect_desc.starts_with("Silent alarm")
+                {
+                    for c in &mut self.citizens {
+                        if c.materialized
+                            && geom::hypot(c.pos[0] - order.incident_pos[0], c.pos[1] - order.incident_pos[1])
+                                <= 24.0
+                        {
+                            c.audio_events |= AUDIO_EVENT_SILENT_ALARM;
+                        }
+                    }
+                }
+                self.pending_crime_dispatches.push(order);
+            }
+
+            // 3.55b: Step StoryDirector (skipping citizens currently engaged in crime).
+            let mut near_ids: Vec<CitizenId> = self
+                .citizens
+                .iter()
+                .filter(|c| {
+                    c.materialized
+                        && geom::hypot(c.pos[0] - focus[0], c.pos[1] - focus[1]) <= 80.0
+                })
+                .map(|c| c.id)
+                .collect();
+            near_ids.sort_unstable();
+
+            let mut story_inputs = Vec::with_capacity(near_ids.len());
+            for c in &self.citizens {
+                if !c.materialized || self.boarding.values().any(|id| *id == Some(c.id)) {
+                    continue;
+                }
+                if geom::hypot(c.pos[0] - focus[0], c.pos[1] - focus[1]) > 80.0 {
+                    continue;
+                }
+                let in_vehicle = matches!(
+                    c.leg,
+                    CitizenLeg::Driving { .. }
+                        | CitizenLeg::PullOutCar { .. }
+                        | CitizenLeg::ParkingCar { .. }
+                        | CitizenLeg::EnterCar { .. }
+                        | CitizenLeg::ExitCar { .. }
+                );
+                let outdoors = !in_vehicle
+                    && !matches!(c.leg, CitizenLeg::InsidePortal { .. } | CitizenLeg::InVenue { .. });
+                let mut friend_ids = Vec::new();
+                let mut rival_ids = Vec::new();
+                for &oid in &near_ids {
+                    if oid == c.id {
+                        continue;
+                    }
+                    if let Some(edge) = self.social.graph.get(c.id, oid) {
+                        let eff = edge.effective_affinity();
+                        if eff >= crate::social::FRIENDLY_AFFINITY_THRESHOLD {
+                            friend_ids.push(oid);
+                        } else if eff <= crate::social::HOSTILE_AFFINITY_THRESHOLD {
+                            rival_ids.push(oid);
+                        }
+                    }
+                }
+                story_inputs.push(StoryCitizenInput {
+                    id: c.id,
+                    pos: c.pos,
+                    yaw: c.yaw,
+                    speed: c.speed,
+                    personality: c.personality,
+                    age_group: c.profile.age_group,
+                    occupation: c.profile.occupation,
+                    is_unhoused: c.profile.is_unhoused,
+                    outdoors,
+                    in_vehicle,
+                    in_crime: self.crime.is_citizen_in_crime(c.id),
+                    friend_ids,
+                    rival_ids,
+                    has_umbrella: c.held_prop == HeldPropKind::Umbrella,
+                    has_dog: c.dog.as_ref().is_some_and(|d| d.active),
+                });
+            }
+
+            let local_anchors = self.local_story_anchors(focus);
+            let sctx = StoryStepContext {
+                time_s: time,
+                dt_s: dt,
+                focus_pos: focus,
+                rain_intensity: self.rain_intensity,
+                hour_of_day: hour.rem_euclid(24.0) as f32,
+                anchors: &local_anchors,
+            };
+            let story_out = self.stories.step(&sctx, &story_inputs);
+
+            self.last_story_directives.clear();
+            for sd in story_out.directives {
+                if self.last_crime_directives.contains_key(&sd.citizen_id) {
+                    continue;
+                }
+                self.last_story_directives.insert(sd.citizen_id, sd);
+                if let Some(c) = self.citizens.iter_mut().find(|c| c.id == sd.citizen_id) {
+                    match sd.pose_hint {
+                        StoryPoseHint::BuskerPlay => c.audio_events |= AUDIO_EVENT_BUSKER_MUSIC,
+                        StoryPoseHint::BrawlStrike => c.audio_events |= AUDIO_EVENT_BRAWL_STRIKE,
+                        StoryPoseHint::ShoveRecoil => c.audio_events |= AUDIO_EVENT_SHOVE_IMPACT,
+                        StoryPoseHint::Dial911 => c.audio_events |= AUDIO_EVENT_DIAL_911,
+                        _ => {}
+                    }
+                }
+            }
+
+            for ev in story_out.events {
+                match ev {
+                    StoryEvent::DialogueCue {
+                        speaker_id,
+                        listener_id,
+                        topic_hint,
+                        emotion_tag,
+                        text_context,
+                    } => {
+                        self.dispatch_story_dialogue(
+                            speaker_id,
+                            listener_id,
+                            topic_hint,
+                            emotion_tag,
+                            &text_context,
+                            listener_pos,
+                            time,
+                        );
+                    }
+                    StoryEvent::Commotion { pos, severity, source_id } => {
+                        sounds.push(SoundImpulse {
+                            pos,
+                            y: 0.0,
+                            loudness: 0.65 + f64::from(severity) * 0.85,
+                            source_citizen: source_id,
+                        });
+                        self.behavior
+                            .record_commotion([pos[0], 0.0, pos[1]], severity, source_id, time);
+                    }
+                    StoryEvent::RelationshipDelta {
+                        a,
+                        b,
+                        affinity_delta,
+                        familiarity_delta,
+                        grievance_delta,
+                    } => {
+                        let mut edge = self.social.graph.get(a, b).copied().unwrap_or(
+                            crate::social::RelationshipEdge {
+                                affinity: 0.0,
+                                familiarity: 0.10,
+                                kind: crate::social::RelationKind::Acquaintance,
+                                grievance: 0.0,
+                                last_interaction_s: time,
+                            },
+                        );
+                        edge.affinity = (edge.affinity + affinity_delta).clamp(-1.0, 1.0);
+                        edge.familiarity = (edge.familiarity + familiarity_delta).clamp(0.0, 1.0);
+                        edge.grievance = (edge.grievance + grievance_delta).clamp(0.0, 1.0);
+                        edge.last_interaction_s = time;
+                        let eff = edge.effective_affinity();
+                        if eff >= crate::social::FRIENDLY_AFFINITY_THRESHOLD
+                            && edge.familiarity >= 0.45
+                            && matches!(
+                                edge.kind,
+                                crate::social::RelationKind::Stranger
+                                    | crate::social::RelationKind::Acquaintance
+                            )
+                        {
+                            edge.kind = crate::social::RelationKind::Friend;
+                        } else if eff <= crate::social::HOSTILE_AFFINITY_THRESHOLD {
+                            edge.kind = if eff <= -0.65 {
+                                crate::social::RelationKind::Enemy
+                            } else {
+                                crate::social::RelationKind::Rival
+                            };
+                        }
+                        self.social.graph.set_edge(a, b, edge);
+                    }
+                    StoryEvent::Witness911 {
+                        caller_id,
+                        pos: _,
+                        incident_pos,
+                        crime_label,
+                        severity,
+                    } => {
+                        if let Some(caller) = self.citizens.iter().find(|c| c.id == caller_id).cloned() {
+                            let actor = self.dialogue_actor_input(&caller, time);
+                            let loc = self.location_label_near(incident_pos);
+                            let req = Witness911Request {
+                                crime_kind: crime_label,
+                                location_label: loc.as_str(),
+                                incident_pos: [incident_pos[0], 0.0, incident_pos[1]],
+                                listener_pos,
+                                covert_whisper: false,
+                                turn_index: 0,
+                                severity,
+                                rain_intensity: self.rain_intensity,
+                            };
+                            let _ = self.dialogue.emit_911_call(&actor, &req, time);
+                        }
+                        let inc_id = self.next_story_911_incident_id;
+                        self.next_story_911_incident_id =
+                            self.next_story_911_incident_id.wrapping_add(1).max(0x0100_0001);
+                        let (crime_kind, units, ems) = match crime_label {
+                            "armed_standoff" | "shots_fired" => (CrimeKind::ArmedThreat, 3, true),
+                            "petty_theft" => (CrimeKind::AssaultShove, 1, false),
+                            _ => (
+                                CrimeKind::StreetBrawl,
+                                if severity >= 0.80 { 2 } else { 1 },
+                                severity >= 0.75,
+                            ),
+                        };
+                        self.pending_crime_dispatches.push(CrimeDispatchOrder {
+                            incident_id: inc_id,
+                            incident_pos,
+                            crime_kind,
+                            severity: severity.clamp(0.0, 1.0),
+                            police_units_needed: units,
+                            ems_needed: ems,
+                            suspect_desc: format!("Witness 911 report ({crime_label})"),
+                            reported_at_s: time,
+                        });
+                    }
+                    StoryEvent::GossipSeed { pos, summary_tag: _, source_id } => {
+                        let recipients: Vec<(CitizenId, PlaceId)> = self
+                            .citizens
+                            .iter()
+                            .filter(|c| {
+                                c.materialized
+                                    && !matches!(c.leg, CitizenLeg::InsidePortal { .. })
+                                    && geom::hypot(c.pos[0] - pos[0], c.pos[1] - pos[1]) <= 26.0
+                            })
+                            .map(|c| {
+                                let pid = c
+                                    .schedule
+                                    .get(c.active_block)
+                                    .map_or(c.home_place, |b| b.place_id);
+                                (c.id, pid)
+                            })
+                            .collect();
+                        for (rid, pid) in recipients {
+                            self.behavior.record_memory(
+                                rid,
+                                MemoryEntry {
+                                    time,
+                                    actor_id: source_id,
+                                    kind: MemoryKind::WitnessedArgument,
+                                    place_id: pid,
+                                    salience: 0.72,
+                                    valence: -0.55,
+                                    confidence: 0.78,
+                                },
+                                &mut self.social.graph,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3.6 (`--npc-behavior`) Spoken dialogue director, lookahead pre-buffering & multi-turn speech.
+        if self.enable_behavior {
+            let mut d_inputs = Vec::with_capacity(self.citizens.len());
+            for c in &self.citizens {
+                if !c.materialized || self.boarding.values().any(|id| *id == Some(c.id)) {
+                    continue;
+                }
+                if self.enable_stories
+                    && (self.last_crime_directives.contains_key(&c.id)
+                        || self.last_story_directives.contains_key(&c.id))
+                {
                     continue;
                 }
                 if matches!(
@@ -2061,6 +3430,12 @@ impl LifeSim {
                     continue;
                 }
                 let cid = self.citizens[i].id;
+                if self.enable_stories
+                    && (self.last_crime_directives.contains_key(&cid)
+                        || self.last_story_directives.contains_key(&cid))
+                {
+                    continue;
+                }
                 let dir = self.behavior.directive_for(cid);
                 match dir.replan {
                     ReplanAction::None => {}
@@ -2425,7 +3800,8 @@ impl LifeSim {
         // Materialized citizen stepping.
         let social = self.citizens[idx].last_social;
         let cid_for_umb = self.citizens[idx].id;
-        let allow_umbrella = !self.enable_behavior || self.behavior.carries_umbrella(cid_for_umb);
+        let allow_umbrella = (!self.enable_behavior || self.behavior.carries_umbrella(cid_for_umb))
+            && !(self.enable_stories && self.citizens[idx].profile.is_unhoused);
         if self.rain_intensity > 0.15
             && allow_umbrella
             && matches!(self.citizens[idx].leg, CitizenLeg::Walking { .. })
@@ -2850,12 +4226,23 @@ impl LifeSim {
                 let dz = thief_pos[1] - cur[1];
                 let d = dx.hypot(dz);
 
+                let cdir_crime = self
+                    .enable_stories
+                    .then(|| self.last_crime_directives.get(&self.citizens[idx].id).copied())
+                    .flatten();
+                if let Some(cd) = cdir_crime {
+                    if cd.held_prop != HeldPropKind::None {
+                        self.citizens[idx].held_prop = cd.held_prop;
+                    }
+                }
                 let bdir_crime = if self.enable_behavior {
                     Some(self.behavior.directive_for(self.citizens[idx].id))
                 } else {
                     None
                 };
-                let effective_confront = if let Some(bd) = bdir_crime {
+                let effective_confront = if let Some(cd) = cdir_crime {
+                    cd.social_state == SocialState::ConfrontThief
+                } else if let Some(bd) = bdir_crime {
                     if bd.retreat_from.is_some() {
                         false
                     } else {
@@ -2864,7 +4251,8 @@ impl LifeSim {
                 } else {
                     confront
                 };
-                let hold_crime = bdir_crime.is_some_and(|bd| bd.hold_position && bd.retreat_from.is_none());
+                let hold_crime = cdir_crime.is_some_and(|cd| cd.hold_position)
+                    || bdir_crime.is_some_and(|bd| bd.hold_position && bd.retreat_from.is_none());
 
                 if hold_crime {
                     self.citizens[idx].speed = (self.citizens[idx].speed - 5.5 * dt).max(0.0);
@@ -2911,7 +4299,7 @@ impl LifeSim {
                     self.citizens[idx].gait += std::f64::consts::PI * crate::pedestrians::cadence_for_speed(spd) * dt;
                 }
 
-                if timer_s >= duration_s {
+                if timer_s >= duration_s && cdir_crime.is_none() {
                     let home = self.citizens[idx].home_place;
                     let home_pos = self.places.get(home).map_or(self.citizens[idx].pos, |p| p.door.pos);
                     self.begin_trip_to(net, idx, home, PlaceKind::Home, home_pos);
@@ -2955,6 +4343,14 @@ impl LifeSim {
         mut crossing_leg: Option<(P2, P2, f64, f64)>,
     ) {
         let cid = self.citizens[idx].id;
+        let cdir = self
+            .enable_stories
+            .then(|| self.last_crime_directives.get(&cid).copied())
+            .flatten();
+        let sdir = self
+            .enable_stories
+            .then(|| self.last_story_directives.get(&cid).copied())
+            .flatten();
         let bdir = if self.enable_behavior {
             self.behavior.directive_for(cid)
         } else {
@@ -2965,6 +4361,144 @@ impl LifeSim {
                 self.citizens[idx].held_prop = prop;
             } else if self.citizens[idx].held_prop == HeldPropKind::Phone {
                 self.citizens[idx].held_prop = HeldPropKind::None;
+            }
+        }
+
+        // Priority 1 (`--npc-stories`): Active `CrimeDirective` overrides walking movement & pose (never mid-crosswalk).
+        if let Some(cd) = cdir {
+            if cd.held_prop != HeldPropKind::None {
+                self.citizens[idx].held_prop = cd.held_prop;
+            }
+            if crossing_leg.is_none() {
+                let cur = self.citizens[idx].pos;
+                let face_yaw = (cd.face_pos[0] - cur[0]).atan2(cd.face_pos[1] - cur[1]);
+                if cd.hold_position || cd.target_pos.is_none() || cd.speed_scale <= 0.05 {
+                    self.citizens[idx].speed = (self.citizens[idx].speed - 6.0 * dt).max(0.0);
+                    if face_yaw.is_finite() {
+                        let diff = normalize_angle(face_yaw - self.citizens[idx].yaw);
+                        self.citizens[idx].yaw = normalize_angle(
+                            self.citizens[idx].yaw
+                                + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                        );
+                    }
+                    self.citizens[idx].leg = CitizenLeg::Walking {
+                        goal, purpose, route, step_idx, footway, arc, dir, kerb_wait, crossing_leg,
+                    };
+                    return;
+                }
+                if let Some(tpos) = cd.target_pos {
+                    let dx = tpos[0] - cur[0];
+                    let dz = tpos[1] - cur[1];
+                    let d = dx.hypot(dz);
+                    if d > 0.28 {
+                        let spd = (self.citizens[idx].cruise_speed * f64::from(cd.speed_scale)).clamp(0.45, 4.4);
+                        let own_id = self.citizens[idx].walker_id;
+                        let dog_id = self.citizens[idx].dog.as_ref().map(|dg| dg.walker_id);
+                        let own_r = if self.citizens[idx].profile.age_group == AgeGroup::Child { 0.30 } else { 0.36 };
+                        let stuck_s = self.walk_stuck_s.get(&cid).copied().unwrap_or(0.0);
+                        let desired = [dx / d * spd, dz / d * spd];
+                        let (_, mut next_pos) = steer_local_avoidance_squeeze(
+                            cur, desired, spd, own_id, dog_id, own_r, all_peds, stuck_s, dt,
+                        );
+                        if let Some(map) = &net.walk_map {
+                            next_pos = map.constrain(cur, next_pos, spd * dt);
+                        }
+                        let actual_spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
+                        self.citizens[idx].pos = next_pos;
+                        self.citizens[idx].speed = actual_spd;
+                        let move_yaw = if actual_spd > 0.08 {
+                            (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1])
+                        } else {
+                            face_yaw
+                        };
+                        if move_yaw.is_finite() {
+                            let diff = normalize_angle(move_yaw - self.citizens[idx].yaw);
+                            self.citizens[idx].yaw = normalize_angle(
+                                self.citizens[idx].yaw
+                                    + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                            );
+                        }
+                        self.citizens[idx].gait +=
+                            std::f64::consts::PI * crate::pedestrians::cadence_for_speed(actual_spd) * dt;
+                    } else {
+                        self.citizens[idx].speed = (self.citizens[idx].speed - 6.0 * dt).max(0.0);
+                        if face_yaw.is_finite() {
+                            let diff = normalize_angle(face_yaw - self.citizens[idx].yaw);
+                            self.citizens[idx].yaw = normalize_angle(
+                                self.citizens[idx].yaw
+                                    + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                            );
+                        }
+                    }
+                    self.citizens[idx].leg = CitizenLeg::Walking {
+                        goal, purpose, route, step_idx, footway, arc, dir, kerb_wait, crossing_leg,
+                    };
+                    return;
+                }
+            }
+        }
+
+        // Priority 2 (`--npc-stories`): Active `StoryDirective` (hangouts, unhoused shelter, busker, NPC brawl).
+        if let Some(sd) = sdir {
+            match sd.pose_hint {
+                StoryPoseHint::Dial911 | StoryPoseHint::FilmPhone => {
+                    self.citizens[idx].held_prop = HeldPropKind::Phone;
+                }
+                StoryPoseHint::CartPush => {
+                    self.citizens[idx].held_prop = HeldPropKind::ShoppingCart;
+                }
+                StoryPoseHint::CoffeeSip => {
+                    self.citizens[idx].held_prop = HeldPropKind::CoffeeCup;
+                }
+                _ => {}
+            }
+            if crossing_leg.is_none() {
+                let cur = self.citizens[idx].pos;
+                let dx = sd.target_pos[0] - cur[0];
+                let dz = sd.target_pos[1] - cur[1];
+                let d = dx.hypot(dz);
+                let face_yaw = (sd.face_pos[0] - cur[0]).atan2(sd.face_pos[1] - cur[1]);
+                if (sd.hold_position && d <= 0.85) || sd.speed_scale <= 0.05 || d <= 0.25 {
+                    self.citizens[idx].speed = (self.citizens[idx].speed - 5.5 * dt).max(0.0);
+                    if face_yaw.is_finite() {
+                        let diff = normalize_angle(face_yaw - self.citizens[idx].yaw);
+                        self.citizens[idx].yaw = normalize_angle(
+                            self.citizens[idx].yaw
+                                + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                        );
+                    }
+                } else {
+                    let spd = (self.citizens[idx].cruise_speed * f64::from(sd.speed_scale).max(0.75))
+                        .clamp(0.45, 4.3);
+                    let own_id = self.citizens[idx].walker_id;
+                    let dog_id = self.citizens[idx].dog.as_ref().map(|dg| dg.walker_id);
+                    let own_r = if self.citizens[idx].profile.age_group == AgeGroup::Child { 0.30 } else { 0.36 };
+                    let stuck_s = self.walk_stuck_s.get(&cid).copied().unwrap_or(0.0);
+                    let desired = [dx / d * spd, dz / d * spd];
+                    let (_, mut next_pos) = steer_local_avoidance_squeeze(
+                        cur, desired, spd, own_id, dog_id, own_r, all_peds, stuck_s, dt,
+                    );
+                    if let Some(map) = &net.walk_map {
+                        next_pos = map.constrain(cur, next_pos, spd * dt);
+                    }
+                    let actual_spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
+                    self.citizens[idx].pos = next_pos;
+                    self.citizens[idx].speed = actual_spd;
+                    if actual_spd > 0.08 {
+                        let move_yaw = (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1]);
+                        let diff = normalize_angle(move_yaw - self.citizens[idx].yaw);
+                        self.citizens[idx].yaw = normalize_angle(
+                            self.citizens[idx].yaw
+                                + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                        );
+                    }
+                    self.citizens[idx].gait +=
+                        std::f64::consts::PI * crate::pedestrians::cadence_for_speed(actual_spd) * dt;
+                }
+                self.citizens[idx].leg = CitizenLeg::Walking {
+                    goal, purpose, route, step_idx, footway, arc, dir, kerb_wait, crossing_leg,
+                };
+                return;
             }
         }
 
@@ -3473,6 +5007,24 @@ impl LifeSim {
 
     fn finish_walk_leg(&mut self, net: &Network, idx: usize, purpose: WalkPurpose) {
         let cid = self.citizens[idx].id;
+        if self.enable_stories && self.citizens[idx].profile.is_unhoused {
+            // Unhoused street residents remain outdoors near plazas/storefronts/awnings
+            // instead of disappearing into a private residential `InsidePortal`.
+            let stay_pos = self.citizens[idx].pos;
+            self.citizens[idx].speed = 0.0;
+            self.citizens[idx].leg = CitizenLeg::Walking {
+                goal: stay_pos,
+                purpose: WalkPurpose::Stroll,
+                route: None,
+                step_idx: 0,
+                footway: NONE,
+                arc: 0.0,
+                dir: 1,
+                kerb_wait: None,
+                crossing_leg: None,
+            };
+            return;
+        }
         match purpose {
             WalkPurpose::ToCar { stall_id, dest_place } => {
                 self.citizens[idx].leg = CitizenLeg::UnlockCar { stall_id, dest_place, timer_s: 0.0 };
@@ -3661,6 +5213,21 @@ impl LifeSim {
             self.finish_driving_leg(idx, dest_place, dest_stall);
             return;
         };
+        let cid_drv = self.citizens[idx].id;
+        let evade_boost = self
+            .enable_stories
+            .then(|| {
+                let vid = self.citizens[idx].owned_car.as_ref()?.vehicle_id;
+                self.carjack_evade_boosts.get(&vid).copied()
+            })
+            .flatten();
+        let carjack_hold = self.enable_stories
+            && evade_boost.is_none()
+            && self
+                .last_crime_directives
+                .get(&cid_drv)
+                .is_some_and(|d| d.crime_kind == CrimeKind::Carjacking && d.hold_position);
+
         let cit = &mut self.citizens[idx];
         let Some(car) = cit.owned_car.as_mut() else {
             self.finish_driving_leg(idx, dest_place, dest_stall);
@@ -3672,9 +5239,16 @@ impl LifeSim {
         let target_end_arc = if is_final { clamp_arc(route.goal_arc, lane.length) } else { lane.length.max(0.0) };
         let remaining = (target_end_arc - car.arc).max(0.0);
 
-        // Speed envelope: posted/class limit modulated by calm/angry driving style.
+        // Speed envelope: posted/class limit modulated by calm/angry driving style or carjacking panic evade.
         let angry_boost = 1.0 + 0.14 * anger;
         let mut target_speed = (lane.max_speed * angry_boost).min(AUTONOMOUS_TRAFFIC_CEILING_MPS * 1.15);
+        if carjack_hold {
+            target_speed = 0.0;
+        } else if let Some((evade_spd, rem_s, _)) = evade_boost {
+            if rem_s > 0.0 {
+                target_speed = target_speed.max(f64::from(evade_spd));
+            }
+        }
 
         // 1. CA MUTCD signal & stop-sign compliance (ZERO red-light entries!).
         let nose = car.len * 0.5;
@@ -3728,8 +5302,8 @@ impl LifeSim {
             }
         }
 
-        // Slow smoothly approaching destination stall.
-        if is_final && remaining < 20.0 {
+        // Slow smoothly approaching destination stall (unless actively flooring away from a carjacking).
+        if is_final && remaining < 20.0 && evade_boost.is_none() {
             target_speed = target_speed.min((2.0 * APPROACH_COMFORT_DECEL * remaining).sqrt().max(1.5));
         }
 
@@ -3835,6 +5409,9 @@ impl LifeSim {
         let mut ped_ahead_is_player = false;
         let look_ahead = 14.5_f64;
         for ped in all_peds {
+            if evade_boost.is_some() && ped.is_player {
+                continue;
+            }
             if !ped.is_player
                 && ped.id >= AMBIENT_SIDEWALK_PED_BASE
                 && ped.id < 0xC000_0000
@@ -3958,7 +5535,8 @@ impl LifeSim {
 
         // 3. Rate-limit acceleration & advance.
         let prev_speed = car.speed;
-        let rate = if target_speed < car.speed { DECEL } else { ACCEL };
+        let accel_cap = if evade_boost.is_some() { 6.8 } else { ACCEL };
+        let rate = if target_speed < car.speed { DECEL } else { accel_cap };
         car.speed += js_clamp(target_speed - car.speed, -rate * dt, rate * dt);
         if target_speed <= 0.02 && car.speed < 0.05 {
             car.speed = 0.0;
@@ -4094,6 +5672,59 @@ impl LifeSim {
         let walk_speed = self.citizens[idx].cruise_speed * 0.85;
         let floor_y = self.venues.get(venue_id).map_or(0.0, |v| v.floor_y);
         self.citizens[idx].y = floor_y;
+
+        // (`--npc-stories`) Store robbery choreography inside walkable venues (cashiers & shoppers).
+        if self.enable_stories {
+            if let Some(cd) = self.last_crime_directives.get(&cid).copied() {
+                if cd.held_prop != HeldPropKind::None {
+                    self.citizens[idx].held_prop = cd.held_prop;
+                }
+                let cur = self.citizens[idx].pos;
+                let face_yaw = (cd.face_pos[0] - cur[0]).atan2(cd.face_pos[1] - cur[1]);
+                if cd.hold_position || cd.target_pos.is_none() || cd.speed_scale <= 0.05 {
+                    self.citizens[idx].speed = 0.0;
+                    if face_yaw.is_finite() {
+                        let diff = normalize_angle(face_yaw - self.citizens[idx].yaw);
+                        self.citizens[idx].yaw = normalize_angle(
+                            self.citizens[idx].yaw
+                                + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                        );
+                    }
+                } else if let Some(tpos) = cd.target_pos {
+                    let dx = tpos[0] - cur[0];
+                    let dz = tpos[1] - cur[1];
+                    let d = dx.hypot(dz);
+                    if d > 0.30 {
+                        let spd = (self.citizens[idx].cruise_speed * f64::from(cd.speed_scale)).clamp(0.45, 4.2);
+                        let own_id = self.citizens[idx].walker_id;
+                        let stuck_s = self.walk_stuck_s.get(&cid).copied().unwrap_or(0.0);
+                        let desired = [dx / d * spd, dz / d * spd];
+                        let (_, next_pos) = steer_local_avoidance_squeeze(
+                            cur, desired, spd, own_id, None, 0.34, all_peds, stuck_s, dt,
+                        );
+                        let actual_spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
+                        self.citizens[idx].pos = next_pos;
+                        self.citizens[idx].speed = actual_spd;
+                        if actual_spd > 0.08 {
+                            let move_yaw = (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1]);
+                            let diff = normalize_angle(move_yaw - self.citizens[idx].yaw);
+                            self.citizens[idx].yaw = normalize_angle(
+                                self.citizens[idx].yaw
+                                    + js_clamp(diff, -PEDESTRIAN_TURN_RATE * dt, PEDESTRIAN_TURN_RATE * dt),
+                            );
+                        }
+                        self.citizens[idx].gait +=
+                            std::f64::consts::PI * crate::pedestrians::cadence_for_speed(actual_spd) * dt;
+                    } else {
+                        self.citizens[idx].speed = 0.0;
+                    }
+                }
+                self.citizens[idx].leg = CitizenLeg::InVenue {
+                    venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
+                };
+                return;
+            }
+        }
 
         // If waiting in checkout queue, ensure nav target tracks our current FIFO slot as the line moves forward!
         if stage == VenueStage::CheckoutQueue {
@@ -4302,7 +5933,7 @@ impl LifeSim {
     /// and rich side-channels into `out`.
     pub fn write_output(&self, out: &mut AgentBuffer, origin: [f64; 2]) {
         out.npc_dialogue.clear();
-        if self.enable_behavior {
+        if self.enable_behavior || self.enable_stories {
             out.npc_dialogue.extend(self.dialogue.recent_events().cloned());
         }
         for c in &self.citizens {
@@ -4462,59 +6093,200 @@ impl LifeSim {
             let mut held_prop = c.held_prop;
             let mut final_activity_hint = activity_hint;
             let mut final_social_state = c.last_social.state;
-            let behavior = if self.enable_behavior {
-                let mut cue = self.behavior.cue_for(c.id, origin);
+            let behavior = if self.enable_behavior || self.enable_stories {
+                let mut cue = if self.enable_behavior {
+                    self.behavior.cue_for(c.id, origin)
+                } else {
+                    NpcBehaviorCue::default()
+                };
                 let ov = self.dialogue.cue_overlay_for(c.id, self.last_time);
                 cue.is_speaking = ov.is_speaking;
                 cue.speaking_emphasis = ov.speaking_emphasis;
                 cue.listening_nod = ov.listening_nod;
                 cue.conversation_partner_pos = ov.conversation_partner_pos;
-                let bdir = self.behavior.directive_for(c.id);
                 if cue.is_speaking {
                     expression.speaking = expression.speaking.max(0.45 + 0.55 * cue.speaking_emphasis);
                 }
-                if cue.alert_target.iter().all(|v| v.is_finite()) && cue.alert_weight > 0.15 {
-                    if !look_at.iter().all(|v| v.is_finite()) || cue.alert_weight > look_at_weight {
-                        look_at = cue.alert_target;
-                        look_at_weight = look_at_weight.max(cue.alert_weight);
+                if self.enable_behavior {
+                    let bdir = self.behavior.directive_for(c.id);
+                    if cue.alert_target.iter().all(|v| v.is_finite()) && cue.alert_weight > 0.15 {
+                        if !look_at.iter().all(|v| v.is_finite()) || cue.alert_weight > look_at_weight {
+                            look_at = cue.alert_target;
+                            look_at_weight = look_at_weight.max(cue.alert_weight);
+                        }
+                    }
+                    expression.smile = expression.smile.max(bdir.expression_delta.smile);
+                    expression.anger = expression.anger.max(bdir.expression_delta.anger);
+                    expression.sneer = expression.sneer.max(bdir.expression_delta.sneer);
+                    expression.surprise = expression.surprise.max(bdir.expression_delta.surprise);
+                    expression.sadness = expression.sadness.max(bdir.expression_delta.sadness);
+                    expression.speaking = expression.speaking.max(bdir.expression_delta.speaking);
+                    expression.flush = expression.flush.max(bdir.expression_delta.flush);
+                    match cue.reaction {
+                        NpcReactionKind::WarmGreet => valence = valence.max(0.46),
+                        NpcReactionKind::BriefNod if expression.smile >= 0.45 => valence = valence.max(0.30),
+                        _ => {}
+                    }
+                    if let Some(st) = bdir.social_state_override {
+                        if matches!(
+                            final_social_state,
+                            SocialState::None
+                                | SocialState::BystanderLook
+                                | SocialState::PanicFlee
+                                | SocialState::ConfrontThief
+                        ) {
+                            final_social_state = st;
+                        }
+                    }
+                    if !seated {
+                        if let Some(p) = bdir.held_prop_override {
+                            held_prop = p;
+                        }
+                        if final_social_state == SocialState::PanicFlee {
+                            final_activity_hint = NpcActivityHint::RunPanic;
+                        } else if matches!(
+                            cue.reaction,
+                            NpcReactionKind::RainShelter | NpcReactionKind::CrossStreetAvoid
+                        ) && final_activity_hint == NpcActivityHint::Walk
+                            && c.speed > c.cruise_speed * 1.12
+                        {
+                            final_activity_hint = NpcActivityHint::WalkRushed;
+                        }
+                    }
+                }
+                if self.enable_stories {
+                    cue.is_unhoused = c.profile.is_unhoused;
+                    let eye_h = if c.profile.age_group == AgeGroup::Child { 1.24 } else { 1.56 };
+                    if let Some(cd) = self.last_crime_directives.get(&c.id) {
+                        cue.action_cue = crime_pose_to_action_cue(cd.pose_hint);
+                        cue.action_phase = cd.pose_phase.clamp(0.0, 1.0);
+                        cue.action_dir_xz = cd.impulse_dir_xz;
+                        cue.fear_terror = cd.fear_intensity.clamp(0.0, 1.0);
+                        cue.shove_pain = cd.shove_pain.clamp(0.0, 1.0);
+                        cue.tension = cue.tension.max(cd.anger_intensity.max(cd.fear_intensity));
+                        cue.startle = cue.startle.max(cd.shove_pain.max(cd.fear_intensity * 0.6));
+                        if !seated && cd.held_prop != HeldPropKind::None {
+                            held_prop = cd.held_prop;
+                        }
+                        if cd.face_pos[0].is_finite() && cd.face_pos[1].is_finite() {
+                            let target = [
+                                (cd.face_pos[0] - origin[0]) as f32,
+                                eye_h,
+                                (cd.face_pos[1] - origin[1]) as f32,
+                            ];
+                            look_at = target;
+                            look_at_weight = look_at_weight.max(0.95);
+                            cue.alert_target = target;
+                            cue.alert_weight = cue.alert_weight.max(0.95);
+                        }
+                        final_social_state = cd.social_state;
+                        expression.anger = expression.anger.max(cd.anger_intensity);
+                        expression.surprise = expression.surprise.max(cd.fear_intensity);
+                        expression.flush = expression.flush.max(cd.anger_intensity * 0.85);
+                        if cd.anger_intensity >= 0.75 || cd.fear_intensity >= 0.75 {
+                            expression.stare_lock = true;
+                        }
+                        if !seated {
+                            if cd.social_state == SocialState::PanicFlee && c.speed > 0.35 {
+                                final_activity_hint = NpcActivityHint::RunPanic;
+                            } else if cd.social_state == SocialState::ConfrontThief && c.speed > 0.25 {
+                                final_activity_hint = NpcActivityHint::WalkAngry;
+                            }
+                        }
+                    } else if let Some(sd) = self.last_story_directives.get(&c.id) {
+                        cue.action_cue = story_pose_to_action_cue(sd.pose_hint);
+                        cue.action_phase = sd.action_phase.clamp(0.0, 1.0);
+                        cue.smoke_phase = if sd.pose_hint == StoryPoseHint::SmokePuff {
+                            sd.smoke_phase.clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        cue.action_dir_xz = dir_xz_between(c.pos, sd.face_pos);
+                        if !seated {
+                            match sd.pose_hint {
+                                StoryPoseHint::Dial911 | StoryPoseHint::FilmPhone => {
+                                    held_prop = HeldPropKind::Phone;
+                                }
+                                StoryPoseHint::CartPush => {
+                                    held_prop = HeldPropKind::ShoppingCart;
+                                }
+                                StoryPoseHint::CoffeeSip => {
+                                    held_prop = HeldPropKind::CoffeeCup;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if sd.face_pos[0].is_finite() && sd.face_pos[1].is_finite() {
+                            let target = [
+                                (sd.face_pos[0] - origin[0]) as f32,
+                                eye_h,
+                                (sd.face_pos[1] - origin[1]) as f32,
+                            ];
+                            if !look_at.iter().all(|v| v.is_finite()) || look_at_weight < 0.75 {
+                                look_at = target;
+                                look_at_weight = look_at_weight.max(0.80);
+                            }
+                            if !cue.alert_target.iter().all(|v| v.is_finite()) || cue.alert_weight < 0.75 {
+                                cue.alert_target = target;
+                                cue.alert_weight = cue.alert_weight.max(0.80);
+                            }
+                        }
+                        match sd.pose_hint {
+                            StoryPoseHint::PanicCower => {
+                                cue.fear_terror = cue.fear_terror.max(0.88);
+                                expression.surprise = expression.surprise.max(0.85);
+                                final_social_state = SocialState::PanicFlee;
+                            }
+                            StoryPoseHint::ShoveRecoil | StoryPoseHint::StumbleBack => {
+                                cue.shove_pain = cue.shove_pain.max(0.75);
+                                expression.anger = expression.anger.max(0.78);
+                                final_social_state = SocialState::ArgueTalk;
+                            }
+                            StoryPoseHint::BrawlGuard
+                            | StoryPoseHint::BrawlWindup
+                            | StoryPoseHint::BrawlStrike
+                            | StoryPoseHint::BrandishThreat => {
+                                cue.tension = cue.tension.max(0.92);
+                                expression.anger = expression.anger.max(0.92);
+                                expression.flush = expression.flush.max(0.75);
+                                expression.stare_lock = true;
+                                final_social_state = SocialState::ConfrontThief;
+                            }
+                            StoryPoseHint::WallLean
+                            | StoryPoseHint::SmokePuff
+                            | StoryPoseHint::CoffeeSip
+                            | StoryPoseHint::BuskerPlay
+                            | StoryPoseHint::AudienceClap => {
+                                if sd.story_kind == StoryKind::CornerHangout
+                                    || sd.story_kind == StoryKind::StreetBuskerCluster
+                                {
+                                    expression.smile = expression.smile.max(0.45);
+                                }
+                            }
+                            _ => {}
+                        }
+                        if sd.role == StoryRole::BystanderScatter {
+                            cue.fear_terror = cue.fear_terror.max(0.82);
+                            final_social_state = SocialState::PanicFlee;
+                            if !seated && c.speed > 0.35 {
+                                final_activity_hint = NpcActivityHint::RunPanic;
+                            }
+                        }
                     }
                 }
                 if !look_at.iter().all(|v| v.is_finite()) || look_at_weight <= 0.0 {
                     look_at = [f32::NAN; 3];
                     look_at_weight = 0.0;
                 }
-                expression.smile = expression.smile.max(bdir.expression_delta.smile);
-                expression.anger = expression.anger.max(bdir.expression_delta.anger);
-                expression.sneer = expression.sneer.max(bdir.expression_delta.sneer);
-                expression.surprise = expression.surprise.max(bdir.expression_delta.surprise);
-                expression.sadness = expression.sadness.max(bdir.expression_delta.sadness);
-                expression.speaking = expression.speaking.max(bdir.expression_delta.speaking);
-                expression.flush = expression.flush.max(bdir.expression_delta.flush);
-                match cue.reaction {
-                    NpcReactionKind::WarmGreet => valence = valence.max(0.46),
-                    NpcReactionKind::BriefNod if expression.smile >= 0.45 => valence = valence.max(0.30),
-                    _ => {}
-                }
-                if let Some(st) = bdir.social_state_override {
-                    if matches!(final_social_state, SocialState::None | SocialState::BystanderLook | SocialState::PanicFlee | SocialState::ConfrontThief) {
-                        final_social_state = st;
-                    }
-                }
-                if !seated {
-                    if let Some(p) = bdir.held_prop_override {
-                        held_prop = p;
-                    }
-                    if final_social_state == SocialState::PanicFlee {
-                        final_activity_hint = NpcActivityHint::RunPanic;
-                    } else if matches!(
-                        cue.reaction,
-                        NpcReactionKind::RainShelter | NpcReactionKind::CrossStreetAvoid
-                    ) && final_activity_hint == NpcActivityHint::Walk
-                        && c.speed > c.cruise_speed * 1.12
-                    {
-                        final_activity_hint = NpcActivityHint::WalkRushed;
-                    }
-                }
+                let speak_open = if cue.is_speaking {
+                    (0.30 + 0.60 * cue.speaking_emphasis).clamp(0.0, 1.0)
+                } else {
+                    expression.speaking * 0.75
+                };
+                cue.mouth_open_ao = speak_open
+                    .max(cue.fear_terror * 0.75)
+                    .max(cue.shove_pain * 0.65)
+                    .clamp(0.0, 1.0);
                 cue
             } else {
                 NpcBehaviorCue::default()
@@ -4730,6 +6502,97 @@ fn pick_vehicle_for_profile(
             }
         }
     }
+}
+
+#[inline]
+fn crime_pose_to_action_cue(pose: CrimePoseHint) -> NpcActionCue {
+    match pose {
+        CrimePoseHint::None => NpcActionCue::None,
+        CrimePoseHint::ShoveRecoil => NpcActionCue::ShoveRecoil,
+        CrimePoseHint::PushBack => NpcActionCue::PushBack,
+        CrimePoseHint::BrawlGuard => NpcActionCue::BrawlGuard,
+        CrimePoseHint::BrawlWindup => NpcActionCue::BrawlWindup,
+        CrimePoseHint::BrawlStrike => NpcActionCue::BrawlStrike,
+        CrimePoseHint::HandsUpSurrender => NpcActionCue::HandsUpSurrender,
+        CrimePoseHint::CrouchCover => NpcActionCue::CrouchCover,
+        CrimePoseHint::CarDoorStruggle => NpcActionCue::CarDoorStruggle,
+        CrimePoseHint::CurbTumble => NpcActionCue::CurbTumble,
+        CrimePoseHint::Dial911 => NpcActionCue::Dial911,
+        CrimePoseHint::FilmPhone => NpcActionCue::FilmPhone,
+    }
+}
+
+#[inline]
+fn story_pose_to_action_cue(pose: StoryPoseHint) -> NpcActionCue {
+    match pose {
+        StoryPoseHint::None => NpcActionCue::None,
+        StoryPoseHint::WallLean => NpcActionCue::WallLean,
+        StoryPoseHint::SmokePuff => NpcActionCue::SmokePuff,
+        StoryPoseHint::CoffeeSip => NpcActionCue::CoffeeSip,
+        StoryPoseHint::UnhousedSit => NpcActionCue::UnhousedSit,
+        StoryPoseHint::CartPush => NpcActionCue::CartPush,
+        StoryPoseHint::BuskerPlay => NpcActionCue::BuskerPlay,
+        StoryPoseHint::AudienceClap => NpcActionCue::AudienceClap,
+        StoryPoseHint::BrawlGuard => NpcActionCue::BrawlGuard,
+        StoryPoseHint::BrawlWindup => NpcActionCue::BrawlWindup,
+        StoryPoseHint::BrawlStrike => NpcActionCue::BrawlStrike,
+        StoryPoseHint::ShoveRecoil | StoryPoseHint::StumbleBack => NpcActionCue::ShoveRecoil,
+        StoryPoseHint::Dial911 => NpcActionCue::Dial911,
+        StoryPoseHint::FilmPhone => NpcActionCue::FilmPhone,
+        StoryPoseHint::BrandishThreat => NpcActionCue::BrandishThreat,
+        StoryPoseHint::PanicCower => NpcActionCue::PanicCower,
+    }
+}
+
+#[inline]
+fn dir_xz_between(from: P2, to: P2) -> [f32; 2] {
+    let dx = to[0] - from[0];
+    let dz = to[1] - from[1];
+    let d = geom::hypot(dx, dz);
+    if !d.is_finite() || d <= 1e-5 {
+        [0.0, 0.0]
+    } else {
+        [(dx / d) as f32, (dz / d) as f32]
+    }
+}
+
+/// Outdoor daytime plaza / market / storefront routine for humane unhoused residents
+/// (no private residential `Home` portal).
+fn build_unhoused_schedule(
+    favorite_park: PlaceId,
+    favorite_supermarket: PlaceId,
+    favorite_cafe: PlaceId,
+) -> Vec<ScheduleBlock> {
+    vec![
+        ScheduleBlock {
+            start_hour: 0.0,
+            place_id: favorite_park,
+            place_kind: PlaceKind::ParkPlaza,
+            is_cashier_shift: false,
+            is_dog_walk: false,
+        },
+        ScheduleBlock {
+            start_hour: 9.0,
+            place_id: favorite_supermarket,
+            place_kind: PlaceKind::Supermarket,
+            is_cashier_shift: false,
+            is_dog_walk: false,
+        },
+        ScheduleBlock {
+            start_hour: 13.5,
+            place_id: favorite_cafe,
+            place_kind: PlaceKind::Cafe,
+            is_cashier_shift: false,
+            is_dog_walk: false,
+        },
+        ScheduleBlock {
+            start_hour: 17.5,
+            place_id: favorite_park,
+            place_kind: PlaceKind::ParkPlaza,
+            is_cashier_shift: false,
+            is_dog_walk: false,
+        },
+    ]
 }
 
 #[allow(clippy::too_many_arguments)]
