@@ -212,6 +212,7 @@ pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the comp
 pub mod room_bounce_mean; // (`--room-bounce-mean`) a room's hit cells average more bounce rays
 pub mod room_contact_shade; // (`--room-contact-shade`) small things in rooms shade the floor they stand on
 pub mod room_air; // (`--room-air`) no outdoor air between the eye and its room's walls
+pub mod room_shared_weights; // (`--room-shared-weights`) the gather weighs a shared probe cell as it was shared
 pub mod room_window_rays; // (`--room-window-rays`) a room's probes send a ray at its windows
 pub mod thin_cloth; // (`--thin-cloth-light`) a curtain lets part of the light behind it through
 pub mod bulb_light; // (`--bulb-light`) a plan's lamp gives its candela, all round

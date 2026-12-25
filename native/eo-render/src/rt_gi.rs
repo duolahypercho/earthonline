@@ -464,11 +464,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    crate::room_window_rays::specialize(crate::thin_cloth::specialize(crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
+    crate::room_shared_weights::specialize(crate::room_window_rays::specialize(crate::thin_cloth::specialize(crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    )))))))
+    ))))))))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -1124,6 +1124,7 @@ impl RtGi {
                 j[0] += 2.0 * lumen::probe_filter::code();
                 j[1] += crate::even_classes::code();
                 j[1] += crate::class_turns::code();
+                j[1] += crate::room_shared_weights::code();
                 j
             },
         };
