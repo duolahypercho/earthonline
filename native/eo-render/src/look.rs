@@ -9348,7 +9348,7 @@ impl LookGpu {
         if sky.wet && let Some(t) = terms {
             u.lx[LX_FINISH_WEATHER][0] = sky.wet_override.unwrap_or(t.weather.wetness as f32).clamp(0.0, 1.0);
         }
-        u.lx[LX_FINISH_WEATHER][1] = transport as f32;
+        u.lx[LX_FINISH_WEATHER][1] = (transport + crate::coat_ledger::card_word()) as f32;
         if crate::pane_weather::on() && let Some(t) = terms {
             u.lx[LX_FINISH_WEATHER][2..].copy_from_slice(&crate::pane_weather::outdoor_air(&t.weather));
         }
