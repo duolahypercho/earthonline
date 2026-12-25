@@ -1,26 +1,36 @@
 //! `--room-light-frames` (off; lab toggle `room_light_frames`): surfaces in rooms average the
-//! light the screen probes bring over more frames.
+//! light the screen probes bring over more frames, and one bright frame no longer resets the average.
 //!
 //! A probe looks 64 ways a frame, and each way stands for a fifth of a steradian. In a room most
 //! light comes through openings far smaller than that: a window seen through two doorways fills
-//! a fifth of one way or less. A probe then meets it in one frame of many, the probes of a class
-//! look the same ways, and the history kept 16 frames: too few, so the wall carried sharp-edged
-//! coloured patches that were other ones a second later. Worked out for one such
-//! wall (a bath's, which sees the front window through its door, the hall and an opening): 16 frames
-//! leave an error of 10 % of that light's peak, 32 leave 6 %, 64 leave 4 %.
+//! a fifth of one way or less. A probe then meets it in one frame of many, and the probes of a
+//! class look the same ways. The history kept 16 frames, and clamped them round the newest one:
+//! a frame that met the window pulled the average most of the way up to it. So the wall carried
+//! sharp-edged coloured patches that were other ones a second later.
+//!
+//! Worked out for one such wall (a bath's, which sees the front window through its door, the hall
+//! and an opening; the window adds up to 19 cd/m2 to its 110): 16 frames clamped round the newest
+//! are off by 3.7 cd/m2, at worst by 36; 64 frames so clamped by 3.3; 64 frames as here by 0.8, at
+//! worst by 4. On a dining room's wall across from that window (54 of 164) it is 4.7 and 1.8. After
+//! the light falls to 60 % the average is within 10 % of it in 43 to 54 frames, and within 5 % in 62
+//! to 67 (9 and 19 as it was). A bound round the last 8 frames follows sooner, but there the dining
+//! room's wall keeps faint bands (2.5).
 //!
 //! With the switch a surface in an interior volume keeps `KEEP` frames. Past the 16th each new
-//! frame counts double, so what was gathered while the room was still finding its light fades. No
-//! ray more, no pass more. Unchanged: every surface outside the volumes, the short history near a
-//! changed lamp or thing, and the short one while the sun or sky moves fast. A light that
-//! changes without telling (a person walking past the window) follows more slowly; the history's
-//! clamp still bounds it.
+//! frame counts double, so what was gathered while the room was still finding its light fades. The
+//! average is held to what the last `RECENT` frames say, within three of their standard errors,
+//! not to the newest frame. It is stored rounded up or down by chance: an average this slow moves
+//! by less than the texture's step. No ray more, no pass more. Unchanged: every surface outside the
+//! volumes, the short history near a changed lamp or thing, and the short one while the sun or sky
+//! moves fast.
 use crate::rt_waves::swap;
 
 pub const SWITCHES: [&str; 2] = ["--room-light-frames", "--no-room-light-frames"];
 const TOGGLE: &str = "room_light_frames";
 const KEEP: u32 = 64;
 const MOST: u32 = 240;
+/// The frames whose mean and spread bound the average.
+const RECENT: u32 = 12;
 /// Its place in `RtWaterParams::lamps[3]`, above room_bounce_mean.rs's samples and rays.
 const SHIFT: u32 = 12;
 
@@ -76,8 +86,13 @@ const START: &str = "    var hist = vec4<f32>(0.0);\n    var mom = vec4<f32>(0.0
 /// The history's limit, still and with the moving directions (lumen/jitter.rs).
 const LIMITS: [&str; 2] = ["let limit = select(7., select(", "let limit = select(select(7., 15., rt.jitter.w > 0.), select("];
 const COUNT: &str = "    let n = min(mom.x + 1.0, rt.params.w);\n";
+const CLAMPS: [&str; 2] = ["hist = clamp(hist, max(mean - sigma * 2.75,", "hist = clamp(hist, max(mean - sigma_t * 2.75,"];
+const HELD: &str = "    textureStore(rt_out_a, hp, mix(hist, cur, 1.0 / n));\n";
+const MOMENTS: &str = "mix(mom.yz, vec2<f32>(gs, gs * gs), 1.0 / n)";
 /// `RtGiConfig::max_frames`: below it the sun or the sky is moving (rt_gi.rs `TemporalResponsiveness`).
 const STILL: &str = "24.";
+
+const MOMENTS_IN_ROOMS: &str = "mix(mom.yz, vec2<f32>(gs, gs * gs), 1.0 / select(n, min(n, RLF_RECENT), rlf > 0.))";
 
 /// The temporal stage's source.
 pub(crate) fn temporal(mut s: String) -> String {
@@ -91,12 +106,35 @@ pub(crate) fn temporal(mut s: String) -> String {
     let still = limit.strip_prefix("let limit = select(").and_then(|l| l.strip_suffix(", select(")).unwrap();
     swap(&mut s, limit, &format!("rlf = rlf_frames(world);\n                        let limit = select(max({still}, rlf - 1.), select("));
     swap(&mut s, COUNT, "    let n = min(mom.x + select(1., .5, rlf > 0. && mom.x >= 16.), max(rt.params.w, rlf));\n");
+    let clamp = CLAMPS.into_iter().find(|c| s.contains(c)).expect("the history's clamp");
+    swap(&mut s, clamp, &format!("if (!(rlf > 0.)) {{ {clamp}"));
+    let from = s.find(&format!("{{ {clamp}")).unwrap();
+    let end = from + s[from..].find(";\n").unwrap() + 1;
+    s.insert_str(end, " }");
+    swap(&mut s, HELD, &format!("    let recent = {MOMENTS_IN_ROOMS};
+    textureStore(rt_out_a, hp, rlf_held(mix(hist, cur, 1.0 / n), recent, sky_luma, n, rlf, gid.xy));\n"));
+    swap(&mut s, MOMENTS, "recent");
     s.push_str(&format!("
 // (`--room-light-frames`; room_light_frames.rs)
 fn rlf_frames(p: vec3f) -> f32 {{
     let keep = u32(rt_water.lamps.w + .5) >> {SHIFT}u;
     if (keep == 0u || rt.params.w < {STILL} || rt_iv_eval(p).seal_sky <= .05) {{ return 0.; }}
     return f32(keep);
+}}
+const RLF_RECENT: f32 = {RECENT}.;
+// The average within three standard errors of the recent frames' mean, plus 1 %, and stored
+// without a lean: the texture's step is a 1000th, more than a 64th of a small difference.
+fn rlf_held(v: vec4f, recent: vec2f, sky_luma: f32, n: f32, keep: f32, px: vec2u) -> vec4f {{
+    if (!(keep > 0.)) {{ return v; }}
+    var held = v;
+    if (n >= RLF_RECENT) {{
+        let error = sqrt(max(0., recent.y - recent.x * recent.x) / (2. * RLF_RECENT - 1.));
+        let room = 3. * error + .01 * recent.x;
+        let g = rt_guide(v, sky_luma);
+        held *= clamp(g, recent.x - room, recent.x + room) / max(g, 1e-6);
+    }}
+    let step = exp2(floor(log2(max(held, vec4f(6.2e-5)))) - 10.);
+    return floor(held / step + rt_rand2(px, u32(rt.cam.w), 0x726cu).x) * step;
 }}
 "));
     s

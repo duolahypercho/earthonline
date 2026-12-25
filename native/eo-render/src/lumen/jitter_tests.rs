@@ -95,6 +95,7 @@ fn probe_direction_jitter_kernels_validate_in_every_form() {
                                 crate::room_light_frames::with(true, || {
                                     let longer = crate::room_light_frames::temporal(integrate.clone());
                                     assert_eq!(longer.contains("rlf = rlf_frames(world);"), features.surface_lighting);
+                                    assert_eq!(longer.contains("if (!(rlf > 0.)) { hist = clamp(") && longer.contains("rlf_held(mix("), features.surface_lighting);
                                     validate(&longer, "rt_temporal");
                                     validate(&history::source(longer), "rt_temporal");
                                 });
