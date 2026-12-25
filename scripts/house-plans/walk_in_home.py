@@ -236,6 +236,15 @@ SIZES = {
     'wall_calendar_paper': (0.282, 0.023, 0.440),
     'papers_table_pile': (0.503, 0.375, 0.095),
     'picture_frame_thin_print': (0.435, 0.016, 0.564),
+    # inner doors and their frames; origin: middle of the doorway, floor, the wall face it swings to
+    'room_door_32': (0.815, 0.156, 2.015),
+    'room_door_28': (0.713, 0.156, 2.015),
+    'door_frame_081_a': (0.940, 0.159, 2.094),
+    'door_frame_081_b': (0.941, 0.159, 2.094),
+    'door_frame_071': (0.840, 0.159, 2.094),
+    'door_frame_092': (1.048, 0.159, 2.094),
+    'door_frame_100': (1.128, 0.159, 2.093),
+    'door_frame_180': (1.929, 0.159, 2.094),
 }
 CABINET_BACK = 0.305              # floor cabinets and tops: origin to their back
 RANGE_BACK = 0.33
@@ -273,6 +282,14 @@ BOUNDS = {
     'papers_table_pile': (-0.2038, 0.1715, -0.0000), 'desk_lamp_jointed': (-0.3288, 0.2851, -0.6765),
     'picture_frame_thin_print': (-0.0157, -0.0000, -0.2819),
     'plant_broadleaf_small': (-0.269, 0.414, 0.0), 'plant_leafy_tall': (-0.254, 0.354, 0.0),
+    'room_door_32': (-0.0957, 0.0607, 0.0),
+    'room_door_28': (-0.0957, 0.0607, 0.0),
+    'door_frame_081_a': (-0.1394, 0.0195, 0.0),
+    'door_frame_081_b': (-0.1394, 0.0195, 0.0),
+    'door_frame_071': (-0.1395, 0.0195, 0.0),
+    'door_frame_092': (-0.1394, 0.0195, 0.0),
+    'door_frame_100': (-0.1394, 0.0195, 0.0),
+    'door_frame_180': (-0.1392, 0.0193, 0.0),
 }
 LAID_Z = 0.003                    # a laid floor's underside: the game's plain floor face lies this high
 LAID_TOP = LAID_Z + 0.002         # thin things lie on it
@@ -441,6 +458,19 @@ UNIT_PARTS['table_lamp_cloth_shade'] = [
     ('switch', {'type': 'turn', 'pivot': [0.02, 0, 0.372], 'axis': [1, 0, 0], 'open_deg': 90.0},
      [0.046, 0.0, 0.372], 'Turn lamp on', 0.3, 'living_light', 'switch_entry_toggle')]
 # hard/out/switch_plate/parts.json
+# things/doors/out/<door>/parts.json; the leaf is centred on its own width (an item is never mirrored)
+for _door, _leaf in (('room_door_32', 0.807), ('room_door_28', 0.705)):
+    UNIT_PARTS[_door] = [
+        ('leaf', {'type': 'hinge', 'pivot': [round(-_leaf / 2 - 0.002, 4), 0.005, 0.0], 'axis': [0, 0, 1], 'open_deg': 92.0},
+         [round(_leaf / 2 - 0.065, 4), 0.05, 0.93], 'Open door', 0.9)]
+DOOR_CLEAR = 0.01                 # under a leaf
+FRAMED = ('interior', 'open_passage')
+# the frame a doorway takes, by its width, or by its name where two alike would stand side by side
+FRAMES = {DOOR_W: 'door_frame_081_a', 0.711: 'door_frame_071', 0.92: 'door_frame_092', 1.0: 'door_frame_100', 1.8: 'door_frame_180',
+          'bedroom_door': 'door_frame_081_b', 'stair_door': 'door_frame_081_b'}
+# how the people who live here leave them, 0 shut to 1; the way to the kitchen stands open
+LEFT_OPEN = {'bath_door': 0.72, 'closet_door': 0.09, 'kitchen_door': 1.0, 'bedroom_door': 0.58}
+
 TOGGLE = ({'type': 'hinge', 'pivot': [0, -0.0022, 0], 'axis': [1, 0, 0], 'open_deg': -48.0}, [0, -0.0155, -0.0075])
 
 # hard/out/fridge/parts.json and lamps.json
@@ -506,6 +536,8 @@ def door(id_, frm, to, at, width, axis, face, kind='interior', into=None, height
          'axis': axis, 'wall_faces_m': [r(face), r(face + PART)], 'height_m': height}
     if into:
         d['swing_into'] = into
+    if kind in FRAMED:
+        d['style'] = 'plain'         # its boards are the frame's (things/frames), not the game's
     return d
 
 
@@ -601,6 +633,25 @@ def furnish(front):
         """An item with moving parts, on the living floor."""
         put(id_, asset, 1, room_, x, y, z, yaw)
         units.append((id_, asset))
+
+    # a frame in every inner doorway and a leaf where it has a door, flush with the face of the wall on
+    # the side it swings to
+    for k, storey in enumerate(levels(front)):
+        for d in storey['doors']:
+            if d['type'] not in FRAMED:
+                continue
+            into = d.get('swing_into', d['to'])
+            rect = next(q['rect'] for q in storey['rooms'] if q['id'] == into)
+            i = 0 if d['axis'] == 'x' else 1
+            inward = (rect[i] + rect[i + 2]) / 2 > d['at'][i]
+            at = list(d['at'])
+            at[i] = d['wall_faces_m'][1 if inward else 0]
+            yaw = {(1, True): 0.0, (0, False): 90.0, (1, False): 180.0, (0, True): -90.0}[(i, inward)]
+            put('frame_' + d['id'], FRAMES.get(d['id']) or FRAMES[d['width_m']], k, into, *at, 0.0, yaw)
+            if d['type'] == 'interior':
+                asset = 'room_door_32' if d['width_m'] == DOOR_W else 'room_door_28'
+                put('room_' + d['id'], asset, k, into, *at, DOOR_CLEAR, yaw)
+                units.append(('room_' + d['id'], asset))
 
     # the oak floors (`finishes`), board by board over the plain ones; symmetric left and right, for mirrored houses
     dining_x = (HALL_X1 + PART + STAIR_X0 - PART) / 2
@@ -814,11 +865,14 @@ def furnish(front):
     for id_, asset in units:
         own = {p[0] for p in UNIT_PARTS[asset]}
         for node, motion, handle, prompt, seconds, *drives in UNIT_PARTS[asset]:
-            part = {'id': f'{id_}_{node}', 'level': 1, 'placement': id_, 'nodes': [node], 'motion': motion,
+            level_ = next(q['level'] for q in placements if q['id'] == id_)
+            part = {'id': f'{id_}_{node}', 'level': level_, 'placement': id_, 'nodes': [node], 'motion': motion,
                     'handle': handle, 'prompt': prompt, 'seconds': seconds,
                     'collider': motion['type'] != 'turn' and node != 'lever'}
             if drives:
                 part['drives'] = [f'{id_}_{d}' if d in own else d for d in drives]
+            if LEFT_OPEN.get(id_.removeprefix('room_')):
+                part['open_at_first'] = LEFT_OPEN[id_.removeprefix('room_')]
             parts.append(part)
     # the wall switch and the lamp's own work each other, so either one turns it off
     for plate, *works in (('switch_entry', 'living_light', 'living_table_lamp_switch'), ('switch_hall', 'hall_light'),

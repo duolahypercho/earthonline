@@ -41,6 +41,15 @@ A set named in `install.py` REMADE takes the place of the item of the same name 
   glazed face is smooth with wiped arcs and dust; there is no glass surface. The jacket is a sewn pattern dropped on the chair
   by Blender's cloth solver, its back and seat solid there, so the cloth does not sink between the slats. `walls.py`,
   `jacket.py`, `lamp.py`, then `check_item.py`. The jacket's cloth is thin with a few hard creases; the oval lost its carving.
+- `doors/`: `room_door_32`, `room_door_28`, the leaves of the inner doorways: two flat panels, old paint over older, brass
+  knobs, hand marks round the knob and scuffs at the foot. Origin: middle of the leaf's width, its foot, the face on the
+  side it swings to; the leaf turns about its hinge, the hinges' knuckles are the fixed `body`. `doors.py`, then
+  `verify.py`. Leaf sizes fit the plan's doorways; rail heights, knob and wear are chosen.
+- `frames/`: `door_frame_081_a`, `door_frame_081_b`, `door_frame_071`, `door_frame_092`, `door_frame_100`,
+  `door_frame_180`, by the doorway's width: plain 57 x 19 mm boards on both faces, a butted head, the lining, and stops with
+  a strike plate where a leaf hangs. Board, reveal and stop sizes are those of US stock catalogues of 1937 to 1955 (no San
+  Francisco source was found); wear and colour are chosen. Origin as the leaf's. No collision: the wall has its own.
+  `build_all.sh`. The chips on the edges are alike, and the head boards are too clean.
 
 ## On the living window's ledge
 - `ledge/`: `things_window_ledge`, 2.36 m of a deep painted ledge: a jade plant, a spider plant and a pothos in odd pots, a
