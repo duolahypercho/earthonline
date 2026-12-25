@@ -3,11 +3,12 @@ use crate::look::{BLEND_GLASS_RT_MARKER, ShaderFeatures, city_shader_source_blen
 use glam::Vec3;
 
 #[test]
-fn both_are_off_until_named_and_the_last_switch_wins() {
-    assert_eq!(asked(&["eo-app"]), [false; 2]);
-    assert_eq!(asked(&["--pane-ray-on-line"]), [true, false]);
-    assert_eq!(asked(&["--pane-leaves", "--no-pane-ray-on-line"]), [false, true]);
-    assert_eq!(asked(&["--pane-leaves", "--no-pane-leaves", "--no-pane-ray-on-line", "--pane-ray-on-line"]), [true, false]);
+fn all_are_off_until_named_and_the_last_switch_wins() {
+    assert_eq!(asked(&["eo-app"]), [false; 4]);
+    assert_eq!(asked(&["--pane-ray-on-line"]), [true, false, false, false]);
+    assert_eq!(asked(&["--pane-leaves", "--no-pane-ray-on-line"]), [false, true, false, false]);
+    assert_eq!(asked(&["--pane-leaves", "--no-pane-leaves", "--no-pane-ray-on-line", "--pane-ray-on-line"]), [true, false, false, false]);
+    assert_eq!(asked(&["--no-pane-hit-light", "--pane-hit-light", "--pane-hit-scan"]), [false, false, true, true]);
     assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--pane"));
 }
 
@@ -43,26 +44,104 @@ fn the_ray_goes_on_along_its_own_line_and_leaves_the_recess() {
     }
 }
 
-/// Off, the shader is as it was; each switch, and both, make a valid one with and without the
+/// Off, the shader is as it was; every set of the switches makes a valid one with and without the
 /// features the trace is written for.
 #[test]
 fn off_changes_nothing_and_every_form_validates() {
     let base = ShaderFeatures { glass_rt: true, rt_shadows: true, rt_leaf_shadows: true, ..ShaderFeatures::ALL };
-    for f in [base, ShaderFeatures { glass_detail: true, ..base }, ShaderFeatures { glass_detail: true, glass_reproject: true, ..base }] {
+    let detail = ShaderFeatures { glass_detail: true, ..base };
+    let day = ShaderFeatures { source_lighting: true, sky_transport: true, ..detail };
+    // the city as play draws it (window_suite_tests.rs `play`), with and without a feature whose block holds the leaf's numbers
+    let city = ShaderFeatures {
+        hybrid_rooms: true,
+        window_sunlight: true,
+        window_glass: true,
+        rt_reflect: true,
+        unified_reflect: true,
+        rt_refine: true,
+        interior_volumes: true,
+        interior_pbr: true,
+        dynamic_lighting: true,
+        radiance_cache: true,
+        uv0_maps: true,
+        aaa_buildings: crate::look::AAA_ALL,
+        palm_leaf_light: false,
+        ..day
+    };
+    for f in [
+        base,
+        detail,
+        ShaderFeatures { glass_reproject: true, ..detail },
+        day,
+        ShaderFeatures { glass_reproject: true, ..day },
+        city,
+        ShaderFeatures { palm_leaf_light: true, ..city },
+    ] {
         with_shader_features(f, || {
-            let src = city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2));
-            assert!(!src.contains(BLEND_GLASS_RT_MARKER) && !src.contains("fn pm_"));
-            assert_eq!(written(src.clone(), false, false), (src.clone(), String::new()));
-            for (line, leaves) in [(true, false), (false, true), (true, true)] {
-                if leaves && !f.glass_detail {
+            let scene = crate::rt_scene::city_blend_trace_wgsl(2);
+            let src = city_shader_source_blend_rt(&scene);
+            assert!(!src.contains(BLEND_GLASS_RT_MARKER) && !src.contains("fn pm_") && src.contains(&scene));
+            let (hook, _) = hook(crate::look::sf_select(crate::look::BLEND_GLASS_RT_HOOK), "");
+            assert_eq!(written(hook.clone(), &scene, Parts::default()), (hook.clone(), scene.clone()));
+            for set in 1..16u32 {
+                let parts = Parts { on_line: set & 1 != 0, leaves: set & 2 != 0, light: set & 4 != 0, scan: set & 8 != 0 };
+                if (parts.leaves && !f.glass_detail) || (parts.light && !f.source_lighting) {
                     continue;
                 }
-                let (body, more) = written(src.clone(), line, leaves);
-                let text = body + &more;
-                assert_eq!([text.contains("fn pm_past_recess("), text.contains("fn rr_leaf_hit(")], [line, leaves]);
-                assert_eq!(text.contains("world + ng * 0.68"), !line);
+                let (body, more) = written(hook.clone(), &scene, parts);
+                let text = src.replacen(&hook, &body, 1).replacen(&scene, &more, 1);
+                let has = ["fn pm_past_recess(", "fn rr_leaf_hit(", "fn pm_light(", "fn pm_albedo("].map(|n| text.contains(n));
+                assert_eq!(has, [parts.on_line, parts.leaves, parts.light, parts.scan]);
+                assert_eq!(text.contains("fn pm_leaf_light("), parts.leaves && parts.light);
+                assert_eq!(text.contains("world + ng * 0.68"), !parts.on_line);
                 crate::cache_visibility_test::validate(&text);
             }
         });
     }
+}
+
+/// The leaf's share of the sky is the mean of props_draw.wgsl's own profile over the crown, its light
+/// through is draw.wgsl's, and a leaf gives back less than it gets in every band.
+#[test]
+fn a_mirrored_leaf_is_a_measured_leaf() {
+    let n = |text: &str, name: &str| -> Vec<f32> {
+        let at = text.find(&format!("const {name}")).unwrap_or_else(|| panic!("{name}"));
+        let line = text[at..].lines().next().unwrap();
+        let value = line.split_once('=').unwrap().1.split(';').next().unwrap();
+        let value = value.rsplit('(').next().unwrap().trim_end_matches(')');
+        value.split(',').map(|v| v.trim().parse().unwrap()).collect()
+    };
+    let k = n(crate::wgsl!("props_draw.wgsl"), "PR_CROWN_KL")[0];
+    let steps = 10_000;
+    let mean = (0..steps).map(|i| (-k * (i as f32 + 0.5) / steps as f32).exp()).sum::<f32>() / steps as f32;
+    assert!((mean - n(LEAF_LIGHT, "PM_CROWN_SKY")[0]).abs() < 1e-3, "{mean}");
+    let r = n(leaf_search(), "RR_LEAF_ALBEDO");
+    let t = n(crate::wgsl!("draw.wgsl"), "PL_LEAF_T_OVER_R");
+    for (r, t) in r.iter().zip(&t) {
+        assert!(r * (1.0 + t) < 0.25, "R {r} T {}", r * t);
+    }
+}
+
+/// The opaque panes' pass takes the same leaf, with the light cache, and is as it was without it.
+#[test]
+fn the_opaque_panes_leaf_validates() {
+    let f = ShaderFeatures {
+        glass_rt: true,
+        glass_detail: true,
+        rt_reflect: true,
+        rt_shadows: true,
+        rt_leaf_shadows: true,
+        source_lighting: true,
+        dynamic_lighting: true,
+        radiance_cache: true,
+        ..ShaderFeatures::ALL
+    };
+    with_shader_features(f, || {
+        let plain = crate::rt_reflect::shader_source();
+        assert!(!plain.contains("fn pm_"));
+        let pass = opaque_leaf(String::from(crate::wgsl!("rt_reflect.wgsl")));
+        let text = crate::rt_scene::module_source(&format!("{}\n{pass}{}", crate::radiance_cache::sample_wgsl_at(3), crate::lamp_glow::mirrors_wgsl()));
+        assert!(text.contains("if (on_leaf) { rad = pm_leaf_light(hit, o, l); }") && text.contains("fn pm_leaf_sky("));
+        crate::cache_visibility_test::validate(&text);
+    });
 }

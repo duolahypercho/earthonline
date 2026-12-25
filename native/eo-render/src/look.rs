@@ -5397,7 +5397,7 @@ pub const BLEND_GLASS_RT_MARKER: &str = "    // BLEND_GLASS_RT_HOOK";
 /// (`--glass-rt`) Inline fragment `ray_query` trace for transparent (`F_BLEND`) building glass
 /// in `blend_pipeline` (storefronts, doors, lobbies, clear/tinted panes, and future 3D room panes),
 /// spliced into `look_light.wgsl` ONLY when `blend_pipeline` binds `RtScene` at `@group(2)`.
-const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ray-traced reflection on transparent (`F_BLEND`) building glass
+pub(crate) const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ray-traced reflection on transparent (`F_BLEND`) building glass
     // Skipped inside sealed interiors (`lk_blend_rt_skip`: `iv.seal_sky > 0.05` or `sm_enc > 0.5`) so
     // stacked underground elevator/balustrade/faregate panes and interior market glass use their already-
     // evaluated parallax interior cubemap IBL with zero wasted outdoor-BVH ray queries or blocky glitches.
@@ -5570,7 +5570,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
         ],
     );
     assert!(base.contains(BLEND_GLASS_RT_MARKER), "look_light.wgsl lost its BLEND_GLASS_RT_HOOK marker");
-    let (hook, mirror) = crate::pane_mirror::hook(sf_select(BLEND_GLASS_RT_HOOK)); // (`--pane-ray-on-line`, `--pane-leaves`)
+    let (hook, scene) = crate::pane_mirror::hook(sf_select(BLEND_GLASS_RT_HOOK), rt_scene_group2_wgsl); // (`--pane-ray-on-line`, `--pane-leaves`, `--pane-hit-light`, `--pane-hit-scan`)
     let spliced = base.replacen(BLEND_GLASS_RT_MARKER, &hook, 1);
     // This entry exists only on a single-sample ray-query pipeline, without ID attachments.
     let spliced = if crate::rt_reflect::thin_sheet_unavailable(f, true, 1, false).is_none() {
@@ -5596,7 +5596,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
         (spliced, "")
     };
     let spliced = crate::pane_weather::with_cover_ray(spliced);
-    format!("enable wgpu_ray_query;\n{spliced}\nconst RT_PASS_GI: bool = false;\n{glass_hit}{rt_scene_group2_wgsl}{mirror}")
+    format!("enable wgpu_ray_query;\n{spliced}\nconst RT_PASS_GI: bool = false;\n{glass_hit}{scene}")
 }
 
 /// The city shader with `ambient` of the ambient volume and `shadow` of the sun's shadow lookup compiled in.
