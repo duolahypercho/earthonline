@@ -650,7 +650,9 @@ mod tests {
         })
     }
 
-    const NEW_RULES: [&str; 7] = ["stair-rail", "level-rail", "rail-post", "parapet-coping", "downpipe", "gable-vent", "number-plate"];
+    const NEW_RULES: [&str; 10] = [
+        "stair-rail", "level-rail", "rail-post", "parapet-coping", "downpipe", "gable-vent", "number-plate", "front-door", "front-steps", "front-door-casing",
+    ];
 
     /// Kit buildings, those near 37th Avenue first, until every rule named has fitted `want` of
     /// them: (rule id -> building, its parts, its items, the replaced mask).
@@ -689,8 +691,43 @@ mod tests {
             let k = t.rules.iter().position(|r| r.id == id).expect("the rule");
             assert!(items.iter().any(|f| f.rule == k));
             let boxes = parts.iter().zip(gone).filter(|(p, g)| **g && t.rules[k].replaces.takes(p)).count();
-            assert!(boxes > 0, "{id} replaced nothing");
+            // (a casing goes round the frame, which stays)
+            let adds = t.rules[k].replaces.kinds.is_empty() && t.rules[k].replaces.parts.is_empty();
+            assert_eq!(boxes == 0, adds, "{id} replaced {boxes}");
         }
+    }
+
+    /// Along the avenue a made door takes the whole of the box door: its leaf, panels, lites and lock.
+    #[test]
+    fn a_made_front_door_leaves_nothing_of_the_box_door() {
+        let t = table();
+        let rule = |id: &str| t.rules.iter().position(|r| r.id == id).expect("the rule");
+        let (door, casing, steps) = (rule("front-door"), rule("front-door-casing"), rule("front-steps"));
+        const DOOR: [&str; 11] =
+            ["door-panel", "door-lite", "lite-bar", "plank-joint", "ledger", "grille-frame", "grille-bar", "escutcheon", "lever", "lever-neck", "mail-slot"];
+        let (mut doors, mut cased, mut stepped) = (0, 0, 0);
+        let mut made = std::collections::BTreeSet::new();
+        for (i, parts, items, gone) in &planned_fits(&["front-door"], 60)["front-door"] {
+            for f in items.iter().filter(|f| f.rule == door) {
+                doors += 1;
+                made.insert(f.variant);
+                let leaf = parts.iter().filter(|p| p.kind == "door-leaf" && p.basis == f.basis).min_by(|a, b| {
+                    let off = |p: &Part| ((p.s0 + p.s1) / 2.0 - f.s).abs() + (p.y0 - f.y).abs();
+                    off(a).total_cmp(&off(b))
+                });
+                let leaf = leaf.expect("the leaf it stands for");
+                for (p, g) in parts.iter().zip(gone).filter(|(p, _)| p.edge == leaf.edge) {
+                    let (s, y) = ((p.s0 + p.s1) / 2.0, (p.y0 + p.y1) / 2.0);
+                    let on = s > leaf.s0 && s < leaf.s1 && y > leaf.y0 && y < leaf.y1 && (p.w0 - leaf.w1).abs() < 0.08;
+                    let own = p.kind == "door-leaf" || p.meta.s("part").is_some_and(|k| DOOR.contains(&k));
+                    assert!(*g || !(on && own), "building {i}: {} {:?} stays on the made door", p.kind, p.meta.s("part"));
+                }
+            }
+            cased += usize::from(items.iter().any(|f| f.rule == casing));
+            stepped += usize::from(items.iter().any(|f| f.rule == steps));
+        }
+        println!("made front doors: {doors}, with a casing {cased}, with made steps {stepped}");
+        assert!(doors >= 60 && made.len() == 2 && cased > 0 && stepped > 0, "{doors} {made:?} {cased} {stepped}");
     }
 
     /// A plate the kit hangs 9 cm from an opening's edge, on a wall that ends there.

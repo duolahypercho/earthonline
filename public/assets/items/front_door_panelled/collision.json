@@ -1,0 +1,19 @@
+{
+ "item": "front_door_panelled",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    0.0,
+    0.0,
+    -0.022
+   ],
+   "max": [
+    0.94,
+    1.95,
+    0.022
+   ]
+  }
+ ]
+}

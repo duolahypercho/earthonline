@@ -146,6 +146,46 @@
       "drop_m": 0.003,
       "lod": 1,
       "digits": { "centre": [0.0, -0.006, 0.0166], "width": 0.208, "height": 0.072, "cells": 4, "numbers": [8500, 9999] }
+    },
+    {
+      "id": "front-door",
+      "anchor": { "kinds": ["door-leaf"] },
+      "fit_width": [0.92, 0.96],
+      "fit_height": [1.93, 1.97],
+      "at": "bottom",
+      "w": "middle",
+      "replaces": {
+        "kinds": ["door-leaf"],
+        "parts": ["door-panel", "door-lite", "lite-bar", "plank-joint", "ledger", "grille-frame", "grille-bar", "escutcheon", "lever", "lever-neck", "mail-slot"]
+      },
+      "margin_m": 0.02,
+      "variants": ["front_door_panelled", "front_door_lite"],
+      "paints": ["#842b24", "#5c3c28", "#3d4a3f", "#39444f", "#7a5a3c"],
+      "paint_on": ["paint"],
+      "swings": true
+    },
+    {
+      "id": "front-steps",
+      "anchor": { "kinds": ["stoop-step"] },
+      "at": "bottom",
+      "w": "front",
+      "replaces": { "parts": ["nosing"] },
+      "margin_m": 0.05,
+      "variants": ["front_step_terrazzo", "front_step_concrete"],
+      "lod": 1,
+      "run": { "kind": "step", "piece": [-1.3, 1.3] }
+    },
+    {
+      "id": "front-door-casing",
+      "anchor": { "kinds": ["door-frame"] },
+      "fit_width": [1.5, 1.54],
+      "fit_height": [2.03, 2.07],
+      "at": "bottom",
+      "w": "middle",
+      "replaces": {},
+      "margin_m": 0.02,
+      "variants": ["front_door_casing"],
+      "paint_on": ["paint"]
     }
   ]
 }
