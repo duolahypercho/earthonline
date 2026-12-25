@@ -41,7 +41,7 @@ fn thin_cloth_off_leaves_every_text_and_material_as_it_was() {
         for text in with(false, texts) {
             assert!(!text.contains("tl_"));
         }
-        let look = crate::shader_src::live_wgsl!("look_light.wgsl");
+        let look = crate::shader_src::live_wgsl!("../look_light.wgsl");
         assert!(!with(false, || crate::rt_composite::splice_look_light(look, true)).contains("-512.0"));
         assert!(with(true, || crate::rt_composite::splice_look_light(look, true)).contains("-512.0"));
         assert_eq!((with(false, card_word), with(true, card_word)), (0, 100 << 4));
