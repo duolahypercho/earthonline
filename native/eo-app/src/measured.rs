@@ -106,8 +106,9 @@ const CARS: &[Row] = &[
     ("dented-car-rays", &[]),
 ];
 
-/// The camera, at every quality. The picture alone sets the exposure outdoors (the owner, 2026-12-25,
-/// after seeing a plain start: a street in the shade of its houses stayed too dark).
+/// The camera, at every quality. The picture alone sets the exposure outdoors (the owner, 2026-12-25).
+/// Seen on against off: fronts are lighter looking up at the open sky or toward a low sun; a view along
+/// the street stays the same, also the noon shade at 3rd Street that led to it.
 const CAMERA: &[Row] = &[
     ("one-exposure-meter", &[]),
 ];
@@ -152,6 +153,9 @@ const LIGHT: &[Row] = &[
     ("rt-people-receivers", &[]),
     ("restir-ordered-proposals", &[]),
     ("restir-split-direct", &[]),
+    ("lamp-pick-fresh", &["restir-split-direct"]),
+    ("lamp-shadow-history", &["lamp-pick-fresh"]),
+    ("lamp-tube-shadows", &["restir-split-direct"]),
     ("hero-light-field-receivers", &[]),
     ("lf-phase-correct", &["light-field"]),
     ("water-reprojection", &[]),
