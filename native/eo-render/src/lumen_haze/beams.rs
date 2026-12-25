@@ -1,5 +1,5 @@
-//! (`--lumen-haze`; lab toggle `lumen_haze_beams`) The sun's beams in the near air: a march a
-//! half-resolution pixel (beams.wgsl) in place of the froxels' sun light out to `END_M`.
+//! (`--lumen-haze`; lab toggle `lumen_haze_beams`) The sun's beams in the near air: a march a texel
+//! of `factor` x `factor` render pixels (beams.wgsl) in place of the froxels' sun light out to `END_M`.
 //!
 //! Three dispatches in the lit fog's pass: `lhz_bm_march` (one ray a half pixel, `STEPS` shadow
 //! looks), `lhz_bm_filter` (3 x 3 depth-aware tent and history), `lhz_bm_stamp`. The image for the
@@ -33,13 +33,25 @@ pub(crate) fn wanted() -> bool {
     crate::lab::toggle_bool("lumen_haze_beams", true)
 }
 
-/// Half the depth's size each way.
-pub(crate) fn half(depth: [u32; 2]) -> [u32; 2] {
-    depth.map(|n| n.div_ceil(2).max(1))
+/// The image holds at most this many lines above 1080 of render: 4 px texels at 2160, 3 at 1440.
+pub(crate) const LINES: u32 = 540;
+
+/// Render pixels to a texel each way, from the drawn (active) lines (beams.wgsl `lhz_bm_factor`).
+pub(crate) fn factor(active_lines: u32) -> u32 {
+    active_lines.div_ceil(LINES).max(2)
+}
+
+/// The image made for a depth texture's size: half of it up to 1080 lines. Above, `LINES` high and as
+/// wide as the same shape at that height, one texel spare for dynamic resolution's even rounding:
+/// room for every smaller drawn size too (beams.wgsl `lhz_bm_half`).
+pub(crate) fn image_size(depth: [u32; 2]) -> [u32; 2] {
+    let [w, h] = depth.map(|n| n.max(1));
+    if h <= 2 * LINES { [w.div_ceil(2), h.div_ceil(2)] } else { [(w * LINES).div_ceil(h) + 1, LINES] }
 }
 
 /// The words before the image in the lit fog's state buffer: 0 the frame of the froxels, 1 the
-/// frame of the image, 2 and 3 its size, 4 the haze at the ground (far.rs), the rest free.
+/// frame of the image, 2 and 3 its size, 4 the haze at the ground (far.rs), 5 its `factor`, the rest
+/// free.
 pub(crate) const HEAD: u32 = 8;
 
 /// The lit fog's state buffer: its first words and two a half pixel.
@@ -47,14 +59,14 @@ pub(crate) fn state_bytes(half: [u32; 2]) -> u64 {
     4 * u64::from(HEAD) + 8 * u64::from(half[0]) * u64::from(half[1])
 }
 
-/// GPU bytes over the lit fog's own: three half-resolution images and the buffer's part.
+/// GPU bytes over the lit fog's own: three images and the buffer's part.
 pub(crate) fn bytes(half: [u32; 2]) -> u64 {
     32 * u64::from(half[0]) * u64::from(half[1])
 }
 
 fn constants() -> String {
     format!(
-        "\nconst LHZ_BM_HEAD: u32 = {HEAD}u;\nconst LHZ_BM_STEPS: u32 = {STEPS}u;\nconst LHZ_BM_MEDIUM_EVERY: u32 = {MEDIUM_EVERY}u;\nconst LHZ_BM_NEAR_M: f32 = {NEAR_M:?};\nconst LHZ_BM_END_M: f32 = {END_M:?};\nconst LHZ_BM_NEW_WEIGHT: f32 = {NEW_WEIGHT:?};\nconst LHZ_BM_CLIP: f32 = {CLIP:?};\nconst LHZ_BM_TURN_RAD: f32 = {TURN_RAD:?};\n"
+        "\nconst LHZ_BM_HEAD: u32 = {HEAD}u;\nconst LHZ_BM_LINES: u32 = {LINES}u;\nconst LHZ_BM_STEPS: u32 = {STEPS}u;\nconst LHZ_BM_MEDIUM_EVERY: u32 = {MEDIUM_EVERY}u;\nconst LHZ_BM_NEAR_M: f32 = {NEAR_M:?};\nconst LHZ_BM_END_M: f32 = {END_M:?};\nconst LHZ_BM_NEW_WEIGHT: f32 = {NEW_WEIGHT:?};\nconst LHZ_BM_CLIP: f32 = {CLIP:?};\nconst LHZ_BM_TURN_RAD: f32 = {TURN_RAD:?};\n// 1 / k, exact at 2 whatever the card does with a division\nfn lhz_bm_scale(k: u32) -> f32 {{ return select(1. / f32(k), .5, k == 2u); }}\n"
     )
 }
 
@@ -85,7 +97,7 @@ pub(crate) fn resolve(mut text: String) -> String {
     text
 }
 
-/// The layouts and pipelines, made with the lit fog's; the images at the depth's size.
+/// The layouts and pipelines, made with the lit fog's; the images at `image_size` of the depth's.
 pub(crate) struct Beams {
     pub half: [u32; 2],
     passes: [(wgpu::BindGroupLayout, wgpu::ComputePipeline); 3],

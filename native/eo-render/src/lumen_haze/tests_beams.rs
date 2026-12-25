@@ -51,10 +51,51 @@ fn the_resolve_takes_the_march_only_with_the_switch() {
 
 #[test]
 fn the_images_and_the_buffer_are_half_size() {
-    let h = super::beams::half([1920, 1080]);
+    let h = super::beams::image_size([1920, 1080]);
     assert_eq!(h, [960, 540]);
     assert_eq!(state_bytes(h), 32 + 8 * 960 * 540); // 4.1 MB
     assert_eq!(super::beams::bytes(h), 32 * 960 * 540); // 16.6 MB
+}
+
+#[test]
+fn a_texel_is_two_pixels_up_to_1080_lines_and_the_image_stops_at_540() {
+    use super::beams::{factor, image_size};
+    for (size, k, image) in [([1920, 1080], 2, [960, 540]), ([2560, 1440], 3, [961, 540]), ([2880, 1620], 3, [961, 540]), ([3840, 2160], 4, [961, 540])] {
+        assert_eq!((factor(size[1]), image_size(size)), (k, image), "{size:?}");
+    }
+    for h in 1..=1080 {
+        let w = h * 16 / 9 + 1;
+        assert_eq!((factor(h), image_size([w, h])), (2, [w.div_ceil(2), h.div_ceil(2)]));
+    }
+    // dynamic resolution: every even size the same shape draws inside an image made for the largest
+    for full in [[1920u32, 1080], [2560, 1440], [3440, 1440], [3840, 2160], [5120, 2880]] {
+        let made = image_size(full);
+        for step in 200..=1000 {
+            let active = full.map(|n| ((n as f32 * step as f32 / 1000.0).round() as u32 & !1).max(2));
+            let k = factor(active[1]);
+            let texels = active.map(|n| n.div_ceil(k));
+            assert!(texels[0] <= made[0] && texels[1] <= made[1], "{full:?} {active:?}: {texels:?} in {made:?}");
+        }
+    }
+}
+
+/// The card's text cannot be run here: these are the lines that make a factor of 2 what it was.
+#[test]
+fn at_a_factor_of_two_the_shader_takes_the_same_pixels_and_places() {
+    with_launched(true, || {
+        let fog = crate::lit_fog::shader_source();
+        let resolve = crate::sky::resolve_source(&crate::look::look_common_source());
+        for text in [&fog, &resolve] {
+            assert!(text.contains("const LHZ_BM_LINES: u32 = 540u;"));
+            assert!(text.contains("return select(1. / f32(k), .5, k == 2u);"));
+        }
+        assert!(fog.contains("return max(2u, (lhz_bm_active().y + LHZ_BM_LINES - 1u) / LHZ_BM_LINES);"));
+        assert!(fog.contains("var at = min(gid.xy * k + mid, full - 1u);") && fog.contains("vec2u(i % k, i / k)"));
+    });
+    // k = 2: the middle pixel is the first, then the other three row by row, as before
+    let (k, mid) = (2u32, (2u32 - 1) / 2);
+    let order: Vec<_> = std::iter::once([mid, mid]).chain((0..k * k).filter(|&i| i != mid * k + mid).map(|i| [i % k, i / k])).collect();
+    assert_eq!(order, [[0, 0], [1, 0], [0, 1], [1, 1]]);
 }
 
 #[test]
@@ -210,15 +251,25 @@ impl Froxels {
 /// The march's path (beams.wgsl `lhz_bm_march`, `lhz_bm_filter`, `rs_lhz_beams`): the half pixels
 /// round one picture row after 64 frames with the eye at rest.
 struct March {
+    /// pixels to a texel
+    k: i64,
     first: (i64, i64),
     /// [row][column]
     rows: Vec<Vec<f64>>,
 }
 
+/// A pixel of a picture `s` times 1920 x 1080 in that picture's pixels.
+fn at_1080(p: f64, s: f64) -> f64 {
+    (p + 0.5) / s - 0.5
+}
+
 impl March {
-    fn new(cols: std::ops::Range<i64>, py: f64, surface: f64, lit: Lit) -> Self {
+    /// `k` pixels to a texel in a picture `s` times 1920 x 1080; `cols` in texels, `py` in its pixels.
+    fn new(k: i64, s: f64, cols: std::ops::Range<i64>, py: f64, surface: f64, lit: Lit) -> Self {
         let n = cols.clone().count();
-        let top = ((py + 0.5) * 0.5 - 0.5).floor() as i64;
+        let top = ((py + 0.5) / k as f64 - 0.5).floor() as i64;
+        // the pixel of a texel a flat depth is marched from (the middle one)
+        let mid = (k - 1) / 2;
         let end = surface.clamp(NEAR, END_M as f64);
         let at_u = |u: f64| NEAR + (end - NEAR) * u * u.sqrt();
         // the two rows the resolve reads and one past each for the 3 x 3
@@ -227,10 +278,10 @@ impl March {
             let raw: Vec<Vec<f64>> = (-1i64..3)
                 .map(|r| {
                     let row = top + r;
-                    let ty = pixel_ty(row as f64 * 2.0);
+                    let ty = pixel_ty(at_1080((row * k + mid) as f64, s));
                     cols.clone()
                         .map(|col| {
-                            let tx = pixel_tx(col as f64 * 2.0);
+                            let tx = pixel_tx(at_1080((col * k + mid) as f64, s));
                             let xi = (ign(col as f64, row as f64) + (frame % 64) as f64 * 0.618034).fract();
                             let (mut l, mut tr, mut z0) = (0.0, 1.0, NEAR);
                             for i in 0..STEPS {
@@ -270,12 +321,12 @@ impl March {
                 }
             }
         }
-        Self { first: (cols.start, top), rows: hist }
+        Self { k, first: (cols.start, top), rows: hist }
     }
 
     fn pixel(&self, px: f64, py: f64) -> f64 {
         let at = |p: f64| {
-            let g = (p + 0.5) * 0.5 - 0.5;
+            let g = (p + 0.5) / self.k as f64 - 0.5;
             (g.floor() as i64, g - g.floor())
         };
         let ((x, fx), (y, fy)) = (at(px), at(py));
@@ -290,15 +341,16 @@ impl March {
 
 /// The light on the beams and in the gaps between them (the pixels `exact` puts over and under its
 /// own broad glow, an average over 49 pixels), as (beam - gap) / (beam + gap).
-fn contrast(got: &[f64], exact: &[f64]) -> f64 {
+fn contrast(got: &[f64], exact: &[f64], s: usize) -> f64 {
+    let half = 24 * s;
     let glow = |i: usize| {
-        let (a, b) = (i.saturating_sub(24), (i + 25).min(exact.len()));
+        let (a, b) = (i.saturating_sub(half), (i + half + 1).min(exact.len()));
         exact[a..b].iter().sum::<f64>() / (b - a) as f64
     };
     let high: Vec<f64> = (0..exact.len()).map(|i| exact[i] - glow(i)).collect();
     let rms = (high.iter().map(|v| v * v).sum::<f64>() / high.len() as f64).sqrt();
     let mean = |keep: &dyn Fn(f64) -> bool| {
-        let v: Vec<f64> = (24..got.len() - 24).filter(|&i| keep(high[i])).map(|i| got[i]).collect();
+        let v: Vec<f64> = (half..got.len() - half).filter(|&i| keep(high[i])).map(|i| got[i]).collect();
         v.iter().sum::<f64>() / v.len() as f64
     };
     let (beam, gap) = (mean(&|h| h > 0.5 * rms), mean(&|h| h < -0.5 * rms));
@@ -315,24 +367,27 @@ fn mean(v: &[f64]) -> f64 {
     v.iter().sum::<f64>() / v.len() as f64
 }
 
-/// One picture row's pixels `px` three ways: exact, the froxels alone, the march with the froxels past it.
-fn three(px: std::ops::Range<u32>, py: f64, surface: f64, lit: Lit) -> [Vec<f64>; 3] {
+/// One picture row's pixels `px` three ways: exact, the froxels alone, the march with the froxels past
+/// it. The picture is `s` times 1920 x 1080, the march `k` pixels to a texel; the froxels are as ever.
+fn three(k: i64, s: usize, px: std::ops::Range<u32>, py: f64, surface: f64, lit: Lit) -> [Vec<f64>; 3] {
     let cols = |w: f64| (px.start as f64 / w) as i64 - 3..(px.end as f64 / w) as i64 + 4;
-    let froxels = Froxels::new(cols(8.0), py, surface, false, lit);
-    let past = Froxels::new(cols(8.0), py, surface, true, lit);
-    let march = March::new(cols(2.0), py, surface, lit);
+    let s = s as f64;
+    let y = at_1080(py, s);
+    let froxels = Froxels::new(cols(8.0 * s), y, surface, false, lit);
+    let past = Froxels::new(cols(8.0 * s), y, surface, true, lit);
+    let march = March::new(k, s, cols(k as f64), py, surface, lit);
     let at = |f: &dyn Fn(f64) -> f64| px.clone().map(|p| f(p as f64)).collect::<Vec<f64>>();
     [
-        at(&|p| exact(pixel_tx(p), pixel_ty(py), surface, lit)),
-        at(&|p| froxels.pixel(p, py)),
-        at(&|p| march.pixel(p, py) + past.pixel(p, py)),
+        at(&|p| exact(pixel_tx(at_1080(p, s)), pixel_ty(y), surface, lit)),
+        at(&|p| froxels.pixel(at_1080(p, s), y)),
+        at(&|p| march.pixel(p, py) + past.pixel(at_1080(p, s), y)),
     ]
 }
 
 #[test]
 fn the_march_keeps_the_beams_the_froxels_lose() {
-    let [truth, old, new] = three(840..1080, 539.0, WALL, lit);
-    let (c, c_old, c_new) = (contrast(&truth, &truth), contrast(&old, &truth), contrast(&new, &truth));
+    let [truth, old, new] = three(2, 1, 840..1080, 539.0, WALL, lit);
+    let (c, c_old, c_new) = (contrast(&truth, &truth, 1), contrast(&old, &truth, 1), contrast(&new, &truth, 1));
     println!("beam/gap (b - g) / (b + g): exact {c:.3}, froxels {c_old:.3}, march {c_new:.3}");
     println!("rms error over the mean: froxels {:.3}, march {:.3}", error(&old, &truth), error(&new, &truth));
     println!("mean light: exact {:.5}, froxels {:.5}, march {:.5}", mean(&truth), mean(&old), mean(&new));
@@ -372,12 +427,13 @@ fn crown(x: f64, y: f64, z: f64) -> f64 {
 
 /// Median and 90th percentile of pixel over the darkest within 2 % of the picture's width, among
 /// the pixels more than 2 % over it (the reference's measure), with `behind` added to every pixel.
-fn ratios(rows: &[Vec<f64>], behind: f64) -> (f64, f64, f64) {
+fn ratios(rows: &[Vec<f64>], behind: f64, s: usize) -> (f64, f64, f64) {
+    let reach = 38 * s;
     let mut all = Vec::new();
     let mut n = 0;
     for row in rows {
-        for i in 38..row.len() - 38 {
-            let low = row[i - 38..=i + 38].iter().copied().fold(f64::MAX, f64::min);
+        for i in reach..row.len() - reach {
+            let low = row[i - reach..=i + reach].iter().copied().fold(f64::MAX, f64::min);
             let r = (row[i] + behind) / (low + behind);
             n += 1;
             if r > 1.02 {
@@ -421,7 +477,7 @@ fn edge_width(rows: &[Vec<f64>]) -> f64 {
 fn the_crowns_rays_beside_the_reference() {
     let mut three_rows: [Vec<Vec<f64>>; 3] = Default::default();
     for k in 0..9 {
-        let got = three(820..1100, 400.0 + 34.0 * k as f64, CROWN, crown);
+        let got = three(2, 1, 820..1100, 400.0 + 34.0 * k as f64, CROWN, crown);
         for (rows, row) in three_rows.iter_mut().zip(got) {
             rows.push(row);
         }
@@ -436,7 +492,7 @@ fn the_crowns_rays_beside_the_reference() {
     let mut median = [[0.0; 3]; 3];
     for (b, behind) in [dark, 3.0 * dark, 10.0 * dark].into_iter().enumerate() {
         for k in 0..3 {
-            let (m, top, over) = ratios(&three_rows[k], behind);
+            let (m, top, over) = ratios(&three_rows[k], behind, 1);
             median[b][k] = m;
             println!("behind x{}: {}: median {m:.2}, strongest tenth {top:.2}, {:.0} % of pixels over 2 %", [1, 3, 10][b], names[k], over * 100.0);
         }
@@ -450,12 +506,40 @@ fn the_crowns_rays_beside_the_reference() {
     }
 }
 
+/// A 3840 x 2160 picture, 4 pixels to a texel: the slit wall and the crown again. A texel covers the
+/// angle a half pixel covers at 1920, so the figures should be those of 1920.
+#[test]
+fn at_four_pixels_to_a_texel_on_3840_the_beams_stay() {
+    let dark = SIGMA * 30.0 / 8.9;
+    let slits = three(4, 2, 1680..2160, 1079.0, WALL, lit);
+    let mut crowns: [Vec<Vec<f64>>; 3] = Default::default();
+    for k in 0..9 {
+        let got = three(4, 2, 1640..2200, 801.0 + 68.0 * k as f64, CROWN, crown);
+        for (rows, row) in crowns.iter_mut().zip(got) {
+            rows.push(row);
+        }
+    }
+    let percent = |rows: &[Vec<f64>]| 100.0 * edge_width(rows) / 3840.0;
+    let (mut slit, mut tree) = ([0.0; 3], [0.0; 3]);
+    for (i, name) in ["exact", "froxels", "march"].into_iter().enumerate() {
+        let row = std::slice::from_ref(&slits[i]);
+        let (m, top, _) = ratios(row, dark, 2);
+        slit[i] = contrast(&slits[i], &slits[0], 2);
+        println!("3840 slits: {name}: contrast {:.3}, median {m:.2}, strongest tenth {top:.2}, edge {:.2} % of the width", slit[i], percent(row));
+        let (m, top, _) = ratios(&crowns[i], dark, 2);
+        tree[i] = m;
+        println!("3840 crown: {name}: median {m:.2}, strongest tenth {top:.2}, edge {:.2} % of the width", percent(&crowns[i]));
+    }
+    assert!(slit[2] > 0.9 * slit[0] && slit[2] < 1.1 * slit[0] && slit[1] < 0.8 * slit[0], "{slit:?}");
+    assert!(tree[2] - 1.0 > 0.65 * (tree[0] - 1.0) && tree[2] - 1.0 < 1.2 * (tree[0] - 1.0) && tree[2] - 1.0 > 1.3 * (tree[1] - 1.0), "{tree:?}");
+}
+
 /// With no shadow the march and the froxels past it add to what the froxels alone gave.
 #[test]
 fn nothing_is_counted_twice_or_lost() {
     for surface in [8.0, 40.0, 109.0, 130.0, 160.0, 290.0] {
         let truth = exact(0.0, 0.0, surface, open);
-        let near = March::new(470..490, 539.0, surface, open).pixel(960.0, 539.0);
+        let near = March::new(2, 1.0, 470..490, 539.0, surface, open).pixel(960.0, 539.0);
         let far = Froxels::new(116..125, 539.0, surface, true, open).pixel(960.0, 539.0);
         let old = Froxels::new(116..125, 539.0, surface, false, open).pixel(960.0, 539.0);
         println!("{surface:>5} m: exact {truth:.6}, froxels alone {old:.6}, march {near:.6} + froxels {far:.6}");

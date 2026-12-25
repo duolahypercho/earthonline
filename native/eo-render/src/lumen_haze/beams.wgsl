@@ -1,6 +1,7 @@
-// (`--lumen-haze`; lumen_haze/beams.rs) The sun's light in the near air, marched per half-resolution
-// pixel. A froxel column is 8 pixels wide and the resolve spreads it over four: a beam narrower than
-// that is gone. Here each half-resolution pixel marches its own view ray through the sun's shadow maps.
+// (`--lumen-haze`; lumen_haze/beams.rs) The sun's light in the near air, marched per texel of k x k
+// render pixels (k is 2 up to 1080 lines; above, the image holds at most 540 lines). A froxel column is
+// 8 pixels wide and the resolve spreads it over four: a beam narrower than that is gone. Here each
+// texel marches its own view ray through the sun's shadow maps.
 // The light per metre is `lf_sun_scatter`'s, the froxels' own: nothing about the amount changes.
 // The froxels keep that light past LHZ_BM_END_M and hand it over from LHZ_BM_NEAR_M on, by weights
 // that add to 1. Two parts, read by beams.rs.
@@ -30,11 +31,24 @@ fn lhz_bm_active() -> vec2u {
     return d;
 }
 
-fn lhz_bm_half() -> vec2u {
-    return (lhz_bm_active() + 1u) / 2u;
+// Render pixels to a texel, each way (beams.rs `factor`), from the drawn lines.
+fn lhz_bm_factor() -> u32 {
+    return max(2u, (lhz_bm_active().y + LHZ_BM_LINES - 1u) / LHZ_BM_LINES);
 }
 
-// The view ray (camera basis, depth 1) of half pixel `gid`'s pixel `at`.
+// The image's size in texels this frame: the drawn pixels', inside what was made for the depth's size
+// (beams.rs `image_size`).
+fn lhz_bm_half() -> vec2u {
+    let k = lhz_bm_factor();
+    let depth = textureDimensions(lhz_bm_depth);
+    var made = (depth + 1u) / 2u;
+    if (depth.y > 2u * LHZ_BM_LINES) {
+        made = vec2u((depth.x * LHZ_BM_LINES + depth.y - 1u) / depth.y + 1u, LHZ_BM_LINES);
+    }
+    return min((lhz_bm_active() + k - 1u) / k, made);
+}
+
+// The view ray (camera basis, depth 1) of the pixel `at`.
 fn lhz_bm_view(at: vec2u, full: vec2u) -> vec3f {
     let uv = (vec2f(at) + .5) / vec2f(full);
     return vec3f((uv.x * 2. - 1.) * skyu.cluster.z * skyu.cluster.w, (1. - uv.y * 2.) * skyu.cluster.z, 1.);
@@ -45,13 +59,16 @@ fn lhz_bm_view(at: vec2u, full: vec2u) -> vec3f {
 fn lhz_bm_march(@builtin(global_invocation_id) gid: vec3u) {
     if (any(gid.xy >= lhz_bm_half())) { return; }
     let full = lhz_bm_active();
-    // of the 2 x 2 pixels: the nearest and the farthest surface in turn, as a checkerboard, so both
-    // sides of an edge have a march of their own
+    // of all the texel's k x k pixels: the nearest and the farthest surface in turn, as a
+    // checkerboard, so both sides of an edge have a march of their own; equals keep the middle one
     let near_turn = ((gid.x + gid.y) & 1u) == 0u;
-    var at = min(gid.xy * 2u, full - 1u);
+    let k = lhz_bm_factor();
+    let mid = (k - 1u) / 2u;
+    var at = min(gid.xy * k + mid, full - 1u);
     var d = textureLoad(lhz_bm_depth, at, 0);
-    for (var i = 1u; i < 4u; i++) {
-        let q = min(gid.xy * 2u + vec2u(i & 1u, i >> 1u), full - 1u);
+    for (var i = 0u; i < k * k; i++) {
+        if (i == mid * k + mid) { continue; }
+        let q = min(gid.xy * k + vec2u(i % k, i / k), full - 1u);
         let dq = textureLoad(lhz_bm_depth, q, 0);
         if (select(dq < d, d < dq, near_turn)) { at = q; d = dq; }
     }
@@ -123,17 +140,18 @@ fn lhz_bm_filter(@builtin(global_invocation_id) gid: vec3u) {
     var res = mean;
 
     let full = lhz_bm_active();
-    let v = lhz_bm_view(min(gid.xy * 2u, full - 1u), full);
+    let k = lhz_bm_factor();
+    let v = lhz_bm_view(min(gid.xy * k + (k - 1u) / 2u, full - 1u), full);
     // where the beams of this ray stand, near enough (INFERRED)
     let zr = .6 * c.a;
     let p = lf_world(v, zr);
     let clip = skyu.prev_vp * vec4f(p, 1.);
-    if (skyu.taa.y > .5 && lf_state[1] + 1u == skyu.flags.y && clip.w > 1e-3) {
+    if (skyu.taa.y > .5 && lf_state[1] + 1u == skyu.flags.y && lf_state[5] == k && clip.w > 1e-3) {
         let puv = vec2f(clip.x / clip.w * .5 + .5, .5 - clip.y / clip.w * .5);
         if (all(puv >= vec2f(0.)) && all(puv <= vec2f(1.))) {
             // the depth this surface had then
             let was = select(min(c.a + clip.w - zr, LHZ_BM_END_M), LHZ_BM_END_M, c.a >= LHZ_BM_END_M);
-            let g = puv * vec2f(full) * .5 - .5;
+            let g = puv * vec2f(full) * lhz_bm_scale(k) - .5;
             let base = vec2i(floor(g));
             let f = g - floor(g);
             var hist = vec3f(0.);
@@ -171,17 +189,18 @@ fn lhz_bm_stamp() {
     lf_state[1] = skyu.flags.y;
     lf_state[2] = half.x;
     lf_state[3] = half.y;
+    lf_state[5] = lhz_bm_factor();
 }
 
 // lhz:beams_sky
 // The marched light at a pixel (view distance `dist`, < 0 the sky, along the unit `ray`): the four
-// half pixels round it, those marched to another depth counting little. Read from the lit fog's state
+// texels round it, those marched to another depth counting little. Read from the lit fog's state
 // buffer behind its first words. Everything is read and then chosen: no branch in the large shader.
 fn rs_lhz_beams(uv: vec2f, dist: f32, ray: vec3f) -> vec3f {
     let drawn = lk_lx_on(LX_BIT_LIT_FOG) && rs_lit_fog_state[0] == skyu.flags.y && rs_lit_fog_state[1] == skyu.flags.y;
     let size = max(vec2u(rs_lit_fog_state[2], rs_lit_fog_state[3]), vec2u(1u));
     let z = select(min(dist * max(dot(ray, skyu.cam_fwd.xyz), 0.), LHZ_BM_END_M), LHZ_BM_END_M, dist < 0.);
-    let g = uv * vec2f(rs_active_dims(textureDimensions(rs_hdr))) * .5 - .5;
+    let g = uv * vec2f(rs_active_dims(textureDimensions(rs_hdr))) * lhz_bm_scale(max(rs_lit_fog_state[5], 1u)) - .5;
     let base = vec2i(floor(g));
     let f = g - floor(g);
     var sum = vec3f(0.);
