@@ -56,9 +56,29 @@ pub fn on() -> bool {
 /// `--indoor-reach` (off by default), with `--indoor-meter`: a room's own limit (`reach_ev`).
 pub const REACH_SWITCHES: [&str; 2] = ["--indoor-reach", "--no-indoor-reach"];
 
+fn reach_asked() -> bool {
+    crate::facade::last_switch(crate::rt_gi::process_args(), REACH_SWITCHES[0], REACH_SWITCHES[1])
+}
+
 /// `--indoor-reach`, or a live A/B job's `indoor_reach` (lab.rs).
 pub fn reach_on() -> bool {
-    crate::lab::toggle_bool("indoor_reach", crate::facade::last_switch(crate::rt_gi::process_args(), REACH_SWITCHES[0], REACH_SWITCHES[1]))
+    crate::lab::toggle_bool("indoor_reach", reach_asked())
+}
+
+/// The most the display opens (hyper_tonemap.wgsl): 7 EV, just over the covered deck's 6.6.
+const DISPLAY_MOST: &str = "clamp(cam_state.gain, 0.015625, 128.0)";
+
+/// (`--indoor-reach`) The display opens as far as the meter may (`cam0.z`, EV): at its own 7 EV a room
+/// read at 9.8 was drawn 2.8 stops under. Every other limit is under 7 EV, so only a room's moves it.
+pub(crate) fn reach_display(hyper: &mut String) {
+    if reach_asked() || crate::lab::enabled() {
+        reach_display_in(hyper);
+    }
+}
+
+fn reach_display_in(hyper: &mut String) {
+    assert_eq!(hyper.matches(DISPLAY_MOST).count(), 1, "--indoor-reach: missing or ambiguous `{DISPLAY_MOST}`");
+    *hyper = hyper.replacen(DISPLAY_MOST, "clamp(cam_state.gain, 0.015625, max(128.0, exp2(cine.cam0.z)))", 1);
 }
 
 #[cfg(test)]
@@ -79,6 +99,24 @@ mod tests {
         assert_eq!(reach_ev(40.0, 1e6, k), lift_ev(-90.0));
         // a clear afternoon: over the covered deck's
         assert!(reach_ev(29.5, 0.6093, k) > lift_ev(29.5) + 1.0);
+    }
+
+    /// What the meter opens to is what the display draws with: no second limit under it, and the
+    /// limits of a deck, a station, a photo and the street stay where the display had its own.
+    #[test]
+    fn a_rooms_reach_is_not_cut_again_by_the_display() {
+        use crate::cine_post::{CAM_GARAGE_INDOOR_LIFT_EV, CAM_PHOTO_METER_LIFT_EV, CAM_STATION_INDOOR_LIFT_EV, camera_params};
+        for lift in [CAM_GARAGE_INDOOR_LIFT_EV, CAM_PHOTO_METER_LIFT_EV, CAM_STATION_INDOOR_LIFT_EV, camera_params(-90.0).max_lift_ev, camera_params(90.0).max_lift_ev] {
+            assert!(lift.exp2() < 128.0, "{lift}");
+        }
+        assert!(reach_ev(29.5, 0.6093, 16_121.0).exp2() > 7.0 * 128.0);
+        let text = crate::wgsl!("hyper_tonemap.wgsl");
+        let mut on = text.to_string();
+        reach_display_in(&mut on);
+        assert!(on != text && !on.contains(DISPLAY_MOST) && on.contains("max(128.0, exp2(cine.cam0.z))"));
+        let mut off = text.to_string();
+        reach_display(&mut off);
+        assert_eq!(off, text, "neither asked for nor in a lab");
     }
 
     #[test]
