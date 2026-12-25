@@ -775,6 +775,7 @@ impl Renderer {
                     },
                 ],
             });
+        crate::frame_order::before(enc, crate::frame_order::SUN_REQUESTS);
         enc.clear_buffer(&maps.counts, 0, None);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -798,6 +799,7 @@ impl Renderer {
         if let Some(table) = st.encoded.as_mut().filter(|p| p.serial == t.frame) {
             table.feedback_recorded = Some(recorded);
         }
+        crate::frame_order::after(enc, crate::frame_order::SUN_REQUESTS);
     }
 }
 

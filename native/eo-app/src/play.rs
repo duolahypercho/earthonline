@@ -1460,6 +1460,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::frame_order::accepts(s) => {}
             s if eo_render::pipeline_threads::archive_switch(s) => {}
             s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
             s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) || eo_render::icb_draws::COLOUR_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)

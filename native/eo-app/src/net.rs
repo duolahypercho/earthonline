@@ -780,6 +780,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::frame_order::accepts(s) => {}
             s if eo_render::pipeline_threads::archive_switch(s) => {}
             "--indirect-validation" | "--no-indirect-validation" => a.indirect_validation = s == "--indirect-validation",
             s if eo_render::pipeline_threads::command_buffer_switch(s) => {}

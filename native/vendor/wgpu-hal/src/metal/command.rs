@@ -244,6 +244,13 @@ impl Encoder<'_> {
 }
 
 impl super::CommandEncoder {
+    /// Earth Online change (`frame_order.rs`).
+    fn note_pass(&mut self, label: crate::Label) {
+        if super::frame_order::on() {
+            self.held.passes.push(label.unwrap_or("?").into());
+        }
+    }
+
     /// The Metal command buffer of the encoding in progress, for a caller that encodes
     /// into it itself.
     // Earth Online change: `&mut`, because the buffer may not exist until it is asked for.
@@ -358,6 +365,7 @@ impl super::CommandEncoder {
     }
 
     fn enter_blit(&mut self) -> Retained<ProtocolObject<dyn MTLBlitCommandEncoder>> {
+        self.held.other = true; // Earth Online change (`frame_order.rs`).
         self.chain.transition_pending = false;
         if self.state.blit.is_none() {
             self.leave_acceleration_structure_builder();
@@ -468,6 +476,7 @@ impl super::CommandEncoder {
     fn enter_acceleration_structure_builder(
         &mut self,
     ) -> Retained<ProtocolObject<dyn MTLAccelerationStructureCommandEncoder>> {
+        self.held.other = true; // Earth Online change (`frame_order.rs`).
         if self.state.acceleration_structure_builder.is_none() {
             self.leave_blit();
             debug_assert!(
@@ -943,6 +952,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             encoder.endEncoding();
         }
         self.state.pending_timer_queries.clear();
+        self.held = Default::default(); // Earth Online change (`frame_order.rs`).
         let _ = self.state.settled.finish();
         let _ = self.state.hazards.finish();
         self.state.check.clear();
@@ -1023,6 +1033,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             sampled: core::mem::take(&mut self.state.sampled),
             gates: core::mem::take(&mut self.state.gates),
             queue_shared: Arc::clone(&self.queue_shared),
+            held: core::mem::take(&mut self.held),
             settled: self.state.settled.finish(),
             hazards: self.state.hazards.finish(),
         })
@@ -1450,6 +1461,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         &mut self,
         desc: &crate::RenderPassDescriptor<super::QuerySet, super::TextureView>,
     ) -> Result<(), crate::DeviceError> {
+        self.note_pass(desc.label);
         self.begin_pass();
         self.state.index = None;
         if super::indirect_check::enabled() {
@@ -2324,6 +2336,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn begin_compute_pass(&mut self, desc: &crate::ComputePassDescriptor<super::QuerySet>) {
         self.begin_pass();
+        self.note_pass(desc.label);
 
         debug_assert!(self.state.blit.is_none());
         debug_assert!(self.state.compute.is_none());

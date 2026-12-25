@@ -150,15 +150,19 @@ impl Order {
 
     pub(super) fn encode(&self, enc: &mut wgpu::CommandEncoder, strands: u32) {
         let rows = (strands * SECTIONS).div_ceil(LANES);
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("groom-order"),
-            timestamp_writes: None,
-        });
-        pass.set_bind_group(0, &self.bind, &[]);
-        for (pipe, count) in self.stages.iter().zip([rows, 1, rows]) {
-            pass.set_pipeline(pipe);
-            pass.dispatch_workgroups(count, 1, 1);
+        crate::frame_order::before(enc, crate::frame_order::GROOM_ORDER);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("groom-order"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.bind, &[]);
+            for (pipe, count) in self.stages.iter().zip([rows, 1, rows]) {
+                pass.set_pipeline(pipe);
+                pass.dispatch_workgroups(count, 1, 1);
+            }
         }
+        crate::frame_order::after(enc, crate::frame_order::GROOM_ORDER);
     }
 }
 

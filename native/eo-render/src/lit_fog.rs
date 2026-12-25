@@ -401,6 +401,7 @@ impl LitFogGpu {
             f.inject_bg = inject_groups(&self.device, look, &f.inject_bgl, &f.froxel_views, &f.state, &f.shadows);
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 2);
         }
+        crate::frame_order::before(enc, crate::frame_order::LIT_FOG);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("lit fog"), timestamp_writes: lighting::compute_writes(ts, lighting::Q_LIT_FOG) });
             pass.set_pipeline(&f.inject_pipe);
@@ -410,6 +411,7 @@ impl LitFogGpu {
             pass.set_bind_group(0, &f.integrate_bg[f.parity], &[]);
             pass.dispatch_workgroups(f.dims[0].div_ceil(8), f.dims[1].div_ceil(8), 1);
         }
+        crate::frame_order::after(enc, crate::frame_order::LIT_FOG);
         f.parity ^= 1;
         self.stats.lock().unwrap().frames += 1;
     }

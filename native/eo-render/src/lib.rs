@@ -22,6 +22,7 @@ pub mod reload;
 pub mod live_game; // (`EO_LIVE_GAME=1`) watched shaders in the real play frame
 pub mod lab; // the resident shader lab: run-time toggles, the traced passes rebuilt (eo-app bench/lab.rs)
 pub mod early_tests; // (`--glass-early-tests`, `--cutout-early-tests`) depth before shading
+pub mod frame_order; // (`--frame-order`) some passes submitted at another place
 mod uniform_dump; // the uniform blocks beside the shaders of `EO_PIPELINE_DUMP`
 mod agents_contact; // (`--car-contact`) the cars' occlusion of the street round them
 pub mod agents_dents; // (`--car-damage`, CM11) the dented cars' vertices follow their crash cages
@@ -5116,14 +5117,15 @@ impl Renderer {
             p.set_hold(settled_uniforms::on());
             p.arm();
         }
+        frame_order::arm(self.gpu_device(), self.split_finish.get().is_some_and(|p| p.armed()));
     }
 
     /// The frame's command buffers in their order: the armed frame's parts,
     /// then `enc` (what the caller recorded after `encode` goes in it) finished.
     pub fn finish_frame(&self, enc: wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
         match self.split_finish.get() {
-            Some(p) => p.take(enc),
-            None => vec![enc.finish()],
+            Some(p) if p.armed() => p.take(enc),
+            _ => frame_order::take(enc),
         }
     }
 
@@ -6162,6 +6164,7 @@ impl Renderer {
                     beginning_of_pass_write_index: Some(b + Q_OCCLUSION),
                     end_of_pass_write_index: Some(b + Q_OCCLUSION + 1),
                 });
+                frame_order::before(enc, "hzb+cull-late");
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hzb+cull-late"), timestamp_writes: tw });
                 self.occlusion.build(&mut pass, active_depth, |pass, hzb_bg| {
                     pass.set_pipeline(&self.late_pipeline);
@@ -6294,6 +6297,7 @@ impl Renderer {
             let gb = |slot| comp.view(slot);
             // (`--sharc` / `--realtime-pt`) update world-space Spatial Hash Radiance Cache before
             // the multi-bounce path tracer queries it on terminal bounces this frame.
+            frame_order::mark(enc, frame_order::BEFORE_CACHE);
             match (&self.rt_sharc, self.look.current_camera(), gb(rt_composite::GSlot::N)) {
                 (Some(sh), Some((_, eye, _, _)), Some(n)) => {
                     sh.encode(enc, scene, eye, active_depth, &n, drs_active_size, lts);
@@ -6506,6 +6510,7 @@ impl Renderer {
         if city_view && !ug.no_sky_portal && rest_meas & 4 == 0 && rigid_vegetation::foliage_enabled() {
             self.groundcover.encode_grass_feedback(enc, grass_sample.as_ref(), origin);
         }
+        frame_order::mark(enc, frame_order::BEFORE_CONTACT);
         if let Some(a) = self.agents.get().filter(|_| city_view) {
             if lab::leaves_out(lab::part::AGENT_CONTACT) {
                 a.encode_hero_ssss_active(enc, &self.look, &hdr, active_depth, active_size);

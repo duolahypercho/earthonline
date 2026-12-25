@@ -183,6 +183,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             .map(|draw| crate::cluster_scene::page_status(&draw.stats()))
     });
     // (the macro above is as long as it can be)
+    status["frame_order"] = eo_render::frame_order::status();
     status["settled_bins"] = json!(settled_rows(eo_render::settled_uniforms::bins()));
     status["settled_waiting"] = json!(settled_rows(eo_render::settled_uniforms::waiting()));
     // added here: one more row in the literal passes `json!`'s recursion limit
@@ -338,6 +339,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--indoor-lamp-table".into(), "--no-indoor-lamp-table".into()));
     registered.insert(("--merge-caster-passes".into(), "--no-merge-caster-passes".into()));
     registered.insert(("--settled-uniforms".into(), "--no-settled-uniforms".into()));
+    registered.insert(("--frame-order".into(), "--no-frame-order".into()));
     registered.insert(("--own-shader-archives".into(), "--no-own-shader-archives".into()));
     registered.insert(("--indirect-validation".into(), "--no-indirect-validation".into()));
     registered.insert(("--ao-chain".into(), "--no-ao-chain".into()));

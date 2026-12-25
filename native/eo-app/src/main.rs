@@ -1465,6 +1465,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
             s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::frame_order::accepts(s) => {}
             s if eo_render::pipeline_threads::archive_switch(s) => {}
             s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
             "--start-underwater" => a.start_underwater = true,
@@ -5936,6 +5937,7 @@ mod tests {
             .chain(&eo_render::pipeline_threads::LOOP_SWITCHES)
             .chain(&eo_render::pipeline_threads::RAY_STRUCTURE_SWITCHES)
             .chain(&eo_render::settled_uniforms::SWITCHES)
+            .chain(&eo_render::frame_order::SWITCHES)
             .chain(&eo_render::pipeline_threads::ARCHIVE_SWITCHES)
             .chain(&eo_render::indirect_calls::SWITCHES)
             .chain(&eo_render::shadow_merge::SWITCHES)

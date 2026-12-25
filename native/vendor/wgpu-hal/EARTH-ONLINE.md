@@ -568,6 +568,15 @@ while the recording has discarded no attachment; 3: render passes too, without i
 validation and indirect command draws. A timestamp resolve never shares a buffer that may hold
 its samples. `ensure_command_buffer`, `end_encoding` in `command.rs`; `submit` in `mod.rs`.
 
+## A submission in another order (off unless asked for)
+
+`src/metal/frame_order.rs` (new): with a table of moves set, each encoding notes its
+passes' labels, and `Queue::submit` commits the command buffers in the order the table
+gives. A move is made only when every label it would cross is on its list. With no table
+nothing is noted and the order is the caller's. The table is eo-render's
+(`frame_order.rs`, `--frame-order`). Changed: `command.rs` (notes), `mod.rs` (the field,
+the order before the fence is placed), `device.rs` (the field).
+
 ## Updating wgpu
 
 On a wgpu upgrade, copy the new `wgpu-hal` release here, apply the same changes

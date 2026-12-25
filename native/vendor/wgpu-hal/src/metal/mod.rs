@@ -28,6 +28,8 @@ mod library_from_metallib;
 // Earth Online change: optional profiling of the render thread's submissions.
 #[cfg(target_os = "macos")]
 pub mod frame_timing;
+// Earth Online change: see `frame_order.rs`.
+pub mod frame_order;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): early fragment tests for marked modules.
 mod early_tests;
 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): the layer a triangle is drawn into.
@@ -870,6 +872,25 @@ impl crate::Queue for Queue {
                     wait_cb.commit();
                 }
             }
+
+            // Earth Online change (`frame_order.rs`). Buffers that were never made, or that
+            // joined the one before (`merge.rs`), are not moved about.
+            let moved: Vec<&CommandBuffer>;
+            let movable = command_buffers.iter().all(|b| b.raw.is_some());
+            if frame_order::on() && !movable {
+                frame_order::kept_unmade();
+            }
+            let command_buffers = if frame_order::on() && movable {
+                let held: Vec<frame_order::Held> =
+                    command_buffers.iter().map(|b| b.held.clone()).collect();
+                moved = frame_order::submission(&held)
+                    .into_iter()
+                    .map(|i| command_buffers[i])
+                    .collect();
+                &moved[..]
+            } else {
+                command_buffers
+            };
 
             let extra_command_buffer = {
                 let fence_sync = Arc::clone(&signal_fence.sync);
@@ -1818,6 +1839,8 @@ pub struct CommandEncoder {
     deferred_label: Option<String>,
     /// Earth Online change: see `merge.rs`.
     chain: Chain,
+    /// Earth Online change: see `frame_order.rs`.
+    held: frame_order::Held,
     state: CommandState,
     temp: Temp,
     counters: Arc<wgt::HalCounters>,
@@ -1846,6 +1869,8 @@ pub struct CommandBuffer {
     sampled: Vec<sample_ranges::Sampled>,
     gates: Vec<sample_gate::Gate>,
     queue_shared: Arc<QueueShared>,
+    /// Earth Online change: see `frame_order.rs`.
+    held: frame_order::Held,
     /// Earth Online change: for `settled::submitted`.
     settled: settled::Taken,
     /// Earth Online change: for `hazard_log::submitted`.

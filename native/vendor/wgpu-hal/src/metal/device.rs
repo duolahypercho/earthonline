@@ -1068,6 +1068,7 @@ impl crate::Device for super::Device {
             shared: Arc::clone(&self.shared),
             queue_shared: Arc::clone(&desc.queue.shared),
             raw_cmd_buf: None,
+            held: Default::default(), // Earth Online change
             deferred: false,
             deferred_label: None,
             chain: Default::default(),

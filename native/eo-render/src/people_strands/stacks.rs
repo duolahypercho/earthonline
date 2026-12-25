@@ -741,6 +741,7 @@ impl Stacks {
             }
             pass.draw_indirect(&self.draw, 0);
         }
+        crate::frame_order::before(enc, crate::frame_order::SCALP_ORDER);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scalp stacks order"), timestamp_writes: None });
             pass.set_bind_group(0, &target.order, &[]);
@@ -758,6 +759,7 @@ impl Stacks {
                 pass.dispatch_workgroups_indirect(&self.args, at(word));
             }
         }
+        crate::frame_order::after(enc, crate::frame_order::SCALP_ORDER);
     }
 
     /// Steps 4 and 5. `then` is the depth an early record was tested against.
