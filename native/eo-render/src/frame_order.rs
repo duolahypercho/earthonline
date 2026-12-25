@@ -336,5 +336,5 @@ pub fn status() -> serde_json::Value {
     serde_json::json!({ "switch": SWITCHED.load(Ordering::Relaxed), "kept_joined": joined(), "moves": moves })
 }
 
-#[cfg(all(test, target_vendor = "apple"))]
+#[cfg(test)]
 mod tests;
