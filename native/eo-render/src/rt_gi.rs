@@ -464,11 +464,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    crate::thin_cloth::specialize(crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
+    crate::room_window_rays::specialize(crate::thin_cloth::specialize(crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    ))))))
+    )))))))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -1208,6 +1208,18 @@ impl RtGi {
                 pass.set_bind_group(0, scene.bind_group(), &[]);
                 pass.set_bind_group(1, frame, &[]);
                 filter.encode(&mut pass, group, (size_full.0.div_ceil(16), size_full.1.div_ceil(16)));
+            }
+            // (`--room-window-rays`) into the rows below the probes, which the filter leaves alone
+            if let Some((aimed, group)) = pipeline.windows.as_ref().zip(lp.windows.as_ref()).filter(|_| scene.openings() > 0) {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Lumen window rays"), timestamp_writes: None });
+                pass.set_bind_group(0, scene.bind_group(), &[]);
+                pass.set_bind_group(1, frame, &[]);
+                if let Some(bg) = cache {
+                    pass.set_bind_group(3, bg, &[]);
+                }
+                pass.set_pipeline(aimed);
+                pass.set_bind_group(2, group, &[]);
+                pass.dispatch_workgroups(size_full.0.div_ceil(16).div_ceil(8), size_full.1.div_ceil(16).div_ceil(8), 1);
             }
             let split = self.fallback_list.as_ref().zip(t.fallback_list.as_ref())
                 .filter(|(f, _)| f.experiment.active());
