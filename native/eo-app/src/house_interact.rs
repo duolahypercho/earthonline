@@ -118,6 +118,11 @@ impl PlanPart {
         if self.open { self.share } else { 0.0 }
     }
 
+    /// Whether a hand on it opens it: shut, or standing less than half open.
+    fn opens(&self) -> bool {
+        !self.open || self.share < 0.5
+    }
+
     fn world(&self, p: [f64; 3]) -> DVec3 {
         DVec3::from_array(self.pose.to_world(self.level, self.placed.apply(p)))
     }
@@ -415,6 +420,19 @@ pub fn for_world(dyn_data: Option<StuccoHouseDynamic>) -> Option<HouseInteractio
     dyn_data.or_else(|| plan_parts().then(StuccoHouseDynamic::default)).map(HouseInteraction::new)
 }
 
+/// What a hand can do with a part, in the plan's own words for the shut one ("Open drawer").
+fn prompt_now(shut: &str, open: bool) -> String {
+    if !open {
+        return shut.into();
+    }
+    for (first, then) in [("Open ", "Close "), ("Raise ", "Lower "), ("Lift ", "Lower ")] {
+        if let Some(thing) = shut.strip_prefix(first) {
+            return format!("{then}{thing}");
+        }
+    }
+    shut.strip_suffix(" on").map_or_else(|| shut.into(), |thing| format!("{thing} off"))
+}
+
 impl HouseInteraction {
     pub fn new(dyn_data: StuccoHouseDynamic) -> Self {
         let n_doors = dyn_data.interior_doors.len();
@@ -489,7 +507,9 @@ impl HouseInteraction {
             // the switch of a lamp someone left on stands switched
             let lit = plan.lamps.iter().any(|l| l.lit && spec.drives.contains(&l.id));
             let button = matches!(spec.motion, Motion::Press { .. });
-            let open = (lit && !button) || resolve(&thing_name(source_id, &spec.id), Thing::Part).open;
+            let ajar = spec.open_at_first;
+            let open = (lit && !button) || ajar > 0.0 || resolve(&thing_name(source_id, &spec.id), Thing::Part).open;
+            let share = if ajar > 0.0 { ajar } else { 1.0 };
             self.parts.push(PlanPart {
                 exit: false,
                 building,
@@ -500,8 +520,8 @@ impl HouseInteraction {
                 level: placement.map_or(spec.level, |p| p.level),
                 placed: placement.map_or(Moved::REST, |p| item_frame(&resolve(&thing_name(source_id, &p.id), Thing::Item(p)), p, pose.mirror)),
                 open,
-                frac: if open { 1.0 } else { 0.0 },
-                share: 1.0,
+                frac: if open { share } else { 0.0 },
+                share,
                 edit_open: None,
                 plan_locked: spec.locked,
                 hidden: false,
@@ -682,8 +702,8 @@ impl HouseInteraction {
     }
 
     /// Takes the live settings to the parts, after one of them changed. An open share moves a
-    /// part when it is set or changed, so a hand may move it after; clearing it closes the part,
-    /// as the plan has it.
+    /// part when it is set or changed, so a hand may move it after; clearing it brings the part
+    /// back to how the plan has it at first.
     fn apply_edits(&mut self, cw: &mut CollisionWorld) {
         for i in 0..self.parts.len() {
             let part = &self.parts[i];
@@ -714,7 +734,7 @@ impl HouseInteraction {
                 continue;
             }
             part.edit_open = want;
-            let share = want.unwrap_or(0.0);
+            let share = want.unwrap_or(part.spec.open_at_first);
             let open = share > 0.0;
             if open != part.open {
                 // a setting moves a locked door too
@@ -1014,14 +1034,8 @@ impl HouseInteraction {
             }
             InteractTarget::Part(i) => {
                 let part = &self.parts[i];
-                let verb = match part.spec.motion {
-                    Motion::Press { .. } => "Press",
-                    Motion::Turn { .. } => "Turn",
-                    _ if part.open => "Close",
-                    _ => "Open",
-                };
                 let locked = if part.spec.locked && !part.open { " (locked)" } else { "" };
-                format!("{verb} {}{locked}", part.spec.prompt)
+                format!("{}{locked}", prompt_now(&part.spec.prompt, !part.opens()))
             }
         }
     }
@@ -1287,7 +1301,7 @@ impl HouseInteraction {
                     return true;
                 }
                 let press = matches!(part.spec.motion, Motion::Press { .. });
-                let (open, handle) = (press || !part.open, part.handle().as_vec3());
+                let (open, handle) = (press || part.opens(), part.handle().as_vec3());
                 part.by_approach = false;
                 self.set_part_open(i, open, 0);
                 self.start_reach(handle, if press { ReachKind::LightSwitch } else { ReachKind::DoorHandle }, 0.52);
@@ -2349,6 +2363,36 @@ mod tests {
         // and a plan that says nothing keeps a switched lamp off
         plan.lamps[0].lit = false;
         assert_eq!(glows(&house(&plan)), Some(false));
+    }
+
+    #[test]
+    fn a_door_left_ajar_stands_so_until_a_hand_moves_it() {
+        let (mut plan, mut cw) = (plan(), plan_world());
+        let basis = eo_kit::frame::Basis { origin: [0.0, 0.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let mut house = |share: f64| {
+            plan.parts[0].open_at_first = share;
+            let mut hi = HouseInteraction::new(StuccoHouseDynamic::default());
+            hi.add_plan_house(3, "sf-building-3", &plan, &PlanPose { basis, shift: 0.0, mirror: false, width: 6.0, floors: vec![0.0] });
+            hi
+        };
+        let mut player = Player::new(FAR, 0.0);
+        for (share, first) in [(0.2, 1.0), (0.8, 0.0)] {
+            let mut hi = house(share);
+            hi.step(2.0, &mut player, false, None, &mut cw);
+            assert!(hi.parts[0].open && hi.parts[0].frac == share, "nothing moves it");
+            // one hardly open opens, one well open shuts
+            assert!(hi.trigger(InteractTarget::Part(0), &mut player, None, &mut cw));
+            hi.step_parts(2.0, FAR, &mut cw);
+            assert_eq!(hi.parts[0].frac, first);
+        }
+        assert!(!house(0.0).parts[0].open);
+    }
+
+    #[test]
+    fn a_prompt_says_what_the_hand_does_next() {
+        for (shut, open) in [("Open drawer", "Close drawer"), ("Raise blinds", "Lower blinds"), ("Lift lid", "Lower lid"), ("Turn lamp on", "Turn lamp off"), ("Flush", "Flush")] {
+            assert_eq!((prompt_now(shut, false).as_str(), prompt_now(shut, true).as_str()), (shut, open));
+        }
     }
 
     #[test]

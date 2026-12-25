@@ -438,6 +438,8 @@ pub struct PartSpec {
     pub nodes: Vec<String>,
     /// Where the hand goes, closed.
     pub handle: [f64; 3],
+    /// What a hand does with it when it is shut, as the player reads it: "Open drawer". The game
+    /// turns "Open", "Raise", "Lift" and "... on" round for the open one.
     pub prompt: String,
     pub seconds: f64,
     #[serde(default)]
@@ -449,6 +451,10 @@ pub struct PartSpec {
     pub opened_by: OpenedBy,
     #[serde(default)]
     pub locked: bool,
+    /// How far it stands open when the house is first seen, 0 (shut) to 1: a door left ajar. A
+    /// hand opens one that stands less than half open and shuts one that stands further.
+    #[serde(default)]
+    pub open_at_first: f64,
 }
 
 /// A rigid move from the closed position.
@@ -574,6 +580,9 @@ impl PartSpec {
         let length = |v: [f64; 3]| v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
         if !finite(&self.handle) || !(self.seconds.is_finite() && self.seconds > 0.0) {
             return Some("needs a finite handle and positive seconds");
+        }
+        if !(0.0..=1.0).contains(&self.open_at_first) || (self.open_at_first > 0.0 && matches!(self.motion, Motion::Press { .. })) {
+            return Some("stands open between 0 and 1, and a button does not stand open");
         }
         let ok = match self.motion {
             Motion::Hinge { pivot, axis, open_deg } | Motion::Turn { pivot, axis, open_deg } => {
@@ -1222,6 +1231,8 @@ pub(crate) mod tests {
         bad(|p| p.placements[0].at[0] = 40.0, "unit");
         bad(|p| p.parts[0].drives = vec!["ghost".into()], "leaf");
         bad(|p| p.parts[0].seconds = 0.0, "leaf");
+        bad(|p| p.parts[0].open_at_first = 1.2, "leaf");
+        bad(|p| p.parts[0].open_at_first = f64::NAN, "leaf");
         bad(|p| p.anchors[0].id = "unit".into(), "unit");
         bad(|p| p.needs = Some(Needs { sill_m: Some([1.0, 0.0]), ..Default::default() }), "needs");
     }

@@ -3995,7 +3995,10 @@ ground with its fences, plantings and kinds of ground). With
 `needs.storeys_above` a `fixed` template may stand under storeys that are not
 its own (a shop under flats); an exit has its own width and head, a five-panel
 leaf with a knob at its part's handle, and painted wood stairs; a lamp may
-aim any way, and one marked `lit` is on, its switch with it, when the house opens. A `fixed` template brings its own light fittings: none is added.
+aim any way, and one marked `lit` is on, its switch with it, when the house opens;
+a part with `open_at_first` (0 to 1, default 0) stands that far open then. A
+part's `prompt` is what the player reads while it is shut ("Open drawer"); "Open",
+"Raise", "Lift" and "... on" are turned round for the open one. A `fixed` template brings its own light fittings: none is added.
 Plans are read from every `public/data/<place>/house-plans.json`, and the
 furnished house keeps its own furniture. Its front door also opens and shuts by
 hand (click or `E`), and an open door lets daylight in.
