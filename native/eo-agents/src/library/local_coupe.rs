@@ -186,6 +186,11 @@ struct Kitted {
     dents: Option<(crate::automotive::cages::Cage, super::LevelWords)>,
 }
 
+/// A finest level's opaque runs as its masks' (`super::VehicleMasks::opaque`).
+fn mask_runs(body: &crate::vehicles::CookedBody) -> Option<Vec<[u32; 3]>> {
+    Some(body.corner_runs.as_ref()?.iter().filter(|r| !r.glass).map(|r| [r.start, r.count, r.corner]).collect())
+}
+
 impl Kitted {
     /// The parts of the kit of the GLB `sha256` that this run's switches use. A part that does
     /// not fit is said and left out; the car draws without it.
@@ -197,10 +202,10 @@ impl Kitted {
                 return None;
             }
         };
-        let opaque = kit.mask_files().and(body.corner_runs.as_ref()).map(|r| r.iter().filter(|r| !r.glass).map(|r| [r.start, r.count, r.corner]).collect());
+        let opaque = kit.mask_files().and_then(|_| mask_runs(body));
         let dents = || -> Result<_> {
             let Some(cage) = kit.read_cage()? else { return Ok(None) };
-            let finest = crate::automotive::dent_stream::body_words(&cage, &body.prims, body.vertices.len())?;
+            let finest = crate::automotive::dent_stream::body_words(&cage, &body.prims)?;
             let cache = eo_assets::default_cache_dir();
             let coarser = |k: usize| levels[k].as_ref().map_or_else(|| Ok(vec![]), |l| kit.level_words(&cache, &body.vertices, &finest, &l.vertices));
             let (near, far) = (coarser(1)?, coarser(2)?);

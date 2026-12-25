@@ -221,7 +221,7 @@ mod tests {
             let cache = scratch(&sha[..8]);
             if let Some(cage) = &cage {
                 let t = std::time::Instant::now();
-                let words = body_words(cage, &body.prims, body.vertices.len()).unwrap();
+                let words = body_words(cage, &body.prims).unwrap();
                 finest_ms = t.elapsed().as_secs_f64() * 1e3;
                 for (triangles, error) in [(22_000, 0.035), (6_000, 0.08)] {
                     let level = far_body(&body, triangles, error);

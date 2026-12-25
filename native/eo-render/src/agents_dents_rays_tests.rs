@@ -82,7 +82,7 @@ fn car(model: u32) -> RtAgentInstance {
 
 /// Models 3 (caged, mesh 0), 4 (no cage, mesh 1).
 fn rays() -> DentedRays {
-    let stream = DentStream { meshes: vec![0, NO_STREAM], weights: (0..10).map(words).collect(), models: Vec::new() };
+    let stream = DentStream { meshes: vec![0, NO_STREAM], weights: (0..10).map(words).collect(), models: Vec::new(), cuts: Vec::new() };
     let sources = [Source { model: 3, mesh: 0, from: vec![103, 101, 105] }, Source { model: 4, mesh: 1, from: vec![200] }];
     DentedRays::new(&stream, &sources, |mesh| [100, 200][mesh as usize]).unwrap()
 }

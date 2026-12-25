@@ -13,6 +13,11 @@
 //!   (`clamp_to_wheels`), with the offset's gradient there (`gradients`), from which the vertex
 //!   stage turns the normals; then the car's crash marks (eo-agents `feed::DamageMark`, dents and
 //!   scuffs: the fragment stage's hook for CM3 and CM5, unread yet) (`car_block`).
+//! - **The long triangles** (`split_long`): a triangle only bends at its corners, so one whose
+//!   corners all lie outside a dent stays flat across it, and one of the inner panels' (a bumper
+//!   beam, a lamp housing, the floor) then stood out through the pressed-in skin. The cook cuts
+//!   the caged bodies' triangles to `SPLIT_M` at the finest level, each new corner with the
+//!   weights a cage file would give it there (`point_words`).
 use super::cages::{Cage, FULL};
 use anyhow::{Result, bail, ensure};
 use glam::{Mat3, Vec3};
@@ -43,6 +48,10 @@ pub struct DentStream {
     pub weights: Vec<[u32; DENT_WEIGHTS]>,
     /// Each caged vehicle model's cage.
     pub models: Vec<DentModel>,
+    /// The cut triangles of the finest meshes' opaque lists (`split_long`), a model's together
+    /// (`DentModel::cuts`): where each lies in the triangle it was cut from, for the body's
+    /// masks (eo-render `car_wear.rs`).
+    pub cuts: Vec<[u32; 4]>,
 }
 
 /// One caged model's cage: its rest points (the drawn model's frame, metres) and its wheels.
@@ -51,6 +60,8 @@ pub struct DentModel {
     pub model: u32,
     pub points: Vec<[f32; 3]>,
     pub wheels: [WheelSolid; 4],
+    /// Its run of `DentStream::cuts`: the first and how many.
+    pub cuts: [u32; 2],
 }
 
 /// A wheel's tyre as a solid the clamp keeps the body out of: a cylinder across the car about
@@ -63,6 +74,11 @@ pub struct WheelSolid {
 }
 
 impl DentStream {
+    /// Library model `model`'s cut triangles (none for a body with no cage).
+    pub fn cuts_of(&self, model: u32) -> &[[u32; 4]] {
+        self.models.iter().find(|m| m.model == model).map_or(&[], |m| &self.cuts[m.cuts[0] as usize..][..m.cuts[1] as usize])
+    }
+
     /// The mesh table after the library moved its last `count` meshes to index `first`
     /// (`local_coupe`'s `group_vehicle_meshes`), `meshes` in all.
     pub(crate) fn regroup(&mut self, meshes: usize, first: usize, count: usize) {
@@ -70,8 +86,9 @@ impl DentStream {
         self.meshes[first..].rotate_right(count);
     }
 
+    /// Library model `model`'s cage (None: it has none, or a level of it was refused).
     pub fn model(&self, model: u32) -> Option<&DentModel> {
-        self.models.iter().find(|m| m.model == model)
+        self.models.iter().find(|m| m.model == model && !m.points.is_empty())
     }
 
     /// The GPU bytes of binding 15: the mesh table (`meshes.len()` words, padded to a row, each
@@ -131,10 +148,186 @@ pub fn strongest(cage: &Cage, v: usize) -> [u32; DENT_WEIGHTS] {
     out
 }
 
-/// A cooked body's stream: each of its `vertices` cooked vertices' `strongest` words.
-pub fn body_words(cage: &Cage, prims: &[[u32; 4]], vertices: usize) -> Result<Vec<[u32; DENT_WEIGHTS]>> {
+/// The words of a vertex at `p` that no cage file holds: the file's own weights there
+/// (scripts/assets/enhance-vehicles/bake_cages.py: the eight nearest cage points, ties by
+/// index, `((R - d) / (R d))^4` with R the ninth's distance), the `DENT_WEIGHTS` strongest
+/// renormalised as `strongest` does.
+pub fn point_words(points: &[[f32; 3]], p: Vec3) -> [u32; DENT_WEIGHTS] {
+    const K: usize = 8;
+    if points.len() <= K {
+        return [0; DENT_WEIGHTS];
+    }
+    let mut near: Vec<(f32, usize)> = points.iter().enumerate().map(|(i, c)| (Vec3::from(*c).distance_squared(p), i)).collect();
+    let order = |a: &(f32, usize), b: &(f32, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+    near.select_nth_unstable_by(K, order);
+    near.truncate(K + 1);
+    near.sort_by(order);
+    let far = near[K].0.sqrt();
+    let mut w: Vec<(usize, f64)> = near[..K]
+        .iter()
+        .map(|&(d2, i)| {
+            let d = d2.sqrt();
+            (i, (f64::from((far - d).max(0.0)) / f64::from(far * d).max(1e-12)).powi(4))
+        })
+        .collect();
+    if near[0].0 == 0.0 {
+        w = vec![(near[0].1, 1.0)]; // on a cage point: that point alone
+    }
+    w.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    w.truncate(DENT_WEIGHTS);
+    let sum: f64 = w.iter().map(|x| x.1).sum();
+    let mut out = [0u32; DENT_WEIGHTS];
+    if sum <= 0.0 {
+        out[0] = near[0].1 as u32 | FULL << 16;
+        return out;
+    }
+    let mut q: Vec<u32> = w.iter().map(|x| (x.1 / sum * FULL as f64) as u32).collect();
+    q[0] += FULL - q.iter().sum::<u32>();
+    for (k, (i, _)) in w.iter().enumerate() {
+        out[k] = *i as u32 | q[k] << 16;
+    }
+    out
+}
+
+/// The longest edge a caged body's finest triangles keep (m): `split_long`. Measured on the
+/// fifteen caged bodies hit at 50 km/h (a wall, a corner, a pole, the rear, the side), the share
+/// of a dent's face where an inside part shows through: `eo-app/src/agents/dents.rs`
+/// `dent_layers_keep_their_order` holds the outcome.
+pub const SPLIT_M: f32 = 0.30;
+/// A cut's corner in the triangle it was cut from: its weights on that one's second and third
+/// corners, in this many steps (`cut_row`; an edge halved nine times).
+pub const CUT_STEPS: u32 = 512;
+
+/// A row of `DentStream::cuts`: the triangle `tri` of the opaque list lies in the triangle whose
+/// first corner is the GLB's opaque index `parent`, its corners at `at` there (each its weights
+/// on the parent's second and third corners, in `CUT_STEPS`).
+fn cut_row(tri: u32, parent: u32, at: [[u32; 2]; 3]) -> [u32; 4] {
+    let pack = |k: usize| at[0][k] | at[1][k] << 10 | at[2][k] << 20;
+    [tri, parent, pack(0), pack(1)]
+}
+
+/// `cut_row` read back: the triangle, its parent's first index, and each corner's weights on the
+/// parent's three corners.
+pub fn cut_at(row: [u32; 4]) -> (u32, u32, [[f32; 3]; 3]) {
+    let at = std::array::from_fn(|c| {
+        let w = [2, 3].map(|r| (row[r] >> (10 * c) & 0x3ff) as f32 / CUT_STEPS as f32);
+        [1.0 - w[0] - w[1], w[0], w[1]]
+    });
+    (row[0], row[1], at)
+}
+
+/// Cut `body`'s triangles until no edge is longer than `longest`, its rigid ones (the wheels: no
+/// words) left whole; `words` grows with its vertices (`point_words` in the cage `points`).
+/// Both sides of an edge are cut at the same places, so the surface stays closed. The opaque
+/// and glass triangles keep their places, a cut one's first piece in its own and the others at
+/// the end of its list; every opaque piece has its `DentStream::cuts` row, in the list's order.
+pub fn split_long(body: &mut crate::vehicles::CookedBody, words: &mut Vec<[u32; DENT_WEIGHTS]>, points: &[[f32; 3]], longest: f32) -> Vec<[u32; 4]> {
+    type Piece = ([u32; 3], [[u32; 2]; 3]);
+    let mut cuts = vec![];
+    let mut mids: HashMap<(u32, u32), u32> = HashMap::new();
+    let (mut opaque, mut glass) = (std::mem::take(&mut body.opaque), std::mem::take(&mut body.glass));
+    let uv0_words: Vec<bool> = (0..body.materials.len()).map(|m| body.extension_maps.get(m).is_some_and(|maps| !maps.is_empty())).collect();
+    for (list, is_glass) in [(&mut opaque, false), (&mut glass, true)] {
+        for t in 0..list.len() / 3 {
+            let whole = [list[3 * t], list[3 * t + 1], list[3 * t + 2]];
+            if whole.iter().any(|&i| words[i as usize] == [0; DENT_WEIGHTS]) {
+                continue;
+            }
+            let mut todo: Vec<Piece> = vec![(whole, [[0, 0], [CUT_STEPS, 0], [0, CUT_STEPS]])];
+            let mut done: Vec<Piece> = vec![];
+            while let Some((c, at)) = todo.pop() {
+                let place = |i: u32| Vec3::from(body.vertices[i as usize].pos);
+                let long: [bool; 3] = std::array::from_fn(|k| {
+                    let (a, b) = (at[k], at[(k + 1) % 3]);
+                    // (a step's halves must stay whole numbers)
+                    (a[0] + b[0]) % 2 == 0 && (a[1] + b[1]) % 2 == 0 && place(c[k]).distance(place(c[(k + 1) % 3])) > longest
+                });
+                let mut mid = |k: usize| -> (u32, [u32; 2]) {
+                    let (a, b) = (c[k], c[(k + 1) % 3]);
+                    let (p, q) = (at[k], at[(k + 1) % 3]);
+                    let half = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+                    let v = *mids.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                        let v = midpoint(&body.vertices[a.min(b) as usize], &body.vertices[a.max(b) as usize], uv0_words[(body.vertices[a as usize].tag & 0xffff) as usize]);
+                        words.push(point_words(points, Vec3::from(v.pos)));
+                        body.vertices.push(v);
+                        body.vertices.len() as u32 - 1
+                    });
+                    (v, half)
+                };
+                let corner = |k: usize| (c[k % 3], at[k % 3]);
+                let piece = |p: [(u32, [u32; 2]); 3]| -> Piece { (p.map(|x| x.0), p.map(|x| x.1)) };
+                match long.iter().filter(|l| **l).count() {
+                    0 => done.push((c, at)),
+                    3 => {
+                        let (x, y, z) = (mid(0), mid(1), mid(2));
+                        todo.extend([piece([corner(0), x, z]), piece([x, corner(1), y]), piece([z, y, corner(2)]), piece([x, y, z])]);
+                    }
+                    2 => {
+                        let s = long.iter().position(|l| !l).unwrap_or(0); // the short edge s to s + 1
+                        let (y, x) = (mid((s + 1) % 3), mid((s + 2) % 3));
+                        todo.extend([piece([corner(s), corner(s + 1), y]), piece([corner(s), y, x]), piece([x, y, corner(s + 2)])]);
+                    }
+                    _ => {
+                        let s = long.iter().position(|l| *l).unwrap_or(0);
+                        let x = mid(s);
+                        todo.extend([piece([corner(s), x, corner(s + 2)]), piece([x, corner(s + 1), corner(s + 2)])]);
+                    }
+                }
+            }
+            if done.len() == 1 {
+                continue;
+            }
+            for (n, (c, at)) in done.into_iter().enumerate() {
+                let slot = if n == 0 { t } else { list.len() / 3 };
+                if n == 0 {
+                    list[3 * t..3 * t + 3].copy_from_slice(&c);
+                } else {
+                    list.extend(c);
+                    body.triangles += 1;
+                }
+                if !is_glass {
+                    cuts.push(cut_row(slot as u32, 3 * t as u32, at));
+                }
+            }
+        }
+    }
+    (body.opaque, body.glass) = (opaque, glass);
+    cuts.sort_unstable_by_key(|c| c[0]);
+    cuts
+}
+
+/// The vertex halfway along an edge. `uv0_words`: the skin lanes hold the authored texture
+/// coordinates (vehicles.rs `cook_model`): two floats, or with the tag's top bit two pairs of
+/// half floats.
+fn midpoint(a: &crate::AgentVertex, b: &crate::AgentVertex, uv0_words: bool) -> crate::AgentVertex {
+    use crate::vehicles::{pack_normal, pack_normal_fine, unpack_normal_fine};
+    let n = unpack_normal_fine(a.normal) + unpack_normal_fine(b.normal);
+    let fine = a.normal[3] != 0 || b.normal[3] != 0;
+    let mut v = crate::AgentVertex {
+        pos: ((Vec3::from(a.pos) + Vec3::from(b.pos)) * 0.5).to_array(),
+        normal: if fine { pack_normal_fine(n) } else { pack_normal(n) },
+        uv: [0, 1].map(|k| ((u32::from(a.uv[k]) + u32::from(b.uv[k]) + 1) / 2) as u16),
+        ..*a
+    };
+    if uv0_words {
+        let mean = |p: [u8; 4], q: [u8; 4]| -> [u8; 4] {
+            if a.tag >> 31 != 0 {
+                let (p, q): ([u16; 2], [u16; 2]) = (bytemuck::cast(p), bytemuck::cast(q));
+                bytemuck::cast([0, 1].map(|k| crate::morphs::f32_to_f16((crate::morphs::f16_to_f32(p[k]) + crate::morphs::f16_to_f32(q[k])) * 0.5)))
+            } else {
+                ((f32::from_le_bytes(p) + f32::from_le_bytes(q)) * 0.5).to_le_bytes()
+            }
+        };
+        v.joints = mean(a.joints, b.joints);
+        v.weights = mean(a.weights, b.weights);
+    }
+    v
+}
+
+/// A cooked body's stream: the `strongest` words of each vertex of its GLB's primitives (a
+/// part the cook adds after them is in no cage file: `point_words`).
+pub fn body_words(cage: &Cage, prims: &[[u32; 4]]) -> Result<Vec<[u32; DENT_WEIGHTS]>> {
     let map = cook_to_cage(prims, &cage.primitives)?;
-    ensure!(map.len() == vertices, "{} cooked vertices in its primitives, {vertices} cooked", map.len());
     ensure!(map.iter().all(|&v| (v as usize) < cage.vertices()), "a cooked vertex past the cage's {}", cage.vertices());
     Ok(map.iter().map(|&v| strongest(cage, v as usize)).collect())
 }
@@ -432,7 +625,7 @@ mod tests {
         assert!(wheel_depth(&wheels[0], q, 0.02) < 1e-5, "no deeper in the tyre than at rest");
     }
 
-    /// The dents survive the library's caches (`DNT1`, after the other sections), and a library
+    /// The dents survive the library's caches (`DNT2`, after the other sections), and a library
     /// without them writes no section.
     #[test]
     fn dent_stream_rides_the_library_caches() {
@@ -446,7 +639,8 @@ mod tests {
         lib.dents = Some(DentStream {
             meshes: vec![NO_STREAM, 0, 2],
             weights: vec![[1 | FULL << 16, 0, 0, 0], [2 | 30000 << 16, 3 | 35535 << 16, 0, 0], [0; 4]],
-            models: vec![DentModel { model: 3, points: vec![[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], wheels: [wheel, WheelSolid::default(), wheel, wheel] }],
+            models: vec![DentModel { model: 3, points: vec![[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], wheels: [wheel, WheelSolid::default(), wheel, wheel], cuts: [0, 1] }],
+            cuts: vec![[5, 9, 1 | 2 << 10, 3 << 20]],
         });
         for (write, read, name) in [
             (crate::library::write_cache as fn(&std::path::Path, &crate::library::Library) -> Result<()>, crate::library::read_cache as fn(&std::path::Path) -> Result<crate::library::Library>, "eoal"),
@@ -508,7 +702,7 @@ mod tests {
                         let map = cook_to_cage(&body.prims, &cage.primitives).unwrap_or_else(|e| panic!("{} level {k}: {e:#}", l.url));
                         assert_eq!(map.len(), body.vertices.len(), "{}", l.url);
                         let rest = rest_vertices(&glb).unwrap();
-                        let words = body_words(&cage, &body.prims, body.vertices.len()).unwrap();
+                        let words = body_words(&cage, &body.prims).unwrap();
                         for (i, (v, &c)) in body.vertices.iter().zip(&map).enumerate() {
                             assert_eq!(v.pos, rest.positions[c as usize], "{} level {k}: cooked vertex {i} is not cage vertex {c}", l.url);
                             let part = (v.tag >> 16) & 0xff;
@@ -542,7 +736,10 @@ mod tests {
             let mesh = lib.models[0].meshes[k] as usize;
             let base = lib.meshes[mesh].base_vertex as usize;
             let first = d.meshes[mesh] as usize;
-            let words = body_words(&cage_list[k], &cooked.prims, cooked.vertices.len()).unwrap();
+            let (mut cooked, mut words) = (cooked.clone(), body_words(&cage_list[k], &cooked.prims).unwrap());
+            if k < 2 {
+                split_long(&mut cooked, &mut words, &cage_list[0].points, SPLIT_M);
+            }
             let mut at: HashMap<[u32; 3], Vec<usize>> = HashMap::new();
             for (i, v) in cooked.vertices.iter().enumerate() {
                 at.entry(v.pos.map(f32::to_bits)).or_default().push(i);
@@ -554,6 +751,107 @@ mod tests {
                 let same = &at[&lib.vertices[j].pos.map(f32::to_bits)];
                 assert!(same.iter().any(|&i| words[i] == w), "level {k}: drawn vertex {j}'s weights are no cooked vertex's there");
             }
+        }
+    }
+
+    /// (`split_long`) Every caged body's finest level cut: no bending triangle keeps an edge past
+    /// `SPLIT_M`; the surface is as closed as it was (its open edges as long) and as large; each
+    /// new vertex carries a full set of weights; each opaque piece's row puts its corners where
+    /// they are in the triangle it was cut from, and the rows hold every added triangle in order.
+    /// And `point_words` gives a vertex of the cage file the file's own weights: the offsets they
+    /// make of a made-up dent differ by under a tenth of a millimetre on average.
+    #[test]
+    fn dent_stream_cuts_the_long_triangles_and_keeps_the_body_closed() {
+        use super::super::cages::{Cages, root};
+        use crate::catalog::AgentsJs;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let cages = Cages::compiled().unwrap();
+        let Some(r) = root(&repo).filter(|r| cages.bodies.values().all(|b| b.lods[0].at(r).is_some_and(|p| p.is_file()))) else {
+            eprintln!("vehicle cages are not fetched; skipped");
+            return;
+        };
+        let mut lods: std::collections::BTreeMap<String, crate::catalog::Lod> = Default::default();
+        let v4 = AgentsJs::load_fleet(true).unwrap();
+        let mut studio = AgentsJs::load_fleet(true).unwrap();
+        studio.apply_studio_cars().unwrap();
+        for b in v4.vehicles.values().chain(studio.vehicles.values()) {
+            if Cages::required(&b.lods[0].url) {
+                lods.insert(b.lods[0].url.clone(), b.lods[0].clone());
+            }
+        }
+        let lamps = crate::vehicles::LampColours::from_js(&v4);
+        let long = |b: &crate::vehicles::CookedBody, words: &[[u32; 4]]| {
+            let at = |i: u32| Vec3::from(b.vertices[i as usize].pos);
+            let bends = |t: &&[u32]| t.iter().all(|&i| words[i as usize] != [0; 4]);
+            b.opaque.chunks_exact(3).chain(b.glass.chunks_exact(3)).filter(bends).map(|t| (0..3).map(|k| at(t[k]).distance(at(t[(k + 1) % 3]))).fold(0.0, f32::max)).fold(0.0, f32::max)
+        };
+        // (the area, and the length of the edges one triangle alone has, by position)
+        let measure = |b: &crate::vehicles::CookedBody| {
+            let at = |i: u32| Vec3::from(b.vertices[i as usize].pos);
+            let (mut area, mut edges) = (0.0f64, HashMap::<[[u32; 3]; 2], i32>::new());
+            for t in b.opaque.chunks_exact(3).chain(b.glass.chunks_exact(3)) {
+                let p = [at(t[0]), at(t[1]), at(t[2])];
+                area += f64::from((p[1] - p[0]).cross(p[2] - p[0]).length()) / 2.0;
+                for k in 0..3 {
+                    let mut e = [p[k], p[(k + 1) % 3]].map(|q| q.to_array().map(f32::to_bits));
+                    e.sort();
+                    *edges.entry(e).or_default() += 1;
+                }
+            }
+            let open: f64 = edges.iter().filter(|(_, n)| **n == 1).map(|(e, _)| f64::from(e.map(|p| Vec3::from(p.map(f32::from_bits)))[0].distance(Vec3::from(e[1].map(f32::from_bits))))).sum();
+            (area, open)
+        };
+        let lines: Vec<String> = std::thread::scope(|s| {
+            let jobs: Vec<_> = lods
+                .iter()
+                .map(|(url, l)| {
+                    let (cages, r, repo, lamps, long, measure) = (&cages, &r, &repo, &lamps, &long, &measure);
+                    s.spawn(move || {
+                        let glb = crate::catalog::read_verified(repo, &l.asset()).unwrap();
+                        let mut body = crate::vehicles::cook_body_with(&glb, lamps, true).unwrap();
+                        let cage = Cage::parse(&cages.bodies[url].lods[0].read(r).unwrap()).unwrap();
+                        let mut words = body_words(&cage, &body.prims).unwrap();
+                        // the file's weights and `point_words`', on a dent of the front
+                        let push: Vec<Vec3> = cage.points.iter().map(|p| Vec3::NEG_Z * 0.4 * (1.0 - (Vec3::from(*p) - Vec3::new(0.5, 0.5, body.max[2])).length() / 0.7).max(0.0)).collect();
+                        let moved = |w: &[u32; 4]| w.iter().fold(Vec3::ZERO, |o, w| o + push[(w & 0xffff) as usize] * ((w >> 16) as f32 / FULL as f32));
+                        let (mut off, mut n) = (0.0f64, 0);
+                        for (v, w) in body.vertices.iter().zip(&words).step_by(7).filter(|(_, w)| **w != [0; 4]) {
+                            let mine = point_words(&cage.points, Vec3::from(v.pos));
+                            assert_eq!(mine.iter().map(|w| w >> 16).sum::<u32>(), FULL);
+                            if moved(w) != Vec3::ZERO {
+                                (off, n) = (off + f64::from(moved(w).distance(moved(&mine))), n + 1);
+                            }
+                        }
+                        let off = off / f64::from(n.max(1)) * 1e3;
+                        assert!(n > 100 && off < 0.1, "{url}: {off:.3} mm off the file's weights over {n} vertices");
+                        let whole = body.clone();
+                        let cuts = split_long(&mut body, &mut words, &cage.points, SPLIT_M);
+                        assert_eq!(words.len(), body.vertices.len());
+                        let (was, is) = (long(&whole, &words), long(&body, &words));
+                        assert!(is <= SPLIT_M, "{url}: an edge of {is} m");
+                        let ((a0, e0), (a1, e1)) = (measure(&whole), measure(&body));
+                        assert!((a1 / a0 - 1.0).abs() < 1e-4 && (e1 - e0).abs() < 1e-3 * e0.max(1.0), "{url}: area {a0} -> {a1} m^2, open edges {e0} -> {e1} m");
+                        assert!(words[whole.vertices.len()..].iter().all(|w| w.iter().map(|w| w >> 16).sum::<u32>() == FULL), "{url}");
+                        let (first, end) = ((whole.opaque.len() / 3) as u32, (body.opaque.len() / 3) as u32);
+                        assert!(cuts.iter().map(|c| c[0]).filter(|t| *t >= first).eq(first..end), "{url}: each added triangle's row, in order");
+                        for &c in &cuts {
+                            let (tri, parent, at) = cut_at(c);
+                            let p = |b: &crate::vehicles::CookedBody, i: u32| Vec3::from(b.vertices[b.opaque[i as usize] as usize].pos);
+                            for (k, w) in at.iter().enumerate() {
+                                let there = (0..3).fold(Vec3::ZERO, |o, j| o + p(&whole, parent + j as u32) * w[j]);
+                                assert!(there.distance(p(&body, 3 * tri + k as u32)) < 1e-5, "{url}: triangle {tri}");
+                            }
+                        }
+                        let n = |b: &crate::vehicles::CookedBody| (b.opaque.len() + b.glass.len()) / 3;
+                        format!("cut {url}: {} -> {} triangles, longest {was:.2} -> {is:.2} m; weights {off:.4} mm off the file's", n(&whole), n(&body))
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        assert_eq!(lines.len(), 15);
+        for l in &lines {
+            eprintln!("{l}");
         }
     }
 }
