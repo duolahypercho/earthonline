@@ -611,9 +611,8 @@ impl Mixer {
             };
 
             let (d, pan_x, frontal) = spatial::locate(&self.listener, v.pos, falloff.ref_m);
-            let atten = spatial::attenuation(d, &falloff);
+            let (atten, air_lp) = spatial::voice_distance_response(d, frontal);
             let (cone_g, cone_lp) = spatial::head_cone_response(v.pos, v.forward, self.listener.pos);
-            let air_lp = spatial::air_cutoff_hz(d, frontal);
             let cut_hz = cone_lp.min(air_lp);
             let lp_a_t = if cut_hz >= 18_000.0 { 1.0 } else { spatial::one_pole_coeff(cut_hz, self.rate) };
             let (pl, pr) = spatial::pan_gains(pan_x);

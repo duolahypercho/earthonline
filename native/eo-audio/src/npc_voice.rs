@@ -578,6 +578,8 @@ struct ActivePlayback {
     vel: [f32; 3],
     yaw: f32,
     gain: f32,
+    /// Smoothly tracked priority-weighted overlap ducking factor (`0.70..=1.0`).
+    duck_gain: f32,
     started_sim_s: f64,
     last_cursor_samples: u32,
     mixer_seen_active: bool,
@@ -847,20 +849,44 @@ impl NpcVoiceRuntime {
             self.dispatch_playback(engine, listener, poses, req, utt, sim_time_s);
         }
 
-        // 4. Push live 3D pose, velocity, and speaker head-orientation updates to active slots.
+        // 4. Push live 3D pose, velocity, head-orientation, and priority-weighted overlap ducking
+        //    (when 2-3 NPCs speak simultaneously, secondary voices duck ~2.2-3.0 dB so foreground
+        //    and newly-entering opening syllables stay 100% crisp without muddiness).
         for a in &mut self.active {
             if let Some(p) = poses.iter().find(|p| p.citizen_id == a.citizen_id) {
                 a.pos = p.pos;
                 a.vel = p.vel;
                 a.yaw = p.yaw;
             }
+        }
+        let mut live_ranks: Vec<(usize, f32)> = self
+            .active
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.fading_out_since.is_none())
+            .map(|(idx, a)| {
+                let age_s = (sim_time_s - a.started_sim_s).max(0.0) as f32;
+                let onset_boost = 18.0 * (1.0 - (age_s / 0.55).clamp(0.0, 1.0));
+                let score = Self::voice_score(a.priority, a.pos, listener.pos, a.interrupt_boost) + onset_boost;
+                (idx, score)
+            })
+            .collect();
+        live_ranks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (idx, a) in self.active.iter_mut().enumerate() {
+            let target_duck = match live_ranks.iter().position(|&(i, _)| i == idx) {
+                Some(0) | None => 1.0,
+                Some(1) => 0.77, // ~-2.3 dB gentle secondary duck
+                Some(_) => 0.71, // ~-3.0 dB tertiary crowd duck
+            };
+            a.duck_gain += (target_duck - a.duck_gain) * 0.22;
             engine.send_voice(VoiceSlotMsg::Update {
                 slot: a.slot,
                 utterance_id: a.utterance_id,
                 pos: a.pos,
                 vel: a.vel,
                 forward: spatial::speaker_forward_from_yaw(a.yaw),
-                gain: a.gain,
+                gain: a.gain * a.duck_gain,
                 street_density: self.config.street_density,
             });
         }
@@ -1015,6 +1041,7 @@ impl NpcVoiceRuntime {
                 vel,
                 yaw,
                 gain,
+                duck_gain: 1.0,
                 started_sim_s: sim_time_s,
                 last_cursor_samples: 0,
                 mixer_seen_active: false,
@@ -2591,6 +2618,16 @@ mod tests {
         assert_eq!(rt.active_speaker_count(), MAX_ACTIVE_NPC_VOICES, "must cap at 3 simultaneous speakers");
         assert_eq!(rt.stats().evicted_lower_priority, 1, "priority-7 speaker must evict farthest priority-2 speaker");
         assert!(rt.active_viseme_frame(13, 0.1).is_some(), "priority-7 speaker is active");
+
+        // Advance a few frames and verify priority-weighted overlap ducking attenuates secondary voices (~2-3 dB)
+        // while keeping the priority-7 foreground speaker at full 1.0 gain.
+        for step in 1..=12 {
+            rt.frame(&mut engine, &listener, &[], step as f64 / 60.0);
+        }
+        let fg = rt.active.iter().find(|a| a.citizen_id == 13 && a.fading_out_since.is_none()).unwrap();
+        let bg = rt.active.iter().find(|a| a.citizen_id != 13 && a.fading_out_since.is_none()).unwrap();
+        assert!((fg.duck_gain - 1.0).abs() < 0.02, "foreground speaker keeps full level: {}", fg.duck_gain);
+        assert!(bg.duck_gain < 0.82 && bg.duck_gain > 0.68, "secondary speaker ducks ~2-3 dB: {}", bg.duck_gain);
 
         let pcm = render_frames(&mut offline, 0.2);
         assert!(pcm.iter().all(|x| x.is_finite() && x.abs() <= 0.91));
