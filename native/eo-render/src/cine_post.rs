@@ -2850,7 +2850,9 @@ pub fn shader_source() -> String {
                 if features.hyper_tonemap {
                     camera.push_str("\n");
                     camera.push_str(crate::wgsl!("scene_response.wgsl"));
-                    camera.push_str(&crate::look::sf_select(crate::wgsl!("hyper_tonemap.wgsl")));
+                    let mut hyper = crate::look::sf_select(crate::wgsl!("hyper_tonemap.wgsl"));
+                    crate::indoor_meter::reach_display(&mut hyper);
+                    camera.push_str(&hyper);
                 }
                 camera
             }
