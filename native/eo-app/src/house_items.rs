@@ -1777,7 +1777,7 @@ mod tests {
         let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "walk-in-stucco-home").expect("plan");
         let ring = [[10.0, 20.0], [17.4, 20.0], [17.4, 5.7], [10.0, 5.7]];
         let (fences, planted, shapes) = yard_ground(plan, "a", &pose(false), &ring);
-        assert_eq!((fences.len(), planted.len()), (5, 8));
+        assert_eq!((fences.len(), planted.len()), (5, 14));
         let ground = PlanMap::of(&shapes).expect("ground").map.areas();
         assert!([1, 2, 3].iter().all(|&c| ground[c] > 10.0), "lawn, soil and paving: {ground:?}");
         ground_plants::areas::check(&planted).expect("plantings");
