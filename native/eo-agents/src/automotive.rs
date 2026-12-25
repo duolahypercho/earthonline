@@ -538,7 +538,7 @@ mod tests {
         let rows = bind_table();
         let digest: String = Sha256::digest(bytemuck::cast_slice::<_, u8>(&rows)).iter().map(|b| format!("{b:02x}")).collect();
         println!("bind table: {} rows, sha256 {digest}", rows.len());
-        assert_eq!(digest, "23f09db9d6aed1eff3938f56538b5a5af6592fd7e03e54786c00552c166ec282", "the bound rows changed");
+        assert_eq!(digest, "b403905913d2804e88938d0d8b59dbd40c7a312eee3ce084d484e958398dd4e6", "the bound rows changed");
     }
 
     #[test]

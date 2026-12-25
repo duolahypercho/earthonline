@@ -3,7 +3,7 @@
   "copyrightOwner": "Earth Online contributors",
   "sourcePixels": "none",
   "recipeSha256": {
-    "scripts/assets/studio-cars/build.py": "bfd9fded86d018a04625f1db6209557b2c9219d089b4f024a4637aa8b0b354de",
+    "scripts/assets/studio-cars/build.py": "bb6bb8957eda02ec38ee413a135ef9a1765cafee96975e61fea262302a37d0e7",
     "scripts/assets/studio-cars/extract.py": "603c3a46b1185bd0a06b391b452e4dcbafa6d2354c62512c3089f228808cf054",
     "scripts/assets/studio-cars/model.py": "1783d7e2d0fecd839040139fb8900f466390cdce236115bf02afa02598ddc77f",
     "scripts/assets/studio-cars/metro.py": "cc487a27e3902561ad30a22a2da38a030ada87f178fcf561a2123676eca5a2a4",
@@ -13,7 +13,8 @@
     "scripts/assets/studio-cars/luxe_optics.py": "6ac493b1b63a9ca15a3dde242880fed99db71198d1a3933e2449cff726c173ca",
     "scripts/assets/studio-cars/luxe_surface.py": "930a84d7225c1a19012c335a1f9447b651f6de41965226299976690cddf9ebcc",
     "scripts/assets/studio-cars/luxe_hood.py": "3938b043e69f693db4c44dc81dcfe687b804a1b1eeeddc502ea2292064add698",
-    "scripts/assets/studio-cars/luxe_glass.py": "8e4385fd0882ddf983c24e8487732c1fb6a28e9c12fd6652608b7098fe50eac4"
+    "scripts/assets/studio-cars/luxe_glass.py": "8e4385fd0882ddf983c24e8487732c1fb6a28e9c12fd6652608b7098fe50eac4",
+    "scripts/assets/studio-cars/add_body.py": "d04585727f10f37b4c25618abcb86521a7c1589a1cbac0f9395c00109f048f50"
   },
   "blender": "5.3.0",
   "bodies": {
@@ -46,6 +47,15 @@
       "masterSha256": "ea3138f037dfcf04b9fe1222829d9d0646838b561cdc1ba23b4f932cd5125c34",
       "palette": "public/assets/vehicles/fleet-v4/compactHatch-lod0.glb",
       "paletteSha256": "4effeb2d3cbd8bafa41ddc9da66d14fbcc7b5cf1657a6e7ac1ef3e4fe6d43c49"
+    },
+    "deliveryVan": {
+      "imported": true,
+      "master": "van.blend",
+      "masterSha256": "825a338121e95522f68eec9c06e8fba60f4a885c8e1d9d39541f6c8c2994d605",
+      "generator": "Tripo H3.5 (AI-generated body shape), rebuilt by script in Blender 4.5.3 LTS",
+      "aiGenerated": true,
+      "aiTraining": "not permitted",
+      "note": "Body shape from an image-to-3D model (Tripo H3.5, paid plan), rebuilt as separate parts by script; cabin, wheels, engine bay, load space, underside and lamps modelled by script. No picture is used."
     }
   },
   "outputs": {
@@ -123,6 +133,21 @@
       "triangles": 5620,
       "sha256": "690fa046be13cd96ea35f842a3823edadc457ca3495584e061a574266b2310ac",
       "bytes": 330392
+    },
+    "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
+      "triangles": 144972,
+      "sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+      "bytes": 6257848
+    },
+    "/assets/vehicles/studio-cars/deliveryVan-lod1.glb": {
+      "triangles": 21846,
+      "sha256": "a233bf66ef345b8e06a7890c228c70df727237400f253061375912414191988a",
+      "bytes": 1151336
+    },
+    "/assets/vehicles/studio-cars/deliveryVan-lod2.glb": {
+      "triangles": 5952,
+      "sha256": "a56b920c5ed9c17621af98510a53268b14060b5fd24163cdb416edeac6942dbf",
+      "bytes": 403068
     }
   }
 }

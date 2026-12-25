@@ -1251,6 +1251,18 @@
       "master": "opaque",
       "source": "estimate, measured in CM5",
       "params": {"color": "#69422E", "roughness": 0.53, "metalness": 0.0, "grain": 0.46}
+    },
+    {
+      "id": "car/finish-extra/reflex-red",
+      "master": "opaque",
+      "source": "estimate: unlit red lamp cells and reflectors behind a clear cover, not yet measured from a photograph",
+      "params": {"color": "#9A0A0C", "roughness": 0.18, "metalness": 0.99, "grain": 0.0}
+    },
+    {
+      "id": "car/finish-extra/reflex-amber",
+      "master": "opaque",
+      "source": "estimate: unlit amber lamp cells behind a clear cover, not yet measured from a photograph",
+      "params": {"color": "#D06A08", "roughness": 0.18, "metalness": 0.99, "grain": 0.0}
     }
   ]
 }

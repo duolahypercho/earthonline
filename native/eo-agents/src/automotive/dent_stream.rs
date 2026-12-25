@@ -491,7 +491,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(jobs.len(), 45, "15 bodies, three levels each");
+        assert_eq!(jobs.len(), 48, "16 bodies, three levels each");
         let lamps = crate::vehicles::LampColours::from_js(&v4);
         let checked: Vec<String> = std::thread::scope(|s| {
             let hs: Vec<_> = jobs

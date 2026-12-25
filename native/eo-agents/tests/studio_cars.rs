@@ -5,7 +5,7 @@ use eo_agents::{
     M_BRAKE, M_DRL, M_HEAD, M_INDICATOR, M_PAINT, M_REVERSE, M_TAIL, PART_DRIVER_DOOR,
 };
 
-const IDS: [&str; 5] = ["compactHatch", "compactHatchSport", "coupe", "sedanLuxe", "sedanSport"];
+const IDS: [&str; 6] = ["compactHatch", "compactHatchSport", "coupe", "deliveryVan", "sedanLuxe", "sedanSport"];
 
 #[test]
 fn studio_cars_cook_with_their_rigs_and_light_channels() {

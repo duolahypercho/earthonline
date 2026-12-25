@@ -3,7 +3,7 @@
 //! (eo-assets `material_record`, contract 6).
 //!
 //! - `car/finish/<name>`, the reference library's 164 instances, and
-//!   `car/finish-extra/<name>`, five more: what the roles bind (`SLOTS` maps each
+//!   `car/finish-extra/<name>`, seven more: what the roles bind (`SLOTS` maps each
 //!   role to its default one). Colour (sRGB), roughness and metalness, and the detail
 //!   by master: a paint's `finish` (1 metallic, 2 gloss, 3 pearl, 4 satin), glass and
 //!   tint `absorption`, a rotor's `rings`, opaque `grain`, textile `weave`, emissive and
