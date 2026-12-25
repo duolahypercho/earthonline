@@ -600,6 +600,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("metalfx_prep.wgsl", &["the MetalFX prep"]),
     ("lit_fog.wgsl", &["the lit fog"]),
     ("lumen_haze.wgsl", &["the lit fog"]),
+    ("lumen_haze/beams.wgsl", &["the lit fog"]),
     ("look_meter.wgsl", &["the scene meter"]),
     ("preview_model.wgsl", &["the model preview"]),
     ("people_hero_common.wgsl", STRANDS),
