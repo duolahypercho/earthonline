@@ -1251,7 +1251,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 fallback_text: "Whoa, break it up! Both of you, knock it off!",
                 emotion: "panicked",
                 situation: "Two angry men are about to throw punches right on the Powell Street sidewalk.",
-                goal: "Knock it off, both of you! Step back before someone gets hurt!",
+                goal: "Knock it off, both of you, step back before someone gets hurt!",
                 require_911: false,
                 arousal: 0.90,
                 anger: 0.35,
@@ -1301,11 +1301,11 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 citizen_id: 9301,
                 voice: VoiceSpec {
                     citizen_id: 9301,
-                    persona_desc: "thirty-five-year-old man, strong resonant deep baritone voice, clear forceful male projection".into(),
+                    persona_desc: "thirty-five-year-old man, strong resonant deep baritone voice, clear crisp enunciation and forceful male projection".into(),
                     gender: "male".into(),
                     age_band: "adult".into(),
                     pitch_scale: 0.95,
-                    speaking_rate: 1.08,
+                    speaking_rate: 1.02,
                     expressiveness: 0.92,
                 },
                 pos: [-1.95, 1.4, -2.0],
@@ -1338,7 +1338,7 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                     speaking_rate: 1.10,
                     expressiveness: 0.88,
                 },
-                pos: [-5.8, 1.6, -5.5],
+                pos: [-4.6, 1.6, -4.4],
                 vel: [0.0; 3],
                 yaw: 0.85,
             },
@@ -1699,10 +1699,10 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                 speaker_role: "Storytelling friend grinning on corner break",
                 min_speak_at_s: 2.50,
                 gap_after_prev_s: 0.25,
-                fallback_text: "I swear, dead serious right in front of the manager!",
+                fallback_text: "I swear, totally deadpan straight to the manager's face!",
                 emotion: "relaxed_corner_laugh",
                 situation: "The storyteller confirms the absurd boss story with an easy laugh during the corner smoke break.",
-                goal: "I'm not kidding, totally deadpan right in front of the manager!",
+                goal: "I swear, totally deadpan straight to the manager's face!",
                 require_911: false,
                 arousal: 0.56,
                 anger: 0.0,
@@ -1767,8 +1767,8 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
             },
         ];
         let hangout_poses = |t: f32, actors: &[ActorSpec], turn_starts: &[f32]| -> Vec<SpeakerPose> {
-            // Anchor passing neighbor's L (-6.2 m) -> Center (0 m) -> R (+6.2 m) walk-by right onto turn 4!
-            let t_pass = turn_starts.get(3).copied().unwrap_or(8.20) - 0.65;
+            // Anchor passing neighbor's L (-5.2 m) -> Center (0 m) -> R (+5.4 m) walk-by right onto turn 4!
+            let t_pass = turn_starts.get(3).copied().unwrap_or(8.20) - 0.55;
             actors
                 .iter()
                 .map(|a| {
@@ -1777,9 +1777,9 @@ fn run_live_llm_showcase(out_dir: &Path, backend: VoiceBackendKind, llm_url_arg:
                     let mut yaw = a.yaw;
                     if a.citizen_id == 9504 {
                         let dt = (t - t_pass).max(0.0);
-                        let x = (-6.2 + 2.65 * dt).clamp(-6.2, 6.4);
+                        let x = (-5.2 + 2.15 * dt).clamp(-5.2, 5.4);
                         pos = [x, 1.6, -2.1];
-                        vel = if t >= t_pass && x < 6.4 { [2.65, 0.0, 0.0] } else { [0.0; 3] };
+                        vel = if t >= t_pass && x < 5.4 { [2.15, 0.0, 0.0] } else { [0.0; 3] };
                         yaw = if x < 0.0 { 1.10 } else { 1.75 };
                     }
                     SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw }
@@ -2726,7 +2726,7 @@ fn main() -> Result<()> {
                     expressiveness: 0.88,
                 },
                 // Peripheral witness across Market St (~8.0 m away, far-left depth contrast).
-                pos: [-5.8, 1.6, -5.5],
+                pos: [-4.6, 1.6, -4.4],
                 vel: [0.0; 3],
                 yaw: 0.85,
             },

@@ -55,7 +55,7 @@ EMOTION_DIRECTIONS: dict[str, str] = {
     "terrified_robbery": "shaking, trembling fearful voice on the verge of tears, uneven shaky breaths, pleading hurried compliance",
     "carjack_panic": "urgent loud frantic shouting, high-adrenaline fear, clear forceful projection",
     "whispered_911": "hushed urgent covert whisper, very quiet breathy voice close to a phone mic, trembling stealthy desperation trying not to be overheard",
-    "relaxed_corner_laugh": "warm laid-back street corner banter, light genuine smile and easy chuckle, crisp natural Bay Area cadence",
+    "relaxed_corner_laugh": "warm laid-back street corner banter, genuine smiling tone, crisp natural Bay Area cadence",
 }
 
 
@@ -303,7 +303,7 @@ def resolve_local_model_dir(model_id: str) -> Path | None:
     return None
 
 
-def build_voice_instruct(req: dict[str, Any], crisp_retry: bool = False) -> str:
+def build_voice_instruct(req: dict[str, Any]) -> str:
     persona = str(req.get("persona") or "").strip()
     gender = str(req.get("gender") or "").strip()
     age_band = str(req.get("age_band") or "").strip()
@@ -333,9 +333,20 @@ def build_voice_instruct(req: dict[str, Any], crisp_retry: bool = False) -> str:
         delivery.append("speaking quickly")
     elif rate < 0.88:
         delivery.append("measured slower pace")
-    if crisp_retry:
-        delivery.append("crisp immediate delivery without long pauses or stuttering")
     return f"{identity}. " + ", ".join(delivery) + "."
+
+
+def _emotion_voice_family(emotion: str) -> str:
+    emo = emotion.strip().lower()
+    if emo in ("startled", "shove_furious", "brawl_aggressive", "annoyed"):
+        return "confrontation"
+    if emo in ("carjack_panic", "panicked"):
+        return "crisis"
+    if emo == "terrified_robbery":
+        return "robbery"
+    if emo in ("whispered_911", "whisper", "hushed"):
+        return "whisper"
+    return "conversational"
 
 
 _STOP_WORDS = {
@@ -351,6 +362,16 @@ def _content_words(text: str) -> set[str]:
     }
 
 
+def _shares_contiguous_ngram(candidate: str, previous_line: str, n: int = 4) -> bool:
+    """Return True if candidate echoes any contiguous n-word phrase verbatim from previous_line."""
+    c_words = re.findall(r"[a-z']+", candidate.lower())
+    p_words = re.findall(r"[a-z']+", previous_line.lower())
+    if len(c_words) < n or len(p_words) < n:
+        return False
+    p_ngrams = {tuple(p_words[i : i + n]) for i in range(len(p_words) - n + 1)}
+    return any(tuple(c_words[i : i + n]) in p_ngrams for i in range(len(c_words) - n + 1))
+
+
 def _is_parroting(candidate: str, previous_line: str) -> bool:
     if not previous_line:
         return False
@@ -359,6 +380,8 @@ def _is_parroting(candidate: str, previous_line: str) -> bool:
     if not c_norm or not p_norm:
         return False
     if c_norm == p_norm or c_norm in p_norm or p_norm in c_norm:
+        return True
+    if _shares_contiguous_ngram(candidate, previous_line, n=4):
         return True
     cw = _content_words(candidate)
     pw = _content_words(previous_line)
@@ -694,13 +717,29 @@ def trim_isolated_tail_burst(samples: list[float], sample_rate: int, word_count:
     return samples
 
 
-def trim_leading_silence_and_sigh(samples: list[float], sample_rate: int, word_count: int) -> tuple[list[float], float]:
-    """Trim dead leading silence (>40 ms) and any isolated soft pre-speech breath/sigh burst.
+def soft_tame_peaks(samples: list[float], knee: float = 0.52, ceiling: float = 0.84) -> list[float]:
+    """Gently tame isolated transient spikes so downstream peak-relative VAD preserves soft onsets."""
+    if not samples:
+        return samples
+    headroom = max(1e-4, ceiling - knee)
+    out = []
+    for x in samples:
+        ax = abs(x)
+        if ax <= knee:
+            out.append(x)
+        else:
+            excess = (ax - knee) / headroom
+            shaped = knee + headroom * math.tanh(excess)
+            out.append(shaped if x >= 0.0 else -shaped)
+    return out
 
-    Returns (trimmed_samples, lead_in_trimmed_s). Preserves real spoken opening words by only
-    dropping a leading burst when it sits before a >=350 ms silence valley, leaves full main
-    speech after the valley, and is clearly softer (>8.4 dB below main speech RMS) or
-    unvoiced breath-noise dominated.
+
+def trim_leading_silence_and_sigh(samples: list[float], sample_rate: int, word_count: int) -> tuple[list[float], float]:
+    """Trim pure near-silence (< -46 dBFS) with a strict 55 ms pre-onset pad, plus isolated sighs.
+
+    Only strips a leading breath/sigh if it lasts < 0.75 s, is followed by >= 450 ms of
+    < -46 dBFS dead silence, leaves full main speech after the valley, and is > 10 dB quieter
+    than main speech RMS — never cutting soft unstressed opening syllables like 'En-' or 'I'm'.
     """
     if not samples or sample_rate <= 0:
         return samples, 0.0
@@ -709,7 +748,7 @@ def trim_leading_silence_and_sigh(samples: list[float], sample_rate: int, word_c
     if n_frames < 20:
         return samples, 0.0
 
-    sil_thr = 10.0 ** (-44.0 / 20.0)
+    sil_thr = 10.0 ** (-46.0 / 20.0)
     frame_rms: list[float] = []
     for f in range(n_frames):
         seg = samples[f * frame_len : (f + 1) * frame_len]
@@ -719,8 +758,11 @@ def trim_leading_silence_and_sigh(samples: list[float], sample_rate: int, word_c
     if first_active < 0:
         return samples, 0.0
 
-    start_frame = max(0, first_active - 2)  # Keep 40 ms clean pre-roll
-    # Check for an isolated pre-speech sigh/breath burst before a >=350 ms silence valley.
+    # Strict >= 55 ms safety pad (3 * 20 ms = 60 ms) before first rising frame.
+    pad_frames = 3
+    start_frame = max(0, first_active - pad_frames)
+
+    # Check for an isolated pre-speech sigh/breath burst before >= 450 ms of dead silence.
     burst_end = first_active
     while burst_end < n_frames and frame_rms[burst_end] >= sil_thr:
         burst_end += 1
@@ -733,43 +775,41 @@ def trim_leading_silence_and_sigh(samples: list[float], sample_rate: int, word_c
 
     last_active = next((i for i in range(n_frames - 1, -1, -1) if frame_rms[i] >= sil_thr), valley_end)
     main_speech_s = max(0.0, (last_active - valley_end + 1) * 0.020)
-    min_main_s = max(0.95, word_count * 0.22)
+    min_main_s = max(1.00, word_count * 0.22)
 
-    if valley_end < n_frames and 0.04 <= burst_len_s <= 1.25 and valley_len_s >= 0.35 and main_speech_s >= min_main_s:
+    if valley_end < n_frames and 0.04 <= burst_len_s < 0.75 and valley_len_s >= 0.45 and main_speech_s >= min_main_s:
         burst_seg = samples[first_active * frame_len : burst_end * frame_len]
         main_seg = samples[valley_end * frame_len : (last_active + 1) * frame_len]
         burst_rms = math.sqrt(sum(x * x for x in burst_seg) / float(max(1, len(burst_seg))))
         main_rms = math.sqrt(sum(x * x for x in main_seg) / float(max(1, len(main_seg))))
-        # Measure zero-crossing rate of the leading burst to spot breath/sigh hiss.
-        zc = sum(1 for k in range(1, len(burst_seg)) if (burst_seg[k] >= 0.0) != (burst_seg[k - 1] >= 0.0))
-        burst_zcr_hz = (zc * 0.5) / max(1e-3, len(burst_seg) / float(sample_rate))
-        is_soft_sigh = main_rms > 1e-5 and (
-            burst_rms < main_rms * 0.38 or (burst_rms < main_rms * 0.62 and burst_zcr_hz > 2800.0)
-        )
-        if is_soft_sigh:
-            start_frame = max(0, valley_end - 2)
+        if main_rms > 1e-5 and burst_rms < main_rms * 0.316:
+            start_frame = max(0, valley_end - pad_frames)
 
     cut_idx = min(len(samples), start_frame * frame_len)
-    if cut_idx <= frame_len * 2:
+    if cut_idx <= frame_len:
         return samples, 0.0
     trimmed = list(samples[cut_idx:])
-    fade_n = min(len(trimmed), max(1, int(round(sample_rate * 0.015))))
+    # Tiny 6 ms anti-click ramp only at start of the 60 ms pre-roll silence pad.
+    fade_n = min(len(trimmed), max(1, int(round(sample_rate * 0.006))))
     for k in range(fade_n):
         gain = 0.5 * (1.0 - math.cos(math.pi * (k + 1) / float(fade_n)))
         trimmed[k] *= gain
     return trimmed, cut_idx / float(sample_rate)
 
 
-def has_choppy_pauses(samples: list[float], sample_rate: int, emotion: str) -> bool:
-    """Detect excessive internal dead gaps / choppy double-stuttering inside an utterance."""
+def has_choppy_pauses(samples: list[float], sample_rate: int, emotion: str, word_count: int = 8) -> bool:
+    """Detect severe internal dead gaps / double-stuttering without false-triggering crisp lines."""
     if not samples or sample_rate <= 0 or emotion in ("whispered_911", "whisper", "hushed"):
+        return False
+    dur_s = len(samples) / float(sample_rate)
+    if dur_s <= max(3.4, word_count * 0.40):
         return False
     frame_len = max(1, int(round(sample_rate * 0.020)))
     n_frames = len(samples) // frame_len
     if n_frames < 25:
         return False
 
-    sil_thr = 10.0 ** (-42.0 / 20.0)
+    sil_thr = 10.0 ** (-44.0 / 20.0)
     frame_rms = [
         math.sqrt(sum(x * x for x in samples[f * frame_len : (f + 1) * frame_len]) / float(frame_len))
         for f in range(n_frames)
@@ -779,9 +819,10 @@ def has_choppy_pauses(samples: list[float], sample_rate: int, emotion: str) -> b
     if first_active < 0 or last_active <= first_active + 10:
         return False
 
-    long_gap_s = 1.05 if emotion in ("terrified_robbery", "whispered_911") else 0.78
-    med_gap_s = 0.55 if emotion in ("terrified_robbery", "whispered_911") else 0.44
+    long_gap_s = 1.25 if emotion == "terrified_robbery" else 1.05
+    med_gap_s = 0.60 if emotion == "terrified_robbery" else 0.50
     med_count = 0
+    total_gap_s = 0.0
     cur_sil = 0
     for i in range(first_active, last_active + 1):
         if frame_rms[i] < sil_thr:
@@ -792,8 +833,9 @@ def has_choppy_pauses(samples: list[float], sample_rate: int, emotion: str) -> b
                 return True
             if gap_s >= med_gap_s:
                 med_count += 1
+                total_gap_s += gap_s
             cur_sil = 0
-    return med_count >= 2
+    return med_count >= 3 or (med_count >= 2 and total_gap_s >= 1.15)
 
 
 def is_end_clipped(samples: list[float], sample_rate: int, est_tokens: int) -> bool:
@@ -837,6 +879,8 @@ class MlxNeuralSynthesizer:
         self.native_rate = int(getattr(self.model, "sample_rate", 24_000) or 24_000)
         cfg = getattr(self.model, "config", None)
         self.tts_model_type = getattr(cfg, "tts_model_type", "")
+        # Lock VoiceDesign speaker conditioning per (citizen_id, emotion_family) across consecutive turns.
+        self._citizen_instruct_cache: dict[tuple[int, str], str] = {}
 
     def _generate_once(
         self,
@@ -845,18 +889,22 @@ class MlxNeuralSynthesizer:
         rate: float,
         est_tokens: int,
         citizen_seed: int,
+        temperature: float = 0.62,
     ) -> tuple[Any, int]:
         np = self.np
         chunks = []
         sr = self.native_rate
         with contextlib.redirect_stdout(sys.stderr):
-            # Deterministic per-citizen seed keeps base vocal timbre consistent across consecutive turns.
+            # Deterministic per-citizen seed + lower sampling temperature locks base vocal timbre.
             self.mx.random.seed(citizen_seed)
             if self.tts_model_type == "voice_design" and hasattr(self.model, "generate_voice_design"):
                 gen = self.model.generate_voice_design(
                     text=text,
                     instruct=instruct,
                     language="English",
+                    temperature=temperature,
+                    top_p=0.90,
+                    top_k=35,
                     max_tokens=est_tokens,
                     verbose=False,
                 )
@@ -864,6 +912,9 @@ class MlxNeuralSynthesizer:
                 gen = self.model.generate(
                     text=text,
                     instruct=instruct,
+                    temperature=temperature,
+                    top_p=0.90,
+                    top_k=35,
                     speed=max(0.75, min(1.35, rate)),
                     lang_code="en",
                     max_tokens=est_tokens,
@@ -882,9 +933,13 @@ class MlxNeuralSynthesizer:
     def synthesize(self, text: str, req: dict[str, Any]) -> tuple[list[float], int]:
         np = self.np
         emotion = str(req.get("emotion") or "calm").strip().lower()
-        instruct = build_voice_instruct(req, crisp_retry=False)
         rate = float(req.get("speaking_rate") or 1.0)
         citizen_id = int(req.get("citizen_id") or 1)
+        family_key = (citizen_id, _emotion_voice_family(emotion))
+        instruct = self._citizen_instruct_cache.get(family_key)
+        if instruct is None:
+            instruct = build_voice_instruct(req)
+            self._citizen_instruct_cache[family_key] = instruct
         base_seed = ((citizen_id * 2654435761) & 0x7FFF_FFFF) or 1
         word_count = max(1, len(text.split()))
         # Generous codec token headroom (12 Hz -> 12 tokens/s) so expressive chuckles/breaths
@@ -893,14 +948,14 @@ class MlxNeuralSynthesizer:
         if emotion == "whispered_911":
             max_natural_s = max(4.2, word_count * 0.62 + 1.2)
         elif emotion == "terrified_robbery":
-            max_natural_s = max(3.6, word_count * 0.52 + 1.1)
+            max_natural_s = max(3.8, word_count * 0.54 + 1.2)
         else:
-            max_natural_s = max(2.8, word_count * 0.46 + 0.9)
+            max_natural_s = max(3.0, word_count * 0.48 + 1.0)
 
         def _postprocess(raw_samples: list[float], sample_rate: int) -> tuple[list[float], float]:
             trimmed_lead, lead_cut_s = trim_leading_silence_and_sigh(raw_samples, sample_rate, word_count)
             trimmed_both = trim_isolated_tail_burst(trimmed_lead, sample_rate, word_count)
-            return trimmed_both, lead_cut_s
+            return soft_tame_peaks(trimmed_both), lead_cut_s
 
         mono, sr = self._generate_once(text, instruct, rate, est_tokens, base_seed)
         if mono is None:
@@ -910,31 +965,31 @@ class MlxNeuralSynthesizer:
         clipped1 = is_end_clipped(raw_list, sr, est_tokens)
         clean1, lead_cut1 = _postprocess(raw_list, sr)
         dur1 = len(clean1) / float(sr)
-        choppy1 = has_choppy_pauses(clean1, sr, emotion)
-        needs_retry = clipped1 or dur1 > max_natural_s or lead_cut1 > 0.60 or choppy1
+        choppy1 = has_choppy_pauses(clean1, sr, emotion, word_count)
+        needs_retry = clipped1 or dur1 > max_natural_s or lead_cut1 > 0.75 or choppy1
 
         chosen = clean1
         if needs_retry:
             retry_tokens = min(280, est_tokens + 48)
-            retry_instruct = build_voice_instruct(req, crisp_retry=not clipped1)
-            mono2, sr2 = self._generate_once(text, retry_instruct, rate, retry_tokens, base_seed + 17)
+            # Keep instruct identical on retry so speaker identity never shifts.
+            mono2, sr2 = self._generate_once(text, instruct, rate, retry_tokens, base_seed + 1)
             if mono2 is not None:
                 list2 = mono2.tolist()
                 clipped2 = is_end_clipped(list2, sr2, retry_tokens)
                 clean2, lead_cut2 = _postprocess(list2, sr2)
                 dur2 = len(clean2) / float(sr2)
-                choppy2 = has_choppy_pauses(clean2, sr2, emotion)
+                choppy2 = has_choppy_pauses(clean2, sr2, emotion, word_count)
                 score1 = (
                     (100.0 if clipped1 else 0.0)
                     + (12.0 if choppy1 else 0.0)
                     + max(0.0, dur1 - max_natural_s) * 4.0
-                    + max(0.0, lead_cut1 - 0.60) * 3.0
+                    + max(0.0, lead_cut1 - 0.75) * 3.0
                 )
                 score2 = (
                     (100.0 if clipped2 else 0.0)
                     + (12.0 if choppy2 else 0.0)
                     + max(0.0, dur2 - max_natural_s) * 4.0
-                    + max(0.0, lead_cut2 - 0.60) * 3.0
+                    + max(0.0, lead_cut2 - 0.75) * 3.0
                 )
                 if score2 < score1:
                     chosen, sr = clean2, sr2
