@@ -2,5 +2,5 @@ Pin and provenance of the baked tyre tread and sidewall maps and per-body tyre m
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: 35d43a4f51db4d0cfa1abadf6b86020928638994adfb071a012e7b09f4a76955 (vehicle-treads.json)
-Output sha256: 00a3ddc9bb34b9dd2ce6335c4df01f5b9d20be31631bfb82b8d999b6e4b0e450 (vehicle-treads.provenance.json)
+Output sha256: ce8ef806f80b2131d293649f8a09e10787cab05073e5ad95166024d684420848 (vehicle-treads.json)
+Output sha256: 010bbdaa64b27ea6b7468fa5e37c162b5d256138326caf1cb7429abe8b3adda0 (vehicle-treads.provenance.json)
