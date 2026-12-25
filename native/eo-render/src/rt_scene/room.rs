@@ -122,6 +122,26 @@ impl Room {
         }
         Some(Placed { v_rel, parts })
     }
+
+    /// Room for vertices alone, `most` of them or what is left, and at least `least`: the pool
+    /// first, then the second stretch, as `place`. Its first vertex and its size, or `None` and
+    /// nothing taken. (a dented car's copy, dented.rs)
+    pub fn vertices(&mut self, vert_next: &mut u32, least: u32, most: u32) -> Option<(u32, u32)> {
+        let most = most.max(least);
+        let left = (DYN_VERT_CAP as u32).saturating_sub(*vert_next);
+        if least <= left {
+            let n = most.min(left);
+            *vert_next += n;
+            return Some((*vert_next - n, n));
+        }
+        let stretch = self.stretch?;
+        let left = MORE_VERTS.saturating_sub(self.more_verts);
+        (least <= left).then(|| {
+            let n = most.min(left);
+            self.more_verts += n;
+            (stretch.v_rel + self.more_verts - n, n)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -200,5 +220,36 @@ mod tests {
         assert_eq!((i, room.more_idx), (DYN_IDX_CAP as u32 - 3, 300));
         // vertices past both caps: left out
         assert!(placed[2].is_none());
+    }
+
+    #[test]
+    fn vertices_alone_go_where_a_model_would() {
+        let (at, _) = Stretch::after(20_000_001);
+        let cap = DYN_VERT_CAP as u32;
+        for stretch in [None, Some(at)] {
+            // the pool as long as it holds the least asked for, and then what is left of it
+            let (mut room, mut next) = (Room::new(true, stretch), cap - 25_000);
+            assert_eq!(room.vertices(&mut next, 9000, 20_000), Some((cap - 25_000, 20_000)));
+            assert_eq!(room.vertices(&mut next, 5000, 20_000), Some((cap - 5000, 5000)));
+            assert_eq!((next, room.more_verts), (cap, 0));
+        }
+        // full: nothing without the second stretch, whatever the switch asked for
+        for whole in [false, true] {
+            let (mut room, mut next) = (Room::new(whole, None), cap - 10);
+            assert_eq!(room.vertices(&mut next, 11, 20_000), None);
+            assert_eq!((next, room.more_verts), (cap - 10, 0));
+        }
+        // with it: beside the models there, neither over the other, and never past its end
+        let (mut room, mut next, mut idx) = (Room::new(true, Some(at)), cap - 10, 0);
+        let model = room.place(&mut next, &mut idx, 100, &[&list(1, 3)]).unwrap();
+        assert_eq!(model.v_rel, at.v_rel);
+        assert_eq!(room.vertices(&mut next, 9000, 20_000), Some((at.v_rel + 100, 20_000)));
+        assert_eq!(room.place(&mut next, &mut idx, 50, &[&list(1, 3)]).unwrap().v_rel, at.v_rel + 20_100);
+        let left = MORE_VERTS - 20_150;
+        assert_eq!(room.vertices(&mut next, left + 1, left + 1), None);
+        assert_eq!(room.vertices(&mut next, 9000, u32::MAX), Some((at.v_rel + 20_150, left)));
+        // (the pool's own last 10 are too few for 11)
+        assert_eq!(room.vertices(&mut next, 11, 11), None);
+        assert_eq!((next, room.more_verts), (cap - 10, MORE_VERTS));
     }
 }
