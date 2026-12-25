@@ -376,6 +376,7 @@ pub(crate) fn composed(hemisphere: bool, own: &str) -> String {
     let mut body = mirror::guard(reflection::shader(crate::rooms_reflect_rooms::reflection(crate::reflected_city::shader(String::from(crate::wgsl!("rt_reflect.wgsl")))), hemisphere));
     body.push_str(&crate::lamp_glow::mirrors_wgsl()); // rt_scene.wgsl `rt_own_light`: a mirror shows a lamp's face
     body.push_str(own);
+    body = crate::pane_mirror::opaque(body); // (`--pane-hit-light`) a mirrored leaf's light
     if features.dynamic_lighting && features.radiance_cache {
         body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
     }
