@@ -324,6 +324,69 @@ fn sky_visibility_sealed_room_keeps_the_lamps_light() {
     }
 }
 
+/// A courtyard open to the sky, its walls in shade and out of the gather's sight (no cells):
+/// what a point on its floor gets. With such hits black, only the sky straight above arrives;
+/// with the sky that one more ray from each hit meets (the shader's rule) it comes much nearer
+/// to the light that has bounced. Sealed, such a ray leaves by nothing and adds nothing.
+#[test]
+fn sky_visibility_a_hit_without_a_cell_gets_the_sky_it_sees() {
+    const YARD: Vec3 = Vec3::new(5.0, 6.0, 5.0);
+    const ALB: f32 = 0.35;
+    let pi = std::f32::consts::PI;
+    // (point, normal) where a ray meets a wall or the floor; None: out of the open top
+    let meet = |p: Vec3, d: Vec3| {
+        let (mut t, mut n) = (f32::MAX, Vec3::ZERO);
+        for k in 0..3 {
+            if d[k].abs() > 1e-6 {
+                let at = (YARD[k].copysign(d[k]) - p[k]) / d[k];
+                if at < t {
+                    t = at;
+                    n = Vec3::ZERO;
+                    n[k] = -d[k].signum();
+                }
+            }
+        }
+        (n.y >= 0.0).then(|| (p + d * t + n * 1e-3, n))
+    };
+    // irradiance at p for n, a sky of radiance 1, hits given by `hit`
+    let irradiance = |p: Vec3, n: Vec3, rays: u32, hit: &dyn Fn(Vec3, Vec3) -> f32| {
+        let (mut sum, mut held) = (0.0, 0.0);
+        for i in 0..rays {
+            let d = dir(i, rays);
+            let w = n.dot(d).max(0.0);
+            if w > 0.0 {
+                sum += w * meet(p, d).map_or(1.0, |(q, m)| hit(q, m));
+                held += w;
+            }
+        }
+        sum / held * pi
+    };
+    let black = |_: Vec3, _: Vec3| 0.0;
+    // the shader's rule (`sv_sun`): one cosine-weighted ray from the hit, its direction by
+    // the thread; the sky if it leaves by the open top
+    let lane = std::cell::Cell::new(0u32);
+    let rule = |q: Vec3, n: Vec3| {
+        let k = lane.replace((lane.get() + 1) % RAYS) as f32;
+        let u = (k * 0.754_877_7 + 0.5).fract();
+        let phi = std::f32::consts::TAU * (k * 0.569_840_3 + 0.5).fract();
+        let side = n.cross(if n.x.abs() > 0.9 { Vec3::Y } else { Vec3::X }).normalize();
+        let up = n * (1.0 - u).sqrt() + (side * phi.cos() + n.cross(side) * phi.sin()) * u.sqrt();
+        if up.y > 0.0 && meet(q, up).is_none() { ALB } else { 0.0 }
+    };
+    // three bounces, traced
+    let once = |q: Vec3, n: Vec3| ALB / pi * irradiance(q, n, 96, &black);
+    let twice = |q: Vec3, n: Vec3| ALB / pi * irradiance(q, n, 96, &once);
+    let (p, n) = (Vec3::new(1.0, -5.0, 0.5), Vec3::X);
+    let truth = irradiance(p, n, 600, &twice);
+    let (dark, lit) = (irradiance(p, n, 600, &black), irradiance(p, n, 600, &rule));
+    assert!(dark < 0.85 * truth, "{dark} of {truth}");
+    // one more bounce of the sky: much nearer, and never more light than truly arrives
+    assert!(lit > dark + 0.5 * (truth - dark) && lit < 1.05 * truth, "black {dark}, rule {lit}, true {truth}");
+    let text = crate::wgsl!("../sky_visibility.wgsl");
+    assert!(text.contains("sky = rt_sky_radiance(up) * rt_sun_visible(p + h.n * .01, up, SV_REACH);"));
+    assert!(text.contains("* (e / LK_PI + sky) + rt_emitted(h);"));
+}
+
 #[test]
 fn sky_visibility_feed_validates() {
     let look = crate::look::ShaderFeatures { rt_gi: true, light_field: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE };
