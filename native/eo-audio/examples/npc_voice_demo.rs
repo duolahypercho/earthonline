@@ -814,7 +814,7 @@ fn main() -> Result<()> {
                     gender: "female".into(),
                     age_band: "young".into(),
                     pitch_scale: 1.04,
-                    speaking_rate: 1.08,
+                    speaking_rate: 1.00,
                     expressiveness: 0.82,
                 },
                 // Wide Left (-65 deg, 2.95 m) balanced cleanly against Center & Right.
@@ -897,7 +897,7 @@ fn main() -> Result<()> {
                 id: 3003,
                 citizen_id: 303,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 3.15,
+                speak_at_s: 3.65,
                 text: "Of course it starts dumping the second I leave work!",
                 emotion: "annoyed",
                 arousal: 0.70,
@@ -913,7 +913,7 @@ fn main() -> Result<()> {
                 id: 3004,
                 citizen_id: 304,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 3.25,
+                speak_at_s: 3.70,
                 text: "Anyone have a spare poncho down this block?",
                 emotion: "wet_miserable",
                 arousal: 0.50,
@@ -987,10 +987,10 @@ fn main() -> Result<()> {
                 speak_at_s: 1.85,
                 text: "Whoa—hey! Watch out!",
                 emotion: "startled",
-                arousal: 0.96,
-                anger: 0.55,
-                valence: -0.70,
-                exertion: 0.60,
+                arousal: 1.00,
+                anger: 0.65,
+                valence: -0.75,
+                exertion: 0.65,
                 priority: 7,
                 interrupt: true,
                 baseline_cue: CueKind::Argue,
@@ -1002,8 +1002,8 @@ fn main() -> Result<()> {
             up: [0.0, 1.0, 0.0],
             vel: [0.0; 3],
         };
-        // Rapid physical head-snap (~78 deg toward incoming street hazard at t=1.85s) so the
-        // head-orientation directivity cone subtly shifts high-frequency timbre across the alarm.
+        // Quick natural head-turn (~36 deg toward incoming street hazard at t=1.85s) so the
+        // head-orientation directivity shifts subtly without robbing the startled shout's onset punch.
         let head_snap_poses = |t: f32, actors: &[ActorSpec]| -> Vec<SpeakerPose> {
             actors
                 .iter()
@@ -1012,12 +1012,12 @@ fn main() -> Result<()> {
                         0.0
                     } else if t < 2.00 {
                         let u = (t - 1.85) / 0.15;
-                        1.36 * u * u * (3.0 - 2.0 * u)
-                    } else if t < 2.65 {
-                        1.36
+                        0.62 * u * u * (3.0 - 2.0 * u)
+                    } else if t < 2.70 {
+                        0.62
                     } else {
-                        let u = ((t - 2.65) / 0.70).clamp(0.0, 1.0);
-                        1.36 - 0.82 * u * u * (3.0 - 2.0 * u)
+                        let u = ((t - 2.70) / 0.65).clamp(0.0, 1.0);
+                        0.62 - 0.38 * u * u * (3.0 - 2.0 * u)
                     };
                     SpeakerPose { citizen_id: a.citizen_id, pos: a.pos, vel: a.vel, yaw }
                 })
@@ -1270,12 +1270,12 @@ fn main() -> Result<()> {
                 citizen_id: 603,
                 voice: VoiceSpec {
                     citizen_id: 603,
-                    persona_desc: "urgent middle-aged woman, crisp alarmed street witness calling emergency".into(),
+                    persona_desc: "urgent breathless middle-aged woman, fast alarmed emergency phone call".into(),
                     gender: "female".into(),
                     age_band: "middle".into(),
                     pitch_scale: 0.96,
-                    speaking_rate: 1.08,
-                    expressiveness: 0.85,
+                    speaking_rate: 1.12,
+                    expressiveness: 0.88,
                 },
                 // Peripheral witness across Market St (~8.0 m away, far-left depth contrast).
                 pos: [-5.8, 1.6, -5.5],
@@ -1334,12 +1334,12 @@ fn main() -> Result<()> {
                 citizen_id: 603,
                 prebuffer_at_s: Some(4.8),
                 speak_at_s: 6.55,
-                text: "911, yeah, someone just yanked a guy out of his car on Market!",
+                text: "Nine-one-one! Hurry, someone just yanked a guy out of his car on Market!",
                 emotion: "panicked",
-                arousal: 0.84,
+                arousal: 0.92,
                 anger: 0.0,
-                valence: -0.80,
-                exertion: 0.30,
+                valence: -0.85,
+                exertion: 0.45,
                 priority: 6,
                 interrupt: false,
                 baseline_cue: CueKind::Chat,
@@ -1598,8 +1598,8 @@ fn main() -> Result<()> {
                     speaking_rate: 1.05,
                     expressiveness: 0.78,
                 },
-                pos: [-4.4, 1.6, -1.75],
-                vel: [2.05, 0.0, 0.0],
+                pos: [-7.0, 1.6, -2.1],
+                vel: [2.45, 0.0, 0.0],
                 yaw: FRAC_PI_2,
             },
         ];
@@ -1668,7 +1668,7 @@ fn main() -> Result<()> {
                 id: 8005,
                 citizen_id: 804,
                 prebuffer_at_s: Some(7.5),
-                speak_at_s: 9.45,
+                speak_at_s: 9.20,
                 text: "Yo, morning guys! Enjoy the sun before the fog rolls in!",
                 emotion: "warm",
                 arousal: 0.55,
@@ -1683,7 +1683,7 @@ fn main() -> Result<()> {
                 id: 8006,
                 citizen_id: 802,
                 prebuffer_at_s: Some(10.5),
-                speak_at_s: 12.50,
+                speak_at_s: 12.80,
                 text: "Morning! See you later!",
                 emotion: "warm",
                 arousal: 0.46,
@@ -1709,11 +1709,12 @@ fn main() -> Result<()> {
                     let mut vel = [0.0; 3];
                     let mut yaw = a.yaw;
                     if a.citizen_id == 804 {
-                        // Passing neighbor walks smoothly west -> east (Far-Left -> Center -> Far-Right).
-                        let dt = (t - 9.05).max(0.0);
-                        let x = (-4.4 + 2.05 * dt).clamp(-4.4, 6.2);
-                        pos = [x, 1.6, -1.75];
-                        vel = if t >= 9.05 && x < 6.2 { [2.05, 0.0, 0.0] } else { [0.0; 3] };
+                        // Passing neighbor approaches smoothly from farther left down the block
+                        // (-7.0 m -> center 2.1 m -> +6.4 m) for a natural fade-in L -> C -> R sweep.
+                        let dt = (t - 9.00).max(0.0);
+                        let x = (-7.0 + 2.45 * dt).clamp(-7.0, 6.4);
+                        pos = [x, 1.6, -2.1];
+                        vel = if t >= 9.00 && x < 6.4 { [2.45, 0.0, 0.0] } else { [0.0; 3] };
                         // Glances slightly toward the corner group while passing.
                         yaw = if x < 0.0 { 1.15 } else { 1.75 };
                     }

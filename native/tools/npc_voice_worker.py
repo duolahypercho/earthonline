@@ -25,6 +25,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -64,6 +65,20 @@ def emit_json(obj: dict[str, Any]) -> None:
 def log(msg: str) -> None:
     sys.stderr.write(f"[npc_voice_worker] {msg}\n")
     sys.stderr.flush()
+
+
+_RE_911 = re.compile(r"\b911\b")
+
+
+def normalize_tts_text(text: str) -> str:
+    """Expand ambiguous short digit sequences so neural TTS articulates every digit cleanly."""
+    def _repl_911(match: re.Match[str]) -> str:
+        prefix = text[: match.start()].rstrip()
+        if not prefix or prefix.endswith((".", "!", "?", "—", "-", ":", "\"", "'")):
+            return "Nine-one-one"
+        return "nine-one-one"
+
+    return _RE_911.sub(_repl_911, text)
 
 
 def resolve_local_model_dir(model_id: str) -> Path | None:
@@ -360,7 +375,8 @@ def run_stdio_loop(synth: Any, model_id: str, llm_url: str | None, llm_model: st
             final_text = maybe_rewrite_with_slm(
                 base_text, req.get("slm_context"), llm_url, llm_model, llm_timeout
             )
-            samples, sr = synth.synthesize(final_text, req)
+            spoken_text = normalize_tts_text(final_text)
+            samples, sr = synth.synthesize(spoken_text, req)
             if not samples:
                 emit_json({"id": req_id, "ok": False, "error": "empty_audio"})
                 continue
@@ -370,12 +386,12 @@ def run_stdio_loop(synth: Any, model_id: str, llm_url: str | None, llm_model: st
             duration_s = len(samples) / float(sr)
             synth_ms = (time.perf_counter() - t0) * 1000.0
             rtf = (synth_ms * 1e-3) / duration_s if duration_s > 0.01 else 0.0
-            word_spans = estimate_word_spans(final_text, samples, sr)
+            word_spans = estimate_word_spans(spoken_text, samples, sr)
             emit_json(
                 {
                     "id": req_id,
                     "ok": True,
-                    "text": final_text,
+                    "text": spoken_text,
                     "wav_path": str(wav_path),
                     "sample_rate": sr,
                     "duration_s": round(duration_s, 4),
@@ -418,7 +434,7 @@ def run_self_test(synth: Any, out_dir: Path | None) -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
     for req in test_lines:
         t0 = time.perf_counter()
-        samples, sr = synth.synthesize(req["text"], req)
+        samples, sr = synth.synthesize(normalize_tts_text(req["text"]), req)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         dur = len(samples) / float(sr) if samples else 0.0
         rtf = (elapsed_ms * 1e-3) / dur if dur > 0.01 else 0.0
