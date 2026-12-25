@@ -2427,7 +2427,7 @@ Display, world, capture, streaming & hardware:\n\
             "--room-glass" | "--no-room-glass" => {} // read by eo_render::room_glass
             "--room-pixels" | "--no-room-pixels" => {} // read by eo_render::room_pixels
             "--furnished-rooms" | "--no-furnished-rooms" => {} // read by eo_render::furnished_rooms
-            "--window-habits" | "--no-window-habits" => {} // read by eo_render::window_habits
+            "--window-habits" | "--no-window-habits" | "--covering-relief" | "--no-covering-relief" => {} // read by eo_render::window_habits
             "--room-people" | "--no-room-people" => {} // read by eo_render::room_people
             "--lamp-glow" | "--no-lamp-glow" => {} // read by eo_render::lamp_glow
             "--window-view" | "--no-window-view" => {} // read by eo_render::window_view::on

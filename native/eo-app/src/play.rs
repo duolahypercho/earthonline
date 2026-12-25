@@ -1835,7 +1835,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::room_glass::SWITCHES.contains(&s) => {}
             s if eo_render::room_pixels::SWITCHES.contains(&s) => {}
             s if eo_render::furnished_rooms::SWITCHES.contains(&s) => {}
-            s if eo_render::window_habits::SWITCHES.contains(&s) => {}
+            s if eo_render::window_habits::SWITCHES.contains(&s) || eo_render::window_habits::RELIEF.contains(&s) => {}
             s if eo_render::room_people::SWITCHES.contains(&s) => {}
             s if eo_render::lamp_glow::SWITCHES.contains(&s) => {}
             s if eo_render::window_view::SWITCHES.contains(&s) => {}

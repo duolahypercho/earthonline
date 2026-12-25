@@ -590,7 +590,63 @@ fn rm_ws_begin_pane(pos: vec3<f32>, n: vec3<f32>, tangent: vec3<f32>) {
     rm_ws_sky_irr = max(sky_e, vec3<f32>(0.0)) * ws_day;
     rm_ws_day_rad = vec3<f32>(0.0);
     rm_ws_f0 = 0.082;
+// sf:HYBRID_ROOMS&WINDOW_SUNLIGHT&COVERING_RELIEF+
+    rm_ws_n = n;
+// sf:WINDOW_SUNLIGHT+
 }
+// sf:HYBRID_ROOMS&WINDOW_SUNLIGHT&COVERING_RELIEF+
+
+var<private> rm_ws_n: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
+
+// (`--covering-relief`) The light on cloth behind the pane that leans `a` radians to the sky, over what it
+// gets hanging straight: the open sky's and the ground's light by direction, and the sun's.
+fn rm_leaning(a: f32) -> f32 {
+    let env_i_w = mix(look.ambient.w * look.env_class.x, 1.0, lk_phys());
+    var e: array<f32, 2>;
+    for (var k = 0; k < 2; k++) {
+        let m = normalize(rm_ws_n + vec3<f32>(0.0, f32(k) * tan(a), 0.0));
+        e[k] = lk_luma(max(mix(look.hemi_ground.xyz, look.hemi_sky.xyz, 0.5 * m.y + 0.5) + look.ambient.xyz + lk_sh(m) * env_i_w, vec3<f32>(0.0)));
+    }
+    let sky = lk_luma(rm_ws_sky_irr);
+    let sun = lk_luma(look.key.xyz) * rm_ws_sun_vis;
+    let leant = sky * e[1] / max(e[0], 1e-6) + sun * max(cos(a) * rm_ws_sun_in.z - sin(a) * rm_ws_sun_in.y, 0.0);
+    return leant / max(sky + sun * max(rm_ws_sun_in.z, 0.0), 1e-6);
+}
+
+// (`--covering-relief`) How a shade is made: which way its cloth leans at a point, and where it ends.
+struct WhShade {
+    lean: f32,        // the cloth's tilt to either side of upright, radians; 0 flat
+    up: f32,          // the share of the point that leans to the sky, the rest leans to the ground
+    side: f32,        // the light gap at either jamb, metres
+};
+
+// The shade of the window `key`, at `y` metres under its head and `end` its lower edge there; `fp` the
+// pixel, metres. Kinds by the survey's installed shares (window_habits.rs `SHADES`).
+fn wh_shade(key: u32, y: f32, end: f32, fp: f32) -> WhShade {
+    var s: WhShade;
+    s.side = WH_SIDE.y;
+    let roll = bh_r(key, 108u);
+    if (roll < WH_SHADES_OF.y) {
+        // cells, or single pleats: cloth that leans out and back in once a pitch
+        let size = min(u32(bh_r(key, 109u) * 4.0), 3u);
+        let pitch = select(WH_PLEAT, WH_CELLS[size], roll < WH_SHADES_OF.x);
+        s.lean = WH_LEAN.x;
+        s.up = rm_filtered(0.5 + 0.5 * sin(6.2831853 * y / pitch), 0.5, fp, pitch);
+    } else if (roll < WH_SHADES_OF.z) {
+        s.side = WH_SIDE.x; // a roller's flat cloth
+    } else {
+        // Roman folds, each hung from the one above it
+        s.lean = WH_LEAN.y;
+        s.up = rm_filtered(1.0 - fract(y / WH_ROMAN), 0.5, fp, WH_ROMAN);
+    }
+    // the bar at its lower edge, round
+    let bar = (end - y) / WH_BAR;
+    let on_bar = rm_ss(-0.5 * fp, 0.5 * fp, WH_BAR - (end - y));
+    s.up = mix(s.up, clamp(bar, 0.0, 1.0), on_bar);
+    s.lean = mix(s.lean, WH_LEAN.x, on_bar);
+    return s;
+}
+// sf:WINDOW_SUNLIGHT+
 
 // ---- (`--real-windows`, rooms.rs `RoomFixes::real_windows`) a room by day, in real light units ----
 // The light in a room is what its window lets in, plus its lamps, both against the same sun:
@@ -2032,6 +2088,15 @@ fn rm_hybrid_room(
         } else if (wh_c.kind == 4u) {
             fold = mix(1.0, rw_pleat(cov_xy, seed, glass_fp), 0.6);
         }
+// sf:HYBRID_ROOMS&WINDOW_HABITS&COVERING_RELIEF+
+        var relief = fold; // (the day's light alone shows the folds)
+        if (wh_c.kind == 3u) {
+            let s = wh_shade(wh_id, H - cov_xy.y, wh_c.drop * H, glass_fp);
+            relief = mix(rm_leaning(-s.lean), rm_leaning(s.lean), s.up);
+            let jamb = min(cov_xy.x, W - cov_xy.x);
+            on_it = on_it * mix(rm_ss(s.side - 0.5 * glass_fp, s.side + 0.5 * glass_fp, jamb), 1.0, rm_ss(s.side, 4.0 * s.side, glass_fp));
+        }
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
         let hid = on_it * (1.0 - gap);
         let past = 1.0 - hid;
         let hue = wh_c.col / max(dot(wh_c.col, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.02);
@@ -2040,8 +2105,12 @@ fn rm_hybrid_room(
         if (wh_s.lm > 0.0) {
             wh_lit = wh_lit * past + through * wh_screen_e(wh_s, wh_size, vec3<f32>(cov_xy, z_cov) + wh_off, vec3<f32>(0.0, 0.0, 1.0));
         }
+// sf:HYBRID_ROOMS&WINDOW_HABITS&!COVERING_RELIEF+
         day_room = day_room * past + wh_c.col * (0.3 * fold * hid);
         ws_rad = ws_rad * past + (wh_c.col / LK_PI) * ws_cov_e * (0.85 * fold * hid);
+// sf:HYBRID_ROOMS&WINDOW_HABITS&COVERING_RELIEF+
+        day_room = day_room * past + wh_c.col * (0.3 * relief * hid);
+        ws_rad = ws_rad * past + (wh_c.col / LK_PI) * ws_cov_e * (0.85 * relief * hid);
 // sf:HYBRID_ROOMS&WINDOW_HABITS&WINDOW_GLASS+
         wg_cov = hid;
 // sf:HYBRID_ROOMS&WINDOW_HABITS+
