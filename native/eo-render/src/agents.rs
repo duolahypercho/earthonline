@@ -465,7 +465,7 @@ fn dress_receiver(mut src: String) -> String {
 /// sky left a cabin with less than no blue, or no red. Unchanged without the switches' lines.
 fn receiver_keeps_the_scale(mut src: String) -> String {
     let sun = if src.contains("var<private> ag_dg_sun: f32") { "ag_dg_sun" } else { "0.0" };
-    let cabin = "select(vec3<f32>(1.0), AG_CF_CABIN, car.fx.y > 0.0)";
+    let cabin = "select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0)";
     let calls = [
         (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n    }}\n")),
         (SEAT_RECEIVER_KEEP_AT, "    if (in_cabin) {\n        ag_receiver_scale(vec3<f32>(seat.x), vec3<f32>(seat.x + seat.y));\n    }\n".to_owned()),

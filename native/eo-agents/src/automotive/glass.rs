@@ -121,7 +121,8 @@ pub fn pane(t0: f64, nv: f64, n: f64) -> [f64; 2] {
 
 /// The glass frame of every model (non-vehicles zero), in model order, for the frames'
 /// texture: x the B-pillar's z (the front doors' glass from here forward), y the top of
-/// the glass, z 1 for a body whose panes are two faces, w 0 (CM11).
+/// the glass, z 1 for a body whose panes are two faces, w the windscreen's foot (the glass
+/// furthest forward).
 pub fn frames(lib: &Library, rules: FrameRules) -> Vec<[f32; 4]> {
     lib.models.iter().map(|m| frame(m, &lib.meshes, &lib.indices, &lib.vertices, &lib.materials, rules)).collect()
 }
@@ -138,7 +139,7 @@ pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[Agen
     let Some(tris) = indices.get(first..first + mesh.glass_count as usize) else { return [0.0; 4] };
     let vertex = |i: u32| vertices.get((mesh.base_vertex + i as i32) as usize);
     let (cy, cz) = (m.center[1], m.center[2]);
-    let (mut split, mut top) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut split, mut top, mut ahead) = (f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     let (mut outward, mut inward) = (0f64, 0f64);
     for t in tris.chunks_exact(3) {
         let (Some(a), Some(b), Some(c)) = (vertex(t[0]), vertex(t[1]), vertex(t[2])) else { continue };
@@ -149,6 +150,7 @@ pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[Agen
         let p = [a, b, c].map(|v| glam::Vec3::from(v.pos));
         for (v, q) in [a, b, c].iter().zip(p) {
             top = top.max(q.y);
+            ahead = ahead.max(q.z);
             if (v.tag >> 16) & 0xff == PART_DRIVER_DOOR {
                 split = split.min(q.z);
             }
@@ -167,7 +169,7 @@ pub fn frame(m: &GpuModel, meshes: &[GpuMesh], indices: &[u32], vertices: &[Agen
     }
     let split = if split.is_finite() { split } else { fallback_split };
     let double = outward > 0.0 && inward > rules.double_share as f64 * outward;
-    [split, top, if double { 1.0 } else { 0.0 }, 0.0]
+    [split, top, if double { 1.0 } else { 0.0 }, ahead]
 }
 
 /// The vertex-tag field [`tag_vertices`] writes while the switch is on: bits 24..27, the
@@ -837,7 +839,7 @@ mod tests {
             frame(&model, &[mesh], &indices, &vertices, &[glass], rules)
         };
         let f = one(quad(0.8, true, 0.5));
-        assert_eq!(f, [0.5, 1.3, 0.0, 0.0], "one face; the door's glass from z 0.5");
+        assert_eq!(f, [0.5, 1.3, 0.0, 0.5], "one face; the door's glass from z 0.5, which is the furthest forward");
         let f = one([quad(0.8, true, 9.0), quad(0.797, false, 9.0)].concat());
         assert_eq!(f[2], 1.0, "two faces");
         assert!((f[0] - (1.4 - 0.6 * 2.7)).abs() < 1e-6, "no door: the wheelbase's share, {}", f[0]);
@@ -951,6 +953,28 @@ mod tests {
         let role = role_of_flags(flags);
         let shell = flags & crate::M_PAINT != 0 || role == ROLE_LIVERY || role == 0 || role == crate::vehicles::ROLE_TRIM;
         role == crate::vehicles::ROLE_INTERIOR || shell && (code == CABIN_CODE || n.dot(d) > 0.05)
+    }
+
+    /// The windscreen's foot stands ahead of the front seats and no further than the nose on every body
+    /// (agents_draw.wgsl `ag_cg_eye_inside` takes an eye behind it for one in the car).
+    #[test]
+    fn car_glass_frame_holds_the_front_seats() {
+        let (lib, _) = fleet();
+        let rules = FrameRules::from_records().unwrap();
+        let mut seen = 0;
+        for m in lib.models.iter().filter(|m| m.class == CLASS_VEHICLE) {
+            let [split, top, _, ahead] = frame(m, &lib.meshes, &lib.indices, &lib.vertices, &lib.materials, rules);
+            if top <= 0.0 {
+                continue;
+            }
+            let (mesh, rear) = (&lib.meshes[m.meshes[0] as usize], m.wheel[2][2].min(2.0 * m.center[2] - ahead));
+            let all = &lib.indices[mesh.first_index as usize..][..mesh.index_count as usize];
+            let nose = all.iter().map(|&i| lib.vertices[(mesh.base_vertex + i as i32) as usize].pos[2]).fold(f32::MIN, f32::max);
+            println!("windscreen foot {ahead:.2} m, nose {nose:.2}, B-pillar {split:.2}, front axle {:.2}, back to {rear:.2}, glass to {top:.2}", m.wheel[0][2]);
+            assert!(ahead > split + 0.4 && ahead <= nose && rear < split - 0.3 && top > 1.0, "{ahead} {nose} {split} {rear} {top}");
+            seen += 1;
+        }
+        assert!(seen > 15, "{seen}");
     }
 
     /// (`--car-day-glass`) Over every body and level: from outside, no painted panel and next

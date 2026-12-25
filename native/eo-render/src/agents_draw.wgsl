@@ -2149,13 +2149,18 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     // (a select, no branch: `ag_cp_settle`)
     let cg_fog = look.fog_color.xyz * ag_car_fog(in.world, g.m);
 // sf:CAR_DAY_GLASS+
-    let cg_direct = ag_dg_direct(g, c.rgb - cg_fog, (1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), AG_CF_CABIN, car.fx.y > 0.0));
+    let cg_direct = ag_dg_direct(g, c.rgb - cg_fog, (1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0));
+    let cg_sun = ag_dg_sun;
 // sf:end
 // sf:CAR_GLASS+
     c = select(c, select(vec4<f32>(cg_fog + (c.rgb - cg_fog) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0), car_on & (car.cg != 1.0));
+// sf:CAR_DAY_GLASS+
+    car.cg = ag_dg_traced(car.cg);
+// sf:end
+// sf:CAR_GLASS+
     // CAR_RECEIVER_KEEP
 // sf:CAR_DAY_GLASS+
-    c = vec4<f32>(c.rgb + cg_direct * ag_dg_sun, c.a); // (`--car-day-glass`) the sun where it reaches into the cabin
+    c = vec4<f32>(c.rgb + cg_direct * cg_sun, c.a); // (`--car-day-glass`) the sun where it reaches into the cabin
 // sf:end
     if (person) {
         c = vec4<f32>(c.rgb + pp_person(g, person_class), c.a);
@@ -2197,9 +2202,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:CAR_DAY_GLASS+
     // (`--car-day-glass`) a driver or passenger sits in the cabin's light, come in by the front glass
     let cabin_fog = look.fog_color.xyz * lk_fog_out;
-    let seat = ag_dg_cabin(true, 0.0, false, AG_CG_T_FRONT);
+    var seat = ag_dg_cabin(true, 0.0, false, AG_CG_T_FRONT);
     let seat_lit = c.rgb - cabin_fog;
     c = select(c, vec4<f32>(cabin_fog + seat_lit * seat.x + ag_dg_direct(g, seat_lit, vec3<f32>(1.0 - lk_fog_out)) * seat.y, c.a), in_cabin);
+    seat = vec3<f32>(0.0, seat.x + seat.y, 1.0); // (the traced passes keep out, as above)
     // SEAT_RECEIVER_KEEP
 // sf:end
     return c;
@@ -3609,7 +3615,10 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         let lit = ag_dg_cabin(in.glass_pane == 8u, turned, paint, ag_cg_cabin(ag_cg_frame(a.model), hs, local.z));
         k.cg = lit.x;
         ag_dg_sun = lit.y;
+        ag_dg_in = lit.z;
     }
+    // A mirror in there keeps the street it shows: the traced passes would put the sealed box's dark in it.
+    ag_dg_in = select(ag_dg_in, 1.0, in.glass_pane == 8u);
 // sf:end
     if (paint) {
         // The base coat (flake in a binder) under the lacquer, at the environment's physical strength.
@@ -3996,16 +4005,13 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
 // sf:end
             (*g).m.emissive = (*g).m.emissive * select(0.35, 0.0, parked);
             if (ag_car_finish_on()) {
-                // (`--car-finish`) matte dark plastics and cloth (no sun-lit
-                // sheen of a metallic trim), seen through the glass (`ag_car_finish`)
-                let upholstered = family == 5. || family == 6.;
-                let screen = base.params.x < 0.1 || upholstered;
-                if (!upholstered) {
-                    (*g).s.albedo = min((*g).s.albedo, vec3<f32>(AG_CF_CABIN_ALBEDO_MAX));
-                }
+                // (`--car-finish`) matte plastics and cloth in the model's own colours (no
+                // sun-lit sheen of a metallic trim), seen through the glass (`ag_car_finish`)
+                let screen = base.params.x < 0.1 || family == 5. || family == 6.;
                 (*g).s.metal = 0.0;
                 (*g).s.rough = select(max((*g).s.rough, AG_CF_CABIN_ROUGH), (*g).s.rough, screen);
                 k.fx.y = 1.0;
+                ag_cf_cabin = AG_CF_CABIN;
             }
 // sf:CAR_GLASS+
             // (`--car-glass-master`) the cabin's light comes in through the glass: the
@@ -4013,11 +4019,13 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             // clear) behind it (`ag_shade` scales the lit colour); with `--car-finish` the
             // cabin's colour (`AG_CF_CABIN`) already holds float glass's light-through once
             k.cg = ag_cg_cabin(ag_cg_frame(a.model), hs, local.z) / select(1.0, dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722)), k.fx.y > 0.0);
+            ag_cf_cabin = select(AG_CF_CABIN, AG_CF_GLASS_T, ag_cg_eye_inside(a));
 // sf:CAR_DAY_GLASS+
             // (`--car-day-glass`) and of all of it but the sun's, only what the windows leave open
             let inside = ag_dg_cabin(true, 0.0, false, k.cg);
             k.cg = inside.x;
             ag_dg_sun = inside.y;
+            ag_dg_in = inside.z;
 // sf:end
         }
         case 8u: {
@@ -4448,8 +4456,10 @@ fn ag_car_finish_on() -> bool {
 // over its luminance: the blend takes the scalar transmittance).
 const AG_CF_GLASS_T: vec3<f32> = vec3<f32>(0.70, 0.80, 0.74);
 const AG_CF_CABIN: vec3<f32> = vec3<f32>(0.633, 0.827, 0.707);
-// Cabin plastics and cloth: dark and matte (the screen keeps its gloss).
-const AG_CF_CABIN_ALBEDO_MAX: f32 = 0.12;
+// The cabin's colour for this eye (set with `AgCar::fx` y): from a seat no pane is between, so the
+// glass's colour once.
+var<private> ag_cf_cabin: vec3<f32>;
+// Cabin plastics and cloth: matte (the screen keeps its gloss).
 const AG_CF_CABIN_ROUGH: f32 = 0.6;
 // The road film: dried asphalt fines, tyre and brake dust (a grey-brown
 // lighter than the wet film), its cover at full dirt (densest in each
@@ -4795,6 +4805,16 @@ fn ag_cg_frame(model: u32) -> vec4<f32> {
     return textureLoad(ag_cg_frames, vec2<u32>(model % 256u, model / 256u), 0);
 }
 
+// Whether the camera is in this car: between its wheels, under the top of its glass, behind the
+// windscreen's foot and ahead of the rear axle (a bus's rear seats: as far back as its front).
+fn ag_cg_eye_inside(a: AgAgent) -> bool {
+    let md = ag_models[a.model];
+    let fr = ag_cg_frame(a.model);
+    let e = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), look.cam_pos.xyz - a.pos) / a.scale;
+    return (abs(e.x) < 0.5 * abs(md.wheel[0].x - md.wheel[1].x)) & (e.y > 0.0) & (e.y < fr.y)
+        & (e.z < fr.w) & (e.z > min(2.0 * md.center.z - fr.w, md.wheel[2].z));
+}
+
 // The car's glass behind its front doors, head-on: privacy glass on a multipurpose vehicle
 // by the records' share (each such car its own value between the meters' two), else film
 // by its share (not on a bus), else clear. `hs`: the car's own numbers (`ag_car_prepare`).
@@ -4909,17 +4929,30 @@ var<private> ag_dg_open: f32 = 1.0;
 // The share of the sun's own light, and of a part's own glow, that a surface in a cabin gets back
 // after its light was scaled (`ag_dg_cabin` y): the sun's shadow already says where it reaches in.
 var<private> ag_dg_sun: f32 = 0.0;
+// How much of this surface is in a cabin (`ag_dg_cabin` z): there the traced passes change nothing.
+var<private> ag_dg_in: f32 = 0.0;
 
 // The light on a part of a car by a window, for `t` the light-through of the glass there: x what
-// all of its light is scaled by, y the share `ag_dg_direct` adds back. Sky, street and lamps alike
+// all of its light is scaled by, y the share `ag_dg_direct` adds back, z how much of it is in the
+// cabin. Sky, street and lamps alike
 // reach a cabin only through the share of its view the windows leave open (the lamps' light has no
 // roof in its way otherwise), so nothing here knows whether it is day, night or a garage.
 // `marked`: inside the cabin. The back of an outer panel (`turned`) is lit by its street side's
 // normal, and lacquer (`lacquered`) mirrors a sky no shadow holds back: neither gets the sun back.
-fn ag_dg_cabin(marked: bool, turned: f32, lacquered: bool, t: f32) -> vec2<f32> {
+fn ag_dg_cabin(marked: bool, turned: f32, lacquered: bool, t: f32) -> vec3<f32> {
     let part = select(0.0, 1.0, marked);
     let shell = max(turned, select(0.0, part, lacquered));
-    return vec2<f32>(mix(1.0, AG_CG_OPEN_SHARE * t, max(part, shell)), (1.0 - AG_CG_OPEN_SHARE) * t * part * (1.0 - shell));
+    let within = max(part, shell);
+    return vec3<f32>(mix(1.0, AG_CG_OPEN_SHARE * t, within), (1.0 - AG_CG_OPEN_SHARE) * t * part * (1.0 - shell), within);
+}
+
+// What the traced passes may take out of a surface scaled by `cg`, and put theirs in for: nothing
+// of what is in a cabin. The windows are solid to their rays, which find a sealed box in there and
+// would put its dark in place of what the windows let in. The sun's own share stays whole.
+fn ag_dg_traced(cg: f32) -> f32 {
+    let mine = select(0.0, cg - (1.0 - ag_dg_in), ag_dg_in > 0.0);
+    ag_dg_sun = ag_dg_sun + mine;
+    return cg - mine;
 }
 
 // The sun's own light on a surface after `look_light` (its shadow as found there), and the
@@ -5009,7 +5042,7 @@ fn ag_cf_light(c: vec4<f32>, k: AgCar, world: vec3<f32>, local: vec3<f32>, g: Ag
     var o = c;
     if (k.fx.y > 0.0) {
         let ff = look.fog_color.xyz * ag_car_fog(world, g.m);
-        o = vec4<f32>((o.rgb - ff) * AG_CF_CABIN + ff, o.a);
+        o = vec4<f32>((o.rgb - ff) * ag_cf_cabin + ff, o.a);
     }
     let l = look.key_dir.xyz;
     if (k.fx.z > 0.0) {
