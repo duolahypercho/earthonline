@@ -304,6 +304,9 @@ pub struct CookOptions {
     pub fleet_v4: bool,
     /// Replace the four studio bodies at all three authored detail levels.
     pub studio_cars: bool,
+    /// `--fleet-v5`: the next road cars (`catalog::FLEET_V5`). Off: no file of them is read, and
+    /// the library and its cache key are as before.
+    pub fleet_v5: bool,
     /// `--npc-life`: the residents' clips (`motion::RICH_ROLES`) and walk
     /// (`motion::RICH_STYLES`) baked after the others, the child avatars cooked,
     /// and room kept for the props. Off: the bake and the cache key are as before.
@@ -890,6 +893,15 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(crate::catalog::STUDIO_CARS.as_bytes());
         h.update(b"metro-vertices-v1");
     }
+    if opts.fleet_v5 {
+        h.update(b"fleet-v5");
+        h.update(crate::catalog::fleet_v5().unwrap_or_default().as_bytes());
+        // each body's kit (`masks::kit`): a kit made or taken away re-cooks
+        for b in js.vehicles.values() {
+            let kit = b.lods.first().and_then(|l| crate::automotive::masks::kit::of_url(&l.url).ok().flatten());
+            h.update(kit.and_then(|k| std::fs::read(k.dir.join("kit.json")).ok()).unwrap_or_default());
+        }
+    }
     // Which vehicle files this checkout holds (a body left out of it is not drawn).
     for b in js.vehicles.values() {
         for l in &b.lods {
@@ -1345,6 +1357,9 @@ impl Library {
         let mut js = AgentsJs::load_fleet(opts.fleet_v4)?;
         if opts.studio_cars {
             js.apply_studio_cars()?;
+        }
+        if opts.fleet_v5 {
+            js.apply_fleet_v5()?;
         }
         // the Rocketbox clips and the 100STYLE walks, when present and not switched off
         // (`--shared-skeleton`: they move the original cast too).
@@ -2088,7 +2103,18 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     for (id, lods) in &by_body {
         let body = &js.vehicles[id];
         let caged = body.lods.first().and_then(|l| dent_cages(&l.url));
-        b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", caged.as_deref(), None);
+        // (`--fleet-v5`) a body with a kit of its own: its masks and dent weights, as an imported car's
+        let kitted = match (body.lods.first(), &lods[0]) {
+            (Some(l), Some(lod0)) if l.url.contains("/fleet-v5/") => local_coupe::Kitted::of(&l.sha256, lod0, lods, opts),
+            _ => None,
+        };
+        let dents = kitted.as_ref().and_then(|k| k.dents.as_ref());
+        let cages = dents.map(|d| std::slice::from_ref(&d.0)).or(caged.as_deref());
+        b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", cages, dents.map(|d| &d.1));
+        if let Some(opaque) = kitted.and_then(|k| k.opaque) {
+            let model = b.lib.models.len() as u32 - 1;
+            b.lib.meta.vehicle_masks.insert(id.clone(), VehicleMasks { lod0_url: body.lods[0].url.clone(), model, opaque });
+        }
         // (`--car-wear`) a masked body's finest mesh: where its triangles' corners are in its masks
         if masked.contains(id)
             && let Some(lod0) = &lods[0]

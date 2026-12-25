@@ -285,6 +285,8 @@ pub struct Args {
     /// `CookOptions::fleet_v4`); `--no-fleet-v4`: fleet-v3's, as before.
     pub fleet_v4: bool,
     pub studio_cars: bool,
+    /// (`--fleet-v5`; off in plain runs, on in the play look) the next road cars from their own files (eo-agents `catalog::FLEET_V5`).
+    pub fleet_v5: bool,
     /// (`--lounge` / `--no-lounge`; on by default) baked ground-lounging loops (`eo-agents`
     /// `CookOptions::lounge_motions`) and player lounging controls (`L`, `5..8`); `--no-lounge`
     /// restores the pre-lounge cook/cache key and upright visitor fallback.
@@ -788,6 +790,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         rocketbox: true, // people
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        fleet_v5: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true, // props
@@ -1647,6 +1650,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // the fleet-v4 car bodies (`--fleet-v4`; off in plain runs and tiers, on in the play look)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4",
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
+            "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (off in plain runs, on in the play look)
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge",
             "--no-rocketbox-motions" => eo_agents::motion::set_enabled(false), // no motion, so no people
             // (`--npc-interact`; off by default) interactive play's bumps and car theft (play.rs); nothing here.

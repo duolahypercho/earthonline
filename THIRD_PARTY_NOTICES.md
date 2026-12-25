@@ -514,6 +514,17 @@ source, licence and SHA-256; the program refuses a file that does not match.
   bodies detailed in Blender by `scripts/assets/enhance-vehicles/`; no
   third-party geometry or pixels. Per-body provenance:
   `public/assets/vehicles/fleet-v4/fleet-v4.provenance.json`.
+- **Vehicles, fleet-v5** (`public/assets/vehicles/fleet-v5/`, drawn only with
+  `--fleet-v5`): `sedanSport`, an invented sport sedan with no real maker,
+  model or badge. Its design pictures came from an image generator and one
+  body was generated from them with Tripo Studio on 2026-12-25. The outer
+  shape was measured from that body; the car itself is built part by part
+  with this project's own Blender scripts, and no generated mesh or texture
+  is in the files. Tripo's terms are applied to it as to the animals below:
+  each file keeps its AI-generated label (`asset.extras.aiGenerated`), and it
+  may not be used to develop, train or improve AI or machine-learning models
+  that compete with Tripo (Holymolly). Provenance:
+  `public/assets/vehicles/fleet-v5/sedanSport.provenance.json`.
 - **Animals** (`public/assets/animals/`): a French bulldog, a rock pigeon,
   and an American crow (*Corvus brachyrhynchos*). Each began as a scan
   generated with Tripo on the owner's paid plan (rights held by the owner;

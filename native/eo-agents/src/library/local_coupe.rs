@@ -178,18 +178,18 @@ fn maps(g: &gltf::Gltf) -> Result<[Vec<u8>; 3]> {
 }
 
 /// What the car's kit (`masks::kit`) gives its library entry.
-struct Kitted {
+pub(super) struct Kitted {
     lods: Vec<crate::catalog::Lod>,
     /// The masks' runs (`super::VehicleMasks::opaque`).
-    opaque: Option<Vec<[u32; 3]>>,
+    pub(super) opaque: Option<Vec<[u32; 3]>>,
     /// (`--car-damage`) the finest level's cage and every level's weights.
-    dents: Option<(crate::automotive::cages::Cage, super::LevelWords)>,
+    pub(super) dents: Option<(crate::automotive::cages::Cage, super::LevelWords)>,
 }
 
 impl Kitted {
     /// The parts of the kit of the GLB `sha256` that this run's switches use. A part that does
     /// not fit is said and left out; the car draws without it.
-    fn of(sha256: &str, body: &crate::vehicles::CookedBody, levels: &[Option<crate::vehicles::CookedBody>; 3], opts: CookOptions) -> Option<Self> {
+    pub(super) fn of(sha256: &str, body: &crate::vehicles::CookedBody, levels: &[Option<crate::vehicles::CookedBody>; 3], opts: CookOptions) -> Option<Self> {
         let kit = match crate::automotive::masks::kit::of(sha256) {
             Ok(kit) => kit?,
             Err(e) => {
