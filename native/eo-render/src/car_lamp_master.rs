@@ -154,6 +154,14 @@ pub fn rear(legacy: Rear) -> Rear {
     if car_lamp_master() { Rear::records() } else { legacy }
 }
 
+/// A rear lamp's cone in the light lists (full within, none past; deg), for the shaders that
+/// take a cone and not `REAR_LOBE` (traced hits, the radiance cache, people and cars near it):
+/// with the switch, the one that sends out as much light as the lobe.
+pub fn rear_cone_deg() -> (f64, f64) {
+    use eo_sky::lights::{REAR_INNER_DEG, REAR_OUTER_DEG, REAR_SAME_LIGHT_DEG};
+    if car_lamp_master() { (0.0, REAR_SAME_LIGHT_DEG) } else { (REAR_INNER_DEG, REAR_OUTER_DEG) }
+}
+
 /// (item 9) The light list's turn, hazard and reversing lights from the records (agents_lamps.wgsl
 /// `lt_signal_lights`: one light each at the rear, its intensity in cd): one rear turn lamp's
 /// design intensity, both for the hazards, both reversing lamps', their colours as drawn at
@@ -692,6 +700,50 @@ mod tests {
         assert_eq!((r.tail_cd, r.stop_cd, r.lens_m2), (crate::agents::TAIL_LAMP_CD, crate::agents::STOP_LAMP_CD, crate::agents::REAR_LAMP_LENS_M2), "agents.rs's set is the records'");
         let legacy = Rear { tail_cd: 10.0, stop_cd: 120.0, lens_m2: 0.03, red: [1.0; 3] };
         assert_eq!(rear(legacy), legacy, "off: the caller's own set");
+    }
+
+    /// A rear lamp lights the street the same in the traced samplers as in sky_light.wgsl: by
+    /// its lobe. Off, the samplers' text and the lists' cone are as before.
+    #[test]
+    fn car_lamp_master_rear_lamps_light_by_their_lobe() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let line = "if (li.kind == NT_REAR_KIND) { shape = nt_lobe(-l, li.dir, NT_REAR_V, NT_REAR_H); }";
+        assert!(crate::wgsl!("sky_light.wgsl").contains("shape = nt_lobe(-l, li.dir, select(NT_REAR_V, NT_SIGNAL_V, sig), select(NT_REAR_H, NT_SIGNAL_H, sig))"), "the raster path's");
+        for f in [ShaderFeatures { restir_di: true, ..ShaderFeatures::NONE }, ShaderFeatures { restir_di: true, ..ShaderFeatures::ALL }] {
+            for (name, source) in [("restir_di", crate::restir_di::shader_source as fn() -> String), ("rt_restir_di", crate::rt_restir_di::shader_source)] {
+                let text = |on| with_car_lamp_master(on, || with_shader_features(f, source));
+                let (on, off) = (text(true), text(false));
+                assert!(on.contains(line) && !off.contains(line), "{name}");
+                for src in [&on, &off] {
+                    let m = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+                    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                        .validate(&m)
+                        .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+                }
+            }
+        }
+        assert_eq!(with_car_lamp_master(false, rear_cone_deg), (20.0, 70.0), "off: the cone as before");
+        let gather = with_car_lamp_master(true, crate::sky::lamp_units_wgsl);
+        assert!(gather.contains("const RL_INNER_DEG: f32 = 0.00;") && gather.contains("const RL_OUTER_DEG: f32 = 20.04;"));
+    }
+
+    /// On the ground 2 m behind a braking car: under half a lux, where a street lamp gives
+    /// about ten. The wide cone gave as much as the street lamp.
+    #[test]
+    fn car_lamp_master_a_stop_lamp_barely_lights_the_ground() {
+        let (back, high) = (2.0f64, 0.85f64);
+        let d2 = back * back + high * high;
+        let lux = |share: f64| Rear::records().stop_cd * share / d2 * high / d2.sqrt();
+        let to = [0.0, -high / d2.sqrt(), back / d2.sqrt()];
+        let cone = |(inner, outer): (f64, f64)| {
+            let (i, o) = (inner.to_radians().cos(), outer.to_radians().cos());
+            let t = ((to[2] - o) / (i - o)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let lobe = lux(eo_sky::lights::REAR_LOBE.share(to, [0.0, 0.0, 1.0]));
+        assert!(lobe > 0.1 && lobe < 0.5, "{lobe} lx");
+        assert!(lux(cone(with_car_lamp_master(false, rear_cone_deg))) > 7.0, "the wide cone's");
+        assert!(lux(cone(with_car_lamp_master(true, rear_cone_deg))) < 0.5, "the new cone's");
     }
 
     /// (item 9) The light list's turn, hazard and reversing lights: the records' design

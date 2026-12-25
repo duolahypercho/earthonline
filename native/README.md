@@ -1199,8 +1199,10 @@ Daily life includes visitors on inland trails and waterfront decks. `--no-water-
 In `--play` and `--play-look`, the cinematic camera uses `--anamorphic`
 by default. It shapes defocused highlights into vertical ovals with a 1.6×
 squeeze. The field of view stays fixed.
-With lens flare enabled, bright sources in the metered HDR frame produce a
-horizontal streak and the solar ghosts follow the same aperture shape.
+With lens flare enabled, bright sources in the metered HDR frame produce short
+diffraction spikes, the sun a horizontal streak, and the solar ghosts follow the
+same aperture shape. `--lens-streaks` gives every bright source the long
+horizontal line of a cinema lens instead of the spikes.
 The source list includes visible glints and point lights. The sun uses the
 camera’s separate disc visibility measurement. A shaded pond should show
 no streak unless a bright source is in view. To isolate reflection changes,
@@ -2535,7 +2537,7 @@ online, and crate-level kill switches.
 | The sea's plans | `--no-sea-ease` (a new sea plan drawn from its first frame instead of eased in over about 15 s) |
 | Unified liquid physics & phases | `--no-liquid-physics` (disables the camera-local 2D GPU shallow-water solver, 4-channel liquid phase memory `wet/film/foam/strand`, interactive shoe/boat/tire wakes, shallow calm damping, and PPR reflection fixes across ocean/beaches, wet sand, park lakes, and street puddles; restores the previous water and wet-sand output) |
 | The weather schedule | `--no-continuous-weather` (the schedule's state taken at the whole world second and held for it, so the gust, severity, rain and wetness step once a second; the low cloud deck at the drift in force times the clock; the gust in the GPU's wind phases, the props' sway rate and the sea's plan) |
-| Anamorphic lens (on in `--play` and `--play-look`) | `--anamorphic` shapes defocused lights into vertical ovals. With lens flare on, bright sources also streak horizontally. `--no-anamorphic` restores the standard aperture and diffraction. The additional streaks from `--anamorphic-lens` remain opt-in. |
+| Anamorphic lens (on in `--play` and `--play-look`) | `--anamorphic` shapes defocused lights into vertical ovals. With lens flare on, bright lamps show short spikes; `--lens-streaks` (off) draws a long horizontal line through each instead. `--no-anamorphic` restores the standard aperture and diffraction. The additional streaks from `--anamorphic-lens` remain opt-in. |
 | Walking camera (on in `--play`, including player captures with `--play --bench --play-look`) | `--close-camera` follows at 2.15 m outdoors with a 50° vertical field of view. It eases out to 3.05 m running and 3.45 m sprinting and leaves room in turns. `--no-close-camera` restores the previous framing and scene autofocus. Add `--no-anamorphic` to restore the previous optics too. |
 | Walking focus | `--player-focus` follows the visible player's shoulders with a slight bias toward the path. Ordinary gameplay keeps depth of field off. Explicit `--dof`, `--player-focus` or `--portrait-dof` enables intentional cinematic focus. `--no-dof` disables depth of field. |
 | Reflected daylight (opt-in) | `--cinematic-reflections` matches reflected light to the sky’s spectral scale. `--no-cinematic-reflections` restores the previous reflection grading. |

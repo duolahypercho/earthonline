@@ -117,7 +117,7 @@
       "params": {
         "clear": {"value": 0.08, "wgsl": "AG_CAR_LENS_CLEAR", "source": "estimate, measured in CM6", "note": "a polycarbonate lamp cover (F0 ~0.05), nearly clear"},
         "tinted": {"value": 0.6, "wgsl": "AG_CAR_LENS_TINTED", "source": "estimate, measured in CM6", "note": "how little a red or amber cover passes untinted"},
-        "fill": {"value": 0.08, "wgsl": "AG_CAR_LENS_FILL", "source": "estimate, measured in CM6", "note": "the share of the emitter's luminance a red or amber cover's optic spreads across it"},
+        "fill": {"value": 0.02, "wgsl": "AG_CAR_LENS_FILL", "source": "measured: Commons \"BMW (38640080121).jpg\" (New York at night), the red cover 12 to 21 mm past its lit guide against the lit pavement, 0.2 to 0.7", "note": "the share of the emitter's luminance a red or amber cover's optic spreads across it; 0.02 gives 0.37 of the lit sidewalk, 0.08 gave 1.5. Up to 40 % of a body's red cover lies more than 8 cm from a lamp"},
         "fill_clear": {"value": 0.05, "wgsl": "AG_CAR_LENS_FILL_CLEAR", "source": "estimate, measured in CM6", "note": "the same for a clear headlamp cover over its projector or bowl"},
         "lowest": {
           "value": 0.9,

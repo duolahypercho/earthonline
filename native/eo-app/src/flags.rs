@@ -304,6 +304,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--plain-front-paths".into(), "--no-plain-front-paths".into()));
     registered.insert(("--fit-front-to-slope".into(), "--no-fit-front-to-slope".into()));
     registered.insert(("--frontage-walk-tone".into(), "--no-frontage-walk-tone".into()));
+    registered.insert(("--lens-streaks".into(), "--no-lens-streaks".into()));
     registered.insert(("--indoor-finish".into(), "--no-indoor-finish".into()));
     registered.insert(("--local-light-updates".into(), "--no-local-light-updates".into()));
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
