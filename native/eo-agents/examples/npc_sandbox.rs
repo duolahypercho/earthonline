@@ -1,19 +1,19 @@
 //! 100% CPU-only 3D NPC Simulation & Biomechanical Evaluation Sandbox.
 //!
-//! Runs 7 deterministic 60 Hz street-life scenarios with real `eo_sim::LifeSim`,
-//! real 55-joint `eo_agents::pose_pool::BipPose`, and real 67-channel
-//! `eo_agents::morphs::FacialController` — strictly CPU-only with pure-software
-//! 3D rendering and ZERO `external/` asset requirements.
+//! Runs 10 deterministic 60 Hz street-life scenarios (`S1..S10`) with real
+//! `eo_sim::LifeSim`, real 55-joint `eo_agents::pose_pool::BipPose`, and real
+//! 67-channel `eo_agents::morphs::FacialController` — strictly CPU-only with
+//! pure-software 3D rendering and ZERO `external/` asset requirements.
 //!
 //! Modes:
 //!   1. `--audit --out <dir>`
-//!      Runs S1..S7 for both `baseline` and `candidate`, prints a comparison
+//!      Runs S1..S10 for both `baseline` and `candidate`, prints a comparison
 //!      summary table, and writes PNG contact sheets + full JSON audit data.
 //!   2. `--blind-pack <dir> --seed <u64>`
-//!      Runs S1..S7 for both variants, deterministically randomizes `Alpha` vs
-//!      `Beta` per scenario, writes ONLY anonymized PNGs, telemetry JSONs, and
-//!      `README_BRIEF.txt` into `<dir>/blind_pack/`, and writes `<dir>/secret_key.json`
-//!      OUTSIDE `blind_pack/`.
+//!      Runs S1..S10 for both variants, deterministically randomizes `Alpha` vs
+//!      `Beta` per scenario (balanced 5/5 split), writes ONLY anonymized PNGs,
+//!      telemetry JSONs, and `README_BRIEF.txt` into `<dir>/blind_pack/`, and
+//!      writes `<dir>/secret_key.json` OUTSIDE `blind_pack/`.
 
 #[path = "npc_sandbox/font.rs"]
 mod font;
@@ -234,14 +234,14 @@ fn run_audit_mode(out_dir: &Path) -> Result<()> {
     let t0 = Instant::now();
     fs::create_dir_all(out_dir)?;
 
-    let mut pairs = Vec::with_capacity(7);
+    let mut pairs = Vec::with_capacity(10);
     println!(
-        "{:<4} | {:<38} | {:>10} | {:>10} | {:>13} | {:>9} | {:>9}",
+        "{:<4} | {:<42} | {:>10} | {:>10} | {:>13} | {:>9} | {:>9}",
         "SCEN", "TITLE", "SLIDE(B/C)", "GERR(B/C)", "JVEL(B/C)", "BONE_MM", "HYPER_EXT"
     );
-    println!("{}", "-".repeat(112));
+    println!("{}", "-".repeat(116));
 
-    for sid in 1..=7u8 {
+    for sid in 1..=10u8 {
         let base_title = format!("{}  |  BASELINE", scenario_short_name(sid));
         let cand_title = format!("{}  |  CANDIDATE", scenario_short_name(sid));
 
@@ -252,9 +252,9 @@ fn run_audit_mode(out_dir: &Path) -> Result<()> {
         cand.image.save_png(&out_dir.join(format!("scenario_{sid}_candidate.png")))?;
 
         println!(
-            "S{:<3} | {:<38} | {:>4.2}/{:<5.2} | {:>4.2}/{:<5.2} | {:>6.1}/{:<6.1} | {:>4.2}/{:<4.2} | {:>4}/{:<4}",
+            "S{:<3} | {:<42} | {:>4.2}/{:<5.2} | {:>4.2}/{:<5.2} | {:>6.1}/{:<6.1} | {:>4.2}/{:<4.2} | {:>4}/{:<4}",
             sid,
-            scenario_short_name(sid).chars().take(38).collect::<String>(),
+            scenario_short_name(sid).chars().take(42).collect::<String>(),
             base.telemetry.biomech.max_foot_slide_cm,
             cand.telemetry.biomech.max_foot_slide_cm,
             base.telemetry.biomech.max_ground_err_cm,
@@ -291,15 +291,15 @@ fn run_blind_pack_mode(out_dir: &Path, seed: u64) -> Result<()> {
 
     let mut key_map: BTreeMap<String, SecretScenarioMap> = BTreeMap::new();
 
-    // Deterministic balanced Fisher-Yates shuffle guaranteeing a genuine ~50/50 (3/4 or 4/3)
-    // randomized Alpha/Beta assignment across S1..S7 for every `--seed` (never accidentally 7-0).
-    let mut assign = [true, true, true, false, false, false, (splitmix64(seed ^ 0x517C_C1B7_2722_0A95) & 1) == 1];
+    // Deterministic balanced Fisher-Yates shuffle guaranteeing an exact 50/50 (5 Alpha / 5 Beta)
+    // randomized assignment across S1..S10 for every `--seed`.
+    let mut assign = [true, true, true, true, true, false, false, false, false, false];
     for i in (1..assign.len()).rev() {
         let j = (splitmix64(seed.wrapping_add((i as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93))) as usize) % (i + 1);
         assign.swap(i, j);
     }
 
-    for sid in 1..=7u8 {
+    for sid in 1..=10u8 {
         let alpha_is_candidate = assign[(sid - 1) as usize];
 
         let alpha_title = format!("{}  |  VARIANT ALPHA", scenario_short_name(sid));
@@ -320,7 +320,17 @@ fn run_blind_pack_mode(out_dir: &Path, seed: u64) -> Result<()> {
         let tel_json = serde_json::to_string_pretty(&tel_pair)?;
         // Self-check: ensure ZERO leaked internal labels in blinded telemetry
         let lower = tel_json.to_ascii_lowercase();
-        for forbidden in ["baseline", "candidate", "enable_behavior", "npc_live_motion"] {
+        for forbidden in [
+            "baseline",
+            "candidate",
+            "enable_behavior",
+            "npc_live_motion",
+            "storydirector",
+            "crimedirector",
+            "actionchoreography",
+            "npc_stories",
+            "npc_raw_dialogue",
+        ] {
             if lower.contains(forbidden) {
                 bail!("anonymization leak detected in scenario_{sid}_telemetry.json: '{forbidden}'");
             }
@@ -415,6 +425,31 @@ SCENARIOS
    Evaluate: Co-articulated mouth visemes (bilabial closure, rounded O/U, labiodental F/V, open A),
    vocal-stress brow/cheek coupling, conversational hand beats, active listener head-nods, natural
    eye-contact rhythm, and crisp startled barge-in interruption.
+
+8. S8 — Escalating Shove -> Brawl & Crowd Scatter (10 frames across 5.4 s)
+   Subject pushes P1 three times in escalation: 1st bump recoil -> 2nd shove warning &
+   physical push-back -> 3rd brawl boxing guard/windup/strike/flinch while 3 bystanders
+   diverge heterogeneously into filming on phone, stepping back toward curb, and dialing 911.
+   Evaluate: Escalation readability, grounded fight footwork (green rings, zero hyperextension),
+   facial intensity, and 3-way bystander divergence.
+
+9. S9 — Occupied Carjacking & Bay Market Robbery + 911 Response (10-frame split showcase)
+   Frames 1-5: Occupied curb sedan carjacking with swinging driver door struggle, driver curb
+   tumble, passenger bailing out opposite door, and sidewalk witness dialing 911.
+   Frames 6-10: Bay Market checkout robbery with glowing cash register, cashier hands-up
+   surrender -> duck silent alarm, shoppers diverging into crouch cover / exit bolt / covert 911,
+   and police responder cruiser pulling up outside with red/blue lightbar.
+   Evaluate: Multi-actor spatial choreography, door/counter/cart/cruiser prop clarity, fear vs
+   anger facial cues, and end-to-end 911 response.
+
+10. S10 — Street Stories, Corner Hangout, Unhoused Routine & 100-Citizen Causality Lab (1920x1080)
+    Top row (5 3D scenes): 3-friend corner wall-lean & smoking hangout (inhale & exhale wisps),
+    unhoused resident tending loaded shopping cart -> seeking rain awning shelter, and autonomous
+    NPC-vs-NPC bump escalating into argument (zero player).
+    Bottom row (5 causality charts): 100-citizen story diversity, shove-count escalation sweep
+    (1->2->3), occupied carjacking 3-way outcome split, robbery compliance/alarm/cover/bolt split,
+    and 911 dispatch latency.
+    Evaluate: Lived-in autonomous street realism, zero smoke/prop clipping, and causal chart rigor.
 
 EVALUATION RUBRIC (SCORE ALPHA vs BETA PER SCENARIO, 1-5)
 ---------------------------------------------------------

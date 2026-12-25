@@ -46,7 +46,7 @@ pub const CITIZEN_PALETTE: [[f32; 3]; 6] = [
 /// High-contrast accent palette for the scripted player/subject actor.
 pub const PLAYER_ACCENT: [f32; 3] = [0.92, 0.24, 0.26];
 
-/// Stylized 3D car rendered in street-incident scenarios (e.g. S2).
+/// Stylized 3D car rendered in street-incident & emergency scenarios (S2, S9).
 #[derive(Clone, Copy, Debug)]
 pub struct SceneCar {
     pub pos: Vec3,
@@ -55,7 +55,59 @@ pub struct SceneCar {
     pub wid: f32,
     pub color: [f32; 3],
     pub door_open: f32,
+    pub passenger_door_open: f32,
+    pub driver_seated: Option<[f32; 3]>,
+    pub passenger_seated: Option<[f32; 3]>,
+    pub is_police: bool,
+    pub lightbar_phase: f32,
+    pub headlights_on: bool,
     pub horn_ring: bool,
+}
+
+impl Default for SceneCar {
+    fn default() -> Self {
+        Self {
+            pos: Vec3::ZERO,
+            heading: 0.0,
+            len: 4.5,
+            wid: 1.9,
+            color: [0.30, 0.37, 0.48],
+            door_open: 0.0,
+            passenger_door_open: 0.0,
+            driver_seated: None,
+            passenger_seated: None,
+            is_police: false,
+            lightbar_phase: 0.0,
+            headlights_on: false,
+            horn_ring: false,
+        }
+    }
+}
+
+/// Stylized 3D street & retail props rendered cleanly in real-earth scenarios (S9, S10).
+#[derive(Clone, Copy, Debug)]
+pub enum SceneProp {
+    /// Metallic wire shopping cart with caster wheels, handle, and optional packed belongings.
+    ShoppingCart {
+        pos: Vec3,
+        heading: f32,
+        has_belongings: bool,
+        accent: [f32; 3],
+    },
+    /// Bay Market retail checkout counter with glowing POS cash register, sliding cash drawer,
+    /// and silent-alarm indicator.
+    CheckoutCounter {
+        pos: Vec3,
+        heading: f32,
+        register_open: bool,
+        alarm_flash: bool,
+    },
+    /// Retail aisle shelving backdrop with colorful packaged goods blocks.
+    StoreShelving {
+        pos: Vec3,
+        heading: f32,
+        length: f32,
+    },
 }
 
 /// Complete 3D frame payload captured at one timestamp for a panel.
@@ -68,6 +120,7 @@ pub struct FrameScene {
     pub rain_intensity: f32,
     pub actors: Vec<RenderedActor>,
     pub cars: Vec<SceneCar>,
+    pub props: Vec<SceneProp>,
 }
 
 /// Simple RGB8 canvas for contact sheets, top-down maps, and dashboard charts.
@@ -619,6 +672,15 @@ pub fn render_panel_3d(world: &SandboxWorld, scene: &FrameScene, out_w: usize, o
                     SurfaceKind::Curb => [0.58, 0.58, 0.56],
                     SurfaceKind::Sidewalk => [0.64 - 0.08 * rain, 0.63 - 0.08 * rain, 0.60 - 0.07 * rain],
                     SurfaceKind::ParkGrass => [0.26, 0.45, 0.24],
+                    SurfaceKind::MarketTile => {
+                        let tx = (p.x * 1.45).floor() as i32;
+                        let tz = (p.z * 1.45).floor() as i32;
+                        if (tx + tz) & 1 == 0 {
+                            [0.80, 0.79, 0.75]
+                        } else {
+                            [0.72, 0.72, 0.68]
+                        }
+                    }
                 };
                 // 1 m diagnostic grid lines on sidewalk & asphalt (distance-faded for zero moire)
                 let grid_fade = (1.0 - (t_hit / 42.0).clamp(0.0, 1.0)).powf(1.4);
@@ -661,6 +723,17 @@ pub fn render_panel_3d(world: &SandboxWorld, scene: &FrameScene, out_w: usize, o
                     if dc < 2.8 {
                         let s = (1.0 - dc / 2.8).powf(1.4) * 0.48;
                         shadow *= 1.0 - s;
+                    }
+                }
+                for prop in &scene.props {
+                    let (pxz, rad, str_s) = match *prop {
+                        SceneProp::ShoppingCart { pos, .. } => ([pos.x, pos.z], 0.75f32, 0.34f32),
+                        SceneProp::CheckoutCounter { pos, .. } => ([pos.x, pos.z], 1.55f32, 0.30f32),
+                        SceneProp::StoreShelving { pos, .. } => ([pos.x, pos.z], 1.70f32, 0.28f32),
+                    };
+                    let dp = (p.x - pxz[0]).hypot(p.z - pxz[1]);
+                    if dp < rad {
+                        shadow *= 1.0 - (1.0 - dp / rad).powf(1.5) * str_s;
                     }
                 }
 
@@ -742,19 +815,55 @@ pub fn render_panel_3d(world: &SandboxWorld, scene: &FrameScene, out_w: usize, o
         }
     }
 
-    // 3. Stylized 3D vehicles (for S2 parked/stolen car incident)
+    // 3. Street & Bay Market 3D props (shopping carts, checkout counters, retail shelving)
+    for prop in &scene.props {
+        draw_scene_prop(&cam, &mut fb, prop, rain, scene.time_s);
+    }
+
+    // 3b. Stylized 3D vehicles (curb sedans, opening doors, seated occupants, police cruisers)
     for car in &scene.cars {
         draw_scene_car(&cam, &mut fb, car, rain);
     }
 
-    // 4. Full 55-joint articulated 3D shaded characters + faces + held props
+    // 4. Full 55-joint articulated 3D shaded characters + faces + held props (collect smoke & 911 cues)
+    let mut smoke_emitters: Vec<(Vec3, Option<Vec3>, f32)> = Vec::new();
+    let mut call_911_cues: Vec<(Vec3, f32)> = Vec::new();
     for actor in &scene.actors {
-        draw_actor_3d(&cam, &mut fb, actor, rain);
+        let (smoke_opt, call_opt) = draw_actor_3d(&cam, &mut fb, actor, rain);
+        if let Some(se) = smoke_opt {
+            smoke_emitters.push(se);
+        }
+        if let Some(ce) = call_opt {
+            call_911_cues.push(ce);
+        }
     }
 
     // Downsample 2x2 SSAA -> crisp final panel canvas
     let mut panel = fb.downsample_2x();
     let cam_out = Camera3D::new(scene.camera_eye, scene.camera_target, scene.fov_y_deg, out_w, out_h);
+
+    // 4b. Translucent depth-checked rising cigarette smoke wisps, 911 ear-level acoustic rings,
+    //     and police cruiser lightbar bloom glows!
+    for (cig_tip, exhale_opt, s_phase) in smoke_emitters {
+        draw_smoke_wisps(&cam_out, &fb, &mut panel, cig_tip, exhale_opt, s_phase, scene.time_s);
+    }
+    for (ear_pos, dial_phase) in call_911_cues {
+        draw_911_acoustic_ring(&cam_out, &fb, &mut panel, ear_pos, dial_phase, scene.time_s);
+    }
+    for car in &scene.cars {
+        if car.is_police {
+            draw_police_lightbar_glow(&cam_out, &fb, &mut panel, car);
+        }
+        if car.horn_ring {
+            let hood = car.pos + Quat::from_rotation_y(car.heading) * Vec3::new(0.0, 1.05, car.len * 0.42);
+            if let Some((px, py, z)) = cam_out.project(hood) {
+                if z < sample_zbuf(&fb, px, py) + 0.6 {
+                    draw_ring_aa(&mut panel, px, py, 14.0, 2.0, [252, 214, 72], 0.78);
+                    draw_ring_aa(&mut panel, px, py, 22.0, 1.5, [252, 214, 72], 0.45);
+                }
+            }
+        }
+    }
 
     // 5. Crisp 3-tier gaze & heading vectors (torso gray -> head yellow -> eye cyan)
     for actor in &scene.actors {
@@ -851,7 +960,12 @@ fn draw_3d_vector_arrow(
     }
 }
 
-fn draw_actor_3d(cam: &Camera3D, fb: &mut FrameBuf, actor: &RenderedActor, rain: f32) {
+fn draw_actor_3d(
+    cam: &Camera3D,
+    fb: &mut FrameBuf,
+    actor: &RenderedActor,
+    rain: f32,
+) -> (Option<(Vec3, Option<Vec3>, f32)>, Option<(Vec3, f32)>) {
     let rot = Quat::from_rotation_y(actor.heading);
     let to_w = |j: usize| actor.world_pos + rot * (actor.pose.pos[j] * actor.scale);
 
@@ -941,10 +1055,71 @@ fn draw_actor_3d(cam: &Camera3D, fb: &mut FrameBuf, actor: &RenderedActor, rain:
             _ => [0.48, 0.42, 0.34],
         }
     };
-    draw_head_with_face(cam, fb, head_center, 0.106, head_rot, skin, hair_col, &actor.facial, rain);
+    draw_head_with_face(
+        cam,
+        fb,
+        head_center,
+        0.106,
+        head_rot,
+        skin,
+        hair_col,
+        &actor.facial,
+        actor.fear_level,
+        rain,
+    );
 
-    // Socketed handheld prop silhouettes (including phone prop when PauseInspectOrFilm!)
-    let effective_prop = if actor.held_prop == HeldPropKind::None && actor.reaction == NpcReactionKind::PauseInspectOrFilm {
+    let mut smoke_emitter: Option<(Vec3, Option<Vec3>, f32)> = None;
+    let mut call_911_cue: Option<(Vec3, f32)> = None;
+
+    // 911 phone-to-ear indicator: sleek glowing smartphone positioned cleanly outside right ear
+    // (`>= 1.8 cm` outside head sphere radius `0.106`, zero face/ear clipping!).
+    if actor.is_dialing_911 {
+        let ear_pos = head_center + head_rot * Vec3::new(-0.128, -0.016, 0.028);
+        let phone_rot = (head_rot * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 - 0.14) * Quat::from_rotation_x(0.24)).normalize();
+        draw_oriented_box(
+            cam,
+            fb,
+            ear_pos,
+            phone_rot,
+            Vec3::new(0.034, 0.072, 0.009),
+            [0.10, 0.12, 0.16],
+            Some([0.46, 0.90, 1.0]),
+            rain,
+        );
+        let ring_origin = head_center + head_rot * Vec3::new(-0.175, 0.020, 0.032);
+        call_911_cue = Some((ring_origin, actor.dial_911_phase));
+    }
+
+    // Cigarette + rising smoke wisps (zero clipping into hand or face!)
+    if actor.is_smoking {
+        let hand_out = (p_rh - p_rf).normalize_or(rot * Vec3::Z);
+        let side_out = (rot * Vec3::NEG_X).normalize_or(Vec3::NEG_X);
+        let mut cig_base = p_rh + hand_out * 0.044 + side_out * 0.016;
+        // Hard clearance guard from head sphere (r = 0.106) so cigarette NEVER clips cheek/mouth!
+        let from_head = cig_base - head_center;
+        let hd = from_head.length();
+        if hd < 0.155 && hd > 1e-4 {
+            cig_base = head_center + (from_head / hd) * 0.155;
+        }
+        let cig_dir = ((rot * Vec3::Z) * 0.65 + side_out * 0.55 + Vec3::Y * 0.28).normalize_or(Vec3::Z);
+        let cig_mid = cig_base + cig_dir * 0.026;
+        let cig_tip = cig_base + cig_dir * 0.088;
+        // Tan filter + crisp white cigarette paper + glowing orange ember tip
+        draw_capsule_prim(cam, fb, cig_base, cig_mid, 0.0055, [0.84, 0.56, 0.28], rain, 0.06);
+        draw_capsule_prim(cam, fb, cig_mid, cig_tip, 0.0052, [0.96, 0.95, 0.93], rain, 0.08);
+        draw_emissive_sphere(cam, fb, cig_tip + cig_dir * 0.004, 0.0075, [1.0, 0.36, 0.08]);
+        let exhale_opt = if (0.56..0.88).contains(&actor.smoke_phase) {
+            Some(head_center + head_rot * Vec3::new(0.0, -0.042, 0.145))
+        } else {
+            None
+        };
+        smoke_emitter = Some((cig_tip, exhale_opt, actor.smoke_phase));
+    }
+
+    // Socketed handheld prop silhouettes (including phone prop when PauseInspectOrFilm / filming!)
+    let effective_prop = if actor.is_dialing_911 {
+        HeldPropKind::None
+    } else if actor.is_filming || (actor.held_prop == HeldPropKind::None && actor.reaction == NpcReactionKind::PauseInspectOrFilm) {
         HeldPropKind::Phone
     } else {
         actor.held_prop
@@ -1020,6 +1195,8 @@ fn draw_actor_3d(cam: &Camera3D, fb: &mut FrameBuf, actor: &RenderedActor, rain:
         }
         _ => {}
     }
+
+    (smoke_emitter, call_911_cue)
 }
 
 /// Draw an oriented 3D box (used for crisp smartphone prop silhouettes with lit screen face).
@@ -1123,6 +1300,26 @@ fn draw_sphere_prim(
     }
 }
 
+fn draw_emissive_sphere(cam: &Camera3D, fb: &mut FrameBuf, center: Vec3, r: f32, emissive: [f32; 3]) {
+    let bmin = center - Vec3::splat(r);
+    let bmax = center + Vec3::splat(r);
+    let Some((ix0, iy0, ix1, iy1)) = cam.project_aabb(bmin, bmax) else { return };
+    for py in iy0..=iy1 {
+        let fy = py as f32 + 0.5;
+        for px in ix0..=ix1 {
+            let fx = px as f32 + 0.5;
+            let rd = cam.ray_dir(fx, fy);
+            if let Some((t, _)) = intersect_sphere(cam.eye, rd, center, r) {
+                let idx = py * fb.w + px;
+                if t < fb.zbuf[idx] {
+                    fb.zbuf[idx] = t;
+                    fb.rgb[idx] = emissive;
+                }
+            }
+        }
+    }
+}
+
 /// Analytical head sphere shading with directional face mask, eyes (with vergence/blink),
 /// eyebrows, and mouth driven live by `FacialController` 67-morph weights.
 #[allow(clippy::too_many_arguments)]
@@ -1135,6 +1332,7 @@ fn draw_head_with_face(
     skin_base: [f32; 3],
     hair_col: [f32; 3],
     facial: &FacialOutput,
+    fear_level: f32,
     rain: f32,
 ) {
     let bmin = center - Vec3::splat(r);
@@ -1197,13 +1395,21 @@ fn draw_head_with_face(
                 if ln.y > hair_line || ln.z < -0.18 {
                     alb = hair_col;
                 } else if ln.z > 0.20 {
-                    // Physiological cheek flush + warm Duchenne/stress cheek-squint highlight
+                    // Physiological cheek flush + warm Duchenne/stress cheek-squint highlight vs fear pallor
                     let cheek = (1.0 - ((ln.x.abs() - 0.36).abs() / 0.28)).clamp(0.0, 1.0)
                         * (1.0 - ((ln.y + 0.08).abs() / 0.24)).clamp(0.0, 1.0);
-                    let flush_vis = (flush * 0.22 + 0.04 + cheek_squint * 0.06).min(0.28);
-                    alb[0] = (alb[0] + flush_vis * cheek).min(1.0);
-                    alb[1] = (alb[1] - flush * cheek * 0.09 + cheek_squint * cheek * 0.03).clamp(0.0, 1.0);
-                    alb[2] = (alb[2] - flush * cheek * 0.09).max(0.0);
+                    let pallor = fear_level.clamp(0.0, 1.0);
+                    if pallor > 0.25 {
+                        let p_amt = (pallor - 0.25) * 0.20;
+                        alb[0] = (alb[0] - p_amt * 0.45).clamp(0.0, 1.0);
+                        alb[1] = (alb[1] + p_amt * 0.20).clamp(0.0, 1.0);
+                        alb[2] = (alb[2] + p_amt * 0.35).clamp(0.0, 1.0);
+                    } else {
+                        let flush_vis = (flush * 0.22 + 0.04 + cheek_squint * 0.06).min(0.28);
+                        alb[0] = (alb[0] + flush_vis * cheek).min(1.0);
+                        alb[1] = (alb[1] - flush * cheek * 0.09 + cheek_squint * cheek * 0.03).clamp(0.0, 1.0);
+                        alb[2] = (alb[2] - flush * cheek * 0.09).max(0.0);
+                    }
 
                     // Sculpted nose bridge & subtle nostril shadow (gives clear 3D facial readability!)
                     if ln.x.abs() < 0.075 && (-0.16..0.08).contains(&ln.y) {
@@ -1346,16 +1552,21 @@ fn draw_scene_car(cam: &Camera3D, fb: &mut FrameBuf, car: &SceneCar, rain: f32) 
     let half_w = car.wid * 0.5;
 
     // Conservative world AABB for car bounding volume
-    let r_bound = half_l.hypot(half_w) + 0.4;
+    let r_bound = half_l.hypot(half_w) + 0.55;
     let bmin = Vec3::new(car.pos.x - r_bound, car.pos.y, car.pos.z - r_bound);
-    let bmax = Vec3::new(car.pos.x + r_bound, car.pos.y + 1.65, car.pos.z + r_bound);
+    let bmax = Vec3::new(car.pos.x + r_bound, car.pos.y + 1.75, car.pos.z + r_bound);
     let Some((ix0, iy0, ix1, iy1)) = cam.project_aabb(bmin, bmax) else { return };
 
-    // Lower body box & upper cabin greenhouse box in car-local space
+    // Lower body box, roof slab, front windshield & rear window deck in car-local space.
+    // Leaving the side greenhouse open around A/B/C pillars lets seated occupants read crisply!
     let body_min = Vec3::new(-half_w, 0.24, -half_l);
-    let body_max = Vec3::new(half_w, 0.92, half_l);
-    let cab_min = Vec3::new(-half_w * 0.84, 0.90, -half_l * 0.48);
-    let cab_max = Vec3::new(half_w * 0.84, 1.46, half_l * 0.28);
+    let body_max = Vec3::new(half_w, 0.90, half_l);
+    let roof_min = Vec3::new(-half_w * 0.84, 1.38, -half_l * 0.46);
+    let roof_max = Vec3::new(half_w * 0.84, 1.48, half_l * 0.24);
+    let dash_min = Vec3::new(-half_w * 0.80, 0.84, half_l * 0.14);
+    let dash_max = Vec3::new(half_w * 0.80, 1.08, half_l * 0.28);
+    let rear_win_min = Vec3::new(-half_w * 0.82, 0.88, -half_l * 0.50);
+    let rear_win_max = Vec3::new(half_w * 0.82, 1.39, -half_l * 0.36);
 
     for py in iy0..=iy1 {
         let fy = py as f32 + 0.5;
@@ -1364,27 +1575,168 @@ fn draw_scene_car(cam: &Camera3D, fb: &mut FrameBuf, car: &SceneCar, rain: f32) 
             let rd = cam.ray_dir(fx, fy);
             let lro = inv_rot * (cam.eye - car.pos);
             let lrd = inv_rot * rd;
-            let mut best: Option<(f32, Vec3, [f32; 3], f32)> = None;
+            let mut best: Option<(f32, Vec3, [f32; 3], f32, bool)> = None;
+
             if let Some((t, ln)) = intersect_aabb(lro, lrd, body_min, body_max) {
-                best = Some((t, rot * ln, car.color, 0.30));
+                let hit_l = lro + lrd * t;
+                let mut alb = if car.is_police {
+                    // SFPD-inspired black-and-white panda cruiser livery
+                    if (-half_l * 0.44..=half_l * 0.34).contains(&hit_l.z) {
+                        if ln.x.abs() > 0.5 && (0.58..0.65).contains(&hit_l.y) {
+                            [0.14, 0.34, 0.72] // crisp blue livery stripe
+                        } else {
+                            [0.92, 0.93, 0.95]
+                        }
+                    } else {
+                        [0.10, 0.12, 0.16]
+                    }
+                } else {
+                    car.color
+                };
+                let mut emissive = false;
+                // Warm headlights on front bumper (+Z) and crimson brake lamps on rear (-Z)
+                if ln.z > 0.5 && hit_l.y > 0.52 && hit_l.y < 0.78 && hit_l.x.abs() > half_w * 0.52 {
+                    alb = if car.headlights_on || car.is_police {
+                        emissive = true;
+                        [1.0, 0.96, 0.82]
+                    } else {
+                        [0.84, 0.86, 0.88]
+                    };
+                } else if ln.z < -0.5 && hit_l.y > 0.54 && hit_l.y < 0.80 && hit_l.x.abs() > half_w * 0.52 {
+                    alb = [0.88, 0.16, 0.14];
+                    emissive = car.headlights_on || car.is_police;
+                }
+                best = Some((t, rot * ln, alb, 0.30, emissive));
             }
-            if let Some((t, ln)) = intersect_aabb(lro, lrd, cab_min, cab_max) {
+            if let Some((t, ln)) = intersect_aabb(lro, lrd, roof_min, roof_max) {
                 if best.is_none_or(|b| t < b.0) {
-                    let c = if ln.y > 0.5 { car.color } else { [0.22, 0.28, 0.34] };
-                    best = Some((t, rot * ln, c, 0.45));
+                    let c = if car.is_police { [0.92, 0.93, 0.95] } else { car.color };
+                    best = Some((t, rot * ln, c, 0.34, false));
                 }
             }
-            if let Some((t, n, alb, spec)) = best {
+            if let Some((t, ln)) = intersect_aabb(lro, lrd, dash_min, dash_max) {
+                if best.is_none_or(|b| t < b.0) {
+                    best = Some((t, rot * ln, [0.16, 0.20, 0.25], 0.40, false));
+                }
+            }
+            if let Some((t, ln)) = intersect_aabb(lro, lrd, rear_win_min, rear_win_max) {
+                if best.is_none_or(|b| t < b.0) {
+                    let c = if ln.z < -0.5 { [0.20, 0.26, 0.34] } else { [0.14, 0.17, 0.22] };
+                    best = Some((t, rot * ln, c, 0.45, false));
+                }
+            }
+
+            if let Some((t, n, alb, spec, emissive)) = best {
                 let idx = py * fb.w + px;
                 if t < fb.zbuf[idx] {
                     fb.zbuf[idx] = t;
-                    fb.rgb[idx] = shade_surface(n, -rd, alb, rain, spec);
+                    fb.rgb[idx] = if emissive {
+                        alb
+                    } else {
+                        shade_surface(n, -rd, alb, rain, spec)
+                    };
                 }
             }
         }
     }
 
-    // 4 wheels as dark rubber spheres/cylinders
+    // Crisp A, B, C greenhouse pillars so the cabin reads unmistakably as an open-window car!
+    let pillar_col = if car.is_police { [0.16, 0.18, 0.22] } else { [car.color[0] * 0.72, car.color[1] * 0.72, car.color[2] * 0.72] };
+    for &sx in &[-1.0f32, 1.0f32] {
+        let px_bot = sx * half_w * 0.88;
+        let px_top = sx * half_w * 0.80;
+        let a0 = car.pos + rot * Vec3::new(px_bot, 0.90, half_l * 0.30);
+        let a1 = car.pos + rot * Vec3::new(px_top, 1.40, half_l * 0.20);
+        let b0 = car.pos + rot * Vec3::new(px_bot, 0.90, -half_l * 0.14);
+        let b1 = car.pos + rot * Vec3::new(px_top, 1.40, -half_l * 0.14);
+        let c0 = car.pos + rot * Vec3::new(px_bot, 0.90, -half_l * 0.46);
+        let c1 = car.pos + rot * Vec3::new(px_top, 1.40, -half_l * 0.42);
+        draw_capsule_prim(cam, fb, a0, a1, 0.036, pillar_col, rain, 0.25);
+        draw_capsule_prim(cam, fb, b0, b1, 0.032, [0.14, 0.15, 0.17], rain, 0.25);
+        draw_capsule_prim(cam, fb, c0, c1, 0.042, pillar_col, rain, 0.25);
+    }
+
+    // Seated driver (+X left US seat) & passenger (-X right seat) silhouettes visible through cabin!
+    let draw_occupant = |fb: &mut FrameBuf, seat_x: f32, jacket: [f32; 3], is_driver: bool| {
+        let torso_b = car.pos + rot * Vec3::new(seat_x, 0.82, -0.10);
+        let torso_t = car.pos + rot * Vec3::new(seat_x, 1.14, -0.06);
+        let head_p = car.pos + rot * Vec3::new(seat_x, 1.29, -0.04);
+        let sh_l = car.pos + rot * Vec3::new(seat_x + 0.16, 1.12, -0.05);
+        let sh_r = car.pos + rot * Vec3::new(seat_x - 0.16, 1.12, -0.05);
+        draw_capsule_prim(cam, fb, torso_b, torso_t, 0.125, jacket, rain, 0.08);
+        draw_capsule_prim(cam, fb, sh_l, sh_r, 0.068, jacket, rain, 0.08);
+        draw_sphere_prim(cam, fb, head_p, 0.098, [0.76, 0.60, 0.49], rain, 0.08);
+        // Dark hair crown
+        draw_sphere_prim(cam, fb, head_p + rot * Vec3::new(0.0, 0.035, -0.02), 0.092, [0.16, 0.13, 0.12], rain, 0.06);
+        if is_driver {
+            // Arms forward gripping steering wheel + dark steering wheel rim
+            let wheel_c = car.pos + rot * Vec3::new(seat_x, 1.03, 0.22);
+            draw_capsule_prim(cam, fb, sh_l, wheel_c + rot * Vec3::new(0.11, 0.0, 0.0), 0.036, jacket, rain, 0.06);
+            draw_capsule_prim(cam, fb, sh_r, wheel_c + rot * Vec3::new(-0.11, 0.0, 0.0), 0.036, jacket, rain, 0.06);
+            draw_sphere_prim(cam, fb, wheel_c, 0.06, [0.10, 0.11, 0.13], rain, 0.18);
+        }
+    };
+    if let Some(jcol) = car.driver_seated {
+        draw_occupant(fb, half_w * 0.40, jcol, true);
+    }
+    if let Some(jcol) = car.passenger_seated {
+        draw_occupant(fb, -half_w * 0.40, jcol, false);
+    }
+
+    // Hinged opening driver (+X) and passenger (-X) doors with window sill frames!
+    let door_col = if car.is_police { [0.92, 0.93, 0.95] } else { car.color };
+    let draw_hinged_door = |fb: &mut FrameBuf, side_x: f32, open: f32| {
+        let open = open.clamp(0.0, 1.0);
+        if open < 0.03 {
+            return;
+        }
+        // Hinge anchored at front A-pillar (`z = +0.26 * half_l`).
+        // Left (+X) door rotates by `-angle` around +Y so its rear edge swings outward (+X).
+        // Right (-X) door rotates by `+angle` around +Y so its rear edge swings outward (-X).
+        let swing = open * 1.16 * (-side_x.signum());
+        let hinge_local = Vec3::new(side_x * half_w, 0.62, half_l * 0.24);
+        let door_rot = (rot * Quat::from_rotation_y(swing)).normalize();
+        let door_len = 0.98f32;
+        let center_world = car.pos + rot * hinge_local + door_rot * Vec3::new(0.0, 0.0, -door_len * 0.5);
+        // Main lower door steel panel
+        draw_oriented_box(
+            cam,
+            fb,
+            center_world,
+            door_rot,
+            Vec3::new(0.045, 0.29, door_len * 0.5),
+            door_col,
+            None,
+            rain,
+        );
+        // Upper door window frame bars (front, top, rear) so the swinging door silhouette is crisp!
+        let f_bot = center_world + door_rot * Vec3::new(0.0, 0.29, door_len * 0.46);
+        let f_top = center_world + door_rot * Vec3::new(0.0, 0.72, door_len * 0.34);
+        let r_bot = center_world + door_rot * Vec3::new(0.0, 0.29, -door_len * 0.46);
+        let r_top = center_world + door_rot * Vec3::new(0.0, 0.72, -door_len * 0.44);
+        draw_capsule_prim(cam, fb, f_bot, f_top, 0.022, [0.16, 0.18, 0.22], rain, 0.25);
+        draw_capsule_prim(cam, fb, f_top, r_top, 0.022, [0.16, 0.18, 0.22], rain, 0.25);
+        draw_capsule_prim(cam, fb, r_bot, r_top, 0.022, [0.16, 0.18, 0.22], rain, 0.25);
+    };
+    draw_hinged_door(fb, 1.0, car.door_open);
+    draw_hinged_door(fb, -1.0, car.passenger_door_open);
+
+    // Police cruiser push-bumper & roof red/blue lightbar
+    if car.is_police {
+        let push_c = car.pos + rot * Vec3::new(0.0, 0.52, half_l + 0.08);
+        draw_oriented_box(cam, fb, push_c, rot, Vec3::new(0.42, 0.20, 0.06), [0.10, 0.11, 0.13], None, rain);
+        let flash = (car.lightbar_phase * std::f32::consts::TAU).sin() >= 0.0;
+        let red_col = if flash { [1.0, 0.12, 0.12] } else { [0.55, 0.10, 0.10] };
+        let blue_col = if !flash { [0.12, 0.46, 1.0] } else { [0.10, 0.22, 0.55] };
+        let lb_red = car.pos + rot * Vec3::new(0.32, 1.54, -0.06);
+        let lb_mid = car.pos + rot * Vec3::new(0.0, 1.54, -0.06);
+        let lb_blue = car.pos + rot * Vec3::new(-0.32, 1.54, -0.06);
+        draw_oriented_box(cam, fb, lb_red, rot, Vec3::new(0.22, 0.065, 0.12), red_col, Some(red_col), rain);
+        draw_oriented_box(cam, fb, lb_mid, rot, Vec3::new(0.10, 0.065, 0.12), [0.92, 0.96, 1.0], Some([0.96, 0.99, 1.0]), rain);
+        draw_oriented_box(cam, fb, lb_blue, rot, Vec3::new(0.22, 0.065, 0.12), blue_col, Some(blue_col), rain);
+    }
+
+    // 4 wheels as dark rubber spheres + metallic hubcaps
     for &(wx, wz) in &[
         (-half_w * 0.86, half_l * 0.62),
         (half_w * 0.86, half_l * 0.62),
@@ -1393,8 +1745,413 @@ fn draw_scene_car(cam: &Camera3D, fb: &mut FrameBuf, car: &SceneCar, rain: f32) 
     ] {
         let wpos = car.pos + rot * Vec3::new(wx, 0.34, wz);
         draw_sphere_prim(cam, fb, wpos, 0.34, [0.11, 0.12, 0.13], rain, 0.10);
+        let hub = car.pos + rot * Vec3::new(wx * 1.14, 0.34, wz);
+        draw_sphere_prim(cam, fb, hub, 0.16, [0.64, 0.66, 0.70], rain, 0.42);
     }
-    let _ = (car.door_open, car.horn_ring);
+}
+
+/// Draw stylized 3D street & Bay Market props (`ShoppingCart`, `CheckoutCounter`, `StoreShelving`).
+fn draw_scene_prop(cam: &Camera3D, fb: &mut FrameBuf, prop: &SceneProp, rain: f32, time_s: f32) {
+    match *prop {
+        SceneProp::ShoppingCart {
+            pos,
+            heading,
+            has_belongings,
+            accent,
+        } => {
+            let rot = Quat::from_rotation_y(heading);
+            let to_w = |v: Vec3| pos + rot * v;
+            let steel = [0.68, 0.71, 0.75];
+            let wire = 0.014f32;
+            let hw = 0.27f32;
+            let hl = 0.44f32;
+
+            // 4 caster wheels + lower tubular frame
+            for &(sx, sz) in &[(-hw, -hl), (hw, -hl), (-hw, hl), (hw, hl)] {
+                draw_sphere_prim(cam, fb, to_w(Vec3::new(sx, 0.06, sz)), 0.055, [0.14, 0.15, 0.17], rain, 0.15);
+            }
+            let b_fl = to_w(Vec3::new(hw, 0.14, hl));
+            let b_fr = to_w(Vec3::new(-hw, 0.14, hl));
+            let b_rl = to_w(Vec3::new(hw, 0.14, -hl));
+            let b_rr = to_w(Vec3::new(-hw, 0.14, -hl));
+            draw_capsule_prim(cam, fb, b_fl, b_rl, wire * 1.2, steel, rain, 0.42);
+            draw_capsule_prim(cam, fb, b_fr, b_rr, wire * 1.2, steel, rain, 0.42);
+            draw_capsule_prim(cam, fb, b_fl, b_fr, wire * 1.2, steel, rain, 0.42);
+            draw_capsule_prim(cam, fb, b_rl, b_rr, wire * 1.2, steel, rain, 0.42);
+
+            // Rear upright posts up to push handle (`y = 0.94`), front angled struts
+            let h_l = to_w(Vec3::new(hw, 0.94, -hl - 0.04));
+            let h_r = to_w(Vec3::new(-hw, 0.94, -hl - 0.04));
+            let f_tl = to_w(Vec3::new(hw, 0.84, hl));
+            let f_tr = to_w(Vec3::new(-hw, 0.84, hl));
+            let f_bl = to_w(Vec3::new(hw, 0.44, hl));
+            let f_br = to_w(Vec3::new(-hw, 0.44, hl));
+            let r_bl = to_w(Vec3::new(hw, 0.46, -hl + 0.04));
+            let r_br = to_w(Vec3::new(-hw, 0.46, -hl + 0.04));
+            let r_tl = to_w(Vec3::new(hw, 0.86, -hl + 0.02));
+            let r_tr = to_w(Vec3::new(-hw, 0.86, -hl + 0.02));
+
+            draw_capsule_prim(cam, fb, b_rl, h_l, wire * 1.2, steel, rain, 0.42);
+            draw_capsule_prim(cam, fb, b_rr, h_r, wire * 1.2, steel, rain, 0.42);
+            draw_capsule_prim(cam, fb, b_fl, f_bl, wire * 1.1, steel, rain, 0.42);
+            draw_capsule_prim(cam, fb, b_fr, f_br, wire * 1.1, steel, rain, 0.42);
+            draw_capsule_prim(cam, fb, f_bl, f_tl, wire, steel, rain, 0.42);
+            draw_capsule_prim(cam, fb, f_br, f_tr, wire, steel, rain, 0.42);
+            // Push handle grip bar
+            draw_capsule_prim(cam, fb, h_l, h_r, 0.024, accent, rain, 0.22);
+
+            // Wire basket rails (bottom, mid, top)
+            for &y_lvl in &[0.45f32, 0.65, 0.85] {
+                let p1 = to_w(Vec3::new(hw, y_lvl, hl));
+                let p2 = to_w(Vec3::new(-hw, y_lvl, hl));
+                let p3 = to_w(Vec3::new(-hw, y_lvl, -hl + 0.03));
+                let p4 = to_w(Vec3::new(hw, y_lvl, -hl + 0.03));
+                draw_capsule_prim(cam, fb, p1, p2, wire, steel, rain, 0.42);
+                draw_capsule_prim(cam, fb, p2, p3, wire, steel, rain, 0.42);
+                draw_capsule_prim(cam, fb, p3, p4, wire, steel, rain, 0.42);
+                draw_capsule_prim(cam, fb, p4, p1, wire, steel, rain, 0.42);
+            }
+            // Cross ribs on side panels
+            for &z_rib in &[-0.18f32, 0.14] {
+                draw_capsule_prim(cam, fb, to_w(Vec3::new(hw, 0.45, z_rib)), to_w(Vec3::new(hw, 0.85, z_rib)), wire * 0.8, steel, rain, 0.40);
+                draw_capsule_prim(cam, fb, to_w(Vec3::new(-hw, 0.45, z_rib)), to_w(Vec3::new(-hw, 0.85, z_rib)), wire * 0.8, steel, rain, 0.40);
+            }
+            let _ = (r_bl, r_br, r_tl, r_tr);
+
+            // Packed personal belongings neatly nested inside the basket (zero clipping through rails!)
+            if has_belongings {
+                // Rolled navy blanket along front of basket
+                draw_capsule_prim(
+                    cam,
+                    fb,
+                    to_w(Vec3::new(-0.18, 0.66, 0.20)),
+                    to_w(Vec3::new(0.18, 0.68, 0.20)),
+                    0.125,
+                    [0.24, 0.35, 0.48],
+                    rain,
+                    0.06,
+                );
+                // Canvas backpack / duffle in center-back
+                draw_oriented_box(
+                    cam,
+                    fb,
+                    to_w(Vec3::new(0.02, 0.72, -0.14)),
+                    (rot * Quat::from_rotation_y(0.14)).normalize(),
+                    Vec3::new(0.19, 0.21, 0.16),
+                    [0.48, 0.40, 0.30],
+                    None,
+                    rain,
+                );
+                // Cardboard supply box on lower shelf + bright canvas tote peeking up
+                draw_oriented_box(
+                    cam,
+                    fb,
+                    to_w(Vec3::new(0.0, 0.27, 0.04)),
+                    rot,
+                    Vec3::new(0.20, 0.12, 0.24),
+                    [0.68, 0.56, 0.40],
+                    None,
+                    rain,
+                );
+                draw_oriented_box(
+                    cam,
+                    fb,
+                    to_w(Vec3::new(-0.08, 0.82, 0.05)),
+                    (rot * Quat::from_rotation_z(0.12)).normalize(),
+                    Vec3::new(0.11, 0.14, 0.11),
+                    [0.72, 0.36, 0.26],
+                    None,
+                    rain,
+                );
+            }
+        }
+        SceneProp::CheckoutCounter {
+            pos,
+            heading,
+            register_open,
+            alarm_flash,
+        } => {
+            let rot = Quat::from_rotation_y(heading);
+            let to_w = |v: Vec3| pos + rot * v;
+            // Counter cabinet body (`2.5 m` wide along X, `0.78 m` deep along Z, `0.90 m` tall)
+            draw_oriented_box(
+                cam,
+                fb,
+                to_w(Vec3::new(0.0, 0.45, 0.0)),
+                rot,
+                Vec3::new(1.25, 0.45, 0.39),
+                [0.22, 0.34, 0.29], // Bay Market deep pine cabinet
+                None,
+                rain,
+            );
+            // Crisp warm stone countertop (`y = 0.90..0.96`)
+            draw_oriented_box(
+                cam,
+                fb,
+                to_w(Vec3::new(0.0, 0.93, 0.0)),
+                rot,
+                Vec3::new(1.29, 0.035, 0.43),
+                [0.84, 0.82, 0.77],
+                None,
+                rain,
+            );
+            // Dark rubber conveyor belt on right half of counter
+            draw_oriented_box(
+                cam,
+                fb,
+                to_w(Vec3::new(0.56, 0.965, 0.0)),
+                rot,
+                Vec3::new(0.58, 0.015, 0.26),
+                [0.14, 0.15, 0.17],
+                None,
+                rain,
+            );
+            // Grocery items sitting on conveyor belt (milk carton + produce bag)
+            draw_oriented_box(
+                cam,
+                fb,
+                to_w(Vec3::new(0.66, 1.07, 0.04)),
+                rot,
+                Vec3::new(0.06, 0.10, 0.06),
+                [0.90, 0.92, 0.94],
+                None,
+                rain,
+            );
+            draw_sphere_prim(cam, fb, to_w(Vec3::new(0.42, 1.04, -0.02)), 0.075, [0.84, 0.48, 0.18], rain, 0.10);
+
+            // Cash register base + sliding cash drawer (`register_open`)
+            let reg_x = -0.36f32;
+            draw_oriented_box(
+                cam,
+                fb,
+                to_w(Vec3::new(reg_x, 1.03, 0.02)),
+                rot,
+                Vec3::new(0.24, 0.07, 0.22),
+                [0.18, 0.20, 0.24],
+                None,
+                rain,
+            );
+            if register_open {
+                // Open sliding cash drawer with crisp green currency bills!
+                draw_oriented_box(
+                    cam,
+                    fb,
+                    to_w(Vec3::new(reg_x, 1.01, -0.26)),
+                    rot,
+                    Vec3::new(0.21, 0.045, 0.18),
+                    [0.24, 0.26, 0.30],
+                    None,
+                    rain,
+                );
+                draw_oriented_box(
+                    cam,
+                    fb,
+                    to_w(Vec3::new(reg_x, 1.055, -0.26)),
+                    rot,
+                    Vec3::new(0.17, 0.012, 0.13),
+                    [0.32, 0.68, 0.38],
+                    None,
+                    rain,
+                );
+            }
+            // Angled POS monitor stand + GLOWING cash register display screen!
+            let flash_on = alarm_flash && ((time_s * 5.0).sin() >= -0.25);
+            let screen_col = if flash_on {
+                [1.0, 0.24, 0.18] // pulsing silent-alarm crimson screen!
+            } else {
+                [0.26, 0.92, 0.72] // crisp glowing emerald POS display
+            };
+            draw_capsule_prim(
+                cam,
+                fb,
+                to_w(Vec3::new(reg_x, 1.10, 0.06)),
+                to_w(Vec3::new(reg_x, 1.24, 0.06)),
+                0.025,
+                [0.14, 0.16, 0.19],
+                rain,
+                0.28,
+            );
+            let scr_rot = (rot * Quat::from_rotation_x(-0.22)).normalize();
+            draw_oriented_box(
+                cam,
+                fb,
+                to_w(Vec3::new(reg_x, 1.28, 0.05)),
+                scr_rot,
+                Vec3::new(0.20, 0.13, 0.022),
+                [0.12, 0.14, 0.17],
+                Some(screen_col),
+                rain,
+            );
+            // Under-counter silent-alarm pulsing beacon when triggered
+            if alarm_flash {
+                let led_col = if flash_on { [1.0, 0.14, 0.12] } else { [0.52, 0.10, 0.10] };
+                draw_emissive_sphere(cam, fb, to_w(Vec3::new(reg_x + 0.30, 0.85, 0.42)), 0.036, led_col);
+            }
+        }
+        SceneProp::StoreShelving { pos, heading, length } => {
+            let rot = Quat::from_rotation_y(heading);
+            let to_w = |v: Vec3| pos + rot * v;
+            let hl = (length * 0.5).max(0.8);
+            // Back panel + 3 horizontal shelf decks + colorful retail product boxes
+            draw_oriented_box(
+                cam,
+                fb,
+                to_w(Vec3::new(0.0, 0.92, -0.20)),
+                rot,
+                Vec3::new(hl, 0.92, 0.04),
+                [0.78, 0.77, 0.74],
+                None,
+                rain,
+            );
+            let item_cols = [
+                [0.82, 0.30, 0.24],
+                [0.24, 0.56, 0.38],
+                [0.86, 0.68, 0.24],
+                [0.26, 0.46, 0.72],
+            ];
+            for (si, &sy) in [0.36f32, 0.86, 1.36].iter().enumerate() {
+                draw_oriented_box(
+                    cam,
+                    fb,
+                    to_w(Vec3::new(0.0, sy, 0.0)),
+                    rot,
+                    Vec3::new(hl, 0.025, 0.22),
+                    [0.64, 0.66, 0.68],
+                    None,
+                    rain,
+                );
+                let n_boxes = ((length * 1.6) as usize).clamp(3, 7);
+                for bi in 0..n_boxes {
+                    let frac = (bi as f32 + 0.5) / n_boxes as f32;
+                    let bx = -hl * 0.86 + frac * hl * 1.72;
+                    let col = item_cols[(bi + si) % item_cols.len()];
+                    draw_oriented_box(
+                        cam,
+                        fb,
+                        to_w(Vec3::new(bx, sy + 0.14, 0.02)),
+                        rot,
+                        Vec3::new(0.14, 0.12, 0.12),
+                        col,
+                        None,
+                        rain,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn sample_zbuf(fb: &FrameBuf, px_out: f32, py_out: f32) -> f32 {
+    let sx = (px_out * 2.0).round() as i32;
+    let sy = (py_out * 2.0).round() as i32;
+    if sx >= 0 && sy >= 0 && (sx as usize) < fb.w && (sy as usize) < fb.h {
+        fb.zbuf[sy as usize * fb.w + sx as usize]
+    } else {
+        f32::INFINITY
+    }
+}
+
+fn draw_ring_aa(canvas: &mut Canvas, cx: f32, cy: f32, r: f32, thickness: f32, c: [u8; 3], alpha: f32) {
+    let x0 = (cx - r - thickness - 2.0).floor() as i32;
+    let x1 = (cx + r + thickness + 2.0).ceil() as i32;
+    let y0 = (cy - r - thickness - 2.0).floor() as i32;
+    let y1 = (cy + r + thickness + 2.0).ceil() as i32;
+    let half = thickness * 0.5;
+    for py in y0.max(0)..=y1.min(canvas.h as i32 - 1) {
+        for px in x0.max(0)..=x1.min(canvas.w as i32 - 1) {
+            let d = ((px as f32 + 0.5 - cx).hypot(py as f32 + 0.5 - cy) - r).abs();
+            let cov = (half + 0.7 - d).clamp(0.0, 1.0);
+            if cov > 0.01 {
+                canvas.blend_px(px, py, c, cov * alpha);
+            }
+        }
+    }
+}
+
+/// Draw soft rising cigarette smoke wisps (plus optional gentle exhale plume), depth-tested
+/// against foreground geometry so smoke never draws over occluders.
+fn draw_smoke_wisps(
+    cam: &Camera3D,
+    fb: &FrameBuf,
+    panel: &mut Canvas,
+    cig_tip: Vec3,
+    exhale_opt: Option<Vec3>,
+    smoke_phase: f32,
+    time_s: f32,
+) {
+    // 7 delicate rising wisps from the lit cigarette ember tip
+    for k in 0..7 {
+        let u = (k as f32 + (time_s * 1.4).fract()) / 7.0;
+        let drift_x = (time_s * 1.9 + u * 5.2 + smoke_phase * 4.0).sin() * (0.018 + 0.075 * u);
+        let drift_z = (time_s * 1.5 + u * 4.1).cos() * (0.015 + 0.055 * u);
+        let p = cig_tip + Vec3::new(drift_x, 0.04 + u * 0.46, drift_z);
+        if let Some((px, py, z)) = cam.project(p) {
+            if z < sample_zbuf(fb, px, py) + 0.35 {
+                let rad_px = ((0.022 + 0.058 * u) * panel.h as f32 / (z * 1.25)).clamp(2.2, 16.0);
+                let alpha = (0.34 * (1.0 - u).powf(0.85)).clamp(0.04, 0.36);
+                panel.fill_circle_aa(px, py, rad_px, [224, 232, 240], alpha);
+            }
+        }
+    }
+    // Gentle mouth exhale cloud during exhale portion of `SmokePuffIdle`
+    if let Some(mouth_p) = exhale_opt {
+        for k in 0..5 {
+            let u = (k as f32 + 0.35) / 5.0;
+            let p = mouth_p + Vec3::new((u * 3.8).sin() * 0.04, 0.06 + u * 0.34, 0.08 + u * 0.20);
+            if let Some((px, py, z)) = cam.project(p) {
+                if z < sample_zbuf(fb, px, py) + 0.45 {
+                    let rad_px = ((0.036 + 0.072 * u) * panel.h as f32 / (z * 1.25)).clamp(3.0, 20.0);
+                    let alpha = (0.30 * (1.0 - u * 0.78)).clamp(0.05, 0.32);
+                    panel.fill_circle_aa(px, py, rad_px, [230, 236, 244], alpha);
+                }
+            }
+        }
+    }
+}
+
+/// Subtle ear-level pulsing 911 acoustic ring beside phone-to-ear indicator.
+fn draw_911_acoustic_ring(
+    cam: &Camera3D,
+    fb: &FrameBuf,
+    panel: &mut Canvas,
+    ear_pos: Vec3,
+    dial_phase: f32,
+    time_s: f32,
+) {
+    if let Some((px, py, z)) = cam.project(ear_pos) {
+        if z < sample_zbuf(fb, px, py) + 0.45 {
+            let p1 = (time_s * 1.7 + dial_phase).fract();
+            let p2 = (p1 + 0.5).fract();
+            for &(u, col) in &[(p1, [76, 224, 255]), (p2, [255, 202, 74])] {
+                let r = 5.0 + u * 10.5;
+                let a = (1.0 - u).powf(0.8) * 0.78;
+                draw_ring_aa(panel, px, py, r, 1.6, col, a);
+            }
+        }
+    }
+}
+
+/// Subtle emissive red/blue strobe bloom around an arriving police cruiser roof lightbar.
+fn draw_police_lightbar_glow(cam: &Camera3D, fb: &FrameBuf, panel: &mut Canvas, car: &SceneCar) {
+    let rot = Quat::from_rotation_y(car.heading);
+    let flash = (car.lightbar_phase * std::f32::consts::TAU).sin() >= 0.0;
+    let red_p = car.pos + rot * Vec3::new(0.32, 1.56, -0.06);
+    let blue_p = car.pos + rot * Vec3::new(-0.32, 1.56, -0.06);
+    if let Some((px, py, z)) = cam.project(red_p) {
+        if z < sample_zbuf(fb, px, py) + 0.55 {
+            let a = if flash { 0.44 } else { 0.16 };
+            panel.fill_circle_aa(px, py, if flash { 15.0 } else { 8.0 }, [255, 48, 48], a);
+            panel.fill_circle_aa(px, py, if flash { 6.5 } else { 4.0 }, [255, 195, 195], a * 1.4);
+        }
+    }
+    if let Some((px, py, z)) = cam.project(blue_p) {
+        if z < sample_zbuf(fb, px, py) + 0.55 {
+            let a = if !flash { 0.44 } else { 0.16 };
+            panel.fill_circle_aa(px, py, if !flash { 15.0 } else { 8.0 }, [48, 138, 255], a);
+            panel.fill_circle_aa(px, py, if !flash { 6.5 } else { 4.0 }, [195, 224, 255], a * 1.4);
+        }
+    }
 }
 
 #[inline]
@@ -1774,7 +2531,11 @@ pub fn render_s6_dashboard_1600x1000(data: &S6DashboardData) -> Canvas {
             if bh > 0 {
                 c.fill_rect(bx, by, bar_w, bh, *bcol);
             }
-            let vtxt = format!("{:.2}", val);
+            let vtxt = if blabel.ends_with('+') && *val > 0.005 {
+                format!("+{:.2}", val)
+            } else {
+                format!("{:.2}", val)
+            };
             let vtw = text_width(&vtxt, 1) as i32;
             draw_text(&mut c.rgb, 1600, 1000, bx + bar_w / 2 - vtw / 2, (by - 12).max(plot_y + 4), &vtxt, 1, [240, 246, 252]);
             let ltw = text_width(blabel, 1) as i32;
@@ -1782,4 +2543,104 @@ pub fn render_s6_dashboard_1600x1000(data: &S6DashboardData) -> Canvas {
         }
     }
     c
+}
+
+// ------------------------------------------------------------------ S10 1920x1080 Real-Earth Stories & Causality Lab
+
+/// One quantitative chart card in S10's bottom dashboard row.
+#[derive(Clone, Debug)]
+pub struct S10ChartCard {
+    pub title: String,
+    pub subtitle: String,
+    pub badge: String,
+    /// `(label, value, max_val, suffix, color)`
+    pub bars: Vec<(String, f32, f32, String, [u8; 3])>,
+}
+
+/// Complete payload for S10 (`1920 x 1080`): 5 top 3D real-earth street story panels +
+/// 5 aligned bottom quantitative causality lab dashboards + legend.
+pub struct S10ShowcaseData {
+    pub title: String,
+    pub frames: Vec<(String, FrameScene)>,
+    pub charts: Vec<S10ChartCard>,
+    pub actor_legend: Vec<(String, [f32; 3])>,
+}
+
+/// Render S10 (`1920 x 1080`): top row = 5 crisp 3D street-story panels (corner hangout,
+/// smoke exhale, unhoused cart dry, unhoused rain awning shelter, autonomous NPC bump->argument);
+/// bottom row = 5 aligned 100-citizen causality lab charts.
+pub fn render_s10_earth_showcase_1920x1080(world: &SandboxWorld, data: &S10ShowcaseData) -> Canvas {
+    let mut sheet = Canvas::new(1920, 1080, [16, 20, 26]);
+    sheet.fill_rect(0, 0, 1920, 42, [22, 28, 36]);
+    sheet.fill_rect(0, 41, 1920, 1, [48, 58, 72]);
+    draw_text_shadow(&mut sheet.rgb, 1920, 1080, 16, 14, &data.title, 2, [240, 246, 252]);
+
+    // Top row: 5 3D panels (`376 x 476` each, y = 48..524)
+    let pw = 376usize;
+    let ph = 476usize;
+    let x_pad = 8usize;
+    let x_gap = 6usize;
+    let y_top = 48usize;
+    for (col, (caption, frame)) in data.frames.iter().take(5).enumerate() {
+        let dst_x = x_pad + col * (pw + x_gap);
+        let mut panel = render_panel_3d(world, frame, pw, ph);
+        // Clean bottom caption pill on each top-row 3D story beat
+        let cw = text_width(caption, 1) as i32;
+        let cx = ((pw as i32 - cw) / 2).max(8);
+        draw_pill_label(&mut panel.rgb, pw, ph, cx, ph as i32 - 18, caption, 1, [16, 21, 28], 0.84, [236, 244, 252]);
+        sheet.blit(dst_x, y_top, &panel);
+    }
+
+    // Bottom row: 5 aligned Causality Lab charts (`376 x 506` each, y = 534..1040)
+    let cy = 534i32;
+    let ch = 506i32;
+    for (col, card) in data.charts.iter().take(5).enumerate() {
+        let cx = (x_pad + col * (pw + x_gap)) as i32;
+        let cw = pw as i32;
+        sheet.fill_rect(cx, cy, cw, ch, [24, 30, 38]);
+        sheet.stroke_rect(cx, cy, cw, ch, [56, 68, 84]);
+        draw_text_shadow(&mut sheet.rgb, 1920, 1080, cx + 12, cy + 12, &card.title, 1, [238, 244, 252]);
+        draw_text(&mut sheet.rgb, 1920, 1080, cx + 12, cy + 28, &card.subtitle, 1, [156, 170, 188]);
+        if !card.badge.is_empty() {
+            draw_pill_label(&mut sheet.rgb, 1920, 1080, cx + 14, cy + 46, &card.badge, 1, [34, 44, 58], 0.95, [196, 226, 250]);
+        }
+
+        let plot_x = cx + 18;
+        let plot_y = cy + 72;
+        let plot_w = cw - 36;
+        let plot_h = ch - 122;
+        sheet.fill_rect(plot_x, plot_y, plot_w, plot_h, [19, 24, 31]);
+        sheet.stroke_rect(plot_x, plot_y, plot_w, plot_h, [46, 56, 68]);
+
+        for frac in [0.25f32, 0.50, 0.75] {
+            let gy = plot_y + plot_h - (plot_h as f32 * frac) as i32;
+            sheet.fill_rect(plot_x + 1, gy, plot_w - 2, 1, [34, 42, 52]);
+        }
+
+        let n = card.bars.len().max(1);
+        let slot_w = plot_w / n as i32;
+        let bar_w = (slot_w - 14).clamp(16, 60);
+        for (bi, (blabel, val, vmax, suffix, bcol)) in card.bars.iter().enumerate() {
+            let vmax = vmax.max(1e-4);
+            let frac = (*val / vmax).clamp(0.0, 1.0);
+            let bh = (frac * (plot_h as f32 - 26.0)).round() as i32;
+            let bx = plot_x + bi as i32 * slot_w + (slot_w - bar_w) / 2;
+            let by = plot_y + plot_h - bh;
+            if bh > 0 {
+                sheet.fill_rect(bx, by, bar_w, bh, *bcol);
+            }
+            let vtxt = if suffix.is_empty() {
+                format!("{:.2}", val)
+            } else {
+                format!("{:.1}{}", val, suffix)
+            };
+            let vtw = text_width(&vtxt, 1) as i32;
+            draw_text(&mut sheet.rgb, 1920, 1080, bx + bar_w / 2 - vtw / 2, (by - 12).max(plot_y + 4), &vtxt, 1, [242, 246, 252]);
+            let ltw = text_width(blabel, 1) as i32;
+            draw_text(&mut sheet.rgb, 1920, 1080, bx + bar_w / 2 - ltw / 2, plot_y + plot_h + 10, blabel, 1, [202, 212, 224]);
+        }
+    }
+
+    draw_footer_legend(&mut sheet, 1048, &data.actor_legend);
+    sheet
 }
