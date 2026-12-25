@@ -1531,8 +1531,16 @@ const RT_GLASS_DETAIL: bool = true;
 const RT_GLASS_DETAIL: bool = false;
 // sf:end
 
-// The nearest surface with the stand-ins of the crowns that have traced leaves passed over
-// (rt_reflect.wgsl `rr_leaf_hit` finds those leaves).
+// Whether the candidate `c` is the closed stand-in of a crown that has traced leaves
+// (rt_reflect.wgsl `rr_leaf_hit` finds those).
+fn rt_stands_in(c: RayIntersection) -> bool {
+    if ((c.instance_custom_data & RT_DYN_BIT) == 0u) { return false; }
+    let ib = (c.instance_custom_data & 0x7fffffu) * RT_DYN_INST_WORDS;
+    let gb = RT_DYN_GEO_BASE_W + (rt_dyn[ib + 4u] + c.geometry_index) * RT_DYN_GEO_WORDS;
+    return (rt_dyn[ib + 7u] & RT_DYN_INST_HAS_CARDS) != 0u && rt_dyn[gb + 2u] == RT_DYN_PART_FOLIAGE;
+}
+
+// The nearest surface with such stand-ins passed over.
 fn rt_solid_hit(o: vec3f, d: vec3f, tmin: f32, tmax: f32) -> RayIntersection {
     var rq: ray_query;
     rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_SCENE, tmin, tmax, o, d));
@@ -1542,11 +1550,7 @@ fn rt_solid_hit(o: vec3f, d: vec3f, tmin: f32, tmax: f32) -> RayIntersection {
 // sf:TRACE_CUTOUTS+
         if (!rt_covers(c)) { continue; }
 // sf:end
-        if ((c.instance_custom_data & RT_DYN_BIT) != 0u) {
-            let ib = (c.instance_custom_data & 0x7fffffu) * RT_DYN_INST_WORDS;
-            let gb = RT_DYN_GEO_BASE_W + (rt_dyn[ib + 4u] + c.geometry_index) * RT_DYN_GEO_WORDS;
-            if ((rt_dyn[ib + 7u] & RT_DYN_INST_HAS_CARDS) != 0u && rt_dyn[gb + 2u] == RT_DYN_PART_FOLIAGE) { continue; }
-        }
+        if (rt_stands_in(c)) { continue; }
         rayQueryConfirmIntersection(&rq);
     }
     return rayQueryGetCommittedIntersection(&rq);
@@ -1562,6 +1566,9 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     while (rayQueryProceed(&rq)) {
         // The only candidates are authored cutouts and dynamic foliage.
         let ch = rayQueryGetCandidateIntersection(&rq);
+// sf:!PHOTOREAL&PANE_PAST_STAND_INS+
+        if (rt_fine && ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_stands_in(ch)) { continue; }
+// sf:PHOTOREAL-
         if (ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_accepts(ch, o, d)) {
             rayQueryConfirmIntersection(&rq);
         }

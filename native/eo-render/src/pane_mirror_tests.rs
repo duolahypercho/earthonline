@@ -10,6 +10,23 @@ fn all_are_off_until_named_and_the_last_switch_wins() {
     assert_eq!(asked(&["--pane-leaves", "--no-pane-leaves", "--no-pane-ray-on-line", "--pane-ray-on-line"]), [true, false, false, false]);
     assert_eq!(asked(&["--no-pane-hit-light", "--pane-hit-light", "--pane-hit-scan"]), [false, false, true, true]);
     assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--pane"));
+    assert_eq!([&["eo-app"][..], &["--no-pane-past-stand-ins"], &["--no-pane-past-stand-ins", "--pane-past-stand-ins"]].map(|a| named(a, 8)), [None, Some(false), Some(true)]);
+}
+
+/// The line that passes over the stand-ins is in the trace of every pane, see-through and opaque, in the
+/// form the game runs (without `--photoreal`), and gone with its switch off or without `--glass-detail`.
+#[test]
+fn every_pane_passes_over_the_stand_ins() {
+    const LINE: &str = "if (rt_fine && ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_stands_in(ch)) { continue; }";
+    let f = ShaderFeatures { glass_rt: true, glass_detail: true, rt_reflect: true, rt_shadows: true, rt_leaf_shadows: true, ..ShaderFeatures::NONE };
+    for (f, past, there) in [(f, true, 1), (f, false, 0), (ShaderFeatures { glass_detail: false, ..f }, true, 0)] {
+        with_past(past, || {
+            with_shader_features(f, || {
+                assert_eq!(crate::rt_reflect::shader_source().matches(LINE).count(), there, "an opaque pane");
+                assert_eq!(crate::rt_scene::city_blend_trace_wgsl(2).matches(LINE).count(), there, "a see-through pane");
+            })
+        });
+    }
 }
 
 /// `pm_past_recess` in numbers.

@@ -474,11 +474,17 @@ mod tests {
     }
 
     fn trace_with_wind(cards: bool, origins: &[[f32; 3]], wind: Option<crate::rt_scene::wind::Probe>) -> Option<Vec<[f32; 4]>> {
+        let f = crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, rt_wind_leaf_shadows: wind.is_some(), ..crate::look::ShaderFeatures::NONE };
+        let look = "    let p = rt_sun_visibility_primary(o, up, 0.004, 50.0);\n    let s = rt_sun_visibility(o, up, 0.004, 50.0);\n    lt_out[gid.x] = vec4<f32>(p, s.y);\n";
+        trace_scene(cards, origins, wind, f, look)
+    }
+
+    /// The same scene under `f`; `look` is what the probe does with a ray from `o` along `up`.
+    fn trace_scene(cards: bool, origins: &[[f32; 3]], wind: Option<crate::rt_scene::wind::Probe>, f: crate::look::ShaderFeatures, look: &str) -> Option<Vec<[f32; 4]>> {
         use crate::rt_scene::{RT_DYN_PART_FOLIAGE, RT_DYN_VTAG_FOLIAGE, RtDynLibrary, RtDynModel, RtPropInstance, RtScene, RtSceneInit};
         use wgpu::util::DeviceExt;
         let ctx = crate::rt_scene::test_context()?;
         const MODEL: u32 = 7;
-        let f = crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, rt_wind_leaf_shadows: wind.is_some(), ..crate::look::ShaderFeatures::NONE };
         Some(crate::look::with_shader_features(f, || {
             let d = &ctx.device;
             let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -521,8 +527,8 @@ mod tests {
             }
             assert!(scene.live(), "the test scene's TLAS is built");
             assert_eq!(scene.stats().leaf_instances, usize::from(cards), "one card twin with the cards");
-            let probe = "\n@group(1) @binding(0) var<storage, read> lt_rays: array<vec4<f32>>;\n@group(1) @binding(1) var<storage, read_write> lt_out: array<vec4<f32>>;\n@compute @workgroup_size(1)\nfn leaf_probe(@builtin(global_invocation_id) gid: vec3<u32>) {\n    let o = lt_rays[gid.x].xyz;\n    let up = vec3<f32>(0.0, 1.0, 0.0);\n    let p = rt_sun_visibility_primary(o, up, 0.004, 50.0);\n    let s = rt_sun_visibility(o, up, 0.004, 50.0);\n    lt_out[gid.x] = vec4<f32>(p, s.y);\n}\n";
-            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("leaf-probe"), source: wgpu::ShaderSource::Wgsl(crate::rt_scene::module_source(probe).into()) });
+            let probe = format!("\n@group(1) @binding(0) var<storage, read> lt_rays: array<vec4<f32>>;\n@group(1) @binding(1) var<storage, read_write> lt_out: array<vec4<f32>>;\n@compute @workgroup_size(1)\nfn leaf_probe(@builtin(global_invocation_id) gid: vec3<u32>) {{\n    let o = lt_rays[gid.x].xyz;\n    let up = vec3<f32>(0.0, 1.0, 0.0);\n{look}}}\n");
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("leaf-probe"), source: wgpu::ShaderSource::Wgsl(crate::rt_scene::module_source(&probe).into()) });
             let storage = |read_only: bool, binding: u32| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::COMPUTE,
@@ -605,6 +611,32 @@ mod tests {
             assert!(close(w[0], 1.0), "without cards ray {i} takes the traced sun: {w:?}");
         }
         assert!(close(without[0][2], 1.0) && close(without[1][2], 1.0) && close(without[2][2], 1.0), "without cards the stand-in hands the texel to the shadow map: {without:?}");
+    }
+
+    /// (`--glass-detail`) A pane's mirror ray passes over the closed stand-in of a tree whose leaves
+    /// are traced, in both forms of the trace, and still meets the one of a tree that has none.
+    #[test]
+    fn a_panes_ray_passes_over_the_stand_in_of_a_tree_with_leaves() {
+        // under the stand-in's lobe alone (the card ends at 1 m), at places the lace of the trace lets through or not
+        let origins: Vec<[f32; 3]> = (0..24).map(|i| [1.1 + 0.035 * i as f32, 0.0, -0.8 + 0.07 * i as f32]).collect();
+        let look = "    rt_fine = true;\n    let h = rt_hit(o, up, 0.04, 50.0);\n    lt_out[gid.x] = vec4<f32>(select(0.0, h.t, h.hit), 0.0, 0.0, 0.0);\n";
+        for photoreal in [false, true] {
+            let f = crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, glass_detail: true, photoreal, ..crate::look::ShaderFeatures::NONE };
+            let met = |cards, past| {
+                let hits = crate::pane_mirror::with_past(past, || trace_scene(cards, &origins, None, f, look))?;
+                assert!(hits.iter().all(|h| h[0] == 0.0 || (h[0] - 5.0).abs() < 1e-3), "{hits:?}");
+                Some(hits.iter().filter(|h| h[0] > 0.0).count())
+            };
+            let Some(bare) = met(false, true) else {
+                eprintln!("no hardware ray queries: skipped");
+                return;
+            };
+            assert!(bare > 0, "photoreal {photoreal}: a tree without leaves keeps its stand-in");
+            assert_eq!(met(true, true), Some(0), "photoreal {photoreal}: a tree with leaves is not met by its stand-in");
+            if !photoreal {
+                assert_eq!(met(true, false), Some(bare), "the fault this repairs");
+            }
+        }
     }
 
     #[test]
