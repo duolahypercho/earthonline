@@ -79,6 +79,7 @@ pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
 pub mod fence_boards; // (`--fence-boards-vary`) a wooden fence's boards and joints differ as in photographs
+pub mod plain_stucco; // (`--plain-stucco`) a stucco coat without a groove at every storey
 pub mod thin_edges; // (`--thin-edges-keep-light`) no open sky on a surface one pixel wide
 pub mod probe_handover; // (`--probe-handover`) no step between the scene probe and the sky at roughness 0.5
 pub mod own_detail; // (`--own-detail`) no made-up detail over a material's own normal map

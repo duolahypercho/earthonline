@@ -214,6 +214,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["lumen_haze"] = eo_render::lumen_haze::status();
     status["sky_visibility"] = eo_render::sky_visibility::status();
     status["thin_edges_keep_light"] = eo_render::thin_edges::status();
+    status["plain_stucco"] = json!(eo_render::plain_stucco::on());
     status["fence_boards_vary"] = eo_render::fence_boards::on().into();
     status["drop_replaced_light"] = renderer.drop_replaced_light_status();
     status["posed_page_cull"] = renderer.posed_page_cull_status();

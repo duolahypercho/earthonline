@@ -1887,6 +1887,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                     micro_rough = clamp(micro_rough + (g0 - 0.5) * 0.07 * keep_g, 0.74, 1.0);
                 }
             }
+// sf:PLAIN_STUCCO-
             if (keep_j > 0.01 && world.y > bldg_base_y + 0.3) {
                 let dv = min(fsv, 1.0 - fsv) * 3.15;
                 let jv = (1.0 - smoothstep(0.006, 0.020, dv)) * keep_j;
@@ -1898,6 +1899,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                     micro_tn.y = micro_tn.y + select(1.0, -1.0, fsv < 0.5) * bv_s * 0.24;
                 }
             }
+// sf:end
 // sf:OPTICS_PBR+
             // (`--optics-pbr`) Subtle near-field stucco hairline thermal cracks & plaster roughness variation.
             let keep_sc = 1.0 - smoothstep(0.004, 0.030, fw);
