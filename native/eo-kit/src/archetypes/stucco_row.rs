@@ -1806,7 +1806,13 @@ fn add_canted_bay(plan: &mut Plan, frame: &Frame, front: &Edge, bay: &J, lift: f
     let outline = |grow: f64| {
         vec![on_edge(&fb, b0 - grow, -0.05), on_edge(&fb, f0 - grow * 0.4, depth + grow), on_edge(&fb, f1 + grow * 0.4, depth + grow), on_edge(&fb, b1 + grow, -0.05)]
     };
-    plan.add_prism(prism_args("bay-sill", "trim", outline(0.025), y_base - 0.06, y_base + 0.04, tag("canted-bay-sill"), None));
+    if crate::bay_foot::enabled() {
+        let room = frame_allowance(frame).min(allowance_of(front)) - depth - 0.02;
+        let under = crate::bay_foot::Under { basis: &fb, s: [f0, f1], base_y: y_base + 0.02, room, floor_y: lift + BAY_HEADROOM_M - 0.05 };
+        crate::bay_foot::draw(plan, &under, &outline, &tag("canted-bay-sill"));
+    } else {
+        plan.add_prism(prism_args("bay-sill", "trim", outline(0.025), y_base - 0.06, y_base + 0.04, tag("canted-bay-sill"), None));
+    }
     if open_bay_windows() {
         // Strip any hidden flat backing window glass inside the wall behind the projecting bay
         // so non-Doelger canted bays never emit double-layer overlapping glass in `water_and_glass`.
@@ -2695,24 +2701,30 @@ fn add_doelger_barrel_bay(
     };
 
     // 1. Two-step curved lower corbel soffit ledge under the floating barrel bay
-    plan.add_prism(prism_args(
-        "bay-sill",
-        "trim",
-        barrel_arc_polygon(&fb, s_mid, half, depth, -0.07, smooth_segs),
-        y_base - 0.10,
-        y_base - 0.04,
-        smooth_tag("barrel-bay-corbel-low", false),
-        None,
-    ));
-    plan.add_prism(prism_args(
-        "bay-sill",
-        "trim",
-        barrel_arc_polygon(&fb, s_mid, half, depth, 0.03, smooth_segs),
-        y_base - 0.04,
-        y_base + 0.02,
-        smooth_tag("barrel-bay-corbel", false),
-        None,
-    ));
+    if crate::bay_foot::enabled() {
+        let under = crate::bay_foot::Under { basis: &fb, s: [s0 + 0.25 * half, s1 - 0.25 * half], base_y: y_base, room: max_allow - 0.02 - depth, floor_y: lift + BAY_HEADROOM_M - 0.05 };
+        let outline = |grow: f64| barrel_arc_polygon(&fb, s_mid, half, depth, grow, smooth_segs);
+        crate::bay_foot::draw(plan, &under, &outline, &smooth_tag("barrel-bay-corbel", false));
+    } else {
+        plan.add_prism(prism_args(
+            "bay-sill",
+            "trim",
+            barrel_arc_polygon(&fb, s_mid, half, depth, -0.07, smooth_segs),
+            y_base - 0.10,
+            y_base - 0.04,
+            smooth_tag("barrel-bay-corbel-low", false),
+            None,
+        ));
+        plan.add_prism(prism_args(
+            "bay-sill",
+            "trim",
+            barrel_arc_polygon(&fb, s_mid, half, depth, 0.03, smooth_segs),
+            y_base - 0.04,
+            y_base + 0.02,
+            smooth_tag("barrel-bay-corbel", false),
+            None,
+        ));
+    }
 
     // 2. Solid underside structural deck below living floor (`y_base + 0.02 .. y_floor`),
     //    then hollow curved exterior stucco knee wall (`"wall"`) + warm cream interior plaster
@@ -3307,7 +3319,12 @@ fn add_doelger_canted_bay(
         ]
     };
 
-    plan.add_prism(prism_args("bay-sill", "trim", outline(0.035), y_base - 0.08, y_base + 0.02, tag("canted-bay-sill"), None));
+    if crate::bay_foot::enabled() {
+        let under = crate::bay_foot::Under { basis: &fb, s: [f0, f1], base_y: y_base, room: max_allow - 0.02 - depth, floor_y: lift + BAY_HEADROOM_M - 0.05 };
+        crate::bay_foot::draw(plan, &under, &outline, &tag("canted-bay-sill"));
+    } else {
+        plan.add_prism(prism_args("bay-sill", "trim", outline(0.035), y_base - 0.08, y_base + 0.02, tag("canted-bay-sill"), None));
+    }
     plan.add_prism(prism_args("bay", "wall", outline(0.0), y_base + 0.02, y_sill - 0.055, tag("canted-bay-apron"), None));
     plan.add_prism(prism_args("bay-sill", "frame", outline(0.045), y_sill - 0.055, y_sill, tag("canted-bay-window-sill"), None));
     plan.add_prism(prism_args("bay", "wall", outline(0.0), y_head, wall_top, tag("canted-bay-head"), None));
