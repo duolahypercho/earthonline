@@ -145,8 +145,8 @@ fn ra_reach(ray: vec3f) -> f32 {{
             let plan = ra.rooms[i][0];
             let axes = ra.rooms[i][1];
             let floor_top = ra.rooms[i][2];
-            let from = eye.xz - plan.xy;
-            let at = vec3f(dot(from, axes.xy), eye.y - floor_top.x, dot(from, axes.zw));
+            let apart = eye.xz - plan.xy;
+            let at = vec3f(dot(apart, axes.xy), eye.y - floor_top.x, dot(apart, axes.zw));
             let size = vec3f(plan.z, floor_top.y - floor_top.x, plan.w);
             let along = vec3f(dot(ray.xz, axes.xy), ray.y, dot(ray.xz, axes.zw));
             let go = select(along, vec3f(1e-6), abs(along) < vec3f(1e-6));
