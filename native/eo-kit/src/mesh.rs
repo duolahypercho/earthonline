@@ -616,6 +616,7 @@ mod tests {
 
     #[test]
     fn edge_bevel_box_emits_outward_wound_chamfers_and_cache_tag() {
+        let _flags = crate::house_plans::tests::FLAG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = edge_bevel_enabled();
         set_edge_bevel(false);
         assert_eq!(edge_bevel_cache_tag(), "");
