@@ -4285,6 +4285,7 @@ fn sf_select_receiver(
         // (`--window-habits`) their lamps, coverings and televisions (window_habits.wgsl)
         "WINDOW_HABITS" => crate::window_habits::on(),
         "COVERING_RELIEF" => crate::window_habits::relief_on(),
+        "COATED_ALUMINIUM" => crate::finish::coated_on(),
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
         "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,
@@ -6771,7 +6772,7 @@ pub fn look_common_source() -> String {
     let sf = shader_features();
     s.push_str(&sf.wgsl()); // the features compiled in (stage P1)
     if sf.physical_materials {
-        s.push_str(crate::wgsl!("finish.wgsl"));
+        s.push_str(&sf_select(crate::wgsl!("finish.wgsl")));
     }
     if sf.continuous_surfaces || sf.physical_materials {
         s.push_str(crate::wgsl!("surface_frame.wgsl"));
