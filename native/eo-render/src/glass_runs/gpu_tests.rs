@@ -238,8 +238,39 @@ fn the_pane_in_front_is_drawn_last_gpu() {
                 hold(&r, false);
                 picture
             };
-            let own = draw(None);
+            // (the light of the scene settles over the first draws: the same order twice is the control)
+            let (mut own, mut settling) = (draw(None), vec![]);
+            for _ in 0..12 {
+                let again = draw(None);
+                settling.push(off(&own, &again));
+                own = again;
+                if settling.last().is_some_and(|d| d.0 == 0) {
+                    break;
+                }
+            }
+            println!("{name}: the same order twice differs by (values, most) {settling:?}");
             let hand = draw(Some(by_hand.clone()));
+            let place = |a: &[u8], b: &[u8]| {
+                let (w, bytes) = (SIZE.0 as usize, a.len() / (SIZE.0 * SIZE.1) as usize);
+                let (mut lo, mut hi, mut n) = ([usize::MAX; 2], [0; 2], 0);
+                for (i, (x, y)) in a.chunks_exact(bytes).zip(b.chunks_exact(bytes)).enumerate() {
+                    if x != y {
+                        n += 1;
+                        for (k, v) in [i % w, i / w].into_iter().enumerate() {
+                            lo[k] = lo[k].min(v);
+                            hi[k] = hi[k].max(v);
+                        }
+                    }
+                }
+                (n, lo, hi)
+            };
+            println!("{name}: by hand {:?}, pixels {:?}", off(&own, &hand), place(&own, &hand));
+            for turn in 0..3 {
+                let (hand2, own2) = (draw(Some(by_hand.clone())), draw(None));
+                println!("{name}, turn {turn}: by hand again {:?}, its own again {:?}, the two {:?} {:?}", off(&hand, &hand2), off(&own, &own2), off(&own2, &hand2), place(&own2, &hand2));
+            }
+            let other = draw(Some(by_hand.iter().rev().copied().collect()));
+            println!("{name}: the wrong order {:?} {:?}", off(&own, &other), place(&own, &other));
             let wrong = draw(Some(by_hand.iter().rev().copied().collect()));
             assert_eq!(off(&own, &hand).0, 0, "{name}: the frame's order is not back to front");
             assert!(off(&own, &wrong).0 > 100, "{name}: the order cannot be seen, {} values differ", off(&own, &wrong).0);

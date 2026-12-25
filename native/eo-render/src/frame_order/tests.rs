@@ -106,15 +106,43 @@ fn frame_order_all_moves_apply_one_after_another() {
         "post",
     ]);
     // (`shadow-cull` comes before the fog's anchor, so the fog does not cross it)
-    let (order, did) = plan(&held, table(2));
+    let (order, did) = plan(&held, table(15));
     assert_eq!(did, vec![Outcome::Moved; 4]);
     once_each(&order, held.len());
     assert_eq!(order, [1, 2, 10, 3, 5, 0, 4, 6, 8, 7, 9, 11]);
 }
 
 #[test]
+fn frame_order_each_bit_is_one_move_and_the_switch_leaves_the_strand_order() {
+    let names = |mode| table(mode).iter().map(|m| m.what).collect::<Vec<_>>();
+    assert_eq!(names(1), [SCALP_ORDER]);
+    assert_eq!(names(2), [SUN_REQUESTS]);
+    assert_eq!(names(4), [GROOM_ORDER]);
+    assert_eq!(names(8), [LIT_FOG]);
+    assert_eq!(names(LAUNCHED), [SCALP_ORDER, SUN_REQUESTS, LIT_FOG]);
+    assert!(std::ptr::eq(table(3), table(3)), "the same table each frame: its counts go on");
+}
+
+#[test]
+fn frame_order_takes_the_readback_behind_a_pass_along() {
+    // as wgpu hands the sun requests over: a clear, the pass, its readback, then others' copies
+    let clear = Held { copied: vec![1], ..Held::default() };
+    let requests = Held { bound: vec![1, 2], ..pass(SUN_REQUESTS) };
+    let readback = Held { copied: vec![1, 9], ..Held::default() };
+    let others = Held { copied: vec![30], ..Held::default() };
+    let held = vec![pass("city-late [small-tiles]"), clear, requests, readback, others, pass("radiance-cache-commit"), pass(BEFORE_CACHE)];
+    let (order, did) = plan(&held, table(2));
+    assert_eq!(did, [Outcome::Moved]);
+    assert_eq!(order, [0, 1, 4, 5, 2, 3, 6]);
+    // a later copy that touches the readback's target holds it, behind another pass's buffer
+    let mut late = held.clone();
+    late.insert(6, Held { copied: vec![9], ..Held::default() });
+    assert_eq!(plan(&late, table(2)).1, [Outcome::Shared]);
+}
+
+#[test]
 fn frame_order_no_list_names_its_own_pass_and_anchors_are_crossed_only_going_earlier() {
-    for m in table(2) {
+    for m in table(15) {
         assert!(!m.cross.contains(&m.what), "{}", m.what);
         assert_ne!(m.what, m.before);
     }

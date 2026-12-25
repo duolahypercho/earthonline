@@ -14,6 +14,7 @@ use std::sync::{
 };
 
 /// The buffer whose one pass is `what` goes right before the buffer that begins with `before`.
+/// Copies right behind it that touch what it uses (its readback) go with it.
 pub struct Move {
     pub what: &'static str,
     pub before: &'static str,
@@ -115,7 +116,16 @@ fn apply(order: &mut Vec<usize>, held: &[Held], m: &Move) -> Outcome {
         }
         first
     };
-    let (start, end, target) = (lead(from), from + 1, lead(to));
+    // wgpu ends the pass's buffer with the pass: the copies recorded behind it stand in the next.
+    let mut end = from + 1;
+    while end < order.len() && end != to {
+        let next = &held[order[end]];
+        if next.own().next().is_some() || next.other || !next.shares(&[&held[order[from]]]) {
+            break;
+        }
+        end += 1;
+    }
+    let (start, target) = (lead(from), lead(to));
     if target == end || target == start {
         return Outcome::InPlace;
     }

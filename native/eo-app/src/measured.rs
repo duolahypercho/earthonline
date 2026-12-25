@@ -1,5 +1,6 @@
 //! What normal play turns on because it was seen in the running game, timed on against off, and
 //! gives the old picture back when it is off (or was approved by the owner with pictures).
+//! On 2026-12-24 the owner had the finished windows, plants and cars turned on together.
 //!
 //! Many crates read the process's own command line, so the list goes there: `main` starts the same
 //! program again in place (same process id) with the words that are missing. Every reader then
@@ -28,6 +29,12 @@ const FASTER: &[Row] = &[
     ("lazy-command-buffers", &[]),
     ("keep-residency-set", &[]),
     ("tile-release-steps", &[]),
+    ("glass-early-tests", &[]),
+    ("cutout-early-tests", &[]),
+    ("small-tiles", &[]),
+    ("receivers-first", &[]),
+    ("indoor-lamp-table", &[]),
+    ("frame-order", &[]),
 ];
 
 /// The windows (their session's hand-over).
@@ -42,6 +49,16 @@ const WINDOWS: &[Row] = &[
     ("window-habits", &["real-windows"]),
     ("tower-glass", &["real-windows"]),
     ("facade-sun", &["tower-glass"]),
+    ("reflected-city", &["tower-glass"]),
+    ("room-glass", &["real-windows"]),
+    ("room-pixels", &["real-windows"]),
+    ("furnished-rooms", &["real-windows"]),
+    ("indoor-white", &["real-windows"]),
+    ("indoor-meter", &[]),
+    ("window-view", &["real-windows", "indoor-meter"]),
+    ("walk-in-shops", &[]),
+    ("cafe-life", &["walk-in-shops"]),
+    ("pane-ray-on-line", &["real-windows"]),
 ];
 
 /// The trees and plants (their session's hand-over).
@@ -56,10 +73,37 @@ const PLANTS: &[Row] = &[
     ("caused-weeds", &[]),
     ("planted-areas", &[]),
     ("park-tree-pictures", &[]),
+    ("tree-screen-size", &[]),
+    ("full-far-crowns", &["tree-forms"]),
+    ("tree-shadow-detail", &[]),
+    ("far-canopy", &[]),
+    ("prop-room-light", &[]),
+    ("full-crowns", &["tree-forms"]),
+    ("leaf-relief", &[]),
+    ("leaves-for-every-tree", &[]),
+    ("whole-traced-props", &[]),
+    ("one-lawn", &[]),
+    ("grown-palms", &[]),
+];
+
+/// The cars (their session's hand-over; what folds and how people are struck is on without a word).
+const CARS: &[Row] = &[
+    ("car-full", &[]),
+    ("car-live-look", &["car-full"]),
+    ("car-body-shape", &[]),
+    ("car-tyre-slip", &[]),
+    ("car-own-drive", &[]),
+    ("car-lamp-master", &[]),
+    ("wheel-blur", &[]),
+    ("crash-drive", &[]),
+    ("crash-sound", &[]),
+    ("solid-traffic", &[]),
+    ("breakaway-props", &[]),
+    ("dented-car-rays", &[]),
 ];
 
 fn rows() -> impl Iterator<Item = &'static Row> {
-    [FASTER, WINDOWS, PLANTS].into_iter().flatten()
+    [FASTER, WINDOWS, PLANTS, CARS].into_iter().flatten()
 }
 
 /// The line with the missing words in front, or None where it stays as it is: not normal play

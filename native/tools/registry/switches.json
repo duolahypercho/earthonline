@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1582,
-  "names": 2689,
+  "features": 1585,
+  "names": 2695,
   "kill_only": 319,
   "opt_in_only": 156,
-  "both_forms": 1107,
+  "both_forms": 1110,
   "play_look_on": 274,
   "refused": 31,
   "other_program": 20,
@@ -18,19 +18,19 @@
  },
  "by_stream": {
   "AU": 5,
-  "BU": 188,
+  "BU": 189,
   "CA": 71,
   "CH": 54,
   "DA": 2,
   "EN": 6,
   "GA": 449,
   "LF": 20,
-  "LI": 220,
+  "LI": 221,
   "ON": 8,
   "PF": 66,
   "PH": 2,
   "PR": 1,
-  "SK": 57,
+  "SK": 58,
   "ST": 68,
   "SU": 24,
   "TE": 53,
@@ -25921,6 +25921,44 @@
    "status": []
   },
   {
+   "feature": "lumen-haze",
+   "on": "--lumen-haze",
+   "off": "--no-lumen-haze",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/lumen_haze.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-25",
+   "added_commit": "2b2afc7f",
+   "parser": {
+    "--lumen-haze": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-lumen-haze": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "lumen-hit-cache",
    "on": "--lumen-hit-cache",
    "off": "--no-lumen-hit-cache",
@@ -31474,6 +31512,78 @@
      "ui": "accepted"
     },
     "--no-pane-grid": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pane-hit-light",
+   "on": "--pane-hit-light",
+   "off": "--no-pane-hit-light",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/pane_mirror.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-25",
+   "added_commit": "1e18d5ed",
+   "parser": {
+    "--pane-hit-light": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pane-hit-light": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pane-hit-scan",
+   "on": "--pane-hit-scan",
+   "off": "--no-pane-hit-scan",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/pane_mirror.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-25",
+   "added_commit": "1e18d5ed",
+   "parser": {
+    "--pane-hit-scan": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pane-hit-scan": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
