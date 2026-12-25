@@ -4,13 +4,16 @@ What people leave about: papers and mugs on a low table, a filled bookcase, tins
 hook. A room with only its furniture looks staged. Nothing here belongs to one house; a plan places each by name.
 
 A group that is always seen together is one GLB with one opaque material and one 2048 atlas (albedo, normal, ORM), so it
-costs one draw and a quarter of a texture layer. The two plants share one atlas with an alpha mask. Metres, +Y up, front +Z.
+costs one draw and a quarter of a texture layer. The plants' leaves are closed shells, nothing is cut out by a mask. Metres, +Y up, front +Z.
 
 - `living/`: `things_coffee_table`, `bookcase_low_filled`, `frames_wall_mixed`, `things_cabinet_top`,
   `cord_extension_floor`, `slippers_cloth_pair`
 - `kitchen/`: `things_counter_back`, `toaster_two_slot`, `things_sink_side`, `things_beside_stove`,
   `things_cutting_board`, `papers_magnets_panel`, `bin_swing_top`, `mat_woven_small`
-- `soft/`: `plant_broadleaf_small`, `plant_leafy_tall`, `jacket_over_chair`, `bag_cloth_slumped`, `towel_dish_on_hook`,
+- `plants2/`: `plant_leafy_tall`, a rubber plant (Ficus elastica) of 25 blades, and `plant_broadleaf_small`, a cast-iron
+  plant (Aspidistra elatior) of 18, with yellowed, torn and dusty leaves in odd pots. Blade sizes follow the species; no
+  source gave the pots, they are guesses.
+- `soft/`: `jacket_over_chair`, `bag_cloth_slumped`, `towel_dish_on_hook`,
   `laundry_basket_full`, `towel_hand_crumpled`
 
 ## Made again, 12-24 evening
@@ -38,7 +41,7 @@ A set named in `install.py` REMADE takes the place of the item of the same name 
 ## Running
 From `<set>/`: `sh ../../floor2/scripts/bl.sh scripts/<item>.py` in headless Blender, on the processor. Living: one script
 an item, then `render.py`, `contact.py` and `python3 -I scripts/verify.py`. Kitchen: `scripts/mk.py <item>` runs
-`it_<item>.py`, `look.py` renders. Soft: `plants.py`, `bag.py`, `basket.py`, `jacket.py`, `towel.py`, then `check.py`.
+`it_<item>.py`, `look.py` renders. Plants2: `plant.py`, `check_item.py`. Soft: `bag.py`, `basket.py`, `jacket.py`, `towel.py`, then `check.py`.
 They read the scans, fonts and models the sets `items/` and `hard/` fetched (`hard/scripts/fetch_surfaces.py`,
 `fetch_fonts.py`); each item's provenance names every file with its author, link, licence and SHA-256.
 
