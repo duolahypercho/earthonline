@@ -15,7 +15,7 @@ use crate::pose_pool::{
     J_SPINE2, JOINT_PARENT, LIVE_POSE_JOINTS, mask_right_arm, mask_upper_body,
     normalize_relaxed_hand, orient_hand_frame, solve_two_bone_ik,
 };
-use eo_sim::output::{HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState};
+use eo_sim::output::{HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState, SocialState};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,32 +48,63 @@ pub const MAX_BONE_DRIFT_MM_GATE: f32 = 1.0;
 /// Maximum allowed per-frame parent-relative joint angular velocity (deg/s).
 pub const MAX_JOINT_VEL_DEG_S_GATE: f32 = 900.0;
 
-// Anticipation chain time constants (seconds): eyes lead head lead shoulders.
-const TAU_EYE_S: f32 = 0.08;
-const TAU_HEAD_S: f32 = 0.22;
-const TAU_SHOULDER_S: f32 = 0.40;
-/// Human saccade peak angular speed saturation (rad/s, ~650 deg/s).
-const MAX_EYE_RATE_RAD_S: f32 = 11.35;
+// Anticipation chain time constants (seconds): crisp 3-tier eyes -> head -> shoulders lead-in.
+const TAU_EYE_S: f32 = 0.055;
+const TAU_HEAD_S: f32 = 0.18;
+const TAU_SHOULDER_S: f32 = 0.36;
+/// Human saccade peak angular speed saturation (rad/s, ~620 deg/s).
+const MAX_EYE_RATE_RAD_S: f32 = 10.8;
 
-// ------------------------------------------------------------------ Math Helpers
+// Strict parent-relative anatomical gaze bounds (radians).
+const MAX_SHOULDER_YAW_RAD: f32 = 28.0_f32.to_radians();
+const MAX_HEAD_REL_YAW_RAD: f32 = 68.0_f32.to_radians();
+const MAX_EYE_REL_YAW_RAD: f32 = 34.0_f32.to_radians();
+const MAX_EYE_REL_PITCH_RAD: f32 = 24.0_f32.to_radians();
+
+// Automatic pose-jump inertialization threshold (18 deg in parent-relative space).
+const AUTO_INERT_JUMP_RAD: f32 = 18.0_f32.to_radians();
+
+// Per-joint smooth angular slew ceilings (deg/s), comfortably below the 900 deg/s gate.
+const MAX_UPPER_SLEW_DEG_S: f32 = 640.0;
+const MAX_LEG_SLEW_DEG_S: f32 = 730.0;
+
+// ------------------------------------------------------------------ Math & NaN-Safe Helpers
+
+#[inline]
+fn finite_or(x: f32, fallback: f32) -> f32 {
+    if x.is_finite() { x } else { fallback }
+}
 
 #[inline]
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let denom = b - a;
+    if denom.abs() < 1e-8 {
+        return if x >= b { 1.0 } else { 0.0 };
+    }
+    let t = ((x - a) / denom).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
 #[inline]
 fn wrap_angle(a: f32) -> f32 {
+    if !a.is_finite() {
+        return 0.0;
+    }
     (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
 #[inline]
 fn exp_alpha(dt: f32, tau: f32) -> f32 {
-    if tau <= 1e-5 {
+    if !dt.is_finite() || dt <= 0.0 {
+        return 0.0;
+    }
+    if !tau.is_finite() || tau <= 1e-5 {
         1.0
     } else {
-        1.0 - (-dt / tau).exp()
+        (1.0 - (-dt / tau).exp()).clamp(0.0, 1.0)
     }
 }
 
@@ -93,27 +124,100 @@ fn hash01(seed: u64, salt: u64) -> f32 {
 }
 
 #[inline]
+fn safe_quat(q: Quat) -> Quat {
+    if q.is_finite() && q.length_squared() > 1e-8 {
+        q.normalize()
+    } else {
+        Quat::IDENTITY
+    }
+}
+
+#[inline]
+fn safe_slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let a = safe_quat(a);
+    let mut b = safe_quat(b);
+    if a.dot(b) < 0.0 {
+        b = -b;
+    }
+    let t = finite_or(t, 0.0).clamp(0.0, 1.0);
+    safe_quat(a.slerp(b, t))
+}
+
+#[inline]
+fn safe_rotation_arc(from: Vec3, to: Vec3) -> Quat {
+    if !from.is_finite() || !to.is_finite() {
+        return Quat::IDENTITY;
+    }
+    let fl = from.length_squared();
+    let tl = to.length_squared();
+    if fl < 1e-10 || tl < 1e-10 {
+        return Quat::IDENTITY;
+    }
+    let a = from / fl.sqrt();
+    let b = to / tl.sqrt();
+    let dot = a.dot(b).clamp(-1.0, 1.0);
+    if dot > 0.999999 {
+        return Quat::IDENTITY;
+    }
+    if dot < -0.999999 {
+        let ortho = if a.x.abs() < 0.85 { Vec3::X } else { Vec3::Y };
+        let axis = a.cross(ortho).normalize_or(Vec3::Z);
+        return Quat::from_axis_angle(axis, std::f32::consts::PI);
+    }
+    safe_quat(Quat::from_rotation_arc(a, b))
+}
+
+#[inline]
 fn decay_spring_damper_f32(x: &mut f32, v: &mut f32, halflife: f32, dt: f32) {
+    if !x.is_finite() {
+        *x = 0.0;
+    }
+    if !v.is_finite() {
+        *v = 0.0;
+    }
     let y = (4.0 * std::f32::consts::LN_2) / halflife.max(1e-4);
     let j1 = *v + *x * y;
     let eydt = (-y * dt).exp();
     *x = eydt * (*x + j1 * dt);
     *v = eydt * (*v - j1 * y * dt);
+    if !x.is_finite() || !v.is_finite() {
+        *x = 0.0;
+        *v = 0.0;
+    }
 }
 
 #[inline]
 fn decay_spring_damper_vec3(x: &mut Vec3, v: &mut Vec3, halflife: f32, dt: f32) {
+    if !x.is_finite() {
+        *x = Vec3::ZERO;
+    }
+    if !v.is_finite() {
+        *v = Vec3::ZERO;
+    }
     let y = (4.0 * std::f32::consts::LN_2) / halflife.max(1e-4);
     let j1 = *v + *x * y;
     let eydt = (-y * dt).exp();
     *x = (*x + j1 * dt) * eydt;
     *v = (*v - j1 * y * dt) * eydt;
+    if !x.is_finite() || !v.is_finite() {
+        *x = Vec3::ZERO;
+        *v = Vec3::ZERO;
+    }
 }
 
 #[inline]
 fn track_spring_f32(x: &mut f32, v: &mut f32, goal: f32, halflife: f32, dt: f32) {
-    let mut dx = *x - goal;
+    let goal = finite_or(goal, 0.0);
+    let mut dx = finite_or(*x, goal) - goal;
     decay_spring_damper_f32(&mut dx, v, halflife, dt);
+    *x = goal + dx;
+}
+
+#[inline]
+fn track_spring_vec3(x: &mut Vec3, v: &mut Vec3, goal: Vec3, halflife: f32, dt: f32) {
+    let goal = if goal.is_finite() { goal } else { Vec3::ZERO };
+    let mut dx = if x.is_finite() { *x - goal } else { Vec3::ZERO };
+    decay_spring_damper_vec3(&mut dx, v, halflife, dt);
     *x = goal + dx;
 }
 
@@ -136,34 +240,29 @@ fn quat_to_scaled_axis_short(mut q: Quat) -> Vec3 {
 
 #[inline]
 fn quat_from_scaled_axis(v: Vec3) -> Quat {
+    if !v.is_finite() {
+        return Quat::IDENTITY;
+    }
     let len = v.length();
     if len < 1e-6 || !len.is_finite() {
         Quat::IDENTITY
     } else {
-        Quat::from_axis_angle(v / len, len).normalize()
+        safe_quat(Quat::from_axis_angle(v / len, len))
     }
 }
 
 fn pose_to_local_quats(pose: &BipPose) -> [Quat; LIVE_POSE_JOINTS] {
     let mut loc = [Quat::IDENTITY; LIVE_POSE_JOINTS];
-    loc[0] = if pose.dq[0].is_finite() && pose.dq[0].length_squared() > 1e-6 {
-        pose.dq[0].normalize()
-    } else {
-        Quat::IDENTITY
-    };
+    loc[0] = safe_quat(pose.dq[0]);
     for k in 1..LIVE_POSE_JOINTS {
         let par = JOINT_PARENT[k].unwrap_or(0);
-        let qp = if pose.dq[par].is_finite() && pose.dq[par].length_squared() > 1e-6 {
-            pose.dq[par].normalize()
-        } else {
-            Quat::IDENTITY
-        };
+        let qp = safe_quat(pose.dq[par]);
         let qk = if pose.dq[k].is_finite() && pose.dq[k].length_squared() > 1e-6 {
             pose.dq[k].normalize()
         } else {
             qp
         };
-        let mut rel = (qp.inverse() * qk).normalize();
+        let mut rel = safe_quat(qp.inverse() * qk);
         if rel.w < 0.0 {
             rel = -rel;
         }
@@ -174,14 +273,54 @@ fn pose_to_local_quats(pose: &BipPose) -> [Quat; LIVE_POSE_JOINTS] {
 
 fn pose_from_local_quats(pelvis_pos: Vec3, loc: &[Quat; LIVE_POSE_JOINTS], bind: &[[f32; 3]]) -> BipPose {
     let mut out = BipPose::bind(bind);
-    out.pos[0] = pelvis_pos;
-    out.dq[0] = loc[0].normalize();
+    out.pos[0] = if pelvis_pos.is_finite() {
+        pelvis_pos
+    } else {
+        Vec3::from(bind[J_PELVIS])
+    };
+    out.dq[0] = safe_quat(loc[0]);
     for k in 1..LIVE_POSE_JOINTS {
         let par = JOINT_PARENT[k].unwrap_or(0);
-        out.dq[k] = (out.dq[par] * loc[k]).normalize();
+        out.dq[k] = safe_quat(out.dq[par] * safe_quat(loc[k]));
     }
     out.solve_fk(bind);
     out
+}
+
+/// Hard post-step finite-pose safeguard: guarantees every joint position is finite
+/// and every joint quaternion is finite & unit-length across all 55 joints.
+fn sanitize_pose_finite(pose: &mut BipPose, bind: &[[f32; 3]]) {
+    if !pose.pos[J_PELVIS].is_finite() {
+        pose.pos[J_PELVIS] = Vec3::from(bind[J_PELVIS]);
+    }
+    pose.dq[0] = safe_quat(pose.dq[0]);
+    for k in 1..LIVE_POSE_JOINTS {
+        let par = JOINT_PARENT[k].unwrap_or(0);
+        if !pose.dq[k].is_finite() || pose.dq[k].length_squared() < 1e-6 {
+            pose.dq[k] = pose.dq[par];
+        } else {
+            pose.dq[k] = pose.dq[k].normalize();
+        }
+    }
+    pose.solve_fk(bind);
+    for k in 0..LIVE_POSE_JOINTS {
+        if !pose.pos[k].is_finite() {
+            pose.pos[k] = Vec3::from(bind[k]);
+        }
+    }
+}
+
+/// Returns true iff every joint `pos[k]` is finite and every `dq[k]` is finite and unit-length.
+pub fn is_pose_finite(pose: &BipPose) -> bool {
+    for k in 0..LIVE_POSE_JOINTS {
+        if !pose.pos[k].is_finite() || !pose.dq[k].is_finite() {
+            return false;
+        }
+        if (pose.dq[k].length_squared() - 1.0).abs() > 1e-3 {
+            return false;
+        }
+    }
+    true
 }
 
 // ------------------------------------------------------------------ Canonical 55-Joint Bip01 Bind
@@ -208,7 +347,6 @@ pub fn canonical_bip_bind() -> [[f32; 3]; LIVE_POSE_JOINTS] {
     b[J_L_UARM] = [0.185, 1.42, 0.0];
     b[J_L_FARM] = [0.215, 1.13, -0.01];
     b[J_L_HAND] = [0.230, 0.87, 0.015];
-    // Left fingers: 0 = thumb, 1..4 = index..pinky (3 phalanges each)
     let thumb_l = [[0.224, 0.842, 0.045], [0.220, 0.818, 0.062], [0.218, 0.796, 0.072]];
     for s in 0..3 {
         b[J_L_FINGER0 + s] = thumb_l[s];
@@ -266,9 +404,15 @@ fn solve_soft_leg_ik(
     target: Vec3,
     side_sign: f32,
 ) {
+    if !target.is_finite() {
+        return;
+    }
     let p_r = pose.pos[thigh];
     let p_m = pose.pos[calf];
     let p_e = pose.pos[foot];
+    if !p_r.is_finite() || !p_m.is_finite() || !p_e.is_finite() {
+        return;
+    }
     let l1 = (p_m - p_r).length();
     let l2 = (p_e - p_m).length();
     if l1 < 1e-4 || l2 < 1e-4 {
@@ -278,7 +422,6 @@ fn solve_soft_leg_ik(
     let raw_dist = d_vec.length();
     let max_reach = l1 + l2;
     let min_reach = (l1 - l2).abs() + 0.02;
-    // Keep soft reach cap at 99.1% so the knee retains at least ~7.5 deg natural flexion.
     let soft_start = max_reach * 0.968;
     let soft_cap = max_reach * 0.991;
     let dist = if raw_dist <= min_reach {
@@ -291,12 +434,10 @@ fn solve_soft_leg_ik(
     };
     let dn = d_vec.normalize_or(Vec3::NEG_Y);
 
-    // Knee bends anatomically forward (+Z in pelvis/body space), slightly outward.
     let pelvis_fwd = (pose.dq[J_PELVIS] * Vec3::Z).normalize_or(Vec3::Z);
     let pelvis_lat = (pose.dq[J_PELVIS] * Vec3::X).normalize_or(Vec3::X);
     let want_pole_raw = (pelvis_fwd + pelvis_lat * (0.06 * side_sign)).normalize_or(Vec3::Z);
     let mut pole = (want_pole_raw - dn * want_pole_raw.dot(dn)).normalize_or(Vec3::Z);
-    // Valgus guard: never let knee pole tilt medially inward.
     let medial_tilt = -pole.dot(pelvis_lat) * side_sign;
     if medial_tilt > 0.04 {
         pole += pelvis_lat * (side_sign * (medial_tilt - 0.04));
@@ -310,11 +451,11 @@ fn solve_soft_leg_ik(
 
     let cur_u = (pose.pos[calf] - p_r).normalize_or(dn);
     let want_u = (mid_want - p_r).normalize_or(dn);
-    pose.rotate_subtree(thigh, Quat::from_rotation_arc(cur_u, want_u));
+    pose.rotate_subtree(thigh, safe_rotation_arc(cur_u, want_u));
 
     let cur_l = (pose.pos[foot] - pose.pos[calf]).normalize_or(dn);
     let want_l = (end_want - pose.pos[calf]).normalize_or(dn);
-    pose.rotate_subtree(calf, Quat::from_rotation_arc(cur_l, want_l));
+    pose.rotate_subtree(calf, safe_rotation_arc(cur_l, want_l));
 }
 
 /// Signed anatomical hinge flexion angle (radians, `> 0` normal flexion, `< 0` hyper-extension)
@@ -325,7 +466,7 @@ fn signed_hinge_flexion(p_root: Vec3, p_mid: Vec3, p_end: Vec3, hinge_axis: Vec3
     let l = (p_end - p_mid).normalize_or(Vec3::NEG_Y);
     let cos_a = u.dot(l).clamp(-1.0, 1.0);
     let sin_a = u.cross(l).dot(hinge_axis.normalize_or(Vec3::X));
-    sin_a.atan2(cos_a)
+    finite_or(sin_a.atan2(cos_a), 0.1)
 }
 
 /// Enforce hard anatomical knee and elbow flexion bounds (`>= 3 deg`, `<= 142 deg`) so
@@ -335,45 +476,23 @@ fn enforce_anatomical_joint_limits(pose: &mut BipPose) {
     for &(thigh, calf, foot) in &[(J_L_THIGH, J_L_CALF, J_L_FOOT), (J_R_THIGH, J_R_CALF, J_R_FOOT)] {
         let axis = (pose.dq[thigh] * Vec3::X).normalize_or(Vec3::X);
         let flex = signed_hinge_flexion(pose.pos[thigh], pose.pos[calf], pose.pos[foot], axis);
-        let min_flex = 0.055f32; // ~3.2 deg soft knee minimum
-        let max_flex = 2.45f32; // ~140 deg
+        let min_flex = 0.055f32;
+        let max_flex = 2.45f32;
         if flex < min_flex || flex > max_flex {
             let clamped = flex.clamp(min_flex, max_flex);
-            let corr = clamped - flex;
-            pose.rotate_subtree(calf, Quat::from_axis_angle(axis, corr));
+            pose.rotate_subtree(calf, Quat::from_axis_angle(axis, clamped - flex));
         }
     }
 
     // Elbows: normal flexion bends forearm forward/inward (hinge_axis = dq[uarm] * -X).
     for &(uarm, farm, hand) in &[(J_L_UARM, J_L_FARM, J_L_HAND), (J_R_UARM, J_R_FARM, J_R_HAND)] {
-        let u = (pose.pos[farm] - pose.pos[uarm]).normalize_or(Vec3::NEG_Y);
-        let l = (pose.pos[hand] - pose.pos[farm]).normalize_or(Vec3::NEG_Y);
-        let mut axis = (pose.dq[uarm] * Vec3::NEG_X).normalize_or(Vec3::NEG_X);
-        // Align humeral axial roll cleanly if an arm IK bend plane drifted from axis.
-        let bend_n = u.cross(l);
-        if bend_n.length_squared() > 0.04 {
-            let bn = bend_n.normalize();
-            if bn.dot(axis) < 0.0 {
-                // Check if the bend itself is physically forward (in chest/body space) rather
-                // than an inverted humeral twist; if forward, align humeral axis with bend plane.
-                let body_fwd = (pose.dq[J_SPINE2] * Vec3::Z).normalize_or(Vec3::Z);
-                let arm_inward = l - u * l.dot(u);
-                if arm_inward.dot(body_fwd) > 0.0 {
-                    let ax_perp = (axis - u * axis.dot(u)).normalize_or(axis);
-                    let bn_perp = (bn - u * bn.dot(u)).normalize_or(bn);
-                    let q_twist = Quat::from_rotation_arc(ax_perp, bn_perp);
-                    pose.dq[uarm] = (q_twist * pose.dq[uarm]).normalize();
-                    axis = (pose.dq[uarm] * Vec3::NEG_X).normalize_or(Vec3::NEG_X);
-                }
-            }
-        }
+        let axis = (pose.dq[uarm] * Vec3::NEG_X).normalize_or(Vec3::NEG_X);
         let flex = signed_hinge_flexion(pose.pos[uarm], pose.pos[farm], pose.pos[hand], axis);
-        let min_flex = 0.075f32; // ~4.3 deg natural relaxed elbow bend
-        let max_flex = 2.48f32; // ~142 deg
+        let min_flex = 0.075f32;
+        let max_flex = 2.48f32;
         if flex < min_flex || flex > max_flex {
             let clamped = flex.clamp(min_flex, max_flex);
-            let corr = clamped - flex;
-            pose.rotate_subtree(farm, Quat::from_axis_angle(axis, corr));
+            pose.rotate_subtree(farm, Quat::from_axis_angle(axis, clamped - flex));
         }
     }
 }
@@ -381,7 +500,7 @@ fn enforce_anatomical_joint_limits(pose: &mut BipPose) {
 /// Count knee or elbow hyper-extension violations (`flex < -1.1 deg`) on a pose.
 pub fn count_hyper_extensions(pose: &BipPose) -> u32 {
     let mut count = 0u32;
-    let thresh = -0.02f32; // -1.15 deg tolerance for numerical noise
+    let thresh = -0.02f32;
     for &(thigh, calf, foot) in &[(J_L_THIGH, J_L_CALF, J_L_FOOT), (J_R_THIGH, J_R_CALF, J_R_FOOT)] {
         let axis = (pose.dq[thigh] * Vec3::X).normalize_or(Vec3::X);
         if signed_hinge_flexion(pose.pos[thigh], pose.pos[calf], pose.pos[foot], axis) < thresh {
@@ -429,16 +548,16 @@ pub fn synthesize_locomotion_base_pose(
     time: f32,
 ) -> BipPose {
     let mut pose = BipPose::bind(bind);
-    let spd = speed.max(0.0);
-    let phase = gait_phase.rem_euclid(1.0);
+    let spd = finite_or(speed, 0.0).max(0.0);
+    let phase = finite_or(gait_phase, 0.0).rem_euclid(1.0);
+    let slope_pitch = finite_or(slope_pitch, 0.0);
+    let time = finite_or(time, 0.0);
     let walk_w = smoothstep(0.06, 0.42, spd);
     let run_w = smoothstep(2.10, 3.80, spd);
 
-    // Compute ground-matched stride travel so stance feet naturally travel backward at ~speed.
     let body_h = (bind[J_HEAD][1] + 0.16).clamp(1.30, 2.10) as f64;
     let cycle_stride = gait::stride(spd.max(0.35) as f64, body_h) as f32;
     let stance_frac = 0.60 - 0.16 * run_w;
-    // Match anatomical flat-foot stance span (initial contact -> heel-off) to natural leg reach.
     let max_stance_span = 0.58 + 0.08 * run_w;
     let stance_span = (cycle_stride * stance_frac).min(max_stance_span) * walk_w;
     let front_reach = stance_span * 0.52;
@@ -446,50 +565,51 @@ pub fn synthesize_locomotion_base_pose(
 
     // 1. Pelvis vertical bob, subtle standing knee-softness drop, lateral stance shift, and counter-twist.
     let double_freq = (phase * 2.0 * std::f32::consts::TAU).cos();
-    let base_knee_soft_drop = 0.012 + 0.018 * walk_w + 0.028 * run_w;
+    let base_knee_soft_drop = 0.010 + 0.015 * walk_w + 0.025 * run_w;
     let bob_amp = (0.016 + 0.020 * run_w) * walk_w;
     let pelvis_dy = -base_knee_soft_drop - bob_amp * double_freq;
 
     let idle_sway = (1.0 - walk_w) * (time * 0.16 * std::f32::consts::TAU).sin() * 0.007;
-    // Left mid-stance at phase 0.25 -> shift +X (left); right mid-stance at 0.75 -> shift -X (right).
     let walk_sway = walk_w * (phase * std::f32::consts::TAU).sin() * (0.018 - 0.005 * run_w);
     let pelvis_dx = idle_sway + walk_sway;
 
     pose.pos[J_PELVIS] += Vec3::new(pelvis_dx, pelvis_dy, 0.0);
     pose.solve_fk(bind);
 
-    // Pelvis yaw: at phase=0 (left heel strike) left hip (+X) advances (+Z) => negative Y rotation.
     let pelvis_yaw = -(0.075 + 0.055 * run_w) * walk_w * (phase * std::f32::consts::TAU).cos();
     let pelvis_roll = (0.028 * walk_w) * (phase * std::f32::consts::TAU).sin();
     pose.rotate_subtree(
         J_PELVIS,
-        (Quat::from_rotation_y(pelvis_yaw) * Quat::from_rotation_z(pelvis_roll)).normalize(),
+        safe_quat(Quat::from_rotation_y(pelvis_yaw) * Quat::from_rotation_z(pelvis_roll)),
     );
 
-    // Thorax counter-rotation + forward locomotion & slope lean.
     let counter_yaw = -pelvis_yaw * 1.15;
-    let urgency_lean = match reaction {
-        NpcReactionKind::ConfrontOrFlee if spd > 1.8 => 0.06,
-        NpcReactionKind::RainShelter if spd > 0.6 => 0.04,
-        _ => 0.0,
+    let is_fleeing = rich.social_state == SocialState::PanicFlee
+        || (reaction == NpcReactionKind::ConfrontOrFlee && spd > 1.8);
+    let urgency_lean = if is_fleeing {
+        0.10
+    } else if reaction == NpcReactionKind::RainShelter && spd > 0.6 {
+        0.04
+    } else {
+        0.0
     };
     let forward_lean = (0.035 * walk_w
         + 0.115 * run_w
         + slope_pitch.clamp(-0.35, 0.35) * 0.36 * walk_w
         + urgency_lean)
-        .clamp(-0.14, 0.28);
+        .clamp(-0.14, 0.30);
 
     for &(joint, w) in &[(J_SPINE, 0.30f32), (J_SPINE1, 0.35), (J_SPINE2, 0.35)] {
-        let q = (Quat::from_rotation_y(counter_yaw * w)
-            * Quat::from_rotation_x(forward_lean * w)
-            * Quat::from_rotation_z(-pelvis_roll * 0.65 * w))
-        .normalize();
+        let q = safe_quat(
+            Quat::from_rotation_y(counter_yaw * w)
+                * Quat::from_rotation_x(forward_lean * w)
+                * Quat::from_rotation_z(-pelvis_roll * 0.65 * w),
+        );
         pose.rotate_subtree(joint, q);
     }
-    // Keep neck/head level on the horizon.
     pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-forward_lean * 0.72));
 
-    // 2. Foot trajectories & soft-knee 2-bone leg IK with heel-strike / toe-off ankle articulation.
+    // 2. Foot trajectories & soft-knee 2-bone leg IK with C0/C1 heel-strike & toe-off articulation.
     let legs = [
         (J_L_THIGH, J_L_CALF, J_L_FOOT, J_L_TOE, 0.0f32, 1.0f32),
         (J_R_THIGH, J_R_CALF, J_R_FOOT, J_R_TOE, 0.5f32, -1.0f32),
@@ -503,10 +623,8 @@ pub fn synthesize_locomotion_base_pose(
         let (foot_z, foot_lift, ankle_pitch) = if lp < stance_frac {
             let u = (lp / stance_frac).clamp(0.0, 1.0);
             let z = front_reach + (-back_reach - front_reach) * u;
-            // C0/C1 continuous flat stance (0..0.60) -> anatomical heel-off / pre-swing rise (0.60..1.0).
             let toe_lift = (0.036 + 0.028 * run_w) * walk_w;
             let lift = smoothstep(0.60, 1.0, u) * toe_lift;
-            // Ankle pitch: continuous from -0.16 at u=0 (heel strike) to +toe_pitch at u=1 (toe off).
             let toe_pitch = (0.24 + 0.12 * run_w) * walk_w;
             let pitch = (-0.16 * walk_w) * (1.0 - smoothstep(0.0, 0.18, u))
                 + toe_pitch * smoothstep(0.60, 1.0, u);
@@ -518,10 +636,8 @@ pub fn synthesize_locomotion_base_pose(
             let toe_lift = (0.036 + 0.028 * run_w) * walk_w;
             let arc = (v * std::f32::consts::PI).sin().powf(1.15);
             let lift_peak = (0.072 + 0.068 * run_w) * walk_w;
-            // Matches `toe_lift` exactly at v=0 and `0.0` exactly at v=1!
             let lift = toe_lift * (1.0 - smoothstep(0.0, 0.28, v)) + arc * lift_peak;
             let toe_pitch = (0.24 + 0.12 * run_w) * walk_w;
-            // Matches `toe_pitch` at v=0 and `-0.16 * walk_w` at v=1!
             let pitch = toe_pitch * (1.0 - smoothstep(0.0, 0.35, v))
                 - (0.16 * walk_w) * smoothstep(0.65, 1.0, v);
             (z, lift, pitch)
@@ -534,45 +650,43 @@ pub fn synthesize_locomotion_base_pose(
 
         solve_soft_leg_ik(&mut pose, thigh, calf, foot, target, side_sign);
 
-        // Orient ankle/sole cleanly relative to horizontal + heel/toe-off pitch.
         let cur_fwd = (pose.dq[foot] * Vec3::Z).normalize_or(Vec3::Z);
         let cur_pitch = (-cur_fwd.y).atan2(cur_fwd.x.hypot(cur_fwd.z).max(0.05));
         let delta_pitch = (ankle_pitch - cur_pitch).clamp(-0.65, 0.65);
         pose.rotate_subtree(foot, Quat::from_rotation_x(delta_pitch));
     }
 
-    // 3. Contralateral arm swing & natural elbow flexion.
+    // 3. Contralateral arm swing & natural elbow flexion (elevated pump when fleeing).
     let swing_cos = (phase * std::f32::consts::TAU).cos();
-    let arm_amp = (0.24 + 0.34 * run_w) * walk_w;
-    // Left arm swings backward at phase=0 (left heel strike -> +X rotation), right arm swings forward (-X rotation).
+    let flee_boost = if is_fleeing { 0.22 } else { 0.0 };
+    let arm_amp = (0.24 + 0.34 * run_w + flee_boost) * walk_w;
     let l_sh_pitch = arm_amp * swing_cos;
     let r_sh_pitch = -arm_amp * swing_cos;
     let l_fwd01 = ((-swing_cos) * 0.5 + 0.5) * walk_w;
     let r_fwd01 = (swing_cos * 0.5 + 0.5) * walk_w;
-    let l_elbow = -(0.22 + (0.14 + 0.20 * l_fwd01) * walk_w + (0.68 + 0.34 * l_fwd01) * run_w);
-    let r_elbow = -(0.22 + (0.14 + 0.20 * r_fwd01) * walk_w + (0.68 + 0.34 * r_fwd01) * run_w);
+    let flee_elbow = if is_fleeing { 0.38 } else { 0.0 };
+    let l_elbow = -(0.22 + (0.14 + 0.20 * l_fwd01) * walk_w + (0.68 + 0.34 * l_fwd01) * run_w + flee_elbow);
+    let r_elbow = -(0.22 + (0.14 + 0.20 * r_fwd01) * walk_w + (0.68 + 0.34 * r_fwd01) * run_w + flee_elbow);
 
-    // Slight natural shoulder adduction so arms hang comfortably close to ribs.
     pose.rotate_subtree(
         J_L_UARM,
-        (Quat::from_rotation_x(l_sh_pitch) * Quat::from_rotation_z(-0.06)).normalize(),
+        safe_quat(Quat::from_rotation_x(l_sh_pitch) * Quat::from_rotation_z(-0.07)),
     );
     pose.rotate_subtree(J_L_FARM, Quat::from_rotation_x(l_elbow));
 
     pose.rotate_subtree(
         J_R_UARM,
-        (Quat::from_rotation_x(r_sh_pitch) * Quat::from_rotation_z(0.06)).normalize(),
+        safe_quat(Quat::from_rotation_x(r_sh_pitch) * Quat::from_rotation_z(0.07)),
     );
     pose.rotate_subtree(J_R_FARM, Quat::from_rotation_x(r_elbow));
 
-    // Relaxed natural hands & curled fingers (preserving prop slots cleanly).
     if rich.held_prop == HeldPropKind::None {
         normalize_relaxed_hand(&mut pose, bind, false);
         normalize_relaxed_hand(&mut pose, bind, true);
     }
 
     enforce_anatomical_joint_limits(&mut pose);
-    pose.solve_fk(bind);
+    sanitize_pose_finite(&mut pose, bind);
     pose
 }
 
@@ -616,7 +730,7 @@ impl Default for FullPoseInertializer {
             pos_vel: Vec3::ZERO,
             rot_off: [Vec3::ZERO; LIVE_POSE_JOINTS],
             rot_vel: [Vec3::ZERO; LIVE_POSE_JOINTS],
-            halflife: 0.115,
+            halflife: 0.145,
         }
     }
 }
@@ -636,24 +750,30 @@ impl FullPoseInertializer {
         let pdt = prev_dt.max(1e-3);
         let cur_v = ((cur_pelvis - prev_pelvis) / pdt).clamp(Vec3::splat(-3.0), Vec3::splat(3.0));
         self.pos_off = (cur_pelvis - new_pelvis).clamp(Vec3::splat(-0.35), Vec3::splat(0.35));
-        self.pos_vel = cur_v;
+        self.pos_vel = if cur_v.is_finite() { cur_v } else { Vec3::ZERO };
 
         let mut max_off_rad = 0.0f32;
         for k in 0..LIVE_POSE_JOINTS {
-            let dq_off = (cur_loc[k] * new_loc[k].inverse()).normalize();
+            let dq_off = safe_quat(cur_loc[k] * new_loc[k].inverse());
             let off_v = quat_to_scaled_axis_short(dq_off);
-            let cur_w = (quat_to_scaled_axis_short(cur_loc[k] * prev_loc[k].inverse()) / pdt)
-                .clamp(Vec3::splat(-8.5), Vec3::splat(8.5));
+            let cur_w = (quat_to_scaled_axis_short(safe_quat(cur_loc[k] * prev_loc[k].inverse())) / pdt)
+                .clamp(Vec3::splat(-7.5), Vec3::splat(7.5));
             max_off_rad = max_off_rad.max(off_v.length());
             self.rot_off[k] = off_v;
             self.rot_vel[k] = cur_w;
         }
         // Adapt spring halflife to discontinuity magnitude so peak return angular velocity
-        // stays comfortably below ~550 deg/s even across sudden 180-deg or reaction switches.
-        self.halflife = base_halflife.max(max_off_rad / 7.2).clamp(0.085, 0.26);
+        // stays comfortably below ~500 deg/s even on sudden 180-deg or prop switches.
+        self.halflife = base_halflife.max(max_off_rad / 6.2).clamp(0.11, 0.26);
     }
 
-    fn apply(&mut self, target_pelvis: Vec3, target_loc: &[Quat; LIVE_POSE_JOINTS], dt: f32, bind: &[[f32; 3]]) -> BipPose {
+    fn apply(
+        &mut self,
+        target_pelvis: Vec3,
+        target_loc: &[Quat; LIVE_POSE_JOINTS],
+        dt: f32,
+        bind: &[[f32; 3]],
+    ) -> BipPose {
         if dt > 0.0 {
             decay_spring_damper_vec3(&mut self.pos_off, &mut self.pos_vel, self.halflife, dt);
             for k in 0..LIVE_POSE_JOINTS {
@@ -665,7 +785,7 @@ impl FullPoseInertializer {
         let mut out_loc = *target_loc;
         for k in 0..LIVE_POSE_JOINTS {
             if self.rot_off[k].length_squared() > 1e-8 {
-                out_loc[k] = (quat_from_scaled_axis(self.rot_off[k]) * out_loc[k]).normalize();
+                out_loc[k] = safe_quat(quat_from_scaled_axis(self.rot_off[k]) * out_loc[k]);
             }
         }
         pose_from_local_quats(target_pelvis + self.pos_off, &out_loc, bind)
@@ -748,11 +868,11 @@ pub struct NpcPoseTelemetry {
     pub max_joint_vel_deg_s: f32,
     /// Number of knee/elbow hyper-extension violations on this frame (0..=4).
     pub hyper_ext_count: u32,
-    /// Body-relative eye gaze yaw (deg, +left / -right).
+    /// Body-relative eye gaze yaw (deg, +left / -right; strictly within `±34°` of `head_yaw_deg`).
     pub eye_yaw_deg: f32,
-    /// Body-relative head yaw (deg, +left / -right).
+    /// Body-relative head yaw (deg, +left / -right; strictly within `±68°` of `shoulder_yaw_deg`).
     pub head_yaw_deg: f32,
-    /// Body-relative upper-spine / shoulder yaw (deg, +left / -right).
+    /// Body-relative upper-spine / shoulder yaw (deg, +left / -right; strictly within `±28°`).
     pub shoulder_yaw_deg: f32,
     /// Breathing anterior ribcage / chest lift on this frame (mm).
     pub breath_chest_lift_mm: f32,
@@ -848,7 +968,6 @@ pub fn audit_pose_frames(frames: &[NpcPoseTelemetry]) -> BiomechAudit {
     let mut inert_count = 0u32;
     let mut slide_samples = Vec::with_capacity(frames.len());
 
-    // Independent continuous stance-window slide verification directly from world foot coords.
     let mut l_start: Option<[f32; 2]> = None;
     let mut r_start: Option<[f32; 2]> = None;
 
@@ -927,11 +1046,13 @@ pub struct LiveMotionState {
     citizen_key: u64,
     last_state_key: u64,
     last_reaction: NpcReactionKind,
+    last_held_prop: HeldPropKind,
     last_dt: f32,
     last_world_pos: Vec3,
     last_yaw: f32,
     smooth_ground_y: f32,
     vel_xz: [f32; 2],
+    prev_vel_xz: [f32; 2],
     yaw_rate: f32,
 
     // Layer 1: Inertializer
@@ -950,12 +1071,13 @@ pub struct LiveMotionState {
     shoulder_yaw: f32,
     glance_timer: f32,
     glance_active: bool,
+    sky_glance_timer: f32,
 
     // Layer 3: Unified respiration & exertion
     breath_phase: f32,
     exertion: f32,
 
-    // Layer 4: Composable posture & reaction springs/blends
+    // Layer 4: Composable posture, reaction & prop-deploy springs/blends
     hunch: f32,
     tension: f32,
     sidestep: f32,
@@ -967,6 +1089,11 @@ pub struct LiveMotionState {
     greet_w: f32,
     snap_w: f32,
     confront_w: f32,
+    flee_w: f32,
+    umbrella_progress: f32,
+    bag_carry_w: f32,
+    prop_swing: Vec3,
+    prop_swing_vel: Vec3,
     nod_timer: f32,
 
     // Layer 5: Trajectory banking, orientation warp, stop-matching & foot-locking
@@ -979,7 +1106,7 @@ pub struct LiveMotionState {
     pelvis_drop: f32,
     pivot_step_toggle: usize,
 
-    // Layer 6: Previous final output for exact joint-velocity telemetry
+    // Layer 6: Previous final output for exact joint-velocity telemetry & slew capping
     prev_final_loc: [Quat; LIVE_POSE_JOINTS],
     last_telemetry: NpcPoseTelemetry,
 }
@@ -997,11 +1124,13 @@ impl LiveMotionState {
             citizen_key,
             last_state_key: 0,
             last_reaction: NpcReactionKind::None,
+            last_held_prop: HeldPropKind::None,
             last_dt: 1.0 / 60.0,
             last_world_pos: Vec3::ZERO,
             last_yaw: 0.0,
             smooth_ground_y: 0.0,
             vel_xz: [0.0; 2],
+            prev_vel_xz: [0.0; 2],
             yaw_rate: 0.0,
             inertializer: FullPoseInertializer::default(),
             prev_inert_pelvis: Vec3::ZERO,
@@ -1016,6 +1145,7 @@ impl LiveMotionState {
             shoulder_yaw: 0.0,
             glance_timer: 0.0,
             glance_active: false,
+            sky_glance_timer: -1.0,
             breath_phase: hash01(citizen_key, 0xB8E1) * std::f32::consts::TAU,
             exertion: 0.0,
             hunch: 0.0,
@@ -1029,6 +1159,11 @@ impl LiveMotionState {
             greet_w: 0.0,
             snap_w: 0.0,
             confront_w: 0.0,
+            flee_w: 0.0,
+            umbrella_progress: 0.0,
+            bag_carry_w: 0.0,
+            prop_swing: Vec3::ZERO,
+            prop_swing_vel: Vec3::ZERO,
             nod_timer: -1.0,
             move_angle: 0.0,
             bank_rad: 0.0,
@@ -1051,19 +1186,55 @@ impl LiveMotionState {
     pub fn last_telemetry(&self) -> NpcPoseTelemetry {
         self.last_telemetry
     }
+
+    /// Staged umbrella deploy blend `[0, 1]` (ramps smoothly over `0.35 s` on equip).
+    pub fn umbrella_deploy_blend(&self) -> f32 {
+        smoothstep(0.0, 1.0, self.umbrella_progress)
+    }
+
+    /// Guard all persistent scalar/vector fields against non-finite values.
+    fn sanitize_scalars(&mut self, fallback_pos: Vec3, fallback_yaw: f32) {
+        if !self.last_world_pos.is_finite() {
+            self.last_world_pos = fallback_pos;
+        }
+        self.last_yaw = finite_or(self.last_yaw, fallback_yaw);
+        self.smooth_ground_y = finite_or(self.smooth_ground_y, fallback_pos.y);
+        self.vel_xz = [finite_or(self.vel_xz[0], 0.0), finite_or(self.vel_xz[1], 0.0)];
+        self.prev_vel_xz = [finite_or(self.prev_vel_xz[0], 0.0), finite_or(self.prev_vel_xz[1], 0.0)];
+        self.yaw_rate = finite_or(self.yaw_rate, 0.0);
+        self.eye_body_yaw = finite_or(self.eye_body_yaw, 0.0);
+        self.eye_body_pitch = finite_or(self.eye_body_pitch, 0.0);
+        self.head_body_yaw = finite_or(self.head_body_yaw, 0.0);
+        self.head_body_pitch = finite_or(self.head_body_pitch, 0.0);
+        self.shoulder_yaw = finite_or(self.shoulder_yaw, 0.0);
+        self.pelvis_drop = finite_or(self.pelvis_drop, 0.0);
+        self.bank_rad = finite_or(self.bank_rad, 0.0);
+        self.bank_vel = finite_or(self.bank_vel, 0.0);
+        self.brake_pitch = finite_or(self.brake_pitch, 0.0);
+        self.brake_vel = finite_or(self.brake_vel, 0.0);
+        self.recoil = finite_or(self.recoil, 0.0);
+        self.recoil_vel = finite_or(self.recoil_vel, 0.0);
+        if !self.prop_swing.is_finite() {
+            self.prop_swing = Vec3::ZERO;
+        }
+        if !self.prop_swing_vel.is_finite() {
+            self.prop_swing_vel = Vec3::ZERO;
+        }
+    }
 }
 
 // ------------------------------------------------------------------ Core Live-Motion Pipeline
 
 /// Step one near-field NPC through all 6 live-motion layers on the CPU:
-/// 1. Critically-damped spring-damper inertialization across clip/reaction switches
-/// 2. Eyes -> Head -> Shoulders anticipation chain + `glance_back` shoulder-check
+/// 1. Critically-damped spring-damper inertialization across clip/reaction/prop switches & pose jumps
+/// 2. Eyes -> Head -> Shoulders anticipation chain + `glance_back` shoulder-check + sky-glance
 /// 3. Unified respiration & exertion layer (`0.25..0.68 Hz` chest/clavicle/head counterweight)
-/// 4. Composable posture & upper-body modifiers (rain hunch/shield, tension, startle recoil,
-///    sidestep dodge, filming, greeting, nod, verbal snap, confront/flee)
-/// 5. Trajectory-driven orientation/stride warping, turn banking, stop-matching, world-space
-///    stance foot-locking with soft-knee IK & slope/curb ground conformance + joint limits
-/// 6. Per-frame biomechanical telemetry (`NpcPoseTelemetry`)
+/// 4. Composable posture, animated gesture & staged prop layers (rain hunch/shield, tension,
+///    startle recoil, sidestep dodge, staged umbrella deploy, pendulum bag carry, filming,
+///    greeting, nod, animated verbal snap, confront vs panic flee)
+/// 5. Trajectory-driven orientation/stride warping, turn banking, stop-matching, continuous
+///    single-foot pivot world-space foot-locking with soft-knee IK & slope/curb ground conformance
+/// 6. Per-joint angular slew cap, hard anatomical joint limits, 55-joint finite guard & telemetry
 pub fn step_npc_pose<F>(
     state: &mut LiveMotionState,
     base_pose: &BipPose,
@@ -1074,29 +1245,34 @@ pub fn step_npc_pose<F>(
 where
     F: Fn(f64, f64) -> f64,
 {
-    let dt = inp.dt.clamp(1e-4, 0.10);
-    let scale = inp.scale.max(0.5);
-    let world_rot = if inp.world_rot.is_finite() && inp.world_rot.length_squared() > 1e-6 {
-        inp.world_rot.normalize()
-    } else {
-        Quat::IDENTITY
-    };
+    let dt = finite_or(inp.dt, 1.0 / 60.0).clamp(1e-4, 0.10);
+    let scale = finite_or(inp.scale, 1.0).clamp(0.5, 2.0);
+    let speed = finite_or(inp.speed, 0.0).max(0.0);
+    let time_s = if inp.time.is_finite() { inp.time } else { 0.0 };
+    let world_pos = if inp.world_pos.is_finite() { inp.world_pos } else { Vec3::ZERO };
+    let world_rot = safe_quat(inp.world_rot);
     let world_rot_inv = world_rot.inverse();
-    let forward_w = world_rot * Vec3::Z;
-    let yaw = forward_w.x.atan2(forward_w.z);
+    let forward_w = (world_rot * Vec3::Z).normalize_or(Vec3::Z);
+    let yaw = finite_or(forward_w.x.atan2(forward_w.z), 0.0);
 
     let default_cue = NpcBehaviorCue::default();
     let cue = inp.rich.map_or(&default_cue, |r| &r.behavior);
     let held_prop = inp.rich.map_or(HeldPropKind::None, |r| r.held_prop);
+    let social_state = inp.rich.map_or(SocialState::None, |r| r.social_state);
     let reaction = cue.reaction;
 
     // Normalize incoming base pose via parent-relative local quats & exact FK.
     let base_loc = pose_to_local_quats(base_pose);
-    let base_pelvis = base_pose.pos[J_PELVIS];
+    let base_pelvis = if base_pose.pos[J_PELVIS].is_finite() {
+        base_pose.pos[J_PELVIS]
+    } else {
+        Vec3::from(bind[J_PELVIS])
+    };
 
     // ------------------------------------------------------------------ 0. Initialization & Kinematics
     let was_first_frame = !state.initialized;
     let mut inertialized = false;
+    let mut dyaw = 0.0f32;
     let mut root_yaw_snap = false;
     if was_first_frame {
         state.initialized = true;
@@ -1104,14 +1280,16 @@ where
         state.breath_phase = hash01(inp.citizen_key, 0xB8E1) * std::f32::consts::TAU;
         state.last_state_key = inp.state_key;
         state.last_reaction = reaction;
+        state.last_held_prop = held_prop;
         state.last_dt = dt;
-        state.last_world_pos = inp.world_pos;
+        state.last_world_pos = world_pos;
         state.last_yaw = yaw;
-        state.smooth_ground_y = inp.world_pos.y;
+        state.smooth_ground_y = world_pos.y;
         for f in &mut state.feet {
-            f.swing_floor_y = inp.world_pos.y;
+            f.swing_floor_y = world_pos.y;
         }
-        state.vel_xz = [forward_w.x * inp.speed, forward_w.z * inp.speed];
+        state.vel_xz = [forward_w.x * speed, forward_w.z * speed];
+        state.prev_vel_xz = state.vel_xz;
         state.yaw_rate = 0.0;
         state.prev_inert_pelvis = base_pelvis;
         state.last_inert_pelvis = base_pelvis;
@@ -1119,47 +1297,60 @@ where
         state.last_inert_loc = base_loc;
         state.prev_base_loc = base_loc;
         state.prev_final_loc = base_loc;
-        state.prev_startle = cue.startle;
+        state.prev_startle = finite_or(cue.startle, 0.0).clamp(0.0, 1.0);
         state.inertializer = FullPoseInertializer::default();
         if reaction == NpcReactionKind::BriefNod {
             state.nod_timer = 0.0;
         }
+        if reaction == NpcReactionKind::RainShelter {
+            state.sky_glance_timer = 0.0;
+        }
+        if held_prop == HeldPropKind::Umbrella {
+            state.umbrella_progress = 1.0;
+        }
+        if matches!(held_prop, HeldPropKind::GroceryBag | HeldPropKind::Briefcase) {
+            state.bag_carry_w = 1.0;
+        }
     } else {
-        let disp = inp.world_pos - state.last_world_pos;
+        state.sanitize_scalars(world_pos, yaw);
+        state.prev_vel_xz = state.vel_xz;
+        let disp = world_pos - state.last_world_pos;
         let raw_vx = (disp.x / dt).clamp(-9.0, 9.0);
         let raw_vz = (disp.z / dt).clamp(-9.0, 9.0);
         let av = exp_alpha(dt, 0.065);
         state.vel_xz[0] += (raw_vx - state.vel_xz[0]) * av;
         state.vel_xz[1] += (raw_vz - state.vel_xz[1]) * av;
 
-        let dyaw = wrap_angle(yaw - state.last_yaw);
-        if dyaw.abs() > 0.65 {
-            // Sudden large root-facing snap (e.g. abrupt 180-deg turn step).
+        dyaw = wrap_angle(yaw - state.last_yaw);
+        if dyaw.abs() > 0.60 {
             root_yaw_snap = true;
         }
         let raw_yr = (dyaw / dt).clamp(-8.5, 8.5);
         state.yaw_rate += (raw_yr - state.yaw_rate) * exp_alpha(dt, 0.075);
 
-        // Smooth curb / vertical root steps so pelvis glides over sheer curb drops cleanly.
         let gy_alpha = exp_alpha(dt, 0.045);
-        state.smooth_ground_y += (inp.world_pos.y - state.smooth_ground_y) * gy_alpha;
-        if (inp.world_pos.y - state.smooth_ground_y).abs() > 0.35 {
-            state.smooth_ground_y = inp.world_pos.y;
+        state.smooth_ground_y += (world_pos.y - state.smooth_ground_y) * gy_alpha;
+        if (world_pos.y - state.smooth_ground_y).abs() > 0.35 {
+            state.smooth_ground_y = world_pos.y;
         }
 
-        // Detect discrete clip/reaction switch OR large single-frame base-pose jump.
+        // Automatic pose-jump detection across ALL 55 parent-relative joints (> 18 deg jump),
+        // PLUS discrete clip, reaction, or prop switches!
         let mut max_base_jump = 0.0f32;
-        for k in [J_PELVIS, J_SPINE1, J_SPINE2, J_L_THIGH, J_R_THIGH, J_L_UARM, J_R_UARM] {
-            let a = quat_to_scaled_axis_short(base_loc[k] * state.prev_base_loc[k].inverse()).length();
+        for k in 0..LIVE_POSE_JOINTS {
+            let a = quat_to_scaled_axis_short(safe_quat(base_loc[k] * state.prev_base_loc[k].inverse())).length();
             max_base_jump = max_base_jump.max(a);
         }
         let reaction_changed = reaction != state.last_reaction;
+        let prop_changed = held_prop != state.last_held_prop;
         let key_changed = inp.state_key != state.last_state_key;
-        if key_changed || reaction_changed || max_base_jump > 0.34 || root_yaw_snap {
-            let base_hl = if cue.startle > 0.45 || reaction == NpcReactionKind::ConfrontOrFlee {
-                0.095
+        if key_changed || reaction_changed || prop_changed || max_base_jump > AUTO_INERT_JUMP_RAD || root_yaw_snap {
+            let base_hl = if prop_changed || max_base_jump > 0.55 || root_yaw_snap {
+                0.18
+            } else if finite_or(cue.startle, 0.0) > 0.45 || reaction == NpcReactionKind::ConfrontOrFlee {
+                0.14
             } else {
-                0.125
+                0.15
             };
             state.inertializer.transition(
                 state.last_inert_pelvis,
@@ -1175,13 +1366,12 @@ where
             if reaction == NpcReactionKind::BriefNod && state.last_reaction != NpcReactionKind::BriefNod {
                 state.nod_timer = 0.0;
             }
-            if root_yaw_snap {
-                for f in &mut state.feet {
-                    f.phase = NpcFootPhase::Swing;
-                }
+            if reaction == NpcReactionKind::RainShelter && state.last_reaction != NpcReactionKind::RainShelter {
+                state.sky_glance_timer = 0.0;
             }
             state.last_state_key = inp.state_key;
             state.last_reaction = reaction;
+            state.last_held_prop = held_prop;
         }
     }
     state.prev_base_loc = base_loc;
@@ -1193,13 +1383,12 @@ where
     state.prev_inert_loc = state.last_inert_loc;
     state.last_inert_loc = pose_to_local_quats(&pose);
 
-    // ------------------------------------------------------------------ 2. Parse Future Trajectory & Continuous Cues
+    // ------------------------------------------------------------------ 2. Parse Trajectory & Continuous Cues
     let sy = yaw.sin();
     let cy = yaw.cos();
     let local_vx = state.vel_xz[0] * cy - state.vel_xz[1] * sy;
     let local_vz = state.vel_xz[0] * sy + state.vel_xz[1] * cy;
 
-    // Read future_offsets_xz (+0.20, +0.40, +0.60 s) when finite to predict curvature, lateral drift, and braking.
     let mut fut_curvature = 0.0f32;
     let mut fut_braking = 0.0f32;
     let mut fut_lat_angle = 0.0f32;
@@ -1218,85 +1407,126 @@ where
             fut_curvature = wrap_angle(a2 - a0) / 0.40;
             fut_lat_angle = a0.clamp(-0.55, 0.55);
         }
-        // Upcoming deceleration / curb stop prediction: distance over 0.4..0.6 s drops sharply vs current speed.
-        if f1[0].is_finite() && f1[1].is_finite() && inp.speed > 0.65 {
+        if f1[0].is_finite() && f1[1].is_finite() && speed > 0.65 {
             let l1 = to_loc(f1);
             let seg_late = (l2[0] - l1[0]).hypot(l2[1] - l1[1]) / 0.20;
-            let decel_ratio = ((inp.speed - seg_late) / inp.speed.max(0.5)).clamp(0.0, 1.0);
+            let decel_ratio = ((speed - seg_late) / speed.max(0.5)).clamp(0.0, 1.0);
             fut_braking = smoothstep(0.25, 0.85, decel_ratio);
         }
     }
 
-    // Smooth continuous posture/reaction cues so nothing ever pops.
-    let want_hunch = cue
-        .posture_hunch
-        .max(if reaction == NpcReactionKind::RainShelter && held_prop != HeldPropKind::Umbrella { 0.62 } else { 0.0 })
+    let cue_hunch = finite_or(cue.posture_hunch, 0.0).clamp(0.0, 1.0);
+    let cue_tension = finite_or(cue.tension, 0.0).clamp(0.0, 1.0);
+    let cue_startle = finite_or(cue.startle, 0.0).clamp(0.0, 1.0);
+    let cue_sidestep = finite_or(cue.sidestep_bias, 0.0).clamp(-1.0, 1.0);
+
+    let want_hunch = cue_hunch
+        .max(if reaction == NpcReactionKind::RainShelter && held_prop != HeldPropKind::Umbrella { 0.72 } else { 0.0 })
         .clamp(0.0, 1.0);
-    let want_tension = cue
-        .tension
+    let want_tension = cue_tension
         .max(match reaction {
-            NpcReactionKind::WarySidestep | NpcReactionKind::CrossStreetAvoid => 0.35,
-            NpcReactionKind::VerbalSnap | NpcReactionKind::ConfrontOrFlee => 0.65,
+            NpcReactionKind::WarySidestep | NpcReactionKind::CrossStreetAvoid => 0.38,
+            NpcReactionKind::VerbalSnap | NpcReactionKind::ConfrontOrFlee => 0.68,
             _ => 0.0,
         })
         .clamp(0.0, 1.0);
-    let want_sidestep = cue.sidestep_bias.clamp(-1.0, 1.0);
 
     state.hunch += (want_hunch - state.hunch) * exp_alpha(dt, 0.22);
     state.tension += (want_tension - state.tension) * exp_alpha(dt, 0.18);
-    state.sidestep += (want_sidestep - state.sidestep) * exp_alpha(dt, 0.16);
+    state.sidestep += (cue_sidestep - state.sidestep) * exp_alpha(dt, 0.16);
 
-    // Critically-damped startle recoil spring with impulse kick on rising startle.
-    let startle_in = cue.startle.clamp(0.0, 1.0);
-    if startle_in > state.prev_startle + 0.08 {
-        let kick = (startle_in - state.prev_startle).clamp(0.0, 1.0);
-        state.recoil_vel = (state.recoil_vel + kick * 5.2).clamp(-6.0, 6.5);
+    if cue_startle > state.prev_startle + 0.08 {
+        let kick = (cue_startle - state.prev_startle).clamp(0.0, 1.0);
+        state.recoil_vel = (state.recoil_vel + kick * 4.5).clamp(-5.0, 5.5);
     }
-    state.prev_startle = startle_in;
-    track_spring_f32(&mut state.recoil, &mut state.recoil_vel, startle_in, 0.15, dt);
-    state.recoil = state.recoil.clamp(0.0, 1.15);
+    state.prev_startle = cue_startle;
+    track_spring_f32(&mut state.recoil, &mut state.recoil_vel, cue_startle, 0.16, dt);
+    state.recoil = state.recoil.clamp(0.0, 1.05);
+
+    // Smooth staged umbrella deploy (0.35 s) & grocery-bag/briefcase pendulum carry.
+    let want_umbrella = held_prop == HeldPropKind::Umbrella;
+    if want_umbrella {
+        state.umbrella_progress = (state.umbrella_progress + dt / 0.35).min(1.0);
+    } else {
+        state.umbrella_progress = (state.umbrella_progress - dt / 0.30).max(0.0);
+    }
+    let umbrella_w = smoothstep(0.0, 1.0, state.umbrella_progress);
+
+    let want_bag_carry = if matches!(held_prop, HeldPropKind::GroceryBag | HeldPropKind::Briefcase)
+        && umbrella_w < 0.2
+    {
+        1.0
+    } else {
+        0.0
+    };
+    state.bag_carry_w += (want_bag_carry - state.bag_carry_w) * exp_alpha(dt, 0.14);
+
+    // Update damped pendulum swing lag in body-local space for carried bags/briefcases.
+    let accel_wx = ((state.vel_xz[0] - state.prev_vel_xz[0]) / dt).clamp(-8.0, 8.0);
+    let accel_wz = ((state.vel_xz[1] - state.prev_vel_xz[1]) / dt).clamp(-8.0, 8.0);
+    let accel_lx = accel_wx * cy - accel_wz * sy;
+    let accel_lz = accel_wx * sy + accel_wz * cy;
+    // Outward centrifugal swing during turns + inertial lag opposite acceleration (never inward into thigh!).
+    let want_bag_swing = Vec3::new(
+        (-accel_lx * 0.012 - state.yaw_rate.abs() * 0.014).clamp(-0.06, 0.015),
+        0.0,
+        (-accel_lz * 0.014 + state.yaw_rate * 0.014).clamp(-0.065, 0.065),
+    );
+    track_spring_vec3(&mut state.prop_swing, &mut state.prop_swing_vel, want_bag_swing, 0.18, dt);
 
     // Smooth reaction upper-body blend weights.
     let free_right = matches!(held_prop, HeldPropKind::None | HeldPropKind::Phone);
     let want_rain_shield = if (reaction == NpcReactionKind::RainShelter || state.hunch > 0.55)
         && held_prop == HeldPropKind::None
     {
-        (state.hunch.max(0.65)).clamp(0.0, 1.0)
+        state.hunch.max(0.72).clamp(0.0, 1.0)
     } else {
         0.0
     };
     let want_film = if reaction == NpcReactionKind::PauseInspectOrFilm && free_right { 1.0 } else { 0.0 };
     let want_greet = if reaction == NpcReactionKind::WarmGreet && held_prop == HeldPropKind::None { 1.0 } else { 0.0 };
     let want_snap = if reaction == NpcReactionKind::VerbalSnap && held_prop == HeldPropKind::None { 1.0 } else { 0.0 };
-    let want_confront = if reaction == NpcReactionKind::ConfrontOrFlee
-        && inp.speed <= 1.85
+    let is_panic_flee = social_state == SocialState::PanicFlee
+        || (reaction == NpcReactionKind::ConfrontOrFlee && speed > 1.85);
+    let want_confront = if (social_state == SocialState::ConfrontThief
+        || (reaction == NpcReactionKind::ConfrontOrFlee && !is_panic_flee))
         && held_prop == HeldPropKind::None
     {
         1.0
     } else {
         0.0
     };
-    state.rain_shield_w += (want_rain_shield - state.rain_shield_w) * exp_alpha(dt, 0.20);
-    state.film_w += (want_film - state.film_w) * exp_alpha(dt, 0.18);
-    state.greet_w += (want_greet - state.greet_w) * exp_alpha(dt, 0.18);
-    state.snap_w += (want_snap - state.snap_w) * exp_alpha(dt, 0.15);
-    state.confront_w += (want_confront - state.confront_w) * exp_alpha(dt, 0.18);
+    let want_flee = if is_panic_flee { 1.0 } else { 0.0 };
+
+    state.rain_shield_w += (want_rain_shield - state.rain_shield_w) * exp_alpha(dt, 0.22);
+    state.film_w += (want_film - state.film_w) * exp_alpha(dt, 0.20);
+    state.greet_w += (want_greet - state.greet_w) * exp_alpha(dt, 0.20);
+    state.snap_w += (want_snap - state.snap_w) * exp_alpha(dt, 0.18);
+    state.confront_w += (want_confront - state.confront_w) * exp_alpha(dt, 0.20);
+    state.flee_w += (want_flee - state.flee_w) * exp_alpha(dt, 0.18);
+
     if state.nod_timer >= 0.0 {
         state.nod_timer += dt;
         if state.nod_timer > 0.65 {
             state.nod_timer = -1.0;
         }
     }
+    if state.sky_glance_timer >= 0.0 {
+        state.sky_glance_timer += dt;
+        if state.sky_glance_timer > 0.42 {
+            state.sky_glance_timer = -1.0;
+        }
+    }
 
     // ------------------------------------------------------------------ 3. Orientation Warping, Turn Banking & Braking
     if !inp.is_seated && !inp.in_car_transfer {
-        let want_move_ang = if inp.speed > 0.30 && local_vz > -0.25 {
-            let vel_ang = local_vx.atan2(local_vz.max(0.15)).clamp(-0.55, 0.55);
-            (vel_ang * 0.65 + fut_lat_angle * 0.35).clamp(-0.58, 0.58)
+        let want_move_ang = if speed > 0.30 && local_vz > -0.25 {
+            let vel_ang = local_vx.atan2(local_vz.max(0.15)).clamp(-0.52, 0.52);
+            (vel_ang * 0.65 + fut_lat_angle * 0.35).clamp(-0.55, 0.55)
         } else {
             0.0
         };
-        state.move_angle += (want_move_ang - state.move_angle) * exp_alpha(dt, 0.11);
+        state.move_angle += (want_move_ang - state.move_angle) * exp_alpha(dt, 0.12);
 
         if state.move_angle.abs() > 0.015 {
             let lower_yaw = state.move_angle * 0.65;
@@ -1306,23 +1536,23 @@ where
             pose.rotate_subtree(J_SPINE2, Quat::from_rotation_y(-lower_yaw * 0.40));
         }
 
-        // Trajectory curvature + yaw-rate banking + anticipatory sidestep bank (+right = +Z roll).
-        let speed_gate = (inp.speed / 1.0).clamp(0.0, 1.0);
-        let eff_turn_rate = state.yaw_rate * 0.65 + fut_curvature * 0.35;
-        let centripetal_bank = -(inp.speed * eff_turn_rate / 9.81 * 0.58 * speed_gate);
+        // Trajectory curvature + sharp-turn lateral banking + anticipatory sidestep bank.
+        let speed_gate = (speed / 0.85).clamp(0.25, 1.0);
+        let eff_turn_rate = state.yaw_rate * 0.70 + fut_curvature * 0.30;
+        let centripetal_bank = -(speed.max(0.7) * eff_turn_rate / 9.81 * 0.68 * speed_gate);
         let sidestep_bank = state.sidestep * 0.15;
         let want_bank = (centripetal_bank + sidestep_bank).clamp(-0.26, 0.26);
-        track_spring_f32(&mut state.bank_rad, &mut state.bank_vel, want_bank, 0.12, dt);
+        track_spring_f32(&mut state.bank_rad, &mut state.bank_vel, want_bank, 0.13, dt);
 
-        // Stop-matching braking lean-back + startle recoil pitch.
-        let want_brake = (-0.11 * fut_braking - 0.18 * state.recoil).clamp(-0.22, 0.08);
-        track_spring_f32(&mut state.brake_pitch, &mut state.brake_vel, want_brake, 0.12, dt);
+        // Stop-matching braking lean-back + startle recoil pitch + panic flee forward lean.
+        let want_brake = (-0.11 * fut_braking - 0.14 * state.recoil + 0.14 * state.flee_w).clamp(-0.20, 0.18);
+        track_spring_f32(&mut state.brake_pitch, &mut state.brake_vel, want_brake, 0.13, dt);
 
-        // Sidestep lateral pelvis shift (+right => -X) + startle recoil step-back brace + braking drop.
+        // Sidestep lateral pelvis shift (+right => -X) + subtle recoil brace (avoid exaggerated squat!).
         let pel_shift = Vec3::new(
             -0.055 * state.sidestep,
-            -0.022 * fut_braking - 0.032 * state.recoil.min(1.0),
-            -0.048 * state.recoil.min(1.0),
+            -0.016 * fut_braking - 0.018 * state.recoil.min(1.0),
+            -0.042 * state.recoil.min(1.0),
         );
         if pel_shift.length_squared() > 1e-8 {
             for p in &mut pose.pos {
@@ -1330,54 +1560,68 @@ where
             }
         }
 
-        let sidestep_profile_yaw = state.sidestep * 0.16;
+        // Hip/shoulder counter-twist during sharp turns + sidestep profile narrowing.
+        let turn_counter_yaw = (-state.yaw_rate * 0.045).clamp(-0.18, 0.18);
+        let sidestep_profile_yaw = state.sidestep * 0.16 + turn_counter_yaw;
         if state.bank_rad.abs() > 1e-4 || state.brake_pitch.abs() > 1e-4 || sidestep_profile_yaw.abs() > 1e-4 {
             for &(joint, w) in &[(J_SPINE, 0.25f32), (J_SPINE1, 0.35), (J_SPINE2, 0.40)] {
-                let q = (Quat::from_rotation_z(state.bank_rad * w)
-                    * Quat::from_rotation_x(state.brake_pitch * w)
-                    * Quat::from_rotation_y(sidestep_profile_yaw * w))
-                .normalize();
+                let q = safe_quat(
+                    Quat::from_rotation_z(state.bank_rad * w)
+                        * Quat::from_rotation_x(state.brake_pitch * w)
+                        * Quat::from_rotation_y(sidestep_profile_yaw * w),
+                );
                 pose.rotate_subtree(joint, q);
             }
-            // Vestibular horizon stabilization keeps head level.
-            let q_stab = (Quat::from_rotation_z(-state.bank_rad * 0.60)
-                * Quat::from_rotation_x(-state.brake_pitch * 0.55))
-            .normalize();
+            let q_stab = safe_quat(
+                Quat::from_rotation_z(-state.bank_rad * 0.60)
+                    * Quat::from_rotation_x(-state.brake_pitch * 0.55),
+            );
             pose.rotate_subtree(J_NECK, q_stab);
         }
     }
 
-    // ------------------------------------------------------------------ 4. Composable Posture & Upper-Body Modifiers
+    // ------------------------------------------------------------------ 4. Composable Posture, Gesture & Prop Layers
     if !inp.is_seated && !inp.in_car_transfer {
-        // 4a. Rain / fatigue forward hunch + turtle shoulders.
+        let phase_seed = hash01(inp.citizen_key, 0xA11E) * std::f32::consts::TAU;
+
+        // 4a. Rain / fatigue forward hunch + anatomical turtle shoulders (with humerus counter-adduction!).
         if state.hunch > 1e-3 {
-            let h_pitch = state.hunch * 0.27;
+            let h_pitch = state.hunch * 0.32;
             for &(joint, w) in &[(J_SPINE, 0.28f32), (J_SPINE1, 0.36), (J_SPINE2, 0.36)] {
                 pose.rotate_subtree(joint, Quat::from_rotation_x(h_pitch * w));
             }
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-h_pitch * 0.68));
-            let shrug = state.hunch * 0.065;
+            pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-h_pitch * 0.70));
+            let shrug = state.hunch * 0.048;
             pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(shrug));
+            pose.rotate_subtree(J_L_UARM, Quat::from_rotation_z(-shrug * 0.85));
             pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-shrug));
+            pose.rotate_subtree(J_R_UARM, Quat::from_rotation_z(shrug * 0.85));
         }
 
-        // 4b. Guarded raised shoulders + tightened arm carriage (`tension` + `recoil` flinch).
-        let guard_shrug = (state.tension * 0.095 + state.recoil.min(1.0) * 0.105).min(0.18);
+        // 4b. Guarded raised shoulders + tightened tucked arm carriage (counter-adducted so shoulders NEVER flare!).
+        let guard_shrug = (state.tension * 0.055 + state.recoil.min(1.0) * 0.055).min(0.075);
         if guard_shrug > 1e-3 {
             pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(guard_shrug));
+            pose.rotate_subtree(J_L_UARM, Quat::from_rotation_z(-guard_shrug * 0.88));
             pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-guard_shrug));
+            pose.rotate_subtree(J_R_UARM, Quat::from_rotation_z(guard_shrug * 0.88));
         }
-        if state.tension > 0.05 && held_prop == HeldPropKind::None && state.film_w < 0.2 && state.greet_w < 0.2 {
+        if state.tension > 0.05
+            && held_prop == HeldPropKind::None
+            && state.film_w < 0.2
+            && state.greet_w < 0.2
+            && state.snap_w < 0.2
+            && state.confront_w < 0.2
+        {
             let mut guarded = pose.clone();
-            let chest = guarded.pos[J_SPINE2];
             let pel = guarded.pos[J_PELVIS];
-            let tight_l = Vec3::new(0.21, pel.y + 0.06, 0.14);
-            let tight_r = Vec3::new(-0.21, pel.y + 0.06, 0.14);
-            solve_two_bone_ik(&mut guarded, J_L_UARM, J_L_FARM, J_L_HAND, tight_l, Vec3::new(0.4, -0.5, -0.8));
-            solve_two_bone_ik(&mut guarded, J_R_UARM, J_R_FARM, J_R_HAND, tight_r, Vec3::new(-0.4, -0.5, -0.8));
-            let _ = chest;
+            let tight_l = Vec3::new(0.20, pel.y + 0.04, 0.13);
+            let tight_r = Vec3::new(-0.20, pel.y + 0.04, 0.13);
+            // Inward-downward elbow poles prevent outward shoulder/elbow flare during turns!
+            solve_two_bone_ik(&mut guarded, J_L_UARM, J_L_FARM, J_L_HAND, tight_l, Vec3::new(0.14, -0.82, -0.55));
+            solve_two_bone_ik(&mut guarded, J_R_UARM, J_R_FARM, J_R_HAND, tight_r, Vec3::new(-0.14, -0.82, -0.55));
             let mut mask = [0.0f32; LIVE_POSE_JOINTS];
-            let tw = (state.tension * 0.42).clamp(0.0, 0.45);
+            let tw = (state.tension * 0.38).clamp(0.0, 0.40);
             for k in J_L_UARM..=J_L_HAND {
                 mask[k] = tw;
             }
@@ -1387,63 +1631,108 @@ where
             pose.blend_masked(&guarded, bind, &mask, 0.0);
         }
 
-        // 4c. Startle defensive forearm flinch raise.
+        // 4c. Startle defensive forearm flinch raise (elbows tucked naturally, never flared outward).
         if state.recoil > 0.08 && held_prop == HeldPropKind::None {
             let mut flinch = pose.clone();
             let chest = flinch.pos[J_SPINE2];
-            let fl = Vec3::new(0.22, chest.y - 0.04, 0.28);
-            let fr = Vec3::new(-0.22, chest.y - 0.04, 0.28);
-            solve_two_bone_ik(&mut flinch, J_L_UARM, J_L_FARM, J_L_HAND, fl, Vec3::new(0.45, -0.65, -0.55));
-            solve_two_bone_ik(&mut flinch, J_R_UARM, J_R_FARM, J_R_HAND, fr, Vec3::new(-0.45, -0.65, -0.55));
+            let fl = Vec3::new(0.20, chest.y - 0.05, 0.27);
+            let fr = Vec3::new(-0.20, chest.y - 0.05, 0.27);
+            solve_two_bone_ik(&mut flinch, J_L_UARM, J_L_FARM, J_L_HAND, fl, Vec3::new(0.16, -0.84, -0.52));
+            solve_two_bone_ik(&mut flinch, J_R_UARM, J_R_FARM, J_R_HAND, fr, Vec3::new(-0.16, -0.84, -0.52));
             orient_hand_frame(&mut flinch, false, Vec3::new(-0.15, 0.85, 0.50), Vec3::new(0.0, -0.35, 0.94));
             orient_hand_frame(&mut flinch, true, Vec3::new(0.15, 0.85, 0.50), Vec3::new(0.0, -0.35, 0.94));
-            let rw = (state.recoil * 0.78).clamp(0.0, 0.82);
+            let rw = (state.recoil * 0.72).clamp(0.0, 0.75);
             let mut mask = [0.0f32; LIVE_POSE_JOINTS];
-            for k in J_L_CLAV..=J_L_HAND {
+            for k in J_L_UARM..=J_L_HAND {
                 mask[k] = rw;
             }
-            for k in J_R_CLAV..=J_R_HAND {
+            for k in J_R_UARM..=J_R_HAND {
                 mask[k] = rw;
             }
             pose.blend_masked(&flinch, bind, &mask, 0.0);
         }
 
-        // 4d. Rain protective forearm/collar shield (right arm raised toward brow/collar).
-        if state.rain_shield_w > 0.02 && state.film_w < 0.3 {
+        // 4d. Outward-cleared grocery bag / briefcase carry with damped turn pendulum (+8 cm clear of right thigh!).
+        if state.bag_carry_w > 0.02 {
+            let mut carry = pose.clone();
+            let pel = carry.pos[J_PELVIS];
+            let r_thigh_x = carry.pos[J_R_THIGH].x;
+            // Keep carried hand strictly <= -0.315 m (8+ cm lateral clearance outside right thigh!).
+            let hand_x = (r_thigh_x - 0.245 + state.prop_swing.x).min(-0.315);
+            let tgt = Vec3::new(hand_x, pel.y - 0.06, 0.06 + state.prop_swing.z);
+            solve_two_bone_ik(&mut carry, J_R_UARM, J_R_FARM, J_R_HAND, tgt, Vec3::new(-0.36, -0.45, -0.82));
+            orient_hand_frame(&mut carry, true, Vec3::new(0.04, -0.99, 0.08), Vec3::new(0.99, 0.0, -0.05));
+            let mut mask = mask_right_arm();
+            for m in &mut mask {
+                *m *= state.bag_carry_w;
+            }
+            pose.blend_masked(&carry, bind, &mask, 0.0);
+        }
+
+        // 4e. Staged 0.35 s Umbrella deploy & elevated grip (+20 cm canopy clearance above head!).
+        if umbrella_w > 0.01 {
+            let mut umb = pose.clone();
+            let head = umb.pos[J_HEAD];
+            let chest = umb.pos[J_SPINE2];
+            // Two-stage trajectory: lift out from hip/chest -> raise overhead to clear head & gaze arrows cleanly!
+            let mid_y = chest.y + 0.08;
+            let high_y = head.y + 0.10;
+            let cur_y = mid_y + (high_y - mid_y) * umbrella_w;
+            let tgt = Vec3::new(-0.24, cur_y, head.z + 0.19);
+            solve_two_bone_ik(&mut umb, J_R_UARM, J_R_FARM, J_R_HAND, tgt, Vec3::new(-0.55, -0.72, -0.42));
+            orient_hand_frame(&mut umb, true, Vec3::new(0.22, 0.05, 0.97), Vec3::new(0.97, 0.0, -0.22));
+            let mut mask = mask_right_arm();
+            for m in &mut mask {
+                *m *= umbrella_w;
+            }
+            pose.blend_masked(&umb, bind, &mask, 0.0);
+        }
+
+        // 4f. Rain protective forearm/collar brow shield (umbrella-less walkers only).
+        if state.rain_shield_w > 0.02 && state.film_w < 0.3 && umbrella_w < 0.2 {
             let mut shield = pose.clone();
             let head = shield.pos[J_HEAD];
-            let tgt = Vec3::new(-0.14, head.y + 0.03, head.z + 0.16);
-            solve_two_bone_ik(&mut shield, J_R_UARM, J_R_FARM, J_R_HAND, tgt, Vec3::new(-0.65, -0.30, 0.40));
+            let tgt = Vec3::new(-0.13, head.y + 0.05, head.z + 0.17);
+            solve_two_bone_ik(&mut shield, J_R_UARM, J_R_FARM, J_R_HAND, tgt, Vec3::new(-0.55, -0.42, 0.45));
             orient_hand_frame(&mut shield, true, Vec3::new(0.70, 0.45, 0.55), Vec3::new(0.25, -0.80, -0.55));
             let mut mask = mask_right_arm();
-            let w = (state.rain_shield_w * (1.0 - state.film_w)).clamp(0.0, 1.0);
+            let w = (state.rain_shield_w * (1.0 - state.film_w) * (1.0 - umbrella_w)).clamp(0.0, 1.0);
             for m in &mut mask {
                 *m *= w;
             }
             pose.blend_masked(&shield, bind, &mask, 0.0);
         }
 
-        // 4e. Upper-body phone-hold / filming pose (`PauseInspectOrFilm`, composable while walking!).
+        // 4g. Upper-body phone-hold / filming stance (`PauseInspectOrFilm`, composable while walking!).
         if state.film_w > 0.02 {
             let mut film = pose.clone();
             let head = film.pos[J_HEAD];
-            let tgt_r = Vec3::new(-0.11, head.y - 0.08, head.z + 0.34);
-            solve_two_bone_ik(&mut film, J_R_UARM, J_R_FARM, J_R_HAND, tgt_r, Vec3::new(-0.55, -0.72, -0.35));
+            let sway = (time_s as f32 * 1.4 + phase_seed).sin() * 0.012;
+            let tgt_r = Vec3::new(-0.10 + sway, head.y - 0.06, head.z + 0.35);
+            solve_two_bone_ik(&mut film, J_R_UARM, J_R_FARM, J_R_HAND, tgt_r, Vec3::new(-0.48, -0.78, -0.38));
             orient_hand_frame(&mut film, true, Vec3::new(0.55, 0.55, 0.62), Vec3::new(0.25, 0.55, -0.79));
             let mut mask = mask_right_arm();
+            // When standing still filming, bring left hand up lightly to steady the phone.
+            if speed < 0.30 && held_prop == HeldPropKind::Phone {
+                let tgt_l = Vec3::new(0.04 + sway, head.y - 0.11, head.z + 0.33);
+                solve_two_bone_ik(&mut film, J_L_UARM, J_L_FARM, J_L_HAND, tgt_l, Vec3::new(0.45, -0.78, -0.42));
+                for k in J_L_UARM..=J_L_HAND {
+                    mask[k] = 0.72;
+                }
+            }
             for m in &mut mask {
                 *m *= state.film_w;
             }
             pose.blend_masked(&film, bind, &mask, 0.0);
         }
 
-        // 4f. Warm greeting wave (`WarmGreet`).
+        // 4h. Warm greeting wave (`WarmGreet`).
         if state.greet_w > 0.02 {
             let mut greet = pose.clone();
             let head = greet.pos[J_HEAD];
-            let wave = (inp.time as f32 * 7.5).sin();
-            let tgt_r = Vec3::new(-0.29 + wave * 0.06, head.y - 0.02 + wave.abs() * 0.02, head.z + 0.22);
-            solve_two_bone_ik(&mut greet, J_R_UARM, J_R_FARM, J_R_HAND, tgt_r, Vec3::new(-0.75, -0.55, -0.30));
+            let wave = (time_s as f32 * 6.8 + phase_seed).sin();
+            let tgt_r = Vec3::new(-0.28 + wave * 0.065, head.y - 0.01 + wave.abs() * 0.025, head.z + 0.22);
+            solve_two_bone_ik(&mut greet, J_R_UARM, J_R_FARM, J_R_HAND, tgt_r, Vec3::new(-0.65, -0.65, -0.35));
             orient_hand_frame(&mut greet, true, Vec3::new(-0.15 + wave * 0.25, 0.96, 0.15), Vec3::new(0.10, -0.15, 0.98));
             let mut mask = mask_right_arm();
             for m in &mut mask {
@@ -1452,32 +1741,54 @@ where
             pose.blend_masked(&greet, bind, &mask, 0.0);
         }
 
-        // 4g. Crisp irritated verbal snap (`VerbalSnap`).
+        // 4i. Animated irritated verbal snap (`VerbalSnap` — continuous rhythmic speech gesture cadence, never frozen!).
         if state.snap_w > 0.02 {
             let mut snap = pose.clone();
             let chest = snap.pos[J_SPINE2];
-            let beat = (inp.time as f32 * 9.0).sin().max(0.0);
-            let tgt_r = Vec3::new(-0.20, chest.y + 0.03 + beat * 0.04, chest.z + 0.34 + beat * 0.04);
-            solve_two_bone_ik(&mut snap, J_R_UARM, J_R_FARM, J_R_HAND, tgt_r, Vec3::new(-0.55, -0.68, -0.45));
+            let p1 = time_s as f32 * 5.2 + phase_seed;
+            let beat = 0.5 + 0.5 * p1.sin();
+            let sweep = (p1 * 0.55).cos();
+            let tgt_r = Vec3::new(
+                -0.21 - 0.05 * sweep,
+                chest.y - 0.03 + 0.11 * beat,
+                chest.z + 0.27 + 0.11 * beat,
+            );
+            solve_two_bone_ik(&mut snap, J_R_UARM, J_R_FARM, J_R_HAND, tgt_r, Vec3::new(-0.42, -0.76, -0.48));
+            let tgt_l = Vec3::new(
+                0.20 + 0.03 * sweep,
+                chest.y - 0.12 + 0.05 * (1.0 - beat),
+                chest.z + 0.18 + 0.05 * beat,
+            );
+            solve_two_bone_ik(&mut snap, J_L_UARM, J_L_FARM, J_L_HAND, tgt_l, Vec3::new(0.32, -0.80, -0.50));
             let mut mask = mask_right_arm();
+            for k in J_L_UARM..=J_L_HAND {
+                mask[k] = 0.55;
+            }
             for m in &mut mask {
                 *m *= state.snap_w;
             }
             pose.blend_masked(&snap, bind, &mask, 0.0);
-            pose.rotate_subtree(J_SPINE2, Quat::from_rotation_x(0.07 * state.snap_w));
+            pose.rotate_subtree(
+                J_SPINE2,
+                safe_quat(
+                    Quat::from_rotation_x((0.05 + 0.04 * beat) * state.snap_w)
+                        * Quat::from_rotation_y((0.06 * sweep) * state.snap_w),
+                ),
+            );
         }
 
-        // 4h. Stationary confrontational stance (`ConfrontOrFlee` when not fleeing).
+        // 4j. Assertive Confrontation stance (`ConfrontThief` / stationary `ConfrontOrFlee`: animated warning point!).
         if state.confront_w > 0.02 {
             let mut conf = pose.clone();
             let chest = conf.pos[J_SPINE2];
-            let tl = Vec3::new(0.24, chest.y - 0.10, chest.z + 0.25);
-            let tr = Vec3::new(-0.24, chest.y - 0.10, chest.z + 0.25);
-            solve_two_bone_ik(&mut conf, J_L_UARM, J_L_FARM, J_L_HAND, tl, Vec3::new(0.55, -0.60, -0.55));
-            solve_two_bone_ik(&mut conf, J_R_UARM, J_R_FARM, J_R_HAND, tr, Vec3::new(-0.55, -0.60, -0.55));
-            conf.rotate_subtree(J_SPINE1, Quat::from_rotation_x(0.07));
+            let p1 = time_s as f32 * 4.4 + phase_seed;
+            let jab = 0.5 + 0.5 * p1.sin();
+            let tl = Vec3::new(0.23, chest.y - 0.10 + 0.03 * (1.0 - jab), chest.z + 0.24);
+            let tr = Vec3::new(-0.18, chest.y + 0.04 + 0.05 * jab, chest.z + 0.34 + 0.09 * jab);
+            solve_two_bone_ik(&mut conf, J_L_UARM, J_L_FARM, J_L_HAND, tl, Vec3::new(0.36, -0.78, -0.50));
+            solve_two_bone_ik(&mut conf, J_R_UARM, J_R_FARM, J_R_HAND, tr, Vec3::new(-0.42, -0.74, -0.52));
+            conf.rotate_subtree(J_SPINE1, Quat::from_rotation_x(0.08 + 0.03 * jab));
             let mut mask = mask_upper_body();
-            // Keep head/neck free for the anticipation gaze layer below.
             mask[J_NECK] = 0.0;
             mask[J_HEAD] = 0.0;
             mask[J_JAW] = 0.0;
@@ -1491,11 +1802,13 @@ where
     }
 
     // ------------------------------------------------------------------ 5. Unified Breathing & Exertion Layer
-    let speed_exert = smoothstep(1.5, 4.5, inp.speed) * 0.85;
+    let speed_exert = smoothstep(1.5, 4.5, speed) * 0.85;
     let rich_exert = inp.rich.map_or(0.0, |r| {
-        r.behavior.exertion.max(r.stress * 0.55).max(r.arousal * 0.45)
+        finite_or(r.behavior.exertion, 0.0)
+            .max(finite_or(r.stress, 0.0) * 0.55)
+            .max(finite_or(r.arousal, 0.0) * 0.45)
     });
-    let want_exert = speed_exert.max(rich_exert).clamp(0.0, 1.0);
+    let want_exert = speed_exert.max(rich_exert).max(state.flee_w * 0.85).clamp(0.0, 1.0);
     let ex_tau = if want_exert > state.exertion { 0.35 } else { 1.40 };
     state.exertion += (want_exert - state.exertion) * exp_alpha(dt, ex_tau);
 
@@ -1504,40 +1817,55 @@ where
     state.breath_phase = (state.breath_phase + dt * breath_hz * std::f32::consts::TAU).rem_euclid(std::f32::consts::TAU);
     let breath_inhale = (0.5 + 0.5 * state.breath_phase.sin()).powf(1.35);
 
-    // Measure anterior ribcage (sternum point 0.13 m ahead of J_SPINE2) before vs after breathing.
     let sternum_off = Vec3::new(0.0, 0.0, 0.13);
     let sternum_y_before = (pose.pos[J_SPINE2] + pose.dq[J_SPINE2] * sternum_off).y;
     let breath_scale = 1.0 + 1.85 * state.exertion;
     let s1_pitch = -0.0085 * breath_scale * breath_inhale;
     let s2_pitch = -0.0155 * breath_scale * breath_inhale;
-    let clav_lift = 0.015 * breath_scale * breath_inhale;
+    let clav_lift = 0.013 * breath_scale * breath_inhale;
     let head_counter = -(s1_pitch + s2_pitch) * 0.82;
 
     pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(s1_pitch));
     pose.rotate_subtree(J_SPINE2, Quat::from_rotation_x(s2_pitch));
     pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(clav_lift));
+    pose.rotate_subtree(J_L_UARM, Quat::from_rotation_z(-clav_lift * 0.75));
     pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-clav_lift));
+    pose.rotate_subtree(J_R_UARM, Quat::from_rotation_z(clav_lift * 0.75));
     pose.rotate_subtree(J_NECK, Quat::from_rotation_x(head_counter));
 
     let sternum_y_after = (pose.pos[J_SPINE2] + pose.dq[J_SPINE2] * sternum_off).y;
-    let breath_chest_lift_mm = ((sternum_y_after - sternum_y_before) * scale * 1000.0).max(0.0);
+    let breath_chest_lift_mm = finite_or((sternum_y_after - sternum_y_before) * scale * 1000.0, 0.0).max(0.0);
 
     // ------------------------------------------------------------------ 6. Eyes -> Head -> Shoulders Anticipation Chain
+    // Compensate stored body-local gaze angles for body world yaw rotation so turning 180 deg
+    // never wraps eyes and head in opposite directions!
+    if !was_first_frame && dyaw.abs() > 1e-5 {
+        state.shoulder_yaw = wrap_angle(state.shoulder_yaw - dyaw * 0.30).clamp(-MAX_SHOULDER_YAW_RAD, MAX_SHOULDER_YAW_RAD);
+        let h_rel = wrap_angle(state.head_body_yaw - dyaw * 0.45 - state.shoulder_yaw)
+            .clamp(-MAX_HEAD_REL_YAW_RAD, MAX_HEAD_REL_YAW_RAD);
+        state.head_body_yaw = state.shoulder_yaw + h_rel;
+        let e_rel = wrap_angle(state.eye_body_yaw - dyaw * 0.55 - state.head_body_yaw)
+            .clamp(-MAX_EYE_REL_YAW_RAD, MAX_EYE_REL_YAW_RAD);
+        state.eye_body_yaw = state.head_body_yaw + e_rel;
+    }
+
     let mut want_total_yaw = 0.0f32;
     let mut want_total_pitch = 0.0f32;
     let mut target_side_hint: Option<f32> = None;
 
     if let Some(rich) = inp.rich {
-        let use_alert = rich.behavior.alert_weight > 0.02
+        let aw = finite_or(rich.behavior.alert_weight, 0.0);
+        let lw = finite_or(rich.look_at_weight, 0.0);
+        let use_alert = aw > 0.02
             && rich.behavior.alert_target[0].is_finite()
             && rich.behavior.alert_target[2].is_finite();
-        let use_look = rich.look_at_weight > 0.02
+        let use_look = lw > 0.02
             && rich.look_at[0].is_finite()
             && rich.look_at[2].is_finite();
         let chosen = if use_alert {
-            Some((rich.behavior.alert_target, rich.behavior.alert_weight))
+            Some((rich.behavior.alert_target, aw))
         } else if use_look {
-            Some((rich.look_at, rich.look_at_weight))
+            Some((rich.look_at, lw))
         } else {
             None
         };
@@ -1548,34 +1876,37 @@ where
                 if rich.interior_y.is_finite() {
                     raw_tgt[1]
                 } else {
-                    inp.world_pos.y + raw_tgt[1]
+                    world_pos.y + raw_tgt[1]
                 }
             } else {
-                inp.world_pos.y + 1.62 * scale
+                world_pos.y + 1.62 * scale
             };
             let world_tgt = Vec3::new(tx, ty, tz);
             let eye_mid_body = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
-            let eye_mid_world = inp.world_pos + world_rot * (eye_mid_body * scale);
-            let to_tgt_body = world_rot_inv * (world_tgt - eye_mid_world);
-            let raw_yaw = to_tgt_body.x.atan2(to_tgt_body.z);
-            let horiz = to_tgt_body.x.hypot(to_tgt_body.z).max(0.05);
-            let raw_pitch = to_tgt_body.y.atan2(horiz);
-            target_side_hint = Some(if raw_yaw >= 0.0 { 1.0 } else { -1.0 });
-            let w = raw_w.clamp(0.0, 1.0);
-            if raw_yaw.abs() <= 2.35 {
-                want_total_yaw = (raw_yaw * w).clamp(-1.40, 1.40);
-                want_total_pitch = (raw_pitch * w).clamp(-0.42, 0.38);
-            } else if rich.behavior.glance_back > 0.1 {
-                // Target directly behind while vigilant -> look over the nearer shoulder.
-                let side = if raw_yaw >= 0.0 { 1.0 } else { -1.0 };
-                want_total_yaw = side * 1.25 * w;
-                want_total_pitch = (raw_pitch * 0.5 * w).clamp(-0.30, 0.25);
+            let eye_mid_world = world_pos + world_rot * (eye_mid_body * scale);
+            let delta_w = world_tgt - eye_mid_world;
+            if delta_w.is_finite() && delta_w.length_squared() > 1e-4 {
+                let to_tgt_body = world_rot_inv * delta_w;
+                let raw_yaw = finite_or(to_tgt_body.x.atan2(to_tgt_body.z), 0.0);
+                let horiz = to_tgt_body.x.hypot(to_tgt_body.z).max(0.05);
+                let raw_pitch = finite_or(to_tgt_body.y.atan2(horiz), 0.0);
+                target_side_hint = Some(if raw_yaw >= 0.0 { 1.0 } else { -1.0 });
+                let w = raw_w.clamp(0.0, 1.0);
+                let max_total = MAX_SHOULDER_YAW_RAD + MAX_HEAD_REL_YAW_RAD + MAX_EYE_REL_YAW_RAD;
+                if raw_yaw.abs() <= 2.35 {
+                    want_total_yaw = (raw_yaw * w).clamp(-max_total, max_total);
+                    want_total_pitch = (raw_pitch * w).clamp(-0.42, 0.38);
+                } else if finite_or(rich.behavior.glance_back, 0.0) > 0.1 {
+                    let side = if raw_yaw >= 0.0 { 1.0 } else { -1.0 };
+                    want_total_yaw = side * (1.85 * w).min(max_total);
+                    want_total_pitch = (raw_pitch * 0.5 * w).clamp(-0.30, 0.25);
+                }
             }
         }
     }
 
-    // Natural `glance_back` over-the-shoulder check oscillation when tailed (`glance_back > 0.1`).
-    let gb = cue.glance_back.clamp(0.0, 1.0);
+    // Periodic unmistakable over-the-shoulder glance-back checks while tailed (`glance_back > 0.1`).
+    let gb = finite_or(cue.glance_back, 0.0).clamp(0.0, 1.0);
     let mut glance_pulse = 0.0f32;
     if gb > 0.10 {
         if !state.glance_active {
@@ -1584,126 +1915,172 @@ where
         } else {
             state.glance_timer += dt;
         }
-        let period = 2.45 + hash01(inp.citizen_key, 0x61A7) * 0.65;
+        // ~1.95 s cycle with crisp ~1.0 s over-shoulder look-back window + subtle peripheral alertness.
+        let period = 1.85 + hash01(inp.citizen_key, 0x61A7) * 0.30;
         let u = (state.glance_timer % period) / period;
-        // Crisp 0.9 s over-the-shoulder check shortly after tailing begins, then repeats periodically.
-        glance_pulse = if u < 0.12 {
-            smoothstep(0.0, 0.12, u)
-        } else if u < 0.28 {
+        glance_pulse = if u < 0.10 {
+            smoothstep(0.0, 0.10, u)
+        } else if u < 0.48 {
             1.0
-        } else if u < 0.44 {
-            1.0 - smoothstep(0.28, 0.44, u)
+        } else if u < 0.62 {
+            1.0 - smoothstep(0.48, 0.62, u)
         } else {
             0.0
         };
-        if glance_pulse > 1e-3 {
-            let side = target_side_hint.unwrap_or_else(|| {
-                if hash01(inp.citizen_key, 0x61A9) < 0.5 { 1.0 } else { -1.0 }
-            });
-            let glance_yaw = side * (1.28 * gb * glance_pulse);
-            if glance_yaw.abs() > want_total_yaw.abs() {
-                want_total_yaw = glance_yaw;
-            }
+        let side = target_side_hint.unwrap_or_else(|| {
+            if hash01(inp.citizen_key, 0x61A9) < 0.5 { 1.0 } else { -1.0 }
+        });
+        let peripheral = if gb > 0.45 { 0.28 * gb } else { 0.0 };
+        let glance_yaw = side * ((1.92 * gb * glance_pulse).max(peripheral));
+        if glance_yaw.abs() > want_total_yaw.abs() {
+            want_total_yaw = glance_yaw;
         }
     } else {
         state.glance_active = false;
         state.glance_timer = 0.0;
     }
 
-    // Add subtle BriefNod pitch pulse when active.
+    // BriefNod downward chin pulse + Rain-onset upward sky-glance micro-beat.
     let nod_pitch_rad = if state.nod_timer >= 0.0 {
         let u = (state.nod_timer / 0.55).clamp(0.0, 1.0);
-        // Downward nod (+X = pitch down, so negative want_total_pitch).
         -(u * std::f32::consts::PI).sin().powf(1.4) * 0.22
     } else {
         0.0
     };
+    let sky_pitch_rad = if state.sky_glance_timer >= 0.0 {
+        let u = (state.sky_glance_timer / 0.38).clamp(0.0, 1.0);
+        (u * std::f32::consts::PI).sin().powf(1.2) * 0.32
+    } else {
+        0.0
+    };
 
-    // 3-tier hierarchical lagged tracking:
-    //   Eyes:      tau = 0.08 s (fastest, main-sequence saccade rate cap)
-    //   Head/Neck: tau = 0.22 s (natural damped follow)
-    //   Shoulders: tau = 0.40 s (subtle upper-spine follow)
-    let shoulder_share = 0.24 + 0.08 * glance_pulse;
-    let want_shoulder_yaw = (want_total_yaw * shoulder_share).clamp(-0.38, 0.38);
-    let want_head_body_yaw = (want_total_yaw * 0.84).clamp(-1.05, 1.05);
-    let want_head_body_pitch = (want_total_pitch * 0.78 + nod_pitch_rad).clamp(-0.42, 0.36);
+    // Strict 3-tier parent-relative anticipation hierarchy:
+    //   Shoulders: tau = 0.36 s, clamped strictly to [-28 deg, +28 deg]
+    //   Head/Neck: tau = 0.18 s, clamped strictly to [-68 deg, +68 deg] relative to shoulders
+    //   Eyes:      tau = 0.055 s, clamped strictly to [-34 deg, +34 deg] relative to head!
+    let shoulder_share = 0.27 + 0.08 * glance_pulse;
+    let want_shoulder_yaw = (want_total_yaw * shoulder_share).clamp(-MAX_SHOULDER_YAW_RAD, MAX_SHOULDER_YAW_RAD);
+    let want_head_rel = (want_total_yaw * 0.85 - want_shoulder_yaw).clamp(-MAX_HEAD_REL_YAW_RAD, MAX_HEAD_REL_YAW_RAD);
+    let want_head_body_yaw = want_shoulder_yaw + want_head_rel;
+    let want_head_body_pitch = (want_total_pitch * 0.78 + nod_pitch_rad + sky_pitch_rad).clamp(-0.42, 0.42);
+    let want_eye_body_yaw = want_total_yaw.clamp(
+        -(MAX_SHOULDER_YAW_RAD + MAX_HEAD_REL_YAW_RAD + MAX_EYE_REL_YAW_RAD),
+        MAX_SHOULDER_YAW_RAD + MAX_HEAD_REL_YAW_RAD + MAX_EYE_REL_YAW_RAD,
+    );
+    let want_eye_body_pitch = (want_total_pitch + nod_pitch_rad * 0.5 + sky_pitch_rad * 1.15).clamp(-0.48, 0.50);
 
-    let eye_step_yaw = ((want_total_yaw - state.eye_body_yaw) * exp_alpha(dt, TAU_EYE_S))
-        .clamp(-MAX_EYE_RATE_RAD_S * dt, MAX_EYE_RATE_RAD_S * dt);
-    let eye_step_pitch = ((want_total_pitch + nod_pitch_rad * 0.5 - state.eye_body_pitch) * exp_alpha(dt, TAU_EYE_S))
-        .clamp(-MAX_EYE_RATE_RAD_S * dt, MAX_EYE_RATE_RAD_S * dt);
-    state.eye_body_yaw += eye_step_yaw;
-    state.eye_body_pitch += eye_step_pitch;
+    // 1. Shoulders follow slowest (tau = 0.36 s)
+    let sh_step = wrap_angle(want_shoulder_yaw - state.shoulder_yaw) * exp_alpha(dt, TAU_SHOULDER_S);
+    state.shoulder_yaw = (state.shoulder_yaw + sh_step).clamp(-MAX_SHOULDER_YAW_RAD, MAX_SHOULDER_YAW_RAD);
 
-    state.head_body_yaw += (want_head_body_yaw - state.head_body_yaw) * exp_alpha(dt, TAU_HEAD_S);
+    // 2. Head/Neck tracks mid-speed (tau = 0.18 s), strictly clamped within ±68 deg of shoulders!
+    let head_step = wrap_angle(want_head_body_yaw - state.head_body_yaw) * exp_alpha(dt, TAU_HEAD_S);
+    let head_rel_yaw = wrap_angle((state.head_body_yaw + head_step) - state.shoulder_yaw)
+        .clamp(-MAX_HEAD_REL_YAW_RAD, MAX_HEAD_REL_YAW_RAD);
+    state.head_body_yaw = state.shoulder_yaw + head_rel_yaw;
     state.head_body_pitch += (want_head_body_pitch - state.head_body_pitch) * exp_alpha(dt, TAU_HEAD_S);
-    state.shoulder_yaw += (want_shoulder_yaw - state.shoulder_yaw) * exp_alpha(dt, TAU_SHOULDER_S);
+    state.head_body_pitch = state.head_body_pitch.clamp(-0.42, 0.42);
+
+    // 3. Eyes snap fastest (tau = 0.055 s), strictly clamped within ±34 deg of current head!
+    let eye_step_yaw = (wrap_angle(want_eye_body_yaw - state.eye_body_yaw) * exp_alpha(dt, TAU_EYE_S))
+        .clamp(-MAX_EYE_RATE_RAD_S * dt, MAX_EYE_RATE_RAD_S * dt);
+    let eye_in_head_yaw = wrap_angle((state.eye_body_yaw + eye_step_yaw) - state.head_body_yaw)
+        .clamp(-MAX_EYE_REL_YAW_RAD, MAX_EYE_REL_YAW_RAD);
+    state.eye_body_yaw = state.head_body_yaw + eye_in_head_yaw;
+
+    let eye_step_pitch = ((want_eye_body_pitch - state.eye_body_pitch) * exp_alpha(dt, TAU_EYE_S))
+        .clamp(-MAX_EYE_RATE_RAD_S * dt, MAX_EYE_RATE_RAD_S * dt);
+    let eye_in_head_pitch = ((state.eye_body_pitch + eye_step_pitch) - state.head_body_pitch)
+        .clamp(-MAX_EYE_REL_PITCH_RAD, MAX_EYE_REL_PITCH_RAD);
+    state.eye_body_pitch = state.head_body_pitch + eye_in_head_pitch;
 
     // Apply upper-spine shoulder turn.
     if state.shoulder_yaw.abs() > 1e-4 {
         pose.rotate_subtree(J_SPINE1, Quat::from_rotation_y(state.shoulder_yaw * 0.40));
         pose.rotate_subtree(J_SPINE2, Quat::from_rotation_y(state.shoulder_yaw * 0.60));
     }
-    // Apply neck + head turn (relative to shoulders, with physiological SCM counter-roll).
-    let head_rel_yaw = (state.head_body_yaw - state.shoulder_yaw).clamp(-0.88, 0.88);
-    let head_rel_pitch = state.head_body_pitch.clamp(-0.42, 0.36);
+    // Apply neck + head turn relative to shoulders with physiological SCM counter-roll.
+    let head_rel_pitch = state.head_body_pitch;
     if head_rel_yaw.abs() > 1e-4 || head_rel_pitch.abs() > 1e-4 {
         let scm_roll = -head_rel_yaw * 0.065;
-        let q_neck = (Quat::from_rotation_y(head_rel_yaw * 0.38)
-            * Quat::from_rotation_x(-head_rel_pitch * 0.38)
-            * Quat::from_rotation_z(scm_roll))
-        .normalize();
-        let q_head = (Quat::from_rotation_y(head_rel_yaw * 0.62)
-            * Quat::from_rotation_x(-head_rel_pitch * 0.62)
-            * Quat::from_rotation_z(-scm_roll * 0.55))
-        .normalize();
+        let q_neck = safe_quat(
+            Quat::from_rotation_y(head_rel_yaw * 0.38)
+                * Quat::from_rotation_x(-head_rel_pitch * 0.38)
+                * Quat::from_rotation_z(scm_roll),
+        );
+        let q_head = safe_quat(
+            Quat::from_rotation_y(head_rel_yaw * 0.62)
+                * Quat::from_rotation_x(-head_rel_pitch * 0.62)
+                * Quat::from_rotation_z(-scm_roll * 0.55),
+        );
         pose.rotate_subtree(J_NECK, q_neck);
         pose.rotate_subtree(J_HEAD, q_head);
     }
-
-    // Apply VOR residual eye rotation directly onto `J_LEYE` / `J_REYE` in head-local space.
-    let eye_in_head_yaw = (state.eye_body_yaw - state.head_body_yaw).clamp(-0.34, 0.34);
-    let eye_in_head_pitch = (state.eye_body_pitch - state.head_body_pitch).clamp(-0.20, 0.18);
+    // Apply VOR eye rotation directly onto `J_LEYE` / `J_REYE` in exact post-IK head-local axes.
     if eye_in_head_yaw.abs() > 1e-4 || eye_in_head_pitch.abs() > 1e-4 {
-        let q_h = pose.dq[J_HEAD];
+        let q_h = safe_quat(pose.dq[J_HEAD]);
         let q_h_inv = q_h.inverse();
-        let q_eye_loc = (Quat::from_rotation_y(eye_in_head_yaw)
-            * Quat::from_rotation_x(-eye_in_head_pitch))
-        .normalize();
-        let q_eye_world = (q_h * q_eye_loc * q_h_inv).normalize();
+        let q_eye_loc = safe_quat(
+            Quat::from_rotation_y(eye_in_head_yaw) * Quat::from_rotation_x(-eye_in_head_pitch),
+        );
+        let q_eye_world = safe_quat(q_h * q_eye_loc * q_h_inv);
         pose.rotate_subtree(J_LEYE, q_eye_world);
         pose.rotate_subtree(J_REYE, q_eye_world);
     }
 
-    // Realized body-relative yaws for telemetry (reflecting physical eyeball socket clamp!).
-    let realized_eye_yaw = state.head_body_yaw + eye_in_head_yaw;
-    let realized_head_yaw = state.shoulder_yaw + head_rel_yaw;
+    // Realized body-relative yaws guaranteed strictly inside anatomical parent-relative bounds!
     let realized_shoulder_yaw = state.shoulder_yaw;
+    let realized_head_yaw = state.head_body_yaw;
+    let realized_eye_yaw = state.eye_body_yaw;
+
+    // ------------------------------------------------------------------ 6b. Finalize Pelvis & Upper-Body Slew BEFORE Foot-Lock IK
+    // Clamping pelvis + upper body (0..J_L_THIGH) BEFORE leg IK ensures the legs solve against the
+    // exact final pelvis orientation (never pulling planted feet off their world anchors afterward!).
+    enforce_anatomical_joint_limits(&mut pose);
+    sanitize_pose_finite(&mut pose, bind);
+    if !was_first_frame {
+        let mut upper_loc = pose_to_local_quats(&pose);
+        let max_upper_rad = MAX_UPPER_SLEW_DEG_S.to_radians() * dt;
+        let mut upper_slewed = false;
+        for k in 0..J_L_THIGH {
+            let prev_q = safe_quat(state.prev_final_loc[k]);
+            let cur_q = safe_quat(upper_loc[k]);
+            let d = safe_quat(prev_q.inverse() * cur_q);
+            let ang = 2.0 * d.w.abs().min(1.0).acos();
+            if ang > max_upper_rad && ang > 1e-5 {
+                upper_loc[k] = safe_slerp(prev_q, cur_q, max_upper_rad / ang);
+                upper_slewed = true;
+            }
+        }
+        if upper_slewed {
+            pose = pose_from_local_quats(pose.pos[J_PELVIS], &upper_loc, bind);
+            sanitize_pose_finite(&mut pose, bind);
+        }
+    }
 
     // ------------------------------------------------------------------ 7. World-Space Stance Foot-Lock & Slope/Curb IK
     let mut l_contact = false;
     let mut r_contact = false;
+    let mut just_touched_down = [false; 2];
     let mut planted_slide_cm = 0.0f32;
     let mut ground_err_cm = 0.0f32;
 
     let sample_ground = |wx: f64, wz: f64| -> f32 {
-        if inp.flat_interior {
-            inp.world_pos.y
+        if inp.flat_interior || !wx.is_finite() || !wz.is_finite() {
+            world_pos.y
         } else {
-            ground_fn(wx, wz) as f32
+            let g = ground_fn(wx, wz) as f32;
+            if g.is_finite() { g } else { world_pos.y }
         }
     };
 
     if !inp.is_seated && !inp.in_car_transfer {
-        // Record intrinsic animation foot lift BEFORE applying curb glide offset so a
-        // sudden curb step on `world_pos.y` never falsely triggers stance in mid-swing!
         let intrinsic_lift = [
             (pose.pos[J_L_FOOT].y - bind[J_L_FOOT][1]).max(0.0),
             (pose.pos[J_R_FOOT].y - bind[J_R_FOOT][1]).max(0.0),
         ];
 
-        // Apply smooth curb pelvis glide offset.
-        let curb_glide_dy = ((state.smooth_ground_y - inp.world_pos.y) / scale).clamp(-0.22, 0.22);
+        let curb_glide_dy = ((state.smooth_ground_y - world_pos.y) / scale).clamp(-0.22, 0.22);
         if curb_glide_dy.abs() > 1e-4 {
             for p in &mut pose.pos {
                 p.y += curb_glide_dy;
@@ -1715,34 +2092,33 @@ where
             (J_R_THIGH, J_R_CALF, J_R_FOOT, J_R_TOE, -1.0f32),
         ];
 
-        let sharp_pivot = state.yaw_rate.abs() > 1.8;
-        let standing = inp.speed < 0.14;
+        let sharp_pivot = state.yaw_rate.abs() > 1.5;
+        let standing = speed < 0.14;
         if sharp_pivot && standing {
-            // Alternate pivot-step foot during rapid turn-in-place so one foot stays planted while the other steps.
-            let cycle_idx = ((inp.time * 3.2).floor() as usize) & 1;
-            state.pivot_step_toggle = cycle_idx;
+            state.pivot_step_toggle = ((time_s * 3.0).floor() as usize) & 1;
         }
 
+        let was_stance = [
+            state.feet[0].phase == NpcFootPhase::Stance,
+            state.feet[1].phase == NpcFootPhase::Stance,
+        ];
+        let mut anim_feet_w = [Vec3::ZERO; 2];
         let mut target_local = [pose.pos[J_L_FOOT], pose.pos[J_R_FOOT]];
-        let mut target_world_gy = [inp.world_pos.y; 2];
         let mut ground_normals_local = [Vec3::Y; 2];
         let mut active_contacts = [false; 2];
 
-        for (idx, &(thigh, calf, foot, toe, _side_sign)) in leg_defs.iter().enumerate() {
+        for (idx, &(thigh, calf, foot, _toe, _side_sign)) in leg_defs.iter().enumerate() {
             let mut anim_foot = pose.pos[foot];
-            let bind_ankle_y = bind[foot][1];
             let lift = intrinsic_lift[idx];
 
-            // Subtle lateral swing-foot landing offset when dodging (`sidestep_bias`).
             if lift > 0.025 && state.sidestep.abs() > 0.05 {
                 let swing_w = smoothstep(0.025, 0.075, lift);
                 anim_foot.x += -0.075 * state.sidestep * swing_w;
             }
 
-            let anim_foot_w = inp.world_pos + world_rot * (anim_foot * scale);
+            let anim_foot_w = world_pos + world_rot * (anim_foot * scale);
+            anim_feet_w[idx] = anim_foot_w;
 
-            // Determine whether this foot wants ground stance contact (tight 9 mm touchdown,
-            // 16 mm liftoff hysteresis so touchdown never drops the foot abruptly).
             let want_stance = if standing {
                 if sharp_pivot {
                     idx != state.pivot_step_toggle
@@ -1759,19 +2135,18 @@ where
             if !want_stance {
                 st.released_until_swing = false;
             }
-            // Also allow re-anchoring cleanly once standing still and previous lock has finished releasing.
             if standing && !sharp_pivot && st.lock_weight < 0.05 {
                 st.released_until_swing = false;
             }
             let allow_enter_stance = want_stance && !st.released_until_swing && st.lock_weight < 0.15;
             match (st.phase, want_stance) {
                 (NpcFootPhase::Swing, true) if allow_enter_stance => {
-                    // Zero-onset-slip immediate world anchor snap on touchdown!
                     st.phase = NpcFootPhase::Stance;
                     st.anchor_xz = [anim_foot_w.x, anim_foot_w.z];
                     st.touchdown_xz = [anim_foot_w.x, anim_foot_w.z];
                     st.lock_weight = 1.0;
                     st.stance_time = 0.0;
+                    just_touched_down[idx] = true;
                 }
                 (NpcFootPhase::Stance, true) => {
                     st.stance_time += dt;
@@ -1782,29 +2157,86 @@ where
                 _ => {}
             }
 
-            // Release stance cleanly if world anchor drifts beyond comfortable anatomical leg reach
-            // or if a sharp turn twists the stance anchor across the pelvis midline.
             if st.phase == NpcFootPhase::Stance {
                 let drift = (st.anchor_xz[0] - anim_foot_w.x).hypot(st.anchor_xz[1] - anim_foot_w.z);
                 let max_drift = if sharp_pivot {
-                    0.16 * scale
-                } else if inp.speed > 3.2 {
+                    0.18 * scale
+                } else if speed > 3.2 {
                     0.24 * scale
                 } else {
                     0.30 * scale
                 };
-                // Also check direct horizontal distance from hip to anchor against 66% of total leg length.
-                let hip_w = inp.world_pos + world_rot * (pose.pos[thigh] * scale);
+                let hip_w = world_pos + world_rot * (pose.pos[thigh] * scale);
                 let l1 = (pose.pos[calf] - pose.pos[thigh]).length() * scale;
                 let l2 = (pose.pos[foot] - pose.pos[calf]).length() * scale;
                 let hip_horiz = (st.anchor_xz[0] - hip_w.x).hypot(st.anchor_xz[1] - hip_w.z);
-                if drift > max_drift || hip_horiz > (l1 + l2) * 0.64 {
+                if drift > max_drift || hip_horiz > (l1 + l2) * 0.50 {
                     st.phase = NpcFootPhase::Swing;
                     st.released_until_swing = true;
                 }
             }
+        }
 
-            // Instant lock engagement on touchdown; smooth velocity-capped release during swing.
+        // Continuous grounded ball-of-foot pivot guarantee: when grounded and not sprinting
+        // (`speed < 2.6 m/s`), never allow a double-unplanted mid-turn gap (`l_contact || r_contact`!)
+        // while keeping both feet strictly inside physical leg reach and near ground height.
+        if speed < 2.6
+            && state.feet[0].phase == NpcFootPhase::Swing
+            && state.feet[1].phase == NpcFootPhase::Swing
+        {
+            let within_reach = |idx: usize| -> bool {
+                let (thigh, calf, foot, _, _) = leg_defs[idx];
+                let hip_w = world_pos + world_rot * (pose.pos[thigh] * scale);
+                let l1 = (pose.pos[calf] - pose.pos[thigh]).length() * scale;
+                let l2 = (pose.pos[foot] - pose.pos[calf]).length() * scale;
+                let hip_horiz = (state.feet[idx].anchor_xz[0] - hip_w.x)
+                    .hypot(state.feet[idx].anchor_xz[1] - hip_w.z);
+                hip_horiz <= (l1 + l2) * 0.52
+            };
+            let candidate = if was_stance[0] && !was_stance[1] {
+                if intrinsic_lift[1] <= 0.015 {
+                    Some(1)
+                } else if within_reach(0) {
+                    Some(0)
+                } else if intrinsic_lift[1] <= 0.022 {
+                    Some(1)
+                } else {
+                    None
+                }
+            } else if was_stance[1] && !was_stance[0] {
+                if intrinsic_lift[0] <= 0.015 {
+                    Some(0)
+                } else if within_reach(1) {
+                    Some(1)
+                } else if intrinsic_lift[0] <= 0.022 {
+                    Some(0)
+                } else {
+                    None
+                }
+            } else {
+                let lower = if intrinsic_lift[0] <= intrinsic_lift[1] { 0 } else { 1 };
+                (intrinsic_lift[lower] <= 0.022).then_some(lower)
+            };
+            if let Some(pivot_idx) = candidate {
+                let st = &mut state.feet[pivot_idx];
+                st.phase = NpcFootPhase::Stance;
+                st.lock_weight = 1.0;
+                st.released_until_swing = false;
+                if !was_stance[pivot_idx] {
+                    let aw = anim_feet_w[pivot_idx];
+                    st.anchor_xz = [aw.x, aw.z];
+                    st.touchdown_xz = [aw.x, aw.z];
+                    st.stance_time = 0.0;
+                    just_touched_down[pivot_idx] = true;
+                }
+            }
+        }
+
+        for (idx, &(_thigh, _calf, foot, toe, _side_sign)) in leg_defs.iter().enumerate() {
+            let bind_ankle_y = bind[foot][1];
+            let anim_foot_w = anim_feet_w[idx];
+            let st = &mut state.feet[idx];
+
             if st.phase == NpcFootPhase::Stance {
                 st.lock_weight = 1.0;
                 st.slope_weight += (0.85 - st.slope_weight) * exp_alpha(dt, 0.055);
@@ -1817,15 +2249,11 @@ where
                 active_contacts[idx] = false;
             }
 
-            // Blend world XZ toward anchor by `lock_weight` (exact anchor when Stance!).
             let lock_x = anim_foot_w.x + (st.anchor_xz[0] - anim_foot_w.x) * st.lock_weight;
             let lock_z = anim_foot_w.z + (st.anchor_xz[1] - anim_foot_w.z) * st.lock_weight;
             let gy = sample_ground(lock_x as f64, lock_z as f64);
-            target_world_gy[idx] = gy;
 
-            // Smooth anticipatory curb lookahead during swing so approaching a vertical curb lifts
-            // the swing foot smoothly ahead of the riser instead of snapping upward at the edge.
-            let look_gy = if !active_contacts[idx] && !inp.flat_interior && inp.speed > 0.25 {
+            let look_gy = if !active_contacts[idx] && !inp.flat_interior && speed > 0.25 {
                 let g1 = sample_ground((lock_x + forward_w.x * 0.22) as f64, (lock_z + forward_w.z * 0.22) as f64);
                 let g2 = sample_ground((lock_x + forward_w.x * 0.42) as f64, (lock_z + forward_w.z * 0.42) as f64);
                 gy.max(g1).max(g2)
@@ -1838,16 +2266,14 @@ where
                 st.swing_floor_y = gy;
                 gy + bind_ankle_y * scale
             } else {
-                // Continuous ground clearance during swing (exact `bind_ankle_y` floor, zero touchdown step!).
                 let raw_y = anim_foot_w.y;
                 let min_clear_y = st.swing_floor_y.max(gy) + bind_ankle_y * scale;
                 raw_y.max(min_clear_y)
             };
 
             let world_tgt = Vec3::new(lock_x, world_ankle_y, lock_z);
-            target_local[idx] = world_rot_inv * ((world_tgt - inp.world_pos) / scale);
+            target_local[idx] = world_rot_inv * ((world_tgt - world_pos) / scale);
 
-            // Sample local terrain normal under planted foot for sole conformance.
             if st.slope_weight > 0.01 && !inp.flat_interior {
                 let foot_to_toe = pose.pos[toe] - pose.pos[foot];
                 let fwd_f = (world_rot * Vec3::new(foot_to_toe.x, 0.0, foot_to_toe.z)).normalize_or(forward_w);
@@ -1872,8 +2298,7 @@ where
             }
         }
 
-        // Exact reach-feasibility pelvis vertical adjustment so EVERY planted foot reaches its
-        // exact ground/slope/curb surface cleanly without stretching the knee straight!
+        // Smooth reach-feasibility pelvis vertical adjustment.
         let mut want_drop = 0.0f32;
         for (idx, &(thigh, calf, foot, _, _)) in leg_defs.iter().enumerate() {
             if active_contacts[idx] {
@@ -1886,16 +2311,13 @@ where
                 let dy = hip.y - tgt.y;
                 if horiz_sq + dy * dy > soft_lim * soft_lim && horiz_sq < soft_lim * soft_lim {
                     let max_dy = (soft_lim * soft_lim - horiz_sq).max(0.0).sqrt();
-                    let need_drop = (max_dy - dy).clamp(-0.38, 0.0);
+                    let need_drop = (max_dy - dy).clamp(-0.36, 0.0);
                     want_drop = want_drop.min(need_drop);
                 }
             }
         }
-        // Smooth asymmetric tracking (fast downward absorption to maintain exact ground lock,
-        // gentle upward recovery so pelvis and knees never pop!).
-        let drop_tau = if want_drop < state.pelvis_drop { 0.026 } else { 0.090 };
+        let drop_tau = if want_drop < state.pelvis_drop { 0.028 } else { 0.075 };
         state.pelvis_drop += (want_drop - state.pelvis_drop) * exp_alpha(dt, drop_tau);
-        // Hard safety floor only if a sudden curb drop would exceed physical leg reach (0.990 * (l1+l2)).
         for (idx, &(thigh, calf, foot, _, _)) in leg_defs.iter().enumerate() {
             if active_contacts[idx] {
                 let l1 = (pose.pos[calf] - pose.pos[thigh]).length();
@@ -1908,7 +2330,7 @@ where
                 if horiz_sq + dy * dy > hard_lim * hard_lim && horiz_sq < hard_lim * hard_lim {
                     let max_dy = (hard_lim * hard_lim - horiz_sq).max(0.0).sqrt();
                     let extra = (max_dy - dy).clamp(-0.04, 0.0);
-                    state.pelvis_drop = (state.pelvis_drop + extra).clamp(-0.38, 0.0);
+                    state.pelvis_drop = (state.pelvis_drop + extra).clamp(-0.36, 0.0);
                 }
             }
         }
@@ -1918,34 +2340,18 @@ where
             }
         }
 
-        // Solve soft-limit 2-bone leg IK on both legs + smooth slope sole conformance.
         for (idx, &(thigh, calf, foot, _toe, side_sign)) in leg_defs.iter().enumerate() {
             solve_soft_leg_ik(&mut pose, thigh, calf, foot, target_local[idx], side_sign);
             let n_loc = ground_normals_local[idx];
             let sw = state.feet[idx].slope_weight;
             if sw > 0.01 && (1.0 - n_loc.y) > 1e-4 {
-                let q_slope = Quat::from_rotation_arc(Vec3::Y, n_loc).normalize();
-                pose.rotate_subtree(foot, Quat::IDENTITY.slerp(q_slope, sw).normalize());
+                let q_slope = safe_rotation_arc(Vec3::Y, n_loc);
+                pose.rotate_subtree(foot, safe_slerp(Quat::IDENTITY, q_slope, sw));
             }
         }
 
         l_contact = active_contacts[0];
         r_contact = active_contacts[1];
-
-        // Measure exact post-IK world foot contact slide & ground error.
-        for (idx, &foot) in [J_L_FOOT, J_R_FOOT].iter().enumerate() {
-            if active_contacts[idx] {
-                let ankle_w = inp.world_pos + world_rot * (pose.pos[foot] * scale);
-                let sole_y = ankle_w.y - bind[foot][1] * scale;
-                let gy = sample_ground(ankle_w.x as f64, ankle_w.z as f64);
-                let err_cm = (sole_y - gy).abs() * 100.0;
-                ground_err_cm = ground_err_cm.max(err_cm);
-
-                let td = state.feet[idx].touchdown_xz;
-                let slide_cm = (ankle_w.x - td[0]).hypot(ankle_w.z - td[1]) * 100.0;
-                planted_slide_cm = planted_slide_cm.max(slide_cm);
-            }
-        }
     } else {
         for f in &mut state.feet {
             f.phase = NpcFootPhase::Swing;
@@ -1954,65 +2360,88 @@ where
         state.pelvis_drop = 0.0;
     }
 
-    // ------------------------------------------------------------------ 8. Anatomical Joint Clamps & Final Exact FK
+    // ------------------------------------------------------------------ 8. Leg Limits, Leg Slew Cap & Final Finite Guard
     enforce_anatomical_joint_limits(&mut pose);
-    pose.solve_fk(bind);
+    sanitize_pose_finite(&mut pose, bind);
 
-    // Parent-relative angular-velocity measurement (and protective non-stance slew guard if needed).
     let mut final_loc = pose_to_local_quats(&pose);
     let mut max_joint_vel_deg_s = 0.0f32;
-    let max_non_stance_rad = (780.0f32).to_radians() * dt;
-    let mut slew_applied = false;
     if !was_first_frame {
+        let max_upper_rad = MAX_UPPER_SLEW_DEG_S.to_radians() * dt;
+        let max_leg_rad = MAX_LEG_SLEW_DEG_S.to_radians() * dt;
+        let mut slew_applied = false;
         for k in 0..LIVE_POSE_JOINTS {
-            let is_planted_leg = (l_contact && matches!(k, J_L_THIGH | J_L_CALF | J_L_FOOT | J_L_TOE))
-                || (r_contact && matches!(k, J_R_THIGH | J_R_CALF | J_R_FOOT | J_R_TOE));
-            let d = (state.prev_final_loc[k].inverse() * final_loc[k]).normalize();
+            let is_leg = k >= J_L_THIGH;
+            let limit = if is_leg { max_leg_rad } else { max_upper_rad };
+            let prev_q = safe_quat(state.prev_final_loc[k]);
+            let cur_q = safe_quat(final_loc[k]);
+            let d = safe_quat(prev_q.inverse() * cur_q);
             let ang = 2.0 * d.w.abs().min(1.0).acos();
-            if !is_planted_leg && ang > max_non_stance_rad && ang > 1e-5 {
-                let b = if state.prev_final_loc[k].dot(final_loc[k]) < 0.0 {
-                    -final_loc[k]
-                } else {
-                    final_loc[k]
-                };
-                final_loc[k] = state.prev_final_loc[k].slerp(b, max_non_stance_rad / ang).normalize();
+            if ang > limit && ang > 1e-5 {
+                final_loc[k] = safe_slerp(prev_q, cur_q, limit / ang);
                 slew_applied = true;
             }
         }
         if slew_applied {
             pose = pose_from_local_quats(pose.pos[J_PELVIS], &final_loc, bind);
-            enforce_anatomical_joint_limits(&mut pose);
-            pose.solve_fk(bind);
+            if count_hyper_extensions(&pose) > 0 {
+                enforce_anatomical_joint_limits(&mut pose);
+                pose.solve_fk(bind);
+            }
+            sanitize_pose_finite(&mut pose, bind);
             final_loc = pose_to_local_quats(&pose);
         }
         for k in 0..LIVE_POSE_JOINTS {
-            let d = (state.prev_final_loc[k].inverse() * final_loc[k]).normalize();
+            let prev_q = safe_quat(state.prev_final_loc[k]);
+            let d = safe_quat(prev_q.inverse() * final_loc[k]);
             let ang_deg = (2.0 * d.w.abs().min(1.0).acos()).to_degrees();
-            max_joint_vel_deg_s = max_joint_vel_deg_s.max(ang_deg / dt);
+            max_joint_vel_deg_s = max_joint_vel_deg_s.max(finite_or(ang_deg / dt, 0.0));
+        }
+    }
+
+    // Measure post-slew exact world foot contact slide & ground error on final published pose.
+    // On the initial touchdown frame, pin anchor_xz & touchdown_xz to the actual post-slew landed
+    // world foot position so slew clamping during touchdown never creates a phantom offset!
+    if !inp.is_seated && !inp.in_car_transfer {
+        for (idx, &(foot, contact)) in [(J_L_FOOT, l_contact), (J_R_FOOT, r_contact)].iter().enumerate() {
+            if contact {
+                let ankle_w = world_pos + world_rot * (pose.pos[foot] * scale);
+                if just_touched_down[idx] {
+                    state.feet[idx].anchor_xz = [ankle_w.x, ankle_w.z];
+                    state.feet[idx].touchdown_xz = [ankle_w.x, ankle_w.z];
+                }
+                let sole_y = ankle_w.y - bind[foot][1] * scale;
+                let gy = sample_ground(ankle_w.x as f64, ankle_w.z as f64);
+                ground_err_cm = ground_err_cm.max((sole_y - gy).abs() * 100.0);
+
+                let td = state.feet[idx].touchdown_xz;
+                let slide_cm = (ankle_w.x - td[0]).hypot(ankle_w.z - td[1]) * 100.0;
+                planted_slide_cm = planted_slide_cm.max(slide_cm);
+            }
         }
     }
 
     // ------------------------------------------------------------------ 9. Telemetry
-    let l_ankle_w = inp.world_pos + world_rot * (pose.pos[J_L_FOOT] * scale);
-    let r_ankle_w = inp.world_pos + world_rot * (pose.pos[J_R_FOOT] * scale);
+    let l_ankle_w = world_pos + world_rot * (pose.pos[J_L_FOOT] * scale);
+    let r_ankle_w = world_pos + world_rot * (pose.pos[J_R_FOOT] * scale);
     let l_sole_w = [l_ankle_w.x, l_ankle_w.y - bind[J_L_FOOT][1] * scale, l_ankle_w.z];
     let r_sole_w = [r_ankle_w.x, r_ankle_w.y - bind[J_R_FOOT][1] * scale, r_ankle_w.z];
 
     let telemetry = NpcPoseTelemetry {
-        time_s: inp.time,
+        time_s,
         dt_s: dt,
         l_foot_world: l_sole_w,
         r_foot_world: r_sole_w,
         l_contact,
         r_contact,
-        planted_foot_slide_cm: planted_slide_cm,
-        ground_err_cm,
-        max_bone_drift_mm: max_bone_length_drift_mm(&pose, bind),
-        max_joint_vel_deg_s,
+        planted_foot_slide_cm: finite_or(planted_slide_cm, 0.0),
+        ground_err_cm: finite_or(ground_err_cm, 0.0),
+        max_bone_drift_mm: finite_or(max_bone_length_drift_mm(&pose, bind), 0.0),
+        max_joint_vel_deg_s: finite_or(max_joint_vel_deg_s, 0.0),
         hyper_ext_count: count_hyper_extensions(&pose),
-        eye_yaw_deg: realized_eye_yaw.to_degrees(),
-        head_yaw_deg: realized_head_yaw.to_degrees(),
-        shoulder_yaw_deg: realized_shoulder_yaw.to_degrees(),
+        eye_yaw_deg: finite_or(realized_eye_yaw.to_degrees(), 0.0),
+        head_yaw_deg: finite_or(realized_head_yaw.to_degrees(), 0.0),
+        shoulder_yaw_deg: finite_or(realized_shoulder_yaw.to_degrees(), 0.0),
         breath_chest_lift_mm,
         breath_hz,
         breath_inhale,
@@ -2024,7 +2453,7 @@ where
 
     state.prev_final_loc = final_loc;
     state.last_dt = dt;
-    state.last_world_pos = inp.world_pos;
+    state.last_world_pos = world_pos;
     state.last_yaw = yaw;
     state.last_telemetry = telemetry;
 
@@ -2043,6 +2472,7 @@ mod tests {
             for i in 0..16 {
                 let ph = i as f32 / 16.0;
                 let pose = synthesize_locomotion_base_pose(&bind, spd, ph, 0.08, NpcReactionKind::None, &rich, ph);
+                assert!(is_pose_finite(&pose), "spd={spd} ph={ph}: non-finite pose");
                 let drift = max_bone_length_drift_mm(&pose, &bind);
                 assert!(drift < 0.05, "spd={spd} ph={ph}: bone drift {drift} mm");
                 assert_eq!(count_hyper_extensions(&pose), 0, "spd={spd} ph={ph}: hyper extension");
@@ -2065,7 +2495,6 @@ mod tests {
         let bind = canonical_bip_bind();
         let mut state = LiveMotionState::new(42);
         let mut rich = NpcRichState::default();
-        // Target 45 deg to the left (+X, +Z) at eye height.
         rich.behavior.alert_target = [3.0, 1.62, 3.0];
         rich.behavior.alert_weight = 1.0;
 
@@ -2081,14 +2510,18 @@ mod tests {
                 rich: Some(&rich),
                 ..Default::default()
             };
-            let (_pose, tel) = step_npc_pose(&mut state, &base, &bind, &inp, |_, _| 0.0);
+            let (pose, tel) = step_npc_pose(&mut state, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose));
+            assert!((tel.eye_yaw_deg - tel.head_yaw_deg).abs() <= 34.1);
+            assert!((tel.head_yaw_deg - tel.shoulder_yaw_deg).abs() <= 68.1);
+            assert!(tel.shoulder_yaw_deg.abs() <= 28.1);
             frames.push(tel);
         }
         let last = frames.last().unwrap();
         let eye_half = last.eye_yaw_deg * 0.5;
         let head_half = last.head_yaw_deg * 0.5;
         let sh_half = last.shoulder_yaw_deg * 0.5;
-        assert!(eye_half > 15.0 && head_half > 12.0 && sh_half > 4.0, "steady yaws: {last:?}");
+        assert!(eye_half > 15.0 && head_half > 12.0 && sh_half > 5.0, "steady yaws: {last:?}");
 
         let t_eye = frames.iter().find(|f| f.eye_yaw_deg >= eye_half).unwrap().time_s;
         let t_head = frames.iter().find(|f| f.head_yaw_deg >= head_half).unwrap().time_s;

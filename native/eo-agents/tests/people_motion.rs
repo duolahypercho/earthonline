@@ -1039,14 +1039,14 @@ mod npc_live_motion_suite {
     };
     use eo_agents::npc_live_motion::{
         self, LiveMotionInput, LiveMotionState, NpcPoseTelemetry, audit_pose_frames,
-        canonical_bip_bind, synthesize_locomotion_base_pose,
+        canonical_bip_bind, is_pose_finite, synthesize_locomotion_base_pose,
     };
     use eo_agents::pose_pool::{
-        J_HEAD, J_L_HAND, J_PELVIS, J_R_HAND, J_SPINE2, LIVE_POSE_JOINTS, LiveHeroRequest,
-        LivePosePool,
+        J_HEAD, J_L_FARM, J_L_HAND, J_L_UARM, J_PELVIS, J_R_HAND, J_R_THIGH, J_SPINE2,
+        LIVE_POSE_JOINTS, LiveHeroRequest, LivePosePool,
     };
     use eo_agents::{CLASS_PERSON, GpuAgent, GpuMesh, GpuModel, LODS};
-    use eo_sim::output::{HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState};
+    use eo_sim::output::{HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState, SocialState};
     use glam::{Quat, Vec3};
     use std::sync::Mutex;
 
@@ -1609,5 +1609,321 @@ mod npc_live_motion_suite {
         assert!(out_on.weights[AK_BROW_DOWN_L] > fb.weights[AK_BROW_DOWN_L] + 0.20, "tension knits brows");
         assert!(out_on.weights[AK_JAW_OPEN] > fb.weights[AK_JAW_OPEN] + 0.20, "exertion/startle parts jaw");
         assert!(out_on.weights[AK_NOSE_SNEER_L] > fb.weights[AK_NOSE_SNEER_L] + 0.08, "exertion flares nostrils");
+    }
+
+    /// 9. Round 2 Regression (a): 1-frame umbrella equip without state_key change must auto-inertialize,
+    ///    stay `<= 750 deg/s`, stage deploy smoothly over 0.35 s, and raise grip clear above head!
+    #[test]
+    fn npc_live_motion_umbrella_equip_staged_and_clear_of_head() {
+        let bind = canonical_bip_bind();
+        let mut state = LiveMotionState::new(910);
+        let dt = 1.0f32 / 60.0;
+        let speed = 1.25f32;
+        let mut phase = 0.0f64;
+        let mut z = 0.0f32;
+        let mut frames = Vec::with_capacity(180);
+        let mut hand_before = 0.0f32;
+        let mut hand_mid = 0.0f32;
+        let mut hand_after = 0.0f32;
+        let mut head_after = 0.0f32;
+
+        for step in 0..180 {
+            let t = step as f64 * dt as f64;
+            let mut rich = NpcRichState::default();
+            if step >= 60 {
+                // Instantaneous prop equip with SAME state_key!
+                rich.held_prop = HeldPropKind::Umbrella;
+            }
+            let base = synthesize_locomotion_base_pose(&bind, speed, phase as f32, 0.0, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 910,
+                world_pos: Vec3::new(0.0, 0.0, z),
+                speed,
+                gait_phase: phase as f32,
+                time: t,
+                dt,
+                state_key: 1, // Deliberately unchanged to verify automatic prop/pose-jump inertialization!
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut state, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose), "step={step}: non-finite pose");
+            if step == 59 {
+                hand_before = pose.pos[J_R_HAND].y;
+            } else if step == 70 {
+                hand_mid = pose.pos[J_R_HAND].y;
+            } else if step == 120 {
+                hand_after = pose.pos[J_R_HAND].y;
+                head_after = pose.pos[J_HEAD].y;
+            }
+            frames.push(tel);
+            z += speed * dt;
+            phase = gait::advance_phase(phase, speed as f64, dt as f64, 1.72);
+        }
+        let audit = print_and_assert_audit("umbrella_equip_1frame", &frames);
+        assert!(audit.inertialization_count >= 1, "umbrella equip must auto-trigger inertializer");
+        assert!(audit.max_joint_vel_deg_s <= 750.0, "vel {:.1} > 750 deg/s", audit.max_joint_vel_deg_s);
+        assert!(
+            hand_mid > hand_before + 0.15 && hand_mid < hand_after - 0.10,
+            "umbrella deploy should ramp smoothly over 0.35 s: before={hand_before:.3} mid={hand_mid:.3} after={hand_after:.3}"
+        );
+        assert!(
+            hand_after >= head_after + 0.05,
+            "elevated umbrella grip must clear head height: hand={hand_after:.3} head={head_after:.3}"
+        );
+    }
+
+    /// 10. Round 2 Regression (b): 5.5% slope tailing vigilance + pre-cut over-the-shoulder glances +
+    ///     rapid 180-deg turn + grocery-bag thigh clearance + continuous stance + zero shoulder flare!
+    #[test]
+    fn npc_live_motion_180_turn_tailing_glance_bag_and_shoulder_clean() {
+        let bind = canonical_bip_bind();
+        let mut state = LiveMotionState::new(920);
+        let dt = 1.0f32 / 60.0;
+        let slope = 0.055f32;
+        let ground = |_x: f64, z: f64| z * slope as f64;
+        let mut phase = 0.0f64;
+        let mut pos = Vec3::ZERO;
+        let mut yaw = 0.0f32;
+        let mut frames = Vec::with_capacity(300);
+
+        let mut pre_cut_max_head = 0.0f32;
+        let mut pre_cut_max_eye = 0.0f32;
+        let mut pre_cut_max_sh = 0.0f32;
+        let mut max_eye_head_split = 0.0f32;
+        let mut max_head_sh_split = 0.0f32;
+        let mut max_sh_abs = 0.0f32;
+        let mut max_l_arm_out_deg = 0.0f32;
+        let mut min_bag_thigh_gap = f32::MAX;
+
+        for step in 0..300 {
+            let t = step as f64 * dt as f64;
+            let mut rich = NpcRichState::default();
+            rich.held_prop = HeldPropKind::GroceryBag;
+            let speed = if step < 180 {
+                // Tailed while walking uphill on 5.5% slope!
+                rich.behavior.reaction = NpcReactionKind::WarySidestep;
+                rich.behavior.glance_back = 0.90;
+                rich.behavior.tension = 0.70;
+                rich.behavior.alert_target = [pos.x - 0.35, 1.62, pos.z - 2.4];
+                rich.behavior.alert_weight = 0.95;
+                1.20f32
+            } else if step < 210 {
+                // Sharp 180-deg cut-off turn over 0.50 s!
+                let u = (step - 180) as f32 / 30.0;
+                yaw = std::f32::consts::PI * (u * u * (3.0 - 2.0 * u));
+                rich.behavior.reaction = NpcReactionKind::CrossStreetAvoid;
+                rich.behavior.tension = 0.85;
+                rich.behavior.startle = (0.75 * (1.0 - u)).max(0.0);
+                rich.behavior.alert_target = [pos.x + 0.25, 1.62, pos.z + 1.1];
+                rich.behavior.alert_weight = 1.0;
+                0.75 * (1.0 - 0.5 * u)
+            } else {
+                yaw = std::f32::consts::PI;
+                rich.behavior.reaction = NpcReactionKind::WarySidestep;
+                rich.behavior.tension = 0.55;
+                rich.behavior.glance_back = 0.65;
+                1.25f32
+            };
+            let rot = Quat::from_rotation_y(yaw);
+            let fwd = rot * Vec3::Z;
+            pos.y = ground(pos.x as f64, pos.z as f64) as f32;
+            let base = synthesize_locomotion_base_pose(&bind, speed, phase as f32, slope * fwd.z, rich.behavior.reaction, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 920,
+                world_pos: pos,
+                world_rot: rot,
+                speed,
+                gait_phase: phase as f32,
+                time: t,
+                dt,
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut state, &base, &bind, &inp, ground);
+            assert!(is_pose_finite(&pose), "step={step}: non-finite pose");
+            assert!(
+                tel.l_contact || tel.r_contact,
+                "step={step} (t={t:.2}s): double-unplanted mid-turn gap! l_c={} r_c={}",
+                tel.l_contact,
+                tel.r_contact
+            );
+
+            let eh = (tel.eye_yaw_deg - tel.head_yaw_deg).abs();
+            let hs = (tel.head_yaw_deg - tel.shoulder_yaw_deg).abs();
+            max_eye_head_split = max_eye_head_split.max(eh);
+            max_head_sh_split = max_head_sh_split.max(hs);
+            max_sh_abs = max_sh_abs.max(tel.shoulder_yaw_deg.abs());
+            if step < 180 {
+                pre_cut_max_head = pre_cut_max_head.max(tel.head_yaw_deg.abs());
+                pre_cut_max_eye = pre_cut_max_eye.max(tel.eye_yaw_deg.abs());
+                pre_cut_max_sh = pre_cut_max_sh.max(tel.shoulder_yaw_deg.abs());
+            }
+
+            // Left upper-arm outward abduction (+X vs -Y) must stay well under stiff 35-deg flare.
+            let lu = (pose.pos[J_L_FARM] - pose.pos[J_L_UARM]).normalize();
+            let l_out_deg = lu.x.max(0.0).atan2((-lu.y).max(0.1)).to_degrees();
+            max_l_arm_out_deg = max_l_arm_out_deg.max(l_out_deg);
+
+            // Grocery bag right hand stays cleanly outward from right thigh (zero thigh clip!).
+            let bag_gap = pose.pos[J_R_THIGH].x - pose.pos[J_R_HAND].x;
+            min_bag_thigh_gap = min_bag_thigh_gap.min(bag_gap);
+
+            frames.push(tel);
+            pos.x += fwd.x * speed * dt;
+            pos.z += fwd.z * speed * dt;
+            phase = gait::advance_phase(phase, speed as f64, dt as f64, 1.72);
+        }
+        let audit = print_and_assert_audit("s5_180_tailing_bag", &frames);
+        println!(
+            "  S5 checks: pre_cut(eye={pre_cut_max_eye:.1}, head={pre_cut_max_head:.1}, sh={pre_cut_max_sh:.1} deg) max_splits(e-h={max_eye_head_split:.1}<=34, h-s={max_head_sh_split:.1}<=68, sh={max_sh_abs:.1}<=28) l_arm_out={max_l_arm_out_deg:.1}deg bag_gap={min_bag_thigh_gap:.3}m"
+        );
+        assert!(audit.max_joint_vel_deg_s <= 750.0, "vel {:.1} > 750 deg/s", audit.max_joint_vel_deg_s);
+        assert!(max_eye_head_split <= 34.1, "impossible eye-vs-head split: {max_eye_head_split:.2} deg");
+        assert!(max_head_sh_split <= 68.1, "head-vs-shoulder exceeded 68 deg: {max_head_sh_split:.2} deg");
+        assert!(max_sh_abs <= 28.1, "shoulder exceeded 28 deg: {max_sh_abs:.2} deg");
+        assert!(pre_cut_max_head > 55.0 && pre_cut_max_eye > 80.0 && pre_cut_max_sh > 15.0, "missing pre-cut shoulder-check glance!");
+        assert!(max_l_arm_out_deg < 24.0, "left shoulder flared outward: {max_l_arm_out_deg:.1} deg");
+        assert!(min_bag_thigh_gap >= 0.19, "grocery bag clipped near right thigh: gap={min_bag_thigh_gap:.3} m");
+    }
+
+    /// 11. Round 2 Regression (c): NaN / Inf / zero-length `alert_target` & corrupted base pose stress test.
+    #[test]
+    fn npc_live_motion_nan_and_zero_target_stress_stays_finite() {
+        let bind = canonical_bip_bind();
+        let mut state = LiveMotionState::new(930);
+        let dt = 1.0f32 / 60.0;
+        let mut frames = Vec::with_capacity(90);
+
+        for step in 0..90 {
+            let t = step as f64 * dt as f64;
+            let mut rich = NpcRichState::default();
+            let mut base = synthesize_locomotion_base_pose(&bind, 1.1, (t as f32 * 0.9) % 1.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+            let rot = match step % 6 {
+                0 => {
+                    // Exact zero-length relative vector at eye height!
+                    rich.behavior.reaction = NpcReactionKind::IgnoreRushed;
+                    rich.behavior.alert_target = [0.0, 1.63, 0.085];
+                    rich.behavior.alert_weight = 1.0;
+                    Quat::IDENTITY
+                }
+                1 => {
+                    // Partial NaN alert_target + NaN weight!
+                    rich.behavior.reaction = NpcReactionKind::CrossStreetAvoid;
+                    rich.behavior.alert_target = [f32::NAN, 1.62, 2.0];
+                    rich.behavior.alert_weight = f32::NAN;
+                    rich.behavior.posture_hunch = f32::NAN;
+                    rich.behavior.sidestep_bias = f32::INFINITY;
+                    Quat::IDENTITY
+                }
+                2 => {
+                    // Infinite look_at & antipodal quaternion!
+                    rich.look_at = [f32::INFINITY, f32::NEG_INFINITY, 0.0];
+                    rich.look_at_weight = f32::INFINITY;
+                    rich.behavior.future_offsets_xz = [[f32::NAN, 0.2], [f32::INFINITY, 0.4], [0.0, f32::NEG_INFINITY]];
+                    Quat::from_xyzw(0.0, 0.0, 0.0, 0.0) // degenerate zero quat!
+                }
+                3 => {
+                    // Corrupted incoming base_pose head quaternion!
+                    base.dq[J_HEAD] = Quat::from_xyzw(f32::NAN, 0.0, 0.0, f32::NAN);
+                    base.pos[J_HEAD] = Vec3::splat(f32::NAN);
+                    rich.behavior.reaction = NpcReactionKind::IgnoreRushed;
+                    Quat::from_rotation_y(std::f32::consts::PI)
+                }
+                4 => {
+                    rich.behavior.reaction = NpcReactionKind::WarySidestep;
+                    rich.behavior.alert_target = [1.5, 1.62, 1.5];
+                    rich.behavior.alert_weight = 0.85;
+                    Quat::from_rotation_y(0.4)
+                }
+                _ => {
+                    rich.behavior.reaction = NpcReactionKind::None;
+                    rich.behavior.alert_target = [f32::NAN; 3];
+                    rich.behavior.alert_weight = 0.0;
+                    Quat::IDENTITY
+                }
+            };
+            let inp = LiveMotionInput {
+                citizen_key: 930,
+                world_pos: Vec3::new(0.0, 0.0, step as f32 * 0.015),
+                world_rot: rot,
+                speed: 0.9,
+                gait_phase: (t as f32 * 0.9) % 1.0,
+                time: t,
+                dt,
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut state, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose), "step={step}: pose became non-finite under stress!");
+            assert!(tel.l_foot_world.iter().all(|v| v.is_finite()));
+            assert!(tel.r_foot_world.iter().all(|v| v.is_finite()));
+            assert!(tel.eye_yaw_deg.is_finite() && tel.head_yaw_deg.is_finite() && tel.shoulder_yaw_deg.is_finite());
+            assert!((tel.eye_yaw_deg - tel.head_yaw_deg).abs() <= 34.1);
+            frames.push(tel);
+        }
+        let audit = audit_pose_frames(&frames);
+        println!(
+            "npc_live_motion [nan_zero_stress         ] n={:3} bone={:.4}mm vel={:.1}deg/s hyper={} inert={}",
+            audit.frame_count, audit.max_bone_drift_mm, audit.max_joint_vel_deg_s, audit.hyper_ext_count, audit.inertialization_count
+        );
+        // Under deliberate 180-deg root quaternion teleports + NaN/Inf corruption, bone lengths,
+        // hyper-extension, finiteness, and joint angular velocity caps must all still hold strictly!
+        assert!(audit.max_bone_drift_mm <= 1.0);
+        assert_eq!(audit.hyper_ext_count, 0);
+        assert!(audit.max_joint_vel_deg_s <= 750.0);
+    }
+
+    /// 12. Round 2 Regression (d): Animated `VerbalSnap` & `ConfrontThief` never freeze statically,
+    ///     and `RainShelter` performs brief rain-onset sky-glance before hunching.
+    #[test]
+    fn npc_live_motion_animated_gestures_never_freeze() {
+        let bind = canonical_bip_bind();
+        let dt = 1.0f32 / 60.0;
+
+        // VerbalSnap continuous rhythmic gesture check.
+        let mut st_snap = LiveMotionState::new(941);
+        let mut rich_snap = NpcRichState::default();
+        rich_snap.behavior.reaction = NpcReactionKind::VerbalSnap;
+        rich_snap.behavior.tension = 0.85;
+        let mut r_hand_min = Vec3::splat(f32::MAX);
+        let mut r_hand_max = Vec3::splat(f32::MIN);
+        let mut snap_frames = Vec::new();
+        for step in 0..120 {
+            let t = step as f64 * dt as f64;
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, rich_snap.behavior.reaction, &rich_snap, t as f32);
+            let inp = LiveMotionInput { citizen_key: 941, time: t, dt, rich: Some(&rich_snap), ..Default::default() };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_snap, &base, &bind, &inp, |_, _| 0.0);
+            if step >= 30 {
+                r_hand_min = r_hand_min.min(pose.pos[J_R_HAND]);
+                r_hand_max = r_hand_max.max(pose.pos[J_R_HAND]);
+            }
+            snap_frames.push(tel);
+        }
+        print_and_assert_audit("verbal_snap_animated", &snap_frames);
+        let snap_span = (r_hand_max - r_hand_min).length();
+        assert!(snap_span > 0.08, "VerbalSnap arm froze statically: hand span={snap_span:.3} m");
+
+        // ConfrontThief vs PanicFlee differentiation.
+        let mut st_conf = LiveMotionState::new(942);
+        let mut rich_conf = NpcRichState::default();
+        rich_conf.social_state = SocialState::ConfrontThief;
+        rich_conf.behavior.reaction = NpcReactionKind::ConfrontOrFlee;
+        let mut c_min = Vec3::splat(f32::MAX);
+        let mut c_max = Vec3::splat(f32::MIN);
+        let mut conf_frames = Vec::new();
+        for step in 0..120 {
+            let t = step as f64 * dt as f64;
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, rich_conf.behavior.reaction, &rich_conf, t as f32);
+            let inp = LiveMotionInput { citizen_key: 942, time: t, dt, rich: Some(&rich_conf), ..Default::default() };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_conf, &base, &bind, &inp, |_, _| 0.0);
+            if step >= 30 {
+                c_min = c_min.min(pose.pos[J_R_HAND]);
+                c_max = c_max.max(pose.pos[J_R_HAND]);
+            }
+            conf_frames.push(tel);
+        }
+        print_and_assert_audit("confront_animated", &conf_frames);
+        assert!((c_max - c_min).length() > 0.06, "ConfrontThief pointing gesture should animate cleanly");
     }
 }

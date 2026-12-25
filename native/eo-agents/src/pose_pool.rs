@@ -185,7 +185,14 @@ impl BipPose {
 
     /// Rotate joint `root` and every descendant by world-space delta rotation `delta` about `pos[root]`.
     pub fn rotate_subtree(&mut self, root: usize, delta: Quat) {
+        if !delta.is_finite() || delta.length_squared() < 1e-8 {
+            return;
+        }
+        let delta = delta.normalize();
         let pivot = self.pos[root];
+        if !pivot.is_finite() {
+            return;
+        }
         let mut in_sub = [false; LIVE_POSE_JOINTS];
         in_sub[root] = true;
         for k in root + 1..LIVE_POSE_JOINTS {
@@ -198,7 +205,10 @@ impl BipPose {
         for k in root..LIVE_POSE_JOINTS {
             if in_sub[k] {
                 self.pos[k] = pivot + delta * (self.pos[k] - pivot);
-                self.dq[k] = (delta * self.dq[k]).normalize();
+                let q = delta * self.dq[k];
+                if q.is_finite() && q.length_squared() > 1e-8 {
+                    self.dq[k] = q.normalize();
+                }
             }
         }
     }
@@ -422,11 +432,43 @@ pub fn sample_agent_base_pose(lib: &Library, a: &GpuAgent, bind: &[[f32; 3]]) ->
 
 // ------------------------------------------------------------------ Analytical 2-Bone IK & Procedural Poses
 
+/// Safe shortest-arc rotation between two directions, immune to zero/non-finite/antipodal inputs.
+#[inline]
+fn safe_arc(from: Vec3, to: Vec3) -> Quat {
+    if !from.is_finite() || !to.is_finite() {
+        return Quat::IDENTITY;
+    }
+    let fl = from.length_squared();
+    let tl = to.length_squared();
+    if fl < 1e-10 || tl < 1e-10 {
+        return Quat::IDENTITY;
+    }
+    let a = from / fl.sqrt();
+    let b = to / tl.sqrt();
+    let dot = a.dot(b).clamp(-1.0, 1.0);
+    if dot > 0.999999 {
+        return Quat::IDENTITY;
+    }
+    if dot < -0.999999 {
+        let ortho = if a.x.abs() < 0.85 { Vec3::X } else { Vec3::Y };
+        let axis = a.cross(ortho).normalize_or(Vec3::Z);
+        return Quat::from_axis_angle(axis, std::f32::consts::PI);
+    }
+    let q = Quat::from_rotation_arc(a, b);
+    if q.is_finite() && q.length_squared() > 1e-8 { q.normalize() } else { Quat::IDENTITY }
+}
+
 /// 2-bone analytical IK solver (used for both legs on SF hills and arms for props/steering wheel).
 pub(crate) fn solve_two_bone_ik(pose: &mut BipPose, root: usize, mid: usize, end: usize, target: Vec3, pole_hint: Vec3) {
+    if !target.is_finite() || !pole_hint.is_finite() {
+        return;
+    }
     let p_r = pose.pos[root];
     let p_m = pose.pos[mid];
     let p_e = pose.pos[end];
+    if !p_r.is_finite() || !p_m.is_finite() || !p_e.is_finite() {
+        return;
+    }
     let l1 = (p_m - p_r).length();
     let l2 = (p_e - p_m).length();
     if l1 < 1e-4 || l2 < 1e-4 {
@@ -452,13 +494,13 @@ pub(crate) fn solve_two_bone_ik(pose: &mut BipPose, root: usize, mid: usize, end
     // Rotate root subtree so root->mid aligns with mid_want.
     let cur_u = (pose.pos[mid] - p_r).normalize_or(dn);
     let want_u = (mid_want - p_r).normalize_or(dn);
-    let q_root = Quat::from_rotation_arc(cur_u, want_u);
+    let q_root = safe_arc(cur_u, want_u);
     pose.rotate_subtree(root, q_root);
 
     // Rotate mid subtree so mid->end aligns with end_want.
     let cur_l = (pose.pos[end] - pose.pos[mid]).normalize_or(dn);
     let want_l = (end_want - pose.pos[mid]).normalize_or(dn);
-    let q_mid = Quat::from_rotation_arc(cur_l, want_l);
+    let q_mid = safe_arc(cur_l, want_l);
     pose.rotate_subtree(mid, q_mid);
 }
 
@@ -540,7 +582,11 @@ pub(crate) fn orient_hand_frame(pose: &mut BipPose, right: bool, want_fdir: Vec3
         let (cu, _cl, cv) = hand_local_basis(p, right);
         let cw = cu.cross(cv).normalize_or(Vec3::Y);
         let m_cur = Mat3::from_cols(cu, cv, cw);
-        let q = Quat::from_mat3(&(m_tgt * m_cur.transpose())).normalize();
+        let q = Quat::from_mat3(&(m_tgt * m_cur.transpose()));
+        if !q.is_finite() || q.length_squared() < 1e-8 {
+            return Quat::IDENTITY;
+        }
+        let q = q.normalize();
         if q.w < 0.0 { -q } else { q }
     };
 
@@ -1224,7 +1270,13 @@ impl LivePosePool {
                                 [base.pos[J_L_TOE], base.pos[J_R_TOE]] = toes;
                             }
                         }
-                        apply_prop_upper_body_layer_with_bind(&mut base, Some(bind), held, req.agent.speed);
+                        // When `--npc-live-motion` is enabled, `step_npc_pose` owns staged umbrella deploy
+                        // and outward-cleared pendulum carry for grocery bags & briefcases.
+                        let lm_owns_prop = live_motion_on
+                            && matches!(held, HeldPropKind::Umbrella | HeldPropKind::GroceryBag | HeldPropKind::Briefcase);
+                        if !lm_owns_prop {
+                            apply_prop_upper_body_layer_with_bind(&mut base, Some(bind), held, req.agent.speed);
+                        }
                     }
                     // Normalize every free hand (both hands when `HeldPropKind::None`, or the free hand
                     // opposite a single-handed prop) so Rocketbox clips never splay fingers like claws
