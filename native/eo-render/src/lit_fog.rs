@@ -183,10 +183,12 @@ struct Fog {
     shadows: (wgpu::TextureView, wgpu::Buffer, wgpu::TextureView, wgpu::TextureView),
     /// (`--lumen-haze`) the traced light the haze takes, None without the switch.
     haze: Option<crate::lumen_haze::Haze>,
+    /// (`--lumen-haze`) the march of the sun's near light, its image in `state`.
+    beams: Option<crate::lumen_haze::beams::Beams>,
 }
 
 impl Fog {
-    fn new(device: &wgpu::Device, look: &LookGpu, level: u8) -> Self {
+    fn new(device: &wgpu::Device, look: &LookGpu, level: u8, half: [u32; 2]) -> Self {
         let d = device;
         let dims = dims(level).expect("a level");
         let sky = &look.sky;
@@ -207,9 +209,11 @@ impl Fog {
         let integ = tex3("lit-fog-integrated", true);
         let fv: [wgpu::TextureView; 2] = std::array::from_fn(|i| froxels[i].create_view(&Default::default()));
         let integ_view = integ.create_view(&Default::default());
-        let state = d.create_buffer(&wgpu::BufferDescriptor { label: Some("lit-fog-state"), size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: true });
-        if let Ok(mut m) = state.slice(..).get_mapped_range_mut() {
-            m.copy_from_slice(bytemuck::cast_slice(&[STATE_UNSET, 0, 0, 0]));
+        let beams_on = crate::lumen_haze::launched();
+        let size = if beams_on { crate::lumen_haze::beams::state_bytes(half) } else { 16 };
+        let state = d.create_buffer(&wgpu::BufferDescriptor { label: Some("lit-fog-state"), size, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: true });
+        if let Ok(mut m) = state.slice(..16).get_mapped_range_mut() {
+            m.copy_from_slice(bytemuck::cast_slice(&[STATE_UNSET, if beams_on { STATE_UNSET } else { 0 }, 0, 0]));
         }
         state.unmap();
         let cs = wgpu::ShaderStages::COMPUTE;
@@ -257,6 +261,7 @@ impl Fog {
         };
         let inject_pipe = pipe("lit-fog-inject", &inject_bgl, "lf_inject");
         let integrate_pipe = pipe("lit-fog-integrate", &integrate_bgl, "lf_integrate");
+        let beams = beams_on.then(|| crate::lumen_haze::beams::Beams::new(d, &module, half));
         let res = |binding, r| wgpu::BindGroupEntry { binding, resource: r };
         let lb = look.lighting_bindings();
         let shadows = (lb.light_shadow_atlas.clone(), lb.light_shadow_table.clone(), lb.far_shadow_map.clone(), look.shadow_array.clone());
@@ -273,7 +278,7 @@ impl Fog {
         });
         crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 4);
         let [a, b] = froxels;
-        Self { level, dims, inject_pipe, integrate_pipe, inject_bg, integrate_bg, integ_view, state, parity: 0, integ, _textures: vec![a, b], froxel_views: fv, inject_bgl, shadows, haze }
+        Self { level, dims, inject_pipe, integrate_pipe, inject_bg, integrate_bg, integ_view, state, parity: 0, integ, _textures: vec![a, b], froxel_views: fv, inject_bgl, shadows, haze, beams }
     }
 }
 
@@ -369,7 +374,7 @@ impl LitFogGpu {
     }
 
     /// `encode` with (`--lumen-haze`) the traced light the haze takes this frame.
-    pub(crate) fn encode_with(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, _depth: &wgpu::TextureView, chain: bool, ts: Ts<'_>, haze: Option<(&wgpu::Queue, Option<crate::lumen_haze::Source<'_>>)>) {
+    pub(crate) fn encode_with(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, depth: &wgpu::TextureView, chain: bool, ts: Ts<'_>, haze: Option<(&wgpu::Queue, Option<crate::lumen_haze::Source<'_>>)>) {
         let level = look.options.lighting.lit_fog;
         let sky = &look.sky;
         if level == 0 {
@@ -392,10 +397,12 @@ impl LitFogGpu {
             return;
         }
         let mut g = self.fog.lock().unwrap();
-        if g.as_ref().is_none_or(|f| f.level != level.min(2)) {
-            let f = Fog::new(&self.device, look, level.min(2));
+        let size = depth.texture().size();
+        let half = crate::lumen_haze::beams::half([size.width, size.height]);
+        if g.as_ref().is_none_or(|f| f.level != level.min(2) || f.beams.as_ref().is_some_and(|b| b.half != half)) {
+            let f = Fog::new(&self.device, look, level.min(2), half);
             sky.set_lit_fog_volume(Some((&f.integ_view, &f.state)));
-            let bytes = bytes_for(f.level) + f.haze.as_ref().map_or(0, |_| crate::lumen_haze::bytes(f.dims));
+            let bytes = bytes_for(f.level) + f.haze.as_ref().map_or(0, |_| crate::lumen_haze::bytes(f.dims)) + f.beams.as_ref().map_or(0, |b| crate::lumen_haze::beams::bytes(b.half));
             eprintln!("lit fog: level {}, {} x {} x {} froxels over {:.1}-{:.0} m, {:.1} MB", f.level, f.dims[0], f.dims[1], f.dims[2], crate::sky::CLUSTER_NEAR_M, crate::sky::CLUSTER_FAR_M, bytes as f64 / 1e6);
             let mut s = self.stats.lock().unwrap();
             (s.level, s.dims, s.bytes) = (f.level, f.dims, bytes);
@@ -409,8 +416,12 @@ impl LitFogGpu {
             f.inject_bg = inject_groups(&self.device, look, &f.inject_bgl, &f.froxel_views, &f.state, &f.shadows, f.haze.as_ref());
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 2);
         }
+        let march = traced.is_some() && crate::lumen_haze::beams::wanted();
         if let (Some(h), Some((queue, source))) = (&mut f.haze, haze) {
-            h.prepare(&self.device, queue, source);
+            h.prepare(&self.device, queue, source, march);
+        }
+        if let (true, Some(b), Some(h)) = (march, &mut f.beams, &f.haze) {
+            b.bind(&self.device, crate::lumen_haze::beams::Inputs { look, state: &f.state, params: &h.params, depth, far_shadow: &f.shadows.2 });
         }
         // (`--frame-order`) with the traced light the pass reads grids filled late in the frame: it stays here
         if traced.is_none() {
@@ -427,6 +438,9 @@ impl LitFogGpu {
             pass.set_pipeline(&f.integrate_pipe);
             pass.set_bind_group(0, &f.integrate_bg[f.parity], &[]);
             pass.dispatch_workgroups(f.dims[0].div_ceil(8), f.dims[1].div_ceil(8), 1);
+            if let (true, Some(b)) = (march, &f.beams) {
+                b.draw(&mut pass, f.parity);
+            }
         }
         if traced.is_none() {
             crate::frame_order::after(enc, crate::frame_order::LIT_FOG);
