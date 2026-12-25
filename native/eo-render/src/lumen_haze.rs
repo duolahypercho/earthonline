@@ -161,6 +161,7 @@ pub(crate) fn fog(mut text: String) -> String {
     text.push_str(params());
     text.push_str(part("// lhz:fog\n", None));
     text.push_str(&beams::fog_part());
+    far::fog(&mut text);
     text
 }
 
@@ -189,7 +190,7 @@ pub(crate) fn resolve(text: String) -> String {
         "    let lit = rs_lit_fog(uv, dist, ray) * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0);\n    c = c + lit;\n",
         "    let lhz_air = rs_lit_fog(uv, dist, ray);
     // (the spline's weights add up to 1 but for rounding; the volume's first step under 1 is 0.9995)
-    let lhz_keep = select(lhz_air.a, 1.0, lhz_air.a > 0.9998);
+    var lhz_keep = select(lhz_air.a, 1.0, lhz_air.a > 0.9998);
     var lit = lhz_air.rgb * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0 && lhz_keep >= 1.0);
     if (d <= 0.0 && lhz_keep < 1.0) { lit = rs_lhz_sky(c, lit, lhz_keep); }
     let lhz_bare = c;
@@ -203,10 +204,12 @@ pub(crate) fn resolve(text: String) -> String {
         "let fullres_add = select(c - c_before_fullres, lit, ",
         "let fullres_add = select(lhz_bare * lhz_keep + lit - c_before_fullres * lhz_keep, lit, ",
     );
-    text.replace(
+    let mut text = text.replace(
         "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) + chroma_delta + fullres_add;",
         "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) * lhz_keep + chroma_delta + fullres_add;",
-    )
+    );
+    far::resolve(&mut text);
+    text
 }
 
 // ---- the coarse volume ----
@@ -304,9 +307,10 @@ impl Haze {
         }
         let [clear, mist, thick] = extinction();
         let on = |b: bool| if b && source.is_some() { 1.0 } else { 0.0 };
-        let walls = crate::lab::toggle_bool("lumen_haze_walls", true);
+        let part = |toggle| on(crate::lab::toggle_bool(toggle, true));
         // LhzParams: whether it is drawn and its extinctions, then its parts
-        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[on(true), clear, mist, thick, on(beams), 0.0, on(walls), 0.0]));
+        let parts = [on(beams), part("lumen_haze_far"), part("lumen_haze_walls"), 0.0];
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[[on(true), clear, mist, thick], parts]));
     }
 
     /// Fills the volume; the caller's pass then draws the fog that reads it.
@@ -332,9 +336,12 @@ pub(crate) fn source<'a>(scene: Option<&'a crate::rt_scene::RtScene>, grids: Opt
     source
 }
 
+mod far;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_beams;
+#[cfg(test)]
+mod tests_far;
 #[cfg(test)]
 mod tests_rooms;
