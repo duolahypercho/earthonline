@@ -20,12 +20,17 @@
 //!     CI, Linux, and deterministic unit tests.
 //! - **3D street-scale acoustics:** Stereo binaural ITD + equal-power panning,
 //!   `1.5 m .. 26 m` inverse-distance rolloff, speaker head-orientation directional
-//!   low-pass cone, air absorption, and 18–35 ms outdoor street-canyon early
-//!   reflections inside [`crate::Mixer`].
-//! - **Lookahead LRU cache (32 clips default) & barge-in:** Pre-buffers nearby
-//!   conversation turns ahead of earshot for 0 ms playback latency, caps active
-//!   simultaneous spatial NPC voices to 3 (closest / highest priority), and performs
-//!   clean 40 ms ramp barge-in cuts when urgent events interrupt a mid-sentence NPC.
+//!   low-pass cone, air absorption, and 14 ms (left-biased) / 27 ms (right-biased)
+//!   3.5 kHz damped outdoor pavement/facade early reflections inside [`crate::Mixer`].
+//! - **Per-utterance RMS loudness leveling:** Active-speech gated normalization to
+//!   `-18 dBFS` ± emotion offset (`-23 dBFS` covert 911 whispers, `-14 dBFS` angry
+//!   brawl/carjack shouts) with smooth `-1.5 dBFS` soft-clip protection.
+//! - **Lookahead & frequent-bark LRU cache (32 clips default) & barge-in:**
+//!   Pre-buffers nearby conversation turns ahead of earshot for 0 ms playback latency,
+//!   shares short high-frequency street barks (`<= 5 words`) across citizens in the
+//!   same `(voice_persona_bucket, emotion_tag, text)` key for 0.0 ms repeat synthesis,
+//!   caps active simultaneous spatial NPC voices to 3, and performs clean 40 ms ramp
+//!   barge-in cuts when urgent events interrupt a mid-sentence NPC.
 //! - **60 Hz 15-viseme lip-sync (`SpeechVisemeFrame`):** Combines English
 //!   grapheme-to-viseme rules, optional neural word spans, and real synthesized PCM
 //!   envelope (`RMS`, zero-crossing sibilance, spectral tilt, syllable onset stress)
@@ -75,6 +80,10 @@ pub const VISEME_FPS: u32 = 60;
 pub const VOICE_FADE_S: f32 = 0.040;
 /// Default in-RAM LRU pre-buffer clip cache capacity.
 pub const DEFAULT_CACHE_CAPACITY: usize = 32;
+/// Maximum word count eligible for shared frequent-bark RAM caching (`<= 5 words`).
+pub const MAX_BARK_WORDS: usize = 5;
+/// Soft-clip protection peak ceiling (`-1.5 dBFS`).
+pub const VOICE_SOFT_CLIP_CEIL: f32 = 0.841_395;
 
 // ------------------------------------------------------------------ Public API types
 
@@ -208,7 +217,9 @@ pub struct VoiceRequest {
     pub text: String,
     pub voice: VoiceSpec,
     /// Emotion label (`"calm"`, `"warm"`, `"annoyed"`, `"startled"`, `"panicked"`,
-    /// `"amused"`, `"rushed"`, `"wet_miserable"`).
+    /// `"amused"`, `"rushed"`, `"wet_miserable"`, `"shove_furious"`,
+    /// `"brawl_aggressive"`, `"terrified_robbery"`, `"carjack_panic"`,
+    /// `"whispered_911"`, `"relaxed_corner_laugh"`).
     pub emotion_tag: String,
     /// Emotional arousal (`0..=1`).
     pub arousal: f32,
@@ -461,6 +472,7 @@ pub struct NpcVoiceStats {
     pub completed_syntheses: u64,
     pub cache_hits: u64,
     pub lookahead_hits: u64,
+    pub bark_cache_hits: u64,
     pub barge_ins: u64,
     pub dropped_out_of_range: u64,
     pub evicted_lower_priority: u64,
@@ -491,6 +503,78 @@ fn fnv1a_64(bytes: &[u8], mut hash: u64) -> u64 {
     hash
 }
 
+/// Returns true when `text` is a short, high-frequency street bark (`1..=5` words)
+/// eligible for cross-citizen RAM caching by `(voice_persona_bucket, emotion_tag, text)`.
+pub fn is_frequent_bark(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 48 {
+        return false;
+    }
+    let word_count = trimmed
+        .split_whitespace()
+        .filter(|w| w.chars().any(|c| c.is_ascii_alphanumeric()))
+        .count();
+    (1..=MAX_BARK_WORDS).contains(&word_count)
+}
+
+/// Deterministic acoustic persona bucket (`0..16`) combining gender, age band, and pitch
+/// register so cached frequent barks match a speaker's vocal profile across citizens.
+pub fn voice_persona_bucket(voice: &VoiceSpec) -> u32 {
+    let gender_bit = u32::from(!voice.effective_female());
+    let age_lo = voice.age_band.trim().to_ascii_lowercase();
+    let age_bin: u32 = if age_lo.contains("young") || age_lo.contains("child") {
+        0
+    } else if age_lo.contains("middle") {
+        2
+    } else if age_lo.contains("elder") || age_lo.contains("senior") {
+        3
+    } else {
+        1
+    };
+    let pitch_bin = u32::from(voice.pitch_scale >= 1.0);
+    (gender_bit << 3) | (age_bin << 1) | pitch_bin
+}
+
+fn normalize_bark_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_space = false;
+    for ch in text.trim().chars() {
+        let c = match ch {
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{2014}' | '\u{2013}' => '-',
+            other => other.to_ascii_lowercase(),
+        };
+        if c.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(c);
+            prev_space = false;
+        }
+    }
+    out
+}
+
+/// Shared frequent-bark LRU key `(voice_persona_bucket, emotion_tag, normalized_text)` for
+/// short reactions (`<= 5 words`), returning `None` for longer lines that stay per-citizen.
+pub fn bark_cache_key(req: &VoiceRequest) -> Option<u64> {
+    if !is_frequent_bark(&req.text) {
+        return None;
+    }
+    let bucket = voice_persona_bucket(&req.voice);
+    let norm_text = normalize_bark_text(&req.text);
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    h = fnv1a_64(b"EO_BARK_V1", h);
+    h = fnv1a_64(&bucket.to_le_bytes(), h);
+    h = fnv1a_64(&[0x1f], h);
+    h = fnv1a_64(req.emotion_tag.trim().to_ascii_lowercase().as_bytes(), h);
+    h = fnv1a_64(&[0x1f], h);
+    h = fnv1a_64(norm_text.as_bytes(), h);
+    Some(h)
+}
+
 fn cache_key(req: &VoiceRequest) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     h = fnv1a_64(&req.citizen_id.to_le_bytes(), h);
@@ -502,6 +586,13 @@ fn cache_key(req: &VoiceRequest) -> u64 {
     h = fnv1a_64(&((req.voice.pitch_scale * 100.0).round() as i32).to_le_bytes(), h);
     h = fnv1a_64(&((req.voice.speaking_rate * 100.0).round() as i32).to_le_bytes(), h);
     h
+}
+
+fn effective_cache_key(req: &VoiceRequest) -> (u64, bool) {
+    match bark_cache_key(req) {
+        Some(k) => (k, true),
+        None => (cache_key(req), false),
+    }
 }
 
 struct CachedEntry {
@@ -592,6 +683,7 @@ struct PendingPlay {
     req: VoiceRequest,
     cache_key: u64,
     queued_at_s: f64,
+    queued_gen: u64,
 }
 
 // ------------------------------------------------------------------ NpcVoiceRuntime
@@ -686,7 +778,7 @@ impl NpcVoiceRuntime {
 
     /// Insert an externally or offline-synthesized utterance directly into the LRU cache.
     pub fn inject_cached(&mut self, req: &VoiceRequest, utt: SynthesizedUtterance, was_prebuffered: bool) {
-        let key = cache_key(req);
+        let (key, _) = effective_cache_key(req);
         self.cache.insert(key, utt, was_prebuffered);
         self.stats.cached_clips = self.cache.len();
     }
@@ -710,7 +802,7 @@ impl NpcVoiceRuntime {
             return SubmitOutcome::OutOfRange;
         }
 
-        let key = cache_key(&req);
+        let (key, is_bark) = effective_cache_key(&req);
 
         // Barge-in supersedes any queued/pending speech for this citizen immediately.
         if req.interrupt_speaker && !req.lookahead_prebuffer {
@@ -736,13 +828,18 @@ impl NpcVoiceRuntime {
             return SubmitOutcome::DuplicateSkipped;
         }
 
-        // Fast-path: 0 ms latency cache hit (including lookahead pre-buffered lines!).
+        // Fast-path: 0.0 ms latency cache hit (lookahead pre-buffered lines & shared frequent barks!).
         if let Some((mut utt, was_pre)) = self.cache.get_touch(key) {
             utt.utterance_id = req.utterance_id;
             utt.citizen_id = req.citizen_id;
+            utt.synth_ms = 0.0;
+            utt.rtf = 0.0;
             self.stats.cache_hits += 1;
             if was_pre {
                 self.stats.lookahead_hits += 1;
+            }
+            if is_bark {
+                self.stats.bark_cache_hits += 1;
             }
             self.ready_to_play.push((req, utt));
             return SubmitOutcome::PlayedFromCache;
@@ -750,7 +847,13 @@ impl NpcVoiceRuntime {
 
         // Cache miss: queue synthesis off-thread and register pending play.
         let queued_at_s = req.sim_time_s;
-        self.pending_plays.push(PendingPlay { req: req.clone(), cache_key: key, queued_at_s });
+        let queued_gen = *self.citizen_gen.get(&req.citizen_id).unwrap_or(&0);
+        self.pending_plays.push(PendingPlay {
+            req: req.clone(),
+            cache_key: key,
+            queued_at_s,
+            queued_gen,
+        });
         if !self.in_flight.contains_key(&key) {
             self.enqueue_job(key, req);
         }
@@ -810,27 +913,25 @@ impl NpcVoiceRuntime {
 
         // 1. Drain completed syntheses from background worker (non-blocking).
         while let Some(res) = self.res_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            let job_gen = self.in_flight.remove(&res.cache_key).unwrap_or(0);
+            let _job_gen = self.in_flight.remove(&res.cache_key).unwrap_or(0);
             self.record_synth_stats(&res.utt);
 
             // Store in LRU cache (marking whether it arrived as a lookahead prebuffer).
             let mut has_pending = false;
-            let cur_gen = *self.citizen_gen.get(&res.req.citizen_id).unwrap_or(&0);
-            if job_gen == cur_gen {
-                let mut i = 0;
-                while i < self.pending_plays.len() {
-                    if self.pending_plays[i].cache_key == res.cache_key {
-                        let p = self.pending_plays.remove(i);
-                        if sim_time_s - p.queued_at_s <= 3.0 {
-                            let mut utt = res.utt.clone();
-                            utt.utterance_id = p.req.utterance_id;
-                            utt.citizen_id = p.req.citizen_id;
-                            self.ready_to_play.push((p.req, utt));
-                            has_pending = true;
-                        }
-                    } else {
-                        i += 1;
+            let mut i = 0;
+            while i < self.pending_plays.len() {
+                if self.pending_plays[i].cache_key == res.cache_key {
+                    let p = self.pending_plays.remove(i);
+                    let cur_gen = *self.citizen_gen.get(&p.req.citizen_id).unwrap_or(&0);
+                    if p.queued_gen == cur_gen && sim_time_s - p.queued_at_s <= 3.0 {
+                        let mut utt = res.utt.clone();
+                        utt.utterance_id = p.req.utterance_id;
+                        utt.citizen_id = p.req.citizen_id;
+                        self.ready_to_play.push((p.req, utt));
+                        has_pending = true;
                     }
+                } else {
+                    i += 1;
                 }
             }
             self.cache.insert(res.cache_key, res.utt, res.req.lookahead_prebuffer && !has_pending);
@@ -866,7 +967,7 @@ impl NpcVoiceRuntime {
             .filter(|(_, a)| a.fading_out_since.is_none())
             .map(|(idx, a)| {
                 let age_s = (sim_time_s - a.started_sim_s).max(0.0) as f32;
-                let onset_boost = 18.0 * (1.0 - (age_s / 0.55).clamp(0.0, 1.0));
+                let onset_boost = 32.0 * (1.0 - (age_s / 0.65).clamp(0.0, 1.0));
                 let score = Self::voice_score(a.priority, a.pos, listener.pos, a.interrupt_boost) + onset_boost;
                 (idx, score)
             })
@@ -1005,15 +1106,11 @@ impl NpcVoiceRuntime {
         }
 
         // Pick a free physical mixer slot (prefer unused slot so 40 ms fade-out tails keep ringing cleanly!).
+        // Emotion loudness offsets are calibrated directly in per-utterance RMS leveling
+        // (-23 dBFS whispers .. -18 dBFS calm .. -14 dBFS shouts, soft-clip protected at -1.5 dBFS),
+        // so the slot gain stays cleanly headroom-safe against the master limiter.
         let slot = self.allocate_slot(engine);
-        let emotion_gain = match req.emotion_tag.as_str() {
-            "panicked" | "startled" => 1.15,
-            "annoyed" => 1.08,
-            "amused" => 1.04,
-            "wet_miserable" | "calm" => 0.94,
-            _ => 1.0,
-        };
-        let gain = (self.config.voice_gain * emotion_gain * (0.90 + 0.22 * req.arousal.clamp(0.0, 1.0))).clamp(0.05, 1.6);
+        let gain = (self.config.voice_gain * 0.94).clamp(0.05, 1.25);
 
         let sent = engine.send_voice(VoiceSlotMsg::Play {
             slot,
@@ -1424,7 +1521,15 @@ impl NeuralWorkerClient {
         let src_rate = if resp.sample_rate > 0 { resp.sample_rate } else { raw_rate };
         let resampled = resample_linear(&raw_pcm, src_rate, VOICE_SAMPLE_RATE);
         let mut pcm = trim_silence(&resampled, VOICE_SAMPLE_RATE);
-        condition_outdoor_voice(&mut pcm, VOICE_SAMPLE_RATE, req.exertion, &req.emotion_tag, req.citizen_id);
+        condition_outdoor_voice(
+            &mut pcm,
+            VOICE_SAMPLE_RATE,
+            req.exertion,
+            &req.emotion_tag,
+            req.arousal,
+            req.anger,
+            req.citizen_id,
+        );
         let duration_s = pcm.len() as f32 / VOICE_SAMPLE_RATE as f32;
         let spoken_text = resp.text.unwrap_or_else(|| req.text.clone());
         let visemes = analyze_visemes(
@@ -1554,10 +1659,12 @@ fn synthesize_tier_b_macos(req: &VoiceRequest, roster: &MacOsVoiceRoster) -> Opt
     let t0 = Instant::now();
     let voice_name = roster.pick(&req.voice);
     let emotion_rate = match req.emotion_tag.as_str() {
-        "rushed" | "panicked" => 1.15,
-        "startled" => 1.12,
+        "rushed" | "panicked" | "carjack_panic" | "brawl_aggressive" => 1.15,
+        "startled" | "shove_furious" => 1.12,
+        "terrified_robbery" => 1.09,
         "annoyed" => 1.06,
-        "amused" => 1.04,
+        "amused" | "relaxed_corner_laugh" => 1.03,
+        "whispered_911" => 0.95,
         "wet_miserable" => 0.94,
         "calm" => 0.96,
         _ => 1.0,
@@ -1599,9 +1706,10 @@ fn synthesize_tier_b_macos(req: &VoiceRequest, roster: &MacOsVoiceRoster) -> Opt
 
     // Subtle expressive pitch variation (+/- 7%) per citizen + emotion without chipmunk artifacts.
     let emotion_pitch = match req.emotion_tag.as_str() {
-        "startled" | "panicked" => 1.05,
-        "annoyed" => 1.02 + 0.03 * req.anger.clamp(0.0, 1.0),
-        "amused" => 1.03,
+        "startled" | "panicked" | "carjack_panic" | "terrified_robbery" => 1.05,
+        "annoyed" | "shove_furious" | "brawl_aggressive" => 1.02 + 0.03 * req.anger.clamp(0.0, 1.0),
+        "amused" | "relaxed_corner_laugh" => 1.03,
+        "whispered_911" => 0.98,
         "wet_miserable" => 0.97,
         _ => 1.0,
     };
@@ -1609,7 +1717,15 @@ fn synthesize_tier_b_macos(req: &VoiceRequest, roster: &MacOsVoiceRoster) -> Opt
     let resampled_rate = (raw_rate as f32 * pitch_ratio).round() as u32;
     let resampled = resample_linear(&raw_pcm, resampled_rate, VOICE_SAMPLE_RATE);
     let mut pcm = trim_silence(&resampled, VOICE_SAMPLE_RATE);
-    condition_outdoor_voice(&mut pcm, VOICE_SAMPLE_RATE, req.exertion, &req.emotion_tag, req.citizen_id);
+    condition_outdoor_voice(
+        &mut pcm,
+        VOICE_SAMPLE_RATE,
+        req.exertion,
+        &req.emotion_tag,
+        req.arousal,
+        req.anger,
+        req.citizen_id,
+    );
 
     let duration_s = pcm.len() as f32 / VOICE_SAMPLE_RATE as f32;
     let word_spans = estimate_word_spans(&req.text, &pcm, VOICE_SAMPLE_RATE);
@@ -1729,18 +1845,20 @@ pub fn synthesize_tier_c(req: &VoiceRequest) -> SynthesizedUtterance {
     };
     let tract_scale = if is_child { 1.24 } else if female { 1.14 } else { 0.96 };
     let emotion_f0 = match req.emotion_tag.as_str() {
-        "startled" | "panicked" => 1.24,
-        "annoyed" => 1.12 + 0.14 * req.anger.clamp(0.0, 1.0),
-        "amused" => 1.10,
+        "startled" | "panicked" | "carjack_panic" | "terrified_robbery" => 1.24,
+        "annoyed" | "shove_furious" | "brawl_aggressive" => 1.12 + 0.14 * req.anger.clamp(0.0, 1.0),
+        "amused" | "relaxed_corner_laugh" => 1.10,
+        "whispered_911" => 0.96,
         "wet_miserable" => 0.93,
         _ => 1.0,
     };
     let f0_nom = (base_f0 * req.voice.pitch_scale.clamp(0.75, 1.30) * emotion_f0).clamp(80.0, 340.0);
 
     let emotion_speed = match req.emotion_tag.as_str() {
-        "rushed" | "panicked" | "startled" => 1.16,
-        "annoyed" => 1.07,
-        "wet_miserable" | "calm" => 0.94,
+        "rushed" | "panicked" | "startled" | "carjack_panic" | "brawl_aggressive" => 1.16,
+        "annoyed" | "shove_furious" | "terrified_robbery" => 1.08,
+        "whispered_911" | "wet_miserable" | "calm" => 0.94,
+        "relaxed_corner_laugh" => 0.98,
         _ => 1.0,
     };
     let rate_scale = (req.voice.speaking_rate.clamp(0.75, 1.35) * emotion_speed).clamp(0.70, 1.50);
@@ -1758,8 +1876,20 @@ pub fn synthesize_tier_c(req: &VoiceRequest) -> SynthesizedUtterance {
 
     let is_question = req.text.trim_end().ends_with('?');
     let is_exclaim = req.text.trim_end().ends_with('!');
+    let is_whisper = matches!(req.emotion_tag.as_str(), "whispered_911" | "whisper" | "hushed");
     let expr = req.voice.expressiveness.clamp(0.1, 1.0);
-    let breath_amt = (0.08 + 0.14 * req.exertion.clamp(0.0, 1.0) + if req.emotion_tag == "panicked" { 0.10 } else { 0.0 }).clamp(0.05, 0.34);
+    let breath_amt = if is_whisper {
+        0.58
+    } else {
+        (0.08
+            + 0.14 * req.exertion.clamp(0.0, 1.0)
+            + if matches!(req.emotion_tag.as_str(), "panicked" | "carjack_panic" | "terrified_robbery") {
+                0.10
+            } else {
+                0.0
+            })
+        .clamp(0.05, 0.34)
+    };
 
     let mut pcm = vec![0.0f32; n_samples];
     let mut rng = hash32(req.citizen_id ^ (req.utterance_id as u32) ^ 0x4F1B_BCDC) | 1;
@@ -1842,7 +1972,8 @@ pub fn synthesize_tier_c(req: &VoiceRequest) -> SynthesizedUtterance {
             a * r * if stressed { 1.18 } else { 0.94 }
         };
 
-        let exc = (glottal * cur_f.voiced + noise * breath_amt * cur_f.voiced) * seg_env;
+        let voiced_mix = if is_whisper { 0.22 } else { 1.0 };
+        let exc = (glottal * voiced_mix * cur_f.voiced + noise * breath_amt * cur_f.voiced) * seg_env;
         let y1 = bq1.bandpass(exc, cur_f.f1, target.bw1, VOICE_SAMPLE_RATE as f32);
         let y2 = bq2.bandpass(exc, cur_f.f2, target.bw2, VOICE_SAMPLE_RATE as f32);
         let y3 = bq3.bandpass(exc, cur_f.f3, target.bw3, VOICE_SAMPLE_RATE as f32);
@@ -1858,7 +1989,15 @@ pub fn synthesize_tier_c(req: &VoiceRequest) -> SynthesizedUtterance {
         pcm[i] = (y1 * 0.72 + y2 * 0.46 + y3 * 0.24 + fric * 0.65) * global_env;
     }
 
-    condition_outdoor_voice(&mut pcm, VOICE_SAMPLE_RATE, req.exertion, &req.emotion_tag, req.citizen_id);
+    condition_outdoor_voice(
+        &mut pcm,
+        VOICE_SAMPLE_RATE,
+        req.exertion,
+        &req.emotion_tag,
+        req.arousal,
+        req.anger,
+        req.citizen_id,
+    );
     let duration_s = pcm.len() as f32 / VOICE_SAMPLE_RATE as f32;
     let word_spans = estimate_word_spans(&req.text, &pcm, VOICE_SAMPLE_RATE);
     let visemes = analyze_visemes(
@@ -1966,17 +2105,108 @@ fn trim_silence(input: &[f32], rate: u32) -> Vec<f32> {
     }
 }
 
+/// Target active-speech RMS level in dBFS for per-utterance loudness leveling:
+/// `-18 dBFS` baseline reference, `-23 dBFS` for covert hushed 911 whispers,
+/// and up to `-14 dBFS` for angry street shouts and carjack/brawl crises.
+pub fn target_speech_rms_dbfs(emotion: &str, arousal: f32, anger: f32) -> f32 {
+    let a = arousal.clamp(0.0, 1.0);
+    let ang = anger.clamp(0.0, 1.0);
+    match emotion.trim().to_ascii_lowercase().as_str() {
+        "whispered_911" | "whisper" | "hushed" => -23.0,
+        "shove_furious" | "brawl_aggressive" | "carjack_panic" => -14.0,
+        "terrified_robbery" => -15.5,
+        "panicked" | "startled" => (-15.8 + 1.0 * a).clamp(-16.0, -14.5),
+        "annoyed" => (-16.6 + 1.4 * ang).clamp(-16.8, -14.6),
+        "rushed" => -17.0,
+        "relaxed_corner_laugh" | "amused" | "warm" => -17.6,
+        "wet_miserable" | "calm" => -18.0,
+        _ => (-18.0 + 1.2 * a + 1.2 * ang).clamp(-18.5, -14.5),
+    }
+}
+
+/// C1-continuous soft-knee limiter protecting utterance peaks strictly below `-1.5 dBFS`
+/// (`VOICE_SOFT_CLIP_CEIL = 0.8414`) while leaving normal speech dynamics 100% linear.
+#[inline]
+fn soft_clip_minus_1p5_dbfs(x: f32) -> f32 {
+    const KNEE: f32 = 0.62;
+    const HEAD: f32 = VOICE_SOFT_CLIP_CEIL - KNEE;
+    let ax = x.abs();
+    if ax <= KNEE {
+        x
+    } else {
+        let over = (ax - KNEE) / HEAD;
+        x.signum() * (KNEE + HEAD * over.tanh())
+    }
+}
+
+/// Active-speech gated RMS measure (20 ms blocks >= 15% of peak block RMS) so silent
+/// leading/trailing breaths and dramatic pauses never skew loudness normalization.
+fn active_speech_rms(pcm: &[f32], rate: u32) -> f32 {
+    if pcm.is_empty() {
+        return 0.0;
+    }
+    let block = ((0.020 * rate.max(8_000) as f32) as usize).max(64);
+    let mut block_ms: Vec<f32> = Vec::with_capacity(pcm.len() / block + 1);
+    let mut max_rms = 0.0f32;
+    for chunk in pcm.chunks(block) {
+        let ms = chunk.iter().map(|&v| v * v).sum::<f32>() / chunk.len() as f32;
+        max_rms = max_rms.max(ms.sqrt());
+        block_ms.push(ms);
+    }
+    if max_rms < 1e-6 {
+        return 0.0;
+    }
+    let thr_ms = (max_rms * 0.15).powi(2);
+    let (mut sum_ms, mut count) = (0.0f64, 0usize);
+    for ms in block_ms {
+        if ms >= thr_ms {
+            sum_ms += ms as f64;
+            count += 1;
+        }
+    }
+    if count > 0 {
+        (sum_ms / count as f64).sqrt() as f32
+    } else {
+        (pcm.iter().map(|&v| v * v).sum::<f32>() / pcm.len() as f32).sqrt()
+    }
+}
+
+/// Normalize incoming TTS PCM softly toward its emotion-calibrated speech reference RMS
+/// (`-18 dBFS` ± emotion offset: `-23 dBFS` whispered 911 .. `-14 dBFS` angry shout) with
+/// smooth `-1.5 dBFS` soft-clip protection so quiet lines never sit below peers.
+pub fn level_utterance_rms(pcm: &mut [f32], rate: u32, emotion: &str, arousal: f32, anger: f32) {
+    let rms = active_speech_rms(pcm, rate);
+    if rms <= 1e-5 {
+        return;
+    }
+    let target_db = target_speech_rms_dbfs(emotion, arousal, anger);
+    let target_rms = 10.0f32.powf(target_db / 20.0);
+    let gain = (target_rms / rms).clamp(0.20, 8.0);
+    for s in pcm.iter_mut() {
+        *s = soft_clip_minus_1p5_dbfs(*s * gain);
+    }
+}
+
 /// Pure-Rust outdoor vocal conditioning chain:
 /// DC/85 Hz high-pass, chest warmth (~220 Hz) + clarity presence (~2.7 kHz) EQ,
-/// gentle de-ess smoothing, optional exertion breath texture, soft-knee dynamics
-/// compression, and broadcast calibration (~-19 dBFS RMS / -3 dBFS peak).
-fn condition_outdoor_voice(pcm: &mut [f32], rate: u32, exertion: f32, emotion: &str, citizen_id: u32) {
+/// gentle de-ess smoothing, optional exertion/whisper breath texture, soft-knee
+/// dynamics compression, and per-utterance RMS leveling (`-18 dBFS` ± emotion offset,
+/// soft-clip protected at `-1.5 dBFS`).
+fn condition_outdoor_voice(
+    pcm: &mut [f32],
+    rate: u32,
+    exertion: f32,
+    emotion: &str,
+    arousal: f32,
+    anger: f32,
+    citizen_id: u32,
+) {
     if pcm.is_empty() {
         return;
     }
     let sr = rate as f32;
     let hp_a = spatial::one_pole_coeff(85.0, sr);
-    let deess_a = spatial::one_pole_coeff(7_800.0, sr);
+    let deess_a = spatial::one_pole_coeff(7_400.0, sr);
     let mut hp_z = 0.0f32;
     let mut deess_z = 0.0f32;
     let mut warm_bq = BiquadState::default();
@@ -1984,8 +2214,22 @@ fn condition_outdoor_voice(pcm: &mut [f32], rate: u32, exertion: f32, emotion: &
     let mut env = 0.0f32;
     let atk = 1.0 - (-1.0 / (0.008 * sr)).exp();
     let rel = 1.0 - (-1.0 / (0.090 * sr)).exp();
-    let breath_mix = if exertion > 0.25 || emotion == "panicked" || emotion == "startled" {
-        (0.028 * exertion.clamp(0.0, 1.0) + if emotion == "panicked" { 0.018 } else { 0.0 }).min(0.045)
+    let emo_lo = emotion.trim().to_ascii_lowercase();
+    let breath_mix = if emo_lo == "whispered_911" {
+        0.042
+    } else if exertion > 0.25
+        || matches!(
+            emo_lo.as_str(),
+            "panicked" | "startled" | "carjack_panic" | "terrified_robbery" | "brawl_aggressive"
+        )
+    {
+        (0.026 * exertion.clamp(0.0, 1.0)
+            + if matches!(emo_lo.as_str(), "panicked" | "carjack_panic" | "terrified_robbery") {
+                0.018
+            } else {
+                0.0
+            })
+        .min(0.045)
     } else {
         0.0
     };
@@ -1999,14 +2243,14 @@ fn condition_outdoor_voice(pcm: &mut [f32], rate: u32, exertion: f32, emotion: &
         hp_z += hp_a * (x0 - hp_z);
         let x_hp = x0 - hp_z;
 
-        // Subtle chest warmth (+1.8 dB @ 220 Hz) & vocal presence (+1.4 dB @ 2.7 kHz).
+        // Subtle chest warmth (+1.8 dB @ 220 Hz) & vocal presence (+1.2 dB @ 2.7 kHz).
         let warm = warm_bq.bandpass(x_hp, 220.0, 160.0, sr);
         let pres = pres_bq.bandpass(x_hp, 2_700.0, 1_400.0, sr);
-        let mut y = x_hp + warm * 0.20 + pres * 0.14;
+        let mut y = x_hp + warm * 0.20 + pres * 0.12;
 
-        // Gentle de-ess high-frequency polish above 7.8 kHz.
+        // Gentle outdoor de-ess smoothing above 7.4 kHz (removes studio-mic harshness).
         deess_z += deess_a * (y - deess_z);
-        y = deess_z + (y - deess_z) * 0.72;
+        y = deess_z + (y - deess_z) * 0.68;
 
         // Soft-knee vocal dynamics compressor (2.5:1 above 0.16).
         let a = y.abs();
@@ -2018,7 +2262,7 @@ fn condition_outdoor_voice(pcm: &mut [f32], rate: u32, exertion: f32, emotion: &
             y *= comp;
         }
 
-        // Subtle exertion breath texture modulated by speech envelope.
+        // Subtle exertion / whisper breath texture modulated by speech envelope.
         if breath_mix > 0.0 {
             rng ^= rng << 13;
             rng ^= rng >> 17;
@@ -2031,15 +2275,9 @@ fn condition_outdoor_voice(pcm: &mut [f32], rate: u32, exertion: f32, emotion: &
         *s = y;
     }
 
-    // Calibrate RMS toward ~0.125 (-18 dBFS speech level) while holding peak <= 0.708 (-3 dBFS).
-    let rms = (pcm.iter().map(|&v| v * v).sum::<f32>() / pcm.len().max(1) as f32).sqrt();
-    let peak = pcm.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
-    if rms > 1e-5 && peak > 1e-5 {
-        let g = (0.125 / rms).min(0.708 / peak).clamp(0.1, 8.0);
-        for s in pcm.iter_mut() {
-            *s = (*s * g).clamp(-0.95, 0.95);
-        }
-    }
+    // Per-utterance RMS loudness leveling (-18 dBFS ± emotion offset, -1.5 dBFS soft-clip).
+    level_utterance_rms(pcm, rate, emotion, arousal, anger);
+
     // 4 ms edge micro-fades to guarantee zero click at buffer boundaries.
     let edge = ((0.004 * sr) as usize).min(pcm.len() / 2);
     for i in 0..edge {
@@ -2785,5 +3023,193 @@ mod tests {
         let rms = (utt.pcm.iter().map(|v| v * v).sum::<f32>() / utt.pcm.len() as f32).sqrt();
         assert!(rms > 0.05 && rms < 0.35, "calibrated speech rms {rms}");
         assert!(utt.visemes.iter().any(|f| f.jaw_open > 0.30 && f.is_speaking));
+    }
+
+    #[test]
+    fn outdoor_early_reflections_bloom_left_at_14ms_and_right_at_27ms() {
+        let listener = Listener { pos: [0.0, 1.6, 0.0], forward: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0], vel: [0.0; 3] };
+        let render_burst = |street_density: f32| -> Vec<f32> {
+            let (mut engine, mut offline) = Engine::offline(Arc::new(Bank::empty()), VOICE_SAMPLE_RATE);
+            engine.send(crate::Cmd::Listener(listener));
+            // 2 ms burst centered at t = 1 ms (samples 48..144) inside an 80 ms clip so the
+            // direct sound finishes cleanly before the 14 ms and 27 ms outdoor reflection windows.
+            let mut burst = vec![0.0f32; (0.080 * VOICE_SAMPLE_RATE as f32) as usize];
+            for i in 48..144 {
+                let u = (i - 48) as f32 / 96.0;
+                burst[i] = 0.65 * (PI * u).sin() * (TAU * 900.0 * i as f32 / VOICE_SAMPLE_RATE as f32).sin();
+            }
+            engine.send_voice(VoiceSlotMsg::Play {
+                slot: 0,
+                utterance_id: 777,
+                citizen_id: 77,
+                pcm: Arc::from(burst),
+                sample_rate: VOICE_SAMPLE_RATE,
+                pos: [0.0, 1.6, -2.0], // centered 2 m in front of listener
+                vel: [0.0; 3],
+                forward: [0.0, 0.0, 1.0],
+                gain: 1.0,
+                pitch: 1.0,
+                street_density,
+                fade_in_s: 0.0,
+            });
+            render_frames(&mut offline, 0.060)
+        };
+
+        let window_rms = |stereo: &[f32], ch: usize, t0_ms: f32, t1_ms: f32| -> f32 {
+            let s0 = ((t0_ms * 1e-3 * VOICE_SAMPLE_RATE as f32) as usize).min(stereo.len() / 2);
+            let s1 = ((t1_ms * 1e-3 * VOICE_SAMPLE_RATE as f32) as usize).min(stereo.len() / 2);
+            let n = s1.saturating_sub(s0).max(1);
+            let sum: f32 = (s0..s1).map(|i| stereo[2 * i + ch].powi(2)).sum();
+            (sum / n as f32).sqrt()
+        };
+
+        let street = render_burst(0.75);
+        let park = render_burst(0.0);
+
+        let direct_l = window_rms(&street, 0, 0.5, 4.5);
+        let direct_r = window_rms(&street, 1, 0.5, 4.5);
+        assert!((direct_l - direct_r).abs() < direct_l * 0.05, "centered direct sound must be balanced");
+
+        // ~14 ms pavement/near-wall reflection window: left-biased!
+        let r14_l = window_rms(&street, 0, 13.5, 19.5);
+        let r14_r = window_rms(&street, 1, 13.5, 19.5);
+        assert!(r14_l > r14_r * 1.8, "14 ms tap must be left-biased: L={r14_l:.5} R={r14_r:.5}");
+
+        // ~27 ms opposite-facade reflection window: right-biased!
+        let r27_l = window_rms(&street, 0, 26.5, 33.5);
+        let r27_r = window_rms(&street, 1, 26.5, 33.5);
+        assert!(r27_r > r27_l * 1.8, "27 ms tap must be right-biased: L={r27_l:.5} R={r27_r:.5}");
+
+        // Reflection energy sits in subtle outdoor -22..-14 dB band relative to direct and scales with street_density.
+        let refl_db = 20.0 * (r14_l / direct_l).log10();
+        assert!((-22.5..=-14.0).contains(&refl_db), "outdoor 14 ms reflection level {refl_db:.2} dB");
+        let park_r14_l = window_rms(&park, 0, 13.5, 19.5);
+        assert!(r14_l > park_r14_l * 1.6, "urban street density must boost outdoor reflections: {r14_l:.5} vs {park_r14_l:.5}");
+    }
+
+    #[test]
+    fn rms_loudness_leveling_matches_emotion_targets_and_protects_soft_clip() {
+        let make_speech_wave = |amp: f32, spike_amp: f32| -> Vec<f32> {
+            let n = VOICE_SAMPLE_RATE as usize;
+            let mut pcm = vec![0.0f32; n];
+            for (i, s) in pcm.iter_mut().enumerate() {
+                let t = i as f32 / VOICE_SAMPLE_RATE as f32;
+                // Two 350 ms active speech syllables separated by a 150 ms natural pause.
+                let active = (0.05..0.40).contains(&t) || (0.55..0.90).contains(&t);
+                if active {
+                    *s = amp * (TAU * 210.0 * t).sin() * 0.7 + amp * (TAU * 630.0 * t).sin() * 0.3;
+                }
+            }
+            if spike_amp > 0.0 {
+                pcm[10_000] = spike_amp;
+                pcm[10_001] = -spike_amp;
+            }
+            pcm
+        };
+
+        // Quiet calm line and louder calm line must converge right onto -18 dBFS reference RMS!
+        let mut quiet_calm = make_speech_wave(0.035, 0.0);
+        let mut loud_calm = make_speech_wave(0.45, 0.0);
+        level_utterance_rms(&mut quiet_calm, VOICE_SAMPLE_RATE, "calm", 0.3, 0.0);
+        level_utterance_rms(&mut loud_calm, VOICE_SAMPLE_RATE, "calm", 0.3, 0.0);
+        let db_q = 20.0 * active_speech_rms(&quiet_calm, VOICE_SAMPLE_RATE).log10();
+        let db_l = 20.0 * active_speech_rms(&loud_calm, VOICE_SAMPLE_RATE).log10();
+        assert!((db_q - (-18.0)).abs() < 0.6, "quiet calm normalized to -18 dBFS: {db_q:.2}");
+        assert!((db_l - (-18.0)).abs() < 0.6, "loud calm normalized to -18 dBFS: {db_l:.2}");
+        assert!((db_q - db_l).abs() < 0.3, "peers must match loudness: {db_q:.2} vs {db_l:.2}");
+
+        // Whispered 911 must level ~5 dB quieter (-23 dBFS), angry brawl shout ~4 dB louder (-14 dBFS).
+        let mut whisper = make_speech_wave(0.18, 0.0);
+        let mut shout = make_speech_wave(0.18, 0.95);
+        level_utterance_rms(&mut whisper, VOICE_SAMPLE_RATE, "whispered_911", 0.85, 0.0);
+        level_utterance_rms(&mut shout, VOICE_SAMPLE_RATE, "brawl_aggressive", 0.95, 0.95);
+        let db_w = 20.0 * active_speech_rms(&whisper, VOICE_SAMPLE_RATE).log10();
+        let db_s = 20.0 * active_speech_rms(&shout, VOICE_SAMPLE_RATE).log10();
+        assert!((db_w - (-23.0)).abs() < 0.6, "whispered_911 target -23 dBFS: {db_w:.2}");
+        assert!((db_s - (-14.0)).abs() < 0.8, "brawl_aggressive target -14 dBFS: {db_s:.2}");
+        assert!(db_s - db_w > 7.5, "clear dynamic range between covert whisper and brawl shout");
+
+        // Soft-clip protection: even a massive transient spike stays strictly <= -1.5 dBFS (0.8414)!
+        let peak_shout = shout.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        assert!(peak_shout <= VOICE_SOFT_CLIP_CEIL + 1e-4, "soft-clip exceeded -1.5 dBFS: {peak_shout}");
+    }
+
+    #[test]
+    fn frequent_bark_ram_cache_hits_at_zero_ms_across_same_persona_bucket() {
+        let cfg = fallback_config();
+        let (mut engine, _offline) = Engine::offline(Arc::new(Bank::empty()), VOICE_SAMPLE_RATE);
+        let mut rt = NpcVoiceRuntime::new(cfg.clone());
+        let listener = Listener { pos: [0.0, 1.6, 0.0], forward: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0], vel: [0.0; 3] };
+        engine.send(crate::Cmd::Listener(listener));
+
+        assert!(is_frequent_bark("Watch it!"));
+        assert!(is_frequent_bark("Hey!"));
+        assert!(is_frequent_bark("Hands up!"));
+        assert!(is_frequent_bark("Whoa, break it up!"));
+        assert!(!is_frequent_bark("Did you try the cardamom bun at that new corner spot?"));
+
+        // Two distinct citizens sharing the exact same (gender, age_band, pitch_bin) persona bucket.
+        let spec_a = VoiceSpec {
+            citizen_id: 1001,
+            persona_desc: "young brisk San Francisco woman".into(),
+            gender: "female".into(),
+            age_band: "young".into(),
+            pitch_scale: 1.04,
+            speaking_rate: 1.02,
+            expressiveness: 0.7,
+        };
+        let spec_b = VoiceSpec {
+            citizen_id: 2002,
+            persona_desc: "another young hurried Bay Area woman".into(),
+            gender: "female".into(),
+            age_band: "young".into(),
+            pitch_scale: 1.07,
+            speaking_rate: 1.00,
+            expressiveness: 0.65,
+        };
+        let spec_male = VoiceSpec {
+            citizen_id: 3003,
+            persona_desc: "deep middle-aged man".into(),
+            gender: "male".into(),
+            age_band: "middle".into(),
+            pitch_scale: 0.92,
+            speaking_rate: 0.98,
+            expressiveness: 0.6,
+        };
+        assert_eq!(voice_persona_bucket(&spec_a), voice_persona_bucket(&spec_b));
+        assert_ne!(voice_persona_bucket(&spec_a), voice_persona_bucket(&spec_male));
+
+        // Citizen A synthesizes "Watch it!" via background worker (cache miss -> populates bark cache).
+        let mut bark_a = req(600, 1001, "Watch it!", [-2.0, 1.6, -3.0], 0.0);
+        bark_a.voice = spec_a;
+        bark_a.emotion_tag = "shove_furious".into();
+        assert_eq!(rt.submit(bark_a, listener.pos), SubmitOutcome::QueuedPlayback);
+        let t0 = Instant::now();
+        while rt.stats().completed_syntheses == 0 && t0.elapsed().as_secs_f32() < 2.0 {
+            rt.frame(&mut engine, &listener, &[], 0.05);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(rt.stats().completed_syntheses, 1);
+
+        // Citizen B (different citizen_id, same persona bucket, same emotion + case-variant bark)
+        // MUST hit RAM cache instantaneously (0.0 ms synthesis, zero additional worker jobs!).
+        let mut bark_b = req(601, 2002, "  watch it! ", [2.0, 1.6, -3.0], 0.0);
+        bark_b.voice = spec_b.clone();
+        bark_b.emotion_tag = "shove_furious".into();
+        assert_eq!(rt.submit(bark_b, listener.pos), SubmitOutcome::PlayedFromCache);
+        assert_eq!(rt.stats().bark_cache_hits, 1);
+        assert_eq!(rt.stats().completed_syntheses, 1, "repeat bark must cost 0.0 ms / zero synthesis");
+
+        // Different gender/age persona bucket must NOT reuse female young bark (cache miss).
+        let mut bark_male = req(602, 3003, "Watch it!", [0.0, 1.6, -4.0], 0.0);
+        bark_male.voice = spec_male;
+        bark_male.emotion_tag = "shove_furious".into();
+        assert_eq!(rt.submit(bark_male, listener.pos), SubmitOutcome::QueuedPlayback);
+
+        // Different emotion for same bucket must also miss (distinct acting performance!).
+        let mut bark_diff_emo = req(603, 2002, "Watch it!", [2.0, 1.6, -3.0], 0.0);
+        bark_diff_emo.voice = spec_b;
+        bark_diff_emo.emotion_tag = "amused".into();
+        assert_eq!(rt.submit(bark_diff_emo, listener.pos), SubmitOutcome::QueuedPlayback);
     }
 }
