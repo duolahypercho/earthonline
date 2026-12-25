@@ -129,6 +129,26 @@ fn lhz_haze(p: vec3f) -> f32 {
     return lhz.v.y * skyu.atmo3.y * (1. + LF_CINE_GOLDEN_GAIN * low) * exp(-max(p.y - LF_CINE_HAZE_DEAD_M, 0.) / h);
 }
 
+// How much of the air at the point `lf_inject` lights is haze (the street's and the clear air's own)
+// and not droplets.
+var<private> lhz_grains: f32;
+
+fn lhz_set_grains(street: f32, sigma: f32) {
+    lhz_grains = 0.;
+    if (street > 0.) { lhz_grains = saturate(street * (1. + 1. / lhz.v.y) / sigma); }
+}
+
+// `lf_phase` for air that is part haze: its grains throw a lamp's light less far forward (eo-sky
+// lit_fog::lobe_after with HAZE_G), so the halo is wide and faint, not a hard ball.
+fn lhz_lobe(c: f32, tau: f32) -> f32 {
+    let drops = lf_phase(c, tau);
+    if (lhz_grains <= 0.) { return drops; }
+    let e = exp(-tau);
+    let g2 = LHZ_G * LHZ_G;
+    let grains = e * (lf_hg(c, LHZ_G) + tau * lf_hg(c, g2)) + max(1. - e * (1. + tau), 0.) * lf_hg(c, g2 * LHZ_G);
+    return mix(drops, grains, lhz_grains);
+}
+
 // What the traced light adds per metre at view depth `z`: all of it off the street haze, which no
 // other pass draws; off the fog and the far air, which the sky's volume lights as if they stood
 // under the open sky, only what is over that.

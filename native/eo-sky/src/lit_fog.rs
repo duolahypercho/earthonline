@@ -31,6 +31,10 @@
 /// Figs 5 and 7: fog ~ 0.9).
 pub const DROPLET_G: f64 = 0.9;
 
+/// The same of haze grains (Narasimhan and Nayar 2003, Figs 5 and 7: haze ~ 0.75): a lamp's halo in
+/// haze is wider and weaker at its middle than in fog of the same thickness.
+pub const HAZE_G: f64 = 0.75;
+
 /// Koschmieder's constant (2 % contrast threshold): sigma = 3.912 / V
 /// (WMO-No. 8, 2018, Vol. I Ch. 9, eqs 9.4-9.6).
 pub const KOSCHMIEDER: f64 = 3.912;
@@ -92,9 +96,13 @@ pub fn hg(cos: f64, g: f64) -> f64 {
 /// odds of having been scattered 0, 1 or more times before, the droplets'
 /// own lobe HG(g), twice HG(g^2), three or more HG(g^3). Integrates to 1.
 pub fn glow_phase(cos: f64, tau: f64) -> f64 {
+    lobe_after(cos, tau, DROPLET_G)
+}
+
+/// `glow_phase` for grains of asymmetry `g`.
+pub fn lobe_after(cos: f64, tau: f64, g: f64) -> f64 {
     let tau = tau.max(0.0);
     let e = (-tau).exp();
-    let g = DROPLET_G;
     e * hg(cos, g) + e * tau * hg(cos, g * g) + (1.0 - e * (1.0 + tau)).max(0.0) * hg(cos, g * g * g)
 }
 
@@ -347,6 +355,15 @@ mod tests {
             let (r, a) = ((1.0 - y * y).sqrt(), i as f64 * 2.399_963_229_728_653);
             [r * a.cos(), y, r * a.sin()]
         })
+    }
+
+    #[test]
+    fn a_lamps_halo_in_haze_is_wider_than_in_fog() {
+        let at = |deg: f64, g: f64| lobe_after(deg.to_radians().cos(), 0.01, g);
+        assert!((lobe_after(0.3, 0.4, DROPLET_G) - glow_phase(0.3, 0.4)).abs() < 1e-15);
+        assert!(at(0.0, HAZE_G) < 0.2 * at(0.0, DROPLET_G) && at(30.0, HAZE_G) > 1.5 * at(30.0, DROPLET_G));
+        let around: f64 = (0..20_000).map(|i| lobe_after(-1.0 + (i as f64 + 0.5) / 10_000.0, 0.5, HAZE_G)).sum::<f64>() / 10_000.0 * std::f64::consts::TAU;
+        assert!((around - 1.0).abs() < 1e-3, "{around}");
     }
 
     #[test]

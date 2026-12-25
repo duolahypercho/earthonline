@@ -61,10 +61,27 @@ fn a_frame_without_it_is_the_old_sum() {
         assert!(s.contains("if (!lhz_on() || skyu.atmo2.x <= .5) { return 0.; }"));
         assert!(s.contains("lf_sun_scatter(p, z, -to_eye, di.x, di.y, di.z);\n        if (lhz_on())"));
         assert!(s.contains("select(1.0, exp(-street), lhz_on())"));
+        assert!(s.contains("if (lhz_grains <= 0.) { return drops; }") && s.contains("const LHZ_G: f32 = 0.75;"));
         let r = crate::sky::resolve_source("");
         assert!(r.contains("c = c * lhz_keep + lit;") && r.contains("return vec4f(0., 0., 0., 1.);"));
         assert!(r.contains("select(lhz_air.a, 1.0, lhz_air.a > 0.9998)") && !r.contains("lhz_air.a >= 1.0"));
         assert_eq!(r.matches("textureSampleLevel(rs_lit_fog_vol").count(), 4);
+    });
+}
+
+/// Whatever else the resolve compares or adds up with the pixel stands behind the same haze: no use
+/// of the fog's light, nor of the neighbours, is left without it.
+#[test]
+fn the_neighbours_stand_behind_the_haze_too() {
+    let raw = crate::wgsl!("../sky_resolve.wgsl");
+    let uses = |s: &str| s.matches("rs_tm(sn_rgb").count();
+    assert_eq!((uses(raw), raw.matches("rs_tm(sn_rgb + lit + ").count()), (3, 3));
+    with_launched(true, || {
+        let s = resolve(raw.to_string());
+        assert_eq!((uses(&s), s.matches("rs_tm(sn_rgb * lhz_keep + lit + ").count()), (3, 3));
+        assert!(s.contains("lhz_bare * lhz_keep + lit - c_before_fullres * lhz_keep, lit, "));
+        assert!(s.contains("vec3<f32>(0.0)) * lhz_keep + chroma_delta + fullres_add;"));
+        assert!(!s.contains("c - c_before_fullres"));
     });
 }
 

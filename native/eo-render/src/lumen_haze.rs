@@ -12,7 +12,7 @@
 //! 3. The traced light fills it: a coarse volume (lumen_haze.wgsl `lhz_light`) reads the two grids
 //!    round the eye that hold the light of the gather's hit cells and the sky (sky_visibility.rs).
 //!    A tunnel's haze is as dark as the tunnel, a red wall's is red. No ray is cast for it.
-//! 4. Lamps, signals and headlights light it as they light the fog.
+//! 4. Lamps, signals and headlights light it as they light the fog, in the wider lobe of haze.
 //!
 //! The grids need `--one-light-cache` with `--bounce-by-ray` and `--light-field`; without them, and in
 //! a frame that did not fill them, the lit fog is drawn as without the switch. While the feed itself
@@ -135,7 +135,8 @@ pub(crate) fn fog(mut text: String) -> String {
 ",
     );
     // the lamps meet both, the sun's own pass takes the fog alone as before
-    swap(&mut text, "    let sigma = di.x;\n", "    let street = lhz_haze(p);\n    let sigma = di.x + street;\n");
+    swap(&mut text, "    let sigma = di.x;\n", "    let street = lhz_haze(p);\n    let sigma = di.x + street;\n    lhz_set_grains(street, sigma);\n");
+    swap(&mut text, "min(lf_phase(dot(lt, to_eye), tau_l + sigma * t_eye), phase_cap)", "min(lhz_lobe(dot(lt, to_eye), tau_l + sigma * t_eye), phase_cap)");
     swap(
         &mut text,
         "        let in_scat = lf_rgb * sigma + lf_sun_scatter(p, z, -to_eye, sigma, di.y, di.z);\n",
@@ -147,6 +148,7 @@ pub(crate) fn fog(mut text: String) -> String {
     swap(&mut text, "    var tr = 1.0;\n    var z0 = lf_depth(0.0, slices);\n", "    var tr = 1.0;\n    var street = 0.0;\n    let ray = lf_view(gid.xy, dims);\n    var z0 = lf_depth(0.0, slices);\n");
     swap(&mut text, "        tr = tr * t;\n", "        tr = tr * t;\n        street += lhz_haze(lf_world(ray, 0.5 * (z0 + z1))) * ds;\n");
     swap(&mut text, "vec4<f32>(l, tr));", "vec4<f32>(l, select(1.0, exp(-street), lhz_on())));");
+    text.push_str(&format!("\nconst LHZ_G: f32 = {:?};\n", eo_sky::lit_fog::HAZE_G as f32));
     text.push_str(params());
     text.push_str(part("// lhz:fog\n", None));
     text
@@ -179,10 +181,21 @@ pub(crate) fn resolve(text: String) -> String {
     // (the spline's weights add up to 1 but for rounding; the volume's first step under 1 is 0.9995)
     let lhz_keep = select(lhz_air.a, 1.0, lhz_air.a > 0.9998);
     let lit = lhz_air.rgb * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0 && lhz_keep >= 1.0);
+    let lhz_bare = c;
     c = c * lhz_keep + lit;
 ",
     );
-    text
+    // the pixels round it that the history is held to, and the ones an upscaled pixel is made of, lie
+    // behind the same haze (which of these passes the text holds depends on the launch)
+    text = text.replace("rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt + sun_opt, ", "rs_tm(sn_rgb * lhz_keep + lit + select(vec3<f32>(0.0), (lunar_opt + sun_opt) * lhz_keep, ");
+    text = text.replace(
+        "let fullres_add = select(c - c_before_fullres, lit, ",
+        "let fullres_add = select(lhz_bare * lhz_keep + lit - c_before_fullres * lhz_keep, lit, ",
+    );
+    text.replace(
+        "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) + chroma_delta + fullres_add;",
+        "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) * lhz_keep + chroma_delta + fullres_add;",
+    )
 }
 
 // ---- the coarse volume ----
