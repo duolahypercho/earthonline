@@ -174,7 +174,15 @@ impl Comparison {
         let d = &bytes[3 * HDR..4 * HDR];
         let z = &bytes[4 * HDR..4 * HDR + DEPTH];
         let u = &bytes[4 * HDR + DEPTH..SORTED];
-        let hash = |data: &[u8]| format!("{:x}", Sha256::digest(data));
+        let hash = |data: &[u8]| -> String {
+            use std::fmt::Write as _;
+            let digest = Sha256::digest(data);
+            let mut out = String::with_capacity(digest.len() * 2);
+            for b in digest {
+                let _ = write!(&mut out, "{b:02x}");
+            }
+            out
+        };
         let mut result = compare(a, b, c, d, z, u);
         result["status"] = json!("read");
         result["sha256"] = json!({
