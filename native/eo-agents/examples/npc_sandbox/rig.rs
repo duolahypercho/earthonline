@@ -5,7 +5,8 @@
 
 use eo_agents::morphs::{FacialController, FacialInput, FacialOutput, SpeechVisemeInput};
 use eo_agents::npc_live_motion::{
-    LiveMotionInput, LiveMotionState, step_npc_pose, synthesize_locomotion_base_pose,
+    ActionChoreography, LiveMotionInput, LiveMotionState, step_npc_pose,
+    synthesize_locomotion_base_pose,
 };
 use eo_agents::pose_pool::{
     BipPose, J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FOOT, J_L_HAND, J_L_THIGH, J_L_TOE, J_L_UARM,
@@ -14,7 +15,8 @@ use eo_agents::pose_pool::{
     apply_prop_upper_body_layer_with_bind, normalize_relaxed_hand,
 };
 use eo_sim::output::{
-    AgentInstance, HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState, SocialState,
+    AgentInstance, HeldPropKind, NpcActionCue, NpcBehaviorCue, NpcReactionKind, NpcRichState,
+    SocialState,
 };
 use glam::{Quat, Vec3};
 use serde::Serialize;
@@ -153,27 +155,60 @@ pub struct AgentStepTelemetry {
     pub r_ground_err_cm: f32,
 }
 
-/// Physical action choreography pose overlay for real-earth street interactions.
-/// Mirrors `eo_agents::npc_live_motion::ActionChoreography` for Phase 2 drop-in wiring.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum SandboxActionPose {
-    #[default]
-    None,
-    ShoveRecoil { intensity: f32, phase: f32 },
-    PushBack { phase: f32 },
-    BrawlGuard { phase: f32 },
-    BrawlWindup { phase: f32 },
-    BrawlStrike { phase: f32 },
-    HandsUpSurrender { tremble: f32 },
-    CrouchTakeCover { phase: f32 },
-    CarDoorStruggle { phase: f32 },
-    CurbTumble { phase: f32 },
-    Dial911Covert { phase: f32 },
-    FilmPhone { phase: f32 },
-    WallLeanRelaxed { phase: f32 },
-    SmokePuffIdle { phase: f32 },
-    UnhousedSitRest { phase: f32 },
-    CartPush { phase: f32 },
+/// Map live `eo_sim::output::NpcBehaviorCue` (`action_cue`, `action_phase`,
+/// `action_dir_xz`, `fear_terror`, `smoke_phase`) directly into production
+/// `eo_agents::npc_live_motion::ActionChoreography`.
+pub fn action_choreography_from_cue(cue: &NpcBehaviorCue, world_rot: Quat) -> ActionChoreography {
+    let phase = if cue.action_phase.is_finite() {
+        cue.action_phase.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    match cue.action_cue {
+        NpcActionCue::None
+        | NpcActionCue::CoffeeSip
+        | NpcActionCue::CartPush
+        | NpcActionCue::FilmPhone
+        | NpcActionCue::BrandishThreat => ActionChoreography::None,
+        NpcActionCue::WallLean => ActionChoreography::WallLeanRelaxed { phase },
+        NpcActionCue::SmokePuff => ActionChoreography::SmokePuffIdle {
+            phase: if cue.smoke_phase.is_finite() && cue.smoke_phase > 0.0 {
+                cue.smoke_phase
+            } else {
+                phase
+            },
+        },
+        NpcActionCue::UnhousedSit => ActionChoreography::UnhousedSitRest { phase },
+        NpcActionCue::BuskerPlay => ActionChoreography::BuskerPlay { phase },
+        NpcActionCue::AudienceClap => ActionChoreography::AudienceClap { phase },
+        NpcActionCue::ShoveRecoil => {
+            let world_dir = Vec3::new(cue.action_dir_xz[0], 0.0, cue.action_dir_xz[1]);
+            let local_dir = if world_dir.length_squared() > 1e-4 {
+                let d = world_rot.inverse() * world_dir.normalize();
+                [d.x, d.z]
+            } else {
+                [0.0, -1.0]
+            };
+            ActionChoreography::ShoveRecoil {
+                intensity: cue.shove_pain.max(0.75).clamp(0.0, 1.0),
+                dir_local_xz: local_dir,
+                phase,
+            }
+        }
+        NpcActionCue::PushBack => ActionChoreography::PushBack { phase },
+        NpcActionCue::BrawlGuard => ActionChoreography::BrawlGuard { phase },
+        NpcActionCue::BrawlWindup => ActionChoreography::BrawlWindup { phase },
+        NpcActionCue::BrawlStrike => ActionChoreography::BrawlStrike { phase },
+        NpcActionCue::HandsUpSurrender => ActionChoreography::HandsUpSurrender {
+            tremble: cue.fear_terror.max(0.55).clamp(0.0, 1.0),
+        },
+        NpcActionCue::CrouchCover | NpcActionCue::PanicCower => {
+            ActionChoreography::CrouchTakeCover { phase: phase.max(0.45) }
+        }
+        NpcActionCue::CarDoorStruggle => ActionChoreography::CarDoorStruggle { phase },
+        NpcActionCue::CurbTumble => ActionChoreography::CurbTumble { phase },
+        NpcActionCue::Dial911 => ActionChoreography::Dial911Covert { phase },
+    }
 }
 
 /// Complete rendered snapshot of one character at a captured frame.
@@ -271,19 +306,17 @@ pub fn step_pose_live_motion_with_conv(
         time,
         dt,
         conv,
-        SandboxActionPose::None,
-        0.0,
+        None,
+        false,
+        None,
         ground_fn,
     )
 }
 
 /// Evaluate the production `eo_agents::npc_live_motion::step_npc_pose` +
-/// `eo_agents::morphs::FacialController` pipeline with an optional physical
-/// `SandboxActionPose` choreography layer and fear/terror facial drive.
-///
-/// INTEGRATION HOOK (Phase 2 — anim-story-dev):
-/// Once `ActionChoreography` and `FacialInput::fear_terror` merge into `eo-agents`,
-/// map `SandboxActionPose` directly onto `LiveMotionInput::action` and `finp.fear_terror`.
+/// `eo_agents::morphs::FacialController` pipeline driven directly by production
+/// `ActionChoreography` (from `explicit_action` or auto-mapped from `rich.behavior.action_cue`),
+/// `FacialInput::{fear_terror, shove_pain}`, and per-citizen `personality_sociability`.
 #[allow(clippy::too_many_arguments)]
 pub fn step_pose_live_motion_with_action(
     state: &mut AgentRigState,
@@ -294,8 +327,9 @@ pub fn step_pose_live_motion_with_action(
     time: f64,
     dt: f32,
     conv: Option<ConversationStepInput>,
-    action: SandboxActionPose,
-    fear_terror: f32,
+    explicit_action: Option<ActionChoreography>,
+    cart_push: bool,
+    personality_sociability: Option<f32>,
     ground_fn: &impl Fn(f64, f64) -> f64,
 ) -> (BipPose, FacialOutput, Vec3, Vec3, Vec3, AgentStepTelemetry) {
     let dt = dt.clamp(1e-4, 0.1);
@@ -318,6 +352,12 @@ pub fn step_pose_live_motion_with_action(
     let rich_ref = rich.unwrap_or(&default_rich);
     let reaction = rich_ref.behavior.reaction;
 
+    // Resolve production `ActionChoreography`: explicit override OR live `NpcBehaviorCue::action_cue`.
+    let action = explicit_action
+        .unwrap_or_else(|| action_choreography_from_cue(&rich_ref.behavior, world_rot));
+    let is_cart_push = cart_push || rich_ref.behavior.action_cue == NpcActionCue::CartPush;
+    let is_film_cue = rich_ref.behavior.action_cue == NpcActionCue::FilmPhone;
+
     // 1. Base locomotion pose from `eo_agents::npc_live_motion::synthesize_locomotion_base_pose`.
     let mut base_pose = synthesize_locomotion_base_pose(
         bind,
@@ -330,8 +370,14 @@ pub fn step_pose_live_motion_with_action(
     );
 
     // Handheld prop upper-body mask + free hand normalization (same order as `LivePosePool`).
-    let held = rich_ref.held_prop;
-    if held != HeldPropKind::None && action == SandboxActionPose::None {
+    let held = if is_film_cue {
+        HeldPropKind::Phone
+    } else if is_cart_push {
+        HeldPropKind::ShoppingCart
+    } else {
+        rich_ref.held_prop
+    };
+    if held != HeldPropKind::None && !action.is_active() {
         apply_prop_upper_body_layer_with_bind(&mut base_pose, Some(bind), held, speed);
     }
     match held {
@@ -340,29 +386,19 @@ pub fn step_pose_live_motion_with_action(
             normalize_relaxed_hand(&mut base_pose, bind, true);
         }
         HeldPropKind::ShoppingBasket => normalize_relaxed_hand(&mut base_pose, bind, true),
-        HeldPropKind::ShoppingCart => {}
+        HeldPropKind::ShoppingCart => {
+            apply_cart_push_grip(&mut base_pose, time as f32);
+        }
         _ => normalize_relaxed_hand(&mut base_pose, bind, false),
     }
 
-    // Apply physical action choreography onto `base_pose` before `step_npc_pose` so
-    // inertialization, velocity slew ceilings, anatomical joint clamps, and planted-foot
-    // world-space locking all operate seamlessly on top!
-    if action != SandboxActionPose::None {
-        apply_sandbox_action_pose(&mut base_pose, bind, action, time as f32);
-    }
-
-    // When a dedicated action choreography owns upper-body arms, strip competing generic
-    // VerbalSnap/ConfrontOrFlee/Film upper-body IK overrides inside `step_npc_pose` while
-    // keeping gaze, attention, tension, exertion, and startle completely active.
-    let rich_override: Option<NpcRichState> = if action != SandboxActionPose::None {
+    // When `FilmPhone` cue is active, ensure `step_npc_pose` activates its native `4g` phone filming IK!
+    let rich_override: Option<NpcRichState> = if is_film_cue
+        && rich_ref.behavior.reaction != NpcReactionKind::PauseInspectOrFilm
+    {
         let mut r = rich_ref.clone();
-        r.behavior.reaction = NpcReactionKind::None;
-        if matches!(
-            r.social_state,
-            SocialState::ArgueTalk | SocialState::ConfrontThief | SocialState::Greeting
-        ) {
-            r.social_state = SocialState::BystanderLook;
-        }
+        r.held_prop = HeldPropKind::Phone;
+        r.behavior.reaction = NpcReactionKind::PauseInspectOrFilm;
         Some(r)
     } else {
         None
@@ -376,25 +412,7 @@ pub fn step_pose_live_motion_with_action(
     } else {
         2
     };
-    let action_tag: u64 = match action {
-        SandboxActionPose::None => 0,
-        SandboxActionPose::ShoveRecoil { .. } => 1,
-        SandboxActionPose::PushBack { .. } => 2,
-        SandboxActionPose::BrawlGuard { .. } => 3,
-        SandboxActionPose::BrawlWindup { .. } => 4,
-        SandboxActionPose::BrawlStrike { .. } => 5,
-        SandboxActionPose::HandsUpSurrender { .. } => 6,
-        SandboxActionPose::CrouchTakeCover { .. } => 7,
-        SandboxActionPose::CarDoorStruggle { .. } => 8,
-        SandboxActionPose::CurbTumble { .. } => 9,
-        SandboxActionPose::Dial911Covert { .. } => 10,
-        SandboxActionPose::FilmPhone { .. } => 11,
-        SandboxActionPose::WallLeanRelaxed { .. } => 12,
-        SandboxActionPose::SmokePuffIdle { .. } => 13,
-        SandboxActionPose::UnhousedSitRest { .. } => 14,
-        SandboxActionPose::CartPush { .. } => 15,
-    };
-    let state_key = (action_tag << 32)
+    let state_key = (u64::from(action.variant_tag()) << 32)
         | ((held as u64) << 24)
         | ((reaction as u64) << 16)
         | ((rich_ref.social_state as u64) << 8)
@@ -444,16 +462,17 @@ pub fn step_pose_live_motion_with_action(
         listening_engagement: conv.map_or(0.0, |c| c.listening_engagement).max(beh_listen_eng),
         listening_nod: conv.map_or(0.0, |c| c.listening_nod).max(beh_listen_nod),
         conversation_partner_world: conv.and_then(|c| c.conversation_partner_world).or(beh_partner),
+        personality_sociability,
+        action,
     };
 
-    // 2. Production `eo_agents::npc_live_motion::step_npc_pose`!
+    // 2. Production `eo_agents::npc_live_motion::step_npc_pose` (executing real `ActionChoreography`)!
     let (mut pose, nt) = step_npc_pose(&mut state.live_motion, &base_pose, bind, &inp, ground_fn);
     sanitize_pose(&mut pose, bind);
     update_prop_dynamics(state, &pose, world_pos, world_rot, scale, held, dt);
 
-    // 3. Production 67-channel `FacialController` fed with `npc_live_motion` respiration/exertion/tension/startle.
-    // Always compute shortest-path residual eye yaw strictly relative to head yaw (`<= 34 deg`) so eyes
-    // lead head organically without ever diverging backward during rapid 180-deg body turns!
+    // 3. Production 67-channel `FacialController` fed with `npc_live_motion` respiration,
+    //    `ActionChoreography::facial_drives()`, and live `NpcBehaviorCue::{fear_terror, shove_pain}`!
     let head_yaw_rad = if nt.head_yaw_deg.is_finite() { nt.head_yaw_deg.to_radians() } else { 0.0 };
     let eye_yaw_rad = if nt.eye_yaw_deg.is_finite() { nt.eye_yaw_deg.to_radians() } else { head_yaw_rad };
     let residual_eye_yaw = wrap_pi(eye_yaw_rad - head_yaw_rad).clamp(-34.0_f32.to_radians(), 34.0_f32.to_radians());
@@ -473,19 +492,20 @@ pub fn step_pose_live_motion_with_action(
             ..Default::default()
         }
     };
+    let act_drives = state.live_motion.last_action_facial_drives();
+    let cue_fear = if beh.fear_terror.is_finite() { beh.fear_terror.clamp(0.0, 1.0) } else { 0.0 };
+    let cue_pain = if beh.shove_pain.is_finite() { beh.shove_pain.clamp(0.0, 1.0) } else { 0.0 };
     finp.head_yaw_rad = head_yaw_rad;
     finp.walking_speed = speed;
     finp.exertion = nt.exertion.max(beh_sweat);
     finp.tension = nt.tension;
-    finp.startle = nt.startle_recoil.max(fear_terror * 0.72);
-    finp.surprise = finp.surprise.max(fear_terror * 0.88);
-    finp.stress = finp.stress.max(fear_terror * 0.92);
+    finp.startle = nt.startle_recoil;
     finp.breath_inhale = nt.breath_inhale;
-    finp.flush_drive = if fear_terror > 0.45 {
-        (finp.flush_drive * (1.0 - fear_terror * 0.75)).max(0.0)
-    } else {
-        finp.flush_drive.max(finp.exertion * 0.42)
-    };
+    finp.fear_terror = finp.fear_terror.max(cue_fear).max(act_drives.fear_terror);
+    finp.shove_pain = finp.shove_pain.max(cue_pain).max(act_drives.shove_pain);
+    finp.anger = finp.anger.max(act_drives.anger);
+    finp.surprise = finp.surprise.max(act_drives.surprise);
+    finp.flush_drive = finp.flush_drive.max(finp.exertion * 0.42);
     if beh.is_speaking || beh_partner.is_some() || beh_listen_nod > 0.02 {
         finp.in_conversation = true;
     }
@@ -1317,429 +1337,25 @@ fn solve_arm_ik_local(
     pose.rotate_subtree(mid, Quat::from_rotation_arc(cur_l, want_l));
 }
 
-/// Lower pelvis smoothly with grounded feet (`y = bind[J_L_FOOT][1]`) and natural knee flexion.
-fn apply_grounded_crouch(
-    pose: &mut BipPose,
-    bind: &[[f32; 3]; LIVE_POSE_JOINTS],
-    drop_y: f32,
-    pelvis_shift_z: f32,
-    stance_widen: f32,
-    stagger_z: f32,
-) {
-    let ankle_y = bind[J_L_FOOT][1];
-    let l_tgt = Vec3::new(bind[J_L_FOOT][0] + stance_widen, ankle_y, stagger_z);
-    let r_tgt = Vec3::new(bind[J_R_FOOT][0] - stance_widen, ankle_y, -stagger_z);
-    pose.pos[J_PELVIS].y = (bind[J_PELVIS][1] - drop_y).max(0.46);
-    pose.pos[J_PELVIS].z += pelvis_shift_z;
-    pose.solve_fk(bind);
-    solve_leg_ik_local(pose, J_L_THIGH, J_L_CALF, J_L_FOOT, l_tgt);
-    solve_leg_ik_local(pose, J_R_THIGH, J_R_CALF, J_R_FOOT, r_tgt);
-    for (foot, toe) in [(J_L_FOOT, J_L_TOE), (J_R_FOOT, J_R_TOE)] {
-        let toe_off = Vec3::from(bind[toe]) - Vec3::from(bind[foot]);
-        pose.dq[foot] = Quat::IDENTITY;
-        pose.pos[toe] = pose.pos[foot] + toe_off;
-        pose.dq[toe] = Quat::IDENTITY;
-    }
-}
-
-/// Apply real-earth physical choreography onto `base_pose` cleanly (exact bone lengths,
-/// anatomical hinge angles, zero clipping) prior to `step_npc_pose`.
-fn apply_sandbox_action_pose(
-    pose: &mut BipPose,
-    bind: &[[f32; 3]; LIVE_POSE_JOINTS],
-    action: SandboxActionPose,
-    time: f32,
-) {
-    match action {
-        SandboxActionPose::None => {}
-        SandboxActionPose::ShoveRecoil { intensity, phase } => {
-            let w = intensity.clamp(0.0, 1.0) * (1.0 - (phase.clamp(0.0, 1.0) - 0.35).max(0.0) * 0.65);
-            apply_grounded_crouch(pose, bind, 0.08 * w, -0.09 * w, 0.06 * w, 0.14 * w);
-            pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(-0.18 * w));
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(-0.14 * w));
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_x(0.16 * w));
-            let chest = pose.pos[J_SPINE2];
-            // Arms flung outward-forward for balance
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                chest + Vec3::new(0.42, -0.02, 0.24),
-                Vec3::new(0.45, -0.75, -0.45),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                chest + Vec3::new(-0.42, -0.04, 0.22),
-                Vec3::new(-0.45, -0.75, -0.45),
-            );
-        }
-        SandboxActionPose::PushBack { phase } => {
-            let thrust = (phase.clamp(0.0, 1.0) * std::f32::consts::PI).sin().max(0.35);
-            apply_grounded_crouch(pose, bind, 0.07, 0.05 * thrust, 0.07, 0.18);
-            pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(0.16 * thrust));
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(0.10 * thrust));
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-0.14 * thrust));
-            let chest = pose.pos[J_SPINE2];
-            let reach = 0.26 + 0.19 * thrust;
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                chest + Vec3::new(0.17, 0.02, reach),
-                Vec3::new(0.45, -0.65, -0.60),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                chest + Vec3::new(-0.17, 0.02, reach),
-                Vec3::new(-0.45, -0.65, -0.60),
-            );
-        }
-        SandboxActionPose::BrawlGuard { phase } => {
-            let bob = (phase * std::f32::consts::TAU + time * 4.2).sin() * 0.025;
-            apply_grounded_crouch(pose, bind, 0.08 + bob.abs(), 0.0, 0.09, 0.20);
-            pose.rotate_subtree(J_PELVIS, Quat::from_rotation_y(-0.24));
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(0.12) * Quat::from_rotation_y(-0.14));
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_y(0.30) * Quat::from_rotation_x(-0.08));
-            let head = pose.pos[J_HEAD];
-            // Lead left fist forward at chin height, rear right fist guarding jaw
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                head + Vec3::new(0.14, -0.06 + bob, 0.30),
-                Vec3::new(0.32, -0.82, -0.45),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                head + Vec3::new(-0.16, -0.09 - bob, 0.19),
-                Vec3::new(-0.35, -0.84, -0.42),
-            );
-        }
-        SandboxActionPose::BrawlWindup { phase } => {
-            let w = phase.clamp(0.2, 1.0);
-            apply_grounded_crouch(pose, bind, 0.09, -0.03, 0.10, 0.22);
-            pose.rotate_subtree(J_PELVIS, Quat::from_rotation_y(-0.32 * w));
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_y(-0.30 * w) * Quat::from_rotation_x(0.08));
-            pose.rotate_subtree(J_SPINE2, Quat::from_rotation_y(-0.22 * w));
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_y(0.62 * w));
-            let head = pose.pos[J_HEAD];
-            let chest = pose.pos[J_SPINE2];
-            // Lead left hand measuring distance, right fist coiled back behind shoulder
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                head + Vec3::new(0.16, -0.04, 0.34),
-                Vec3::new(0.35, -0.78, -0.50),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                chest + Vec3::new(-0.30, 0.06, -0.06),
-                Vec3::new(-0.52, -0.45, -0.72),
-            );
-        }
-        SandboxActionPose::BrawlStrike { phase } => {
-            let ext = (phase.clamp(0.15, 1.0) * std::f32::consts::PI).sin().max(0.55);
-            apply_grounded_crouch(pose, bind, 0.08, 0.06 * ext, 0.10, 0.22);
-            pose.rotate_subtree(J_PELVIS, Quat::from_rotation_y(0.16 * ext));
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_y(0.28 * ext) * Quat::from_rotation_x(0.14 * ext));
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_y(-0.36 * ext) * Quat::from_rotation_x(-0.10 * ext));
-            let head = pose.pos[J_HEAD];
-            // Crisp right punch extension (reach-clamped at 0.962 -> zero elbow hyperextension!) + tucked left guard
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                head + Vec3::new(-0.02, 0.03, 0.62 * ext),
-                Vec3::new(-0.55, -0.58, -0.58),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                head + Vec3::new(0.18, -0.10, 0.16),
-                Vec3::new(0.30, -0.84, -0.45),
-            );
-        }
-        SandboxActionPose::HandsUpSurrender { tremble } => {
-            let t = tremble.clamp(0.0, 1.0);
-            let jitter_x = (time * 72.0).sin() * 0.011 * t;
-            let jitter_y = (time * 86.0).cos() * 0.009 * t;
-            apply_grounded_crouch(pose, bind, 0.04, -0.03, 0.04, 0.04);
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(-0.06));
-            pose.rotate_subtree(J_L_CLAV, Quat::from_rotation_z(0.08));
-            pose.rotate_subtree(J_R_CLAV, Quat::from_rotation_z(-0.08));
-            let head = pose.pos[J_HEAD];
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                head + Vec3::new(0.32 + jitter_x, 0.09 + jitter_y, 0.24),
-                Vec3::new(0.55, -0.65, -0.50),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                head + Vec3::new(-0.32 - jitter_x, 0.08 - jitter_y, 0.24),
-                Vec3::new(-0.55, -0.65, -0.50),
-            );
-        }
-        SandboxActionPose::CrouchTakeCover { phase } => {
-            let c = phase.clamp(0.35, 1.0);
-            apply_grounded_crouch(pose, bind, 0.34 * c, -0.06 * c, 0.08, 0.10);
-            pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(0.24 * c));
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(0.22 * c));
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-0.18 * c));
-            let head = pose.pos[J_HEAD];
-            // Forearms raised defensively shielding temples/head
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                head + Vec3::new(0.15, 0.06, 0.14),
-                Vec3::new(0.45, -0.65, 0.55),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                head + Vec3::new(-0.15, 0.05, 0.14),
-                Vec3::new(-0.45, -0.65, 0.55),
-            );
-        }
-        SandboxActionPose::CarDoorStruggle { phase } => {
-            let wrench = (phase * std::f32::consts::TAU).sin();
-            apply_grounded_crouch(pose, bind, 0.09, 0.04, 0.09, 0.16);
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(0.20) * Quat::from_rotation_y(0.20 * wrench));
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-0.12));
-            let chest = pose.pos[J_SPINE2];
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                chest + Vec3::new(0.16, -0.10 + 0.05 * wrench, 0.42),
-                Vec3::new(0.45, -0.70, -0.55),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                chest + Vec3::new(-0.12, -0.12 - 0.05 * wrench, 0.40),
-                Vec3::new(-0.45, -0.70, -0.55),
-            );
-        }
-        SandboxActionPose::CurbTumble { phase } => {
-            let p = phase.clamp(0.0, 1.0);
-            let dip = (1.0 - p * 0.45).clamp(0.45, 1.0);
-            apply_grounded_crouch(pose, bind, 0.28 * dip, -0.08 * dip, 0.11, 0.20);
-            pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(-0.20 * dip) * Quat::from_rotation_z(0.14 * dip));
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(-0.12 * dip));
-            let chest = pose.pos[J_SPINE2];
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                chest + Vec3::new(0.42, -0.12, 0.24),
-                Vec3::new(0.50, -0.60, -0.60),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                chest + Vec3::new(-0.40, -0.20, 0.16),
-                Vec3::new(-0.50, -0.60, -0.60),
-            );
-        }
-        SandboxActionPose::Dial911Covert { phase } => {
-            let sway = (phase * std::f32::consts::TAU).sin() * 0.015;
-            apply_grounded_crouch(pose, bind, 0.05, 0.0, 0.04, 0.06);
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_y(0.14) * Quat::from_rotation_x(0.06));
-            let head = pose.pos[J_HEAD];
-            let chest = pose.pos[J_SPINE2];
-            // Right hand holds phone cleanly outside right ear (`x = -0.155`, zero ear/head clipping!)
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                head + Vec3::new(-0.155, -0.02 + sway, 0.055),
-                Vec3::new(-0.62, -0.72, -0.32),
-            );
-            // Left arm tucked defensively near torso
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                chest + Vec3::new(0.14, -0.24, 0.16),
-                Vec3::new(0.32, -0.82, -0.45),
-            );
-        }
-        SandboxActionPose::FilmPhone { phase } => {
-            let sway = (phase * std::f32::consts::TAU).sin() * 0.014;
-            let head = pose.pos[J_HEAD];
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                head + Vec3::new(-0.09 + sway, -0.06, 0.36),
-                Vec3::new(-0.48, -0.78, -0.38),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                head + Vec3::new(0.06 + sway, -0.11, 0.33),
-                Vec3::new(0.45, -0.78, -0.42),
-            );
-        }
-        SandboxActionPose::WallLeanRelaxed { phase } => {
-            let shift = (phase * std::f32::consts::TAU).sin() * 0.018;
-            apply_grounded_crouch(pose, bind, 0.04, -0.04, 0.05, 0.14);
-            pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(-0.12) * Quat::from_rotation_z(0.04 + shift));
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_x(0.09));
-            let chest = pose.pos[J_SPINE2];
-            // Casual loosely crossed arms across lower ribs
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                chest + Vec3::new(-0.08, -0.24, 0.19),
-                Vec3::new(0.45, -0.76, -0.45),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                chest + Vec3::new(0.08, -0.27, 0.18),
-                Vec3::new(-0.45, -0.76, -0.45),
-            );
-        }
-        SandboxActionPose::SmokePuffIdle { phase } => {
-            let p = phase.rem_euclid(1.0);
-            // Smooth 4-stage lift-to-mouth -> inhale -> lower & exhale tilt -> rest
-            let lift = if p < 0.22 {
-                0.0
-            } else if p < 0.44 {
-                let u = (p - 0.22) / 0.22;
-                u * u * (3.0 - 2.0 * u)
-            } else if p < 0.58 {
-                1.0
-            } else if p < 0.80 {
-                let u = 1.0 - (p - 0.58) / 0.22;
-                u * u * (3.0 - 2.0 * u)
-            } else {
-                0.0
-            };
-            let exhale = if (0.58..0.88).contains(&p) {
-                ((p - 0.58) / 0.30 * std::f32::consts::PI).sin()
-            } else {
-                0.0
-            };
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(-0.05 * lift - 0.04 * exhale));
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-0.14 * exhale));
-            let head = pose.pos[J_HEAD];
-            let chest = pose.pos[J_SPINE2];
-            // Keep right hand strictly clear of mouth/face (`z = +0.185, x = -0.115`) so cigarette never clips face!
-            let rest_hand = chest + Vec3::new(-0.24, -0.22, 0.22);
-            let puff_hand = head + Vec3::new(-0.115, -0.075, 0.185);
-            let rh_tgt = rest_hand.lerp(puff_hand, lift);
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                rh_tgt,
-                Vec3::new(-0.56, -0.72, -0.40),
-            );
-            // Left hand relaxed at hip/jacket pocket
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                chest + Vec3::new(0.22, -0.38, 0.12),
-                Vec3::new(0.42, -0.78, -0.45),
-            );
-        }
-        SandboxActionPose::UnhousedSitRest { phase } => {
-            let breathe = (phase * std::f32::consts::TAU).sin() * 0.015;
-            apply_grounded_crouch(pose, bind, 0.36, -0.08, 0.08, 0.05);
-            pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(0.18 + breathe));
-            pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(0.12));
-            pose.rotate_subtree(J_NECK, Quat::from_rotation_x(-0.18));
-            let l_knee = pose.pos[J_L_CALF];
-            let r_knee = pose.pos[J_R_CALF];
-            // Forearms resting calmly near knees
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                l_knee + Vec3::new(0.04, 0.08, 0.08),
-                Vec3::new(0.35, -0.60, -0.70),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                r_knee + Vec3::new(-0.04, 0.08, 0.08),
-                Vec3::new(-0.35, -0.60, -0.70),
-            );
-        }
-        SandboxActionPose::CartPush { phase } => {
-            let sway = (phase * std::f32::consts::TAU).sin() * 0.012;
-            pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(0.09));
-            let pel = pose.pos[J_PELVIS];
-            // Both hands gripping shopping cart handle bar cleanly at y ~ 0.94 m, z ~ +0.34 m
-            solve_arm_ik_local(
-                pose,
-                J_L_UARM,
-                J_L_FARM,
-                J_L_HAND,
-                Vec3::new(0.22, pel.y + 0.01 + sway, 0.34),
-                Vec3::new(0.38, -0.78, -0.48),
-            );
-            solve_arm_ik_local(
-                pose,
-                J_R_UARM,
-                J_R_FARM,
-                J_R_HAND,
-                Vec3::new(-0.22, pel.y + 0.01 - sway, 0.34),
-                Vec3::new(-0.38, -0.78, -0.48),
-            );
-        }
-    }
+/// Natural two-handed shopping-cart push grip on `base_pose` when `HeldPropKind::ShoppingCart` is active.
+fn apply_cart_push_grip(pose: &mut BipPose, time: f32) {
+    let sway = (time * 3.0).sin() * 0.012;
+    pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(0.09));
+    let pel = pose.pos[J_PELVIS];
+    solve_arm_ik_local(
+        pose,
+        J_L_UARM,
+        J_L_FARM,
+        J_L_HAND,
+        Vec3::new(0.22, pel.y + 0.01 + sway, 0.34),
+        Vec3::new(0.38, -0.78, -0.48),
+    );
+    solve_arm_ik_local(
+        pose,
+        J_R_UARM,
+        J_R_FARM,
+        J_R_HAND,
+        Vec3::new(-0.22, pel.y + 0.01 - sway, 0.34),
+        Vec3::new(-0.38, -0.78, -0.48),
+    );
 }

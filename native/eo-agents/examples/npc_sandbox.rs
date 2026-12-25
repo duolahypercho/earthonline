@@ -54,6 +54,14 @@ pub fn configure_life_sim_candidate(sim: &mut LifeSim, candidate: bool) {
     sim.enable_behavior = candidate;
 }
 
+/// INTEGRATION HOOK (Phase 2 — stories-dev + crime-dev + sim-integrator):
+/// Enable the full real-earth street stories, crime escalation, carjacking, store
+/// robbery, 911 police dispatch, and predictive behavior stack on `LifeSim`.
+pub fn configure_life_sim_earth_candidate(sim: &mut LifeSim, candidate: bool) {
+    sim.enable_behavior = candidate;
+    sim.enable_stories = candidate;
+}
+
 /// INTEGRATION HOOK (sim-dev):
 /// Feed continuous player position, velocity, and gaze yaw into `LifeSim` for
 /// 1.5 s Time-to-Closest-Approach (TTCA), closing speed, stare, and tailing prediction.
