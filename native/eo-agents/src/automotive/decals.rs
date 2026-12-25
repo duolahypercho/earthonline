@@ -349,7 +349,7 @@ pub struct Frame {
     /// Art read from the cabin (mirrored seen from outside).
     #[serde(default)]
     pub inside: bool,
-    /// (rear_plate) the plate face's width and height.
+    /// (rear_plate) the plate face's width and height; (a van's load space) its clear panel's.
     #[serde(default)]
     pub size: Option<[f32; 2]>,
 }
@@ -361,7 +361,7 @@ pub fn frames() -> Result<Frames> {
 
 /// The frames each sticker may use, with the surface it needs (a frame on anything else is
 /// skipped for that sticker).
-pub const PLACES: [(&str, &[&str], &str); 10] = [
+pub const PLACES: [(&str, &[&str], &str); 11] = [
     ("car/decal/registration-year", &["rear_plate"], "plate"),
     ("car/decal/registration-month", &["rear_plate"], "plate"),
     ("car/decal/parking-permit", &["rear_window_left", "rear_bumper_left"], "glass|paint|trim|other:VehicleMetalDark"),
@@ -371,6 +371,7 @@ pub const PLACES: [(&str, &[&str], &str); 10] = [
     ("car/livery/taxi-marks", &["door_left", "door_right", "rear_quarter_left", "rear_quarter_right", "trunk"], "paint"),
     ("car/livery/trade-van", &["side_left", "side_right"], "paint"),
     ("car/livery/delivery-van", &["side_left", "side_right"], "paint"),
+    ("car/livery/parcel-brands", &["cargo_left", "cargo_right", "side_left", "side_right", "rear_door_left"], "paint"),
     ("car/livery/carrier-marks", &["door_left", "door_right", "side_left", "side_right"], "paint|other:VehicleBoxPanel"),
 ];
 
