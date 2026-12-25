@@ -1037,13 +1037,15 @@ mod npc_live_motion_suite {
     use eo_agents::library::Library;
     use eo_agents::morphs::{
         AK_BROW_DOWN_L, AK_BROW_INNER_UP, AK_BROW_OUTER_UP_L, AK_BROW_OUTER_UP_R,
-        AK_CHEEK_SQUINT_L, AK_EYE_WIDE_L, AK_JAW_OPEN, AK_MOUTH_CLOSE, AK_MOUTH_FUNNEL,
-        AK_MOUTH_PUCKER, AK_NOSE_SNEER_L, FacialController, FacialInput, SpeechVisemeInput,
+        AK_CHEEK_SQUINT_L, AK_EYE_SQUINT_L, AK_EYE_WIDE_L, AK_EYE_WIDE_R, AK_JAW_OPEN,
+        AK_MOUTH_CLOSE, AK_MOUTH_FUNNEL, AK_MOUTH_PUCKER, AK_MOUTH_STRETCH_L,
+        AK_MOUTH_STRETCH_R, AK_NOSE_SNEER_L, FacialController, FacialInput, SpeechVisemeInput,
         SpeechVisemeTimeline, VI_AA, VI_FF, VI_O, VI_PP, VI_SIL,
     };
     use eo_agents::npc_live_motion::{
-        self, LiveMotionInput, LiveMotionState, NpcPoseTelemetry, audit_pose_frames,
-        canonical_bip_bind, is_pose_finite, synthesize_locomotion_base_pose,
+        self, ActionChoreography, LiveMotionInput, LiveMotionState, NpcPoseTelemetry,
+        audit_pose_frames, canonical_bip_bind, conversational_gesture_profile, is_pose_finite,
+        synthesize_locomotion_base_pose,
     };
     use eo_agents::pose_pool::{
         J_HEAD, J_L_FARM, J_L_HAND, J_L_UARM, J_PELVIS, J_R_HAND, J_R_THIGH, J_SPINE2,
@@ -2299,5 +2301,639 @@ mod npc_live_motion_suite {
         assert!((inst.hair_dynamics[3] - 0.82).abs() < 1e-4, "per-citizen rain wetness override: {}", inst.hair_dynamics[3]);
         assert!(inst.physiology[0] > 0.25, "exertion/sweat flush flowed to HeroInstanceData: {}", inst.physiology[0]);
         assert!(f_on.last_live_motion_telemetry(8080).is_some());
+    }
+
+    fn assert_strict_story_gates(name: &str, frames: &[NpcPoseTelemetry]) -> eo_agents::npc_live_motion::BiomechAudit {
+        let audit = print_and_assert_audit(name, frames);
+        assert!(
+            audit.max_bone_drift_mm <= 0.01,
+            "{name}: bone drift {:.4} mm > 0.01 mm",
+            audit.max_bone_drift_mm
+        );
+        assert!(
+            audit.max_foot_slide_cm < 0.25,
+            "{name}: foot slide {:.4} cm >= 0.25 cm",
+            audit.max_foot_slide_cm
+        );
+        assert!(
+            audit.max_ground_err_cm < 0.40,
+            "{name}: ground error {:.4} cm >= 0.40 cm",
+            audit.max_ground_err_cm
+        );
+        assert!(
+            audit.max_joint_vel_deg_s < 640.0,
+            "{name}: peak joint velocity {:.1} deg/s >= 640 deg/s",
+            audit.max_joint_vel_deg_s
+        );
+        assert_eq!(audit.hyper_ext_count, 0, "{name}: hyper-extension violation");
+        audit
+    }
+
+    /// 17. Living-City Choreography: `ShoveRecoil` -> `PushBack` -> `BrawlGuard` ->
+    ///     `BrawlWindup` -> `BrawlStrike` -> `BrawlGuard` with full biomechanical gates.
+    #[test]
+    fn npc_live_motion_shove_pushback_and_brawl_sequence() {
+        let bind = canonical_bip_bind();
+        let dt = 1.0f32 / 60.0;
+        let rich = NpcRichState::default();
+
+        // A. ShoveRecoil knockback + catch-step + arms whipping out + pain/shock facial drive.
+        let mut st_shove = LiveMotionState::new(1101);
+        let mut fc_shove = FacialController::default();
+        let mut shove_frames = Vec::with_capacity(90);
+        let mut min_spine2_z = f32::MAX;
+        let mut max_arm_spread = 0.0f32;
+        let mut catch_step_seen = false;
+        let mut peak_squint = 0.0f32;
+        let mut peak_jaw_shock = 0.0f32;
+        for step in 0..90 {
+            let t = step as f64 * dt as f64;
+            let action = if step < 12 {
+                ActionChoreography::None
+            } else if step < 66 {
+                let ph = (step - 12) as f32 / 54.0;
+                ActionChoreography::ShoveRecoil {
+                    intensity: 0.95,
+                    dir_local_xz: [0.0, -1.0],
+                    phase: ph,
+                }
+            } else {
+                ActionChoreography::None
+            };
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 1101,
+                time: t,
+                dt,
+                rich: Some(&rich),
+                action,
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_shove, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose), "ShoveRecoil step={step}: non-finite pose");
+            if (16..55).contains(&step) {
+                min_spine2_z = min_spine2_z.min(pose.pos[J_SPINE2].z);
+                max_arm_spread = max_arm_spread.max(pose.pos[J_L_HAND].x - pose.pos[J_R_HAND].x);
+                if !(tel.l_contact && tel.r_contact) && (tel.l_contact || tel.r_contact) {
+                    catch_step_seen = true;
+                }
+            }
+            let af = st_shove.last_action_facial_drives();
+            let fout = fc_shove.step(&FacialInput {
+                citizen_id: 1101,
+                time: t,
+                dt,
+                shove_pain: af.shove_pain,
+                surprise: af.surprise,
+                anger: af.anger,
+                ..Default::default()
+            });
+            peak_squint = peak_squint.max(fout.weights[AK_EYE_SQUINT_L]);
+            peak_jaw_shock = peak_jaw_shock.max(fout.weights[AK_JAW_OPEN]);
+            shove_frames.push(tel);
+        }
+        assert_strict_story_gates("action_shove_recoil", &shove_frames);
+        assert!(min_spine2_z < -0.08, "ShoveRecoil knockback pushes torso back: min_z={min_spine2_z:.3}");
+        assert!(max_arm_spread > 0.62, "ShoveRecoil whips arms out for balance: spread={max_arm_spread:.3}");
+        assert!(catch_step_seen, "ShoveRecoil should release staggered catch-step while keeping pivot planted");
+        assert!(peak_squint > 0.50 && peak_jaw_shock > 0.25, "ShoveRecoil pain/shock face: squint={peak_squint:.2} jaw={peak_jaw_shock:.2}");
+
+        // B. PushBack forward lean + dual-palm chest shove thrust.
+        let mut st_push = LiveMotionState::new(1102);
+        let mut push_frames = Vec::with_capacity(72);
+        let mut peak_dual_reach = 0.0f32;
+        for step in 0..72 {
+            let t = step as f64 * dt as f64;
+            let ph = (step as f32 / 60.0).min(1.0);
+            let action = if step < 60 {
+                ActionChoreography::PushBack { phase: ph }
+            } else {
+                ActionChoreography::None
+            };
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput { citizen_key: 1102, time: t, dt, rich: Some(&rich), action, ..Default::default() };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_push, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose));
+            let dual_z = (pose.pos[J_L_HAND].z - pose.pos[J_SPINE2].z).min(pose.pos[J_R_HAND].z - pose.pos[J_SPINE2].z);
+            peak_dual_reach = peak_dual_reach.max(dual_z);
+            push_frames.push(tel);
+        }
+        assert_strict_story_gates("action_push_back", &push_frames);
+        assert!(peak_dual_reach > 0.34, "PushBack dual-palm shove forward reach: {peak_dual_reach:.3} m");
+
+        // C. Full BrawlGuard -> BrawlWindup -> BrawlStrike -> BrawlGuard chain.
+        let mut st_brawl = LiveMotionState::new(1103);
+        let mut brawl_frames = Vec::with_capacity(180);
+        let mut windup_r_z = f32::MAX;
+        let mut strike_r_z = f32::MIN;
+        let mut guard_hands_raised = false;
+        for step in 0..180 {
+            let t = step as f64 * dt as f64;
+            let action = if step < 45 {
+                ActionChoreography::BrawlGuard { phase: step as f32 * dt * 1.4 }
+            } else if step < 75 {
+                ActionChoreography::BrawlWindup { phase: (step - 45) as f32 / 30.0 }
+            } else if step < 120 {
+                ActionChoreography::BrawlStrike { phase: (step - 75) as f32 / 45.0 }
+            } else {
+                ActionChoreography::BrawlGuard { phase: (step - 120) as f32 * dt * 1.4 }
+            };
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput { citizen_key: 1103, time: t, dt, rich: Some(&rich), action, ..Default::default() };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_brawl, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose));
+            if step == 35 && pose.pos[J_L_HAND].y > pose.pos[J_SPINE2].y - 0.08 && pose.pos[J_R_HAND].y > pose.pos[J_SPINE2].y - 0.08 {
+                guard_hands_raised = true;
+            }
+            if (60..75).contains(&step) {
+                windup_r_z = windup_r_z.min(pose.pos[J_R_HAND].z - pose.pos[J_SPINE2].z);
+            }
+            if (85..105).contains(&step) {
+                strike_r_z = strike_r_z.max(pose.pos[J_R_HAND].z - pose.pos[J_SPINE2].z);
+            }
+            brawl_frames.push(tel);
+        }
+        assert_strict_story_gates("action_brawl_chain", &brawl_frames);
+        assert!(guard_hands_raised, "BrawlGuard holds fists near chin/cheek");
+        assert!(windup_r_z < 0.20, "BrawlWindup cocks rear right fist back: {windup_r_z:.3}");
+        assert!(strike_r_z > 0.42, "BrawlStrike extends right fist crisply: {strike_r_z:.3}");
+    }
+
+    /// 18. Living-City Choreography: `HandsUpSurrender` (with 10–14 Hz adrenaline tremor + terror face),
+    ///     `CrouchTakeCover` (deep crouch + shielding forearms + darting eyes), and `Dial911Covert`
+    ///     (clean right-ear phone hold with zero head/ear clipping + covert glances).
+    #[test]
+    fn npc_live_motion_robbery_surrender_cover_and_dial911() {
+        let bind = canonical_bip_bind();
+        let dt = 1.0f32 / 60.0;
+        let rich = NpcRichState::default();
+
+        // A. HandsUpSurrender -> abrupt switch into CrouchTakeCover.
+        let mut st_rob = LiveMotionState::new(1201);
+        let mut fc_rob = FacialController::default();
+        let mut rob_frames = Vec::with_capacity(210);
+        let mut hands_up_ok = false;
+        let mut trem_min = Vec3::splat(f32::MAX);
+        let mut trem_max = Vec3::splat(f32::MIN);
+        let mut min_crouch_pelvis_y = f32::MAX;
+        let mut min_cover_hand_head_dist = f32::MAX;
+        let mut dart_eye_min = f32::MAX;
+        let mut dart_eye_max = f32::MIN;
+        let mut peak_eye_wide = 0.0f32;
+        let mut peak_brow_inner = 0.0f32;
+        let mut peak_mouth_stretch = 0.0f32;
+        let mut min_fear_flush = f32::MAX;
+
+        for step in 0..210 {
+            let t = step as f64 * dt as f64;
+            let action = if step < 100 {
+                ActionChoreography::HandsUpSurrender { tremble: 0.90 }
+            } else {
+                ActionChoreography::CrouchTakeCover { phase: ((step - 100) as f32 / 30.0).min(1.0) }
+            };
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput { citizen_key: 1201, time: t, dt, rich: Some(&rich), action, ..Default::default() };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_rob, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose));
+            if (35..95).contains(&step) {
+                if pose.pos[J_L_HAND].y > pose.pos[J_HEAD].y - 0.12 && pose.pos[J_R_HAND].y > pose.pos[J_HEAD].y - 0.12 {
+                    hands_up_ok = true;
+                }
+                trem_min = trem_min.min(pose.pos[J_R_HAND]);
+                trem_max = trem_max.max(pose.pos[J_R_HAND]);
+            }
+            if step >= 130 {
+                min_crouch_pelvis_y = min_crouch_pelvis_y.min(pose.pos[J_PELVIS].y);
+                let head_center = pose.pos[J_HEAD] + pose.dq[J_HEAD] * Vec3::new(0.0, 0.05, 0.01);
+                min_cover_hand_head_dist = min_cover_hand_head_dist
+                    .min((pose.pos[J_L_HAND] - head_center).length())
+                    .min((pose.pos[J_R_HAND] - head_center).length());
+                dart_eye_min = dart_eye_min.min(tel.eye_yaw_deg);
+                dart_eye_max = dart_eye_max.max(tel.eye_yaw_deg);
+            }
+            let af = st_rob.last_action_facial_drives();
+            let fout = fc_rob.step(&FacialInput {
+                citizen_id: 1201,
+                time: t,
+                dt,
+                fear_terror: af.fear_terror,
+                surprise: af.surprise,
+                ..Default::default()
+            });
+            peak_eye_wide = peak_eye_wide.max(fout.weights[AK_EYE_WIDE_L].min(fout.weights[AK_EYE_WIDE_R]));
+            peak_brow_inner = peak_brow_inner.max(fout.weights[AK_BROW_INNER_UP]);
+            peak_mouth_stretch = peak_mouth_stretch.max(fout.weights[AK_MOUTH_STRETCH_L].min(fout.weights[AK_MOUTH_STRETCH_R]));
+            min_fear_flush = min_fear_flush.min(fout.flush);
+            rob_frames.push(tel);
+        }
+        assert_strict_story_gates("action_surrender_to_cover", &rob_frames);
+        let trem_mm = (trem_max - trem_min).length() * 1000.0;
+        assert!(hands_up_ok, "HandsUpSurrender raises both hands to head/shoulder height");
+        assert!(trem_mm > 3.0 && trem_mm < 25.0, "HandsUpSurrender adrenaline tremor span: {trem_mm:.2} mm");
+        assert!(min_crouch_pelvis_y < 0.72, "CrouchTakeCover deep defensive knee bend: pelvis_y={min_crouch_pelvis_y:.3}");
+        assert!(min_cover_hand_head_dist > 0.14, "CrouchTakeCover forearms clear skull cleanly: {min_cover_hand_head_dist:.3} m");
+        assert!(dart_eye_max - dart_eye_min > 18.0, "CrouchTakeCover rapid darting eyes: {:.1} deg", dart_eye_max - dart_eye_min);
+        assert!(
+            peak_eye_wide > 0.70 && peak_brow_inner > 0.70 && peak_mouth_stretch > 0.55 && min_fear_flush < -0.10,
+            "Terrified robbery morphs: wide={peak_eye_wide:.2} brow={peak_brow_inner:.2} stretch={peak_mouth_stretch:.2} flush={min_fear_flush:.2}"
+        );
+
+        // B. Dial911Covert: phone cleanly at right ear (zero head/ear clipping) + watchful covert glances.
+        let mut st_911 = LiveMotionState::new(1202);
+        let mut frames_911 = Vec::with_capacity(120);
+        let mut rich_911 = NpcRichState::default();
+        rich_911.behavior.alert_target = [2.5, 1.60, 1.2];
+        rich_911.behavior.alert_weight = 0.90;
+        let mut min_ear_clip_dist = f32::MAX;
+        let mut max_ear_reach_dist = 0.0f32;
+        let mut max_covert_eye_split = 0.0f32;
+        for step in 0..120 {
+            let t = step as f64 * dt as f64;
+            let action = ActionChoreography::Dial911Covert { phase: t as f32 };
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich_911, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 1202,
+                time: t,
+                dt,
+                rich: Some(&rich_911),
+                action,
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_911, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose));
+            if step >= 30 {
+                let head_center = pose.pos[J_HEAD] + pose.dq[J_HEAD] * Vec3::new(0.0, 0.055, 0.015);
+                let d_hand = (pose.pos[J_R_HAND] - head_center).length();
+                min_ear_clip_dist = min_ear_clip_dist.min(d_hand);
+                max_ear_reach_dist = max_ear_reach_dist.max(d_hand);
+                max_covert_eye_split = max_covert_eye_split.max((tel.eye_yaw_deg - tel.head_yaw_deg).abs());
+            }
+            frames_911.push(tel);
+        }
+        assert_strict_story_gates("action_dial_911_covert", &frames_911);
+        assert!(
+            min_ear_clip_dist > 0.12 && max_ear_reach_dist < 0.26,
+            "Dial911Covert phone hand cleanly outside right ear with zero clipping: [{min_ear_clip_dist:.3}..{max_ear_reach_dist:.3}] m"
+        );
+        assert!(max_covert_eye_split > 10.0, "Dial911Covert watchful covert eye glance: {max_covert_eye_split:.1} deg");
+    }
+
+    /// 19. Living-City Choreography: `CarDoorStruggle` -> `CurbTumble` on a 5% SF street slope.
+    #[test]
+    fn npc_live_motion_carjack_struggle_and_curb_tumble() {
+        let bind = canonical_bip_bind();
+        let dt = 1.0f32 / 60.0;
+        let rich = NpcRichState::default();
+        let ground = |_x: f64, z: f64| z * 0.05;
+
+        let mut st = LiveMotionState::new(1301);
+        let mut frames = Vec::with_capacity(180);
+        let mut spine_yaw_min = f32::MAX;
+        let mut spine_yaw_max = f32::MIN;
+        let mut min_tumble_pel_y = f32::MAX;
+        for step in 0..180 {
+            let t = step as f64 * dt as f64;
+            let action = if step < 90 {
+                ActionChoreography::CarDoorStruggle { phase: step as f32 * dt * 1.1 }
+            } else if step < 156 {
+                ActionChoreography::CurbTumble { phase: (step - 90) as f32 / 66.0 }
+            } else {
+                ActionChoreography::None
+            };
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.05, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput { citizen_key: 1301, time: t, dt, rich: Some(&rich), action, ..Default::default() };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st, &base, &bind, &inp, ground);
+            assert!(is_pose_finite(&pose));
+            if (15..90).contains(&step) {
+                let fwd = pose.dq[J_SPINE2] * Vec3::Z;
+                let sy = fwd.x.atan2(fwd.z).to_degrees();
+                spine_yaw_min = spine_yaw_min.min(sy);
+                spine_yaw_max = spine_yaw_max.max(sy);
+            }
+            if (98..140).contains(&step) {
+                min_tumble_pel_y = min_tumble_pel_y.min(pose.pos[J_PELVIS].y);
+            }
+            frames.push(tel);
+        }
+        assert_strict_story_gates("action_carjack_tumble", &frames);
+        assert!(spine_yaw_max - spine_yaw_min > 18.0, "CarDoorStruggle torso torque: {:.1} deg", spine_yaw_max - spine_yaw_min);
+        assert!(min_tumble_pel_y < 0.78, "CurbTumble low stumble drop: pelvis_y={min_tumble_pel_y:.3}");
+    }
+
+    /// 20. Living-City Choreography: `WallLeanRelaxed`, `SmokePuffIdle`, `BuskerPlay`,
+    ///     `AudienceClap`, and `UnhousedSitRest` — all grounded, fluid, and biomedically verified.
+    #[test]
+    fn npc_live_motion_hangout_wall_lean_smoke_busker_clap_and_sit_rest() {
+        let bind = canonical_bip_bind();
+        let dt = 1.0f32 / 60.0;
+        let rich = NpcRichState::default();
+
+        // A. WallLeanRelaxed (reclined shoulders behind pelvis, locked feet).
+        let mut st_wall = LiveMotionState::new(1401);
+        let mut wall_frames = Vec::with_capacity(90);
+        let mut wall_recline_ok = false;
+        for step in 0..90 {
+            let t = step as f64 * dt as f64;
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 1401,
+                time: t,
+                dt,
+                rich: Some(&rich),
+                action: ActionChoreography::WallLeanRelaxed { phase: t as f32 },
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_wall, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose));
+            if step == 75 && pose.pos[J_SPINE2].z < pose.pos[J_PELVIS].z - 0.03 {
+                wall_recline_ok = true;
+            }
+            wall_frames.push(tel);
+        }
+        assert_strict_story_gates("action_wall_lean", &wall_frames);
+        assert!(wall_recline_ok, "WallLeanRelaxed reclines upper back behind pelvis");
+
+        // B. SmokePuffIdle: full 0.0..1.0 multi-phase cycle (hold -> mouth -> inhale -> exhale head tilt -> rest).
+        let mut st_smoke = LiveMotionState::new(1402);
+        let mut smoke_frames = Vec::with_capacity(240);
+        let mut hand_y_hold = 0.0f32;
+        let mut hand_y_mouth = 0.0f32;
+        let mut inhale_lift_peak = 0.0f32;
+        let mut exhale_head_pitch_max = f32::MIN;
+        let mut hold_head_pitch = 0.0f32;
+        for step in 0..240 {
+            let t = step as f64 * dt as f64;
+            let ph = (step as f32 / 240.0).rem_euclid(1.0);
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 1402,
+                time: t,
+                dt,
+                rich: Some(&rich),
+                action: ActionChoreography::SmokePuffIdle { phase: ph },
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_smoke, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose));
+            let hf = pose.dq[J_HEAD] * Vec3::Z;
+            let h_pitch_deg = hf.y.atan2(hf.x.hypot(hf.z).max(0.05)).to_degrees();
+            if step == 24 {
+                hand_y_hold = pose.pos[J_R_HAND].y;
+                hold_head_pitch = h_pitch_deg;
+            } else if step == 112 {
+                // phase ~ 0.467: mouth inhale hold
+                hand_y_mouth = pose.pos[J_R_HAND].y;
+                let head_center = pose.pos[J_HEAD] + pose.dq[J_HEAD] * Vec3::new(0.0, 0.05, 0.01);
+                assert!(
+                    (pose.pos[J_R_HAND] - head_center).length() > 0.14,
+                    "SmokePuffIdle hand must stay clear of face/lips"
+                );
+            }
+            if (0.40..=0.56).contains(&ph) {
+                inhale_lift_peak = inhale_lift_peak.max(tel.breath_chest_lift_mm);
+            }
+            if (0.58..=0.82).contains(&ph) {
+                exhale_head_pitch_max = exhale_head_pitch_max.max(h_pitch_deg);
+            }
+            smoke_frames.push(tel);
+        }
+        assert_strict_story_gates("action_smoke_puff", &smoke_frames);
+        assert!(hand_y_mouth > hand_y_hold + 0.22, "SmokePuffIdle raises hand to mouth: hold={hand_y_hold:.3} mouth={hand_y_mouth:.3}");
+        assert!(inhale_lift_peak > 3.0, "SmokePuffIdle chest-lift inhale: {inhale_lift_peak:.2} mm");
+        assert!(
+            exhale_head_pitch_max > hold_head_pitch + 4.5,
+            "SmokePuffIdle upward head tilt exhale: hold={hold_head_pitch:.1} exhale={exhale_head_pitch_max:.1} deg"
+        );
+
+        // C. BuskerPlay & AudienceClap rhythmic movement.
+        for (label, id, is_busker) in [("action_busker_play", 1403u64, true), ("action_audience_clap", 1404u64, false)] {
+            let mut st = LiveMotionState::new(id);
+            let mut frames = Vec::with_capacity(120);
+            let mut r_min = Vec3::splat(f32::MAX);
+            let mut r_max = Vec3::splat(f32::MIN);
+            for step in 0..120 {
+                let t = step as f64 * dt as f64;
+                let action = if is_busker {
+                    ActionChoreography::BuskerPlay { phase: t as f32 }
+                } else {
+                    ActionChoreography::AudienceClap { phase: t as f32 }
+                };
+                let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+                let inp = LiveMotionInput { citizen_key: id, time: t, dt, rich: Some(&rich), action, ..Default::default() };
+                let (pose, tel) = npc_live_motion::step_npc_pose(&mut st, &base, &bind, &inp, |_, _| 0.0);
+                assert!(is_pose_finite(&pose));
+                if step >= 20 {
+                    r_min = r_min.min(pose.pos[J_R_HAND]);
+                    r_max = r_max.max(pose.pos[J_R_HAND]);
+                }
+                frames.push(tel);
+            }
+            assert_strict_story_gates(label, &frames);
+            assert!((r_max - r_min).length() > 0.08, "{label}: rhythmic hand motion span {:.3} m", (r_max - r_min).length());
+        }
+
+        // D. UnhousedSitRest grounded seated rest + smooth stand-up recovery.
+        let mut st_sit = LiveMotionState::new(1405);
+        let mut sit_frames = Vec::with_capacity(150);
+        let mut min_sit_pelvis_y = f32::MAX;
+        for step in 0..150 {
+            let t = step as f64 * dt as f64;
+            let action = if step < 105 {
+                ActionChoreography::UnhousedSitRest { phase: t as f32 }
+            } else {
+                ActionChoreography::None
+            };
+            let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+            let inp = LiveMotionInput { citizen_key: 1405, time: t, dt, rich: Some(&rich), action, ..Default::default() };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_sit, &base, &bind, &inp, |_, _| 0.0);
+            assert!(is_pose_finite(&pose));
+            if step == 60 {
+                min_sit_pelvis_y = min_sit_pelvis_y.min(pose.pos[J_PELVIS].y);
+            }
+            sit_frames.push(tel);
+        }
+        let sit_audit = assert_strict_story_gates("action_unhoused_sit", &sit_frames);
+        assert!(min_sit_pelvis_y < 0.52, "UnhousedSitRest grounded seated pelvis_y={min_sit_pelvis_y:.3}");
+        assert!(sit_audit.breath_lift_span_mm > 1.2, "UnhousedSitRest calm breathing span: {:.2} mm", sit_audit.breath_lift_span_mm);
+    }
+
+    /// 21. Round 4 Polish (#48) & Bit-Exact Off-Parity for `ActionChoreography`:
+    ///     - Two speakers get distinct deterministic conversational gesture spans (`0.72x..1.25x`).
+    ///     - Friendly `WarmGreet` wave arm decays smoothly once speaker walks past / back-turns.
+    ///     - `LivePosePool` with `ActionChoreography` set stays bit-exact when `npc_live_motion` is OFF.
+    #[test]
+    fn npc_live_motion_r4_polish_asymmetry_greet_decay_and_action_off_parity() {
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(false);
+        let bind = canonical_bip_bind();
+        let dt = 1.0f32 / 60.0;
+
+        // 1. S7 polish: per-citizen conversational gesture amplitude & cadence asymmetry (0.72x..1.25x).
+        let (amp_low, cad_low) = conversational_gesture_profile(7001, Some(0.05), 0.10);
+        let (amp_high, cad_high) = conversational_gesture_profile(7002, Some(0.95), 0.85);
+        assert!((0.72..=1.25).contains(&amp_low) && (0.72..=1.25).contains(&cad_low));
+        assert!((0.72..=1.25).contains(&amp_high) && (0.72..=1.25).contains(&cad_high));
+
+        let measure_span = |key: u64, soc: Option<f32>, arousal: f32| -> f32 {
+            let tl = SpeechVisemeTimeline::from_text("Wait—did you pay for coffee before the fog?!", 1.0, 0.0, 0.35, 0.20);
+            let mut st = LiveMotionState::new(key);
+            let mut rich = NpcRichState::default();
+            rich.social_state = SocialState::ChatTalk;
+            rich.valence = 0.35;
+            rich.arousal = arousal;
+            let mut mn = Vec3::splat(f32::MAX);
+            let mut mx = Vec3::splat(f32::MIN);
+            for step in 0..180 {
+                let t = step as f64 * dt as f64;
+                let speaking = step < 110;
+                let sv = if speaking {
+                    tl.sample((t as f32) % (tl.duration_s() + 0.05))
+                } else {
+                    SpeechVisemeInput::default()
+                };
+                let base = synthesize_locomotion_base_pose(&bind, 0.0, 0.0, 0.0, NpcReactionKind::None, &rich, t as f32);
+                let inp = LiveMotionInput {
+                    citizen_key: key,
+                    time: t,
+                    dt,
+                    rich: Some(&rich),
+                    speaking_emphasis: if speaking { sv.stress_beat } else { 0.0 },
+                    speaking_energy: if speaking { sv.vocal_energy } else { 0.0 },
+                    listening_engagement: if speaking { 0.0 } else { 0.85 },
+                    personality_sociability: soc,
+                    ..Default::default()
+                };
+                let (pose, _) = npc_live_motion::step_npc_pose(&mut st, &base, &bind, &inp, |_, _| 0.0);
+                if step >= 15 {
+                    mn = mn.min(pose.pos[J_R_HAND]);
+                    mx = mx.max(pose.pos[J_R_HAND]);
+                }
+            }
+            (mx - mn).length()
+        };
+        let span_a = measure_span(7001, Some(0.05), 0.10);
+        let span_b = measure_span(7002, Some(0.95), 0.85);
+        assert!(
+            (span_b - span_a).abs() > 0.03,
+            "two dialogue speakers must have distinct gesture spans: A={span_a:.3} m B={span_b:.3} m"
+        );
+
+        // 2. S3 polish: WarmGreet wave arm lowers smoothly once speaker walks past greeted actor.
+        let mut st_greet = LiveMotionState::new(7003);
+        let mut z = 0.0f32;
+        let mut phase = 0.0f64;
+        let actor_z = 3.0f32;
+        let mut approach_peak_y = 0.0f32;
+        let mut passed_end_y = 0.0f32;
+        let mut greet_frames = Vec::with_capacity(240);
+        for step in 0..240 {
+            let t = step as f64 * dt as f64;
+            let mut rich = NpcRichState::default();
+            rich.valence = 0.30;
+            rich.behavior.reaction = NpcReactionKind::WarmGreet;
+            rich.behavior.alert_target = [0.6, 1.62, actor_z];
+            rich.behavior.alert_weight = 0.90;
+            let base = synthesize_locomotion_base_pose(&bind, 1.25, phase as f32, 0.0, rich.behavior.reaction, &rich, t as f32);
+            let inp = LiveMotionInput {
+                citizen_key: 7003,
+                world_pos: Vec3::new(0.0, 0.0, z),
+                speed: 1.25,
+                gait_phase: phase as f32,
+                time: t,
+                dt,
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (pose, tel) = npc_live_motion::step_npc_pose(&mut st_greet, &base, &bind, &inp, |_, _| 0.0);
+            if z < actor_z - 0.3 {
+                approach_peak_y = approach_peak_y.max(pose.pos[J_R_HAND].y);
+            }
+            if step == 239 {
+                passed_end_y = pose.pos[J_R_HAND].y;
+            }
+            greet_frames.push(tel);
+            z += 1.25 * dt;
+            phase = gait::advance_phase(phase, 1.25, dt as f64, 1.72);
+        }
+        assert_strict_story_gates("s3_warm_greet_passby", &greet_frames);
+        assert!(
+            approach_peak_y > 1.42 && passed_end_y < approach_peak_y - 0.25,
+            "WarmGreet should raise on approach ({approach_peak_y:.3}) and decay cleanly after pass-by ({passed_end_y:.3})"
+        );
+
+        // 3. Bit-exact OFF-parity on LivePosePool with ActionChoreography populated, and active ON verification!
+        let mut lib = Library::default();
+        lib.vertices.resize(8, eo_agents::AgentVertex::default());
+        lib.indices = vec![0, 1, 2, 2, 3, 0];
+        lib.meshes.push(GpuMesh {
+            first_index: 0,
+            index_count: 6,
+            base_vertex: 0,
+            pad: [0, LIVE_POSE_JOINTS as u32, 0],
+            ..Default::default()
+        });
+        lib.models.push(GpuModel {
+            meshes: [0; LODS],
+            class: CLASS_PERSON,
+            joints: LIVE_POSE_JOINTS as u32,
+            radius: 1.0,
+            ..Default::default()
+        });
+        lib.meta.people_models.push(0);
+        lib.meta.motion.person_group.push(0);
+        lib.meta.motion.group_bind.push(bind.to_vec());
+        lib.meta.clip_frames = [1, 1, 1, 1];
+        lib.meta.clip_seconds = [1.0; 4];
+        for _ in 0..LIVE_POSE_JOINTS {
+            lib.bones.push([1.0, 0.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 1.0, 0.0, 0.0]);
+            lib.bones.push([0.0, 0.0, 1.0, 0.0]);
+        }
+
+        let agent = GpuAgent { pos: [0.0, 0.0, 0.0], model: 0, rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, ..Default::default() };
+        let rich = NpcRichState { citizen_id: 7010, ..Default::default() };
+        let req = LiveHeroRequest {
+            citizen_key: 7010,
+            agent_index: 0,
+            agent: &agent,
+            rich: Some(&rich),
+            region_origin: [0.0, 0.0],
+            dist_to_cam: 3.0,
+            seated_wheel_local: None,
+            seated_steer_rad: 0.0,
+            ev100: 12.5,
+            cold_fog: 0.0,
+            rain_wetness: 0.0,
+            wind_world: Vec3::ZERO,
+            dna: None,
+            emit_strands: false,
+            pose_override: None,
+        };
+
+        let mut pool_plain = LivePosePool::new(8);
+        let mut pool_action = LivePosePool::new(8);
+        pool_action.set_action_choreography(7010, ActionChoreography::HandsUpSurrender { tremble: 0.95 });
+        let (out_plain, _) = pool_plain.evaluate(&lib, &[req], 1.0, |_, _| 0.0);
+        let (out_action_off, _) = pool_action.evaluate(&lib, &[req], 1.0, |_, _| 0.0);
+        assert_eq!(out_plain.live_bones, out_action_off.live_bones, "OFF parity: live_bones with ActionChoreography");
+        assert_eq!(out_plain.morph_weights, out_action_off.morph_weights, "OFF parity: morph_weights with ActionChoreography");
+        assert_eq!(out_plain.instances, out_action_off.instances, "OFF parity: HeroInstanceData with ActionChoreography");
+
+        // Turn live motion ON: ActionChoreography drives hands up + terrified morphs + mouth_open_ao!
+        npc_live_motion::set_enabled(true);
+        let mut pool_on = LivePosePool::new(8);
+        pool_on.set_action_choreography(7010, ActionChoreography::HandsUpSurrender { tremble: 0.95 });
+        let mut last_eval = None;
+        for step in 0..30 {
+            let t = 1.0 + step as f64 * dt as f64;
+            let (_out, evals) = pool_on.evaluate(&lib, &[req], t, |_, _| 0.0);
+            last_eval = evals.into_iter().next();
+        }
+        let ev = last_eval.expect("evaluated hero");
+        assert!(ev.right_hand.wrist.y > 1.40 && ev.left_hand.wrist.y > 1.40, "HandsUpSurrender wrists raised: L={} R={}", ev.left_hand.wrist.y, ev.right_hand.wrist.y);
+        assert!(ev.facial.weights[AK_EYE_WIDE_L] > 0.70, "fear wide eyes: {}", ev.facial.weights[AK_EYE_WIDE_L]);
+        assert!(ev.facial.weights[AK_BROW_INNER_UP] > 0.70, "fear raised inner brow: {}", ev.facial.weights[AK_BROW_INNER_UP]);
+        assert!(ev.facial.weights[AK_MOUTH_STRETCH_L] > 0.55, "fear mouth stretch: {}", ev.facial.weights[AK_MOUTH_STRETCH_L]);
+        assert!(ev.facial.mouth_open_ao > 0.14, "fear parted mouth AO: {}", ev.facial.mouth_open_ao);
     }
 }
