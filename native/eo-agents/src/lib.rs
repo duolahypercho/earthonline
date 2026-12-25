@@ -379,6 +379,9 @@ pub const HERO_FLAG_STUBBLE: u32 = 1 << 15;
 pub const HERO_FLAG_FRECKLES: u32 = 1 << 16;
 /// Set on Unified Digital-Human DNA citizens (Player == every NPC; 4K skin/wrinkle maps, cloth sway, GPU 3D strands).
 pub const HERO_FLAG_HUMAN_DNA: u32 = 1 << 17;
+/// (`--struck-joints`) Drawn before anyone nearer, as far as `pose_pool::STRUCK_RADIUS_M`: a person
+/// whom a car knocked down, whose fall the crowd's baked poses cannot show.
+pub const HERO_FLAG_STRUCK: u32 = 1 << 18;
 /// Sampled cheek skin melanin index in bits `24..31` (`0` = fairest pale .. `255` = deepest melanin).
 pub const HERO_MELANIN_SHIFT: u32 = 24;
 pub const HERO_MELANIN_MASK: u32 = 0xff << HERO_MELANIN_SHIFT;

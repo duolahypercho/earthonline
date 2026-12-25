@@ -50,6 +50,7 @@ mod paint;
 mod garage;
 pub(crate) mod live_paint;
 mod dents;
+mod struck;
 pub(crate) mod one_car;
 mod vehicle_ground_evidence;
 pub(crate) mod headlamps;
@@ -736,6 +737,7 @@ fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, playe
         wind_world: [w.wind[0] as f32, 0.0, w.wind[1] as f32],
         player,
         cam_on_ground: eye.is_none(),
+        struck: Vec::new(),
     }
 }
 
@@ -2986,6 +2988,8 @@ pub struct AgentRuntime {
     /// (`--npc-life` dogs) the dogs the feed drew last, with their clips (audio.rs plays their sounds).
     pub dog_sounds: Vec<eo_agents::feed::DogSound>,
     physical_walkers: std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>,
+    /// (`--struck-joints`) those of them whom a car knocked down (agents/struck.rs).
+    struck: struck::StruckPeople,
     physical_dogs: std::collections::HashMap<u64, eo_player::dog_contact::DogPose>,
     posed_agents: Vec<GpuAgent>,
     vehicle_ground: Option<vehicle_ground_evidence::Evidence>,
@@ -3402,12 +3406,24 @@ fn portrait_held(
     }))
 }
 
+/// What a walker of the feed is to its body.
+fn walker_target(slot: &eo_agents::feed::WalkerSlot, a: &GpuAgent) -> eo_player::people_contact::WalkerTarget {
+    let forward = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
+    eo_player::people_contact::WalkerTarget { id: slot.id, feet: slot.feet, drawn: a.pos, model: a.model,
+        scale: a.scale, heading: forward.x.atan2(forward.z), speed: a.speed, phase: slot.phase, stride_m: slot.stride_m }
+}
+
+/// Whether a walker of the feed is still the one whose body `p` is.
+fn on_its_body(slot: &eo_agents::feed::WalkerSlot, model: u32, p: &eo_player::people_contact::WalkerPose) -> bool {
+    model == p.model && glam::Vec3::from_array(slot.feet).distance_squared(glam::Vec3::from_array(p.route_feet)) < 36.0
+}
+
 fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerSlot],
     poses: &std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>, library: Option<&Library>) {
     for slot in slots {
         if let Some(p) = poses.get(&slot.id) {
             let a = &mut agents[slot.index];
-            if a.model != p.model || glam::Vec3::from_array(slot.feet).distance_squared(glam::Vec3::from_array(p.route_feet)) >= 36.0 { continue; }
+            if !on_its_body(slot, a.model, p) { continue; }
             let old = (a.pos, a.rot);
             a.pos = p.feet;
             a.rot = p.rotation;
@@ -3865,6 +3881,7 @@ impl AgentRuntime {
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
             physical_walkers: Default::default(),
+            struck: Default::default(),
             physical_dogs: Default::default(),
             posed_agents: Vec::new(),
             vehicle_ground: vehicle_ground_evidence::requested().then(Default::default),
@@ -4179,6 +4196,7 @@ impl AgentRuntime {
         self.dog_slots.clear();
         self.vehicle_slots.clear();
         self.physical_walkers.clear();
+        self.struck.poses.clear();
         self.physical_dogs.clear();
         self.physical_traffic.clear();
         self.traffic_observations = None;
@@ -4573,7 +4591,7 @@ impl AgentRuntime {
 
     fn sync_people_bodies(&mut self, people: &mut eo_player::people_contact::PeopleBodies,
         world: &mut eo_player::CollisionWorld, near: glam::Vec3, player_feet: Option<glam::DVec3>, contacts: bool, impacts: bool) {
-        use eo_player::people_contact::{WalkerTarget, WalkingBodies};
+        use eo_player::people_contact::WalkingBodies;
         if self.reset_walkers {
             WalkingBodies::sync(world, []);
             self.reset_walkers = false;
@@ -4587,10 +4605,12 @@ impl AgentRuntime {
                 glam::Vec3::from_array(p.feet).distance_squared(near) <= 36.0 * 36.0);
             if slot.action.is_some_and(|p|p.pose.anchored() || p.moving.is_some() || p.entrance) { return None; }
             if !visible || !impacts || !(nearby || retained) { return None; }
-            let forward = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
-            Some(WalkerTarget { id: slot.id, feet: slot.feet, drawn: a.pos, model: a.model,
-                scale: a.scale, heading: forward.x.atan2(forward.z), speed: a.speed, phase: slot.phase, stride_m: slot.stride_m })
+            Some(walker_target(slot, a))
         });
+        if world.walking_bodies.jointed_falls() {
+            // From this pose they fall when a car knocks them down.
+            world.walking_bodies.drawn = self.last.as_ref().zip(self.lib.as_ref()).map(|(last, lib)| struck::drawn(last.clone(), self.last_hero.clone(), lib.clone()));
+        }
         // (`--npc-interact`) the walkers near the on-foot player get bodies too; as before without it.
         WalkingBodies::sync_with_focus(world, targets, player_feet.filter(|_| impacts && self.npc_interact));
         let proxies = self.walker_slots.iter().filter_map(|slot| {
@@ -4816,6 +4836,8 @@ impl AgentRuntime {
         }
         self.physical_walkers.clear();
         self.physical_walkers.extend(cw.walking_bodies.poses(&cw.physics));
+        self.struck.poses.clear();
+        self.struck.poses.extend(cw.walking_bodies.jointed(&cw.physics));
         self.physical_dogs.clear();
         self.physical_dogs.extend(cw.dog_bodies.poses(&cw.physics));
         if !self.physical_dogs.is_empty() {
@@ -5059,7 +5081,9 @@ impl AgentRuntime {
         }
         let needs_context = self.opts.npc.any_hero() || collection;
         let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
-        let feed_ctx = || needs_context.then(|| hero_feed_context(renderer, focus, last_hour, player.clone(), collection, view));
+        let mut struck: Vec<u64> = self.struck.poses.keys().copied().collect();
+        struck.sort_unstable();
+        let feed_ctx = || needs_context.then(|| eo_agents::feed::FeedContext { struck: struck.clone(), ..hero_feed_context(renderer, focus, last_hour, player.clone(), collection, view) });
         if let Some(sim) = &mut self.sim {
             if let Some(obs) = self.traffic_observations.take() {
                 sim.set_traffic_observations(obs);
@@ -5214,6 +5238,7 @@ impl AgentRuntime {
                 let riders = self.walk_map.is_some() && self.walker_slots.iter().any(|s|
                     s.action.is_some_and(|a|a.moving.is_some()));
                 let base: &[GpuAgent] = if drawn_interp { &self.interp_drawn } else { self.last.as_deref().map(|v| v.as_slice()).unwrap_or(&[]) };
+                let mut struck_hero = None;
                 let base = if !baked_props && !riders && self.physical_walkers.is_empty() && self.physical_traffic.is_empty() && self.physical_dogs.is_empty() {
                     base
                 } else {
@@ -5223,6 +5248,10 @@ impl AgentRuntime {
                         apply_walker_poses(&mut self.posed_agents, &self.walker_slots, &self.physical_walkers, self.lib.as_deref());
                         let plazas = self.plazas.lock().unwrap().clone();
                         clamp_posed_walkers_around_subway_openings(&mut self.posed_agents, &self.walker_slots, &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref());
+                        if !self.struck.poses.is_empty() && let (Some(lib), Some(fed)) = (&self.lib, &self.last) {
+                            let hero = self.last_hero.clone().unwrap_or_default();
+                            struck_hero = Some(self.struck.pose(&hero, &mut self.posed_agents, fed, &self.walker_slots, &self.physical_walkers, lib));
+                        }
                     }
                     if !self.physical_dogs.is_empty() {
                         apply_dog_poses(&mut self.posed_agents, &self.dog_slots, &self.physical_dogs, self.lib.as_deref());
@@ -5444,7 +5473,7 @@ impl AgentRuntime {
                     }
                     Some(h) => {
                         self.hero_on_gpu = false; // moved onto this pump's walkers: written each pump
-                        g.upload_hero_output(&ctx.queue, list, &patch_hero_with_physical_walkers(h, list)).0
+                        g.upload_hero_output(&ctx.queue, list, &patch_hero_with_physical_walkers(struck_hero.as_ref().unwrap_or(h), list)).0
                     }
                     None => {
                         self.hero_on_gpu = false;
@@ -8148,6 +8177,7 @@ mod tests {
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
             physical_walkers: Default::default(),
+            struck: Default::default(),
             physical_dogs: Default::default(),
             posed_agents: Vec::new(),
             vehicle_ground: None,
