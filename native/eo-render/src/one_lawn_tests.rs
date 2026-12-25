@@ -520,3 +520,18 @@ fn the_blades_and_gaps_have_the_ground_s_light_and_colour_at_every_distance() {
     assert!(worst.0 < 0.05, "{}", worst.1);
     assert!(dark_after < 0.01, "{dark_after}");
 }
+
+#[test]
+fn the_feed_leaves_the_screen_s_occlusion_out_where_blades_stand() {
+    // the feed as every launch composes it, and the blades that mark their pixels
+    let plain = crate::light_field::shader_source();
+    let lawn = field(&plain);
+    assert!(!plain.contains("ol_scene") && lawn.contains("textureLoad(ol_scene,"));
+    assert_eq!(lawn.replace("ol_open(hp, textureLoad(lf_ao_in, hp, 0))", "textureLoad(lf_ao_in, hp, 0)").strip_prefix(plain.as_str()).map(|rest| rest.contains("fn ol_open(")), Some(true), "one line and the helper");
+    assert_eq!((BLADE_ALPHA * 512.0).fract(), 0.0);
+    let slot = format!("@group(1) @binding({FIELD_BINDING})");
+    assert_eq!((plain.matches(&slot).count(), lawn.matches(&slot).count()), (0, 1), "the slot was free");
+    use wgpu::naga;
+    let module = naga::front::wgsl::parse_str(&lawn).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&lawn)));
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
+}

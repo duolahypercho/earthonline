@@ -232,6 +232,36 @@ const BLADE_LIGHT: &str = "    // (the canopy model holds the blades' shade on e
 
 ";
 
+/// What the blades leave in the scene colour's alpha, which nothing else in the frame reads
+/// (opaque draws leave 1): exact in 16 bits.
+pub const BLADE_ALPHA: f32 = 1.0 - 1.0 / 512.0;
+
+/// The light field's scene colour (group 1; 7 to 9 are `--light-field-link-history`'s).
+pub const FIELD_BINDING: u32 = 10;
+
+/// The light field's feed (light_field.wgsl) with the blades' texels free of the screen's own
+/// occlusion. The composite gives the ground between the blades the traced light whole; the
+/// blades, drawn after it, took theirs times what the screen's rays found between blades, on top
+/// of the canopy model's shade: in a tree's shadow they stood at a third of the ground's light.
+/// What stands near still counts: the traced contact pass follows the feed.
+pub fn field(source: &str) -> String {
+    let s = swap(source, "    let src = textureLoad(lf_ao_in, hp, 0);\n", "    let src = ol_open(hp, textureLoad(lf_ao_in, hp, 0));\n");
+    format!(
+        "{s}
+@group(1) @binding({FIELD_BINDING}) var ol_scene: texture_2d<f32>;
+// (`--one-lawn`) lf.cam.w: 1 with the repair
+fn ol_open(hp: vec2<i32>, src: vec4<f32>) -> vec4<f32> {{
+    let last = vec2<i32>(lf.size.zw) - 1;
+    var lawn = false;
+    for (var k = 0; k < 4; k++) {{
+        lawn = lawn || textureLoad(ol_scene, min(hp * 2 + vec2<i32>(k & 1, k >> 1), last), 0).a == {BLADE_ALPHA:?};
+    }}
+    return vec4<f32>(src.rgb, select(src.a, 1.0, lawn && lf.cam.w > 0.5));
+}}
+"
+    )
+}
+
 /// The clump blades' draw source with the switch (the city's, not the surveyed cut's).
 pub fn blades(src: &str) -> String {
     let s = swap(
@@ -252,6 +282,7 @@ pub fn blades(src: &str) -> String {
     let s = swap(&s, wall, &format!("{BLADE_ALBEDO}{wall}"));
     let s = swap(&s, "    out.edge_info = vec3<f32>(flush_edge_w, wall_k, f_stress);", "    out.edge_info = vec3<f32>(tuft_h, ol_cured, f_stress);");
     let s = span(&s, "    // Physical direct-vs-sky contrast gate", "    return look_light(s, m, v, in.world, n_terr, 0u);", BLADE_LIGHT);
+    let s = swap(&s, "        discard;\n    }\n    return c;\n", &format!("        discard;\n    }}\n    return vec4<f32>(c.rgb, {BLADE_ALPHA:?});\n"));
     format!("{s}{}", wgsl())
 }
 

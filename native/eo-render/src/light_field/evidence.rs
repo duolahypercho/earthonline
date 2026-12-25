@@ -113,7 +113,7 @@ impl Renderer {
             let targets = state.evidence.as_ref().expect("recorded light field");
             let texture = targets.view.texture();
             let [width, height, depth_width, depth_height] = targets.active;
-            let ((_, ao, src), _) = state.frame_bg.as_ref().expect("recorded light field bindings");
+            let ((_, ao, src, _), _) = state.frame_bg.as_ref().expect("recorded light field bindings");
             let frame = self.rc_frame.load(std::sync::atomic::Ordering::Relaxed).wrapping_sub(1);
             let mut enc = ctx.device.create_command_encoder(&Default::default());
             targets.copy(&ctx.device, &mut enc, src, 0);
