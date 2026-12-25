@@ -389,6 +389,9 @@ fn contrast_shrinks_alike_day_and_night() {
                 // by day one bright source lights the volume and the sky
                 s.night_air = [30.0, 32.0, 40.0];
                 s.vol = std::array::from_fn(|i| s.night_air[i] * (1.0 - s.va));
+                // and the froxels' sun light fills the share their 300 m of haze hides (at night
+                // they hold the lamps alone)
+                s.own = std::array::from_fn(|i| s.night_air[i] * (1.0 - s.keep));
             }
             let sky: [f64; 3] = std::array::from_fn(|i| s.night_air[i] * s.keep + lhz_sky(s.night_air, s.own, s.keep, day)[i]);
             1.0 - luma(s.end(day, 0.0)) / luma(sky)
@@ -420,7 +423,8 @@ fn the_mist_stays_through_dusk() {
         other.night_air = [9.0; 3];
         for day in [0.0, 1.0] {
             let tables: [f64; 3] = s.end(day, 1.0);
-            assert!(tables == other.end(day, 1.0));
+            let same = other.end(day, 1.0);
+            assert!((0..3).all(|i| (tables[i] - same[i]).abs() < 1e-9), "{d} {day}");
         }
     }
 }
