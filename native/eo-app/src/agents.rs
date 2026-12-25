@@ -2878,6 +2878,116 @@ fn apply_npc_realism_ext(
     }
 }
 
+/// Pure helper for `AgentRuntime::nearest_npc_within` (ignores corridor walkers and other-floor walkers).
+fn nearest_npc_in_slots(
+    walker_slots: &[eo_agents::feed::WalkerSlot],
+    physical_walkers: &std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>,
+    drawn: &[GpuAgent],
+    pos: Vec3,
+    max_m: f32,
+) -> Option<(u32, Vec3, f32)> {
+    walker_slots
+        .iter()
+        .filter_map(|slot| {
+            if slot.id >> 63 != 0 {
+                return None;
+            }
+            let wpos = physical_walkers
+                .get(&slot.id)
+                .map(|p| Vec3::from_array(p.feet))
+                .or_else(|| drawn.get(slot.index).map(|a| Vec3::from_array(a.pos)))
+                .unwrap_or_else(|| Vec3::from_array(slot.feet));
+            if (wpos.y - pos.y).abs() > 2.5 {
+                return None;
+            }
+            let d = (wpos.x - pos.x).hypot(wpos.z - pos.z);
+            (d <= max_m).then_some((d, slot.id, (slot.id & 0xffff_ffff) as u32, wpos))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(d, _, id, wpos)| (id, wpos, d))
+}
+
+/// Pure helper for `AgentRuntime::nearest_occupied_traffic_car_within` (moving or stopped regional
+/// traffic car with an NPC driver; excludes parked cars, stolen cars, corridor cars, and bicycles).
+#[allow(clippy::too_many_arguments)]
+fn nearest_occupied_car_in_slots(
+    vehicle_slots: &[eo_agents::feed::VehicleSlot],
+    physical_traffic: &eo_agents::feed::TrafficPoses,
+    stolen_sim_vehicles: &std::collections::HashSet<u64>,
+    drivers: &std::collections::HashMap<u64, usize>,
+    drawn: &[GpuAgent],
+    bike_model: Option<u32>,
+    pos: Vec3,
+    max_m: f32,
+) -> Option<(u32, Vec3, f32)> {
+    vehicle_slots
+        .iter()
+        .filter_map(|slot| {
+            if slot.id >> 63 != 0 || stolen_sim_vehicles.contains(&slot.id) {
+                return None;
+            }
+            let a = drawn.get(slot.index)?;
+            if bike_model == Some(a.model) {
+                return None;
+            }
+            let occupied = (a.flags & eo_render::agents::FLAG_PARKED) == 0 || drivers.contains_key(&slot.id);
+            if !occupied {
+                return None;
+            }
+            let cpos = physical_traffic
+                .get(&slot.id)
+                .map(|&(p, _, _)| Vec3::from_array(p))
+                .unwrap_or_else(|| Vec3::from_array(a.pos));
+            if (cpos.y - pos.y).abs() > 2.5 {
+                return None;
+            }
+            let d = (cpos.x - pos.x).hypot(cpos.z - pos.z);
+            (d <= max_m).then_some((d, slot.id, (slot.id & 0xffff_ffff) as u32, cpos))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(d, _, id, cpos)| (id, cpos, d))
+}
+
+/// Pure helper for commercial storefront/shopfront proximity in `PlaceIndex`.
+fn nearest_commercial_place_within(
+    places: &eo_data::places::PlaceIndex,
+    pos: Vec3,
+    max_m: f32,
+    bay_market_registered: bool,
+) -> Option<(u32, Vec3, f32)> {
+    use eo_data::places::PlaceKind;
+    let ids = places.places_in_radius(f64::from(pos.x), f64::from(pos.z), f64::from(max_m));
+    ids.into_iter()
+        .filter_map(|id| {
+            let p = places.get(id)?;
+            if !matches!(
+                p.kind,
+                PlaceKind::Supermarket
+                    | PlaceKind::Convenience
+                    | PlaceKind::Cafe
+                    | PlaceKind::Restaurant
+                    | PlaceKind::Bar
+            ) {
+                return None;
+            }
+            let d = (p.door.pos[0] - f64::from(pos.x)).hypot(p.door.pos[1] - f64::from(pos.z)) as f32;
+            if d > max_m {
+                return None;
+            }
+            let clean_bid = p.building_id.trim_start_matches("sf-building-");
+            let resolved_id = if bay_market_registered && clean_bid == eo_sim::venues::BAY_MARKET_BUILDING_ID {
+                0
+            } else if bay_market_registered && p.id == 0 {
+                u32::MAX
+            } else {
+                p.id
+            };
+            Some((d, resolved_id, Vec3::new(p.door.pos[0] as f32, pos.y, p.door.pos[1] as f32)))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(d, id, wpos)| (id, wpos, d))
+}
+
 /// (`--shots` `"frame": {"npc": ...}`) Lightweight per-walker metadata for framing live hero/conversing NPCs.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CaptureNpcMeta {
@@ -4185,8 +4295,11 @@ impl AgentRuntime {
 
     fn refresh_npc_caches(&mut self, fr: &eo_sim::world::Frame) {
         use eo_sim::output::{HeldPropKind, ID_NONE};
-        let want_realism = self.opts.npc.realism;
+        let want_realism = self.opts.on && eo_render::agents::npc_realism();
         let want_meta = self.opts.npc.any_sim();
+        if !want_realism && !self.npc_realism_cache.is_empty() {
+            self.npc_realism_cache.clear();
+        }
         if !want_realism && !want_meta {
             return;
         }
@@ -5386,7 +5499,7 @@ impl AgentRuntime {
                 ] {
                     clamp_fed_output_with_surfaces_layer(&mut o.agents, &mut o.walkers, &mut o.hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin, elevated_only);
                 }
-                if self.opts.npc.realism && !self.npc_realism_cache.is_empty() {
+                if self.opts.on && eo_render::agents::npc_realism() && !self.npc_realism_cache.is_empty() {
                     let agents_mut = Arc::make_mut(&mut o.agents);
                     let mut idx_to_key: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
                     for slot in &o.walkers {
@@ -6214,6 +6327,139 @@ impl AgentRuntime {
         self.walk_map.as_ref().map(|_| self.walker_slots.as_slice())
     }
 
+    /// Nearest visible/active regional NPC within `max_m` (horizontal metres) of `pos`.
+    /// Returns `(walker_id, world_pos, distance_m)`.
+    pub fn nearest_npc_within(&self, pos: Vec3, max_m: f32) -> Option<(u32, Vec3, f32)> {
+        if !self.opts.on || self.hide_people || !(max_m > 0.0 && max_m.is_finite()) {
+            return None;
+        }
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        nearest_npc_in_slots(&self.walker_slots, &self.physical_walkers, drawn, pos, max_m)
+    }
+
+    /// Nearest moving or stopped regional traffic car with an active NPC driver within `max_m` of `pos`.
+    /// Returns `(vehicle_id, world_pos, distance_m)`.
+    pub fn nearest_occupied_traffic_car_within(&self, pos: Vec3, max_m: f32) -> Option<(u32, Vec3, f32)> {
+        if !self.opts.on || !(max_m > 0.0 && max_m.is_finite()) {
+            return None;
+        }
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        let bike_model = self.lib.as_ref().and_then(|l| l.meta.bicycle.as_ref()).map(|b| b.index);
+        nearest_occupied_car_in_slots(
+            &self.vehicle_slots,
+            &self.physical_traffic,
+            &self.stolen_sim_vehicles,
+            &self.drivers,
+            drawn,
+            bike_model,
+            pos,
+            max_m,
+        )
+    }
+
+    /// Nearest commercial storefront / shopfront within `max_m` of `pos` (checking walkable
+    /// Bay Market first when active, then commercial retail/food/bar entries in `PlaceIndex`).
+    /// Returns `(venue_or_place_id, world_pos, distance_m)`.
+    pub fn nearest_storefront_within(
+        &self,
+        pos: Vec3,
+        max_m: f32,
+        supermarket: Option<&crate::supermarket::Supermarket>,
+    ) -> Option<(u32, Vec3, f32)> {
+        if !(max_m > 0.0 && max_m.is_finite()) {
+            return None;
+        }
+        let mut best: Option<(u32, Vec3, f32)> = None;
+        if let Some(sm) = supermarket {
+            if sm.contains_feet(pos.as_dvec3()) {
+                return Some((0, sm.layout.entrance.as_vec3(), 0.0));
+            }
+            let ent = sm.layout.entrance.as_vec3();
+            if (ent.y - pos.y).abs() <= 3.0 {
+                let d = (ent.x - pos.x).hypot(ent.z - pos.z);
+                if d <= max_m {
+                    best = Some((0, ent, d));
+                }
+            }
+        }
+        if let Some(places) = self.places.as_deref()
+            && let Some(cand) = nearest_commercial_place_within(places, pos, max_m, self.supermarket_floor.is_some())
+            && best.is_none_or(|b| cand.2 < b.2)
+        {
+            best = Some(cand);
+        }
+        best
+    }
+
+    /// (`--npc-behavior` / `--npc-stories`) Greet or talk to an active NPC by `npc_id`,
+    /// triggering `SimCommand::Greet` (`LifeSim::player_wave_at` -> warmth + spoken reply).
+    /// Strict no-op when both `--npc-behavior` and `--npc-stories` are OFF.
+    pub fn greet_npc(&mut self, npc_id: u32, player_pos: Vec3) -> bool {
+        if !(self.opts.npc.behavior || self.opts.npc.stories) || self.hide_people {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::Greet {
+            walker_id: npc_id,
+            player_pos: [f64::from(player_pos.x), f64::from(player_pos.y), f64::from(player_pos.z)],
+        });
+        true
+    }
+
+    /// (`--npc-stories`) Deliberately shove a specific NPC by `npc_id` (used by `KeyG` and
+    /// automatic on-foot sprint-bump collisions). Strict no-op unless `--npc-stories` is active.
+    pub fn shove_npc_by_id(&mut self, npc_id: u32, player_pos: Vec3, yaw: f64) -> bool {
+        if !self.opts.npc.stories || self.hide_people {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::ShoveNpc {
+            walker_id: npc_id,
+            player_pos: [f64::from(player_pos.x), f64::from(player_pos.y), f64::from(player_pos.z)],
+            player_yaw: yaw,
+        });
+        true
+    }
+
+    /// (`--npc-stories`) Deliberately strike a specific NPC by `npc_id` (`Shift+G`).
+    /// Strict no-op unless `--npc-stories` is active.
+    pub fn strike_npc_by_id(&mut self, npc_id: u32, player_pos: Vec3, yaw: f64) -> bool {
+        if !self.opts.npc.stories || self.hide_people {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::StrikeNpc {
+            walker_id: npc_id,
+            player_pos: [f64::from(player_pos.x), f64::from(player_pos.y), f64::from(player_pos.z)],
+            player_yaw: yaw,
+        });
+        true
+    }
+
+    /// (`--npc-stories`) Attempt to carjack a specific occupied traffic car by `car_id` (`KeyF`).
+    /// Strict no-op unless `--npc-stories` is active.
+    pub fn attempt_carjack_by_id(&mut self, car_id: u32, player_pos: Vec3, yaw: f64, player_armed: bool) -> bool {
+        if !self.opts.npc.stories {
+            return false;
+        }
+        let Some(sim) = self.sim.as_mut() else {
+            return false;
+        };
+        sim.push_command(eo_sim::output::SimCommand::AttemptCarjack {
+            vehicle_id: car_id,
+            player_pos: [f64::from(player_pos.x), f64::from(player_pos.y), f64::from(player_pos.z)],
+            player_yaw: yaw,
+            player_armed,
+        });
+        true
+    }
+
     fn nearest_forward_walker(&self, feet: glam::DVec3, yaw: f64, max_dist_m: f64, min_dot: f64) -> Option<u32> {
         let (fwd_x, fwd_z) = yaw.sin_cos();
         self.walker_slots
@@ -6322,7 +6568,6 @@ impl AgentRuntime {
 
     /// (`--npc-stories`) Initiate a store robbery inside `venue_id`.
     /// Strict no-op unless `--npc-stories` is active.
-    #[allow(dead_code)]
     pub fn rob_store(&mut self, venue_id: u32, feet: glam::DVec3, player_armed: bool) -> bool {
         if !self.opts.npc.stories {
             return false;
@@ -6340,7 +6585,6 @@ impl AgentRuntime {
 
     /// (`--npc-stories`) Brandish a weapon / intimidate nearby citizens (aborts in-progress 911 calls).
     /// Strict no-op unless `--npc-stories` is active.
-    #[allow(dead_code)]
     pub fn brandish_weapon(&mut self, feet: glam::DVec3, yaw: f64) -> bool {
         if !self.opts.npc.stories {
             return false;
@@ -10638,5 +10882,92 @@ mod tests {
         assert!((hero.physiology[0] - (-0.80)).abs() < 1e-4, "hero vascular={}", hero.physiology[0]);
         let jaw_idx = 2 * eo_agents::HERO_MORPH_WEIGHTS + eo_agents::morphs::AK_JAW_OPEN;
         assert!((morph_weights[jaw_idx] - 0.80).abs() < 1e-4, "hero jaw_open={}", morph_weights[jaw_idx]);
+    }
+
+    #[test]
+    fn npc_living_proximity_helpers_filter_npcs_occupied_cars_and_commercial_storefronts() {
+        use eo_agents::feed::{VehicleSlot, WalkerSlot};
+        use eo_data::places::{DoorAnchor, Place, PlaceIndex, PlaceKind};
+
+        // 1. Nearest regional NPC within range (ignores corridor walkers and other-floor walkers).
+        let walkers = vec![
+            WalkerSlot { held: None, action: None, id: (1u64 << 63) | 99, index: 0, feet: [0.5, 0.0, 0.0], style: 0, phase: 0.0, stride_m: 1.0 },
+            WalkerSlot { held: None, action: None, id: 10, index: 1, feet: [1.0, 6.0, 0.0], style: 0, phase: 0.0, stride_m: 1.0 },
+            WalkerSlot { held: None, action: None, id: 22, index: 2, feet: [2.4, 0.1, 0.0], style: 0, phase: 0.0, stride_m: 1.0 },
+            WalkerSlot { held: None, action: None, id: 33, index: 3, feet: [5.5, 0.0, 0.0], style: 0, phase: 0.0, stride_m: 1.0 },
+        ];
+        let drawn = vec![
+            GpuAgent { pos: [0.5, 0.0, 0.0], ..Default::default() },
+            GpuAgent { pos: [1.0, 6.0, 0.0], ..Default::default() },
+            GpuAgent { pos: [2.4, 0.1, 0.0], ..Default::default() },
+            GpuAgent { pos: [5.5, 0.0, 0.0], ..Default::default() },
+        ];
+        let hit = nearest_npc_in_slots(&walkers, &Default::default(), &drawn, Vec3::ZERO, 4.5)
+            .expect("must find nearest regional NPC within 4.5 m");
+        assert_eq!(hit.0, 22);
+        assert!((hit.2 - 2.4).abs() < 1e-4);
+        assert!(nearest_npc_in_slots(&walkers, &Default::default(), &drawn, Vec3::ZERO, 2.0).is_none());
+
+        // 2. Nearest occupied traffic car ignores parked cars, stolen cars, corridor cars, and bicycles.
+        let vslots = vec![
+            VehicleSlot { id: 1, index: 0 }, // parked -> skip
+            VehicleSlot { id: 2, index: 1 }, // stolen -> skip
+            VehicleSlot { id: 3, index: 2 }, // bicycle -> skip
+            VehicleSlot { id: (1u64 << 63) | 4, index: 3 }, // corridor -> skip
+            VehicleSlot { id: 5, index: 4 }, // occupied stopped traffic car -> match
+        ];
+        let vdrawn = vec![
+            GpuAgent { pos: [1.0, 0.0, 0.0], flags: eo_render::agents::FLAG_PARKED, model: 1, ..Default::default() },
+            GpuAgent { pos: [1.2, 0.0, 0.0], flags: 0, model: 1, ..Default::default() },
+            GpuAgent { pos: [1.4, 0.0, 0.0], flags: 0, model: 9, ..Default::default() },
+            GpuAgent { pos: [1.6, 0.0, 0.0], flags: 0, model: 1, ..Default::default() },
+            GpuAgent { pos: [3.1, 0.0, 0.0], flags: eo_sim::output::FLAG_STOPPED as u32, model: 1, ..Default::default() },
+        ];
+        let mut stolen = std::collections::HashSet::new();
+        stolen.insert(2);
+        let car = nearest_occupied_car_in_slots(
+            &vslots,
+            &Default::default(),
+            &stolen,
+            &Default::default(),
+            &vdrawn,
+            Some(9),
+            Vec3::ZERO,
+            3.8,
+        )
+        .expect("must find occupied regional traffic car within 3.8 m");
+        assert_eq!(car.0, 5);
+        assert!((car.2 - 3.1).abs() < 1e-4);
+
+        // 3. Nearest commercial storefront skips residential homes and resolves shops deterministically.
+        let places = PlaceIndex::from_places(vec![
+            Place {
+                id: 0,
+                building_id: "home-1".into(),
+                name: "House".into(),
+                kind: PlaceKind::Home,
+                door: DoorAnchor { pos: [1.0, 0.0], normal: [0.0, 1.0] },
+                centroid: [1.0, 0.0],
+                residential_units: 1,
+                storeys: 2,
+                open_hours: [0.0, 24.0],
+            },
+            Place {
+                id: 1,
+                building_id: "shop-1".into(),
+                name: "Corner Market".into(),
+                kind: PlaceKind::Convenience,
+                door: DoorAnchor { pos: [3.5, 0.0], normal: [0.0, 1.0] },
+                centroid: [3.5, 0.0],
+                residential_units: 0,
+                storeys: 1,
+                open_hours: [6.0, 23.0],
+            },
+        ]);
+        let shop = nearest_commercial_place_within(&places, Vec3::ZERO, 5.0, false)
+            .expect("must find Convenience storefront within 5.0 m");
+        assert_eq!(shop.0, 1);
+        assert!((shop.2 - 3.5).abs() < 1e-4);
+        assert!(nearest_commercial_place_within(&places, Vec3::ZERO, 3.0, false).is_none());
     }
 }
