@@ -29,11 +29,13 @@ fn wp_draws(cell: vec3<f32>) -> WpDraws {
     );
 }
 
-// The numbers at `at` (cells): one cell's own over its middle half, and a smooth way to the next.
+// The numbers at `at` (cells): one cell's own over its middle half, and a smooth way to the next. A mean of
+// several draws lies nearer the middle than one draw does, so it is spread again by as much as that takes.
 fn wp_field(at: vec3<f32>) -> WpDraws {
     let cell = floor(at - 0.5);
     let k = smoothstep(vec3<f32>(0.25), vec3<f32>(0.75), at - 0.5 - cell);
     var sum = WpDraws(vec4<f32>(0.0), vec4<f32>(0.0));
+    var square = 0.0;
     for (var i = 0u; i < 8u; i++) {
         let o = vec3<f32>(f32(i & 1u), f32((i >> 1u) & 1u), f32(i >> 2u));
         let w = mix(vec3<f32>(1.0) - k, k, o);
@@ -42,8 +44,12 @@ fn wp_field(at: vec3<f32>) -> WpDraws {
             let d = wp_draws(cell + o);
             sum.a += d.a * share;
             sum.b += d.b * share;
+            square += share * share;
         }
     }
+    let spread = inverseSqrt(square);
+    sum.a = clamp((sum.a - 0.5) * spread + 0.5, vec4<f32>(0.0), vec4<f32>(1.0));
+    sum.b = clamp((sum.b - 0.5) * spread + 0.5, vec4<f32>(0.0), vec4<f32>(1.0));
     return sum;
 }
 
