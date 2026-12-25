@@ -123,11 +123,20 @@ struct WalkingBody {
     off_feet: u16,
     phase: f32,
     walking_speed: f32,
-    /// (`--struck-joints`) How they moved before the last physics step, about their middle.
-    before: (Vector, Vector),
+    /// (`--struck-joints`) Where they stood and how they moved, about their middle, before the last
+    /// physics step.
+    before: (Pose, Vector, Vector),
     /// (`--struck-joints`) On joints after a car's blow, or getting up from there. The capsule is
     /// out of the world meanwhile, or as tall as they are by now.
     down: Option<Box<Down>>,
+}
+
+/// How a car knocks someone down: with a blow to the capsule in the last step, or it reaches them in
+/// the next.
+#[derive(Clone, Copy, PartialEq)]
+enum Fell {
+    Struck,
+    Reached,
 }
 
 enum Down {
@@ -137,6 +146,10 @@ enum Down {
 
 /// Steps that someone on joints lies still before they get up.
 const LIE_STILL: u16 = 30;
+
+/// The way of a car in a step, m, up to which its blow to the capsule is always seen before it is in
+/// their legs: half of what the capsule stands out before a leg.
+const SEEN_WAY_M: f32 = 0.08;
 
 #[derive(Default)]
 pub struct WalkingBodies {
@@ -179,6 +192,16 @@ impl WalkingBody {
         })
     }
 
+    /// Whether a car changed the capsule's speed by more than 1 m/s in the last step.
+    fn hit(&self, physics: &PhysicsWorld) -> bool {
+        let mass = physics.colliders[self.collider].mass();
+        physics.narrow_phase.contact_pairs_with(self.collider).any(|pair| {
+            let other = if pair.collider1 == self.collider { pair.collider2 } else { pair.collider1 };
+            let car = physics.colliders.get(other).is_some_and(|c| c.collision_groups().memberships.contains(layer::VEHICLE));
+            car && pair.total_impulse_magnitude() > mass
+        })
+    }
+
     fn remove(&self, physics: &mut PhysicsWorld) {
         if let Some(Down::Limp(limp)) = self.down.as_deref() {
             limp.remove(physics);
@@ -186,8 +209,14 @@ impl WalkingBody {
         physics.remove_body(self.handle);
     }
 
-    fn pose(&self, physics: &PhysicsWorld) -> WalkerPose {
-        let (feet, rotation) = self.root(physics);
+    fn pose(&self, physics: &PhysicsWorld, joints: bool) -> WalkerPose {
+        let (mut feet, mut rotation) = self.root(physics);
+        // Whom a car has just struck falls in the next step from where they stood before. The
+        // capsule is already on its way in one piece.
+        if joints && self.down.is_none() && self.unbalanced == 0 && self.hit(physics) {
+            rotation = self.before.0.rotation;
+            feet = self.before.0.translation - rotation * Vector::Y * self.extent();
+        }
         WalkerPose {
             model: self.target.model,
             route_feet: self.target.feet,
@@ -198,26 +227,59 @@ impl WalkingBody {
         }
     }
 
-    /// Whether a car has just knocked this person down and `joints` are to carry them from here.
-    fn step(&mut self, world: &mut CollisionWorld, joints: bool) -> bool {
+    /// Whether a car knocks this person down now and `joints` are to carry them from here.
+    fn step(&mut self, world: &mut CollisionWorld, joints: bool, drawn: Option<&Drawn>) -> Option<Fell> {
         self.struck = false;
+        let mut reached = false;
         let fell = match self.down.as_deref() {
             Some(Down::Limp(_)) => {
                 self.lie(world);
-                return false;
+                return None;
             }
             Some(Down::Rising(_)) => self.rise(world),
             None => {
                 let steady = self.unbalanced == 0;
                 self.walk(world);
+                if joints && steady && !self.struck && self.reached(&world.physics, drawn) {
+                    (reached, self.struck, self.unbalanced) = (true, true, 90);
+                }
                 joints && steady && self.struck
             }
         };
-        if joints {
+        // (Of someone whose capsule took a blow, `fall` needs it as it was before that.)
+        if joints && (!fell || reached) {
             let body = &world.physics.bodies[self.handle];
-            self.before = (body.linvel(), body.angvel());
+            self.before = (*body.position(), body.linvel(), body.angvel());
         }
-        fell
+        fell.then_some(if reached { Fell::Reached } else { Fell::Struck })
+    }
+
+    /// Whether a car reaches them in the step that comes, so fast that it could run through the
+    /// capsule and into their legs before the solver sees it.
+    fn reached(&self, physics: &PhysicsWorld, drawn: Option<&Drawn>) -> bool {
+        let body = &physics.bodies[self.handle];
+        let cars = QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::VEHICLE, InteractionTestMode::And));
+        let near = Aabb::from_half_extents(body.translation(), Vector::splat(self.extent()));
+        let mut stands = None;
+        let mut asked = None;
+        physics.intersect_aabb_conservative(near, cars).filter_map(|(_, c)| c.parent()).any(|car| {
+            let way = (physics.bodies[car].velocity_at_point(body.translation()) - body.linvel()) * Vector::new(1., 0., 1.) * crate::tuning::FIXED_STEP_S as f32;
+            if asked.replace(car) == Some(car) || way.length() < SEEN_WAY_M {
+                return false;
+            }
+            let (figure, stance) = stands.get_or_insert_with(|| self.stands(*body.position(), drawn));
+            people_joints::in_the_way(physics, car, figure, stance, way)
+        })
+    }
+
+    /// Their figure as it is drawn, with the capsule at `at`.
+    fn stands(&self, at: Pose, drawn: Option<&Drawn>) -> (Figure, Stance) {
+        let (figure, about_feet) = drawn.and_then(|d| d(&self.target)).unwrap_or_else(|| {
+            let figure = Figure::of_height(STATURE_M * self.target.scale);
+            (figure, figure.standing())
+        });
+        let feet = at.translation - at.rotation * Vector::Y * self.extent();
+        (figure, Stance { pelvis: feet + at.rotation * about_feet.pelvis, turns: about_feet.turns.map(|t| at.rotation * t) })
     }
 
     /// On joints: count until they may get up, by the rules of [`Self::walk`].
@@ -285,12 +347,7 @@ impl WalkingBody {
         rise.steps += 1;
         let (done, tall) = (rise.done(), rise.steps.is_multiple_of(6).then(|| rise.tall()));
         (self.off_feet, self.walking_speed) = (60, 0.0);
-        let mass = physics.colliders[self.collider].mass();
-        self.struck = physics.narrow_phase.contact_pairs_with(self.collider).any(|pair| {
-            let other = if pair.collider1 == self.collider { pair.collider2 } else { pair.collider1 };
-            let car = physics.colliders.get(other).is_some_and(|c| c.collision_groups().memberships.contains(layer::VEHICLE));
-            car && pair.total_impulse_magnitude() > mass
-        });
+        self.struck = self.hit(physics);
         if done || self.struck {
             self.stand_tall(physics, 1.0);
             physics.bodies[self.handle].lock_rotations(false, true);
@@ -310,23 +367,15 @@ impl WalkingBody {
         false
     }
 
-    /// Put them on joints as they are drawn now. The blow that the capsule took goes back to the
-    /// car, for the legs, which are inside the capsule, take their own in the next steps.
-    fn fall(&mut self, world: &mut CollisionWorld, drawn: Option<&Drawn>) {
+    /// Put them on joints as they stood before the blow. What the capsule took of it goes back to
+    /// the car, for the legs, which are inside the capsule, take their own in the next steps. (The
+    /// capsule turns and flies off in one piece, and whoever went on from there would never bend.)
+    fn fall(&mut self, world: &mut CollisionWorld, drawn: Option<&Drawn>, how: Fell) {
         let physics = &mut world.physics;
-        let (feet, turn) = self.root(physics);
-        let (figure, stance) = match self.down(physics) {
-            Some((figure, stance)) => (*figure, stance),
-            None => {
-                let (figure, about_feet) = drawn.and_then(|d| d(&self.target)).unwrap_or_else(|| {
-                    let figure = Figure::of_height(STATURE_M * self.target.scale);
-                    (figure, figure.standing())
-                });
-                (figure, Stance { pelvis: feet + turn * about_feet.pelvis, turns: about_feet.turns.map(|t| turn * t) })
-            }
-        };
+        let (at, linear, spin) = self.before;
         let mut back = Vec::new();
-        for pair in physics.narrow_phase.contact_pairs_with(self.collider) {
+        let pairs = physics.narrow_phase.contact_pairs_with(self.collider);
+        for pair in pairs.filter(|_| how == Fell::Struck) {
             let first = pair.collider1 == self.collider;
             let (Some(a), Some(b)) = (physics.colliders.get(pair.collider1), physics.colliders.get(pair.collider2)) else { continue };
             let car = if first { b } else { a };
@@ -342,15 +391,30 @@ impl WalkingBody {
                 }
             }
         }
+        // The capsule is wider than they are. Of a car that only brushes past them its blow is all
+        // they get.
+        let place = |at: Pose| self.down(physics).map_or_else(|| self.stands(at, drawn), |(figure, stance)| (*figure, stance));
+        let (mut figure, mut stance) = place(at);
+        let brushed = !back.is_empty()
+            && back.iter().all(|&(car, _, at)| {
+                let way = ((physics.bodies[car].velocity_at_point(at) - linear) * Vector::new(1., 0., 1.)).normalize_or_zero();
+                way == Vector::ZERO || !people_joints::in_the_way(physics, car, &figure, &stance, way)
+            });
+        let (at, linear, spin) = if brushed {
+            let body = &physics.bodies[self.handle];
+            (figure, stance) = place(*body.position());
+            (*body.position(), body.linvel(), body.angvel())
+        } else {
+            (at, linear, spin)
+        };
         for (car, impulse, at) in back {
             let car = &mut physics.bodies[car];
-            if car.is_dynamic() {
+            if car.is_dynamic() && !brushed {
                 car.apply_impulse_at_point(impulse, at, true);
             }
         }
-        let (centre, mass) = (physics.bodies[self.handle].translation(), physics.colliders[self.collider].mass());
-        let (linear, spin) = self.before;
-        let mut limp = Limp::new(physics, figure, &stance, mass, |at| linear + spin.cross(at - centre), spin);
+        let mass = physics.colliders[self.collider].mass();
+        let mut limp = Limp::new(physics, figure, &stance, mass, |p| linear + spin.cross(p - at.translation), spin);
         limp.prepare(physics);
         physics.bodies[self.handle].set_enabled(false);
         self.down = Some(Box::new(Down::Limp(limp)));
@@ -631,9 +695,10 @@ impl WalkingBodies {
         &'a self,
         physics: &'a PhysicsWorld,
     ) -> impl Iterator<Item = (u64, WalkerPose)> + 'a {
+        let joints = self.jointed_falls();
         self.bodies
             .iter()
-            .map(move |(&id, body)| (id, body.pose(physics)))
+            .map(move |(&id, body)| (id, body.pose(physics, joints)))
     }
 
     pub fn jointed_falls(&self) -> bool {
@@ -653,12 +718,12 @@ impl WalkingBodies {
         let joints = self.jointed_falls();
         let mut fell = Vec::new();
         for (&id, body) in &mut self.bodies {
-            if body.step(world, joints) {
-                fell.push(id);
+            if let Some(how) = body.step(world, joints, self.drawn.as_ref()) {
+                fell.push((id, how));
             }
             self.vehicle_impacts += u64::from(body.struck);
         }
-        for id in fell {
+        for (id, how) in fell {
             if self.on_joints().count() >= MOST_JOINTED {
                 // The one who has lain longest gets up early; if all still tumble, this one falls in one piece.
                 let longest = self.on_joints().filter(|(_, limp)| limp.still > 0).max_by_key(|(_, limp)| limp.steps).map(|(id, _)| id);
@@ -667,7 +732,7 @@ impl WalkingBodies {
                 }
             }
             if let Some(body) = self.bodies.get_mut(&id) {
-                body.fall(world, self.drawn.as_ref());
+                body.fall(world, self.drawn.as_ref(), how);
             }
         }
     }
@@ -823,7 +888,7 @@ impl WalkingBodies {
                     off_feet: 0,
                     phase: target.phase,
                     walking_speed: target.travel().length(),
-                    before: (target.travel(), Vector::ZERO),
+                    before: (Pose::from_parts(centre, heading), target.travel(), Vector::ZERO),
                     down: None,
                 },
             );

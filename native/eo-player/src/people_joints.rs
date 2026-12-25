@@ -5,6 +5,7 @@
 use crate::people_contact::WalkerTarget;
 use crate::world::{CollisionWorld, layer};
 use rapier3d::parry;
+use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,12 +76,22 @@ const fn hinged(part: usize) -> bool {
 const TONE: f32 = 0.3;
 /// The joint speed at which that resistance is whole, rad/s. Estimate.
 const TONE_AT: f32 = 1.5;
-/// As the capsule's ([`crate::people_contact`]): with the road's 0.85 it slides at 0.59.
+/// As the capsule's ([`crate::people_contact`]): with the road's 0.85 it slides at 0.59, with a
+/// car's 0.4 at 0.36. (Paas, Östh and Davidsson, IRCOBI 2015, IRC-15-64, simulate with 0.7 and 0.5.
+/// Here that moves a head no nearer to its measured way, and throws end short of their bands.)
 const FRICTION: f32 = 0.32;
 /// People on joints at once. Each costs about 0.1 ms a step (`struck_joints_cost`).
 pub const MOST_JOINTED: usize = 6;
 /// Rounds of the solver beyond the world's own. With 6 a joint can stay past its range.
 const MORE_ROUNDS: usize = 12;
+/// The same as they are struck and while they go faster than [`FAST`], so also as they land. With 12
+/// a blow at 60 km/h drives a part 0.13 m into the car and a landing bends an elbow 54 degrees too
+/// far; with 18 these are 0.07 m and 28 degrees.
+const FAST_ROUNDS: usize = 18;
+/// m/s.
+const FAST: f32 = 3.0;
+/// Steps after the change to joints in which the car may still reach parts that it has not touched.
+const STRIKE_STEPS: u32 = 5;
 /// How fast a joint that a blow drove past its range comes back, rad/s.
 const COMES_BACK: f32 = 10.0;
 
@@ -192,6 +203,11 @@ impl Figure {
         Rotation::from_rotation_arc(Vector::NEG_Y, (self.end[part] - self.joint[part]).normalize_or(Vector::NEG_Y))
     }
 
+    fn shape(&self, part: usize) -> parry::shape::Capsule {
+        let (a, b, r) = self.capsule(part);
+        parry::shape::Capsule::new(a, b, r)
+    }
+
     /// A part as a capsule about its joint: both ends and the radius.
     pub fn capsule(&self, part: usize) -> (Vector, Vector, f32) {
         let r = RADIUS[part] * self.height();
@@ -222,6 +238,28 @@ impl Figure {
             low.min((at[part] + stance.turns[part] * a).y.min((at[part] + stance.turns[part] * b).y) - r)
         })
     }
+}
+
+/// How far on along `way`, as a share of it from 1 back to -1, a `shape` that is at `at` just touches
+/// `car`, if it is in its path.
+fn reach(physics: &PhysicsWorld, car: RigidBodyHandle, shape: &dyn parry::shape::Shape, at: &Pose, way: Vector) -> Option<f32> {
+    let own = |_: ColliderHandle, c: &Collider| c.parent() == Some(car);
+    let filter = QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::VEHICLE, InteractionTestMode::And)).predicate(&own);
+    let options = ShapeCastOptions { max_time_of_impact: 2.0, target_distance: 0.0, stop_at_penetration: true, compute_impact_geometry_on_penetration: false };
+    let from = Pose::from_parts(at.translation + way, at.rotation);
+    Some(1.0 - physics.cast_shape(&from, -way, shape, options, filter)?.1.time_of_impact)
+}
+
+/// Whether `car`, which comes on by `way` in a step, has reached more than an arm of someone in
+/// `stance` or does so within half a step: a step is long (0.19 m at 40 km/h), and they change to
+/// joints in the one nearest the touch.
+pub(crate) fn in_the_way(physics: &PhysicsWorld, car: RigidBodyHandle, figure: &Figure, stance: &Stance, way: Vector) -> bool {
+    let at = figure.places(stance);
+    (0..PARTS).filter(|part| !is_arm(*part)).any(|part| reach(physics, car, &figure.shape(part), &Pose::from_parts(at[part], stance.turns[part]), way).is_some_and(|on| on > -0.5))
+}
+
+fn is_arm(part: usize) -> bool {
+    (ARM[0]..LEG[0]).contains(&part)
 }
 
 /// `q`'s turn about its own x, y and z axis, rad.
@@ -341,6 +379,10 @@ pub(crate) struct Limp {
     tones: [Tone; PARTS],
     /// Limbs that began inside the body or another limb and pass through it until they are clear.
     inside: [bool; 4],
+    /// The car has reached more of them than an arm.
+    met: bool,
+    /// They go fast and have the more rounds of the solver.
+    fast: bool,
     /// Steps they have lain still on the ground, and since they fell.
     pub(crate) still: u16,
     pub(crate) steps: u32,
@@ -357,6 +399,14 @@ pub(crate) struct Touch {
 const LIMBS: [std::ops::Range<usize>; 4] = [3..5, 5..7, 7..10, 10..13];
 /// The bodies' own layers: core, arms, left leg, right leg.
 const OWN: Group = layer::BODY_CORE.union(layer::BODY_ARM).union(layer::BODY_LEFT_LEG).union(layer::BODY_RIGHT_LEG);
+
+/// Whether a car touches this part of someone.
+fn touches_a_car(physics: &PhysicsWorld, own: ColliderHandle) -> bool {
+    physics.narrow_phase.contact_pairs_with(own).filter(|p| p.has_any_active_contact()).any(|pair| {
+        let other = if pair.collider1 == own { pair.collider2 } else { pair.collider1 };
+        physics.colliders.get(other).is_some_and(|c| c.collision_groups().memberships.contains(layer::VEHICLE))
+    })
+}
 
 fn groups(part: usize, own: bool) -> InteractionGroups {
     let (is, meets) = match part {
@@ -377,7 +427,7 @@ impl Limp {
         let mut colliders = [ColliderHandle::invalid(); PARTS];
         for part in 0..PARTS {
             parts[part] = physics.insert_body(
-                RigidBodyBuilder::dynamic().additional_solver_iterations(MORE_ROUNDS).pose(Pose::from_parts(at[part], stance.turns[part])).ccd_enabled(true).build(),
+                RigidBodyBuilder::dynamic().additional_solver_iterations(FAST_ROUNDS).pose(Pose::from_parts(at[part], stance.turns[part])).ccd_enabled(true).build(),
             );
             let (a, b, r) = figure.capsule(part);
             let shape = ColliderBuilder::capsule_from_endpoints(a, b, r).mass(MASS[part] * mass).friction(FRICTION).restitution(0.0).collision_groups(groups(part, false));
@@ -439,7 +489,7 @@ impl Limp {
             tones[part] = Tone { joint: motor, hold, stops: false };
             held
         });
-        Self { figure, parts, colliders, joints, tones, inside: [true; 4], still: 0, steps: 0 }
+        Self { figure, parts, colliders, joints, tones, inside: [true; 4], met: false, fast: true, still: 0, steps: 0 }
     }
 
     pub(crate) fn remove(&self, physics: &mut PhysicsWorld) {
@@ -486,10 +536,22 @@ impl Limp {
         self.steps += 1;
         let dt = crate::tuning::FIXED_STEP_S as f32;
         // A car that comes on fast is inside a limb before it touches it, and throws it anywhere.
-        let near = Aabb::from_half_extents(self.middle(physics).0, Vector::splat(self.figure.height()));
+        let (middle, goes) = self.middle(physics);
+        let near = Aabb::from_half_extents(middle, Vector::splat(self.figure.height()));
         let cars = QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::VEHICLE, InteractionTestMode::And));
         let mut cars: Vec<RigidBodyHandle> = physics.intersect_aabb_conservative(near, cars).filter_map(|(_, c)| c.parent()).collect();
         cars.dedup();
+        if self.steps <= STRIKE_STEPS {
+            for &car in &cars {
+                self.meet(physics, car, dt);
+                self.give_way(physics, car, dt);
+            }
+        }
+        if self.fast != (self.steps <= STRIKE_STEPS || goes.length() > FAST) {
+            self.fast = !self.fast;
+            let rounds = if self.fast { FAST_ROUNDS } else { MORE_ROUNDS };
+            self.parts.iter().for_each(|part| physics.bodies[*part].set_additional_solver_iterations(rounds));
+        }
         for (part, handle) in self.parts.into_iter().enumerate() {
             let body = &physics.bodies[handle];
             let comes = cars.iter().map(|car| (physics.bodies[*car].velocity_at_point(body.center_of_mass()) - body.linvel()).length() * dt).fold(0.0f32, f32::max);
@@ -524,6 +586,77 @@ impl Limp {
                     physics.colliders[self.colliders[part]].set_collision_groups(groups(part, true));
                 }
             }
+        }
+    }
+
+    /// Moves them to where `car` just touches the first of them but an arm, once: up to half a step's
+    /// way back or on. From there the solver has the whole blow, with the joints in it.
+    fn meet(&mut self, physics: &mut PhysicsWorld, car: RigidBodyHandle, dt: f32) {
+        if self.met {
+            return;
+        }
+        let mut to: Option<Vector> = None;
+        for part in (0..PARTS).filter(|part| !is_arm(*part)) {
+            let (at, way) = self.comes(physics, car, part, dt);
+            if way.length() < 1e-3 {
+                continue;
+            }
+            let Some(on) = reach(physics, car, &self.figure.shape(part), &at, way).filter(|on| *on > -0.5) else { continue };
+            if to.is_none_or(|to| to.dot(way) < (way * on).dot(way)) {
+                // (2 mm into it, that the solver takes it for a touch.)
+                to = Some(way * on - way.normalize() * 0.002);
+            }
+        }
+        let Some(to) = to else { return };
+        self.met = true;
+        for part in self.parts {
+            let body = &mut physics.bodies[part];
+            body.set_translation(body.translation() + to, true);
+        }
+    }
+
+    /// Where a part is, and `car`'s way against it in a step.
+    fn comes(&self, physics: &PhysicsWorld, car: RigidBodyHandle, part: usize, dt: f32) -> (Pose, Vector) {
+        let body = &physics.bodies[self.parts[part]];
+        let at = *body.position();
+        (at, (physics.bodies[car].velocity_at_point(at.translation) - body.linvel()) * dt)
+    }
+
+    /// The solver looks ahead by a body's own speed only, so it first sees a car that comes on at
+    /// someone who stands still when it is deep in their other leg. So each part that `car` would run
+    /// into within this step gets the speed at which it is just touched at the end of it, and `car`
+    /// loses that much.
+    fn give_way(&self, physics: &mut PhysicsWorld, car: RigidBodyHandle, dt: f32) {
+        let mut back = Vec::new();
+        for part in 0..PARTS {
+            let (at, way) = self.comes(physics, car, part, dt);
+            if way.length() < 0.5 * RADIUS[part] * self.figure.height() || touches_a_car(physics, self.colliders[part]) {
+                continue;
+            }
+            // Where it is touched first, and at both its ends.
+            let whole = self.figure.shape(part);
+            let ball = parry::shape::Ball::new(whole.radius);
+            let shapes: [(&dyn parry::shape::Shape, Vector); 3] = [(&whole, Vector::ZERO), (&ball, whole.segment.a), (&ball, whole.segment.b)];
+            let was = physics.bodies[self.parts[part]].linvel();
+            for (shape, end) in shapes {
+                let at = Pose::from_parts(at.translation + at.rotation * end, at.rotation);
+                let Some(on) = reach(physics, car, shape, &at, way) else { continue };
+                let there = Pose::from_parts(at.translation + way * on, at.rotation);
+                let hits = physics.bodies[car].colliders().iter().filter_map(|c| {
+                    let car = &physics.colliders[*c];
+                    parry::query::contact(car.position(), car.shape(), &there, shape, 0.05).ok()?
+                });
+                let Some(hit) = hits.min_by(|a, b| a.dist.total_cmp(&b.dist)) else { continue };
+                let needs = way.dot(hit.normal1).max(0.0) * (1.0 + on).min(1.0) / dt;
+                let body = &mut physics.bodies[self.parts[part]];
+                let gains = hit.normal1 * (needs - (body.linvel() - was).dot(hit.normal1)).max(0.0);
+                body.set_linvel(body.linvel() + gains, true);
+                back.push((-gains * body.mass(), hit.point2 - way * on));
+            }
+        }
+        let car = &mut physics.bodies[car];
+        if car.is_dynamic() {
+            back.into_iter().for_each(|(blow, at)| car.apply_impulse_at_point(blow, at, true));
         }
     }
 
