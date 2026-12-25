@@ -4,6 +4,8 @@ use crate::vehicle::{Cabin, VehicleConfig, VehicleModel};
 use crate::{BuildingSet, GroundProvider, Player, StepInput};
 use glam::DVec3;
 
+mod over_the_bonnet;
+
 struct Flat;
 impl GroundProvider for Flat {
     fn ground_y(&self, _: f64, _: f64) -> f64 {
@@ -40,6 +42,8 @@ struct Seen {
     /// The fastest any part's middle goes, m/s.
     fastest: f32,
     middle: Vector,
+    /// How fast their middle goes the car's way, m/s.
+    goes: f32,
     car: Vector,
 }
 
@@ -106,13 +110,14 @@ impl Scene {
         let (_, JointedPose { stance, .. }) = self.world.walking_bodies.jointed(physics).find(|(id, _)| *id == self.people[0].id)?;
         let car = physics.bodies[self.player.vehicles[0].body].translation();
         let figure = Figure::of_height(1.78);
-        let mut seen = Seen { at, stance, limp: false, by_car: false, energy: 0.0, past: [0.0; PARTS], inside: [0.0; PARTS], lowest: figure.lowest(&stance), fastest: 0.0, middle: stance.pelvis, car };
+        let mut seen = Seen { at, stance, limp: false, by_car: false, energy: 0.0, past: [0.0; PARTS], inside: [0.0; PARTS], lowest: figure.lowest(&stance), fastest: 0.0, middle: stance.pelvis, goes: 0.0, car };
         if let Some(limp) = self.world.walking_bodies.limp(self.people[0].id) {
             seen.limp = true;
             seen.by_car = limp.touched(physics).by_car;
             seen.past = limp.past_range(physics).map(f32::to_degrees);
             seen.inside = limp.inside_a_car(physics);
             seen.middle = limp.middle(physics).0;
+            seen.goes = limp.middle(physics).1.z;
             for part in limp.parts {
                 let body = &physics.bodies[part];
                 seen.fastest = seen.fastest.max(body.linvel().length());
@@ -143,6 +148,8 @@ struct Fall {
     stuck: f32,
     lowest: f32,
     fastest: f32,
+    /// The fastest their middle goes the car's way, m/s.
+    goes: f32,
     /// The most that a step adds to their energy with no car at them, J, and that all steps add.
     gains: [f32; 2],
     /// When they begin to get up and when they walk again, s after the blow.
@@ -154,7 +161,7 @@ struct Fall {
 fn fall(case: String, seen: &[Seen], from: f32, seconds: f32) -> Fall {
     let figure = Figure::of_height(1.78);
     let limp: Vec<&Seen> = seen.iter().filter(|s| s.limp).collect();
-    let mut f = Fall { case, top: 0.0, far: 0.0, bent: bent(seen), past: (0.0, 0, 0.0), over: 0.0, inside: (0.0, 0, 0.0), stuck: 0.0, lowest: 0.0, fastest: 0.0, gains: [0.0; 2], up: [None; 2], snap: 0.0 };
+    let mut f = Fall { case, top: 0.0, far: 0.0, bent: bent(seen), past: (0.0, 0, 0.0), over: 0.0, inside: (0.0, 0, 0.0), stuck: 0.0, lowest: 0.0, fastest: 0.0, goes: 0.0, gains: [0.0; 2], up: [None; 2], snap: 0.0 };
     let mut over = [0.0f32; PARTS];
     for s in &limp {
         for (over, past) in over.iter_mut().zip(s.past) {
@@ -173,6 +180,7 @@ fn fall(case: String, seen: &[Seen], from: f32, seconds: f32) -> Fall {
         f.stuck += f32::from(s.inside.into_iter().any(|d| d > 0.1)) / 60.0;
         f.lowest = f.lowest.min(s.lowest);
         f.fastest = f.fastest.max(s.fastest);
+        f.goes = f.goes.max(s.goes);
     }
     for w in limp.windows(2) {
         if !w[0].by_car && !w[1].by_car {
@@ -187,7 +195,7 @@ fn fall(case: String, seen: &[Seen], from: f32, seconds: f32) -> Fall {
         f.snap = (0..PARTS).fold(f.snap, |m, k| m.max((a[k] - b[k]).length()));
     }
     println!(
-        "{}: up to {:.2} m, {:.1} m along, bends {:.0} deg, {:.1} deg past a range (part {} at {:.2} s, {:.2} s past 8), {:.3} m inside the car (part {} at {:.2} s; {:.2} s past 0.1 m), {:.3} m under the ground, a part at {:.1} m/s, energy +{:.1} J a step and +{:.0} J in all of {:.0} J, gets up after {:?} and walks after {:?}, {:.3} m a step meanwhile",
+        "{}: up to {:.2} m, {:.1} m along, bends {:.0} deg, {:.1} deg past a range (part {} at {:.2} s, {:.2} s past 8), {:.3} m inside the car (part {} at {:.2} s; {:.2} s past 0.1 m), {:.3} m under the ground, a part at {:.1} m/s, their middle at {:.1}, energy +{:.1} J a step and +{:.0} J in all of {:.0} J, gets up after {:?} and walks after {:?}, {:.3} m a step meanwhile",
         f.case,
         f.top,
         f.far,
@@ -202,6 +210,7 @@ fn fall(case: String, seen: &[Seen], from: f32, seconds: f32) -> Fall {
         f.stuck,
         -f.lowest,
         f.fastest,
+        f.goes,
         f.gains[0],
         f.gains[1],
         limp.iter().fold(0.0f32, |m, s| m.max(s.energy)),
@@ -239,6 +248,7 @@ impl Fall {
         must(self.lowest > -0.05, "in the ground");
         // A bumper throws a leg faster than the car goes; nothing goes twice as fast but for a fall.
         must(self.fastest < 2.0 * kmh / 3.6 + 4.0, "a part is too fast");
+        must(self.goes < 1.1 * kmh / 3.6, "their middle outruns the car");
         must(self.gains[0] < 12.0, "energy from nowhere");
         must(self.up[0].is_some() && self.up[1].is_some(), "stays down");
         must(self.snap < 0.08, "snaps up");
@@ -530,7 +540,11 @@ fn struck_joints_off_changes_nothing() {
     assert!(off.iter().all(|s| s.0 == 0));
     let blow = on.iter().position(|s| s.0 > 0).expect("they are struck");
     // The step that puts them on joints is the one after the blow.
-    assert!(blow > 5 && off[..blow] == on[..blow], "the same until step {blow}");
+    assert!(blow > 5 && off[..blow - 1] == on[..blow - 1], "the same until step {blow}");
+    // In a step in which the capsule takes the blow the car is the same, and they are drawn where
+    // they stood before it.
+    let (before, now) = (on[blow - 2].2.unwrap(), on[blow - 1].2.unwrap());
+    assert!(off[blow - 1] == on[blow - 1] || off[blow - 1].1 == on[blow - 1].1 && now.0 == before.0 && now.1 == before.1);
 }
 
 /// What a step costs with nobody on joints, and with as many as there are at a time.
