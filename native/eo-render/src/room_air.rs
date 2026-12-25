@@ -106,8 +106,8 @@ pub(crate) fn about(eye: [f32; 3], volumes: &[InteriorVolume], on: bool) -> Room
     out
 }
 
-/// The three places where the resolve has a pixel's air whole: its own, and its neighbours' across
-/// an edge of the sky (in the resolves that sharpen).
+/// The lines where the resolve has a pixel's air whole: its own, and its neighbours' across an edge
+/// of the sky (in the resolves that sharpen, some of them in more than one place).
 const AIR: [(&str, &str); 3] = [
     ("vol = rs_photo_golden_vol(vol, dist, ray, d, sea_t);\n", "vol = ra_air(rs_photo_golden_vol(vol, dist, ray, d, sea_t), dist, ray, d);\n"),
     ("alt_vol = rs_photo_golden_vol(alt_vol, d_n, ray, dn, sea_t);\n", "alt_vol = ra_air(rs_photo_golden_vol(alt_vol, d_n, ray, dn, sea_t), d_n, ray, dn);\n"),
@@ -120,12 +120,11 @@ pub(crate) fn resolve(mut s: String) -> String {
         return s;
     }
     let found = AIR.iter().filter(|(at, to)| {
-        // (each line ends one of a kind; the first is the end of none of the others)
+        // (with the space before it no line is the end of another)
         let at = format!(" {at}");
-        let n = s.matches(&at).count();
-        assert!(n < 2, "--room-air: ambiguous `{at}`");
-        s = s.replacen(&at, &format!(" {to}"), 1);
-        n == 1
+        let there = s.contains(&at);
+        s = s.replace(&at, &format!(" {to}"));
+        there
     });
     assert!(found.count() > 0, "--room-air: the resolve has no air");
     s.push_str(&format!("
