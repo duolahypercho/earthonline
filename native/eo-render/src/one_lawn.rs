@@ -5,6 +5,8 @@
 //!   the same function of the place (one_lawn.wgsl `ol_turf`): the measured turf colour of
 //!   data/lawn-care.json, its straw share by the lawn's use, the lawn field's patches round it.
 //!   Blades vary round that with a mean of one. Soil shows only where the field finds wear.
+//!   Near the eye, where single blades can be told apart, the ground between them is the 4K
+//!   scan's floor (`ol_floor`); past 30 m it is the canopy's mean.
 //! - **One light.** The blades take the sun and the sky by the leaf area above the point
 //!   (lawn_blades_sward_light.rs: FAO-56 leaf area, Campbell's leaf angles, Beer-Lambert), each
 //!   term's mean over the blades seen being 1, on the terrain's normal, with the ground's
@@ -357,7 +359,7 @@ pub fn cull(src: &str) -> String {
 /// The ground's lawn with the switch: the blades' own albedo and roughness, no painted
 /// crevice shade, distance darkening or sky tint; the trees' mulch as before.
 const GROUND: &str = "    let ol_lane = ol_care(look.veil_tint.w);
-    let ol_a = ol_ground_albedo(f, p, fw, ol_lane);
+    let ol_a = ol_floor(ol_ground_albedo(f, p, fw, ol_lane), ol_scan, scan_ao, dist);
     let ol_k = mask * (1.0 - mulch_w);
     (*s).albedo = mix((*s).albedo, mix(ol_a, col, mulch_w), mask);
     (*s).rough = mix((*s).rough, mix(ol_rough(ol_cure(f, ol_lane.x)), target_rough, mulch_w), mask);
@@ -375,9 +377,11 @@ pub fn ground(src: &str) -> String {
         "    (*s).albedo = mix((*s).albedo, col, mask);\n    (*s).rough = mix((*s).rough, target_rough, mask);\n    (*s).ao = mix((*s).ao, target_ao, mask);\n}\n",
         GROUND,
     );
+    let scan = "        scan_ao = clamp(p_ao, 0.26, 1.02);\n";
+    let s = swap(&s, scan, &format!("{scan}        ol_scan = vec4<f32>(p_alb, 2.0 - clamp(self_cover, 0.0, 1.0));\n"));
     let call = "cs_apply_ground(&s, in.world, n, in.color, canopy, dpx, dpy, is_park, pre_lw);";
     let s = swap(&s, call, &format!("{call}\n        m.emissive = vec4<f32>(m.emissive.rgb + ol_emit / max(lk_practical_gain(), 1e-4), m.emissive.w);"));
-    format!("{s}\n// sf:TURF&CLUMP_SWARD+\nvar<private> ol_emit: vec3<f32>;\n{}\n// sf:end\n", wgsl())
+    format!("{s}\n// sf:TURF&CLUMP_SWARD+\nvar<private> ol_emit: vec3<f32>;\nvar<private> ol_scan: vec4<f32>;\n{}\n// sf:end\n", wgsl())
 }
 
 #[cfg(test)]
