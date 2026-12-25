@@ -20,6 +20,9 @@ fn rs_lhz_path(y0: f32, y1: f32, len: f32) -> f32 {
 // the sky pixel itself: the drawn dome with its night casts (look_sky.wgsl `sky_color`), plus the
 // city's glow (sky_volume.wgsl, at its sky weight 1) with the deep night's grade on it
 // (`rs_aaa_vol`'s clear sky). One colour per azimuth, whatever the pixel's distance. No texture tap.
+// `--night-sky` (opt-in, not in play) is not followed: it draws both ungraded, the city's glow from
+// `ns_city`, which the resolve does not have (no night_sky.wgsl, no `glow_c`), so under it this is
+// not the colour of the sky over the horizon.
 fn rs_lhz_night_air(ray: vec3f) -> vec3f {
     let flat_way = normalize(vec2f(ray.x, ray.z) + vec2f(1e-5, 0.));
     let d = vec3f(flat_way.x * .999391, .0349, flat_way.y * .999391);
@@ -69,8 +72,10 @@ fn rs_lhz_far(lit: vec3f, own: vec3f, keep: f32, vol: vec4f, raw: vec4f, dist: f
     let air = mix(rs_lhz_night_air(ray), by_tables, tables);
     let meet = air * keep + rs_lhz_sky(air, own, keep);
     // at night, the air already on the pixel (the volume's, and none for the froxels' 300 m) takes
-    // that one colour too: with all of the street haze the pixel is surface x T + air x (1 - T)
+    // that one colour too: with all of the street haze the pixel is surface x T + air x (1 - T).
+    // On the sea (no depth) `lit` also holds the sky rule's share of the pixel itself (`lit - own`),
+    // which goes the same way; `max`: a covered deck's `lit` is less than `own`, and takes nothing.
     let turned = (1. - tables) * (1. - exp(-street)) * k;
-    let recolour = turned * (air * (1. - vol.a * keep) - vol.rgb * keep);
+    let recolour = turned * (air * (1. - vol.a * keep) - vol.rgb * keep - max(lit - own, vec3f(0.)));
     return vec4f(mix(meet, lit, k) + recolour, keep * k);
 }

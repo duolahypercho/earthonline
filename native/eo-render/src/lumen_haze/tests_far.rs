@@ -40,7 +40,7 @@ fn the_mirror_is_the_shader() {
         // no sun's height in the extinction, only in which of the two volumes lights it
         "let street = sigma * rs_lhz_path(skyu.eye.y + ray.y * t0, skyu.eye.y + ray.y * t1, t1 - t0);",
         "let turned = (1. - tables) * (1. - exp(-street)) * k;",
-        "let recolour = turned * (air * (1. - vol.a * keep) - vol.rgb * keep);",
+        "let recolour = turned * (air * (1. - vol.a * keep) - vol.rgb * keep - max(lit - own, vec3f(0.)));",
         "let tables = max(smoothstep(-.07, 0., skyu.atmo.y), clamp(skyu.atmo2.y, 0., 1.));",
         "let air = mix(rs_lhz_night_air(ray), by_tables, tables);",
         "let k = exp(-max(street - taken, 0.) * smoothstep(.002, .01, hid));",
@@ -310,6 +310,8 @@ struct Shot {
     keep: f64,
     street: f64,
     k: f64,
+    /// The sea has no depth: the resolve gives it the sky's sum (`rs_lhz_sky`) before the far part.
+    sea: bool,
 }
 
 impl Shot {
@@ -321,11 +323,12 @@ impl Shot {
             self.night_air[i] + (by_tables - self.night_air[i]) * tables
         });
         let sum = lhz_sky(air, self.own, self.keep, day);
+        let c: [f64; 3] = std::array::from_fn(|i| self.surface[i] * self.va + self.vol[i]);
+        let held = if self.sea { lhz_sky(c, self.own, self.keep, day) } else { self.own };
         std::array::from_fn(|i| {
-            let c = self.surface[i] * self.va + self.vol[i];
             let meet = air[i] * self.keep + sum[i];
-            let lit = meet + (self.own[i] - meet) * self.k + turned * (air[i] * (1.0 - self.va * self.keep) - self.vol[i] * self.keep);
-            c * self.keep * self.k + lit
+            let recolour = turned * (air[i] * (1.0 - self.va * self.keep) - self.vol[i] * self.keep - (held[i] - self.own[i]).max(0.0));
+            c[i] * self.keep * self.k + meet + (held[i] - meet) * self.k + recolour
         })
     }
 }
@@ -352,6 +355,7 @@ fn night_shot(d: f64, ray_y: f64, surface: [f64; 3]) -> Shot {
         keep: (-marine.street * 300.0).exp(),
         street: street_past(marine.street, 215.0, ray_y, d),
         k: keep_past(marine.street, 215.0, ray_y, d, va, marine.clear * d),
+        sea: false,
     }
 }
 
@@ -376,6 +380,37 @@ fn the_far_city_at_night_is_one_colour() {
             std::array::from_fn::<f64, 3, _>(|i| (s.surface[i] * s.va + s.vol[i]) * s.keep * k + s.own[i] * k + (air[i] + s.own[i]) * (1.0 - k))
         };
         assert!(luma(old(&near)) > luma(old(&far)) * 1.25, "{ray_y}: {} {}", luma(old(&near)), luma(old(&far)));
+    }
+}
+
+/// At night water and land at one distance, with one surface and one volume, end alike under all of
+/// the street haze: surface x T + the froxels' light + the air x (1 - T). Also where the volume's bank
+/// is thicker than the street haze (k 1), where the sea's share of the sky's sum once stayed on top.
+#[test]
+fn the_sea_at_night_ends_as_the_land() {
+    let marine = &Air::all()[2];
+    for (d, va) in [(3500.0, marine.volume(3500.0)), (3500.0, (-6.5f64).exp()), (10000.0, marine.volume(10000.0))] {
+        for surface in [[0.01; 3], [2.0, 1.5, 1.0]] {
+            let mut land = night_shot(d, -0.05, surface);
+            land.vol = std::array::from_fn(|i| land.vol[i] / (1.0 - land.va) * (1.0 - va));
+            land.va = va;
+            land.k = keep_past(marine.street, 215.0, -0.05, d, va, marine.clear * d);
+            assert!(1.0 - (-land.street).exp() > 0.95);
+            let sea = Shot { sea: true, ..land };
+            let [a, b] = [&sea, &land].map(|s| s.end(0.0, 0.0));
+            let through = va * sea.keep * sea.k;
+            for i in 0..3 {
+                let want = surface[i] * through + sea.own[i] + sea.night_air[i] * (1.0 - through);
+                assert!((a[i] / b[i] - 1.0).abs() < 0.05, "{d} {va}: {} {}", a[i], b[i]);
+                assert!((a[i] / want - 1.0).abs() < 0.01 && a[i] >= 0.0, "{d} {va}: {} {want}", a[i]);
+            }
+            // what was left on the water before: the sky rule's share of the pixel
+            if sea.k == 1.0 {
+                let c: [f64; 3] = std::array::from_fn(|i| surface[i] * va + sea.vol[i]);
+                let extra = luma(c) * (1.0 - sea.keep) * (1.0 - (-sea.street).exp());
+                assert!(extra > 0.2 * luma(b), "{extra} {}", luma(b));
+            }
+        }
     }
 }
 
