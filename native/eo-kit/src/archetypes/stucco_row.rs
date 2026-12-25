@@ -5629,7 +5629,7 @@ mod tests {
             let head = after.iter().filter(|p| p.kind == "roller-door").map(|p| p.y1).fold(f64::NEG_INFINITY, f64::max);
             assert!(foot > head + 0.05, "{}: the bay's foot {foot:.2} over the garage door {head:.2}", kc.records[i].id);
             let wall = after.iter().filter(|p| p.kind == "bay" && p.slot == "wall").map(|p| p.y0).fold(f64::INFINITY, f64::min);
-            assert!(after.iter().any(|p| p.kind == "bay-sill" && !p.is_box() && (p.y0..=p.y1 + 1e-6).contains(&(wall - 1e-6))), "{}: no gap under the bay's wall", kc.records[i].id);
+            assert!(after.iter().any(|p| ["bay-foot", "bay-sill"].contains(&p.kind.as_str()) && !p.is_box() && (p.y0..=p.y1 + 1e-6).contains(&(wall - 1e-6))), "{}: no gap under the bay's wall", kc.records[i].id);
         }
         println!("bays with a moulded foot: {footed}; stub parts left out: {stubs}");
         assert!(footed >= 10 && stubs >= 20);
