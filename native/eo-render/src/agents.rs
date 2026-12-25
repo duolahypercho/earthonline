@@ -241,14 +241,17 @@ pub fn set_npc_realism(on: bool) {
     NPC_REALISM.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The switch: the resident lab's toggle `npc_realism` for the side being drawn
+/// (`earth_ab --toggle npc_realism=true` / `EO_LAB_NPC_REALISM`), else the process's
+/// (`--npc-realism`, default `false`).
 pub fn npc_realism() -> bool {
-    NPC_REALISM.load(std::sync::atomic::Ordering::Relaxed)
+    crate::lab::toggle_bool("npc_realism", NPC_REALISM.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Run `body` with `npc_realism` temporarily set (serialized for deterministic tests).
 pub fn with_npc_realism<R>(on: bool, body: impl FnOnce() -> R) -> R {
     let _guard = NPC_REALISM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let prev = npc_realism();
+    let prev = NPC_REALISM.load(std::sync::atomic::Ordering::Relaxed);
     set_npc_realism(on);
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
     set_npc_realism(prev);
@@ -256,6 +259,13 @@ pub fn with_npc_realism<R>(on: bool, body: impl FnOnce() -> R) -> R {
         Ok(v) => v,
         Err(e) => std::panic::resume_unwind(e),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn with_npc_realism_test_lock<R>(body: impl FnOnce() -> R) -> R {
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    body()
 }
 
 /// Crowd person realism flag bits packed into `GpuAgent::flags` bits 8..=14
@@ -5509,62 +5519,130 @@ mod tests {
     }
 
     #[test]
+    fn npc_realism_defaults_false_and_respects_setter_and_lab_toggle() {
+        use std::collections::HashMap;
+        super::with_npc_realism_test_lock(|| {
+            struct Restore(bool);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    crate::lab::set_toggles(None);
+                    super::set_npc_realism(self.0);
+                }
+            }
+            let prev = super::NPC_REALISM.load(std::sync::atomic::Ordering::Relaxed);
+            let _restore = Restore(prev);
+
+            // Default is false (exact off-parity) across both crowd and hero switches.
+            assert!(!prev, "NPC_REALISM static must default to false");
+            assert!(!super::npc_realism(), "npc_realism() must default to false");
+            assert!(!crate::people_hero::npc_realism(), "people_hero::npc_realism() must default to false");
+
+            // Process setter round-trips cleanly when lab toggles are inactive.
+            super::set_npc_realism(true);
+            assert!(super::npc_realism());
+            assert!(crate::people_hero::npc_realism());
+            super::set_npc_realism(false);
+            assert!(!super::npc_realism());
+            assert!(!crate::people_hero::npc_realism());
+
+            // Lab toggle `npc_realism=true` (and truthy aliases) overrides process `false`
+            // for both crowd shader specialization and hero WGSL constants.
+            let raw = crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"));
+            assert_eq!(super::specialize_npc_realism(raw.clone()), raw);
+            for truthy in ["true", "1", "on", "yes"] {
+                crate::lab::set_toggles(Some(HashMap::from([("npc_realism".to_string(), truthy.to_string())])));
+                let _ = crate::lab::take_asked();
+                assert!(super::npc_realism(), "lab toggle npc_realism={truthy} must enable npc_realism()");
+                assert!(crate::people_hero::npc_realism(), "people_hero must mirror lab toggle npc_realism={truthy}");
+                assert!(crate::lab::take_asked().contains("npc_realism"), "lab must record npc_realism as asked");
+                let spec = super::specialize_npc_realism(raw.clone());
+                assert!(spec.contains("const SF_NPC_REALISM: bool = true;"));
+                assert!(crate::people_hero::HeroPeopleFeatures::ALL.wgsl_consts().contains("const HF_NPC_REALISM: bool = true;"));
+            }
+
+            // Lab toggle `npc_realism=false` / `0` overrides process `true` back to off-parity.
+            super::set_npc_realism(true);
+            for falsy in ["false", "0"] {
+                crate::lab::set_toggles(Some(HashMap::from([("npc_realism".to_string(), falsy.to_string())])));
+                assert!(!super::npc_realism(), "lab toggle npc_realism={falsy} must override process true");
+                assert!(!crate::people_hero::npc_realism());
+                assert_eq!(super::specialize_npc_realism(raw.clone()), raw);
+                assert!(crate::people_hero::HeroPeopleFeatures::ALL.wgsl_consts().contains("const HF_NPC_REALISM: bool = false;"));
+            }
+
+            // When lab is active without an `npc_realism` entry, falls back to process setting.
+            crate::lab::set_toggles(Some(HashMap::new()));
+            assert!(super::npc_realism(), "unset lab key must fall back to process true");
+            super::set_npc_realism(false);
+            assert!(!super::npc_realism(), "unset lab key must fall back to process false");
+
+            // Clean restoration leaves lab inactive and switch back at default false.
+            crate::lab::set_toggles(None);
+            let _ = crate::lab::take_asked();
+            assert!(!super::npc_realism(), "restored npc_realism() must be false");
+            assert!(!crate::people_hero::npc_realism());
+        });
+    }
+
+    #[test]
     fn the_npc_realism_compiles_in_and_out_with_exact_off_parity() {
         let _switches = PEOPLE_SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(!super::npc_realism(), "npc_realism must default to false");
+        super::with_npc_realism_test_lock(|| {
+            assert!(!super::npc_realism(), "npc_realism must default to false");
 
-        let base_raw = crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"));
-        // Exact off-parity: when npc_realism is false, specialize_npc_realism is a strict identity
-        // and leaves SF_NPC_REALISM = false with zero extra varyings.
-        assert_eq!(super::specialize_npc_realism(base_raw.clone()), base_raw);
-        assert!(base_raw.contains("const SF_NPC_REALISM: bool = false;"));
-        assert!(!base_raw.contains("@location(10)"));
+            let base_raw = crate::look::sf_select(crate::wgsl!("agents_draw.wgsl"));
+            // Exact off-parity: when npc_realism is false, specialize_npc_realism is a strict identity
+            // and leaves SF_NPC_REALISM = false with zero extra varyings.
+            assert_eq!(super::specialize_npc_realism(base_raw.clone()), base_raw);
+            assert!(base_raw.contains("const SF_NPC_REALISM: bool = false;"));
+            assert!(!base_raw.contains("@location(10)"));
 
-        for on in [false, true] {
-            super::with_npc_realism(on, || {
-                for features in [crate::look::ShaderFeatures::NONE, crate::look::ShaderFeatures::ALL] {
-                    crate::look::with_shader_features(features, || {
-                        for generated in [false, true] {
-                            let draw_base = format!(
-                                "{}\n{}\n{}\n{}\n{}\n{}\n{}",
-                                super::agents_city_source(),
-                                super::people_shading_wgsl(),
-                                super::car_wgsl(),
-                                crate::wgsl!("agents_types.wgsl"),
-                                crate::wgsl!("agents_common.wgsl"),
-                                super::draw_source(generated),
-                                crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
-                            );
-                            let draw_src = super::specialize_npc_realism(draw_base);
-                            assert_eq!(draw_src.contains("const SF_NPC_REALISM: bool = true;"), on);
-                            assert_eq!(draw_src.contains("@location(10) @interpolate(flat) person_role: u32,"), on);
+            for on in [false, true] {
+                super::with_npc_realism(on, || {
+                    for features in [crate::look::ShaderFeatures::NONE, crate::look::ShaderFeatures::ALL] {
+                        crate::look::with_shader_features(features, || {
+                            for generated in [false, true] {
+                                let draw_base = format!(
+                                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                                    super::agents_city_source(),
+                                    super::people_shading_wgsl(),
+                                    super::car_wgsl(),
+                                    crate::wgsl!("agents_types.wgsl"),
+                                    crate::wgsl!("agents_common.wgsl"),
+                                    super::draw_source(generated),
+                                    crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+                                );
+                                let draw_src = super::specialize_npc_realism(draw_base);
+                                assert_eq!(draw_src.contains("const SF_NPC_REALISM: bool = true;"), on);
+                                assert_eq!(draw_src.contains("@location(10) @interpolate(flat) person_role: u32,"), on);
 
-                            let people_src = draw_src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1);
-                            for (label, src) in [("mixed", &draw_src), ("people", &people_src)] {
-                                let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
-                                    panic!("npc_realism={on} gen={generated} {label}: {}", e.emit_to_string(src))
-                                });
-                                let info = wgpu::naga::valid::Validator::new(
-                                    wgpu::naga::valid::ValidationFlags::all(),
-                                    wgpu::naga::valid::Capabilities::all(),
-                                )
-                                .validate(&module)
-                                .unwrap_or_else(|e| panic!("npc_realism={on} gen={generated} {label}: {e:?}"));
-                                #[cfg(target_os = "macos")]
-                                {
-                                    let msl_opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
-                                    let pipe_opts = wgpu::naga::back::msl::PipelineOptions::default();
-                                    wgpu::naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
-                                        .unwrap_or_else(|e| panic!("MSL npc_realism={on} gen={generated} {label}: {e:?}"));
+                                let people_src = draw_src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1);
+                                for (label, src) in [("mixed", &draw_src), ("people", &people_src)] {
+                                    let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
+                                        panic!("npc_realism={on} gen={generated} {label}: {}", e.emit_to_string(src))
+                                    });
+                                    let info = wgpu::naga::valid::Validator::new(
+                                        wgpu::naga::valid::ValidationFlags::all(),
+                                        wgpu::naga::valid::Capabilities::all(),
+                                    )
+                                    .validate(&module)
+                                    .unwrap_or_else(|e| panic!("npc_realism={on} gen={generated} {label}: {e:?}"));
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        let msl_opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                                        let pipe_opts = wgpu::naga::back::msl::PipelineOptions::default();
+                                        wgpu::naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
+                                            .unwrap_or_else(|e| panic!("MSL npc_realism={on} gen={generated} {label}: {e:?}"));
+                                    }
+                                    let _ = info;
                                 }
-                                let _ = info;
                             }
-                        }
-                    });
-                }
-            });
-        }
-        assert!(!super::npc_realism(), "with_npc_realism must restore false");
+                        });
+                    }
+                });
+            }
+            assert!(!super::npc_realism(), "with_npc_realism must restore false");
+        });
     }
 
     /// (`--car-panels`, `--car-lamps`) the agents' colour shader validates with the panels compiled in

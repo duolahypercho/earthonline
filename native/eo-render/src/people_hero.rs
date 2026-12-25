@@ -446,8 +446,9 @@ pub fn set_people_portrait_dof(on: bool) {
     set_hero_features(f);
 }
 
-/// Unified opt-in character realism switch (`--npc-realism`, default `false`).
-/// Re-exported from `eo_render::agents` so one switch governs both crowd and hero shaders.
+/// Unified opt-in character realism switch (`--npc-realism` / live lab toggle `npc_realism`,
+/// default `false`). Re-exported from `eo_render::agents` so one switch governs both crowd
+/// and hero shaders identically.
 pub use crate::agents::{npc_realism, set_npc_realism, with_npc_realism};
 
 /// Compute tasteful portrait bokeh `(focus_m, f_number)` for a subject's eyes at `eye_dist_m`.
@@ -4812,51 +4813,77 @@ mod portrait_tests {
 
     #[test]
     fn hero_shaders_validate_and_translate_with_npc_realism_off_and_on() {
+        use std::collections::HashMap;
         use wgpu::naga;
-        assert!(!npc_realism(), "npc_realism must default to false for exact off-parity");
-        let off_consts = HeroPeopleFeatures::ALL.wgsl_consts();
-        assert!(off_consts.contains("const HF_NPC_REALISM: bool = false;"));
-        let on_consts = with_npc_realism(true, || HeroPeopleFeatures::ALL.wgsl_consts());
-        assert!(on_consts.contains("const HF_NPC_REALISM: bool = true;"));
+        crate::agents::with_npc_realism_test_lock(|| {
+            assert!(!npc_realism(), "npc_realism must default to false for exact off-parity");
+            let off_consts = HeroPeopleFeatures::ALL.wgsl_consts();
+            assert!(off_consts.contains("const HF_NPC_REALISM: bool = false;"));
+            let on_consts = with_npc_realism(true, || HeroPeopleFeatures::ALL.wgsl_consts());
+            assert!(on_consts.contains("const HF_NPC_REALISM: bool = true;"));
 
-        for on in [false, true] {
-            with_npc_realism(on, || {
-                for &features in &[HeroPeopleFeatures::NONE, HeroPeopleFeatures::ALL] {
-                    for &debug_ids in &[false, true] {
-                        let srcs = hero_shader_sources(features, debug_ids);
-                        assert!(srcs.skin.contains(&format!("const HF_NPC_REALISM: bool = {on};")));
-                        assert!(srcs.eye.contains(&format!("const HF_NPC_REALISM: bool = {on};")));
-                        assert!(srcs.hair.contains(&format!("const HF_NPC_REALISM: bool = {on};")));
-                        for (label, src) in [
-                            ("skin", &srcs.skin),
-                            ("eye", &srcs.eye),
-                            ("hair", &srcs.hair),
-                            ("ssss_h", &srcs.ssss_h),
-                            ("ssss_v", &srcs.ssss_v),
-                        ] {
-                            let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
-                                panic!("hero {label} npc_realism={on} debug={debug_ids}: {}", e.emit_to_string(src))
-                            });
-                            let info = naga::valid::Validator::new(
-                                naga::valid::ValidationFlags::all(),
-                                naga::valid::Capabilities::all(),
-                            )
-                            .validate(&module)
-                            .unwrap_or_else(|e| panic!("hero {label} npc_realism={on} debug={debug_ids}: {e:?}"));
-                            #[cfg(target_os = "macos")]
-                            {
-                                let msl_opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
-                                let pipe_opts = naga::back::msl::PipelineOptions::default();
-                                naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
-                                    .unwrap_or_else(|e| panic!("MSL {label} npc_realism={on}: {e:?}"));
-                            }
-                            let _ = info;
-                        }
+            // Live lab toggle (`--toggle npc_realism=true` / `false`) drives hero WGSL identically.
+            {
+                struct ClearLab;
+                impl Drop for ClearLab {
+                    fn drop(&mut self) {
+                        crate::lab::set_toggles(None);
                     }
                 }
-            });
-        }
-        assert!(!npc_realism(), "with_npc_realism must restore default false");
+                let _clear = ClearLab;
+                crate::lab::set_toggles(Some(HashMap::from([("npc_realism".to_string(), "true".to_string())])));
+                let lab_on = hero_shader_sources(HeroPeopleFeatures::ALL, false);
+                assert!(lab_on.skin.contains("const HF_NPC_REALISM: bool = true;"));
+                assert!(lab_on.eye.contains("const HF_NPC_REALISM: bool = true;"));
+                assert!(lab_on.hair.contains("const HF_NPC_REALISM: bool = true;"));
+                with_npc_realism(true, || {
+                    crate::lab::set_toggles(Some(HashMap::from([("npc_realism".to_string(), "false".to_string())])));
+                    let lab_off = hero_shader_sources(HeroPeopleFeatures::ALL, false);
+                    assert!(lab_off.skin.contains("const HF_NPC_REALISM: bool = false;"));
+                    assert!(lab_off.eye.contains("const HF_NPC_REALISM: bool = false;"));
+                    assert!(lab_off.hair.contains("const HF_NPC_REALISM: bool = false;"));
+                });
+            }
+
+            for on in [false, true] {
+                with_npc_realism(on, || {
+                    for &features in &[HeroPeopleFeatures::NONE, HeroPeopleFeatures::ALL] {
+                        for &debug_ids in &[false, true] {
+                            let srcs = hero_shader_sources(features, debug_ids);
+                            assert!(srcs.skin.contains(&format!("const HF_NPC_REALISM: bool = {on};")));
+                            assert!(srcs.eye.contains(&format!("const HF_NPC_REALISM: bool = {on};")));
+                            assert!(srcs.hair.contains(&format!("const HF_NPC_REALISM: bool = {on};")));
+                            for (label, src) in [
+                                ("skin", &srcs.skin),
+                                ("eye", &srcs.eye),
+                                ("hair", &srcs.hair),
+                                ("ssss_h", &srcs.ssss_h),
+                                ("ssss_v", &srcs.ssss_v),
+                            ] {
+                                let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
+                                    panic!("hero {label} npc_realism={on} debug={debug_ids}: {}", e.emit_to_string(src))
+                                });
+                                let info = naga::valid::Validator::new(
+                                    naga::valid::ValidationFlags::all(),
+                                    naga::valid::Capabilities::all(),
+                                )
+                                .validate(&module)
+                                .unwrap_or_else(|e| panic!("hero {label} npc_realism={on} debug={debug_ids}: {e:?}"));
+                                #[cfg(target_os = "macos")]
+                                {
+                                    let msl_opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                                    let pipe_opts = naga::back::msl::PipelineOptions::default();
+                                    naga::back::msl::write_string(&module, &info, &msl_opts, &pipe_opts)
+                                        .unwrap_or_else(|e| panic!("MSL {label} npc_realism={on}: {e:?}"));
+                                }
+                                let _ = info;
+                            }
+                        }
+                    }
+                });
+            }
+            assert!(!npc_realism(), "with_npc_realism must restore default false");
+        });
     }
 
     #[test]
