@@ -3,7 +3,7 @@
 //!
 //! Three dispatches in the lit fog's pass: `lhz_bm_march` (one ray a half pixel, `STEPS` shadow
 //! looks), `lhz_bm_filter` (3 x 3 depth-aware tent and history), `lhz_bm_stamp`. The image for the
-//! resolve lives behind the four words of the lit fog's state buffer, which the resolve already
+//! resolve lives behind the first `HEAD` words of the lit fog's state buffer, which the resolve already
 //! binds, so no layout of the sky's changes.
 
 /// Steps a ray; more are taken near the eye (depth goes as u^1.5).
@@ -38,9 +38,13 @@ pub(crate) fn half(depth: [u32; 2]) -> [u32; 2] {
     depth.map(|n| n.div_ceil(2).max(1))
 }
 
-/// The lit fog's state buffer: its four words and two a half pixel.
+/// The words before the image in the lit fog's state buffer: 0 the frame of the froxels, 1 the
+/// frame of the image, 2 and 3 its size, 4 the haze at the ground (far.rs), the rest free.
+pub(crate) const HEAD: u32 = 8;
+
+/// The lit fog's state buffer: its first words and two a half pixel.
 pub(crate) fn state_bytes(half: [u32; 2]) -> u64 {
-    16 + 8 * u64::from(half[0]) * u64::from(half[1])
+    4 * u64::from(HEAD) + 8 * u64::from(half[0]) * u64::from(half[1])
 }
 
 /// GPU bytes over the lit fog's own: three half-resolution images and the buffer's part.
@@ -50,7 +54,7 @@ pub(crate) fn bytes(half: [u32; 2]) -> u64 {
 
 fn constants() -> String {
     format!(
-        "\nconst LHZ_BM_STEPS: u32 = {STEPS}u;\nconst LHZ_BM_MEDIUM_EVERY: u32 = {MEDIUM_EVERY}u;\nconst LHZ_BM_NEAR_M: f32 = {NEAR_M:?};\nconst LHZ_BM_END_M: f32 = {END_M:?};\nconst LHZ_BM_NEW_WEIGHT: f32 = {NEW_WEIGHT:?};\nconst LHZ_BM_CLIP: f32 = {CLIP:?};\nconst LHZ_BM_TURN_RAD: f32 = {TURN_RAD:?};\n"
+        "\nconst LHZ_BM_HEAD: u32 = {HEAD}u;\nconst LHZ_BM_STEPS: u32 = {STEPS}u;\nconst LHZ_BM_MEDIUM_EVERY: u32 = {MEDIUM_EVERY}u;\nconst LHZ_BM_NEAR_M: f32 = {NEAR_M:?};\nconst LHZ_BM_END_M: f32 = {END_M:?};\nconst LHZ_BM_NEW_WEIGHT: f32 = {NEW_WEIGHT:?};\nconst LHZ_BM_CLIP: f32 = {CLIP:?};\nconst LHZ_BM_TURN_RAD: f32 = {TURN_RAD:?};\n"
     )
 }
 
