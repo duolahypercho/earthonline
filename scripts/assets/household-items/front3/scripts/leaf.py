@@ -8,7 +8,7 @@ sys.dont_write_bytecode = True
 from common import *
 from lib import norm
 
-W, H = 0.94, 1.95          # the two sizes to change
+W, H = 0.94, 2.032         # the two sizes to change: 80 in tall, the kit's standard leaf (eo-kit DOOR_LEAF_M)
 T = 0.044
 SIZE_NOTE = dict(leaf='%.3f x %.3f x %.3f m, set by the task' % (W, H, T))
 

@@ -12,17 +12,17 @@
  "pivotAnchor": "hinge edge (x 0), foot, middle of the leaf thickness; the leaf runs to +X, street face +Z",
  "assets": {
   "front_door_panelled": {
-   "path": "external/household-items/front_door_panelled/front_door_panelled.glb",
-   "sha256": "8e21df0b7244e63f63c4ecef90f9a461ef89ece1fcd9c6c47fdeea8d418725f2",
-   "bytes": 1822272,
-   "triangles": 6592,
+   "path": "external/household-items/front_door_panelled/front_door_panelled-92c3cb9b.glb",
+   "sha256": "92c3cb9bdda6c6500dcced73ff43769655dc44fd46d3a5ce63184d6d87a075b1",
+   "bytes": 1798600,
+   "triangles": 6784,
    "dimensionsM": [
     0.9507,
-    1.95,
+    2.032,
     0.186
    ],
-   "sourceSha256": "8e21df0b7244e63f63c4ecef90f9a461ef89ece1fcd9c6c47fdeea8d418725f2",
-   "sourceBytes": 1822272
+   "sourceSha256": "92c3cb9bdda6c6500dcced73ff43769655dc44fd46d3a5ce63184d6d87a075b1",
+   "sourceBytes": 1798600
   }
  },
  "sourceFiles": [
@@ -209,7 +209,7 @@
    "lib.py": "dd5839670be5952b104945baf5b6c8c89c6f274d18fdcfe25d5d25a6219f7454",
    "common.py": "2afee0aed3f34811ac2dc62ca90c9f5875b13ca3f5a934f6369d631f91f3ce78",
    "ao.py": "3410423039ac99ea9e37c9ccd6717719ca6b9c0f5244fa68398439876dc2b665",
-   "leaf.py": "ff4804a25fe90087a8d6cc0f65e99273336bb095ede855711323eb8e60ab06d7"
+   "leaf.py": "5909887e35705c67936e2f819e3c2d50277e554285023900637a649ae9cc3562"
   }
  },
  "original": {

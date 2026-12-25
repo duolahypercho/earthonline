@@ -151,7 +151,7 @@
       "id": "front-door",
       "anchor": { "kinds": ["door-leaf"] },
       "fit_width": [0.92, 0.96],
-      "fit_height": [1.93, 1.97],
+      "fit_height": [2.02, 2.04],
       "at": "bottom",
       "w": "middle",
       "replaces": {
@@ -179,10 +179,10 @@
       "id": "front-door-casing",
       "anchor": { "kinds": ["door-frame"] },
       "fit_width": [1.5, 1.54],
-      "fit_height": [2.03, 2.07],
+      "fit_height": [2.12, 2.14],
       "at": "bottom",
       "w": "middle",
-      "replaces": {},
+      "replaces": { "parts": ["door-casing"] },
       "margin_m": 0.02,
       "variants": ["front_door_casing"],
       "paint_on": ["paint"]

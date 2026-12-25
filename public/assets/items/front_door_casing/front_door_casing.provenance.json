@@ -12,17 +12,17 @@
  "pivotAnchor": "middle of the opening, landing floor, middle of the leaf thickness; +Z street",
  "assets": {
   "front_door_casing": {
-   "path": "external/household-items/front_door_casing/front_door_casing.glb",
-   "sha256": "95d9a483939f9dfdb50f14d640ddae8cd1c11978996341c7b169486a0736c9ab",
-   "bytes": 1271824,
-   "triangles": 1670,
+   "path": "external/household-items/front_door_casing/front_door_casing-b7807be0.glb",
+   "sha256": "b7807be0fa0e37f1e19da108ffeeccf9eea83246de0e586d822ef0a002f0b46c",
+   "bytes": 1257200,
+   "triangles": 1730,
    "dimensionsM": [
-    1.1634,
-    2.102,
+    1.1636,
+    2.184,
     0.15
    ],
-   "sourceSha256": "95d9a483939f9dfdb50f14d640ddae8cd1c11978996341c7b169486a0736c9ab",
-   "sourceBytes": 1271824
+   "sourceSha256": "b7807be0fa0e37f1e19da108ffeeccf9eea83246de0e586d822ef0a002f0b46c",
+   "sourceBytes": 1257200
   }
  },
  "sourceFiles": [
@@ -99,7 +99,7 @@
    "lib.py": "dd5839670be5952b104945baf5b6c8c89c6f274d18fdcfe25d5d25a6219f7454",
    "common.py": "2afee0aed3f34811ac2dc62ca90c9f5875b13ca3f5a934f6369d631f91f3ce78",
    "ao.py": "3410423039ac99ea9e37c9ccd6717719ca6b9c0f5244fa68398439876dc2b665",
-   "casing.py": "49cecdcea9517a22f28677d4d3e0010543afb82c791335429ae86f6dc02763ec"
+   "casing.py": "a9c14b6044459566fa5827289e72df72110b2eba393c765ecc5e8d14410ae479"
   }
  },
  "original": {

@@ -42,7 +42,7 @@ doors, so a house's paint comes out the same. Weak points: the splash along the 
 drawn, handle and lock are a flat bright grey. `sh front2/scripts/build.sh` builds, `gain.json` holds the colour correction.
 
 ## Front door, steps, rail and porch lights made again, 12-24 night
-- `../front3/`: `front_door_panelled` and `front_door_lite` (0.93 x 1.95 m, `leaf` turns, `hinges` stay; its origin is the
+- `../front3/`: `front_door_panelled` and `front_door_lite` (0.94 x 2.03 m, `leaf` turns, `hinges` stay; its origin is the
   hinge edge, both faces finished) and `front_door_casing`. Fitted by the rules `front-door` and `front-door-casing`.
 - `../front4/`: `rail_slope`, `rail_level`, `rail_post`, `porch_light`, `porch_light_b`: same size, origin and repeat.
 - `../front5/`: `front_step_terrazzo` and `front_step_concrete`, 2.6 m of a step's top and nose. The rule `front-steps` cuts

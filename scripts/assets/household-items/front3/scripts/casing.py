@@ -8,7 +8,7 @@ from common import *
 from leaf import S as _leafS          # the same finishes
 
 TRIM, SILL = 'paint|paint:wood', 'wood|threshold:wood'
-IN, TOP_IN, WID, BACK = 0.475, 1.985, 0.090, -0.05
+IN, TOP_IN, WID, BACK = 0.475, 2.067, 0.090, -0.05   # the head board's foot is at 2.062
 # (across from the inner edge, proud of the boards)
 PROF = {0: [(0, 0), (0, 0.0115), (0.0015, 0.0142), (0.0050, 0.0158), (0.0105, 0.0160), (0.0145, 0.0135), (0.0165, 0.0105), (0.0200, 0.0112),
             (0.0520, 0.0158), (0.0590, 0.0165), (0.0630, 0.0200), (0.0680, 0.0218), (0.0840, 0.0218), (0.0885, 0.0195), (0.0900, 0.0160), (0.0900, 0)],
@@ -63,11 +63,11 @@ def make(m):
     sill(m)
     for sx in (-1, 1):
         a, b = sorted((sx * 0.4725, sx * 0.4805))
-        m.box('lining', (a, -0.0505, 0.012), (b, 0.050, 1.981), TRIM, bevel=0.0012, node='body', collide=False)
+        m.box('lining', (a, -0.0505, 0.012), (b, 0.050, TOP_IN - 0.004), TRIM, bevel=0.0012, node='body', collide=False)
         a, b = sorted((sx * 0.4620, sx * 0.4730))     # the stop: street side, so the leaf swings away from it
-        m.box('stop', (a, -0.047, 0.0172), (b, -0.0245, 1.9735), TRIM, bevel=0.0022, node='body', collide=False)
-    m.box('lining_head', (-0.473, -0.0505, 1.9725), (0.473, 0.050, 1.981), TRIM, bevel=0.0012, grain='x', node='body', collide=False)
-    m.box('stop_head', (-0.4622, -0.047, 1.9615), (0.4622, -0.0245, 1.9728), TRIM, bevel=0.0022, grain='x', node='body', collide=False)
+        m.box('stop', (a, -0.047, 0.0172), (b, -0.0245, TOP_IN - 0.0115), TRIM, bevel=0.0022, node='body', collide=False)
+    m.box('lining_head', (-0.473, -0.0505, TOP_IN - 0.0125), (0.473, 0.050, TOP_IN - 0.004), TRIM, bevel=0.0012, grain='x', node='body', collide=False)
+    m.box('stop_head', (-0.4622, -0.047, TOP_IN - 0.0235), (0.4622, -0.0245, TOP_IN - 0.0122), TRIM, bevel=0.0022, grain='x', node='body', collide=False)
     e = IN + WID
     m.box('cap_bed', (-e - 0.004, -0.0760, TOP_IN + WID - 0.001), (e + 0.004, BACK, TOP_IN + WID + 0.008), TRIM, bevel=0.003, grain='x', node='body', collide=False)
     m.box('cap', (-e - 0.016, -0.0880, TOP_IN + WID + 0.0075), (e + 0.016, BACK, TOP_IN + WID + 0.027), TRIM, bevel=0.0055, grain='x', node='body', collide=False)
@@ -134,13 +134,13 @@ def paint(c):
     c.mix(up * (0.45 + 0.35 * c.noise(0.05, 27)), srgb8(150, 143, 130), rough=0.92)
 
 
-BOXES = [((-0.565, -0.072, 0.0), (-0.4725, 0.05, 2.075)), ((0.4725, -0.072, 0.0), (0.565, 0.05, 2.075)),
-         ((-0.581, -0.088, 1.9725), (0.581, 0.05, 2.102)), ((-0.48, -0.09, 0.0), (0.48, 0.06, 0.017))]
+BOXES = [((-0.565, -0.072, 0.0), (-0.4725, 0.05, TOP_IN + 0.09)), ((0.4725, -0.072, 0.0), (0.565, 0.05, TOP_IN + 0.09)),
+         ((-0.581, -0.088, TOP_IN - 0.0125), (0.581, 0.05, TOP_IN + 0.117)), ((-0.48, -0.09, 0.0), (0.48, 0.06, 0.017))]
 
 if __name__ == '__main__':
     run('front_door_casing', [spec('front_door_casing', make, paint, BOXES,
         'modelled from scratch: moulded street casing with a head cap, jamb lining and street-side stop, worn wooden threshold',
-        dict(frame='leaf x -0.47..0.47, y 0.02..1.97; boards |x| 0.48..0.76, head y 1.98..2.05, faces z +/-0.05: given by the task',
-             casing='90 mm wide, up to 21.8 mm thick, inner edge |x| 0.475 / y 1.985: within the range given by the task; section chosen, not measured'),
+        dict(frame='leaf x -0.47..0.47, y 0.02..2.052; boards |x| 0.48..0.76, head y 2.062..2.132, faces z +/-0.05: eo-kit stucco_row.rs with --real-doors',
+             casing='90 mm wide, up to 21.8 mm thick, inner edge |x| 0.475 / y 2.067: within the range given by the task; section chosen, not measured'),
         dict(head_drop_mm=2, sill_hollow_mm=4.2), 'casing.py', 'middle of the opening, landing floor, middle of the leaf thickness; +Z street',
         extra=dict(tint='paint:wood takes the house trim colour; threshold:wood keeps its own'))])

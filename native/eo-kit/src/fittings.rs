@@ -730,7 +730,11 @@ mod tests {
                     assert!(*g || !(on && own), "building {i}: {} {:?} stays on the made door", p.kind, p.meta.s("part"));
                 }
             }
-            cased += usize::from(items.iter().any(|f| f.rule == casing));
+            for f in items.iter().filter(|f| f.rule == casing) {
+                cased += 1;
+                let left = parts.iter().zip(gone).filter(|(p, g)| !**g && p.basis == f.basis && p.meta.s("part") == Some("door-casing")).count();
+                assert_eq!(left, 0, "building {i}: the kit's casing stands in the made one");
+            }
             stepped += usize::from(items.iter().any(|f| f.rule == steps));
         }
         println!("made front doors: {doors}, with a casing {cased}, with made steps {stepped}");
