@@ -1698,14 +1698,25 @@ fn draw_scene_car(cam: &Camera3D, fb: &mut FrameBuf, car: &SceneCar, rain: f32) 
         let door_rot = (rot * Quat::from_rotation_y(swing)).normalize();
         let door_len = 0.98f32;
         let center_world = car.pos + rot * hinge_local + door_rot * Vec3::new(0.0, 0.0, -door_len * 0.5);
-        // Main lower door steel panel
+        // Main lower door panel (realistic thickness + crisp dark interior trim lining)
         draw_oriented_box(
             cam,
             fb,
             center_world,
             door_rot,
-            Vec3::new(0.045, 0.29, door_len * 0.5),
+            Vec3::new(0.065, 0.29, door_len * 0.5),
             door_col,
+            None,
+            rain,
+        );
+        let trim_offset = door_rot * Vec3::new(-side_x.signum() * 0.042, 0.0, 0.0);
+        draw_oriented_box(
+            cam,
+            fb,
+            center_world + trim_offset,
+            door_rot,
+            Vec3::new(0.032, 0.25, door_len * 0.44),
+            [0.16, 0.18, 0.22],
             None,
             rain,
         );
