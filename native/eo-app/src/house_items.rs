@@ -161,6 +161,26 @@ fn lamp_item<'a>(plan: &'a HousePlan, l: &'a PlanLamp) -> &'a str {
     plan.parts.iter().find(|p| p.id == l.belongs_to).and_then(|p| p.placement.as_deref()).unwrap_or(&l.belongs_to)
 }
 
+/// (`--bulb-light`) The glass that rays meet in an item: an even thinning of its points (the farthest
+/// each of 26 ways), its half sizes, and its materials' places. A blended pane is not in the way.
+fn ray_glass(mesh: &eo_assets::park_models::ParkAssetMesh) -> Option<(Vec<Vec3>, [f64; 3], Vec<usize>)> {
+    let glass = |m: &eo_assets::park_models::ParkAssetMaterial| {
+        m.alpha_mode != eo_assets::glb::AlphaMode::Blend && eo_render::authored::is_glass_material_name(&m.name, m.alpha_mode)
+    };
+    let of: Vec<usize> = (0..mesh.materials.len()).filter(|&i| glass(&mesh.materials[i])).collect();
+    let points: Vec<Vec3> = mesh
+        .parts
+        .iter()
+        .filter(|p| of.contains(&(p.material as usize)))
+        .flat_map(|p| &mesh.indices[p.first_index as usize..(p.first_index + p.index_count) as usize])
+        .map(|&i| Vec3::from(mesh.positions[i as usize]))
+        .collect();
+    let (lo, hi) = points.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
+    let ways = (0..27).map(|i| Vec3::new((i % 3 - 1) as f32, (i / 3 % 3 - 1) as f32, (i / 9 - 1) as f32)).filter(|d| *d != Vec3::ZERO);
+    let far: Vec<Vec3> = ways.filter_map(|d| points.iter().copied().max_by(|a, b| a.dot(d).total_cmp(&b.dot(d)))).collect();
+    (!far.is_empty()).then(|| (far, ((hi - lo) * 0.5).to_array().map(f64::from), of))
+}
+
 /// What one house's slot holds, at most.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Capacity {
@@ -209,6 +229,8 @@ pub struct HouseItems {
     /// without one there is left out.
     yards: Mutex<BTreeMap<String, Yard>>,
     unlit: crate::lamp_faces::Unlit,
+    /// (`--bulb-light`) Each asset's lamp glass, in its GLB's frame: the points of it farthest out.
+    glass: BTreeMap<String, Vec<Vec3>>,
     /// (`--model-lods`) Per library key, the coarser index lists of each object it is drawn as;
     /// empty without the switch.
     levels: BTreeMap<String, Vec<Option<Levels>>>,
@@ -620,6 +642,7 @@ impl HouseItems {
             entries: Mutex::default(),
             yards: Mutex::default(),
             unlit: Default::default(),
+            glass: BTreeMap::new(),
             levels: BTreeMap::new(),
         };
         let placed = || plans.iter().flat_map(|p| &p.placements);
@@ -662,6 +685,9 @@ impl HouseItems {
         eprintln!("startup: house items: files read {read_s:.1} s, taken in {add_s:.1} s, sets packed {:.1} s", at.elapsed().as_secs_f64());
         items.lib.drop_images();
         items.unlit = crate::lamp_faces::Unlit::of(materials);
+        if eo_render::bulb_light::launched() {
+            items.light_glass(&plans, materials);
+        }
         if model_lods::on() {
             items.make_levels(materials);
         }
@@ -677,6 +703,36 @@ impl HouseItems {
         }
         eprintln!("house items: {} assets, per house {:?}, {} full-size texture sets", items.lib.len(), items.capacity, items.uv4k_specs.len());
         Some(items)
+    }
+
+    /// (`--bulb-light`) Gives the glass of each plan's lamps its lit copy, as bright as the lamp.
+    fn light_glass(&mut self, plans: &[&HousePlan], materials: &mut MaterialTable) {
+        for plan in plans.iter().filter(|p| p.true_lux) {
+            for l in &plan.lamps {
+                let item = lamp_item(plan, l);
+                let Some(asset) = plan.placements.iter().find(|p| p.id == item).and_then(|p| asset_id(&p.asset)) else { continue };
+                let bright = l.color[0] * 0.2126 + l.color[1] * 0.7152 + l.color[2] * 0.0722;
+                for a in [asset.to_string(), format!("{asset}__body")].iter().filter_map(|k| self.lib.get(k)) {
+                    let Some((_, half, of)) = ray_glass(&a.mesh).filter(|_| bright > 0.0) else { continue };
+                    let nits = eo_render::bulb_light::glass_nits(l.candela, half) / eo_look::phys::lux_per_unit();
+                    for id in of.into_iter().map(|i| a.materials[i]) {
+                        self.unlit.light_glass(materials, id, l.color.map(|c| (c / bright * nits) as f32));
+                    }
+                }
+            }
+        }
+    }
+
+    /// (`--bulb-light`) How far from its middle `at` (plan) a lamp's glass reaches (m): of what its
+    /// item stands in as `now`, the farthest point near it; `own` where it has no glass in the way.
+    fn glass_out_to(&self, p: &Placement, now: &State, at: [f64; 3], own: f64) -> f32 {
+        let turn = Moved { shift: [0.0; 3], ..now.frame(p) };
+        let lamp = DVec3::from_array(at) - DVec3::from_array(now.at);
+        let near = f64::from(eo_render::bulb_light::GLASS_WITHIN_M);
+        let glass = asset_id(&p.asset).and_then(|a| self.glass.get(a)).into_iter().flatten();
+        let far = glass.map(|v| (DVec3::from_array(turn.apply([v.x, -v.z, v.y].map(f64::from))) - lamp).length()).filter(|d| *d < near);
+        // and a little, for a ray that ends on it
+        far.reduce(f64::max).map_or(own, |d| (d + 0.005).max(own)) as f32
     }
 
     /// (`--model-lods`) Makes, or reads from the cache, the coarser lists of every item in its
@@ -730,6 +786,11 @@ impl HouseItems {
                 for (_, id) in mesh.mesh.materials.iter().zip(&mesh.materials).filter(|(m, _)| m.name == *name) {
                     eo_render::thin_cloth::mark(&mut materials.gpu[*id as usize], *through, *back);
                 }
+            }
+        }
+        for key in loaded.iter().filter(|k| **k == asset || **k == &format!("{asset}__body")) {
+            if let Some((points, ..)) = self.lib.get(key).and_then(|a| ray_glass(&a.mesh)) {
+                self.glass.entry(asset.to_string()).or_default().extend(points);
             }
         }
         // specs compare the source images: before their pixels go
@@ -853,8 +914,10 @@ impl HouseItems {
             let reach = Vec3::splat(if d.moving { PART_REACH_M } else { 0.0 });
             let coarser = self.levels.get(&d.key);
             for (n, o) in scene.objects[first_object..].iter().enumerate() {
-                let face_of = Some(d.placement.id.as_str()).filter(|id| self.unlit.has(o.material) && lamps.contains(id));
-                let key = (d.placement.level, d.placement.room.as_str(), o.material, o.kind, face_of);
+                let own = lamps.contains(d.placement.id.as_str());
+                let material = self.unlit.lit(o.material).filter(|_| own).unwrap_or(o.material);
+                let face_of = Some(d.placement.id.as_str()).filter(|_| self.unlit.has(material) && own);
+                let key = (d.placement.level, d.placement.room.as_str(), material, o.kind, face_of);
                 let g = groups.entry(key).or_insert_with(|| Group { members: vec![], indices: vec![], min: Vec3::MAX, max: Vec3::MIN, movable: false });
                 g.movable |= d.part.is_some();
                 let range = o.first_index as usize..(o.first_index + o.index_count) as usize;
@@ -938,11 +1001,15 @@ impl HouseItems {
                 let item = lamp_item(plan, l);
                 let host = plan.placements.iter().find(|p| p.id == item);
                 let mut s = resolve(&thing_name(building_id, &l.id), Thing::Lamp(l, on, host));
+                let mut out_to = l.radius_m as f32;
                 if let Some(p) = host {
                     // a lamp goes where its item is moved
                     let now = resolve(&thing_name(building_id, &p.id), Thing::Item(p));
                     s.visible &= now.visible;
                     s.at = std::array::from_fn(|i| s.at[i] + (now.at[i] - p.at[i]));
+                    if s.on && s.visible && eo_render::bulb_light::on() {
+                        out_to = self.glass_out_to(p, &now, s.at, l.radius_m);
+                    }
                 }
                 if !(s.on && s.visible) {
                     return None;
@@ -952,7 +1019,7 @@ impl HouseItems {
                 let colour = s.color.map(|c| c as f32);
                 let light = interior_practical(at, aim, colour, s.candela as f32, LAMP_REACH_M, l.radius_m as f32, INTERIOR_TUBE_Y_KIND, false);
                 Some((item, match plan.true_lux {
-                    true if eo_render::bulb_light::on() => eo_render::bulb_light::bulb(in_true_lux(light), l.aim),
+                    true if eo_render::bulb_light::on() => eo_render::bulb_light::bulb(in_true_lux(light), l.aim, out_to),
                     true => in_true_lux(light),
                     false => light,
                 }))
@@ -1343,7 +1410,8 @@ impl ItemStream {
                         if o.kind & BLEND_BIT != 0 || cut {
                             continue;
                         }
-                        let (geoms, min, max) = model_geoms(std::slice::from_ref(o), index_at, &mesh.indices);
+                        let traced = GpuObject { material: self.items.unlit.traced(o.material), ..*o };
+                        let (geoms, min, max) = model_geoms(&[traced], index_at, &mesh.indices);
                         let key = RtKey::Model((self.object_at(k) + i) as u32);
                         h.traced.push(Traced { key, geoms, min, max, movable, added: false });
                     }
@@ -1483,7 +1551,37 @@ mod tests {
             entries: Mutex::default(),
             yards: Mutex::default(),
             unlit: Default::default(),
+            glass: BTreeMap::new(),
             levels: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_lamps_glass_is_read_from_its_mesh_and_turns_with_its_item() {
+        // a globe 0.4 m across hung 0.44 m under its item's own middle, and a pane that rays do not meet
+        let mut globe = mesh([0.4; 3]);
+        for p in &mut globe.positions {
+            *p = [p[0] - 0.2, p[1] - 0.64, p[2] - 0.2];
+        }
+        globe.materials[0].name = "globe_shade:frosted-glass".into();
+        let (points, half, of) = ray_glass(&globe).expect("frosted glass is in the way");
+        assert!(half.iter().all(|h| *h <= 0.2 + 1e-6) && of == [0]);
+        globe.materials[0].alpha_mode = eo_assets::glb::AlphaMode::Blend;
+        assert!(ray_glass(&globe).is_none(), "a clear bulb's pane lets every ray by");
+        globe.materials[0].name = "globe_shade:painted-metal".into();
+        globe.materials[0].alpha_mode = eo_assets::glb::AlphaMode::Opaque;
+        assert!(ray_glass(&globe).is_none(), "metal shades");
+
+        let mut materials = MaterialTable::new();
+        let mut items = items(&mut materials);
+        let mug = plan().placements[1].clone();
+        let far = points.iter().map(|v| (*v - Vec3::new(0.0, -0.44, 0.0)).length()).fold(0.0, f32::max);
+        items.glass.insert(asset_id(&mug.asset).expect("asset").into(), points);
+        for yaw_deg in [0.0, 37.0, 180.0] {
+            let now = State { at: mug.at, yaw_deg, visible: true, ..State::default() };
+            let at = [mug.at[0], mug.at[1], mug.at[2] - 0.44];
+            assert!((items.glass_out_to(&mug, &now, at, 0.03) - far - 0.005).abs() < 1e-4, "{yaw_deg}");
+            assert_eq!(items.glass_out_to(&mug, &now, [at[0] + 3.0, at[1], at[2]], 0.03), 0.03, "a lamp away from it has its own size");
         }
     }
 

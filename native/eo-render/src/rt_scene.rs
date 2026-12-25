@@ -319,11 +319,12 @@ impl RtInteriorLight {
             _ => return None,
         };
         let direction_length_squared: f32 = light.dir.iter().map(|v| v * v).sum();
-        if !(0.98..=1.02).contains(&direction_length_squared)
+        let bulb = crate::bulb_light::is_bulb(light);
+        if !(bulb || (0.98..=1.02).contains(&direction_length_squared))
             || !light.pos.iter().chain(&light.colour).all(|v| v.is_finite())
             || !light.range.is_finite() || light.range <= 0.0
             || !light.candela.is_finite() || light.candela < 0.0
-            || !light.area.is_finite() || light.area < 0.0
+            || !light.area.is_finite() || (light.area < 0.0 && !bulb)
         {
             return None;
         }

@@ -413,7 +413,12 @@ fn rdi_visibility_ray(world: vec3<f32>, n: vec3<f32>, view_dist: f32, li: RtLoca
     let origin = rdi_shadow_origin(world, n, l_raw, view_dist, raw_dist);
     let delta = head - origin;
     let dist = sqrt(max(dot(delta, delta), 1e-8));
+// sf:BULB_LIGHT-
     let pad = min(0.06, 0.05 * dist);
+// sf:BULB_LIGHT+
+    // (`--bulb-light`) up to a bulb's own glass
+    let pad = max(min(0.06, 0.05 * dist), -li.size);
+// sf:end
     let max_t = dist - pad;
     if (max_t <= 0.02) {
         return 1.0;
