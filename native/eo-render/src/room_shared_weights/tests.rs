@@ -40,8 +40,10 @@ fn room_shared_weights_are_off_until_named_and_off_changes_no_text() {
         let alone = crate::even_classes::with(false, || (sources(), with(true, sources), with(true, code)));
         assert!(alone.0 == alone.1 && alone.2 == 0.);
     });
-    // nor without rooms
-    in_play(ShaderFeatures { interior_volumes: false, ..PLAY }, || assert!(with(true, sources) == with(false, sources)));
+    // nor without rooms (the shop's and the station's switches bring them too)
+    let none = ShaderFeatures { rt_gi: true, ..ShaderFeatures::NONE };
+    assert!(!none.interior_volumes_active());
+    in_play(none, || assert!(with(true, sources) == with(false, sources)));
 }
 
 #[test]
