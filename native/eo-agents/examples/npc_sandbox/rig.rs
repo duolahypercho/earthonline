@@ -8,11 +8,10 @@ use eo_agents::npc_live_motion::{
     LiveMotionInput, LiveMotionState, step_npc_pose, synthesize_locomotion_base_pose,
 };
 use eo_agents::pose_pool::{
-    BipPose, J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FINGER0, J_L_FOOT, J_L_HAND, J_L_THIGH,
-    J_L_TOE, J_L_UARM, J_LEYE, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FINGER0,
-    J_R_FOOT, J_R_HAND, J_R_THIGH, J_R_TOE, J_R_UARM, J_REYE, J_SPINE, J_SPINE1, J_SPINE2,
-    LIVE_POSE_JOINTS, apply_foot_slope_ik, apply_prop_upper_body_layer_with_bind,
-    normalize_relaxed_hand,
+    BipPose, J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FOOT, J_L_THIGH, J_L_TOE, J_L_UARM,
+    J_LEYE, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FOOT, J_R_HAND, J_R_THIGH,
+    J_R_TOE, J_R_UARM, J_REYE, J_SPINE, J_SPINE1, J_SPINE2, LIVE_POSE_JOINTS, apply_foot_slope_ik,
+    apply_prop_upper_body_layer_with_bind, normalize_relaxed_hand,
 };
 use eo_sim::output::{
     AgentInstance, HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState, SocialState,
@@ -101,6 +100,11 @@ pub struct AgentRigState {
     pub prev_r_planted: bool,
     pub l_lock_xz: Option<[f32; 2]>,
     pub r_lock_xz: Option<[f32; 2]>,
+    /// Smooth 0..1 umbrella open/deploy factor (0.35 s staged open instead of instant pop-in).
+    pub umbrella_open: f32,
+    /// Previous world-space right hand position & smoothed bag swing offset for turn pendulum lag.
+    pub prev_r_hand_world: Option<Vec3>,
+    pub bag_swing_world: Vec3,
     pub initialized: bool,
 }
 
@@ -121,6 +125,9 @@ impl Default for AgentRigState {
             prev_r_planted: false,
             l_lock_xz: None,
             r_lock_xz: None,
+            umbrella_open: 0.0,
+            prev_r_hand_world: None,
+            bag_swing_world: Vec3::ZERO,
             initialized: false,
         }
     }
@@ -159,6 +166,8 @@ pub struct RenderedActor {
     pub pose: BipPose,
     pub facial: FacialOutput,
     pub held_prop: HeldPropKind,
+    pub umbrella_open: f32,
+    pub bag_swing_world: Vec3,
     pub torso_fwd_world: Vec3,
     pub head_fwd_world: Vec3,
     pub eye_gaze_world: Vec3,
@@ -249,7 +258,8 @@ pub fn step_pose_live_motion(
     } else {
         2
     };
-    let state_key = ((reaction as u64) << 16)
+    let state_key = ((held as u64) << 24)
+        | ((reaction as u64) << 16)
         | ((rich_ref.social_state as u64) << 8)
         | ((rich_ref.activity_hint as u64) << 2)
         | speed_bucket;
@@ -272,12 +282,16 @@ pub fn step_pose_live_motion(
     };
 
     // 2. Production `eo_agents::npc_live_motion::step_npc_pose`!
-    let (pose, nt) = step_npc_pose(&mut state.live_motion, &base_pose, bind, &inp, ground_fn);
+    let (mut pose, nt) = step_npc_pose(&mut state.live_motion, &base_pose, bind, &inp, ground_fn);
+    sanitize_pose(&mut pose, bind);
+    update_prop_dynamics(state, &pose, world_pos, world_rot, scale, held, dt);
 
     // 3. Production 67-channel `FacialController` fed with `npc_live_motion` respiration/exertion/tension/startle.
-    let head_yaw_rad = nt.head_yaw_deg.to_radians();
-    let eye_yaw_rad = nt.eye_yaw_deg.to_radians();
-    let residual_eye_yaw = (eye_yaw_rad - head_yaw_rad).clamp(-0.42, 0.42);
+    // Always compute shortest-path residual eye yaw strictly relative to head yaw (`<= 34 deg`) so eyes
+    // lead head organically without ever diverging backward during rapid 180-deg body turns!
+    let head_yaw_rad = if nt.head_yaw_deg.is_finite() { nt.head_yaw_deg.to_radians() } else { 0.0 };
+    let eye_yaw_rad = if nt.eye_yaw_deg.is_finite() { nt.eye_yaw_deg.to_radians() } else { head_yaw_rad };
+    let residual_eye_yaw = wrap_pi(eye_yaw_rad - head_yaw_rad).clamp(-34.0_f32.to_radians(), 34.0_f32.to_radians());
     let eye_local_target = if residual_eye_yaw.abs() > 0.01 {
         Some(Vec3::new(residual_eye_yaw.sin() * 2.0, 0.0, residual_eye_yaw.cos() * 2.0))
     } else {
@@ -302,13 +316,15 @@ pub fn step_pose_live_motion(
     finp.breath_inhale = nt.breath_inhale;
     let facial = state.facial.step(&finp);
 
-    // 4. World 3-tier gaze vectors directly from `pose` + `nt.eye_yaw_deg`.
-    let torso_fwd_world = (world_rot * (pose.dq[J_SPINE2] * Vec3::Z)).normalize_or(Vec3::Z);
-    let head_fwd_world = (world_rot * (pose.dq[J_HEAD] * Vec3::Z)).normalize_or(torso_fwd_world);
-    let eye_pitch = 0.5 * (facial.eye_left_yaw_pitch[1] + facial.eye_right_yaw_pitch[1]);
-    let eye_body_dir =
-        (Quat::from_rotation_y(eye_yaw_rad) * Quat::from_rotation_x(-eye_pitch) * Vec3::Z).normalize();
-    let eye_gaze_world = (world_rot * eye_body_dir).normalize_or(head_fwd_world);
+    // 4. World 3-tier gaze vectors anchored strictly to `pose.dq[J_SPINE2]` and `pose.dq[J_HEAD]`
+    //    with eye gaze strictly clamped within `+-34 deg` yaw / `+-25 deg` pitch of head forward.
+    let torso_fwd_world = safe_unit(world_rot * (pose.dq[J_SPINE2] * Vec3::Z), world_rot * Vec3::Z);
+    let head_fwd_world = safe_unit(world_rot * (pose.dq[J_HEAD] * Vec3::Z), torso_fwd_world);
+    let eye_pitch = (0.5 * (facial.eye_left_yaw_pitch[1] + facial.eye_right_yaw_pitch[1]))
+        .clamp(-25.0_f32.to_radians(), 25.0_f32.to_radians());
+    let eye_local_dir =
+        (Quat::from_rotation_y(residual_eye_yaw) * Quat::from_rotation_x(-eye_pitch) * Vec3::Z).normalize_or(Vec3::Z);
+    let eye_gaze_world = safe_unit(world_rot * (pose.dq[J_HEAD] * eye_local_dir), head_fwd_world);
 
     // 5. Translate production `NpcPoseTelemetry` into `AgentStepTelemetry`.
     let l_ground = ((nt.l_foot_world[1] as f64 - ground_fn(nt.l_foot_world[0] as f64, nt.l_foot_world[2] as f64)).abs() * 100.0) as f32;
@@ -541,8 +557,10 @@ fn step_pose_impl(
         apply_foot_slope_ik(&mut pose, bind, world_pos, world_rot, scale, ground_fn);
     }
 
-    // 8. Real 67-channel `FacialController` evaluation.
-    let residual_eye_yaw = (state.eye_yaw - state.head_yaw).clamp(-0.32, 0.32);
+    // 8. Sanitize pose + prop swing/umbrella dynamics + real 67-channel `FacialController` evaluation.
+    sanitize_pose(&mut pose, bind);
+    update_prop_dynamics(state, &pose, world_pos, world_rot, scale, held, dt);
+    let residual_eye_yaw = wrap_pi(state.eye_yaw - state.head_yaw).clamp(-34.0_f32.to_radians(), 34.0_f32.to_radians());
     let eye_local_target = target_local_opt.or_else(|| {
         if residual_eye_yaw.abs() > 0.01 {
             Some(Vec3::new(residual_eye_yaw.sin() * 2.0, 0.0, residual_eye_yaw.cos() * 2.0))
@@ -577,15 +595,16 @@ fn step_pose_impl(
     }
     let facial = state.facial.step(&finp);
 
-    // 9. Exact 3-tier world gaze/heading vectors (torso forward, head forward, eye gaze).
-    let torso_fwd_world = (world_rot * (pose.dq[J_SPINE2] * Vec3::Z)).normalize_or(Vec3::Z);
-    let head_fwd_world = (world_rot * (pose.dq[J_HEAD] * Vec3::Z)).normalize_or(torso_fwd_world);
-    let eye_mid_yaw = 0.5 * (facial.eye_left_yaw_pitch[0] + facial.eye_right_yaw_pitch[0]);
-    let eye_mid_pitch = 0.5 * (facial.eye_left_yaw_pitch[1] + facial.eye_right_yaw_pitch[1]);
+    // 9. Exact 3-tier world gaze/heading vectors (strictly finite & eye clamped <= 34 deg of head).
+    let torso_fwd_world = safe_unit(world_rot * (pose.dq[J_SPINE2] * Vec3::Z), world_rot * Vec3::Z);
+    let head_fwd_world = safe_unit(world_rot * (pose.dq[J_HEAD] * Vec3::Z), torso_fwd_world);
+    let eye_mid_yaw = (0.5 * (facial.eye_left_yaw_pitch[0] + facial.eye_right_yaw_pitch[0]) + residual_eye_yaw * 0.5)
+        .clamp(-34.0_f32.to_radians(), 34.0_f32.to_radians());
+    let eye_mid_pitch = (0.5 * (facial.eye_left_yaw_pitch[1] + facial.eye_right_yaw_pitch[1]))
+        .clamp(-25.0_f32.to_radians(), 25.0_f32.to_radians());
     let eye_local_dir =
-        (Quat::from_rotation_y(eye_mid_yaw + residual_eye_yaw * 0.5) * Quat::from_rotation_x(-eye_mid_pitch) * Vec3::Z)
-            .normalize();
-    let eye_gaze_world = (world_rot * (pose.dq[J_HEAD] * eye_local_dir)).normalize_or(head_fwd_world);
+        (Quat::from_rotation_y(eye_mid_yaw) * Quat::from_rotation_x(-eye_mid_pitch) * Vec3::Z).normalize_or(Vec3::Z);
+    let eye_gaze_world = safe_unit(world_rot * (pose.dq[J_HEAD] * eye_local_dir), head_fwd_world);
 
     // 10. Compute biomechanical telemetry.
     let telemetry = compute_telemetry(
@@ -996,4 +1015,82 @@ fn compute_telemetry(
         l_ground_err_cm,
         r_ground_err_cm,
     }
+}
+
+#[inline]
+fn wrap_pi(mut a: f32) -> f32 {
+    if !a.is_finite() {
+        return 0.0;
+    }
+    while a > std::f32::consts::PI {
+        a -= std::f32::consts::TAU;
+    }
+    while a < -std::f32::consts::PI {
+        a += std::f32::consts::TAU;
+    }
+    a
+}
+
+#[inline]
+fn safe_unit(v: Vec3, fallback: Vec3) -> Vec3 {
+    if v.is_finite() && v.length_squared() > 1e-6 {
+        v.normalize()
+    } else if fallback.is_finite() && fallback.length_squared() > 1e-6 {
+        fallback.normalize()
+    } else {
+        Vec3::Z
+    }
+}
+
+/// Hard safety guard ensuring all 55 joints carry finite positions and unit quaternions.
+fn sanitize_pose(pose: &mut BipPose, bind: &[[f32; 3]; LIVE_POSE_JOINTS]) {
+    let mut bad = false;
+    for k in 0..LIVE_POSE_JOINTS {
+        if !pose.dq[k].is_finite() || pose.dq[k].length_squared() < 1e-6 {
+            pose.dq[k] = Quat::IDENTITY;
+            bad = true;
+        } else {
+            pose.dq[k] = pose.dq[k].normalize();
+        }
+        if !pose.pos[k].is_finite() {
+            pose.pos[k] = Vec3::from(bind[k]);
+            bad = true;
+        }
+    }
+    if bad {
+        pose.solve_fk(bind);
+    }
+}
+
+/// Update staged 0.35 s umbrella deploy open factor & damped pendulum bag swing lag.
+fn update_prop_dynamics(
+    state: &mut AgentRigState,
+    pose: &BipPose,
+    world_pos: Vec3,
+    world_rot: Quat,
+    scale: f32,
+    held: HeldPropKind,
+    dt: f32,
+) {
+    let target_open = if held == HeldPropKind::Umbrella { 1.0 } else { 0.0 };
+    let rate = dt / 0.35;
+    if target_open > state.umbrella_open {
+        state.umbrella_open = (state.umbrella_open + rate).min(1.0);
+    } else {
+        state.umbrella_open = (state.umbrella_open - rate * 1.4).max(0.0);
+    }
+
+    let r_hand_w = world_pos + world_rot * (pose.pos[J_R_HAND] * scale);
+    if let Some(prev) = state.prev_r_hand_world {
+        let vel = (r_hand_w - prev) / dt.max(1e-3);
+        let horiz_lag = Vec3::new(-vel.x, 0.0, -vel.z) * 0.042;
+        let clamped = if horiz_lag.length() > 0.13 {
+            horiz_lag.normalize() * 0.13
+        } else {
+            horiz_lag
+        };
+        let a = 1.0 - (-dt / 0.16).exp();
+        state.bag_swing_world = state.bag_swing_world.lerp(clamped, a);
+    }
+    state.prev_r_hand_world = Some(r_hand_w);
 }

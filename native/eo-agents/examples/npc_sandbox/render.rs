@@ -15,15 +15,15 @@ use anyhow::{Context, Result};
 use eo_agents::morphs::{
     AK_BROW_DOWN_L, AK_BROW_DOWN_R, AK_BROW_INNER_UP, AK_BROW_OUTER_UP_L, AK_BROW_OUTER_UP_R,
     AK_EYE_BLINK_L, AK_EYE_BLINK_R, AK_EYE_SQUINT_L, AK_EYE_SQUINT_R, AK_EYE_WIDE_L, AK_EYE_WIDE_R,
-    AK_JAW_OPEN, AK_MOUTH_FROWN_L, AK_MOUTH_FROWN_R, AK_MOUTH_SMILE_L, AK_MOUTH_SMILE_R,
-    FacialOutput,
+    AK_JAW_OPEN, AK_MOUTH_FROWN_L, AK_MOUTH_FROWN_R, AK_MOUTH_PRESS_L, AK_MOUTH_PRESS_R,
+    AK_MOUTH_SMILE_L, AK_MOUTH_SMILE_R, AK_NOSE_SNEER_L, AK_NOSE_SNEER_R, FacialOutput,
 };
 use eo_agents::pose_pool::{
     J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FOOT, J_L_HAND, J_L_THIGH, J_L_TOE, J_L_UARM,
     J_LEYE, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FOOT, J_R_HAND, J_R_THIGH,
     J_R_TOE, J_R_UARM, J_REYE, J_SPINE, J_SPINE1, J_SPINE2,
 };
-use eo_sim::output::HeldPropKind;
+use eo_sim::output::{HeldPropKind, NpcReactionKind};
 use glam::{Quat, Vec3};
 
 use crate::font::{draw_pill_label, draw_text, draw_text_shadow, text_width};
@@ -281,15 +281,21 @@ impl Camera3D {
 
     #[inline]
     fn project(&self, p: Vec3) -> Option<(f32, f32, f32)> {
+        if !p.is_finite() {
+            return None;
+        }
         let d = p - self.eye;
         let z = d.dot(self.forward);
-        if z <= 0.12 {
+        if !z.is_finite() || z <= 0.12 {
             return None;
         }
         let sx = d.dot(self.right) / (z * self.tan_half_x);
         let sy = d.dot(self.up) / (z * self.tan_half_y);
         let px = (sx * 0.5 + 0.5) * self.w as f32;
         let py = (0.5 - sy * 0.5) * self.h as f32;
+        if !px.is_finite() || !py.is_finite() {
+            return None;
+        }
         Some((px, py, z))
     }
 
@@ -783,14 +789,17 @@ pub fn render_panel_3d(world: &SandboxWorld, scene: &FrameScene, out_w: usize, o
             [36, 236, 255], // cyan = eye gaze
         );
 
-        // Clean compact neutral actor ID tag above head (`P1`..`P5`, `SUBJ`)
+        // Clean compact neutral actor ID tag above head (`P1`..`P5`, `SUBJ`).
+        // Guard strictly against non-finite / off-screen projections so labels NEVER snap to top-left!
         let tag_world = head + Vec3::new(0.0, 0.28, 0.0);
         if let Some((px, py, _)) = cam_out.project(tag_world) {
-            let tw = text_width(&actor.tag, 1) as i32;
-            let lx = (px as i32 - tw / 2).clamp(4, out_w as i32 - tw - 6);
-            let ly = (py as i32 - 8).clamp(22, out_h as i32 - 14);
-            let bg = if actor.is_player { [150, 32, 36] } else { [24, 30, 40] };
-            draw_pill_label(&mut panel.rgb, out_w, out_h, lx, ly, &actor.tag, 1, bg, 0.80, [242, 246, 252]);
+            if px >= -8.0 && px <= out_w as f32 + 8.0 && py >= 6.0 && py <= out_h as f32 {
+                let tw = text_width(&actor.tag, 1) as i32;
+                let lx = (px as i32 - tw / 2).clamp(4, out_w as i32 - tw - 6);
+                let ly = (py as i32 - 8).clamp(24, out_h as i32 - 14);
+                let bg = if actor.is_player { [150, 32, 36] } else { [24, 30, 40] };
+                draw_pill_label(&mut panel.rgb, out_w, out_h, lx, ly, &actor.tag, 1, bg, 0.80, [242, 246, 252]);
+            }
         }
     }
 
@@ -825,6 +834,9 @@ fn draw_3d_vector_arrow(
     head_len: f32,
     color: [u8; 3],
 ) {
+    if !start.is_finite() || !end.is_finite() {
+        return;
+    }
     if let (Some((x0, y0, _)), Some((x1, y1, _))) = (cam.project(start), cam.project(end)) {
         // Subtle dark outline for high contrast over light sidewalk/sky
         canvas.draw_line_aa(x0, y0, x1, y1, thickness + 1.4, [14, 18, 24], 0.55);
@@ -900,8 +912,18 @@ fn draw_actor_3d(cam: &Camera3D, fb: &mut FrameBuf, actor: &RenderedActor, rain:
     draw_sphere_prim(cam, fb, p_rto, 0.034, [0.24, 0.25, 0.28], rain, 0.14);
 
     // Expressive head sphere with directional face features driven by `FacialController` 67 morphs!
-    let head_rot = (rot * actor.pose.dq[J_HEAD]).normalize();
-    let head_center = p_head + head_rot * Vec3::new(0.0, 0.045, 0.01);
+    // Strictly guard head quaternion against non-finite/zero-norm degeneracy.
+    let raw_hq = rot * actor.pose.dq[J_HEAD];
+    let head_rot = if raw_hq.is_finite() && raw_hq.length_squared() > 1e-6 {
+        raw_hq.normalize()
+    } else {
+        rot
+    };
+    let head_center = if p_head.is_finite() {
+        p_head + head_rot * Vec3::new(0.0, 0.045, 0.01)
+    } else {
+        actor.world_pos + Vec3::new(0.0, 1.64, 0.0)
+    };
     let hair_col = if actor.is_player {
         [0.14, 0.13, 0.14]
     } else {
@@ -912,16 +934,29 @@ fn draw_actor_3d(cam: &Camera3D, fb: &mut FrameBuf, actor: &RenderedActor, rain:
             _ => [0.48, 0.42, 0.34],
         }
     };
-    draw_head_with_face(cam, fb, head_center, 0.104, head_rot, skin, hair_col, &actor.facial, rain);
+    draw_head_with_face(cam, fb, head_center, 0.106, head_rot, skin, hair_col, &actor.facial, rain);
 
-    // Socketed handheld prop silhouettes
-    match actor.held_prop {
+    // Socketed handheld prop silhouettes (including phone prop when PauseInspectOrFilm!)
+    let effective_prop = if actor.held_prop == HeldPropKind::None && actor.reaction == NpcReactionKind::PauseInspectOrFilm {
+        HeldPropKind::Phone
+    } else {
+        actor.held_prop
+    };
+    match effective_prop {
         HeldPropKind::Phone => {
-            let sock = actor.pose.hand_socket_world(actor.world_pos, rot, actor.scale, true);
-            let p0 = sock.wrist + sock.fingers * 0.04;
-            let p1 = p0 + sock.fingers * 0.11;
-            draw_capsule_prim(cam, fb, p0, p1, 0.022, [0.14, 0.16, 0.20], rain, 0.25);
-            draw_sphere_prim(cam, fb, p0 + sock.palm_normal * 0.015 + sock.fingers * 0.05, 0.016, [0.68, 0.88, 0.98], rain, 0.35);
+            // Crisp dark rectangular smartphone + glowing screen highlight held upright in right hand
+            let phone_center = p_rh + (rot * Vec3::Z) * 0.055 + Vec3::Y * 0.065;
+            let phone_rot = (rot * Quat::from_rotation_x(-0.18)).normalize();
+            draw_oriented_box(
+                cam,
+                fb,
+                phone_center,
+                phone_rot,
+                Vec3::new(0.040, 0.078, 0.010),
+                [0.10, 0.12, 0.16],
+                Some([0.62, 0.88, 0.99]),
+                rain,
+            );
         }
         HeldPropKind::CoffeeCup => {
             let sock = actor.pose.hand_socket_world(actor.world_pos, rot, actor.scale, true);
@@ -931,32 +966,96 @@ fn draw_actor_3d(cam: &Camera3D, fb: &mut FrameBuf, actor: &RenderedActor, rain:
             draw_sphere_prim(cam, fb, c1 + Vec3::Y * 0.01, 0.038, [0.95, 0.95, 0.94], rain, 0.15);
         }
         HeldPropKind::GroceryBag | HeldPropKind::Briefcase => {
-            let col = if actor.held_prop == HeldPropKind::Briefcase {
+            let col = if effective_prop == HeldPropKind::Briefcase {
                 [0.24, 0.17, 0.12]
             } else {
-                [0.72, 0.56, 0.38]
+                [0.74, 0.58, 0.40]
             };
-            let b0 = p_rh - Vec3::Y * 0.30;
-            let b1 = p_rh - Vec3::Y * 0.06;
-            draw_capsule_prim(cam, fb, b0, b1, 0.095, col, rain, 0.05);
+            // Push bag cleanly outward from right arm & right thigh + apply damped turn pendulum swing
+            let right_out = (rot * Vec3::NEG_X).normalize_or(Vec3::NEG_X);
+            let mut top = p_rh + right_out * 0.095 - Vec3::Y * 0.05;
+            let thigh_mid = 0.5 * (p_rt + p_rk);
+            let mut bottom = top - Vec3::Y * 0.27 + actor.bag_swing_world;
+            // Hard lateral thigh clearance guard so bag NEVER clips right thigh during 180-deg pivots
+            let bag_mid = 0.5 * (top + bottom);
+            let horiz_from_thigh = Vec3::new(bag_mid.x - thigh_mid.x, 0.0, bag_mid.z - thigh_mid.z);
+            let hdist = horiz_from_thigh.length();
+            let min_clear = 0.22f32;
+            if hdist < min_clear {
+                let push_dir = if hdist > 1e-4 { horiz_from_thigh / hdist } else { right_out };
+                let shift = push_dir * (min_clear - hdist);
+                top += shift * 0.6;
+                bottom += shift;
+            }
+            // Slender top handle strap connecting hand to bag top
+            draw_capsule_prim(cam, fb, p_rh, top, 0.012, [0.46, 0.36, 0.26], rain, 0.05);
+            draw_capsule_prim(cam, fb, bottom, top, 0.088, col, rain, 0.05);
         }
         HeldPropKind::Umbrella => {
-            let shaft_top = p_rh + Vec3::Y * 0.72;
-            draw_capsule_prim(cam, fb, p_rh - Vec3::Y * 0.08, shaft_top, 0.012, [0.16, 0.16, 0.18], rain, 0.25);
-            // Wide dome canopy made of overlapping slanted ribs around umbrella crown
+            // Elevated canopy strictly +24 cm clear above head crown & gaze arrows, with 0.35 s smooth open blend
+            let open = actor.umbrella_open.clamp(0.15, 1.0);
+            let crown_y = (head_center.y + 0.36).max(p_rh.y + 0.68);
+            let shaft_top = Vec3::new(p_rh.x, crown_y, p_rh.z);
+            draw_capsule_prim(cam, fb, p_rh - Vec3::Y * 0.06, shaft_top, 0.012, [0.16, 0.16, 0.18], rain, 0.25);
             let ucol = [
-                (jacket[0] * 0.7 + 0.12).min(0.85),
-                (jacket[1] * 0.7 + 0.14).min(0.85),
-                (jacket[2] * 0.7 + 0.22).min(0.92),
+                (jacket[0] * 0.68 + 0.14).min(0.86),
+                (jacket[1] * 0.68 + 0.16).min(0.86),
+                (jacket[2] * 0.68 + 0.24).min(0.94),
             ];
-            draw_sphere_prim(cam, fb, shaft_top + Vec3::Y * 0.02, 0.14, ucol, rain, 0.22);
+            let canopy_r = 0.12 + 0.42 * open;
+            let canopy_drop = 0.04 + 0.11 * open;
+            draw_sphere_prim(cam, fb, shaft_top + Vec3::Y * 0.02, 0.07 + 0.06 * open, ucol, rain, 0.22);
             for k in 0..8 {
                 let ang = k as f32 * std::f32::consts::TAU / 8.0;
-                let rim = shaft_top + Vec3::new(ang.cos() * 0.50, -0.15, ang.sin() * 0.50);
-                draw_capsule_prim(cam, fb, shaft_top + Vec3::Y * 0.05, rim, 0.075, ucol, rain, 0.22);
+                let rim = shaft_top + Vec3::new(ang.cos() * canopy_r, -canopy_drop, ang.sin() * canopy_r);
+                draw_capsule_prim(cam, fb, shaft_top + Vec3::Y * 0.03, rim, 0.045 + 0.025 * open, ucol, rain, 0.22);
             }
         }
         _ => {}
+    }
+}
+
+/// Draw an oriented 3D box (used for crisp smartphone prop silhouettes with lit screen face).
+#[allow(clippy::too_many_arguments)]
+fn draw_oriented_box(
+    cam: &Camera3D,
+    fb: &mut FrameBuf,
+    center: Vec3,
+    rot: Quat,
+    half_extents: Vec3,
+    body_col: [f32; 3],
+    screen_col: Option<[f32; 3]>,
+    rain: f32,
+) {
+    let r = half_extents.length() + 0.02;
+    let Some((ix0, iy0, ix1, iy1)) = cam.project_aabb(center - Vec3::splat(r), center + Vec3::splat(r)) else {
+        return;
+    };
+    let inv_rot = rot.inverse();
+    for py in iy0..=iy1 {
+        let fy = py as f32 + 0.5;
+        for px in ix0..=ix1 {
+            let fx = px as f32 + 0.5;
+            let rd = cam.ray_dir(fx, fy);
+            let lro = inv_rot * (cam.eye - center);
+            let lrd = inv_rot * rd;
+            if let Some((t, ln)) = intersect_aabb(lro, lrd, -half_extents, half_extents) {
+                let idx = py * fb.w + px;
+                if t < fb.zbuf[idx] {
+                    fb.zbuf[idx] = t;
+                    let hit_l = lro + lrd * t;
+                    let is_screen = screen_col.is_some()
+                        && ln.z.abs() > 0.5
+                        && hit_l.x.abs() < half_extents.x * 0.80
+                        && hit_l.y.abs() < half_extents.y * 0.82;
+                    if let (true, Some(sc)) = (is_screen, screen_col) {
+                        fb.rgb[idx] = sc;
+                    } else {
+                        fb.rgb[idx] = shade_surface(rot * ln, -rd, body_col, rain, 0.28);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1039,6 +1138,8 @@ fn draw_head_with_face(
     let w = &facial.weights;
     let smile = 0.5 * (w[AK_MOUTH_SMILE_L] + w[AK_MOUTH_SMILE_R]);
     let frown = 0.5 * (w[AK_MOUTH_FROWN_L] + w[AK_MOUTH_FROWN_R]);
+    let mouth_press = 0.5 * (w[AK_MOUTH_PRESS_L] + w[AK_MOUTH_PRESS_R]);
+    let nose_sneer = 0.5 * (w[AK_NOSE_SNEER_L] + w[AK_NOSE_SNEER_R]);
     let jaw_open = w[AK_JAW_OPEN];
     let brow_dn_l = w[AK_BROW_DOWN_L];
     let brow_dn_r = w[AK_BROW_DOWN_R];
@@ -1068,70 +1169,112 @@ fn draw_head_with_face(
                 let mut alb = skin_base;
 
                 // Hair cap over top & back of cranium so head heading reads clearly from every angle
-                let hair_line = 0.44 - 0.55 * (-ln.z).max(0.0);
+                let hair_line = 0.45 - 0.55 * (-ln.z).max(0.0);
                 if ln.y > hair_line || ln.z < -0.18 {
                     alb = hair_col;
-                } else if ln.z > 0.25 {
-                    // Physiological cheek flush
-                    let cheek = (1.0 - ((ln.x.abs() - 0.36).abs() / 0.26)).clamp(0.0, 1.0)
-                        * (1.0 - ((ln.y + 0.08).abs() / 0.22)).clamp(0.0, 1.0);
-                    alb[0] = (alb[0] + flush * cheek * 0.16).min(1.0);
-                    alb[1] = (alb[1] - flush * cheek * 0.06).max(0.0);
-                    alb[2] = (alb[2] - flush * cheek * 0.06).max(0.0);
+                } else if ln.z > 0.20 {
+                    // Physiological cheek flush (warm hemoglobin rosiness on cheeks/nose)
+                    let cheek = (1.0 - ((ln.x.abs() - 0.36).abs() / 0.28)).clamp(0.0, 1.0)
+                        * (1.0 - ((ln.y + 0.08).abs() / 0.24)).clamp(0.0, 1.0);
+                    let flush_vis = (flush * 0.22 + 0.04).min(0.26);
+                    alb[0] = (alb[0] + flush_vis * cheek).min(1.0);
+                    alb[1] = (alb[1] - flush * cheek * 0.09).max(0.0);
+                    alb[2] = (alb[2] - flush * cheek * 0.09).max(0.0);
 
-                    // Subtle nose bridge highlight
-                    if ln.x.abs() < 0.08 && (-0.18..0.10).contains(&ln.y) {
-                        alb = [alb[0] * 0.93, alb[1] * 0.90, alb[2] * 0.88];
+                    // Sculpted nose bridge & subtle nostril shadow (gives clear 3D facial readability!)
+                    if ln.x.abs() < 0.075 && (-0.16..0.08).contains(&ln.y) {
+                        let ridge = 1.0 - (ln.x.abs() / 0.075);
+                        alb = [
+                            (alb[0] * (1.0 - 0.12 * ridge)).max(0.0),
+                            (alb[1] * (1.0 - 0.14 * ridge)).max(0.0),
+                            (alb[2] * (1.0 - 0.15 * ridge)).max(0.0),
+                        ];
+                    }
+                    if ln.x.abs() < 0.11 && (-0.19..-0.12).contains(&ln.y) {
+                        let sneer_sh = 0.14 + 0.18 * nose_sneer;
+                        alb = [alb[0] * (1.0 - sneer_sh), alb[1] * (1.0 - sneer_sh), alb[2] * (1.0 - sneer_sh)];
                     }
 
-                    // Left (+X) and right (-X) eyes + irises shifted by eye yaw/pitch
+                    // Left (+X) and right (-X) eyes: bright sclera, upper eyelid lash arc, shifted iris/pupil
                     for &(ex, blink, wide, squint, eye_yp) in &[
-                        (0.28f32, blink_l, wide_l, squint_l, facial.eye_left_yaw_pitch),
-                        (-0.28f32, blink_r, wide_r, squint_r, facial.eye_right_yaw_pitch),
+                        (0.30f32, blink_l, wide_l, squint_l, facial.eye_left_yaw_pitch),
+                        (-0.30f32, blink_r, wide_r, squint_r, facial.eye_right_yaw_pitch),
                     ] {
                         let dx = ln.x - ex;
-                        let dy = ln.y - 0.14;
-                        let rx = 0.115f32;
-                        let ry = (0.068 * (1.0 - 0.85 * blink) * (1.0 + 0.35 * wide - 0.32 * squint)).max(0.012);
+                        let dy = ln.y - 0.12;
+                        let rx = 0.148f32;
+                        let ry = (0.092 * (1.0 - 0.84 * blink) * (1.0 + 0.36 * wide - 0.32 * squint)).max(0.016);
                         let ed2 = (dx / rx).powi(2) + (dy / ry).powi(2);
-                        if ed2 < 1.0 {
-                            alb = [0.95, 0.96, 0.97]; // sclera
-                            let ix = dx - eye_yp[0] * 0.35;
-                            let iy = dy - eye_yp[1] * 0.30;
-                            if ix * ix + iy * iy < 0.044 * 0.044 {
-                                alb = [0.10, 0.12, 0.15]; // iris + pupil
+                        // Crisp dark upper eyelid/lash contour directly above eye opening
+                        let lid_y = 0.12 + ry * (1.0 - (dx / (rx * 1.15)).powi(2)).max(0.0).sqrt();
+                        if dx.abs() < rx * 1.08 && (ln.y - lid_y).abs() < 0.026 {
+                            alb = [0.16, 0.13, 0.12];
+                        } else if ed2 < 1.0 {
+                            alb = [0.96, 0.97, 0.98]; // bright sclera
+                            let ix = dx - eye_yp[0] * 0.42;
+                            let iy = dy - eye_yp[1] * 0.34;
+                            let ir2 = ix * ix + iy * iy;
+                            if ir2 < 0.064 * 0.064 {
+                                // Colored iris ring + dark pupil center
+                                alb = if ir2 < 0.036 * 0.036 {
+                                    [0.06, 0.07, 0.09]
+                                } else {
+                                    [0.24, 0.20, 0.17]
+                                };
                             }
                         }
                     }
 
-                    // Expressive eyebrows driven by brow-down (anger) / inner+outer up (surprise)
-                    if (0.12..0.46).contains(&ln.x.abs()) {
+                    // Bold, expressive eyebrows driven cleanly by ARKit brow morphs
+                    if (0.10..0.49).contains(&ln.x.abs()) {
                         let is_left = ln.x > 0.0;
-                        let u = (ln.x.abs() - 0.12) / 0.34; // 0 = inner, 1 = outer
+                        let u = (ln.x.abs() - 0.10) / 0.39; // 0 = inner, 1 = outer
                         let dn = if is_left { brow_dn_l } else { brow_dn_r };
                         let up_out = if is_left { brow_up_l } else { brow_up_r };
-                        let y_inner = 0.28 - 0.085 * dn + 0.085 * brow_up_in;
-                        let y_outer = 0.30 - 0.025 * dn + 0.080 * up_out;
-                        let brow_y = y_inner * (1.0 - u) + y_outer * u;
-                        if (ln.y - brow_y).abs() < 0.028 {
-                            alb = [hair_col[0] * 0.7, hair_col[1] * 0.7, hair_col[2] * 0.7];
+                        let arch = (u * std::f32::consts::PI).sin() * 0.035;
+                        let y_inner = 0.28 - 0.11 * dn + 0.10 * brow_up_in;
+                        let y_outer = 0.29 - 0.02 * dn + 0.09 * up_out;
+                        let brow_y = y_inner * (1.0 - u) + y_outer * u + arch;
+                        let dist = (ln.y - brow_y).abs();
+                        if dist < 0.046 {
+                            let bcol = [
+                                (hair_col[0] * 0.55).min(0.22),
+                                (hair_col[1] * 0.55).min(0.18),
+                                (hair_col[2] * 0.55).min(0.16),
+                            ];
+                            let cov = (1.0 - (dist / 0.046).powi(2)).clamp(0.0, 1.0);
+                            for c in 0..3 {
+                                alb[c] = alb[c] * (1.0 - cov * 0.92) + bcol[c] * (cov * 0.92);
+                            }
                         }
                     }
 
-                    // Expressive mouth arc / open ellipse driven by smile, frown & jaw_open
-                    if ln.x.abs() < 0.24 {
-                        let u = ln.x / 0.24; // -1..+1
-                        let curve = (smile * 0.095 - frown * 0.085) * (u * u - 0.5);
-                        let mouth_y = -0.34 + curve;
-                        let open_h = 0.022 + jaw_open * 0.095;
+                    // Crisp expressive mouth: smile curve, frown curve, tense press, or shouting/talking open gap
+                    if ln.x.abs() < 0.29 {
+                        let u = ln.x / 0.29; // -1..+1
+                        let curve = (smile * 0.135 - frown * 0.115) * (u * u - 0.45);
+                        let mouth_y = -0.34 + curve - 0.02 * frown;
+                        let closed_h = (0.040 - 0.014 * mouth_press).max(0.024);
+                        let open_h = closed_h + jaw_open * 0.115;
                         let dy = ln.y - mouth_y;
                         let md2 = u * u + (dy / open_h).powi(2);
                         if md2 < 1.0 {
-                            alb = if jaw_open > 0.18 {
-                                [0.22, 0.08, 0.09] // open speaking/shouting mouth cavity
+                            if jaw_open > 0.14 && md2 < 0.68 {
+                                // Open speaking/shouting mouth cavity with subtle upper teeth edge
+                                alb = if dy > open_h * 0.22 {
+                                    [0.86, 0.85, 0.82]
+                                } else {
+                                    [0.18, 0.05, 0.06]
+                                };
                             } else {
-                                [0.46, 0.22, 0.22] // expressive lip line
-                            };
+                                // Clear, legible lip/mouth line (slightly darker when tense/frowning)
+                                let dark = 0.28 * frown + 0.18 * mouth_press;
+                                alb = [
+                                    (0.56 - dark * 0.4).clamp(0.24, 0.65),
+                                    (0.23 - dark * 0.3).clamp(0.10, 0.32),
+                                    (0.22 - dark * 0.3).clamp(0.10, 0.30),
+                                ];
+                            }
                         }
                     }
                 }
