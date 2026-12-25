@@ -503,6 +503,17 @@ impl DamageBook {
         self.cars.remove(&key)
     }
 
+    /// (`--crash-crumple`) Show a dent while the metal folds, not when its hit has settled.
+    pub fn show_as_it_folds(&mut self, on: bool) {
+        self.as_it_folds = on;
+    }
+
+    /// The dents `key`'s front stands at: those still folding are the crash's own.
+    pub fn settled(&self, key: u64) -> &[Dent] {
+        let folding = self.folding.get(&key).copied().unwrap_or(0);
+        self.get(key).map_or(&[], |r| &r.dents[..r.dents.len().saturating_sub(folding)])
+    }
+
     /// Everything kept, emptied (a server takes a world's book).
     pub fn take(&mut self) -> BTreeMap<u64, DamageRecord> {
         self.folding.clear();
@@ -700,6 +711,9 @@ pub enum DamageMode {
     /// Measure only: the owner takes each step's contacts (`take_steps`) into its own book
     /// (a server's player and traffic worlds).
     Measure,
+    /// Measure nothing: the cars only fold (`crumple`), as in the world that decides (a client
+    /// that predicts its own car).
+    Fold,
 }
 
 #[derive(Clone, Debug)]
@@ -742,6 +756,8 @@ pub struct CarDamage {
     pub taken: BTreeMap<u64, u64>,
     /// (`--crash-crumple`) How the cars fold.
     pub crumple: Crumple,
+    /// The settled dents of the cars of a world that keeps no record itself (`tell`), by key.
+    told: BTreeMap<u64, Vec<Dent>>,
 }
 
 impl Default for CarDamage {
@@ -757,6 +773,7 @@ impl Default for CarDamage {
             adopted: BTreeMap::new(),
             taken: BTreeMap::new(),
             crumple: Crumple::default(),
+            told: BTreeMap::new(),
         }
     }
 }
@@ -777,6 +794,25 @@ impl CarDamage {
 
     pub fn measuring(&self) -> bool {
         self.mode != DamageMode::Off
+    }
+
+    /// The dents of car `key` where the record is kept elsewhere: its front folds on past them.
+    pub fn tell(&mut self, key: u64, dents: Vec<Dent>) {
+        if dents.is_empty() {
+            self.told.remove(&key);
+        } else {
+            self.told.insert(key, dents);
+        }
+    }
+
+    pub fn told(&self, key: u64) -> &[Dent] {
+        self.told.get(&key).map_or(&[], Vec::as_slice)
+    }
+
+    /// Fold the same cars as `old`, whose world this one's takes the place of.
+    pub fn take_over(&mut self, old: Self) {
+        self.set_mode(old.mode);
+        (self.crumple.force, self.crumple.late, self.told) = (old.crumple.force, old.crumple.late, old.told);
     }
 
     /// Name `car` for the next step under `key`. Nothing when off.
@@ -839,8 +875,8 @@ impl CarDamage {
 
     /// Take each named car's state before the step.
     pub(crate) fn before_step(&mut self, physics: &mut PhysicsWorld) {
-        // A dent still folding is the crash's own.
-        let dents = |key| self.book.get(key).map_or(vec![], |r| r.dents[..r.dents.len().saturating_sub(self.book.folding.get(&key).copied().unwrap_or(0))].to_vec());
+        let (records, book, told) = (self.mode == DamageMode::Record, &self.book, &self.told);
+        let dents = |key| if records { book.settled(key).to_vec() } else { told.get(&key).cloned().unwrap_or_default() };
         self.crumple.begin(physics, self.named.iter().filter_map(|(key, n)| Some((n.collider, n.car.crush?, n.half_height, dents(*key)))));
         self.book.as_it_folds = self.crumple.on();
         for n in self.named.values_mut() {
@@ -854,7 +890,7 @@ impl CarDamage {
 
     /// Measure the step's contacts between named cars, keep or hold them, forget the names.
     pub(crate) fn after_step(&mut self, physics: &PhysicsWorld) {
-        for (&key, n) in &self.named {
+        for (&key, n) in self.named.iter().filter(|_| self.mode != DamageMode::Fold) {
             let Some(b1) = &n.before else { continue };
             for pair in physics.narrow_phase.contact_pairs_with(n.collider) {
                 if !pair.has_any_active_contact() {
