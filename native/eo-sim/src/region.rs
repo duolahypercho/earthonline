@@ -116,6 +116,9 @@ pub struct RegionConfig {
     /// leashed dogs act (`LifeSim::enable_dogs`): pee, poop, bark, crouch, flip, slide, and their
     /// owners wait for them. Off, the dogs only heel as before.
     pub npc_dogs: bool,
+    /// (`--npc-behavior`; false by default) Opt-in predictive NPC memory, kinematic intent,
+    /// Boltzmann tactical reactions, and dynamic need-driven routine replanning.
+    pub npc_behavior: bool,
     /// (eo-app `--no-traffic-recycle-spread` turns it off; on in
     /// `game_default`) The car recycler puts each car down on the next lane
     /// round the focus in turn, alternating lanes heading toward and away
@@ -130,7 +133,11 @@ impl RegionConfig {
     /// Whether any rich NPC life/vehicle/social/supermarket subsystem is active.
     #[inline]
     pub const fn rich_life_enabled(&self) -> bool {
-        self.npc_routines || self.npc_vehicles || self.npc_social || self.supermarket
+        self.npc_routines
+            || self.npc_vehicles
+            || self.npc_social
+            || self.supermarket
+            || self.npc_behavior
     }
 }
 
@@ -206,6 +213,7 @@ impl RegionConfig {
             supermarket: false,
             rain_intensity: 0.0,
             npc_dogs: false,
+            npc_behavior: false,
             recycle_spread: true,
         }
     }
@@ -236,6 +244,7 @@ impl RegionConfig {
             supermarket: false,
             rain_intensity: 0.0,
             npc_dogs: false,
+            npc_behavior: false,
             recycle_spread: false,
         }
     }
@@ -550,6 +559,7 @@ impl Region {
         life.enable_supermarket = self.cfg.supermarket;
         life.enable_district_streaming = self.cfg.npc_routines;
         life.enable_dogs = self.cfg.npc_dogs;
+        life.enable_behavior = self.cfg.npc_behavior;
         life.rain_intensity = self.cfg.rain_intensity;
         if resident_count > 0 {
             life.populate_near(net, [self.focus.x, self.focus.z], 400.0, resident_count, self.cfg.hour);
@@ -577,6 +587,14 @@ impl Region {
         }
     }
 
+    /// (`--npc-behavior`) Provide explicit player position, velocity (m/s), and look yaw (radians)
+    /// to the 1.5 s kinematic intent predictor.
+    pub fn set_player_kinematics(&mut self, pos: [f64; 3], vel: [f64; 3], look_yaw: f64) {
+        if let Some(life) = &mut self.life {
+            life.set_player_kinematics(pos, vel, look_yaw);
+        }
+    }
+
     /// Currently claimed (reserved/occupied) parking stall IDs so static `eo-props` parked cars skip them.
     pub fn claimed_parking_stalls(&self) -> Option<&HashSet<StallId>> {
         self.life.as_ref().map(|l| l.stalls.claimed_stall_ids())
@@ -594,8 +612,12 @@ impl Region {
         match cmd {
             SimCommand::Greet { walker_id, player_pos } => {
                 if let Some(life) = &mut self.life {
-                    let id = life.citizens.iter().find(|c| c.walker_id == walker_id).map_or(walker_id, |c| c.id);
-                    life.social.greet(id, player_pos, time);
+                    if life.enable_behavior {
+                        life.player_wave_at(walker_id, player_pos, time);
+                    } else {
+                        let id = life.citizens.iter().find(|c| c.walker_id == walker_id).map_or(walker_id, |c| c.id);
+                        life.social.greet(id, player_pos, time);
+                    }
                 }
             }
             SimCommand::TakeOccupied {key, player_pos, player_yaw} => {
@@ -1853,6 +1875,7 @@ impl Region {
                 self.cfg.supermarket,
             );
             life.enable_dogs = self.cfg.npc_dogs;
+            life.enable_behavior = self.cfg.npc_behavior;
             life.rain_intensity = self.cfg.rain_intensity;
             self.life = Some(life);
         }
@@ -1861,6 +1884,7 @@ impl Region {
             life.enable_vehicles = self.cfg.npc_vehicles || life.enable_vehicles;
             life.enable_social = self.cfg.npc_social || life.enable_social;
             life.enable_supermarket = self.cfg.supermarket || !life.venues.is_empty();
+            life.enable_behavior = self.cfg.npc_behavior || life.enable_behavior;
             life.rain_intensity = self.cfg.rain_intensity;
 
             let mut ambient_inputs = Vec::new();

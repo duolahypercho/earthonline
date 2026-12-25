@@ -302,6 +302,29 @@ impl Site {
     pub fn population(&self) -> usize {
         self.starts.len()
     }
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+    /// Summarize this site's anchor point and pose affordances `(anchor, has_rest, has_curiosity, has_shelter)`
+    /// for need-driven smart-object advertisements (`--npc-behavior`).
+    pub fn affordance_summary(&self) -> Option<(Point, bool, bool, bool)> {
+        let anchor = self.starts.first().and_then(|&i| self.nodes.get(i)).map(|n| n.feet)?;
+        let mut has_rest = false;
+        let mut has_curiosity = false;
+        let mut has_shelter = false;
+        for n in &self.nodes {
+            if matches!(n.pose, Pose::Sit | Pose::SitPhone | Pose::Lounge | Pose::Lean) {
+                has_rest = true;
+            }
+            if matches!(n.pose, Pose::Browse | Pose::Photo) {
+                has_curiosity = true;
+            }
+            if n.entrance {
+                has_shelter = true;
+            }
+        }
+        Some((anchor, has_rest, has_curiosity, has_shelter))
+    }
 }
 
 /// Replace a provider's registrations as one snapshot when a tile changes.

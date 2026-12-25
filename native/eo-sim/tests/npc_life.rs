@@ -2695,3 +2695,814 @@ fn outer_ring_spawns_bias_inward_toward_focus_and_motion_is_smooth() {
     }
     assert!(saw_curved_corner, "expected 3-point curved corner fillet at 90-degree sidewalk turn");
 }
+
+// ---------------------------------------------------------------------------
+// (`--npc-behavior`) Predictive Behavior, Memory, Causality, Diversity & Parity Tests
+// ---------------------------------------------------------------------------
+
+fn behavior_test_places() -> Arc<PlaceIndex> {
+    let mk = |id: u32, bid: &str, name: &str, kind: PlaceKind, pos: [f64; 2]| Place {
+        id,
+        building_id: bid.into(),
+        name: name.into(),
+        kind,
+        door: DoorAnchor { pos, normal: [0.0, 1.0] },
+        centroid: pos,
+        residential_units: if kind == PlaceKind::Home { 16 } else { 0 },
+        storeys: 3,
+        open_hours: [0.0, 24.0],
+    };
+    Arc::new(PlaceIndex::from_places(vec![
+        mk(0, "b-home", "Maple Apartments", PlaceKind::Home, [10.0, -5.0]),
+        mk(1, "b-work", "Civic Offices", PlaceKind::Workplace, [145.0, -5.0]),
+        mk(2, "b-cafe", "Corner Espresso", PlaceKind::Cafe, [45.0, -5.0]),
+        mk(3, "b-mkt", "Neighborhood Market", PlaceKind::Supermarket, [110.0, 5.0]),
+        mk(4, "b-park", "Sunlit Plaza", PlaceKind::ParkPlaza, [70.0, 5.0]),
+    ]))
+}
+
+fn make_walking_citizen(
+    id: u32,
+    seed: u32,
+    pos: [f64; 2],
+    goal: [f64; 2],
+    yaw: f64,
+    dest_place: u32,
+    dest_kind: PlaceKind,
+) -> Citizen {
+    let pers = Personality::for_citizen(id, seed);
+    Citizen {
+        id,
+        walker_id: RESIDENT_WALKER_ID_BASE + id,
+        home_place: 0,
+        work_place: 1,
+        favorite_supermarket: 3,
+        favorite_cafe: 2,
+        profile: CitizenProfile::default(),
+        dog: None,
+        avatar_override: AVATAR_DEFAULT,
+        hero_candidate: false,
+        personality: pers,
+        cruise_speed: 1.35,
+        schedule: vec![
+            ScheduleBlock {
+                start_hour: 0.0,
+                place_id: dest_place,
+                place_kind: dest_kind,
+                is_cashier_shift: false,
+                is_dog_walk: false,
+            },
+        ],
+        active_block: 0,
+        owned_car: None,
+        leg: CitizenLeg::Walking {
+            goal,
+            purpose: eo_sim::life::WalkPurpose::ToPlace(dest_place),
+            route: None,
+            step_idx: 0,
+            footway: eo_sim::network::NONE,
+            arc: 0.0,
+            dir: 1,
+            kerb_wait: None,
+            crossing_leg: None,
+        },
+        materialized: true,
+        pos,
+        y: f64::NAN,
+        yaw,
+        speed: 1.30,
+        gait: 0.0,
+        held_prop: HeldPropKind::None,
+        last_social: Default::default(),
+        audio_events: AUDIO_EVENT_NONE,
+        car_audio_events: AUDIO_EVENT_NONE,
+    }
+}
+
+#[test]
+fn behavior_causal_monotonicity_100_citizens() {
+    use eo_sim::behavior::{CONTACT_BUMP_DIST_M, MemoryEntry, MemoryKind, PLAYER_ACTOR_ID};
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+    let n = 100u32;
+
+    // -----------------------------------------------------------------------
+    // (a) Volatility sweep: 0.1 -> 0.9 increases VerbalSnap/ConfrontOrFlee and lowers IgnoreRushed.
+    // -----------------------------------------------------------------------
+    let run_volatility_cohort = |vol: f32| -> (usize, usize) {
+        let mut life = LifeSim::new(777, places.clone(), StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new());
+        life.enable_routines = false;
+        life.enable_vehicles = false;
+        life.enable_social = true;
+        life.enable_behavior = true;
+        for i in 0..n {
+            // Space each citizen on its own parallel corridor so cohorts remain strictly independent.
+            let z = (i as f64) * 30.0;
+            let (dest_p, dest_k) = if i % 2 == 0 {
+                (1, PlaceKind::Workplace)
+            } else {
+                (4, PlaceKind::ParkPlaza)
+            };
+            let mut c = make_walking_citizen(i, 777, [20.0, z], [75.0, z], std::f64::consts::FRAC_PI_2, dest_p, dest_k);
+            c.personality.volatility = vol;
+            life.add_citizen(c);
+            // Provoke each citizen identically with a nearby horn/commotion 3.5 m ahead.
+            life.record_street_commotion([23.5, 0.0, z], 0.62, PLAYER_ACTOR_ID, 0.1);
+            life.inject_citizen_memory(
+                i,
+                MemoryEntry {
+                    time: 0.1,
+                    actor_id: PLAYER_ACTOR_ID,
+                    kind: MemoryKind::AggressiveHonk,
+                    place_id: dest_p,
+                    salience: 0.55,
+                    valence: -0.50,
+                    confidence: 1.0,
+                },
+            );
+        }
+        for step in 1..=20 {
+            let t = 0.1 + step as f64 * 0.05;
+            life.step(&net, &fleet, [20.0, 0.0], 12.0, t, 0.05, &[]);
+        }
+        let mut aggro = 0usize;
+        let mut ignore = 0usize;
+        for i in 0..n {
+            let r = life.citizen_behavior_cue(i, [0.0, 0.0]).reaction;
+            if matches!(r, NpcReactionKind::VerbalSnap | NpcReactionKind::ConfrontOrFlee) {
+                aggro += 1;
+            }
+            if r == NpcReactionKind::IgnoreRushed {
+                ignore += 1;
+            }
+        }
+        (aggro, ignore)
+    };
+    let (low_aggro, low_ignore) = run_volatility_cohort(0.1);
+    let (high_aggro, high_ignore) = run_volatility_cohort(0.9);
+    eprintln!(
+        "CAUSAL(a) volatility 0.1->0.9: aggro {low_aggro}->{high_aggro}, ignore {low_ignore}->{high_ignore}"
+    );
+    assert!(
+        high_aggro > low_aggro + 25,
+        "volatility 0.1->0.9 must strongly raise VerbalSnap/ConfrontOrFlee ({low_aggro} -> {high_aggro})"
+    );
+    assert!(
+        high_ignore < low_ignore,
+        "volatility 0.1->0.9 must reduce passive IgnoreRushed ({low_ignore} -> {high_ignore})"
+    );
+
+    // -----------------------------------------------------------------------
+    // (b) Memory A/B: BumpedByPlayer & CarStolenByPlayer increase avoidance/wariness & lower warmth vs stranger.
+    // -----------------------------------------------------------------------
+    let run_memory_cohort = |mem_kind: Option<MemoryKind>| -> (usize, usize, f32) {
+        let mut life = LifeSim::new(888, places.clone(), StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new());
+        life.enable_routines = false;
+        life.enable_vehicles = false;
+        life.enable_social = true;
+        life.enable_behavior = true;
+        // All 100 citizens face east (+X) on a gentle arc around the player at (35, 0), 4.5..5.5 m away.
+        for i in 0..n {
+            let ang = (i as f64) * std::f64::consts::TAU / (n as f64);
+            let dist = 5.0;
+            let px = 35.0 - ang.sin() * dist;
+            let pz = -ang.cos() * dist;
+            let yaw = ang; // facing directly toward player at (35, 0)
+            let c = make_walking_citizen(i, 888, [px, pz], [35.0, 0.0], yaw, 4, PlaceKind::ParkPlaza);
+            life.add_citizen(c);
+            if let Some(kind) = mem_kind {
+                life.inject_citizen_memory(
+                    i,
+                    MemoryEntry {
+                        time: 10.0,
+                        actor_id: PLAYER_ACTOR_ID,
+                        kind,
+                        place_id: 4,
+                        salience: if kind == MemoryKind::CarStolenByPlayer { 1.0 } else { 0.90 },
+                        valence: if kind == MemoryKind::CarStolenByPlayer { -1.0 } else { -0.85 },
+                        confidence: 1.0,
+                    },
+                );
+            }
+        }
+        // Encounter occurs 180 seconds (3 minutes) later so persistence across minutes is verified too!
+        life.set_player_kinematics([35.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0);
+        for step in 1..=20 {
+            let t = 190.0 + step as f64 * 0.05;
+            life.step(&net, &fleet, [35.0, 0.0], 12.0, t, 0.05, &[]);
+        }
+        let mut wary_avoid = 0usize;
+        let mut warm = 0usize;
+        let mut tension_sum = 0.0_f32;
+        for i in 0..n {
+            let cue = life.citizen_behavior_cue(i, [0.0, 0.0]);
+            tension_sum += cue.tension;
+            match cue.reaction {
+                NpcReactionKind::WarySidestep
+                | NpcReactionKind::CrossStreetAvoid
+                | NpcReactionKind::VerbalSnap
+                | NpcReactionKind::ConfrontOrFlee => wary_avoid += 1,
+                NpcReactionKind::WarmGreet | NpcReactionKind::BriefNod => warm += 1,
+                _ => {}
+            }
+        }
+        (wary_avoid, warm, tension_sum / n as f32)
+    };
+    let (clean_wary, clean_warm, clean_tens) = run_memory_cohort(None);
+    let (bump_wary, bump_warm, bump_tens) = run_memory_cohort(Some(MemoryKind::BumpedByPlayer));
+    let (theft_wary, theft_warm, theft_tens) = run_memory_cohort(Some(MemoryKind::CarStolenByPlayer));
+    eprintln!(
+        "CAUSAL(b) memory: clean(wary={clean_wary}, warm={clean_warm}, tens={clean_tens:.2}) | bumped(wary={bump_wary}, warm={bump_warm}, tens={bump_tens:.2}) | stolen(wary={theft_wary}, warm={theft_warm}, tens={theft_tens:.2})"
+    );
+    assert!(bump_wary > clean_wary + 40, "BumpedByPlayer must strongly increase avoidance/wariness");
+    assert!(theft_wary > clean_wary + 40, "CarStolenByPlayer must strongly increase avoidance/wariness");
+    assert!(bump_warm < clean_warm, "BumpedByPlayer must lower warmth vs stranger");
+    assert!(theft_warm < clean_warm, "CarStolenByPlayer must lower warmth vs stranger");
+    assert!(bump_tens > clean_tens + 0.15 && theft_tens > clean_tens + 0.15);
+
+    // -----------------------------------------------------------------------
+    // (c) Rain intensity 0.0 -> 1.0 without umbrella increases RainShelter detours & posture_hunch.
+    // -----------------------------------------------------------------------
+    let run_rain_cohort = |rain: f32| -> (u64, usize, f32) {
+        let mut life = LifeSim::new(999, places.clone(), StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new());
+        life.enable_routines = false;
+        life.enable_vehicles = false;
+        life.enable_social = false;
+        life.enable_behavior = true;
+        life.rain_intensity = rain;
+        for i in 0..n {
+            let x = 20.0 + (i as f64 % 20.0) * 2.5;
+            let z = 5.0 + (i as f64 / 20.0).floor() * 1.8;
+            let c = make_walking_citizen(i, 999, [x, z], [120.0, z], std::f64::consts::FRAC_PI_2, 4, PlaceKind::ParkPlaza);
+            life.add_citizen(c);
+            life.set_citizen_umbrella(i, false);
+        }
+        for step in 1..=90 {
+            let t = step as f64 * 0.05;
+            life.step(&net, &fleet, [45.0, 0.0], 12.0, t, 0.05, &[]);
+        }
+        let mut shelter_reactions = 0usize;
+        let mut hunch_sum = 0.0_f32;
+        for i in 0..n {
+            let cue = life.citizen_behavior_cue(i, [0.0, 0.0]);
+            if cue.reaction == NpcReactionKind::RainShelter {
+                shelter_reactions += 1;
+            }
+            hunch_sum += cue.posture_hunch;
+        }
+        (life.behavior_stats().rain_shelter_detours, shelter_reactions, hunch_sum / n as f32)
+    };
+    let (dry_detours, dry_react, dry_hunch) = run_rain_cohort(0.0);
+    let (wet_detours, wet_react, wet_hunch) = run_rain_cohort(1.0);
+    eprintln!(
+        "CAUSAL(c) rain 0.0->1.0: detours {dry_detours}->{wet_detours}, reactions {dry_react}->{wet_react}, hunch {dry_hunch:.2}->{wet_hunch:.2}"
+    );
+    assert_eq!(dry_detours, 0);
+    assert_eq!(dry_react, 0);
+    assert!(wet_detours >= 70, "expected >= 70 rain shelter detours without umbrella, got {wet_detours}");
+    assert!(wet_react >= 70, "expected >= 70 RainShelter reactions without umbrella, got {wet_react}");
+    assert!(wet_hunch > dry_hunch + 0.45, "heavy rain must raise posture_hunch ({dry_hunch:.2} -> {wet_hunch:.2})");
+
+    // -----------------------------------------------------------------------
+    // (d) High closing speed triggers pre-contact alert_weight > 0.5 & WarySidestep BEFORE 0.44 m.
+    // -----------------------------------------------------------------------
+    let run_approach_cohort = |sprint_speed: f64| -> (usize, usize, f64) {
+        let mut alerts_pre = 0usize;
+        let mut sidesteps_pre = 0usize;
+        let mut min_dist_at_trigger = f64::INFINITY;
+        for i in 0..n {
+            let mut life = LifeSim::new(500 + i, places.clone(), StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new());
+            life.enable_routines = false;
+            life.enable_vehicles = false;
+            life.enable_social = true;
+            life.enable_behavior = true;
+            let c = make_walking_citizen(i, 500 + i, [20.0, -5.0], [80.0, -5.0], std::f64::consts::FRAC_PI_2, 1, PlaceKind::Workplace);
+            life.add_citizen(c);
+
+            let mut px = 26.0_f64;
+            let mut fired_alert = false;
+            let mut fired_sidestep = false;
+            for step in 1..=28 {
+                let t = step as f64 * 0.05;
+                px -= sprint_speed * 0.05;
+                let cpos = life.citizens[0].pos;
+                let dist = (px - cpos[0]).hypot(-5.0 - cpos[1]);
+                if dist <= 0.90 {
+                    break;
+                }
+                life.set_player_kinematics([px, 0.0, -5.0], [-sprint_speed, 0.0, 0.0], -std::f64::consts::FRAC_PI_2);
+                life.step(&net, &fleet, [20.0, -5.0], 12.0, t, 0.05, &[]);
+                let cue = life.citizen_behavior_cue(i, [0.0, 0.0]);
+                let post_cpos = life.citizens[0].pos;
+                let post_dist = (px - post_cpos[0]).hypot(-5.0 - post_cpos[1]);
+                if post_dist > CONTACT_BUMP_DIST_M && cue.alert_weight > 0.5 && cue.alert_target[0].is_finite() {
+                    fired_alert = true;
+                    min_dist_at_trigger = min_dist_at_trigger.min(post_dist);
+                }
+                if post_dist > CONTACT_BUMP_DIST_M && cue.reaction == NpcReactionKind::WarySidestep {
+                    fired_sidestep = true;
+                }
+            }
+            if fired_alert {
+                alerts_pre += 1;
+            }
+            if fired_sidestep {
+                sidesteps_pre += 1;
+            }
+        }
+        (alerts_pre, sidesteps_pre, min_dist_at_trigger)
+    };
+    let (slow_alerts, slow_side, _) = run_approach_cohort(0.0);
+    let (fast_alerts, fast_side, trigger_dist) = run_approach_cohort(4.8);
+    eprintln!(
+        "CAUSAL(d) closing speed 0.0->4.8 m/s: pre-contact alerts {slow_alerts}->{fast_alerts}, WarySidestep {slow_side}->{fast_side}, min_dist={trigger_dist:.2}m"
+    );
+    assert!(fast_alerts >= 90, "high closing speed must fire pre-contact alert_weight > 0.5 (got {fast_alerts}/100)");
+    assert!(fast_side >= 80, "high closing speed must fire pre-contact WarySidestep (got {fast_side}/100)");
+    assert!(fast_alerts > slow_alerts + 50 && fast_side > slow_side + 50);
+    assert!(trigger_dist > CONTACT_BUMP_DIST_M, "alert must fire strictly before 0.44 m bump distance");
+}
+
+#[test]
+fn behavior_anti_clone_diversity_50_witnesses() {
+    use eo_sim::behavior::PLAYER_ACTOR_ID;
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    let mut life = LifeSim::new(2026, places, StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new());
+    life.enable_routines = false;
+    life.enable_vehicles = false;
+    life.enable_social = true;
+    life.enable_behavior = true;
+
+    let witness_count = 50u32;
+    let center = [40.0, -5.0];
+    for i in 0..witness_count {
+        let ang = (i as f64) * std::f64::consts::TAU / (witness_count as f64);
+        let radius = 4.5 + (i % 5) as f64 * 1.6;
+        let px = center[0] + ang.sin() * radius;
+        let pz = center[1] + ang.cos() * radius;
+        let face_center = (center[0] - px).atan2(center[1] - pz);
+        let kind = match i % 4 {
+            0 => PlaceKind::Workplace,
+            1 => PlaceKind::ParkPlaza,
+            2 => PlaceKind::Cafe,
+            _ => PlaceKind::Supermarket,
+        };
+        let pid = match kind {
+            PlaceKind::Workplace => 1,
+            PlaceKind::Cafe => 2,
+            PlaceKind::Supermarket => 3,
+            _ => 4,
+        };
+        let c = make_walking_citizen(i, 2026, [px, pz], [px + 25.0, pz], face_center, pid, kind);
+        life.add_citizen(c);
+    }
+
+    // Street incident erupts at center (aggressive honk + commotion).
+    life.set_player_kinematics([center[0], 0.0, center[1]], [0.0, 0.0, 0.0], 0.0);
+    life.record_street_commotion([center[0], 0.0, center[1]], 0.92, PLAYER_ACTOR_ID, 0.1);
+    life.player_honk([center[0], 0.0, center[1]], 0.1);
+
+    for step in 1..=25 {
+        let t = 0.1 + step as f64 * 0.05;
+        life.step(&net, &fleet, center, 12.0, t, 0.05, &[]);
+    }
+
+    let mut counts = [0usize; 10];
+    let mut active_total = 0usize;
+    for i in 0..witness_count {
+        let r = life.citizen_behavior_cue(i, [0.0, 0.0]).reaction;
+        counts[r as usize] += 1;
+        if r != NpcReactionKind::None {
+            active_total += 1;
+        }
+    }
+    let distinct = (1..10).filter(|&k| counts[k] > 0).count();
+    let max_count = (1..10).map(|k| counts[k]).max().unwrap_or(0);
+    let max_share = max_count as f64 / active_total.max(1) as f64;
+    let entropy: f64 = (1..10)
+        .filter(|&k| counts[k] > 0)
+        .map(|k| {
+            let p = counts[k] as f64 / active_total as f64;
+            -p * p.log2()
+        })
+        .sum();
+
+    eprintln!(
+        "DIVERSITY(50 witnesses): active={active_total}, distinct={distinct}, max_share={:.1}%, H={entropy:.2} bits, counts={counts:?}",
+        max_share * 100.0
+    );
+    assert!(active_total >= 45, "almost all 50 witnesses should react (got {active_total})");
+    assert!(distinct >= 3, "anti-clone gate requires >= 3 distinct reactions, got {distinct} ({counts:?})");
+    assert!(max_share <= 0.65, "no single reaction may exceed 65% (got {:.1}%)", max_share * 100.0);
+    assert!(entropy >= 1.1, "Shannon entropy must show genuine diversity (got {entropy:.2} bits)");
+}
+
+#[test]
+fn behavior_witness_gossip_propagates_player_wariness() {
+    use eo_sim::behavior::{MemoryKind, PLAYER_ACTOR_ID};
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    let mut life = LifeSim::new(3030, places, StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new());
+    life.enable_routines = false;
+    life.enable_vehicles = false;
+    life.enable_social = true;
+    life.enable_behavior = true;
+
+    // Citizen 0 (Victim) gets bumped by player at x = 10.
+    // Citizen 1 (Friendly Neighbor) starts far away at x = 60, then meets Victim 0 to chat.
+    // Citizen 2 (Control) has identical personality to Neighbor 1 and never meets Victim 0.
+    let victim = make_walking_citizen(0, 3030, [10.0, -5.0], [150.0, -5.0], std::f64::consts::FRAC_PI_2, 1, PlaceKind::Workplace);
+    let mut neighbor = make_walking_citizen(1, 3030, [60.0, -5.0], [5.0, -5.0], -std::f64::consts::FRAC_PI_2, 4, PlaceKind::ParkPlaza);
+    neighbor.personality = Personality { sociability: 0.72, patience: 0.65, volatility: 0.28, punctuality: 0.40 };
+    let mut control = make_walking_citizen(2, 3030, [130.0, -5.0], [75.0, -5.0], -std::f64::consts::FRAC_PI_2, 4, PlaceKind::ParkPlaza);
+    control.personality = neighbor.personality;
+
+    life.add_citizen(victim);
+    life.add_citizen(neighbor);
+    life.add_citizen(control);
+
+    // Friendly neighbor bond between Victim (0) and Neighbor (1).
+    life.social.graph.set_edge(
+        0,
+        1,
+        RelationshipEdge {
+            affinity: 0.78,
+            familiarity: 0.90,
+            kind: RelationKind::Neighbor,
+            grievance: 0.0,
+            last_interaction_s: f64::NEG_INFINITY,
+        },
+    );
+
+    // 1. Player bumps Victim (0) at t = 1.0 s while Neighbor (1) and Control (2) are far out of range.
+    life.set_player_kinematics([10.4, 0.0, -5.0], [0.0, 0.0, 0.0], 0.0);
+    life.bump_walker(0, [10.4, 0.0, -5.0], 4.2, 1.0);
+    assert!(life.citizen_memory_count(0) >= 1);
+    assert_eq!(life.citizen_memory_count(1), 0, "neighbor was far away and must not witness bump directly");
+    assert_eq!(life.citizen_memory_count(2), 0);
+
+    // 2. Move Victim (0) next to Friendly Neighbor (1) at t = 20..24 s so they chat and gossip propagates!
+    life.player_pos = None;
+    life.citizens[0].pos = [58.2, -5.0];
+    life.citizens[0].yaw = std::f64::consts::FRAC_PI_2;
+    life.citizens[1].pos = [60.0, -5.0];
+    life.citizens[1].yaw = -std::f64::consts::FRAC_PI_2;
+    for step in 1..=40 {
+        let t = 20.0 + step as f64 * 0.05;
+        life.step(&net, &fleet, [60.0, -5.0], 12.0, t, 0.05, &[]);
+    }
+
+    assert!(
+        life.behavior_stats().gossip_propagations >= 1,
+        "friendly neighbor chat must propagate witness gossip"
+    );
+    let neighbor_mems = life.citizen_memories(1);
+    assert!(
+        neighbor_mems
+            .iter()
+            .any(|m| m.kind == MemoryKind::GossipWarning && m.actor_id == PLAYER_ACTOR_ID && m.confidence < 1.0),
+        "neighbor must hold attenuated GossipWarning memory about player: {neighbor_mems:?}"
+    );
+    assert_eq!(life.citizen_memory_count(2), 0, "control citizen never chatted and has no gossip memory");
+
+    // 3. Later (t = 50 s), compare player walking in front of Neighbor (1) vs Control (2).
+    let neighbor_aff = life
+        .social
+        .graph
+        .get(1, PLAYER_ACTOR_ID)
+        .map_or(0.0, |e| e.effective_affinity());
+    let control_aff = life
+        .social
+        .graph
+        .get(2, PLAYER_ACTOR_ID)
+        .map_or(0.0, |e| e.effective_affinity());
+    assert!(
+        neighbor_aff < control_aff - 0.15,
+        "gossip must reduce neighbor's player affinity ({neighbor_aff:.2} vs control {control_aff:.2})"
+    );
+
+    // Present player 4.5 m directly in front of Neighbor (1), then identically in front of Control (2).
+    life.citizens[0].pos = [10.0, 50.0]; // move victim away
+    life.citizens[1].pos = [60.0, -5.0];
+    life.citizens[1].yaw = -std::f64::consts::FRAC_PI_2;
+    life.set_player_kinematics([55.5, 0.0, -5.0], [0.0, 0.0, 0.0], std::f64::consts::FRAC_PI_2);
+    for step in 1..=25 {
+        life.step(&net, &fleet, [60.0, -5.0], 12.0, 50.0 + step as f64 * 0.05, 0.05, &[]);
+    }
+    let cue_neighbor = life.citizen_behavior_cue(1, [0.0, 0.0]);
+
+    life.citizens[2].pos = [130.0, -5.0];
+    life.citizens[2].yaw = -std::f64::consts::FRAC_PI_2;
+    life.set_player_kinematics([125.5, 0.0, -5.0], [0.0, 0.0, 0.0], std::f64::consts::FRAC_PI_2);
+    for step in 1..=25 {
+        life.step(&net, &fleet, [130.0, -5.0], 12.0, 60.0 + step as f64 * 0.05, 0.05, &[]);
+    }
+    let cue_control = life.citizen_behavior_cue(2, [0.0, 0.0]);
+
+    eprintln!(
+        "GOSSIP: neighbor(tension={:.2}, alert={:.2}, reaction={:?}) vs control(tension={:.2}, alert={:.2}, reaction={:?})",
+        cue_neighbor.tension, cue_neighbor.alert_weight, cue_neighbor.reaction,
+        cue_control.tension, cue_control.alert_weight, cue_control.reaction
+    );
+    assert!(
+        cue_neighbor.tension > cue_control.tension + 0.10,
+        "gossip-warned neighbor must show higher tension toward player"
+    );
+    assert!(
+        cue_neighbor.alert_weight > cue_control.alert_weight + 0.15,
+        "gossip-warned neighbor must show higher alert_weight toward player"
+    );
+    assert!(
+        matches!(
+            cue_neighbor.reaction,
+            NpcReactionKind::WarySidestep
+                | NpcReactionKind::CrossStreetAvoid
+                | NpcReactionKind::VerbalSnap
+                | NpcReactionKind::ConfrontOrFlee
+        ),
+        "gossip-warned neighbor should react warily, got {:?}",
+        cue_neighbor.reaction
+    );
+}
+
+#[test]
+fn behavior_multi_hour_replanning_stability() {
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    let mut life = LifeSim::new(4040, places, StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new());
+    life.enable_routines = true;
+    life.enable_vehicles = false;
+    life.enable_social = true;
+    life.enable_behavior = true;
+    life.populate_near(&net, [60.0, 0.0], 200.0, 18, 7.5);
+    assert!(life.citizens.len() >= 12);
+    for i in 0..life.citizens.len() {
+        let cid = life.citizens[i].id;
+        life.pin_citizen(cid);
+        if i % 2 == 0 {
+            life.set_citizen_umbrella(cid, false);
+        }
+    }
+
+    // Simulate 4.5 continuous hours (07:30 -> 12:00, 16,200 s) with weather shifts & player interactions.
+    let dt = 0.5_f64;
+    let total_steps = 32_400usize;
+    let mut time = 0.0_f64;
+    let mut saw_finite_future_offsets = 0usize;
+
+    for step in 1..=total_steps {
+        time += dt;
+        let hour = 7.5 + time / 3600.0;
+
+        // Rain squall 08:30..09:00 and 10:30..10:50, clear otherwise.
+        life.rain_intensity = if (8.5..9.0).contains(&hour) || (10.5..10.83).contains(&hour) {
+            0.92
+        } else {
+            0.0
+        };
+
+        // Player patrols sidewalk smoothly (testing derived velocity without explicit kinematics).
+        let px = 40.0 + (time * 0.05).sin() * 35.0;
+        life.player_pos = Some([px, 0.0, -5.0]);
+        if step == 400 {
+            life.player_wave_at(0, [px, 0.0, -5.0], time);
+        }
+        if step == 2000 {
+            life.player_honk([px, 0.0, -5.0], time);
+        }
+
+        life.step(&net, &fleet, [60.0, 0.0], hour, time, dt, &[]);
+
+        if step % 600 == 0 {
+            let mut buf = AgentBuffer::default();
+            life.write_output(&mut buf, [0.0, 0.0]);
+            for r in &buf.npc_rich {
+                let b = r.behavior;
+                assert!(b.exertion.is_finite() && (0.0..=1.0).contains(&b.exertion));
+                assert!(b.posture_hunch.is_finite() && (0.0..=1.0).contains(&b.posture_hunch));
+                assert!(b.tension.is_finite() && (0.0..=1.0).contains(&b.tension));
+                assert!(b.startle.is_finite() && (0.0..=1.0).contains(&b.startle));
+                assert!(b.glance_back.is_finite() && (0.0..=1.0).contains(&b.glance_back));
+                assert!(b.sidestep_bias.is_finite() && (-1.0..=1.0).contains(&b.sidestep_bias));
+                assert!(b.alert_weight.is_finite() && (0.0..=1.0).contains(&b.alert_weight));
+                if b.future_offsets_xz[0][0].is_finite() {
+                    for off in b.future_offsets_xz {
+                        assert!(off[0].is_finite() && off[1].is_finite());
+                        assert!(off[0].hypot(off[1]) <= 4.0, "future offset out of physical range: {off:?}");
+                    }
+                    saw_finite_future_offsets += 1;
+                }
+            }
+        }
+    }
+
+    let bstats = life.behavior_stats();
+    eprintln!(
+        "MULTI-HOUR(4.5h): trips_completed={}, teleports={}, detours={}, rain_detours={}, resumptions={}, waves={}, future_samples={saw_finite_future_offsets}",
+        life.stats.trips_completed,
+        life.stats.teleports_detected,
+        bstats.detours_started,
+        bstats.rain_shelter_detours,
+        bstats.replan_resumptions,
+        bstats.player_waves
+    );
+    assert_eq!(life.stats.teleports_detected, 0, "zero teleports across multi-hour replanning");
+    assert!(life.stats.trips_completed >= 10, "citizens must complete trips with zero deadlocks");
+    assert!(bstats.rain_shelter_detours > 0, "rain squalls must trigger dynamic shelter detours");
+    assert!(bstats.replan_resumptions > 0, "detours must cleanly resume normal schedule");
+    assert!(
+        bstats.detours_started < (life.citizens.len() as u64) * 14,
+        "anti-thrash check: excessive replanning loops detected ({})",
+        bstats.detours_started
+    );
+    assert!(bstats.player_waves >= 1);
+    assert!(saw_finite_future_offsets > 0, "on-foot citizens must emit finite future_offsets_xz");
+}
+
+#[test]
+fn behavior_disabled_preserves_exact_off_parity() {
+    use eo_sim::behavior::PLAYER_ACTOR_ID;
+    use std::hash::{Hash, Hasher};
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+
+    let run_disabled = || -> (u64, eo_sim::behavior::BehaviorStats, usize, bool) {
+        let mut cfg = RegionConfig::js_pool(5150, 12);
+        cfg.npc_routines = true;
+        cfg.npc_social = true;
+        cfg.npc_behavior = false;
+        let mut reg = Region::new(&net, 0, cfg, Focus { x: 60.0, z: 0.0, yaw: 0.0 });
+        reg.enable_life(
+            &net,
+            places.clone(),
+            StallRegistry::new(ParkingDims::bundled().unwrap()),
+            VenueRegistry::new(),
+            10,
+        );
+        assert!(!reg.life.as_ref().unwrap().enable_behavior);
+
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for step in 1..=120 {
+            let t = step as f64 * FIXED_STEP_S;
+            if step == 30 {
+                reg.set_rain_intensity(0.85);
+            }
+            reg.set_player_pos(Some([40.0 + step as f64 * 0.1, 0.0, -5.0]));
+            if step == 45 {
+                reg.apply_command(
+                    &net,
+                    SimCommand::BumpNpc {
+                        walker_id: RESIDENT_WALKER_ID_BASE,
+                        player_pos: [44.5, 0.0, -5.0],
+                        impulse_speed: 3.5,
+                    },
+                    t,
+                );
+            }
+            if step == 60 {
+                reg.apply_command(&net, SimCommand::PlayerHonk { pos: [46.0, 0.0, -5.0] }, t);
+            }
+            reg.step(&net, t, FIXED_STEP_S);
+
+            // Every NpcRichState must carry untouched NpcBehaviorCue::default()!
+            for r in &reg.out.npc_rich {
+                let b = r.behavior;
+                assert_eq!(b.reaction, NpcReactionKind::None);
+                assert_eq!(b.exertion, 0.0);
+                assert_eq!(b.posture_hunch, 0.0);
+                assert_eq!(b.tension, 0.0);
+                assert_eq!(b.startle, 0.0);
+                assert_eq!(b.glance_back, 0.0);
+                assert_eq!(b.sidestep_bias, 0.0);
+                assert_eq!(b.alert_weight, 0.0);
+                assert!(b.alert_target.iter().all(|v| v.is_nan()));
+                assert!(b.future_offsets_xz.iter().flatten().all(|v| v.is_nan()));
+            }
+            if step % 30 == 0 {
+                for a in &reg.out.walkers {
+                    a.pos.map(f32::to_bits).hash(&mut h);
+                    (a.heading.to_bits(), a.speed.to_bits(), a.anim.to_bits(), a.kind, a.flags, a.id).hash(&mut h);
+                }
+                for r in &reg.out.npc_rich {
+                    (r.citizen_id, r.walker_id, r.social_state as u8, r.held_prop as u8, r.activity_hint as u8).hash(&mut h);
+                    (r.anger.to_bits(), r.stress.to_bits(), r.valence.to_bits()).hash(&mut h);
+                }
+            }
+        }
+        let life = reg.life.as_ref().unwrap();
+        let total_mem: usize = life.citizens.iter().map(|c| life.citizen_memory_count(c.id)).sum();
+        let any_player_edge = life
+            .citizens
+            .iter()
+            .any(|c| life.social.graph.get(c.id, PLAYER_ACTOR_ID).is_some());
+        (h.finish(), life.behavior_stats(), total_mem, any_player_edge)
+    };
+
+    let (h1, s1, mem1, edge1) = run_disabled();
+    let (h2, s2, mem2, edge2) = run_disabled();
+    assert_eq!(h1, h2, "off-mode replay must be bit-for-bit deterministic");
+    assert_eq!(s1, eo_sim::behavior::BehaviorStats::default());
+    assert_eq!(s2, eo_sim::behavior::BehaviorStats::default());
+    assert_eq!(mem1, 0);
+    assert_eq!(mem2, 0);
+    assert!(!edge1 && !edge2, "off-mode must never mutate RelationshipGraph with PLAYER_ACTOR_ID");
+}
+
+#[test]
+fn behavior_player_wave_and_tailing_vigilance() {
+    use eo_sim::behavior::{MemoryKind, PLAYER_ACTOR_ID};
+
+    let (_, timing) = load_timing();
+    let net = synthetic_city_network(timing);
+    let places = behavior_test_places();
+    let fleet = Fleet::default();
+
+    // 1. Friendly player wave builds persistent warmth & WarmGreet across a 2-minute return.
+    let mut life = LifeSim::new(6060, places.clone(), StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new());
+    life.enable_routines = false;
+    life.enable_vehicles = false;
+    life.enable_social = true;
+    life.enable_behavior = true;
+    let mut friendly = make_walking_citizen(0, 6060, [20.0, -5.0], [140.0, -5.0], std::f64::consts::FRAC_PI_2, 4, PlaceKind::ParkPlaza);
+    friendly.personality = Personality { sociability: 0.85, patience: 0.80, volatility: 0.15, punctuality: 0.25 };
+    life.add_citizen(friendly);
+
+    life.set_player_kinematics([23.5, 0.0, -5.0], [0.0, 0.0, 0.0], -std::f64::consts::FRAC_PI_2);
+    life.player_wave_at(0, [23.5, 0.0, -5.0], 1.0);
+    life.player_wave_at(0, [23.5, 0.0, -5.0], 12.0);
+    let aff = life
+        .social
+        .graph
+        .get(0, PLAYER_ACTOR_ID)
+        .expect("wave must create persistent PLAYER_ACTOR_ID edge")
+        .effective_affinity();
+    assert!(aff > 0.40, "waves must build positive affinity toward player (got {aff:.2})");
+    assert!(
+        life.citizen_memories(0)
+            .iter()
+            .any(|m| m.kind == MemoryKind::WaveFromPlayer && m.actor_id == PLAYER_ACTOR_ID),
+        "wave must be stored in episodic memory"
+    );
+
+    // Encounter again 120 seconds later.
+    life.citizens[0].pos = [20.0, -5.0];
+    life.citizens[0].yaw = std::f64::consts::FRAC_PI_2;
+    life.set_player_kinematics([24.0, 0.0, -5.0], [0.0, 0.0, 0.0], -std::f64::consts::FRAC_PI_2);
+    for step in 1..=20 {
+        life.step(&net, &fleet, [20.0, -5.0], 12.0, 132.0 + step as f64 * 0.05, 0.05, &[]);
+    }
+    let cue = life.citizen_behavior_cue(0, [0.0, 0.0]);
+    assert!(
+        matches!(cue.reaction, NpcReactionKind::WarmGreet | NpcReactionKind::BriefNod),
+        "remembered friendly wave should yield WarmGreet/BriefNod, got {:?}",
+        cue.reaction
+    );
+
+    // 2. Sustained tailing from behind triggers glance_back vigilance & TailedByPlayer memory.
+    let mut tlife = LifeSim::new(6061, places, StallRegistry::new(ParkingDims::bundled().unwrap()), VenueRegistry::new());
+    tlife.enable_routines = false;
+    tlife.enable_vehicles = false;
+    tlife.enable_social = true;
+    tlife.enable_behavior = true;
+    let walker = make_walking_citizen(0, 6061, [15.0, -5.0], [150.0, -5.0], std::f64::consts::FRAC_PI_2, 1, PlaceKind::Workplace);
+    tlife.add_citizen(walker);
+
+    let mut peak_glance = 0.0_f32;
+    let mut peak_alert = 0.0_f32;
+    for step in 1..=160 {
+        let t = step as f64 * 0.05; // 8.0 seconds of continuous tailing from 3 m behind
+        let wpos = tlife.citizens[0].pos;
+        let wspd = tlife.citizens[0].speed.max(1.2);
+        tlife.set_player_kinematics([wpos[0] - 3.0, 0.0, wpos[1]], [wspd, 0.0, 0.0], std::f64::consts::FRAC_PI_2);
+        tlife.step(&net, &fleet, wpos, 12.0, t, 0.05, &[]);
+        let c = tlife.citizen_behavior_cue(0, [0.0, 0.0]);
+        peak_glance = peak_glance.max(c.glance_back);
+        peak_alert = peak_alert.max(c.alert_weight);
+    }
+    assert!(peak_glance >= 0.45, "sustained tailing must raise glance_back (got {peak_glance:.2})");
+    assert!(peak_alert >= 0.45, "sustained tailing must raise alert_weight (got {peak_alert:.2})");
+    assert!(
+        tlife
+            .citizen_memories(0)
+            .iter()
+            .any(|m| m.kind == MemoryKind::TailedByPlayer && m.actor_id == PLAYER_ACTOR_ID),
+        "sustained tailing must record TailedByPlayer memory"
+    );
+}
