@@ -1668,7 +1668,6 @@ pub(crate) fn selected_scene() -> String {
     if crate::pbr_pipeline::rt_wardrobe() {
         crate::agents::rt_wardrobe::specialize(&mut source);
     }
-    crate::ray_turf::scene(&mut source);
     let eb = rt_emissive_bounce();
     source.push_str(&format!("\nconst RT_EMISSIVE_BOUNCE: bool = {eb};\n"));
     let features = crate::look::shader_features();
@@ -1746,6 +1745,7 @@ pub fn module_source(pass: &str) -> String {
     let mut scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
     let mut pass_sel = share_card_lighting(pass_sel, &scene);
     crate::rooms_traced_light::module(&mut pass_sel, &mut scene);
+    crate::ray_turf::module(&pass_sel, &mut scene);
     format!(
         "enable wgpu_ray_query;\n{}\n{}\n{}{lamp_faces_fallback}{}\n{}",
         crate::look::look_common_source(),
