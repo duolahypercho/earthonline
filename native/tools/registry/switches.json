@@ -9,12 +9,12 @@
   "kill_only": 319,
   "opt_in_only": 156,
   "both_forms": 1107,
-  "play_look_on": 272,
-  "refused": 36,
+  "play_look_on": 274,
+  "refused": 31,
   "other_program": 20,
   "accepted_unread": 25,
   "read_by_index": 0,
-  "documented_refused": 30
+  "documented_refused": 24
  },
  "by_stream": {
   "AU": 5,
@@ -48,7 +48,6 @@
    "distant-road-surfaces",
    "east-span-optics",
    "east-span-shoulders",
-   "frame-order",
    "furniture",
    "golden-gate-deck-seals",
    "golden-gate-distant-lamps",
@@ -62,13 +61,9 @@
    "golden-gate-toll-canopy",
    "golden-gate-toll-cushions",
    "golden-gate-toll-lanes",
-   "hero-bounce-even",
    "highway-rock-clearance",
    "joined-road-decks",
-   "pane-leaves",
-   "pane-ray-on-line",
    "pane-transmittance",
-   "probe-class-turns",
    "room-blind-runs",
    "room-dim",
    "room-frames",
@@ -111,7 +106,6 @@
    "--check",
    "--frontage",
    "--glb",
-   "--hero-bounce-even",
    "--install",
    "--lawn-blades",
    "--measured-aerosol",
@@ -121,15 +115,10 @@
    "--no-frontage-plinth",
    "--no-frontage-stoops",
    "--no-frontage-walls",
-   "--no-hero-bounce-even",
    "--no-overlap",
-   "--no-probe-class-turns",
    "--no-victorian-clad-basement",
    "--no-victorian-post-fix",
    "--offline",
-   "--pane-leaves",
-   "--pane-ray-on-line",
-   "--probe-class-turns",
    "--rear",
    "--record",
    "--reference-key",
@@ -5231,7 +5220,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-17",
    "added_commit": "30253c9a",
    "parser": {
@@ -9422,7 +9411,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-24",
    "added_commit": "6992d144",
    "parser": {
@@ -14320,23 +14309,21 @@
    "added_commit": "0d4fa4cf",
    "parser": {
     "--frame-order": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-frame-order": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "frames",
@@ -18468,23 +18455,21 @@
    "added_commit": "2ab960ef",
    "parser": {
     "--hero-bounce-even": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-hero-bounce-even": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "hero-bounce-light",
@@ -31518,23 +31503,21 @@
    "added_commit": "4942cec0",
    "parser": {
     "--pane-leaves": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-pane-leaves": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "pane-ray-on-line",
@@ -31556,23 +31539,21 @@
    "added_commit": "4942cec0",
    "parser": {
     "--pane-ray-on-line": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-pane-ray-on-line": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "pane-reflectance",
@@ -36738,23 +36719,21 @@
    "added_commit": "6a6e1662",
    "parser": {
     "--probe-class-turns": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-probe-class-turns": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "probe-defer",
