@@ -464,11 +464,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
+    crate::thin_cloth::specialize(crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    )))))
+    ))))))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {

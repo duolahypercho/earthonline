@@ -432,6 +432,9 @@ struct ItemFile {
     sha256: String,
     bytes: u64,
     thin: bool,
+    /// (`--thin-cloth-light`) its materials that are thin cloth: the share of the light that
+    /// falls on them that each lets through, and the share it sends back.
+    cloth: Vec<(String, f32, f32)>,
 }
 
 /// What an item's provenance and the plans say of it: the part nodes with a file of their own,
@@ -442,6 +445,12 @@ struct ItemFiles {
     rel: String,
     nodes: Vec<String>,
     files: Vec<ItemFile>,
+}
+
+/// An entry of a file's `thinCloth`: the material's name, what it lets through and what it sends back.
+fn cloth_shares((name, shares): (&String, &serde_json::Value)) -> Option<(String, f32, f32)> {
+    let share = |k: &str| shares.get(k).and_then(|v| v.as_f64()).map(|v| v as f32);
+    Some((name.clone(), share("through")?, share("back")?))
 }
 
 /// The files of `asset` the plans in play draw: the whole model where no part moves it, the split
@@ -494,6 +503,7 @@ fn item_files(repo_root: &Path, asset: &str, plans: &[&HousePlan]) -> Option<Ite
                 sha256: text("sha256")?.to_string(),
                 bytes: entry.get("bytes")?.as_u64()?,
                 thin: entry.get("thinSheet").and_then(|v| v.as_bool()).unwrap_or(false),
+                cloth: entry.get("thinCloth").and_then(|v| v.as_object()).into_iter().flatten().filter_map(cloth_shares).collect(),
                 key,
             })
         })
@@ -712,6 +722,14 @@ impl HouseItems {
             // the first file with a material of that name gives it
             for from in loaded[..n].iter().rev() {
                 self.lib.share_materials(from, key);
+            }
+        }
+        for file in files {
+            let Some(mesh) = self.lib.get(&file.key) else { continue };
+            for (name, through, back) in &file.cloth {
+                for (_, id) in mesh.mesh.materials.iter().zip(&mesh.materials).filter(|(m, _)| m.name == *name) {
+                    eo_render::thin_cloth::mark(&mut materials.gpu[*id as usize], *through, *back);
+                }
             }
         }
         // specs compare the source images: before their pixels go
