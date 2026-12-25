@@ -768,6 +768,14 @@ impl NpcVoiceRuntime {
         &self.config
     }
 
+    /// Dynamically update the urban street-canyon density (`0.0` open park .. `1.0` dense
+    /// downtown facades) so live `place.density` drives outdoor early reflections per frame.
+    pub fn set_street_density(&mut self, density: f32) {
+        if density.is_finite() {
+            self.config.street_density = density.clamp(0.0, 1.0);
+        }
+    }
+
     pub fn stats(&self) -> &NpcVoiceStats {
         &self.stats
     }
@@ -1108,9 +1116,10 @@ impl NpcVoiceRuntime {
         // Pick a free physical mixer slot (prefer unused slot so 40 ms fade-out tails keep ringing cleanly!).
         // Emotion loudness offsets are calibrated directly in per-utterance RMS leveling
         // (-23 dBFS whispers .. -18 dBFS calm .. -14 dBFS shouts, soft-clip protected at -1.5 dBFS),
-        // so the slot gain stays cleanly headroom-safe against the master limiter.
+        // with a clean +1.5 dB startle lift on barge-in interruptions while remaining limiter-safe.
         let slot = self.allocate_slot(engine);
-        let gain = (self.config.voice_gain * 0.94).clamp(0.05, 1.25);
+        let barge_scale = if req.interrupt_speaker { 1.12 } else { 0.94 };
+        let gain = (self.config.voice_gain * barge_scale).clamp(0.05, 1.25);
 
         let sent = engine.send_voice(VoiceSlotMsg::Play {
             slot,
@@ -1673,6 +1682,7 @@ fn synthesize_tier_b_macos(req: &VoiceRequest, roster: &MacOsVoiceRoster) -> Opt
         .clamp(138.0, 238.0)
         .round() as u32;
 
+    let spoken_text = normalize_tts_speech_text(&req.text);
     let seq = SAY_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = std::env::temp_dir().join(format!("eo-npc-say-{}-{}-{seq}.wav", std::process::id(), req.utterance_id));
     let status = Command::new("say")
@@ -1687,7 +1697,7 @@ fn synthesize_tier_b_macos(req: &VoiceRequest, roster: &MacOsVoiceRoster) -> Opt
         ])
         .arg(&tmp_path)
         .arg("--")
-        .arg(&req.text)
+        .arg(&spoken_text)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1817,10 +1827,37 @@ impl BiquadState {
     }
 }
 
+/// Expand standalone emergency digits (`911` -> `"Nine-one-one"` / `"nine-one-one"`)
+/// so every TTS backend and viseme timeline articulates all three digits cleanly.
+pub fn normalize_tts_speech_text(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 12);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"911") {
+            let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let right_ok = i + 3 == bytes.len() || !bytes[i + 3].is_ascii_alphanumeric();
+            if left_ok && right_ok {
+                let prefix = out.trim_end();
+                let sentence_start = prefix.is_empty()
+                    || prefix.ends_with(['.', '!', '?', '—', '-', ':', '"', '\'']);
+                out.push_str(if sentence_start { "Nine-one-one" } else { "nine-one-one" });
+                i += 3;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Deterministic pure-Rust expressive vocal synthesizer (Tier C).
 pub fn synthesize_tier_c(req: &VoiceRequest) -> SynthesizedUtterance {
     let t0 = Instant::now();
-    let tokens = text_to_viseme_tokens(&req.text);
+    let spoken_text = normalize_tts_speech_text(&req.text);
+    let tokens = text_to_viseme_tokens(&spoken_text);
     let female = req.voice.effective_female();
     let age = req.voice.age_band.to_ascii_lowercase();
     let is_child = age.contains("child");
@@ -1999,10 +2036,10 @@ pub fn synthesize_tier_c(req: &VoiceRequest) -> SynthesizedUtterance {
         req.citizen_id,
     );
     let duration_s = pcm.len() as f32 / VOICE_SAMPLE_RATE as f32;
-    let word_spans = estimate_word_spans(&req.text, &pcm, VOICE_SAMPLE_RATE);
+    let word_spans = estimate_word_spans(&spoken_text, &pcm, VOICE_SAMPLE_RATE);
     let visemes = analyze_visemes(
         req.utterance_id,
-        &req.text,
+        &spoken_text,
         &pcm,
         VOICE_SAMPLE_RATE,
         &word_spans,
@@ -2015,7 +2052,7 @@ pub fn synthesize_tier_c(req: &VoiceRequest) -> SynthesizedUtterance {
     SynthesizedUtterance {
         utterance_id: req.utterance_id,
         citizen_id: req.citizen_id,
-        spoken_text: req.text.clone(),
+        spoken_text,
         pcm: Arc::from(pcm),
         sample_rate: VOICE_SAMPLE_RATE,
         duration_s,
@@ -2115,7 +2152,8 @@ pub fn target_speech_rms_dbfs(emotion: &str, arousal: f32, anger: f32) -> f32 {
         "whispered_911" | "whisper" | "hushed" => -23.0,
         "shove_furious" | "brawl_aggressive" | "carjack_panic" => -14.0,
         "terrified_robbery" => -15.5,
-        "panicked" | "startled" => (-15.8 + 1.0 * a).clamp(-16.0, -14.5),
+        "startled" => (-15.5 + 1.6 * a).clamp(-15.6, -13.8),
+        "panicked" => (-15.8 + 1.4 * a).clamp(-16.0, -14.2),
         "annoyed" => (-16.6 + 1.4 * ang).clamp(-16.8, -14.6),
         "rushed" => -17.0,
         "relaxed_corner_laugh" | "amused" | "warm" => -17.6,
@@ -2997,13 +3035,34 @@ mod tests {
         assert!(ready.ok);
 
         let mut client = NeuralWorkerClient { child, stdin, stdout };
-        let r = req(901, 14, "Watch out for the cyclist!", [1.0, 1.6, -2.0], 0.0);
+        let r = req(901, 14, "911, watch out for the cyclist!", [1.0, 1.6, -2.0], 0.0);
         let utt = client.synthesize(&r).expect("mock worker synthesis");
         assert_eq!(utt.backend_used, VoiceBackendKind::NeuralWorker);
+        assert_eq!(utt.spoken_text, "Nine-one-one, watch out for the cyclist!");
         assert_eq!(utt.sample_rate, VOICE_SAMPLE_RATE);
         assert!(utt.duration_s > 0.3 && !utt.pcm.is_empty());
         assert!(!utt.word_spans.is_empty());
         assert!(utt.visemes.iter().any(|v| v.is_speaking && v.vocal_energy > 0.2));
+    }
+
+    #[test]
+    fn normalizes_911_digit_pronunciation_without_touching_longer_numbers() {
+        assert_eq!(
+            normalize_tts_speech_text("911, someone just stole a car!"),
+            "Nine-one-one, someone just stole a car!"
+        );
+        assert_eq!(
+            normalize_tts_speech_text("Call 911 right now!"),
+            "Call nine-one-one right now!"
+        );
+        assert_eq!(
+            normalize_tts_speech_text("Meet at 9110 Market St."),
+            "Meet at 9110 Market St."
+        );
+        let cfg = fallback_config();
+        let r = req(912, 15, "911! Hurry!", [0.0, 1.6, -3.0], 0.0);
+        let utt = NpcVoiceRuntime::synthesize_blocking(&cfg, &r);
+        assert_eq!(utt.spoken_text, "Nine-one-one! Hurry!");
     }
 
     #[cfg(target_os = "macos")]
