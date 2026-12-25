@@ -3721,7 +3721,8 @@ impl LibraryRecipe {
 /// agent atlas: specialize only this library, leaving the city's quality preset alone.
 pub(crate) fn library_features(lib: &Library) -> eo_render::look::ShaderFeatures {
     let mut features = eo_render::look::shader_features();
-    if lib.meta.workshop_id.is_some() {
+    // (`--muni-lrv4`) so do the textured rail car's, whatever the preset asks of the city.
+    if lib.meta.workshop_id.is_some() || eo_agents::rail::lrv4::id(lib).is_some() {
         use eo_render::brdf::PbrFeatures;
         if !lib.gltf_maps.is_empty() && !features.pbr.materials()
             && !features.pbr.has(PbrFeatures::SKIP_MAPS)

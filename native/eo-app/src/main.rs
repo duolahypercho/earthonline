@@ -2741,6 +2741,7 @@ pub(crate) fn street_geometry_switch(flag: &str) -> bool {
 /// initialized once at process startup in `subway_flags()` before any mode intercepts.
 pub(crate) const SUBWAY_SWITCHES: &[&str] = &[
     "--trains", "--no-trains", "--no-trains-cache", "--trains-cache",
+    "--muni-lrv4", "--no-muni-lrv4",
     "--train-patina", "--no-train-patina",
     "--rail-riders", "--no-rail-riders",
     "--rail-entrances", "--no-rail-entrances",
