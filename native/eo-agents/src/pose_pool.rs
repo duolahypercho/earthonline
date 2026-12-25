@@ -14,7 +14,7 @@ mod carry;
 
 use crate::human_dna::CitizenDna;
 use crate::library::Library;
-use crate::morphs::{FacialController, FacialInput, FacialOutput};
+use crate::morphs::{FacialController, FacialInput, FacialOutput, SpeechVisemeInput};
 use crate::rocketbox::JOINTS;
 use crate::{
     CLASS_PERSON, GpuAgent, HERO_AGE_SHIFT, HERO_CLOTH_KIND_SHIFT, HERO_EYE_COLOR_SHIFT,
@@ -1097,10 +1097,30 @@ impl EvaluatedHero {
     }
 }
 
+/// (`--npc-live-motion` / `--npc-voice`) Per-citizen live audio viseme, conversational
+/// gesture/listener cues, and physiological overrides flowing from `eo-app` / `eo-audio`
+/// through `Feeder` -> `LivePosePool` -> `HeroFrameOutput` -> `eo-render`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LiveCitizenSpeechCue {
+    /// Audio-synchronized (or text-timeline) 15-viseme + prosody frame.
+    pub speech_viseme: Option<SpeechVisemeInput>,
+    /// Active listener engagement `[0, 1]` (head-nods, micro-torso lean, eye contact).
+    pub listening_engagement: f32,
+    /// Explicit active-listener nod pulse `[0, 1]`.
+    pub listening_nod: f32,
+    /// Optional world-space conversation partner position `[x, y, z]`.
+    pub conversation_partner_world: Option<[f32; 3]>,
+    /// Optional per-citizen rain wetness override `[0, 1]` (`None` = use `FeedContext::rain_wetness`).
+    pub rain_wetness_override: Option<f32>,
+    /// Optional per-citizen exertion / sweat sheen drive `[0, 1]`.
+    pub sweat_exertion: f32,
+}
+
 /// 64-slot near-field dynamic pose & facial animation pool.
 #[derive(Default)]
 pub struct LivePosePool {
     states: HashMap<u64, LiveSlotState>,
+    live_cues: HashMap<u64, LiveCitizenSpeechCue>,
     portrait_interrupted: bool,
     pub max_slots: usize,
 }
@@ -1109,9 +1129,26 @@ impl LivePosePool {
     pub fn new(max_slots: usize) -> Self {
         Self {
             states: HashMap::new(),
+            live_cues: HashMap::new(),
             portrait_interrupted: false,
             max_slots: max_slots.clamp(1, HERO_MAX_SLOTS),
         }
+    }
+
+    /// (`--npc-live-motion` / `--npc-voice`) Replace per-citizen live speech/physiological cues
+    /// keyed by `citizen_key` or `citizen_id`. Ignored when `npc_live_motion::enabled()` is false.
+    pub fn set_live_cues(&mut self, cues: HashMap<u64, LiveCitizenSpeechCue>) {
+        self.live_cues = cues;
+    }
+
+    /// (`--npc-live-motion` / `--npc-voice`) Update a single citizen's audio-synchronized viseme frame.
+    pub fn set_speech_viseme(&mut self, citizen_key: u64, viseme: SpeechVisemeInput) {
+        self.live_cues.entry(citizen_key).or_default().speech_viseme = Some(viseme);
+    }
+
+    /// Clear all per-citizen live speech/physiological cues.
+    pub fn clear_live_cues(&mut self) {
+        self.live_cues.clear();
     }
 
     pub(crate) fn interrupt_portrait(&mut self) {
@@ -1356,6 +1393,15 @@ impl LivePosePool {
                 }
             }
             let dt = elapsed.clamp(1e-4, 0.1) as f32;
+            let live_cue = if live_motion_on && !self.live_cues.is_empty() {
+                self.live_cues.get(&req.citizen_key).copied().or_else(|| {
+                    req.rich
+                        .filter(|r| r.citizen_id != eo_sim::output::ID_NONE)
+                        .and_then(|r| self.live_cues.get(&u64::from(r.citizen_id)).copied())
+                })
+            } else {
+                None
+            };
             let mut live_telemetry: Option<crate::npc_live_motion::NpcPoseTelemetry> = None;
             if live_motion_on {
                 let lm_dt = if is_new_slot { 1.0 / 60.0 } else { dt };
@@ -1363,6 +1409,7 @@ impl LivePosePool {
                 let lm_state = slot_state
                     .live_motion
                     .get_or_insert_with(|| Box::new(crate::npc_live_motion::LiveMotionState::new(req.citizen_key)));
+                let sv_opt = live_cue.and_then(|c| c.speech_viseme);
                 let lm_inp = crate::npc_live_motion::LiveMotionInput {
                     citizen_key: req.citizen_key,
                     world_pos,
@@ -1378,6 +1425,13 @@ impl LivePosePool {
                     is_seated,
                     in_car_transfer: car_transfer.is_some(),
                     flat_interior,
+                    speaking_emphasis: sv_opt.filter(|s| s.is_speaking).map_or(0.0, |s| s.stress_beat),
+                    speaking_energy: sv_opt.filter(|s| s.is_speaking).map_or(0.0, |s| s.vocal_energy),
+                    listening_engagement: live_cue.map_or(0.0, |c| c.listening_engagement),
+                    listening_nod: live_cue.map_or(0.0, |c| c.listening_nod),
+                    conversation_partner_world: live_cue
+                        .and_then(|c| c.conversation_partner_world)
+                        .map(Vec3::from_array),
                 };
                 let (live_pose, tel) = crate::npc_live_motion::step_npc_pose(lm_state, &pose, bind, &lm_inp, &ground_fn);
                 pose = live_pose;
@@ -1612,10 +1666,44 @@ impl LivePosePool {
             facial_in.head_yaw_rad = total_head_yaw;
             facial_in.walking_speed = req.agent.speed;
             if let Some(tel) = live_telemetry {
-                facial_in.exertion = tel.exertion;
+                let sweat_ex = live_cue.map_or(0.0, |c| c.sweat_exertion.clamp(0.0, 1.0));
+                facial_in.exertion = tel.exertion.max(sweat_ex);
                 facial_in.tension = tel.tension;
                 facial_in.startle = tel.startle_recoil;
                 facial_in.breath_inhale = tel.breath_inhale;
+                facial_in.flush_drive = facial_in.flush_drive.max(facial_in.exertion * 0.42);
+            }
+            if live_motion_on {
+                if let Some(cue) = live_cue {
+                    if cue.listening_engagement > 0.05 {
+                        facial_in.is_listening = true;
+                        facial_in.in_conversation = true;
+                    }
+                    if cue.conversation_partner_world.is_some() {
+                        facial_in.in_conversation = true;
+                    }
+                    if let Some(mut sv) = cue.speech_viseme {
+                        if sv.is_speaking {
+                            facial_in.in_conversation = true;
+                            // Attenuate conversational viseme amplitude smoothly past 6..10 m so distant mouths stay crisp.
+                            if !facial_in.shouting {
+                                let t_dist = ((req.dist_to_cam - LIPS_FAR_M) / 4.0).clamp(0.0, 1.0);
+                                let atten = 1.0 - t_dist * t_dist * (3.0 - 2.0 * t_dist);
+                                for v in &mut sv.visemes[1..] {
+                                    *v *= atten;
+                                }
+                                sv.jaw_open *= atten;
+                                sv.lip_round *= atten;
+                                sv.vocal_energy *= atten;
+                                sv.stress_beat *= atten;
+                                if atten < 0.05 {
+                                    sv.is_speaking = false;
+                                }
+                            }
+                        }
+                        facial_in.speech_viseme = Some(sv);
+                    }
+                }
             }
             // Conversation's lip motion only where it can be read (gone past 6 m from the eye): further
             // off, a parted mouth is a few dark pixels, a hole in the face (round 3's blind pass, Geary
@@ -1627,8 +1715,9 @@ impl LivePosePool {
             let facial = slot_state.facial.step(&facial_in);
 
             // Apply binocular eye bone rotations + subtle jaw pitch in exact post-IK head-local axes.
-            // When `--npc-live-motion` is active, `step_npc_pose` already posed `J_LEYE`/`J_REYE` via
-            // the fast eyes->head->shoulders anticipation chain; avoid double-rotating the eyeballs.
+            // When `--npc-live-motion` is active, `step_npc_pose` already posed macro eye anticipation on
+            // `J_LEYE`/`J_REYE`; apply only the subtle micro-saccade / cognitive gaze-aversion offset so
+            // eyeballs never double-rotate while still showing living conversational eye behavior!
             let q_head_post = pose.dq[J_HEAD];
             let q_head_inv = q_head_post.inverse();
             if !live_motion_on {
@@ -1636,6 +1725,15 @@ impl LivePosePool {
                 let q_re_local = Quat::from_rotation_y(facial.eye_right_yaw_pitch[0]) * Quat::from_rotation_x(-facial.eye_right_yaw_pitch[1]);
                 pose.rotate_subtree(J_LEYE, (q_head_post * q_le_local * q_head_inv).normalize());
                 pose.rotate_subtree(J_REYE, (q_head_post * q_re_local * q_head_inv).normalize());
+            } else {
+                let off_y = facial.gaze_offset_yaw_pitch[0].clamp(-0.175, 0.175);
+                let off_p = facial.gaze_offset_yaw_pitch[1].clamp(-0.14, 0.13);
+                if off_y.abs() > 1e-4 || off_p.abs() > 1e-4 {
+                    let q_off = (Quat::from_rotation_y(off_y) * Quat::from_rotation_x(-off_p)).normalize();
+                    let q_off_world = (q_head_post * q_off * q_head_inv).normalize();
+                    pose.rotate_subtree(J_LEYE, q_off_world);
+                    pose.rotate_subtree(J_REYE, q_off_world);
+                }
             }
             if facial.jaw_open_rad > 1e-4 {
                 let q_jaw_local = Quat::from_rotation_x(facial.jaw_open_rad);
@@ -1755,10 +1853,19 @@ impl LivePosePool {
                 flags |= HERO_FLAG_HAS_HD_BODY;
             }
 
-            let wetness = if req.rich.is_some_and(|r| r.held_prop == HeldPropKind::Umbrella) {
-                req.rain_wetness * 0.25
+            let base_wetness = if live_motion_on {
+                live_cue
+                    .and_then(|c| c.rain_wetness_override)
+                    .map_or(req.rain_wetness, |w| w.clamp(0.0, 1.0))
             } else {
                 req.rain_wetness
+            };
+            let wetness = if req.rich.is_some_and(|r| r.held_prop == HeldPropKind::Umbrella) {
+                base_wetness * 0.25
+            } else if live_motion_on && req.rich.is_some_and(|r| r.interior_y.is_finite()) {
+                base_wetness * 0.15
+            } else {
+                base_wetness
             };
             let out_slot = out.instances.len() as u32;
             let inst = HeroInstanceData {

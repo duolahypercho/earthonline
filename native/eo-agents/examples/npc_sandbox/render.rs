@@ -14,9 +14,12 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use eo_agents::morphs::{
     AK_BROW_DOWN_L, AK_BROW_DOWN_R, AK_BROW_INNER_UP, AK_BROW_OUTER_UP_L, AK_BROW_OUTER_UP_R,
-    AK_EYE_BLINK_L, AK_EYE_BLINK_R, AK_EYE_SQUINT_L, AK_EYE_SQUINT_R, AK_EYE_WIDE_L, AK_EYE_WIDE_R,
-    AK_JAW_OPEN, AK_MOUTH_FROWN_L, AK_MOUTH_FROWN_R, AK_MOUTH_PRESS_L, AK_MOUTH_PRESS_R,
-    AK_MOUTH_SMILE_L, AK_MOUTH_SMILE_R, AK_NOSE_SNEER_L, AK_NOSE_SNEER_R, FacialOutput,
+    AK_CHEEK_SQUINT_L, AK_CHEEK_SQUINT_R, AK_EYE_BLINK_L, AK_EYE_BLINK_R, AK_EYE_SQUINT_L,
+    AK_EYE_SQUINT_R, AK_EYE_WIDE_L, AK_EYE_WIDE_R, AK_JAW_OPEN, AK_MOUTH_CLOSE, AK_MOUTH_FROWN_L,
+    AK_MOUTH_FROWN_R, AK_MOUTH_FUNNEL, AK_MOUTH_PRESS_L, AK_MOUTH_PRESS_R, AK_MOUTH_PUCKER,
+    AK_MOUTH_ROLL_LOWER, AK_MOUTH_SMILE_L, AK_MOUTH_SMILE_R, AK_MOUTH_STRETCH_L,
+    AK_MOUTH_STRETCH_R, AK_NOSE_SNEER_L, AK_NOSE_SNEER_R, FacialOutput, VI_AA, VI_FF, VI_O, VI_PP,
+    VI_U,
 };
 use eo_agents::pose_pool::{
     J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FOOT, J_L_HAND, J_L_THIGH, J_L_TOE, J_L_UARM,
@@ -761,31 +764,35 @@ pub fn render_panel_3d(world: &SandboxWorld, scene: &FrameScene, out_w: usize, o
         let head = to_w(actor.pose.pos[J_HEAD]) + Vec3::new(0.0, 0.04, 0.0);
         let eye_mid = 0.5 * (to_w(actor.pose.pos[J_LEYE]) + to_w(actor.pose.pos[J_REYE]));
 
+        let dist_cam = (head - scene.camera_eye).length();
+        let close_up = dist_cam < 3.0;
+        let arr_scale = if close_up { 0.62 } else { 1.0 };
+        let thick_scale = if close_up { 0.78 } else { 1.0 };
         draw_3d_vector_arrow(
             &cam_out,
             &mut panel,
-            chest + actor.torso_fwd_world * 0.12,
-            chest + actor.torso_fwd_world * 0.56,
-            2.2,
-            6.5,
+            chest + actor.torso_fwd_world * 0.13,
+            chest + actor.torso_fwd_world * (0.13 + 0.44 * arr_scale),
+            2.2 * thick_scale,
+            6.5 * thick_scale,
             [148, 160, 176], // muted gray = torso forward
         );
         draw_3d_vector_arrow(
             &cam_out,
             &mut panel,
-            head + Vec3::new(0.0, -0.02, 0.0) + actor.head_fwd_world * 0.11,
-            head + Vec3::new(0.0, -0.02, 0.0) + actor.head_fwd_world * 0.68,
-            2.2,
-            7.0,
+            head + Vec3::new(0.0, if close_up { 0.04 } else { -0.02 }, 0.0) + actor.head_fwd_world * 0.13,
+            head + Vec3::new(0.0, if close_up { 0.04 } else { -0.02 }, 0.0) + actor.head_fwd_world * (0.13 + 0.55 * arr_scale),
+            2.2 * thick_scale,
+            7.0 * thick_scale,
             [250, 212, 48], // yellow = head forward
         );
         draw_3d_vector_arrow(
             &cam_out,
             &mut panel,
-            eye_mid + Vec3::new(0.0, 0.02, 0.0) + actor.eye_gaze_world * 0.09,
-            eye_mid + Vec3::new(0.0, 0.02, 0.0) + actor.eye_gaze_world * 0.84,
-            1.6,
-            6.0,
+            eye_mid + Vec3::new(0.0, if close_up { 0.055 } else { 0.02 }, 0.0) + actor.eye_gaze_world * 0.12,
+            eye_mid + Vec3::new(0.0, if close_up { 0.055 } else { 0.02 }, 0.0) + actor.eye_gaze_world * (0.12 + 0.72 * arr_scale),
+            1.6 * thick_scale,
+            6.0 * thick_scale,
             [36, 236, 255], // cyan = eye gaze
         );
 
@@ -1137,10 +1144,21 @@ fn draw_head_with_face(
 
     let w = &facial.weights;
     let smile = 0.5 * (w[AK_MOUTH_SMILE_L] + w[AK_MOUTH_SMILE_R]);
+    let smile_asym = 0.5 * (w[AK_MOUTH_SMILE_L] - w[AK_MOUTH_SMILE_R]);
     let frown = 0.5 * (w[AK_MOUTH_FROWN_L] + w[AK_MOUTH_FROWN_R]);
     let mouth_press = 0.5 * (w[AK_MOUTH_PRESS_L] + w[AK_MOUTH_PRESS_R]);
     let nose_sneer = 0.5 * (w[AK_NOSE_SNEER_L] + w[AK_NOSE_SNEER_R]);
+    let cheek_squint = 0.5 * (w[AK_CHEEK_SQUINT_L] + w[AK_CHEEK_SQUINT_R]);
     let jaw_open = w[AK_JAW_OPEN];
+    let pp_seal = w[VI_PP].max(w[AK_MOUTH_CLOSE]).clamp(0.0, 1.0);
+    let ff_tuck = w[VI_FF].max(w[AK_MOUTH_ROLL_LOWER]).clamp(0.0, 1.0);
+    let lip_round = w[AK_MOUTH_FUNNEL]
+        .max(w[AK_MOUTH_PUCKER])
+        .max(w[VI_O] * 0.85)
+        .max(w[VI_U])
+        .clamp(0.0, 1.0);
+    let lip_stretch = 0.5 * (w[AK_MOUTH_STRETCH_L] + w[AK_MOUTH_STRETCH_R]);
+    let vi_aa = w[VI_AA];
     let brow_dn_l = w[AK_BROW_DOWN_L];
     let brow_dn_r = w[AK_BROW_DOWN_R];
     let brow_up_in = w[AK_BROW_INNER_UP];
@@ -1153,6 +1171,12 @@ fn draw_head_with_face(
     let squint_l = w[AK_EYE_SQUINT_L];
     let squint_r = w[AK_EYE_SQUINT_R];
     let flush = facial.flush.clamp(0.0, 1.0);
+    let iris_col = match facial.eye_color_idx {
+        1 => [0.34, 0.28, 0.16], // hazel
+        2 => [0.22, 0.38, 0.52], // blue
+        3 => [0.22, 0.36, 0.24], // green
+        _ => [0.25, 0.19, 0.14], // brown
+    };
 
     for py in iy0..=iy1 {
         let fy = py as f32 + 0.5;
@@ -1173,12 +1197,12 @@ fn draw_head_with_face(
                 if ln.y > hair_line || ln.z < -0.18 {
                     alb = hair_col;
                 } else if ln.z > 0.20 {
-                    // Physiological cheek flush (warm hemoglobin rosiness on cheeks/nose)
+                    // Physiological cheek flush + warm Duchenne/stress cheek-squint highlight
                     let cheek = (1.0 - ((ln.x.abs() - 0.36).abs() / 0.28)).clamp(0.0, 1.0)
                         * (1.0 - ((ln.y + 0.08).abs() / 0.24)).clamp(0.0, 1.0);
-                    let flush_vis = (flush * 0.22 + 0.04).min(0.26);
+                    let flush_vis = (flush * 0.22 + 0.04 + cheek_squint * 0.06).min(0.28);
                     alb[0] = (alb[0] + flush_vis * cheek).min(1.0);
-                    alb[1] = (alb[1] - flush * cheek * 0.09).max(0.0);
+                    alb[1] = (alb[1] - flush * cheek * 0.09 + cheek_squint * cheek * 0.03).clamp(0.0, 1.0);
                     alb[2] = (alb[2] - flush * cheek * 0.09).max(0.0);
 
                     // Sculpted nose bridge & subtle nostril shadow (gives clear 3D facial readability!)
@@ -1195,7 +1219,7 @@ fn draw_head_with_face(
                         alb = [alb[0] * (1.0 - sneer_sh), alb[1] * (1.0 - sneer_sh), alb[2] * (1.0 - sneer_sh)];
                     }
 
-                    // Left (+X) and right (-X) eyes: bright sclera, upper eyelid lash arc, shifted iris/pupil
+                    // Left (+X) and right (-X) eyes: bright sclera, upper eyelid lash arc, colored iris, pupil & corneal catchlight
                     for &(ex, blink, wide, squint, eye_yp) in &[
                         (0.30f32, blink_l, wide_l, squint_l, facial.eye_left_yaw_pitch),
                         (-0.30f32, blink_r, wide_r, squint_r, facial.eye_right_yaw_pitch),
@@ -1203,7 +1227,7 @@ fn draw_head_with_face(
                         let dx = ln.x - ex;
                         let dy = ln.y - 0.12;
                         let rx = 0.148f32;
-                        let ry = (0.092 * (1.0 - 0.84 * blink) * (1.0 + 0.36 * wide - 0.32 * squint)).max(0.016);
+                        let ry = (0.092 * (1.0 - 0.84 * blink) * (1.0 + 0.36 * wide - 0.30 * squint)).max(0.016);
                         let ed2 = (dx / rx).powi(2) + (dy / ry).powi(2);
                         // Crisp dark upper eyelid/lash contour directly above eye opening
                         let lid_y = 0.12 + ry * (1.0 - (dx / (rx * 1.15)).powi(2)).max(0.0).sqrt();
@@ -1214,13 +1238,19 @@ fn draw_head_with_face(
                             let ix = dx - eye_yp[0] * 0.42;
                             let iy = dy - eye_yp[1] * 0.34;
                             let ir2 = ix * ix + iy * iy;
-                            if ir2 < 0.064 * 0.064 {
-                                // Colored iris ring + dark pupil center
-                                alb = if ir2 < 0.036 * 0.036 {
-                                    [0.06, 0.07, 0.09]
+                            let pupil_r = 0.028 + 0.016 * facial.pupil_dilation;
+                            if ir2 < 0.066 * 0.066 {
+                                // Colored iris + dark limbal ring + physical pupil + crisp corneal catchlight glint
+                                let glint = (ix - 0.022).powi(2) + (iy - 0.024).powi(2) < 0.017 * 0.017;
+                                if glint {
+                                    alb = [0.99, 0.99, 1.0];
+                                } else if ir2 < pupil_r * pupil_r {
+                                    alb = [0.05, 0.06, 0.08];
+                                } else if ir2 > 0.056 * 0.056 {
+                                    alb = [iris_col[0] * 0.55, iris_col[1] * 0.55, iris_col[2] * 0.55];
                                 } else {
-                                    [0.24, 0.20, 0.17]
-                                };
+                                    alb = iris_col;
+                                }
                             }
                         }
                     }
@@ -1249,31 +1279,56 @@ fn draw_head_with_face(
                         }
                     }
 
-                    // Crisp expressive mouth: smile curve, frown curve, tense press, or shouting/talking open gap
-                    if ln.x.abs() < 0.29 {
-                        let u = ln.x / 0.29; // -1..+1
-                        let curve = (smile * 0.135 - frown * 0.115) * (u * u - 0.45);
-                        let mouth_y = -0.34 + curve - 0.02 * frown;
-                        let closed_h = (0.040 - 0.014 * mouth_press).max(0.024);
-                        let open_h = closed_h + jaw_open * 0.115;
+                    // Co-articulated 15-viseme + ARKit expressive mouth:
+                    // - VI_PP / mouthClose: crisp sealed bilabial lip line
+                    // - VI_O / VI_U / mouthFunnel / mouthPucker: narrow rounded O/OO funnel
+                    // - VI_FF / mouthRollLower: visible upper-teeth-on-lower-lip labiodental tuck
+                    // - VI_AA / jawOpen: wide open oral cavity with teeth & tongue hint
+                    // - Smile/frown + subtle asymmetric micro-smirk
+                    let half_w = (0.290 - 0.120 * lip_round + 0.042 * lip_stretch + 0.020 * pp_seal).clamp(0.155, 0.335);
+                    if ln.x.abs() < half_w {
+                        let u = ln.x / half_w; // -1..+1
+                        let corner_lift = (smile * 0.130 + smile_asym * 0.075 * u.signum() - frown * 0.115) * (u * u - 0.45);
+                        let mouth_y = -0.34 + corner_lift * (1.0 - 0.55 * lip_round) - 0.02 * frown;
+                        let closed_h = (0.042 - 0.015 * mouth_press.max(pp_seal * 0.85) + 0.016 * lip_round).max(0.024);
+                        let eff_open = (jaw_open * (1.0 - 0.90 * pp_seal)).clamp(0.0, 1.0);
+                        let open_h = closed_h + eff_open * (0.125 + 0.032 * vi_aa) + lip_round * 0.022;
                         let dy = ln.y - mouth_y;
                         let md2 = u * u + (dy / open_h).powi(2);
                         if md2 < 1.0 {
-                            if jaw_open > 0.14 && md2 < 0.68 {
-                                // Open speaking/shouting mouth cavity with subtle upper teeth edge
-                                alb = if dy > open_h * 0.22 {
-                                    [0.86, 0.85, 0.82]
+                            let dark = 0.28 * frown + 0.18 * mouth_press;
+                            let lip_col = [
+                                (0.58 - dark * 0.4).clamp(0.24, 0.68),
+                                (0.24 - dark * 0.3).clamp(0.10, 0.34),
+                                (0.23 - dark * 0.3).clamp(0.10, 0.32),
+                            ];
+                            if pp_seal > 0.42 && eff_open < 0.12 {
+                                // Crisp bilabial VI_PP closure: pressed lips with tight dark seam line
+                                alb = if dy.abs() < closed_h * 0.22 {
+                                    [0.24, 0.11, 0.11]
                                 } else {
-                                    [0.18, 0.05, 0.06]
+                                    lip_col
+                                };
+                            } else if ff_tuck > 0.35 && eff_open < 0.24 && md2 < 0.72 {
+                                // Labiodental VI_FF: upper teeth visibly resting against rolled-in lower lip
+                                alb = if dy > 0.0 {
+                                    [0.90, 0.89, 0.86]
+                                } else {
+                                    [lip_col[0] * 0.82, lip_col[1] * 0.78, lip_col[2] * 0.78]
+                                };
+                            } else if (eff_open > 0.12 || (lip_round > 0.48 && eff_open > 0.07))
+                                && md2 < (if lip_round > 0.45 { 0.54 } else { 0.68 })
+                            {
+                                // Open speaking/rounded mouth cavity with upper teeth edge & subtle tongue
+                                alb = if dy > open_h * 0.22 && lip_round < 0.65 {
+                                    [0.88, 0.87, 0.84]
+                                } else if dy < -open_h * 0.38 && eff_open > 0.28 {
+                                    [0.44, 0.18, 0.18]
+                                } else {
+                                    [0.16, 0.04, 0.05]
                                 };
                             } else {
-                                // Clear, legible lip/mouth line (slightly darker when tense/frowning)
-                                let dark = 0.28 * frown + 0.18 * mouth_press;
-                                alb = [
-                                    (0.56 - dark * 0.4).clamp(0.24, 0.65),
-                                    (0.23 - dark * 0.3).clamp(0.10, 0.32),
-                                    (0.22 - dark * 0.3).clamp(0.10, 0.30),
-                                ];
+                                alb = lip_col;
                             }
                         }
                     }

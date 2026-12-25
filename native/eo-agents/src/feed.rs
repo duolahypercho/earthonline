@@ -15,6 +15,7 @@
 use crate::catalog::AgentsJs;
 use crate::human_dna::CitizenDna;
 use crate::library::Library;
+pub use crate::pose_pool::LiveCitizenSpeechCue;
 use crate::pose_pool::{EvaluatedHero, LIVE_POSE_RADIUS_M, LiveHeroRequest, LivePosePool};
 use crate::{AGENT_BLINK_ON, AGENT_STROBE_KIND_SHIFT, AGENT_STROBE_PHASE, CLIP_IDLE, CLIP_PHONE, CLIP_TALK, GpuAgent, HERO_MAX_SLOTS, HeroFrameOutput, hex_packed};
 use eo_sim::output::{FLAG_CROSSING, FLAG_EMERGENCY_STROBE, FLAG_LEVEL_MASK, FLAG_PARTY, FLAG_PARTY_SLOT_MASK, FLAG_PARTY_SLOT_SHIFT, FLAG_SURFACE_Y, FLAG_TURN_LEFT, FLAG_TURN_RIGHT, KIND_AMBULANCE, KIND_POLICE, KIND_TOW_TRUCK, KIND_WALKER_BASE, level_of_flags};
@@ -1498,6 +1499,9 @@ pub struct Feeder {
     /// (`--npc-hero`) This frame's near-field hero output (empty without it).
     pub hero_output: HeroFrameOutput,
     pose_pool: LivePosePool,
+    /// (`--npc-live-motion` / `--npc-voice`) Per-citizen live audio viseme, conversational,
+    /// and physiological cues keyed by `citizen_id`. Ignored when `npc_live_motion::enabled()` is false.
+    pub live_speech: HashMap<u64, LiveCitizenSpeechCue>,
     /// (`--npc-hero`) Each car model's roof height over its driver's seat (the seated drivers).
     cabin_roof_cache: HashMap<u32, f32>,
 }
@@ -1900,6 +1904,11 @@ impl Feeder {
             })
             .collect();
         self.pose_pool.max_slots = self.hero.max_live_slots.clamp(1, HERO_MAX_SLOTS);
+        if crate::npc_live_motion::enabled() && !self.live_speech.is_empty() {
+            self.pose_pool.set_live_cues(self.live_speech.clone());
+        } else {
+            self.pose_pool.clear_live_cues();
+        }
         let (ground, plazas, decks, bridge_walk) = (&self.ground, self.plazas.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref());
         let (hero_out, evaluated) = self.pose_pool.evaluate_with_attachment(lib, &reqs, frame.time, attached, radius, |wx, wz| walker_y_parts(ground, plazas, decks, bridge_walk, wx, wz, None));
         self.hero_output = hero_out;
@@ -1953,8 +1962,30 @@ impl Feeder {
             context: FeedContext::default(),
             hero_output: HeroFrameOutput::default(),
             pose_pool: LivePosePool::new(HERO_MAX_SLOTS),
+            live_speech: HashMap::new(),
             cabin_roof_cache: HashMap::new(),
         })
+    }
+
+    /// (`--npc-live-motion` / `--npc-voice`) Replace per-citizen live audio viseme & physiological
+    /// cues for the next build. Strictly a no-op on output when `npc_live_motion::enabled()` is false.
+    pub fn set_live_speech(&mut self, cues: HashMap<u64, LiveCitizenSpeechCue>) {
+        self.live_speech = cues;
+    }
+
+    /// (`--npc-live-motion` / `--npc-voice`) Set one citizen's audio-synchronized viseme frame.
+    pub fn set_citizen_viseme(&mut self, citizen_id: u64, viseme: crate::morphs::SpeechVisemeInput) {
+        self.live_speech.entry(citizen_id).or_default().speech_viseme = Some(viseme);
+    }
+
+    /// Clear all per-citizen live speech & physiological cues.
+    pub fn clear_live_speech(&mut self) {
+        self.live_speech.clear();
+    }
+
+    /// (`--npc-live-motion`) Return the last biomechanical pose telemetry recorded for `citizen_key`.
+    pub fn last_live_motion_telemetry(&self, citizen_key: u64) -> Option<crate::npc_live_motion::NpcPoseTelemetry> {
+        self.pose_pool.last_live_motion_telemetry(citizen_key)
     }
 
     /// (`--npc-hero`) The roof height over `seat_local` in a car model's LOD 0
@@ -2489,6 +2520,7 @@ impl Feeder {
     fn reset_world(&mut self) {
         self.portrait = None;
         self.pose_pool = LivePosePool::new(HERO_MAX_SLOTS);
+        self.live_speech.clear();
         self.walkers.clear();
         self.cars.clear();
         self.dogs.clear();
@@ -3615,6 +3647,7 @@ pub struct FeedOutput {
 #[derive(Default)]
 struct FeedMail {
     input: Option<(Frame, TrafficPoses, Option<glam::Vec3>, Option<FeedContext>)>,
+    live_speech: Option<HashMap<u64, LiveCitizenSpeechCue>>,
     output: Option<FeedOutput>,
     // Only the single worker consumes this flag, when taking the next
     // input. Coalescing posts cannot lose the world boundary.
@@ -3640,7 +3673,7 @@ impl FeedThread {
             .spawn(move || {
                 let mut buf: Vec<GpuAgent> = vec![];
                 loop {
-                    let ((frame, physical, eye, context), seq, reset) = {
+                    let ((frame, physical, eye, context), live_speech, seq, reset) = {
                         let mut m = s.0.lock().unwrap();
                         while m.input.is_none() && !m.shutdown {
                             m = s.1.wait(m).unwrap();
@@ -3648,7 +3681,7 @@ impl FeedThread {
                         if m.shutdown {
                             return;
                         }
-                        (m.input.take().unwrap(), m.posted, std::mem::take(&mut m.reset_pending))
+                        (m.input.take().unwrap(), m.live_speech.take(), m.posted, std::mem::take(&mut m.reset_pending))
                     };
                     on_take(seq);
                     if reset {
@@ -3659,6 +3692,9 @@ impl FeedThread {
                     feeder.driver_eye = eye;
                     if let Some(c) = context {
                         feeder.context = c.grounded(&feeder.ground); // (`--npc-hero`) the camera and the air
+                    }
+                    if let Some(ls) = live_speech {
+                        feeder.live_speech = ls;
                     }
                     feeder.build(&frame, &mut buf);
                     let hero = (feeder.hero.live_pose && !feeder.hero_output.instances.is_empty()).then(|| Arc::new(std::mem::take(&mut feeder.hero_output)));
@@ -3692,8 +3728,33 @@ impl FeedThread {
     pub fn replace_world(&self) {
         let mut m = self.shared.0.lock().unwrap();
         m.input = None;
+        m.live_speech = None;
         m.output = None;
         m.reset_pending = true;
+    }
+
+    /// (`--npc-live-motion` / `--npc-voice`) Update per-citizen audio viseme & conversational cues
+    /// for upcoming builds on the feed thread without blocking.
+    pub fn set_live_speech(&self, cues: HashMap<u64, LiveCitizenSpeechCue>) {
+        let mut m = self.shared.0.lock().unwrap();
+        m.live_speech = Some(cues);
+    }
+
+    /// `post_visible_with_context` paired atomically with per-citizen live audio viseme & physiological cues.
+    pub fn post_visible_with_live_speech(
+        &self,
+        frame: Frame,
+        physical: TrafficPoses,
+        eye: Option<glam::Vec3>,
+        context: Option<FeedContext>,
+        live_speech: HashMap<u64, LiveCitizenSpeechCue>,
+    ) -> u64 {
+        let mut m = self.shared.0.lock().unwrap();
+        m.input = Some((frame, physical, eye, context));
+        m.live_speech = Some(live_speech);
+        m.posted += 1;
+        self.shared.1.notify_one();
+        m.posted
     }
 
     /// Hand over a frame; returns its post number (`take_seq`).
