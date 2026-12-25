@@ -1304,11 +1304,11 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-planet-package" => o.planet.package_off = true,
             "--no-fly-mode" | "--no-map-teleport" => {} // read by fly.rs
             "--no-rocketbox" => a.rocketbox = false, // people
-            "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (off by default)
+            "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (on in the play look)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
             "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (on in the play look)
-            "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (off in the play look too)
+            "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (on in the play look)
             "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
             "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
@@ -2335,6 +2335,10 @@ fn play_look_defaults_with(
     // `--no-fleet-v5` draws the studio car it replaces. A line without the studio cars has none of
     // these either, unless it asks for them.
     a.fleet_v5 = query("--fleet-v5", "--no-fleet-v5", Some(("--studio-cars", "--no-studio-cars")));
+    // the new city bus and patrol sedan, on the owner's word of 2026-12-25; their kill switches
+    // draw the fleet's own
+    a.sf_city_bus = query("--sf-city-bus", "--no-sf-city-bus", Some(("--studio-cars", "--no-studio-cars")));
+    a.sf_patrol_sedan = query("--sf-patrol-sedan", "--no-sf-patrol-sedan", Some(("--studio-cars", "--no-studio-cars")));
     g.car_panels = Some(query("--car-panels", "--no-car-panels", Some(("--car-finish", "--no-car-finish"))));
     g.car_density = Some(query("--car-density", "--no-car-density", Some(("--car-finish", "--no-car-finish"))));
     let car_rt = query("--car-rt", "--no-car-rt", None);
