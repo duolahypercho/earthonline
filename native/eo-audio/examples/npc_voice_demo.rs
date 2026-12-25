@@ -1,18 +1,22 @@
 //! Audio Proof & Blind-Listening Demo for the Real-Time Spatialized Neural NPC Voice Engine.
 //!
 //! Renders matched stereo 48 kHz `.wav` clips plus JSON telemetry & 60 Hz viseme timelines
-//! for 4 rich San Francisco street scenarios in BOTH:
+//! for 8 rich San Francisco street scenarios (`V1..V8`) in BOTH:
 //!   - **Baseline:** Current procedural `synth-npc-*` formants via `WorldCues` + `Bank::attach_procedural_cues()`.
 //!   - **Candidate:** Real spoken spatialized NPC voices via `NpcVoiceRuntime` (with binaural ITD,
-//!     inverse-distance rolloff, speaker head-orientation directional low-pass cone, 18-35 ms
-//!     street-canyon early reflections, lookahead pre-buffer cache, max-3 concurrency cap,
-//!     and 40 ms smooth barge-in interruption cuts).
+//!     inverse-distance rolloff, speaker head-orientation directional low-pass cone, 14 ms/27 ms
+//!     stereo outdoor pavement/facade early reflections, per-utterance RMS leveling, lookahead
+//!     & frequent-bark LRU cache, max-3 concurrency cap, and 40 ms smooth barge-in cuts).
 //!
 //! Scenarios:
 //!   - `V1`: 2-NPC sidewalk cafe banter (4-turn A<->B) while listener walks 16 m -> 2 m -> 12 m
 //!   - `V2`: Bump + heated argument + bystander witness gossip
-//!   - `V3`: Sudden rain onset chatter & umbrella scramble (3 close + 1 far testing concurrency cap)
+//!   - `V3`: Sudden rain onset chatter & umbrella scramble (3 close wide L/C/R + 1 far testing concurrency cap)
 //!   - `V4`: Mid-sentence barge-in interruption (calm speech cut cleanly in 40 ms by startled exclamation)
+//!   - `V5`: Escalating shove -> street brawl + two distinct bystanders (12.0 s)
+//!   - `V6`: Occupied carjacking + opposite-side passenger bail + peripheral witness 911 (12.5 s)
+//!   - `V7`: Bay Market store robbery (trembling cashier + bolting shopper + covert hushed 911 whisper, 13.0 s)
+//!   - `V8`: 3-person corner hangout & smoke break with warm laughs + passing neighbor walk-by sweep (14.5 s)
 //!
 //! Usage:
 //!   cargo run --manifest-path native/Cargo.toml --release -p eo-audio --example npc_voice_demo -- \
@@ -111,6 +115,7 @@ struct ScenarioReport {
     avg_rtf: f64,
     cache_hits: u64,
     lookahead_hits: u64,
+    bark_cache_hits: u64,
     barge_ins: u64,
     evicted_lower_priority: u64,
     max_simultaneous_voices: usize,
@@ -158,6 +163,7 @@ struct SecretScenarioEntry {
     candidate_avg_synth_ms: f64,
     candidate_avg_rtf: f64,
     lookahead_hits: u64,
+    bark_cache_hits: u64,
     barge_ins: u64,
     max_simultaneous_voices: usize,
     viseme_classes_active: usize,
@@ -298,15 +304,23 @@ fn run_scenario(
     for tick in 0..ticks {
         let t = tick as f32 * DT;
         let listener = listener_fn(t);
+        let base_poses = poses_fn(t, actors);
         for (idx, line) in lines.iter().enumerate() {
             if !base_fired[idx] && t as f64 >= line.speak_at_s {
                 base_fired[idx] = true;
-                let actor = actors.iter().find(|a| a.citizen_id == line.citizen_id).unwrap();
+                let (pos, vel) = base_poses
+                    .iter()
+                    .find(|p| p.citizen_id == line.citizen_id)
+                    .map(|p| (p.pos, p.vel))
+                    .unwrap_or_else(|| {
+                        let a = actors.iter().find(|a| a.citizen_id == line.citizen_id).unwrap();
+                        (a.pos, a.vel)
+                    });
                 base_dir.cues.as_deref_mut().unwrap().push(Cue {
                     source: line.citizen_id,
                     kind: line.baseline_cue,
-                    pos: actor.pos,
-                    vel: actor.vel,
+                    pos,
+                    vel,
                     intensity: (0.55 + 0.45 * line.arousal).clamp(0.2, 1.0),
                 });
             }
@@ -443,6 +457,7 @@ fn run_scenario(
         avg_rtf: rtf_sum / n_lines as f64,
         cache_hits: st.cache_hits,
         lookahead_hits: st.lookahead_hits,
+        bark_cache_hits: st.bark_cache_hits,
         barge_ins: st.barge_ins,
         evicted_lower_priority: st.evicted_lower_priority,
         max_simultaneous_voices: max_simul,
@@ -567,7 +582,7 @@ fn main() -> Result<()> {
                 id: 1001,
                 citizen_id: 101,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 0.4,
+                speak_at_s: 0.35,
                 text: "Did you try the cardamom bun at that new corner spot?",
                 emotion: "warm",
                 arousal: 0.42,
@@ -582,7 +597,7 @@ fn main() -> Result<()> {
                 id: 1002,
                 citizen_id: 102,
                 prebuffer_at_s: Some(1.0),
-                speak_at_s: 3.9,
+                speak_at_s: 3.70,
                 text: "Yeah! Sold out by nine though—had to settle for an espresso.",
                 emotion: "amused",
                 arousal: 0.48,
@@ -597,7 +612,7 @@ fn main() -> Result<()> {
                 id: 1003,
                 citizen_id: 101,
                 prebuffer_at_s: Some(4.8),
-                speak_at_s: 8.2,
+                speak_at_s: 7.75,
                 text: "Classic Mission morning. Let's beat the lunch crowd tomorrow.",
                 emotion: "warm",
                 arousal: 0.40,
@@ -611,8 +626,8 @@ fn main() -> Result<()> {
             ScriptLine {
                 id: 1004,
                 citizen_id: 102,
-                prebuffer_at_s: Some(8.6),
-                speak_at_s: 11.6,
+                prebuffer_at_s: Some(8.5),
+                speak_at_s: 11.20,
                 text: "Deal—I'll text you before the fog even burns off.",
                 emotion: "calm",
                 arousal: 0.35,
@@ -668,24 +683,24 @@ fn main() -> Result<()> {
                     speaking_rate: 1.08,
                     expressiveness: 0.85,
                 },
-                pos: [-1.0, 1.6, -2.4],
+                pos: [-1.65, 1.6, -2.1],
                 vel: [0.0; 3],
-                yaw: 0.65,
+                yaw: 0.82,
             },
             ActorSpec {
                 citizen_id: 202,
                 voice: VoiceSpec {
                     citizen_id: 202,
-                    persona_desc: "sharp defensive adult woman, energetic clear voice".into(),
+                    persona_desc: "grounded defensive adult woman, natural exasperated street voice".into(),
                     gender: "female".into(),
                     age_band: "adult".into(),
-                    pitch_scale: 1.06,
-                    speaking_rate: 1.05,
-                    expressiveness: 0.88,
+                    pitch_scale: 1.03,
+                    speaking_rate: 1.04,
+                    expressiveness: 0.84,
                 },
-                pos: [0.9, 1.6, -2.2],
+                pos: [1.55, 1.6, -2.0],
                 vel: [0.0; 3],
-                yaw: -0.55,
+                yaw: -0.78,
             },
             ActorSpec {
                 citizen_id: 203,
@@ -698,8 +713,8 @@ fn main() -> Result<()> {
                     speaking_rate: 0.97,
                     expressiveness: 0.62,
                 },
-                // Peripheral bystander slightly further off-axis to the right & deeper on the sidewalk.
-                pos: [4.3, 1.6, -4.5],
+                // Peripheral bystander further off-axis to the right & deeper on the sidewalk.
+                pos: [4.6, 1.6, -4.2],
                 vel: [0.0; 3],
                 yaw: -1.18,
             },
@@ -788,27 +803,54 @@ fn main() -> Result<()> {
         )?);
     }
 
-    // --------------------------------------------------------- V3: Sudden Rain Onset & Umbrella Scramble (concurrency cap)
+    // --------------------------------------------------------- V3: Sudden Rain Onset & Umbrella Scramble (wide L/C/R + max-3 cap)
     if want("v3") {
         let actors = vec![
             ActorSpec {
                 citizen_id: 301,
-                voice: VoiceSpec::for_citizen(301),
-                pos: [-3.9, 1.6, -4.4],
+                voice: VoiceSpec {
+                    citizen_id: 301,
+                    persona_desc: "expressive exasperated young woman, natural quick sigh".into(),
+                    gender: "female".into(),
+                    age_band: "young".into(),
+                    pitch_scale: 1.04,
+                    speaking_rate: 1.08,
+                    expressiveness: 0.82,
+                },
+                // Wide Left (-65 deg, 2.95 m) balanced cleanly against Center & Right.
+                pos: [-2.68, 1.6, -1.25],
                 vel: [-0.8, 0.0, 0.0],
                 yaw: 0.55,
             },
             ActorSpec {
                 citizen_id: 302,
-                voice: VoiceSpec::for_citizen(302),
-                pos: [0.3, 1.6, -2.1],
+                voice: VoiceSpec {
+                    citizen_id: 302,
+                    persona_desc: "crisp brisk adult woman, clear hurried San Francisco commuter".into(),
+                    gender: "female".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.97,
+                    speaking_rate: 1.08,
+                    expressiveness: 0.78,
+                },
+                // Center (-2 deg, 2.75 m) — matched distance so center never drowns L/R peers!
+                pos: [-0.1, 1.6, -2.75],
                 vel: [0.0, 0.0, -0.5],
                 yaw: 0.05,
             },
             ActorSpec {
                 citizen_id: 303,
-                voice: VoiceSpec::for_citizen(303),
-                pos: [4.2, 1.6, -5.2],
+                voice: VoiceSpec {
+                    citizen_id: 303,
+                    persona_desc: "dry weary baritone middle-aged man, grounded gritty office commuter".into(),
+                    gender: "male".into(),
+                    age_band: "middle".into(),
+                    pitch_scale: 0.92,
+                    speaking_rate: 1.02,
+                    expressiveness: 0.76,
+                },
+                // Wide Right (+67 deg, 2.98 m) for unmistakable L/C/R stereo crowd separation.
+                pos: [2.74, 1.6, -1.16],
                 vel: [0.9, 0.0, 0.0],
                 yaw: -0.55,
             },
@@ -825,7 +867,7 @@ fn main() -> Result<()> {
                 id: 3001,
                 citizen_id: 301,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 0.25,
+                speak_at_s: 0.20,
                 text: "Ugh, seriously? I forgot my umbrella again!",
                 emotion: "wet_miserable",
                 arousal: 0.65,
@@ -840,7 +882,7 @@ fn main() -> Result<()> {
                 id: 3002,
                 citizen_id: 302,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 1.15,
+                speak_at_s: 1.85,
                 text: "Quick, grab a spot under the awning before it pours!",
                 emotion: "rushed",
                 arousal: 0.78,
@@ -855,7 +897,7 @@ fn main() -> Result<()> {
                 id: 3003,
                 citizen_id: 303,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 2.05,
+                speak_at_s: 3.15,
                 text: "Of course it starts dumping the second I leave work!",
                 emotion: "annoyed",
                 arousal: 0.70,
@@ -871,7 +913,7 @@ fn main() -> Result<()> {
                 id: 3004,
                 citizen_id: 304,
                 prebuffer_at_s: Some(0.0),
-                speak_at_s: 2.15,
+                speak_at_s: 3.25,
                 text: "Anyone have a spare poncho down this block?",
                 emotion: "wet_miserable",
                 arousal: 0.50,
@@ -891,8 +933,8 @@ fn main() -> Result<()> {
         };
         rendered.push(run_scenario(
             "V3",
-            "Sudden rain onset chatter & umbrella scramble (max-3 cap)",
-            6.2,
+            "Sudden rain onset chatter & umbrella scramble (wide L/C/R, max-3 cap)",
+            7.5,
             0.78,
             &actors,
             &lines,
@@ -997,6 +1039,704 @@ fn main() -> Result<()> {
         )?);
     }
 
+    // --------------------------------------------------------- V5: Escalating Shove -> Street Brawl + 2 Bystanders (12.0 s)
+    if want("v5") {
+        let actors = vec![
+            ActorSpec {
+                citizen_id: 501,
+                voice: VoiceSpec {
+                    citizen_id: 501,
+                    persona_desc: "assertive adult San Francisco man, clear crisp male baritone".into(),
+                    gender: "male".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.99,
+                    speaking_rate: 1.08,
+                    expressiveness: 0.88,
+                },
+                pos: [-1.60, 1.6, -2.1],
+                vel: [0.0; 3],
+                yaw: 0.85,
+            },
+            ActorSpec {
+                citizen_id: 504,
+                voice: VoiceSpec {
+                    citizen_id: 504,
+                    persona_desc: "deep gruff middle-aged man, rough heavy confrontational voice".into(),
+                    gender: "male".into(),
+                    age_band: "middle".into(),
+                    pitch_scale: 0.88,
+                    speaking_rate: 1.06,
+                    expressiveness: 0.88,
+                },
+                pos: [1.60, 1.6, -2.0],
+                vel: [0.0; 3],
+                yaw: -0.82,
+            },
+            ActorSpec {
+                citizen_id: 502,
+                voice: VoiceSpec {
+                    citizen_id: 502,
+                    persona_desc: "mature grounded middle-aged woman, warm deep contralto authoritative street voice".into(),
+                    gender: "female".into(),
+                    age_band: "middle".into(),
+                    pitch_scale: 0.93,
+                    speaking_rate: 1.03,
+                    expressiveness: 0.82,
+                },
+                pos: [-3.9, 1.6, -3.1],
+                vel: [0.0; 3],
+                yaw: 1.05,
+            },
+            ActorSpec {
+                citizen_id: 503,
+                voice: VoiceSpec {
+                    citizen_id: 503,
+                    persona_desc: "quick lively young adult woman, startled energetic street bystander".into(),
+                    gender: "female".into(),
+                    age_band: "young".into(),
+                    pitch_scale: 1.06,
+                    speaking_rate: 1.08,
+                    expressiveness: 0.84,
+                },
+                pos: [3.9, 1.6, -3.0],
+                vel: [0.0; 3],
+                yaw: -1.05,
+            },
+        ];
+        let lines = vec![
+            ScriptLine {
+                id: 5001,
+                citizen_id: 501,
+                prebuffer_at_s: Some(0.0),
+                speak_at_s: 0.20,
+                text: "Yo, watch it!",
+                emotion: "startled",
+                arousal: 0.78,
+                anger: 0.55,
+                valence: -0.65,
+                exertion: 0.20,
+                priority: 6,
+                interrupt: false,
+                baseline_cue: CueKind::Scoff,
+            },
+            ScriptLine {
+                id: 5002,
+                citizen_id: 501,
+                prebuffer_at_s: Some(0.6),
+                speak_at_s: 1.75,
+                text: "Touch me again, see what happens!",
+                emotion: "shove_furious",
+                arousal: 0.88,
+                anger: 0.86,
+                valence: -0.88,
+                exertion: 0.30,
+                priority: 6,
+                interrupt: false,
+                baseline_cue: CueKind::Argue,
+            },
+            ScriptLine {
+                id: 5003,
+                citizen_id: 504,
+                prebuffer_at_s: Some(2.4),
+                speak_at_s: 4.35,
+                text: "Oh yeah? Don't push me, bro!",
+                emotion: "brawl_aggressive",
+                arousal: 0.94,
+                anger: 0.92,
+                valence: -0.92,
+                exertion: 0.50,
+                priority: 6,
+                interrupt: false,
+                baseline_cue: CueKind::Argue,
+            },
+            ScriptLine {
+                id: 5004,
+                citizen_id: 501,
+                prebuffer_at_s: Some(4.5),
+                speak_at_s: 6.00,
+                text: "Alright, that's it—back up!",
+                emotion: "brawl_aggressive",
+                arousal: 0.96,
+                anger: 0.96,
+                valence: -0.95,
+                exertion: 0.65,
+                priority: 7,
+                interrupt: true,
+                baseline_cue: CueKind::Argue,
+            },
+            ScriptLine {
+                id: 5005,
+                citizen_id: 502,
+                prebuffer_at_s: Some(5.5),
+                speak_at_s: 7.50,
+                text: "Whoa, break it up! Hey, knock it off!",
+                emotion: "panicked",
+                arousal: 0.84,
+                anger: 0.25,
+                valence: -0.70,
+                exertion: 0.30,
+                priority: 5,
+                interrupt: false,
+                baseline_cue: CueKind::Argue,
+            },
+            ScriptLine {
+                id: 5006,
+                citizen_id: 503,
+                prebuffer_at_s: Some(7.2),
+                speak_at_s: 9.45,
+                text: "Hold on, I'm getting this on video!",
+                emotion: "amused",
+                arousal: 0.80,
+                anger: 0.0,
+                valence: 0.20,
+                exertion: 0.20,
+                priority: 5,
+                interrupt: false,
+                baseline_cue: CueKind::Chat,
+            },
+        ];
+        let static_listener = |_t: f32| Listener {
+            pos: [0.0, 1.6, 0.0],
+            forward: [0.0, 0.0, -1.0],
+            up: [0.0, 1.0, 0.0],
+            vel: [0.0; 3],
+        };
+        let brawl_poses = |t: f32, actors: &[ActorSpec]| -> Vec<SpeakerPose> {
+            let clash = ((t - 4.8) / 1.0).clamp(0.0, 1.0);
+            let s = clash * clash * (3.0 - 2.0 * clash);
+            actors
+                .iter()
+                .map(|a| {
+                    let mut pos = a.pos;
+                    if a.citizen_id == 501 {
+                        pos[0] += 0.55 * s;
+                    } else if a.citizen_id == 504 {
+                        pos[0] -= 0.55 * s;
+                    }
+                    SpeakerPose { citizen_id: a.citizen_id, pos, vel: a.vel, yaw: a.yaw }
+                })
+                .collect()
+        };
+        rendered.push(run_scenario(
+            "V5",
+            "Escalating shove -> street brawl + two distinct bystanders",
+            12.0,
+            0.85,
+            &actors,
+            &lines,
+            &static_listener,
+            &brawl_poses,
+            &cfg,
+            &mut synth,
+            &out_dir,
+            write_labeled,
+        )?);
+    }
+
+    // --------------------------------------------------------- V6: Occupied Carjacking + Passenger Bail + Bystander 911 (12.5 s)
+    if want("v6") {
+        let actors = vec![
+            ActorSpec {
+                citizen_id: 601,
+                voice: VoiceSpec {
+                    citizen_id: 601,
+                    persona_desc: "strained adult baritone man, panicked commuter struggling at car door".into(),
+                    gender: "male".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.95,
+                    speaking_rate: 1.08,
+                    expressiveness: 0.92,
+                },
+                pos: [-1.95, 1.4, -2.0],
+                vel: [0.0; 3],
+                yaw: 0.45,
+            },
+            ActorSpec {
+                citizen_id: 602,
+                voice: VoiceSpec {
+                    citizen_id: 602,
+                    persona_desc: "breathless young woman, urgent high-adrenaline crisis voice".into(),
+                    gender: "female".into(),
+                    age_band: "young".into(),
+                    pitch_scale: 1.07,
+                    speaking_rate: 1.12,
+                    expressiveness: 0.94,
+                },
+                pos: [2.05, 1.4, -2.1],
+                vel: [0.0; 3],
+                yaw: -0.50,
+            },
+            ActorSpec {
+                citizen_id: 603,
+                voice: VoiceSpec {
+                    citizen_id: 603,
+                    persona_desc: "urgent middle-aged woman, crisp alarmed street witness calling emergency".into(),
+                    gender: "female".into(),
+                    age_band: "middle".into(),
+                    pitch_scale: 0.96,
+                    speaking_rate: 1.08,
+                    expressiveness: 0.85,
+                },
+                // Peripheral witness across Market St (~8.0 m away, far-left depth contrast).
+                pos: [-5.8, 1.6, -5.5],
+                vel: [0.0; 3],
+                yaw: 0.85,
+            },
+        ];
+        let lines = vec![
+            ScriptLine {
+                id: 6001,
+                citizen_id: 601,
+                prebuffer_at_s: Some(0.0),
+                speak_at_s: 0.20,
+                text: "Get off my door—hey! Let go of the wheel!",
+                emotion: "carjack_panic",
+                arousal: 0.96,
+                anger: 0.78,
+                valence: -0.92,
+                exertion: 0.75,
+                priority: 7,
+                interrupt: false,
+                baseline_cue: CueKind::Argue,
+            },
+            ScriptLine {
+                id: 6002,
+                citizen_id: 602,
+                prebuffer_at_s: Some(0.8),
+                speak_at_s: 2.35,
+                text: "Run! Get out of the car! Move, move!",
+                emotion: "carjack_panic",
+                arousal: 0.98,
+                anger: 0.15,
+                valence: -0.95,
+                exertion: 0.82,
+                priority: 7,
+                interrupt: false,
+                baseline_cue: CueKind::Argue,
+            },
+            ScriptLine {
+                id: 6003,
+                citizen_id: 601,
+                prebuffer_at_s: Some(2.8),
+                speak_at_s: 4.50,
+                text: "Somebody help! He's taking my car!",
+                emotion: "carjack_panic",
+                arousal: 0.94,
+                anger: 0.65,
+                valence: -0.95,
+                exertion: 0.85,
+                priority: 6,
+                interrupt: false,
+                baseline_cue: CueKind::Argue,
+            },
+            ScriptLine {
+                id: 6004,
+                citizen_id: 603,
+                prebuffer_at_s: Some(4.8),
+                speak_at_s: 6.55,
+                text: "911, yeah, someone just yanked a guy out of his car on Market!",
+                emotion: "panicked",
+                arousal: 0.84,
+                anger: 0.0,
+                valence: -0.80,
+                exertion: 0.30,
+                priority: 6,
+                interrupt: false,
+                baseline_cue: CueKind::Chat,
+            },
+        ];
+        let static_listener = |_t: f32| Listener {
+            pos: [0.0, 1.6, 0.0],
+            forward: [0.0, 0.0, -1.0],
+            up: [0.0, 1.0, 0.0],
+            vel: [0.0; 3],
+        };
+        let carjack_poses = |t: f32, actors: &[ActorSpec]| -> Vec<SpeakerPose> {
+            actors
+                .iter()
+                .map(|a| {
+                    let mut pos = a.pos;
+                    let mut vel = [0.0; 3];
+                    let mut yaw = a.yaw;
+                    if a.citizen_id == 602 && t >= 2.35 {
+                        // Passenger bails out opposite right side and sprints away to the right!
+                        let dt = (t - 2.35).min(2.6);
+                        pos = [2.05 + 1.85 * dt, 1.6, -2.1 - 0.50 * dt];
+                        vel = if dt < 2.6 { [1.85, 0.0, -0.50] } else { [0.0; 3] };
+                        yaw = -0.35;
+                    } else if a.citizen_id == 601 && t >= 4.20 {
+                        // Driver yanked backward onto the asphalt.
+                        let u = ((t - 4.20) / 0.65).clamp(0.0, 1.0);
+                        pos = [-1.95 - 1.15 * u, 1.45, -2.0 - 0.25 * u];
+                    }
+                    SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw }
+                })
+                .collect()
+        };
+        rendered.push(run_scenario(
+            "V6",
+            "Occupied carjacking + opposite-side passenger bail + peripheral witness 911",
+            12.5,
+            0.88,
+            &actors,
+            &lines,
+            &static_listener,
+            &carjack_poses,
+            &cfg,
+            &mut synth,
+            &out_dir,
+            write_labeled,
+        )?);
+    }
+
+    // --------------------------------------------------------- V7: Bay Market Store Robbery (13.0 s)
+    if want("v7") {
+        let actors = vec![
+            ActorSpec {
+                citizen_id: 701,
+                voice: VoiceSpec {
+                    citizen_id: 701,
+                    persona_desc: "adult man in his late twenties, distinct male baritone grocery cashier, shaky frightened voice".into(),
+                    gender: "male".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.96,
+                    speaking_rate: 1.05,
+                    expressiveness: 0.90,
+                },
+                pos: [-1.85, 1.6, -2.15],
+                vel: [0.0; 3],
+                yaw: 0.30,
+            },
+            ActorSpec {
+                citizen_id: 702,
+                voice: VoiceSpec {
+                    citizen_id: 702,
+                    persona_desc: "frightened adult woman shopper, breathless hurried urgent voice".into(),
+                    gender: "female".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 1.01,
+                    speaking_rate: 1.08,
+                    expressiveness: 0.88,
+                },
+                pos: [2.15, 1.6, -1.95],
+                vel: [0.0; 3],
+                yaw: -0.45,
+            },
+            ActorSpec {
+                citizen_id: 703,
+                voice: VoiceSpec {
+                    citizen_id: 703,
+                    persona_desc: "soft-spoken adult woman hiding in back aisle, quiet breathless stealth whisper".into(),
+                    gender: "female".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.97,
+                    speaking_rate: 1.06,
+                    expressiveness: 0.84,
+                },
+                // Crouched covert 911 caller nearby behind shelves (leveled -23 dBFS hushed whisper).
+                pos: [1.65, 1.25, -1.45],
+                vel: [0.0; 3],
+                yaw: -0.35,
+            },
+        ];
+        let lines = vec![
+            ScriptLine {
+                id: 7001,
+                citizen_id: 701,
+                prebuffer_at_s: Some(0.0),
+                speak_at_s: 0.18,
+                text: "Okay, okay, hands up—I'm opening the register, just stay calm!",
+                emotion: "terrified_robbery",
+                arousal: 0.92,
+                anger: 0.0,
+                valence: -0.90,
+                exertion: 0.45,
+                priority: 7,
+                interrupt: false,
+                baseline_cue: CueKind::Argue,
+            },
+            ScriptLine {
+                id: 7002,
+                citizen_id: 702,
+                prebuffer_at_s: Some(2.0),
+                speak_at_s: 3.90,
+                text: "Get down! Behind the aisle—stay low!",
+                emotion: "panicked",
+                arousal: 0.90,
+                anger: 0.0,
+                valence: -0.85,
+                exertion: 0.65,
+                priority: 6,
+                interrupt: false,
+                baseline_cue: CueKind::Scoff,
+            },
+            ScriptLine {
+                id: 7003,
+                citizen_id: 701,
+                prebuffer_at_s: Some(4.5),
+                speak_at_s: 6.10,
+                text: "Take it all—just please don't hurt anyone!",
+                emotion: "terrified_robbery",
+                arousal: 0.90,
+                anger: 0.0,
+                valence: -0.92,
+                exertion: 0.55,
+                priority: 6,
+                interrupt: false,
+                baseline_cue: CueKind::Argue,
+            },
+            ScriptLine {
+                id: 7004,
+                citizen_id: 703,
+                prebuffer_at_s: Some(6.8),
+                speak_at_s: 9.05,
+                text: "Please hurry, someone's robbing Bay Market right now...",
+                emotion: "whispered_911",
+                arousal: 0.85,
+                anger: 0.0,
+                valence: -0.88,
+                exertion: 0.30,
+                priority: 7,
+                interrupt: false,
+                baseline_cue: CueKind::Chat,
+            },
+        ];
+        let static_listener = |_t: f32| Listener {
+            pos: [0.0, 1.6, 0.0],
+            forward: [0.0, 0.0, -1.0],
+            up: [0.0, 1.0, 0.0],
+            vel: [0.0; 3],
+        };
+        let robbery_poses = |t: f32, actors: &[ActorSpec]| -> Vec<SpeakerPose> {
+            actors
+                .iter()
+                .map(|a| {
+                    let mut pos = a.pos;
+                    let mut vel = [0.0; 3];
+                    if a.citizen_id == 702 && t >= 3.90 {
+                        // Panicked shopper ducks and bolts behind the right aisle!
+                        let dt = (t - 3.90).min(2.4);
+                        pos = [2.15 + 1.15 * dt, 1.35, -1.95 - 0.55 * dt];
+                        vel = if dt < 2.4 { [1.15, 0.0, -0.55] } else { [0.0; 3] };
+                    }
+                    SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw: a.yaw }
+                })
+                .collect()
+        };
+        rendered.push(run_scenario(
+            "V7",
+            "Bay Market store robbery (trembling cashier + bolting shopper + covert 911 whisper)",
+            13.0,
+            0.80,
+            &actors,
+            &lines,
+            &static_listener,
+            &robbery_poses,
+            &cfg,
+            &mut synth,
+            &out_dir,
+            write_labeled,
+        )?);
+    }
+
+    // --------------------------------------------------------- V8: 3-Person Corner Hangout & Smoke Break + Walk-By Neighbor (14.5 s)
+    if want("v8") {
+        let actors = vec![
+            ActorSpec {
+                citizen_id: 801,
+                voice: VoiceSpec {
+                    citizen_id: 801,
+                    persona_desc: "warm lively young woman, bright easygoing Bay Area laugh".into(),
+                    gender: "female".into(),
+                    age_band: "young".into(),
+                    pitch_scale: 1.04,
+                    speaking_rate: 1.03,
+                    expressiveness: 0.84,
+                },
+                pos: [-1.95, 1.6, -1.85],
+                vel: [0.0; 3],
+                yaw: 1.05,
+            },
+            ActorSpec {
+                citizen_id: 802,
+                voice: VoiceSpec {
+                    citizen_id: 802,
+                    persona_desc: "laid-back warm adult man, relaxed humorous storytelling voice".into(),
+                    gender: "male".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 0.98,
+                    speaking_rate: 1.02,
+                    expressiveness: 0.80,
+                },
+                pos: [0.15, 1.6, -2.45],
+                vel: [0.0; 3],
+                yaw: -0.30,
+            },
+            ActorSpec {
+                citizen_id: 803,
+                voice: VoiceSpec {
+                    citizen_id: 803,
+                    persona_desc: "deep mellow middle-aged man, warm smoky chuckle and relaxed exhale".into(),
+                    gender: "male".into(),
+                    age_band: "middle".into(),
+                    pitch_scale: 0.88,
+                    speaking_rate: 0.96,
+                    expressiveness: 0.78,
+                },
+                pos: [2.10, 1.6, -1.90],
+                vel: [0.0; 3],
+                yaw: -1.10,
+            },
+            ActorSpec {
+                citizen_id: 804,
+                voice: VoiceSpec {
+                    citizen_id: 804,
+                    persona_desc: "cheerful friendly adult woman neighbor, breezy upbeat sidewalk greeting".into(),
+                    gender: "female".into(),
+                    age_band: "adult".into(),
+                    pitch_scale: 1.00,
+                    speaking_rate: 1.05,
+                    expressiveness: 0.78,
+                },
+                pos: [-4.4, 1.6, -1.75],
+                vel: [2.05, 0.0, 0.0],
+                yaw: FRAC_PI_2,
+            },
+        ];
+        let lines = vec![
+            ScriptLine {
+                id: 8001,
+                citizen_id: 801,
+                prebuffer_at_s: Some(0.0),
+                speak_at_s: 0.20,
+                text: "No way, he actually said that?",
+                emotion: "relaxed_corner_laugh",
+                arousal: 0.50,
+                anger: 0.0,
+                valence: 0.85,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+                baseline_cue: CueKind::Laugh,
+            },
+            ScriptLine {
+                id: 8002,
+                citizen_id: 802,
+                prebuffer_at_s: Some(0.8),
+                speak_at_s: 2.35,
+                text: "Swear to god, right in front of the manager!",
+                emotion: "relaxed_corner_laugh",
+                arousal: 0.56,
+                anger: 0.0,
+                valence: 0.82,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+                baseline_cue: CueKind::Chat,
+            },
+            ScriptLine {
+                id: 8003,
+                citizen_id: 803,
+                prebuffer_at_s: Some(3.2),
+                speak_at_s: 4.95,
+                text: "Ha, man, that's classic—only on a Friday!",
+                emotion: "relaxed_corner_laugh",
+                arousal: 0.48,
+                anger: 0.0,
+                valence: 0.88,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+                baseline_cue: CueKind::Laugh,
+            },
+            ScriptLine {
+                id: 8004,
+                citizen_id: 801,
+                prebuffer_at_s: Some(4.8),
+                speak_at_s: 7.25,
+                text: "Haha, I would've walked right out!",
+                emotion: "relaxed_corner_laugh",
+                arousal: 0.54,
+                anger: 0.0,
+                valence: 0.90,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+                baseline_cue: CueKind::Laugh,
+            },
+            ScriptLine {
+                id: 8005,
+                citizen_id: 804,
+                prebuffer_at_s: Some(7.5),
+                speak_at_s: 9.45,
+                text: "Yo, morning guys! Enjoy the sun before the fog rolls in!",
+                emotion: "warm",
+                arousal: 0.55,
+                anger: 0.0,
+                valence: 0.85,
+                exertion: 0.15,
+                priority: 5,
+                interrupt: false,
+                baseline_cue: CueKind::Greet,
+            },
+            ScriptLine {
+                id: 8006,
+                citizen_id: 802,
+                prebuffer_at_s: Some(10.5),
+                speak_at_s: 12.50,
+                text: "Morning! See you later!",
+                emotion: "warm",
+                arousal: 0.46,
+                anger: 0.0,
+                valence: 0.82,
+                exertion: 0.0,
+                priority: 4,
+                interrupt: false,
+                baseline_cue: CueKind::Greet,
+            },
+        ];
+        let static_listener = |_t: f32| Listener {
+            pos: [0.0, 1.6, 0.0],
+            forward: [0.0, 0.0, -1.0],
+            up: [0.0, 1.0, 0.0],
+            vel: [0.0; 3],
+        };
+        let hangout_poses = |t: f32, actors: &[ActorSpec]| -> Vec<SpeakerPose> {
+            actors
+                .iter()
+                .map(|a| {
+                    let mut pos = a.pos;
+                    let mut vel = [0.0; 3];
+                    let mut yaw = a.yaw;
+                    if a.citizen_id == 804 {
+                        // Passing neighbor walks smoothly west -> east (Far-Left -> Center -> Far-Right).
+                        let dt = (t - 9.05).max(0.0);
+                        let x = (-4.4 + 2.05 * dt).clamp(-4.4, 6.2);
+                        pos = [x, 1.6, -1.75];
+                        vel = if t >= 9.05 && x < 6.2 { [2.05, 0.0, 0.0] } else { [0.0; 3] };
+                        // Glances slightly toward the corner group while passing.
+                        yaw = if x < 0.0 { 1.15 } else { 1.75 };
+                    }
+                    SpeakerPose { citizen_id: a.citizen_id, pos, vel, yaw }
+                })
+                .collect()
+        };
+        rendered.push(run_scenario(
+            "V8",
+            "3-person corner hangout & smoke break + passing neighbor walk-by sweep",
+            14.5,
+            0.72,
+            &actors,
+            &lines,
+            &static_listener,
+            &hangout_poses,
+            &cfg,
+            &mut synth,
+            &out_dir,
+            write_labeled,
+        )?);
+    }
+
     if blind_pack {
         let pack_dir = out_dir.join("blind_pack");
         std::fs::create_dir_all(&pack_dir)?;
@@ -1004,7 +1744,7 @@ fn main() -> Result<()> {
 BLIND STEREO AUDIO A/B EVALUATION PACK
 ======================================
 
-This folder contains four matched 48 kHz stereo street-voice scenarios (v1-v4).
+This folder contains eight matched 48 kHz stereo street-voice scenarios (v1-v8).
 Each scenario provides two anonymized mixes (`alpha` and `beta`), randomized
 independently per scenario, plus anonymized acoustic/lip-sync telemetry JSON.
 
@@ -1012,9 +1752,10 @@ Evaluate each scenario (`alpha` vs `beta`) purely on listening quality and
 objective telemetry:
   - Vocal naturalness, intelligibility, persona variety, and emotional realism
   - 3D spatial accuracy (stereo panning, distance rolloff, head-turn muffling,
-    outdoor street reflections)
-  - Turn-taking pacing, multi-speaker clarity, and interruption smoothness
-  - Mix cleanliness (zero clipping, balanced headroom, lip-sync viseme coverage)
+    outdoor street reflections, moving walk-by and flee sweeps)
+  - Turn-taking pacing, multi-speaker L/C/R clarity, and interruption smoothness
+  - Mix cleanliness (zero clipping, balanced headroom, dynamic range between
+    hushed whispers and urgent street shouts, lip-sync viseme coverage)
 
 Scenarios
 ---------
@@ -1022,10 +1763,23 @@ v1: Sidewalk cafe conversation (2 speakers facing each other) while the listener
     walks past along the sidewalk from 16 m -> 2 m -> 12 m (15.0 s).
 v2: Sidewalk shoulder bump escalating into a brief argument, followed by a
     nearby bystander commenting to the side (11.0 s).
-v3: Sudden rain onset on a busy sidewalk with 3 nearby pedestrians reacting
-    rapidly and a 4th farther speaker testing active voice management (6.2 s).
+v3: Sudden rain onset on a busy sidewalk with 3 nearby pedestrians staged wide
+    across L/C/R reacting rapidly plus a 4th farther speaker testing active voice
+    management (7.5 s).
 v4: Mid-sentence interruption where a calm speaker at 2.2 m is abruptly cut off
     at 1.85 s by an urgent startled exclamation (4.5 s).
+v5: Escalating sidewalk shove turning into a street brawl (1st bump shock ->
+    2nd shove warning -> 3rd brawl clash) with two distinct bystanders reacting
+    from opposite sides of the street (12.0 s).
+v6: Occupied carjacking with driver shouting mid-struggle on the left, passenger
+    screaming and bailing out to the right, and a distant peripheral witness
+    urgently calling 911 from across Market Street (12.5 s).
+v7: Corner market store robbery featuring a trembling compliant cashier, a
+    panicked shopper bolting behind the aisle, and a covert hushed 911 whisper
+    from the back of the store (13.0 s).
+v8: Relaxed 3-person sidewalk corner hangout & smoke break with warm overlapping
+    laughs and backchannels, plus a passing neighbor walking across the stereo
+    field greeting the group (14.5 s).
 ";
         std::fs::write(pack_dir.join("README_AUDIO_BRIEF.txt"), brief)?;
 
@@ -1092,6 +1846,7 @@ v4: Mid-sentence interruption where a calm speaker at 2.2 m is abruptly cut off
                 candidate_avg_synth_ms: item.report.avg_synth_ms,
                 candidate_avg_rtf: item.report.avg_rtf,
                 lookahead_hits: item.report.lookahead_hits,
+                bark_cache_hits: item.report.bark_cache_hits,
                 barge_ins: item.report.barge_ins,
                 max_simultaneous_voices: item.report.max_simultaneous_voices,
                 viseme_classes_active: item.report.viseme_classes_active,
@@ -1114,16 +1869,18 @@ v4: Mid-sentence interruption where a calm speaker at 2.2 m is abruptly cut off
         println!("Output dir: {}", out_dir.display());
         for r in &reports {
             println!(
-                "[{}] {} | backend={} | avg_synth={:.1}ms (RTF={:.3}) | lookahead_hits={} barge_ins={} max_simul={} | cand_peak={:.1} dBFS visemes={} ({}/15 classes)",
+                "[{}] {} | backend={} | avg_synth={:.1}ms (RTF={:.3}) | lookahead_hits={} bark_hits={} barge_ins={} max_simul={} | cand_peak={:.1} dBFS lim={} visemes={} ({}/15 classes)",
                 r.scenario,
                 r.title,
                 r.backend_used,
                 r.avg_synth_ms,
                 r.avg_rtf,
                 r.lookahead_hits,
+                r.bark_cache_hits,
                 r.barge_ins,
                 r.max_simultaneous_voices,
                 r.candidate.peak_dbfs,
+                r.candidate.limited_frames,
                 r.viseme_frames_captured,
                 r.viseme_classes_active
             );

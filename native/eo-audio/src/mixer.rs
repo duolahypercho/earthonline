@@ -518,7 +518,7 @@ impl Mixer {
                     v.fade_step = if fade_in_s > 0.0 { 1.0 / (fade_in_s * rate) } else { 0.0 };
                     v.stopping = false;
                     v.pcm_done = false;
-                    v.tail_rem = (0.042 * rate) as u32;
+                    v.tail_rem = (0.050 * rate) as u32;
                     v.gl = 0.0;
                     v.gr = 0.0;
                     v.rate = (v.sample_rate / rate) * v.pitch_t;
@@ -585,7 +585,7 @@ impl Mixer {
     }
 
     /// Mix all active spatialized NPC voice slots (3D pan + binaural ITD + head-orientation
-    /// directional cone low-pass + air absorption + 18-35 ms street-canyon early reflections).
+    /// directional cone low-pass + air absorption + 14 ms/27 ms stereo outdoor early reflections).
     fn mix_npc_voices(&mut self, acc: &mut [f32], n: usize) -> u32 {
         if self.voice_active_mask == 0 {
             return 0;
@@ -682,12 +682,18 @@ impl Mixer {
                 };
                 pan += dpan;
 
-                // Outdoor street-canyon early reflections (18-35 ms decorrelated L/R taps, warm damped).
+                // Outdoor pavement (~14 ms, left-biased) & opposite facade (~27 ms, right-biased)
+                // stereo early-reflection pair, gently damped at ~3.5 kHz. Opposite polarity on
+                // the farther bounce prevents metallic mono comb coloration while grounding close
+                // 2 m sidewalk voices naturally outdoors.
                 refl_z1 += refl_a * (raw * refl_send_g - refl_z1);
                 v.refl_buf[refl_i] = refl_z1;
-                let rl = v.refl_buf[refl_i.wrapping_sub(refl_dl) & (VOICE_REFL_LEN - 1)];
-                let rr = v.refl_buf[refl_i.wrapping_sub(refl_dr) & (VOICE_REFL_LEN - 1)];
+                let tap_near = v.refl_buf[refl_i.wrapping_sub(refl_dl) & (VOICE_REFL_LEN - 1)];
+                let tap_far = v.refl_buf[refl_i.wrapping_sub(refl_dr) & (VOICE_REFL_LEN - 1)];
                 refl_i = (refl_i + 1) & (VOICE_REFL_LEN - 1);
+
+                let rl = tap_near * 0.62 - tap_far * 0.21;
+                let rr = tap_near * 0.24 - tap_far * 0.56;
 
                 acc[2 * j] += sig_l * gl + rl;
                 acc[2 * j + 1] += sig_r * gr + rr;

@@ -203,20 +203,22 @@ pub fn voice_distance_response(distance_m: f32, frontal: f32) -> (f32, f32) {
 /// Outdoor street-canyon early-reflection parameters for human voices:
 /// returns `(delay_left_s, delay_right_s, tap_gain, tap_lowpass_hz)`.
 ///
-/// Delays sit in the realistic 18–35 ms sidewalk-to-facade bounce window, slightly
-/// decorrelated between left and right ears for spatial width, and scale with urban
-/// canyon density (`0.0` open park .. `1.0` dense downtown facades).
+/// Models a subtle stereo outdoor pavement/near-facade reflection pair:
+/// - Left-biased pavement / near-storefront bounce around `14 ms` (`13.0–17.5 ms`)
+/// - Right-biased opposite-facade bounce around `27 ms` (`24.5–33.5 ms`)
+/// Both are gently low-passed near `3.5 kHz` (warm air/brick damping) at `-19 to -16 dB`
+/// scaled by `street_density` (`0.0` open park .. `1.0` dense downtown facades) and distance
+/// so close-range `2 m` voices sit naturally outdoors instead of sounding studio-dry.
 pub fn street_canyon_reflection(distance_m: f32, street_density: f32) -> (f32, f32, f32, f32) {
     let density = street_density.clamp(0.0, 1.0);
     let dist_t = (distance_m / 26.0).clamp(0.0, 1.0);
-    // Denser canyons have closer facades (~18-24 ms); wider streets/plazas sit near 26-35 ms.
-    let base_ms = 27.0 - 8.5 * density + 3.5 * dist_t;
-    let delay_l_s = base_ms.clamp(18.0, 31.0) * 1e-3;
-    let delay_r_s = (base_ms + 4.2 + 1.8 * (1.0 - density)).clamp(22.0, 35.0) * 1e-3;
-    // Early reflections sit ~-18 to -13 dB below direct sound up close and stay slightly
-    // more audible proportionally as distance grows (higher D/R ratio at range).
-    let tap_gain = (0.04 + 0.14 * density) * (0.75 + 0.45 * dist_t);
-    let tap_lp_hz = 3_400.0 - 900.0 * dist_t;
+    // ~14 ms left-biased pavement/near-building bounce & ~27 ms right-biased opposite facade.
+    let delay_l_s = (15.4 - 2.1 * density + 1.6 * dist_t).clamp(13.0, 17.5) * 1e-3;
+    let delay_r_s = (29.8 - 4.2 * density + 2.8 * dist_t).clamp(24.5, 33.5) * 1e-3;
+    // Calibrated so urban sidewalks (density 0.55..1.0) land in -19 to -16 dB up close
+    // and gently raise wet/dry ratio as the speaker moves down the block.
+    let tap_gain = (0.068 + 0.088 * density) * (0.94 + 0.36 * dist_t);
+    let tap_lp_hz = (3_580.0 - 900.0 * dist_t).clamp(2_500.0, 3_600.0);
     (delay_l_s, delay_r_s, tap_gain, tap_lp_hz)
 }
 
@@ -349,18 +351,28 @@ mod tests {
 
     #[test]
     fn street_canyon_reflection_stays_in_realistic_tap_window() {
-        for density in [0.0f32, 0.5, 1.0] {
-            for dist in [1.5f32, 6.0, 20.0] {
+        for density in [0.0f32, 0.5, 0.72, 1.0] {
+            for dist in [1.5f32, 2.0, 6.0, 20.0] {
                 let (dl, dr, g, lp) = street_canyon_reflection(dist, density);
-                assert!((0.018..=0.035).contains(&dl), "left delay {dl}");
-                assert!((0.018..=0.035).contains(&dr), "right delay {dr}");
-                assert!(dr > dl, "decorrelated L/R early taps");
-                assert!(g > 0.0 && g < 0.30, "subtle tap gain {g}");
-                assert!((2_000.0..=4_000.0).contains(&lp), "warm damped reflection {lp}");
+                assert!((0.013..=0.018).contains(&dl), "left pavement delay {dl}");
+                assert!((0.0245..=0.034).contains(&dr), "right facade delay {dr}");
+                assert!(dr - dl >= 0.010, "well-separated L/R early taps: {dl} vs {dr}");
+                assert!(g > 0.05 && g < 0.25, "subtle outdoor tap gain {g}");
+                assert!((2_500.0..=3_650.0).contains(&lp), "warm damped reflection {lp}");
             }
         }
+        // Close-range 2 m SF sidewalk calibration: ~14 ms L, ~27 ms R, ~3.5 kHz LP, -19..-16 dB.
+        let (dl2, dr2, g2, lp2) = street_canyon_reflection(2.0, 0.72);
+        assert!((dl2 - 0.014).abs() < 0.001, "expected ~14 ms L tap at 2 m: {dl2}");
+        assert!((dr2 - 0.027).abs() < 0.001, "expected ~27 ms R tap at 2 m: {dr2}");
+        assert!((lp2 - 3_500.0).abs() < 120.0, "expected ~3.5 kHz LP at 2 m: {lp2}");
+        let db2 = 20.0 * g2.log10();
+        assert!((-19.2..=-16.0).contains(&db2), "expected -19..-16 dB sidewalk tap: {db2:.2} dB");
+
         let (_, _, g_park, _) = street_canyon_reflection(5.0, 0.0);
         let (_, _, g_canyon, _) = street_canyon_reflection(5.0, 1.0);
         assert!(g_canyon > g_park * 2.0, "dense downtown street canyon reflects more than open park");
+        let (_, _, g_far, _) = street_canyon_reflection(18.0, 0.72);
+        assert!(g_far > g2, "wet/dry reflection proportion increases gently with distance");
     }
 }

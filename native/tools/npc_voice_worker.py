@@ -47,6 +47,12 @@ EMOTION_DIRECTIONS: dict[str, str] = {
     "amused": "light chuckle in the voice, bright playful cadence",
     "rushed": "hurried, brisk pace, slightly out of breath commuter",
     "wet_miserable": "shivering, exasperated, slightly damp weary sighing delivery",
+    "shove_furious": "explosive street anger, harsh chesty warning snarl, clipped aggressive projection, clenched jaw tension",
+    "brawl_aggressive": "raw adrenaline-fueled street brawl shout, strained rough vocal cords, rapid confrontational energy",
+    "terrified_robbery": "shaking, trembling fearful voice on the verge of tears, uneven shaky breaths, pleading hurried compliance",
+    "carjack_panic": "frantic terrified shouting mid-struggle, adrenaline-spiked strained voice, breathless urgent terror",
+    "whispered_911": "hushed urgent covert whisper, very quiet breathy voice close to a phone mic, trembling stealthy desperation trying not to be overheard",
+    "relaxed_corner_laugh": "warm laid-back street corner banter with a genuine airy laugh and amused exhale, effortless smiling Bay Area cadence",
 }
 
 
@@ -108,11 +114,15 @@ def build_voice_instruct(req: dict[str, Any]) -> str:
 
     emo_desc = EMOTION_DIRECTIONS.get(emotion, EMOTION_DIRECTIONS["calm"])
     parts.append(emo_desc)
-    if anger > 0.55:
-        parts.append("sharp confrontational intensity")
-    elif arousal > 0.72:
-        parts.append("high vocal energy")
-    if exertion > 0.45:
+    is_whisper = emotion in ("whispered_911", "whisper", "hushed")
+    if is_whisper:
+        parts.append("strictly low whispered volume, soft breathy voice, never shouting")
+    else:
+        if anger > 0.55:
+            parts.append("sharp confrontational intensity")
+        elif arousal > 0.72:
+            parts.append("high vocal energy")
+    if exertion > 0.45 and not is_whisper:
         parts.append("slightly out of breath")
     if rate > 1.12:
         parts.append("speaking quickly")
@@ -251,8 +261,9 @@ class MlxNeuralSynthesizer:
         np = self.np
         instruct = build_voice_instruct(req)
         rate = float(req.get("speaking_rate") or 1.0)
-        # Keep token budget tight for snappy street lines (12 Hz codec -> ~12 tokens/sec).
-        est_tokens = max(48, min(260, len(text.split()) * 14 + 32))
+        # Keep token budget tight for snappy street lines (12 Hz codec -> ~12 tokens/sec),
+        # with comfortable headroom for expressive laughs, sighs, and trembling pauses.
+        est_tokens = max(56, min(300, len(text.split()) * 15 + 36))
         chunks = []
         sr = self.native_rate
         with contextlib.redirect_stdout(sys.stderr):
