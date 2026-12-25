@@ -1557,6 +1557,12 @@ mod npc_live_motion_suite {
                 alert_target: [3.0, 1.62, 3.0],
                 alert_weight: 1.0,
                 future_offsets_xz: [[0.1, 0.25], [0.2, 0.5], [0.3, 0.75]],
+                is_speaking: true,
+                speaking_emphasis: 0.85,
+                listening_nod: 0.65,
+                conversation_partner_pos: [1.5, 1.62, 2.0],
+                rain_wetness: 0.85,
+                sweat_exertion: 0.75,
             },
             ..Default::default()
         };

@@ -11,15 +11,21 @@ use eo_agents::morphs::{
 };
 use eo_agents::pose_pool::{J_HEAD, J_R_HAND};
 use eo_data::places::PlaceKind;
+use eo_sim::dialogue::{
+    BargeInKind, DialogueActorInput, DialogueDirector,
+};
 use eo_sim::life::{
     AgeGroup, Citizen, CitizenLeg, CitizenProfile, Occupation, PedObstacle,
     RESIDENT_VEHICLE_ID_BASE, RESIDENT_WALKER_ID_BASE, ScheduleBlock, WealthTier,
 };
 use eo_sim::output::{
-    AUDIO_EVENT_NONE, AVATAR_DEFAULT, AgentBuffer, AgentInstance, HeldPropKind, NpcReactionKind,
-    NpcRichState, SocialState,
+    AUDIO_EVENT_NONE, AVATAR_DEFAULT, AgentBuffer, AgentInstance, DialogueEvent, HeldPropKind,
+    NpcReactionKind, NpcRichState, SocialState,
 };
-use eo_sim::social::{Personality, SocialDirective};
+use eo_sim::social::{
+    EmotionState, Personality, RelationKind, RelationshipEdge, RelationshipGraph,
+    SocialDirective, SocialEncounterKind, SocialEncounterSnapshot,
+};
 use eo_sim::vehicles::Fleet;
 use glam::Vec3;
 use serde::Serialize;
@@ -221,9 +227,109 @@ fn make_citizen(
     }
 }
 
+struct ActiveLipSync {
+    utterance_id: u64,
+    start_s: f64,
+    cutoff_until_s: f64,
+    cutoff_surprise: f32,
+    cutoff_anger: f32,
+    timeline: SpeechVisemeTimeline,
+}
+
+/// Converts real `eo_sim::output::DialogueEvent`s into live 60 Hz co-articulated
+/// `SpeechVisemeInput` frames, handling lookahead start times and mid-sentence barge-in cuts.
+#[derive(Default)]
+struct DialogueLipSyncTracker {
+    last_utterance_id: u64,
+    active: HashMap<u32, ActiveLipSync>,
+    events_seen: u32,
+    barge_in_interrupts: u32,
+    max_turn_index: u8,
+}
+
+impl DialogueLipSyncTracker {
+    fn ingest(&mut self, events: &[DialogueEvent]) {
+        for ev in events {
+            if ev.utterance_id <= self.last_utterance_id {
+                continue;
+            }
+            self.last_utterance_id = ev.utterance_id;
+            if ev.lookahead_prebuffer {
+                continue;
+            }
+            self.events_seen += 1;
+            self.max_turn_index = self.max_turn_index.max(ev.turn_index);
+            if ev.interrupt_speaker {
+                self.barge_in_interrupts += 1;
+            }
+            let surprise = match ev.emotion_tag {
+                "startled" | "panicked" => 0.90,
+                "amused" => 0.18,
+                _ => (ev.arousal * 0.28).clamp(0.0, 0.45),
+            };
+            // Match the lip-sync timeline length 1:1 to `DialogueEvent::est_duration_s`
+            // so mouths close cleanly right when `eo-sim`'s speaker turn ends!
+            let raw_tl = SpeechVisemeTimeline::from_text(
+                &ev.text,
+                ev.voice_profile.speaking_rate,
+                ev.anger,
+                ev.valence,
+                surprise,
+            );
+            let target_dur = ev.est_duration_s.max(0.45);
+            let rate = if raw_tl.duration_s() > 0.10 {
+                (ev.voice_profile.speaking_rate * (raw_tl.duration_s() / target_dur)).clamp(0.65, 2.25)
+            } else {
+                ev.voice_profile.speaking_rate
+            };
+            let timeline = SpeechVisemeTimeline::from_text(
+                &ev.text,
+                rate,
+                ev.anger,
+                ev.valence,
+                surprise,
+            );
+            // Mid-sentence barge-in gives a clean 60 ms shocked breath cutoff before the exclamation.
+            let cutoff_s = if ev.interrupt_speaker { 0.06 } else { 0.0 };
+            self.active.insert(
+                ev.speaker_id,
+                ActiveLipSync {
+                    utterance_id: ev.utterance_id,
+                    start_s: ev.started_at_s + cutoff_s,
+                    cutoff_until_s: ev.started_at_s + cutoff_s,
+                    cutoff_surprise: surprise,
+                    cutoff_anger: ev.anger,
+                    timeline,
+                },
+            );
+        }
+    }
+
+    fn sample(&self, citizen_id: u32, now: f64) -> Option<SpeechVisemeInput> {
+        let act = self.active.get(&citizen_id)?;
+        let _ = act.utterance_id;
+        if now < act.start_s {
+            if now + 0.07 >= act.cutoff_until_s && act.cutoff_surprise > 0.5 {
+                return Some(SpeechVisemeInput {
+                    emotion_surprise: act.cutoff_surprise,
+                    emotion_anger: act.cutoff_anger,
+                    ..Default::default()
+                });
+            }
+            return None;
+        }
+        let elapsed = (now - act.start_s) as f32;
+        if act.timeline.is_finished(elapsed) {
+            return None;
+        }
+        Some(act.timeline.sample(elapsed))
+    }
+}
+
 struct RigBank {
     bind: [[f32; 3]; eo_agents::pose_pool::LIVE_POSE_JOINTS],
     states: HashMap<u32, AgentRigState>,
+    dialogue: DialogueLipSyncTracker,
     biomech: BiomechSummary,
     chest_sum: f64,
     chest_samples: u64,
@@ -234,6 +340,7 @@ impl RigBank {
         Self {
             bind: canonical_bip_bind(),
             states: HashMap::new(),
+            dialogue: DialogueLipSyncTracker::default(),
             biomech: BiomechSummary::default(),
             chest_sum: 0.0,
             chest_samples: 0,
@@ -276,6 +383,9 @@ impl RigBank {
                 rich_by_walker.insert(r.walker_id, r);
             }
         }
+        if candidate && !buf.npc_dialogue.is_empty() {
+            self.dialogue.ingest(&buf.npc_dialogue);
+        }
         let ground_fn = |x: f64, z: f64| world.ground_height_m(x, z);
         let mut out = Vec::with_capacity(buf.walkers.len() + 1);
 
@@ -284,17 +394,67 @@ impl RigBank {
             let cid = rich.map_or(w.id, |r| r.citizen_id);
             let Some((tag, color)) = tags.get(&cid) else { continue };
             let st = self.states.entry(w.id).or_default();
-            let (pose, facial, torso_fwd, head_fwd, eye_gaze, tel) = step_agent_pose_candidate(
-                st,
-                &self.bind,
-                w,
-                rich,
-                buf.origin,
-                time,
-                dt,
-                candidate,
-                &ground_fn,
-            );
+            let (pose, facial, torso_fwd, head_fwd, eye_gaze, tel) = if candidate {
+                let sv = self.dialogue.sample(cid, time);
+                let beh = rich.map(|r| r.behavior).unwrap_or_default();
+                let partner_world = beh
+                    .conversation_partner_pos
+                    .iter()
+                    .all(|v| v.is_finite())
+                    .then(|| {
+                        Vec3::new(
+                            beh.conversation_partner_pos[0] as f32,
+                            beh.conversation_partner_pos[1] as f32,
+                            beh.conversation_partner_pos[2] as f32,
+                        )
+                    });
+                let listening_nod = if beh.listening_nod.is_finite() {
+                    beh.listening_nod.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let listening_engagement = if listening_nod > 0.02
+                    || (!beh.is_speaking && sv.is_none() && partner_world.is_some())
+                {
+                    0.88
+                } else {
+                    0.0
+                };
+                let in_conversation = beh.is_speaking
+                    || sv.is_some_and(|s| s.is_speaking)
+                    || listening_engagement > 0.05
+                    || partner_world.is_some();
+                let conv = in_conversation.then_some(ConversationStepInput {
+                    speech_viseme: sv,
+                    listening_engagement,
+                    listening_nod,
+                    conversation_partner_world: partner_world,
+                    in_conversation,
+                });
+                crate::rig::step_pose_live_motion_with_conv(
+                    st,
+                    &self.bind,
+                    w,
+                    rich,
+                    buf.origin,
+                    time,
+                    dt,
+                    conv,
+                    &ground_fn,
+                )
+            } else {
+                step_agent_pose_candidate(
+                    st,
+                    &self.bind,
+                    w,
+                    rich,
+                    buf.origin,
+                    time,
+                    dt,
+                    false,
+                    &ground_fn,
+                )
+            };
             let umbrella_open = st.umbrella_open;
             let bag_swing_world = st.bag_swing_world;
             if record_stats {
@@ -998,6 +1158,7 @@ fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput
     let mut hunch_sum = 0.0f32;
     let mut shelter_reactions = 0u32;
     let mut umbrellas_max = 0usize;
+    let mut max_rain_wetness = 0.0f32;
 
     let total_steps = 365usize; // ~6.08 s at 60 Hz; rain hits at t = 1.00 s (step = 60)
     for step in 0..total_steps {
@@ -1008,6 +1169,11 @@ fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput
         sim.step_with_world(&world.network, &fleet, [45.0, 0.0], 14.0, t, DT, &[], &[], None);
         let mut buf = AgentBuffer::default();
         sim.write_output(&mut buf, [0.0, 0.0]);
+        for r in &buf.npc_rich {
+            if r.behavior.rain_wetness.is_finite() {
+                max_rain_wetness = max_rain_wetness.max(r.behavior.rain_wetness);
+            }
+        }
         let actors = rigs.step_actors(&world, &buf, candidate, t, DT as f32, None, &tags, step > 2);
 
         if step % 6 == 0 {
@@ -1061,6 +1227,8 @@ fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput
     metrics.insert("mean_posture_hunch_post_rain".into(), hunch_sum / post_rain_n.max(1) as f32);
     metrics.insert("rain_shelter_reaction_steps".into(), shelter_reactions as f32);
     metrics.insert("max_umbrellas_equipped".into(), umbrellas_max as f32);
+    metrics.insert("max_rain_wetness".into(), max_rain_wetness);
+    metrics.insert("dialogue_events_emitted".into(), rigs.dialogue.events_seen as f32);
 
     let image = render_s4_rain_sheet_1920x1080(&world, header_label, &frames, &trails, &legend);
     ScenarioRunOutput {
@@ -1638,31 +1806,37 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
     // cinematic 3/4 portrait angle so BOTH eyes, brows, and full mouth visemes read clearly!
     let p1_look_tgt = [46.28f32, 1.60, (NORTH_SIDEWALK_Z + 0.42) as f32];
     let p2_look_tgt = [45.72f32, 1.60, (NORTH_SIDEWALK_Z + 0.42) as f32];
-    let p1_eye_world = Vec3::new(p1_look_tgt[0], p1_y + 1.60, p1_look_tgt[2]);
-    let p2_eye_world = Vec3::new(p2_look_tgt[0], p2_y + 1.60, p2_look_tgt[2]);
 
-    // Rich spoken sentences hitting crisp VI_PP, VI_FF, VI_AA, VI_O, VI_U, VI_E, VI_I, VI_SIL!
-    let p1_tl = SpeechVisemeTimeline::from_text(
-        "Oh mama, did you pay for coffee before the fog?",
-        0.92,
-        0.0,
-        0.35,
-        0.20,
+    // Real `eo_sim::dialogue::DialogueDirector` generating grounded multi-turn spoken lines,
+    // `NpcBehaviorCue` conversational overlays (`is_speaking`, `speaking_emphasis`,
+    // `listening_nod`, `conversation_partner_pos`), and real `BargeInKind::CloseSprint` cutoff!
+    let mut director = DialogueDirector::new(707);
+    let mut rel_graph = RelationshipGraph::new();
+    rel_graph.set_edge(
+        701,
+        702,
+        RelationshipEdge {
+            affinity: 0.72,
+            familiarity: 0.65,
+            kind: RelationKind::Friend,
+            grievance: 0.0,
+            last_interaction_s: -120.0,
+        },
     );
-    let p2_tl = SpeechVisemeTimeline::from_text(
-        "Oh totally—Bob bought warm pastries for both of us, wait...",
-        0.95,
-        0.0,
-        0.42,
-        0.16,
-    );
-    let p2_barge_tl = SpeechVisemeTimeline::from_text(
-        "Whoa—hey, watch out!",
-        1.15,
-        0.58,
-        -0.45,
-        0.92,
-    );
+    let pers1 = Personality {
+        sociability: 0.82,
+        patience: 0.72,
+        volatility: 0.34,
+        punctuality: 0.48,
+    };
+    let pers2 = Personality {
+        sociability: 0.86,
+        patience: 0.68,
+        volatility: 0.58,
+        punctuality: 0.42,
+    };
+    let mut lip_tracker = DialogueLipSyncTracker::default();
+    let mut barge_fired = false;
 
     let mut st_p1 = AgentRigState::default();
     let mut st_p2 = AgentRigState::default();
@@ -1685,6 +1859,8 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
     let mut peak_stress_brow = 0.0f32;
     let mut p1_hand_min = Vec3::splat(f32::MAX);
     let mut p1_hand_max = Vec3::splat(f32::MIN);
+    let mut p2_hand_min = Vec3::splat(f32::MAX);
+    let mut p2_hand_max = Vec3::splat(f32::MIN);
     let mut p2_nod_pitch_min = f32::MAX;
     let mut p2_nod_pitch_max = f32::MIN;
     let mut barge_startle_peak = 0.0f32;
@@ -1694,28 +1870,37 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
     let subj_z = NORTH_SIDEWALK_Z + 1.18;
     let mut subj_gait = 0.0f32;
 
-    // 4.50 s at 60 Hz = 271 steps:
-    //   0.00..2.15 s: P1 speaks (Turn 1), P2 actively listens & nods
-    //   2.15..3.58 s: P2 speaks (Turn 2), P1 actively listens & nods
-    //   3.58..4.50 s: SUBJ sprints past along south curb edge -> mid-sentence barge-in!
-    // Capture 10 evenly-spaced frames across 0.25..4.30 s (every 27 steps = 0.45 s).
-    let capture_steps: [usize; 10] = [15, 42, 69, 96, 123, 150, 177, 204, 231, 258];
+    // Step real `eo-sim::DialogueDirector` across Turn 0 (P1 speaks, P2 nods) -> Turn 1
+    // (P2 replies, P1 nods) -> mid-sentence `BargeInKind::CloseSprint` on P2!
+    // Capture 4 Turn-0 panels, 4 Turn-1 panels (dynamically locked to when Turn 1 starts!),
+    // and 2 barge-in panels so both speakers' visemes, conversational gestures, and listener
+    // nods read unmistakably across all 10 panels.
+    let mut turn1_start_s: Option<f64> = None;
+    let mut barge_t_s: f64 = 4.85;
+    let mut turn0_captures_done = 0usize;
+    let mut turn1_captures_done = 0usize;
+    let mut barge_captures_done = 0usize;
+    let turn0_capture_times = [0.25f64, 0.72, 1.20, 1.68];
+    let mut total_sim_s = 6.2f32;
 
     eo_agents::npc_live_motion::set_enabled(candidate);
-    for step in 0..271usize {
+    for step in 0..420usize {
         let t = step as f64 * DT;
-        let barge_active = t >= 3.58;
-        let barge_dt = (t - 3.58).max(0.0) as f32;
+        if let Some(t1) = turn1_start_s {
+            barge_t_s = t1 + 1.55;
+        }
+        let barge_active = t >= barge_t_s;
+        let barge_dt = (t - barge_t_s).max(0.0) as f32;
 
-        // Scripted SUBJ sprint past south curb edge triggering mid-sentence barge-in at t = 3.58 s,
+        // Scripted SUBJ sprint past south curb edge triggering mid-sentence barge-in at `barge_t_s`,
         // braking cleanly to the left of P1 so neither citizen's face is occluded in panels 9–10!
-        let subj_visible = t >= 3.25;
-        let subj_spd = if t < 3.25 {
+        let subj_visible = t >= barge_t_s - 0.33;
+        let subj_spd = if !subj_visible {
             0.0
-        } else if t < 4.02 {
+        } else if t < barge_t_s + 0.44 {
             4.8
         } else {
-            (4.8 - (t - 4.02) * 12.5).max(0.0)
+            (4.8 - (t - (barge_t_s + 0.44)) * 12.5).max(0.0)
         };
         if subj_visible {
             subj_x = (subj_x - subj_spd * DT).max(44.55);
@@ -1724,7 +1909,149 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
         let subj_y = ground_fn(subj_x, subj_z) as f32;
         let subj_eye = Vec3::new(subj_x as f32, subj_y + 1.62, subj_z as f32);
 
-        // Build per-citizen NpcRichState & SpeechVisemeInput for Turn 1 -> Turn 2 -> Barge-In.
+        // Step real `eo-sim::DialogueDirector` with real `DialogueActorInput`s & encounter snapshot.
+        let p1_speaking_prev = director.is_citizen_speaking(701, t);
+        let p2_speaking_prev = director.is_citizen_speaking(702, t);
+        let startle_env = if barge_active {
+            (1.0 - barge_dt * 0.95).clamp(0.15, 1.0)
+        } else {
+            0.0
+        };
+        let da1 = DialogueActorInput {
+            citizen_id: 701,
+            pos: p1_xz,
+            y: f64::from(p1_y),
+            yaw: f64::from(p1_heading),
+            speed: 0.0,
+            cruise_speed: 1.25,
+            personality: pers1,
+            age_group: AgeGroup::Adult,
+            occupation: Occupation::OfficeWorker,
+            emotion: EmotionState {
+                valence: if barge_active { -0.25 } else { 0.38 },
+                arousal: if barge_active { 0.80 } else { 0.28 },
+                anger: if barge_active { 0.20 } else { 0.0 },
+                stress: if barge_active { 0.65 } else { 0.08 },
+            },
+            social_state: if barge_active {
+                SocialState::BystanderLook
+            } else if p1_speaking_prev || !p2_speaking_prev {
+                SocialState::ChatTalk
+            } else {
+                SocialState::ChatListen
+            },
+            social_partner: 702,
+            reaction: if barge_active { NpcReactionKind::WarySidestep } else { NpcReactionKind::None },
+            exertion: if barge_active { 0.25 * startle_env } else { 0.04 },
+            startle: 0.85 * startle_env,
+            tension: if barge_active { 0.72 } else { 0.05 },
+            closing_threat: if barge_active { 0.82 } else { 0.0 },
+            tail_intensity: 0.0,
+            outdoors: true,
+            has_umbrella: false,
+            is_sheltering: false,
+            in_venue: false,
+            waiting_at_kerb: false,
+            crossing_street: false,
+            has_active_dog: false,
+            held_prop: HeldPropKind::None,
+            current_place_kind: PlaceKind::Cafe,
+            schedule_pressure: 0.15,
+            strongest_player_memory: None,
+            player_affinity: 0.0,
+        };
+        let da2 = DialogueActorInput {
+            citizen_id: 702,
+            pos: p2_xz,
+            y: f64::from(p2_y),
+            yaw: f64::from(p2_heading),
+            speed: 0.0,
+            cruise_speed: 1.22,
+            personality: pers2,
+            age_group: AgeGroup::Adult,
+            occupation: Occupation::OfficeWorker,
+            emotion: EmotionState {
+                valence: if barge_active { -0.45 } else { 0.42 },
+                arousal: if barge_active { 0.88 } else { 0.30 },
+                anger: if barge_active { 0.55 } else { 0.0 },
+                stress: if barge_active { 0.72 } else { 0.08 },
+            },
+            social_state: if barge_active {
+                SocialState::ArgueTalk
+            } else if p2_speaking_prev {
+                SocialState::ChatTalk
+            } else {
+                SocialState::ChatListen
+            },
+            social_partner: 701,
+            reaction: if barge_active { NpcReactionKind::VerbalSnap } else { NpcReactionKind::None },
+            exertion: if barge_active { 0.30 * startle_env } else { 0.04 },
+            startle: 0.92 * startle_env,
+            tension: if barge_active { 0.82 } else { 0.05 },
+            closing_threat: if barge_active { 0.88 } else { 0.0 },
+            tail_intensity: 0.0,
+            outdoors: true,
+            has_umbrella: false,
+            is_sheltering: false,
+            in_venue: false,
+            waiting_at_kerb: false,
+            crossing_street: false,
+            has_active_dog: false,
+            held_prop: HeldPropKind::None,
+            current_place_kind: PlaceKind::Cafe,
+            schedule_pressure: 0.12,
+            strongest_player_memory: None,
+            player_affinity: 0.0,
+        };
+
+        if !barge_active {
+            let enc = [SocialEncounterSnapshot {
+                a: 701,
+                b: 702,
+                kind: SocialEncounterKind::FriendlyChat,
+                elapsed_s: t,
+                duration_s: 8.0,
+                speaker_is_a: true,
+                turn_remaining_s: 2.0,
+                mid: [46.0, NORTH_SIDEWALK_Z + 0.04],
+                mid_y: f64::from(p1_y),
+            }];
+            director.step(
+                &[da1, da2],
+                &enc,
+                &[],
+                &rel_graph,
+                [46.0, f64::from(p1_y) + 1.5, NORTH_SIDEWALK_Z + 2.6],
+                None,
+                0.0,
+                14.5,
+                t,
+                DT,
+            );
+        } else if !barge_fired {
+            barge_fired = true;
+            let _ = director.trigger_barge_in(
+                &da2,
+                BargeInKind::CloseSprint,
+                [subj_x, f64::from(subj_y), subj_z],
+                0.0,
+                t,
+            );
+        }
+
+        let recent_evs: Vec<DialogueEvent> = director.recent_events().cloned().collect();
+        lip_tracker.ingest(&recent_evs);
+        if turn1_start_s.is_none() && lip_tracker.max_turn_index >= 1 {
+            turn1_start_s = Some(t);
+            barge_t_s = t + 1.55;
+        }
+
+        let ov1 = director.cue_overlay_for(701, t);
+        let ov2 = director.cue_overlay_for(702, t);
+        let sv1 = lip_tracker.sample(701, t);
+        let sv2 = lip_tracker.sample(702, t);
+
+        // Build per-citizen NpcRichState populated with the real `NpcBehaviorCue` fields!
         let mut r1 = NpcRichState::default();
         r1.citizen_id = 701;
         r1.walker_id = RESIDENT_WALKER_ID_BASE + 701;
@@ -1733,93 +2060,85 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
         r2.walker_id = RESIDENT_WALKER_ID_BASE + 702;
 
         let (conv1, conv2) = if !barge_active {
-            if t < 2.15 {
-                // Turn 1: P1 speaks, P2 listens attentively.
-                let sv1 = p1_tl.sample(t as f32);
-                r1.social_state = SocialState::ChatTalk;
-                r1.valence = 0.35;
-                r1.expression.speaking = if sv1.is_speaking { sv1.vocal_energy.max(0.55) } else { 0.0 };
-                r1.expression.smile = 0.25;
-                r1.look_at = p1_look_tgt;
-                r1.look_at_weight = 0.78;
+            let p1_talking = ov1.is_speaking || sv1.is_some_and(|s| s.is_speaking);
+            let p2_talking = ov2.is_speaking || sv2.is_some_and(|s| s.is_speaking);
 
-                r2.social_state = SocialState::ChatListen;
-                r2.valence = 0.32;
-                r2.expression.smile = 0.28;
-                r2.look_at = p2_look_tgt;
-                r2.look_at_weight = 0.80;
-
-                (
-                    ConversationStepInput {
-                        speech_viseme: Some(sv1),
-                        listening_engagement: 0.0,
-                        listening_nod: 0.0,
-                        conversation_partner_world: Some(p1_eye_world),
-                        in_conversation: true,
-                    },
-                    ConversationStepInput {
-                        speech_viseme: Some(SpeechVisemeInput::default()),
-                        listening_engagement: 0.92,
-                        listening_nod: if (0.85..1.35).contains(&t) {
-                            (((t as f32 - 0.85) / 0.50) * std::f32::consts::PI).sin()
-                        } else {
-                            0.0
-                        },
-                        conversation_partner_world: Some(p2_eye_world),
-                        in_conversation: true,
-                    },
-                )
+            r1.social_state = if p1_talking { SocialState::ChatTalk } else { SocialState::ChatListen };
+            r1.valence = 0.36;
+            r1.expression.speaking = if p1_talking {
+                sv1.map_or(0.55 + 0.45 * ov1.speaking_emphasis, |s| s.vocal_energy.max(0.55))
             } else {
-                // Turn 2: P2 speaks, P1 listens attentively.
-                let sv2 = p2_tl.sample((t - 2.15) as f32);
-                r1.social_state = SocialState::ChatListen;
-                r1.valence = 0.38;
-                r1.expression.smile = 0.30;
-                r1.look_at = p1_look_tgt;
-                r1.look_at_weight = 0.80;
+                0.0
+            };
+            r1.expression.smile = 0.28;
+            r1.look_at = p1_look_tgt;
+            r1.look_at_weight = 0.78;
 
-                r2.social_state = SocialState::ChatTalk;
-                r2.valence = 0.42;
-                r2.expression.speaking = if sv2.is_speaking { sv2.vocal_energy.max(0.55) } else { 0.0 };
-                r2.expression.smile = 0.30;
-                r2.look_at = p2_look_tgt;
-                r2.look_at_weight = 0.78;
+            r2.social_state = if p2_talking { SocialState::ChatTalk } else { SocialState::ChatListen };
+            r2.valence = 0.40;
+            r2.expression.speaking = if p2_talking {
+                sv2.map_or(0.55 + 0.45 * ov2.speaking_emphasis, |s| s.vocal_energy.max(0.55))
+            } else {
+                0.0
+            };
+            r2.expression.smile = 0.30;
+            r2.look_at = p2_look_tgt;
+            r2.look_at_weight = 0.78;
 
-                (
-                    ConversationStepInput {
-                        speech_viseme: Some(SpeechVisemeInput::default()),
-                        listening_engagement: 0.90,
-                        listening_nod: if (2.65..3.15).contains(&t) {
-                            (((t as f32 - 2.65) / 0.50) * std::f32::consts::PI).sin()
-                        } else {
-                            0.0
-                        },
-                        conversation_partner_world: Some(p1_eye_world),
-                        in_conversation: true,
-                    },
-                    ConversationStepInput {
-                        speech_viseme: Some(sv2),
-                        listening_engagement: 0.0,
-                        listening_nod: 0.0,
-                        conversation_partner_world: Some(p2_eye_world),
-                        in_conversation: true,
-                    },
-                )
+            if candidate {
+                r1.behavior.is_speaking = ov1.is_speaking;
+                r1.behavior.speaking_emphasis = ov1.speaking_emphasis;
+                r1.behavior.listening_nod = ov1.listening_nod;
+                r1.behavior.conversation_partner_pos = ov1.conversation_partner_pos;
+                r1.behavior.rain_wetness = 0.0;
+                r1.behavior.sweat_exertion = 0.04;
+
+                r2.behavior.is_speaking = ov2.is_speaking;
+                r2.behavior.speaking_emphasis = ov2.speaking_emphasis;
+                r2.behavior.listening_nod = ov2.listening_nod;
+                r2.behavior.conversation_partner_pos = ov2.conversation_partner_pos;
+                r2.behavior.rain_wetness = 0.0;
+                r2.behavior.sweat_exertion = 0.04;
             }
+
+            (
+                ConversationStepInput {
+                    speech_viseme: sv1.or_else(|| Some(SpeechVisemeInput::default())),
+                    listening_engagement: if !p1_talking { 0.90 } else { 0.0 },
+                    listening_nod: ov1.listening_nod,
+                    conversation_partner_world: ov1
+                        .conversation_partner_pos
+                        .iter()
+                        .all(|v| v.is_finite())
+                        .then(|| {
+                            Vec3::new(
+                                ov1.conversation_partner_pos[0] as f32,
+                                ov1.conversation_partner_pos[1] as f32,
+                                ov1.conversation_partner_pos[2] as f32,
+                            )
+                        }),
+                    in_conversation: true,
+                },
+                ConversationStepInput {
+                    speech_viseme: sv2.or_else(|| Some(SpeechVisemeInput::default())),
+                    listening_engagement: if !p2_talking { 0.92 } else { 0.0 },
+                    listening_nod: ov2.listening_nod,
+                    conversation_partner_world: ov2
+                        .conversation_partner_pos
+                        .iter()
+                        .all(|v| v.is_finite())
+                        .then(|| {
+                            Vec3::new(
+                                ov2.conversation_partner_pos[0] as f32,
+                                ov2.conversation_partner_pos[1] as f32,
+                                ov2.conversation_partner_pos[2] as f32,
+                            )
+                        }),
+                    in_conversation: true,
+                },
+            )
         } else {
             // Mid-sentence barge-in interruption! Both citizens break gaze & startle toward SUBJ.
-            let startle_env = (1.0 - barge_dt * 0.95).clamp(0.15, 1.0);
-            let sv2_barge = if barge_dt < 0.08 {
-                // Clean 80 ms mid-sentence speech cutoff before startled exclamation.
-                SpeechVisemeInput {
-                    emotion_surprise: 0.92,
-                    emotion_anger: 0.35,
-                    ..Default::default()
-                }
-            } else {
-                p2_barge_tl.sample(barge_dt - 0.08)
-            };
-
             r1.social_state = SocialState::BystanderLook;
             r1.valence = -0.25;
             r1.arousal = 0.80;
@@ -1831,6 +2150,7 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
                 r1.behavior.tension = 0.72;
                 r1.behavior.alert_target = [subj_x as f32, 1.62, subj_z as f32];
                 r1.behavior.alert_weight = 1.0;
+                r1.behavior.sweat_exertion = (0.24 * startle_env).clamp(0.0, 1.0);
             }
             r1.look_at = [subj_x as f32, 1.62, subj_z as f32];
             r1.look_at_weight = 1.0;
@@ -1841,13 +2161,20 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
             r2.arousal = 0.88;
             r2.stress = 0.72;
             r2.expression.surprise = (0.92 * startle_env).clamp(0.25, 0.95);
-            r2.expression.speaking = if sv2_barge.is_speaking { sv2_barge.vocal_energy.max(0.65) } else { 0.0 };
+            r2.expression.speaking = sv2.filter(|s| s.is_speaking).map_or(
+                if ov2.is_speaking { 0.65 } else { 0.0 },
+                |s| s.vocal_energy.max(0.65),
+            );
             if candidate {
                 r2.behavior.reaction = NpcReactionKind::VerbalSnap;
                 r2.behavior.startle = 0.92 * startle_env;
                 r2.behavior.tension = 0.82;
                 r2.behavior.alert_target = [subj_x as f32, 1.62, subj_z as f32];
                 r2.behavior.alert_weight = 1.0;
+                r2.behavior.is_speaking = ov2.is_speaking;
+                r2.behavior.speaking_emphasis = ov2.speaking_emphasis;
+                r2.behavior.conversation_partner_pos = ov2.conversation_partner_pos;
+                r2.behavior.sweat_exertion = (0.30 * startle_env).clamp(0.0, 1.0);
             }
             r2.look_at = [subj_x as f32, 1.62, subj_z as f32];
             r2.look_at_weight = 1.0;
@@ -1864,7 +2191,13 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
                     in_conversation: false,
                 },
                 ConversationStepInput {
-                    speech_viseme: Some(sv2_barge),
+                    speech_viseme: sv2.or_else(|| {
+                        Some(SpeechVisemeInput {
+                            emotion_surprise: 0.92 * startle_env,
+                            emotion_anger: 0.35,
+                            ..Default::default()
+                        })
+                    }),
                     listening_engagement: 0.0,
                     listening_nod: 0.0,
                     conversation_partner_world: Some(subj_eye),
@@ -1923,13 +2256,19 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
                 );
             }
         }
-        if t >= 0.25 && t < 2.10 {
-            p1_hand_min = p1_hand_min.min(pose1.pos[J_R_HAND]);
-            p1_hand_max = p1_hand_max.max(pose1.pos[J_R_HAND]);
-            let hf_loc = pose2.dq[J_HEAD] * Vec3::Z;
-            let pitch_deg = hf_loc.y.atan2(hf_loc.x.hypot(hf_loc.z).max(0.05)).to_degrees();
-            p2_nod_pitch_min = p2_nod_pitch_min.min(pitch_deg);
-            p2_nod_pitch_max = p2_nod_pitch_max.max(pitch_deg);
+        if !barge_active && t >= 0.25 {
+            if r1.social_state == SocialState::ChatTalk {
+                p1_hand_min = p1_hand_min.min(pose1.pos[J_R_HAND]);
+                p1_hand_max = p1_hand_max.max(pose1.pos[J_R_HAND]);
+                let hf_loc = pose2.dq[J_HEAD] * Vec3::Z;
+                let pitch_deg = hf_loc.y.atan2(hf_loc.x.hypot(hf_loc.z).max(0.05)).to_degrees();
+                p2_nod_pitch_min = p2_nod_pitch_min.min(pitch_deg);
+                p2_nod_pitch_max = p2_nod_pitch_max.max(pitch_deg);
+            }
+            if r2.social_state == SocialState::ChatTalk {
+                p2_hand_min = p2_hand_min.min(pose2.pos[J_R_HAND]);
+                p2_hand_max = p2_hand_max.max(pose2.pos[J_R_HAND]);
+            }
         }
         if barge_active {
             barge_startle_peak = barge_startle_peak.max(st_p2.live_motion.last_telemetry().startle_recoil);
@@ -2027,7 +2366,27 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
             });
         }
 
-        if capture_steps.contains(&step) && frames.len() < 10 {
+        let should_capture = if turn0_captures_done < 4
+            && t >= turn0_capture_times[turn0_captures_done]
+        {
+            turn0_captures_done += 1;
+            true
+        } else if let Some(t1) = turn1_start_s {
+            let t1_offsets = [0.22f64, 0.58, 0.96, 1.32];
+            if turn1_captures_done < 4 && t >= t1 + t1_offsets[turn1_captures_done] {
+                turn1_captures_done += 1;
+                true
+            } else if barge_captures_done < 2 && t >= barge_t_s + if barge_captures_done == 0 { 0.26 } else { 0.72 } {
+                barge_captures_done += 1;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if should_capture && frames.len() < 10 {
             for a in &actors {
                 if !a.is_player {
                     *reaction_counts
@@ -2060,17 +2419,28 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
                 actors,
                 cars: Vec::new(),
             });
+            total_sim_s = t as f32;
+        }
+        if frames.len() >= 10 && t >= barge_t_s + 0.85 {
+            total_sim_s = t as f32;
+            break;
         }
     }
     eo_agents::npc_live_motion::set_enabled(false);
 
     let key_visemes = [VI_SIL, VI_PP, VI_FF, VI_AA, VI_E, VI_I, VI_O, VI_U];
     let distinct_visemes = key_visemes.iter().filter(|&&k| vis_peaks[k] > 0.25).count();
-    let hand_span = if p1_hand_max.x >= p1_hand_min.x {
+    let hand_span_p1 = if p1_hand_max.x >= p1_hand_min.x {
         (p1_hand_max - p1_hand_min).length()
     } else {
         0.0
     };
+    let hand_span_p2 = if p2_hand_max.x >= p2_hand_min.x {
+        (p2_hand_max - p2_hand_min).length()
+    } else {
+        0.0
+    };
+    let hand_span = hand_span_p1.max(hand_span_p2);
     let nod_span = if p2_nod_pitch_max >= p2_nod_pitch_min {
         (p2_nod_pitch_max - p2_nod_pitch_min).max(0.0)
     } else {
@@ -2087,9 +2457,13 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
     metrics.insert("peak_mouth_funnel_pucker".into(), peak_funnel_pucker);
     metrics.insert("peak_stress_brow_lift".into(), peak_stress_brow);
     metrics.insert("speaker_hand_gesture_span_m".into(), hand_span);
+    metrics.insert("speaker_b_hand_gesture_span_m".into(), hand_span_p2);
     metrics.insert("listener_head_nod_span_deg".into(), nod_span);
     metrics.insert("barge_in_interruption_startle".into(), barge_startle_peak);
     metrics.insert("barge_in_eye_wide_peak".into(), barge_eye_wide_peak);
+    metrics.insert("dialogue_events_emitted".into(), lip_tracker.events_seen as f32);
+    metrics.insert("dialogue_barge_in_interrupts".into(), lip_tracker.barge_in_interrupts as f32);
+    metrics.insert("dialogue_max_turn_index".into(), lip_tracker.max_turn_index as f32);
 
     let image = render_contact_sheet_1920x1080(&world, header_label, &frames, &legend);
     ScenarioRunOutput {
@@ -2097,7 +2471,7 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
         telemetry: ScenarioMetrics {
             scenario_id: 7,
             title: scenario_short_name(7).into(),
-            duration_s: 4.5,
+            duration_s: total_sim_s,
             frames_captured: frames.len(),
             biomech: rigs.finish_biomech(),
             metrics,

@@ -1566,6 +1566,10 @@ where
     state.flee_w += (want_flee - state.flee_w) * exp_alpha(dt, 0.20);
 
     // Smooth conversational speech-gesture & active-listener weights + standing-hold weight-shift.
+    let cue_speaking = if cue.is_speaking { 0.72 } else { 0.0 };
+    let cue_emph = finite_or(cue.speaking_emphasis, 0.0).clamp(0.0, 1.0);
+    let cue_listen_nod = finite_or(cue.listening_nod, 0.0).clamp(0.0, 1.0);
+    let cue_has_partner = cue.conversation_partner_pos.iter().all(|v| v.is_finite());
     let rich_speaking = inp.rich.map_or(0.0, |r| {
         if matches!(r.social_state, SocialState::ChatTalk | SocialState::ArgueTalk | SocialState::Laugh) {
             finite_or(r.expression.speaking, 0.0).max(0.55)
@@ -1573,9 +1577,13 @@ where
             finite_or(r.expression.speaking, 0.0)
         }
     });
-    let eff_speak_energy = finite_or(inp.speaking_energy, 0.0).max(rich_speaking).clamp(0.0, 1.0);
-    let eff_speak_emph = if inp.speaking_emphasis.is_finite() && inp.speaking_emphasis > 0.01 {
-        inp.speaking_emphasis.clamp(0.0, 1.0)
+    let eff_speak_energy = finite_or(inp.speaking_energy, 0.0)
+        .max(rich_speaking)
+        .max(cue_speaking)
+        .clamp(0.0, 1.0);
+    let explicit_emph = finite_or(inp.speaking_emphasis, 0.0).max(cue_emph).clamp(0.0, 1.0);
+    let eff_speak_emph = if explicit_emph > 0.01 {
+        explicit_emph
     } else if eff_speak_energy > 0.12 {
         // Organic prosodic stress envelope fallback when audio stream is not attached.
         let p = (time_s as f32 * 2.7 + hash01(inp.citizen_key, 0xC071) * std::f32::consts::TAU).sin();
@@ -1583,7 +1591,13 @@ where
     } else {
         0.0
     };
+    let cue_listen = if cue_listen_nod > 0.02 || (!cue.is_speaking && cue_has_partner) {
+        0.88
+    } else {
+        0.0
+    };
     let eff_listen = finite_or(inp.listening_engagement, 0.0)
+        .max(cue_listen)
         .max(if matches!(social_state, SocialState::ChatListen | SocialState::ArgueListen) { 0.85 } else { 0.0 })
         .clamp(0.0, 1.0);
     let want_conv_speak = if eff_speak_energy > 0.08 && speed < 1.8 && state.recoil < 0.35 {
@@ -2102,6 +2116,7 @@ where
     let speed_exert = smoothstep(1.5, 4.5, speed) * 0.85;
     let rich_exert = inp.rich.map_or(0.0, |r| {
         finite_or(r.behavior.exertion, 0.0)
+            .max(finite_or(r.behavior.sweat_exertion, 0.0) * 0.75)
             .max(finite_or(r.stress, 0.0) * 0.55)
             .max(finite_or(r.arousal, 0.0) * 0.45)
     });
@@ -2185,6 +2200,9 @@ where
     if target_world_chosen.is_none() {
         if let Some(pw) = inp.conversation_partner_world.filter(|v| v.is_finite()) {
             target_world_chosen = Some((pw, 0.92));
+        } else if cue.conversation_partner_pos.iter().all(|v| v.is_finite()) {
+            let p = cue.conversation_partner_pos;
+            target_world_chosen = Some((Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), 0.90));
         }
     }
     if let Some((world_tgt, raw_w)) = target_world_chosen {
@@ -2253,7 +2271,9 @@ where
         0.0
     };
     let listen_nod_rad = if state.conv_listen_w > 0.04 && state.recoil < 0.20 {
-        let explicit_nod = finite_or(inp.listening_nod, 0.0).clamp(0.0, 1.0);
+        let explicit_nod = finite_or(inp.listening_nod, 0.0)
+            .max(finite_or(cue.listening_nod, 0.0))
+            .clamp(0.0, 1.0);
         let nod_period = 1.65 + hash01(inp.citizen_key, 0x1157) * 0.60;
         let nod_t = (time_s as f32 + hash01(inp.citizen_key, 0x1158) * nod_period) % nod_period;
         // Crisp 0.50 s natural affirmative nod pulse (or subtle double-nod).

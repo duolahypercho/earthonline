@@ -292,6 +292,28 @@ pub fn step_pose_live_motion_with_conv(
         | ((rich_ref.activity_hint as u64) << 2)
         | speed_bucket;
 
+    let beh = rich_ref.behavior;
+    let beh_partner = beh
+        .conversation_partner_pos
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| {
+            Vec3::new(
+                beh.conversation_partner_pos[0] as f32,
+                beh.conversation_partner_pos[1] as f32,
+                beh.conversation_partner_pos[2] as f32,
+            )
+        });
+    let beh_listen_nod = if beh.listening_nod.is_finite() { beh.listening_nod.clamp(0.0, 1.0) } else { 0.0 };
+    let beh_listen_eng = if beh_listen_nod > 0.02 || (!beh.is_speaking && beh_partner.is_some()) {
+        0.88
+    } else {
+        0.0
+    };
+    let beh_emph = if beh.speaking_emphasis.is_finite() { beh.speaking_emphasis.clamp(0.0, 1.0) } else { 0.0 };
+    let beh_speak_energy = if beh.is_speaking { 0.72 } else { 0.0 };
+    let beh_sweat = if beh.sweat_exertion.is_finite() { beh.sweat_exertion.clamp(0.0, 1.0) } else { 0.0 };
+
     let conv_sv = conv.and_then(|c| c.speech_viseme);
     let inp = LiveMotionInput {
         citizen_key: u64::from(rich.map_or(agent.id, |r| r.citizen_id)),
@@ -308,11 +330,11 @@ pub fn step_pose_live_motion_with_conv(
         is_seated: false,
         in_car_transfer: false,
         flat_interior: false,
-        speaking_emphasis: conv_sv.filter(|s| s.is_speaking).map_or(0.0, |s| s.stress_beat),
-        speaking_energy: conv_sv.filter(|s| s.is_speaking).map_or(0.0, |s| s.vocal_energy),
-        listening_engagement: conv.map_or(0.0, |c| c.listening_engagement),
-        listening_nod: conv.map_or(0.0, |c| c.listening_nod),
-        conversation_partner_world: conv.and_then(|c| c.conversation_partner_world),
+        speaking_emphasis: conv_sv.filter(|s| s.is_speaking).map_or(0.0, |s| s.stress_beat).max(beh_emph),
+        speaking_energy: conv_sv.filter(|s| s.is_speaking).map_or(0.0, |s| s.vocal_energy).max(beh_speak_energy),
+        listening_engagement: conv.map_or(0.0, |c| c.listening_engagement).max(beh_listen_eng),
+        listening_nod: conv.map_or(0.0, |c| c.listening_nod).max(beh_listen_nod),
+        conversation_partner_world: conv.and_then(|c| c.conversation_partner_world).or(beh_partner),
     };
 
     // 2. Production `eo_agents::npc_live_motion::step_npc_pose`!
@@ -344,14 +366,21 @@ pub fn step_pose_live_motion_with_conv(
     };
     finp.head_yaw_rad = head_yaw_rad;
     finp.walking_speed = speed;
-    finp.exertion = nt.exertion;
+    finp.exertion = nt.exertion.max(beh_sweat);
     finp.tension = nt.tension;
     finp.startle = nt.startle_recoil;
     finp.breath_inhale = nt.breath_inhale;
+    finp.flush_drive = finp.flush_drive.max(finp.exertion * 0.42);
+    if beh.is_speaking || beh_partner.is_some() || beh_listen_nod > 0.02 {
+        finp.in_conversation = true;
+    }
+    if !beh.is_speaking && (beh_listen_nod > 0.02 || beh_partner.is_some()) {
+        finp.is_listening = true;
+    }
     if let Some(c) = conv {
         finp.speech_viseme = c.speech_viseme;
-        finp.in_conversation = c.in_conversation;
-        finp.is_listening = c.listening_engagement > 0.05;
+        finp.in_conversation = finp.in_conversation || c.in_conversation;
+        finp.is_listening = finp.is_listening || c.listening_engagement > 0.05;
     }
     let facial = state.facial.step(&finp);
 
