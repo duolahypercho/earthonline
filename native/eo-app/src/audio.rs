@@ -379,6 +379,8 @@ pub struct AudioRuntime {
     pub commands: Vec<f64>,
     /// (`--audio-cues`) what feeds the director's world cues; None without it.
     cues: Option<CueFeed>,
+    /// (`--npc-voice`) feeds `AgentBuffer::npc_dialogue` into `Director::npc_voice` and returns 60 Hz visemes.
+    npc_voice_feed: Option<NpcVoiceFeed>,
     /// (`--npc-life` dogs, `--pigeons`; `--no-animal-sounds` off) the animals'
     /// sounds from their clips; None with no animal drawn.
     animals: Option<AnimalSounds>,
@@ -498,6 +500,144 @@ impl RadioOutput {
 
 /// (`--audio-cues`) The source id of the market's sliding doors (a cue's cooldown is per source).
 const MARKET_DOORS: u32 = 0x7937_7222;
+
+/// (`--npc-voice`) Tracks submitted `DialogueEvent`s and reuses per-frame speaker pose scratch storage.
+struct NpcVoiceFeed {
+    last_utterance_id: u64,
+    poses: Vec<eo_audio::npc_voice::SpeakerPose>,
+    emotions: Vec<(u32, f32, f32, f32)>,
+}
+
+impl NpcVoiceFeed {
+    fn new() -> Self {
+        Self { last_utterance_id: 0, poses: Vec::new(), emotions: Vec::new() }
+    }
+
+    fn step(
+        &mut self,
+        fr: &eo_sim::world::Frame,
+        elevation: &eo_data::ElevationGrid,
+        listener: &Listener,
+        engine: &mut Engine,
+        nv: &mut eo_audio::npc_voice::NpcVoiceRuntime,
+    ) -> std::collections::HashMap<u32, eo_agents::morphs::SpeechVisemeInput> {
+        use eo_audio::npc_voice::{SpeakerPose, VoiceRequest, VoiceSpec};
+        use eo_sim::output::ID_NONE;
+        // Reset monotonic tracker if the simulation was rebuilt/restarted (utterance IDs restart at 1).
+        let max_seen_in_frame = fr
+            .regions
+            .iter()
+            .flat_map(|b| b.npc_dialogue.iter().map(|e| e.utterance_id))
+            .max()
+            .unwrap_or(0);
+        if max_seen_in_frame > 0 && max_seen_in_frame < self.last_utterance_id {
+            self.last_utterance_id = 0;
+        }
+        let mut max_submitted = self.last_utterance_id;
+        for b in &fr.regions {
+            for ev in &b.npc_dialogue {
+                if ev.utterance_id <= self.last_utterance_id {
+                    continue;
+                }
+                max_submitted = max_submitted.max(ev.utterance_id);
+                let x = ev.world_pos[0];
+                let z = ev.world_pos[2];
+                let y = if ev.world_pos[1].is_finite() && ev.world_pos[1].abs() > 0.05 {
+                    ev.world_pos[1]
+                } else {
+                    elevation.ground(x, z) + 1.58
+                };
+                let vp = &ev.voice_profile;
+                let voice = VoiceSpec {
+                    citizen_id: ev.speaker_id,
+                    persona_desc: vp.timbre_descriptor.clone(),
+                    gender: vp.gender.as_str().to_string(),
+                    age_band: vp.age_band.as_str().to_string(),
+                    pitch_scale: vp.base_pitch_scale,
+                    speaking_rate: vp.speaking_rate,
+                    expressiveness: vp.expressiveness,
+                };
+                let pri = ((ev.priority as u16 * 7 + 50) / 100).min(7) as u8;
+                let req = VoiceRequest {
+                    utterance_id: ev.utterance_id,
+                    citizen_id: ev.speaker_id,
+                    text: ev.text.clone(),
+                    voice,
+                    emotion_tag: ev.emotion_tag.to_string(),
+                    arousal: ev.arousal,
+                    anger: ev.anger,
+                    valence: ev.valence,
+                    exertion: ev.exertion,
+                    world_pos: [x as f32, y as f32, z as f32],
+                    world_vel: [0.0; 3],
+                    speaker_yaw: ev.speaker_yaw,
+                    priority: pri,
+                    lookahead_prebuffer: ev.lookahead_prebuffer,
+                    interrupt_speaker: ev.interrupt_speaker,
+                    sim_time_s: ev.started_at_s,
+                    slm_context_json: (!ev.slm_context_json.is_empty()).then(|| ev.slm_context_json.clone()),
+                };
+                let _ = nv.submit(req, listener.pos);
+            }
+        }
+        self.last_utterance_id = max_submitted;
+
+        self.poses.clear();
+        self.emotions.clear();
+        let eye = listener.pos;
+        const POSE_RADIUS2: f32 = 40.0 * 40.0;
+        for b in &fr.regions {
+            for r in &b.npc_rich {
+                if r.citizen_id == ID_NONE || r.walker_id == ID_NONE {
+                    continue;
+                }
+                let Some(w) = b.walkers.iter().find(|w| w.id == r.walker_id) else {
+                    continue;
+                };
+                let x = (b.origin[0] + w.pos[0] as f64) as f32;
+                let z = (b.origin[1] + w.pos[2] as f64) as f32;
+                let dx = x - eye[0];
+                let dz = z - eye[2];
+                if dx * dx + dz * dz > POSE_RADIUS2 {
+                    continue;
+                }
+                let floor = if r.interior_y.is_finite() { r.interior_y } else { elevation.ground(x as f64, z as f64) as f32 };
+                let (sn, cs) = w.heading.sin_cos();
+                self.poses.push(SpeakerPose {
+                    citizen_id: r.citizen_id,
+                    pos: [x, floor + 1.58, z],
+                    vel: [sn * w.speed, 0.0, cs * w.speed],
+                    yaw: w.heading,
+                });
+                self.emotions.push((r.citizen_id, r.anger, r.valence, r.expression.surprise));
+            }
+        }
+        nv.frame(engine, listener, &self.poses, fr.time);
+
+        let mut visemes = std::collections::HashMap::new();
+        if nv.active_speaker_count() > 0 {
+            for &(cid, anger, valence, surprise) in &self.emotions {
+                if let Some(vf) = nv.active_viseme_frame(cid, fr.time) {
+                    visemes.insert(
+                        cid,
+                        eo_agents::morphs::SpeechVisemeInput {
+                            visemes: vf.visemes,
+                            jaw_open: vf.jaw_open,
+                            lip_round: vf.lip_round,
+                            vocal_energy: vf.vocal_energy,
+                            stress_beat: vf.stress_beat,
+                            is_speaking: vf.is_speaking,
+                            emotion_anger: anger,
+                            emotion_valence: valence,
+                            emotion_surprise: surprise,
+                        },
+                    );
+                }
+            }
+        }
+        visemes
+    }
+}
 
 /// (`--audio-cues`) The simulation's and the market's cues, to the director.
 struct CueFeed {
@@ -632,6 +772,26 @@ impl AudioRuntime {
             eprintln!("audio: procedural cues on (--audio-cues)");
             CueFeed::new(world.supermarket.clone())
         });
+        // (`--npc-voice`) real-time spatialized neural NPC voice engine & 60 Hz viseme feedback.
+        // On offscreen `--bench` (`Output::Null`), default to Tier C pure-Rust synthesis unless
+        // `EO_NPC_TTS_BACKEND` explicitly requests another tier so neural MLX never contends with GPU bench timestamps.
+        let npc_voice_feed = (args.npc.voice && output != Output::Off).then(|| {
+            let mut cfg = eo_audio::npc_voice::NpcVoiceConfig {
+                enabled: true,
+                worker_script: {
+                    let p = world.paths.repo_root.join("native/tools/npc_voice_worker.py");
+                    p.is_file().then_some(p)
+                },
+                ..Default::default()
+            };
+            if default == Output::Null && eo_audio::npc_voice::VoiceBackendKind::from_env().is_none() {
+                cfg.backend = eo_audio::npc_voice::VoiceBackendKind::PureRustFallback;
+            }
+            let backend_name = cfg.effective_backend().name();
+            director.enable_npc_voice(cfg);
+            eprintln!("audio: spatial NPC voice engine on (--npc-voice, backend={backend_name})");
+            NpcVoiceFeed::new()
+        });
         AudioRuntime {
             engine,
             director,
@@ -647,6 +807,7 @@ impl AudioRuntime {
             cpu_ms: vec![],
             commands: vec![],
             cues,
+            npc_voice_feed,
             animals: animals_on.then(|| AnimalSounds::new(0xa71_5ead)),
             animal_list: vec![],
         }
@@ -701,12 +862,14 @@ impl AudioRuntime {
         }
         let want_animals = self.animals.is_some();
         self.animal_list.clear();
+        let listener = Listener { pos: f.eye, forward: f.forward, up: [0.0, 1.0, 0.0], vel: [0.0; 3] };
         let walkers = match f.agents {
             Some(a) => {
                 if want_animals {
                     dog_animals(&a.dog_sounds, &mut self.animal_list); // (`--npc-life` dogs)
                 }
-                match a.sim.as_mut() {
+                let mut voice_visemes = None;
+                let w = match a.sim.as_mut() {
                     Some(sim) => {
                         let fr = sim.latest();
                         if want_animals {
@@ -715,13 +878,20 @@ impl AudioRuntime {
                         if let (Some(feed), Some(c)) = (&mut self.cues, self.director.cues.as_deref_mut()) {
                             feed.step(fr, f.elevation, c); // (`--audio-cues`)
                         }
+                        if let (Some(vfeed), Some(nv)) = (&mut self.npc_voice_feed, self.director.npc_voice.as_deref_mut()) {
+                            voice_visemes = Some(vfeed.step(fr, f.elevation, &listener, &mut self.engine, nv));
+                        }
                         cars_near(fr.regions.iter(), f.eye, f.elevation, Some(&a.physical_traffic), &mut self.cars)
                     }
                     None => {
                         self.cars.clear();
                         0.0
                     }
+                };
+                if let Some(visemes) = voice_visemes {
+                    a.set_audio_visemes(visemes);
                 }
+                w
             }
             None => {
                 self.cars.clear();
@@ -755,7 +925,7 @@ impl AudioRuntime {
         let player = f.player.map(|(p, cw)| player_audio(p, cw, surface)).unwrap_or_default();
         let input = CityInput {
             dt: f.dt as f32,
-            listener: Listener { pos: f.eye, forward: f.forward, up: [0.0, 1.0, 0.0], vel: [0.0; 3] },
+            listener,
             player,
             cars: &self.cars,
             walkers_near: walkers,

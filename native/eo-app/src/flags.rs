@@ -102,6 +102,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "car_receiver_ready": agents.car_receiver_ready(),
         "people_receiver_ready": agents.people_receiver_ready(),
         "people_receiver_slots": agents.people_receiver_slots(),
+        "npc_realism": eo_render::agents::npc_realism(),
+        "npc_live_motion": eo_agents::npc_live_motion::enabled(),
         "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
             .then(|| agents.player_trace_sample()).flatten(),
         "metahuman_actor": portrait_status(renderer, agents)
@@ -195,6 +197,11 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--rt-player-lod".into(), "--no-rt-player-lod".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
+    registered.insert(("--npc-living".into(), "--no-npc-living".into()));
+    registered.insert(("--npc-behavior".into(), "--no-npc-behavior".into()));
+    registered.insert(("--npc-live-motion".into(), "--no-npc-live-motion".into()));
+    registered.insert(("--npc-voice".into(), "--no-npc-voice".into()));
+    registered.insert(("--npc-realism".into(), "--no-npc-realism".into()));
     registered.insert(("--rt-wardrobe".into(), "--no-rt-wardrobe".into()));
     registered.insert(("--people-wardrobe".into(), "--no-people-wardrobe".into()));
     registered.insert(("--metahuman-trace-pose".into(), "--no-metahuman-trace-pose".into()));

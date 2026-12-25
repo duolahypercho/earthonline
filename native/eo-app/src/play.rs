@@ -553,6 +553,8 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
         eo_render::front_yard::set_frontage_paths_from_args(&raw);
         eo_street::options::set_real_switchbacks_from_args(&raw);
         globals.apply();
+        eo_agents::npc_live_motion::set_enabled(args.agents && args.npc.live_motion);
+        eo_render::agents::set_npc_realism(args.agents && args.npc.realism);
         if args.npc.daily {eo_render::agents::set_npc_fade(true);}
         eo_water::tide::set_on(opts.real_tide);
         eo_water::tide::set_clock(eo_look::sun::day_of_year(), args.time_of_day);

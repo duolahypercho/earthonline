@@ -1168,6 +1168,8 @@ impl Io<'_> {
         let t = Instant::now();
         if self.agents.opts.npc.any_sim() {
             self.agents.set_life_hour(self.renderer.look.time_of_day()); // (`--npc-life`) the residents' day at the shot's hour
+            let rain = (self.renderer.look.sky.weather().rain_mm_h / 10.0).clamp(0.0, 1.0) as f32;
+            self.agents.set_life_rain(rain);
         }
         self.agents.set_start_hour(self.renderer.look.time_of_day());
         self.agents.restart_sim(self.world, focus, self.agents.opts.density);
@@ -1838,6 +1840,11 @@ pub fn switches_json(args: &Args) -> Value {
         "landmarks": args.landmarks, "landmarks2": args.landmarks2, "msaa": args.msaa, "far_m": args.far,
         "play_look": args.play_globals.is_some(),
         "look_digest": look_digest(args),
+        "npc_behavior": args.npc.behavior,
+        "npc_live_motion": args.npc.live_motion,
+        "npc_voice": args.npc.voice,
+        "npc_realism": args.npc.realism,
+        "npc_living": args.npc.behavior && args.npc.live_motion && args.npc.voice && args.npc.realism,
         "adaptive_glass": args.look.glass_rt && eo_render::rt_reflect::adaptive_glass_from_args(),
         "glass_reproject": args.look.glass_rt && eo_render::rt_reflect::glass_reproject_from_args(),
         "look": format!("{:?}", args.look),
@@ -2217,6 +2224,184 @@ fn daylight_json(hour: f64, eye: Vec3, renderer: &eo_render::Renderer) -> Value 
     v
 }
 
+/// `"frame": {"npc": "face" | "conversation", "distance_m", "height_m", "side_deg", "within_m"}`:
+/// frames a real simulated street pedestrian (or conversing pair) cleanly after placement while
+/// keeping `ordered == true` (zero `hide_near`) so near-field Hero HD heads, SSSS, wet cornea
+/// eyes, co-articulated lip-sync, and `--npc-realism` remain active.
+fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Value {
+    use eo_sim::output::SocialState;
+    let Some(lib) = io.agents.lib.clone() else {
+        return json!({ "found": false, "why": "no agent library" });
+    };
+    let mode = spec.get("npc").and_then(Value::as_str).unwrap_or("face");
+    let num = |k: &str, d: f32| spec.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32);
+    let within = num("within_m", 60.0);
+    let snap = io.agents.snapshot();
+    let slots = io.agents.capture_walker_slots().to_vec();
+    let meta = io.agents.capture_npc_meta().clone();
+    let flat = |p: Vec3| Vec3::new(p.x, 0.0, p.z);
+    let away = |p: Vec3| flat(p).distance(flat(cam.eye));
+
+    // Build index -> CaptureNpcMeta lookup from walker_slots.
+    let mut by_index: std::collections::HashMap<usize, crate::agents::CaptureNpcMeta> = std::collections::HashMap::new();
+    for s in &slots {
+        if let Some(&m) = meta.get(&s.id) {
+            by_index.insert(s.index, m);
+        }
+    }
+
+    let is_person = |a: &GpuAgent| lib.models.get(a.model as usize).is_some_and(|m| m.class == eo_agents::CLASS_PERSON);
+    let is_chat = |st: SocialState| matches!(
+        st,
+        SocialState::ChatTalk
+            | SocialState::ChatListen
+            | SocialState::Greeting
+            | SocialState::Laugh
+            | SocialState::ArgueTalk
+            | SocialState::ArgueListen
+    );
+
+    let people: Vec<(usize, &GpuAgent, Option<crate::agents::CaptureNpcMeta>)> = snap
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| is_person(a) && a.scale > 0.1 && away(Vec3::from(a.pos)) <= within)
+        .filter(|(idx, _)| !by_index.get(idx).is_some_and(|m| m.interior))
+        .map(|(idx, a)| (idx, a, by_index.get(&idx).copied()))
+        .collect();
+
+    if people.is_empty() {
+        return json!({ "npc": mode, "found": false, "why": format!("no outdoor pedestrian within {within} m") });
+    }
+
+    let turns = [0.0f32, 20.0, -20.0, 45.0, -45.0, 75.0, -75.0, 110.0, -110.0, 150.0, -150.0, 180.0];
+
+    if mode == "conversation" {
+        let dist = num("distance_m", 2.9);
+        let height = num("height_m", 1.55);
+        let side = num("side_deg", 35.0).to_radians();
+
+        // Rank candidate pairs: active social conversation pairs first, then close outdoor sidewalk pairs.
+        let mut pairs: Vec<(u8, f32, Vec3, Vec3, Vec3)> = Vec::new();
+        for i in 0..people.len() {
+            let (_, a, ma) = people[i];
+            let pa = Vec3::from(a.pos);
+            for j in (i + 1)..people.len() {
+                let (_, b, mb) = people[j];
+                let pb = Vec3::from(b.pos);
+                let sep = flat(pa).distance(flat(pb));
+                if !(0.65..=4.2).contains(&sep) || (pa.y - pb.y).abs() > 0.6 {
+                    continue;
+                }
+                let linked = ma.zip(mb).is_some_and(|(x, y)| {
+                    (x.social_partner != eo_sim::output::ID_NONE && x.social_partner == y.citizen_id)
+                        || (y.social_partner != eo_sim::output::ID_NONE && y.social_partner == x.citizen_id)
+                });
+                let social = ma.is_some_and(|m| is_chat(m.social_state) || m.is_speaking)
+                    || mb.is_some_and(|m| is_chat(m.social_state) || m.is_speaking);
+                let tier = if linked { 0 } else if social && sep <= 2.8 { 1 } else if sep <= 2.4 { 2 } else { 3 };
+                let mid = (pa + pb) * 0.5;
+                let axis = flat(pb - pa).normalize_or(Vec3::X);
+                let perp = Vec3::new(-axis.z, 0.0, axis.x);
+                pairs.push((tier, away(mid), mid, perp, pa));
+            }
+        }
+        pairs.sort_by(|u, v| u.0.cmp(&v.0).then(u.1.total_cmp(&v.1)));
+        if let Some((tier, _, mid, perp, _)) = pairs.first().copied() {
+            let mut pick = None;
+            let mut tried = 0;
+            'pairs: for &(p_tier, _, p_mid, p_perp, _) in pairs.iter().take(12) {
+                for &k in &[1.0f32, 1.35] {
+                    for &t in &turns {
+                        tried += 1;
+                        let sd = side + t.to_radians();
+                        let dir = glam::Quat::from_rotation_y(sd) * p_perp;
+                        let eye = p_mid + dir * (dist * k) + Vec3::Y * height;
+                        if crate::bench::eye_inside_building(eye).is_none() && crate::bench::ground_line_clear(eye, p_mid + Vec3::Y * 0.5) {
+                            pick = Some((p_tier, p_mid, eye, sd, dist * k));
+                            break 'pairs;
+                        }
+                    }
+                }
+            }
+            let clear = pick.is_some();
+            let (chosen_tier, target, eye, sd, ds) = pick.unwrap_or_else(|| {
+                let eye = mid + glam::Quat::from_rotation_y(side) * perp * dist + Vec3::Y * height;
+                (tier, mid, eye, side, dist)
+            });
+            let aim = target + Vec3::Y * 1.38;
+            let d = (aim - eye).normalize();
+            cam.eye = eye;
+            cam.yaw = d.x.atan2(-d.z);
+            cam.pitch = d.y.clamp(-1.0, 1.0).asin();
+            return json!({
+                "npc": "conversation", "found": true, "pair_tier": chosen_tier,
+                "target": [target.x, target.y, target.z], "distance_m": ds, "height_m": height,
+                "side_deg": sd.to_degrees(), "clear_view": clear, "tried": tried, "candidates": pairs.len()
+            });
+        }
+    }
+
+    // `"face"` (or fallback when no pair exists): frame nearest speaking/chatting/outdoor pedestrian face at 3/4 portrait angle.
+    let dist = num("distance_m", 1.25);
+    let height = num("height_m", 1.56);
+    let side = num("side_deg", 22.0).to_radians();
+    let mut ranked: Vec<(u8, f32, &GpuAgent)> = people
+        .iter()
+        .map(|(_, a, m)| {
+            let tier = if m.is_some_and(|x| x.is_speaking) {
+                0
+            } else if m.is_some_and(|x| is_chat(x.social_state)) {
+                1
+            } else {
+                2
+            };
+            (tier, away(Vec3::from(a.pos)), *a)
+        })
+        .collect();
+    ranked.sort_by(|u, v| u.0.cmp(&v.0).then(u.1.total_cmp(&v.1)));
+
+    let mut pick = None;
+    let mut tried = 0;
+    'people: for (rank, &(tier, _, a)) in ranked.iter().take(16).enumerate() {
+        let feet = Vec3::from(a.pos);
+        let nose = glam::Quat::from_array(a.rot) * Vec3::Z;
+        let nose = Vec3::new(nose.x, 0.0, nose.z).normalize_or(Vec3::Z);
+        let head_h = (lib.meta.drawn_height(a.model as usize) as f32 * 0.90).clamp(1.38, 1.72);
+        for &k in &[1.0f32, 1.35] {
+            for &t in &turns {
+                tried += 1;
+                let sd = side + t.to_radians();
+                let eye = feet + glam::Quat::from_rotation_y(sd) * nose * (dist * k) + Vec3::Y * height.min(head_h + 0.08);
+                if crate::bench::eye_inside_building(eye).is_none() && crate::bench::ground_line_clear(eye, feet + Vec3::Y * 0.5) {
+                    pick = Some((rank, tier, feet, head_h, eye, sd, dist * k, a.model));
+                    break 'people;
+                }
+            }
+        }
+    }
+    let clear = pick.is_some();
+    let (rank, tier, feet, head_h, eye, sd, ds, model) = pick.unwrap_or_else(|| {
+        let (tier, _, a) = ranked[0];
+        let feet = Vec3::from(a.pos);
+        let nose = glam::Quat::from_array(a.rot) * Vec3::Z;
+        let nose = Vec3::new(nose.x, 0.0, nose.z).normalize_or(Vec3::Z);
+        let head_h = (lib.meta.drawn_height(a.model as usize) as f32 * 0.90).clamp(1.38, 1.72);
+        let eye = feet + glam::Quat::from_rotation_y(side) * nose * dist + Vec3::Y * height.min(head_h + 0.08);
+        (0, tier, feet, head_h, eye, side, dist, a.model)
+    });
+    let aim = feet + Vec3::Y * (head_h - 0.05);
+    let d = (aim - eye).normalize();
+    cam.eye = eye;
+    cam.yaw = d.x.atan2(-d.z);
+    cam.pitch = d.y.clamp(-1.0, 1.0).asin();
+    json!({
+        "npc": mode, "found": true, "speaker_tier": tier, "model": model,
+        "target": [feet.x, feet.y + head_h, feet.z], "distance_m": ds, "height_m": eye.y - feet.y,
+        "side_deg": sd.to_degrees(), "clear_view": clear, "tried": tried, "nearest_rank": rank,
+        "candidates": ranked.len()
+    })
+}
+
 /// `"frame": {"creature": "bulldog" | "pigeon" | "crow" | "crow-closed" | "crow-open",
 /// "distance_m", "height_m", "side_deg", "within_m"}`: once the simulation has placed its agents, the
 /// camera stands `distance_m` (default 2.4) from the creature nearest the
@@ -2472,13 +2657,23 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         }
     }
     io.agents.extras = shot.extras.clone();
-    // (`"frame"`) the camera turned on the nearest creature the simulation placed.
-    let framed = shot.info.get("input").and_then(|i| i.get("frame")).map(|spec| frame_creature(io, spec, &mut cam));
+    // (`"frame"`) the camera turned on the nearest creature or pedestrian the simulation placed.
+    let framed = shot.info.get("input").and_then(|i| i.get("frame")).map(|spec| {
+        if spec.get("npc").is_some() {
+            frame_npc(io, spec, &mut cam)
+        } else {
+            frame_creature(io, spec, &mut cam)
+        }
+    });
     if framed.as_ref().is_some_and(|f| f["found"] == json!(true)) {
-        // the street just placed is the one the animal is in: a `--crowd` cut round the
-        // moved camera (often hundreds of metres from the shot's focus) would build
-        // another population, and the animal framed would not be in it.
-        io.agents.keep_focus(crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), io.renderer.look.time_of_day());
+        // the street just placed is the one the framed subject is in: a `--crowd` cut round the
+        // moved camera would build another population, and the framed subject would not be in it.
+        let new_focus = crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward());
+        io.agents.keep_focus(new_focus, io.renderer.look.time_of_day());
+        if framed.as_ref().is_some_and(|f| f.get("npc").is_some()) {
+            // Re-evaluate hero selection around the newly framed camera so the portrait/pair gets full HD hero slots.
+            io.agents.repost_feed_for_camera(io.ctx, io.renderer, new_focus, &cam);
+        }
     }
     let settle = io.settle_until(&cam, timeout_s, deadline)?;
     if cold_camera_banks_requested() {
