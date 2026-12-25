@@ -50,22 +50,13 @@ use scenarios::{ScenarioMetrics, run_scenario, scenario_short_name};
 /// INTEGRATION HOOK (sim-dev):
 /// Enable predictive NPC behavior, episodic memory, kinematic intent prediction,
 /// Boltzmann utility reaction scoring, and dynamic routine replanning on `LifeSim`.
-///
-/// Post-merge connection (1 line):
-///   `sim.enable_behavior = candidate;`
 pub fn configure_life_sim_candidate(sim: &mut LifeSim, candidate: bool) {
-    let _ = (sim, candidate);
-    // POST-MERGE (sim-dev):
-    // sim.enable_behavior = candidate;
+    sim.enable_behavior = candidate;
 }
 
 /// INTEGRATION HOOK (sim-dev):
 /// Feed continuous player position, velocity, and gaze yaw into `LifeSim` for
 /// 1.5 s Time-to-Closest-Approach (TTCA), closing speed, stare, and tailing prediction.
-///
-/// Post-merge connection:
-///   if candidate { sim.set_player_kinematics(pos, vel, look_yaw); }
-///   else { sim.player_pos = Some(pos); }
 pub fn update_player_kinematics_hook(
     sim: &mut LifeSim,
     candidate: bool,
@@ -73,20 +64,15 @@ pub fn update_player_kinematics_hook(
     vel: [f64; 3],
     look_yaw: f64,
 ) {
-    let _ = (candidate, vel, look_yaw);
     sim.player_pos = Some(pos);
-    // POST-MERGE (sim-dev):
-    // if candidate {
-    //     sim.set_player_kinematics(pos, vel, look_yaw);
-    // }
+    if candidate {
+        sim.set_player_kinematics(pos, vel, look_yaw);
+    }
 }
 
 /// INTEGRATION HOOK (sim-dev):
 /// Trigger a friendly player wave/greeting toward a specific citizen (builds persistent
 /// warmth/trust in `RelationshipGraph` & episodic memory when behavior is enabled).
-///
-/// Post-merge connection:
-///   if candidate { sim.player_wave_at(citizen_id, player_pos, time); }
 pub fn player_wave_hook(
     sim: &mut LifeSim,
     candidate: bool,
@@ -95,22 +81,20 @@ pub fn player_wave_hook(
     player_pos: [f64; 3],
     time: f64,
 ) {
-    let _ = candidate;
-    sim.social.greet(citizen_id, player_pos, time);
-    // POST-MERGE (sim-dev):
-    // if candidate {
-    //     sim.player_wave_at(citizen_id, player_pos, time);
-    // }
+    if candidate {
+        sim.player_wave_at(citizen_id, player_pos, time);
+    } else {
+        sim.social.greet(citizen_id, player_pos, time);
+    }
 }
 
 /// INTEGRATION HOOK (anim-dev):
 /// Step one character's 55-joint `BipPose` + 67-channel `FacialOutput` + biomechanical
 /// telemetry for baseline (`candidate == false`) vs candidate (`candidate == true`).
 ///
-/// Post-merge connection:
-///   When `candidate == true`, call `eo_agents::npc_live_motion::step_npc_pose(...)`
-///   for inertialization, eyes->head->shoulders anticipation, respiration, posture
-///   modifiers, trajectory warping, and world stance foot-locking.
+/// When `candidate == true`, delegates directly to the production
+/// `eo_agents::npc_live_motion::step_npc_pose(...)` solver and enabled
+/// `eo_agents::morphs::FacialController` pipeline.
 #[allow(clippy::too_many_arguments)]
 pub fn step_agent_pose_candidate(
     state: &mut AgentRigState,
@@ -123,10 +107,9 @@ pub fn step_agent_pose_candidate(
     candidate: bool,
     ground_fn: &impl Fn(f64, f64) -> f64,
 ) -> (BipPose, FacialOutput, Vec3, Vec3, Vec3, AgentStepTelemetry) {
+    eo_agents::npc_live_motion::set_enabled(candidate);
     if candidate {
-        // POST-MERGE (anim-dev): swap body to delegate directly to
-        // `eo_agents::npc_live_motion::step_npc_pose(...)`!
-        rig::step_pose_with_behavior_cues(state, bind, agent, rich, origin, time, dt, ground_fn)
+        rig::step_pose_live_motion(state, bind, agent, rich, origin, time, dt, ground_fn)
     } else {
         rig::step_pose_baseline(state, bind, agent, rich, origin, time, dt, ground_fn)
     }

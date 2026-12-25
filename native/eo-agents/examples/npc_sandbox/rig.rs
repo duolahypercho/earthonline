@@ -4,6 +4,9 @@
 //! `bone_drift_mm`, `max_joint_vel_deg_s`, `hyper_ext_count`, 3-tier gaze angles).
 
 use eo_agents::morphs::{FacialController, FacialInput, FacialOutput};
+use eo_agents::npc_live_motion::{
+    LiveMotionInput, LiveMotionState, step_npc_pose, synthesize_locomotion_base_pose,
+};
 use eo_agents::pose_pool::{
     BipPose, J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FINGER0, J_L_FOOT, J_L_HAND, J_L_THIGH,
     J_L_TOE, J_L_UARM, J_LEYE, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FINGER0,
@@ -76,72 +79,16 @@ pub const JOINT_PARENT: [Option<usize>; LIVE_POSE_JOINTS] = [
     Some(53), // 54 R Toe0
 ];
 
-/// Canonical 55-joint `Bip01` adult rest skeleton in cooked body space
-/// (`+Y` up, `+Z` forward, `+X` character-left; total standing height ~1.74 m).
+/// Canonical 55-joint `Bip01` adult rest skeleton shared with `eo_agents::npc_live_motion`.
 pub fn canonical_bip_bind() -> [[f32; 3]; LIVE_POSE_JOINTS] {
-    let mut b = [[0.0f32; 3]; LIVE_POSE_JOINTS];
-    // Spine & head chain
-    b[J_PELVIS] = [0.0, 0.94, 0.0];
-    b[J_SPINE] = [0.0, 1.05, 0.0];
-    b[J_SPINE1] = [0.0, 1.19, 0.0];
-    b[J_SPINE2] = [0.0, 1.35, 0.0];
-    b[J_NECK] = [0.0, 1.49, 0.0];
-    b[J_HEAD] = [0.0, 1.59, 0.01];
-    b[6] = [0.0, 1.54, 0.065]; // MJaw
-    b[J_LEYE] = [0.032, 1.635, 0.088];
-    b[J_REYE] = [-0.032, 1.635, 0.088];
-
-    // Left arm (+X)
-    b[J_L_CLAV] = [0.075, 1.43, 0.0];
-    b[J_L_UARM] = [0.195, 1.40, 0.0];
-    b[J_L_FARM] = [0.225, 1.12, 0.015];
-    b[J_L_HAND] = [0.245, 0.87, 0.045];
-    // Left thumb & fingers (hanging down, palm inward -X)
-    b[J_L_FINGER0] = [0.242, 0.84, 0.078];
-    b[J_L_FINGER0 + 1] = [0.240, 0.815, 0.098];
-    b[J_L_FINGER0 + 2] = [0.238, 0.792, 0.112];
-    for f in 0..4 {
-        let z = 0.075 - f as f32 * 0.019;
-        let idx = J_L_FINGER0 + 3 + f * 3;
-        b[idx] = [0.246, 0.795, z];
-        b[idx + 1] = [0.244, 0.762, z + 0.004];
-        b[idx + 2] = [0.242, 0.735, z + 0.007];
-    }
-
-    // Right arm (-X) mirrored
-    b[J_R_CLAV] = [-0.075, 1.43, 0.0];
-    b[J_R_UARM] = [-0.195, 1.40, 0.0];
-    b[J_R_FARM] = [-0.225, 1.12, 0.015];
-    b[J_R_HAND] = [-0.245, 0.87, 0.045];
-    b[J_R_FINGER0] = [-0.242, 0.84, 0.078];
-    b[J_R_FINGER0 + 1] = [-0.240, 0.815, 0.098];
-    b[J_R_FINGER0 + 2] = [-0.238, 0.792, 0.112];
-    for f in 0..4 {
-        let z = 0.075 - f as f32 * 0.019;
-        let idx = J_R_FINGER0 + 3 + f * 3;
-        b[idx] = [-0.246, 0.795, z];
-        b[idx + 1] = [-0.244, 0.762, z + 0.004];
-        b[idx + 2] = [-0.242, 0.735, z + 0.007];
-    }
-
-    // Left leg (+X): slight forward knee bias so IK bends anatomically forward
-    b[J_L_THIGH] = [0.095, 0.91, 0.0];
-    b[J_L_CALF] = [0.095, 0.49, 0.012];
-    b[J_L_FOOT] = [0.095, 0.08, 0.0];
-    b[J_L_TOE] = [0.095, 0.02, 0.15];
-
-    // Right leg (-X)
-    b[J_R_THIGH] = [-0.095, 0.91, 0.0];
-    b[J_R_CALF] = [-0.095, 0.49, 0.012];
-    b[J_R_FOOT] = [-0.095, 0.08, 0.0];
-    b[J_R_TOE] = [-0.095, 0.02, 0.15];
-    b
+    eo_agents::npc_live_motion::canonical_bip_bind()
 }
 
 /// Persistent per-actor rig & biomechanical tracking state across 60 Hz steps.
 #[derive(Clone, Debug)]
 pub struct AgentRigState {
     pub facial: FacialController,
+    pub live_motion: LiveMotionState,
     pub eye_yaw: f32,
     pub head_yaw: f32,
     pub head_pitch: f32,
@@ -161,6 +108,7 @@ impl Default for AgentRigState {
     fn default() -> Self {
         Self {
             facial: FacialController::default(),
+            live_motion: LiveMotionState::default(),
             eye_yaw: 0.0,
             head_yaw: 0.0,
             head_pitch: 0.0,
@@ -235,13 +183,160 @@ pub fn step_pose_baseline(
     step_pose_impl(state, bind, agent, rich, origin, time, dt, false, ground_fn)
 }
 
-/// Evaluate the candidate 55-joint `BipPose` + `FacialController`, consuming
-/// `NpcRichState::behavior: NpcBehaviorCue` (when populated by `eo_sim`) and applying
-/// eyes -> head -> shoulders lag, continuous posture modifiers, breathing, and foot lock.
-///
-/// Once `anim-dev`'s `eo_agents::npc_live_motion` lands, `npc_sandbox.rs`'s
-/// `step_agent_pose_candidate` hook can delegate directly to `npc_live_motion::step_npc_pose`.
+/// Evaluate the production `eo_agents::npc_live_motion::step_npc_pose` +
+/// `eo_agents::morphs::FacialController` pipeline directly on CPU.
 #[allow(clippy::too_many_arguments)]
+pub fn step_pose_live_motion(
+    state: &mut AgentRigState,
+    bind: &[[f32; 3]; LIVE_POSE_JOINTS],
+    agent: &AgentInstance,
+    rich: Option<&NpcRichState>,
+    origin: [f64; 2],
+    time: f64,
+    dt: f32,
+    ground_fn: &impl Fn(f64, f64) -> f64,
+) -> (BipPose, FacialOutput, Vec3, Vec3, Vec3, AgentStepTelemetry) {
+    let dt = dt.clamp(1e-4, 0.1);
+    let wx = origin[0] + f64::from(agent.pos[0]);
+    let wz = origin[1] + f64::from(agent.pos[2]);
+    let wy = ground_fn(wx, wz) as f32;
+    let world_pos = Vec3::new(wx as f32, wy, wz as f32);
+    let world_rot = Quat::from_rotation_y(agent.heading);
+    let scale = 1.0f32;
+    let speed = agent.speed.max(0.0);
+    let gait_phase = (agent.anim / std::f32::consts::TAU).rem_euclid(1.0);
+
+    // Local terrain slope pitch along heading direction.
+    let (sx, sz) = (f64::from(agent.heading.sin()), f64::from(agent.heading.cos()));
+    let y_ahead = ground_fn(wx + sx * 0.40, wz + sz * 0.40);
+    let y_behind = ground_fn(wx - sx * 0.40, wz - sz * 0.40);
+    let slope_pitch = ((y_ahead - y_behind) / 0.80).atan() as f32;
+
+    let default_rich = NpcRichState::default();
+    let rich_ref = rich.unwrap_or(&default_rich);
+    let reaction = rich_ref.behavior.reaction;
+
+    // 1. Base locomotion pose from `eo_agents::npc_live_motion::synthesize_locomotion_base_pose`.
+    let mut base_pose = synthesize_locomotion_base_pose(
+        bind,
+        speed,
+        gait_phase,
+        slope_pitch,
+        reaction,
+        rich_ref,
+        time as f32,
+    );
+
+    // Handheld prop upper-body mask + free hand normalization (same order as `LivePosePool`).
+    let held = rich_ref.held_prop;
+    if held != HeldPropKind::None {
+        apply_prop_upper_body_layer_with_bind(&mut base_pose, Some(bind), held, speed);
+    }
+    match held {
+        HeldPropKind::None => {
+            normalize_relaxed_hand(&mut base_pose, bind, false);
+            normalize_relaxed_hand(&mut base_pose, bind, true);
+        }
+        HeldPropKind::ShoppingBasket => normalize_relaxed_hand(&mut base_pose, bind, true),
+        HeldPropKind::ShoppingCart => {}
+        _ => normalize_relaxed_hand(&mut base_pose, bind, false),
+    }
+
+    let speed_bucket = if speed < 0.15 {
+        0u64
+    } else if speed < 2.2 {
+        1
+    } else {
+        2
+    };
+    let state_key = ((reaction as u64) << 16)
+        | ((rich_ref.social_state as u64) << 8)
+        | ((rich_ref.activity_hint as u64) << 2)
+        | speed_bucket;
+
+    let inp = LiveMotionInput {
+        citizen_key: u64::from(rich.map_or(agent.id, |r| r.citizen_id)),
+        world_pos,
+        world_rot,
+        scale,
+        speed,
+        gait_phase,
+        time,
+        dt,
+        region_origin: origin,
+        state_key,
+        rich,
+        is_seated: false,
+        in_car_transfer: false,
+        flat_interior: false,
+    };
+
+    // 2. Production `eo_agents::npc_live_motion::step_npc_pose`!
+    let (pose, nt) = step_npc_pose(&mut state.live_motion, &base_pose, bind, &inp, ground_fn);
+
+    // 3. Production 67-channel `FacialController` fed with `npc_live_motion` respiration/exertion/tension/startle.
+    let head_yaw_rad = nt.head_yaw_deg.to_radians();
+    let eye_yaw_rad = nt.eye_yaw_deg.to_radians();
+    let residual_eye_yaw = (eye_yaw_rad - head_yaw_rad).clamp(-0.42, 0.42);
+    let eye_local_target = if residual_eye_yaw.abs() > 0.01 {
+        Some(Vec3::new(residual_eye_yaw.sin() * 2.0, 0.0, residual_eye_yaw.cos() * 2.0))
+    } else {
+        None
+    };
+    let mut finp = if let Some(r) = rich {
+        FacialInput::from_rich(r, time, dt, eye_local_target, 13.5, 0.0)
+    } else {
+        FacialInput {
+            citizen_id: u64::from(agent.id),
+            time,
+            dt,
+            look_target_local: eye_local_target,
+            ..Default::default()
+        }
+    };
+    finp.head_yaw_rad = head_yaw_rad;
+    finp.walking_speed = speed;
+    finp.exertion = nt.exertion;
+    finp.tension = nt.tension;
+    finp.startle = nt.startle_recoil;
+    finp.breath_inhale = nt.breath_inhale;
+    let facial = state.facial.step(&finp);
+
+    // 4. World 3-tier gaze vectors directly from `pose` + `nt.eye_yaw_deg`.
+    let torso_fwd_world = (world_rot * (pose.dq[J_SPINE2] * Vec3::Z)).normalize_or(Vec3::Z);
+    let head_fwd_world = (world_rot * (pose.dq[J_HEAD] * Vec3::Z)).normalize_or(torso_fwd_world);
+    let eye_pitch = 0.5 * (facial.eye_left_yaw_pitch[1] + facial.eye_right_yaw_pitch[1]);
+    let eye_body_dir =
+        (Quat::from_rotation_y(eye_yaw_rad) * Quat::from_rotation_x(-eye_pitch) * Vec3::Z).normalize();
+    let eye_gaze_world = (world_rot * eye_body_dir).normalize_or(head_fwd_world);
+
+    // 5. Translate production `NpcPoseTelemetry` into `AgentStepTelemetry`.
+    let l_ground = ((nt.l_foot_world[1] as f64 - ground_fn(nt.l_foot_world[0] as f64, nt.l_foot_world[2] as f64)).abs() * 100.0) as f32;
+    let r_ground = ((nt.r_foot_world[1] as f64 - ground_fn(nt.r_foot_world[0] as f64, nt.r_foot_world[2] as f64)).abs() * 100.0) as f32;
+
+    let telemetry = AgentStepTelemetry {
+        max_foot_slide_cm: nt.planted_foot_slide_cm,
+        max_ground_err_cm: nt.ground_err_cm,
+        max_bone_drift_mm: nt.max_bone_drift_mm,
+        max_joint_vel_deg_s: nt.max_joint_vel_deg_s,
+        hyper_ext_count: nt.hyper_ext_count,
+        eye_yaw_deg: nt.eye_yaw_deg,
+        head_yaw_deg: nt.head_yaw_deg,
+        shoulder_yaw_deg: nt.shoulder_yaw_deg,
+        chest_lift_mm: nt.breath_chest_lift_mm,
+        l_foot_planted: nt.l_contact,
+        r_foot_planted: nt.r_contact,
+        l_foot_slide_cm: if nt.l_contact { nt.planted_foot_slide_cm } else { 0.0 },
+        r_foot_slide_cm: if nt.r_contact { nt.planted_foot_slide_cm } else { 0.0 },
+        l_ground_err_cm: if nt.l_contact { l_ground } else { 0.0 },
+        r_ground_err_cm: if nt.r_contact { r_ground } else { 0.0 },
+    };
+
+    (pose, facial, torso_fwd_world, head_fwd_world, eye_gaze_world, telemetry)
+}
+
+/// Evaluate the candidate 55-joint `BipPose` + `FacialController` (legacy fallback alias).
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn step_pose_with_behavior_cues(
     state: &mut AgentRigState,
     bind: &[[f32; 3]; LIVE_POSE_JOINTS],
