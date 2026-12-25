@@ -96,7 +96,13 @@ fn reaction_label(r: NpcReactionKind, s: SocialState) -> &'static str {
         NpcReactionKind::CrossStreetAvoid => "CrossStreetAvoid",
         NpcReactionKind::VerbalSnap => "VerbalSnap",
         NpcReactionKind::PauseInspectOrFilm => "PauseInspectOrFilm",
-        NpcReactionKind::ConfrontOrFlee => "ConfrontOrFlee",
+        NpcReactionKind::ConfrontOrFlee => match s {
+            SocialState::ConfrontThief
+            | SocialState::ArgueTalk
+            | SocialState::ArgueListen
+            | SocialState::Glare => "Confront",
+            _ => "PanicFlee",
+        },
         NpcReactionKind::RainShelter => "RainShelter",
         NpcReactionKind::None => match s {
             SocialState::Greeting => "Greet",
@@ -106,7 +112,7 @@ fn reaction_label(r: NpcReactionKind, s: SocialState) -> &'static str {
             SocialState::StormOff => "StormOff",
             SocialState::BystanderLook => "BystanderLook",
             SocialState::PanicFlee => "PanicFlee",
-            SocialState::ConfrontThief => "ConfrontThief",
+            SocialState::ConfrontThief => "Confront",
             SocialState::None => "NeutralRoutine",
         },
     }
@@ -114,11 +120,12 @@ fn reaction_label(r: NpcReactionKind, s: SocialState) -> &'static str {
 
 fn reaction_color(label: &str) -> [u8; 3] {
     match label {
-        "ConfrontOrFlee" | "ConfrontThief" | "Argue" => [232, 78, 72],
+        "Confront" | "ConfrontOrFlee" | "ConfrontThief" | "Argue" => [232, 74, 70],
         "VerbalSnap" | "StormOff" | "GlareAvoid" => [242, 146, 54],
-        "PanicFlee" | "CrossStreetAvoid" => [236, 198, 56],
+        "PanicFlee" => [242, 198, 52],
+        "CrossStreetAvoid" => [226, 134, 214],
         "WarySidestep" => [72, 206, 224],
-        "PauseInspectOrFilm" | "BystanderLook" => [164, 114, 232],
+        "PauseInspectOrFilm" | "BystanderLook" => [156, 114, 236],
         "WarmGreet" | "BriefNod" | "Greet" | "SocialChat" => [74, 204, 118],
         "RainShelter" => [82, 152, 238],
         "IgnoreRushed" => [138, 152, 168],
@@ -278,6 +285,8 @@ impl RigBank {
                 candidate,
                 &ground_fn,
             );
+            let umbrella_open = st.umbrella_open;
+            let bag_swing_world = st.bag_swing_world;
             if record_stats {
                 self.record_biomech(&tel);
             }
@@ -295,6 +304,8 @@ impl RigBank {
                 pose,
                 facial,
                 held_prop: rich.map_or(HeldPropKind::None, |r| r.held_prop),
+                umbrella_open,
+                bag_swing_world,
                 torso_fwd_world: torso_fwd,
                 head_fwd_world: head_fwd,
                 eye_gaze_world: eye_gaze,
@@ -315,6 +326,8 @@ impl RigBank {
                 id: PLAYER_PED_ID,
             };
             let st = self.states.entry(PLAYER_PED_ID).or_default();
+            // Step the scripted subject using the same locomotion grounding pipeline as `candidate`
+            // so SUBJ does not display spurious foot-skating rings on candidate panels!
             let (pose, facial, torso_fwd, head_fwd, eye_gaze, tel) = step_agent_pose_candidate(
                 st,
                 &self.bind,
@@ -323,7 +336,7 @@ impl RigBank {
                 buf.origin,
                 time,
                 dt,
-                false,
+                candidate,
                 &ground_fn,
             );
             let wy = ground_fn(ppos[0], ppos[2]) as f32;
@@ -338,6 +351,8 @@ impl RigBank {
                 pose,
                 facial,
                 held_prop: HeldPropKind::None,
+                umbrella_open: 0.0,
+                bag_swing_world: Vec3::ZERO,
                 torso_fwd_world: torso_fwd,
                 head_fwd_world: head_fwd,
                 eye_gaze_world: eye_gaze,
@@ -359,15 +374,15 @@ fn run_s1_sprint_anticipation(candidate: bool, header_label: &str) -> ScenarioRu
     configure_life_sim_candidate(&mut sim, candidate);
     let fleet = Fleet::default();
 
-    // 3 diverse pedestrians walking along north sidewalk (z ~ -5.2)
+    // 3 diverse pedestrians walking along north sidewalk (z ~ -5.2), framed cleanly across full 2.5 s
     let specs = [
-        (0u32, [34.2, NORTH_SIDEWALK_Z + 0.15], std::f64::consts::FRAC_PI_2, 1.28,
+        (0u32, [36.2, NORTH_SIDEWALK_Z + 0.15], std::f64::consts::FRAC_PI_2, 1.24,
             Personality { sociability: 0.65, patience: 0.80, volatility: 0.15, punctuality: 0.55 },
             HeldPropKind::CoffeeCup, "P1"),
-        (1u32, [36.4, NORTH_SIDEWALK_Z - 0.55], std::f64::consts::FRAC_PI_2, 1.38,
+        (1u32, [38.0, NORTH_SIDEWALK_Z - 0.55], std::f64::consts::FRAC_PI_2, 1.32,
             Personality { sociability: 0.35, patience: 0.25, volatility: 0.85, punctuality: 0.88 },
             HeldPropKind::Briefcase, "P2"),
-        (2u32, [38.2, NORTH_SIDEWALK_Z + 0.65], std::f64::consts::FRAC_PI_2, 1.18,
+        (2u32, [39.6, NORTH_SIDEWALK_Z + 0.55], std::f64::consts::FRAC_PI_2, 1.18,
             Personality { sociability: 0.85, patience: 0.65, volatility: 0.30, punctuality: 0.40 },
             HeldPropKind::Phone, "P3"),
     ];
@@ -477,13 +492,16 @@ fn run_s1_sprint_anticipation(candidate: bool, header_label: &str) -> ScenarioRu
                         .or_default() += 1;
                 }
             }
-            let cx = (0.5 * (px as f32 + nearest_x as f32)).clamp(37.5, 43.5);
+            let min_x = sim.citizens.iter().map(|c| c.pos[0]).fold(px, f64::min) as f32;
+            let max_x = sim.citizens.iter().map(|c| c.pos[0]).fold(px, f64::max) as f32;
+            let cx = 0.5 * (min_x + max_x);
+            let span = (max_x - min_x).clamp(5.0, 12.5);
             let cy = world.ground_height_m(f64::from(cx), NORTH_SIDEWALK_Z) as f32;
             frames.push(FrameScene {
                 time_s: t as f32,
-                camera_eye: Vec3::new(cx + 0.4, cy + 3.25, 5.2),
+                camera_eye: Vec3::new(cx + 0.25, cy + 3.25 + (span - 5.0).max(0.0) * 0.14, (NORTH_SIDEWALK_Z as f32) + span * 1.32 + 3.4),
                 camera_target: Vec3::new(cx, cy + 0.95, NORTH_SIDEWALK_Z as f32),
-                fov_y_deg: 48.0,
+                fov_y_deg: 46.0,
                 rain_intensity: 0.0,
                 actors,
                 cars: Vec::new(),
@@ -658,9 +676,9 @@ fn run_s2_five_bystander_incident(candidate: bool, header_label: &str) -> Scenar
             });
             frames.push(FrameScene {
                 time_s: t as f32,
-                camera_eye: Vec3::new(47.4, 4.1, 4.4),
-                camera_target: Vec3::new(47.4, 0.95, -4.8),
-                fov_y_deg: 44.0,
+                camera_eye: Vec3::new(47.4, 4.4, 5.4),
+                camera_target: Vec3::new(47.4, 1.0, -4.6),
+                fov_y_deg: 46.0,
                 rain_intensity: 0.0,
                 actors,
                 cars,
@@ -772,9 +790,10 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
         sim.step_with_world(&world.network, &fleet, [45.0, NORTH_SIDEWALK_Z], 12.0 + t / 3600.0, t, 0.1, &[], &[], None);
     }
 
-    // Re-place P1 and P2 cleanly outdoors on active sidewalk trips at x = 42.5 and x = 47.0
-    // (clearing any portal/venue leg first so `dispatch_citizen_to` starts right at their sidewalk
-    // coordinates while preserving all emotions, relationship graph edges, and episodic memories!).
+    // Re-place P1 and P2 cleanly outdoors on gentle sidewalk strolls at x = 43.2 and x = 46.8
+    // so BOTH P1 (previously bumped) and P2 (previously warmly greeted) stay framed side-by-side
+    // throughout the entire 4.5 s second encounter while preserving all emotions, relationship
+    // graph edges, and episodic memories!
     let reset_leg = CitizenLeg::InsidePortal {
         place_id: world.home_places[0],
         place_kind: PlaceKind::Home,
@@ -783,25 +802,28 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
     };
     if let Some(p1) = sim.citizens.get_mut(0) {
         p1.leg = reset_leg.clone();
-        p1.pos = [42.5, NORTH_SIDEWALK_Z - 0.15];
+        p1.pos = [43.2, NORTH_SIDEWALK_Z - 0.15];
         p1.yaw = std::f64::consts::FRAC_PI_2;
+        p1.cruise_speed = 0.88;
         p1.materialized = true;
     }
     if let Some(p2) = sim.citizens.get_mut(1) {
         p2.leg = reset_leg;
-        p2.pos = [47.0, NORTH_SIDEWALK_Z - 0.15];
+        p2.pos = [46.8, NORTH_SIDEWALK_Z - 0.15];
         p2.yaw = std::f64::consts::FRAC_PI_2;
+        p2.cruise_speed = 0.85;
         p2.materialized = true;
     }
     sim.dispatch_citizen_to(&world.network, 0, world.home_places[1]);
-    sim.dispatch_citizen_to(&world.network, 1, world.home_places[1]);
+    sim.dispatch_citizen_to(&world.network, 1, world.home_places[0]);
 
-    // Phase 3 (124.0..128.5 s): player returns walking steadily past P2 then P1!
+    // Phase 3 (124.0..128.5 s): player returns walking at natural calm speed (1.45 m/s <= 2.2 m/s)
+    // right past P2 (warmly greeted) then P1 (previously bumped)!
     let mut rigs = RigBank::new();
     let mut frames = Vec::with_capacity(10);
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
     let pz = NORTH_SIDEWALK_Z + 0.55;
-    let pspeed = 2.6f64;
+    let pspeed = 1.45f64;
     let pyaw = -std::f64::consts::FRAC_PI_2;
     let mut pgait = 0.0f32;
 
@@ -818,7 +840,7 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
     for step in 0..271usize {
         let local_t = step as f64 * DT;
         let t = 124.0 + local_t;
-        let px = (52.0 - pspeed * local_t).max(39.0);
+        let px = (49.6 - pspeed * local_t).max(41.5);
         pgait = (pgait + (pspeed as f32) * 3.0 * DT as f32) % std::f32::consts::TAU;
         let ppos = [px, world.ground_height_m(px, pz), pz];
         update_player_kinematics_hook(&mut sim, candidate, ppos, [-pspeed, 0.0, 0.0], pyaw);
@@ -864,6 +886,7 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
         samples += 1;
 
         // Capture 10 frames across 4.5 s return walk (0.50 s interval = every 30 steps)
+        // Dynamically frame the bounding span of P1, P2, and SUBJ so zero panels ever lose the actors!
         if step % 30 == 0 && frames.len() < 10 {
             for a in &actors {
                 if !a.is_player {
@@ -872,12 +895,16 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
                         .or_default() += 1;
                 }
             }
-            let mid_x = (0.5 * (sim.citizens[0].pos[0] + sim.citizens[1].pos[0])) as f32;
+            let min_x = sim.citizens[0].pos[0].min(sim.citizens[1].pos[0]).min(px) as f32;
+            let max_x = sim.citizens[0].pos[0].max(sim.citizens[1].pos[0]).max(px) as f32;
+            let mid_x = 0.5 * (min_x + max_x);
+            let span = (max_x - min_x).clamp(5.2, 13.5);
+            let cam_z = (NORTH_SIDEWALK_Z as f32) + span * 1.15 + 3.0;
             frames.push(FrameScene {
                 time_s: t as f32,
-                camera_eye: Vec3::new(mid_x + 0.2, 3.15, 4.4),
+                camera_eye: Vec3::new(mid_x + 0.15, 3.0 + (span - 5.0).max(0.0) * 0.16, cam_z),
                 camera_target: Vec3::new(mid_x, 1.0, NORTH_SIDEWALK_Z as f32),
-                fov_y_deg: 48.0,
+                fov_y_deg: 46.0,
                 rain_intensity: 0.0,
                 actors,
                 cars: Vec::new(),
@@ -938,6 +965,8 @@ fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput
         let cit = make_citizen(&world, cid, pos, std::f64::consts::FRAC_PI_2, 1.25, pers, prop, Occupation::OfficeWorker);
         sim.add_citizen(cit);
         sim.pin_citizen(cid);
+        // 1 of 4 citizens (P3) carries an umbrella; P1, P2, P4 are caught without umbrellas -> shelter detours!
+        sim.set_citizen_umbrella(cid, cid == 2);
         sim.dispatch_citizen_to(&world.network, cid, dest);
         tags.insert(cid, (label.to_string(), CITIZEN_PALETTE[i]));
         legend.push((label.to_string(), CITIZEN_PALETTE[i]));
@@ -978,11 +1007,9 @@ fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput
                 }
             }
         }
-        let mut umb_now = 0usize;
+        // Match umbrella telemetry strictly to actually rendered `actors` holding umbrellas
+        let umb_now = actors.iter().filter(|a| a.held_prop == HeldPropKind::Umbrella).count();
         for (i, r) in buf.npc_rich.iter().enumerate() {
-            if r.held_prop == HeldPropKind::Umbrella {
-                umb_now += 1;
-            }
             if let Some(c) = sim.citizens.get(i) {
                 if !raining {
                     pre_rain_speed_sum += c.speed as f32;
@@ -1142,8 +1169,8 @@ fn run_s5_tailing_turn(candidate: bool, header_label: &str) -> ScenarioRunOutput
         }];
         sim.step_with_world(&world.network, &fleet, wpos, 15.0, t, DT, &[], &p_obs, None);
 
-        // Only evaluate full 55-joint rig + telemetry during the close-up window (`t >= 8.5 s`) to keep CPU blazing fast!
-        if step >= 510 {
+        // Only evaluate full 55-joint rig + telemetry during the close-up window (`t >= 8.0 s`) to keep CPU blazing fast!
+        if step >= 480 {
             let mut buf = AgentBuffer::default();
             sim.write_output(&mut buf, [0.0, 0.0]);
             let actors = rigs.step_actors(
@@ -1154,7 +1181,7 @@ fn run_s5_tailing_turn(candidate: bool, header_label: &str) -> ScenarioRunOutput
                 DT as f32,
                 Some((ppos, p_yaw as f32, p_spd as f32, pgait)),
                 &tags,
-                step >= 540,
+                step >= 504,
             );
 
             if let Some(r) = buf.npc_rich.first() {
@@ -1166,8 +1193,10 @@ fn run_s5_tailing_turn(candidate: bool, header_label: &str) -> ScenarioRunOutput
                 max_yaw_deg = max_yaw_deg.max(ydeg);
             }
 
-            // Capture 10 close-up frames from t = 9.00 s to 12.15 s (0.35 s = 21 steps)
-            if step >= 540 && (step - 540) % 21 == 0 && frames.len() < 10 {
+            // Capture 10 close-up frames from t = 8.40 s to 12.00 s (0.40 s = 24 steps):
+            // Frames 1..5 capture pre-cut tailing vigilance & over-shoulder glance-backs (`8.40..10.00 s`),
+            // Frames 6..10 capture cut-off, sharp 180-deg slope pivot, and clean recovery (`10.40..12.00 s`).
+            if step >= 504 && (step - 504) % 24 == 0 && frames.len() < 10 {
                 if let Some(a) = actors.iter().find(|a| !a.is_player) {
                     *reaction_counts
                         .entry(reaction_label(a.reaction, a.social_state).to_string())
@@ -1175,9 +1204,9 @@ fn run_s5_tailing_turn(candidate: bool, header_label: &str) -> ScenarioRunOutput
                     let p = a.world_pos;
                     frames.push(FrameScene {
                         time_s: t as f32,
-                        camera_eye: Vec3::new(p.x - 1.35, p.y + 1.48, p.z + 3.15),
-                        camera_target: Vec3::new(p.x + 0.10, p.y + 0.92, p.z),
-                        fov_y_deg: 38.0,
+                        camera_eye: Vec3::new(p.x - 1.25, p.y + 1.46, p.z + 2.85),
+                        camera_target: Vec3::new(p.x + 0.08, p.y + 0.96, p.z),
+                        fov_y_deg: 36.5,
                         rain_intensity: 0.0,
                         actors,
                         cars: Vec::new(),
@@ -1242,7 +1271,8 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
         update_player_kinematics_hook(&mut sim, candidate, ppos, [0.0, 0.0, 0.0], 0.0);
         for i in 0..n {
             let cp = sim.citizens[i].pos;
-            sim.bump_walker(RESIDENT_WALKER_ID_BASE + i as u32, [cp[0], 0.15, cp[1] + 0.5], 4.2, 0.2);
+            // Realistic moderate sidewalk shoulder bump (3.2 m/s) exercising trait-modulated escalation
+            sim.bump_walker(RESIDENT_WALKER_ID_BASE + i as u32, [cp[0], 0.15, cp[1] + 0.5], 3.2, 0.2);
         }
         for s in 0..30 {
             let t = 0.2 + s as f64 * 0.05;
@@ -1266,8 +1296,14 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
     let vol_mid = eval_volatility(0.50);
     let vol_high = eval_volatility(0.90);
 
-    // 2. Memory A/B (50 bumped 120 s ago vs 50 neutral strangers; isolated from checkout-queue noise)
-    let eval_memory = |bumped: bool| -> f32 {
+    // 2. Memory A/B/C (50 warmly greeted vs 50 neutral strangers vs 50 bumped 120 s ago)
+    #[derive(Clone, Copy)]
+    enum MemCohort {
+        Greeted,
+        Stranger,
+        Bumped,
+    }
+    let eval_memory = |mode: MemCohort| -> (f32, f32) {
         let mut sim = world.make_life_sim(602);
         sim.enable_supermarket = false;
         configure_life_sim_candidate(&mut sim, candidate);
@@ -1281,11 +1317,20 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
             sim.pin_citizen(i as u32);
             sim.dispatch_citizen_to(&world.network, i as u32, world.home_places[1]);
         }
-        if bumped {
-            for i in 0..n {
-                let cp = sim.citizens[i].pos;
-                sim.bump_walker(RESIDENT_WALKER_ID_BASE + i as u32, [cp[0], 0.15, cp[1] + 0.5], 4.6, 1.0);
+        match mode {
+            MemCohort::Greeted => {
+                for i in 0..n {
+                    let cp = sim.citizens[i].pos;
+                    player_wave_hook(&mut sim, candidate, i as u32, RESIDENT_WALKER_ID_BASE + i as u32, [cp[0], 0.15, cp[1] + 0.8], 1.0);
+                }
             }
+            MemCohort::Bumped => {
+                for i in 0..n {
+                    let cp = sim.citizens[i].pos;
+                    sim.bump_walker(RESIDENT_WALKER_ID_BASE + i as u32, [cp[0], 0.15, cp[1] + 0.5], 4.6, 1.0);
+                }
+            }
+            MemCohort::Stranger => {}
         }
         // Advance 120 simulated seconds with player far away
         update_player_kinematics_hook(&mut sim, candidate, [140.0, 0.15, 0.0], [0.0, 0.0, 0.0], 0.0);
@@ -1307,8 +1352,8 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
             sim.citizens[i].materialized = true;
             sim.dispatch_citizen_to(&world.network, i as u32, world.home_places[1]);
         }
-        // Return near cohort
-        update_player_kinematics_hook(&mut sim, candidate, [46.0, 0.15, NORTH_SIDEWALK_Z + 0.5], [-1.5, 0.0, 0.0], -1.57);
+        // Return near cohort at calm normal walking speed (`1.4 m/s <= 2.2 m/s`)
+        update_player_kinematics_hook(&mut sim, candidate, [46.0, 0.15, NORTH_SIDEWALK_Z + 0.5], [-1.4, 0.0, 0.0], -1.57);
         for k in 0..15 {
             sim.step_with_world(&world.network, &fleet, [46.0, 0.0], 12.035, 122.0 + k as f64 * 0.1, 0.1, &[], &[], None);
         }
@@ -1318,6 +1363,11 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
             .npc_rich
             .iter()
             .map(|r| {
+                let warm_credit = if matches!(r.behavior.reaction, NpcReactionKind::WarmGreet | NpcReactionKind::BriefNod) {
+                    0.35
+                } else {
+                    0.0
+                };
                 let reac_w = if matches!(
                     r.behavior.reaction,
                     NpcReactionKind::WarySidestep
@@ -1325,19 +1375,21 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
                         | NpcReactionKind::VerbalSnap
                         | NpcReactionKind::ConfrontOrFlee
                 ) {
-                    1.0
+                    0.85
                 } else {
                     0.0
                 };
-                (r.anger.max((-r.valence).max(0.0)).max(r.behavior.alert_weight).max(reac_w)).clamp(0.0, 1.0)
+                (r.anger.max((-r.valence).max(0.0)).max(reac_w) - warm_credit).clamp(0.0, 1.0)
             })
             .sum();
-        wary_score / n as f32
+        let mean_val = buf.npc_rich.iter().map(|r| r.valence).sum::<f32>() / n as f32;
+        (wary_score / n as f32, mean_val)
     };
-    let mem_stranger = eval_memory(false);
-    let mem_bumped = eval_memory(true);
+    let (mem_greeted, mem_greeted_val) = eval_memory(MemCohort::Greeted);
+    let (mem_stranger, _) = eval_memory(MemCohort::Stranger);
+    let (mem_bumped, _) = eval_memory(MemCohort::Bumped);
 
-    // 3. Rain A/B (N = 100 clear vs heavy rain)
+    // 3. Rain A/B (N = 100 clear vs heavy rain; 20% carry umbrellas, 80% seek shelter!)
     let eval_rain = |rain: f32| -> (f32, f32) {
         let mut sim = world.make_life_sim(603);
         configure_life_sim_candidate(&mut sim, candidate);
@@ -1350,6 +1402,7 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
             let cit = make_citizen(&world, i as u32, [x, z], 1.57, 1.25, pers, HeldPropKind::None, Occupation::OfficeWorker);
             sim.add_citizen(cit);
             sim.pin_citizen(i as u32);
+            sim.set_citizen_umbrella(i as u32, i % 5 == 0);
             sim.dispatch_citizen_to(&world.network, i as u32, world.park_place);
         }
         for k in 0..25 {
@@ -1357,14 +1410,14 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
         }
         let mut buf = AgentBuffer::default();
         sim.write_output(&mut buf, [0.0, 0.0]);
-        let shelter_or_umb = buf
+        let shelter_rate = buf
             .npc_rich
             .iter()
-            .filter(|r| r.behavior.reaction == NpcReactionKind::RainShelter || r.held_prop == HeldPropKind::Umbrella)
+            .filter(|r| r.behavior.reaction == NpcReactionKind::RainShelter)
             .count() as f32
             / n as f32;
         let hunch = buf.npc_rich.iter().map(|r| r.behavior.posture_hunch).sum::<f32>() / n as f32;
-        (shelter_or_umb, hunch)
+        (shelter_rate, hunch)
     };
     let (rain_clear_rate, rain_clear_hunch) = eval_rain(0.0);
     let (rain_heavy_rate, rain_heavy_hunch) = eval_rain(1.0);
@@ -1485,9 +1538,10 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
                 ],
             ),
             (
-                "MEMORY RETURN A/B (120S)".into(),
+                "MEMORY RETURN (120S)".into(),
                 "WARINESS / AVOID SCORE [0..1]".into(),
                 vec![
+                    ("GREETED".into(), mem_greeted, 1.0, [74, 204, 128]),
                     ("STRANGER".into(), mem_stranger, 1.0, [96, 166, 226]),
                     ("BUMPED".into(), mem_bumped, 1.0, [236, 114, 70]),
                 ],
@@ -1517,6 +1571,8 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
     metrics.insert("vol_low_escalation_rate".into(), vol_low);
     metrics.insert("vol_mid_escalation_rate".into(), vol_mid);
     metrics.insert("vol_high_escalation_rate".into(), vol_high);
+    metrics.insert("memory_greeted_wariness".into(), mem_greeted);
+    metrics.insert("memory_greeted_valence".into(), mem_greeted_val);
     metrics.insert("memory_stranger_wariness".into(), mem_stranger);
     metrics.insert("memory_bumped_wariness".into(), mem_bumped);
     metrics.insert("rain_clear_shelter_rate".into(), rain_clear_rate);
