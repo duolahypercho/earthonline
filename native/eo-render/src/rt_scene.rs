@@ -1232,6 +1232,8 @@ pub struct RtSceneStats {
     pub dyn_models_in: usize,
     pub dyn_vert_cap: usize,
     pub dyn_idx_cap: usize,
+    /// (`--dented-car-rays`) The dented cars that want a dented copy, and those that have one.
+    pub dented_cars: [usize; 2],
     /// Props within the traced radius (the nearest `MAX_RT_PROPS` are kept), and the instances
     /// the last TLAS was asked for, against `DYN_INST_CAP`.
     pub props_in_reach: usize,
@@ -1275,6 +1277,7 @@ impl RtSceneStats {
             "dropped_models": self.dyn_dropped_models,
             "models_asked": self.dyn_models_asked,
             "models_in": self.dyn_models_in,
+            "dented_cars_and_with_copies": self.dented_cars,
             "props_in_reach": of(self.props_in_reach as u32, MAX_RT_PROPS),
             "instances_asked": of(self.dyn_instances_asked as u32, DYN_INST_CAP),
             "instance_cap_reached": self.dyn_instances_asked > DYN_INST_CAP,
@@ -3286,7 +3289,7 @@ impl RtScene {
         for car in turn.next {
             let Some(whole) = st.dyn_models.get(&key(car.model)) else { continue };
             // the room first: without one no vertex is worked out, this frame or the next
-            let at = dented::Cursors { vert: &mut st.dyn_vert_next, geo: &mut st.dyn_geo_next, geo_cap: st.dyn_geo_cap };
+            let at = dented::Cursors { vert: &mut st.dyn_vert_next, more: &mut st.room, geo: &mut st.dyn_geo_next, geo_cap: st.dyn_geo_cap };
             let Some(room) = st.dented.admit(car, whole.parts.first().map_or(0, |p| p.1), whole.parts.len(), largest, at) else { continue };
             let Some(vertices) = agents.dented_vertices(car.id) else {
                 st.dented.refuse(car.id);
@@ -3800,6 +3803,7 @@ impl RtScene {
         s.dyn_models_in = st.dyn_models.len();
         (s.dyn_vert_cap, s.dyn_idx_cap) = st.room.caps();
         s.dyn_geos_used = st.dyn_geo_next;
+        s.dented_cars = st.dented.served();
         s
     }
 

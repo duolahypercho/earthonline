@@ -8,7 +8,7 @@
 //!
 //! This file decides and touches no buffer: rt_scene.rs `sync_dented` writes what it says.
 
-use super::{DYN_GEO_WORDS, DYN_IDX_BASE_W, DYN_VERT_CAP, DYN_VERT_FIRST, DynModelEntry};
+use super::{DYN_GEO_WORDS, DYN_IDX_BASE_W, DYN_VERT_FIRST, DynModelEntry, room};
 use crate::agents_dents_rays::{FIRST_ID, Listed, MAX_CARS};
 
 /// Rooms for their vertices: a car struck again has its new copy beside the old one.
@@ -42,9 +42,10 @@ pub(super) struct Room {
     used: bool,
 }
 
-/// The dynamic pool's cursors, and the geometry entries it may take.
+/// The dynamic pool's cursors, its second stretch, and the geometry entries it may take.
 pub(super) struct Cursors<'a> {
     pub vert: &'a mut u32,
+    pub more: &'a mut room::Room,
     pub geo: &'a mut u32,
     pub geo_cap: usize,
 }
@@ -75,6 +76,13 @@ impl Pool {
 
     pub fn copies(&self) -> usize {
         self.copies.len()
+    }
+
+    /// The dented cars that want a copy, and those of them that have one or have it on its way:
+    /// fewer is a car the pool had no room for, traced whole.
+    pub fn served(&self) -> [usize; 2] {
+        let has = |w: &&Listed| self.copies.iter().any(|c| c.car.key == w.key && c.car.model == w.model);
+        [self.wanted.len(), self.wanted.iter().filter(has).count()]
     }
 
     /// One frame's turn: `wanted` the dented cars, `last_top` the frame of the last top level
@@ -133,13 +141,11 @@ impl Pool {
         let room = match free {
             Some(i) => i,
             None => {
-                let left = (DYN_VERT_CAP as u32).saturating_sub(*at.vert);
-                if self.rooms.len() >= ROOMS || verts > left || (*at.geo + PARTS) as usize > at.geo_cap {
+                if self.rooms.len() >= ROOMS || (*at.geo + PARTS) as usize > at.geo_cap {
                     return None;
                 }
-                let cap = largest.max(verts).min(left);
-                self.rooms.push(Room { vert: *at.vert, cap, geo: *at.geo, used: false });
-                *at.vert += cap;
+                let (vert, cap) = at.more.vertices(at.vert, verts, largest)?;
+                self.rooms.push(Room { vert, cap, geo: *at.geo, used: false });
                 *at.geo += PARTS;
                 self.rooms.len() - 1
             }

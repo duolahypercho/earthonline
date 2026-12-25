@@ -1,4 +1,5 @@
 //! The dented cars' traced copies, without a card: who has one, when it is used, when its room is.
+use super::super::DYN_VERT_CAP;
 use super::*;
 use std::collections::HashSet;
 
@@ -10,6 +11,7 @@ fn car(id: u32, key: u64) -> Listed {
 
 struct Scene {
     pool: Pool,
+    more: room::Room,
     built: HashSet<u32>,
     vert: u32,
     geo: u32,
@@ -21,7 +23,7 @@ struct Scene {
 
 impl Scene {
     fn new(vert: u32) -> Self {
-        Self { pool: Pool::default(), built: HashSet::new(), vert, geo: 900, frame: 100, top: (90, HashSet::new()), freed: Vec::new() }
+        Self { pool: Pool::default(), more: room::Room::default(), built: HashSet::new(), vert, geo: 900, frame: 100, top: (90, HashSet::new()), freed: Vec::new() }
     }
 
     /// A frame as `sync_dented` and the scene's encode make one: at most a copy admitted, the
@@ -36,7 +38,7 @@ impl Scene {
         self.freed.extend(turn.freed);
         let mut room = None;
         for c in turn.next {
-            room = self.pool.admit(c, 9000, 2, 20_000, Cursors { vert: &mut self.vert, geo: &mut self.geo, geo_cap: CAP });
+            room = self.pool.admit(c, 9000, 2, 20_000, Cursors { vert: &mut self.vert, more: &mut self.more, geo: &mut self.geo, geo_cap: CAP });
             if room.is_some() {
                 break;
             }
@@ -117,7 +119,7 @@ fn a_room_is_used_again_only_after_the_frames_in_flight() {
     assert!(s.pool.is_empty());
     // the next car takes the same room, and the pool's cursors stay
     let cursors = (s.vert, s.geo);
-    let again = s.pool.admit(car(2, 41), 12_000, 2, 20_000, Cursors { vert: &mut s.vert, geo: &mut s.geo, geo_cap: CAP }).unwrap();
+    let again = s.pool.admit(car(2, 41), 12_000, 2, 20_000, Cursors { vert: &mut s.vert, more: &mut s.more, geo: &mut s.geo, geo_cap: CAP }).unwrap();
     assert_eq!((again.vert, again.geo), (room.vert, room.geo));
     assert_eq!((s.vert, s.geo), cursors);
 }
@@ -133,16 +135,46 @@ fn a_full_pool_keeps_the_whole_copies() {
     }
     assert_eq!((s.shown(wanted[0]), s.shown(wanted[1])), (wanted[0].id, 7));
     assert!(s.vert as usize <= DYN_VERT_CAP);
+    assert_eq!(s.pool.served(), [2, 1], "the status says that one has none");
     // no geometry entry left, too many parts, none at all
-    let full = |pool: &mut Pool, geo_cap, parts| pool.admit(car(9, 9), 100, parts, 100, Cursors { vert: &mut 0, geo: &mut 4095, geo_cap });
+    let full = |pool: &mut Pool, geo_cap, parts| pool.admit(car(9, 9), 100, parts, 100, Cursors { vert: &mut 0, more: &mut room::Room::default(), geo: &mut 4095, geo_cap });
     let mut empty = Pool::default();
     assert!(full(&mut empty, CAP, 2).is_none() && full(&mut empty, 9000, 3).is_none() && full(&mut empty, 9000, 0).is_none());
     assert!(empty.is_empty());
     // one that has no vertices after all gives its room back at once
-    let at = Cursors { vert: &mut 0, geo: &mut 0, geo_cap: CAP };
+    let mut more = room::Room::default();
+    let at = Cursors { vert: &mut 0, more: &mut more, geo: &mut 0, geo_cap: CAP };
     empty.admit(car(3, 9), 100, 2, 100, at).unwrap();
     empty.refuse(FIRST_ID + 3);
     assert!(empty.is_empty() && !empty.rooms[0].used);
+}
+
+#[test]
+fn a_full_pool_gives_the_copies_the_second_stretch() {
+    // as the game's status had it in San Francisco on 24 December: 1 489 885 vertices, 179 165 past the pool
+    let full = DYN_VERT_CAP as u32;
+    let wanted = [car(1, 40), car(2, 41)];
+    let mut before = Scene::new(full);
+    assert!(before.frame(&wanted, true).is_none(), "without the stretch the cars are traced whole, as they were");
+    assert_eq!((before.vert, before.geo, before.pool.served()), (full, 900, [2, 0]));
+    let (stretch, _) = room::Stretch::after(20_000_001);
+    let mut s = Scene { more: room::Room::new(true, Some(stretch)), ..Scene::new(full) };
+    s.more.more_verts = 179_165;
+    let rooms: Vec<Room> = (0..2).map(|_| s.frame(&wanted, true).expect("room in the second stretch")).collect();
+    assert_eq!(rooms[0].vert, stretch.v_rel + 179_165, "past the models that are there");
+    assert_eq!(rooms[1].vert, rooms[0].vert + rooms[0].cap);
+    assert_eq!((s.vert, s.more.more_verts), (full, 179_165 + 40_000));
+    s.frame(&wanted, true);
+    assert_eq!((s.shown(wanted[0]), s.shown(wanted[1]), s.pool.served()), (wanted[0].id, wanted[1].id, [2, 2]));
+    // its bytes: a whole number of vertices from the buffer's start, where the shaders read `v_rel`
+    let (vert_at, _) = offsets(rooms[0]);
+    assert_eq!(vert_at, (super::super::DYN_VERT_BASE_W as u64 + (u64::from(stretch.v_rel) + 179_165) * 5) * 4);
+    assert_eq!(vert_at / 4 % 5, 0);
+    // full there too: whole, and nothing taken
+    let mut none = Scene { more: room::Room::new(true, Some(stretch)), ..Scene::new(full) };
+    none.more.more_verts = room::MORE_VERTS - 8999;
+    assert!(none.frame(&wanted, true).is_none());
+    assert_eq!((none.vert, none.geo, none.more.more_verts), (full, 900, room::MORE_VERTS - 8999));
 }
 
 #[test]
