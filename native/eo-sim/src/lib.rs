@@ -28,6 +28,7 @@ pub mod bikes;
 pub mod consts;
 pub mod contract;
 pub mod corridor;
+pub mod crime; // (`--npc-crime`) shove escalation, occupied carjacking, store robbery & 911 dispatch
 pub mod dialogue; // (`--npc-behavior`) spoken NPC dialogue, voice identity & lookahead pre-buffering
 pub mod emergency;
 pub mod fauna; // (`--pigeons`) rock-pigeon flocks where rock pigeons live
