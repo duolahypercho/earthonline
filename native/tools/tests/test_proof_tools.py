@@ -401,6 +401,31 @@ class PassTimers(unittest.TestCase):
             self.assertEqual(c["counts"], {"sites": 5, "timed": 1, "conditional": 1, "untimed": 2, "unknown": 1})
             self.assertEqual([s["n"] for s in c["sites"]], [1, 2, 3, 4, 5])
 
+    def test_only_test_code_is_left_out_of_the_census(self):
+        go = 'e.begin_compute_pass(&C { label: Some("%s"), timestamp_writes: None });'
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "native" / "eo-qa" / "src"
+            (src / "deep").mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "#[test]\nfn bare() {\n    " + go % "qa bare test" + "\n}\n"
+                "fn one(e: &mut E) { " + go % "qa one" + " }\n"
+                # a shader's and a format's braces are no code
+                '#[cfg(test)]\nmod tests {\n    const A: &str = r#"\n}\n}\n"#;\n    const B: &str = "}}";\n    fn t() { ' + go % "qa in tests" + " }\n}\n"
+                "fn two(e: &mut E) { " + go % "qa two" + " }\n"
+                "struct S {\n    #[cfg(test)]\n    seen: u32,\n}\n"
+                "fn three(e: &mut E) { " + go % "qa three" + " }\n"
+                "#[cfg(test)]\nmod outer;\nmod kept;\n")
+            (src / "outer.rs").write_text('#[path = "deep/inner.rs"]\nmod inner;\n')
+            (src / "deep" / "inner.rs").write_text("fn t() { " + go % "qa inner" + " }\n")
+            (src / "kept.rs").write_text("fn four(e: &mut E) { " + go % "qa four" + " }\n")
+            root, native = passes.ROOT, passes.NATIVE
+            passes.ROOT, passes.NATIVE = Path(d), Path(d) / "native"
+            try:
+                c = passes.census()
+            finally:
+                passes.ROOT, passes.NATIVE = root, native
+            self.assertEqual(sorted(s["label"] for s in c["sites"]), ["qa four", "qa one", "qa three", "qa two"])
+
     def test_untimed_passes_only_shrink(self):
         # round 2's critic: a planted untimed pass, then --write, passed --check
         now = passes.census()
