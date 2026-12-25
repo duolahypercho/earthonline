@@ -153,6 +153,32 @@ pub fn pack_hero_realism(
     inst.rig_info[3] = flags;
 }
 
+/// Extended hero realism packer adding signed bi-directional vascular response
+/// (`vascular` in `-1.0..=1.0`: `< 0` adrenaline fear pallor, `> 0` anger/brawl/exertion flush)
+/// into `HeroInstanceData::physiology[0]` alongside exertion sweat, umbrella/awning shelter,
+/// and optional authoritative rain wetness. Preserves `HeroInstanceData`'s 128-byte GPU layout.
+#[inline]
+pub fn pack_hero_realism_ext(
+    inst: &mut HeroInstanceData,
+    vascular: f32,
+    sweat_exertion: f32,
+    sheltered: bool,
+    rain_wetness: Option<f32>,
+) {
+    pack_hero_realism(inst, sweat_exertion, sheltered, rain_wetness);
+    inst.physiology[0] = vascular.clamp(-1.0, 1.0);
+}
+
+/// Optional helper to drive or boost a hero slot's live mouth-opening (`AK_JAW_OPEN`, shape 39)
+/// directly in `HeroFrameOutput::morph_weights` for dynamic oral-cavity AO & wet enamel catchlights.
+#[inline]
+pub fn pack_hero_mouth_open(morph_weights: &mut [f32], hero_slot: usize, mouth_open_ao: f32) {
+    let idx = hero_slot.saturating_mul(HERO_MORPH_WEIGHTS).saturating_add(eo_agents::morphs::AK_JAW_OPEN);
+    if let Some(w) = morph_weights.get_mut(idx) {
+        *w = (*w).max(mouth_open_ao.clamp(0.0, 1.0));
+    }
+}
+
 /// Jimenez 2015 / Jensen skin1 calibrated 11-tap separable SSSS offsets
 /// (normalized scatter-radius units, mirrored identically in `people_hero_ssss.wgsl`).
 pub const SSSS_OFFSETS: [f32; 11] = [-3.0, -2.0, -1.2, -0.65, -0.25, 0.0, 0.25, 0.65, 1.2, 2.0, 3.0];
@@ -4747,6 +4773,41 @@ mod portrait_tests {
         assert_eq!((inst.rig_info[3] >> HERO_IFLAG_SWEAT_SHIFT) & 0xf, 0);
         assert_eq!(inst.rig_info[3] & (HERO_IFLAG_SHELTERED | HERO_IFLAG_EXPLICIT_WETNESS), 0);
         assert_eq!(inst.rig_info[3], base_flags);
+    }
+
+    #[test]
+    fn pack_hero_realism_ext_and_mouth_open_roundtrip_and_preserve_layout() {
+        assert_eq!(std::mem::size_of::<HeroInstanceData>(), 128);
+        let mut inst = HeroInstanceData::default();
+        let base_flags = HERO_IFLAG_MORPHS | HERO_IFLAG_HUMAN_DNA | (0x90u32 << HERO_IFLAG_MELANIN_SHIFT);
+        inst.rig_info[3] = base_flags;
+
+        // Adrenaline fear pallor (< 0) packs cleanly into physiology[0] without touching flags/melanin.
+        pack_hero_realism_ext(&mut inst, -0.85, 0.4, false, Some(0.65));
+        assert!((inst.physiology[0] - (-0.85)).abs() < 1e-6);
+        assert_eq!(
+            inst.rig_info[3] & !(HERO_IFLAG_SWEAT_MASK | HERO_IFLAG_SHELTERED | HERO_IFLAG_EXPLICIT_WETNESS),
+            base_flags
+        );
+        assert!((inst.hair_dynamics[3] - 0.65).abs() < 1e-6);
+
+        // Anger/brawl flush (> 0) clamps safely to [-1.0, 1.0].
+        pack_hero_realism_ext(&mut inst, 1.5, 1.0, true, None);
+        assert!((inst.physiology[0] - 1.0).abs() < 1e-6);
+        pack_hero_realism_ext(&mut inst, -1.8, 0.0, false, None);
+        assert!((inst.physiology[0] - (-1.0)).abs() < 1e-6);
+
+        // Dynamic mouth-open helper updates AK_JAW_OPEN (index 39) without touching neighbors or OOB panicking.
+        let mut weights = vec![0.0f32; 2 * HERO_MORPH_WEIGHTS];
+        weights[HERO_MORPH_WEIGHTS + eo_agents::morphs::AK_JAW_OPEN] = 0.25;
+        pack_hero_mouth_open(&mut weights, 1, 0.78);
+        assert!((weights[HERO_MORPH_WEIGHTS + eo_agents::morphs::AK_JAW_OPEN] - 0.78).abs() < 1e-6);
+        assert_eq!(weights[eo_agents::morphs::AK_JAW_OPEN], 0.0);
+        // Does not lower an already-wider jaw opening from live lip-sync.
+        pack_hero_mouth_open(&mut weights, 1, 0.30);
+        assert!((weights[HERO_MORPH_WEIGHTS + eo_agents::morphs::AK_JAW_OPEN] - 0.78).abs() < 1e-6);
+        // Out-of-bounds slot is a safe no-op.
+        pack_hero_mouth_open(&mut weights, 99, 0.9);
     }
 
     #[test]

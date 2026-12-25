@@ -273,6 +273,56 @@ fn hero_morph_w(slot: u32, shape: u32) -> f32 {
     return h_morph_weights[idx][shape & 3u];
 }
 
+// (`--npc-realism`) Physically top-down graded rain soak factor [0..1] from crown/shoulders down to
+// hem: shoulders, collar, and crown soak and darken fastest while lower legs and under-arm creases
+// remain noticeably drier in early/moderate rain, with subtle wet-pavement hem wicking near ankles.
+fn hero_rain_height_grade(rain_wet: f32, h_local: f32, scale: f32, n_y: f32, ao: f32) -> f32 {
+    let up_expo = smoothstep(-0.18, 0.58, n_y);
+    if (!HF_NPC_REALISM) {
+        return rain_wet * mix(0.30, 1.0, up_expo);
+    }
+    let h_norm = clamp(max(h_local, 0.0) / max(scale * 1.72, 0.5), 0.0, 1.0);
+    let top_grade = mix(0.30, 1.0, smoothstep(0.18, 0.82, h_norm));
+    let shoulder_cap = smoothstep(0.66, 0.86, h_norm) * up_expo;
+    let hem_wick = (1.0 - smoothstep(0.05, 0.16, h_norm)) * smoothstep(0.35, 0.85, rain_wet) * 0.22;
+    let crease_shield = mix(0.56, 1.0, smoothstep(0.45, 0.88, ao));
+    let soak_profile = clamp(top_grade * mix(0.24, 1.0, up_expo) * crease_shield + shoulder_cap * 0.28 + hem_wick, 0.08, 1.0);
+    return clamp(rain_wet * pow(soak_profile, mix(1.45, 0.78, rain_wet)), 0.0, 1.0);
+}
+
+// (`--npc-realism`) Live mouth-opening weight [0..1] derived from ARKit jaw/lip + speech viseme morphs.
+fn hero_mouth_open_weight(slot: u32, iflags: u32) -> f32 {
+    if (!HF_NPC_REALISM || (iflags & HERO_IFLAG_MORPHS) == 0u) {
+        return 0.0;
+    }
+    let w_jaw = clamp(hero_morph_w(slot, 39u), 0.0, 1.0);
+    let w_close = clamp(hero_morph_w(slot, 41u), 0.0, 1.0);
+    let w_lower = clamp(max(hero_morph_w(slot, 48u), hero_morph_w(slot, 49u)), 0.0, 1.0);
+    let w_upper = clamp(max(hero_morph_w(slot, 62u), hero_morph_w(slot, 63u)), 0.0, 1.0);
+    let w_vowel = clamp(max(hero_morph_w(slot, 10u), max(hero_morph_w(slot, 11u), hero_morph_w(slot, 13u))), 0.0, 1.0);
+    return clamp(max(w_jaw * (1.0 - 0.72 * w_close), max(w_vowel * 0.78, (w_lower + w_upper) * 0.48)), 0.0, 1.0);
+}
+
+// (`--npc-realism`) Signed bi-directional vascular response in [-1..+1]:
+//   > 0: anger / brawl / exertion hemoglobin flush (vasodilation across cheeks, ears, neck)
+//   < 0: adrenaline fear pallor / shock / cold SF fog vasoconstriction (drains warm cheek/lip blood)
+fn hero_vascular_tone(slot: u32, inst: HeroInstance) -> f32 {
+    let fog_cold = clamp(skyu.cloud4.z * 140.0, 0.0, 0.35);
+    if (!HF_NPC_REALISM) {
+        return clamp(inst.physiology.x - select(0.0, fog_cold * 0.42, inst.physiology.x <= 0.05), -0.5, 1.0);
+    }
+    var raw = clamp(inst.physiology.x, -1.0, 1.0);
+    if (raw <= 0.05 && (inst.rig_info.w & HERO_IFLAG_MORPHS) != 0u) {
+        // Infer sympathetic adrenaline pallor from live wide-eyed terror / grimace morph triad.
+        let eye_wide = clamp(max(hero_morph_w(slot, 35u), hero_morph_w(slot, 36u)), 0.0, 1.0);
+        let brow_in = clamp(hero_morph_w(slot, 17u), 0.0, 1.0);
+        let m_stretch = clamp(max(hero_morph_w(slot, 60u), hero_morph_w(slot, 61u)), 0.0, 1.0);
+        let morph_fear = clamp(eye_wide * 0.55 + brow_in * 0.30 + m_stretch * 0.35 - 0.25, 0.0, 0.75);
+        raw = min(raw, -morph_fear);
+    }
+    return clamp(raw - select(0.0, fog_cold * 0.42, raw <= 0.05), -1.0, 1.0);
+}
+
 // Sample the local 64x64 SF street/interior reflection probe cubemap (`h_probe_cube`) along `dir`
 // at glossy roughness `rough` (exact inverse of `people_hero_probe.wgsl::hprobe_dir`).
 // Returns `vec4(radiance_rgb, valid_weight)`.

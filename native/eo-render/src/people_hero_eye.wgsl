@@ -573,11 +573,16 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         return vec4<f32>(col, fresnel);
     }
 
-    // Live pupil dilation responding to scene exposure (EV100) + emotional arousal
+    // Live pupil dilation responding to scene exposure (EV100) + emotional arousal (+ adrenaline fear mydriasis)
     let ev100 = hero_scene_ev100();
     let night_w = 1.0 - smoothstep(1.5, 6.5, ev100);
     let light_dilate = 1.0 - smoothstep(2.5, 13.5, ev100);
-    let arousal = clamp(inst.physiology.y, 0.0, 1.0);
+    let vasc_eye = hero_vascular_tone(slot, inst);
+    let arousal = select(
+        clamp(inst.physiology.y, 0.0, 1.0),
+        clamp(max(inst.physiology.y, clamp(-vasc_eye * 0.85, 0.0, 1.0)), 0.0, 1.0),
+        HF_NPC_REALISM,
+    );
     let dilation = clamp(mix(light_dilate, arousal, 0.55), 0.0, 1.0);
 
     let use_hd = (HF_HD_HEAD || HF_HUMAN_DNA) && (vflags & HERO_VF_HD_UV) != 0u
@@ -705,7 +710,11 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             let v_wave = sin(ang * 38.0 + sin(min(r_norm, 1.8) * 18.0) * 1.8) * cos(min(r_norm, 1.8) * 32.0 - ang * 14.0);
             vessels = smoothstep(0.66, 0.93, v_wave) * corner_m * detail_fade * rad_valid * 0.34;
         }
-        let anger_red = smoothstep(0.55, 1.0, inst.physiology.x);
+        let anger_red = select(
+            smoothstep(0.55, 1.0, inst.physiology.x),
+            smoothstep(0.40, 0.95, vasc_eye),
+            HF_NPC_REALISM,
+        );
         let night_damp = mix(0.66, 1.0, smoothstep(1.5, 6.5, ev100));
         let sclera_base = max(tex_rgb, vec3<f32>(0.52, 0.49, 0.46));
         let mel_sclera = select(1.0, mix(1.0, 0.70, smoothstep(0.30, 0.85, mel_eye)), is_human_dna);
@@ -775,7 +784,11 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             vessels = smoothstep(0.68, 0.95, vessel_n) * corner_t * 0.34 * detail_fade;
         }
         var sclera_col = mix(vec3<f32>(0.76, 0.71, 0.67), vec3<f32>(0.74, 0.46, 0.40), corner_t * 0.48 + vessels);
-        let anger_red = smoothstep(0.55, 1.0, inst.physiology.x);
+        let anger_red = select(
+            smoothstep(0.55, 1.0, inst.physiology.x),
+            smoothstep(0.40, 0.95, vasc_eye),
+            HF_NPC_REALISM,
+        );
         sclera_col = mix(sclera_col, sclera_col * vec3<f32>(1.04, 0.86, 0.82), anger_red * corner_t * 0.48);
 
         is_iris_px = select(1.0 - smoothstep(0.92, 1.05, r_iris), 0.0, role == HERO_ROLE_SCLERA);
