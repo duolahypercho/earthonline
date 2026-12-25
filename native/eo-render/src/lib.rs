@@ -210,6 +210,7 @@ pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays n
 pub mod drawn_ground; // (`--drawn-ground-plane`) the ground here from the drawn street
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod room_bounce_mean; // (`--room-bounce-mean`) a room's hit cells average more bounce rays
+pub mod room_contact_shade; // (`--room-contact-shade`) small things in rooms shade the floor they stand on
 pub mod room_light_frames; // (`--room-light-frames`) surfaces in rooms average the probes' light over more frames
 pub mod rooms_traced_light; // (`--rooms-by-traced-light`) a room's light is what the rays bring, with no fixed light added
 pub mod rooms_reflect_rooms; // (`--rooms-reflect-rooms`) a rough face in a room with no probe slot reflects the room
@@ -6466,7 +6467,10 @@ impl Renderer {
                     }
                     comp.encode_path_trace_full(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts);
                 }
-                _ => comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts),
+                _ => {
+                    comp.set_room_shade(self.rt_contact.as_ref().and_then(|c| c.room_shade()));
+                    comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts)
+                }
             }
             // (`--drop-replaced-light`) the old light the composite kept, where a near shader left it out
             if let Some((b, _, frame)) = &bins {
