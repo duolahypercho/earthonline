@@ -39,10 +39,12 @@ fn the_mirror_is_the_shader() {
         "let taken = max(-log(max(vol.a, 1e-6)) - clear_air, 0.);",
         // no sun's height in the extinction, only in which of the two volumes lights it
         "let street = sigma * rs_lhz_path(skyu.eye.y + ray.y * t0, skyu.eye.y + ray.y * t1, t1 - t0);",
-        "let day = smoothstep(-.07, 0., skyu.atmo.y);",
-        "let src = mix(vol, raw, day);",
+        "let turned = (1. - tables) * (1. - exp(-street)) * k;",
+        "let recolour = turned * (air * (1. - vol.a * keep) - vol.rgb * keep);",
+        "let tables = max(smoothstep(-.07, 0., skyu.atmo.y), clamp(skyu.atmo2.y, 0., 1.));",
+        "let air = mix(rs_lhz_night_air(ray), by_tables, tables);",
         "let k = exp(-max(street - taken, 0.) * smoothstep(.002, .01, hid));",
-        "return vec4f(mix(meet, lit, k), keep * k);",
+        "return vec4f(mix(meet, lit, k) + recolour, keep * k);",
     ] {
         assert!(s.contains(line), "{line}");
     }
@@ -296,48 +298,129 @@ fn the_day_sky_loses_the_air_that_was_counted_twice() {
     }
 }
 
-/// Night, dusk and day: the far city hides by the same extinction at every sun height, a lamp on it
-/// with it (Allard), and as the sun goes down the pixel changes by small steps from the day's sky to
-/// the night's air with the froxels' lamps in it.
+/// A frame's pixel as the resolve ends it: `far.wgsl` `rs_lhz_far` and the `c * keep + lit` round it.
+/// `surface` is the HDR behind, `vol` the sky volume's light and transmittance on this pixel, `raw_air`
+/// its colour over what it hid by the tables, `night_air` `rs_lhz_night_air`, `own` the froxels'.
+struct Shot {
+    surface: [f64; 3],
+    vol: [f64; 3],
+    va: f64,
+    own: [f64; 3],
+    night_air: [f64; 3],
+    keep: f64,
+    street: f64,
+    k: f64,
+}
+
+impl Shot {
+    fn end(&self, day: f64, atmo2y: f64) -> [f64; 3] {
+        let tables = day.max(atmo2y);
+        let turned = (1.0 - tables) * (1.0 - (-self.street).exp()) * self.k;
+        let air: [f64; 3] = std::array::from_fn(|i| {
+            let by_tables = self.vol[i] / (1.0 - self.va).max(0.01);
+            self.night_air[i] + (by_tables - self.night_air[i]) * tables
+        });
+        let sum = lhz_sky(air, self.own, self.keep, day);
+        std::array::from_fn(|i| {
+            let c = self.surface[i] * self.va + self.vol[i];
+            let meet = air[i] * self.keep + sum[i];
+            let lit = meet + (self.own[i] - meet) * self.k + turned * (air[i] * (1.0 - self.va * self.keep) - self.vol[i] * self.keep);
+            c * self.keep * self.k + lit
+        })
+    }
+}
+
+/// The far way's optical depth of street haze from `eye_y` along `ray_y`.
+fn street_past(sigma: f64, eye_y: f64, ray_y: f64, dist: f64) -> f64 {
+    let t1 = dist.max(300.0);
+    sigma * path(eye_y + ray_y * 300.0, eye_y + ray_y * t1, t1 - 300.0)
+}
+
+/// The volume at night gives a pixel a colour that changes with its distance: the dome's blue on the
+/// near air, the fog bank's brown far off.
+fn night_shot(d: f64, ray_y: f64, surface: [f64; 3]) -> Shot {
+    let marine = &Air::all()[2];
+    let va = marine.volume(d);
+    let far = smooth(1000.0, 8000.0, d);
+    let source: [f64; 3] = std::array::from_fn(|i| [1.2, 1.25, 2.2][i] + ([0.45, 0.4, 0.55][i] - [1.2, 1.25, 2.2][i]) * far);
+    Shot {
+        surface,
+        vol: std::array::from_fn(|i| source[i] * (1.0 - va)),
+        va,
+        own: [0.02, 0.015, 0.01],
+        night_air: [1.03, 1.17, 2.33],
+        keep: (-marine.street * 300.0).exp(),
+        street: street_past(marine.street, 215.0, ray_y, d),
+        k: keep_past(marine.street, 215.0, ray_y, d, va, marine.clear * d),
+    }
+}
+
+/// One azimuth at night: dark surfaces at 3.5 and 10 km, below the horizon line and over it, end in
+/// the same colour, the sky's, and the nearer is not the brighter one.
+#[test]
+fn the_far_city_at_night_is_one_colour() {
+    for ray_y in [-0.05, -0.02, 0.0, 0.02] {
+        let [near, far] = [3500.0, 10000.0].map(|d| night_shot(d, ray_y, [0.01; 3]));
+        assert!(1.0 - (-near.street).exp() > 0.95, "{ray_y}");
+        let [a, b] = [&near, &far].map(|s| s.end(0.0, 0.0));
+        for i in 0..3 {
+            assert!((a[i] / b[i] - 1.0).abs() < 0.05, "{ray_y} {i}: {} {}", a[i], b[i]);
+            assert!(a[i] <= b[i] * 1.05);
+            // and the sky pixel beside them: its colour with the froxels' light
+            assert!((b[i] / (far.night_air[i] + far.own[i]) - 1.0).abs() < 0.05, "{ray_y} {i}: {}", b[i]);
+        }
+        // the volume's own colour on each pixel (the rule before) is what set them apart
+        let old = |s: &Shot| {
+            let k = s.k;
+            let air: [f64; 3] = std::array::from_fn(|i| s.vol[i] / (1.0 - s.va));
+            std::array::from_fn::<f64, 3, _>(|i| (s.surface[i] * s.va + s.vol[i]) * s.keep * k + s.own[i] * k + (air[i] + s.own[i]) * (1.0 - k))
+        };
+        assert!(luma(old(&near)) > luma(old(&far)) * 1.25, "{ray_y}: {} {}", luma(old(&near)), luma(old(&far)));
+    }
+}
+
+/// A dark far surface loses the same share of its contrast to the horizon sky day and night.
+#[test]
+fn contrast_shrinks_alike_day_and_night() {
+    for d in [1500.0, 2400.0, 3500.0, 5000.0] {
+        let contrast = |day: f64| {
+            let mut s = night_shot(d, -0.02, [0.001; 3]);
+            if day >= 1.0 {
+                // by day one bright source lights the volume and the sky
+                s.night_air = [30.0, 32.0, 40.0];
+                s.vol = std::array::from_fn(|i| s.night_air[i] * (1.0 - s.va));
+            }
+            let sky: [f64; 3] = std::array::from_fn(|i| s.night_air[i] * s.keep + lhz_sky(s.night_air, s.own, s.keep, day)[i]);
+            1.0 - luma(s.end(day, 0.0)) / luma(sky)
+        };
+        let (day, night) = (contrast(1.0), contrast(0.0));
+        println!("dark surface {d:6.0} m  contrast to the horizon sky: day {day:.5}  night {night:.5}");
+        assert!((night / day - 1.0).abs() < 0.1, "{d}: {day} {night}");
+    }
+}
+
+/// Through dusk the pixel changes by small steps; where the tables or the day draw the sky in full
+/// the night's colour has no say.
 #[test]
 fn the_mist_stays_through_dusk() {
     let marine = &Air::all()[2];
-    let keep = (-marine.street * 300.0).exp();
-    let dists = [500.0, 1500.0, 2400.0, 5000.0];
-    for d in dists {
-        let got = marine.contrast(d)[2];
-        let want = marine.want(d);
-        println!("marine {d:6.0} m  contrast {got:.4}  Koschmieder {want:.4}  (every sun height)");
-        assert!(got <= want * 1.1, "{d}: {got} {want}");
-        // (at 500 m the sky volume's bank and the froxels' haze lie on the same air: less than the range)
-        assert!(d < 1000.0 || (got / want - 1.0).abs() < 0.1, "{d}: {got} {want}");
-    }
-    // the day's volume bright, the night's dim, the lamps' froxel light the other way round
-    let (raw, night, own) = ([0.6, 0.65, 0.75], [0.012, 0.011, 0.016], [0.004, 0.003, 0.002]);
-    for hill in [[0.001; 3], [0.5, 0.4, 0.3]] {
-        for d in dists {
-            let k = keep_past(marine.street, 2.0, 0.0, d, marine.volume(d), marine.clear * d);
-            let pixel = |sun_y: f64| {
-                let day = smooth(-0.07, 0.0, sun_y);
-                let air: [f64; 3] = std::array::from_fn(|i| night[i] + (raw[i] - night[i]) * day);
-                let sum = lhz_sky(air, own, keep, day);
-                std::array::from_fn::<f64, 3, _>(|i| {
-                    let (meet, lit) = (air[i] * keep + sum[i], hill[i] * keep + own[i]);
-                    meet + (lit - meet) * k
-                })
-            };
-            // by night the far end is the air and the lamps, by day the sky's brightness
-            let far = keep_past(marine.street, 2.0, 0.0, 1e5, marine.volume(1e5), marine.clear * 1e5);
-            assert!(far < 1e-20);
-            let mut last = luma(pixel(-0.3));
-            for i in 0..=400 {
-                let sun_y = -0.3 + 0.6 * i as f64 / 400.0;
-                let now = luma(pixel(sun_y));
-                assert!((now - last).abs() < 0.05 * luma(raw), "{d} {sun_y}: {last} {now}");
-                assert!(now >= last - 1e-12 || luma(hill) * keep > luma(night), "{d} {sun_y}");
-                last = now;
-            }
-            assert!(pixel(-0.3) == pixel(-0.07) && pixel(0.0) == pixel(0.3));
+    for d in [500.0, 1500.0, 2400.0, 5000.0] {
+        let (got, want) = (marine.contrast(d)[2], marine.want(d));
+        println!("marine {d:6.0} m  transmittance {got:.4}  Koschmieder {want:.4}  (every sun height)");
+        assert!(got <= want * 1.1 && (d < 1000.0 || (got / want - 1.0).abs() < 0.1), "{d}: {got} {want}");
+        let s = night_shot(d, -0.02, [0.01; 3]);
+        let at = |deg: f64| s.end(smooth(-0.07, 0.0, deg.to_radians().sin()), smooth(-16.0, -9.0, deg));
+        let mut last = luma(at(-20.0));
+        for i in 0..=2000 {
+            let now = luma(at(-20.0 + 30.0 * i as f64 / 2000.0));
+            assert!((now - last).abs() < 0.02 * luma(at(5.0)), "{d} {i}: {last} {now}");
+            last = now;
+        }
+        let mut other = night_shot(d, -0.02, [0.01; 3]);
+        other.night_air = [9.0; 3];
+        for day in [0.0, 1.0] {
+            let tables: [f64; 3] = s.end(day, 1.0);
+            assert!(tables == other.end(day, 1.0));
         }
     }
 }
