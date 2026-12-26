@@ -18,6 +18,7 @@ mod stucco_storey_heights;
 mod stucco_variety;
 mod tower_blinds;
 mod victorian_basement;
+mod victorian_ornament;
 mod victorian_post_fix;
 
 static SETTINGS: std::sync::RwLock<()> = std::sync::RwLock::new(());

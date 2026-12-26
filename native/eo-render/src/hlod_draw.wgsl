@@ -1918,8 +1918,18 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
     if (SF_FAR_RELIEF) {
         rm_emit = rm_emit * fr_lit;
     }
+    // (`--real-crowns`, assets/sf-lit-crowns.json) only the towers with a sourced lit top
+    if (CROWN_REAL && (in.flags & HL_TOWER) != 0u && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
+        for (var i = 0u; i < CROWN_N; i = i + 1u) {
+            var at = CROWN_AT;
+            var rgb = CROWN_RGB;
+            if (distance(in.world.xz, at[i].xy) < at[i].z && hl_group_top[in.group].y - in.world.y < at[i].w) {
+                rm_emit = rm_emit + rgb[i] * (skyu.bloom_w2.z * 60.0 / LK_PI * look.rooms_env.x);
+            }
+        }
+    }
     // (`--tower-crowns`) a tall tower's crown, on its glass and its opaque wall alike.
-    if (FL_TOWER_CROWNS && (in.flags & HL_TOWER) != 0u && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
+    if (!CROWN_REAL && FL_TOWER_CROWNS && (in.flags & HL_TOWER) != 0u && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
         let crown_base = skyu.bloom_w2.z * 25.0 / LK_PI * look.rooms_env.x;
         rm_emit = rm_emit + hl_tower_crown(in, in.world, n, abs(dpx.y) + abs(dpy.y), crown_base);
     }

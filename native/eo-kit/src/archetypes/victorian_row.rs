@@ -27,8 +27,8 @@ const ENTRY_W_MIN: f64 = 1.7;
 const ENTRY_W_MAX: f64 = 2.55;
 const END_PIER_M: f64 = 0.28;
 const SIDEWALK_HEADROOM_M: f64 = 2.29;
-const AT_GRADE_ALLOWANCE_M: f64 = 0.45;
-const BRACKET_PITCH_M: f64 = 1.15;
+pub(crate) const AT_GRADE_ALLOWANCE_M: f64 = 0.45;
+pub(crate) const BRACKET_PITCH_M: f64 = 1.15;
 const DENTIL_PITCH_M: f64 = 0.34;
 
 /// The Queen Anne front gable (typology.rs on): the share of each variant
@@ -943,6 +943,10 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
             );
         }
         plan.extra.insert("archetype".into(), json!({ "kind": kind, "pitched": true }));
+    }
+    // (`--victorian-detail`, victorian_ornament.rs) accent paint, porch joinery, casings, curtains
+    if super::victorian_ornament::enabled() {
+        super::victorian_ornament::add(plan, frame, meta);
     }
     let postcard = meta.at("postcard").and_then(|v| v.as_u64()).map(|i| i as usize);
     let tints = super::period_paint::period_paint_tints_at(&plan.seed, plan.material("wall"), postcard).unwrap_or_else(|| json!({}));

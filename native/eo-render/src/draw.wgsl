@@ -4840,6 +4840,7 @@ fn shade(in: VOut) -> vec4<f32> {
         && cc0_on(CC0_RUN_ON) && (in.material * 4u) < arrayLength(&cc0_mats)) {
         fg_opt = i32(round(cc0_mats[in.material * 4u].y));
     }
+    var ww_landmark = false;
     if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking) {
         var vc_hit = false;
 // sf:PALACE_LAGOON+
@@ -4859,6 +4860,8 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:PALACE_LAGOON-
         vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true, KitChart());
 // sf:end
+        // (`--wall-weather`) a landmark's scanned masonry, stucco, concrete or precast (not steel, not water, not ground)
+        ww_landmark = WW_ON && vc_hit && (m.flags & F_GLASS) == 0u && (lm_kind(m.flags) == 0u || lm_kind(m.flags) == 4u) && s.metal < 0.2;
         if (!vc_hit && m.rough_flatten <= -70.5 && m.rough_flatten >= -75.5) {
             // Procedural PBR detail fallback when `external/cc0` sets are unavailable:
             // `-71` dark shredded bark-mulch/loam planter soil, `-72` weathered running-bond clay
@@ -6447,7 +6450,7 @@ fn shade(in: VOut) -> vec4<f32> {
     }
     // weathering (Blender buildings) and archetype ageing (kit buildings).
     fa_apply(&s, m, in.world, n, in.object, dpx, dpy);
-    if (WW_ON && kit_object && (m.flags & F_GLASS) == 0u && abs(n.y) < 0.4) {
+    if (WW_ON && (kit_object || ww_landmark) && (m.flags & F_GLASS) == 0u && abs(n.y) < 0.4) {
         // (`--wall-weather`, rooms.wgsl `ww_wall`) the wall's runs, panels and own tone, as far away
         let ww_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
         let ww_fx = max(abs(dot(dpx.xz, ww_t)) + abs(dot(dpy.xz, ww_t)), 1e-3);
