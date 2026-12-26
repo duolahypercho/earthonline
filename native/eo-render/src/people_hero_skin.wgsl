@@ -558,9 +558,13 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             // undertone and value of each fitted face's own albedo.
             let fine = textureSampleGrad(h_hd_albedo, h_samp_clamp, surface_uv, surface_layer, surface_dx, surface_dy);
             let broad = textureSampleLevel(h_hd_albedo, h_samp_clamp, surface_uv, surface_layer, 6.0);
-            let modulation = clamp((fine.rgb + 0.035) / (broad.rgb + 0.035), vec3f(0.45), vec3f(1.73));
+            // Limit the denominator only near black. Adding a constant to
+            // both signals suppresses the measured contrast of the darker
+            // source chart, especially in the green and blue channels.
+            let delta = (fine.rgb - broad.rgb) / max(broad.rgb, vec3f(0.035));
+            let modulation = clamp(delta, vec3f(-0.55), vec3f(0.73));
             let weight = 1.0 - smoothstep(0.005, 0.018, max(length(surface_dx), length(surface_dy)));
-            out.albedo *= mix(vec3f(1.0), modulation, weight);
+            out.albedo = min(out.albedo * (1.0 + modulation * weight), vec3f(1.0));
             head_alpha = fine.a;
         }
         out.alpha = 1.0;
@@ -610,34 +614,64 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             let tissue = in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y > 0.25 && in.uv.y < 0.5;
             let iris = in.uv.x > 0.5 && in.uv.y > 0.5 && in.uv.y < 0.75;
             if (tissue || iris) {
-                // The wet margin, sclera and iris are gear swatches on
-                // this mesh. Use the same fitted opening as the blink.
+                // These vertices carry a swatch per connected piece. Rebuild
+                // the opening in bind space so the shadow crosses those seams.
                 out.generated_eye = true;
                 out.skin_f0 = 0.020;
+                let side = sign(local.x);
                 let u = clamp((abs(local.x) - mat.base.x) / mat.base.y, -1.0, 1.0);
-                let lid = fitted_lids(u, sign(local.x), mat.base.w);
-                let upper = 1.0 - smoothstep(0.0, 0.0045, lid.y - local.y);
-                let lower = 1.0 - smoothstep(0.0, 0.0025, local.y - lid.z);
+                let lid = fitted_lids(u, side, mat.base.w);
+                let blink = select(0.0, saturate(hero_morph_w(slot, select(24u, 23u, side > 0.0))), HF_MORPHS);
+                let seam = lid.x - vec2f(0.00109, 0.00081) * lid.w;
+                let margins = mix(lid.yz, seam, blink);
+                let upper = 1.0 - smoothstep(0.0, 0.0055, margins.x - local.y);
+                let lower = 1.0 - smoothstep(0.0, 0.0030, local.y - margins.y);
                 let corner = smoothstep(0.52, 0.96, abs(u));
                 let exposure = 1.0 - 0.55 * upper - 0.18 * lower - 0.15 * corner;
                 out.mouth_spec_damp = exposure;
                 out.mouth_env_damp = exposure;
                 if (iris) {
-                    // The 64 px tile covers 16 mm and holds a pupil of
-                    // radius 1.85 mm and a limbus at 5.75 mm.
-                    let offset = vec2f(fract(in.uv.x * 4.0) - 0.5, in.uv.y * 4.0 - 2.5);
-                    let radius = length(offset) * 16.0;
-                    let stroma = smoothstep(1.85, 2.31, radius) * (1.0 - smoothstep(4.86, 5.75, radius));
-                    out.albedo *= (1.0 + 0.40 * stroma) * (1.0 - 0.44 * upper);
-                    // Filter the corneas highlight over the curved
-                    // pixel footprint, independent of constant sector UV.
-                    out.rough_broad = clamp(sqrt(0.014 + 0.10 * curvature), 0.12, 0.30);
+                    // The eye joint rotates this whole cap. Recover the continuous
+                    // coordinates used by iris_uv from the neutral position. The
+                    // 64 px tile spans 16 mm with a 5.75 mm limbus.
+                    let span = select(14.85, 15.15, mat.base.w > 1.0);
+                    let xy = vec2f((local.x - side * mat.base.x) * span / mat.base.y + side * 0.60,
+                                   (local.y - 1.65824) * 1000.0);
+                    let radius = length(xy);
+                    let dilation = saturate(inst.physiology.y);
+                    let pupil = mix(1.38, 2.30, dilation);
+                    // Stretch the stroma between the live pupil and the fixed
+                    // limbus. Keep the inner ring and its pigment on the iris.
+                    let t = saturate((radius - pupil) / (5.75 - pupil));
+                    let sample_r = mix(1.85, 5.75, t);
+                    let uv = vec2f(select(0.625, 0.875, side > 0.0), 0.625)
+                        + xy * (sample_r / (64.0 * max(radius, 0.001)));
+                    let pixel = max(0.12, 1000.0 * generated_footprint);
+                    let lod = clamp(log2(pixel * 4.0), 0.0, 3.0);
+                    let pigment = textureSampleLevel(h_atlas_albedo, h_samp_clamp, uv, layer, lod).rgb;
+                    let stroma = smoothstep(0.0, 0.14, t) * (1.0 - smoothstep(0.76, 1.0, t));
+                    let edge = smoothstep(pupil - 0.5 * pixel, pupil + 0.5 * pixel, radius);
+                    out.albedo = mix(vec3f(0.003, 0.0025, 0.002), pigment * (1.0 + 0.32 * stroma), edge);
+                    out.albedo *= 1.0 - 0.46 * upper - 0.08 * lower;
+                    // Filter the wet interface over the projected 8.5 mm
+                    // spherical cap. GGX takes perceptual roughness.
+                    let slope = pixel / 8.5;
+                    out.rough_broad = clamp(sqrt(sqrt(0.000024 + slope * slope / 12.0)), 0.07, 0.30);
                 } else if (orm.g > 0.37) {
-                    out.albedo *= vec3f(1.045, 1.0, 0.95) * (0.95 - 0.22 * upper - 0.07 * lower);
-                    out.rough_broad = 0.32 + 0.04 * upper;
+                    // The original white uses nine constant swatches. Integrate
+                    // the same scleral pigment continuously beneath the lids.
+                    let white = vec3f(0.342, 0.316, 0.275);
+                    let rose = vec3f(0.264, 0.079, 0.059);
+                    let blush = pow(max(-u, 0.0), 5.0);
+                    out.albedo = mix(white, rose, blush);
+                    // The orbital rim blocks the direct, clustered and indirect
+                    // terms. The ambient channel also reaches the separate sky fill.
+                    out.pore_cav = 1.0 - 0.62 * upper - 0.23 * lower - 0.14 * corner;
+                    out.ao = exposure;
+                    out.rough_broad = 0.29 + 0.05 * corner;
                 } else {
                     // Keep the red caruncle separate from the thin tear line.
-                    out.rough_broad = clamp(orm.g + 0.08, 0.20, 0.36);
+                    out.rough_broad = clamp(orm.g + 0.08, 0.16, 0.30);
                 }
             }
         }
@@ -1074,7 +1108,10 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             out.ao = mix(out.ao, sqrt(out.ao), 0.91);
             // The local groom bake contributes a short-range shadow to the
             // brow ridge. Keep the eye socket's own visibility independent.
-            let groom_band = smoothstep(0.022, 0.053, hy) * (1.0 - smoothstep(0.105, 0.159, hy))
+            // The paired lid has a separate albedo tile. Bring the same
+            // measured visibility down to the upper lash roots as well.
+            let edge = select(vec2f(0.022, 0.053), vec2f(-0.005, 0.018), resident_skin);
+            let groom_band = smoothstep(edge.x, edge.y, hy) * (1.0 - smoothstep(0.105, 0.159, hy))
                 * smoothstep(0.01, 0.054, ax) * (1.0 - smoothstep(0.22, 0.31, ax));
             let shelter = saturate(0.99 - in.head_local_ao.w) * groom_band * front;
             out.albedo *= 1.0 - shelter * 0.73;
@@ -1330,14 +1367,27 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         if (fade1 > 0.005) {
             let day_clarity = smoothstep(0.08, 0.45, lk_luma(look.key.xyz));
             let light_clarity = mix(select(0.84, 0.55, is_face || is_lips), 1.0, day_clarity);
-            let scale1 = select(6.2, 6.5, is_face || is_lips);
-            let scale2 = select(13.5, 14.5, is_face || is_lips);
-            let mip_sharp = mix(1.0, 0.65, 1.0 - smoothstep(0.65, 1.65, dist));
-            // A colour swatch is constant over each triangle. Use metric rest
-            // coordinates for pores instead of sampling a single texel per patch.
-            let pore_uv = select(in.uv, local.xy + 0.5 * local.z, generated);
-            let pore_dx = select(duvx, local_dx.xy + 0.5 * local_dx.z, generated);
-            let pore_dy = select(duvy, local_dy.xy + 0.5 * local_dy.z, generated);
+            var scale1 = select(6.2, 6.5, is_face || is_lips);
+            var scale2 = select(13.5, 14.5, is_face || is_lips);
+            var mip_sharp = mix(1.0, 0.65, 1.0 - smoothstep(0.65, 1.65, dist));
+            var pore_uv = in.uv;
+            var pore_dx = duvx;
+            var pore_dy = duvy;
+            if (generated) {
+                // Bind-space metres, not swatch UVs. Unroll a 0.5 m
+                // circumference with explicit derivatives across the back
+                // seam. Both the direct and rotated tiles wrap exactly.
+                let radial = local.xz - vec2f(0.0, 0.012);
+                let tangent = vec2f(radial.y, -radial.x) * (0.07957747 / max(dot(radial,radial), 0.0016));
+                let angle = atan2(radial.x, select(radial.y, 0.001, dot(radial,radial) < 1e-8));
+                pore_uv = vec2f(0.07957747 * angle, local.y);
+                pore_dx = vec2f(dot(tangent, local_dx.xz), local_dx.y);
+                pore_dy = vec2f(dot(tangent, local_dy.xz), local_dy.y);
+                // 56 primary cells per tile give pitches of 1.12 and 0.60 mm.
+                scale1 = 16.0;
+                scale2 = 30.0;
+                mip_sharp = 1.0;
+            }
             let uv2 = vec2<f32>(pore_uv.x * 0.80 - pore_uv.y * 0.60, pore_uv.x * 0.60 + pore_uv.y * 0.80);
             let duvx2 = vec2<f32>(pore_dx.x * 0.80 - pore_dx.y * 0.60, pore_dx.x * 0.60 + pore_dx.y * 0.80);
             let duvy2 = vec2<f32>(pore_dy.x * 0.80 - pore_dy.y * 0.60, pore_dy.x * 0.60 + pore_dy.y * 0.80);
@@ -1353,6 +1403,19 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             let p1_n = (p1.rg * 2.0 - 1.0) * (1.18 * face_p_w * fade1);
             let p2_n = (p2.rg * 2.0 - 1.0) * (0.62 * face_p_w * fade2);
             micro_nxy = p1_n + p2_n;
+            if (generated) {
+                // Rotate the second gradient back into the first chart,
+                // then carry the height gradient through the deformed skin.
+                let xy = p1_n + vec2f(dot(p2_n, vec2f(0.8, 0.6)), dot(p2_n, vec2f(-0.6, 0.8)));
+                let rx = cross(world_dy, ng);
+                let ry = cross(ng, world_dx);
+                let det = dot(rx, world_dx);
+                let slope = (rx * dot(xy, pore_dx) + ry * dot(xy, pore_dy))
+                    * (sign(det) / max(abs(det), 1.0e-12));
+                let visible = 1.0 - smoothstep(0.00025, 0.00085, generated_footprint);
+                let bump = slope * (visible * min(0.36, 0.24 * inverseSqrt(max(dot(slope,slope), 1.0e-10))));
+                micro_nxy = vec2f(dot(bump, t_vec), -dot(bump, b_vec));
+            }
 
             // Deep concave pore & Langer-sulcus cavity AO (`B` in [0.40..1.00]) + epidermal micro-albedo relief
             let cav1 = mix(1.0, mix(0.42, 1.0, p1.b), fade1 * light_clarity * select(0.76, 0.98, is_face || is_lips));
@@ -1505,15 +1568,21 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 out.sharp_w += 0.050 * film;
                 out.skin_f0 += 0.005 * film;
 
-                // The recessed nasal lining follows the same section as
-                // the baked crowd shader, scaled by this nose width.
-                let n = (abs(local.x + 0.00064) / mat.params.x - 0.00995) / 0.0046;
-                let h = (local.y - 1.61312 - 0.00146 * n + 0.00039 * n * n)
+                // Match nasal_vaults in the neutral head. The wall turns in
+                // at 1.11 radii and reaches the floor sooner above the sill.
+                // Depth varies with the wing, so only gate out the rear skin.
+                let n = (abs(local.x + 0.00064) / mat.params.x - 0.00995) / 0.00453;
+                let h = (local.y - 1.61312 - 0.00145 * n + 0.00039 * n * n)
                     / max(0.00191 + 0.00025 * n, 0.001);
-                let lining = (1.0 - smoothstep(0.45, 1.18, length(vec2f(n, h))))
-                    * (1.0 - smoothstep(0.122, 0.133, local.z)) * smoothstep(0.052, 0.100, local.z);
+                let lining = (1.0 - smoothstep(0.58, 1.11, length(vec2f(n, h))))
+                    * smoothstep(0.052, 0.100, local.z);
                 out.albedo *= vec3f(1.0) - vec3f(0.68, 0.78, 0.77) * lining;
-                out.rough_broad += 0.18 * lining;
+                out.rough_broad = min(out.rough_broad + 0.18 * lining, 1.0);
+                // The opposite wall blocks reflected sky and the oil lobe.
+                out.ao *= 1.0 - 0.80 * lining;
+                out.pore_cav *= 1.0 - 0.92 * lining;
+                out.mouth_spec_damp *= 1.0 - 0.94 * lining;
+                out.mouth_env_damp *= 1.0 - 0.94 * lining;
 
                 let u = (abs(local.x) - mat.base.x) / mat.base.y;
                 let lid = fitted_lids(clamp(u, -1.0, 1.0), sign(local.x), mat.base.w);
@@ -1526,7 +1595,7 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 out.albedo *= vec3f(1.0) - socket * vec3f(0.08, 0.14, 0.13) - shelter;
                 out.mouth_spec_damp *= 1.0 - 0.68 * socket;
                 out.mouth_env_damp *= 1.0 - 0.64 * socket;
-                surface_diffusion = 1.0 - 0.55 * socket;
+                surface_diffusion = (1.0 - 0.55 * socket) * (1.0 - 0.90 * lining);
             } else if (generated_lips(in.uv)) {
                 // Follow the midline of the lip roll, including its
                 // asymmetry, in the unposed mesh. Darken only the seal.
@@ -1650,19 +1719,34 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 let depth = 1.0 - smoothstep(0.01, 0.13, in.head_local_ao.z);
                 var aperture = mix(0.28, 0.84, enamel) * (1.0 - 0.55 * depth);
                 if (hero_is_portrait(inst.rig_info.y)) {
-                    // The lips leave a narrow opening. Overhead light cannot
-                    // reach the back teeth even when they face the camera.
+                    // Both rows share a bind-space seam. Their front crowns
+                    // occupy separate bands on the dental chart. Use the jaw
+                    // for lower-row exposure even without NPC realism.
+                    let lower = smoothstep(0.14, 0.20, in.uv.y);
+                    let jaw = saturate(hero_morph_w(slot, 39u));
+                    let lift = saturate(max(hero_morph_w(slot, 62u), hero_morph_w(slot, 63u)));
+                    let opening = smoothstep(0.015, 0.48, jaw + 0.5 * lift);
                     let side = smoothstep(0.038, 0.107, abs(in.head_local_ao.x));
-                    let back = 1.0 - smoothstep(0.003, 0.086, in.head_local_ao.z);
-                    let opening = (1.0 - 0.89 * side) * (1.0 - 0.77 * back);
-                    // Red light scattered by mucosa reaches the sides of
-                    // the dental arch, even under a strong lip shadow.
-                    let bounce = mix(vec3<f32>(0.36, 0.22, 0.20), vec3<f32>(0.76, 0.71, 0.68), opening);
-                    let soft = in.world_thick.w < 0.58;
-                    let incisal = oral_mask.b * enamel;
-                    let enamel_tint = bounce * mix(vec3<f32>(1.02, 0.96, 0.89), vec3<f32>(0.86, 0.95, 1.04), incisal);
-                    out.albedo *= select(mix(sqrt(bounce), enamel_tint, enamel), vec3<f32>(1.18, 1.01, 1.02), soft);
-                    aperture *= select(0.49 + 0.31 * opening, 1.37, soft);
+                    let front = smoothstep(0.003, 0.086, in.head_local_ao.z);
+                    let reach = (1.0 - 0.89 * side) * (0.23 + 0.77 * front);
+
+                    // The upper lip shades the incisal edge. A dropped jaw
+                    // exposes the lower row to a wider cone of overhead light.
+                    let edge = oral_mask.b * enamel;
+                    let clearance = 0.08 + 0.22 * edge + 0.18 * lift
+                        + lower * (0.08 + 0.86 * jaw);
+                    let sun = 1.0 - smoothstep(clearance - 0.12, clearance + 0.14, look.key_dir.y);
+                    let exposed = reach * mix(0.32, 1.0, opening);
+                    let crown = mix(0.35, 1.0, smoothstep(0.68, 0.97, oral_mask.a));
+                    out.pore_cav = mix(1.0, crown, enamel);
+                    let enamel_tint = mix(vec3f(0.95, 0.86, 0.78), vec3f(0.88, 0.94, 1.0), edge);
+                    let bounced = mix(vec3f(0.76, 0.53, 0.48), vec3f(1.0), reach);
+                    out.albedo *= mix(vec3f(1.16, 1.02, 1.0), enamel_tint * bounced, enamel);
+                    let light = 0.25 + exposed * (0.30 + 0.24 * sun);
+                    let soft = 0.68 + 0.63 * exposed;
+                    aperture *= mix(soft, light, enamel);
+                    // Retain the authored crown relief and interproximal grooves.
+                    comb_xy *= 1.0 + 0.15 * enamel;
                 }
                 out.ao *= aperture * mix(0.65, 1.0, oral_mask.a);
                 out.rough_broad = clamp(oral_mask.r, 0.16, 0.72);
@@ -2278,7 +2362,18 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
     let ao_spec = s.ao * s.pore_cav * s.mouth_spec_damp;
 
     let refl = reflect(-v, n_s);
-    let env_broad = hero_env_occluded(hero_surface_env_iv(world, refl, s.rough_broad, iv, s.collection_surface), ind_irr_s) * fss_s_broad * broad_w;
+    let physical = s.collection_surface || s.generated_eye;
+    var reflected = hero_surface_env_iv(world, refl, s.rough_broad, iv, physical);
+    if (s.generated_eye) {
+        // Use the same enclosure and probe as the fitted wet cornea.
+        // Keep the sky reflection local to the exposed tear film.
+        let sky = smoothstep(-0.06, 0.10, refl.y) * (1.0 - sm_enc);
+        let dome = hero_sh(refl) * (lk_phys() * sky / HERO_PI);
+        reflected = max(reflected, dome);
+        let probe = hero_probe_sample(refl, s.rough_broad);
+        reflected = mix(reflected, probe.rgb, probe.w * (1.0 - iv.seal_sky));
+    }
+    let env_broad = hero_env_occluded(reflected, ind_irr_s) * fss_s_broad * broad_w;
     var env_sharp = vec3<f32>(0.0);
     if (sharp_eff > 0.01) {
         let dfg_s = hero_dfg(nv_s, s.rough_sharp);
