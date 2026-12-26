@@ -1518,6 +1518,41 @@ impl LiveMotionState {
         }
     }
 
+    pub(crate) fn finish_tread(
+        &mut self,
+        pose: &BipPose,
+        bind: &[[f32; 3]],
+        planted: [Option<(Vec3, Vec3)>; 2],
+        ground: impl Fn(f64, f64) -> f64,
+        first: bool,
+    ) {
+        let tel = &mut self.last_telemetry;
+        tel.l_contact = planted[0].is_some();
+        tel.r_contact = planted[1].is_some();
+        for (idx, point) in planted.into_iter().enumerate() {
+            let Some((point, actual)) = point else { continue };
+            if idx == 0 {
+                tel.l_foot_world = point.to_array();
+            } else {
+                tel.r_foot_world = point.to_array();
+            }
+            // The reported anchor follows slip through a rolling contact.
+            // Test height at the current physical point, especially on a bank.
+            let floor = ground(actual.x.into(), actual.z.into()) as f32;
+            tel.ground_err_cm = tel.ground_err_cm.max((actual.y - floor).abs() * 100.);
+        }
+        tel.max_bone_drift_mm = max_bone_length_drift_mm(pose, bind);
+        tel.hyper_ext_count = count_hyper_extensions(pose);
+        let local = pose_to_local_quats(pose);
+        if !first {
+            for j in J_L_THIGH..LIVE_POSE_JOINTS {
+                let speed = self.prev_final_loc[j].angle_between(local[j]).to_degrees() / tel.dt_s;
+                tel.max_joint_vel_deg_s = tel.max_joint_vel_deg_s.max(speed);
+            }
+        }
+        self.prev_final_loc = local;
+    }
+
     pub fn reset(&mut self) {
         *self = Self::new(self.citizen_key);
     }
@@ -2327,7 +2362,7 @@ where
     F: Fn(f64, f64) -> f64,
 {
     let (pose, telemetry, _) = step_profiled_pose(
-        state, base_pose, bind, inp, ground_fn, MotionProfile::Standard,
+        state, base_pose, bind, inp, ground_fn, MotionProfile::Standard, false,
     );
     (pose, telemetry)
 }
@@ -2340,6 +2375,8 @@ pub(crate) fn step_profiled_pose<F>(
     inp: &LiveMotionInput<'_>,
     ground_fn: F,
     profile: MotionProfile,
+    // The pose pool supplies the measured tread solve after the live layers.
+    defer_tread: bool,
 ) -> (BipPose, NpcPoseTelemetry, Option<Vec3>)
 where
     F: Fn(f64, f64) -> f64,
@@ -3697,7 +3734,7 @@ where
         }
     };
 
-    if !inp.is_seated && !inp.in_car_transfer {
+    if !defer_tread && !inp.is_seated && !inp.in_car_transfer {
         let intrinsic_lift = [
             (pose.pos[J_L_FOOT].y - bind[J_L_FOOT][1]).max(0.0),
             (pose.pos[J_R_FOOT].y - bind[J_R_FOOT][1]).max(0.0),
@@ -4049,6 +4086,9 @@ where
             let is_l_leg = (J_L_THIGH..=J_L_TOE).contains(&k);
             let is_r_leg = (J_R_THIGH..=J_R_TOE).contains(&k);
             let is_leg = is_l_leg || is_r_leg;
+            if defer_tread && is_leg {
+                continue;
+            }
             let is_planted_leg = (is_l_leg && l_contact) || (is_r_leg && r_contact);
             let limit = if is_planted_leg {
                 max_planted_leg_rad
@@ -4075,7 +4115,8 @@ where
             sanitize_pose_finite(&mut pose, bind);
             final_loc = pose_to_local_quats(&pose);
         }
-        for k in 0..LIVE_POSE_JOINTS {
+        let count = if defer_tread { J_L_THIGH } else { LIVE_POSE_JOINTS };
+        for k in 0..count {
             let prev_q = safe_quat(state.prev_final_loc[k]);
             let d = safe_quat(prev_q.inverse() * final_loc[k]);
             let ang_deg = (2.0 * d.w.abs().min(1.0).acos()).to_degrees();
@@ -4209,7 +4250,11 @@ where
         inertialized,
     };
 
-    state.prev_final_loc = final_loc;
+    if defer_tread {
+        state.prev_final_loc[..J_L_THIGH].copy_from_slice(&final_loc[..J_L_THIGH]);
+    } else {
+        state.prev_final_loc = final_loc;
+    }
     state.last_dt = dt;
     state.last_world_pos = world_pos;
     state.last_yaw = yaw;
@@ -4267,7 +4312,7 @@ mod tests {
             };
             let mut state = LiveMotionState::new(0);
             let (pose, telemetry, target) = step_profiled_pose(
-                &mut state, &base, &bind, &inp, |_, _| 0., profile,
+                &mut state, &base, &bind, &inp, |_, _| 0., profile, false,
             );
             let eye = (pose.dq[J_LEYE] * Vec3::Z + pose.dq[J_REYE] * Vec3::Z).normalize();
             assert!((eye.x > 0.) == (telemetry.eye_yaw_deg > 0.) || target.is_none());
@@ -4301,7 +4346,7 @@ mod tests {
             for frame in 0..60 {
                 inp.time = frame as f64 / 60.;
                 pose = step_profiled_pose(
-                    &mut state, &base, &bind, &inp, |_, _| 0., MotionProfile::FittedPortrait,
+                    &mut state, &base, &bind, &inp, |_, _| 0., MotionProfile::FittedPortrait, false,
                 ).0;
             }
             let point = |eye: usize| scale * pose.pos[eye] + depth * (pose.dq[eye] * Vec3::Z);
@@ -4321,7 +4366,7 @@ mod tests {
             for frame in 0..60 {
                 inp.time = frame as f64 / 60.;
                 pose = step_profiled_pose(
-                    &mut state, &base, &bind, &inp, |_, z| grade * z, profile,
+                    &mut state, &base, &bind, &inp, |_, z| grade * z, profile, false,
                 ).0;
             }
             pose

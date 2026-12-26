@@ -1155,6 +1155,7 @@ pub struct LivePosePool {
     live_cues: HashMap<u64, LiveCitizenSpeechCue>,
     action_cues: HashMap<u64, crate::npc_live_motion::ActionChoreography>,
     interrupted_portraits: HashSet<u32>,
+    shoes: HashMap<u32, Option<actor_retarget::ActorRest>>,
     pub max_slots: usize,
     /// (`--struck-joints`) The agents that get a slot before anyone nearer: only a live pose shows
     /// that they fell.
@@ -1168,6 +1169,7 @@ impl LivePosePool {
             live_cues: HashMap::new(),
             action_cues: HashMap::new(),
             interrupted_portraits: HashSet::new(),
+            shoes: HashMap::new(),
             max_slots: max_slots.clamp(1, HERO_MAX_SLOTS),
             first: Vec::new(),
         }
@@ -1518,7 +1520,25 @@ impl LivePosePool {
             } else {
                 crate::npc_live_motion::ActionChoreography::None
             };
-            let track_tread = free && req.agent.speed < 2.6 && !action_cue.is_active();
+            let walk = req.agent.speed < 2.6 && !action_cue.is_active();
+            let generated = live_motion_on && walker && walk && rest.is_none()
+                && req.agent.flags & crate::AGENT_PLAYER == 0
+                && lib.generator.is_some() && lib.meta.people_source == "original"
+                && !lib.meta.motion.styled() && lib.meta.motion.group_bind.len() == 1
+                && occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None;
+            // Measure the active model's shoe once, including missing soles.
+            // The feeder replaces the pool when it replaces the library.
+            let shoes = if generated {
+                self.shoes.entry(req.agent.model).or_insert_with(|| {
+                    let start = mesh.base_vertex as usize;
+                    let count = lib.live_vertex_count(m.meshes[0], mesh) as usize;
+                    let vertices = lib.vertices.get(start..start + count)?;
+                    actor_retarget::ActorRest::generated(bind, vertices)
+                }).as_ref()
+            } else {
+                None
+            };
+            let track_tread = walk && (free || shoes.is_some());
             let mut live_telemetry: Option<crate::npc_live_motion::NpcPoseTelemetry> = None;
             let mut live_target = None;
             let mut action_facial = crate::npc_live_motion::ActionFacialDrives::default();
@@ -1589,11 +1609,11 @@ impl LivePosePool {
                     MotionProfile::Standard
                 };
                 let (mut live_pose, tel, target) = crate::npc_live_motion::step_profiled_pose(
-                    lm_state, &pose, bind, &lm_inp, &ground_fn, profile,
+                    lm_state, &pose, bind, &lm_inp, &ground_fn, profile, track_tread,
                 );
                 live_target = target;
-                // The fitted shoe solver below needs the original heel roll and
-                // toe lift. The generic ankle lock has already sampled the hill.
+                // The tread solver needs the authored heel roll and toe lift.
+                // It owns the lower body, including the first reach correction.
                 if track_tread {
                     for foot in [J_L_FOOT, J_R_FOOT] {
                         for j in [foot, foot + 1] {
@@ -1651,9 +1671,9 @@ impl LivePosePool {
                 }
                 track.as_mut()
             });
-            // The fitted sole must meet the ground in the final blended pose.
+            // The measured sole must meet the ground in the final blended pose.
             // Its toe roll is independent of the shin, even on a flat floor.
-            if let Some(rest) = rest
+            if let Some(rest) = rest.or(shoes)
                 && req.pose_override.is_none() && !is_seated && car_transfer.is_none()
             {
                 let interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
@@ -1662,11 +1682,18 @@ impl LivePosePool {
                     posture::transfer(&pose, slot_state.standing * shift.unwrap_or_else(|| posture::support(time, req.citizen_key)))
                 });
                 match rest.grounded(loaded.as_ref().unwrap_or(&pose), world_pos, world_rot, scale, floor, tracks) {
-                    Ok(aligned) => pose = aligned,
+                    Ok(aligned) => {
+                        pose = aligned;
+                        if live_motion_on && let Some(track) = &slot_state.tread
+                            && let Some(state) = &mut slot_state.live_motion
+                        {
+                            state.finish_tread(&pose, bind, track.planted(bind, scale), floor, is_new_slot);
+                        }
+                    }
                     Err(error) => {
                         slot_state.tread = None;
                         static WARN: std::sync::Once = std::sync::Once::new();
-                        WARN.call_once(|| eprintln!("MetaHuman: keeping authored pose for unreachable foot contact: {error}"));
+                        WARN.call_once(|| eprintln!("Keeping authored pose for unreachable foot contact: {error}"));
                     }
                 }
             }

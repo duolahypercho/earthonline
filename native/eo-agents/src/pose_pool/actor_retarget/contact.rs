@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Planted and rolling contact for the single measured walker. The toe has
+//! Planted and rolling contact for measured shoes. The toe has
 //! its own skin rows, so ankle height alone does not locate the tread.
 
 use super::{ActorRest, AgentVertex, BipPose, M_ROLE_CLOTH};
@@ -29,6 +29,9 @@ struct Tread {
     pivot: [Vec3; 2],
     rotation: [Quat; 2],
     error: f32,
+    // The contact moves along the sole as the shoe rolls. Report the
+    // displacement of the planted material, independent of this transfer.
+    planted: Option<Vec3>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -187,6 +190,16 @@ impl Footing {
         }
     }
 
+    pub(in crate::pose_pool) fn planted(
+        &self, bind: &[[f32; 3]], scale: f32,
+    ) -> [Option<(Vec3, Vec3)>; 2] {
+        std::array::from_fn(|i| {
+            let tread = self.feet[i]?;
+            let actual = tread.origin + tread.previous(bind, ANKLES[i], scale);
+            Some((tread.planted?, actual))
+        })
+    }
+
     fn lift(&self, i: usize) -> f32 {
         self.turn
             .filter(|(leg, _)| *leg == i)
@@ -209,13 +222,18 @@ impl Tread {
 
 impl Shoe {
     pub(super) fn measured(mesh: &[AgentVertex], ankle: usize, bind: Vec3) -> Result<Self> {
+        Self::measure(mesh, ankle, bind, false)
+    }
+
+    fn measure(mesh: &[AgentVertex], ankle: usize, bind: Vec3, generated: bool) -> Result<Self> {
         let mut shoe = Self {
             min: Vec3::splat(f32::INFINITY),
             max: Vec3::splat(f32::NEG_INFINITY),
             ..Default::default()
         };
         for v in mesh {
-            if crate::vertex_role(v.tag) != M_ROLE_CLOTH {
+            let role = crate::vertex_role(v.tag);
+            if role != M_ROLE_CLOTH && !(generated && role == crate::M_ROLE_GEAR) {
                 continue;
             }
             let mut weights = [0u16; 2];
@@ -300,6 +318,18 @@ impl Shoe {
 }
 
 impl ActorRest {
+    // Generated soles include gear-tagged rubber as well as cloth uppers.
+    // Use the original bind and only measure the shoe, without rebaking clips.
+    pub(in crate::pose_pool) fn generated(bind: &[[f32; 3]], vertices: &[AgentVertex]) -> Option<Self> {
+        let bind = bind.try_into().ok()?;
+        let mut rest = Self::from_metres(bind, bind).ok()?;
+        rest.shoes = [
+            Shoe::measure(vertices, J_L_FOOT, bind[J_L_FOOT].into(), true).ok()?,
+            Shoe::measure(vertices, J_R_FOOT, bind[J_R_FOOT].into(), true).ok()?,
+        ];
+        Some(rest)
+    }
+
     /// Solve once after pose interpolation. Keep the two source rotations
     /// relative to each other, including push-off, while tilting the shoe
     /// onto its support. Never write terrain correction into blend history.
@@ -437,7 +467,7 @@ impl ActorRest {
                 tracks.feet[i] =
                     (lift < 0.024 || tracks.step[i].is_some() || tracks.turn.is_some()).then(|| {
                         let (point, toe_weight) = self.shoes[i].points[support[i].1];
-                        Tread {
+                        let mut next = Tread {
                             heading: heading[i],
                             twist: twist[i],
                             point,
@@ -446,7 +476,23 @@ impl ActorRest {
                             pivot: [foot, foot + 1].map(|j| rotation * result.pos[j] * scale),
                             rotation: [foot, foot + 1].map(|j| rotation * result.dq[j]),
                             error: errors[i],
+                            planted: None,
+                        };
+                        if lift < 0.00015 {
+                            let mut at = origin + next.previous(&self.bind, foot, scale);
+                            if let Some(prev) = tracks.feet[i] && let Some(start) = prev.planted {
+                                // Follow the same point before and after the roll. Moving
+                                // pressure from heel to toe is distinct from sole slip.
+                                let old = prev.previous(&self.bind, foot, scale);
+                                let new = Tread { point: prev.point, toe_weight: prev.toe_weight, ..next }
+                                    .previous(&self.bind, foot, scale);
+                                let delta = (origin - prev.origin) + (new - old);
+                                at.x = start.x + delta.x;
+                                at.z = start.z + delta.z;
+                            }
+                            next.planted = Some(at);
                         }
+                        next
                     });
             }
         }
@@ -457,6 +503,91 @@ impl ActorRest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_live_walk_keeps_the_rubber_sole_on_the_floor() {
+        use crate::humans::{BodyStyle, CharacterRecipe};
+        use crate::npc_live_motion::{LiveMotionInput, LiveMotionState, MotionProfile, step_profiled_pose};
+        use crate::pose_pool::sample_agent_base_pose;
+        let mut lib = crate::library::Library::default();
+        crate::humans::bake(&mut lib, false, true);
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        lib.meshes.push(crate::GpuMesh { pad: [0, 55, 0], ..Default::default() });
+        let bind = &lib.meta.motion.group_bind[0];
+        let (_, [tier, ..]) = CharacterRecipe::same(2, crate::PortraitHair::Source).build(BodyStyle::Fitted);
+        let rest = ActorRest::generated(bind, &tier.vertices).unwrap();
+        let outsole: Vec<_> = tier.vertices.iter()
+            .filter(|v| v.pos[1] < 0.15 && v.joints[0] >= 49)
+            .collect();
+        assert!(outsole.iter().any(|v| crate::vertex_role(v.tag) == crate::M_ROLE_GEAR));
+        let scale = 0.94;
+        let speed = 1.32;
+        for grade in [0., 0.13] {
+            let floor = |_: f64, z: f64| grade * z;
+            let mut track = Footing::default();
+            let mut motion = LiveMotionState::new(42);
+            let mut previous = Vec3::ZERO;
+            let mut eye = (f32::INFINITY, f32::NEG_INFINITY);
+            let mut lifted = [false; 2];
+            for frame in 0..120 {
+                let time = frame as f32 / 60.;
+                let origin = Vec3::new(0., speed * time * grade as f32, speed * time);
+                let agent = crate::GpuAgent {
+                    rot: Quat::IDENTITY.to_array(), scale, speed, clip: crate::CLIP_IDLE,
+                    anim: (time * crate::gait::cadence(speed.into(), 1.75) as f32 * 0.5).fract(),
+                    ..Default::default()
+                };
+                let base = sample_agent_base_pose(&lib, &agent, bind).unwrap();
+                let input = LiveMotionInput {
+                    citizen_key: 42, speed, scale, time: time.into(), world_pos: origin, gait_phase: agent.anim,
+                    ..Default::default()
+                };
+                let (mut pose, _, _) = step_profiled_pose(
+                    &mut motion, &base, bind, &input, floor, MotionProfile::Standard, true,
+                );
+                for joint in [49, 50, 53, 54] {
+                    pose.pos[joint] = base.pos[joint];
+                    pose.dq[joint] = base.dq[joint];
+                }
+                track.turn(0., input.dt, false);
+                track.stride(&mut pose, &agent, 0., 0., origin - previous, input.dt);
+                previous = origin;
+                let solved = rest.grounded(&pose, origin, Quat::IDENTITY, scale, floor, Some(&mut track)).unwrap();
+                motion.finish_tread(&solved, bind, track.planted(bind, scale), floor, frame == 0);
+                let telemetry = motion.last_telemetry();
+                assert!(telemetry.l_contact || telemetry.r_contact);
+                assert!(telemetry.ground_err_cm < 0.1);
+                let mut rows = Vec::new();
+                solved.write_skin_rows(bind, &mut rows);
+                let mut gaps = [f32::INFINITY; 2];
+                for v in &outsole {
+                    let mut p = Vec3::ZERO;
+                    for (joint, weight) in v.joints.into_iter().zip(v.weights) {
+                        if weight == 0 { continue; }
+                        let row = &rows[3 * usize::from(joint)..];
+                        let q = Vec3::from_array(std::array::from_fn(|i| {
+                            glam::Vec4::from(row[i]).dot(Vec3::from(v.pos).extend(1.))
+                        }));
+                        p += q * (f32::from(weight) / 255.);
+                    }
+                    let side = usize::from(v.joints[0] >= 53);
+                    let world = origin + scale * p;
+                    gaps[side] = gaps[side].min(world.y - floor(world.x.into(), world.z.into()) as f32);
+                }
+                assert!(gaps[0].min(gaps[1]).abs() < 0.001, "frame {frame}: {gaps:?}");
+                for i in 0..2 {
+                    lifted[i] |= gaps[i] > 0.035;
+                }
+                let y = solved.pos[crate::pose_pool::J_HEAD].y;
+                eye = (eye.0.min(y), eye.1.max(y));
+            }
+            assert!(lifted[0] && lifted[1]);
+            if grade == 0. {
+                assert!(eye.1 - eye.0 < 0.06);
+            }
+        }
+    }
+
 
     fn step_fixture() -> (ActorRest, BipPose) {
         let mut library = crate::library::Library::default();
