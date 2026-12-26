@@ -13,6 +13,9 @@ pub(super) struct View {
     pub eye: Vec3,
     pub focal_heights: f32,
     pub reduced: u64,
+    // A held frame still needs a new instance upload after a material edit.
+    pub lip_tint: u8,
+    pub uploaded_lip_tint: u8,
     // The raw pose order can change when the closest walkers trade places.
     // Retain the matching agent and source mesh for held frames and hysteresis.
     generated: Vec<Option<(u32, u32)>>,
@@ -129,6 +132,7 @@ impl View {
         crowd: &[eo_agents::GpuAgent],
         shown: u64,
     ) {
+        self.uploaded_lip_tint = self.lip_tint;
         let previous = self.reduced;
         let mut current = [None; HERO_MAX_INSTANCES];
         let mut used = 0;

@@ -310,7 +310,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--metahuman-crowd".into(), "--no-metahuman-crowd".into()));
     registered.insert(("--people-portrait".into(), "--no-people-portrait".into()));
     registered.insert(("--portrait-hair".into(), "--no-portrait-hair".into()));
+    registered.insert(("--portrait-hair-all".into(), "--no-portrait-hair-all".into()));
     registered.insert(("--portrait-sculpt".into(), "--no-portrait-sculpt".into()));
+    registered.insert(("--portrait-tint".into(), "--no-portrait-tint".into()));
     registered.insert(("--human-recipes".into(), "--no-human-recipes".into()));
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
     registered.insert(("--npc-living".into(), "--no-npc-living".into()));
@@ -522,12 +524,24 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     recipes["restart_required"] = json!(true);
     recipes["unit"] = json!("boolean");
     recipes["range"] = json!([false, true]);
+    let tint = &mut status["launch_switches"]["portrait-tint"];
+    tint["requires"] = json!("A measured head with --people-portrait and --metahuman-actor. After enabling, adjust npc/portrait.actor_lip_tint live.");
+    tint["default"] = json!(false);
+    tint["restart_required"] = json!(true);
+    tint["unit"] = json!("boolean");
+    tint["range"] = json!([false, true]);
     let sculpt = &mut status["launch_switches"]["portrait-sculpt"];
     sculpt["requires"] = json!("A compatible --metahuman-actor with --people-portrait. Uses the npc/portrait.actor_contour and npc/portrait.actor_brow_width settings when loading the mesh.");
     sculpt["default"] = json!(false);
     sculpt["restart_required"] = json!(true);
     sculpt["unit"] = json!("boolean");
     sculpt["range"] = json!([false, true]);
+    let mix = &mut status["launch_switches"]["portrait-hair-all"];
+    mix["requires"] = json!("Human generator and compatible heads. Use every cut unless a scoped selection or --no-portrait-hair overrides the mix.");
+    mix["default"] = json!(false);
+    mix["restart_required"] = json!(true);
+    mix["unit"] = json!("boolean");
+    mix["range"] = json!([false, true]);
     let hair = &mut status["launch_switches"]["portrait-hair"];
     hair["requires"] = json!("Human generator. Select varied styles or use scoped npc/portrait.hair and npc/portrait.actor_hair. A custom cut on an imported head needs a measured scalp and compatible tiers.");
     hair["default"] = json!(false);
@@ -1184,7 +1198,7 @@ mod tests {
     #[test]
     fn portrait_has_a_reversible_launch_control_in_the_play_registry() {
         let pairs = crate::switch_census::play_switch_pairs();
-        for name in ["people-portrait", "portrait-hair", "portrait-sculpt", "human-recipes"] {
+        for name in ["people-portrait", "portrait-hair", "portrait-sculpt", "portrait-tint", "portrait-hair-all", "human-recipes"] {
             let pair = (format!("--{name}"), format!("--no-{name}"));
             assert!(pairs.contains(&pair));
             assert!(!is_live(name));

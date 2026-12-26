@@ -128,7 +128,9 @@ const HERO_JOB_LOCK_CLEARANCE: u32 = 1 << 1;
 const HERO_JOB_CLOSEUP: u32 = 1 << 29;
 pub(super) const HERO_JOB_PORTRAIT: u32 = 1 << 30;
 const HERO_JOB_REDUCED: u32 = 1 << 31;
-const _: () = assert!(HERO_MAX_JOINTS < HERO_JOB_PORTRAIT as usize);
+const HERO_LIP_TINT_MASK: u32 = 0xff << 16;
+const HERO_GPU_FLAGS: u32 = HERO_LIP_TINT_MASK | HERO_JOB_PORTRAIT | HERO_JOB_REDUCED | HERO_JOB_CLOSEUP;
+const _: () = assert!(HERO_MAX_JOINTS < (1 << 16));
 pub const HERO_IFLAG_MELANIN_SHIFT: u32 = 24;
 
 const _: () = assert!(HERO_VFLAG_HD_BODY == eo_agents::HERO_ATTR_IS_HD_BODY);
@@ -3805,6 +3807,7 @@ impl PeopleHeroGpu {
         let strands = self.strands.as_ref().filter(|_| passes & Self::PREPARED != 0);
         let measured = strands.and_then(|s| s.measured_slot());
         let jobs = strands.map(|s| s.active_job_strands()).unwrap_or_default();
+        let lip_tint = self.portrait_view.lock().unwrap().uploaded_lip_tint;
         let mut rows = Vec::new();
         for (slot, (d, inst)) in draws.iter().zip(instances).enumerate() {
             if !d.split.portrait {
@@ -3836,6 +3839,7 @@ impl PeopleHeroGpu {
                 "reduced_live_mesh": d.split.reduced, "speech_rig": d.split.speech_rig && self.features.morphs,
                 "mesh_slice": inst.mesh_slice, "position_scale": inst.pos_scale,
                 "body_in_frustum": body, "head_in_frustum": head,
+                "lip_tint": if d.split.measured_head { f32::from(lip_tint) / 255. } else { 0. },
                 "head_world_m": d.inset_center.map(|c| c.to_array()),
                 "head_distance_m": d.inset_center.map(|c| c.distance(eye)),
                 "inset_selected": inset, "scheduled_strands": scheduled,
@@ -3901,9 +3905,18 @@ impl PeopleHeroGpu {
     /// that view with the normal visibility test without stepping wind,
     /// velocity history, frame counters or any GPU buffers.
     pub fn set_selection_camera(&self, cam: &Camera) {
+        self.set_portrait_view(cam, None);
+    }
+
+    /// Only the game supplies the scoped pigment. Reusing a frozen pose or
+    /// updating the camera for a shadow view must keep the latest edit.
+    pub fn set_portrait_view(&self, cam: &Camera, lip_tint: Option<f32>) {
         *self.cam_eye.lock().unwrap() = cam.eye;
         if self.features.people_portrait {
             let mut view = self.portrait_view.lock().unwrap();
+            if let Some(tint) = lip_tint {
+                view.lip_tint = (tint.clamp(0., 1.) * 255.).round() as u8;
+            }
             view.eye = cam.eye;
             view.focal_heights = 0.5 / (0.5 * cam.fov_y_deg.to_radians()).tan().max(1e-3);
         }
@@ -3951,7 +3964,7 @@ impl PeopleHeroGpu {
         if !self.features.people_portrait { return false; }
         let splits = self.splits_by_base.lock().unwrap();
         let view = self.portrait_view.lock().unwrap();
-        view.choose(&splits, instances, shown) != view.reduced
+        view.lip_tint != view.uploaded_lip_tint || view.choose(&splits, instances, shown) != view.reduced
     }
 
     /// Upload this frame's hero instances, 67-weight morph vectors, and 64-slot live bones
@@ -3968,11 +3981,11 @@ impl PeopleHeroGpu {
         let mut weights = Vec::with_capacity(shown.count_ones() as usize * HERO_MORPH_WEIGHTS);
         self.selection.store(shown, Ordering::Relaxed);
         let splits = self.splits_by_base.lock().unwrap();
-        let reduced = if self.features.people_portrait {
+        let (reduced, tint) = if self.features.people_portrait {
             let mut view = self.portrait_view.lock().unwrap();
             view.update(&splits, frame, crowd, shown);
-            view.reduced
-        } else { 0 };
+            (view.reduced, view.uploaded_lip_tint)
+        } else { (0, 0) };
         let mut instances: Vec<HeroInstanceData> = Vec::with_capacity(frame.instances.len().min(HERO_MAX_INSTANCES));
         let mut jobs: Vec<HeroJob> = Vec::with_capacity(frame.instances.len().min(HERO_MAX_INSTANCES));
         let mut draws: Vec<ActiveHeroDraw> = Vec::with_capacity(frame.instances.len().min(HERO_MAX_INSTANCES));
@@ -4028,7 +4041,9 @@ impl PeopleHeroGpu {
             inst.mesh_slice[1] = vcount;
             inst.mesh_slice[2] = cursor;
             let mut gpu = inst;
-            gpu.rig_info[1] = (inst.rig_info[1] & !(HERO_JOB_PORTRAIT | HERO_JOB_REDUCED | HERO_JOB_CLOSEUP)) | profile;
+            // Only a measured portrait head has the two material regions.
+            let lip_tint = if split.measured_head && profile & HERO_JOB_PORTRAIT != 0 { tint } else { 0 };
+            gpu.rig_info[1] = (inst.rig_info[1] & !HERO_GPU_FLAGS) | profile | (u32::from(lip_tint) << 16);
             instances.push(gpu);
             let outfit = wardrobe::outfit(&split, &raw, crowd);
             let clearance = if profile & HERO_JOB_PORTRAIT != 0 && split.long_locks {
@@ -4086,7 +4101,7 @@ impl PeopleHeroGpu {
             queue.write_buffer(&self.instances_buf, 0, bytemuck::cast_slice(&instances));
             if self.features.people_portrait || instances.iter().any(|i| i.rig_info[1] & HERO_JOB_CLOSEUP != 0) {
                 for inst in &mut instances {
-                    inst.rig_info[1] &= !(HERO_JOB_PORTRAIT | HERO_JOB_REDUCED | HERO_JOB_CLOSEUP);
+                    inst.rig_info[1] &= !HERO_GPU_FLAGS;
                 }
             }
             if self.features.people_wardrobe {

@@ -3903,6 +3903,7 @@ type Loaded = (Library, TrafficModels, Option<String>, Option<crate::trains::Net
 struct PortraitBudget {
     revision: Option<u64>,
     poses: usize,
+    lip_tint: f32,
 }
 
 impl PortraitBudget {
@@ -3910,18 +3911,31 @@ impl PortraitBudget {
         if !enabled { return None; }
         let revision = crate::house_settings::revision();
         if self.revision != Some(revision) {
-            self.poses = crate::house_settings::read(|s| {
+            (self.poses, self.lip_tint) = crate::house_settings::read(|s| {
                 let here = crate::scoped_settings::in_city(s);
-                s.resolve_number("npc/portrait.live_poses", &here, 2.).ok()
-            }).flatten().unwrap_or(2.) as usize;
+                let slots = s.resolve_number("npc/portrait.live_poses", &here, 2.).unwrap_or(2.);
+                let tint = s.resolve_number("npc/portrait.actor_lip_tint", &here, 1.).unwrap_or(1.);
+                (slots as usize, tint as f32)
+            }).unwrap_or((2, 1.));
             self.revision = Some(revision);
         }
         Some(self.poses.clamp(1, eo_agents::HERO_MAX_SLOTS))
     }
+
+    fn resolve(&mut self, npc: crate::quality::NpcLifeOptions) -> (Option<usize>, f32) {
+        let budget = npc.people_portrait && npc.human_generator.is_some();
+        let pigment = npc.people_portrait && npc.portrait_tint;
+        let limit = self.limit(budget || pigment);
+        (limit.filter(|_| budget), if pigment { self.lip_tint } else { 0. })
+    }
 }
 
 /// Read once before the cook so library reloads keep the same cast and walker.
-fn portrait_hair(s: &mut eo_assets::material_live::LiveRecords, request: Option<bool>) -> Result<(PortraitHair, PortraitHair)> {
+fn portrait_hair(
+    s: &mut eo_assets::material_live::LiveRecords,
+    request: Option<bool>,
+    all: Option<bool>,
+) -> Result<(PortraitHair, PortraitHair)> {
     use eo_assets::material_record::Value;
     use PortraitHair::*;
 
@@ -3930,19 +3944,24 @@ fn portrait_hair(s: &mut eo_assets::material_live::LiveRecords, request: Option<
     }
     // The launch preset is useful even with an older settings table.
     // A city's or world's explicit style always takes precedence over it.
-    let preset = if request == Some(true) { Varied } else { Source };
+    let preset = match (request, all) {
+        (_, Some(true)) => All,
+        (Some(true), _) => Varied,
+        _ => Source,
+    };
     if s.setting("npc/portrait.hair").is_none() {
         return Ok((preset, preset));
     }
     let here = crate::scoped_settings::in_city(s);
     let mut hair = s.resolve("npc/portrait.hair", &here, &Value::Text(preset.as_str().into()))?;
-    if hair.from.is_none() && request.is_some() {
+    if hair.from.is_none() && (request.is_some() || all == Some(true)) {
         hair.value = Value::Text(preset.as_str().into());
     }
     let actor = s.resolve("npc/portrait.actor_hair", &here, &hair.value)?.value;
     let style = |value: Value| {
         let Value::Text(name) = value else { anyhow::bail!("expected a portrait hair style") };
-        name.parse::<PortraitHair>()
+        let cut = name.parse::<PortraitHair>()?;
+        Ok(if cut == All && all == Some(false) { Varied } else { cut })
     };
     s.set_drawn("npc/portrait");
     Ok((style(hair.value)?, style(actor)?))
@@ -4390,7 +4409,7 @@ impl AgentRuntime {
         let (portrait_hair, actor_style) = if opts.npc.human_generator.is_some() {
             crate::scoped_settings::store()
                 .and_then(|mut s| {
-                    let (hair, actor) = portrait_hair(&mut s, opts.npc.portrait_hair)?;
+                    let (hair, actor) = portrait_hair(&mut s, opts.npc.portrait_hair, opts.npc.portrait_hair_all)?;
                     let sculpt = opts.npc.people_portrait && opts.npc.portrait_sculpt && args.metahuman_actor.is_some();
                     Ok((hair, portrait_style(&mut s, actor, sculpt)?))
                 })
@@ -4574,10 +4593,10 @@ impl AgentRuntime {
         let live_speech = self.opts.npc.live_motion.then(|| self.build_live_speech_cues(&fr));
         let collection = self.lib.as_ref().and_then(|l| l.meta.metahuman_actor.as_ref()).is_some_and(|c| c.uses_collection());
         let needs_context = self.opts.npc.any_hero() || collection;
-        let live_pose_limit = self.portrait_budget.limit(self.opts.npc.people_portrait && self.opts.npc.human_generator.is_some());
+        let (live_pose_limit, tint) = self.portrait_budget.resolve(self.opts.npc);
         let view = AgentView::City(Some(cam));
         if let Some(hero) = renderer.agents.get().and_then(|g| g.hero()) {
-            hero.set_selection_camera(cam);
+            hero.set_portrait_view(cam, Some(tint));
         }
         let feed_ctx = needs_context.then(|| eo_agents::feed::FeedContext {
             local_cast: self.local_cast.clone(),
@@ -5784,11 +5803,11 @@ impl AgentRuntime {
             AgentView::City(_) if !collection && !self.opts.npc.people_portrait => AgentView::City(None),
             view => view,
         };
+        let (live_pose_limit, tint) = self.portrait_budget.resolve(self.opts.npc);
         if let AgentView::City(Some(cam)) = view && let Some(hero) = gpu.and_then(|g| g.hero()) {
-            hero.set_selection_camera(cam);
+            hero.set_portrait_view(cam, Some(tint));
         }
         let needs_context = self.opts.npc.any_hero() || collection;
-        let live_pose_limit = self.portrait_budget.limit(self.opts.npc.people_portrait && self.opts.npc.human_generator.is_some());
         let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
         let mut struck: Vec<u64> = self.struck.poses.keys().copied().collect();
         struck.sort_unstable();
@@ -8421,6 +8440,24 @@ mod tests {
         crate::house_settings::test_edit("{}");
         assert_eq!(budget.limit(false), None);
         assert_eq!(budget.limit(true), Some(2));
+        let mut npc = crate::quality::NpcLifeOptions::OFF;
+        npc.people_portrait = true;
+        npc.portrait_tint = true;
+        assert_eq!(budget.resolve(npc), (None, 1.));
+        let tint = |flags: &[&str]| {
+            let raw = flags.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+            crate::parse_args_from(&raw).unwrap().npc.portrait_tint
+        };
+        assert!(!tint(&[]));
+        assert!(tint(&["--portrait-tint"]));
+        assert!(!tint(&["--portrait-tint", "--no-portrait-tint"]));
+        crate::house_settings::test_edit(r#"{"world":{"npc/portrait.actor_lip_tint":0.1},"city/sf":{"npc/portrait.actor_lip_tint":0.7}}"#);
+        assert_eq!(budget.limit(true), Some(2));
+        assert_eq!(budget.resolve(npc), (None, 0.7));
+        npc.human_generator = Some(42);
+        assert_eq!(budget.resolve(npc), (Some(2), 0.7));
+        npc.portrait_tint = false;
+        assert_eq!(budget.resolve(npc), (Some(2), 0.));
         crate::house_settings::test_edit(r#"{"world":{"npc/portrait.live_poses":5.75}}"#);
         assert_eq!(budget.limit(true), Some(5));
         crate::house_settings::test_edit(r#"{"world":{"npc/portrait.live_poses":5},"city/sf":{"npc/portrait.live_poses":1}}"#);
@@ -8487,11 +8524,14 @@ mod tests {
         let read = |s: &mut LiveRecords, flags: &[&str]| {
             let raw = flags.iter().map(|f| f.to_string()).collect::<Vec<_>>();
             let args = crate::parse_args_from(&raw).unwrap();
-            portrait_hair(s, args.npc.portrait_hair).unwrap()
+            portrait_hair(s, args.npc.portrait_hair, args.npc.portrait_hair_all).unwrap()
         };
         assert!(matches!(read(&mut s, &[]), (Source, Source)));
         assert!(matches!(read(&mut s, &["--portrait-hair"]), (Varied, Varied)));
         assert!(matches!(read(&mut s, &["--portrait-hair", "--no-portrait-hair"]), (Source, Source)));
+        assert_eq!(read(&mut s, &["--portrait-hair-all"]), (All, All));
+        assert_eq!(read(&mut s, &["--portrait-hair-all", "--no-portrait-hair"]), (Source, Source));
+        assert_eq!(read(&mut s, &["--portrait-hair", "--no-portrait-hair-all"]), (Varied, Varied));
         let mut older = LiveRecords::default();
         assert!(matches!(read(&mut older, &[]), (Source, Source)));
         assert!(matches!(read(&mut older, &["--portrait-hair"]), (Varied, Varied)));
@@ -8505,7 +8545,11 @@ mod tests {
         assert!(matches!(read(&mut s, &[]), (Bun, SidePart)));
         assert!(matches!(read(&mut s, &["--no-portrait-hair"]), (Source, Source)));
         assert!(matches!(read(&mut s, &["--no-portrait-hair", "--portrait-hair"]), (Bun, SidePart)));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"all","npc/portrait.actor_hair":"lob"}}"#)).unwrap();
+        assert_eq!(read(&mut s, &[]), (All, Lob));
+        assert_eq!(read(&mut s, &["--no-portrait-hair-all"]), (Varied, Lob));
         s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"crop"}}"#)).unwrap();
+        assert_eq!(read(&mut s, &["--portrait-hair-all"]), (Crop, Crop));
         assert!(matches!(read(&mut s, &[]), (Crop, Crop)));
         s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"ponytail"}}"#)).unwrap();
         assert!(matches!(read(&mut s, &[]), (Ponytail, Ponytail)));

@@ -629,6 +629,30 @@ fn portrait_detail_preserves_pose_and_speech_across_a_lens_change() {
                     }
                 }
             }
+            // A frozen actor must respond to a scoped material edit even when
+            // the camera, pose and selected mesh stay exactly the same.
+            let pigment = |amount: f32| {
+                hero.set_portrait_view(&cam, Some(amount));
+                hero.set_selection_camera(&cam);
+                assert!(hero.selection_changed(&frame.instances));
+                assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
+                assert!(!hero.selection_changed(&frame.instances));
+                let image = portrait(&ctx, &r, &cam);
+                let (_, active) = hero.uploaded_portrait(mesh.model, mesh.base_vertex).unwrap();
+                assert_eq!(active.rig_info, frame.instances[0].rig_info);
+                assert_eq!(hero.portrait_draws()[0]["lip_tint"], amount);
+                image
+            };
+            let clean = portrait(&ctx, &r, &cam);
+            let tinted = pigment(1.);
+            let cleared = pigment(0.);
+            let affected = clean.rgba.iter().enumerate().filter(|(i, base)| {
+                let distance = |img: &Portrait| (0..3)
+                    .map(|c| i32::from(base[c].abs_diff(img.rgba[*i][c])))
+                    .sum::<i32>();
+                distance(&tinted) > distance(&cleared) + 6
+            }).count();
+            assert!(affected > 5 && affected < clean.rgba.len() / 20, "tinted {affected} pixels");
             // A rigid 60-degree knee flexion should keep the patella from
             // shrinking into the joint when blending calf and thigh weights.
             use eo_agents::pose_pool::{J_L_CALF, J_R_CALF};

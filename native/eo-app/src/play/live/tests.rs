@@ -1153,6 +1153,14 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!((&one["range"], &one["unit"], &one["scopes"], &one["apply"], &one["default"]), (&json!([0.0, 1.0]), &json!("share"), &json!(["place", "world"]), &json!("live"), &Value::Null));
     assert_eq!(settings::page("setting.", 0).unwrap()["total"], f["list"].as_array().unwrap().len());
 
+    let tint = "npc/portrait.actor_lip_tint";
+    let lip = f["list"].as_array().unwrap().iter().find(|v| v["name"] == tint).unwrap();
+    assert_eq!(lip["range"], json!([0.0, 1.0]));
+    assert_eq!(lip["default"], 1.);
+    assert_eq!(lip["apply"], "live");
+    assert!(edit(&mut s, &set("at.world", json!({(tint):1.1}))).is_err());
+    edit(&mut s, &set("at.city/sf", json!({(tint):0.5}))).unwrap();
+    edit(&mut s, &set("at.city/sf", json!({(tint):null}))).unwrap();
     let hair = f["list"].as_array().unwrap().iter().find(|v| v["name"] == "npc/portrait.hair").unwrap();
     assert_eq!(hair["choices"], json!(["source", "bun", "side-part", "crop", "ponytail", "waves", "lob", "varied"]));
     assert_eq!(hair["default"], "source");

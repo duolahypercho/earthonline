@@ -1171,6 +1171,21 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 let cuticle = 0.066 * pigment + 0.084 * (1.0 - out.pore_cav) + 0.035 * (1.0 - film);
                 out.rough_sharp = clamp(out.rough_sharp + cuticle * dry_skin, 0.02, 1.0);
                 out.albedo *= 1.0 + detail * (front * varied - freckle * vec3<f32>(0.72, 0.79, 0.82));
+                let pigment_amount = f32((inst.rig_info.y >> 16u) & 255u) / 255.0;
+                if (regions && pigment_amount > 0.0) {
+                    // A translucent stain follows the existing oil film only
+                    // where measured cavity visibility exposes the lip.
+                    let tint = pigment_amount * film * smoothstep(0.12, 0.45, lip) * detail
+                        * smoothstep(0.10, 0.62, film);
+                    let upper = tint * smoothstep(0.10, 0.65, upper_lip);
+                    // Retain the darker seam and give the downward-facing
+                    // upper rim a little more reflected pigment.
+                    out.albedo *= vec3f(1.0) + tint * vec3f(0.085, -0.255, 0.085)
+                        + upper * vec3f(0.185, 0.180, 0.145);
+                    let balm = tint * (1.0 - rain_wet);
+                    out.rough_sharp *= 1.0 - 0.20 * balm;
+                    out.rough_broad *= 1.0 - 0.11 * balm;
+                }
                 if (HF_WRINKLES) {
                     // The stored change of surface area follows the actual
                     // expressions, so even one-sided smiles gather one cheek.
