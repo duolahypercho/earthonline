@@ -1034,6 +1034,7 @@ fn common_source_with_reprojection(cove_detail: bool, bits: ShaderBits, reprojec
         crate::look::shader_features().liquid_physics
     ) + &format!("const W_PROFILES: bool = {};\nconst W_REPROJECT: bool = {reproject};\n", bits.features & FEAT_PROFILES != 0)
         + &eo_water::profiles::wgsl_constants()
+        + &crate::bay_water::wgsl_constants()
         + &format!("\nconst WC_FILTER: bool = {};\nconst WC_SHORTEST_M: f32 = {:.8};\n", uw_fx_on(UW_FX_CAPILLARY_FILTER), eo_water::waves::CUT_M[eo_water::waves::CASCADES])
         + crate::wgsl!("water_capillary.wgsl")
         + "\n" + crate::wgsl!("water_foam.wgsl")

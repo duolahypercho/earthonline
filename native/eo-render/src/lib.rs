@@ -335,6 +335,7 @@ pub mod seabed;
 pub mod ocean_life;
 pub mod draw_ranges; // the fixed-slot lists drawn in conservative ranges
 pub mod water; // water
+pub mod bay_water; // (`--wave-reflections`, `--bay-colour`, `--sea-patches`)
 pub mod liquid; // unified camera-local 2D liquid shallow-water solver & phase memory
 pub mod surf; // the surf strip along the beaches
 pub mod farshore; // the far terrain
