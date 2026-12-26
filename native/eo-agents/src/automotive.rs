@@ -38,6 +38,7 @@ pub const PAINT_COUNT: usize = 48;
 
 pub mod cages;
 pub mod decals;
+pub mod detect; // roles and finishes for a car file that is not named our way
 pub mod glass; // (CM5, `--car-glass-master`) the windows: light-through by position and body type
 pub mod dent_stream;
 pub mod high_stop; // (`--car-lamp-master`) the high-mounted stop lamp: a body's own, or one added
