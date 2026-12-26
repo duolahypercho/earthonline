@@ -639,6 +639,113 @@ mod tests {
         eprintln!("car marks: {} cars' blocks written ({} cage points)", out.len(), cage.points.len());
     }
 
+    /// The hits of the newest cars' proof: where, which way, and how wide, on a body whose
+    /// cage spans `lo..hi`.
+    fn zones(lo: DVec3, hi: DVec3) -> [(&'static str, DVec3, DVec3, f64); 4] {
+        [
+            ("front", DVec3::new(0.0, 0.46, hi.z), DVec3::NEG_Z, 0.6),
+            ("side", DVec3::new(hi.x, 0.6, 0.0), DVec3::NEG_X, 0.6),
+            ("rear", DVec3::new(0.0, 0.6, lo.z), DVec3::Z, 0.6),
+            ("corner", DVec3::new(hi.x - 0.2, 0.46, hi.z - 0.2), DVec3::new(-1.0, 0.0, -1.0).normalize(), 0.4),
+        ]
+    }
+
+    /// Every one of the newest cars, from its own model (a listed cage, or the kit
+    /// `build_kit.py --parts cage` made of its GLB), hit front, side, rear and corner at 10, 25
+    /// and 45 mph: the dent grows with the speed, is drawn where the hit was and nowhere at the
+    /// far end, shows the inside on under 8 in a hundred of its rays, and puts no panel in a tyre.
+    #[test]
+    fn dents_of_the_newest_cars_grow_where_they_were_hit() {
+        use eo_agents::automotive::masks::kit;
+        use eo_agents::catalog::AgentsJs;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let cages = Cages::compiled().unwrap();
+        let Some(r) = root(&repo) else {
+            eprintln!("vehicle cages are not fetched; skipped");
+            return;
+        };
+        let mut js = AgentsJs::load_fleet(true).unwrap();
+        js.apply_studio_cars().unwrap();
+        js.apply_sf_patrol_sedan().unwrap();
+        js.apply_fleet_v5().unwrap();
+        js.apply_city_bus().unwrap();
+        let lamps = eo_agents::vehicles::LampColours::from_js(&js);
+        let mut missing = vec![];
+        println!("{:<12} {:<6} {:>4} {:>8} {:>8} {:>8} {:>6}", "car", "hit", "mph", "record m", "drawn m", "from m", "inside");
+        for id in ["sedan", "sedanSport", "wagon", "deliveryVan", "sedanLuxe", "patrolSedan", "cityBus"] {
+            let l = &js.vehicles[id].lods[0];
+            let cage = match cages.bodies.get(&l.url) {
+                Some(c) => Some(Cage::parse(&c.lods[0].read(&r).unwrap()).unwrap()),
+                None => kit::of(&l.sha256).unwrap().and_then(|k| k.read_cage().unwrap()),
+            };
+            let Some(cage) = cage else {
+                missing.push(id);
+                continue;
+            };
+            let glb = eo_agents::catalog::read_verified(&repo, &l.asset()).unwrap();
+            let mut cooked = eo_agents::vehicles::cook_body_with(&glb, &lamps, true).unwrap();
+            let mut four = body_words(&cage, &cooked.prims).unwrap();
+            let own = four.len().min(cooked.vertices.len());
+            four.extend(cooked.vertices[own..].iter().map(|v| eo_agents::automotive::dent_stream::point_words(&cage.points, Vec3::from(v.pos))));
+            split_long(&mut cooked, &mut four, &cage.points, SPLIT_M);
+            let b = Body {
+                name: id.into(),
+                pos: cooked.vertices.iter().map(|v| Vec3::from(v.pos)).collect(),
+                tris: cooked.opaque.iter().chain(&cooked.glass).copied().collect(),
+                wheel: cooked.vertices.iter().map(|v| (1..=8).contains(&((v.tag >> 16) & 0xff))).collect(),
+                four,
+                eight: vec![],
+                wheels: wheel_solids(&cooked.vertices),
+                dents: vec![],
+                cage,
+            };
+            let span = |f: fn(f64, f64) -> f64, from: f64| DVec3::from_array(std::array::from_fn(|k| b.cage.points.iter().map(|p| f64::from(p[k])).fold(from, f)));
+            let (lo, hi) = (span(f64::min, f64::MAX), span(f64::max, f64::MIN));
+            let model = TrafficModel::from_body(id);
+            let rest: Vec<[f32; 3]> = b.pos.iter().map(|p| p.to_array()).collect();
+            for (zone, point, inward, width_m) in zones(lo, hi) {
+                let (mut record, mut drawn_m) = (0.0, 0.0);
+                for mph in [10.0, 25.0, 45.0] {
+                    let v = mph * 0.447_04;
+                    let mut marks = CrashMarks::new(Crush::for_model(model));
+                    marks.contact(&Contact { time_s: 0.0, point, inward, energy_j: 0.5 * model.reference().mass_kg * v * v, width_m });
+                    marks.settle(SETTLE_S);
+                    let dents = marks.dents().to_vec();
+                    let depth = dents.first().map_or(0.0, |d| d.depth_m);
+                    let mut cage_moved = car_offsets(&b.cage.points, &dents);
+                    clamp_to_wheels(&b.cage.points, &mut cage_moved, &b.wheels, WHEEL_MARGIN_M, STEER_MARGIN_M);
+                    let mut o = word_offsets(&b.four, &cage_moved);
+                    clamp_to_wheels(&rest, &mut o, &b.wheels, WHEEL_MARGIN_M, STEER_MARGIN_M);
+                    let o: Vec<Vec3> = o.into_iter().map(Vec3::from).collect();
+                    let (most, at) = o.iter().enumerate().map(|(i, m)| (f64::from(m.length()), i)).fold((0.0, 0), |a, c| if c.0 > a.0 { c } else { a });
+                    let from = b.pos[at].as_dvec3().distance(point);
+                    // the far side of the body from the hit stays as it was
+                    let along = |p: Vec3| (p.as_dvec3() - point).dot(inward);
+                    let reach = b.pos.iter().map(|p| along(*p)).fold(0.0, f64::max);
+                    let far = b.pos.iter().zip(&o).filter(|(p, _)| along(**p) > 0.75 * reach).map(|(_, m)| m.length()).fold(0.0, f32::max);
+                    let (_, _, rays, shown) = layer_order(&b, &o, inward.as_vec3());
+                    let inside = shown as f64 / rays.max(1) as f64;
+                    println!("{id:<12} {zone:<6} {mph:>4} {depth:>8.3} {most:>8.3} {from:>8.2} {inside:>6.3}");
+                    let why = format!("{id} {zone} {mph} mph");
+                    // past its class's deepest measured crush a body folds no further (van, wagon and the
+                    // sedans reach it at 25 or 45 mph): grows up to 25 mph, never less after
+                    assert!(if mph < 30.0 { depth > record } else { depth >= record }, "{why}: the record's dent does not grow: {depth} m after {record} m");
+                    assert!(most >= drawn_m - 0.005, "{why}: drawn shallower than a slower hit: {most} m after {drawn_m} m");
+                    assert!(o.iter().all(|m| m.is_finite()), "{why}");
+                    if most > 0.02 {
+                        let radius = dents[0].radius_m + dents[0].zone_m;
+                        assert!(from <= radius, "{why}: the deepest move is {from} m from the hit");
+                        assert!(far < 0.01, "{why}: the far side moved {far} m");
+                    }
+                    assert!(inside < 0.08, "{why}: {inside:.4} of the dent's rays show the inside");
+                    assert_eq!(into_tyres(&b, &o), 0, "{why}: a panel drawn into a tyre");
+                    (record, drawn_m) = (depth, most);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "no cage for {missing:?}: scripts/assets/enhance-vehicles/build_kit.py --glb <its lod0> --parts cage");
+    }
+
     #[test]
     fn retired_ambient_dents_cannot_match_reused_ids() {
         use eo_player::damage::PLAYER_KEY;
