@@ -2,6 +2,8 @@
 use super::{GpuAgent, Library, PlayerVisual, TrafficBodies, TrafficChassis, TrafficModels};
 use crate::{boarding::Transfer, car_access::CarAccess};
 use eo_agents::feed::{TrafficPoses, VehicleSlot};
+use eo_agents::npc_live_motion::pull_out::{self, DoorSpec, PullOut, Resist};
+use eo_sim::crime::pull_out::{DoorReaction, Spot, react, unnamed_driver};
 use eo_player::{
     CollisionWorld, Player,
     traffic_contact::TrafficModel,
@@ -76,6 +78,10 @@ impl Choice {
         traffic: &mut TrafficBodies,
         access: Option<&mut CarAccess>,
     ) -> bool {
+        // Nobody pulls a child out of a car.
+        if self.driver.is_some_and(|d| lib.meta.child_models.contains(&d.model)) {
+            return false;
+        }
         let body = &lib.meta.model_names[self.car.model as usize];
         let model = TrafficModel::from_body(body);
         let mut spec = match body.as_str() {
@@ -87,6 +93,8 @@ impl Choice {
         if eo_player::vehicle::settings::own_drive() {
             spec = model.on_body(spec, self.chassis);
         }
+        // (`--car-pull-out`) The door's marks and what this driver does about it.
+        let script = (pull_out::enabled() && self.driver.is_some()).then(|| door_script(lib, self.car.model, self.id)).flatten();
         let datum = Vec3::from_array(self.car.pos).as_dvec3();
         let forward = Quat::from_array(self.car.rot) * Vec3::Z;
         let yaw = f64::from(forward.x.atan2(forward.z));
@@ -101,6 +109,9 @@ impl Choice {
                     && let Some(transfer) = Transfer::start(player, cw, lib, Some(body)).and_then(|t| match self.driver {
                         Some(body) => t.with_driver(body, player, cw),
                         None => Some(t),
+                    }).map(|t| match script {
+                        Some(take) => t.with_pull_out(take),
+                        None => t,
                     })
                 {
                     access.boarding = Some(transfer);
@@ -123,6 +134,29 @@ impl Choice {
             Some(idx)
         })
     }
+}
+
+/// The pull-out on this body's driver door, for the driver known by the car's key.
+fn door_script(lib: &Library, model: u32, key: u64) -> Option<PullOut> {
+    let cabin = lib.meta.driver_cabins.get(&model)?;
+    let scale = eo_data::groundscale::vehicles() as f32;
+    let [x, y, z, _] = lib.models.get(model as usize)?.driver_door;
+    let hinge = Vec3::new(x, y, z) * scale;
+    let (seat, lo, hi) = (Vec3::from_array(cabin.seat) * scale, Vec3::from_array(cabin.min) * scale, Vec3::from_array(cabin.max) * scale);
+    let side = if hinge.x < 0.0 { -1.0 } else { 1.0 };
+    let edge = if side > 0.0 { hi.x } else { lo.x };
+    // A body with no handle node has one a little behind the seat's shoulder.
+    let handle = cabin.handle.map_or(Vec3::new(edge, seat.y + 0.43, seat.z), |h| Vec3::from_array(h) * scale);
+    let spot = Spot { engine_running: true, lane_clear: false, armed: false };
+    let (door, _) = react(unnamed_driver(key), spot)?;
+    let resist = match door {
+        DoorReaction::GiveUp => Resist::GiveUp,
+        DoorReaction::FightBack => Resist::FightBack,
+        // Locking and driving off need the car to stay the driver's: not wired yet.
+        DoorReaction::HoldOn | DoorReaction::LockDoor | DoorReaction::DriveOff => Resist::HoldOn,
+    };
+    let spec = DoorSpec { side, hinge, handle, seat, roof_y: hi.y, half_width: hi.x.max(-lo.x), open_rad: 1.10 };
+    Some(PullOut::new(spec, resist))
 }
 
 /// The worker may publish a frame made before the command was consumed.
