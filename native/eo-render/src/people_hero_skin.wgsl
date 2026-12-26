@@ -1738,7 +1738,10 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                     let sun = 1.0 - smoothstep(clearance - 0.12, clearance + 0.14, look.key_dir.y);
                     let exposed = reach * mix(0.32, 1.0, opening);
                     let crown = mix(0.35, 1.0, smoothstep(0.68, 0.97, oral_mask.a));
-                    out.pore_cav = mix(1.0, crown, enamel);
+                    // Fitted enamel carries its local contact visibility in
+                    // the spare oral byte. Tongue and unmarked charts stay open.
+                    let contact = saturate(in.normal_root.w * (255.0 / 120.0));
+                    out.pore_cav = mix(1.0, crown * contact, enamel);
                     let enamel_tint = mix(vec3f(0.95, 0.86, 0.78), vec3f(0.88, 0.94, 1.0), edge);
                     let bounced = mix(vec3f(0.76, 0.53, 0.48), vec3f(1.0), reach);
                     out.albedo *= mix(vec3f(1.16, 1.02, 1.0), enamel_tint * bounced, enamel);
@@ -2410,7 +2413,7 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
         let bounce = s.albedo * (vec3f(0.194, 0.147, 0.13) + s.albedo * vec3f(0.35, 0.33, 0.31));
         let opening = smoothstep(0.036, 0.31, s.ao);
         let fill = ind_irr_d * mix(0.68, 2.12, opening) + e_key * (0.036 * opening);
-        diffuse_acc += fill * ((lip + bounce) / HERO_PI) * (occluded * occluded);
+        diffuse_acc += fill * ((lip + bounce) / HERO_PI) * (occluded * occluded * s.pore_cav);
     }
     let dfg_d = hero_dfg(nv_d, s.rough_broad);
     let fss_d = f0_d * dfg_d.x + vec3<f32>(dfg_d.y);

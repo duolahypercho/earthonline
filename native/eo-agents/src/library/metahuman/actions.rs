@@ -182,6 +182,41 @@ const ACTIONS: &[usize] = &[
     AK_NOSE_SNEER_R,
 ];
 
+// The fitted teeth share one mesh. Opposing surface normals across a narrow
+// groove catch light from one another and block the open hemisphere. Use the
+// strongest such pair within a crown, separately for each dental arch.
+fn dental_visibility(samples: &mut [(usize, Vec3, Vec3, bool)], extra: &mut [crate::HeroVertexExtra]) {
+    samples.sort_unstable_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    let mut blocked = vec![0.0f32; samples.len()];
+    for (i, &(_, p, normal, lower)) in samples.iter().enumerate() {
+        for (j, &(_, other, facing, other_lower)) in samples.iter().enumerate().skip(i + 1) {
+            let delta = other - p;
+            if delta.x >= 5. {
+                break;
+            }
+            if other_lower != lower {
+                continue;
+            }
+            let r2 = delta.length_squared();
+            if !(0.001..25.).contains(&r2) {
+                continue;
+            }
+            let a = normal.dot(delta);
+            let b = -facing.dot(delta);
+            if a > 0. && b > 0. {
+                let response = a * b / r2 * ramp(5., 1., r2.sqrt());
+                blocked[i] = blocked[i].max(response);
+                blocked[j] = blocked[j].max(response);
+            }
+        }
+    }
+    // The existing oral byte is 120 for enamel and 180 for tongue.
+    // Preserve the original value outside opposing surfaces.
+    for (&(i, _, _, _), visibility) in samples.iter().zip(blocked) {
+        extra[i].attrs[1] = (120. * (1. - 0.5 * visibility)).round() as u8;
+    }
+}
+
 // Signed logarithmic area change of the triangles meeting at one vertex.
 // Positive when the surface gathers, zero in a rigid transformation.
 fn compression(rest: f32, deformed: f32) -> f32 {
@@ -208,6 +243,7 @@ pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
     let src = &mesh.morphs;
     let mut rows = vec![Vec::new(); mesh.tier.vertices.len()];
     let mut points = Vec::new();
+    let mut teeth = Vec::new();
     for (i, (v, e)) in mesh.tier.vertices.iter().zip(&mesh.extra).enumerate() {
         if let Some(h) = src.headers.get(src.vertex_header[i] as usize) {
             let base = h.delta_offset as usize;
@@ -219,6 +255,11 @@ pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
         }
         let mm = frame.mm(v.pos);
         let jaw = -displacement(&rows[i], AK_JAW_OPEN).y / scale;
+        if matches!(e.attrs, [180, 120, _, 0x58]) {
+            let [x, y, z, _] = v.normal;
+            let normal = Vec3::new(x as f32, y as f32, z as f32).normalize_or_zero();
+            teeth.push((i, mm, normal, jaw > 0.012));
+        }
         let blink = displacement(&rows[i], AK_EYE_BLINK_L) + displacement(&rows[i], AK_EYE_BLINK_R);
         points.push((
             i,
@@ -235,6 +276,7 @@ pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
             },
         ));
     }
+    dental_visibility(&mut teeth, &mut mesh.extra);
     let pos: Vec<_> = mesh
         .tier
         .vertices
@@ -375,6 +417,22 @@ mod tests {
         assert!(c > 0.25 && (c + compression(0.6, 0.8)).abs() < 0.001);
         assert_eq!(compression(1., 1.), 0.);
         assert_eq!(compression(0., 0.), 0.);
+    }
+
+    #[test]
+    fn portrait_dental_contact_requires_opposing_surfaces_on_the_same_arch() {
+        let mut extra = vec![crate::HeroVertexExtra::default(); 5];
+        let mut samples = [
+            (0, Vec3::ZERO, Vec3::X, false),
+            (1, Vec3::X, Vec3::NEG_X, false),
+            (2, Vec3::Y * 6., Vec3::X, false),
+            (3, Vec3::Y * 6. + Vec3::X, Vec3::NEG_X, true),
+            (4, Vec3::Y * 6. + Vec3::X * 2., Vec3::X, false),
+        ];
+        dental_visibility(&mut samples, &mut extra);
+        assert_eq!(extra[0].attrs[1], 60);
+        assert_eq!(extra[1].attrs[1], 60);
+        assert!(extra[2..].iter().all(|v| v.attrs[1] == 120));
     }
 
     #[test]
