@@ -377,6 +377,9 @@ const FX_GLITTER_K: f32 = 3.0;
 // reference wind plus the metre-scale chop it leaves out (4 x), so a
 // waterfront lamp a kilometre off throws its column most of the way to the eye.
 const FX_GLITTER_MSS: f32 = SKY_SEA_MSS * 4.0;
+// (`--long-reflections`) how far a high lamp's column is lifted toward the eye
+// across the water (a waterfront lamp's cap is 30).
+const FX_HIGH_LAMP_FAR: f32 = 8.0;
 
 /// The in-plane facet tilt (rad) the reflection of a lamp `hl` m over the sea
 /// and `dist` m away needs at `x` m from under an eye `he` m over the sea.
@@ -434,7 +437,9 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     var out: FxOut;
     out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     let l = fx_lights[ii];
-    if (vi >= 6u || (l.kind != 0u && l.kind != 3u) || (u32(l.pad) & 2u) == 0u || !sky_on(skyu.flags.x, SKY_SPRITES)) { // (bit 1: by the water; bit 2 `--luminaires`)
+    // (`--long-reflections`) the bridges' necklace and aviation lights (kind 2) too
+    let bridge = SF_LONG_REFLECTIONS && l.kind == 2u;
+    if (vi >= 6u || (l.kind != 0u && l.kind != 3u && !bridge) || (u32(l.pad) & 2u) == 0u || !sky_on(skyu.flags.x, SKY_SPRITES)) { // (bit 1: by the water; bit 2 `--luminaires`)
         return out;
     }
     // The lens, as the luminaire sprite draws it.
@@ -458,12 +463,20 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
     let wide = FX_GLITTER_K * sqrt(0.5 * FX_GLITTER_MSS) * max(he, hl) + 0.5;
     // (and 3 x for the column: a lamp is the brightest thing on a night sea and its
     // broken column reaches the eye in every photograph of a waterfront)
-    let ci = l.color * lum.w * min(1.0, 144.0 / (wide * wide)) * 3.0;
+    // (`--long-reflections`) a high lamp keeps its whole column: the per-point
+    // lobe below already spreads its light over the wider patch.
+    let high_fade = select(min(1.0, 144.0 / (wide * wide)), 1.0, SF_LONG_REFLECTIONS);
+    let ci = l.color * lum.w * high_fade * 3.0;
     // (sea r6: and a lamp across the water keeps its column: the eye adapts to the
     // night bay and sees the far columns where the per-point radiance has fallen
     // with the square of the range; up to 30 x from 150 m out)
     // (only for street lamps by the water: a bridge light 60 m up lights a broad patch)
-    let ci_far = ci * mix(1.0, clamp(dist * dist / 22500.0, 1.0, 30.0), 1.0 - smoothstep(12.0, 20.0, hl));
+    let high = smoothstep(12.0, 20.0, hl);
+    var far_gain = mix(1.0, clamp(dist * dist / 22500.0, 1.0, 30.0), 1.0 - high);
+    if (SF_LONG_REFLECTIONS) {
+        far_gain = clamp(dist * dist / 22500.0, 1.0, mix(30.0, FX_HIGH_LAMP_FAR, high));
+    }
+    let ci_far = ci * far_gain;
     // Too faint to see at the frame's exposure: not drawn.
     let xs = fx_tilt_at(0.0, dist, he, hl);
     let peak = fx_glitter(vec3<f32>(eye.x + dir.x * xs, SKY_SEA_Y, eye.z + dir.y * xs), lp, ci_far);
@@ -522,6 +535,14 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
         dash = mix(0.3, 1.7, smoothstep(-0.2, 0.6, sin(along * (2.6 + 0.8 * sin(along * 0.05 + across * 0.4)) + wob + skyu.wet.w * 1.7)));
     }
     lum = lum * dash * (1.0 - smoothstep(0.35, 1.0, across / w));
+    if (SF_LONG_REFLECTIONS) {
+        // the column is as wide as the waves scatter it at its mirror point,
+        // 2 h H / (h + H) per radian of cross slope: narrow, however high the lamp
+        let he = max(skyu.eye.y - SKY_SEA_Y, 0.3);
+        let hl = max(lp.y - SKY_SEA_Y, 0.5);
+        let wc = sqrt(0.5 * FX_GLITTER_MSS) * 2.0 * he * hl / (he + hl) + 0.4;
+        lum *= exp(-0.5 * across * across / (wc * wc));
+    }
     // The range fog on the way to the eye, as the water draws its own.
     let vd = dot(s - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(s.y - skyu.eye.y);
     lum = lum * (1.0 - lk_smooth(look.fog.x, look.fog.y, vd));
