@@ -1,0 +1,175 @@
+--- a/native/eo-streetscape/src/mesh/sidewalk.rs
++++ b/native/eo-streetscape/src/mesh/sidewalk.rs
+@@ -9,7 +9,8 @@
+     P2, bbox, bboxes_overlap, dist, distance_to_ring_boundary, dot, len, normalize,
+     project_point_to_segment, sub,
+ };
+-use crate::junction::JunctionLayout;
++use crate::junction::{JunctionArea, JunctionLayout};
++use crate::network::CleanedNetwork;
+ use crate::paving_material::{
+     ResolutionTier, ResolvedPaving, ResolvedPavingPlan, apply_to_semantics, with_block_variation,
+ };
+@@ -17,6 +18,15 @@
+
+ type Bounds = (P2, P2);
+ type Road<'a> = (Bounds, &'a [P2]);
++
++pub(super) fn is_walk(net: &CleanedNetwork, ci: usize) -> bool {
++    let c = &net.corridors[ci];
++    c.is_pedestrian_only() && !c.stairway
++}
++
++pub(super) fn is_walk_junction(net: &CleanedNetwork, j: &JunctionArea) -> bool {
++    !j.leg_mouths.is_empty() && j.leg_mouths.iter().all(|m| is_walk(net, m.corridor_idx))
++}
+
+ pub(super) fn corridor_bounds(layout: &JunctionLayout) -> Vec<Bounds> {
+     layout
+@@ -44,12 +54,14 @@
+     paving: Option<&'a ResolvedPavingPlan>,
+     pub(super) corridor_bounds: Vec<Bounds>,
+     pub(super) ground_roads: Vec<Road<'a>>,
++    kerb_hosts: Vec<usize>,
+     pub(super) slope_cap_m: f64,
+ }
+
+ impl<'a> SidewalkSurfaces<'a> {
+     pub fn new(world: &'a StreetscapeWorld) -> Self {
+         Self::from_layout(
++            &world.network,
+             &world.junctions,
+             world.paving_plan.as_ref(),
+             corridor_bounds(&world.junctions),
+@@ -58,30 +70,39 @@
+     }
+
+     pub(super) fn from_layout(
++        net: &CleanedNetwork,
+         layout: &'a JunctionLayout,
+         paving: Option<&'a ResolvedPavingPlan>,
+         corridor_bounds: Vec<Bounds>,
+         slope_cap_m: f64,
+     ) -> Self {
+-        let ground_roads = layout
+-            .trimmed_corridors
+-            .iter()
+-            .filter(|tc| tc.level_id == 0)
+-            .flat_map(|tc| tc.all_carriageway_polygons())
+-            .chain(
+-                layout
+-                    .junctions
+-                    .iter()
+-                    .filter(|j| j.level_id == 0 && j.polygon.len() >= 3)
+-                    .map(|j| &j.polygon),
+-            )
+-            .map(|p| (bbox(p), p.as_slice()))
+-            .collect();
++        // Detached walks use carriageway polygons for clipping and grade ties.
++        // Their mouths and sides are sidewalk seams, not exterior road kerbs.
++        let mut ground_roads = Vec::new();
++        let mut kerb_hosts = Vec::new();
++        let mut add = |poly: &'a [P2], walk: bool| {
++            if !walk {
++                kerb_hosts.push(ground_roads.len());
++            }
++            ground_roads.push((bbox(poly), poly));
++        };
++        for tc in layout.trimmed_corridors.iter().filter(|tc| tc.level_id == 0) {
++            let walk = is_walk(net, tc.corridor_idx);
++            for poly in tc.all_carriageway_polygons() {
++                add(poly, walk);
++            }
++        }
++        for j in &layout.junctions {
++            if j.level_id == 0 && j.polygon.len() >= 3 {
++                add(&j.polygon, is_walk_junction(net, j));
++            }
++        }
+         Self {
+             layout,
+             paving,
+             corridor_bounds,
+             ground_roads,
++            kerb_hosts,
+             slope_cap_m,
+         }
+     }
+@@ -137,6 +158,10 @@
+     pub fn exterior(&self, strip: &ExteriorWalkStrip) -> SidewalkFrame<'a> {
+         let bounds = bbox(&strip.polygon);
+         let roads = self.roads_near(bounds);
++        let kerb_roads: Vec<_> = self.kerb_hosts.iter()
++            .map(|&i| self.ground_roads[i])
++            .filter(|&(bb, _)| bboxes_overlap(bounds, bb, 0.35))
++            .collect();
+         let mut segments = Vec::new();
+         for ring in std::iter::once(&strip.polygon).chain(&strip.holes) {
+             for (i, &a) in ring.iter().enumerate() {
+@@ -145,7 +170,7 @@
+                     continue;
+                 }
+                 let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+-                if roads.iter().any(|&(bb, road)| {
++                if kerb_roads.iter().any(|&(bb, road)| {
+                     bboxes_overlap((mid, mid), bb, 0.35)
+                         && distance_to_ring_boundary(mid, road) <= 0.30
+                 }) {
+@@ -309,6 +334,57 @@
+     use crate::ingest::build_world_hardset_network;
+     use crate::paving_material::{PavingMaterial, unpack_material_id};
+     use eo_data::standards::Rulebook;
++
++    #[test]
++    fn exterior_walk_keeps_road_kerb_but_leaves_footway_mouth_flush() {
++        use crate::ingest::{GlobalFrame, SourceNetwork, SourceWay};
++        use crate::section::StripKind;
++        let mut source = SourceNetwork::empty(
++            "walk_join", "us-ca-sf", GlobalFrame::at_lat_lon(0., 0., 1.),
++        );
++        source.ways.push(SourceWay::simple(
++            "walk", "", "footway", vec![[30., 0.], [30., -40.]],
++        ));
++        let mut road = SourceWay::simple(
++            "road", "Street", "residential", vec![[0., 8.], [60., 8.]],
++        );
++        road.lanes = Some(2);
++        source.ways.push(road);
++        let world = StreetscapeWorld::build(&source, &FlatElevation(0.)).unwrap();
++        let surfaces = SidewalkSurfaces::new(&world);
++        let tc = |walk| world.junctions.trimmed_corridors.iter()
++            .find(|tc| is_walk(&world.network, tc.corridor_idx) == walk)
++            .unwrap();
++        let path = tc(true);
++        let mouth = if path.start_mouth[0][1] > path.end_mouth[0][1] {
++            path.start_mouth
++        } else {
++            path.end_mouth
++        };
++        let road = tc(false);
++        let edge = [&road.left_kerb_edge, &road.right_kerb_edge].into_iter()
++            .min_by(|x, y| x[0][1].total_cmp(&y[0][1])).unwrap();
++        let [c, d] = [edge[0], *edge.last().unwrap()];
++        let [a, b] = if (mouth[0][0] < mouth[1][0]) == (c[0] < d[0]) {
++            mouth
++        } else {
++            [mouth[1], mouth[0]]
++        };
++        let strip = ExteriorWalkStrip {
++            id: 1,
++            corridor_idx: road.corridor_idx,
++            side: 1,
++            kind: StripKind::SidewalkThroughway,
++            polygon: vec![c, d, [d[0], b[1]], b, a, [c[0], a[1]]],
++            holes: Vec::new(),
++        };
++        let frame = surfaces.exterior(&strip);
++        assert!(frame.exterior_edges().contains(&[c, d]));
++        assert!(!frame.exterior_edges().contains(&[b, a]));
++        assert!(frame.roads.iter().any(|&(_, ring)| {
++            distance_to_ring_boundary(a, ring) < 1e-6 && distance_to_ring_boundary(b, ring) < 1e-6
++        }));
++    }
+
+     #[test]
+     fn surveyed_frontages_keep_block_paving_and_metric_coordinates_across_rulebooks() {

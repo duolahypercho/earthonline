@@ -1,0 +1,188 @@
+--- a/native/eo-streetscape/src/lib.rs
++++ b/native/eo-streetscape/src/lib.rs
+@@ -23,6 +23,7 @@
+ pub mod junction;
+ pub mod mesh;
+ pub mod network;
++pub mod osm_basis;
+ pub mod paving_material;
+ pub mod report;
+ pub mod section;
+@@ -73,6 +74,7 @@
+     BikeLane = 14,
+     Median = 15,
+     Handrail = 16,
++    Rail = 17,
+ }
+
+ /// Semantic vertex flag bits (coordinated with `eo-render` #15).
+@@ -395,6 +397,10 @@
+                     in_box(s.pos).then(|| s.clone())
+                 })
+                 .collect(),
++            bicycle_stops: source.bicycle_stops.iter().filter(|s| in_box(s.pos)).cloned().collect(),
++            unmarked_way_ids: source.unmarked_way_ids.clone(),
++            independent_walk_ids: source.independent_walk_ids.clone(),
++            service_turns: source.service_turns.iter().filter(|s| in_box(s.pos)).cloned().collect(),
+             turn_restrictions: gather(&self.turn_restrictions)
+                 .into_iter()
+                 .filter_map(|i| {
+@@ -429,6 +435,14 @@
+                     let c = source.curb_zones.get(i)?;
+                     in_box(c.pos).then(|| c.clone())
+                 })
++                .collect(),
++            curb_profiles: source.curb_profiles.clone(),
++            junction_surveys: source.junction_surveys.clone(),
++            rail_tracks: source
++                .rail_tracks
++                .iter()
++                .filter(|rt| poly_hits(&rt.points))
++                .cloned()
+                 .collect(),
+         }
+     }
+@@ -517,7 +531,7 @@
+         auto_merge: bool,
+         surveyed_frontages: bool,
+     ) -> Result<CityStreetTopology> {
+-        let network = network::clean_network_full_with_frontages(
++        let mut network = network::clean_network_full_with_frontages(
+             source,
+             rb,
+             Some(terrain),
+@@ -525,7 +539,14 @@
+             auto_merge,
+             surveyed_frontages,
+         )?;
+-        let sections = section::build_sections_with_frontages(&network, rb, surveyed_frontages)?;
++        // Match surveyed widths to the resolved two-way corridor, after all
++        // split and merge decisions. Reject an inconsistent survey before it
++        // can delete a travel, bike or transit lane to make the numbers fit.
++        let mut sections = section::build_sections_with_frontages(&network, rb, surveyed_frontages)?;
++        if !source.curb_profiles.is_empty() {
++            section::apply_curb_profiles(&mut network, &mut sections, &source.curb_profiles, rb, surveyed_frontages)?;
++            network::clear_path_joints(&mut network, &sections, source, terrain);
++        }
+         let mut handoff = structures_handoff::build_structures_handoff(&network, &sections, rb)?;
+         structures_handoff::populate_handoff_seam_heights(&mut handoff, &network, terrain, rb)?;
+         let corridor_enclosed_sides = network::compute_planar_enclosed_sides(&network);
+@@ -918,6 +939,15 @@
+             }
+         }
+
++        // Clip auxiliary source records via Phase I O(1) tile index to the target tile + 64 m halo
++        // instead of scanning all 170k+ citywide buildings & ways on every tile cook!
++        let pad = 64.0;
++        let local_source = topo.source_index.clip_aabb(
++            source,
++            [tile_mn[0] - pad, tile_mn[1] - pad],
++            [tile_mx[0] + pad, tile_mx[1] + pad],
++        );
++
+         let local_net = network::CleanedNetwork {
+             corridors: local_corridors,
+             clusters: local_clusters,
+@@ -926,16 +956,8 @@
+             split_crossings: topo.network.split_crossings,
+             level_seams: local_seams,
+             auto_merged_gaps: topo.network.auto_merged_gaps,
++            rail_tracks: local_source.rail_tracks.clone(),
+         };
+-
+-        // Clip auxiliary source records via Phase I O(1) tile index to the target tile + 64 m halo
+-        // instead of scanning all 170k+ citywide buildings & ways on every tile cook!
+-        let pad = 64.0;
+-        let local_source = topo.source_index.clip_aabb(
+-            source,
+-            [tile_mn[0] - pad, tile_mn[1] - pad],
+-            [tile_mx[0] + pad, tile_mx[1] + pad],
+-        );
+
+         let eff_opts = if opts.real_paving && opts.paving_overlay.is_none() {
+             StreetscapeBuildOptions {
+@@ -1063,7 +1085,44 @@
+         opts: StreetscapeBuildOptions<'_>,
+     ) -> Result<Self> {
+         let coverage = active_src.coverage_summary();
+-        let junctions = junction::build_junctions_and_shed(&mut network, &mut sections, rb)?;
++        let mut junctions = junction::build_junctions_and_shed(&mut network, &mut sections, rb)?;
++        // Folding a short junction stub can be the first point at which the
++        // survey's full-span identifier exists. Make the rail and curb query
++        // against that identity, and rebuild pads only for a newly fitted span.
++        if !active_src.curb_profiles.is_empty() {
++            let pending: std::collections::HashMap<_, _> = network.corridors.iter().zip(&sections)
++                .filter_map(|(c, s)| {
++                    let profile = active_src.curb_profiles.get(&c.id)?;
++                    let rail = profile.trackside.is_some()
++                        && !s.strips.iter().any(|k| k.kind == section::StripKind::Tramway);
++                    let measured_row = profile.divider.as_ref().is_some_and(|d| d.median_parking.is_some() || d.curb_reserve.is_some());
++                    let span = (profile.curb_span.is_some() || measured_row)
++                        && c.width_override_m != Some(profile.width_m);
++                    (rail || span).then(|| (c.id, profile.clone()))
++                }).collect();
++            if !pending.is_empty() {
++                section::apply_curb_profiles(&mut network, &mut sections, &pending, rb, opts.surveyed_frontages)?;
++                if network.corridors.iter().zip(&sections).any(|(c, s)| {
++                    pending.get(&c.id).is_some_and(|p| {
++                        ((p.curb_span.is_some() || p.divider.as_ref().is_some_and(|d| d.median_parking.is_some() || d.curb_reserve.is_some()))
++                            && c.width_override_m == Some(p.width_m))
++                            || (p.trackside.is_some()
++                                && s.strips.iter().any(|k| k.kind == section::StripKind::Tramway))
++                    })
++                }) {
++                    junctions = junction::build_junctions_and_shed(&mut network, &mut sections, rb)?;
++                }
++            }
++        }
++        let changed = junction::compound::restore_crossing_links(active_src, &mut network, &mut sections, &junctions, rb)?;
++        let mut sides = None;
++        if changed {
++            junctions = junction::build_junctions_and_shed(&mut network, &mut sections, rb)?;
++            sides = Some(network::compute_planar_enclosed_sides(&network));
++        }
++        let corridor_enclosed_sides = sides.as_deref().or(corridor_enclosed_sides);
++        junction::registered::apply(active_src, &network, &mut junctions, rb)?;
++        junction::registered::continuous_dividers(active_src, &network, &sections, &mut junctions)?;
+         let blocks = blocks::build_blocks_full(
+             &network,
+             &sections,
+@@ -1074,7 +1133,7 @@
+             opts.switchback_streets && !switchback_way_ids.is_empty(),
+         )?;
+         let mut access = access::build_access_and_roadside(active_src, &network, &sections, &junctions, &blocks, rb)?;
+-        let mut contract = contract::build_street_contract_with_options(
++        let mut contract = contract::build_street_contract_at_grade(
+             active_src,
+             &network,
+             &sections,
+@@ -1083,6 +1142,7 @@
+             &access,
+             rb,
+             opts.procedural_signs,
++            Some(terrain),
+         )?;
+         let mut handoff = structures_handoff::build_structures_handoff(&network, &sections, rb)?;
+         let heights = heights::solve_heights_with_datums(
+@@ -1147,7 +1207,7 @@
+             )?;
+             access::append_switchback_roadside_zones(&mut access, &switchbacks);
+         }
+-        let meshes = mesh::build_meshes_lod_full_for_tile(
++        let mut meshes = mesh::build_meshes_lod_full_for_tile(
+             &network,
+             &sections,
+             &junctions,
+@@ -1162,6 +1222,12 @@
+             &switchbacks,
+             target_tile,
+         );
++        if target_tile.is_none() && !active_src.curb_profiles.is_empty() {
++            mesh::boarding::apply(&mut meshes, &sections, active_src, rb)?;
++        }
++        if target_tile.is_none() {
++            contract::turn_fit::constrain(&mut contract, &meshes);
++        }
+
+         Ok(Self {
+             name: world_name.to_string(),

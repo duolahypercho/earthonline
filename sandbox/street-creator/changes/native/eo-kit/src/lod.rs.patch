@@ -1,0 +1,21 @@
+--- a/native/eo-kit/src/lod.rs
++++ b/native/eo-kit/src/lod.rs
+@@ -92,6 +92,9 @@
+     // while the near tile loads. Fine surface wear remains near-only.
+     let grant_sign = |p: &Part| matches!(p.kind.as_str(), "blade-sign" | "blade-bracket") && p.slot.starts_with("grant-");
+     let fg_keep = |p: &Part| crate::fillmore_geary_buildings::keep_at_lod(&p.kind, &p.slot);
++    let patch_entry = |p: &Part| {
++        p.kind == "door-leaf" && p.meta.s("aperture").is_some_and(|id| id.starts_with("patch-entry:"))
++    };
+     match rung {
+         0 => plan.parts.clone(),
+         1 => collapse_wall_bands(
+@@ -104,7 +107,7 @@
+         2 => {
+             let mut parts = collapse_wall_bands(plan.parts
+                 .iter()
+-                .filter(|p| (!lod2_drops(&p.kind) && !drops_by_meta_lod(p, 2)) || grant_sign(p) || fg_keep(p))
++                .filter(|p| (!lod2_drops(&p.kind) && !drops_by_meta_lod(p, 2)) || grant_sign(p) || fg_keep(p) || patch_entry(p))
+                 .cloned()
+                 .collect());
+             crate::pcg::city_infill::complete_coarse_glass(plan, &mut parts);

@@ -1,0 +1,106 @@
+--- a/native/eo-data/src/standards.rs
++++ b/native/eo-data/src/standards.rs
+@@ -13,6 +13,12 @@
+ #[derive(Deserialize)]
+ struct Entry {
+     id: String,
++    #[serde(default)]
++    value: Option<serde_json::Value>,
++    #[serde(default)]
++    unit: Option<serde_json::Value>,
++    #[serde(default)]
++    confidence: Option<String>,
+     #[serde(rename = "metricValue", default)]
+     metric_value: Option<serde_json::Value>,
+ }
+@@ -777,19 +783,26 @@
+     pub meta: Option<RulebookMeta>,
+     metric: HashMap<String, serde_json::Value>,
+     known: HashSet<String>,
++    word_spacing_ratio: Option<f64>,
+ }
+
+ impl RulebookLayer {
+     pub fn from_bytes(fallback_id: &str, bytes: &[u8]) -> Result<Self> {
+         let src: RulebookFile = serde_json::from_slice(bytes)?;
+         let id = src.jurisdiction.as_ref().map(|m| m.id.clone()).unwrap_or_else(|| fallback_id.to_string());
++        // Word spacing is a dimensionless multiple, not a length. Keep the
++        // metric registry strict for every row, including this one.
++        let word_spacing_ratio = src.entries.iter().find(|e| e.id == "word-marking-spacing")
++            .filter(|e| e.unit.is_none() && e.confidence.as_deref() == Some("primary-source-checked"))
++            .and_then(|e| e.value.as_ref()?.get("minTimesCharHeight")?.as_f64())
++            .filter(|v| v.is_finite() && *v > 0.);
+         let known = src.entries.iter().map(|e| e.id.clone()).collect();
+         let metric = src
+             .entries
+             .into_iter()
+             .filter_map(|e| e.metric_value.filter(|v| !v.is_null()).map(|v| (e.id, v)))
+             .collect();
+-        Ok(Self { id, meta: src.jurisdiction, metric, known })
++        Ok(Self { id, meta: src.jurisdiction, metric, known, word_spacing_ratio })
+     }
+ }
+
+@@ -1351,6 +1364,31 @@
+         Self::bundled(LONDON_UK_ID)
+     }
+
++    /// Resolve a bundled regional street-standards rulebook strictly from geographic
++    /// latitude/longitude bounding boxes (zero city or street names).
++    pub fn resolve_for_lat_lon(lat: f64, lon: f64) -> &'static str {
++        if !lat.is_finite() || !lon.is_finite() {
++            return UN_VIENNA_BASELINE_ID;
++        }
++        // North America (MUTCD family: yellow double centerlines, 6.1 m daylighting, 30-61 cm stop bars).
++        if (18.0..=72.0).contains(&lat) && (-170.0..=-50.0).contains(&lon) {
++            return "us-ca";
++        }
++        // United Kingdom & Ireland (LHT TSRGD family).
++        if (49.5..=61.0).contains(&lat) && (-11.0..=2.0).contains(&lon) {
++            return LONDON_UK_ID;
++        }
++        // Japan (LHT MLIT family).
++        if (24.0..=46.0).contains(&lat) && (122.0..=146.0).contains(&lon) {
++            return "jp-tokyo";
++        }
++        // Benelux / Low Countries (RHT protected-intersection family).
++        if (50.7..=53.7).contains(&lat) && (3.2..=7.3).contains(&lon) {
++            return "nl-amsterdam";
++        }
++        UN_VIENNA_BASELINE_ID
++    }
++
+     /// Load a bundled verified rulebook by jurisdiction ID
+     /// (`"us-ca-sf"`, `"jp-tokyo"`, `"nl-amsterdam"`, `"london-uk"`, `"un-vienna-baseline"`).
+     /// All bundled jurisdictions chain cleanly to `un-vienna-baseline` at the root.
+@@ -1484,6 +1522,20 @@
+         self.meta.bike_strip_order
+     }
+
++    /// Standard letter height and minimum clear distance between successive
++    /// rows of one low-speed message. A partial standard is a data error.
++    pub fn pavement_word_dimensions(&self) -> Result<Option<(f64, f64)>> {
++        let id = "word-marking-spacing";
++        if !self.knows(id) && !self.knows("word-marking-height") {
++            return Ok(None);
++        }
++        let factor = self.layers.iter().find(|l| l.known.contains(id))
++            .and_then(|l| l.word_spacing_ratio)
++            .ok_or_else(|| anyhow!("{} lacks a verified word spacing ratio", self.id()))?;
++        let height = self.metric_key("word-marking-height", "caltransStandard")?;
++        Ok(Some((height, height * factor)))
++    }
++
+     /// Which jurisdiction layer in the chain (`city -> state -> country`) supplied `id`.
+     pub fn source_of(&self, id: &str) -> Option<&str> {
+         self.layers.iter().find(|l| l.metric.contains_key(id)).map(|l| l.id.as_str())
+@@ -1860,6 +1912,9 @@
+     }
+     pub fn limit_line_width(&self) -> Result<f64> {
+         self.metric_key("limit-line-width", "min")
++    }
++    pub fn limit_line_width_max(&self) -> Result<f64> {
++        self.metric_key("limit-line-width", "max")
+     }
+     pub fn limit_line_setback(&self) -> Result<f64> {
+         self.metric_key("limit-line-setback-from-crosswalk", "minFromCrosswalk")

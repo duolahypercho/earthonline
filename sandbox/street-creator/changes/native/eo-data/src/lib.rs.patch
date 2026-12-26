@@ -1,0 +1,66 @@
+--- a/native/eo-data/src/lib.rs
++++ b/native/eo-data/src/lib.rs
+@@ -277,10 +277,21 @@
+ }
+
+ #[derive(Debug, Deserialize)]
++struct RawRailWay {
++    id: RecordId,
++    #[serde(default)]
++    railway: String,
++    #[serde(default)]
++    points: Vec<f64>,
++}
++
++#[derive(Debug, Deserialize)]
+ struct RawCity {
+     meta: CityMeta,
+     #[serde(default)]
+     roads: Vec<RawRoad>,
++    #[serde(rename = "railWays", default)]
++    rail_ways: Vec<RawRailWay>,
+     #[serde(rename = "detailBuildings", default)]
+     detail_buildings: Vec<RawBuilding>,
+     #[serde(default)]
+@@ -359,6 +370,14 @@
+     pub points64: Vec<[f64; 2]>,
+ }
+
++/// A mapped surface railway / tram / light-rail track way (`railWays`).
++#[derive(Clone, Debug)]
++pub struct RailWay {
++    pub id: String,
++    pub railway: String,
++    pub points64: Vec<[f64; 2]>,
++}
++
+ /// A way's OSM `layer` tag as the city file writes it: a number, a numeric
+ /// string (`"-1"`), or absent. Absent, empty or not a whole number is 0
+ /// (at grade).
+@@ -389,6 +408,7 @@
+     pub meta: CityMeta,
+     pub buildings: Vec<Building>,
+     pub roads: Vec<Road>,
++    pub rail_ways: Vec<RailWay>,
+     pub signals: usize,
+     pub merge: MergeReport,
+     /// what the ground plan did (None at scale 1).
+@@ -640,6 +660,17 @@
+             })
+             .collect();
+
+-        Ok(City { signals: raw.signals.len(), meta: raw.meta, buildings, roads, merge, ground_plan: plan_report_of })
++        let rail_ways = raw
++            .rail_ways
++            .into_iter()
++            .filter(|r| r.points.len() >= 4)
++            .map(|r| RailWay {
++                id: r.id.key(),
++                railway: r.railway,
++                points64: r.points.chunks_exact(2).map(|c| [c[0] * gs, c[1] * gs]).collect(),
++            })
++            .collect();
++
++        Ok(City { signals: raw.signals.len(), meta: raw.meta, buildings, roads, rail_ways, merge, ground_plan: plan_report_of })
+     }
+ }

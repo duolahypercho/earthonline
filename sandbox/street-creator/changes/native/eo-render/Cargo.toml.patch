@@ -1,0 +1,9 @@
+--- a/native/eo-render/Cargo.toml
++++ b/native/eo-render/Cargo.toml
+@@ -44,5 +44,6 @@
+ wgpu-hal = { version = "30.0.2", features = ["metal"] } # pipeline_threads.rs: the vendored copy's worker threads (vendor/wgpu-hal/EARTH-ONLINE.md)
+
+ [dev-dependencies]
++winit = "0.30.13"
+ eo-data = { path = "../eo-data" }
+ png = "0.18.1" # facade: examples/png_box.rs

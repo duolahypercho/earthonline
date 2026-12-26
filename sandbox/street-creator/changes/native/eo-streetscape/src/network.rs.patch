@@ -1,0 +1,652 @@
+--- a/native/eo-streetscape/src/network.rs
++++ b/native/eo-streetscape/src/network.rs
+@@ -115,6 +115,8 @@
+     pub placement: PlacementHint,
+     pub divided_median_m: f64,
+     pub width_override_m: Option<f64>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub measured_single_lane: Option<[[f64;3];2]>,
+     pub sidewalk_left_m: Option<f64>,
+     pub sidewalk_right_m: Option<f64>,
+     pub sidewalk_evidence: SidewalkEvidence,
+@@ -227,6 +229,12 @@
+         )
+     }
+
++    /// Separate paths join other paths, but do not create a motor-road throat.
++    /// Keep cycleways distinct from footways for traffic, surfacing and signage.
++    pub fn is_nonmotor_path(&self) -> bool {
++        self.is_pedestrian_only() || self.highway == "cycleway"
++    }
++
+     /// Project this cleaned corridor back into a minimal `SourceWay` carrying the street
+     /// identity, geometry, and Tier-1 OSM paving tags needed by `paving_material::resolve`.
+     pub fn to_paving_source_way(&self) -> SourceWay {
+@@ -279,6 +287,8 @@
+     pub level_seams: Vec<LevelSeam>,
+     #[serde(default)]
+     pub auto_merged_gaps: usize,
++    #[serde(default)]
++    pub rail_tracks: Vec<crate::ingest::SourceRailTrack>,
+ }
+
+ fn classify_level(w: &SourceWay) -> LevelKind {
+@@ -868,6 +878,7 @@
+         }
+         let mut w_clean = w.clone();
+         w_clean.points = pts;
++        w_clean.allocate_transit(rulebook.driving_side());
+         if is_foldable_non_motor_way(&w_clean.highway)
+             && !w_clean.stairway
+             && !w_clean.shared_plaza
+@@ -891,6 +902,99 @@
+     vehicle_ways.sort_by_cached_key(&sort_key);
+     foot_ways.sort_by_cached_key(&sort_key);
+
++    // 1b. Promote ground-connected, non-crossing urban street bridges (culvert / creek / rail-cut
++    //     spans where BOTH abutments attach directly to ground motor streets and ZERO lower vehicle
++    //     ways cross underneath) to continuous ground streets (`layer = 0, over_cut = true`).
++    //     Motorways, trunks, ramps, multi-level stacks, and bridges crossing over lower streets
++    //     remain strictly grade-separated on their elevated layers.
++    {
++        let pre_idx = build_polyline_index(
++            vehicle_ways
++                .iter()
++                .enumerate()
++                .map(|(i, w)| (i, w.points.as_slice())),
++        );
++        let mut promote_ground_spans: Vec<usize> = Vec::new();
++        for (i, w) in vehicle_ways.iter().enumerate() {
++            if !w.bridge
++                || w.tunnel
++                || w.cut_and_cover
++                || (w.layer != 0 && w.layer != 1)
++                || !is_motor_highway(&w.highway)
++                || matches!(
++                    w.highway.as_str(),
++                    "motorway" | "motorway_link" | "trunk" | "trunk_link"
++                )
++            {
++                continue;
++            }
++            let w_len = polyline_length(&w.points);
++            if !(0.5..=120.0).contains(&w_len) {
++                continue;
++            }
++            let p0 = w.points[0];
++            let p1 = *w.points.last().unwrap();
++            let (bmn, bmx) = bbox(&w.points);
++            let mut cands = pre_idx.query_aabb(
++                [bmn[0] - 8.0, bmn[1] - 8.0],
++                [bmx[0] + 8.0, bmx[1] + 8.0],
++            );
++            cands.sort_unstable();
++            let w_cum = arc_lengths(&w.points);
++            let interior_pts = [
++                sample_polyline(&w.points, &w_cum, w_len * 0.25).0,
++                sample_polyline(&w.points, &w_cum, w_len * 0.50).0,
++                sample_polyline(&w.points, &w_cum, w_len * 0.75).0,
++            ];
++            let mut p0_ground = false;
++            let mut p1_ground = false;
++            let mut touches_elevated = false;
++            let mut crosses_lower_road = false;
++            for j in cands {
++                if j == i {
++                    continue;
++                }
++                let wj = &vehicle_ways[j];
++                if !is_motor_highway(&wj.highway) || wj.points.len() < 2 {
++                    continue;
++                }
++                let d0 = project_point_to_polyline(p0, &wj.points).map_or(f64::INFINITY, |r| r.2);
++                let d1 = project_point_to_polyline(p1, &wj.points).map_or(f64::INFINITY, |r| r.2);
++                if wj.layer >= 1 && (d0 <= 1.0 || d1 <= 1.0) {
++                    touches_elevated = true;
++                    break;
++                }
++                if wj.layer == 0 && !wj.bridge && !wj.tunnel {
++                    if d0 <= 0.5 {
++                        p0_ground = true;
++                    }
++                    if d1 <= 0.5 {
++                        p1_ground = true;
++                    }
++                }
++                if wj.layer <= 0 && d0 > 0.5 && d1 > 0.5 {
++                    if polylines_intersect(&w.points, &wj.points)
++                        || interior_pts.iter().any(|&ip| {
++                            project_point_to_polyline(ip, &wj.points)
++                                .is_some_and(|r| r.2 < 6.0)
++                        })
++                    {
++                        crosses_lower_road = true;
++                        break;
++                    }
++                }
++            }
++            if p0_ground && p1_ground && !touches_elevated && !crosses_lower_road {
++                promote_ground_spans.push(i);
++            }
++        }
++        for i in promote_ground_spans {
++            vehicle_ways[i].layer = 0;
++            vehicle_ways[i].bridge = false;
++            vehicle_ways[i].over_cut = true;
++        }
++    }
++
+     // 2. Fold parallel mapped footways & separated cycleways into sidewalk / bikeway evidence
+     //    on their host vehicle ways using `SpatialIndex2D` (O(N log N)).
+     let mut sidewalk_ev: Vec<SidewalkEvidence> = vec![
+@@ -904,7 +1008,13 @@
+     let v_index = build_polyline_index(vehicle_ways.iter().enumerate().map(|(i, w)| (i, w.points.as_slice())));
+     let mut folded_footways = 0usize;
+     let mut standalone_footways = Vec::new();
++    let registered: HashSet<&str> = source.independent_walk_ids.iter().map(String::as_str).collect();
++    let mut surveyed_paths = Vec::new();
+     for fw in foot_ways {
++        if registered.contains(fw.id.as_str()) {
++            surveyed_paths.push(fw);
++            continue;
++        }
+         let f_cum = arc_lengths(&fw.points);
+         let (f_mid, f_dir) = sample_polyline(&fw.points, &f_cum, *f_cum.last().unwrap() * 0.5);
+         let search_r = footway_fold_max_dist + walk_w + 4.0;
+@@ -1179,6 +1289,12 @@
+                     continue;
+                 }
+                 if shared_ends == 1 {
++                    // The other ends may feed separate nodes on the same cross street.
++                    // Averaging the axes would collapse that link and transfer the
++                    // host's single-lane survey to an unrelated two-way section.
++                    if wi.measured_single_lane.is_some() && wj.measured_single_lane.is_some() {
++                        continue;
++                    }
+                     let p25 = sample_polyline(&wi.points, &ci, li * 0.25).0;
+                     let p75 = sample_polyline(&wi.points, &ci, li * 0.75).0;
+                     let d25 = project_point_to_polyline(p25, &wj.points).map_or(0.0, |v| v.2);
+@@ -1242,16 +1358,21 @@
+             let mut comb = wi.clone();
+             comb.points = dedupe_polyline(&mid_pts, 1e-3);
+             comb.oneway = SourceOneway::Both;
+-            let lf = wi.lanes.unwrap_or(2);
+-            let lb = wj.lanes.unwrap_or(2);
+-            comb.lanes_forward = Some(lf);
+-            comb.lanes_backward = Some(lb);
+-            comb.lanes = Some(lf + lb);
+-            if comb.turn_lanes_backward.is_empty() && !wj.turn_lanes_forward.is_empty() {
+-                comb.turn_lanes_backward = wj.turn_lanes_forward.clone();
+-            }
+-            let w_i = wi.width_m.unwrap_or((lf as f64) * lane_w);
+-            let w_j = wj.width_m.unwrap_or((lb as f64) * lane_w);
++            // The joined polyline follows wi's node order. A reverse
++            // one-way puts wi's traffic on the backward carriageway.
++            let (forward,backward)=if wi.oneway==SourceOneway::Reverse {(wj,wi)} else {(wi,wj)};
++            let roles=|w:&SourceWay| if w.oneway==SourceOneway::Reverse {
++                w.turn_lanes_backward.clone()
++            } else { w.turn_lanes_forward.clone() };
++            let lf=forward.lanes.unwrap_or(2);
++            let lb=backward.lanes.unwrap_or(2);
++            comb.lanes_forward=Some(lf);
++            comb.lanes_backward=Some(lb);
++            comb.lanes=Some(lf+lb);
++            comb.turn_lanes_forward=roles(forward);
++            comb.turn_lanes_backward=roles(backward);
++            let w_i = wi.width_m.unwrap_or(wi.lanes.unwrap_or(2) as f64 * lane_w);
++            let w_j = wj.width_m.unwrap_or(wj.lanes.unwrap_or(2) as f64 * lane_w);
+             let raw_gap = sep_m - 0.5 * (w_i + w_j);
+             let min_phys_median = if matches!(
+                 wi.highway.as_str(),
+@@ -1266,7 +1387,11 @@
+             } else {
+                 0.0
+             };
+-            comb.width_m = Some(sep_m + 0.5 * (w_i + w_j));
++            // A centreline separation is not a kerb survey. Estimates from
++            // motor-lane counts omit bikeways, buffers, parking and gutters.
++            // Applying them as a measured cap silently deleted through lanes.
++            comb.width_m = wi.width_m.zip(wj.width_m)
++                .map(|(a,b)| sep_m + 0.5 * (a + b));
+             // Measured zero is an absent sidewalk. Keep it distinct from an
+             // unknown side so S2 won't substitute a rulebook default.
+             let valid = |o: Option<f64>| {
+@@ -1549,7 +1674,7 @@
+     }
+
+     // Re-attach standalone non-parallel footways/paths (through-block paths).
+-    for fw in standalone_footways {
++    for fw in standalone_footways.into_iter().chain(surveyed_paths) {
+         merged_ways.push((
+             fw.clone(),
+             vec![fw.id.clone()],
+@@ -2282,6 +2407,7 @@
+                 placement: w.placement,
+                 divided_median_m: median_w,
+                 width_override_m: w.width_m,
++                measured_single_lane: w.measured_single_lane,
+                 sidewalk_left_m: w.sidewalk_left_m,
+                 sidewalk_right_m: w.sidewalk_right_m,
+                 sidewalk_evidence: ev.clone(),
+@@ -2432,6 +2558,21 @@
+             if r0 != r1 {
+                 r_adj.entry(r0).or_default().push((r1, ci, true));
+                 r_adj.entry(r1).or_default().push((r0, ci, false));
++            }
++        }
++        // Keep both ends of a mapped footway spur even when one end
++        // joins a second pedestrian path inside the cluster radius.
++        let min_walk = rulebook.sidewalk_throughway_default()?;
++        for (ci, c) in corridors.iter().enumerate() {
++            if c.highway != "footway" || c.length() < min_walk || c.length() > cluster_radius {
++                continue;
++            }
++            let a = find(&mut parent, 2 * ci);
++            let b = find(&mut parent, 2 * ci + 1);
++            if a != b && (r_adj[&a].len() == 1 || r_adj[&b].len() == 1)
++                && r_adj[&a].iter().chain(&r_adj[&b]).all(|&(_, i, _)| corridors[i].is_pedestrian_only())
++            {
++                protected_root_pairs.insert((a.min(b), a.max(b)));
+             }
+         }
+         // Detect SlipLaneTriangle: 3-cycle `(r_u, r_v, r_w)` where one leg is a one-way
+@@ -3682,7 +3823,82 @@
+         split_crossings,
+         level_seams,
+         auto_merged_gaps,
++        rail_tracks: source.rail_tracks.clone(),
+     })
++}
++
++/// A surveyed width can put a standalone path junction inside a carriageway.
++/// Preserve the mapped network and shift only the shared endpoint of paths
++/// running alongside the road. Recompute the welded approaches together.
++pub(crate) fn clear_path_joints(
++    net: &mut CleanedNetwork,
++    sections: &[crate::section::CorridorSection],
++    source: &SourceNetwork,
++    terrain: &dyn ElevationSampler,
++) {
++    let roads = build_polyline_index(net.corridors.iter().enumerate().filter_map(|(i, c)| {
++        (c.level_id == 0 && is_motor_highway(&c.highway)).then_some((i, c.points.as_slice()))
++    }));
++    let buildings = build_building_index(&source.buildings);
++    let reach = sections.iter().map(|s| s.max_carriage_half()).fold(0., f64::max);
++    for joint in &mut net.clusters {
++        if joint.level_id != 0 || joint.legs.len() < 2 || !joint.legs.iter().all(|leg| {
++            net.corridors[leg.corridor_idx].highway == "path"
++        }) {
++            continue;
++        }
++        let p = joint.center;
++        let half = joint.legs.iter().map(|leg| sections[leg.corridor_idx].max_carriage_half())
++            .fold(0., f64::max);
++        let r = reach + half;
++        let nearby = roads.query_aabb([p[0]-r, p[1]-r], [p[0]+r, p[1]+r]);
++        let mut proposed = None;
++        for &ci in &nearby {
++            let road = &net.corridors[ci];
++            let Some((s, side, d, q)) = project_point_to_polyline(p, &road.points) else { continue };
++            let sec = &sections[ci];
++            let edge = if side < 0. { sec.carriageway_half_left_at(s) }
++                else { sec.carriageway_half_right_at(s) };
++            let shift = edge + half - d;
++            if shift <= 0. || shift > 2. * half || d == 0. {
++                continue;
++            }
++            let outward = normalize(sub(p, q));
++            let (_, axis) = sample_polyline(&road.points, &arc_lengths(&road.points), s);
++            // Allow a shallow continuation that converges on the kerb,
++            // but reject any arm approaching across the roadway.
++            if !joint.legs.iter().any(|leg| dot(leg.out_dir, axis).abs() >= 0.9)
++                || joint.legs.iter().any(|leg| dot(leg.out_dir, outward) < -0.1) {
++                continue;
++            }
++            let candidate = crate::geom2d::add(p, crate::geom2d::scale(outward, shift));
++            if proposed.is_some() {
++                proposed = None;
++                break;
++            }
++            proposed = Some(candidate);
++        }
++        let Some(candidate) = proposed else { continue };
++        if segment_occluded_by_buildings(p, candidate, &source.buildings, &buildings)
++            || !grade_feasible(p, candidate, Some(terrain)) {
++            continue;
++        }
++        if nearby.iter().any(|&i| {
++            let Some((s, side, d, _)) = project_point_to_polyline(candidate, &net.corridors[i].points) else { return false };
++            let edge = if side < 0. { sections[i].carriageway_half_left_at(s) }
++                else { sections[i].carriageway_half_right_at(s) };
++            d + 1e-5 < edge + half
++        }) {
++            continue;
++        }
++        joint.center = candidate;
++        for leg in &mut joint.legs {
++            let c = &mut net.corridors[leg.corridor_idx];
++            leg.out_dir = snap_corridor_end_and_out_dir(&mut c.points, leg.at_start, candidate);
++            leg.angle_rad = leg.out_dir[1].atan2(leg.out_dir[0]);
++        }
++        joint.legs.sort_by(|a, b| a.angle_rad.total_cmp(&b.angle_rad));
++    }
+ }
+
+ /// Detect and horizontally weld all adjacent-level touchdowns (`|L_a - L_b| == 1` within `3.0 m`).
+@@ -4191,7 +4407,10 @@
+     }
+
+     for (ci, c) in net.corridors.iter().enumerate() {
+-        if drop_corr[ci] || (c.roundabout && c.length() >= 15.0) {
++        // Only a connector made internal by this merge can be absorbed here.
++        // An existing self-loop survived topology cleanup and brings both
++        // approaches to the same junction, even when an unrelated stem folds.
++        if drop_corr[ci] || c.start_cluster == c.end_cluster || (c.roundabout && c.length() >= 15.0) {
+             continue;
+         }
+         let r0 = find(&mut parent, c.start_cluster);
+@@ -4263,10 +4482,15 @@
+     let mut old_corr_to_new: Vec<Option<usize>> = vec![None; net.corridors.len()];
+     let mut new_corridors = Vec::with_capacity(net.corridors.len());
+     let mut new_sections = Vec::with_capacity(sections.len());
+-    for (ci, (c, mut sec)) in net.corridors.drain(..).zip(sections.drain(..)).enumerate() {
+-        if drop_corr[ci] {
+-            continue;
+-        }
++    // Leave the ordinary corridor order intact when retaining an existing
++    // loop. Crossing and ramp keys still use the resolved corridor index.
++    let (ordinary, loops): (Vec<_>, Vec<_>) = net.corridors
++        .drain(..)
++        .zip(sections.drain(..))
++        .enumerate()
++        .filter(|(ci, _)| !drop_corr[*ci])
++        .partition(|(_, (c, _))| c.start_cluster != c.end_cluster || c.roundabout);
++    for (ci, (c, mut sec)) in ordinary.into_iter().chain(loops) {
+         let new_idx = new_corridors.len();
+         old_corr_to_new[ci] = Some(new_idx);
+         sec.corridor_idx = new_idx;
+@@ -4499,10 +4723,240 @@
+     true
+ }
+
++/// Splice short intersection-approach stub corridors (`(stub_ci, through_cl)`) into their
++/// collinear continuation corridor across a 2-leg `ThroughJoint` split node without moving any
++/// multi-leg junction center or losing source way provenance.
++pub(crate) fn splice_short_through_stubs(
++    net: &mut CleanedNetwork,
++    sections: &mut Vec<crate::section::CorridorSection>,
++    stubs: &[(usize, usize)],
++) -> bool {
++    if stubs.is_empty() {
++        return false;
++    }
++    let mut touched_corrs: HashSet<usize> = HashSet::new();
++    let mut touched_cls: HashSet<usize> = HashSet::new();
++    let mut fold_pairs: Vec<(usize, usize)> = Vec::new();
++    let seam_cls: HashSet<usize> = net
++        .level_seams
++        .iter()
++        .flat_map(|s| [s.cluster_idx, s.upper_cluster_idx, s.lower_cluster_idx])
++        .collect();
++    let seam_corrs: HashSet<usize> = net
++        .level_seams
++        .iter()
++        .flat_map(|s| [s.upper_corridor_idx, s.lower_corridor_idx])
++        .collect();
++
++    for &(stub_ci, through_cl) in stubs {
++        if stub_ci >= net.corridors.len() || through_cl >= net.clusters.len() {
++            continue;
++        }
++        if touched_corrs.contains(&stub_ci)
++            || touched_cls.contains(&through_cl)
++            || seam_cls.contains(&through_cl)
++            || seam_corrs.contains(&stub_ci)
++        {
++            continue;
++        }
++        let cl = &net.clusters[through_cl];
++        if cl.legs.len() != 2 || cl.kind != JunctionKind::ThroughJoint {
++            continue;
++        }
++        let (leg_s, leg_c) = if cl.legs[0].corridor_idx == stub_ci {
++            (cl.legs[0], cl.legs[1])
++        } else if cl.legs[1].corridor_idx == stub_ci {
++            (cl.legs[1], cl.legs[0])
++        } else {
++            continue;
++        };
++        let cont_ci = leg_c.corridor_idx;
++        if cont_ci == stub_ci
++            || cont_ci >= net.corridors.len()
++            || touched_corrs.contains(&cont_ci)
++            || seam_corrs.contains(&cont_ci)
++        {
++            continue;
++        }
++        // Require collinear continuation through the 2-leg split node (not a sharp corner bend).
++        if dot(leg_s.out_dir, leg_c.out_dir) > -0.65 {
++            continue;
++        }
++        let stub = &net.corridors[stub_ci];
++        let cont = &net.corridors[cont_ci];
++        if stub.level_id != cont.level_id
++            || stub.roundabout
++            || cont.roundabout
++            || stub.is_switchback
++            || cont.is_switchback
++            || is_motor_highway(&stub.highway) != is_motor_highway(&cont.highway)
++        {
++            continue;
++        }
++        let w_stub = sections[stub_ci].carriage_left_m + sections[stub_ci].carriage_right_m;
++        let w_cont = sections[cont_ci].carriage_left_m + sections[cont_ci].carriage_right_m;
++        if (w_stub - w_cont).abs() > 3.0 {
++            continue;
++        }
++        let j_cl = if leg_s.at_start {
++            stub.end_cluster
++        } else {
++            stub.start_cluster
++        };
++        let cont_far_cl = if leg_c.at_start {
++            cont.end_cluster
++        } else {
++            cont.start_cluster
++        };
++        if j_cl == through_cl || cont_far_cl == through_cl || j_cl == cont_far_cl {
++            continue;
++        }
++        let stub_pts = stub.points.clone();
++        let stub_len = stub.length();
++        let stub_j_end_level = if leg_s.at_start {
++            stub.end_levels[1]
++        } else {
++            stub.end_levels[0]
++        };
++        let stub_ways = stub.source_way_ids.clone();
++
++        // Splice `stub_pts` directly onto `cont.points` while keeping `cont`'s orientation
++        // and cross-section intact and leaving `j_cl.center` untouched.
++        let mut new_pts: Vec<P2> = Vec::with_capacity(stub_pts.len() + cont.points.len());
++        if leg_c.at_start {
++            if leg_s.at_start {
++                // `stub` runs `through_cl -> j_cl`; reverse so prefix runs `j_cl -> through_cl`.
++                new_pts.extend(stub_pts.iter().rev().copied());
++            } else {
++                // `stub` already runs `j_cl -> through_cl`.
++                new_pts.extend(stub_pts.iter().copied());
++            }
++            new_pts.extend(net.corridors[cont_ci].points.iter().copied());
++            let cleaned = dedupe_polyline(&new_pts, 1e-3);
++            if cleaned.len() < 2 {
++                continue;
++            }
++            let c_mut = &mut net.corridors[cont_ci];
++            c_mut.points = cleaned;
++            c_mut.start_cluster = j_cl;
++            c_mut.end_levels[0] = stub_j_end_level;
++            // Shift any preserved station-based tapers on `cont` by the prepended stub length.
++            for t in &mut sections[cont_ci].tapers {
++                t.s_start += stub_len;
++                t.s_end += stub_len;
++            }
++            for wt in &mut sections[cont_ci].walk_tapers {
++                wt.s_start += stub_len;
++                wt.s_end += stub_len;
++            }
++            for sw in &mut sections[cont_ci].strip_warps {
++                sw.s_start += stub_len;
++                sw.s_end += stub_len;
++            }
++        } else {
++            new_pts.extend(net.corridors[cont_ci].points.iter().copied());
++            if leg_s.at_start {
++                // `stub` already runs `through_cl -> j_cl`.
++                new_pts.extend(stub_pts.iter().copied());
++            } else {
++                // `stub` runs `j_cl -> through_cl`; reverse so suffix runs `through_cl -> j_cl`.
++                new_pts.extend(stub_pts.iter().rev().copied());
++            }
++            let cleaned = dedupe_polyline(&new_pts, 1e-3);
++            if cleaned.len() < 2 {
++                continue;
++            }
++            let c_mut = &mut net.corridors[cont_ci];
++            c_mut.points = cleaned;
++            c_mut.end_cluster = j_cl;
++            c_mut.end_levels[1] = stub_j_end_level;
++        }
++        {
++            let c_mut = &mut net.corridors[cont_ci];
++            c_mut.source_way_ids.extend(stub_ways);
++            c_mut.source_way_ids.sort();
++            c_mut.source_way_ids.dedup();
++            c_mut.id = corridor_stable_id(&c_mut.source_way_ids, c_mut.level_id, &c_mut.points);
++            sections[cont_ci].corridor_id = c_mut.id;
++        }
++        let abs_ways = std::mem::take(&mut net.clusters[through_cl].absorbed_way_ids);
++        if !abs_ways.is_empty() {
++            net.clusters[j_cl].absorbed_way_ids.extend(abs_ways);
++        }
++        touched_corrs.insert(stub_ci);
++        touched_corrs.insert(cont_ci);
++        touched_cls.insert(through_cl);
++        fold_pairs.push((stub_ci, cont_ci));
++    }
++
++    if fold_pairs.is_empty() {
++        return false;
++    }
++    merge_clusters_and_fold_corridors(net, sections, &[], &[], &fold_pairs)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+     use crate::ingest::build_world_hardset_network;
++
++    #[test]
++    fn measured_carriageway_keeps_adjacent_path_junction_clear() {
++        use crate::heights::FlatElevation;
++        use crate::ingest::GlobalFrame;
++        let rb = Rulebook::bundled("us-ca-sf").unwrap();
++        let mut src = SourceNetwork::empty("path", rb.id(), GlobalFrame::at_lat_lon(0., 0., 1.));
++        let mut host = SourceWay::simple("host", "", "secondary", vec![[0., 0.], [100., 0.]]);
++        host.lanes = Some(4);
++        host.width_m = Some(16.);
++        src.ways.push(host);
++        src.ways.push(SourceWay::simple("trail", "", "path", vec![[10., 50.], [30., 10.], [50., 7.5]]));
++        src.ways.push(SourceWay::simple("connector", "", "path", vec![[40., 40.], [50., 7.5]]));
++        let mut net = clean_network(&src, &rb).unwrap();
++        let sections = crate::section::build_sections(&net, &rb).unwrap();
++        let old = net.clusters.iter().position(|c| c.legs.len() == 2 && c.legs.iter().all(|l| {
++            net.corridors[l.corridor_idx].highway == "path"
++        })).unwrap();
++        let before = net.clusters[old].center;
++        clear_path_joints(&mut net, &sections, &src, &FlatElevation(0.));
++        let joint = &net.clusters[old];
++        assert!(joint.center[1] > before[1]);
++        assert!(joint.center[1] >= 8. + rb.sidewalk_throughway_default().unwrap() * 0.5 - 1e-5);
++        for leg in &joint.legs {
++            let ends = &net.corridors[leg.corridor_idx].points;
++            assert_eq!(joint.center, if leg.at_start { ends[0] } else { *ends.last().unwrap() });
++        }
++        assert_eq!(src.ways[1].points[2], [50., 7.5]);
++    }
++
++    #[test]
++    fn keeps_nonparallel_link_outside_service_walk() {
++        use crate::ingest::GlobalFrame;
++        let rb = Rulebook::bundled("us-ca-sf").unwrap();
++        let mut src = SourceNetwork::empty("link", rb.id(), GlobalFrame::at_lat_lon(0., 0., 1.));
++        let mut host = SourceWay::simple("host", "", "service", vec![[0., 0.], [60., 0.]]);
++        host.oneway = SourceOneway::Forward;
++        host.lanes = Some(1);
++        src.ways.push(host);
++        src.ways.push(SourceWay::simple("link", "", "footway", vec![[25., 5.6], [28.4, 9.0]]));
++        src.ways.push(SourceWay::simple("bend", "", "footway", vec![[28.4, 9.0], [27., 10.4]]));
++        let network = clean_network(&src, &rb).unwrap();
++        assert!(network.corridors.iter().any(|c| c.highway == "footway" && c.source_way_ids == ["link"]));
++    }
++
++    #[test]
++    fn a_registered_park_loop_is_distinct_from_a_parallel_sidewalk() {
++        let mut src = SourceNetwork::empty("test","us-ca-sf",crate::ingest::GlobalFrame::at_lat_lon(0.,0.,1.));
++        src.ways.push(SourceWay::simple("s","Street","residential",vec![[0.,0.],[100.,0.]]));
++        src.ways.push(SourceWay::simple("p","","footway",vec![[10.,30.],[10.,11.],[90.,11.],[90.,30.]]));
++        src.ways.push(SourceWay::simple("w","","footway",vec![[20.,4.],[80.,4.]]));
++        src.independent_walk_ids.push("p".into());
++        let rb = Rulebook::bundled("us-ca-sf").unwrap();
++        let net = clean_network(&src, &rb).unwrap();
++        assert!(net.corridors.iter().any(|c| c.source_way_ids == ["p"] && c.highway == "footway"));
++        assert!(net.corridors.iter().any(|c| c.sidewalk_evidence.folded_footway_ids == ["w"]));
++        assert_eq!(net.folded_footways, 1);
++    }
+
+     #[test]
+     fn folds_parallel_footways_and_isolates_vertical_levels_in_tokyo() {
+@@ -4559,6 +5013,43 @@
+     }
+
+     #[test]
++    fn measured_arms_keep_separate_approach_nodes() {
++        use crate::ingest::GlobalFrame;
++        let rb = Rulebook::bundled("us-ca-sf").unwrap();
++        let mut src = SourceNetwork::empty("arms", rb.id(), GlobalFrame::at_lat_lon(0., 0., 1.));
++        for (id, mut points) in [
++            ("a", vec![[0., 0.], [15., 4.], [80., 4.]]),
++            ("b", vec![[0., 0.], [15., -4.], [80., -4.]]),
++        ] {
++            if id == "b" {
++                points.reverse();
++            }
++            let mut arm = SourceWay::simple(id, "Branch", "residential", points);
++            arm.oneway = SourceOneway::Forward;
++            arm.lanes = Some(1);
++            arm.width_m = Some(4.);
++            arm.measured_single_lane = Some(
++                [arm.points[0], *arm.points.last().unwrap()].map(|p| [p[0], p[1], 4.]),
++            );
++            src.ways.push(arm);
++        }
++        src.ways.push(SourceWay::simple(
++            "cross", "Cross", "residential",
++            vec![[80., -30.], [80., -4.], [80., 4.], [80., 30.]],
++        ));
++        let net = clean_network(&src, &rb).unwrap();
++        assert_eq!(net.merged_divided_pairs, 0);
++        for id in ["a", "b"] {
++            assert!(net.corridors.iter().any(|c| c.source_way_ids == [id]
++                && c.oneway == SourceOneway::Forward && c.measured_single_lane.is_some()));
++        }
++        for w in &mut src.ways {
++            w.measured_single_lane = None;
++        }
++        assert_eq!(clean_network(&src, &rb).unwrap().merged_divided_pairs, 1);
++    }
++
++    #[test]
+     fn merges_divided_motorway_into_median_corridor() {
+         let src = build_world_hardset_network("motorway-stack-interchange").unwrap();
+         let rb = Rulebook::bundled("us-ca-sf").unwrap();

@@ -1,0 +1,854 @@
+--- a/native/eo-streetscape/src/blocks.rs
++++ b/native/eo-streetscape/src/blocks.rs
+@@ -22,7 +22,9 @@
+ use eo_data::standards::Rulebook;
+ use serde::{Deserialize, Serialize};
+
++mod apron;
+ mod frontages;
++mod trail_boundary;
+
+ /// One enclosed city block extracted from the planar kerb graph, with unbroken
+ /// perimeter sidewalk rings around all corners.
+@@ -683,10 +685,27 @@
+
+     let mut pieces: Vec<Vec<P2>> = Vec::with_capacity(m + sharp_fans.len() + 4);
+     for i in 0..(m - 1) {
+-        let mut q = vec![in_pts[i], in_pts[i + 1], out_in[i + 1], out_out[i]];
+-        ensure_positive_winding(&mut q);
+-        if polygon_area(&q) > 1e-4 {
+-            pieces.push(q);
++        let a = in_pts[i];
++        let b = in_pts[i + 1];
++        let c = out_in[i + 1];
++        let d = out_out[i];
++        // On tight concave corners (`w > r`), outward miter rays `(a -> d)` and `(b -> c)` cross
++        // past the center of curvature, turning `[a, b, c, d]` into a self-intersecting bowtie
++        // whose canceling halves punch a V-notch hole out of `poly_union`. Decompose any crossing
++        // quad cleanly at its exact intersection into two positive-winding triangles!
++        if let Some((x_pt, _, _)) = crate::geom2d::intersect_segments(a, d, b, c, 1e-4) {
++            for mut tri in [vec![a, b, x_pt], vec![x_pt, d, c]] {
++                ensure_positive_winding(&mut tri);
++                if polygon_area(&tri) > 1e-4 {
++                    pieces.push(tri);
++                }
++            }
++        } else {
++            let mut q = vec![a, b, c, d];
++            ensure_positive_winding(&mut q);
++            if polygon_area(&q) > 1e-4 {
++                pieces.push(q);
++            }
+         }
+     }
+     pieces.extend(sharp_fans);
+@@ -886,7 +905,7 @@
+     let is_freeway = |c: &crate::network::Corridor| matches!(c.highway.as_str(), "motorway" | "motorway_link");
+     let mut corner_aprons: Vec<CornerApron> = Vec::new();
+     for j in &jlayout.junctions {
+-        if j.level_id != 0 || j.polygon.len() < 3 || j.leg_mouths.len() < 2 {
++        if j.level_id != 0 || j.polygon.len() < 3 || j.leg_mouths.is_empty() {
+             continue;
+         }
+         if j.leg_mouths
+@@ -1006,6 +1025,7 @@
+         let mut touches_motorway = false;
+         let mut touches_curbed_walk = false;
+         let mut touches_switchback = false;
++        let mut borders_trail = false;
+         let face_samples: Vec<P2> = face
+             .iter()
+             .enumerate()
+@@ -1016,6 +1036,13 @@
+             .collect();
+         for &(pbb, poly, is_sb, is_mw, is_cw, tc, sec) in &ground_corr_meta {
+             if crate::geom2d::bboxes_overlap(fbb, pbb, 3.5) {
++                if crate::geom2d::bboxes_overlap(fbb, pbb, 0.002)
++                    && trail_boundary::natural(&net.corridors[tc.corridor_idx], sec)
++                    && trail_boundary::abuts(&face, poly, min_through)
++                {
++                    borders_trail = true;
++                    break;
++                }
+                 if surveyed_frontages && sec.has_kerb {
+                     frontages::collect_kerbs(&mut kerbs, tc, sec);
+                 }
+@@ -1033,6 +1060,12 @@
+                 }
+             }
+         }
++        // A trail can close an open park boundary in plan. In that case
++        // generate just the real street ribbons in Step 3. The trail
++        // stays in the clipping set so the two walks still meet.
++        if borders_trail {
++            continue;
++        }
+         // Enclosed teardrop pockets trapped inside a switchback corridor belong to
+         // `SwitchbackTerrace` planter gardens, never concrete urban sidewalk slabs!
+         if touches_switchback && (!touches_curbed_walk || area_m2 < 600.0) {
+@@ -1069,28 +1102,16 @@
+         } else {
+             // Per-edge sidewalk band subtraction: carve each bounding street's OWN exact
+             // `walk_left_at(s)` / `walk_right_at(s)` ribbon and continuous corner aprons from `face`
+-            // (NEVER overriding every side of a block with uniform `max(incident_walk)`!).
+-            // Respect `corridor_enclosed_sides` when provided so enclosed vs open sides agree
+-            // identically across every 128 m tile border!
++            // (NEVER overriding every side of a block with uniform `max(incident_walk)`, and NEVER
++            // skipping a `SideRibbon` that strictly overlaps `&face` due to Phase I halo enclosure
++            // mismatch — skipping it truncates the straight edge to `min_walk_inset` while corners
++            // stay full-width, producing a `_|` stair-step notch behind corner ramps!).
++            let _ = corridor_enclosed_sides;
+             let mut block_walk_cutters: Vec<Vec<P2>> = Vec::new();
+             for sr in &side_ribbons {
+                 if sr.kind == StripKind::Verge || !crate::geom2d::bboxes_overlap(fbb, sr.bbox, 0.25) {
+                     continue;
+                 }
+-                if let Some(enc) = corridor_enclosed_sides {
+-                    if let Some(sides) = enc.get(sr.corridor_idx) {
+-                        let side_idx = if sr.side < 0 { 0 } else { 1 };
+-                        if sides[side_idx].is_none() {
+-                            // Phase I proved this corridor side faces the open exterior, not an enclosed
+-                            // city block; skip only if at least one other side is enclosed or verify
+-                            // actual interior overlap below.
+-                            let any_enclosed = sides[0].is_some() || sides[1].is_some();
+-                            if any_enclosed {
+-                                continue;
+-                            }
+-                        }
+-                    }
+-                }
+                 for poly in &sr.polys {
+                     if polygons_strictly_overlap(&face, poly, 0.05) {
+                         block_walk_cutters.push(poly.clone());
+@@ -1108,19 +1129,90 @@
+                 }
+             }
+
++            // A road ribbon can reach across a separate path into a loop of
++            // flush walks. That overlap alone is not a street frontage. Let
++            // Step 3 clip the actual ribbons against the path polygons.
++            if !touches_curbed_walk && !block_walk_cutters.is_empty() {
++                let mut walk_edge = false;
++                let mut other_edge = false;
++                for &(pbb, poly, _, _, _, tc, sec) in &ground_corr_meta {
++                    if !crate::geom2d::bboxes_overlap(fbb, pbb, 0.002)
++                        || !trail_boundary::abuts(&face, poly, min_through)
++                    {
++                        continue;
++                    }
++                    let c = &net.corridors[tc.corridor_idx];
++                    if c.is_pedestrian_only() && !c.shared_plaza && !c.stairway && !sec.has_kerb {
++                        walk_edge = true;
++                    } else {
++                        other_edge = true;
++                        break;
++                    }
++                }
++                if walk_edge && !other_edge {
++                    continue;
++                }
++            }
++
+             let furn_inner = inset_polygon(&face, curb_h + furn_w);
+-            // Shrink `kerb_inner` by a tiny 2 cm safety margin so `sidewalk_inner_loop` is strictly
+-            // contained inside `kerb_inner_loop` as a clean `earcut` hole even along zero-walk edges.
++            // Shrink `kerb_inner` by at least the ADA clear sidewalk width on curbed urban blocks
++            // so `sidewalk_inner_loop` NEVER creeps right up to the back of a curb (zero missing
++            // white sidewalk behind red curbs and zero yard encroachment into carved curb ramps!).
++            let open_lot_ring = |r: Vec<P2>| -> Option<Vec<P2>> {
++                // Morphological opening (`erode(-0.72) -> dilate(+0.72) ∩ r`) removes razor-sharp
++                // `< 1.44 m` acute wedge tails inside triangular blocks & teardrop traffic islands,
++                // and paves tiny non-buildable traffic islands / roundabout central islands
++                // (`< 32 m^2` or `< 3.0 m` wide) solid concrete so corner ramps never cut into
++                // hollow dirt holes while real city block interiors remain untouched!
++                if r.len() < 3 || polygon_area(&r) < 32.0 || inset_polygon(&r, 1.5).is_none() {
++                    return None;
++                }
++                let eroded = crate::geom2d::poly_offset(&r, -0.72);
++                let mut opened: Vec<Vec<P2>> = Vec::new();
++                for er in eroded {
++                    if er.outer.len() < 3 || polygon_area(&er.outer) < 0.25 {
++                        continue;
++                    }
++                    // Use circular round joins (`poly_offset_round`) for the dilation step so
++                    // acute `< 35 deg` V-corners stay cleanly blunted into rounded concrete noses
++                    // (a mitered dilation re-extends the acute spike back to a 0.2 m razor crack!).
++                    for dil in crate::geom2d::poly_offset_round(&er.outer, 0.72, 0.25) {
++                        if dil.outer.len() >= 3 && polygon_area(&dil.outer) >= 4.0 {
++                            for cl in crate::geom2d::poly_intersection(&dil.outer, &r) {
++                                let c = strip_hairpin_spikes(cl.outer);
++                                if c.len() >= 3 && polygon_area(&c) >= 32.0 {
++                                    opened.push(c);
++                                }
++                            }
++                        }
++                    }
++                }
++                opened
++                    .into_iter()
++                    .max_by(|a, b| polygon_area(a).total_cmp(&polygon_area(b)))
++                    .or(Some(r))
++            };
+             let sw_inner = if let Some(ref k_in) = kerb_inner {
+-                if !block_walk_cutters.is_empty() {
++                if touches_curbed_walk {
++                    let min_walk_inset = min_through.max(1.50);
++                    safe_inset(k_in, min_walk_inset).and_then(|base_core| {
++                        if block_walk_cutters.is_empty() {
++                            open_lot_ring(base_core)
++                        } else {
++                            poly_difference(&base_core, &block_walk_cutters)
++                                .into_iter()
++                                .map(|s| strip_hairpin_spikes(s.outer))
++                                .filter_map(open_lot_ring)
++                                .max_by(|a, b| polygon_area(a).total_cmp(&polygon_area(b)))
++                        }
++                    })
++                } else if !block_walk_cutters.is_empty() {
+                     let base_core = inset_polygon(k_in, 0.02).unwrap_or_else(|| k_in.clone());
+                     poly_difference(&base_core, &block_walk_cutters)
+                         .into_iter()
+                         .map(|s| strip_hairpin_spikes(s.outer))
+-                        .filter(|r| r.len() >= 3 && polygon_area(r) >= 0.5)
++                        .filter_map(open_lot_ring)
+                         .max_by(|a, b| polygon_area(a).total_cmp(&polygon_area(b)))
+-                } else if touches_curbed_walk {
+-                    safe_inset(&face, curb_h + furn_w + through_w)
+                 } else {
+                     None
+                 }
+@@ -1174,8 +1266,13 @@
+         });
+     }
+
+-    // 3. Open-boundary exterior sidewalk & rural verge ribbons subtracted cleanly via `i_overlay`
+-    //    against all ground roads, enclosed blocks, and already-emitted exterior strips!
++    // 3. Open-boundary exterior sidewalk & rural verge ribbons subtracted in two stages
++    //    (matching Step 4 corner aprons):
++    //    (a) subtract roads & enclosed blocks first and run gore-sliver rejection on the FULL
++    //        road-free sidewalk ribbon (never falsely deleting a 0.3..1.0 m wedge between a
++    //        street's curb and a neighbouring street's already-emitted exterior sidewalk!);
++    //    (b) subtract prior `ExteriorWalkStrip`s so adjacent sidewalks weld seamlessly with
++    //        ZERO curb-seam holes!
+     let mut road_and_block_clips: Vec<((P2, P2), Vec<P2>)> = ground_road_polys
+         .into_iter()
+         .map(|p| (crate::geom2d::bbox(&p), p))
+@@ -1189,45 +1286,53 @@
+         let mut piece_idx = 0usize;
+         for clean in &sr.polys {
+             let cbb = crate::geom2d::bbox(clean);
+-            let mut local_clips: Vec<Vec<P2>> = road_and_block_clips
++            let local_hard: Vec<Vec<P2>> = road_and_block_clips
+                 .iter()
+                 .filter(|(obb, _)| crate::geom2d::bboxes_overlap(cbb, *obb, 0.1))
+                 .map(|(_, ob)| ob.clone())
+                 .collect();
+-            local_clips.extend(
+-                ext_clips
+-                    .iter()
+-                    .filter(|(obb, _)| crate::geom2d::bboxes_overlap(cbb, *obb, 0.1))
+-                    .map(|(_, ob)| ob.clone()),
+-            );
+-            let pieces = if local_clips.is_empty() {
++            let road_free = if local_hard.is_empty() {
+                 vec![crate::geom2d::PolyShape { outer: clean.clone(), holes: Vec::new() }]
+             } else {
+-                poly_difference(clean, &local_clips)
++                poly_difference(clean, &local_hard)
+             };
+-            for shape in pieces {
+-                let area = polygon_area(&shape.outer);
+-                if shape.outer.len() < 3 || area < 0.5 {
++            let local_ext: Vec<Vec<P2>> = ext_clips
++                .iter()
++                .filter(|(obb, _)| crate::geom2d::bboxes_overlap(cbb, *obb, 0.1))
++                .map(|(_, ob)| ob.clone())
++                .collect();
++            for rf in road_free {
++                let rf_outer = crate::geom2d::clean_ring(&rf.outer, 1e-3);
++                let rf_area = polygon_area(&rf_outer);
++                if rf_outer.len() < 3 || rf_area < 0.5 {
+                     continue;
+                 }
+-                let sbb = crate::geom2d::bbox(&shape.outer);
+                 if sr.kind != StripKind::Verge
+-                    && (is_trapped_gore_sliver(&shape.outer, curb_h, min_through, &road_idx)
+-                        || (area < min_through * min_through
+-                            && inset_polygon(&shape.outer, (curb_h + min_through) * 0.45).is_none()))
++                    && (is_trapped_gore_sliver(&rf_outer, curb_h, min_through, &road_idx)
++                        || (rf_area < min_through * min_through
++                            && inset_polygon(&rf_outer, (curb_h + min_through) * 0.45).is_none()))
+                 {
+                     continue;
+                 }
+-                ext_clips.push((sbb, shape.outer.clone()));
+-                exterior_strips.push(ExteriorWalkStrip {
+-                    id: stable_id("extwalk", &format!("{}:{}:{piece_idx}", sr.corridor_id, sr.side)),
+-                    corridor_idx: sr.corridor_idx,
+-                    side: sr.side,
+-                    kind: sr.kind,
+-                    polygon: shape.outer,
+-                    holes: shape.holes,
+-                });
+-                piece_idx += 1;
++                let final_pieces = apron::remaining(rf_outer, rf.holes, &local_ext);
++                for shape in final_pieces {
++                    let outer = crate::geom2d::clean_ring(&shape.outer, 1e-3);
++                    let area = polygon_area(&outer);
++                    if outer.len() < 3 || area < 0.02 {
++                        continue;
++                    }
++                    let sbb = crate::geom2d::bbox(&outer);
++                    ext_clips.push((sbb, outer.clone()));
++                    exterior_strips.push(ExteriorWalkStrip {
++                        id: stable_id("extwalk", &format!("{}:{}:{piece_idx}", sr.corridor_id, sr.side)),
++                        corridor_idx: sr.corridor_idx,
++                        side: sr.side,
++                        kind: sr.kind,
++                        polygon: outer,
++                        holes: shape.holes,
++                    });
++                    piece_idx += 1;
++                }
+             }
+         }
+     }
+@@ -1261,7 +1366,7 @@
+             for rf in road_free {
+                 let rf_outer = crate::geom2d::clean_ring(&rf.outer, 1e-3);
+                 let rf_area = polygon_area(&rf_outer);
+-                if rf_outer.len() < 3 || rf_area < 0.15 {
++                if rf_outer.len() < 3 || rf_area < 0.03 {
+                     continue;
+                 }
+                 if ca.kind != StripKind::Verge
+@@ -1269,23 +1374,16 @@
+                 {
+                     continue;
+                 }
+-                let clipped_by_ext = !local_ext.is_empty();
+-                let final_pieces = if !clipped_by_ext {
+-                    vec![crate::geom2d::PolyShape { outer: rf_outer, holes: rf.holes }]
+-                } else {
+-                    poly_difference(&rf_outer, &local_ext)
+-                };
++                let final_pieces = apron::remaining(rf_outer, rf.holes, &local_ext);
+                 for shape in final_pieces {
+                     let outer = crate::geom2d::clean_ring(&shape.outer, 1e-3);
+                     let area = polygon_area(&outer);
+                     if outer.len() < 3 || area < 0.02 {
+                         continue;
+                     }
+-                    if ca.kind != StripKind::Verge
+-                        && is_trapped_gore_sliver(&outer, curb_h, min_through, &road_idx)
+-                    {
+-                        continue;
+-                    }
++                    // Note: `rf_outer` ALREADY passed `is_trapped_gore_sliver` BEFORE `local_ext`
++                    // was subtracted; do NOT re-run it on the remaining bridge wedge connecting
++                    // two full-width corridor sidewalks!
+                     let obb = crate::geom2d::bbox(&outer);
+                     ext_clips.push((obb, outer.clone()));
+                     exterior_strips.push(ExteriorWalkStrip {
+@@ -1300,6 +1398,501 @@
+                 }
+             }
+         }
++    }
++
++    // 4b. Morphological closing of narrow unbuildable sliver gaps (`0.01..1.00 m`) strictly
++    //     between adjacent ground curbed sidewalks (`ExteriorWalkStrip <-> ExteriorWalkStrip`,
++    //     `ExteriorWalkStrip <-> CityBlock`, and `CityBlock <-> CityBlock` along parallel roadways
++    //     or service alleys). Uses `SpatialIndex2D` (`O(N log N)`) so citywide cooks stay fast.
++    {
++        const HALF_CLOSE_M: f64 = 0.72;
++        const PAIR_GAP_MAX_M: f64 = 1.48;
++        let first_ground_ci = jlayout
++            .trimmed_corridors
++            .iter()
++            .position(|tc| tc.level_id == 0)
++            .unwrap_or(0);
++        struct SwCand<'a> {
++            id: u64,
++            corridor_idx: Option<usize>,
++            side: i8,
++            poly: &'a [P2],
++        }
++        let mut sw_cands: Vec<SwCand<'_>> = Vec::with_capacity(exterior_strips.len() + blocks.len());
++        for es in &exterior_strips {
++            if es.kind != StripKind::Verge
++                && es.polygon.len() >= 3
++                && jlayout.trimmed_corridors[es.corridor_idx].level_id == 0
++            {
++                sw_cands.push(SwCand {
++                    id: es.id,
++                    corridor_idx: Some(es.corridor_idx),
++                    side: es.side,
++                    poly: &es.polygon,
++                });
++            }
++        }
++        for b in &blocks {
++            if b.kerb_loop.len() >= 3 {
++                sw_cands.push(SwCand {
++                    id: b.id,
++                    corridor_idx: None,
++                    side: 1,
++                    poly: &b.kerb_loop,
++                });
++            }
++        }
++        // Also include standalone ground pedestrian footways & pure-footway junctions (which
++        // mesh.rs emits as `SurfaceKind::Sidewalk` at `curb_top_y`) so narrow 0.01..1.44 m cracks
++        // between a parallel OSM `highway=footway` and a street's own sidewalk seal seamlessly!
++        for (tc, c) in jlayout.trimmed_corridors.iter().zip(net.corridors.iter()) {
++            if tc.level_id == 0 && c.is_pedestrian_only() && !c.stairway {
++                for poly in tc.all_carriageway_polygons() {
++                    if poly.len() >= 3 {
++                        sw_cands.push(SwCand {
++                            id: tc.corridor_id,
++                            corridor_idx: Some(tc.corridor_idx),
++                            side: 1,
++                            poly,
++                        });
++                    }
++                }
++            }
++        }
++        for j in &jlayout.junctions {
++            if j.level_id == 0
++                && j.polygon.len() >= 3
++                && !j.leg_mouths.is_empty()
++                && j.leg_mouths.iter().all(|m| {
++                    let mc = &net.corridors[m.corridor_idx];
++                    mc.is_pedestrian_only() && !mc.stairway
++                })
++            {
++                sw_cands.push(SwCand {
++                    id: j.cluster_id,
++                    corridor_idx: None,
++                    side: 1,
++                    poly: &j.polygon,
++                });
++            }
++        }
++        let sw_bbs: Vec<(P2, P2)> = sw_cands
++            .iter()
++            .map(|c| crate::geom2d::bbox(c.poly))
++            .collect();
++        let sw_spatial = crate::geom2d::SpatialIndex2D::bulk_load(
++            sw_bbs
++                .iter()
++                .enumerate()
++                .map(|(id, &(min, max))| crate::geom2d::BBoxItem { id, min, max })
++                .collect(),
++        );
++        let hard_spatial = crate::geom2d::SpatialIndex2D::bulk_load(
++            road_and_block_clips
++                .iter()
++                .enumerate()
++                .map(|(id, &((min, max), _))| crate::geom2d::BBoxItem { id, min, max })
++                .collect(),
++        );
++        let ext_spatial = crate::geom2d::SpatialIndex2D::bulk_load(
++            ext_clips
++                .iter()
++                .enumerate()
++                .map(|(id, &((min, max), _))| crate::geom2d::BBoxItem { id, min, max })
++                .collect(),
++        );
++        let sample_ring_pts = |ring: &[P2]| -> Vec<P2> {
++            let mut pts = Vec::with_capacity(ring.len() * 2);
++            let n = ring.len();
++            for k in 0..n {
++                let a = ring[k];
++                let b = ring[(k + 1) % n];
++                pts.push(a);
++                let l = crate::geom2d::dist(a, b);
++                if l > 1.5 {
++                    let steps = (l / 1.5).ceil() as usize;
++                    for s in 1..steps {
++                        let t = s as f64 / steps as f64;
++                        pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
++                    }
++                }
++            }
++            pts
++        };
++        let sw_samples: Vec<Vec<P2>> = sw_cands
++            .iter()
++            .map(|c| sample_ring_pts(c.poly))
++            .collect();
++        let mut new_bridges: Vec<ExteriorWalkStrip> = Vec::new();
++        let mut new_bridge_clips: Vec<((P2, P2), Vec<P2>)> = Vec::new();
++        for a_pos in 0..sw_cands.len() {
++            let bb_a = sw_bbs[a_pos];
++            let mut cands = sw_spatial.query_aabb(
++                [bb_a.0[0] - PAIR_GAP_MAX_M, bb_a.0[1] - PAIR_GAP_MAX_M],
++                [bb_a.1[0] + PAIR_GAP_MAX_M, bb_a.1[1] + PAIR_GAP_MAX_M],
++            );
++            cands.sort_unstable();
++            for b_pos in cands {
++                if b_pos <= a_pos {
++                    continue;
++                }
++                let poly_a = sw_cands[a_pos].poly;
++                let poly_b = sw_cands[b_pos].poly;
++                // Cheap sampled distance check before invoking `poly_offset`
++                let near_enough = sw_samples[a_pos].iter().any(|&p| {
++                    p[0] >= sw_bbs[b_pos].0[0] - PAIR_GAP_MAX_M
++                        && p[0] <= sw_bbs[b_pos].1[0] + PAIR_GAP_MAX_M
++                        && p[1] >= sw_bbs[b_pos].0[1] - PAIR_GAP_MAX_M
++                        && p[1] <= sw_bbs[b_pos].1[1] + PAIR_GAP_MAX_M
++                        && crate::geom2d::distance_to_ring_boundary(p, poly_b) <= PAIR_GAP_MAX_M
++                }) || sw_samples[b_pos].iter().any(|&p| {
++                    p[0] >= bb_a.0[0] - PAIR_GAP_MAX_M
++                        && p[0] <= bb_a.1[0] + PAIR_GAP_MAX_M
++                        && p[1] >= bb_a.0[1] - PAIR_GAP_MAX_M
++                        && p[1] <= bb_a.1[1] + PAIR_GAP_MAX_M
++                        && crate::geom2d::distance_to_ring_boundary(p, poly_a) <= PAIR_GAP_MAX_M
++                });
++                if !near_enough {
++                    continue;
++                }
++                let dil_a = crate::geom2d::poly_offset(poly_a, HALF_CLOSE_M);
++                if dil_a.is_empty() {
++                    continue;
++                }
++                let dil_b = crate::geom2d::poly_offset(poly_b, HALF_CLOSE_M);
++                if dil_b.is_empty() {
++                    continue;
++                }
++                let mut has_overlap = false;
++                'ov: for sa in &dil_a {
++                    for sb in &dil_b {
++                        if !crate::geom2d::poly_intersection(&sa.outer, &sb.outer).is_empty() {
++                            has_overlap = true;
++                            break 'ov;
++                        }
++                    }
++                }
++                if !has_overlap {
++                    continue;
++                }
++                let mut union_in: Vec<Vec<P2>> = Vec::with_capacity(dil_a.len() + dil_b.len());
++                for s in dil_a {
++                    if s.outer.len() >= 3 {
++                        union_in.push(s.outer);
++                    }
++                }
++                for s in dil_b {
++                    if s.outer.len() >= 3 {
++                        union_in.push(s.outer);
++                    }
++                }
++                let fused = crate::geom2d::poly_union(&union_in);
++                let mut piece_idx = 0usize;
++                for fu in &fused {
++                    if fu.outer.len() < 3 {
++                        continue;
++                    }
++                    let eroded = crate::geom2d::poly_offset(&fu.outer, -HALF_CLOSE_M);
++                    for er in eroded {
++                        if er.outer.len() < 3 || polygon_area(&er.outer) < 0.02 {
++                            continue;
++                        }
++                        let ebb = crate::geom2d::bbox(&er.outer);
++                        let q_min = [ebb.0[0] - 0.1, ebb.0[1] - 0.1];
++                        let q_max = [ebb.1[0] + 0.1, ebb.1[1] + 0.1];
++                        let mut local_clips: Vec<Vec<P2>> = Vec::new();
++                        for hi in hard_spatial.query_aabb(q_min, q_max) {
++                            local_clips.push(road_and_block_clips[hi].1.clone());
++                        }
++                        for ei in ext_spatial.query_aabb(q_min, q_max) {
++                            local_clips.push(ext_clips[ei].1.clone());
++                        }
++                        for (obb, ob) in &new_bridge_clips {
++                            if crate::geom2d::bboxes_overlap(ebb, *obb, 0.1) {
++                                local_clips.push(ob.clone());
++                            }
++                        }
++                        let diffs = if local_clips.is_empty() {
++                            vec![er]
++                        } else {
++                            poly_difference(&er.outer, &local_clips)
++                        };
++                        for shape in diffs {
++                            let outer = crate::geom2d::clean_ring(&shape.outer, 1e-3);
++                            let area = polygon_area(&outer);
++                            if outer.len() < 3 || area < 0.02 {
++                                continue;
++                            }
++                            // Only emit true narrow cracks touching BOTH flanking sidewalks and
++                            // never wide open yards (`> 1.06 m` wide). `local_clips` already
++                            // subtracted every road, block, and existing strip, so do NOT run
++                            // `is_trapped_gore_sliver` here (whose 0.75 m probe sees roads behind
++                            // the two flanking sidewalks and falsely rejects acute wedge bridges!).
++                            if inset_polygon(&outer, HALF_CLOSE_M + 0.03).is_some() {
++                                continue;
++                            }
++                            let probes = sample_ring_pts(&outer);
++                            let hits_a = probes.iter().any(|&p| {
++                                crate::geom2d::distance_to_ring_boundary(p, poly_a) <= 0.06
++                            });
++                            let hits_b = probes.iter().any(|&p| {
++                                crate::geom2d::distance_to_ring_boundary(p, poly_b) <= 0.06
++                            });
++                            if !hits_a || !hits_b {
++                                continue;
++                            }
++                            let obb = crate::geom2d::bbox(&outer);
++                            new_bridge_clips.push((obb, outer.clone()));
++                            let host_ci = sw_cands[a_pos]
++                                .corridor_idx
++                                .or(sw_cands[b_pos].corridor_idx)
++                                .unwrap_or(first_ground_ci);
++                            let host_side = if sw_cands[a_pos].corridor_idx.is_some() {
++                                sw_cands[a_pos].side
++                            } else {
++                                sw_cands[b_pos].side
++                            };
++                            new_bridges.push(ExteriorWalkStrip {
++                                id: stable_id(
++                                    "extbridge",
++                                    &format!(
++                                        "{}:{}:{piece_idx}",
++                                        sw_cands[a_pos].id, sw_cands[b_pos].id
++                                    ),
++                                ),
++                                corridor_idx: host_ci,
++                                side: host_side,
++                                kind: StripKind::SidewalkThroughway,
++                                polygon: outer,
++                                holes: shape.holes,
++                            });
++                            piece_idx += 1;
++                        }
++                    }
++                }
++            }
++        }
++        // Single-polygon morphological closing on ground sidewalks (`ExteriorWalkStrip` & `CityBlock`)
++        // to seal narrow concave `< 1.44 m` V-notches (e.g. where an alley or footway joins a block).
++        for a_pos in 0..sw_cands.len() {
++            let host_ci = sw_cands[a_pos].corridor_idx.unwrap_or(first_ground_ci);
++            let poly_a = sw_cands[a_pos].poly;
++            let dil = crate::geom2d::poly_offset(poly_a, HALF_CLOSE_M);
++            let mut piece_idx = 0usize;
++            for dsh in &dil {
++                if dsh.outer.len() < 3 {
++                    continue;
++                }
++                for er in crate::geom2d::poly_offset(&dsh.outer, -HALF_CLOSE_M) {
++                    if er.outer.len() < 3 || polygon_area(&er.outer) < 0.02 {
++                        continue;
++                    }
++                    let ebb = crate::geom2d::bbox(&er.outer);
++                    let q_min = [ebb.0[0] - 0.1, ebb.0[1] - 0.1];
++                    let q_max = [ebb.1[0] + 0.1, ebb.1[1] + 0.1];
++                    let mut local_clips: Vec<Vec<P2>> = Vec::new();
++                    for hi in hard_spatial.query_aabb(q_min, q_max) {
++                        local_clips.push(road_and_block_clips[hi].1.clone());
++                    }
++                    for ei in ext_spatial.query_aabb(q_min, q_max) {
++                        local_clips.push(ext_clips[ei].1.clone());
++                    }
++                    for (obb, ob) in &new_bridge_clips {
++                        if crate::geom2d::bboxes_overlap(ebb, *obb, 0.1) {
++                            local_clips.push(ob.clone());
++                        }
++                    }
++                    for shape in poly_difference(&er.outer, &local_clips) {
++                        let outer = crate::geom2d::clean_ring(&shape.outer, 1e-3);
++                        let area = polygon_area(&outer);
++                        if outer.len() < 3 || area < 0.02 {
++                            continue;
++                        }
++                        if inset_polygon(&outer, HALF_CLOSE_M + 0.03).is_some() {
++                            continue;
++                        }
++                        let obb = crate::geom2d::bbox(&outer);
++                        new_bridge_clips.push((obb, outer.clone()));
++                        new_bridges.push(ExteriorWalkStrip {
++                            id: stable_id(
++                                "extnotch",
++                                &format!("{}:{piece_idx}", sw_cands[a_pos].id),
++                            ),
++                            corridor_idx: host_ci,
++                            side: sw_cands[a_pos].side,
++                            kind: StripKind::SidewalkThroughway,
++                            polygon: outer,
++                            holes: shape.holes,
++                        });
++                        piece_idx += 1;
++                    }
++                }
++            }
++        }
++        // 4c. Morphological closing of narrow unbuildable cracks (`0.01..0.85 m`) strictly between
++        //     an existing ground curbed sidewalk and an adjacent ground curbed road (e.g. a curbed
++        //     ramp or parallel carriageway whose curb face stops 0.20..0.40 m short of a neighbor's
++        //     sidewalk back edge). Never expands into wide open lots (`<= 0.85 m` gap only).
++        {
++            const HALF_ROAD_CLOSE_M: f64 = 0.45;
++            const ROAD_GAP_MAX_M: f64 = 0.88;
++            let mut curbed_roads: Vec<(u64, (P2, P2), &[P2])> = Vec::new();
++            for (ci, (tc, (c, sec))) in jlayout
++                .trimmed_corridors
++                .iter()
++                .zip(net.corridors.iter().zip(sections.iter()))
++                .enumerate()
++            {
++                if tc.level_id != 0 || !sec.has_kerb || c.is_pedestrian_only() || c.rural_verge_ditch {
++                    continue;
++                }
++                for poly in tc.all_carriageway_polygons() {
++                    if poly.len() >= 3 {
++                        curbed_roads.push((tc.corridor_id ^ (ci as u64), crate::geom2d::bbox(poly), poly));
++                    }
++                }
++            }
++            let road_spatial = crate::geom2d::SpatialIndex2D::bulk_load(
++                curbed_roads
++                    .iter()
++                    .enumerate()
++                    .map(|(id, &(_, (min, max), _))| crate::geom2d::BBoxItem { id, min, max })
++                    .collect(),
++            );
++            for a_pos in 0..sw_cands.len() {
++                let bb_a = sw_bbs[a_pos];
++                let poly_a = sw_cands[a_pos].poly;
++                let mut rcands = road_spatial.query_aabb(
++                    [bb_a.0[0] - ROAD_GAP_MAX_M, bb_a.0[1] - ROAD_GAP_MAX_M],
++                    [bb_a.1[0] + ROAD_GAP_MAX_M, bb_a.1[1] + ROAD_GAP_MAX_M],
++                );
++                rcands.sort_unstable();
++                let mut dil_a_cache: Option<Vec<crate::geom2d::PolyShape>> = None;
++                for ri in rcands {
++                    let (rid, rbb, rpoly) = curbed_roads[ri];
++                    // Require at least one sidewalk sample strictly inside `(0.03..=ROAD_GAP_MAX_M)`
++                    // of `rpoly` so already-welded sidewalks (`d == 0`) do zero extra boolean work!
++                    let has_crack = sw_samples[a_pos].iter().any(|&p| {
++                        p[0] >= rbb.0[0] - ROAD_GAP_MAX_M
++                            && p[0] <= rbb.1[0] + ROAD_GAP_MAX_M
++                            && p[1] >= rbb.0[1] - ROAD_GAP_MAX_M
++                            && p[1] <= rbb.1[1] + ROAD_GAP_MAX_M
++                            && {
++                                let d = crate::geom2d::distance_to_ring_boundary(p, rpoly);
++                                d > 0.03 && d <= ROAD_GAP_MAX_M
++                            }
++                    });
++                    if !has_crack {
++                        continue;
++                    }
++                    let dil_a = dil_a_cache
++                        .get_or_insert_with(|| crate::geom2d::poly_offset(poly_a, HALF_ROAD_CLOSE_M));
++                    if dil_a.is_empty() {
++                        continue;
++                    }
++                    let dil_r = crate::geom2d::poly_offset(rpoly, HALF_ROAD_CLOSE_M);
++                    if dil_r.is_empty() {
++                        continue;
++                    }
++                    let mut inter_polys: Vec<Vec<P2>> = Vec::new();
++                    for sa in dil_a.iter() {
++                        for sr in &dil_r {
++                            for sh in crate::geom2d::poly_intersection(&sa.outer, &sr.outer) {
++                                if sh.outer.len() >= 3 && polygon_area(&sh.outer) >= 0.02 {
++                                    inter_polys.push(sh.outer);
++                                }
++                            }
++                        }
++                    }
++                    if inter_polys.is_empty() {
++                        continue;
++                    }
++                    let mut piece_idx = 0usize;
++                    for ip in &inter_polys {
++                        let ebb = crate::geom2d::bbox(ip);
++                        let q_min = [ebb.0[0] - 0.1, ebb.0[1] - 0.1];
++                        let q_max = [ebb.1[0] + 0.1, ebb.1[1] + 0.1];
++                        let mut local_clips: Vec<Vec<P2>> = Vec::new();
++                        for hi in hard_spatial.query_aabb(q_min, q_max) {
++                            local_clips.push(road_and_block_clips[hi].1.clone());
++                        }
++                        for ei in ext_spatial.query_aabb(q_min, q_max) {
++                            local_clips.push(ext_clips[ei].1.clone());
++                        }
++                        for (obb, ob) in &new_bridge_clips {
++                            if crate::geom2d::bboxes_overlap(ebb, *obb, 0.1) {
++                                local_clips.push(ob.clone());
++                            }
++                        }
++                        let diffs = if local_clips.is_empty() {
++                            vec![crate::geom2d::PolyShape { outer: ip.clone(), holes: Vec::new() }]
++                        } else {
++                            poly_difference(ip, &local_clips)
++                        };
++                        for shape in diffs {
++                            let outer = crate::geom2d::clean_ring(&shape.outer, 1e-3);
++                            let area = polygon_area(&outer);
++                            if outer.len() < 3 || area < 0.02 {
++                                continue;
++                            }
++                            if inset_polygon(&outer, HALF_ROAD_CLOSE_M + 0.02).is_some() {
++                                continue;
++                            }
++                            // Never emit a pinched gore sliver trapped between converging ground
++                            // roads (e.g. 15-35 deg acute Y-merges in `multi_road_merge`).
++                            if is_trapped_gore_sliver(&outer, curb_h, min_through, &road_idx) {
++                                continue;
++                            }
++                            let cen_c = polygon_centroid(&outer);
++                            if area < min_through * min_through * 3.0 && point_in_polygon(cen_c, &outer) {
++                                let mut rdirs: Vec<P2> = Vec::new();
++                                for ki in 0..8 {
++                                    let ang = ki as f64 * std::f64::consts::FRAC_PI_4;
++                                    let d = [ang.cos(), ang.sin()];
++                                    let pr = crate::geom2d::add(cen_c, crate::geom2d::scale(d, min_through * 0.45));
++                                    if road_idx.contains(pr) {
++                                        rdirs.push(d);
++                                    }
++                                }
++                                let pinched = rdirs.iter().enumerate().any(|(i, &da)| {
++                                    rdirs[i + 1..].iter().any(|&db| crate::geom2d::dot(da, db) < -0.5)
++                                });
++                                if pinched {
++                                    continue;
++                                }
++                            }
++                            let probes = sample_ring_pts(&outer);
++                            let hits_a = probes.iter().any(|&p| {
++                                crate::geom2d::distance_to_ring_boundary(p, poly_a) <= 0.06
++                            });
++                            let hits_r = probes.iter().any(|&p| {
++                                crate::geom2d::distance_to_ring_boundary(p, rpoly) <= 0.06
++                            });
++                            if !hits_a || !hits_r {
++                                continue;
++                            }
++                            let obb = crate::geom2d::bbox(&outer);
++                            new_bridge_clips.push((obb, outer.clone()));
++                            let host_ci = sw_cands[a_pos].corridor_idx.unwrap_or(first_ground_ci);
++                            new_bridges.push(ExteriorWalkStrip {
++                                id: stable_id(
++                                    "extroadclose",
++                                    &format!("{}:{rid}:{piece_idx}", sw_cands[a_pos].id),
++                                ),
++                                corridor_idx: host_ci,
++                                side: sw_cands[a_pos].side,
++                                kind: StripKind::SidewalkThroughway,
++                                polygon: outer,
++                                holes: shape.holes,
++                            });
++                            piece_idx += 1;
++                        }
++                    }
++                }
++            }
++        }
++        ext_clips.extend(new_bridge_clips);
++        exterior_strips.extend(new_bridges);
+     }
+
+     let surveyed_walk_span_m = (surveyed_frontages || clamp_full_walk_span).then(|| {

@@ -1,0 +1,46 @@
+--- a/native/eo-streetscape/src/stairway.rs
++++ b/native/eo-streetscape/src/stairway.rs
+@@ -69,7 +69,7 @@
+ /// when facing uphill from bottom to top).
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ pub struct HandrailRun {
+-    /// `-1` left cheek-wall, `+1` right cheek-wall (relative to uphill `s` direction).
++    /// Uphill axis. `-1` left cheek, `+1` right cheek, `0` shared central rail.
+     pub side: i8,
+     /// Continuous 3D centerline points of the top gripping rail (`[x, y, z]`).
+     pub top_rail_pts: Vec<[f64; 3]>,
+@@ -859,7 +859,11 @@
+     Some(run)
+ }
+
+-fn build_handrails(run: &StairwayRun, st: &StairStandards) -> Vec<HandrailRun> {
++pub(crate) fn build_handrails(run: &StairwayRun, st: &StairStandards) -> Vec<HandrailRun> {
++    rail_lines(run, st, false)
++}
++
++pub(crate) fn rail_lines(run: &StairwayRun, st: &StairStandards, shared_center: bool) -> Vec<HandrailRun> {
+     let h_rail = st.handrail_height_m();
+     let r_top = 0.5 * st.handrail_diameter_m();
+     let r_mid = r_top * 0.78;
+@@ -928,8 +932,9 @@
+         }
+     }
+
+-    let mut out = Vec::with_capacity(2);
+-    for side in [-1i8, 1i8] {
++    let offsets: &[i8] = if shared_center { &[-1,0,1] } else { &[-1,1] };
++    let mut out = Vec::with_capacity(offsets.len());
++    for &side in offsets {
+         let s_sign = side as f64;
+         let mut top_rail_pts = Vec::with_capacity(rail_s.len());
+         let mut mid_rail_pts = Vec::with_capacity(rail_s.len());
+@@ -946,7 +951,8 @@
+             let y_mid = y_coping + (y_top - y_coping) * 0.48;
+             top_rail_pts.push([p2[0], y_top, p2[1]]);
+             mid_rail_pts.push([p2[0], y_mid, p2[1]]);
+-            rail_normals_xz.push([rn[0] * s_sign, rn[1] * s_sign]);
++            // Keep a valid tube frame even at zero lateral offset.
++            rail_normals_xz.push(if side<0 {[-rn[0],-rn[1]]} else {rn});
+         }
+
+         let mut posts = Vec::with_capacity(post_s.len());

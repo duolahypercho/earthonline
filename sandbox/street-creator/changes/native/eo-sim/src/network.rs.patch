@@ -1,0 +1,151 @@
+--- a/native/eo-sim/src/network.rs
++++ b/native/eo-sim/src/network.rs
+@@ -38,6 +38,8 @@
+
+ mod surface;
+ mod through_bend;
++mod measured_turn;
++pub use measured_turn::MeasuredTurns;
+ pub use surface::{JunctionSurface, PavementPatch};
+ pub(crate) use surface::{join_ribbon_profile, merge_intervals, sample_ribbon};
+ use surface::LaneJunction;
+@@ -259,6 +261,7 @@
+ #[derive(Clone, Debug)]
+ struct ContractArcMeta {
+     legal: bool,
++    measured_turn: Option<(Movement, Arc<MeasuredTurns>)>,
+     yields_to_crosswalks: Vec<u64>,
+     yields_to_crossbikes: Vec<u64>,
+     protected_arrow_only: bool,
+@@ -335,6 +338,8 @@
+     pub legal: bool,
+     pub weight: f64,
+     pub drivable: bool,
++    /// A sampled fallback has a smaller envelope than the whole junction.
++    measured_envelope: Option<VehicleEnvelope>,
+     pub plan: Option<Plan>,
+     /// The way into a lane that opens beside this lane's through
+     /// continuation (`Network::open_added_lanes`); replanned as one.
+@@ -345,6 +350,12 @@
+     pub yields_to_crossbikes: Vec<u64>,
+     /// True when `TurnArc::protected_arrow_only` prohibits permissive / turn-on-red entry.
+     pub protected_arrow_only: bool,
++}
++
++impl Link {
++    pub fn fits_vehicle(&self, length: f64, width: f64) -> bool {
++        self.measured_envelope.is_none_or(|e| length <= e.length && width <= e.width)
++    }
+ }
+
+ #[derive(Clone, Debug)]
+@@ -1411,6 +1422,20 @@
+     /// `eo-streetscape`, translating contract lane/arc/taper/merge/shoulder/parking/signal
+     /// records into runtime network slots without any region-specific branches.
+     pub fn add_contract(&mut self, contract: &StreetContract, dims: &StreetDims) -> HashMap<u64, LaneId> {
++        self.import_contract(contract, dims, None)
++    }
++
++    /// Opt-in import for a single at-grade surface with a measured vehicle
++    /// envelope. No support is inferred from a centreline or lane width.
++    pub fn add_contract_with_pavement(
++        &mut self, contract: &StreetContract, dims: &StreetDims, turns: Arc<MeasuredTurns>,
++    ) -> HashMap<u64, LaneId> {
++        self.import_contract(contract, dims, Some(turns))
++    }
++
++    fn import_contract(
++        &mut self, contract: &StreetContract, dims: &StreetDims, turns: Option<Arc<MeasuredTurns>>,
++    ) -> HashMap<u64, LaneId> {
+         let mut build = NetworkBuild {
+             driving_side: Some(contract.driving_side),
+             emergency_rule: Some(contract.traffic_graph.emergency_corridor),
+@@ -1457,6 +1482,10 @@
+                 (arc.from_lane_id, arc.to_lane_id),
+                 ContractArcMeta {
+                     legal: arc.legal,
++                    measured_turn: turns.as_ref()
++                        .filter(|t| arc.legal && matches!(arc.movement.to_geom(), Movement::Left | Movement::Right)
++                            && t.accepts(&arc.envelope) && t.matches_surface(arc))
++                        .map(|t| (arc.movement.to_geom(), Arc::clone(t))),
+                     yields_to_crosswalks: arc.yields_to_crosswalks.clone(),
+                     yields_to_crossbikes: arc.yields_to_crossbikes.clone(),
+                     protected_arrow_only: arc.protected_arrow_only,
+@@ -2340,12 +2369,22 @@
+                     drivable = false;
+                 }
+             }
++            let mut measured_envelope = None;
+             let (yields_to_crosswalks, yields_to_crossbikes, protected_arrow_only) =
+                 if let (Some(from_cid), Some(to_cid)) = (lane.contract_id, o.contract_id) {
+                     if let Some(meta) = self.contract_arc_meta.get(&(from_cid, to_cid)) {
+                         if !meta.legal {
+                             legal = false;
+                             drivable = false;
++                        } else if legal && !drivable && !signed_continuation
++                            && let Some((source, turns)) = &meta.measured_turn
++                            && *source == movement
++                            && let Some(rejected) = plan.as_ref()
++                            && let Some((fitted, envelope)) = turns.fit(lane, o, movement, rejected)
++                        {
++                            plan = Some(fitted);
++                            measured_envelope = Some(envelope);
++                            drivable = true;
+                         }
+                         (
+                             meta.yields_to_crosswalks.clone(),
+@@ -2365,6 +2404,7 @@
+                 legal,
+                 weight,
+                 drivable,
++                measured_envelope,
+                 plan,
+                 opening: false,
+                 yields_to_crosswalks,
+@@ -2832,7 +2872,8 @@
+     pub(crate) fn any_reachable_for(&self, lane: LaneId, arc: f64, length: f64, width: f64) -> bool {
+         let from = &self.lanes[lane as usize];
+         from.fits_vehicle(length, width) && from.links.iter().enumerate().any(|(k, link)| {
+-            self.lanes[link.to as usize].fits_vehicle(length, width) && self.link_reachable(lane, k, arc)
++            link.fits_vehicle(length, width) && self.lanes[link.to as usize].fits_vehicle(length, width)
++                && self.link_reachable(lane, k, arc)
+         })
+     }
+
+@@ -2847,8 +2888,35 @@
+             }
+         }
+         from.links.iter().enumerate().any(|(k, link)| {
+-            self.lanes[link.to as usize].allows_vehicle(kind, length, width) && self.link_reachable(lane, k, arc)
++            link.fits_vehicle(length, width) && self.lanes[link.to as usize].allows_vehicle(kind, length, width)
++                && self.link_reachable(lane, k, arc)
+         })
++    }
++
++    /// A measured fallback also obeys declared turn conflicts at other
++    /// lane mouths of the same junction. Those mouths have separate
++    /// endpoint nodes, so their paths cannot share a node-local bitset.
++    pub fn measured_claim_conflict(&self, a: (NodeId, usize), b: (NodeId, usize)) -> bool {
++        let movement = |(node, index): (NodeId, usize)| {
++            let (lane, link) = self.nodes[node as usize].movements[index];
++            let approach = &self.lanes[lane as usize];
++            let exit = &approach.links[link as usize];
++            (approach, exit)
++        };
++        let (from_a, exit_a) = movement(a);
++        let (from_b, exit_b) = movement(b);
++        if exit_a.measured_envelope.is_none() && exit_b.measured_envelope.is_none() {
++            return false;
++        }
++        let ids = (
++            from_a.contract_id, self.lanes[exit_a.to as usize].contract_id,
++            from_b.contract_id, self.lanes[exit_b.to as usize].contract_id,
++        );
++        if let (Some(fa), Some(ta), Some(fb), Some(tb)) = ids {
++            self.contract_arcs_conflict(fa, ta, fb, tb)
++        } else {
++            false
++        }
+     }
+
+     /// Index of a movement in its node's table.

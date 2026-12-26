@@ -1,0 +1,395 @@
+--- a/native/eo-streetscape/src/heights.rs
++++ b/native/eo-streetscape/src/heights.rs
+@@ -81,6 +81,189 @@
+ impl<'a> ElevationSampler for GridElevationSampler<'a> {
+     fn sample_ground(&self, x: f64, z: f64) -> f64 {
+         self.0.ground(x, z)
++    }
++}
++
++/// Curvature-limited ground street elevation field built from any raw DEM (`ElevationSampler`).
++/// Preserves constant-grade hills of any steepness (`0..30%`) with zero distortion while
++/// clamping localized DEM excavation pits, construction craters, viaduct lumps, and sub-block
++/// LiDAR spikes to smooth physical vertical curves (`|z(s) - 0.5*(z(s-6m)+z(s+6m))| <= 0.18 m`,
++/// grade change `<= 6%` over `6 m`) so ground corridors, junctions, and crosswalks never buckle.
++#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
++pub struct SmoothStreetElevation {
++    x0: f64,
++    z0: f64,
++    step_m: f64,
++    dim: usize,
++    y: Vec<f64>,
++}
++
++impl SmoothStreetElevation {
++    /// Replace the measured profile in one transaction. The source grid
++    /// may have been subdivided in the cook, but its extent and the station
++    /// samples to which the profile was fitted must still match.
++    pub fn replace_profile(
++        &mut self,
++        origin: P2,
++        step: f64,
++        dim: usize,
++        cells: impl IntoIterator<Item = (usize, f64, f64)>,
++    ) -> Result<(), &'static str> {
++        let factor = (self.step_m / step).round() as usize;
++        if (self.x0 - origin[0]).abs() > 1e-6 || (self.z0 - origin[1]).abs() > 1e-6
++            || !origin.iter().all(|x| x.is_finite()) || !(1..=4).contains(&factor)
++            || step * factor as f64 != self.step_m || (self.dim - 1) * factor + 1 != dim
++        {
++            return Err("different grid");
++        }
++        let mut fitted = if factor == 1 {
++            self.y.clone()
++        } else {
++            let mut z = Vec::with_capacity(dim * dim);
++            for j in 0..dim {
++                for i in 0..dim {
++                    let a = (i / factor).min(self.dim - 2);
++                    let b = (j / factor).min(self.dim - 2);
++                    let u = (i - a * factor) as f64 / factor as f64;
++                    let v = (j - b * factor) as f64 / factor as f64;
++                    let row = |r: usize| self.y[self.dim * r + a] * (1. - u)
++                        + self.y[self.dim * r + a + 1] * u;
++                    z.push(row(b) * (1. - v) + row(b + 1) * v);
++                }
++            }
++            z
++        };
++        let mut last = None;
++        for (idx, before, after) in cells {
++            if idx >= fitted.len() || last.is_some_and(|p| p >= idx)
++                || !before.is_finite() || !after.is_finite()
++                || (before - fitted[idx]).abs() > 1e-6 {
++                return Err("stale or invalid grade sample");
++            }
++            fitted[idx] = after;
++            last = Some(idx);
++        }
++        self.dim = dim;
++        self.step_m = step;
++        self.y = fitted;
++        Ok(())
++    }
++
++    /// Local terrain for the standalone street sandbox, in engine metres.
++    pub fn patch_grid(&self) -> eo_data::ElevationGrid {
++        eo_data::ElevationGrid {
++            meta: eo_data::ElevationMeta {
++                version: "street-patch".into(),
++                origin_x: self.x0,
++                origin_z: self.z0,
++                cell_size: self.step_m,
++                width: self.dim,
++                height: self.dim,
++                nodata: i16::MIN as i32,
++            },
++            lidar: self.y.iter().map(|&y| y as f32).collect(),
++            topobathy: vec![i16::MIN; self.dim * self.dim],
++            height_scale: 1.0,
++        }
++    }
++    pub fn build(raw: &dyn ElevationSampler, center: P2, half_extent_m: f64) -> Self {
++        let step_m = 2.0_f64;
++        let half_n = (half_extent_m / step_m).ceil().max(16.0) as usize + 6;
++        let dim = half_n * 2 + 1;
++        let x0 = center[0] - half_n as f64 * step_m;
++        let z0 = center[1] - half_n as f64 * step_m;
++        let mut y = vec![0.0_f64; dim * dim];
++        for j in 0..dim {
++            let gz = z0 + j as f64 * step_m;
++            for i in 0..dim {
++                let gx = x0 + i as f64 * step_m;
++                let v = raw.sample_ground(gx, gz);
++                y[j * dim + i] = if v.is_finite() { v } else { 0.0 };
++            }
++        }
++        // 1. Light 3-pass separable [0.25, 0.50, 0.25] filter: zero bias on linear slopes
++        //    (ax + bz + c is an exact fixed point) while removing raw 2-4 m DEM stairstepping.
++        let mut tmp = vec![0.0_f64; dim * dim];
++        for _ in 0..3 {
++            for j in 0..dim {
++                let row = j * dim;
++                tmp[row] = y[row];
++                tmp[row + dim - 1] = y[row + dim - 1];
++                for i in 1..(dim - 1) {
++                    tmp[row + i] = 0.25 * y[row + i - 1] + 0.50 * y[row + i] + 0.25 * y[row + i + 1];
++                }
++            }
++            for i in 0..dim {
++                y[i] = tmp[i];
++                y[(dim - 1) * dim + i] = tmp[(dim - 1) * dim + i];
++                for j in 1..(dim - 1) {
++                    y[j * dim + i] =
++                        0.25 * tmp[(j - 1) * dim + i] + 0.50 * tmp[j * dim + i] + 0.25 * tmp[(j + 1) * dim + i];
++                }
++            }
++        }
++        // 2. Conservative multi-scale iterative vertical-curvature projection across 12 m, 6 m,
++        //    and 2 m chords (cardinal and diagonal): leaves linear hills of any steepness
++        //    completely untouched (`dev == 0`) while smoothly ironing out localized 1-4.5 m
++        //    DEM craters, construction pits, and sharp V-dips into physical parabolic vertical
++        //    curves (`R >= 210 m`, `max_dev_6m <= 0.10 m`, `max_grade_flip_6m <= 3.5%`,
++        //    eliminating steep pit-wall crosswalk plunges while keeping real hillsides intact).
++        let stencils: [(isize, isize, f64); 12] = [
++            (6, 0, 0.320),
++            (0, 6, 0.320),
++            (4, 4, 0.285),
++            (4, -4, 0.285),
++            (3, 0, 0.088),
++            (0, 3, 0.088),
++            (2, 2, 0.078),
++            (2, -2, 0.078),
++            (1, 0, 0.012),
++            (0, 1, 0.012),
++            (1, 1, 0.022),
++            (1, -1, 0.022),
++        ];
++        for _ in 0..500 {
++            let mut max_ex = 0.0_f64;
++            for &(di, dj, lim) in &stencils {
++                let pad_i = di.unsigned_abs();
++                let pad_j = dj.unsigned_abs();
++                for j in pad_j..(dim - pad_j) {
++                    for i in pad_i..(dim - pad_i) {
++                        let ia = ((j as isize - dj) as usize) * dim + ((i as isize - di) as usize);
++                        let im = j * dim + i;
++                        let ib = ((j as isize + dj) as usize) * dim + ((i as isize + di) as usize);
++                        let dev = y[im] - 0.5 * (y[ia] + y[ib]);
++                        if dev.abs() > lim {
++                            let excess = dev - dev.clamp(-lim, lim);
++                            if excess.abs() > max_ex {
++                                max_ex = excess.abs();
++                            }
++                            y[im] -= 0.50 * excess;
++                            y[ia] += 0.25 * excess;
++                            y[ib] += 0.25 * excess;
++                        }
++                    }
++                }
++            }
++            if max_ex < 1e-3 {
++                break;
++            }
++        }
++        Self { x0, z0, step_m, dim, y }
++    }
++}
++
++impl ElevationSampler for SmoothStreetElevation {
++    fn sample_ground(&self, x: f64, z: f64) -> f64 {
++        let fx = ((x - self.x0) / self.step_m).clamp(0.0, self.dim as f64 - 1.0001);
++        let fz = ((z - self.z0) / self.step_m).clamp(0.0, self.dim as f64 - 1.0001);
++        let i = fx as usize;
++        let j = fz as usize;
++        let u = fx - i as f64;
++        let v = fz - j as f64;
++        let g = |ii: usize, jj: usize| self.y[jj * self.dim + ii];
++        (g(i, j) * (1.0 - u) + g(i + 1, j) * u) * (1.0 - v)
++            + (g(i, j + 1) * (1.0 - u) + g(i + 1, j + 1) * u) * v
+     }
+ }
+
+@@ -292,21 +475,31 @@
+             } else {
+                 hr - f * (hl + hr)
+             };
+-            let datum = if j.level_id == 0 {
+-                terrain.sample_street_datum(qx, qz) + self.road_lift_m
++            let flat_mw = !sec.has_kerb
++                && (matches!(mc.highway.as_str(), "motorway" | "motorway_link")
++                    || (mc.is_pedestrian_only() && !mc.stairway));
++            let py = if j.level_id == 0 {
++                // Ground junction: anchor directly to the smooth ground datum at `xz` and blend
++                // ONLY each leg mouth's relative cross-section camber/gutter offset so leg mouths
++                // weld to 0.000 m while sloped intersections never form artificial IDW bowls!
++                let offset = if flat_mw {
++                    0.0
++                } else {
++                    self.cross_section_y_asym(0.0, u, hl, hr, sec.has_kerb)
++                };
++                anchor_y + offset
+             } else {
+                 let s_mouth = if m.at_start {
+                     prof.stations_s.first().copied().unwrap_or(0.0)
+                 } else {
+                     prof.stations_s.last().copied().unwrap_or(0.0)
+                 };
+-                prof.datum_at_s(s_mouth)
+-            };
+-            let flat_mw = !sec.has_kerb && matches!(mc.highway.as_str(), "motorway" | "motorway_link");
+-            let py = if flat_mw {
+-                datum
+-            } else {
+-                self.cross_section_y_asym(datum, u, hl, hr, sec.has_kerb)
++                let datum = prof.datum_at_s(s_mouth);
++                if flat_mw {
++                    datum
++                } else {
++                    self.cross_section_y_asym(datum, u, hl, hr, sec.has_kerb)
++                }
+             };
+             let d2 = (xz[0] - qx).powi(2) + (xz[1] - qz).powi(2);
+             if d2 < 1e-6 {
+@@ -367,13 +560,13 @@
+             };
+             let qx = m.left_pt[0] + ab[0] * t;
+             let qz = m.left_pt[1] + ab[1] * t;
+-            let datum = if let (0, Some(terr)) = (j.level_id, terrain) {
+-                terr.sample_street_datum(qx, qz) + self.road_lift_m
++            let u_at_t = (t - 0.5) * mouth_w;
++            let py = if matches!((j.level_id, terrain), (0, Some(_))) {
++                anchor_y + self.cross_section_y(0.0, u_at_t, half, has_kerb)
+             } else {
+-                prof.datum_at_s(s_mouth)
++                let datum = prof.datum_at_s(s_mouth);
++                self.cross_section_y(datum, u_at_t, half, has_kerb)
+             };
+-            let u_at_t = (t - 0.5) * mouth_w;
+-            let py = self.cross_section_y(datum, u_at_t, half, has_kerb);
+             let d2 = (xz[0] - qx).powi(2) + (xz[1] - qz).powi(2);
+             if d2 < 1e-6 {
+                 return py;
+@@ -524,13 +717,20 @@
+     //    and parabolic crest/sag smoothing (fixes abrupt abutment & tunnel portal steps!).
+     let mut profiles = Vec::with_capacity(net.corridors.len());
+     for (ci, (c, tc)) in net.corridors.iter().zip(&jlayout.trimmed_corridors).enumerate() {
+-        let max_grade = match c.level_kind {
++        // A *_link describes a traffic connection, including bus slip lanes at
++        // grade. Where both ends stay on the ground, use the road surface at
++        // the trimmed mouths. Projecting the elevation change between the
++        // intersection centres onto a short remaining stub creates a cliff.
++        let surface_link = c.level_kind == LevelKind::Ramp
++            && c.level_id == 0 && c.end_levels == [0, 0];
++        let profile_kind = if surface_link { LevelKind::Ground } else { c.level_kind };
++        let max_grade = match profile_kind {
+             LevelKind::BridgeDeck => max_grade_fwy.max(max_grade_conn),
+             LevelKind::Ramp => max_grade_ramp,
+             LevelKind::TunnelBore | LevelKind::CutAndCover => max_grade_conn,
+             LevelKind::Ground => max_grade_ramp * 4.5, // urban hills (e.g. SF 31.5% Filbert) follow surveyed terrain
+         };
+-        if c.is_switchback && c.level_kind == LevelKind::Ground && tc.centerline.len() >= 2 {
++        if c.is_switchback && profile_kind == LevelKind::Ground && tc.centerline.len() >= 2 {
+             let sec = &sections[ci];
+             let half_w = 0.5 * (sec.carriage_left_m + sec.carriage_right_m);
+             let (stations_s, datums_y) = crate::switchback::solve_switchback_profile(
+@@ -559,7 +759,7 @@
+         let total = *cum.last().unwrap_or(&0.0);
+         // Never clamp ground corridor station spacing to 64 coarse steps (keeps long arterials
+         // like Geneva Ave sampled at <= 4 m uniformly on both sides of every 128 m tile border!).
+-        let n_steps = if c.level_kind == LevelKind::Ground {
++        let n_steps = if profile_kind == LevelKind::Ground {
+             ((total / 4.0).ceil() as usize).clamp(2, 512)
+         } else {
+             ((total / 4.0).ceil() as usize).clamp(2, 64)
+@@ -578,7 +778,8 @@
+             let (pt, _) = sample_polyline(&tc.centerline, &cum, s);
+             let g = terrain.sample_ground(pt[0], pt[1]);
+             let eff_lvl = lvl_s + (lvl_e - lvl_s) * frac;
+-            let y_target = match c.level_kind {
++            let y_target = match profile_kind {
++                LevelKind::Ground if surface_link => terrain.sample_street_datum(pt[0], pt[1]) + road_lift_m,
+                 LevelKind::Ground => g + road_lift_m,
+                 LevelKind::BridgeDeck | LevelKind::Ramp => {
+                     let deck_line = y_start + (y_end - y_start) * frac;
+@@ -606,14 +807,14 @@
+         // Pin grade-separated bridge/tunnel endpoints strictly to cluster datums for zero
+         // abutment/portal discontinuity; ground corridors hug true terrain at their trimmed
+         // mouths so steep hillside intersections tilt naturally instead of burying into hills!
+-        if c.level_kind != LevelKind::Ground && !raw_y.is_empty() {
++        if profile_kind != LevelKind::Ground && !raw_y.is_empty() {
+             raw_y[0] = y_start;
+             *raw_y.last_mut().unwrap() = y_end;
+         }
+
+         // Enforce longitudinal grade limit via forward-backward relaxation + parabolic smoothing.
+         let mut datums_y = raw_y;
+-        if c.level_kind != LevelKind::Ground && datums_y.len() >= 3 {
++        if profile_kind != LevelKind::Ground && datums_y.len() >= 3 {
+             for _iter in 0..6 {
+                 for i in 1..datums_y.len() - 1 {
+                     let ds_l = (stations_s[i] - stations_s[i - 1]).max(0.1);
+@@ -992,4 +1193,82 @@
+         assert!(!heights.retaining_walls.is_empty(), "steep hillside cross-slope must emit retaining walls");
+         assert!(contract.traffic_graph.lanes.iter().all(|l| l.centerline_3d.iter().all(|p| p[1].is_finite())));
+     }
+-}
++
++    #[test]
++    fn smooth_street_elevation_preserves_linear_hill_and_flattens_dem_crater() {
++        struct LinearHill;
++        impl ElevationSampler for LinearHill {
++            fn sample_ground(&self, x: f64, z: f64) -> f64 {
++                12.0 + 0.22 * x - 0.14 * z
++            }
++        }
++        let sm_lin = SmoothStreetElevation::build(&LinearHill, [0.0, 0.0], 100.0);
++        for &x in &[-60.0, -15.0, 0.0, 22.5, 65.0] {
++            for &z in &[-55.0, -10.0, 0.0, 31.0, 60.0] {
++                let err = (sm_lin.sample_ground(x, z) - LinearHill.sample_ground(x, z)).abs();
++                assert!(err < 1e-6, "linear 22% hill must stay invariant (err={err})");
++            }
++        }
++
++        struct CraterDem;
++        impl ElevationSampler for CraterDem {
++            fn sample_ground(&self, x: f64, z: f64) -> f64 {
++                let r = x.hypot(z);
++                if r < 22.0 { -4.3 } else { 0.0 }
++            }
++        }
++        let sm_cr = SmoothStreetElevation::build(&CraterDem, [0.0, 0.0], 140.0);
++        let dirs = [(1.0, 0.0), (0.0, 1.0), (0.70710678, 0.70710678), (0.70710678, -0.70710678)];
++        let mut worst_dev = 0.0_f64;
++        let mut worst_grade = 0.0_f64;
++        for xi in (-80..=80).step_by(2) {
++            for zi in (-80..=80).step_by(2) {
++                let (x, z) = (xi as f64, zi as f64);
++                let y0 = sm_cr.sample_ground(x, z);
++                for (dx, dz) in dirs {
++                    let ym = sm_cr.sample_ground(x - 6.0 * dx, z - 6.0 * dz);
++                    let yp = sm_cr.sample_ground(x + 6.0 * dx, z + 6.0 * dz);
++                    worst_dev = worst_dev.max((y0 - 0.5 * (ym + yp)).abs());
++                    let yp2 = sm_cr.sample_ground(x + 2.0 * dx, z + 2.0 * dz);
++                    worst_grade = worst_grade.max((yp2 - y0).abs() / 2.0);
++                }
++            }
++        }
++        assert!(worst_dev <= 0.13, "44m -4.3m DEM crater must smooth to <= 0.13 m 6m-chord deviation (got {worst_dev:.3})");
++        assert!(worst_grade <= 0.20, "44m -4.3m DEM crater pit wall must smooth to <= 20% grade (got {:.1}%)", worst_grade * 100.0);
++    }
++}
++
++#[cfg(test)]
++mod profile_tests {
++    use super::*;
++
++    #[test]
++    fn refit_preserves_untouched_samples_and_the_extent() {
++        let mut grid = SmoothStreetElevation::build(&FlatElevation(4.5), [25., -8.], 50.);
++        let origin = [grid.x0, grid.z0];
++        let dim = (grid.dim - 1) * 2 + 1;
++        let last = dim * dim - 1;
++        grid.replace_profile(origin, 1., dim, [(1, 4.5, 4.51), (last, 4.5, 4.45)]).unwrap();
++        assert_eq!(grid.sample_ground(origin[0] + 1., origin[1]), 4.51);
++        assert_eq!(grid.sample_ground(25., -8.), 4.5);
++        let cooked = grid.patch_grid();
++        assert_eq!(cooked.meta.width, dim);
++        assert_eq!(cooked.meta.cell_size, 1.);
++        assert_eq!(cooked.lidar[last], 4.45f32);
++    }
++
++    #[test]
++    fn stale_or_repeated_grade_samples_cannot_partly_replace_a_street() {
++        let mut grid = SmoothStreetElevation::build(&FlatElevation(4.5), [25., -8.], 50.);
++        let origin = [grid.x0, grid.z0];
++        let old = grid.clone();
++        for bad in [(1, 5., 4.4), (0, 4.5, 4.3), (12, 4.5, f64::NAN)] {
++            assert!(grid.replace_profile(origin, 1., 2 * grid.dim - 1, [(0, 4.5, 4.2), bad]).is_err());
++            assert_eq!(grid.dim, old.dim);
++            assert_eq!(grid.step_m, old.step_m);
++            assert_eq!(grid.y, old.y);
++        }
++        assert!(grid.replace_profile(origin, 1., grid.dim, [(0, 4.5, 4.6)]).is_err());
++    }
++}

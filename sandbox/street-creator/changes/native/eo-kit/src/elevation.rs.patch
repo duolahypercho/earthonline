@@ -1,0 +1,103 @@
+--- a/native/eo-kit/src/elevation.rs
++++ b/native/eo-kit/src/elevation.rs
+@@ -1559,7 +1559,7 @@
+     }
+ }
+
+-fn layout_edge(plan: &mut Plan, ctx: &Ctx, edge: &Edge, spec: &J, defaults: &J) {
++fn layout_edge(plan: &mut Plan, ctx: &Ctx, frame: &Frame, edge: &Edge, spec: &J, defaults: &J) {
+     let elev = resolve_elevation(spec, edge);
+     let basis = edge.basis;
+     let BayLayout { bays, scale, end_pier } = layout_bays(edge.length, &elev, defaults);
+@@ -1579,6 +1579,24 @@
+     for storey in &storeys {
+         for bay in &bays {
+             let mut type_ = window_type_for(&elev, bay, storey.index).filter(|t| !t.is_empty()).unwrap_or_else(|| "blind".into());
++            // A street patch can supply a shop doorway even where the
++            // generic building archetype only supplies punched windows.
++            // Reuse the storefront opening on its own bay and adjacent
++            // frontage bays. Leave blind walls and upper storeys alone.
++            if storey.index == 0 && !edge.party && type_ == "punched"
++                && bay.width >= 1.8
++                && spec["patchEntrances"].as_array().is_some_and(|entries| {
++                    entries.iter().any(|entry| {
++                        entry["shop"] == true
++                            && entry["edge"].as_u64() == Some(edge.index as u64)
++                            && entry["center"].as_f64().is_some_and(|s| {
++                                s >= bay.s0 - bay.width && s <= bay.s1 + bay.width
++                            })
++                    })
++                })
++            {
++                type_ = "storefront".into();
++            }
+             if edge.party {
+                 let top = edge.party_top.unwrap_or(f64::INFINITY);
+                 if !(storey.y0 >= top + 0.3) {
+@@ -1623,6 +1641,7 @@
+             }
+         }
+     }
++    crate::patch_entries::align(plan, spec, defaults, edge, &storeys, &bays, &mut openings);
+     // Stable sort by storey, then s0 (Array.prototype.sort is stable).
+     openings.sort_by(|a, b| a.storey.cmp(&b.storey).then(a.s0.partial_cmp(&b.s0).unwrap_or(std::cmp::Ordering::Equal)));
+     let mut merged: Vec<Opening> = vec![];
+@@ -1673,7 +1692,11 @@
+         };
+         let mut cursor = 0.0f64;
+         let band = |plan: &mut Plan, s0: f64, s1: f64, y0: f64, y1: f64, slot: &str, kind: &str, bay: Option<i64>| {
+-            plan.add_box(&basis, PartArgs::new(kind, slot, s0, s1, y0, y1, -wt, 0.0).edge(edge.index).storey(storey.index as i64).bay_opt(bay));
++            let mut part = PartArgs::new(kind, slot, s0, s1, y0, y1, -wt, 0.0).edge(edge.index).storey(storey.index as i64).bay_opt(bay);
++            if y0 < 0.0 && spec.get("patchEntrances").is_some() {
++                part = part.meta(json!({"belowFloor": true}));
++            }
++            plan.add_box(&basis, part);
+         };
+         for op in merged.iter().filter(|o| o.storey == storey.index) {
+             if op.s0 > cursor + 1e-4 {
+@@ -1750,7 +1773,7 @@
+             // (`--real-doors`) the base stops at the jambs of every ground door, garage door and
+             // shop front whose foot it would cover, as a water table returns into the reveal;
+             // off, it runs across them.
+-            let mut cuts: Vec<(f64, f64)> = if real_doors() {
++            let mut cuts: Vec<(f64, f64)> = if real_doors() || spec.get("patchEntrances").is_some() {
+                 ground_ops.iter().filter(|o| matches!(o.type_.as_str(), "entrance" | "roller" | "storefront") && o.y0 < h - 1e-3).map(|o| (o.s0, o.s1)).collect()
+             } else {
+                 vec![]
+@@ -1934,6 +1957,27 @@
+         };
+         let p = 0.16f64.min(allowance);
+         for s in positions {
++            // On an active patch the source outline can split one curved
++            // frontage into many chords. A generated corner is only useful
++            // where the tangent turns at least half a square corner and the
++            // pipe can fit on the wall. Keep explicit positions as authored.
++            if spec.s("patchBuilding").is_some() && !elev["downpipes"].is_array() {
++                const END_OFFSET: f64 = 0.25;
++                const HALF_WIDTH: f64 = 0.05;
++                if edge.party || edge.length < 2.0 * (END_OFFSET + HALF_WIDTH) {
++                    continue;
++                }
++                let corner = if s < edge.length * 0.5 { edge.start } else { edge.end };
++                let Some(adjacent) = frame.edges.iter().find(|other| {
++                    other.index != edge.index && (other.start == corner || other.end == corner)
++                }) else {
++                    continue;
++                };
++                let alignment = edge.u.x * adjacent.u.x + edge.u.z * adjacent.u.z;
++                if alignment > std::f64::consts::FRAC_1_SQRT_2 {
++                    continue;
++                }
++            }
+             plan.add_box(&basis, PartArgs::new("downpipe", "pipe", s - 0.05, s + 0.05, 0.25, wall_top - cornice_height - 0.05, (p - 0.1).max(0.0), p).edge(edge.index).shadow(false));
+         }
+     }
+@@ -2091,7 +2135,7 @@
+     let fit = spec.s("frontageKey").and_then(crate::frontage_fit::current);
+     let ctx = Ctx { seed, base_y, wall_top, floor_level, wall_thickness, parapet, coping, fit };
+     for edge in &frame.edges {
+-        layout_edge(&mut plan, &ctx, edge, spec, &defaults);
++        layout_edge(&mut plan, &ctx, frame, edge, spec, &defaults);
+     }
+     layout_roof(&mut plan, &ctx, frame, spec);
+     if base_y != 0.0 {

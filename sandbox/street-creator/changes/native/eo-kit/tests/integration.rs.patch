@@ -1,0 +1,8 @@
+--- a/native/eo-kit/tests/integration.rs
++++ b/native/eo-kit/tests/integration.rs
+@@ -50,3 +50,5 @@
+         eo_kit::wall_paint::set_palette_v2(self.palette_v2);
+     }
+ }
++
++mod patch_contours;

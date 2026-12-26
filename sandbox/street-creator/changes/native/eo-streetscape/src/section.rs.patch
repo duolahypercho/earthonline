@@ -1,0 +1,1085 @@
+--- a/native/eo-streetscape/src/section.rs
++++ b/native/eo-streetscape/src/section.rs
+@@ -13,6 +13,10 @@
+ use eo_data::standards::{DrivingSide, Rulebook};
+ use eo_data::street_contract::{BikeSeparationKind, BikeStripOrderPolicy, RoundaboutKind};
+ use serde::{Deserialize, Serialize};
++
++mod divided;
++mod curb_span;
++mod trackside;
+
+ /// Canonical strip kind (matches `StreetContract` & `eo-render` layout semantics).
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+@@ -56,6 +60,8 @@
+     BulbOut,
+     /// Raised mid-block or crossing pedestrian refuge island.
+     RefugeIsland,
++    /// Paved clearance beside a measured rail track, unavailable for driving and parking.
++    TransitClearance,
+ }
+
+ impl StripKind {
+@@ -81,6 +87,7 @@
+                 | StripKind::AccelerationLane
+                 | StripKind::Tramway
+                 | StripKind::TransitPlatform
++                | StripKind::TransitClearance
+                 | StripKind::SpiralDivider
+                 | StripKind::RefugeIsland
+         )
+@@ -167,6 +174,8 @@
+     Drop2To1,
+     TurnPocket,
+     WidthChange,
++    /// The observed edges of an uninterrupted lane, independent of joint trims.
++    SurveyWidth,
+     ParallelAccelLane,
+     DecelLane,
+ }
+@@ -202,7 +211,7 @@
+     pub fn factor_at(&self, s: f64) -> f64 {
+         let span = (self.s_end - self.s_start).max(1e-6);
+         let t = ((s - self.s_start) / span).clamp(0.0, 1.0);
+-        let smooth = t * t * (3.0 - 2.0 * t);
++        let smooth = if self.kind==TaperKind::SurveyWidth { t } else { t*t*(3.0-2.0*t) };
+         if self.expanding { smooth } else { 1.0 - smooth }
+     }
+ }
+@@ -234,6 +243,54 @@
+         let t = ((s - self.s_start) / span).clamp(0.0, 1.0);
+         let smooth = t * t * (3.0 - 2.0 * t);
+         if self.expanding { smooth } else { 1.0 - smooth }
++    }
++}
++
++/// Smooth longitudinal interior strip-boundary warp anchored to a post-trim 2-leg mouth
++/// (`s_start..s_end`). Guarantees continuous lateral alignment of raised medians, bike lanes,
++/// gutters, and centerlines across collinear 2-leg transitions even when outer curbs match
++/// or lane counts differ.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct StripWarpSpan {
++    pub s_start: f64,
++    pub s_end: f64,
++    /// True if factor rises (`0 -> 1`) toward `s_end`; false if factor falls (`1 -> 0`) from `s_start`.
++    pub expanding: bool,
++    /// Strictly increasing `(u_base, delta_u)` anchors across `[-base_l, +base_r]`, where
++    /// `delta_u` is added at `factor == 1.0` on top of proportional outer carriageway scaling.
++    /// Endpoints at `-base_l` and `+base_r` always carry `delta_u == 0.0` so outer kerbs stay exact.
++    pub anchors: Vec<(f64, f64)>,
++}
++
++impl StripWarpSpan {
++    /// Smooth Hermite factor in `[0, 1]` at station `s`.
++    pub fn factor_at(&self, s: f64) -> f64 {
++        let span = (self.s_end - self.s_start).max(1e-6);
++        let t = ((s - self.s_start) / span).clamp(0.0, 1.0);
++        let smooth = t * t * (3.0 - 2.0 * t);
++        if self.expanding { smooth } else { 1.0 - smooth }
++    }
++
++    /// Piecewise-linear signed lateral delta for raw strip coordinate `u_raw`.
++    pub fn delta_at(&self, u_raw: f64) -> f64 {
++        if self.anchors.len() < 2 {
++            return 0.0;
++        }
++        if u_raw <= self.anchors[0].0 {
++            return self.anchors[0].1;
++        }
++        let last = self.anchors.len() - 1;
++        if u_raw >= self.anchors[last].0 {
++            return self.anchors[last].1;
++        }
++        for w in self.anchors.windows(2) {
++            if u_raw >= w[0].0 && u_raw <= w[1].0 {
++                let span = (w[1].0 - w[0].0).max(1e-9);
++                let t = ((u_raw - w[0].0) / span).clamp(0.0, 1.0);
++                return w[0].1 + (w[1].1 - w[0].1) * t;
++            }
++        }
++        0.0
+     }
+ }
+
+@@ -262,6 +319,9 @@
+     /// Ruled longitudinal sidewalk/verge width tapers anchored to post-trim mouths.
+     #[serde(default)]
+     pub walk_tapers: Vec<WalkTaperSpan>,
++    /// Smooth longitudinal interior strip-boundary warps anchored to post-trim 2-leg mouths.
++    #[serde(default)]
++    pub strip_warps: Vec<StripWarpSpan>,
+ }
+
+ impl CorridorSection {
+@@ -325,6 +385,63 @@
+             + self.kerb_width_right_m
+             + self.walk_right_at(s)
+             + self.verge_right_at(s)
++    }
++
++    /// Raw strip-coordinate outer carriageway extents `(base_l, base_r)` normalized against
++    /// actual `is_carriageway()` strips (never distorted by S2 `WidthChange` decrements).
++    pub fn strip_carriageway_extents(&self) -> (f64, f64) {
++        let mut bl = 0.0f64;
++        let mut br = 0.0f64;
++        for st in self.strips.iter().filter(|s| s.kind.is_carriageway()) {
++            bl = bl.max(-st.u_lo);
++            br = br.max(st.u_hi);
++        }
++        (
++            if bl > 0.05 { bl } else { self.carriage_left_m.max(0.1) },
++            if br > 0.05 { br } else { self.carriage_right_m.max(0.1) },
++        )
++    }
++
++    /// Map raw strip lateral coordinate `u_raw` to its exact physical signed offset at corridor
++    /// station `s`, combining proportional outer carriageway tapers AND smooth interior
++    /// `strip_warps` (shared identically by `mesh.rs`, `contract.rs`, and `junction.rs` so
++    /// curbs, gutters, bike lanes, medians, and painted stripes never desync or stair-step).
++    pub fn map_strip_u_at(&self, u_raw: f64, s: f64, left_scale: f64, right_scale: f64) -> f64 {
++        let hl = (self.carriageway_half_left_at(s) * left_scale).max(0.1);
++        let hr = (self.carriageway_half_right_at(s) * right_scale).max(0.1);
++        let mut u = self.tapered_u(u_raw, hl, hr);
++        for sw in &self.strip_warps {
++            let f = sw.factor_at(s);
++            if f > 1e-6 {
++                u += sw.delta_at(u_raw) * f;
++            }
++        }
++        u.clamp(-hl, hr)
++    }
++
++    // Drainage channels have a physical width. Scale the lanes inside
++    // them and leave the gutter attached to the kerb through tapers.
++    fn tapered_u(&self, u: f64, hl: f64, hr: f64) -> f64 {
++        let (bl, br) = self.strip_carriageway_extents();
++        let (base, half) = if u < 0.0 { (bl, hl) } else { (br, hr) };
++        if (base - half).abs() < 1e-8 { return u; }
++        let gutter = self.strips.iter().find(|st| st.kind == StripKind::Gutter
++            && if u < 0.0 { (st.u_lo + bl).abs() < 1e-6 } else { (st.u_hi - br).abs() < 1e-6 })
++            .map_or(0.0, |st| st.width()).min(0.5 * half.min(base));
++        if u.abs() >= base - gutter {
++            u.signum() * (half - (base - u.abs()))
++        } else {
++            u * ((half - gutter) / (base - gutter))
++        }
++    }
++
++    /// A signed row along a raised divider is bounded by real fixtures.
++    /// It cannot be shortened to resolve a discrepancy on the far curb.
++    pub(crate) fn has_median_parking(&self) -> bool {
++        self.strips.iter().any(|edge| edge.kind == StripKind::Median &&
++            self.strips.iter().any(|b| b.kind == StripKind::Parking &&
++                b.parking_hint == ParkingSideHint::None &&
++                ((b.u_hi-edge.u_lo).abs() < 1e-5 || (b.u_lo-edge.u_hi).abs() < 1e-5)))
+     }
+
+     /// Maximum carriageway half-width (used by S3 junction setback calculations).
+@@ -1178,6 +1295,10 @@
+         w: &crate::ingest::SourceWay,
+         divided_median_m: f64,
+     ) -> (f64, f64) {
++        if w.highway == "cycleway" {
++            let h = cycle_half(w.oneway, w.width_m, self.bike_w, self.bike_sep_w);
++            return (h,h);
++        }
+         let is_ped_only = matches!(
+             w.highway.as_str(),
+             "footway" | "path" | "pedestrian" | "steps"
+@@ -1244,6 +1365,10 @@
+         &self,
+         c: &crate::network::Corridor,
+     ) -> (f64, f64) {
++        if c.highway == "cycleway" {
++            let h = cycle_half(c.oneway, c.width_override_m, self.bike_w, self.bike_sep_w);
++            return (h,h);
++        }
+         if c.is_pedestrian_only() {
+             let h = self.walk_through_default * 0.5;
+             return (h, h);
+@@ -1355,6 +1480,7 @@
+                 (f, b)
+             }
+         };
++        let bus_lane = bus_lane && !turn_lanes_forward.iter().chain(turn_lanes_backward.iter()).any(|v|*v==LaneRoleHint::BusOnly);
+         let (right_n, right_dir, left_n, left_dir) = match self.driving_side {
+             DrivingSide::Right => (fwd_n, 1i8, bwd_n, -1i8),
+             DrivingSide::Left => (bwd_n, -1i8, fwd_n, 1i8),
+@@ -1378,7 +1504,11 @@
+         let spiral_div_w = self.curb_h * 2.0;
+
+         // Travel / turn / bus lanes.
+-        if oneway != SourceOneway::Both {
++        if lanes == Some(1) && oneway == SourceOneway::Both && twltl_n == 0
++            && !has_tram && divided_median_m <= 0.05
++        {
++            total_w += lw;
++        } else if oneway != SourceOneway::Both {
+             let n_lanes = (fwd_n + bwd_n).max(1);
+             let dir = if oneway == SourceOneway::Forward { 1i8 } else { -1i8 };
+             let turn_hints = if dir > 0 { turn_lanes_forward } else { turn_lanes_backward };
+@@ -1393,7 +1523,7 @@
+                     (DrivingSide::Right, 1) | (DrivingSide::Left, -1) => k + 1 == n_lanes,
+                     _ => k == 0,
+                 };
+-                let w = if let Some(&hint) = turn_hints.get(k as usize) {
++                let w = if let Some(&hint) = turn_hints.get(if dir>0 {k} else {n_lanes-1-k} as usize) {
+                     match role_from_hint(hint) {
+                         LaneRole::LeftTurnOnly | LaneRole::RightTurnOnly if n_lanes >= 2 => self.turn_w,
+                         LaneRole::BusOnly => self.transit_w,
+@@ -1575,6 +1705,151 @@
+     Ok(true)
+ }
+
++/// A surveyed single lane can be narrower than the sum of one legal lane
++/// and two default concrete gutters. Keep the complete asphalt span from
++/// curb to curb, without inventing strips or narrowing the vehicle path.
++fn fit_measured_lane(
++    sec: &mut CorridorSection,
++    c: &Corridor,
++    ends: [[f64;3];2],
++) -> Result<()> {
++    let [a,b]=ends;
++    let dx=b[0]-a[0];
++    let dz=b[1]-a[1];
++    let norm2=dx*dx+dz*dz;
++    anyhow::ensure!(ends.iter().flatten().all(|n|n.is_finite()) && norm2>1.0
++        && c.level_id==0 && c.oneway != SourceOneway::Both && c.lanes==Some(1)
++        && sec.has_kerb && sec.tapers.is_empty() && c.points.len()>=2
++        && sec.strips.iter().filter(|s|s.kind.is_drivable_motor_lane()).count()==1
++        && sec.strips.iter().filter(|s|s.kind.is_carriageway()).all(|s|
++            matches!(s.kind,StripKind::Gutter|StripKind::Travel|StripKind::Alley)),
++        "incompatible measured one-lane section {} ways {:?} lanes {:?} {:?} kerb {} tapers {:?} strips {:?}",
++        c.id, c.source_way_ids, c.lanes, c.oneway, sec.has_kerb,
++        sec.tapers.iter().map(|t| t.kind).collect::<Vec<_>>(),
++        sec.strips.iter().map(|s| s.kind).collect::<Vec<_>>());
++    let width=|p:[f64;2]| {
++        let t=(((p[0]-a[0])*dx+(p[1]-a[1])*dz)/norm2).clamp(0.,1.);
++        a[2]+(b[2]-a[2])*t
++    };
++    let w0=width(c.points[0]);
++    let w1=width(*c.points.last().unwrap());
++    let base=w0.min(w1);
++    let span=(w1-w0).abs();
++    sec.strips.retain(|s|s.kind!=StripKind::Gutter);
++    for s in &mut sec.strips {
++        if s.kind.is_drivable_motor_lane() {
++            anyhow::ensure!(base>=crate::validate::min_width_for_strip(s.kind).unwrap(),
++                "surveyed lane is too narrow for its vehicle class");
++            s.u_lo = -base/2.;
++            s.u_hi = base/2.;
++        }
++    }
++    sec.repack_strips();
++    if span>1e-6 {
++        let station=|p:[f64;3]| crate::geom2d::project_point_to_polyline(
++            [p[0],p[1]],&c.points).map(|p|p.0)
++            .ok_or_else(||anyhow::anyhow!("missing survey alignment {}",c.id));
++        let (start,end)=(station(a)?,station(b)?);
++        anyhow::ensure!((end-start).abs()>1e-6,"collapsed curb survey {}",c.id);
++        sec.tapers.push(TaperSpan {
++            kind:TaperKind::SurveyWidth,
++            s_start:start.min(end),s_end:start.max(end),
++            delta_left_m:span/2.,delta_right_m:span/2.,
++            expanding:w1>w0, pocket_role:None,
++            merge_priority:MergePriority::ZipperAlternate,
++            is_bulbout:false,
++        });
++    }
++    Ok(())
++}
++
++/// Apply only feasible cross sections. An ambiguous curb policy preserves the existing side.
++pub(crate) fn apply_curb_profiles(
++    net: &mut CleanedNetwork,
++    sections: &mut [CorridorSection],
++    profiles: &std::collections::HashMap<u64, crate::ingest::ObservedSection>,
++    rb: &Rulebook,
++    frontages: bool,
++) -> Result<()> {
++    let lane_max = rb.lane_width_urban()? * 1.45;
++    let mut observed = net.clone();
++    for c in &mut observed.corridors {
++        let Some(m) = profiles.get(&c.id) else { continue };
++        for (park, flag) in [(&mut c.parking_left, m.parking[0]), (&mut c.parking_right, m.parking[1])] {
++            match flag {
++                Some(false) => *park = ParkingSideHint::None,
++                Some(true) if *park == ParkingSideHint::None => *park = ParkingSideHint::Parallel,
++                _ => {}
++            }
++        }
++    }
++    let candidates = build_sections_with_frontages(&observed, rb, frontages)?;
++    for (i, (sec, mut candidate)) in sections.iter_mut().zip(candidates).enumerate() {
++        let c = &mut net.corridors[i];
++        let Some(m) = profiles.get(&c.id) else { continue };
++        if m.samples < 4 || !m.width_m.is_finite() || m.width_m > 48.0 ||
++            m.width_m < crate::validate::SEDAN_MIN_LANE_M || c.level_kind != LevelKind::Ground ||
++            !sec.has_kerb || c.is_nonmotor_path() ||
++            (!sec.tapers.is_empty() && m.divider.is_none() && m.curb_span.is_none()) {
++            continue;
++        }
++        let layout = |s: &CorridorSection| s.strips.iter()
++            .filter(|a| a.kind.is_drivable_motor_lane() || matches!(a.kind, StripKind::BikeOnly | StripKind::Tramway))
++            .map(|a| (a.kind, a.direction, a.role)).collect::<Vec<_>>();
++        let plausible = |s: &CorridorSection| s.strips.iter().filter(|s| s.kind.is_drivable_motor_lane())
++            .all(|s| s.width() <= lane_max);
++        if let Some(span)= &m.curb_span {
++            if m.divider.is_none() && m.trackside.is_none() && layout(&candidate)==layout(sec)
++                && curb_span::fit(&mut candidate,m,span,rb,lane_max)? && plausible(&candidate)
++            {
++                *sec=candidate;
++                let side=|i:usize| sec.strips.iter().find(|s|s.kind==StripKind::Parking &&
++                    s.parking_hint!=ParkingSideHint::None && (s.center_u()>0.)==(i>0))
++                    .map_or(ParkingSideHint::None,|s|s.parking_hint);
++                c.parking_left=side(0);
++                c.parking_right=side(1);
++                c.width_override_m=Some(m.width_m);
++            }
++            continue;
++        }
++        if let Some(divider) = &m.divider {
++            if m.trackside.is_none() && layout(&candidate) == layout(sec)
++                && divided::fit(&mut candidate, c, m.width_m, divider, rb)? && plausible(&candidate)
++            {
++                *sec = candidate;
++                c.parking_left = observed.corridors[i].parking_left;
++                c.parking_right = observed.corridors[i].parking_right;
++                c.width_override_m = Some(m.width_m);
++                c.divided_median_m = divider.offsets_m[2] - divider.offsets_m[1];
++            }
++            continue;
++        }
++        if m.trackside.is_some() {
++            if layout(&candidate) == layout(sec) && plausible(&candidate)
++                && trackside::fit(&mut candidate, c, m, &net.rail_tracks, rb.lane_width_transit()?) {
++                *sec = candidate;
++                c.parking_left = observed.corridors[i].parking_left;
++                c.parking_right = observed.corridors[i].parking_right;
++                c.width_override_m = Some(m.width_m);
++            }
++            continue;
++        }
++        if layout(&candidate) == layout(sec) && fit_carriageway(&mut candidate, m.width_m, rb)? && plausible(&candidate) {
++            *sec = candidate;
++            c.parking_left = observed.corridors[i].parking_left;
++            c.parking_right = observed.corridors[i].parking_right;
++            c.width_override_m = Some(m.width_m);
++        } else {
++            let mut original = sec.clone();
++            if fit_carriageway(&mut original, m.width_m, rb)? && plausible(&original) {
++                *sec = original;
++                c.width_override_m = Some(m.width_m);
++            }
++        }
++    }
++    Ok(())
++}
++
+ /// Build S2 parametric cross-sections for every corridor in `net` using `rulebook`
+ /// (zero street-dimension literals in Rust; all values read via `Rulebook`).
+ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<CorridorSection>> {
+@@ -1637,19 +1912,28 @@
+         let mut ord: u16 = 0;
+
+         // Pedestrian-only stairway or standalone path.
+-        if c.is_pedestrian_only() {
+-            let half = rb.sidewalk_throughway_default()? * 0.5;
+-            let kind = if c.stairway { StripKind::Stairway } else { StripKind::SidewalkThroughway };
+-            strips.push(StripSpec {
+-                ordinal: 0,
+-                kind,
+-                role: None,
+-                direction: 0,
+-                u_lo: -half,
+-                u_hi: half,
+-                parking_hint: ParkingSideHint::None,
+-                parking_back_in: false,
+-            });
++        let cycle = c.highway == "cycleway";
++        if c.is_pedestrian_only() || cycle {
++            let half = if cycle {cycle_half(c.oneway,c.width_override_m,bike_w,bike_sep_w)}
++                else {rb.sidewalk_throughway_default()? * 0.5};
++            let kind = if cycle {StripKind::BikeOnly}
++                else if c.stairway { StripKind::Stairway } else { StripKind::SidewalkThroughway };
++            let directions: &[i8] = if !cycle { &[0] } else { match (c.oneway,side) {
++                (SourceOneway::Forward,_)=>&[1],
++                (SourceOneway::Reverse,_)=>&[-1],
++                (_,DrivingSide::Right)=>&[-1,1],
++                (_,DrivingSide::Left)=>&[1,-1],
++            }};
++            let width = 2.0 * half / directions.len() as f64;
++            for (k,&direction) in directions.iter().enumerate() {
++                strips.push(StripSpec {
++                    ordinal: k as u16, kind, role:cycle.then_some(LaneRole::BikeOnly), direction,
++                    u_lo: -half + k as f64 * width,
++                    u_hi: -half + (k+1) as f64 * width,
++                    parking_hint: ParkingSideHint::None,
++                    parking_back_in: false,
++                });
++            }
+             sections.push(CorridorSection {
+                 corridor_idx: ci,
+                 corridor_id: c.id,
+@@ -1664,9 +1948,10 @@
+                 verge_left_m: 0.0,
+                 verge_right_m: 0.0,
+                 has_kerb: false,
+-                speed_limit_mps: rb.ped_walk_speed_mps()?,
++                speed_limit_mps: if cycle {speed_mps} else {rb.ped_walk_speed_mps()?},
+                 tapers: Vec::new(),
+                 walk_tapers: Vec::new(),
++                strip_warps: Vec::new(),
+             });
+             continue;
+         }
+@@ -1729,6 +2014,7 @@
+                 speed_limit_mps: speed_mps,
+                 tapers: Vec::new(),
+                 walk_tapers: Vec::new(),
++                strip_warps: Vec::new(),
+             });
+             continue;
+         }
+@@ -1777,6 +2063,7 @@
+
+         // In RHT (+1): forward (+1) traffic uses right side (+u), backward (-1) uses left side (-u).
+         // In LHT (-1): forward (+1) traffic uses left side (-u), backward (-1) uses right side (+u)!
++        let infer_bus = c.bus_lane && !c.turn_lanes_forward.iter().chain(&c.turn_lanes_backward).any(|v|*v==LaneRoleHint::BusOnly);
+         let (right_n, right_dir, left_n, left_dir) = match side {
+             DrivingSide::Right => (fwd_n, 1i8, bwd_n, -1i8),
+             DrivingSide::Left => (bwd_n, -1i8, fwd_n, 1i8),
+@@ -1876,8 +2163,21 @@
+         let is_turbo_ring = c.roundabout && c.roundabout_kind == RoundaboutKind::Turbo;
+         let spiral_div_w = curb_h * 2.0;
+
+-        // Handle one-way streets centered symmetrically around u=0.
+-        if c.oneway != SourceOneway::Both {
++        // One shared carriage lane permits alternating travel in either
++        // direction. Its width is counted once throughout the geometry.
++        if c.lanes == Some(1) && c.oneway == SourceOneway::Both && twltl_n == 0
++            && !has_tram && strips.is_empty()
++        {
++            cursor_l = -lw * 0.5;
++            cursor_r = lw * 0.5;
++            strips.push(StripSpec {
++                ordinal: ord, kind: StripKind::SharedYield,
++                role: Some(LaneRole::AllMovements), direction: 0,
++                u_lo:cursor_l,u_hi:cursor_r,
++                parking_hint:ParkingSideHint::None,parking_back_in:false,
++            });
++            ord+=1;
++        } else if c.oneway != SourceOneway::Both {
+             let n_lanes = (fwd_n + bwd_n).max(1);
+             let dir = if c.oneway == SourceOneway::Forward { 1i8 } else { -1i8 };
+             let turn_hints = if dir > 0 { &c.turn_lanes_forward } else { &c.turn_lanes_backward };
+@@ -1894,7 +2194,7 @@
+                     (DrivingSide::Right, 1) | (DrivingSide::Left, -1) => k + 1 == n_lanes,
+                     _ => k == 0,
+                 };
+-                let (kind, role, w) = if let Some(&hint) = turn_hints.get(k as usize) {
++                let (kind, role, w) = if let Some(&hint) = turn_hints.get(if dir>0 {k} else {n_lanes-1-k} as usize) {
+                     let r = role_from_hint(hint);
+                     match r {
+                         LaneRole::LeftTurnOnly | LaneRole::RightTurnOnly if n_lanes >= 2 => {
+@@ -1903,7 +2203,7 @@
+                         LaneRole::BusOnly => (StripKind::BusOnly, r, transit_w),
+                         _ => (travel_kind, r, lw),
+                     }
+-                } else if c.bus_lane && is_curb_lane && n_lanes >= 2 {
++                } else if infer_bus && is_curb_lane && n_lanes >= 2 {
+                     (StripKind::BusOnly, LaneRole::BusOnly, transit_w)
+                 } else {
+                     (travel_kind, default_travel_role, lw)
+@@ -1934,7 +2234,7 @@
+             let left_hints = if left_dir > 0 { &c.turn_lanes_forward } else { &c.turn_lanes_backward };
+             for k in 0..right_n {
+                 let is_outer = k + 1 == right_n;
+-                let (kind, role, w) = if let Some(&hint) = right_hints.get(k as usize) {
++                let (kind, role, w) = if let Some(&hint) = right_hints.get(if side==DrivingSide::Right {k} else {right_n-1-k} as usize) {
+                     let r = role_from_hint(hint);
+                     match r {
+                         LaneRole::LeftTurnOnly | LaneRole::RightTurnOnly if right_n >= 2 => {
+@@ -1943,7 +2243,7 @@
+                         LaneRole::BusOnly => (StripKind::BusOnly, r, transit_w),
+                         _ => (travel_kind, r, lw),
+                     }
+-                } else if c.bus_lane && is_outer && right_n >= 2 {
++                } else if infer_bus && is_outer && right_n >= 2 {
+                     (StripKind::BusOnly, LaneRole::BusOnly, transit_w)
+                 } else if right_n >= 2 && k == 0 {
+                     (travel_kind, LaneRole::ThroughLeft, lw)
+@@ -1967,7 +2267,7 @@
+             }
+             for k in 0..left_n {
+                 let is_outer = k + 1 == left_n;
+-                let (kind, role, w) = if let Some(&hint) = left_hints.get(k as usize) {
++                let (kind, role, w) = if let Some(&hint) = left_hints.get(if side==DrivingSide::Right {k} else {left_n-1-k} as usize) {
+                     let r = role_from_hint(hint);
+                     match r {
+                         LaneRole::LeftTurnOnly | LaneRole::RightTurnOnly if left_n >= 2 => {
+@@ -1976,7 +2276,7 @@
+                         LaneRole::BusOnly => (StripKind::BusOnly, r, transit_w),
+                         _ => (travel_kind, r, lw),
+                     }
+-                } else if c.bus_lane && is_outer && left_n >= 2 {
++                } else if infer_bus && is_outer && left_n >= 2 {
+                     (StripKind::BusOnly, LaneRole::BusOnly, transit_w)
+                 } else if left_n >= 2 && k == 0 {
+                     (travel_kind, LaneRole::ThroughLeft, lw)
+@@ -2309,7 +2609,7 @@
+             // also defines its class defaults from that face. Preserve clear
+             // width when using other jurisdictions' fallback walk dimensions.
+             let walk = |survey: Option<f64>| {
+-                if !surveyed_frontages {
++                if !surveyed_frontages && c.measured_single_lane.is_none() {
+                     return survey.unwrap_or(default_sw);
+                 }
+                 match survey.filter(|w| w.is_finite() && *w >= 0.0) {
+@@ -2338,7 +2638,7 @@
+                     parking_back_in: false,
+                 });
+                 ord += 1;
+-                if sw >= through_min || (surveyed_frontages && sw > 0.0) {
++                if sw >= through_min || ((surveyed_frontages || c.measured_single_lane.is_some()) && sw > 0.0) {
+                     let mut u = k1;
+                     let avail = sw;
+                     let f_w = if avail >= through_min + furn_z + front_z { furn_z } else { 0.0 };
+@@ -2348,7 +2648,11 @@
+                     for (kind, w) in [
+                         (StripKind::EdgeZone, e_w),
+                         (StripKind::FurnishingPlanting, f_w),
+-                        (StripKind::SidewalkThroughway, th_w),
++                        // The narrow residual on a building side is a curb apron,
++                        // not an advertised through path.
++                        (if c.measured_single_lane.is_some() && th_w < through_min {
++                            StripKind::Frontage
++                        } else {StripKind::SidewalkThroughway}, th_w),
+                         (StripKind::Frontage, fr_w),
+                     ] {
+                         if w > 1e-4 {
+@@ -2560,6 +2864,7 @@
+             speed_limit_mps: speed_mps,
+             tapers,
+             walk_tapers,
++            strip_warps: Vec::new(),
+         };
+         // Always center the initial carriageway symmetrically on u = 0 (when no explicit
+         // pre-computed Drop2To1 taper already adjusted base width) so curbs match surveyed
+@@ -2567,6 +2872,11 @@
+         let has_drop = sec.tapers.iter().any(|t| t.kind == TaperKind::Drop2To1);
+         if !has_drop {
+             sec.repack_strips();
++        }
++        if let Some(profile)=c.measured_single_lane {
++            fit_measured_lane(&mut sec,c,profile)?;
++            sections.push(sec);
++            continue;
+         }
+         // Honor surveyed corridor width cleanly: narrow through the Shedding Ladder (never
+         // squashing below vehicle minimum!), and symmetrically expand surviving motor lanes
+@@ -2765,6 +3075,7 @@
+         sec.tapers
+             .retain(|t| t.kind != TaperKind::WidthChange || t.is_bulbout);
+         sec.walk_tapers.retain(|wt| wt.is_bulbout);
++        sec.strip_warps.clear();
+     }
+
+     let mut s0_arr = vec![0.0f64; n];
+@@ -2804,8 +3115,108 @@
+     let mut walk_start = vec![WalkEndReq::default(); n];
+     let mut walk_end = vec![WalkEndReq::default(); n];
+
+-    // 2. Inspect every collinear 2-leg motor-to-motor cluster and plan independent start/end tapers.
++    // 2. Inspect every collinear 2-leg motor-to-motor cluster (plus adjacent opposing outer-curb
++    //    leg pairs on merged >=3-leg clusters) and plan independent start/end tapers.
+     for cl in &net.clusters {
++        if cl.legs.len() >= 3 {
++            let m = cl.legs.len();
++            for k in 0..m {
++                let la = cl.legs[k];
++                let lb = cl.legs[(k + 1) % m];
++                if la.corridor_idx == lb.corridor_idx
++                    || la.corridor_idx >= n
++                    || lb.corridor_idx >= n
++                {
++                    continue;
++                }
++                let ca = &net.corridors[la.corridor_idx];
++                let cb = &net.corridors[lb.corridor_idx];
++                if ca.is_pedestrian_only()
++                    || cb.is_pedestrian_only()
++                    || ca.is_switchback
++                    || cb.is_switchback
++                {
++                    continue;
++                }
++                let cos_ab = crate::geom2d::dot(la.out_dir, lb.out_dir).clamp(-1.0, 1.0);
++                if cos_ab > -0.92 {
++                    continue;
++                }
++                let ci_a = la.corridor_idx;
++                let ci_b = lb.corridor_idx;
++                let sa = if la.at_start { s0_arr[ci_a] } else { s1_arr[ci_a] };
++                let sb = if lb.at_start { s0_arr[ci_b] } else { s1_arr[ci_b] };
++                let avail_a = (s1_arr[ci_a] - s0_arr[ci_a]).max(0.0);
++                let avail_b = (s1_arr[ci_b] - s0_arr[ci_b]).max(0.0);
++                let (ca_pt, _) = crate::geom2d::sample_polyline(
++                    &ca.points,
++                    &crate::geom2d::arc_lengths(&ca.points),
++                    sa,
++                );
++                let (cb_pt, _) = crate::geom2d::sample_polyline(
++                    &cb.points,
++                    &crate::geom2d::arc_lengths(&cb.points),
++                    sb,
++                );
++                let ha_outer = if la.at_start {
++                    sections[ci_a].carriageway_half_right_at(sa)
++                } else {
++                    sections[ci_a].carriageway_half_left_at(sa)
++                };
++                let hb_outer = if lb.at_start {
++                    sections[ci_b].carriageway_half_left_at(sb)
++                } else {
++                    sections[ci_b].carriageway_half_right_at(sb)
++                };
++                let rn_a = crate::geom2d::right_normal(la.out_dir);
++                let pa = crate::geom2d::add(ca_pt, crate::geom2d::scale(rn_a, ha_outer));
++                let pb = crate::geom2d::add(
++                    cb_pt,
++                    crate::geom2d::scale(crate::geom2d::left_normal(lb.out_dir), hb_outer),
++                );
++                let ab = crate::geom2d::sub(pb, pa);
++                let along = crate::geom2d::dot(ab, crate::geom2d::scale(la.out_dir, -1.0));
++                let lat_signed = crate::geom2d::dot(ab, rn_a);
++                let lat = lat_signed.abs();
++                if along > 0.05 && along < 8.0 && lat > 0.15 && along < lat * 4.0 {
++                    let narrow_b = lat_signed > 0.0;
++                    let (chosen_leg, chosen_avail, is_right_side) = if narrow_b {
++                        (lb, avail_b, !lb.at_start)
++                    } else {
++                        (la, avail_a, la.at_start)
++                    };
++                    let ci_ch = chosen_leg.corridor_idx;
++                    let s_ch = if chosen_leg.at_start { s0_arr[ci_ch] } else { s1_arr[ci_ch] };
++                    let cur_h = if is_right_side {
++                        sections[ci_ch].carriageway_half_right_at(s_ch)
++                    } else {
++                        sections[ci_ch].carriageway_half_left_at(s_ch)
++                    };
++                    let max_narrow = (cur_h - 1.5).max(0.0).min(cur_h * 0.50);
++                    let narrow_m = lat.min(max_narrow);
++                    if chosen_avail > 1.0 && narrow_m > 0.08 {
++                        let speed = sections[ci_ch].speed_limit_mps;
++                        let rule_len = rb.taper_lane_reduction(speed, narrow_m)?;
++                        let desired = rule_len
++                            .min(chosen_avail * 0.50)
++                            .max(chosen_avail.min(curb_h * 4.0));
++                        let slot = if chosen_leg.at_start {
++                            &mut carr_start[ci_ch]
++                        } else {
++                            &mut carr_end[ci_ch]
++                        };
++                        slot.active = true;
++                        slot.desired_len = slot.desired_len.max(desired);
++                        if is_right_side {
++                            slot.delta_r = -narrow_m;
++                        } else {
++                            slot.delta_l = -narrow_m;
++                        }
++                    }
++                }
++            }
++            continue;
++        }
+         if cl.legs.len() != 2 {
+             continue;
+         }
+@@ -2871,7 +3282,7 @@
+             if avail > 1e-3 {
+                 let speed = sections[chosen_leg.corridor_idx].speed_limit_mps;
+                 let rule_len = rb.taper_lane_reduction(speed, carr_diff)?;
+-                let desired = rule_len.min(avail * 0.50).max(avail.min(curb_h * 4.0));
++                let desired = rule_len.min(avail).max(avail.min(curb_h * 4.0));
+                 let req = CarrEndReq {
+                     active: true,
+                     delta_l: target_l - cur_l,
+@@ -2929,7 +3340,7 @@
+                 .length_for_widening(diff)
+                 .max(diff * 2.0)
+                 .max(curb_h * 4.0);
+-            let desired = rule_len.min(avail * 0.50).max(avail.min(curb_h * 4.0));
++            let desired = rule_len.min(avail).max(avail.min(curb_h * 4.0));
+             let slot = if chosen_leg.at_start {
+                 &mut ws[chosen_leg.corridor_idx]
+             } else {
+@@ -3036,6 +3447,356 @@
+                     is_bulbout: false,
+                 });
+             }
++        }
++    }
++
++    // 4. Solve smooth interior strip-boundary warps (`strip_warps`) across EVERY collinear 2-leg
++    //    motor-to-motor joint AFTER outer carriageway tapers are anchored in Step 3.
++    //    Eliminates mid-block stair-step jogs in raised medians, bike lanes, gutters, and
++    //    centerlines when lane counts, median widths, or turn-pocket layouts differ across a joint!
++    #[derive(Clone, Default)]
++    struct WarpEndReq {
++        desired_len: f64,
++        anchors: Vec<(f64, f64)>,
++    }
++    let mut warp_start: Vec<Option<WarpEndReq>> = vec![None; n];
++    let mut warp_end: Vec<Option<WarpEndReq>> = vec![None; n];
++
++    let prop_u = |sec: &CorridorSection, u: f64, s: f64| -> f64 {
++        let hl = sec.carriageway_half_left_at(s).max(0.1);
++        let hr = sec.carriageway_half_right_at(s).max(0.1);
++        sec.tapered_u(u, hl, hr)
++    };
++    let mouth_frac = |sec: &CorridorSection, u: f64, s: f64, flip: bool| -> f64 {
++        let hl = sec.carriageway_half_left_at(s).max(0.1);
++        let hr = sec.carriageway_half_right_at(s).max(0.1);
++        let us = prop_u(sec, u, s);
++        let f = ((us + hl) / (hl + hr)).clamp(0.0, 1.0);
++        if flip { 1.0 - f } else { f }
++    };
++    let find_med = |sec: &CorridorSection| -> Option<(f64, f64)> {
++        sec.strips
++            .iter()
++            .find(|st| matches!(st.kind, StripKind::Median | StripKind::RefugeIsland))
++            .map(|st| (st.u_lo, st.u_hi))
++    };
++    let find_undiv_uc = |c: &crate::network::Corridor, sec: &CorridorSection| -> Option<f64> {
++        if c.oneway != crate::ingest::SourceOneway::Both || c.is_switchback {
++            return None;
++        }
++        if sec.strips.iter().any(|st| {
++            matches!(
++                st.kind,
++                StripKind::Median | StripKind::RefugeIsland | StripKind::TransitPlatform | StripKind::TwoWayLeftTurn
++            )
++        }) {
++            return None;
++        }
++        sec.strips
++            .windows(2)
++            .find(|p| {
++                p[0].kind.is_drivable_motor_lane()
++                    && p[1].kind.is_drivable_motor_lane()
++                    && p[0].direction != 0
++                    && p[1].direction != 0
++                    && p[0].direction != p[1].direction
++            })
++            .map(|p| p[0].u_hi)
++    };
++
++    for cl in &net.clusters {
++        if cl.legs.len() != 2 {
++            continue;
++        }
++        let a = cl.legs[0];
++        let b = cl.legs[1];
++        if a.corridor_idx == b.corridor_idx || a.corridor_idx >= n || b.corridor_idx >= n {
++            continue;
++        }
++        let ca = &net.corridors[a.corridor_idx];
++        let cb = &net.corridors[b.corridor_idx];
++        if ca.is_pedestrian_only() || cb.is_pedestrian_only() {
++            continue;
++        }
++        if crate::geom2d::dot(a.out_dir, b.out_dir).clamp(-1.0, 1.0) > -0.75 {
++            continue;
++        }
++        let ci_a = a.corridor_idx;
++        let ci_b = b.corridor_idx;
++        let sa = if a.at_start { s0_arr[ci_a] } else { s1_arr[ci_a] };
++        let sb = if b.at_start { s0_arr[ci_b] } else { s1_arr[ci_b] };
++        let avail_a = (s1_arr[ci_a] - s0_arr[ci_a]).max(0.0);
++        let avail_b = (s1_arr[ci_b] - s0_arr[ci_b]).max(0.0);
++        let swap_lr = a.at_start == b.at_start;
++
++        let sec_a = &sections[ci_a];
++        let sec_b = &sections[ci_b];
++        let med_a = find_med(sec_a);
++        let med_b = find_med(sec_b);
++
++        // Choose ONE corridor at this joint to absorb the smooth interior warp:
++        // prefer the corridor with the wider raised median (clean turn-pocket median taper),
++        // else the corridor already carrying an outer width taper at this end, else the longer leg.
++        let a_has_taper = if a.at_start { carr_start[ci_a].active } else { carr_end[ci_a].active };
++        let b_has_taper = if b.at_start { carr_start[ci_b].active } else { carr_end[ci_b].active };
++        let pick_a = if avail_a <= 1.0 && avail_b > 1.0 {
++            false
++        } else if avail_b <= 1.0 && avail_a > 1.0 {
++            true
++        } else if let (Some((al, ah)), Some((bl, bh))) = (med_a, med_b) {
++            let wa = ah - al;
++            let wb = bh - bl;
++            if (wa - wb).abs() > 0.12 {
++                wa > wb
++            } else if a_has_taper != b_has_taper {
++                a_has_taper
++            } else {
++                avail_a >= avail_b
++            }
++        } else if a_has_taper != b_has_taper {
++            a_has_taper
++        } else {
++            avail_a >= avail_b
++        };
++
++        let (ch_leg, peer_leg, s_ch, s_peer, avail_ch) = if pick_a {
++            (a, b, sa, sb, avail_a)
++        } else {
++            (b, a, sb, sa, avail_b)
++        };
++        if avail_ch <= 1.0 {
++            continue;
++        }
++        let ci_ch = ch_leg.corridor_idx;
++        let ci_peer = peer_leg.corridor_idx;
++        let sec_ch = &sections[ci_ch];
++        let sec_peer = &sections[ci_peer];
++        let (base_l, base_r) = sec_ch.strip_carriageway_extents();
++        let hl_ch = sec_ch.carriageway_half_left_at(s_ch).max(0.1);
++        let hr_ch = sec_ch.carriageway_half_right_at(s_ch).max(0.1);
++        let tot_ch = hl_ch + hr_ch;
++        let peer_u_to_ch = |u_peer: f64| -> f64 {
++            let f = mouth_frac(sec_peer, u_peer, s_peer, swap_lr);
++            -hl_ch + f * tot_ch
++        };
++
++        // Collect `(priority, u_base, u_target)` pairs (higher priority wins on near-coincident u_base).
++        let mut raw_targets: Vec<(u8, f64, f64)> = Vec::new();
++        let mut max_delta = 0.0f64;
++
++        // 4a. Raised Median / RefugeIsland edges (priority 3)
++        if let (Some((cl_u, ch_u)), Some((pl_u, ph_u))) = (find_med(sec_ch), find_med(sec_peer)) {
++            let t0 = peer_u_to_ch(pl_u);
++            let t1 = peer_u_to_ch(ph_u);
++            let (t_lo, t_hi) = (t0.min(t1), t0.max(t1));
++            let d_lo = (t_lo - prop_u(sec_ch, cl_u, s_ch)).abs();
++            let d_hi = (t_hi - prop_u(sec_ch, ch_u, s_ch)).abs();
++            if d_lo.max(d_hi) > 0.018 {
++                raw_targets.push((3, cl_u, t_lo));
++                raw_targets.push((3, ch_u, t_hi));
++                max_delta = max_delta.max(d_lo).max(d_hi);
++            }
++        }
++
++        // 4b. Matching BikeOnly / BikeBuffer edges (priority 2)
++        let ch_bikes: Vec<(StripKind, f64, f64, f64)> = sec_ch
++            .strips
++            .iter()
++            .filter(|st| matches!(st.kind, StripKind::BikeOnly | StripKind::BikeBuffer))
++            .map(|st| {
++                let fm = mouth_frac(sec_ch, st.center_u(), s_ch, false);
++                (st.kind, st.u_lo, st.u_hi, fm)
++            })
++            .collect();
++        let peer_bikes: Vec<(StripKind, f64, f64, f64)> = sec_peer
++            .strips
++            .iter()
++            .filter(|st| matches!(st.kind, StripKind::BikeOnly | StripKind::BikeBuffer))
++            .map(|st| {
++                let fm = mouth_frac(sec_peer, st.center_u(), s_peer, swap_lr);
++                (st.kind, st.u_lo, st.u_hi, fm)
++            })
++            .collect();
++        let mut used_pb = vec![false; peer_bikes.len()];
++        for &(bk, bu_lo, bu_hi, fm_ch) in &ch_bikes {
++            let mut best: Option<(usize, f64)> = None;
++            for (pj, &(pk, _, _, fm_p)) in peer_bikes.iter().enumerate() {
++                if used_pb[pj] || pk != bk {
++                    continue;
++                }
++                let df = (fm_ch - fm_p).abs();
++                if df <= 0.25 && best.is_none_or(|b| df < b.1) {
++                    best = Some((pj, df));
++                }
++            }
++            if let Some((pj, _)) = best {
++                used_pb[pj] = true;
++                let (_, pu_lo, pu_hi, _) = peer_bikes[pj];
++                let t0 = peer_u_to_ch(pu_lo);
++                let t1 = peer_u_to_ch(pu_hi);
++                let (t_lo, t_hi) = (t0.min(t1), t0.max(t1));
++                let d_lo = (t_lo - prop_u(sec_ch, bu_lo, s_ch)).abs();
++                let d_hi = (t_hi - prop_u(sec_ch, bu_hi, s_ch)).abs();
++                if d_lo.max(d_hi) > 0.012 {
++                    raw_targets.push((2, bu_lo, t_lo));
++                    raw_targets.push((2, bu_hi, t_hi));
++                    max_delta = max_delta.max(d_lo).max(d_hi);
++                }
++            }
++        }
++
++        // 4c. Outer gutter inner edges stay fixed relative to the kerb.
++        let outer_gutters = |sec: &CorridorSection| -> (Option<f64>, Option<f64>) {
++            let gl = sec
++                .strips
++                .iter()
++                .find(|st| st.kind == StripKind::Gutter && st.center_u() < 0.0)
++                .map(|st| st.u_hi);
++            let gr = sec
++                .strips
++                .iter()
++                .rev()
++                .find(|st| st.kind == StripKind::Gutter && st.center_u() > 0.0)
++                .map(|st| st.u_lo);
++            (gl, gr)
++        };
++        let (gl_ch, gr_ch) = outer_gutters(sec_ch);
++        let (gl_p_raw, gr_p_raw) = outer_gutters(sec_peer);
++        let (gl_p, gr_p) = if swap_lr { (gr_p_raw, gl_p_raw) } else { (gl_p_raw, gr_p_raw) };
++        if let (Some(u_ch), Some(u_p)) = (gl_ch, gl_p) {
++            let t = peer_u_to_ch(u_p);
++            let d = (t - prop_u(sec_ch, u_ch, s_ch)).abs();
++            // An unchanged gutter is also an anchor. Otherwise a moving
++            // lane divider drags the inner edge of the gutter with it.
++            raw_targets.push((4, u_ch, t));
++            max_delta = max_delta.max(d);
++        }
++        if let (Some(u_ch), Some(u_p)) = (gr_ch, gr_p) {
++            let t = peer_u_to_ch(u_p);
++            let d = (t - prop_u(sec_ch, u_ch, s_ch)).abs();
++            // An unchanged gutter is also an anchor. Otherwise a moving
++            // lane divider drags the inner edge of the gutter with it.
++            raw_targets.push((4, u_ch, t));
++            max_delta = max_delta.max(d);
++        }
++
++        // 4d. Undivided two-way centerline (priority 2)
++        if let (Some(uc_ch), Some(uc_p)) = (
++            find_undiv_uc(&net.corridors[ci_ch], sec_ch),
++            find_undiv_uc(&net.corridors[ci_peer], sec_peer),
++        ) {
++            let t = peer_u_to_ch(uc_p);
++            let d = (t - prop_u(sec_ch, uc_ch, s_ch)).abs();
++            if d > 0.018 {
++                raw_targets.push((2, uc_ch, t));
++                max_delta = max_delta.max(d);
++            }
++        }
++
++        if raw_targets.is_empty() || max_delta <= 0.012 {
++            continue;
++        }
++
++        // Sort by u_base and deduplicate near-coincident strip boundaries (highest priority wins).
++        raw_targets.sort_by(|x, y| x.1.total_cmp(&y.1).then_with(|| y.0.cmp(&x.0)));
++        let mut deduped: Vec<(u8, f64, f64)> = Vec::new();
++        for item in raw_targets {
++            if item.1 <= -base_l + 0.08 || item.1 >= base_r - 0.08 {
++                continue;
++            }
++            if let Some(prev) = deduped.last_mut() {
++                if (item.1 - prev.1).abs() < 0.08 {
++                    if item.0 > prev.0 {
++                        *prev = item;
++                    }
++                    continue;
++                }
++            }
++            deduped.push(item);
++        }
++
++        // Enforce strict monotonicity with outer bounds `(-base_l -> -hl_ch)` and `(+base_r -> +hr_ch)`.
++        let mut mono: Vec<(f64, f64)> = Vec::with_capacity(deduped.len() + 2);
++        mono.push((-base_l, -hl_ch));
++        for (_, ub, ut) in deduped {
++            let prev = *mono.last().unwrap();
++            let min_gap = ((ub - prev.0) * 0.15).min(0.18).max(0.06);
++            let max_rem = ((base_r - ub) * 0.15).min(0.18).max(0.06);
++            if ut > prev.1 + min_gap && ut < hr_ch - max_rem {
++                mono.push((ub, ut));
++            }
++        }
++        mono.push((base_r, hr_ch));
++        if mono.len() < 3 {
++            continue;
++        }
++
++        let anchors: Vec<(f64, f64)> = mono
++            .into_iter()
++            .map(|(ub, ut)| {
++                let delta = if (ub + base_l).abs() < 1e-6 || (ub - base_r).abs() < 1e-6 {
++                    0.0
++                } else {
++                    ut - prop_u(sec_ch, ub, s_ch)
++                };
++                (ub, delta)
++            })
++            .collect();
++        if !anchors.iter().any(|(_, d)| d.abs() > 0.012) {
++            continue;
++        }
++
++        let speed = sec_ch.speed_limit_mps;
++        // Reserve room for the opposite end only if it also needs a
++        // taper. The following pass scales overlapping spans together.
++        let desired = rb.taper_lane_reduction(speed, max_delta)?.min(avail_ch);
++        let req = WarpEndReq {
++            desired_len: desired,
++            anchors,
++        };
++        if ch_leg.at_start {
++            warp_start[ci_ch] = Some(req);
++        } else {
++            warp_end[ci_ch] = Some(req);
++        }
++    }
++
++    for ci in 0..n {
++        let s0 = s0_arr[ci];
++        let s1 = s1_arr[ci];
++        let avail = (s1 - s0).max(0.0);
++        if avail <= 1e-4 {
++            continue;
++        }
++        let ws = warp_start[ci].take();
++        let we = warp_end[ci].take();
++        if ws.is_none() && we.is_none() {
++            continue;
++        }
++        let mut l_s = ws.as_ref().map_or(0.0, |r| r.desired_len.min(avail));
++        let mut l_e = we.as_ref().map_or(0.0, |r| r.desired_len.min(avail));
++        if ws.is_some() && we.is_some() && l_s + l_e > avail {
++            let k = avail / (l_s + l_e).max(1e-6);
++            l_s *= k;
++            l_e *= k;
++        }
++        if let Some(r) = ws {
++            let s_end = (s0 + l_s).min(s1).max(s0 + 1e-4);
++            sections[ci].strip_warps.push(StripWarpSpan {
++                s_start: s0,
++                s_end,
++                expanding: false,
++                anchors: r.anchors,
++            });
++        }
++        if let Some(r) = we {
++            let s_start = (s1 - l_e).max(s0).min(s1 - 1e-4);
++            sections[ci].strip_warps.push(StripWarpSpan {
++                s_start,
++                s_end: s1,
++                expanding: true,
++                anchors: r.anchors,
++            });
+         }
+     }
+
+@@ -3139,3 +3900,11 @@
+         assert!(sec_split.iter().any(|s| s.tapers.iter().any(|t| t.kind == TaperKind::TurnPocket)));
+     }
+ }
++
++fn cycle_half(flow: SourceOneway, width: Option<f64>, minimum: f64, separated: f64) -> f64 {
++    0.5 * width.filter(|w| *w > 0.0).unwrap_or(if flow == SourceOneway::Both {
++        2.0 * minimum
++    } else {
++        separated
++    })
++}

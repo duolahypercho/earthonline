@@ -1,0 +1,103 @@
+--- a/native/eo-street/src/streetscape_adapter.rs
++++ b/native/eo-street/src/streetscape_adapter.rs
+@@ -2128,6 +2128,19 @@
+             .unwrap_or_default()
+     }
+
++    /// Feed an isolated, pre-solved patch through the normal runtime
++    /// conversion and mesh post-processing. Used only by the sandbox CLI.
++    pub fn sandbox_tile(&self, sw: Arc<StreetscapeWorld>, key: (i32, i32)) -> Option<TileMesh> {
++        if !self.uses_streetscape_for_tile(key) || !sw.meshes.tiles.contains_key(&key) {
++            return None;
++        }
++        let cached = self.streetscape_cache.insert(key, Some(sw.clone()))?;
++        if !Arc::ptr_eq(&cached, &sw) {
++            return None;
++        }
++        Some(self.tile_mesh(key))
++    }
++
+     /// Build a native `eo-streetscape` `TileMesh` for 128 m tile `key` at the requested LOD
+     /// (`Near`, `Far`, or `Coarse`), preserving exact 32-byte `VertexSemantics`, SF-calibrated
+     /// `StreetMaterial` tints, and (at `Near` LOD) tucked hillside verge skirts + zero-fight guard.
+@@ -6979,7 +6992,7 @@
+                 SurfaceKind::Sidewalk | SurfaceKind::DrivewayApron | SurfaceKind::Median => Layer::Sidewalk,
+                 SurfaceKind::CurbRamp => Layer::Ramp,
+                 SurfaceKind::Verge | SurfaceKind::Grass => Layer::Verge,
+-                SurfaceKind::Marking => Layer::Marking,
++                SurfaceKind::Marking | SurfaceKind::Rail => Layer::Marking,
+             });
+         }
+
+@@ -7767,12 +7780,18 @@
+         }
+     }
+
+-    /// Ensure every ground-level `Layer::Marking` vertex stays cleanly `>= 14 mm` above the
++    /// Ensure every ground-level painted marking stays cleanly `>= 14 mm` above the
+     /// exact barycentric height of any covering ground `Layer::Carriageway` triangle in this tile
+     /// so double-yellow centerlines and lane stripes never dip under longer carriageway chords on
+     /// steep SF hill crests or concave sags (e.g. Upper Terrace). With `whole_face`
+     /// (`--streetscape-paint-over`) each marking triangle also clears the carriageway inside it.
+     fn lift_ground_markings_over_carriageway(mesh: &mut TileMesh, whole_face: bool) {
++        // Embedded rails share the marking draw layer. Both correction
++        // passes must preserve the rail head, recess and keeper lip.
++        let paint = |m:&TileMesh, i:usize| {
++            m.layers[i] == Layer::Marking &&
++                m.semantics[m.indices[3*i] as usize].surface_kind != eo_streetscape::SurfaceKind::Rail as u8
++        };
+         let tri_count = mesh.layers.len();
+         let mut carr_tris: Vec<([[f64; 3]; 3], [f64; 4])> = Vec::new();
+         let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+@@ -7815,7 +7834,7 @@
+         }
+         let mut touched = vec![false; mesh.positions.len()];
+         for t in 0..tri_count {
+-            if mesh.layers[t] != Layer::Marking {
++            if !paint(mesh,t) {
+                 continue;
+             }
+             let i0 = mesh.indices[3 * t] as usize;
+@@ -7898,7 +7917,7 @@
+         let mut raise = vec![0.0f64; mesh.positions.len()];
+         let mut seen: Vec<usize> = Vec::new();
+         for t in 0..tri_count {
+-            if mesh.layers[t] != Layer::Marking {
++            if !paint(mesh,t) {
+                 continue;
+             }
+             let ix = [0, 1, 2].map(|k| mesh.indices[3 * t + k] as usize);
+@@ -8986,6 +9005,33 @@
+ mod paint_over_tests {
+     use super::*;
+
++    #[test]
++    fn marking_clearance_preserves_metal_heads_and_recessed_grooves() {
++        use eo_streetscape::{SurfaceKind,VertexSemantics};
++        let mut m=TileMesh::default();
++        for (kind,layer,ys) in [
++            (SurfaceKind::Asphalt,Layer::Carriageway,[0.,0.,0.]),
++            (SurfaceKind::Rail,Layer::Marking,[0.011,0.002,0.009]),
++            (SurfaceKind::Marking,Layer::Marking,[0.004,0.004,0.004]),
++        ] {
++            for (i,[x,z]) in [[0.,0.],[0.,1.],[1.,0.]].into_iter().enumerate() {
++                m.indices.push(m.positions.len() as u32);
++                m.positions.push([x,ys[i],z]);
++                m.normals.push([0.,1.,0.]);
++                m.colors.push(0);
++                m.kerb.push(-1.);
++                m.semantics.push(VertexSemantics{surface_kind:kind as u8,..Default::default()});
++            }
++            m.layers.push(layer);
++        }
++        for whole in [false,true] {
++            let mut trial=m.clone();
++            StreetWorld::lift_ground_markings_over_carriageway(&mut trial,whole);
++            assert_eq!(trial.positions[3..6],m.positions[3..6]);
++            assert!(trial.positions[6..].iter().all(|v|v[1]>=MARKING_CLEARANCE_M as f32 - 1e-6));
++        }
++    }
++
+     /// A carriageway crowned along x = 0 (rising 0.06 m to the crown from each edge 3 m out,
+     /// the urban emax), and one marking triangle 3 m wide across the crown whose corners sit on
+     /// the two gutters: (paint's lowest clearance over the asphalt, metres).

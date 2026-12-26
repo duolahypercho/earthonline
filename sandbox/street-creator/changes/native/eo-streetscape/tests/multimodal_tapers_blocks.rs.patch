@@ -1,0 +1,219 @@
+--- a/native/eo-streetscape/tests/multimodal_tapers_blocks.rs
++++ b/native/eo-streetscape/tests/multimodal_tapers_blocks.rs
+@@ -940,3 +940,216 @@
+         "Block South walk ({block_south_depth:.3}m) and open ExteriorWalkStrip ({ext_south_depth:.3}m) must match across tile border!"
+     );
+ }
++
++#[test]
++fn degree2_bike_lane_width_transition_keeps_continuous_stripes_and_curbs() {
++    let rb = Rulebook::bundled("us-ca-sf").unwrap();
++    let mut src = blank_source("deg2-bike-continuity", "us-ca-sf");
++
++    let mut w_narrow = SourceWay::simple("w-narrow", "Corridor A", "secondary", vec![[-70.0, 0.0], [0.0, 0.0]]);
++    w_narrow.lanes = Some(2);
++    w_narrow.bike_left = true;
++    w_narrow.bike_right = true;
++
++    let mut w_wide = SourceWay::simple("w-wide", "Corridor A", "secondary", vec![[0.0, 0.0], [70.0, 0.0]]);
++    w_wide.lanes = Some(4);
++    w_wide.bike_left = true;
++    w_wide.bike_right = true;
++
++    src.ways.extend([w_narrow, w_wide]);
++    let w = StreetscapeWorld::build_with_rulebook(&src, &rb, &FlatElevation(0.0)).unwrap();
++    assert!(validate_world(&w).is_zero_error());
++
++    // Sample ALL BikeLaneLine marking segments on the positive-z (+right) side across x in [-25..+25]
++    // and assert zero lateral step jog > 0.04 m across any <= 1.5 m x-window!
++    let mut outer_pts: Vec<(f64, f64)> = Vec::new();
++    let mut inner_pts: Vec<(f64, f64)> = Vec::new();
++    for m in &w.contract.markings {
++        if m.kind != eo_streetscape::contract::MarkingKind::BikeLaneLine || m.points.len() < 2 {
++            continue;
++        }
++        // Only longitudinal bike-lane borders (skip bike stencils / short bars)
++        let x0 = m.points.first().unwrap()[0];
++        let x1 = m.points.last().unwrap()[0];
++        if (x1 - x0).abs() < 3.0 {
++            continue;
++        }
++        let mean_z = m.points.iter().map(|p| p[1]).sum::<f64>() / m.points.len() as f64;
++        if mean_z <= 0.0 {
++            continue;
++        }
++        for seg in m.points.windows(2) {
++            let steps = ((seg[1][0] - seg[0][0]).abs() / 0.5).ceil().max(1.0) as usize;
++            for k in 0..=steps {
++                let t = k as f64 / steps as f64;
++                let px = seg[0][0] + (seg[1][0] - seg[0][0]) * t;
++                let pz = seg[0][1] + (seg[1][1] - seg[0][1]) * t;
++                if px >= -25.0 && px <= 25.0 {
++                    if mean_z > 5.0 {
++                        outer_pts.push((px, pz));
++                    } else {
++                        inner_pts.push((px, pz));
++                    }
++                }
++            }
++        }
++    }
++    assert!(outer_pts.len() >= 20, "expected continuous right-outer bike line samples");
++    assert!(inner_pts.len() >= 20, "expected continuous right-inner bike line samples");
++    for (label, mut pts) in [("outer", outer_pts), ("inner", inner_pts)] {
++        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
++        let mut max_jump = 0.0_f64;
++        for pair in pts.windows(2) {
++            let dx = (pair[1].0 - pair[0].0).abs();
++            let dz = (pair[1].1 - pair[0].1).abs();
++            if dx <= 1.2 {
++                max_jump = max_jump.max(dz);
++            }
++        }
++        assert!(
++            max_jump <= 0.04,
++            "degree-2 bike-lane {label} white stripe has abrupt lateral step jog of {max_jump:.3} m!"
++        );
++    }
++
++    // Also confirm straight curb face across x in [-10..+10] has zero inward dent/wiggle > 0.025 m!
++    let mut curb_r: Vec<(f64, f64)> = Vec::new();
++    for tile in w.meshes.tiles.values() {
++        for (ti, &sk) in tile.surface_kinds.iter().enumerate() {
++            if sk != eo_streetscape::SurfaceKind::CurbFace {
++                continue;
++            }
++            for k in 0..3 {
++                let p = tile.positions[tile.indices[ti * 3 + k] as usize];
++                if p[0] >= -10.0 && p[0] <= 10.0 && p[2] > 0.0 {
++                    curb_r.push((p[0] as f64, p[2] as f64));
++                }
++            }
++        }
++    }
++    curb_r.sort_by(|a, b| a.0.total_cmp(&b.0));
++    let mut max_curb_step = 0.0_f64;
++    for pair in curb_r.windows(2) {
++        let dx = (pair[1].0 - pair[0].0).abs();
++        let dz = (pair[1].1 - pair[0].1).abs();
++        if dx <= 0.5 {
++            max_curb_step = max_curb_step.max(dz);
++        }
++    }
++    assert!(
++        max_curb_step <= 0.035,
++        "degree-2 curb face has abrupt dent/step of {max_curb_step:.3} m!"
++    );
++}
++
++#[test]
++fn degree2_median_to_undivided_transition_has_zero_blank_centerline_gap() {
++    let rb = Rulebook::bundled("us-ca-sf").unwrap();
++    let mut src = blank_source("deg2-median-to-cl", "us-ca-sf");
++
++    // West half: divided boulevard (parallel oneway pair) -> East half: undivided 4-lane two-way!
++    let mut w_eb = SourceWay::simple("div-eb", "Blvd B", "secondary", vec![[-75.0, 5.5], [0.0, 5.5]]);
++    w_eb.lanes = Some(2);
++    w_eb.oneway = eo_streetscape::ingest::SourceOneway::Forward;
++    let mut w_wb = SourceWay::simple("div-wb", "Blvd B", "secondary", vec![[0.0, -5.5], [-75.0, -5.5]]);
++    w_wb.lanes = Some(2);
++    w_wb.oneway = eo_streetscape::ingest::SourceOneway::Forward;
++    let mut w_undiv = SourceWay::simple("undiv-e", "Blvd B", "secondary", vec![[0.0, 0.0], [75.0, 0.0]]);
++    w_undiv.lanes = Some(4);
++    let mut w_join_eb = SourceWay::simple("join-eb", "Blvd B", "secondary", vec![[0.0, 5.5], [0.0, 0.0]]);
++    w_join_eb.lanes = Some(2);
++    let mut w_join_wb = SourceWay::simple("join-wb", "Blvd B", "secondary", vec![[0.0, -5.5], [0.0, 0.0]]);
++    w_join_wb.lanes = Some(2);
++    // Clean direct two-way divided-flag corridor meeting undivided corridor at x = 0:
++    let mut w_div = SourceWay::simple("w-div", "Blvd C", "primary", vec![[-75.0, 0.0], [0.0, 0.0]]);
++    w_div.lanes = Some(4);
++    w_div.median_width_m = Some(3.0);
++    src.ways.extend([w_div, w_undiv]);
++    let _ = (w_eb, w_wb, w_join_eb, w_join_wb);
++
++    let w = StreetscapeWorld::build_with_rulebook(&src, &rb, &FlatElevation(0.0)).unwrap();
++    assert!(validate_world(&w).is_zero_error());
++
++    // Collect x-intervals covered by CenterLineDouble across x in [-20..+20] and verify zero > 1.0 m blank gap!
++    let mut covered_xs: Vec<f64> = Vec::new();
++    for m in &w.contract.markings {
++        if m.kind != eo_streetscape::contract::MarkingKind::CenterLineDouble || m.points.len() < 2 {
++            continue;
++        }
++        for seg in m.points.windows(2) {
++            let steps = ((seg[1][0] - seg[0][0]).abs() / 0.25).ceil().max(1.0) as usize;
++            for k in 0..=steps {
++                let px = seg[0][0] + (seg[1][0] - seg[0][0]) * (k as f64 / steps as f64);
++                if px >= -20.0 && px <= 20.0 {
++                    covered_xs.push(px);
++                }
++            }
++        }
++    }
++    covered_xs.sort_by(|a, b| a.total_cmp(b));
++    assert!(covered_xs.len() >= 40, "expected yellow centerline coverage across transition");
++    let mut max_gap = 0.0_f64;
++    for pair in covered_xs.windows(2) {
++        max_gap = max_gap.max(pair[1] - pair[0]);
++    }
++    assert!(
++        max_gap <= 1.0,
++        "median-to-centerline degree-2 transition left a {max_gap:.2} m blank centerline gap!"
++    );
++}
++
++#[test]
++fn degree2_unequal_median_widths_warp_smoothly_without_step_jog() {
++    let rb = Rulebook::bundled("us-ca-sf").unwrap();
++    let mut src = blank_source("deg2-unequal-median", "us-ca-sf");
++
++    // Two collinear divided segments at x = 0 with different lane counts / median widths:
++    let mut w_a = SourceWay::simple("med-a", "Arterial D", "primary", vec![[-70.0, 0.0], [0.0, 0.0]]);
++    w_a.lanes = Some(4);
++    w_a.median_width_m = Some(5.5);
++    w_a.width_m = Some(22.0);
++
++    let mut w_b = SourceWay::simple("med-b", "Arterial D", "primary", vec![[0.0, 0.0], [70.0, 0.0]]);
++    w_b.lanes = Some(6);
++    w_b.median_width_m = Some(3.0);
++    w_b.width_m = Some(22.0);
++
++    src.ways.extend([w_a, w_b]);
++    let w = StreetscapeWorld::build_with_rulebook(&src, &rb, &FlatElevation(0.0)).unwrap();
++    assert!(validate_world(&w).is_zero_error());
++
++    // Measure raised Median max-z edge across x in [-25..+25] in 0.5 m bins; verify zero > 0.06 m abrupt jump!
++    let mut bins: std::collections::BTreeMap<i32, (f64, f64)> = std::collections::BTreeMap::new();
++    for tile in w.meshes.tiles.values() {
++        for (ti, &sk) in tile.surface_kinds.iter().enumerate() {
++            if sk != eo_streetscape::SurfaceKind::Median {
++                continue;
++            }
++            for k in 0..3 {
++                let p = tile.positions[tile.indices[ti * 3 + k] as usize];
++                let px = p[0] as f64;
++                let pz = p[2] as f64;
++                if px >= -25.0 && px <= 25.0 {
++                    let bk = (px * 2.0).floor() as i32;
++                    let e = bins.entry(bk).or_insert((pz, pz));
++                    e.0 = e.0.min(pz);
++                    e.1 = e.1.max(pz);
++                }
++            }
++        }
++    }
++    let vals: Vec<(i32, f64, f64)> = bins.into_iter().map(|(k, (lo, hi))| (k, lo, hi)).collect();
++    assert!(vals.len() >= 20, "expected continuous Median samples across x=[-25..25]");
++    let mut max_step = 0.0_f64;
++    for pair in vals.windows(2) {
++        if pair[1].0 - pair[0].0 <= 2 {
++            max_step = max_step
++                .max((pair[1].1 - pair[0].1).abs())
++                .max((pair[1].2 - pair[0].2).abs());
++        }
++    }
++    assert!(
++        max_step <= 0.12,
++        "unequal-median degree-2 transition has abrupt lateral step of {max_step:.3} m!"
++    );
++}
