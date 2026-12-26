@@ -58,17 +58,20 @@ fn forward(f: ShaderFeatures, generated: bool, full: bool) -> String {
 /// No switch of the cars' changes the people's module or its receiver.
 #[test]
 fn people_receiver_text_does_not_hang_on_the_cars_switches() {
-    let f = profile(true, true);
-    let both = || {
-        let forward = forward(f, true, true);
-        let receiver = with_shader_features(f, || super::source(&forward, true)).unwrap();
-        (forward, receiver)
-    };
-    let before = agents::car_split::with_car_switches(0, false, both);
-    for i in 0..7 {
-        assert!(agents::car_split::with_car_switches(1 << i, false, both) == before, "switch {i}");
-    }
-    assert!(agents::car_split::with_car_switches(127, true, both) == before, "all of them");
+    // Hold the NPC switch steady while isolating the car switches.
+    agents::with_npc_realism_test_lock(|| {
+        let f = profile(true, true);
+        let both = || {
+            let forward = forward(f, true, true);
+            let receiver = with_shader_features(f, || super::source(&forward, true)).unwrap();
+            (forward, receiver)
+        };
+        let before = agents::car_split::with_car_switches(0, false, both);
+        for i in 0..7 {
+            assert!(agents::car_split::with_car_switches(1 << i, false, both) == before, "switch {i}");
+        }
+        assert!(agents::car_split::with_car_switches(127, true, both) == before, "all of them");
+    });
 }
 
 #[test]
@@ -123,15 +126,21 @@ fn people_receiver_sampled_materials_respect_light_sample_rollback() {
 
 #[test]
 fn people_receiver_sampled_materials_validate_with_and_without_generated_wardrobe() {
-    for generated in [false, true] {
-        for restir_di in [false, true] {
-            let f = profile(true, restir_di);
-            let original = forward(f, generated, true);
-            let mut receiver = with_shader_features(f, || super::source(&original, generated)).unwrap();
-            super::material_samples(&mut receiver).unwrap();
-            crate::cache_visibility_test::validate(&receiver);
+    agents::with_npc_realism_test_lock(|| {
+        for realism in [false, true] {
+            agents::with_npc_realism(realism, || {
+                for generated in [false, true] {
+                    for restir_di in [false, true] {
+                        let f = profile(true, restir_di);
+                        let original = forward(f, generated, true);
+                        let mut receiver = with_shader_features(f, || super::source(&original, generated)).unwrap();
+                        super::material_samples(&mut receiver).unwrap();
+                        crate::cache_visibility_test::validate(&receiver);
+                    }
+                }
+            });
         }
-    }
+    });
 }
 
 fn ownership_probe(f: ShaderFeatures) -> String {
