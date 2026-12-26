@@ -35,6 +35,13 @@ pub struct Layer {
     /// holes): the finish's colour is then kept on average, near and far. 1: a groove.
     #[serde(default = "one")]
     pub mean_b: f64,
+    /// How much the scan's slopes are raised in the game's light (1: as scanned). A grain
+    /// a pixel or two across is averaged flat by its mips unless it stands higher.
+    #[serde(default = "one")]
+    pub relief: f64,
+    /// The strength of a second, six times coarser reading of the tile: hide's creases. 0: none.
+    #[serde(default)]
+    pub crease: f64,
 }
 
 /// How much a groove's floor is darkened (an estimate).

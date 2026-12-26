@@ -5,16 +5,21 @@
       "name": "leather-fine",
       "file": "external/vehicle-surfaces/leather-fine.png",
       "sha256": "57b15c918b96eda16e04e3f9b28fd8763bd040095b9ef23185e4b4ea0f3a9949",
-      "tile_mm": 64.0,
+      "tile_mm": 115.0,
+      "relief": 2.6,
+      "crease": 1.6,
+      "tone": 0.4,
       "source": "https://ambientcg.com/a/Leather037 (scan)",
       "licence": "CC0-1.0",
-      "note": "pebble grain at about 1.3 mm; tile_mm set from the grain size"
+      "note": "pebble grain at about 1.3 mm; tile_mm set from the grain size. Raised 26 Dec: at 0.6 m from the eye a pixel is 0.8 mm, so a 1.3 mm grain was 1.7 pixels and its mips averaged it flat."
     },
     {
       "name": "leather-nappa",
       "file": "external/vehicle-surfaces/leather-nappa.png",
       "sha256": "243218ff48846062592a8988c9526933abd5fe69fcf531042cc1698b41e54887",
-      "tile_mm": 72.0,
+      "tile_mm": 115.0,
+      "relief": 3.0,
+      "crease": 2.5,
       "source": "https://polyhaven.com/a/leather_white (scan)",
       "licence": "CC0-1.0",
       "note": "smooth hide, fine grain under 1 mm; tile_mm set from the grain size"
@@ -24,6 +29,8 @@
       "file": "external/vehicle-surfaces/leather-perforated.png",
       "sha256": "53d0a39ccfa2429dae0a11b1aa570ba6786f792e15e5802e250edb4fae5c3cde",
       "tile_mm": 72.0,
+      "relief": 2.0,
+      "crease": 1.2,
       "source": "https://polyhaven.com/a/leather_white (scan) + computed holes",
       "licence": "CC0-1.0",
       "note": "1 mm holes at 4.5 mm pitch, staggered rows, on the nappa grain"
@@ -33,6 +40,7 @@
       "file": "external/vehicle-surfaces/fabric-woven.png",
       "sha256": "7d2c112595b29a4ea557312c7444fc4329d5f726c3bf7aebaec950bbf98f2756",
       "tile_mm": 90.0,
+      "relief": 1.4,
       "source": "https://ambientcg.com/a/Fabric030 (scan)",
       "licence": "CC0-1.0",
       "note": "plain weave, thread about 0.7 mm; tile_mm set from the grain size"
@@ -60,6 +68,7 @@
       "file": "external/vehicle-surfaces/headliner-knit.png",
       "sha256": "81a2c32fb8e4c5c31f7d7f855fef3c7631d2953e13d034d21dfef488e889700d",
       "tile_mm": 130.0,
+      "relief": 2.0,
       "source": "https://polyhaven.com/a/knitted_fleece (scan)",
       "licence": "CC0-1.0",
       "note": "knit, wales about 1 mm; tile_mm set from the grain size"
@@ -77,16 +86,19 @@
       "name": "plastic-soft-grain",
       "file": "external/vehicle-surfaces/plastic-soft-grain.png",
       "sha256": "da5166d39d73858e7503e7c0ff0cfef84803ddc907343c7a1756effccdf8411b",
-      "tile_mm": 60.0,
+      "tile_mm": 100.0,
+      "relief": 2.2,
+      "tone": 0.4,
       "source": "procedural",
       "licence": "made by native/tools/vehicle_surfaces.py, project licence",
-      "note": "moulded grain, 1.2 mm cells, 0.051 mm deep (Mold-Tech MT-11030)"
+      "note": "moulded grain, 1.2 mm cells, 0.051 mm deep (Mold-Tech MT-11030). Raised 26 Dec: at 0.6 m from the eye a pixel is 0.8 mm, so a 1.3 mm grain was 1.7 pixels and its mips averaged it flat."
     },
     {
       "name": "plastic-hard-grain",
       "file": "external/vehicle-surfaces/plastic-hard-grain.png",
       "sha256": "d3265fcc8be5445c9aa3b442e4b0f770b3642acfde6bc168f35315dd9f0becc8",
       "tile_mm": 40.0,
+      "relief": 1.8,
       "source": "procedural",
       "licence": "made by native/tools/vehicle_surfaces.py, project licence",
       "note": "stipple, about 0.6 mm, 0.038 mm deep (Mold-Tech MT-11020)"
