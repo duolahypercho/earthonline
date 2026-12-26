@@ -2668,6 +2668,29 @@ impl CrowdSamples {
         Self { set, cpu: [0.; CROWD_SAMPLES] }
     }
 
+    // The live logger recycles its query slots before the clip finishes.
+    // Resolve each measured row on the same encoder, before the slot is reused.
+    const ROW_BYTES: u64 = (eo_render::QUERIES_PER_FRAME as u64 * 8).div_ceil(256) * 256;
+
+    pub(super) fn live_target(ctx: &GpuContext) -> wgpu::Buffer {
+        ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("moving walker timestamps"),
+            size: CROWD_SAMPLES as u64 * Self::ROW_BYTES,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+
+    pub(super) fn copy_live(enc: &mut wgpu::CommandEncoder, target: &wgpu::Buffer, index: usize, mark: (&wgpu::QuerySet, u32)) {
+        let (set, first) = mark;
+        enc.resolve_query_set(set, first..first + eo_render::QUERIES_PER_FRAME, target, index as u64 * Self::ROW_BYTES);
+    }
+
+    pub(super) fn read_live(self, ctx: &GpuContext, target: &wgpu::Buffer) -> Result<Value> {
+        let times = super::read_resolved_rows(ctx, target, CROWD_SAMPLES, eo_render::QUERIES_PER_FRAME as usize, Self::ROW_BYTES)?;
+        Self::receipt(&self.cpu, &times, f64::from(ctx.queue.get_timestamp_period()) / 1e6)
+    }
+
     pub(super) fn complete(count: usize) -> bool {
         count >= TAA_MIN_FRAMES
     }

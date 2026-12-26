@@ -573,6 +573,10 @@ pub(crate) fn ts_chunk_stride(per_frame: u32) -> u64 {
 /// The timestamps of the first `chunks` sets resolved into `target` at
 /// `stride` bytes each (the alignment padding dropped).
 pub(crate) fn read_resolved(ctx: &GpuContext, target: &wgpu::Buffer, chunks: usize, per_frame: u32, stride: u64) -> Result<Vec<u64>> {
+    read_resolved_rows(ctx, target, chunks, per_frame as usize * TS_FRAMES, stride)
+}
+
+fn read_resolved_rows(ctx: &GpuContext, target: &wgpu::Buffer, chunks: usize, queries: usize, stride: u64) -> Result<Vec<u64>> {
     let bytes = chunks as u64 * stride;
     if bytes == 0 {
         return Ok(vec![]);
@@ -582,8 +586,29 @@ pub(crate) fn read_resolved(ctx: &GpuContext, target: &wgpu::Buffer, chunks: usi
     enc.copy_buffer_to_buffer(target, 0, &read, 0, bytes);
     eo_render::pace::submit(&ctx.queue, [enc.finish()]); // counted
     let raw = read_mapped(ctx, &read)?;
-    let n = per_frame as usize * TS_FRAMES * 8;
-    Ok(raw.chunks(stride as usize).flat_map(|c| c[..n].chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))).collect())
+    Ok(timestamp_rows(&raw, stride as usize, queries))
+}
+
+fn timestamp_rows(raw: &[u8], stride: usize, queries: usize) -> Vec<u64> {
+    raw.chunks_exact(stride).flat_map(|row| {
+        row[..queries * 8].chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+    }).collect()
+}
+
+#[test]
+fn timestamp_rows_ignore_padding_between_individual_frames_and_batches() {
+    for frames in [1, TS_FRAMES] {
+        let count = frames * eo_render::QUERIES_PER_FRAME as usize;
+        let stride = (count * 8).div_ceil(256) * 256;
+        let mut bytes = vec![0xff; stride * 3];
+        let ticks: Vec<_> = (1..=3 * count as u64).collect();
+        for (row, times) in bytes.chunks_exact_mut(stride).zip(ticks.chunks_exact(count)) {
+            for (slot, time) in row.chunks_exact_mut(8).zip(times) {
+                slot.copy_from_slice(&time.to_le_bytes());
+            }
+        }
+        assert_eq!(timestamp_rows(&bytes, stride, count), ticks);
+    }
 }
 
 /// The whole-frame target at 1920x1080 on the reference desktop GPU.

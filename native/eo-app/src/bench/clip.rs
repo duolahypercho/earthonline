@@ -463,6 +463,38 @@ pub fn run(io: &mut Io, path: &PathBuf, dir: &Path, timeout: f64) -> Result<()> 
     Ok(())
 }
 
+/// A failed GPU submission can leave the previous clip in the colour texture
+/// even as the camera and the walker feed advance. Reject that measurement.
+/// Only hold the first readback until a different image arrives.
+#[derive(Default)]
+struct CrowdFrames {
+    first: Option<(glam::Vec3, f32, f32, Vec<u8>)>,
+    moved: bool,
+    changed: bool,
+}
+
+impl CrowdFrames {
+    fn record(&mut self, eye: glam::Vec3, yaw: f32, pitch: f32, rgba: &[u8]) {
+        if self.changed {
+            return;
+        }
+        if let Some((pos, y, p, image)) = &self.first {
+            self.moved |= (*pos, *y, *p) != (eye, yaw, pitch);
+            if image != rgba {
+                self.changed = true;
+                self.first = None;
+            }
+        } else {
+            self.first = Some((eye, yaw, pitch, rgba.to_vec()));
+        }
+    }
+
+    fn check(&self, name: &str) -> Result<()> {
+        anyhow::ensure!(!self.moved || self.changed, "clip {name}: identical walker images from a moving camera, check GPU validation");
+        Ok(())
+    }
+}
+
 fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> {
     let aspect = io.aspect();
     let every = (60.0 / c.fps).round().max(1.0) as usize;
@@ -554,6 +586,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     io.agents.set_fauna_player(None);
     let settle = io.settle(&cam0, timeout)?;
     let mut available = None;
+    let mut crowd_frames = CrowdFrames::default();
     if let Some((cap, _)) = c.population {
         anyhow::ensure!(settle["settled"] == true && io.people_drawable() && !io.agents.cut_pending(),
             "clip {}: walker_cap needs a settled view", c.name);
@@ -612,9 +645,11 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         p.set_drs_active(drs_on);
         p
     });
-    // Never replace the live timestamp stream that controls resolution.
-    let mut samples = (c.population.is_some() && drs_perf.is_none() && io.ctx.timestamps
+    // Keep dynamic resolution in charge of its own stream. At a fixed size
+    // the clip can also report the frames being measured by the live logger.
+    let mut samples = (c.population.is_some() && !drs_on && io.ctx.timestamps
         && shots::CrowdSamples::complete(frames + 1)).then(|| shots::CrowdSamples::new(io.ctx));
+    let live_target = (samples.is_some() && drs_perf.is_some()).then(|| shots::CrowdSamples::live_target(io.ctx));
     let mut walker = c.walker.map(|eye_m| Walker::new(world, cam0.eye.as_dvec3(), eye_m));
     for i in 0..=frames {
         let due = t0 + Duration::from_secs_f64(i as f64 / 60.0);
@@ -785,9 +820,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         {
             let ts = match (drs_perf.as_mut(), drs_fg.as_ref()) {
                 (Some(p), Some(fg)) => p.gpu_ts_begin(io.renderer, fg),
-                _ => sample.as_ref().map(|(rec, index)| rec.mark(*index)),
-            };
+                _ => None,
+            }.or_else(|| sample.as_ref().map(|(rec, index)| rec.mark(*index)));
             io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, ts);
+            if let (Some(target), Some((_, index)), Some(mark)) = (&live_target, sample.as_ref(), ts) {
+                shots::CrowdSamples::copy_live(&mut enc, target, *index, mark);
+            }
         }
         if let Some(p) = drs_perf.as_mut() {
             p.gpu_ts_resolve(&mut enc, io.renderer);
@@ -804,6 +842,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if i % every == 0 {
             let n = i / every;
             let rgba = read_color(io.ctx, io.color)?;
+            if c.population.is_some() {
+                crowd_frames.record(cam.eye, cam.yaw, cam.pitch, &rgba);
+            }
             tx.send((seq.join(format!("{n:04}.png")), rgba)).map_err(|_| anyhow!("the PNG writers stopped"))?;
             let mut record = json!({
                 "frame": n, "file": format!("{}/{n:04}.png", c.name), "sim_frame": i, "t_s": i as f64 / 60.0,
@@ -905,14 +946,18 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     }
     m.insert("sky".into(), super::sky_shots::describe(io.renderer));
     if let Some((cap, pool)) = c.population {
+        crowd_frames.check(&c.name)?;
         let mut timing = Value::Null;
         if let Some(samples) = samples {
-            timing = samples.read(io.ctx)?;
+            timing = match live_target {
+                Some(target) => samples.read_live(io.ctx, &target)?,
+                None => samples.read(io.ctx)?,
+            };
             timing["mode"] = json!("moving simulation and clip camera, readback excluded");
         }
         m.insert("crowd".into(), json!({
             "walker_cap":cap, "walker_pool":pool, "timing":timing,
-            "live_timestamps":drs_perf.is_some(), "timestamps_supported":io.ctx.timestamps,
+            "live_timestamps":drs_perf.is_some(), "timestamps_supported":io.ctx.timestamps, "dynamic_resolution":drs_on,
         }));
     }
     m.insert("agents".into(), agents);
@@ -929,6 +974,20 @@ mod tests {
     use super::*;
 
     const KEYS: &str = r#""keys": [{"t": 0, "eye": [0, 2, 0], "look_at": [0, 2, -1]}, {"t": 1, "eye": [0, 2, 0], "look_at": [1, 2, -1]}]"#;
+
+    #[test]
+    fn moving_walkers_reject_a_stale_frame_but_allow_a_static_clip() {
+        let mut frames = CrowdFrames::default();
+        let rgba = [61, 53, 46, 255];
+        for _ in 0..3 {
+            frames.record(glam::Vec3::ZERO, 0., 0., &rgba);
+        }
+        frames.check("fixed").unwrap();
+        frames.record(glam::Vec3::ZERO, 0.2, 0., &rgba);
+        assert!(frames.check("pan").is_err());
+        frames.record(glam::Vec3::X, 0.2, 0., &[65, 60, 53, 255]);
+        frames.check("moving").unwrap();
+    }
 
     #[test]
     fn moving_walkers_share_the_still_population_limits() {
