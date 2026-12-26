@@ -2,7 +2,8 @@
 struct LhzParams {
     // x 1: on (0: the lit fog as it was), the street haze's extinction (1/m): y on a clear day, z in mist, w in thick mist
     v: vec4f,
-    // its parts, 1: on. x the marched beams, y the haze past the lit fog's far, z the grids' walls
+    // its parts, 1: on. x the marched beams, y the haze past the lit fog's far, z the grids' walls,
+    // w the clear day's share taken off the far haze (natural_sky.rs `far_haze_cut`)
     parts: vec4f,
 };
 
