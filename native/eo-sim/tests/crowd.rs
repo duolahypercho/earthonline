@@ -1406,3 +1406,47 @@ fn mezzanine_gallery_visitors_stay_isolated_elevated_and_face_view_balustrades()
         assert_eq!(a.pos[1], 0.0, "ground/1F walker must keep pos[1] == 0.0");
     }
 }
+
+/// (`--people-loose`, `RegionConfig::loose`) The crowd ten seconds after it
+/// appears: walkers spread across the walk instead of one line, partners at
+/// uneven distances, more people stopped, and no two bodies in one place.
+#[test]
+fn a_loose_crowd_is_not_in_rows() {
+    let spread = |v: &[f64]| {
+        let m = v.iter().sum::<f64>() / v.len() as f64;
+        (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+    };
+    let run = |loose: bool| {
+        let (net, _) = soma(true, false);
+        let mut cfg = RegionConfig::game_default(1);
+        cfg.hour = 13.0;
+        cfg.crowd = Some(CrowdDensity::standard(1.0));
+        (cfg.groups, cfg.stagger, cfg.loose) = (true, true, loose);
+        let mut r = Region::new(&net, 0, cfg, Focus { x: SOMA[0], z: SOMA[1], yaw: 0.0 });
+        for s in 1..=600 {
+            r.step(&net, s as f64 / 60.0, 1.0 / 60.0);
+        }
+        let w = &r.crowd.walkers;
+        let lanes: Vec<f64> = w.iter().map(|w| w.lateral).collect();
+        let at: std::collections::HashMap<u32, usize> = w.iter().enumerate().map(|(i, w)| (w.key, i)).collect();
+        let mut gaps = vec![];
+        for (i, a) in w.iter().enumerate() {
+            let Some(p) = a.party.filter(|p| p.slot == 1) else { continue };
+            let Some(&li) = at.get(&p.leader) else { continue };
+            if a.ground_speed > 0.0 {
+                gaps.push((r.crowd.x[i] - r.crowd.x[li]).hypot(r.crowd.z[i] - r.crowd.z[li]));
+            }
+        }
+        let stopped = w.iter().filter(|w| w.ground_speed == 0.0).count() as f64 / w.len() as f64;
+        let speeds: Vec<f64> = w.iter().filter(|w| w.ground_speed > 0.0).map(|w| w.ground_speed).collect();
+        let closest = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+        (spread(&lanes), spread(&gaps), closest, stopped, spread(&speeds), w.len(), gaps.len())
+    };
+    let (off, on) = (run(false), run(true));
+    println!("loose off: lane spread {:.2} m, partner gap spread {:.3} m (closest {:.2}), stopped {:.0} %, speed spread {:.2} m/s, {} walkers, {} pairs", off.0, off.1, off.2, off.3 * 100.0, off.4, off.5, off.6);
+    println!("loose on:  lane spread {:.2} m, partner gap spread {:.3} m (closest {:.2}), stopped {:.0} %, speed spread {:.2} m/s, {} walkers, {} pairs", on.0, on.1, on.2, on.3 * 100.0, on.4, on.5, on.6);
+    assert!(on.0 > 1.3 * off.0, "lanes across the walk");
+    assert!(on.1 > off.1 + 0.05, "uneven partner gaps");
+    assert!(on.2 > 0.4, "no two partners in one place: {:.2} m", on.2);
+    assert!(on.3 > off.3 + 0.08 && on.3 < 0.6, "some stopped, most walking");
+}

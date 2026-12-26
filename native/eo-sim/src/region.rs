@@ -91,6 +91,10 @@ pub struct RegionConfig {
     /// group's line turned from square across the walk by its own keyed
     /// angle (`GROUP_STAGGER_RAD`).
     pub stagger: bool,
+    /// (eo-app `--people-loose`; false as before) loose groups and walkers:
+    /// their own lanes across the walk, uneven places in a group, some already
+    /// stopped when they appear, and standing people look about.
+    pub loose: bool,
     /// (eo-app `--people-gait`; false, the default, as before) ~6% of solo
     /// sidewalk pedestrians jog at 2.55..3.25 m/s while obeying signals,
     /// crossings, and traffic clearances.
@@ -213,6 +217,7 @@ impl RegionConfig {
             groups: false,
             windows: false,
             stagger: false,
+            loose: false,
             joggers: false,
             incidents: crate::incidents::IncidentConfig { seed: seed_int, ..Default::default() },
             npc_routines: false,
@@ -246,6 +251,7 @@ impl RegionConfig {
             groups: false,
             windows: false,
             stagger: false,
+            loose: false,
             joggers: false,
             incidents: crate::incidents::IncidentConfig { seed: seed_int, ..Default::default() },
             npc_routines: false,
@@ -967,6 +973,18 @@ impl Region {
                     walker_speed = 2.55 + (jr / 0.06) * 0.70;
                 }
             }
+            // (`--people-loose`) a lane of its own across the whole walk, not
+            // the 0.9 m about the walking line.
+            let lateral = if self.cfg.loose && !as_group {
+                let limit = match role {
+                    WalkwayRole::Standard | WalkwayRole::CivicMarketplace => WALKER_LATERAL_LIMIT_M - 0.05,
+                    WalkwayRole::ScenicWaterfront => WATERFRONT_LATERAL_LIMIT_M - 0.05,
+                    _ => 0.0,
+                };
+                if limit > 0.0 { (2.0 * crate::rng::walker_draw_salt(key, "loose-lat") - 1.0) * limit } else { lateral }
+            } else {
+                lateral
+            };
             self.crowd.push(Walker::new(key, footway, s, dir, walker_speed, lateral, f.road_side, as_group, gait));
         }
         // (`--people-groups`) the group keeps together: its first member leads
@@ -992,6 +1010,10 @@ impl Region {
                 }
                 WalkwayRole::MezzanineGallery => {
                     mean.clamp(-MEZZANINE_LATERAL_LIMIT_M + 0.08, MEZZANINE_LATERAL_LIMIT_M - 0.08)
+                }
+                // (`--people-loose`) a party's own lane, not the walk's middle.
+                WalkwayRole::Standard if self.cfg.loose => {
+                    (2.0 * crate::rng::walker_draw_salt(leader, "loose-lane") - 1.0) * (WALKER_LATERAL_LIMIT_M - 0.45)
                 }
                 WalkwayRole::Standard | WalkwayRole::TransitPlatform => mean,
             };
@@ -2081,6 +2103,7 @@ impl Region {
                 groups: self.cfg.groups,
                 windows: self.cfg.windows,
                 stagger: self.cfg.stagger,
+                loose: self.cfg.loose,
                 following_gaps: &self.following_gaps,
                 social: (!self.ambient_social.is_empty()).then_some(&self.ambient_social),
                 squeeze_deadlocks,

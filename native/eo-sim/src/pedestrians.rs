@@ -225,6 +225,8 @@ pub struct WalkCtx<'a> {
     /// (`--people-stagger`, `RegionConfig::stagger`; false as before) a
     /// walking group's line turned by its own keyed angle.
     pub stagger: bool,
+    /// (`--people-loose`, `RegionConfig::loose`; false as before).
+    pub loose: bool,
     /// Clear distance to the pedestrian ahead at the start of the tick.
     /// Empty for the independent ambient pool.
     pub following_gaps: &'a [WalkClearance],
@@ -391,7 +393,7 @@ impl Walker {
     }
 
     /// `advancePedestrianActivity`: returns whether the walker moves this step.
-    fn advance_activity(&mut self, net: &Network, hour: f64, dt: f64, groups: bool, windows: bool) -> bool {
+    fn advance_activity(&mut self, net: &Network, hour: f64, dt: f64, groups: bool, windows: bool, loose: bool) -> bool {
         let fw_act = net.footways[self.footway as usize].activity;
         if self.activity_timer.is_nan() {
             self.activity_leg = 0;
@@ -507,6 +509,22 @@ impl Walker {
                     self.facing = Facing::Keep;
                 }
                 WalkwayRole::Standard | WalkwayRole::CivicMarketplace => {
+                    // (`--people-loose`) a street is met already going on: some
+                    // people have stopped, to talk, look at a phone or wait.
+                    if loose && walker_draw_salt(self.key, "loose-init") < LOOSE_STOPPED_SHARE {
+                        let r = walker_draw_salt(self.key, "loose-act");
+                        self.activity = if self.group {
+                            Activity::Talk
+                        } else if r < 0.45 {
+                            Activity::Phone
+                        } else {
+                            Activity::Stand
+                        };
+                        self.ambulatory = None;
+                        self.facing = if self.group { Facing::Partner } else { Facing::Across };
+                        self.activity_timer = 4.0 + walker_draw_salt(self.key, "seed") * 18.0;
+                        return false;
+                    }
                     self.activity_timer = 4.0 + walker_draw_salt(self.key, "seed") * 24.0;
                     self.ambulatory = self.ambulatory_for(hour);
                     self.activity = self.ambulatory.unwrap_or(Activity::Walk);
@@ -1255,7 +1273,7 @@ impl Crowd {
         }
         self.stats = stats;
         if ctx.groups {
-            self.keep_parties(ctx.net, dt, &leaders, ctx.stagger, ctx.squeeze_deadlocks, ctx.on_foot_player);
+            self.keep_parties(ctx.net, dt, &leaders, ctx.stagger, ctx.loose.then_some(ctx.time), ctx.squeeze_deadlocks, ctx.on_foot_player);
         }
     }
 
@@ -1289,6 +1307,7 @@ impl Crowd {
         dt: f64,
         leaders: &HashMap<u32, usize>,
         stagger: bool,
+        loose: Option<f64>,
         squeeze_deadlocks: bool,
         player: Option<TrafficObstacle>,
     ) {
@@ -1367,7 +1386,7 @@ impl Crowd {
             let on_platform = role == WalkwayRole::TransitPlatform;
             let on_counter = role == WalkwayRole::MarketCounter;
             let on_mezzanine = role == WalkwayRole::MezzanineGallery;
-            let abreast_m = if on_platform { 0.68 } else if on_counter { 0.72 } else if on_mezzanine { 0.74 } else { GROUP_ABREAST_M };
+            let mut abreast_m = if on_platform { 0.68 } else if on_counter { 0.72 } else if on_mezzanine { 0.74 } else { GROUP_ABREAST_M };
             let line_m = if on_platform || on_counter {
                 0.76
             } else if on_mezzanine {
@@ -1378,6 +1397,14 @@ impl Crowd {
                 GROUP_ABREAST_M
             };
             let talk_gap_m = if on_platform || on_counter { 0.88 } else if on_mezzanine { 0.92 } else { GROUP_TALK_GAP_M };
+            // (`--people-loose`) each group walks as close as it likes, and each
+            // member stands a little off its exact place (-0.5..0.5, keyed).
+            let key = self.walkers[i].key;
+            let off = |salt| if loose.is_some() { walker_draw_salt(key, salt) - 0.5 } else { 0.0 };
+            let (jx, jz) = (off("loose-x"), off("loose-z"));
+            if loose.is_some() {
+                abreast_m *= 0.88 + 0.45 * walker_draw_salt(p.leader, "loose-abreast");
+            }
             let sq = if squeeze_deadlocks { lead.party_squeeze.clamp(0.0, 1.0) } else { 0.0 };
             let target = if walking_form {
                 let back = if p.size == 3 && p.slot == 1 { -GROUP_V_BACK_M } else { 0.0 };
@@ -1390,6 +1417,7 @@ impl Crowd {
                 } else {
                     [mid * abreast_m, back]
                 };
+                let abreast = [abreast[0] + jx * 0.16, abreast[1] + jz * 0.6];
                 if sq > 1e-4 {
                     let single_file = [0.0, -k * (WALKER_LEN_M + 0.14)];
                     [
@@ -1402,12 +1430,13 @@ impl Crowd {
             } else if line && lead.kerb.is_some() {
                 // at the kerb the leader stands at the crossing's foot; the
                 // others along the kerb behind it, none past it into the junction.
-                [0.0, -k * line_m]
+                [jx * 0.2, -k * line_m + jz * 0.2]
             } else if line {
-                [0.0, mid * line_m]
+                [jx * 0.5, mid * line_m + jz * 0.3]
             } else {
-                let r = talk_gap_m / (2.0 * (std::f64::consts::PI / size).sin());
-                let a = std::f64::consts::PI + std::f64::consts::TAU * k / size;
+                let grown = if loose.is_some() { 0.85 + 0.4 * walker_draw_salt(p.leader, "loose-circle") } else { 1.0 };
+                let r = grown * talk_gap_m / (2.0 * (std::f64::consts::PI / size).sin());
+                let a = std::f64::consts::PI + std::f64::consts::TAU * k / size + jx * 0.7;
                 [r * a.cos(), r * a.sin()]
             };
             if p.at[0].is_nan() || p.at[1].is_nan() {
@@ -1458,6 +1487,14 @@ impl Crowd {
             } else {
                 (ax - x).atan2(az - z)
             };
+            // (`--people-loose`) standing people look about; talkers less.
+            let want = match loose {
+                Some(time) if !walking_form => {
+                    let share = if line { 1.0 } else { 0.35 };
+                    want + share * glance(key, time)
+                }
+                _ => want,
+            };
             let from = if p.yaw.is_nan() { lead.yaw } else { p.yaw };
             p.yaw = normalize_angle(from + js_clamp(normalize_angle(want - from), -turn, turn));
             let w = &mut self.walkers[i];
@@ -1476,6 +1513,16 @@ impl Crowd {
             self.z[i] = z;
         }
     }
+}
+
+/// (`--people-loose`) Where a standing person looks, radians off their resting
+/// heading: each holds a look for 4 to 9 s, then takes another (nearly half
+/// the time straight ahead), at most 0.6 rad either way.
+fn glance(key: u32, time: f64) -> f64 {
+    let period = 4.0 + 5.0 * walker_draw_salt(key, "glance-period");
+    let n = (time.max(0.0) / period + walker_draw_salt(key, "glance-phase")) as u32;
+    let u = walker_draw(key, "glance-", n);
+    if u < 0.45 { 0.0 } else { ((u - 0.45) / 0.55 - 0.5) * 1.2 }
 }
 
 /// The drawn ground position: path position, lane offset and crosswalk keep-right.
@@ -2002,7 +2049,7 @@ mod corner_tests {
     fn walk_context<'a>(net: &'a Network, fleet: &'a Fleet, vehicle: Option<TrafficObstacle>) -> WalkCtx<'a> {
         WalkCtx {
             net, fleet, obstacle_grid: None, vehicle, on_foot_player: None, time: 0.0, hour: 12.0,
-            traffic_observations: &[], groups: false, windows: false, stagger: false, following_gaps: &[],
+            traffic_observations: &[], groups: false, windows: false, stagger: false, loose: false, following_gaps: &[],
             social: None, squeeze_deadlocks: false,
         }
     }
@@ -2727,7 +2774,7 @@ fn step_walker(ctx: &WalkCtx, w: &mut Walker, dt: f64, gap: f64, stats: &mut Cro
     let waiting = update_kerb_wait(ctx, w, dt, stats);
     let on_leg = w.leg.is_some();
     if !waiting && !on_leg && net.walk_map.is_some() && w.visit_place(net, ctx.hour, dt) { return; }
-    let scheduled = if waiting || on_leg { false } else { w.advance_activity(net, ctx.hour, dt, ctx.groups, ctx.windows) };
+    let scheduled = if waiting || on_leg { false } else { w.advance_activity(net, ctx.hour, dt, ctx.groups, ctx.windows, ctx.loose) };
     if on_leg {
         w.activity = Activity::Walk;
         w.facing = Facing::Keep;
@@ -3022,6 +3069,11 @@ fn step_walker(ctx: &WalkCtx, w: &mut Walker, dt: f64, gap: f64, stats: &mut Cro
                 travel_yaw + if w.lateral >= 0.0 { -std::f64::consts::FRAC_PI_2 } else { std::f64::consts::FRAC_PI_2 }
             }
         }
+    };
+    let target = if ctx.loose && !moving && w.facing != Facing::Partner {
+        normalize_angle(target + glance(w.key, ctx.time))
+    } else {
+        target
     };
     if w.yaw.is_nan() {
         w.yaw = target;
