@@ -993,6 +993,8 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
         if (SF_NIGHT_PHOTOMETRY && li.kind == 1u && sky_headlamp_pavement_n.y > 0.0) {
             nl = min(nl, max(dot(sky_headlamp_pavement_n, l), 0.0));
         }
+        // (`--car-lights`) the road sends a headlamp's light back toward its driver
+        // car-beam-site: if (li.kind == 1u && sky_headlamp_pavement_n.y > 0.0) { nl = car_road_retro(nl, dot(v, l)); }
         var d2_eff = d2;
         if (is_neon) {
             // Extended rect/line neon emitter: soft horizon wrap around adjacent masonry

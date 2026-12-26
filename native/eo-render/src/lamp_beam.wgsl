@@ -60,3 +60,10 @@ fn ag_car_lamp_whole(flags: u32, front: bool, local_x: f32) -> f32 {
 fn car_cover_fill() -> f32 {
     return 0.008;
 }
+
+/// The cosine a headlamp's light takes on the road: near the lamp's own line of sight the
+/// rough asphalt sends it back (lamp_beams.rs `ROAD_RL`, `road_cos`), from the side it is
+/// the geometric cosine again. `nl` that cosine, `cos_vl` between eye and lamp.
+fn car_road_retro(nl: f32, cos_vl: f32) -> f32 {
+    return nl + max(CAR_ROAD_BACK - nl, 0.0) * smoothstep(CAR_RETRO_COS.x, CAR_RETRO_COS.y, cos_vl);
+}
