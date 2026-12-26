@@ -699,7 +699,14 @@ fn shoulder(m: &mut Mesh, s: &Shape, side: usize, opening: &[u32], first: u32, p
 
 // Continuous tube through the elbow. Blend its section frame as well as its
 // weights so there is no internal cap cutting through the bend.
-fn sweep(m: &mut Mesh, s: &Shape, i: usize, rows: &[[f32; 2]], paint: Paint, opening: &[u32]) {
+fn sweep(
+    m: &mut Mesh,
+    s: &Shape,
+    i: usize,
+    rows: &[[f32; 2]],
+    paint: Paint,
+    opening: &[u32],
+) -> std::ops::Range<usize> {
     let [a, b, c] = s.arms[i];
     let [upper, elbow, wrist] = s.arm_joints[i];
     let q = glam::Quat::from_rotation_arc(Vec3::Y, (b - a).normalize());
@@ -904,6 +911,8 @@ fn sweep(m: &mut Mesh, s: &Shape, i: usize, rows: &[[f32; 2]], paint: Paint, ope
             }
         }
     }
+    let end = start + rows.len() * n as usize;
+    end - n as usize..end
 }
 
 // Four samples per raised knit rib, tapering into the folded edges.
@@ -920,6 +929,26 @@ fn ribbing(m: &mut Mesh, start: usize, n: usize, origin: Vec3, axis: Vec3) {
             let radial = (d - axis * d.dot(axis)).normalize_or_zero();
             point.p += radial * (amplitude * [1.0, 0.0, -1.0, 0.0][k % 4]);
         }
+    }
+}
+
+// The cuff has fewer samples than the shaped sleeve. Follow the edge
+// around the arm instead of fitting a second, unshaped cylinder over it.
+fn finish_hem(m: &mut Mesh, start: usize, rim: std::ops::Range<usize>, center: Vec3, axis: Vec3) {
+    let (sleeve, band) = m.points.split_at_mut(start);
+    let rim = &sleeve[rim];
+    let n = rim.len();
+    let count = band.len() / 2;
+    let lift = if m.detail == 0 { 0.002 } else { 0.0055 };
+    for (i, point) in band.iter_mut().enumerate() {
+        let at = (i % count) * n;
+        let j = at / count;
+        let p = rim[j]
+            .p
+            .lerp(rim[(j + 1) % n].p, (at % count) as f32 / count as f32);
+        let radial = (p - center).normalize();
+        let edge = if i < count { -0.012 } else { 0.001 };
+        point.p = p + radial * lift + axis * edge;
     }
 }
 
@@ -968,9 +997,18 @@ fn arms(m: &mut Mesh, s: &Shape, cut: Cut, openings: [Vec<u32>; 2]) {
             if s.training {
                 rows.extend([[0.45, r * 0.96], [0.53, r * 0.935]]);
             }
-            rows.extend([[t - 0.03, r * 0.91], [t, r * 0.92]]);
-            sweep(m, s, i, &rows, Paint::Top(1.0), &openings[i]);
-            if !s.training {
+            let tailored = s.closeup && !s.training;
+            if tailored {
+                // The bare arm carries its own muscle relief. Leave room
+                // for it inside the turned hem, even on the coarsest ring.
+                let flare = if s.detail == 3 { 0.007 } else { 0.004 };
+                rows.extend([[t - 0.03, r * 0.97 + flare], [t, r * 0.98 + flare]]);
+            } else {
+                rows.extend([[t - 0.03, r * 0.91], [t, r * 0.92]]);
+            }
+            let rim = sweep(m, s, i, &rows, Paint::Top(1.0), &openings[i]);
+            if !s.training && (!tailored || s.detail < 2) {
+                let start = m.points.len();
                 m.sleeve(
                     a,
                     b,
@@ -978,6 +1016,9 @@ fn arms(m: &mut Mesh, s: &Shape, cut: Cut, openings: [Vec<u32>; 2]) {
                     u,
                     Paint::Top(0.78),
                 );
+                if tailored {
+                    finish_hem(m, start, rim, a.lerp(b, t), (b - a).normalize());
+                }
             }
             if s.body.is_some() {
                 sweep(
@@ -1050,7 +1091,14 @@ fn arms(m: &mut Mesh, s: &Shape, cut: Cut, openings: [Vec<u32>; 2]) {
                     [1.79, end * 0.91],
                 ]);
             }
-            rows.extend([[1.827, end * 0.87], [1.855, 0.035]]);
+            // Tuck the sleeve cap under the knit. A coarse cuff is
+            // inscribed in the same circle, so it needs more clearance.
+            let tuck = if s.closeup {
+                [0.032, 0.031, 0.030, 0.026][s.detail]
+            } else {
+                0.035
+            };
+            rows.extend([[1.827, end * 0.87], [1.855, tuck]]);
             sweep(m, s, i, &rows, sleeves, &openings[i]);
             let cuff = [
                 [0.82, 0.036],
@@ -1113,6 +1161,45 @@ fn arms(m: &mut Mesh, s: &Shape, cut: Cut, openings: [Vec<u32>; 2]) {
                     patch(m, -1.10, -1.04, 0.0045, BRASS);
                 }
             }
+        }
+    }
+}
+
+// Keep the eight rows of the authored collar, following the individual
+// throat on the inside and the garment shoulder on the outside.
+fn fit_collar(m: &mut Mesh, body: &Bodice<'_>, cut: Cut, start: usize, count: usize) {
+    let s = body.s;
+    let Some(frame) = s.body else {
+        return;
+    };
+    let high = matches!(cut, Cut::Track | Cut::Knit);
+    let row = if high { 4 } else { 3 };
+    for j in 0..count {
+        let angle = 2. * PI * j as f32 / count as f32;
+        let (sn, cs) = angle.sin_cos();
+        let radial = Vec3::new(sn, 0., cs);
+        let collar = frame.neck(s.female, row, sn, cs);
+        let turn = frame.neck(s.female, row + 1, sn, cs);
+        let neck = collar.lerp(turn, 0.24 + 0.40 * (1. - cs.max(0.)));
+        // The shoulder's final two loops are joined by chords. Anchor
+        // the foot of the collar on the same chord rather than on
+        // the smoothed section between them.
+        let outer = body.at(1.059, angle, 0.);
+        let inner = body.at(1.106, angle, 0.);
+        let base = outer.lerp(inner, 0.35 * (1. - cs.powi(4)));
+        let rim = neck + radial * if high { 0.014 } else { 0.010 };
+        let points = [
+            base - Vec3::Y * 0.002,
+            base + Vec3::Y * 0.001,
+            base.lerp(rim, 0.18) + Vec3::Y * 0.003,
+            base.lerp(rim, 0.52) + Vec3::Y * 0.003,
+            rim - Vec3::Y * 0.003,
+            rim,
+            neck + radial * 0.006 + Vec3::Y * 0.001,
+            neck + radial * 0.005 - Vec3::Y * 0.003,
+        ];
+        for (i, p) in points.into_iter().enumerate() {
+            m.points[start + i * count + j].p = p;
         }
     }
 }
@@ -1272,9 +1359,13 @@ pub(super) fn build(m: &mut Mesh, s: &Shape) {
     // hollow to avoid a disc passing across the neck as the head turns.
     m.indices
         .truncate(m.indices.len() - 6 * (count as usize - 2));
-    for (j, v) in m.points[collar_start..].iter_mut().enumerate() {
-        let a = (j % count as usize) as f32 * 2.0 * PI / count as f32;
-        v.p.y -= 0.022 * a.cos().max(0.).powi(2);
+    if s.closeup {
+        fit_collar(m, &body, cut, collar_start, count as usize);
+    } else {
+        for (j, v) in m.points[collar_start..].iter_mut().enumerate() {
+            let a = (j % count as usize) as f32 * 2.0 * PI / count as f32;
+            v.p.y -= 0.022 * a.cos().max(0.).powi(2);
+        }
     }
     if s.detail == 0 {
         ribbing(m, collar_start, 192, s.shoulder, Vec3::Y);

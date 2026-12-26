@@ -388,6 +388,7 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
     }
     let center = neck + Vec3::NEG_Z * 0.014;
     let mut positions = Vec::with_capacity(n);
+    let mut cavities = Vec::with_capacity(n);
     for j in 0..n {
         let ids = rings.each_ref().map(|r| r[j]);
         let u = mesh.extra[ids[0]].hd_uv[0];
@@ -415,6 +416,13 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
         }
         let point = |r: f32, y: f32| (center + r * outward).with_y(y);
         let fold = 0.001 * (outward.x * 3. + outward.z * 6.).sin();
+        // The fold has a dense joining stitch at its base and a
+        // tucked inner return. Shade the broad knit channels between
+        // them with a whole number of periods across the wrap seam.
+        let ribs = (n - 1) / 3;
+        let phase = std::f32::consts::TAU * (j % (n - 1)) as f32 * ribs as f32 / (n - 1) as f32;
+        let groove = (36. * (1. - phase.cos())) as u8;
+        cavities.push([210, 184, 245 - groove, 255 - groove, 255 - groove / 2, 222, 172]);
         positions.push([
             base,
             lower,
@@ -447,6 +455,7 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
             let sign = extra.tangent[3];
             extra.tangent = crate::vehicles::pack_normal(across);
             extra.tangent[3] = sign;
+            extra.attrs[2] = extra.attrs[2].min(cavities[j][row]);
         }
     }
 }
@@ -579,10 +588,15 @@ mod tests {
             assert_eq!(after[start].pos, after[start + count].pos);
             assert_eq!(after[start].normal, after[start + count].normal);
             assert_eq!(mesh.extra[start].tangent, mesh.extra[start + count].tangent);
+            assert_eq!(mesh.extra[start].attrs, mesh.extra[start + count].attrs);
             if row < 2 {
                 assert_eq!(before[start].pos, after[start].pos);
             }
         }
+        let cavity = |row: usize, j: usize| mesh.extra[row * (count + 1) + j].attrs[2];
+        assert!(cavity(1, 0) < cavity(2, 0));
+        assert!(cavity(3, 1) < cavity(3, 0));
+        assert!(cavity(6, 0) < cavity(4, 0));
         let front = |row: usize| after[row * (count + 1) + count / 4];
         assert!(front(4).pos[1] < before[4 * (count + 1) + count / 4].pos[1]);
         assert!(front(4).pos[1] > front(3).pos[1] && front(4).pos[1] > front(5).pos[1]);
