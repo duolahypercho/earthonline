@@ -203,7 +203,7 @@ pub(super) struct Session {
     control: Option<control::Control>,
     look_frame: Option<control::LookFrame>,
     look_hour: Option<f64>,
-    vehicles: Vec<(eo_player::vehicle::VehicleModel, editor::Object)>,
+    vehicles: Vec<(String, editor::Object)>,
     activated: usize,
     cars: cars::Cars,
     city_lights: Option<u32>,
@@ -726,10 +726,14 @@ impl Session {
                             }
                             return Ok(data);
                         }
-                        if let Some((key, which)) = raw.iter().find(|(k, _)| [cars::REPAIR, cars::REMOVE].contains(&k.as_str())) {
+                        if let Some((key, which)) = raw.iter().find(|(k, _)| [cars::REPAIR, cars::REMOVE, cars::PLACE].contains(&k.as_str())) {
                             ensure!(raw.len() == 1, "{key} is a change of its own");
                             let preview = *action == Action::Preview;
-                            let mut data = if key == cars::REPAIR { self.cars.repair(which, preview)? } else { self.cars.remove(which, preview)? };
+                            let mut data = match key.as_str() {
+                                cars::REPAIR => self.cars.repair(which, preview)?,
+                                cars::REMOVE => self.cars.remove(which, preview)?,
+                                _ => self.cars.place_player(which, preview)?,
+                            };
                             if !preview {
                                 data["revision"] = json!(self.scene.revision());
                                 self.remember(actor, request, fingerprint, &data);

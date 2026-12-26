@@ -682,8 +682,12 @@ fn vehicle_transfer_removes_visual_and_cannot_be_duplicated_by_undo() {
     s.transfer("a", &set(key, Value::Null));
     assert!(s.objects.is_empty());
     assert!(s.revert("a", &s.revision(), false, None).is_err());
-    assert!(control::driveable("sedan").is_some());
-    assert!(control::driveable("test").is_none());
+    assert!(eo_player::vehicle::profiled::player_spec("sedan").is_ok());
+    assert!(eo_player::vehicle::profiled::player_spec("test").is_err());
+    // the live editor takes any body whose profile says it can be entered
+    for body in ["wagon", "sedanSport", "patrolSedan", "cityBus"] {
+        assert!(eo_player::vehicle::profiled::player_spec(body).is_ok(), "{body}");
+    }
 }
 
 fn scene() -> Scene {

@@ -4,7 +4,6 @@ use crate::planet::live::View;
 use eo_player::{
     CollisionWorld, Player,
     input::{Action, InputFrame},
-    vehicle::{VehicleConfig, VehicleModel},
 };
 use std::time::Duration;
 use winit::keyboard::KeyCode;
@@ -187,13 +186,6 @@ impl LookFrame {
         }
         Ok(())
     }
-}
-
-pub(super) fn driveable(body: &str) -> Option<VehicleModel> {
-    use VehicleModel::*;
-    [Sedan, Hatchback, DeliveryVan, EmeraldLuxe]
-        .into_iter()
-        .find(|m| m.body() == body)
 }
 
 impl Control {
@@ -642,13 +634,12 @@ impl Session {
             .objects
             .get(key)
             .context("select a vehicle object")?;
-        let model = obj
-            .asset
-            .strip_prefix("vehicle/")
-            .and_then(driveable)
-            .context("use sedan, compactHatch, deliveryVan or sedanLuxe for player physics")?;
+        let body = obj.asset.strip_prefix("vehicle/").context("select a vehicle object")?.to_owned();
+        if let Err(e) = eo_player::vehicle::profiled::player_spec(&body) {
+            anyhow::bail!("this body is not one the player can drive: {e:#}");
+        }
         ensure!(obj.scale == 1., "restore 1x scale before activating a car");
-        self.vehicles.push((model, obj.clone()));
+        self.vehicles.push((body, obj.clone()));
         // A transfer to gameplay is permanent for this play session. Drop
         // overlapping undo records so redo can never duplicate a physics body.
         self.scene.transfer(actor, &patch);
@@ -668,17 +659,22 @@ impl Session {
         }
         self.cars.carry_out(cw);
         self.activated -= self.cars.take_out(player, cw, visual).min(self.activated);
-        for (model, obj) in self.vehicles.drain(..) {
+        self.cars.move_player(player, cw);
+        for (body, obj) in self.vehicles.drain(..) {
             let pos = glam::Vec3::from(obj.position).as_dvec3();
             let y = cw.surface_below(pos.x, pos.z, pos.y + 0.5);
             let datum = glam::DVec3::new(pos.x, y, pos.z);
-            let config = VehicleConfig {
-                model,
-                ..Default::default()
+            // (checked at activation; a profile that broke since leaves the object unplaced)
+            let spec = match eo_player::vehicle::profiled::player_spec(&body) {
+                Ok(spec) => spec,
+                Err(e) => {
+                    eprintln!("live: {body}: {e:#}");
+                    continue;
+                }
             };
-            let id =
-                player.spawn_vehicle_with_config(cw, config, datum, (obj.yaw as f64).to_radians());
-            visual.set_vehicle_override(id, model.body().into(), format!("#{}", obj.color));
+            player.vehicles.push(eo_player::vehicle::Vehicle::spawn(cw, spec, datum, (obj.yaw as f64).to_radians()));
+            let id = player.vehicles.len() - 1;
+            visual.set_vehicle_override(id, body, format!("#{}", obj.color));
             if let Some(p) = obj.paint() {
                 visual.paint.put(id, p);
             }
