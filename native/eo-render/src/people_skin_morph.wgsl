@@ -539,6 +539,29 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         let horizontal = sm_globe_axis(right);
         o.head_local_ao = vec4<f32>(head_local.x, sm_globe_axis(forward), horizontal.y);
         o.normal_root.w = horizontal.x;
+        if (body_hi != 0u) {
+            // Paired heads have no separate lid shell. Project the posed globe
+            // into the head frame so eye rotation cannot carry the shadow.
+            let head = sm_joint_rows(inst.rig_info.x, 5u, job, true);
+            let center = vec4f(h_center, 1.0);
+            let delta = sp - vec3f(dot(head[0], center), dot(head[1], center), dot(head[2], center));
+            let side = sign(head_local.x);
+            let x = side * dot(delta, vec3f(head[0].x, head[1].x, head[2].x)) * 1000.0 - 34.0;
+            let y = dot(delta, vec3f(head[0].y, head[1].y, head[2].y)) * 1000.0;
+            // Projected margins in mm, measured on both eyes of the fitted
+            // resident rig. The wide shape reverses 16% of the blink delta.
+            let blink = sm_morph_weight_raw(job.hero_slot, select(24u, 23u, side > 0.0));
+            let wide = sm_morph_weight_raw(job.hero_slot, select(36u, 35u, side > 0.0));
+            let close = clamp(blink - 0.16 * wide, -0.16, 1.0);
+            let upper = 3.5 + 0.065 * x - 0.031 * x * x;
+            let lower = -6.46 - 0.075 * x + 0.020 * x * x;
+            let seam = -6.1 + 0.016 * x * x;
+            let margins = mix(vec2f(lower, upper), vec2f(seam), close);
+            // The sign still identifies the eye. Interpolate the height
+            // through the opening before clamping at the two banks.
+            let height = (y - margins.x) / max(0.6, margins.y - margins.x);
+            o.head_local_ao.x = side * (1.5 + clamp(height, -0.45, 1.45));
+        }
     }
     o.uv = uv;
     o.packed_tag = packed_tag;
