@@ -1889,6 +1889,13 @@ fn bridges_wgsl(js: &eo_landmarks::LandmarksJs) -> String {
     s.push_str(&format!("const LM_GG_APPROACH: bool = {approach};\nconst LM_GG_MEDIAN_PITCH: f32 = {unit_length:.6};\nconst LM_GG_MEDIAN_HEIGHT: f32 = {unit_height:.6};\n"));
     // Landmark object kinds 9 and 10 use exact sRGB decoding in the vertex stage.
     // (`--deck-wear`) the lanes the wear follows: the cited median and lane count.
+    // (`--zip-barrier`) the movable median's units, their length from the standards table.
+    let zip_pitch = if eo_landmarks::bridge_roads::zip_barrier() {
+        let paths = eo_data::DataPaths::discover().expect("bridge standards data path");
+        let standards = eo_data::CaStandards::load(&paths).expect("bridge standards");
+        standards.metric_key("golden-gate-moveable-median", "length").expect("barrier unit length")
+    } else { 0.0 };
+    s.push_str(&format!("const LM_ZIP_PITCH: f32 = {zip_pitch:.6};\n"));
     let (dw_edge, dw_lane) = if crate::surface_wear::deck_wear() {
         let paths = eo_data::DataPaths::discover().expect("bridge standards data path");
         let standards = eo_data::CaStandards::load(&paths).expect("bridge standards");

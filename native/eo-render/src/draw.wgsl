@@ -1767,6 +1767,9 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         let pv_plaza = cls == SC_FOOTWAY && (cc0_p_plaza.w > 0.5 || slab_plaza);
         let pv_axis = select(vec2<f32>(1.0, 0.0), PLAZA_SLAB_ALONG_0, slab_plaza);
         pv_wear(&s, in.world, in.rel, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0), g, dpx, dpy, pv_plaza, pv_axis);
+        if (cls == SC_FOOTWAY) {
+            cv_covers(&s, in.world, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0), g, dpx, dpy, true);
+        }
     }
     if (ROAD_AGE && n_geom.y > 0.62 && (cls == SC_ASPHALT || cls == SC_PAD)) {
         // (`--road-age`) the carriageway in use; `g` the kerb coordinate's gradient as above.
@@ -1778,6 +1781,9 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
             g = vec2<f32>(cc0_daux.x * ry.z - cc0_daux.y * rx.z, cc0_daux.y * rx.x - cc0_daux.x * ry.x) / det * 6.35;
         }
         ra_road(&s, in.world, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0 || cls == SC_PAD), g, dpx, dpy);
+        if (cls == SC_ASPHALT) {
+            cv_covers(&s, in.world, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0), g, dpx, dpy, false);
+        }
     }
     if (CINEMATIC_SURFACES && near_scan && cc0_street && (cls == SC_ASPHALT || cls == SC_FOOTWAY)) {
         // Filter unresolved aggregate into roughness before laying down
@@ -3683,6 +3689,11 @@ fn st_baked_light(
             let trod = smoothstep(0.46, 0.76, st_noise(p / 0.21 + vec2<f32>(9.0, 3.0)) * 0.55 + st_noise(p / 1.7) * 0.45);
             let black = smoothstep(0.78, 0.84, st_noise(p / 0.045)) * (1.0 - smoothstep(0.015, 0.05, fw));
             s.albedo = mix(s.albedo, s.albedo * vec3<f32>(0.50, 0.48, 0.46), ST_WEAR_K * clamp(0.75 * trod + 0.7 * black, 0.0, 1.0));
+            // chips off the tile's edges and worn-through crowns, grey showing.
+            let chip = smoothstep(0.80, 0.86, st_noise(p / 0.028 + vec2<f32>(3.0, 71.0))) * (1.0 - smoothstep(0.008, 0.03, fw));
+            let edge_at = abs(fract(p.x / 0.60 + 0.5) - 0.5) * 0.60;
+            s.albedo = mix(s.albedo, vec3<f32>(0.16, 0.15, 0.14), ST_WEAR_K * chip);
+            s.albedo = s.albedo * (1.0 - ST_WEAR_K * 0.45 * (1.0 - smoothstep(0.004, 0.004 + fw, edge_at)) * (1.0 - smoothstep(0.01, 0.05, fw)));
         }
         if (has_cc0_tex) {
             // TactilePaving003 already carries real photographed 0.30 m tile seams, 60 mm truncated dome bevels,
@@ -3901,7 +3912,23 @@ fn st_wear(s: ptr<function, Surface>, p: vec2<f32>, fw: vec2<f32>, n: vec3<f32>)
         let r = 0.012 + 0.014 * st_hash(cell + vec2<f32>(7.0, 3.0));
         let gum = (1.0 - smoothstep(r - px, r + px, length(p - at))) * step(st_hash(cell), 0.22) * (1.0 - smoothstep(0.02, 0.06, px));
         c = mix(c, c * 0.38, gum);
+    } else if (n.y < -0.75) {
+        // ceiling panels: each a shade of its own, an open gap between them.
+        let size = vec2<f32>(2.44, 1.22);
+        let edge = min(fract(p / size), 1.0 - fract(p / size)) * size;
+        let gap = max(1.0 - smoothstep(0.008, 0.008 + fw.x, edge.x), 1.0 - smoothstep(0.008, 0.008 + fw.y, edge.y));
+        c = c * (0.88 + 0.20 * st_hash(floor(p / size) + vec2<f32>(21.0, 6.0))) * (1.0 - 0.65 * gap * (1.0 - smoothstep(0.03, 0.15, px)));
     } else if (abs(n.y) < 0.6) {
+        // the foot of the wall: mop water, dust and boots, ragged along the top.
+        let above = vec3<f32>(p.y) - ST_LEVEL_Y;
+        var dy = 9.0;
+        if (above.x > -0.05) { dy = min(dy, above.x); }
+        if (above.y > -0.05) { dy = min(dy, above.y); }
+        if (above.z > -0.05) { dy = min(dy, above.z); }
+        let ragged = 0.22 + 0.22 * st_noise(vec2<f32>(p.x / 0.37, 3.0));
+        let foot = (1.0 - smoothstep(0.4 * ragged, ragged, dy)) * (0.6 + 0.4 * st_noise(p / 0.08));
+        c = c * (1.0 - 0.48 * foot);
+        rough = rough + 0.08 * foot;
         // cast against panels 2.44 m by 1.22 m: each its own tone, a fine joint,
         // two rows of tie holes.
         let size = vec2<f32>(2.44, 1.22);
@@ -4733,6 +4760,31 @@ fn shade(in: VOut) -> vec4<f32> {
         }
         if (LM_DECK_WEAR && n.y > 0.8 && lm_is_gg(in.world) && abs(in.world.y - lm_gg_deck_top(dot(in.world.xz - LM_GG_ORIGIN, LM_GG_AXIS))) < 1.5) {
             lm_road_or_marking = lm_deck_wear(&s, in.world, n, in.color, dpx, dpy) || lm_road_or_marking;
+        }
+        // (`--zip-barrier`) the movable median: steel-clad units a metre long,
+        // a dark hinge gap between them, white paint scuffed by tyres, grimed at
+        // the foot and rusting from the hinges.
+        if (LM_ZIP_PITCH > 0.0 && lm_is_gg(in.world) && distance(in.color, LM_GG_MEDIAN) < 0.0001) {
+            let pitch = max(LM_ZIP_PITCH, 0.5); // (0 with the switch off)
+            let c = dot(in.world.xz - LM_GG_ORIGIN, LM_GG_AXIS);
+            let px = abs(dot(dpx.xz, LM_GG_AXIS)) + abs(dot(dpy.xz, LM_GG_AXIS));
+            let unit = floor(c / pitch);
+            let at = (fract(c / pitch + 0.5) - 0.5) * pitch;
+            let gap = mix(lm_dw_band(at, px, 0.022), 0.044 / pitch, smoothstep(0.3, 1.0, px));
+            let height = in.world.y - lm_gg_deck_top(c);
+            let tone = 0.86 + 0.24 * st_hash(vec2<f32>(unit, 3.0));
+            var paint = vec3<f32>(0.42, 0.42, 0.40) * mix(tone, 1.0, smoothstep(0.5, 2.0, px));
+            let scuff = smoothstep(0.52, 0.80, st_noise(vec2<f32>(c / 0.55, height / 0.05))) * (1.0 - smoothstep(0.30, 0.55, height));
+            let foot = 1.0 - smoothstep(0.02, 0.28, height);
+            let rust = lm_dw_band(abs(at) - 0.07, px, 0.02) * smoothstep(0.55, 0.85, st_noise(vec2<f32>(unit * 7.0, height / 0.3))) * (1.0 - smoothstep(0.03, 0.2, px));
+            paint = paint * (1.0 - 0.55 * scuff) * (1.0 - 0.45 * foot);
+            paint = mix(paint, vec3<f32>(0.14, 0.065, 0.03), 0.7 * rust);
+            s.albedo = mix(paint, vec3<f32>(0.035, 0.033, 0.031), gap);
+            s.ao = s.ao * (1.0 - 0.4 * gap);
+            s.rough = 0.55;
+            s.metal = 0.0;
+            s.env = ENV_PAINTED_METAL;
+            lm_road_or_marking = true;
         }
         // material:landmark end
     } else if ((m.flags & LM_F_WET_GROUND) != 0u && (objects[in.object].kind & 255u) == 1u) {

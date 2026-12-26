@@ -21,9 +21,11 @@
 //!   tower openings' corners clipped clean in place of stacked boxes.
 //! - `--road-age` (cc0.wgsl `ra_road`, `ra_paint`): city carriageways in use:
 //!   wheel paths, drip and parking oil, sealed cracks, patches, worn paint.
+//! - `--zip-barrier` (eo-landmarks bridge_roads.rs, which reads it): the Golden
+//!   Gate's movable median as separate hinged units.
 
 /// The switches, for the parsers and the switch list.
-pub const SWITCHES: [&str; 14] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age"];
+pub const SWITCHES: [&str; 16] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)

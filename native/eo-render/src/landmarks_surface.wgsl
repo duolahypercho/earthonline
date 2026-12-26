@@ -56,7 +56,13 @@ fn lm_steel_height(uv: vec2<f32>) -> vec2<f32> {
     let seam = (1.0 - lm_ss(0.0, 0.02, min(seam_x, seam_y))) * -LM_PS_SEAM_DEPTH;
     let along = lm_line(uv.x, LM_PS_RIVET_PITCH);
     let across = abs(seam_y - 0.06);
-    let rivet = lm_ss(LM_PS_RIVET_RADIUS, 0.0, length(vec2<f32>(along, across))) * LM_PS_RIVET_HEIGHT;
+    var rivet = lm_ss(LM_PS_RIVET_RADIUS, 0.0, length(vec2<f32>(along, across))) * LM_PS_RIVET_HEIGHT;
+    if (LM_STEEL_PLATES) {
+        // a row each side of the upright seams, where each course of plates has them.
+        let ux = uv.x + LM_PS_PLATE_U * LM_SP_K * lm_cell_hash(vec3<f32>(floor(uv.y / LM_PS_PLATE_V), 3.0, 7.0));
+        let up = vec2<f32>(abs(lm_line(ux, LM_PS_PLATE_U) - 0.06), lm_line(uv.y, LM_PS_RIVET_PITCH));
+        rivet = max(rivet, lm_ss(LM_PS_RIVET_RADIUS, 0.0, length(up)) * LM_PS_RIVET_HEIGHT);
+    }
     return vec2<f32>(seam, rivet);
 }
 
@@ -503,6 +509,19 @@ fn lm_steel_plates(s: ptr<function, Surface>, world: vec3<f32>, uv: vec2<f32>, d
     // the coat broken at a rivet or an edge.
     let chip = lm_ss(0.66, 0.8, lm_noise(vec3<f32>(uv.x / 0.21, uv.y / 0.13, 51.0))) * lm_fade(max(fx, fy), 0.13);
     c = mix(c, LM_WX_RUST_RGB, 0.7 * chip);
+    // International Orange as it stands: a shade darker than new, dusty.
+    let dust = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    c = mix(c, vec3<f32>(dust) * vec3<f32>(1.15, 0.98, 0.86), 0.10) * 0.86;
+    // what rain washes off each ledge: rust and dirt, in narrow runs a few metres long.
+    if (lm_is_gg(world)) {
+        let drop = lm_gg_drop(world);
+        let lane = floor(uv.x / 0.35);
+        let wet = lm_ss(0.66, 0.9, lm_cell_hash(vec3<f32>(lane, 5.0, 61.0)));
+        let long = 1.5 + 6.0 * lm_cell_hash(vec3<f32>(lane, 9.0, 13.0));
+        let ledge = wet * exp(-drop / long) * lm_fade(fx, 0.35) * vertical * (0.6 + 0.4 * lm_noise(vec3<f32>(uv.x / 0.09, world.y / 0.8, 2.0)));
+        c = mix(c, LM_WX_RUST_RGB * 0.8, clamp(0.75 * ledge, 0.0, 1.0));
+        c = c * (1.0 - 0.22 * exp(-drop / 1.2) * vertical);
+    }
     (*s).albedo = clamp(mix(c0, c, LM_SP_K), vec3<f32>(0.03), vec3<f32>(0.85));
 }
 
