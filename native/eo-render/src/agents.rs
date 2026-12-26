@@ -1130,7 +1130,7 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
         if crate::people_hero::hero_features().people_wardrobe {
             src = src.replace("// RESIDENT_CLOTH_DYE", &format!(r#"
             if (role == 9u && (m.flags & {}u) != 0u && a.color != 0u) {{
-                s.albedo = resident_dye(alb.rgb, code, in.uv);
+                s.albedo = resident_fabric(alb.rgb, code, in.uv, in.local, dist);
             }}"#, eo_agents::M_RESIDENT_DYE));
         }
         src.push_str(&format!("\nconst AG_PORTRAIT_PIGMENT: bool = {};\n",

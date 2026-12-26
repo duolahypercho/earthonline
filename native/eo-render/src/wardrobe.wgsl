@@ -336,3 +336,34 @@ fn resident_dye(base: vec3f, code: u32, uv: vec2f) -> vec3f {
     let value = sqrt(dot(base, vec3f(0.2126, 0.7152, 0.0722)));
     return mix(base, dye * (1.5 * value / (value + 0.2)), 0.82);
 }
+
+// Fitted sweaters share the generated palette and weave scale. Both
+// representations pass the same rest position in metres. Fine patterns
+// fade to the ray receiver's base dye before they become subpixel.
+fn resident_fabric(base: vec3f, code: u32, uv: vec2f, p: vec3f, dist: f32) -> vec3f {
+    let body = uv.x >= 0.5 && uv.x < 0.75 && uv.y < 0.25;
+    let sleeve = uv.x >= 0.875 && uv.y >= 0.75 && uv.y < 0.875;
+    let dyed = resident_dye(base, code, uv);
+    if (code == 0u || dist >= 17.0 || !(body || sleeve)) { return dyed; }
+
+    let kind = code >> 20u;
+    let fade = 1.0 - smoothstep(6.0, 17.0, dist);
+    if (kind >= 7u) {
+        let weave = dress_cloth(base, code, vec2f(0.25), p, dist);
+        return mix(dyed, weave, select(0.68, 0.53, kind >= 10u) * fade);
+    }
+    if (kind < 3u) { return dyed; }
+    let value = sqrt(dot(base, vec3f(0.2126, 0.7152, 0.0722)));
+    let yarn = select(vec3f(0.56, 0.509, 0.41), vec3f(0.036, 0.042, 0.065), CLOSET_TOP[code & 15u].g > 0.26);
+    let pale = yarn * (1.5 * value / (value + 0.2));
+    let aa = 0.0012 * dist;
+    let rib = smoothstep(1.403 - aa, 1.414 + aa, p.y);
+    let offset = abs(p.x) + 0.39 * (p.y - 1.23);
+    let raglan = smoothstep(0.208 - aa, 0.225 + aa, offset);
+    let cuff = smoothstep(0.55 - aa, 0.564 + aa, abs(p.x));
+    let welt = abs(abs(p.y - 1.306) - 0.013);
+    let stripe = 1.0 - smoothstep(0.003 - aa, 0.005 + aa, welt);
+    let panel = select(raglan, max(stripe, cuff), kind >= 5u);
+    let collar = select(0.0, rib, (kind & 1u) == 0u);
+    return mix(dyed, pale, 0.64 * max(collar, panel) * fade);
+}

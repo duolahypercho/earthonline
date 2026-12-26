@@ -94,7 +94,7 @@ pub(super) fn source(on: bool) -> String {
     let outfit = hframe.outfits[slot];
     let code = u32(outfit.w);
     if ((flags & {mask}u) != 0u) {{
-        return resident_dye(base, code, uv);
+        return resident_fabric(base, code, uv, rest - outfit.xyz, dist);
     }}
     if (code == 0u || uv.x <= 0.5 || uv.y >= 0.5) {{
         return base;
@@ -246,7 +246,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let base = hframe.sun_color.rgb;
     let rest = vec3f(0.05, 1.1875, 0.05);
     let dist = hframe.cam_pos.w;
-    let i = 6u * (id.y * 4u + id.x);
+    let i = 8u * (id.y * 4u + id.x);
     results[i] = vec4f(hero_cloth_color(base, id.y, uv, rest, dist, 0u), 1.0);
     results[i + 1u] = vec4f(base, 1.0);
     results[i + 2u] = vec4f(base, 1.0);
@@ -255,12 +255,17 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             shader.push_str(&format!(r#"
     let garment = array<vec2f, 4>(vec2f(0.625, 0.125), vec2f(0.875, 0.125),
         vec2f(0.9375, 0.8125), vec2f(0.4375, 0.8125))[id.x];
-    results[i + 4u] = vec4f(hero_cloth_color(base, id.y, garment, rest, dist, {}u), 1.0);
+    let resident = {}u;
+    results[i + 4u] = vec4f(hero_cloth_color(base, id.y, garment, rest, 17.0, resident), 1.0);
     results[i + 5u] = vec4f(base, 1.0);
+    results[i + 6u] = vec4f(hero_cloth_color(base, id.y, garment, rest, dist, resident), 1.0);
+    results[i + 7u] = vec4f(base, 1.0);
 "#, eo_agents::M_RESIDENT_DYE));
             if on {
                 shader.push_str(&format!(r#"
-    results[i + 5u] = vec4f(resident_dye(base, u32(hframe.outfits[id.y].w), garment), 1.0);
+    let code = u32(hframe.outfits[id.y].w);
+    results[i + 5u] = vec4f(resident_dye(base, code, garment), 1.0);
+    results[i + 7u] = vec4f(resident_fabric(base, code, garment, vec3f(0., 1.125, 0.), dist), 1.0);
     if (id.x < 3u) {{
         let cloth_uv = (uv - vec2f(0.5, 0.0)) * 2.0;
         let corrected = vec3f(0., 1.125, 0.);
@@ -286,7 +291,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             });
             let tail_size = if on { (HERO_MAX_INSTANCES * 16) as u64 } else { 0 };
             let uniform = make(frame_size + tail_size, U::UNIFORM | U::COPY_DST);
-            let result_size = 3 * 4 * 96;
+            let result_size = 3 * 4 * 128;
             let result = make(result_size, U::STORAGE | U::COPY_SRC);
             let staging = make(result_size, U::MAP_READ | U::COPY_DST);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -310,7 +315,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                 }
                 enc.copy_buffer_to_buffer(&result, 0, &staging, 0, result_size);
                 ctx.queue.submit([enc.finish()]);
-                bytemuck::pod_collect_to_vec::<u8, [f32; 24]>(&read_mapped(&ctx, &staging).unwrap())
+                bytemuck::pod_collect_to_vec::<u8, [f32; 32]>(&read_mapped(&ctx, &staging).unwrap())
             }).collect::<Vec<_>>()
         };
         let live = read_colors(true);
@@ -335,7 +340,15 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                     if code != 0 && sample < 3 {
                         assert!(diff(rgb, &base) > 0.02, "dye missing: {row:?}");
                     }
+                    let pattern = &row[24..27];
+                    assert!(diff(pattern, &row[28..31]) < 2e-5, "resident weave mismatch: {row:?}");
+                    assert_eq!(&off[frame][i][24..27], &base);
                     let resident = &row[16..19];
+                    if code == PLAID && matches!(sample, 0 | 2) {
+                        assert!(diff(pattern, resident) > 0.005, "lost plaid at the lens: {row:?}");
+                    } else {
+                        assert_eq!(pattern, resident);
+                    }
                     assert!(diff(resident, &row[20..23]) < 2e-5, "resident dye mismatch: {row:?}");
                     assert_eq!(&off[frame][i][16..19], &base);
                     if code != 0 && sample < 3 {

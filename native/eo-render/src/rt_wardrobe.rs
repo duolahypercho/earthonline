@@ -158,7 +158,9 @@ fn shader(residents: bool) -> String {
         .replace("dress_cloth", "rt_dress_cloth");
     if residents {
         let resident = &shared[shared.find("fn resident_dye(").expect("resident fabric section")..];
-        src.push_str(&resident.replace("CLOSET_", "RT_CLOSET_").replace("resident_dye", "rt_resident_dye"));
+        // Rays have the base dye but lack neutral surface coordinates.
+        let dye = resident.split_once("fn resident_fabric(").expect("raster pattern section").0;
+        src.push_str(&dye.replace("CLOSET_", "RT_CLOSET_").replace("resident_dye", "rt_resident_dye"));
         src.push_str(&format!("\nconst RT_RESIDENT_TOP: u32 = {RESIDENT_TOP}u;\nconst RT_RESIDENT_BOTTOM: u32 = {RESIDENT_BOTTOM}u;\n"));
     }
     src.push_str(&format!("\nconst RT_TOP: u32 = {TOP}u;\nconst RT_BOTTOM: u32 = {BOTTOM}u;\nconst RT_SHOE: u32 = {SHOE}u;\n"));
