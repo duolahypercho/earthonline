@@ -85,6 +85,79 @@ fn metahuman_crowd_fits_one_look_per_head_and_keeps_the_player() {
 }
 
 #[test]
+fn metahuman_crowd_network_births_keep_their_appearance_across_clients() {
+    use crate::feed::{Feeder, Ground};
+    use crate::library::{CookOptions, PeopleSource};
+    use crate::{PortraitHair, humans::BodyStyle};
+    use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE, WalkerLook};
+    use eo_sim::world::Frame;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let Some((actor, fit)) = optional() else { return };
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD").map(PathBuf::from) else {
+        eprintln!("skipping optional resident pack");
+        return;
+    };
+    let root = eo_data::DataPaths::discover().unwrap().repo_root;
+    let mut lib = Library::load_opts(&root, None, &PeopleSource::Off, CookOptions {
+        generate_outfits: true,
+        recipe_seed: Some(42),
+        human_body: BodyStyle::Closeup,
+        portrait_hair: PortraitHair::Varied,
+        vehicle_poses: true,
+        ..Default::default()
+    }).unwrap();
+    lib.generator = Some(Generator::new(42));
+    let lib = lib.with_styled_portrait(&actor, Some(&fit), true, PortraitHair::Bun).unwrap();
+    let lib = Arc::new(lib.with_local_crowd(&crowd, PortraitHair::Varied, true, Some(42)).unwrap());
+    let fitted = lib.meta.metahuman_crowd.as_ref().unwrap();
+    let portrait = lib.meta.metahuman_actor.as_ref().unwrap();
+    let draw = |block: u32, reverse: bool, eye: f32| {
+        let mut feed = Feeder::new(lib.clone(), Ground::Flat, None, 42).unwrap();
+        feed.context.cam_pos = [0., 1.65, eye];
+        let mut region = AgentBuffer::default();
+        // Four by four nearby pages straddling the 65535-to-1 origin seam.
+        for i in 0..10_000u32 {
+            let n = if reverse { 9_999 - i } else { i };
+            let page = n % 16;
+            let origin = 1 + ((page % 4) + 255 * (page / 4) + 65535 - 512) % 65535;
+            let id = ((block + page) << 16) | (n / 16);
+            let birth = (origin << 16) | (n / 16);
+            region.walker_looks.push(WalkerLook { id, birth, cast_page: page == 0 });
+            region.walkers.push(AgentInstance {
+                id,
+                kind: KIND_WALKER_BASE,
+                pos: [(n % 20) as f32, 0., -((n / 20) as f32)],
+                ..Default::default()
+            });
+        }
+        let births: BTreeMap<_, _> = region.walker_looks.iter().map(|w| (w.id, w.birth)).collect();
+        let mut out = Vec::new();
+        feed.build(&Frame { regions: vec![region], ..Default::default() }, &mut out);
+        feed.walker_slots.iter().map(|slot| {
+            let a = out[slot.index];
+            (births[&(slot.id as u32)], (a.model, !a.color & 0x00ff_ffff, a.scale.to_bits()))
+        }).collect::<BTreeMap<_, _>>()
+    };
+    let first = draw(30, false, 1.);
+    assert_eq!(first.len(), 10_000);
+    assert_eq!(first.values().collect::<BTreeSet<_>>().len(), first.len());
+    let models: BTreeSet<_> = first.values().map(|v| v.0).collect();
+    assert!(lib.meta.people_models.iter().all(|m| models.contains(m)));
+    for (slot, model) in fitted.models.iter().enumerate() {
+        assert_eq!(models.contains(model), !fitted.shares_face(slot, portrait));
+    }
+    assert_eq!(first.values().filter(|v| v.0 == portrait.models[0]).count(), 1);
+    for other in [draw(190, true, 20.), draw(470, false, 1.)] {
+        assert_eq!(other.len(), first.len());
+        for (birth, appearance) in &first {
+            assert_eq!(other[birth], *appearance, "birth {birth}");
+        }
+    }
+}
+
+#[test]
 fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
     let Some((root,dir)) = optional() else {return};
     for vehicles in [false,true] {
