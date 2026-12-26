@@ -283,7 +283,11 @@ impl Part {
             let back = opening.kind == OpeningKind::Trunk;
             let edge = if back { lo.z } else { hi.z };
             let half = (hi.x.min(-lo.x) * 0.8).max(0.3);
-            let y = if back { pivot.y - 0.1 } else { pivot.y - 0.15 };
+            // the catch and the lip: the middle of the lid's free edge, a little above its lowest
+            let (y, edge) = match opening.bounds {
+                Some((a, b)) => (a.y + 0.03, if back { a.z } else { b.z }),
+                None => (if back { pivot.y - 0.1 } else { pivot.y - 0.15 }, edge),
+            };
             (
                 Vec3::new(0.0, 0.0, if back { -1.0 } else { 1.0 }),
                 Vec3::new(0.0, y, edge),

@@ -229,6 +229,8 @@ pub struct Opening {
     pub window: Option<(Vec3, Vec3)>,
     /// The seat this way in serves.
     pub seat: Option<String>,
+    /// The moving parts' box, shut, body space.
+    pub bounds: Option<(Vec3, Vec3)>,
 }
 
 impl Opening {
@@ -353,6 +355,7 @@ fn openings(model: &Model, profile: &Profile, seats: &BTreeMap<String, Vec3>) ->
         });
         let seat = spec.seat.clone().or_else(|| seats.contains_key(id).then(|| id.to_owned()));
         out.insert(id.to_owned(), Opening {
+            bounds: shape,
             id: id.to_owned(),
             kind,
             side: Side::of(centre.x, 0.2),

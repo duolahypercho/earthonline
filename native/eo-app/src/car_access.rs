@@ -183,15 +183,13 @@ impl CarAccess {
         if !input.vehicle_toggle {
             return;
         }
-        let mark = if state.t > 0.5 { openings::Car::outside(part, part.hand_at(state.t)) }
-            else { part.hand + part.out * openings::STAND_M };
-        let side = if mark.x < 0.0 { -1.0 } else { 1.0 };
-        // a post or a hydrant at the mark: nearer the car, or a step along it
-        let beside = part.out.cross(glam::Vec3::Y);
-        let back = [0.0, -0.12, -0.2].into_iter().flat_map(|near| [0.0, 0.35, -0.35].into_iter().map(move |along| (near, along)));
-        let walk = back.map(|(near, along)| datum + rotation * ((mark + part.out * near + beside * along).as_dvec3() * scale))
-            .find_map(|at| crate::boarding::Transfer::hand(player, world, i, at, rotation * -part.out.as_dvec3(), side,
-                lo.as_dvec3() * scale, hi.as_dvec3() * scale, part));
+        // where the arm really reaches it from; a post or a wall at one mark, another
+        let held = if state.t > 0.5 && matches!(part.opening.kind, eo_data::vehicle_profile::OpeningKind::Door | eo_data::vehicle_profile::OpeningKind::Slide) { state.t } else { 0.0 };
+        let walk = crate::boarding::stands(library, part, held).into_iter().find_map(|(mark, crouch)| {
+            let side = if mark.x < 0.0 { -1.0 } else { 1.0 };
+            crate::boarding::Transfer::hand(player, world, i, datum + rotation * (mark.as_dvec3() * scale), rotation * -part.out.as_dvec3(), side,
+                lo.as_dvec3() * scale, hi.as_dvec3() * scale, part, crouch)
+        });
         input.vehicle_toggle = false;
         player.clear_vehicle_toggle();
         let Some((walk, seconds)) = walk else {

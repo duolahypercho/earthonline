@@ -38,23 +38,141 @@ pub fn pose_body(lib: &Library, frame: &Frame, person: &mut eo_agents::GpuAgent,
     transfer_pose::pose(lib, person, rows, &frame.live);
 }
 
+/// The palm is on a point when the wrist stops no farther short of it, pose metres.
+const ON_M: f32 = 0.025;
+
+/// When the front door moves in the get-in clip (run backwards: the get-out), as phases: it
+/// starts only once the palm is on its handle, and shuts only once it is on the inner pull.
+#[derive(Clone, Copy, Debug)]
+struct Swing {
+    open_from: f32,
+    /// The share of the door's travel a hand from the seat can still shut.
+    share: f32,
+    close_from: f32,
+    close_to: f32,
+    /// The inner pull's place along the leaf: 1 by the handle, less toward the hinge.
+    pull: f32,
+}
+
+impl Default for Swing {
+    fn default() -> Self {
+        Self { open_from: 0.075, share: 1.0, close_from: 0.79, close_to: 0.975, pull: 1.0 }
+    }
+}
+
+impl Swing {
+    fn door(&self, phase: f32) -> f32 {
+        self.share * occupants::smooth(self.open_from, self.open_from + 0.245, phase) * (1.0 - occupants::smooth(self.close_from, self.close_to, phase))
+    }
+}
+
+/// The body's place in the car's own frame (world-scale metres) at `phase` of the get-in from
+/// `station` into `seat`, on `side`.
+fn entry_root(station: DVec3, seat: DVec3, side: f64, phase: f32) -> (DVec3, DQuat) {
+    let sit = f64::from(occupants::settling(phase));
+    let root = station.lerp(seat, sit) + occupants::sill_offset(sit as f32).as_dvec3() * eo_data::groundscale::people();
+    (root, DQuat::from_rotation_y(-side * std::f64::consts::FRAC_PI_2 * (1.0 - sit)))
+}
+
+/// The wrist's miss to `point` (car frame, world-scale) by the get-in pose at `phase`.
+#[allow(clippy::too_many_arguments)]
+fn entry_miss(library: &Library, seat_height: f32, station: DVec3, seat: DVec3, side: f64, across: bool, phase: f32, point: DVec3, palm_up: bool) -> Option<f32> {
+    let mut pose = transfer_pose::sample(library, Posture::car_entry(phase, seat_height))?;
+    if across {
+        pose = transfer_pose::mirror(&pose);
+    }
+    let (root, turn) = entry_root(station, seat, side, phase);
+    let target = (turn.inverse() * (point - root) / eo_data::groundscale::people()).as_vec3();
+    Some(transfer_pose::miss(&pose, across, target, palm_up))
+}
+
+/// (`--car-openings`) Where a person stands to take `part` shut, or open at `t`: the marks
+/// (body space, unscaled) and bend of the knees from which the right palm lands on it, the
+/// easiest first. Empty: out of an arm's reach from anywhere.
+pub fn stands(library: &Library, part: &openings::Part, t: f32) -> Vec<(Vec3, f32)> {
+    let scale = eo_data::groundscale::vehicles() as f32;
+    let people = eo_data::groundscale::people() as f32;
+    let point = part.hand_at(t);
+    let beside = part.out.cross(Vec3::Y);
+    let turn = glam::Quat::from_rotation_y((-part.out.x).atan2(-part.out.z));
+    let mut found = Vec::new();
+    for crouch in [0.0, 0.15, 0.3, 0.45] {
+        let Some(mut pose) = transfer_pose::sample(library, Posture::Entry(0.0)) else { return found };
+        if crouch > 0.0 {
+            transfer_pose::crouch(&mut pose, crouch);
+        }
+        for d in [0.5, 0.4, 0.62, 0.3, 0.24] {
+            for lat in [0.0, -0.18, 0.18, -0.32, 0.32] {
+                let mark = (point + part.out * d + beside * lat).with_y(0.0);
+                let target = turn.inverse() * ((point - mark) * scale) / people;
+                if transfer_pose::miss(&pose, true, target, true) <= ON_M {
+                    found.push((mark, crouch));
+                }
+                if found.len() >= 8 {
+                    return found;
+                }
+            }
+        }
+    }
+    found
+}
+
 /// (`--car-openings`) The front doors and points of the car a transfer works.
 struct Cabin {
     /// The door beside the seat the player uses: the driver's, or across the car.
     door: openings::Part,
     shifter: Option<Vec3>,
+    swing: Swing,
 }
 
 impl Cabin {
     fn of(rig: &vehicle_rig::Rig, side: f64) -> Option<Self> {
         let id = if side > 0.0 { "FL" } else { "FR" };
-        Some(Self { door: openings::Part::new(rig.openings.get(id)?, rig.size)?, shifter: rig.points.shifter })
+        Some(Self { door: openings::Part::new(rig.openings.get(id)?, rig.size)?, shifter: rig.points.shifter, swing: Swing::default() })
     }
 
-    /// The inner pull, shut: the profile's, else inboard of the handle and nearer the hinge.
+    /// The inner pull, shut: the profile's, else inboard of the handle and nearer the hinge; then
+    /// brought toward the hinge to the swing's share of the way, where a seated arm has it.
     fn inner(&self) -> Vec3 {
         let d = &self.door;
-        d.opening.inner_handle.unwrap_or_else(|| d.hand - d.out * 0.14 + Vec3::new(0.0, -0.04, (d.opening.pivot.z - d.hand.z).signum() * 0.2))
+        let at = d.opening.inner_handle.unwrap_or_else(|| d.hand - d.out * 0.14 + Vec3::new(0.0, -0.04, (d.opening.pivot.z - d.hand.z).signum() * 0.2));
+        let hinge = d.opening.pivot.with_y(at.y);
+        hinge + (at - hinge) * self.swing.pull
+    }
+
+    /// Finds the door's times for this body by trying the hand: the mark to stand at (moved a
+    /// little from `station` until the palm is on the handle), when the door may start, how far
+    /// it may stand open to be shut from the seat, and when the palm is on the inner pull.
+    fn time(&mut self, library: &Library, seat_height: f32, station: DVec3, seat: DVec3, side: f64, across: bool) -> DVec3 {
+        let scale = eo_data::groundscale::vehicles();
+        let outer = self.door.hand.as_dvec3() * scale;
+        let shifts = [(0.0, 0.0), (0.08, 0.0), (-0.08, 0.0), (0.16, 0.0), (-0.16, 0.0), (0.0, -0.08), (0.1, -0.08), (-0.1, -0.08), (0.24, 0.0), (-0.24, 0.0), (0.0, -0.16)];
+        let mut station = station;
+        'found: for (along, out) in shifts {
+            let mark = station + DVec3::new(side * out, 0.0, along);
+            for from in [0.085, 0.1, 0.12, 0.14] {
+                if entry_miss(library, seat_height, mark, seat, side, across, from, outer, true).is_some_and(|m| m <= ON_M) {
+                    station = mark;
+                    self.swing.open_from = from;
+                    break 'found;
+                }
+            }
+        }
+        for share in [1.0, 0.85, 0.7, 0.55, 0.45] {
+            for pull in [1.0, 0.75, 0.55, 0.4] {
+                self.swing.pull = pull;
+                let inner = self.door.opening.transform(share).transform_point3(self.inner()).as_dvec3() * scale;
+                for k in 0..=14 {
+                    let c = 0.70 + 0.01 * k as f32;
+                    if entry_miss(library, seat_height, station, seat, side, across, c, inner, false).is_some_and(|m| m <= ON_M) {
+                        (self.swing.share, self.swing.close_from, self.swing.close_to) = (share, c + 0.012, (c + 0.15).min(0.965));
+                        return station;
+                    }
+                }
+            }
+        }
+        self.swing.pull = 1.0;
+        station
     }
 }
 
@@ -69,7 +187,7 @@ enum Target {
     /// (`--car-openings`) Walk to a part's mark, reach for it and work it (`occupants::openings`).
     /// (`--car-pull-out`) A try at the door of a car that is not to be had: locked, or leaving.
     Try { route: Vec<DVec3>, length: f64, turn: f64 },
-    Part { index: usize, part: Box<openings::Part>, route: Vec<DVec3>, length: f64, face: f64 },
+    Part { index: usize, part: Box<openings::Part>, route: Vec<DVec3>, length: f64, face: f64, crouch: f32 },
 }
 
 #[derive(Clone, Copy)]
@@ -139,13 +257,16 @@ fn slide_point(from: DVec3, to: DVec3, rotation: DQuat, u: f32, cabin: Option<&C
 /// The hand on the front door through the get-in clip at `phase` (run backwards it is the
 /// get-out): the outer handle first, the inner pull to shut it.
 fn door_grip(c: &Cabin, car: &eo_player::vehicle::Vehicle, world: &CollisionWorld, position: DVec3, phase: f32, mirrored: bool) -> Option<Grip> {
-    let outer = occupants::smooth(0.0, 0.07, phase) * (1.0 - occupants::smooth(0.20, 0.28, phase));
-    let inner = occupants::smooth(0.64, 0.74, phase) * (1.0 - occupants::smooth(0.93, 0.98, phase));
+    let swing = c.swing;
+    let outer = occupants::smooth(0.0, swing.open_from - 0.006, phase) * (1.0 - occupants::smooth(0.20, 0.28, phase));
+    // on the pull before the door moves, either way the clip runs
+    let inner = occupants::smooth(swing.close_from - 0.11, swing.close_from - 0.006, phase)
+        * (1.0 - occupants::smooth(swing.close_to + 0.004, swing.close_to + 0.03, phase));
     let (mark, weight) = if outer > 0.0 { (c.door.hand, outer) } else { (c.inner(), inner) };
     if weight <= 0.0 {
         return None;
     }
-    let turned = c.door.opening.transform(occupants::door_fraction(phase)).transform_point3(mark);
+    let turned = c.door.opening.transform(swing.door(phase)).transform_point3(mark);
     Some(Grip { right: mirrored, at: (world_point(car, world, turned) - position).as_vec3(), weight, palm_up: outer > 0.0 })
 }
 
@@ -325,7 +446,20 @@ impl Transfer {
             }).flatten())?;
         let across = side != driver_side;
         let by_driver = (across && entering).then(|| way(driver_side)).flatten();
-        let cabin_parts = rig.as_ref().and_then(|r| Cabin::of(r, side)).map(Box::new);
+        let mut cabin_parts = rig.as_ref().and_then(|r| Cabin::of(r, side)).map(Box::new);
+        let (mut station, mut route) = (station, route);
+        if let Some(c) = cabin_parts.as_mut() {
+            // the car's own frame: the mark, and the seat the body sits down on first
+            let (datum, turn) = (car.datum(world), car.pose(world).1);
+            let local = turn.inverse() * (station - datum);
+            let near_seat = if side != driver_side { seat * DVec3::new(-1.0, 1.0, 1.0) } else { seat };
+            let moved = c.time(library, cabin.seat[1], local, near_seat, side, side != driver_side);
+            if entering && moved.distance(local) > 0.01 && let Some(at) = player.vehicle_footing(world, index, datum + turn * moved)
+                && clear_walk(world, station, at) {
+                station = at;
+                route.push(at);
+            }
+        }
         let length: f64 = route.windows(2).map(|p| p[0].distance(p[1])).sum();
         let mut action_time = if entering { CAR_ENTRY_SECONDS } else { CAR_EXIT_SECONDS };
         if across { action_time += SLIDE_SECONDS; }
@@ -337,14 +471,14 @@ impl Transfer {
     /// (`--car-openings`) The walk to `station` on car `index` and the hand's work there, facing
     /// `look` (world, level). Returns the walk's time with it: the part's own wait.
     pub fn hand(player: &Player, world: &CollisionWorld, index: usize, station: DVec3, look: DVec3, local_side: f64,
-        min: DVec3, max: DVec3, part: &openings::Part) -> Option<(Self, f64)> {
+        min: DVec3, max: DVec3, part: &openings::Part, crouch: f32) -> Option<(Self, f64)> {
         let station = player.vehicle_footing(world, index, station)?;
         let from = player.character.feet();
         let route = if clear_walk(world, from, station) { vec![from, station] }
             else { approach(player, world, index, station, local_side, min, max)? };
         let length: f64 = route.windows(2).map(|p| p[0].distance(p[1])).sum();
         let walk = length / WALK_MPS;
-        let target = Target::Part { index, part: Box::new(part.clone()), route, length, face: yaw_of(look, player.facing_yaw) };
+        let target = Target::Part { index, part: Box::new(part.clone()), route, length, face: yaw_of(look, player.facing_yaw), crouch };
         let duration = walk + f64::from(openings::HAND_S) + PULL_SECONDS + RELEASE_SECONDS;
         Some((Self { driver: None, pull: None, cancelled: false, target, started: player.ticks, duration, yaw: player.facing_yaw }, walk))
     }
@@ -425,7 +559,7 @@ impl Transfer {
         let since = self.elapsed(player).min(self.duration) - length / WALK_MPS;
         let clip = if *entering { CAR_ENTRY_SECONDS } else { CAR_EXIT_SECONDS };
         let t = if *entering { since / clip } else { 1.0 - (since - PARK_SECONDS - SLIDE_SECONDS) / clip };
-        Some((*index, c.door.slot, occupants::door_fraction(t.clamp(0.0, 1.0) as f32)))
+        Some((*index, c.door.slot, c.swing.door(t.clamp(0.0, 1.0) as f32)))
     }
 
     pub fn expired(&self, player: &Player) -> bool { self.elapsed(player) >= self.duration }
@@ -453,7 +587,7 @@ impl Transfer {
                     frame.walk_speed = 0.0;
                 }
             }
-            Target::Part { index, part, route, length, face } => {
+            Target::Part { index, part, route, length, face, crouch } => {
                 let walk_time = length / WALK_MPS;
                 let facing = DQuat::from_rotation_y(*face);
                 if time < walk_time {
@@ -477,6 +611,7 @@ impl Transfer {
                     let at = openings::live().cars.get(index).and_then(|c| c.parts.iter().find(|(p, _)| p.slot == part.slot).map(|(_, s)| s.t));
                     let at = world_point(car, world, part.hand_at(at.unwrap_or(0.0)));
                     frame.live.grip = Some(Grip { right: true, at: (at - frame.position).as_vec3(), weight: reach, palm_up: true });
+                    frame.live.crouch = crouch * reach;
                 }
             }
             Target::Car { index, entering, seat, seat_height, station, side, route, length, across, cabin, .. } => {
@@ -550,7 +685,8 @@ impl Transfer {
                     let last_step = route.iter().rev().nth(1).map_or(DVec3::ZERO, |p| *station - *p);
                     frame.orientation = if *entering { approach_facing(walk_time, 0.0, last_step).slerp(facing, f64::from(occupants::smooth(0.0, 0.16, t))) } else { facing };
                     // the driver's door swings by the car's own leaf; the far one by its opening
-                    frame.door = (!*across).then(|| (*index, occupants::door_fraction(phase)));
+                    let swing = cabin.as_ref().map_or_else(Swing::default, |c| c.swing);
+                    frame.door = (!*across).then(|| (*index, if cabin.is_some() { swing.door(phase) } else { occupants::door_fraction(phase) }));
                     if let Some(c) = cabin {
                         frame.live.mirrored = *across;
                         frame.live.grip = door_grip(c, car, world, frame.position, phase, *across);
@@ -782,7 +918,8 @@ mod tests {
                     handle_held = true;
                 }
             }
-            assert!(handle_held && farthest_door > 0.95, "{model:?} {farthest_door}");
+            // the leaf stands only as far open as a hand from the seat can shut it again (`Swing::share`)
+            assert!(handle_held && farthest_door >= 0.44, "{model:?} {farthest_door}");
             entry.finish(&mut player, &mut world);
             assert_eq!(player.mode, Mode::Driving(index));
             // out by the driver's door when it is free
@@ -844,7 +981,7 @@ mod tests {
                 let Target::Car { length, .. } = entry.target else { panic!() };
                 let walk = length / WALK_MPS;
                 let (mut first_door, mut touched, mut open, mut shut) = (None, None, None, None);
-                let (mut worst_inner, mut inner_contact) = (f32::MAX, None);
+                let (mut peak, mut close_start, mut open_seen) = (0.0_f32, None, false);
                 while !entry.expired(&player) {
                     player.fixed_step(&mut world, &hold());
                     let t = entry.elapsed(&player) - walk;
@@ -856,14 +993,13 @@ mod tests {
                     });
                     if t < 0.6 && touched.is_none() && d.is_some_and(|(d, w)| w > 0.9 && d <= 4.0) { touched = Some((t, d.unwrap().0)); }
                     if door > 0.001 && first_door.is_none() { first_door = Some((t, d.map(|d| d.0))); }
-                    if door > 0.99 && open.is_none() { open = Some(t); }
-                    if open.is_some() && door < 0.001 && shut.is_none() { shut = Some(t); }
-                    if t > 0.8 && let Some((d, w)) = d && w > 0.9 {
-                        worst_inner = worst_inner.min(d);
-                        if d <= 4.0 && inner_contact.is_none() { inner_contact = Some(t); }
-                    }
+                    if door > 0.4 && open.is_none() { open = Some(t); }
+                    if open_seen && door < 0.001 && shut.is_none() { shut = Some(t); }
+                    if open_seen && door < peak - 0.001 && close_start.is_none() { close_start = Some((t, d.map(|d| d.0))); }
+                    peak = peak.max(door);
+                    open_seen = open_seen || (peak > 0.3 && t > 0.6);
                 }
-                eprintln!("MEASURE {body} from x {start_x}: walk {walk:.2} s; outer contact {touched:?}; door first moves {first_door:?}; open {open:?}; shut {shut:?}; inner pull contact {inner_contact:?} nearest {worst_inner:.1} cm; total {:.2}", entry.duration - walk);
+                eprintln!("MEASURE {body} from x {start_x}: walk {walk:.2} s; outer contact {touched:?}; door first moves {first_door:?}; open {open:?}; shut {shut:?}; closing starts (s, palm cm) {close_start:?}; door share {peak:.2}; total {:.2}", entry.duration - walk);
             }
         }
         for (body, _) in BODIES {
@@ -871,11 +1007,13 @@ mod tests {
             let cabin = openings::Car::of(&found);
             for (part, _) in cabin.parts.iter().filter(|(p, _)| p.slot > 1) {
                 let scale = eo_data::groundscale::vehicles() as f32;
-                let mark = (part.hand + part.out * openings::STAND_M).with_y(0.0) * scale;
+                let Some(&(mark, crouch)) = stands(&lib, part, 0.0).first() else { eprintln!("MEASURE {body} {}: OUT OF REACH, point {:?}", part.opening.node, part.hand); continue };
                 let turn = glam::Quat::from_rotation_y((-part.out.x).atan2(-part.out.z));
-                let target = turn.inverse() * (part.hand * scale - mark) / person_scale;
-                let cm = measure(Posture::Entry(0.0), false, true, target, 1.0, true);
-                eprintln!("MEASURE {body} {}: palm to hand point {cm:.1} cm, point {:?}", part.opening.node, part.hand);
+                let target = turn.inverse() * ((part.hand - mark) * scale) / person_scale;
+                let mut pose = transfer_pose::sample(&lib, Posture::Entry(0.0)).unwrap();
+                transfer_pose::crouch(&mut pose, crouch);
+                let cm = transfer_pose::miss(&pose, true, target, true) * person_scale * 100.0;
+                eprintln!("MEASURE {body} {}: palm to hand point {cm:.1} cm, point {:?}, stands {:?}, knees {crouch}", part.opening.node, part.hand, mark - part.hand.with_y(0.0));
             }
         }
         openings::set_on(false);

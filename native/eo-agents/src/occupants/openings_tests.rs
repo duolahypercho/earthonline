@@ -22,6 +22,7 @@ fn door(node: &str, x: f32, hinge_z: f32) -> Opening {
         sill: None,
         window: None,
         seat: None,
+        bounds: None,
     }
 }
 

@@ -26,11 +26,13 @@ pub struct Live {
     /// Positive: toward the person's left (+x of the car); negative: the other way.
     pub slide: Option<(f32, bool)>,
     pub grip: Option<Grip>,
+    /// The hips let down with the feet where they were (bent knees), in the pose's metres.
+    pub crouch: f32,
 }
 
 impl Live {
     pub fn is_plain(&self) -> bool {
-        !self.mirrored && self.slide.is_none() && self.grip.is_none()
+        !self.mirrored && self.slide.is_none() && self.grip.is_none() && self.crouch <= 0.0
     }
 }
 
@@ -81,6 +83,34 @@ fn slide_across(pose: &mut BipPose, u: f32, to_left: bool) {
     }
 }
 
+/// Bends the knees: everything but the feet comes down by `by`, the legs re-solved.
+pub fn crouch(pose: &mut BipPose, by: f32) {
+    let feet = [pose.pos[pp::J_L_FOOT], pose.pos[pp::J_R_FOOT]];
+    for p in &mut pose.pos {
+        p.y -= by;
+    }
+    for ((thigh, calf, foot, side), at) in [(pp::J_L_THIGH, pp::J_L_CALF, pp::J_L_FOOT, 1.0), (pp::J_R_THIGH, pp::J_R_CALF, pp::J_R_FOOT, -1.0)].into_iter().zip(feet) {
+        pp::solve_two_bone_ik(pose, thigh, calf, foot, at, Vec3::new(0.15 * side, 0.1, 1.0));
+    }
+}
+
+/// The player's baked pose for `posture`, to try a reach on. None without a live rig.
+pub fn sample(lib: &Library, posture: super::Posture) -> Option<BipPose> {
+    let bind = lib.hero_locomotion.as_ref().map(|h| &h.bind).or_else(|| lib.player_live_rig.as_ref().map(|r| &r.bind))?;
+    let mesh = lib.meshes.get(lib.models.get(lib.meta.player_model as usize)?.meshes[0] as usize)?;
+    let mut person = GpuAgent { model: lib.meta.player_model, ..Default::default() };
+    posture.apply(lib, &mut person).then(|| pp::sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, person.clip as usize, person.clip_phase, bind))
+}
+
+/// How far the wrist stops short of putting the palm on `target` (pose metres), leaning as
+/// [`take`] does.
+pub fn miss(pose: &BipPose, right: bool, target: Vec3, palm_up: bool) -> f32 {
+    let mut trial = pose.clone();
+    let upper = if right { pp::J_R_UARM } else { pp::J_L_UARM };
+    let fingers = ((target - trial.pos[upper]) * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::Z);
+    crate::wheel_grip::reach(&mut trial, right, target, fingers, if palm_up { Vec3::Y } else { Vec3::NEG_Y })
+}
+
 /// Puts the hand of `grip` on its point (model space `target`). The hand lets go, smoothly, of
 /// what is beyond the arm and the lean. The share held and the wrist's miss in metres.
 pub fn take(pose: &mut BipPose, right: bool, target: Vec3, weight: f32, palm_up: bool) -> (f32, f32) {
@@ -117,6 +147,9 @@ pub fn pose(lib: &Library, person: &mut GpuAgent, rows: &mut Vec<[f32; 4]>, live
     let mut out = pp::sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, person.clip as usize, person.clip_phase, bind);
     if live.mirrored {
         out = mirror(&out);
+    }
+    if live.crouch > 0.0 {
+        crouch(&mut out, live.crouch);
     }
     if let Some((u, to_left)) = live.slide {
         slide_across(&mut out, u, to_left);
