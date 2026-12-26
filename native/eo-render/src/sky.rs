@@ -86,6 +86,7 @@ fn lamp_face_gain(lamp_k: f64, lamps_on: f64, nightness: f64) -> f32 {
 // switching thresholds are evaluated only by the live lamp shaders.
 fn lamp_map_spare(lamp_k: f64, lamps_on: f64, led: bool, deck_sun: bool) -> [f32; 4] {
     let c = if led { let l = led_params().0; [l[0] as f64, l[1] as f64, l[2] as f64] } else { eo_sky::lights::street_lamp_color() };
+    let c = crate::natural_sky::balanced(c, crate::natural_sky::lamp_gains());
     let k = lamp_k * lamps_on;
     let on = far_street_light_enabled() && k > 0.0;
     let w_flag = match (on, deck_sun) {
@@ -1012,6 +1013,8 @@ pub struct SkyUniform {
     spare: [f32; 4],
     // natural_sky.rs: x the `--natural-twilight` share of this hour, y the `--fog-billows` strength
     natural: [f32; 4],
+    // natural_sky.rs: rgb the `--lamp-white-balance` gains, w their share (1, 1, 1, 0 off)
+    lamp_wb: [f32; 4],
     // (`--sky-ground-light`) rgb the ground's albedo under the air (sky_atmo_luts.wgsl
     // `at_ms_main`'s ground term), w on (1/0)
     atmo_g: [f32; 4],
@@ -4024,6 +4027,7 @@ impl SkyGpu {
         let glow = if o.urban_sky && o.night_photometry { glow * eo_sky::night_photometry::practical_gain(f.model.sun.altitude_deg) } else { glow };
         // (lighting, `--light-shadows`) the glow in the LED lamps' colour.
         let pool = if s.led { eo_sky::lights::led_street_lamp_color() } else { eo_sky::lights::street_lamp_color() };
+        let pool = crate::natural_sky::balanced(pool, crate::natural_sky::lamp_gains());
         let night_sky = {
             static N: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
             *N.get_or_init(|| eo_look::math::luminance(eo_look::sky::SkyModel::new(1.0).sky_irradiance()) / std::f64::consts::PI)
@@ -4213,7 +4217,7 @@ impl SkyGpu {
         let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
         let natural = crate::natural_sky::uniform(m.sun.y as f64);
         // (the twilight share keys the tables with the medium: they read it)
-        s.atmo_medium = [[atmo_m[0], atmo_m[1], atmo_m[2], (if o.cloud_sculpt { 1.0 } else { 0.0 }) + spec_veil_key + natural[0] * 0.25], atmo_s, atmo_r, atmo_o, atmo_g];
+        s.atmo_medium = [[atmo_m[0], atmo_m[1], atmo_m[2], (if o.cloud_sculpt { 1.0 } else { 0.0 }) + spec_veil_key + natural[0] * 0.25 + natural[2] * 0.001953125], atmo_s, atmo_r, atmo_o, atmo_g];
         let atmo_r0 = 6360.0_f32 + cam.eye.y.max(1.0) * 0.001_f32;
         s.atmo_view_key = Some((s.atmo_medium, [(m.sun.x as f32).to_bits(), (m.sun.y as f32).to_bits(), (m.sun.z as f32).to_bits()], atmo_r0.to_bits()));
         // (`--haze-medium`) how much the cinematic haze is the tables' medium: the physical
@@ -4474,6 +4478,7 @@ impl SkyGpu {
             // height law (sky_volume.wgsl `vol_cine_haze_h`); 0 keeps its own 600 m law.
             atmo_o: [atmo_o[0], atmo_o[1], atmo_o[2], if haze_day > 0.0 { (600.0 + (atm.aerosol_h_km * 1000.0 - 600.0) * haze_day as f64) as f32 } else { 0.0 }],
             natural,
+            lamp_wb: crate::natural_sky::lamp_gains(),
             atmo_g,
             cirrus: {
                 let c = decks.cirrus();

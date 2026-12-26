@@ -236,6 +236,17 @@ fn lt_led(c: vec3<f32>) -> vec3<f32> {
     return lt.led.xyz * dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+/// (`--lamp-white-balance`, natural_sky.rs) The camera's balance toward the lamps, the lamp's
+/// luminance kept.
+fn lt_white(c: vec3<f32>) -> vec3<f32> {
+    if (skyu.lamp_wb.w <= 0.0) {
+        return c;
+    }
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let b = c * skyu.lamp_wb.xyz;
+    return b * (dot(c, lw) / max(dot(b, lw), 1e-9));
+}
+
 fn lt_bit(word: u32, bit: u32) -> bool {
     return ((lt_mask[word + bit / 32u] >> (bit % 32u)) & 1u) != 0u;
 }
@@ -607,6 +618,7 @@ fn lights_lamps(@builtin(global_invocation_id) gid: vec3<u32>) {
         l.color = lt_led(l.color);
     }
     l.color = l.color * lu_tint(seed, units); // (`--lamp-units`) its colour bin
+    l.color = lt_white(l.color);
     lt_emit(l, l.pos, l.kind == 0u, false, l.kind == 0u);
     if (LT_LAMP_BOUNCE && l.kind == 0u) {
         lt_bounce(l.pos, l.size, l.intensity, l.color); // (`--lamp-bounce`) its pool (`size`: the head's height)
@@ -713,6 +725,9 @@ fn lights_props(@builtin(global_invocation_id) gid: vec3<u32>) {
         lt_cine_lamp(&l, p.pos, h, select(4u, 3u, warm), p.kind == LT_MODEL_HISTORIC);
     }
     l.color = l.color * lu_tint(p.pad1, units); // (`--lamp-units`) its colour bin
+    if (!tunnel) {
+        l.color = lt_white(l.color);
+    }
     // (`--luminaires`: its sprite keeps its core over the fixture drawn with its glass lit:
     // the lamp seen through a lantern's clear panes, a cobra head's lens's glare)
     let lantern = LUM_ON && (skyu.flags.x & LUM_BIT) != 0u && !tunnel && (p.kind == LT_MODEL_HISTORIC || p.kind == LT_MODEL_BANNER);

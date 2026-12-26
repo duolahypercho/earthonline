@@ -5994,6 +5994,7 @@ mod tests {
             .chain(&eo_render::lit_rain::SWITCHES)
             .chain(&eo_render::surface_wear::SWITCHES)
             .chain(eo_render::natural_sky::TWILIGHT.iter().chain(&eo_render::natural_sky::BILLOWS))
+            .chain(eo_render::natural_sky::SKY_LEVEL.iter().chain(&eo_render::natural_sky::LAMP_WHITE))
             .chain(&eo_render::far_wear::SWITCHES)
             .chain(&eo_render::glass_runs::SWITCHES)
             .chain(&eo_render::city_bins::old_light::SWITCHES)
