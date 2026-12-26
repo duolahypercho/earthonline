@@ -9,6 +9,8 @@ use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput, 
 use glam::DVec3;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[path = "vehicle_settings/boxed.rs"]
+mod boxed;
 #[path = "vehicle_settings/performance.rs"]
 mod performance;
 
