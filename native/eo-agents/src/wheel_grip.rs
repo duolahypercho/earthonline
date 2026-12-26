@@ -27,6 +27,16 @@ const PALM_ALONG: f32 = 0.75;
 /// A hand follows a rim of this radius (m) all the way round; on a larger wheel it slides and
 /// follows only in proportion, as a driver of a big wheel lets it.
 const FOLLOWS_RADIUS_M: f32 = 0.19;
+/// A driver's shoulders behind the middle of the rim (m), and the way the elbows hang (out, down,
+/// back).
+const SHOULDERS_BEHIND_M: f32 = 0.42;
+const ELBOW_POLE: [f32; 3] = [0.2, -1.0, 0.1];
+/// Upper arms and forearms, left then right: the bone and the joint it runs to.
+const ARM_BONES: [(usize, usize); 4] = [(pp::J_L_UARM, pp::J_L_FARM), (pp::J_L_FARM, pp::J_L_HAND), (pp::J_R_UARM, pp::J_R_FARM), (pp::J_R_FARM, pp::J_R_HAND)];
+/// A knit jacket's sleeve from its bone (m): about 0.11 across on the upper arm, 0.09 along the
+/// forearm.
+const UPPER_SLEEVE_M: f32 = 0.047;
+const FORE_SLEEVE_M: f32 = 0.040;
 /// The shoulder may reach this share of the arm before the back leans to help.
 const REACH_SHARE: f32 = 0.95;
 
@@ -234,11 +244,11 @@ pub struct Motion {
 }
 
 /// A hand's own range of the rim about its rest place, counter-clockwise as the driver sees it
-/// (left, right): the one going down the rim lets go first, the one going over the top after. No
-/// hand is ever carried past it, so arms never cross nor rise into the view.
-const HOLDS_DEG: [(f32, f32); 2] = [(-90.0, 70.0), (-70.0, 90.0)];
+/// (left, right): it follows the wheel to 45 degrees each way, then lets go and takes hold again
+/// nearer home (push and pull), so the elbows stay low and arms never cross.
+const HOLDS_DEG: [(f32, f32); 2] = [(-48.0, 48.0); 2];
 /// How far back round the rim a re-grip takes a hand.
-const REGRIP_RAD: f32 = 150.0 * std::f32::consts::PI / 180.0;
+const REGRIP_RAD: f32 = 70.0 * std::f32::consts::PI / 180.0;
 /// How fast hands move round the rim (rad/s).
 const HANDS_RAD_PER_S: f32 = 7.0;
 /// One re-grip, and one trip to the shifter and back (s).
@@ -386,6 +396,13 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f
         (turn + 0.05 * motion.regrasp(side), lift)
     });
     let frames = [0, 1].map(|side| place(side, turns[side].0));
+    // the driver draws up to the wheel: shoulders where an arm bent at the elbow reaches it, so
+    // the elbows hang low and the upper arms stay out of the view
+    let shoulders = (pose.pos[pp::J_L_UARM].z + pose.pos[pp::J_R_UARM].z) * 0.5;
+    let drawn_up = (wheel.hub.z - SHOULDERS_BEHIND_M - shoulders).max(0.0);
+    for p in &mut pose.pos {
+        p.z += drawn_up;
+    }
     // lean the back to the wheel only as far as the farther hand needs
     let short = |pose: &BipPose| arms.iter().zip(&frames).any(|(arm, f)| {
         let reach = pose.pos[arm.0].distance(pose.pos[arm.1]) + pose.pos[arm.1].distance(pose.pos[arm.2]);
@@ -433,7 +450,7 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f
             palm = palm.lerp(down, away).normalize_or(down);
         }
         // elbows down and out, clear of the lap
-        pp::solve_two_bone_ik(pose, upper, fore, hand, wrist, Vec3::new(sign * 0.45, -0.85, -0.25));
+        pp::solve_two_bone_ik(pose, upper, fore, hand, wrist, Vec3::new(sign * ELBOW_POLE[0], ELBOW_POLE[1], ELBOW_POLE[2]));
         pp::reset_fingers_to_bind(pose, Some(bind), side == 1);
         pp::orient_hand_frame(pose, side == 1, fingers, palm);
         // off the rim the fingers open; at the shifter they lie loose over the knob
@@ -444,7 +461,7 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f
             for finger in 0..4 {
                 close_finger(pose, &around, side, middle - 3 + finger * 3, [75.0, 90.0, 65.0], FINGER_OVER_M[finger]);
             }
-            close_finger(pose, &around, side, thumb, OWN_THUMB_DEG[side], 0.0);
+            close_finger(pose, &around, side, thumb, OWN_THUMB_DEG[side], 0.0005);
         } else {
             for finger in 0..4 {
                 for (i, bend) in [22.0_f32, 30.0, 18.0].into_iter().enumerate() {
@@ -488,6 +505,59 @@ pub fn reach(pose: &mut BipPose, right: bool, target: Vec3, fingers: Vec3, palm:
     pp::solve_two_bone_ik(pose, upper, fore, hand, wrist, Vec3::new(if right { -0.45 } else { 0.45 }, -0.85, -0.25));
     pp::orient_hand_frame(pose, right, fingers, palm);
     pose.pos[hand].distance(wrist)
+}
+
+/// How far round each arm's sleeve reaches from its bone (model m): the upper arm and forearm
+/// of the drawn body, left then right, over the middle of each bone.
+fn sleeves(lib: &Library, model: u32, bind: &[[f32; 3]]) -> [f32; 4] {
+    type Kept = ((usize, usize, u32), [f32; 4]);
+    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+    let key = (std::ptr::from_ref(lib) as usize, lib.vertices.len(), model);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((k, reach)) = *kept && k == key {
+        return reach;
+    }
+    let mesh = lib.models.get(model as usize).and_then(|m| m.meshes.iter().find(|&&m| m != NO_MESH)).and_then(|&m| lib.meshes.get(m as usize));
+    let reach = ARM_BONES.map(|(joint, child)| {
+        let (Some(mesh), Some(&from), Some(&to)) = (mesh, bind.get(joint), bind.get(child)) else { return 0.0 };
+        let (from, along) = (Vec3::from(from), Vec3::from(to) - Vec3::from(from));
+        let range = mesh.first_index as usize..(mesh.first_index + mesh.index_count) as usize;
+        let mut out: Vec<f32> = lib.indices.get(range).into_iter().flatten()
+            .filter_map(|&i| lib.vertices.get((i64::from(i) + i64::from(mesh.base_vertex)) as usize))
+            .filter(|v| (0..4).max_by_key(|&k| v.weights[k]).is_some_and(|k| usize::from(v.joints[k]) == joint))
+            .filter_map(|v| {
+                let d = Vec3::from(v.pos) - from;
+                let t = d.dot(along) / along.length_squared();
+                (0.15..=0.85).contains(&t).then(|| (d - along * t).length())
+            })
+            .collect();
+        out.sort_by(f32::total_cmp);
+        out.get(out.len() * 9 / 10).copied().unwrap_or(0.0)
+    });
+    *kept = Some((key, reach));
+    reach
+}
+
+/// Draw each sleeve in to a knit jacket's thickness, round its own bone: the rows are the skin's,
+/// so hands, rim contact and the rest of the body are as they were. A thinner one is left alone.
+fn slim(lib: &Library, model: u32, bind: &[[f32; 3]], rows: &mut [[f32; 4]]) {
+    let reach = sleeves(lib, model, bind);
+    let wanted = [UPPER_SLEEVE_M, FORE_SLEEVE_M, UPPER_SLEEVE_M, FORE_SLEEVE_M];
+    for ((&(joint, child), reach), want) in ARM_BONES.iter().zip(reach).zip(wanted) {
+        if reach <= want || rows.len() < joint * 3 + 3 {
+            continue;
+        }
+        let (keep, from) = (want / reach, Vec3::from(bind[joint]));
+        let along = (Vec3::from(bind[child]) - from).normalize_or_zero();
+        // p' = from + along (along . (p - from)) + keep (the rest of p - from)
+        let turn = |v: Vec3| v * keep + along * (along.dot(v) * (1.0 - keep));
+        let shift = from - turn(from);
+        for row in &mut rows[joint * 3..joint * 3 + 3] {
+            let n = Vec3::new(row[0], row[1], row[2]);
+            let drawn = turn(n);
+            *row = [drawn.x, drawn.y, drawn.z, row[3] + n.dot(shift)];
+        }
+    }
 }
 
 /// The player's own seated body over `car`, posed live: rows for the live palette, and `person`
@@ -535,6 +605,7 @@ pub fn hold_moving(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &
     grip_moving(&mut pose, bind, &wheel, wheel_turn(car.steer), motion, shifter);
     rows.clear();
     crate::hero_locomotion::write_skin_rows_exact(&pose, bind, joints, rows);
+    slim(lib, model, bind, rows);
     person.model = model;
     true
 }
