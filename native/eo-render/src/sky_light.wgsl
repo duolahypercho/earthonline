@@ -183,6 +183,32 @@ fn sky_head_glare(glare: f32, dep: f32) -> f32 {
     return mix(glare, SKY_HEAD_STRAY.z, smoothstep(SKY_HEAD_STRAY.x, SKY_HEAD_STRAY.y, -dep));
 }
 
+// sf:CAR_BEAMS+
+// car-beam-consts
+/// (`--car-lights`, lamp_beams.rs) A car's beam from its lamp record: the candela `dep`
+/// deg below the horizontal and `h` deg right of the heading, over the low beam's peak.
+fn car_beam(dep: f32, h: f32, high: bool) -> f32 {
+    let v = -dep;
+    let a = select(CAR_BEAM_LOW_0, CAR_BEAM_HIGH_0, high);
+    let b = select(CAR_BEAM_LOW_1, CAR_BEAM_HIGH_1, high);
+    let c = select(CAR_BEAM_LOW_2, CAR_BEAM_HIGH_2, high);
+    let x = vec3<f32>((h - a.y) / a.z, (h - b.y) / b.z, (h - c.y) / c.z);
+    let y = vec3<f32>((v - a.w) / select(CAR_BEAM_LOW_0_SV, CAR_BEAM_HIGH_0_SV, high), (v - b.w) / select(CAR_BEAM_LOW_1_SV, CAR_BEAM_HIGH_1_SV, high), (v - c.w) / select(CAR_BEAM_LOW_2_SV, CAR_BEAM_HIGH_2_SV, high));
+    var cd = dot(vec3<f32>(a.x, b.x, c.x), exp(-(x * x + y * y)));
+    if (!high) {
+        let cut = mix(CAR_BEAM_CUT.x, CAR_BEAM_CUT.y, smoothstep(CAR_BEAM_CUT.z, CAR_BEAM_CUT.w, h));
+        let under = 1.0 - smoothstep(cut - CAR_BEAM_CUT_HALF, cut + CAR_BEAM_CUT_HALF, v);
+        let near = CAR_BEAM_FORE.y / max(dep, CAR_BEAM_FORE.y);
+        let fh = h / CAR_BEAM_FORE.z;
+        cd += CAR_BEAM_FORE.x * near * near * smoothstep(2.0, 4.0, dep) * exp(-fh * fh);
+        let gh = h / CAR_BEAM_GLARE.w;
+        let glare = mix(CAR_BEAM_GLARE.x, CAR_BEAM_GLARE.y, smoothstep(-0.5, 1.0, h)) * exp(-max(v, 0.0) / CAR_BEAM_GLARE.z - gh * gh) + CAR_BEAM_STRAY;
+        cd = mix(glare, cd, under);
+    }
+    return cd / CAR_BEAM_UNIT_CD;
+}
+// sf:end
+
 /// The low beam's vertical and horizontal shape (eo-sky `low_beam_shape`):
 /// `dep` deg below the horizontal, `h` deg right of the axis.
 fn sky_cine_low_beam(dep: f32, h: f32) -> f32 {
@@ -558,6 +584,10 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
                 let beam = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
                 shape = max(beam, SKY_CINE_STREAK_HEAD_LENS) * side * near * near;
             }
+// sf:CAR_BEAMS+
+            let cb = car_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578, li.size > 0.5);
+            shape = max(cb, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha))) * side;
+// sf:end
             src = SKY_CINE_SRC_HEADLAMP;
         } else if (li.kind == SKY_NEON_KIND) {
             // Neon fascia/blade/window sign: soft broad area lobe reflected down wet
@@ -913,6 +943,10 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             shape = vert * side * near * near;
 // sf:NIGHT_LIGHT+
             }
+// sf:end
+// sf:CAR_BEAMS+
+            let right = vec2<f32>(-ha.y, ha.x);
+            shape = car_beam(dep, atan2(dot(hl, right), dot(hl, ha)) * 57.29578, li.size > 0.5) * side;
 // sf:end
         } else if (li.kind >= 3u) {
             // A props street light: the JS lamp practical's spot (three.js

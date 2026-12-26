@@ -763,8 +763,21 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     let up = head.y;
     let fwd = head.z;
     let axis = normalize(lt_rotate(a.rot, vec3<f32>(0.0, -0.0819, 1.0)));
-    let outer = 0.42;
-    for (var s = 0; s < 2; s = s + 1) {
+    var outer = 0.42;
+    var inner = 0.42 * 0.45;
+    var high = 0.0;
+    var beams = 2;
+// sf:CAR_BEAMS+
+    // (`--car-lights`) the beam's shape holds its own sides: a wide cone only ends it; a
+    // driver's car whose switch is off or on the side lamps throws no beam
+    outer = 0.7;
+    inner = 0.5;
+    high = select(0.0, 1.0, (a.flags & LT_CAR_HIGH) != 0u);
+    if ((a.flags & (LT_CAR_DRIVEN | LT_CAR_LOW | LT_CAR_HIGH)) == LT_CAR_DRIVEN) {
+        beams = 0;
+    }
+// sf:end
+    for (var s = 0; s < beams; s = s + 1) {
         let side = select(-1.0, 1.0, s == 0);
         var l: SkyLight;
         l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side * lat, up, fwd) * a.scale);
@@ -773,9 +786,9 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         l.range = lt.scale.w;
         l.dir = axis;
         l.cos_outer = cos(outer);
-        l.cos_inner = cos(outer * 0.45);
+        l.cos_inner = cos(inner);
         l.kind = 1u;
-        l.size = 0.0;
+        l.size = high;
         l.pad = 0.0;
         if (lt_visible(l.pos + axis * l.range * 0.5, l.range * 0.6)) {
             lt_push(l);
@@ -793,6 +806,11 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cd = select(RL_TAIL_CD, RL_STOP_CD, (a.flags & 1u) != 0u);
         for (var s = 0; s < 2; s = s + 1) {
             let side = select(-1.0, 1.0, s == 0);
+// sf:CAR_BEAMS+
+            if ((a.flags & (LT_CAR_DRIVEN | LT_CAR_SIDE)) == LT_CAR_DRIVEN && (a.flags & 1u) == 0u) {
+                continue;
+            }
+// sf:end
             var r: SkyLight;
             r.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side * rp.x, rp.y, rp.z) * a.scale);
             r.intensity = cd * lt.scale.y / RL_LOW_BEAM_PEAK_CD;
@@ -1122,6 +1140,13 @@ fn lt_rank_less(a: vec4<u32>, am: vec2<u32>, ai: u32, b: vec4<u32>, bm: vec2<u32
 // cells only the beam's 0.3-3 % stray reaches, and the lights a cell kept
 // changed from one cell to the next.
 const LT_FIT_HEAD_WIDEN: f32 = 1.5;
+// sf:CAR_BEAMS+
+// eo-player car_lights' flag bits
+const LT_CAR_DRIVEN: u32 = 1048576u;
+const LT_CAR_LOW: u32 = 2097152u;
+const LT_CAR_HIGH: u32 = 4194304u;
+const LT_CAR_SIDE: u32 = 8388608u;
+// sf:end
 // The low beam over its cut-off (sky_light.wgsl `sky_head_glare`, SKY_HEAD_STRAY):
 // x..y deg over the horizontal the fall's ends, z the stray share, w the glare's.
 const LT_FIT_HEAD_STRAY: vec4<f32> = vec4<f32>(4.0, 10.0, 0.0031, 0.031);
@@ -1210,6 +1235,12 @@ fn lt_fit_share(l: SkyLight, d2: f32, lo: vec3<f32>, hi: vec3<f32>) -> f32 {
     } else if (dep.x > 2.5) {
         vert = (2.5 / dep.x) * (2.5 / dep.x);
     }
+// sf:CAR_BEAMS+
+    // a high beam has no cut-off: over the lamp it keeps its peak
+    if (l.size > 0.5) {
+        vert = 1.0;
+    }
+// sf:end
     return vert * near;
 }
 // sf:end

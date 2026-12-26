@@ -73,6 +73,7 @@ pub mod light_by_cause; // (`--light-by-cause`)
 pub mod bounce_by_ray; // (`--bounce-by-ray`)
 pub mod one_light_cache; // (`--one-light-cache`)
 pub mod sky_visibility; // (`--one-light-cache` bit 128)
+pub mod lamp_beams; // (`--car-lights`) the headlamps' beams from their lamp records
 pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod storey_lamps; // (`--lamps-stay-on-their-storey`)
 pub mod model_lods; // (`--model-lods`)

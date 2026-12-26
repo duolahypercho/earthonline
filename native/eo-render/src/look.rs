@@ -4227,6 +4227,8 @@ fn sf_select_receiver(
         "CAR_DAY_GLASS" => f.car_materials && crate::agents::car_day_glass(),
         // (`--seated-light`) a seated person's light through the windows, in every module
         "SEATED_LIGHT" => crate::agents::seated_light(),
+        // (`--car-lights`) the headlamps' beams from their records and the driver's switch (lamp_beams.rs)
+        "CAR_BEAMS" => crate::lamp_beams::on(),
         // (`--car-surfaces`) the interior's and trim's grain from the surface library
         "CAR_SURFACES" => f.car_materials && crate::car_surfaces::car_surfaces(),
         // (`--car-fleet-finish`) which ordinary cars are metallic, by record and by car
@@ -4606,6 +4608,10 @@ fn sf_select_receiver(
     }
     if in_iv_drop {
         out.push_str("// iv:end\n");
+    }
+    // (`--car-lights`) the records' beam numbers where the shader asks for them
+    if out.contains("// car-beam-consts\n") {
+        out = out.replace("// car-beam-consts\n", &crate::lamp_beams::consts_wgsl());
     }
     // (`--drawn-ground-plane`) the text as it was without it
     crate::drawn_ground::readers(out.into()).into_owned()
