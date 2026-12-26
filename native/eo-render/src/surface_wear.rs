@@ -15,9 +15,11 @@
 //! - `--pave-wear` (cc0.wgsl `pv_wear`): every street footway, ramp, kerb top
 //!   and footway plaza as walked on: grey not tan, each slab its own tone,
 //!   repairs, stains, gum, dirt in the joints and a polished walking line.
+//! - `--dry-ground` (scene.rs terrain colours): ground with no lidar return
+//!   that stands above the shore is land, not the sea bed's dark green.
 
 /// The switches, for the parsers and the switch list.
-pub const SWITCHES: [&str; 8] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear"];
+pub const SWITCHES: [&str; 10] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -53,6 +55,20 @@ pub fn pave_wear() -> bool {
     *ON.get_or_init(|| from_command_line("--pave-wear", "--no-pave-wear"))
 }
 
+pub fn dry_ground() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| from_command_line("--dry-ground", "--no-dry-ground"))
+}
+
+/// Land this far over the sea is not under water, lidar return or none.
+pub const DRY_ABOVE_SEA_M: f64 = 1.5;
+
+/// Whether a terrain point takes the under-water tint: no lidar ground there
+/// and, with `dry`, ground no higher than the shore.
+pub fn reads_as_water(lidar: bool, dry: bool, ground_y: f64) -> bool {
+    !lidar && !(dry && ground_y > eo_water::SEA_LEVEL_Y + DRY_ABOVE_SEA_M)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +80,11 @@ mod tests {
         assert!(pick(&["--deck-wear"]));
         assert!(!pick(&["--deck-wear", "--no-deck-wear"]));
         assert!(pick(&["--no-deck-wear", "--deck-wear"]));
+        let high = eo_water::SEA_LEVEL_Y + 20.0;
+        assert!(reads_as_water(false, false, high), "off: as before");
+        assert!(!reads_as_water(false, true, high), "a city block with no return is land");
+        assert!(reads_as_water(false, true, eo_water::SEA_LEVEL_Y - 3.0), "the bay stays water");
+        assert!(!reads_as_water(true, false, high));
         assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--deck"));
     }
 }

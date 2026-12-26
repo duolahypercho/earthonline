@@ -418,7 +418,7 @@ pub fn terrain_land_colour(land: Option<&LandCover>, g: &ElevationGrid, wx: f32,
     let cz = ((wz - oz) / cell).floor();
     let lidar = cx >= 0.0 && cz >= 0.0 && (cx as usize) < g.meta.width && (cz as usize) < g.meta.height && g.is_lidar_ground_cell(cx as usize, cz as usize);
     let class = land.map(|l| l.class_at(wx as f64, wz as f64)).unwrap_or(50);
-    land_color(class, !lidar)
+    land_color(class, crate::surface_wear::reads_as_water(lidar, crate::surface_wear::dry_ground(), g.ground(wx as f64, wz as f64)))
 }
 
 /// Flat debug palette for terrain, keyed by WorldCover class. These are
@@ -876,7 +876,7 @@ pub fn build_scene_with_park_patches(inp: &SceneInputs, sources: CutSources, pat
         let cz = ((wz - oz) / cell).floor();
         let lidar = cx >= 0.0 && cz >= 0.0 && (cx as usize) < g.meta.width && (cz as usize) < g.meta.height && g.is_lidar_ground_cell(cx as usize, cz as usize);
         let class = inp.land.map(|l| l.class_at(wx as f64, wz as f64)).unwrap_or(50);
-        inp.ground_tone.and_then(|f| f(wx, wz)).unwrap_or_else(|| land_color(class, !lidar))
+        inp.ground_tone.and_then(|f| f(wx, wz)).unwrap_or_else(|| land_color(class, crate::surface_wear::reads_as_water(lidar, crate::surface_wear::dry_ground(), g.ground(wx as f64, wz as f64))))
     };
     let landing = eo_landmarks::golden_gate::approach_finish().then(terrain_detail::marin_ground::Ground::load);
     let lattice = terrain_detail::Lattice { ox: ox as f64, oz: oz as f64, cell: cell as f64, width: g.meta.width as i64, height: g.meta.height as i64 };
@@ -1029,7 +1029,7 @@ pub fn build_scene_with_park_patches(inp: &SceneInputs, sources: CutSources, pat
                 let lidar = in_grid && g.is_lidar_ground_cell(cx, cz);
                 any_land |= lidar;
                 let class = inp.land.map(|l| l.class_at(wx as f64, wz as f64)).unwrap_or(50);
-                let colour = inp.ground_tone.and_then(|f| f(wx, wz)).unwrap_or_else(|| land_color(class, !lidar));
+                let colour = inp.ground_tone.and_then(|f| f(wx, wz)).unwrap_or_else(|| land_color(class, crate::surface_wear::reads_as_water(lidar, crate::surface_wear::dry_ground(), g.ground(wx as f64, wz as f64))));
                 let mut vert = v([wx, y, wz], colour);
                 let mut ny = 1.0f32;
                 if inp.smooth_terrain {
