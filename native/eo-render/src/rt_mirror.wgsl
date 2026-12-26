@@ -205,6 +205,39 @@ fn rm_kind_colour(kind: u32) -> vec3f {
     }
 }
 
+// A mirror inside a cabin. The traced scene holds a car as a closed copy whose windows are solid
+// too, so a ray from in there meets the inside of its own car and never the street behind.
+// The car over the mirror, as its instance and 1 (0: none, a mirror out on the door): the first
+// thing straight up is the back of a vehicle's skin.
+const RM_ROOF_M: f32 = 0.9;
+fn rm_cabin(o: vec3f) -> u32 {
+    let up = vec3f(0.0, 1.0, 0.0);
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, 0.0, RM_ROOF_M, o, up));
+    while (rayQueryProceed(&rq)) {}
+    let c = rayQueryGetCommittedIntersection(&rq);
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || (c.instance_custom_data & RT_DYN_BIT) == 0u) { return 0u; }
+    let i = c.instance_custom_data & 0x7fffffu;
+    return select(0u, i + 1u, rt_dyn[i * RT_DYN_INST_WORDS + 5u] == RT_DYN_KIND_VEHICLE);
+}
+
+// How far along l the ray leaves the car `own` (`rm_cabin`): past everything of it, so the mirror
+// shows the street through the rear window, and through the seats and pillars round it.
+const RM_CABIN_REACH: f32 = 14.0;
+fn rm_leave_cabin(o: vec3f, l: vec3f, own: u32) -> f32 {
+    var past = 0.0;
+    var rq: ray_query;
+    for (var i = 0u; i < 24u; i++) {
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, past, RM_CABIN_REACH, o, l));
+        while (rayQueryProceed(&rq)) {}
+        let c = rayQueryGetCommittedIntersection(&rq);
+        if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || (c.instance_custom_data & RT_DYN_BIT) == 0u) { break; }
+        if ((c.instance_custom_data & 0x7fffffu) + 1u != own) { break; }
+        past = c.t + 0.004;
+    }
+    return past;
+}
+
 // 5. One mirror ray a listed pixel.
 @compute @workgroup_size(64)
 fn rm_trace(@builtin(global_invocation_id) gid: vec3u) {
@@ -223,7 +256,15 @@ fn rm_trace(@builtin(global_invocation_id) gid: vec3u) {
     let world = c.xyz + rr.cam.xyz;
     var o = world + n * (min(rr.params.x, max(0.003, s.y * 0.004)) + rr.params.y * s.y);
     var past = 0.0;
-    if (rm.limits.w != 0u) { past = rm_own_shell(world, n, o, l); }
+    // silvered glass (agents_draw.wgsl AG_MIRROR_ROUGH and AG_MIRROR_R): smoother and brighter than
+    // any lacquer or chrome
+    var own = 0u;
+    if (gc.a < 0.025 && min(gd.r, min(gd.g, gd.b)) > 0.4) { own = rm_cabin(o); }
+    if (own != 0u) {
+        past = rm_leave_cabin(o, l, own);
+    } else if (rm.limits.w != 0u) {
+        past = rm_own_shell(world, n, o, l);
+    }
     o += l * past;
     let hit = rt_hit(o, l, 0.0, rr.fwd.w);
     var rad: vec3f;

@@ -293,7 +293,8 @@ fn ag_dial_face(p: vec2f, par: vec4f, f: f32) -> vec2f {
 // Our own pictures for a car's screens, at `uv` (`ag_screen_uv`), `f` a pixel's footprint in
 // those units: the cluster's speed in miles an hour and its gear (P, D, R), the centre's map,
 // north up, that moves with the car. Shares of the screen's own glow.
-fn ag_cockpit_screen(uv: vec2f, a: AgAgent, f: f32) -> vec3f {
+// `light` 0: the night's dark theme, 1: the day's light one, as car screens change by themselves.
+fn ag_cockpit_screen(uv: vec2f, a: AgAgent, f: f32, light: f32) -> vec3f {
     if (uv.x > 2.) {
         let p = uv - vec2f(4., 0.);
         let mph = u32(min(round(abs(a.speed) * 2.23694), 199.));
@@ -317,20 +318,23 @@ fn ag_cockpit_screen(uv: vec2f, a: AgAgent, f: f32) -> vec3f {
     let px = max(f * 150., 1.);
     let street = abs(fract(at / vec2f(90., 180.)) - 0.5) * vec2f(90., 180.);
     let road = 1. - smoothstep(4., 4. + px, min(street.x, street.y));
-    var col = mix(vec3f(0.035, 0.055, 0.085), vec3f(0.22, 0.26, 0.32), road);
+    // some blocks are parks
+    let green = st_hash(floor(at / vec2f(90., 180.) + 0.5)) > 0.82;
+    let block = mix(select(vec3f(0.035, 0.055, 0.085), vec3f(0.03, 0.075, 0.05), green), select(vec3f(0.74, 0.75, 0.73), vec3f(0.55, 0.74, 0.5), green), light);
+    var col = mix(block, mix(vec3f(0.22, 0.26, 0.32), vec3f(1.), light), road);
     // the car, an arrow along its heading
     let fwd = ag_rotate(a.rot, vec3f(0., 0., 1.));
     let h = normalize(vec2f(fwd.x, -fwd.z) + vec2f(1e-5, 0.));
     let q = vec2f(uv.x, uv.y * 0.4);
     let along = dot(q, h);
     let side = abs(q.x * h.y - q.y * h.x);
-    col = mix(col, vec3f(0.3, 0.75, 1.), step(-0.07, along) * step(along, 0.1) * step(side, (0.1 - along) * 0.45));
+    col = mix(col, mix(vec3f(0.3, 0.75, 1.), vec3f(0.03, 0.2, 0.85), light), step(-0.07, along) * step(along, 0.1) * step(side, (0.1 - along) * 0.45));
     // a bar along the foot: the audio's track and how far into it
     if (uv.y < -0.68) {
         let done = fract(abs(a.pos.x + a.pos.z) / 900.);
-        col = vec3f(0.02, 0.026, 0.04);
+        col = mix(vec3f(0.02, 0.026, 0.04), vec3f(0.62, 0.63, 0.64), light);
         if (abs(uv.y + 0.84) < 0.035 && abs(uv.x) < 0.85) {
-            col = select(vec3f(0.14), vec3f(0.95, 0.6, 0.25), uv.x < done * 1.7 - 0.85);
+            col = select(mix(vec3f(0.14), vec3f(0.4), light), mix(vec3f(0.95, 0.6, 0.25), vec3f(0.85, 0.3, 0.05), light), uv.x < done * 1.7 - 0.85);
         }
     }
     return col;
@@ -2579,7 +2583,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.s.ao = g.s.ao * mix(0.58, 1.0, smoothstep(0.0, 0.22, h_foot));
     }
 // sf:CAR_DAY_GLASS+
-    let in_cabin = is_person_model && rail_agent.clip == AG_CABIN_CLIP; // (`--car-day-glass`) lit at the end
+    let in_cabin = is_person_model && ag_in_car(rail_agent); // (`--car-day-glass`) lit at the end
 // sf:end
     if (SF_NPC_REALISM && is_person_model) {
         pp_npc_realism_prepare(&g, in, ag_agents[in.agent], person_class, person_vrole, ag_npc_fw);
@@ -3482,6 +3486,12 @@ fn ag_car_aa(rough: f32, dn: f32) -> f32 {
 }
 
 // A parked car (eo-app props: stopped, speed 0, wheels never turned; as sky_lights.wgsl `lights_agents`).
+// Whether a person sits in a car: an occupant, or the player's own driver (clip 3, the seated
+// poses, which boats and saddles share; eo-app marks the one in a car).
+fn ag_in_car(a: AgAgent) -> bool {
+    return (a.clip == AG_CABIN_CLIP) | ((a.clip == 3u) & ((a.flags & AG_CABIN_WIDE) != 0u));
+}
+
 fn ag_car_parked(a: AgAgent) -> bool {
     return a.flags == 2u && a.speed == 0.0 && a.anim == 0.0;
 }
@@ -4954,7 +4964,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                 let glow = max(dot((*g).m.emissive.rgb, y), AG_SCREEN_DAY * day / 2.4);
                 let f = d.px / 0.1;
                 (*g).s.albedo = vec3f(0.01);
-                (*g).m.emissive = vec4f(ag_cockpit_screen(in.uv, a, f) * glow * 2.5, 0.);
+                (*g).m.emissive = vec4f(ag_cockpit_screen(in.uv, a, f, smoothstep(-0.05, 0.12, look.sun.y)) * glow * 2.5, 0.);
             }
             if (ag_car_finish_on()) {
                 // (`--car-finish`) matte plastics and cloth in the model's own colours (no
@@ -5976,8 +5986,12 @@ fn ag_dg_windows(p: vec3<f32>, n: vec3<f32>, model: u32) -> f32 {
     let md = ag_models[model];
     let fr = ag_cg_frame(model);
     let hw = 0.5 * abs(md.wheel[0].x - md.wheel[1].x);
-    let belt = 0.5 * fr.y + 0.26;
-    let h = max(fr.y - belt, 0.2);
+    // (a bus: its frame's top is its signs' glass; the passengers' windows run from 0.48 to 0.8 of it,
+    // one long row, over an open floor)
+    let bus = fr.y > AG_CG_BUS_TOP;
+    let belt = select(0.5 * fr.y + 0.26, 0.48 * fr.y, bus);
+    let h = max(select(fr.y, 0.8 * fr.y, bus) - belt, 0.2);
+    let row = select(1.2, 3.0, bus);
     let rear = min(2.0 * md.center.z - fr.w, md.wheel[2].z);
     let sky_c = look.hemi_sky.xyz + look.ambient.xyz;
     let ground_c = look.hemi_ground.xyz + look.ambient.xyz;
@@ -5987,10 +6001,10 @@ fn ag_dg_windows(p: vec3<f32>, n: vec3<f32>, model: u32) -> f32 {
     var e = ag_dg_pane_light(p, n, vec3<f32>(cx, belt + 0.5 * h, fr.w - 0.87 * h), vec3<f32>(0.0, 0.866, 0.5), 3.4 * hw * h, sky, ground);
     let z = clamp(p.z, rear + 0.3, max(fr.w - 1.5 * h, rear + 0.3));
     let y = belt + 0.45 * h;
-    e += ag_dg_pane_light(p, n, vec3<f32>(0.93 * hw, y, z), vec3<f32>(0.95, 0.31, 0.0), 1.2 * h, sky, ground);
-    e += ag_dg_pane_light(p, n, vec3<f32>(-0.93 * hw, y, z), vec3<f32>(-0.95, 0.31, 0.0), 1.2 * h, sky, ground);
+    e += ag_dg_pane_light(p, n, vec3<f32>(0.93 * hw, y, z), vec3<f32>(0.95, 0.31, 0.0), row * h, sky, ground);
+    e += ag_dg_pane_light(p, n, vec3<f32>(-0.93 * hw, y, z), vec3<f32>(-0.95, 0.31, 0.0), row * h, sky, ground);
     e += ag_dg_pane_light(p, n, vec3<f32>(cx, belt + 0.6 * h, rear + 0.3), vec3<f32>(0.0, 0.6, -0.8), 1.8 * hw * h, sky, ground);
-    let low = mix(0.15, 1.0, smoothstep(belt - 0.6, belt - 0.05, p.y));
+    let low = mix(select(0.15, 0.55, bus), 1.0, smoothstep(belt - 0.6, belt - 0.05, p.y));
     // (0.8: the patches' overlap and the seats and pillars left out; with it the mean over the dash,
     // wheel, door, seat, headliner and footwell is the 0.23 the rays measured over the fleet)
     return clamp(0.8 * e * low / max(mix(ground, sky, 0.5 * n.y + 0.5), 1e-5), 0.02, 0.55);
@@ -6078,7 +6092,7 @@ fn ag_dg_bore(g: ptr<function, AgSurf>, in: AgOut) -> f32 {
     let interior = role == AG_ROLE_INTERIOR;
     let shell = paint | (role == AG_ROLE_LIVERY) | (role == 0u) | (role == AG_ROLE_TRIM);
     let inside = ag_dg_cabin(interior | (shell & (in.glass_pane == 8u)), 0.0, false, ag_cg_cabin(fr, hs, in.local.z)).x;
-    let seated = (kind == AG_PERSON) & (a.clip == AG_CABIN_CLIP);
+    let seated = (kind == AG_PERSON) & ag_in_car(a);
     return select(select(select(1.0, inside, car), AG_CG_OPEN_SHARE * AG_CG_T_FRONT, seated), mirrored, window);
 }
 

@@ -540,9 +540,14 @@ fn enable_vehicle_workshop(raw: &mut Vec<String>, available: impl FnOnce() -> bo
 /// The hook main.rs calls for interactive play and play benchmarks.
 pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     let mut raw = startup_args(std::env::args().skip(1).collect(), local_drive_enabled);
-    let local_finishes = std::env::var("EO_VEHICLE_MATERIALS").as_deref() == Ok("1");
-    if local_finishes || raw.iter().any(|v| v == "--vehicle-workshop") {
+    // the cars' named finishes (silvered mirrors, hide, carpet, lit screens) are a play default:
+    // without them a body shows its file's bare factors. The workshop's exports stay a choice.
+    let finishes = std::env::var("EO_VEHICLE_MATERIALS");
+    let workshop = raw.iter().any(|v| v == "--vehicle-workshop");
+    if workshop || finishes.as_deref() != Ok("0") {
         enable_local_finishes(&mut raw);
+    }
+    if workshop || finishes.as_deref() == Ok("1") {
         enable_vehicle_workshop(&mut raw, eo_agents::library::local_coupe::workshop::available);
     }
     if std::env::var("EO_LOCAL_COUPE_TIER").as_deref() == Ok("high") {
