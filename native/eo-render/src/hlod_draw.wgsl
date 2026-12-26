@@ -803,7 +803,11 @@ fn hl_windows(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: vec3<f
         return vec3<f32>(0.0);
     }
     if (FL_NIGHT) {
-        return hl_night_windows(in, world, n, glass, dpx, dpy, dusk);
+        var lit_room = hl_night_windows(in, world, n, glass, dpx, dpy, dusk);
+        if (FL_WALL_LIFE) {
+            lit_room = lit_room * cw_night_vary(in, world, n, dpx, dpy);
+        }
+        return lit_room;
     }
     let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
     let cell = floor(vec2<f32>(dot(world.xz, t) / 2.6, world.y / 3.2));
@@ -895,6 +899,142 @@ fn hl_glass_sky(in: HlOut, n: vec3<f32>, v: vec3<f32>, cov: f32) -> vec3<f32> {
     let sky = hl_reflect_env(r); // the city below the horizon
     let env_i = look.ambient.w * look.env_class.y;
     return sky * env_i * extra * cov;
+}
+
+// ---- (`--far-roofs`, far_wear.rs) rooftop plant that stands up ----
+// A far flat roof's plant was a flat rectangle painted on the membrane. Here
+// each square of the roof may hold a box with a height: the eye's ray is
+// followed up from the roof to find its top or the side it sees, and the key
+// light's ray finds what it shades. INFERRED sizes, from aerial photographs
+// of the city's downtown and south-of-Market roofs: ducts, condensers, air
+// handlers 1.6-4.5 m, 0.8-3.2 m tall; lift and stair penthouses on towers.
+const CW_PLANT_SHARE: vec2<f32> = vec2<f32>(0.46, 0.72); // squares holding a box: low roofs, towers
+const CW_PLANT_HMAX: f32 = 3.2;
+const CW_PLANT_SIDE: f32 = 0.55; // a side's albedo against its top's
+const CW_PLANT_SHADOW: f32 = 0.5;
+
+// the box of the roof square `at` lies in: x its height where `at` is inside it (else 0), y its tone.
+fn cw_box(at: vec2<f32>, g: u32, tower: bool) -> vec2<f32> {
+    let size = select(6.0, 8.5, tower);
+    let c = vec2<i32>(floor(at / size));
+    let key = c.x * 389 + c.y * 977;
+    let h0 = hl_h3(g, key, 92u);
+    if (h0 >= select(CW_PLANT_SHARE.x, CW_PLANT_SHARE.y, tower)) {
+        return vec2<f32>(0.0);
+    }
+    let h1 = hl_h3(g, key, 93u);
+    let h2 = hl_h3(g, key, 94u);
+    let h3 = hl_h3(g, key, 95u);
+    let w = vec2<f32>(0.22 + 0.50 * h1, 0.20 + 0.44 * h2);
+    let lo = vec2<f32>(0.06, 0.06) + (vec2<f32>(0.88) - w) * vec2<f32>(h3, fract(h1 * 7.31));
+    let q = fract(at / size) - lo;
+    if (q.x < 0.0 || q.y < 0.0 || q.x > w.x || q.y > w.y) {
+        return vec2<f32>(0.0);
+    }
+    return vec2<f32>(mix(0.8, CW_PLANT_HMAX, h2 * h2), h3);
+}
+
+// the roof at `p` with its plant: xyz the albedo, w the light left (1 open, less in a box's shadow).
+fn cw_roof_plant(p: vec2<f32>, v: vec3<f32>, g: u32, tower: bool, fw: f32, roof: vec3<f32>) -> vec4<f32> {
+    let fade = smoothstep(1.2, 3.2, fw);
+    let share = select(CW_PLANT_SHARE.x, CW_PLANT_SHARE.y, tower);
+    let mean = vec4<f32>(mix(roof, vec3<f32>(0.24, 0.24, 0.235), share * 0.2), 1.0 - share * 0.14);
+    if (fade >= 1.0) {
+        return mean;
+    }
+    var col = roof;
+    var light = 1.0;
+    let rise = v.xz / max(v.y, 0.3); // metres along the roof toward the eye, a metre up
+    var seen = false;
+    for (var i = 0; i <= 4; i = i + 1) {
+        let z = CW_PLANT_HMAX * (1.0 - 0.25 * f32(i));
+        let b = cw_box(p + rise * z, g, tower);
+        if (b.x > 0.0 && b.x >= z) {
+            // galvanised, painted white, dark louvred or the roof's own stucco (a penthouse)
+            var tone = select(vec3<f32>(0.27, 0.28, 0.29), vec3<f32>(0.46, 0.45, 0.42), b.y > 0.58);
+            if (b.y < 0.2) {
+                tone = vec3<f32>(0.085, 0.085, 0.09);
+            } else if (b.y > 0.86) {
+                tone = roof * 1.25;
+            }
+            col = tone * select(1.0, CW_PLANT_SIDE, b.x - z > 0.81);
+            seen = true;
+            break;
+        }
+    }
+    let l = look.key_dir.xyz;
+    if (!seen && l.y > 0.03) {
+        let toward = l.xz / max(l.y, 0.12); // metres along the roof toward the sun, a metre up
+        for (var i = 1; i <= 4; i = i + 1) {
+            let z = 0.55 * f32(i);
+            if (cw_box(p + toward * z, g, tower).x >= z) {
+                light = 1.0 - CW_PLANT_SHADOW;
+                break;
+            }
+        }
+    }
+    return mix(vec4<f32>(col, light), mean, fade);
+}
+
+// ---- (`--far-walls`, far_wear.rs) a far wall's windows one by one, and its weather ----
+// The far cell's picture holds one glass for every window: by day a tower read
+// as one stamped pattern and by night its lit windows as one flat white.
+// Each window here has its own blind (part down, its own cloth), its own
+// room's brightness and, by night, its own lamp; each wall the streaks the
+// rain leaves under its parapet and its sills. All of it gives way to its
+// mean as a window shrinks under a pixel. INFERRED shares, from photographs
+// of the downtown's towers by day and at dusk.
+const CW_BLIND_SHARE: f32 = 0.42;
+const CW_BLIND_TONE: vec3<f32> = vec3<f32>(0.30, 0.27, 0.22);
+const CW_STONE_F0: f32 = 0.055; // punched windows in stone and precast: nearly clear glass
+const CW_STREAK: f32 = 0.30;
+const CW_NIGHT_GAIN: f32 = 0.80;
+const CW_NIGHT_WARM: vec3<f32> = vec3<f32>(1.10, 0.90, 0.66);
+
+// one window's room behind its blind: xyz the albedo to add over `room`, filtered to its mean.
+fn cw_day_room(room: vec3<f32>, gf: u32, along: f32, y: f32, bay: f32, storey: f32, fx: f32, fy: f32) -> vec3<f32> {
+    let wide = max(bay, 1.4);
+    let cell = i32(floor(along / wide));
+    let fl = i32(floor(y / storey));
+    let key = fl * 977 + cell;
+    let h = hl_h3(gf, key, 96u);
+    let drop_to = mix(0.15, 0.85, hl_h3(gf, key, 97u));
+    let up = fract(y / storey);
+    let blind = step(h, CW_BLIND_SHARE) * step(1.0 - drop_to, up);
+    let cloth = CW_BLIND_TONE * mix(0.45, 1.25, hl_h3(gf, key, 98u));
+    let one = mix(room * mix(0.3, 2.2, hl_h3(gf, key, 99u)), cloth, blind);
+    let mean = mix(room * 1.25, CW_BLIND_TONE * 0.85, CW_BLIND_SHARE * 0.5);
+    return mix(one, mean, smoothstep(0.35, 1.0, max(fx / wide, fy / storey)));
+}
+
+// one lit window's own lamp and blind, over the far night's (a factor, mean under 1).
+fn cw_night_vary(in: HlOut, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> vec3<f32> {
+    let grid = hl_grid(in);
+    let wide = max(grid.x, 1.4);
+    let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+    let fx = abs(dot(dpx.xz, t)) + abs(dot(dpy.xz, t));
+    let fy = abs(dpx.y) + abs(dpy.y);
+    let y = world.y / grid.y - grid.z;
+    let gf = in.group ^ (hl_face(n) << 24u);
+    let key = i32(floor(y)) * 977 + i32(floor(dot(world.xz, t) / wide));
+    let level = mix(0.3, 1.45, hl_h3(gf, key, 100u));
+    let warm = mix(vec3<f32>(1.0), CW_NIGHT_WARM, hl_h3(gf, key, 102u));
+    let blind = step(hl_h3(gf, key, 103u), CW_BLIND_SHARE) * step(1.0 - mix(0.15, 0.85, hl_h3(gf, key, 104u)), fract(y));
+    let one = warm * level * mix(1.0, 0.4, blind);
+    let mean = mix(vec3<f32>(1.0), CW_NIGHT_WARM, 0.5) * 0.78;
+    return mix(one, mean, smoothstep(0.35, 1.0, max(fx / wide, fy / grid.y))) * CW_NIGHT_GAIN;
+}
+
+// the rain's marks on a wall: a factor on its albedo, streaks under the parapet and under the sills.
+fn cw_streaks(gf: u32, along: f32, y: f32, depth_top: f32, storey: f32, fx: f32) -> f32 {
+    let col = i32(floor(along / 0.9));
+    let h = hl_h3(gf, col, 105u);
+    let reach = mix(3.0, 26.0, hl_h3(gf, col, 106u));
+    let run = smoothstep(0.55, 0.95, h) * (1.0 - smoothstep(0.0, reach, depth_top));
+    let sill = smoothstep(0.70, 0.98, hl_h3(gf, i32(floor(along / 0.6)) + i32(floor(y / storey)) * 613, 107u)) * fract(y / storey);
+    let broad = hl_h3(gf, i32(floor(along / 5.5)), 108u) - 0.5;
+    let keep = 1.0 - smoothstep(0.45, 1.8, fx);
+    return 1.0 - CW_STREAK * (mix(0.16, max(run, 0.6 * sill), keep)) + 0.10 * broad;
 }
 
 // ---- (`--far-facades`, facade_age.wgsl `ff_on()`) the far roofs and glass ----
@@ -1829,6 +1969,15 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
             let mat_mix = select(0.46, mix(0.42, 0.68, smoothstep(0.24, 0.52, roof_luma)), !ff_on());
             var r_alb = mix(s.albedo, roof_mat, mat_mix);
             var r_rough = mix(s.rough, roof_r, 0.65);
+            if (FL_ROOF_TOPS && !is_pitched) {
+                // (`--far-roofs`) the roof's own measured colour, not a palette's: a flat
+                // roof here is dark bitumen, grey gravel or a pale coating, seldom clay.
+                let t = hl_h3(in.group, 23, 91u);
+                let grey = vec3<f32>(dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)));
+                let lay = select(select(1.55, 0.95, t < 0.72), 0.55, t < 0.34);
+                r_alb = clamp(mix(s.albedo, grey, 0.45) * lay, vec3<f32>(0.05), vec3<f32>(0.50));
+                r_rough = select(0.92, 0.80, t >= 0.72);
+            }
 
             // Multi-scale tar-membrane & gravel weathering breakup (survives out to 3.5 km).
             let m_keep = 1.0 - smoothstep(2.4, 9.5, fw_r);
@@ -1870,7 +2019,12 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 let u_sz = select(5.2, 7.2, (in.flags & HL_TOWER) != 0u);
                 let u_fw = fw_r / u_sz;
                 let u_keep = 1.0 - smoothstep(0.32, 1.15, u_fw);
-                if (u_keep > 0.01) {
+                if (FL_ROOF_TOPS) {
+                    let roof_top = cw_roof_plant(in.world.xz, v, in.group, (in.flags & HL_TOWER) != 0u, fw_r, r_alb);
+                    r_alb = roof_top.rgb;
+                    s.ao = s.ao * roof_top.a;
+                }
+                if (!FL_ROOF_TOPS && u_keep > 0.01) {
                     let up = in.world.xz / u_sz;
                     let uc = vec2<i32>(floor(up));
                     let uf = fract(up);
@@ -2105,6 +2259,14 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
             }
         }
 
+        if (FL_WALL_LIFE) {
+            if (mat_cls >= 4u) {
+                glass_f0 = vec3<f32>(CW_STONE_F0); // windows that differ from the wall round them
+            }
+            let bt_w = hl_group_top[in.group];
+            wall_albedo = wall_albedo * cw_streaks(gf, along_m, in.world.y, max(bt_w.y - in.world.y, 0.0), grid.y, fx_m);
+        }
+
         if (SF_AAA_BRDF) {
             let cw_t = select(0.0, 1.0, is_tower && glass_cov > 0.36);
             // High-contrast PBR micro-roughness breakup on HLOD walls: honed podium plinths,
@@ -2165,9 +2327,14 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 let a2_hl = r0_hl * r0_hl * r0_hl * r0_hl + (HL_PANE_JIT.x * HL_PANE_JIT.x + HL_PANE_JIT.y * HL_PANE_JIT.y) / 12.0 * (1.0 - near_p * near_p);
                 aaa_glass_rough = sqrt(sqrt(a2_hl));
 // sf:AAA_BUILDINGS+
-                aaa_glass_f0 = clamp(glass_f0 * (1.0 + batch_h), vec3<f32>(0.09), vec3<f32>(0.46));
+                aaa_glass_f0 = clamp(glass_f0 * (1.0 + batch_h), vec3<f32>(select(0.09, 0.045, FL_WALL_LIFE)), vec3<f32>(0.46));
                 aaa_glass_n = gn_hl;
                 aaa_glass_room = room_albedo * select(0.75, 0.28, is_tower && glass_cov > 0.36) * slab_hl;
+                if (FL_WALL_LIFE) {
+                    // (`--far-walls`) each window its own room and blind
+                    let base_room = room_albedo * select(0.75, 0.45, is_tower && glass_cov > 0.36);
+                    aaa_glass_room = cw_day_room(base_room, gf, along_m, in.world.y, grid.x, grid.y, fx_m, fy_m) * slab_hl;
+                }
             }
         } else {
             aaa_bldg_on = true;

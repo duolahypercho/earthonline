@@ -317,6 +317,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--cluster-models".into(), "--no-cluster-models".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
+    registered.insert(("--far-roofs".into(), "--no-far-roofs".into()));
+    registered.insert(("--far-walls".into(), "--no-far-walls".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--light-by-cause".into(), "--no-light-by-cause".into()));
     registered.insert(("--bounce-by-ray".into(), "--no-bounce-by-ray".into()));

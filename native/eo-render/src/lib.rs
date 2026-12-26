@@ -76,6 +76,7 @@ pub mod sky_visibility; // (`--one-light-cache` bit 128)
 pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod storey_lamps; // (`--lamps-stay-on-their-storey`)
 pub mod model_lods; // (`--model-lods`)
+pub mod far_wear; // (`--far-roofs`, `--far-walls`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
 pub mod fence_boards; // (`--fence-boards-vary`) a wooden fence's boards and joints differ as in photographs

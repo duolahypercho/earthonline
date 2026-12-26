@@ -386,7 +386,9 @@ const FL_NIGHT: bool = {};
 const FL_PANELS: bool = {};
 const FL_TOWER_NIGHT: bool = {};
 const FL_TOWER_CROWNS: bool = {};
-", glass && o.windows, glass && o.tower_glass, o.night, glass && o.tower_glass && o.panels, o.night && o.tower_night, o.night && o.tower_crowns) + &fc_constants_wgsl()
+const FL_ROOF_TOPS: bool = {};
+const FL_WALL_LIFE: bool = {};
+", glass && o.windows, glass && o.tower_glass, o.night, glass && o.tower_glass && o.panels, o.night && o.tower_night, o.night && o.tower_crowns, crate::far_wear::roofs(), crate::far_wear::walls()) + &fc_constants_wgsl()
 }
 
 /// (`--far-city`) the height field's frame for hlod_draw.wgsl `fcy_*` (nothing without the switch: the source as before).
