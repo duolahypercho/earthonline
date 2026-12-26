@@ -12,7 +12,7 @@
 //! The ground they stand on comes from the city's maps where they are read (`Site::cover`).
 
 use crate::hill_rock::{CHERT_SRGB, GREENSTONE_SRGB, ROCK_SHADE, SANDSTONE_SRGB, SERPENTINITE_SRGB, rock_seat};
-use crate::vegetation::{Cover, Kind, Lithology, Plant, SHRUB_LEAF_TINT, Site, Switches, TIP_NONE, field, hash, lattice, smoothstep, srgb_to_linear};
+use crate::vegetation::{Cover, Kind, Lithology, Plant, SHRUB_LEAF_TINT, Site, Switches, TIP_NONE, field, hash, lattice, marin_z, smoothstep, srgb_to_linear};
 
 /// A shrub's tip word that asks eo-app for the far bit (shrubs do not read a tip).
 pub const TIP_FAR_SCRUB: u8 = 252;
@@ -21,7 +21,7 @@ pub const SHORE_M: f64 = 1200.0;
 /// The ground must stand this far over the sea (game m).
 const ABOVE_SEA_M: f64 = 6.0;
 /// The clumps' lattice (m).
-const CLUMP_PITCH_M: f64 = 6.0;
+const CLUMP_PITCH_M: f64 = 7.0;
 /// The outcrop lattice (m).
 const ROCK_PITCH_M: f64 = 7.0;
 
@@ -36,9 +36,16 @@ pub fn accepts(s: &str) -> bool {
     s == "--headland-scrub" || s == "--no-headland-scrub"
 }
 
+/// Whether (x, z), `shore_m` from the city's shore, is coast: near it, or across the strait,
+/// where `shore_m` is still the distance back to the city's own shore (1.5 km and more at the
+/// Marin headlands, which the near-shore rule alone left bare).
+pub fn coastal(z: f64, shore_m: f64) -> bool {
+    shore_m <= SHORE_M || z < marin_z()
+}
+
 /// Open wild ground of a coastal headland.
-pub fn is_headland(s: &Site) -> bool {
-    s.shore_m <= SHORE_M
+pub fn is_headland(z: f64, s: &Site) -> bool {
+    coastal(z, s.shore_m)
         && s.y > eo_water::SEA_LEVEL_Y + ABOVE_SEA_M
         && matches!(s.cover, Some(Cover::Scrub | Cover::TallScrub | Cover::WildGrass | Cover::Bare | Cover::Cliff))
 }
@@ -49,7 +56,7 @@ pub fn is_headland(s: &Site) -> bool {
 pub fn clumps(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Option<Site>, out: &mut Vec<Plant>) {
     lattice(x0, z0, x1, z1, CLUMP_PITCH_M, 42, &mut |x, z, ix, iz| {
         let Some(s) = site(x, z) else { return };
-        if !is_headland(&s) || s.slope_deg() > 48.0 {
+        if !is_headland(z, &s) || s.slope_deg() > 48.0 {
             return;
         }
         let shelter = s.north() * 0.16 + (s.hollow_m * 0.2).clamp(-0.12, 0.2);
@@ -92,7 +99,7 @@ pub fn ground(base: [f64; 3], x: f64, z: f64, slope_deg: f64, north: f64) -> [f6
 pub fn rocks(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Option<Site>, out: &mut Vec<Plant>) {
     lattice(x0, z0, x1, z1, ROCK_PITCH_M, 41, &mut |x, z, ix, iz| {
         let Some(s) = site(x, z) else { return };
-        if !is_headland(&s) {
+        if !is_headland(z, &s) {
             return;
         }
         // south and west faces (world z points south) are dry, thin-soiled and show their rock
@@ -162,6 +169,10 @@ mod tests {
         assert_eq!(rocks(&coast), 0, "gentle ground shows no rock");
         assert!(rocks(&tile(40.0, 200.0)) > 20);
         assert!(tile(40.0, 3000.0).is_empty(), "inland is left as it was");
+        // across the strait, far from the city's shore, is headland too
+        let mut marin = vec![];
+        dress(-5500.0, -5600.0, -5244.0, -5344.0, &slope(15.0, 1800.0), Switches::ALL, &mut marin);
+        assert!(shrubs(&marin) > 300, "{}", shrubs(&marin));
         assert_eq!(ground([0.2, 0.15, 0.05], 10.0, 10.0, 0.0, 0.0), ground([0.2, 0.15, 0.05], 10.0, 10.0, 0.0, 0.0));
     }
 }

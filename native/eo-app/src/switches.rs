@@ -540,6 +540,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--bed-variety", "--no-bed-variety", C::CommandLine, L::Crate, false, false, "eo-props bed_variety (eo-app props.rs; props_draw.wgsl spent heads)", "planted beds uneven: gaps, sizes, green among bloom, colour patches, spent heads (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_props::bed_variety::accepts(a)).is_some_and(|a| a == "--bed-variety")))
         .calls(&["bed_variety::accepts("]),
+    row("--crown-form", "--no-crown-form", C::CommandLine, L::Crate, false, false, "eo-render crown_form (props_leaf_lit.wgsl; with --leaf-light)", "a crown's lit and shaded leaf masses: shading normals out from the trunk, clumps of their own tilt and age (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_form::accepts(a)).is_some_and(|a| a == "--crown-form")))
+        .calls(&["crown_form::accepts("]),
     row("--crown-gaps", "--no-crown-gaps", C::CommandLine, L::Crate, false, false, "eo-render crown_gaps (leaf_light.wgsl ll_passed; with --leaf-light)", "more sky reaches the leaves inside a crown of clumped leaves (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_gaps::accepts(a)).is_some_and(|a| a == "--crown-gaps")))
         .calls(&["crown_gaps::accepts("]),

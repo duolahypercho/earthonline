@@ -179,8 +179,8 @@ pub fn ground_tone<'a>(cover: Option<&'a GroundCover>, water: Option<&'a WaterDa
             if season_seam {
                 let tone = far_land_season_tone(class, slope_at(elev, x, z).unwrap_or(0.0), dryness, x, z);
                 // (`--headland-scrub`) a headland's open ground broken into soil, scrub and rock
-                let near_sea = water.is_some_and(|w| w.field.signed_at(x, z) <= eo_landmarks::headland::SHORE_M);
-                if eo_landmarks::headland::on() && near_sea && !matches!(class, 50 | 90 | 95) {
+                // (all far land is across the strait, so all of it is coast)
+                if eo_landmarks::headland::on() && !matches!(class, 50 | 90 | 95) {
                     let h = |dx: f64, dz: f64| elev.sample(x + dx, z + dz).unwrap_or(0.0);
                     let (gx, gz) = ((h(8.0, 0.0) - h(-8.0, 0.0)) / 16.0, (h(0.0, 8.0) - h(0.0, -8.0)) / 16.0);
                     let steep = gx.hypot(gz);
