@@ -545,6 +545,29 @@ impl Default for SocialDirective {
     }
 }
 
+/// Read-only public classification of an active pairwise social encounter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocialEncounterKind {
+    FriendlyChat,
+    FriendlyWaveOnly,
+    HostileColdAvoid,
+    HostileConfrontation,
+}
+
+/// Read-only snapshot of an active pairwise encounter for downstream dialogue orchestration.
+#[derive(Clone, Copy, Debug)]
+pub struct SocialEncounterSnapshot {
+    pub a: u32,
+    pub b: u32,
+    pub kind: SocialEncounterKind,
+    pub elapsed_s: f64,
+    pub duration_s: f64,
+    pub speaker_is_a: bool,
+    pub turn_remaining_s: f64,
+    pub mid: P2,
+    pub mid_y: f64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EncounterKind {
     FriendlyChat,
@@ -641,6 +664,44 @@ impl SocialEngine {
             },
         );
         self.storm_off_until.insert(citizen_id, time + 35.0);
+    }
+
+    /// (`--npc-behavior`) Personality-modulated player bump reaction allowing calm, high-patience
+    /// citizens to sidestep or glare while volatile citizens escalate into `ArgueTalk`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_player_bump_modulated(
+        &mut self,
+        citizen_id: u32,
+        player_pos: [f64; 3],
+        state: SocialState,
+        anger_delta: f32,
+        arousal_delta: f32,
+        stress_delta: f32,
+        valence_delta: f32,
+        time: f64,
+    ) {
+        let em = self.emotions.entry(citizen_id).or_default();
+        em.anger = (em.anger + anger_delta).clamp(0.0, 1.0);
+        em.arousal = (em.arousal + arousal_delta).clamp(0.0, 1.0);
+        em.stress = (em.stress + stress_delta).clamp(0.0, 1.0);
+        em.valence = (em.valence + valence_delta).clamp(-1.0, 1.0);
+        let (dur, audio) = match state {
+            SocialState::ArgueTalk => (3.0, AUDIO_EVENT_ARGUE_SHOUT),
+            SocialState::Glare => (1.8, AUDIO_EVENT_SCOFF),
+            _ => (1.4, AUDIO_EVENT_NONE),
+        };
+        self.player_reactions.insert(
+            citizen_id,
+            PlayerReaction {
+                state,
+                target_pos: player_pos,
+                until_s: time + dur,
+                audio_pending: audio,
+            },
+        );
+        if state == SocialState::ArgueTalk {
+            self.storm_off_until.insert(citizen_id, time + 30.0);
+        }
     }
 
     /// Trigger victim & witness reactions when the player steals/carjacks an NPC vehicle.
@@ -752,6 +813,29 @@ impl SocialEngine {
             .iter()
             .filter(|e| e.kind == EncounterKind::HostileConfrontation)
             .count()
+    }
+
+    /// Read-only snapshot of active pairwise social encounters for spoken dialogue orchestration.
+    pub fn active_encounters(&self) -> Vec<SocialEncounterSnapshot> {
+        self.encounters
+            .iter()
+            .map(|e| SocialEncounterSnapshot {
+                a: e.a,
+                b: e.b,
+                kind: match e.kind {
+                    EncounterKind::FriendlyChat => SocialEncounterKind::FriendlyChat,
+                    EncounterKind::FriendlyWaveOnly => SocialEncounterKind::FriendlyWaveOnly,
+                    EncounterKind::HostileColdAvoid => SocialEncounterKind::HostileColdAvoid,
+                    EncounterKind::HostileConfrontation => SocialEncounterKind::HostileConfrontation,
+                },
+                elapsed_s: e.elapsed_s,
+                duration_s: e.duration_s,
+                speaker_is_a: e.speaker_is_a,
+                turn_remaining_s: e.turn_timer_s.max(0.0),
+                mid: e.mid,
+                mid_y: e.mid_y,
+            })
+            .collect()
     }
 
     /// Advance perception, encounters, emotions, and bystander reactions for all materialized actors.
