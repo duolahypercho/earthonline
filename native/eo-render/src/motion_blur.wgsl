@@ -76,8 +76,23 @@ fn mb_vel_tile(
 
     if (gid.x < fs.x && gid.y < fs.y) {
         let p = vec2<i32>(gid.xy);
+        // 1 where the speed is a moving thing's own (the velocity pass wrote it), not the camera's on still ground.
+        var own = 0u;
         // Zero motion blur on camera cuts / teleports / first frame.
         if (skyu.taa.y >= 0.5) {
+            // The picture blurred here is resolved over the jitter; this frame's depth and speeds are not. A
+            // silhouette pixel holds some of the nearer surface, so it takes the nearest of its 3 x 3 (closest-depth
+            // dilation): without it a driven car's edge got the road's speed and was smeared out as scraps.
+            var near = p;
+            var near_z = mb_view_depth(p);
+            for (var k = 0; k < 9; k = k + 1) {
+                let q = clamp(p + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), vec2<i32>(fs) - vec2<i32>(1));
+                let z = mb_view_depth(q);
+                if (z < near_z) {
+                    near_z = z;
+                    near = q;
+                }
+            }
 // sf:DRS-
             let vdims = vec2<i32>(textureDimensions(mb_vel));
 // sf:DRS+
@@ -85,20 +100,21 @@ fn mb_vel_tile(
             let vdims = select(vdims_alloc, clamp(max(vec2<i32>(skyu.drs.xy), vec2<i32>(1)), vec2<i32>(1), vdims_alloc), skyu.drs.x > 0.5);
 // sf:end
 // sf:FOLIAGE_VEL+
-            let raw_t = textureLoad(mb_vel, mb_map_coord(p, vdims), 0);
+            let raw_t = textureLoad(mb_vel, mb_map_coord(near, vdims), 0);
             let raw_v = select(raw_t.xy, vec2<f32>(2.0 * MB_VEL_NONE), raw_t.z > 0.5);
 // sf:FOLIAGE_VEL-
-            let raw_v = textureLoad(mb_vel, mb_map_coord(p, vdims), 0).xy;
+            let raw_v = textureLoad(mb_vel, mb_map_coord(near, vdims), 0).xy;
 // sf:end
             if (abs(raw_v.x) < MB_VEL_NONE && raw_v.x == raw_v.x && raw_v.y == raw_v.y) {
                 // Moving agent/object screen velocity (already unjittered cur_uv - prev_uv).
                 v_px = raw_v * mb.size.xy * mb.tiles.z;
+                own = 1u;
             } else {
                 // Static world point: unjittered camera motion from depth + skyu.vp / skyu.prev_vp.
-                let uv = (vec2<f32>(p) + 0.5) * mb.size.zw;
+                let uv = (vec2<f32>(near) + 0.5) * mb.size.zw;
                 let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
                 let ddims = vec2<i32>(textureDimensions(mb_depth));
-                let d = textureLoad(mb_depth, mb_map_coord(p, ddims), 0);
+                let d = textureLoad(mb_depth, mb_map_coord(near, ddims), 0);
                 var rel = vec3<f32>(0.0);
                 var rel_ok = false;
                 if (d > 0.0) {
@@ -137,6 +153,8 @@ fn mb_vel_tile(
                 v_px = v_px * (mb.tiles.w / len);
             }
         }
+        // `own` rides in the last bit of the x speed (a half float: under 0.1 percent of it).
+        v_px.x = unpack2x16float((pack2x16float(vec2<f32>(v_px.x, 0.0)) & 0xfffeu) | own).x;
         textureStore(mb_vel_px_out, p, vec4<u32>(pack2x16float(v_px), 0u, 0u, 0u));
     }
 
@@ -231,8 +249,10 @@ fn mb_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let full_max = vec2<i32>(fs) - vec2<i32>(1);
-    let center_v = unpack2x16float(textureLoad(mb_vel_px_in, p, 0).r);
+    let center_bits = textureLoad(mb_vel_px_in, p, 0).r;
+    let center_v = unpack2x16float(center_bits);
     let center_speed = length(center_v);
+    let center_own = (center_bits & 1u) != 0u;
     let z_x = mb_view_depth(p);
 
     let total_taps = clamp(i32(mb.cfg.x + 0.5), 5, 17);
@@ -268,8 +288,18 @@ fn mb_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (any(y_rgb != y_rgb)) {
                 continue;
             }
-            let y_v = unpack2x16float(textureLoad(mb_vel_px_in, q, 0).r);
+            let y_bits = textureLoad(mb_vel_px_in, q, 0).r;
+            let y_v = unpack2x16float(y_bits);
             let y_speed = length(y_v);
+            let y_own = (y_bits & 1u) != 0u;
+            // A car the camera follows stands in the picture: it takes nothing from the ground streaming past
+            // it, and the ground takes none of its colour. A quarter of the pixel's speed marks "followed".
+            if (center_own && center_speed < MB_MIN_SPEED_PX && !y_own) {
+                continue;
+            }
+            if (!center_own && y_own && y_speed < 0.25 * center_speed) {
+                continue;
+            }
             let z_y = mb_view_depth(q);
 
             // Soft depth comparison:

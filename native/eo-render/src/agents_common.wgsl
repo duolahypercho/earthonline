@@ -78,6 +78,9 @@ fn ag_rail_axle(pos: vec3f, normal: ptr<function, vec3f>, tag: u32, steer: f32) 
     return hub + vec3f(d.x, d.y * c - d.z * s, d.y * s + d.z * c);
 }
 
+// Set by a shadow caster's vertex stage: the wheels cast as closed discs.
+var<private> ag_disc_wheels: bool = false;
+
 fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, weights: vec4<f32>, tag: u32) -> AgPose {
     let index = entry & 0x0fffffffu;
     let lod = entry >> 28u;
@@ -274,6 +277,11 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
             let piv = m.wheel[wi].xyz;
             var q = p - piv;
             var qn = n;
+            // Rim and spokes go to the axle, so the tyre's sidewall closes the disc. A rim's flange is at most 0.77
+            // of the tyre's radius on 205/55 R16, 225/45 R18 and 275/70 R22.5 size codes, so 0.8 takes all of it.
+            if (ag_disc_wheels && length(q.yz) < 0.8 * m.wheel_radius) {
+                q = vec3<f32>(q.x, 0.0, 0.0);
+            }
             if (wheel <= 4u) {
                 // Spin about the pivot's x axis (rotation.x = spin, three's convention).
                 let cs = cos(a.anim);
