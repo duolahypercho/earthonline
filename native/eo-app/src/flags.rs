@@ -320,6 +320,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--lens-detail".into(), "--no-lens-detail".into()));
     registered.insert(("--still-water".into(), "--no-still-water".into()));
     registered.insert(("--lit-rain".into(), "--no-lit-rain".into()));
+    registered.insert(("--deck-wear".into(), "--no-deck-wear".into()));
+    registered.insert(("--steel-plates".into(), "--no-steel-plates".into()));
+    registered.insert(("--station-wear".into(), "--no-station-wear".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--light-by-cause".into(), "--no-light-by-cause".into()));
     registered.insert(("--bounce-by-ray".into(), "--no-bounce-by-ray".into()));

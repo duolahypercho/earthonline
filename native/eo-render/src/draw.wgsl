@@ -696,6 +696,118 @@ fn lm_gate_pavement(p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> StTap {
     return t;
 }
 
+// (`--deck-wear`, surface_wear.rs) A bridge deck as a road in use. The strength
+// is here so the lab can overlay it (0: the deck as before). Every width is
+// filtered by the pixel's footprint across and along the deck.
+const LM_DW_K: f32 = 1.0;
+// Aged asphalt's linear albedo, weathered grey (a new course is about 0.05).
+const LM_DW_ASPHALT: vec3<f32> = vec3<f32>(0.128, 0.122, 0.114);
+
+// The share of a pixel `f` wide at `x` that a band `hw` either side of 0 covers.
+fn lm_dw_band(x: f32, f: f32, hw: f32) -> f32 {
+    let ff = max(f, 1e-4);
+    return clamp((min(x + 0.5 * ff, hw) - max(x - 0.5 * ff, -hw)) / ff, 0.0, 1.0);
+}
+
+// Tone that no two stretches share: a long wander, a short one and the grain.
+fn lm_dw_mottle(along: f32, across: f32, fa: f32, fl: f32) -> f32 {
+    let broad = lm_noise(vec3<f32>(along / 31.0, across / 2.6, 3.0));
+    let short = lm_noise(vec3<f32>(along / 3.7, across / 0.9, 11.0)) * lm_fade(max(fa, fl * 0.25), 0.9);
+    let grain = lm_noise(vec3<f32>(along / 0.11, across / 0.09, 27.0)) * lm_fade(max(fa, fl), 0.11);
+    return 1.0 + 0.16 * broad + 0.10 * short + 0.22 * grain;
+}
+
+// Sealed cracks, repair patches and their tar borders over `alb`; `id` a lane.
+fn lm_dw_repairs(alb: vec3<f32>, along: f32, across: f32, offset: f32, id: f32, fa: f32, fl: f32) -> vec3<f32> {
+    var c = alb;
+    let tar = vec3<f32>(0.032, 0.031, 0.030);
+    // a transverse crack, sealed, somewhere in most 9 m of a lane.
+    let k = floor(along / 9.0);
+    if (lm_cell_hash(vec3<f32>(k, id, 5.0)) < 0.6) {
+        let at = (k + 0.15 + 0.7 * lm_cell_hash(vec3<f32>(k, id, 9.0))) * 9.0 + 0.22 * lm_noise(vec3<f32>(across * 1.9, k, id));
+        c = mix(c, tar, 0.85 * lm_dw_band(along - at, fl, 0.028));
+    }
+    // a repair: a sharp-edged rectangle, fresher and darker or old and pale.
+    let pk = floor(along / 26.0);
+    if (lm_cell_hash(vec3<f32>(pk, id, 41.0)) < 0.22) {
+        let h = lm_cell_hash(vec3<f32>(pk, id, 43.0));
+        let len = 2.0 + 9.0 * lm_cell_hash(vec3<f32>(pk, id, 47.0));
+        let mid = pk * 26.0 + 6.0 + 12.0 * h;
+        let hw = 0.45 + 1.0 * lm_cell_hash(vec3<f32>(pk, id, 53.0));
+        let inside = lm_dw_band(along - mid, fl, 0.5 * len) * lm_dw_band(offset, fa, hw);
+        let core = lm_dw_band(along - mid, fl, 0.5 * len - 0.07) * lm_dw_band(offset, fa, hw - 0.07);
+        c = mix(c, c * select(1.28, 0.62, h < 0.6), inside);
+        c = mix(c, tar, 0.6 * clamp(inside - core, 0.0, 1.0));
+    }
+    return c;
+}
+
+// The deck under `world`: the roadway, its lane paint and its footway, told
+// apart by the colours the deck was built with.
+fn lm_deck_wear(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, colour: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> bool {
+    let road = distance(colour, LM_GG_PAVEMENT) < 0.0001;
+    let paint = distance(colour, LM_GG_WHITE) < 0.0001 || distance(colour, LM_GG_STRIPE) < 0.0001;
+    let walk = distance(colour, LM_GG_WALK) < 0.0001;
+    if (!(road || paint || walk)) {
+        return false;
+    }
+    let ax = LM_GG_AXIS;
+    let side = vec2<f32>(-ax.y, ax.x);
+    let rel = world.xz - LM_GG_ORIGIN;
+    let along = dot(rel, ax);
+    let across = dot(rel, side) - lm_gg_offset(along);
+    let fa = abs(dot(dpx.xz, side)) + abs(dot(dpy.xz, side));
+    let fl = abs(dot(dpx.xz, ax)) + abs(dot(dpy.xz, ax));
+    var alb = (*s).albedo;
+    var rough = (*s).rough;
+    if (road) {
+        let scan = bridge_asphalt_scan(world.xz, dpx.xz, dpy.xz);
+        let grain = clamp(scan.albedo / ST_ASPHALT_MEAN, vec3<f32>(0.6), vec3<f32>(1.5));
+        let inner = abs(across) - LM_DW_EDGE;
+        let lane = floor(inner / LM_DW_LANE);
+        let id = lane + select(8.0, 0.0, across < 0.0);
+        let offset = (fract(inner / LM_DW_LANE) - 0.5) * LM_DW_LANE + 0.14 * lm_noise(vec3<f32>(along / 19.0, id, 1.0));
+        alb = LM_DW_ASPHALT * grain * lm_dw_mottle(along, across, fa, fl);
+        // each lane was paved on its own day.
+        alb = alb * (0.90 + 0.20 * lm_cell_hash(vec3<f32>(floor((along + 37.0 * id) / 140.0), id, 2.0)));
+        rough = 0.86;
+        // the wheel paths: the stone polished bare, lighter, a little glossier.
+        let wheel = lm_dw_band(abs(offset) - 0.86, fa, 0.34) * (0.65 + 0.35 * lm_noise(vec3<f32>(along / 8.0, id, 4.0)));
+        alb = alb * (1.0 + 0.30 * wheel);
+        rough = rough - 0.22 * wheel;
+        // the drip line between them: oil and rubber, pooled where traffic waits.
+        let drip = lm_dw_band(offset, fa, 0.34) * clamp(0.6 + 0.7 * lm_noise(vec3<f32>(along / 7.0, id, 8.0)), 0.0, 1.0);
+        let spot = lm_ss(0.45, 0.8, lm_noise(vec3<f32>(along / 0.55, offset / 0.28, id))) * lm_fade(max(fa, fl), 0.4) * lm_dw_band(offset, fa, 0.55);
+        alb = alb * (1.0 - 0.36 * drip) * (1.0 - 0.45 * spot);
+        rough = rough - 0.20 * spot;
+        // the paving seam beside the lane line.
+        let seam = abs(offset) - 0.5 * LM_DW_LANE + 0.16 + 0.04 * lm_noise(vec3<f32>(along / 2.5, id, 6.0));
+        alb = mix(alb, vec3<f32>(0.035, 0.034, 0.033), 0.7 * lm_dw_band(seam, fa, 0.02));
+        alb = lm_dw_repairs(alb, along, across, offset, id, fa, fl);
+        (*s).n = normalize(n + vec3<f32>(scan.tn.x, 0.0, scan.tn.y) * ST_ASPHALT_NORMAL);
+        (*s).metal = 0.0;
+        (*s).env = ENV_ASPHALT;
+    } else if (paint) {
+        // paint worn off the high stones, most of it where tyres cross.
+        let fine = lm_ss(-0.2, 0.55, lm_noise(vec3<f32>(world.x / 0.14, world.z / 0.14, 9.0)));
+        let patchy = 0.5 + 0.5 * lm_noise(vec3<f32>(along / 6.0, across / 1.3, 13.0));
+        let gone = clamp(0.20 + 0.55 * patchy * mix(0.55, fine, lm_fade(max(fa, fl), 0.14)), 0.0, 0.85);
+        alb = mix((*s).albedo * 0.82, LM_DW_ASPHALT, gone);
+        rough = 0.72;
+    } else {
+        // the footway: scored every 3 m, blotched, dark along its edges.
+        alb = (*s).albedo * lm_dw_mottle(along, across, fa, fl);
+        let joint = lm_dw_band((fract(along / 3.05) - 0.5) * 3.05, fl, 0.012);
+        let stain = lm_ss(0.25, 0.8, lm_noise(vec3<f32>(along / 1.6, across / 0.7, 17.0)));
+        let gum = lm_ss(0.62, 0.78, lm_noise(vec3<f32>(world.x / 0.09, world.z / 0.09, 23.0))) * lm_fade(max(fa, fl), 0.09);
+        alb = alb * (1.0 - 0.55 * joint) * (1.0 - 0.28 * stain) * (1.0 - 0.55 * gum);
+        rough = 0.88;
+    }
+    (*s).albedo = clamp(mix((*s).albedo, alb, LM_DW_K), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp(mix((*s).rough, rough, LM_DW_K), 0.3, 0.98);
+    return road || paint;
+}
+
 // The continuous aggregate overlay on the elevated concrete roadways.
 fn bridge_polyester_concrete(s: ptr<function, Surface>, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, n: vec3<f32>) {
     let scan = st_tap(p / ST_CONCRETE_TILE, gx / ST_CONCRETE_TILE, gy / ST_CONCRETE_TILE, 1);
@@ -3522,6 +3634,12 @@ fn st_baked_light(
         let scuff_lane = st_noise(p * vec2<f32>(0.75, 2.8) + vec2<f32>(2.3, 6.1));
         let scuff_fine = st_noise(p * vec2<f32>(5.2, 8.6) + vec2<f32>(8.7, 1.4));
         let wear_scuff = 0.65 * scuff_lane + 0.35 * scuff_fine;
+        if (ST_WEAR) {
+            // (`--station-wear`) soles and gum where people step to the doors.
+            let trod = smoothstep(0.46, 0.76, st_noise(p / 0.21 + vec2<f32>(9.0, 3.0)) * 0.55 + st_noise(p / 1.7) * 0.45);
+            let black = smoothstep(0.78, 0.84, st_noise(p / 0.045)) * (1.0 - smoothstep(0.015, 0.05, fw));
+            s.albedo = mix(s.albedo, s.albedo * vec3<f32>(0.50, 0.48, 0.46), ST_WEAR_K * clamp(0.75 * trod + 0.7 * black, 0.0, 1.0));
+        }
         if (has_cc0_tex) {
             // TactilePaving003 already carries real photographed 0.30 m tile seams, 60 mm truncated dome bevels,
             // and inter-dome grime at 4K: preserve them 100% cleanly (NO procedural dot or seam override!), adding
@@ -3711,6 +3829,60 @@ fn st_baked_light(
     return vec4<f32>(lit, out_a);
 }
 
+// (`--station-wear`, surface_wear.rs) The strength, here so the lab can overlay
+// it (0: the station as before), and the share of the scan's clouds taken out.
+const ST_WEAR_K: f32 = 1.0;
+const ST_WEAR_EVEN: f32 = 0.85;
+
+// A station's age by what causes it. `p` metres in the face's plane (a floor:
+// along and across the station; a wall: along and up), `fw` the pixel's size
+// there. Nothing repeats: every field is hashed or noised from `p` itself.
+fn st_wear(s: ptr<function, Surface>, p: vec2<f32>, fw: vec2<f32>, n: vec3<f32>) {
+    let px = max(fw.x, fw.y);
+    var c = (*s).albedo;
+    var rough = (*s).rough;
+    if (n.y > 0.75) {
+        // spills and ground-in dirt, in patches the mop went round.
+        let soil = smoothstep(0.56, 0.78, st_noise(p / 2.9 + vec2<f32>(3.1, 8.7)) * 0.65 + st_noise(p / 0.41) * 0.35);
+        c = c * (1.0 - 0.24 * soil) * (0.93 + 0.14 * st_noise(p / 7.3 + vec2<f32>(1.0, 2.0)));
+        let spill = smoothstep(0.74, 0.79, st_noise(p / 0.55 + vec2<f32>(19.0, 4.0))) * step(0.6, st_hash(floor(p / 2.2)));
+        c = c * (1.0 - 0.30 * spill);
+        rough = rough - 0.12 * spill + 0.08 * soil;
+        // heels drag along the way people walk.
+        let drag = smoothstep(0.70, 0.86, st_noise(vec2<f32>(p.x / 0.35, p.y / 0.025))) * smoothstep(0.45, 0.7, st_noise(p / 0.9));
+        c = c * (1.0 - 0.30 * drag * (1.0 - smoothstep(0.01, 0.05, px)));
+        // gum trodden flat, a few to the square metre.
+        let cell = floor(p / 0.42);
+        let at = (cell + vec2<f32>(st_hash(cell + vec2<f32>(5.0, 1.0)), st_hash(cell + vec2<f32>(2.0, 9.0))) * 0.8 + vec2<f32>(0.1)) * 0.42;
+        let r = 0.012 + 0.014 * st_hash(cell + vec2<f32>(7.0, 3.0));
+        let gum = (1.0 - smoothstep(r - px, r + px, length(p - at))) * step(st_hash(cell), 0.22) * (1.0 - smoothstep(0.02, 0.06, px));
+        c = mix(c, c * 0.38, gum);
+    } else if (abs(n.y) < 0.6) {
+        // cast against panels 2.44 m by 1.22 m: each its own tone, a fine joint,
+        // two rows of tie holes.
+        let size = vec2<f32>(2.44, 1.22);
+        let panel = floor(p / size);
+        c = c * (0.90 + 0.18 * st_hash(panel + vec2<f32>(4.0, 11.0)));
+        let in_panel = fract(p / size) * size;
+        let edge = min(in_panel, size - in_panel);
+        let joint = max(1.0 - smoothstep(0.0, 0.004 + fw.x, edge.x), 1.0 - smoothstep(0.0, 0.004 + fw.y, edge.y));
+        c = c * (1.0 - 0.28 * joint * (1.0 - smoothstep(0.01, 0.05, px)));
+        let tie = length(vec2<f32>(min(abs(in_panel.x - 0.4), abs(in_panel.x - 2.04)), min(abs(in_panel.y - 0.31), abs(in_panel.y - 0.91))));
+        c = c * (1.0 - 0.55 * (1.0 - smoothstep(0.014 - px, 0.014 + px, tie)) * (1.0 - smoothstep(0.012, 0.04, px)));
+        // water down the face from the joints above: narrow, each its own length.
+        let column = floor(p.x / 0.19);
+        let wet = step(0.86, st_hash(vec2<f32>(column, floor(p.y / 2.44))));
+        let fall = 1.0 - fract(p.y / 2.44);
+        let run = wet * exp(-fall * (1.5 + 4.0 * st_hash(vec2<f32>(column, 2.0)))) * st_noise(vec2<f32>(p.x / 0.05, p.y / 0.6));
+        c = mix(c, c * vec3<f32>(0.58, 0.52, 0.43), clamp(1.3 * run, 0.0, 1.0));
+        // lime leached pale beside some of them.
+        let lime = step(0.93, st_hash(vec2<f32>(column + 31.0, floor(p.y / 2.44)))) * exp(-fall * 3.0) * st_noise(vec2<f32>(p.x / 0.03, p.y / 0.3));
+        c = c + vec3<f32>(0.10, 0.10, 0.095) * lime;
+    }
+    (*s).albedo = clamp(mix((*s).albedo, c, ST_WEAR_K), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp(mix((*s).rough, rough, ST_WEAR_K), 0.04, 1.0);
+}
+
 // A station surface from the 4K CC0 sets (station.rs `st_tex`): station-aligned projection, albedo
 // normalization, tile tone/shift variation, physically recessed tile/panel grout joints (beveled normal,
 // matte grout roughness, crevice AO, subtle per-tile micro-tilt), 4K normal/roughness/AO/metalness support.
@@ -3743,6 +3915,15 @@ fn st_textured(s: ptr<function, Surface>, mi: u32, world: vec3<f32>, n: vec3<f32
     }
     let tap = cc0_tap(uv, gp * t.inv_m, gq * t.inv_m, t.layer);
     var c = tap.alb.rgb * (t.albedo / max(cc0_lmean(t.layer).rgb, vec3<f32>(1e-3)));
+    // (`--station-wear`) the scan's clouds, a third of a metre and wider, come back
+    // with every repeat: divide them out and keep its grain.
+    if (ST_WEAR && t.shift.x <= 0.0 && t.extra0.x < 0.5) {
+        let wide = 1.0 / 10.0;
+        let low = cc0_tap(uv, vec2<f32>(wide, 0.0), vec2<f32>(0.0, wide), t.layer);
+        let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+        let even = clamp(dot(cc0_lmean(t.layer).rgb, luma) / max(dot(low.alb.rgb, luma), 1e-3), 0.6, 1.6);
+        c = c * mix(1.0, even, ST_WEAR_EVEN * ST_WEAR_K);
+    }
     c = mix(c, t.albedo, t.flatten);
     c = mix(vec3<f32>(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722))), c, t.saturation);
     if (t.tone.x > 0.0) {
@@ -3797,6 +3978,9 @@ fn st_textured(s: ptr<function, Surface>, mi: u32, world: vec3<f32>, n: vec3<f32
         (*s).ao = (*s).ao * (1.0 - (0.36 * clamp(grout_depth, 0.0, 1.5)) * joint_m);
     }
     (*s).albedo = c;
+    if (ST_WEAR && (*s).metal < 0.5 && (*s).alpha > 0.95) {
+        st_wear(s, p, abs(gp) + abs(gq), n);
+    }
     var n_pert = grout_n + tile_tilt_n;
     if (t.normal > 0.0) {
         n_pert = n_pert + (ta * tap.n.x + tb * tap.n.y) * (t.normal * (1.0 - 0.78 * joint_m));
@@ -4433,6 +4617,17 @@ fn shade(in: VOut) -> vec4<f32> {
             // polyester concrete. Only the exposed road receives rainfall.
             bridge_polyester_concrete(&s, in.world.xz, dpx.xz, dpy.xz, n);
             let c = dot(in.world.xz - LM_BAY_ORIGIN, LM_BAY_AXIS);
+            if (LM_DECK_WEAR) {
+                // (`--deck-wear`) this deck too: its pours, cracks and repairs.
+                let side = vec2<f32>(-LM_BAY_AXIS.y, LM_BAY_AXIS.x);
+                let across = dot(in.world.xz - LM_BAY_ORIGIN, side);
+                let fa = abs(dot(dpx.xz, side)) + abs(dot(dpy.xz, side));
+                let fl = abs(dot(dpx.xz, LM_BAY_AXIS)) + abs(dot(dpy.xz, LM_BAY_AXIS));
+                let lane = floor(across / 3.6);
+                let worn = s.albedo * lm_dw_mottle(c, across, fa, fl);
+                let mended = lm_dw_repairs(worn, c, across, (fract(across / 3.6) - 0.5) * 3.6, lane + 20.0, fa, fl);
+                s.albedo = clamp(mix(s.albedo, mended, LM_DW_K), vec3<f32>(0.03), vec3<f32>(0.85));
+            }
             if (in.world.y > lm_bay_deck_top(c) - 0.5 * LM_BAY_DECK[6]) {
                 sky_wet_street(&s, in.world, n, -1., false);
             }
@@ -4462,6 +4657,11 @@ fn shade(in: VOut) -> vec4<f32> {
             lm_rim_vis = lm_bridge_rim();
             rm_emit += lm_bridge_bounce(in.world, n, s.albedo, s.ao);
         } else {
+            // (`--steel-plates`) one coat of one colour: the scan's blotches mostly
+            // gone, its grain kept (the plates give the tone instead).
+            if (LM_STEEL_PLATES && lm_kind(m.flags) == 1u && m.rough_flatten > 0.5) {
+                s.albedo = mix(s.albedo, in.color, LM_SP_FLAT * LM_SP_K);
+            }
             lm_surface(&s, m, in.world, n, dpx, dpy, in.color.r);
 // sf:LIFT_CAR+
             lift_surface(&s, m, in.world, in.color, in.aux, n, dpx, dpy); // a lift car's finishes, in its frame (lift_car.wgsl)
@@ -4491,6 +4691,9 @@ fn shade(in: VOut) -> vec4<f32> {
                 s.rough = mix(0.62, ST_PAINT_ROUGHNESS, stripe);
                 s.metal = 0.32 * (1.-stripe);
             }
+        }
+        if (LM_DECK_WEAR && n.y > 0.8 && lm_is_gg(in.world) && abs(in.world.y - lm_gg_deck_top(dot(in.world.xz - LM_GG_ORIGIN, LM_GG_AXIS))) < 1.5) {
+            lm_road_or_marking = lm_deck_wear(&s, in.world, n, in.color, dpx, dpy) || lm_road_or_marking;
         }
         // material:landmark end
     } else if ((m.flags & LM_F_WET_GROUND) != 0u && (objects[in.object].kind & 255u) == 1u) {

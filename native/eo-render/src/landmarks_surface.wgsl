@@ -269,6 +269,9 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
         (*s).albedo = (*s).albedo * (vec3<f32>((1.0 + tone - abs(streak)) * grime) + chalk);
         if (bridge) {
             (*s).albedo = (*s).albedo * lm_bridge_plating(uv, du, dv, vertical);
+            if (LM_STEEL_PLATES) {
+                lm_steel_plates(s, world, uv, du, dv, footprint, vertical);
+            }
             (*s).ao = (*s).ao * lm_gg_deck_contact(world) * lm_bridge_sky_vis(world, n);
             lm_key_vis = lm_deck_key(world);
             lm_rim_vis = lm_bridge_rim();
@@ -431,10 +434,62 @@ fn lm_lines(x: f32, f: f32, pitch: f32, w: f32) -> f32 {
 fn lm_bridge_plating(uv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, vertical: f32) -> f32 {
     let fx = abs(du.x) + abs(dv.x);
     let fy = abs(du.y) + abs(dv.y);
-    let seam = max(lm_lines(uv.x, fx, LM_PS_PLATE_U, 0.04), lm_lines(uv.y, fy, LM_PS_PLATE_V, 0.04));
+    // (`--steel-plates`) each row of plates starts somewhere else: no seam
+    // runs the height of a member (which read as cloth).
+    var ux = uv.x;
+    if (LM_STEEL_PLATES) {
+        ux = uv.x + LM_PS_PLATE_U * LM_SP_K * lm_cell_hash(vec3<f32>(floor(uv.y / LM_PS_PLATE_V), 3.0, 7.0));
+    }
+    let seam = max(lm_lines(ux, fx, LM_PS_PLATE_U, 0.04), lm_lines(uv.y, fy, LM_PS_PLATE_V, 0.04));
     let lit_row = lm_lines(uv.y - 0.06, fy, LM_PS_PLATE_V, 0.03) + lm_lines(uv.y + 0.06, fy, LM_PS_PLATE_V, 0.03);
     let shade_row = lm_lines(uv.y - 0.085, fy, LM_PS_PLATE_V, 0.025) + lm_lines(uv.y + 0.035, fy, LM_PS_PLATE_V, 0.025);
     return 1.0 - 0.38 * seam + (0.10 * lit_row - 0.16 * shade_row) * vertical;
+}
+
+// (`--steel-plates`, surface_wear.rs) The strength, here so the lab can overlay
+// it (0: the coat as before), and the share of the scan's blotches taken out.
+const LM_SP_K: f32 = 1.0;
+const LM_SP_FLAT: f32 = 0.75;
+// The lifts the members were erected in, a splice band at each joint.
+// INFERRED: about 35 ft apart, the band 0.6 m, from photographs.
+const LM_SP_LIFT_M: f32 = 10.7;
+const LM_SP_BAND_M: f32 = 0.6;
+
+// The share of a pixel `f` wide at `x` that the span [lo, hi] covers.
+fn lm_sp_span(x: f32, f: f32, lo: f32, hi: f32) -> f32 {
+    let ff = max(f, 1e-4);
+    return clamp((min(x + 0.5 * ff, hi) - max(x - 0.5 * ff, lo)) / ff, 0.0, 1.0);
+}
+
+// Riveted plates on upright painted steel: each plate its own tone, splice
+// bands with a lit lip, a shadow and two rows of rivets, run-off below them
+// and a few spots where the coat has broken to rust.
+fn lm_steel_plates(s: ptr<function, Surface>, world: vec3<f32>, uv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, footprint: f32, vertical: f32) {
+    let c0 = (*s).albedo;
+    let fx = abs(du.x) + abs(dv.x);
+    let fy = abs(du.y) + abs(dv.y);
+    let row = floor(uv.y / LM_PS_PLATE_V);
+    let ux = uv.x + LM_PS_PLATE_U * lm_cell_hash(vec3<f32>(row, 3.0, 7.0));
+    let plate = lm_cell_hash(vec3<f32>(floor(ux / LM_PS_PLATE_U), row, 29.0)) - 0.5;
+    var c = c0 * (1.0 + 0.15 * plate * lm_fade(footprint, LM_PS_PLATE_U));
+    // `b`: the height over the joint below, wrapped to +-half a lift.
+    let b = fract(world.y / LM_SP_LIFT_M + 0.5) * LM_SP_LIFT_M - 0.5 * LM_SP_LIFT_M;
+    let h = 0.5 * LM_SP_BAND_M;
+    let band = lm_sp_span(b, fy, -h, h) * vertical;
+    let lip = lm_sp_span(b, fy, h - 0.07, h) * vertical;
+    let shade = lm_sp_span(b, fy, -h - 0.16, -h) * vertical;
+    c = c * (1.0 + 0.07 * band + 0.30 * lip - 0.42 * shade);
+    let heads = lm_lines(uv.x, fx, 0.16, 0.06) * (lm_sp_span(b, fy, 0.11, 0.17) + lm_sp_span(b, fy, -0.17, -0.11)) * vertical;
+    c = c * (1.0 - 0.34 * heads);
+    // run-off under each band: a few columns, rust-brown, fading within 4 m.
+    let under = LM_SP_LIFT_M * fract((-b - h) / LM_SP_LIFT_M);
+    let col = lm_noise(vec3<f32>(uv.x / 0.45, floor((world.y - h) / LM_SP_LIFT_M + 0.5) * 7.0, 33.0));
+    let run = lm_ss(0.25, 0.7, col) * exp(-under / 2.2) * lm_fade(fx, 0.45) * vertical;
+    c = mix(c, LM_WX_RUST_RGB, 0.45 * run);
+    // the coat broken at a rivet or an edge.
+    let chip = lm_ss(0.66, 0.8, lm_noise(vec3<f32>(uv.x / 0.21, uv.y / 0.13, 51.0))) * lm_fade(max(fx, fy), 0.13);
+    c = mix(c, LM_WX_RUST_RGB, 0.7 * chip);
+    (*s).albedo = clamp(mix(c0, c, LM_SP_K), vec3<f32>(0.03), vec3<f32>(0.85));
 }
 
 // The key light's visibility a bridge's surface sets for look_light (1 for
@@ -7158,7 +7213,8 @@ fn lm_gg_age_paint(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, uv
         c = mix(c, LM_AGE_CHALK_RGB, clamp(k, 0.0, 1.0));
     }
     if (LM_AGE_GRIME_ON) {
-        c = c * (1.0 + tone);
+        // (`--steel-plates`) the soft section tone at a third: it read as stained cloth.
+        c = c * (1.0 + tone * select(1.0, 1.0 - 0.65 * LM_SP_K, LM_STEEL_PLATES));
         // run-off streaks down the vertical faces, strongest under the ledge above, some rust-brown.
         let drop = lm_gg_drop(world);
         let fs = lm_fade(footprint, LM_AGE_STREAK_M.x);
