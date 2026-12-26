@@ -5938,16 +5938,25 @@ mod window {
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
             crate::drive_switches::sync();
-            // the live row `car/screen.open`: the pause map, Settings or back to play
-            if let Some(want) = crate::ui::screen_asked() {
-                match want {
-                    Some(tab) => {
-                        self.open_pause();
-                        if let Some(u) = self.gfx.as_mut().and_then(|g| g.ui.as_mut()) {
-                            u.set_pause_tab(tab);
-                        }
+            // the live row `car/screen.open`: the pause map, Settings or back to play; a tool's
+            // screen closes itself, the player's never
+            let tab = self.gfx.as_ref().and_then(|g| g.ui.as_ref()).map(|u| u.pause_tab);
+            let photo = self.photo.as_ref().is_some_and(|p| p.on);
+            match crate::ui::screen_step(crate::ui::shown_screen(self.paused, photo, self.clipper_kiosk_open, tab)) {
+                Some(crate::ui::ScreenDo::Open(tab)) => {
+                    self.open_pause();
+                    if let Some(u) = self.gfx.as_mut().and_then(|g| g.ui.as_mut()) {
+                        u.set_pause_tab(tab);
                     }
-                    None => {
+                }
+                Some(crate::ui::ScreenDo::Close) => {
+                    if photo {
+                        self.toggle_photo();
+                    }
+                    if self.clipper_kiosk_open {
+                        self.close_clipper_kiosk();
+                    }
+                    if self.paused {
                         self.paused = false;
                         if let Some(u) = self.gfx.as_mut().and_then(|g| g.ui.as_mut()) {
                             u.set_screen(eo_ui::Screen::Hud);
@@ -5956,6 +5965,7 @@ mod window {
                         self.set_looking(true);
                     }
                 }
+                None => {}
             }
             if self.prefetch_startup_error.is_some() {
                 return;

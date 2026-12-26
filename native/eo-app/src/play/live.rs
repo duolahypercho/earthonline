@@ -506,7 +506,7 @@ impl Session {
                     None
                 };
                 json!({"actor":actor,"offscreen":self.offscreen,"recent_sessions":self.actors.len(),"editable":self.enabled&&!frozen,
-                    "frozen":frozen,"values":self.scene.values,"placement_m":position,"player":self.player,
+                    "frozen":frozen,"screen":crate::ui::screen_report().0,"opened_by":crate::ui::screen_report().1,"values":self.scene.values,"placement_m":position,"player":self.player,
                     "recording":recording,"restart_blocked":restart_blocked,
                     "assets":self.scene.catalog.models.len() + self.scene.catalog.plants.len(),
                     // (plants and planters listed; 0 while the props load, and with --no-props)
@@ -675,10 +675,15 @@ impl Session {
                     return Ok(reply);
                 }
                 self.walk_guard(cmd)?;
+                // closing the screen is the one edit a paused or frozen game takes
+                let closes = *action == Action::Apply && changes.as_ref().is_some_and(crate::ui::closes_a_screen);
                 ensure!(
-                    *action == Action::Preview || (self.enabled && !frozen),
+                    *action == Action::Preview || (self.enabled && (!frozen || closes)),
                     "edits require live edit mode, exit pause or photo mode"
                 );
+                if closes {
+                    crate::ui::ask_close();
+                }
                 let patch = match action {
                     Action::Play if changes.as_ref().is_some_and(|p| p.contains_key("walk_trial")) => {
                         let input = changes.as_ref().context("missing trial request")?;

@@ -1643,24 +1643,17 @@ pub(crate) fn drive_hud(
     })
 }
 
-/// The live row `car/screen.open`, when it changes: `Some(Some(tab))` asks for the pause screen
-/// on that tab (1 the map, 2 Settings), `Some(None)` for play again (0). The play window acts.
-pub(crate) fn screen_asked() -> Option<Option<eo_ui::PauseTab>> {
-    static LAST: std::sync::Mutex<(u64, f64)> = std::sync::Mutex::new((u64::MAX, -1.0));
+/// The rows `car/screen.open` and `.seconds`, read when the settings changed since `seen`.
+fn screen_row(seen: &mut u64) -> Option<(f64, f64)> {
     let revision = eo_assets::material_live::scoped_revision();
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if last.0 == revision {
+    if std::mem::replace(seen, revision) == revision {
         return None;
     }
-    last.0 = revision;
     let mut store = crate::scoped_settings::store().ok()?;
     store.set_drawn("car/screen");
     let here = eo_data::scoped::Here { ..crate::scoped_settings::in_city(&store) };
-    let now = store.resolve_number("car/screen.open", &here, -1.0).ok()?.round();
-    if std::mem::replace(&mut last.1, now) == now {
-        return None;
-    }
-    screen_of(now)
+    let read = |name: &str, own: f64| store.resolve_number(&format!("car/screen.{name}"), &here, own).ok();
+    Some((read("open", -1.0)?.round(), read("seconds", TOOL_SCREEN_S)?))
 }
 
 fn screen_of(n: f64) -> Option<Option<eo_ui::PauseTab>> {
@@ -1670,6 +1663,112 @@ fn screen_of(n: f64) -> Option<Option<eo_ui::PauseTab>> {
         2 => Some(Some(eo_ui::PauseTab::Settings)),
         _ => None,
     }
+}
+
+/// How long a screen a tool opened stays when the request gives no time of its own.
+const TOOL_SCREEN_S: f64 = 60.0;
+
+/// What the play window is showing, by the name `earth_status` reports.
+pub(crate) fn shown_screen(paused: bool, photo: bool, kiosk: bool, tab: Option<eo_ui::PauseTab>) -> &'static str {
+    match (kiosk, photo, paused, tab) {
+        (true, ..) => "kiosk",
+        (_, true, ..) => "photo",
+        (_, _, false, _) => "play",
+        (.., Some(eo_ui::PauseTab::Map)) => "map",
+        (.., Some(eo_ui::PauseTab::Settings)) => "settings",
+        _ => "pause",
+    }
+}
+
+/// What the play window does about its screen this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScreenDo {
+    Open(eo_ui::PauseTab),
+    /// Close whatever is shown (menu, photo mode, kiosk) and play on.
+    Close,
+}
+
+/// Who opened the screen now shown, and when a tool's closes by itself.
+struct Menus {
+    value: f64,
+    /// When the tool's screen closes; `None`: nothing open that a tool opened.
+    until: Option<f64>,
+}
+
+impl Menus {
+    /// `shown` as the frame starts ([`shown_screen`]), `row` when the settings changed,
+    /// `close` when a tool asked for play again. A screen the player opened is never closed
+    /// but on request.
+    fn step(&mut self, now: f64, shown: &str, row: Option<(f64, f64)>, close: bool) -> Option<ScreenDo> {
+        if shown == "play" {
+            self.until = None;
+        }
+        let mut close = close;
+        if let Some((value, seconds)) = row
+            && std::mem::replace(&mut self.value, value) != value
+        {
+            match screen_of(value) {
+                Some(None) => close = true,
+                Some(Some(tab)) if shown == "play" => {
+                    self.until = Some(now + seconds.clamp(1.0, 3600.0));
+                    return Some(ScreenDo::Open(tab));
+                }
+                _ => {}
+            }
+        }
+        if close || self.until.is_some_and(|at| now >= at) {
+            self.until = None;
+            return (shown != "play").then_some(ScreenDo::Close);
+        }
+        None
+    }
+
+    fn opened_by(&self, shown: &str) -> Option<&'static str> {
+        (shown != "play").then_some(if self.until.is_some() { "tool" } else { "player" })
+    }
+}
+
+/// A close asked for by a tool ([`ask_close`]), and the screen as last seen.
+static CLOSE_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SCREEN_NOW: std::sync::Mutex<(&str, Option<&str>)> = std::sync::Mutex::new(("play", None));
+
+/// A tool's request to close whatever screen is open, taken on the next frame even when the row
+/// already read 0 (the live tool calls it when it accepts [`closes_a_screen`]).
+pub(crate) fn ask_close() {
+    CLOSE_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The screen shown and who opened it ("tool", "player", none in play), for `earth_status`.
+pub(crate) fn screen_report() -> (&'static str, Option<&'static str>) {
+    *SCREEN_NOW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Once a frame from the play window, paused or not: `shown` is [`shown_screen`].
+pub(crate) fn screen_step(shown: &'static str) -> Option<ScreenDo> {
+    static MENUS: std::sync::Mutex<(u64, Menus)> = std::sync::Mutex::new((u64::MAX, Menus { value: -1.0, until: None }));
+    static FROM: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let now = FROM.get_or_init(Instant::now).elapsed().as_secs_f64();
+    let mut m = MENUS.lock().unwrap_or_else(|e| e.into_inner());
+    let row = screen_row(&mut m.0);
+    let close = CLOSE_ASKED.swap(false, std::sync::atomic::Ordering::Relaxed);
+    let act = m.1.step(now, shown, row, close);
+    let next = match act {
+        Some(ScreenDo::Open(eo_ui::PauseTab::Map)) => "map",
+        Some(ScreenDo::Open(_)) => "settings",
+        Some(ScreenDo::Close) => "play",
+        None => shown,
+    };
+    *SCREEN_NOW.lock().unwrap_or_else(|e| e.into_inner()) = (next, m.1.opened_by(next));
+    act
+}
+
+/// Whether an edit only asks to close the screen (`car/screen.open` 0 at one scope): the one
+/// edit a paused or frozen game must still take.
+pub(crate) fn closes_a_screen(changes: &std::collections::BTreeMap<String, serde_json::Value>) -> bool {
+    let mut edits = changes.iter();
+    let (Some((scope, values)), None) = (edits.next(), edits.next()) else { return false };
+    scope.starts_with("at.")
+        && values.as_object().is_some_and(|o| o.len() == 1 && o.get("car/screen.open").and_then(serde_json::Value::as_f64) == Some(0.0))
 }
 
 /// The live rows `car/nav` (city metres): a place to drive to, for tools that cannot click the
@@ -3199,6 +3298,55 @@ mod tests {
     }
 
     /// `--no-live-data` (eo-data `tables`, read by that crate) parses with `--ui`.
+    #[test]
+    fn only_closing_a_screen_is_taken_while_paused() {
+        let patch = |v: serde_json::Value| serde_json::from_value::<std::collections::BTreeMap<String, serde_json::Value>>(v).unwrap();
+        assert!(closes_a_screen(&patch(serde_json::json!({"at.world": {"car/screen.open": 0}}))));
+        assert!(!closes_a_screen(&patch(serde_json::json!({"at.world": {"car/screen.open": 1}}))));
+        assert!(!closes_a_screen(&patch(serde_json::json!({"at.world": {"car/screen.open": 0, "car/lamps.head": 3}}))));
+        assert!(!closes_a_screen(&patch(serde_json::json!({"hour": 3.0}))));
+        assert!(!closes_a_screen(&patch(serde_json::json!({"at.world": {"car/screen.open": 0}, "hour": 3.0}))));
+    }
+
+    #[test]
+    fn a_tools_screen_closes_itself_and_a_players_never() {
+        let mut m = Menus { value: -1.0, until: None };
+        // the tool opens the map for the default time
+        assert_eq!(m.step(0.0, "play", Some((1.0, TOOL_SCREEN_S)), false), Some(ScreenDo::Open(eo_ui::PauseTab::Map)));
+        assert_eq!(m.opened_by("map"), Some("tool"));
+        assert_eq!(m.step(TOOL_SCREEN_S - 0.1, "map", None, false), None);
+        assert_eq!(m.step(TOOL_SCREEN_S, "map", None, false), Some(ScreenDo::Close));
+        // the player opens one: hours pass and it stays
+        assert_eq!(m.step(100.0, "play", None, false), None);
+        assert_eq!(m.step(101.0, "map", None, false), None);
+        assert_eq!(m.opened_by("map"), Some("player"));
+        assert_eq!(m.step(100_000.0, "map", None, false), None);
+        assert_eq!(m.step(100_001.0, "photo", None, false), None);
+        // a tool's own time, and the player closing early frees the next one
+        assert_eq!(m.step(200.0, "play", Some((0.0, 60.0)), false), None);
+        assert_eq!(m.step(201.0, "play", Some((2.0, 5.0)), false), Some(ScreenDo::Open(eo_ui::PauseTab::Settings)));
+        assert_eq!(m.step(202.0, "play", None, false), None);
+        assert_eq!(m.step(300.0, "settings", None, false), None, "the player's, not the tool's");
+    }
+
+    #[test]
+    fn every_screen_closes_on_request_while_frozen() {
+        for shown in ["map", "settings", "pause", "photo", "kiosk"] {
+            let mut m = Menus { value: 0.0, until: None };
+            // the request works though the row already reads 0 (the player opened the screen)
+            assert_eq!(m.step(1.0, shown, None, true), Some(ScreenDo::Close), "{shown}");
+            assert_eq!(m.step(2.0, "play", None, false), None);
+        }
+        for (value, tab) in [(1.0, eo_ui::PauseTab::Map), (2.0, eo_ui::PauseTab::Settings)] {
+            let mut m = Menus { value: 0.0, until: None };
+            assert_eq!(m.step(0.0, "play", Some((value, 60.0)), false), Some(ScreenDo::Open(tab)));
+            let shown = shown_screen(true, false, false, Some(tab));
+            assert_eq!(m.step(1.0, shown, Some((0.0, 60.0)), false), Some(ScreenDo::Close));
+        }
+        assert_eq!(shown_screen(true, true, false, None), "photo");
+        assert_eq!(shown_screen(false, false, false, None), "play");
+    }
+
     #[test]
     fn the_live_data_kill_switch_parses() {
         assert!(Flags::parse_with(&line(&[eo_data::tables::NO_LIVE_DATA_SWITCH]), None).is_ok());

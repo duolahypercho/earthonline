@@ -116,7 +116,8 @@
       "source": "derived: the player's own menus",
       "note": "Opens a menu screen by number, for tools that cannot press keys (eo-app ui.rs screen_asked).",
       "params": {
-        "open": {"value": null, "kind": "number", "bounds": [0, 2], "unit": "share", "scopes": ["world"], "note": "0 close (back to play), 1 the pause map, 2 Settings; unset: the keys'."}
+        "seconds": {"value": null, "kind": "number", "bounds": [1, 3600], "unit": "s", "scopes": ["world"], "note": "How long a screen a tool opened stays; unset: 60. The player's own never closes by itself."},
+        "open": {"value": null, "kind": "number", "bounds": [0, 2], "unit": "share", "scopes": ["world"], "note": "0 close whatever screen is open (taken while paused), 1 the pause map, 2 Settings; unset: the keys'."}
       }
     },
     {
