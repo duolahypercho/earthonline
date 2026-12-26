@@ -215,6 +215,7 @@ pub mod park_soil_tone; // (`--park-soil-tone`) no brick-red park earth
 pub mod crown_rim; // (`--crown-rim`) crowns open at their edges
 pub mod leaf_size; // (`--leaf-size`) leaves at a leaf's size close up
 pub mod leaf_glow; // (`--leaf-glow`) leaves lit through against the sun
+pub mod lawn_patches; // (`--lawn-patches`) stripes, clover, dry and worn patches
 pub mod crown_gaps; // (`--crown-gaps`) sky through a crown of clumped leaves
 pub mod props_leaf_glint;
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
