@@ -646,7 +646,8 @@ impl NpcVoiceFeed {
                     lookahead_prebuffer: ev.lookahead_prebuffer,
                     interrupt_speaker: ev.interrupt_speaker,
                     sim_time_s: ev.started_at_s,
-                    slm_context_json: (!ev.slm_context_json.is_empty()).then(|| ev.slm_context_json.clone()),
+                    slm_context_json: (!ev.pre_authored_by_llm && !ev.slm_context_json.is_empty())
+                        .then(|| ev.slm_context_json.clone()),
                 };
                 let _ = nv.submit(req, listener.pos);
             }

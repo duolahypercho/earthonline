@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Zero-GPU-contention CPU-only Qwen3 llama-server launcher for Earth Online NPC dialogue.
-#
-# Pins 100% of layers and KV cache to CPU (`-ngl 0`) so Earth Online's Metal/wgpu
-# renderer and MLX neural TTS keep 100% of GPU frame budget untouched.
+# Run local Qwen3 on the CPU for resident planning and optional dialogue rewrites.
+# The renderer and speech model still share CPU time and memory with this server.
 #
 # Environment overrides (all optional):
 #   EO_LLAMA_SERVER     Explicit path to llama-server binary

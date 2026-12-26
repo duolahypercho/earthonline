@@ -16,7 +16,7 @@ Environment variables (zero hardcoded paths):
   EO_NPC_TTS_ALLOW_DOWNLOAD Set to 1 to allow downloading uncached model weights (default: 0 in --stdio)
   EO_NPC_LLM_URL            Optional OpenAI-compatible chat completions URL (e.g. http://127.0.0.1:8088/v1/chat/completions)
   EO_NPC_LLM_MODEL          Optional model id for the local SLM endpoint (default: local)
-  EO_NPC_LLM_TIMEOUT        Optional HTTP timeout in seconds for local SLM requests (default: 2.5)
+  EO_NPC_LLM_TIMEOUT        Optional HTTP timeout in seconds for local SLM requests (default: 4.0)
   EO_NPC_VOICE_TELEMETRY_LOG Optional JSONL file path to append per-request LLM/TTS telemetry
 """
 
@@ -391,6 +391,21 @@ def _is_parroting(candidate: str, previous_line: str) -> bool:
     return overlap >= 0.55
 
 
+def _dialogue_context(context: Any) -> dict[str, Any]:
+    """Accept both the simulation's SlmDialogueContext and voice demo requests."""
+    if not isinstance(context, dict):
+        return {"situation": str(context or "")}
+    ctx = dict(context)
+    ctx.setdefault("speaker_role", ctx.get("occupation"))
+    ctx.setdefault("location", ctx.get("street_context"))
+    ctx.setdefault("previous_line", ctx.get("partner_last_line"))
+    ctx.setdefault("must_reply", bool(ctx.get("partner_last_line")))
+    if not (ctx.get("situation") or ctx.get("scene")):
+        keys = ("topic", "relationship", "weather", "recent_memory", "active_story", "crime_stage")
+        ctx["situation"] = ", ".join(f"{k}={ctx[k]}" for k in keys if ctx.get(k))
+    return ctx
+
+
 def _build_slm_user_prompt(
     base_text: str,
     slm_context: Any,
@@ -398,33 +413,30 @@ def _build_slm_user_prompt(
     require_911: bool,
     include_prev: bool = True,
 ) -> str:
-    role = "San Francisco pedestrian"
+    slm_context = _dialogue_context(slm_context)
+    role = "pedestrian"
     emotion = str((req or {}).get("emotion") or "calm")
-    location = "San Francisco street"
+    location = "street"
     situation = ""
     goal = ""
     prev = ""
     avoid_phrases: list[str] = []
     avoid_openers: list[str] = []
     must_reply = False
-    if isinstance(slm_context, dict):
-        role = str(slm_context.get("speaker_role") or role)
-        emotion = str(slm_context.get("emotion") or emotion)
-        location = str(slm_context.get("location") or slm_context.get("scene") or location)
-        situation = str(slm_context.get("situation") or slm_context.get("scene") or "")
-        goal = str(slm_context.get("goal") or "")
-        must_reply = bool(slm_context.get("must_reply"))
-        if include_prev and slm_context.get("previous_line"):
-            prev = str(slm_context["previous_line"]).strip()
-        raw_avoid = slm_context.get("avoid_phrases")
-        if isinstance(raw_avoid, list):
-            avoid_phrases = [str(p).strip() for p in raw_avoid if str(p).strip()]
-        raw_openers = slm_context.get("avoid_openers")
-        if isinstance(raw_openers, list):
-            avoid_openers = [str(p).strip() for p in raw_openers if str(p).strip()]
-    else:
-        situation = str(slm_context)
-
+    role = str(slm_context.get("speaker_role") or role)
+    emotion = str(slm_context.get("emotion") or emotion)
+    location = str(slm_context.get("location") or slm_context.get("scene") or location)
+    situation = str(slm_context.get("situation") or slm_context.get("scene") or "")
+    goal = str(slm_context.get("goal") or "")
+    must_reply = bool(slm_context.get("must_reply"))
+    if include_prev and slm_context.get("previous_line"):
+        prev = str(slm_context["previous_line"]).strip()
+    raw_avoid = slm_context.get("avoid_phrases")
+    if isinstance(raw_avoid, list):
+        avoid_phrases = [str(p).strip() for p in raw_avoid if str(p).strip()]
+    raw_openers = slm_context.get("avoid_openers")
+    if isinstance(raw_openers, list):
+        avoid_openers = [str(p).strip() for p in raw_openers if str(p).strip()]
     parts = [f"Speaker: {role} ({location}, {emotion})"]
     if situation:
         parts.append(f"Scene: {situation}")
@@ -475,6 +487,7 @@ def maybe_rewrite_with_slm(
     if not llm_url or not slm_context:
         return result
 
+    slm_context = _dialogue_context(slm_context)
     endpoint = llm_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         if endpoint.endswith("/v1"):
@@ -483,30 +496,26 @@ def maybe_rewrite_with_slm(
             endpoint = endpoint + "/v1/chat/completions"
 
     require_911 = bool(
-        (isinstance(slm_context, dict) and slm_context.get("require_911"))
+        (slm_context.get("require_911"))
         or bool(_RE_911.search(base_text))
         or ("nine-one-one" in base_norm.lower())
     )
-    prev_line = (
-        str(slm_context.get("previous_line") or "").strip()
-        if isinstance(slm_context, dict)
-        else ""
-    )
+    prev_line = str(slm_context.get("previous_line") or "").strip()
     avoid_phrases_lower = [
         str(p).strip().lower()
         for p in (slm_context.get("avoid_phrases") or [])
-        if isinstance(slm_context, dict) and str(p).strip()
+        if str(p).strip()
     ]
     avoid_openers_lower = [
         re.sub(r"[^a-z']+", "", str(p).strip().lower())
         for p in (slm_context.get("avoid_openers") or [])
-        if isinstance(slm_context, dict) and str(p).strip()
+        if str(p).strip()
     ]
     avoid_openers_lower = [o for o in avoid_openers_lower if o]
-    must_reply = bool(isinstance(slm_context, dict) and slm_context.get("must_reply"))
+    must_reply = bool(slm_context.get("must_reply"))
     # Strictly zero scene-specific few-shot examples so Qwen3 never leaks another scene's dialogue.
     system_prompt = (
-        "You write ONE natural, spontaneous spoken line (5 to 14 words) for an NPC in San Francisco.\n"
+        "You write ONE natural, spontaneous spoken line (5 to 14 words) for the speaker in the supplied scene.\n"
         "Output ONLY the exact direct words the speaker says out loud right now.\n"
         "Sound like a real modern person: natural contractions, everyday words, complete grammatical sentence.\n"
         "Separate independent clauses with a comma, period, or exclamation mark; never write run-on sentences.\n"
