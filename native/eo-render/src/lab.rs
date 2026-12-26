@@ -560,6 +560,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("rt_sharc.wgsl", &["the SHaRC radiance cache"]),
     ("rt_sharc_sample.wgsl", &["the SHaRC radiance cache"]),
     ("lab_smoke.wgsl", &["the lab's depth inspector"]),
+    ("car_fx.wgsl", &["a driven car's marks, smoke, dust, sparks and glass"]),
     // parts left out of the lab
     ("sky_cloud_noise.wgsl", &["the clouds' noise volumes"]),
     ("sky_fx.wgsl", &["the lamps' sprites, glare, glitter and rain"]),

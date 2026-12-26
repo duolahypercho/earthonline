@@ -147,6 +147,7 @@ mod lazy_command_buffers;
 mod kept_residency_tests;
 #[cfg(all(test, unix))]
 mod finish_cost;
+pub mod car_fx; // skid marks, smoke, dust, sparks and glass round a driven car
 pub mod lab_smoke;
 pub mod lit_fog; // the lit fog hook (lighting)
 pub mod lumen_haze; // (`--lumen-haze`) street haze lit by the traced light, in the lit fog

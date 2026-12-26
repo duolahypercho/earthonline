@@ -139,6 +139,18 @@ pub static BUSY_STREETS: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 
 /// The street-life look switches that every mode's parser takes the same way:
 /// `--people-loose` and `--car-street-mix` (eo-agents car_mix.rs), both off by
+/// The car effects' quads for this frame, seen from `cam` and lit by the
+/// drawn sun and sky (eo-player car_fx.rs, eo-render car_fx.rs). A replay calls
+/// `CarFx::frame` for its car and then this.
+pub fn draw_car_fx(fx: &eo_player::car_fx::CarFx, ctx: &GpuContext, renderer: &Renderer, cam: &eo_render::camera::Camera) {
+    let frame = renderer.look.frame();
+    let v = |c: [f64; 3]| glam::Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32);
+    let light = eo_player::car_fx::Light { key_dir: v(frame.key_dir), key: v(frame.key), sky: v(frame.hemi_sky) };
+    let mut vertices = Vec::new();
+    fx.vertices(cam.eye.as_dvec3(), light, cam.eye.as_dvec3(), &mut vertices);
+    renderer.look.sky.car_fx.set(&ctx.device, cam.view_proj_rel(), &vertices);
+}
+
 /// Metres between the points of a clip's path that walkers go round.
 const CAMERA_POINT_SPACING_M: f32 = 0.8;
 
@@ -155,7 +167,7 @@ pub fn life_switch(arg: &str) -> bool {
         "--car-street-mix" | "--no-car-street-mix" => eo_agents::car_mix::set_street_mix(arg == "--car-street-mix"),
         "--bridge-flow" | "--no-bridge-flow" => BRIDGE_FLOW.store(arg == "--bridge-flow", std::sync::atomic::Ordering::Relaxed),
         "--platform-riders" | "--no-platform-riders" => {} // read by trains.rs `platform_riders`
-        _ => return false,
+        _ => return eo_player::car_fx::switch(arg),
     }
     true
 }
