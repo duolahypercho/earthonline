@@ -42,11 +42,23 @@ pub struct Layer {
     /// The strength of a second, six times coarser reading of the tile: hide's creases. 0: none.
     #[serde(default)]
     pub crease: f64,
+    /// The least light the material reflects (linear): what its blackest real stock does.
+    /// A model's file may say far less and then draws as a hole.
+    #[serde(default = "darkest")]
+    pub darkest: f64,
+    /// The roughness the material's dark stock is held under, 0: none. Black hide is
+    /// finished to a sheen; it is what shows a wheel's rim as round.
+    #[serde(default)]
+    pub dark_rough: f64,
 }
 
 /// How much a groove's floor is darkened (an estimate).
 fn groove() -> f64 {
     0.3
+}
+
+fn darkest() -> f64 {
+    0.022
 }
 
 fn one() -> f64 {
