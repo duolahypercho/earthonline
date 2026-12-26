@@ -4545,6 +4545,17 @@ fn shade(in: VOut) -> vec4<f32> {
             // polyester concrete. Only the exposed road receives rainfall.
             bridge_polyester_concrete(&s, in.world.xz, dpx.xz, dpy.xz, n);
             let c = dot(in.world.xz - LM_BAY_ORIGIN, LM_BAY_AXIS);
+            if (LM_DECK_WEAR) {
+                // (`--deck-wear`) this deck too: its pours, cracks and repairs.
+                let side = vec2<f32>(-LM_BAY_AXIS.y, LM_BAY_AXIS.x);
+                let across = dot(in.world.xz - LM_BAY_ORIGIN, side);
+                let fa = abs(dot(dpx.xz, side)) + abs(dot(dpy.xz, side));
+                let fl = abs(dot(dpx.xz, LM_BAY_AXIS)) + abs(dot(dpy.xz, LM_BAY_AXIS));
+                let lane = floor(across / 3.6);
+                let worn = s.albedo * lm_dw_mottle(c, across, fa, fl);
+                let mended = lm_dw_repairs(worn, c, across, (fract(across / 3.6) - 0.5) * 3.6, lane + 20.0, fa, fl);
+                s.albedo = clamp(mix(s.albedo, mended, LM_DW_K), vec3<f32>(0.03), vec3<f32>(0.85));
+            }
             if (in.world.y > lm_bay_deck_top(c) - 0.5 * LM_BAY_DECK[6]) {
                 sky_wet_street(&s, in.world, n, -1., false);
             }
