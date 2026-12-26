@@ -7,7 +7,7 @@ use eo_kit::pipeline::plan_building;
 
 #[test]
 fn facade_orders_dress_blocks_by_their_age_and_off_restores_them() {
-    let _still = crate::settings_still();
+    let _alone = crate::facade_settings(); // this test flips switches
     assert!(!facade_orders::enabled() && !eo_kit::rules_cache_tag().contains("facade-orders"));
     assert_eq!(facade_orders::era("civic-concrete", 1925.0), Era::PreWar);
     assert_eq!(facade_orders::era("civic-concrete", 1972.0), Era::Frame);

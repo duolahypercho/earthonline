@@ -10,7 +10,7 @@ pub const FENESTRATED_WALL_SLOT: &str = "fenestrated:wall";
 pub const LOD_DISTANCE_M: [f64; 3] = [65.0, 170.0, 470.0];
 
 const LOD1_DROP: &[&str] = &[
-    "vic-fret", "order-joint", "mullion", "transom", "dentil", "jamb", "corbel", "bay-sash", "fire-escape-rail", "fire-escape-ladder", "slat", "blade-bracket", "gate-picket",
+    "shed-rib", "bmu-rail", "vic-fret", "order-joint", "mullion", "transom", "dentil", "jamb", "corbel", "bay-sash", "fire-escape-rail", "fire-escape-ladder", "slat", "blade-bracket", "gate-picket",
     "roof-solar-rack", "shop-detail", "sign-lamp",
     // (`--garage-ceiling`) a garage storey's services under its soffit: past 65 m, inside and dark
     "ceiling-pipe", "pipe-coupling", "pipe-hanger", "ceiling-conduit", "junction-box",
@@ -21,7 +21,7 @@ const LOD1_DROP: &[&str] = &[
 /// transoms, casings (`jamb`), bay sashes, corbels, and fire-escape rails across
 /// LOD1 (65-170 m) so street & hillside buildings keep crisp sculpted depth.
 const LOD1_DETAIL_DROP: &[&str] = &[
-    "vic-fret", "order-joint",
+    "shed-rib", "bmu-rail", "vic-fret", "order-joint",
     "dentil", "fire-escape-ladder", "slat", "blade-bracket", "gate-picket",
     "roof-solar-rack", "shop-detail", "sign-lamp", "stoop-tread", "roller-hardware", "sill-drip",
     "ceiling-pipe", "pipe-coupling", "pipe-hanger", "ceiling-conduit", "junction-box",

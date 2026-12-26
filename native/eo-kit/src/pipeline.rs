@@ -772,11 +772,13 @@ pub fn plan_building_with(rec: &LoadedRecord, world: &KitWorld, self_id: u32, ba
     if crate::frontage_fit::current(&rec.id).is_some() {
         set(&mut spec, "frontageKey", json!(rec.id));
     }
+    let clad = crate::sheds_roofs::paint(&mut spec, c.seed as u32); // (`--shed-walls`) metal walls painted
     let mut plan = plan_elevation(&spec, &frame, base_y);
     archetypes::detail_for(c.archetype, &mut plan, &frame, &spec);
     if crate::facade_orders::enabled() {
         crate::facade_orders::add(&mut plan, &frame, &c); // (`--facade-orders`) base, piers, courses, penthouse by age
     }
+    crate::sheds_roofs::add(&mut plan, &frame, &c, clad); // (`--shed-walls`, `--tower-roofs`)
     if !garage {
         crate::shop_ground::add(&mut plan, &frame, &spec);
     }
