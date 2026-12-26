@@ -700,6 +700,10 @@ fn lm_gate_pavement(p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> StTap {
 // is here so the lab can overlay it (0: the deck as before). Every width is
 // filtered by the pixel's footprint across and along the deck.
 const LM_DW_K: f32 = 1.0;
+// The broken lane lines as the raised ceramic dots they are on the Golden Gate
+// (0: painted dashes, the lab's overlay). INFERRED from a photograph off a
+// tower: a dot each 0.9 m, 10 cm across.
+const LM_DW_DOTS: f32 = 1.0;
 // Aged asphalt's linear albedo, weathered grey (a new course is about 0.05).
 const LM_DW_ASPHALT: vec3<f32> = vec3<f32>(0.128, 0.122, 0.114);
 
@@ -797,6 +801,13 @@ fn lm_deck_wear(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, colou
         let gone = clamp(0.20 + 0.55 * patchy * mix(0.55, fine, lm_fade(max(fa, fl), 0.14)), 0.0, 0.85);
         alb = mix((*s).albedo * 0.82, LM_DW_ASPHALT, gone);
         rough = 0.72;
+        // a lane divider (not an edge line): dots in place of the dash.
+        let k = (abs(across) - LM_DW_EDGE) / LM_DW_LANE;
+        if (LM_DW_DOTS > 0.5 && distance(colour, LM_GG_WHITE) < 0.0001 && abs(k - round(k)) * LM_DW_LANE < 0.4 && round(k) >= 1.0 && round(k) <= 2.0) {
+            let dot_at = lm_dw_band((fract(along / 0.9) - 0.5) * 0.9, fl, 0.05);
+            alb = mix(LM_DW_ASPHALT, (*s).albedo * (0.88 + 0.2 * patchy), dot_at);
+            rough = mix(0.86, 0.45, dot_at);
+        }
     } else {
         // the footway: scored every 3 m, blotched, dark along its edges.
         alb = (*s).albedo * lm_dw_mottle(along, across, fa, fl);
