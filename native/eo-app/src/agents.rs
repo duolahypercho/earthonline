@@ -3743,7 +3743,8 @@ impl LibraryRecipe {
 /// agent atlas: specialize only this library, leaving the city's quality preset alone.
 pub(crate) fn library_features(lib: &Library) -> eo_render::look::ShaderFeatures {
     let mut features = eo_render::look::shader_features();
-    if lib.meta.workshop_id.is_some() {
+    // (`--muni-lrv4`) so do the textured rail car's, whatever the preset asks of the city.
+    if lib.meta.workshop_id.is_some() || eo_agents::rail::lrv4::id(lib).is_some() {
         use eo_render::brdf::PbrFeatures;
         if !lib.gltf_maps.is_empty() && !features.pbr.materials()
             && !features.pbr.has(PbrFeatures::SKIP_MAPS)
@@ -3779,8 +3780,16 @@ impl AgentRuntime {
     }
 
     /// Start loading (library, simulation network) around `focus` = (x, z, yaw).
+    /// With `--vehicle-workshop` the active Blender export is in the library too, so a still
+    /// (`--shots`, body "localCoupe") can stand it on the street.
     pub fn start(world: &World, args: &Args, focus: [f64; 3]) -> Self {
-        Self::start_mode(world, args, focus, false, None, None)
+        let workshop = args.game.vehicle_workshop
+            .then(|| eo_agents::library::local_coupe::LocalCoupe::for_play(true)
+                .inspect_err(|e| eprintln!("agents: no workshop vehicle: {e:#}")).ok())
+            .flatten()
+            .map(|c| c.with_textures(!args.look.pbr.has(eo_render::brdf::PbrFeatures::SKIP_MAPS))
+                .with_instruments(args.game.workshop_instruments));
+        Self::start_mode(world, args, focus, false, workshop, None)
     }
 
     pub fn start_play(world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel, coupe_textures: bool, coupe_optics: bool) -> Result<Self> {

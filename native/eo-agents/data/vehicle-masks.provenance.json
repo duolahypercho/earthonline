@@ -934,6 +934,65 @@
     }
    }
   },
+  "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
+   "set": "studio-cars",
+   "body": "deliveryVan",
+   "glb": {
+    "url": "/assets/vehicles/studio-cars/deliveryVan-lod0.glb",
+    "sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+    "bytes": 6257848
+   },
+   "outputs": {
+    "maps": {
+     "path": "studio-cars/deliveryVan-lod0.masks.png",
+     "sha256": "3ea4579cc8d91ed4111026bfa5abfd8f92f59980c0edf91d32c18f8a894c571b",
+     "bytes": 20044114
+    },
+    "uv": {
+     "path": "studio-cars/deliveryVan-lod0.mask-uv.bin",
+     "sha256": "c84090a6d579d7ce34f814c7ebe2e7621da377181db13bbd3ef74d730eabccbc",
+     "bytes": 1739712
+    }
+   },
+   "uv": {
+    "primitives": 159,
+    "triangles": 144972,
+    "corners": 434916,
+    "repeatedVertexTriangles": 0,
+    "zeroAreaTriangles": 89,
+    "collapsedSlivers": 347,
+    "largestCollapsedSliverTexels": 1.462,
+    "widestCollapsedSliverTexels": 0.0598,
+    "uvDegenerateTriangles": 95,
+    "uvDegenerateOnNonZeroArea": 7,
+    "uvCutOutTriangles": 107,
+    "uvOverlappingTriangles": 0,
+    "coveredShare": 0.2082,
+    "texelsPerMetre": 159.2
+   },
+   "channels": {
+    "r_ao": {
+     "mean": 0.3457,
+     "p05": 0.0,
+     "p95": 1.0
+    },
+    "g_cavity": {
+     "mean": 0.2391,
+     "p05": 0.0,
+     "p95": 0.9922
+    },
+    "b_edge": {
+     "mean": 0.0472,
+     "p05": 0.0,
+     "p95": 0.3675
+    },
+    "a_dirt": {
+     "mean": 0.3407,
+     "p05": 0.0,
+     "p95": 0.8109
+    }
+   }
+  },
   "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {
    "set": "studio-cars",
    "body": "sedanLuxe",

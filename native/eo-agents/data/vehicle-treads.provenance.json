@@ -97,7 +97,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.8138,
      "normal_tilt_deg_p99": 85.0,
-     "seconds": 73.6
+     "seconds": 73.3
     }
    },
    "sidewall": {
@@ -131,7 +131,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.2908,
      "normal_tilt_deg_p99": 37.69,
-     "seconds": 64.3
+     "seconds": 68.4
     }
    }
   },
@@ -170,7 +170,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.7392,
      "normal_tilt_deg_p99": 82.0,
-     "seconds": 100.7
+     "seconds": 91.6
     }
    },
    "sidewall": {
@@ -204,7 +204,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.2795,
      "normal_tilt_deg_p99": 36.78,
-     "seconds": 76.4
+     "seconds": 72.9
     }
    }
   },
@@ -244,7 +244,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.8688,
      "normal_tilt_deg_p99": 75.0,
-     "seconds": 97.1
+     "seconds": 94.7
     }
    },
    "sidewall": {
@@ -278,7 +278,7 @@
      "ao_covered": 0.99902,
      "height_mean": 0.263,
      "normal_tilt_deg_p99": 31.71,
-     "seconds": 81.2
+     "seconds": 81.6
     }
    }
   }
@@ -346,19 +346,21 @@
   "/assets/vehicles/fleet-v4/sedanLuxe-lod1.glb": "a97bd3b566a882aab0a1380a3d01938ef77fe08ebdc310ac1717768a7abb8946",
   "/assets/vehicles/fleet-v4/sedanSport-lod0.glb": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
   "/assets/vehicles/fleet-v4/sedanSport-lod1.glb": "bf0340e9c4e6805e655e99fd51dcf84620efea6147499ecd07cf9fbabb4d345a",
+  "/assets/vehicles/studio-cars/boxTruck-lod0.glb": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
+  "/assets/vehicles/studio-cars/boxTruck-lod1.glb": "5b0d13c3f3ba1a6ec639278f55c6880faebf273961b2b86c4fa0ccba2725b36e",
   "/assets/vehicles/studio-cars/compactHatch-lod0.glb": "43e08c13b72aca41f9c4192cbf140d684dedde9be729f8061ece2839388a50c2",
   "/assets/vehicles/studio-cars/compactHatch-lod1.glb": "9dc33a222bc63cd789cfdf48f89587fbd0ba08b7ce1e0747a04174aaac59e318",
   "/assets/vehicles/studio-cars/compactHatchSport-lod0.glb": "7ca9a88178dd03ab88201478d7c628e529e1a966d7a85260735f62b2f99b784c",
   "/assets/vehicles/studio-cars/compactHatchSport-lod1.glb": "323deaa919a3672af5f2c6ac76fd7bacf89841dbb2e69301095b190776703a79",
   "/assets/vehicles/studio-cars/coupe-lod0.glb": "50820f2f38f2d7da0eb2717c9dcc626361103d69431b358c1641a4a8b56ad848",
   "/assets/vehicles/studio-cars/coupe-lod1.glb": "37dc092be86b9f69f0d1945d99d4b194f753f1cc1d8f7bfb600313a5eedc1668",
+  "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+  "/assets/vehicles/studio-cars/deliveryVan-lod1.glb": "a233bf66ef345b8e06a7890c228c70df727237400f253061375912414191988a",
   "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
   "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb": "fd4be92afb90d166e89a66bace4a9c53539f2bbf3f11cc70919676c490ec9a30",
   "/assets/vehicles/studio-cars/sedanSport-lod0.glb": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
   "/assets/vehicles/studio-cars/sedanSport-lod1.glb": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37",
   "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb": "ed13cd0c33593f69028dabe733426dedca576094df51f0cb66edde7fae7f4bc9",
-  "/assets/vehicles/patrol-sedan/patrolSedan-lod1.glb": "0ae73ba544711b9e848c4cabcd85cc42f80abfc8c0cd8b6606bbc7d03f3ea9c4",
-  "/assets/vehicles/studio-cars/boxTruck-lod0.glb": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
-  "/assets/vehicles/studio-cars/boxTruck-lod1.glb": "5b0d13c3f3ba1a6ec639278f55c6880faebf273961b2b86c4fa0ccba2725b36e"
+  "/assets/vehicles/patrol-sedan/patrolSedan-lod1.glb": "0ae73ba544711b9e848c4cabcd85cc42f80abfc8c0cd8b6606bbc7d03f3ea9c4"
  }
 }

@@ -197,8 +197,33 @@ struct Hinge {
     open_limit_radians: f32,
 }
 
+/// A sliding door's way open: node-local points from shut (the origin) to full travel.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Slide {
+    slide_path: Vec<[f32; 3]>,
+}
+
+impl Slide {
+    /// The offset at `t` of the travel (0 to 1) by length along the path.
+    fn at(&self, t: f32) -> Vec3 {
+        let p = |i: usize| Vec3::from(self.slide_path[i]);
+        let legs = 1..self.slide_path.len();
+        let mut left = t * legs.clone().map(|i| p(i).distance(p(i - 1))).sum::<f32>();
+        for i in legs {
+            let leg = p(i).distance(p(i - 1));
+            if left <= leg {
+                return p(i - 1).lerp(p(i), left / leg.max(1e-6));
+            }
+            left -= leg;
+        }
+        p(self.slide_path.len() - 1)
+    }
+}
+
 /// Fleet hinge extras use the node's local frame. Sample them into the same
 /// palette as authored clips. The driver's door already uses its own hinge.
+/// A van's second rear door and its sliding door open with the trunk.
 pub(super) fn hinges(g: &gltf::Gltf) -> Result<Panels> {
     let scene = g
         .default_scene()
@@ -219,12 +244,29 @@ pub(super) fn hinges(g: &gltf::Gltf) -> Result<Panels> {
         stack.extend(n.children().map(|child| (child, transform)));
         let slot = match n.name() {
             Some("Hood") => 0,
-            Some("Trunk") => 1,
+            Some("Trunk" | "Door_RearL" | "Door_Slide") => 1,
             Some("Door_FR") => 2,
             _ => continue,
         };
         let Some(extra) = n.extras() else { continue };
         let data: serde_json::Value = serde_json::from_str(extra.get())?;
+        if data.get("slidePath").is_some() {
+            let slide: Slide = serde_json::from_value(data)?;
+            ensure!(
+                slide.slide_path.len() >= 2
+                    && slide.slide_path[0] == [0.; 3]
+                    && slide.slide_path.iter().flatten().all(|v| v.is_finite() && v.abs() < 3.),
+                "invalid slide"
+            );
+            let part = 32 + 4 * (rows.len() / (3 * FRAMES)) + slot;
+            ensure!(part < 256, "too many vehicle hinges");
+            tags[n.index()] = part as u32;
+            for frame in 0..FRAMES {
+                let off = transform.transform_vector3(slide.at(frame as f32 / (FRAMES - 1) as f32));
+                rows.extend_from_slice(&Mat4::from_translation(off).transpose().to_cols_array_2d()[..3]);
+            }
+            continue;
+        }
         if data.get("hingeAxis").is_none() {
             continue;
         }
@@ -266,6 +308,15 @@ mod tests {
     fn automotive_blender_pigment_survives_export() {
         let c = crate::hex_linear("#6C3790");
         assert_eq!(pigment([c[0], c[1], c[2], 1.]), "#6C3790");
+    }
+
+    #[test]
+    fn automotive_van_doors_slide_out_then_back() {
+        let slide = Slide { slide_path: vec![[0.; 3], [-0.1, 0., 0.], [-0.1, 0., -1.3]] };
+        assert_eq!(slide.at(0.), Vec3::ZERO);
+        assert!(slide.at(0.1 / 1.4).distance(Vec3::new(-0.1, 0., 0.)) < 1e-4);
+        assert!(slide.at(1.).distance(Vec3::new(-0.1, 0., -1.3)) < 1e-4);
+        assert!(slide.at(0.5).distance(Vec3::new(-0.1, 0., -0.6)) < 1e-4);
     }
 
     #[test]

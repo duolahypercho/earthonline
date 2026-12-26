@@ -99,7 +99,7 @@ fn car_decals_bodies_find_their_frames() {
     assert!(across.length() > 1.5, "condensed along the panel: {}", across.length());
     assert!((across.normalize() - Vec3::from(words.across).normalize()).length() < 1e-5);
     // A straight side livery's frame is untouched.
-    let van = frame_body(&frames, "/fleet-v4/deliveryVan-lod0.glb");
+    let van = frame_body(&frames, "/studio-cars/deliveryVan-lod0.glb");
     let side = &van.frames["side_left"];
     let at = row("deliveryVan") + 1 + 4 * 18;
     let t0 = f(at);
@@ -183,6 +183,43 @@ fn looking(target: Vec3, dir: Vec3, d: f32, agents: Vec<GpuAgent>) -> Scene {
     let eye = target + dir.normalize() * d;
     let f = (target - eye).normalize();
     Scene { eye, yaw: f.x.atan2(-f.z), pitch: f.y.asin(), agents, hours: &DAY }
+}
+
+/// (car/livery/parcel-brands) The paint picks the brand: a blue, a brown and a white van in a
+/// row each carry their lettering on both sides and on the left rear door.
+#[test]
+fn car_decals_parcel_brands_follow_the_paint() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let ctx = gpu();
+    let size = (1440, 810);
+    let pi = std::f32::consts::PI;
+    // jungle sloth, Whoops, Fed Up: the commercial list's blue, brown and white (red in the low byte)
+    let paints = [0xff68_4a2f, 0xff37_465a, 0xffe6_eae9];
+    let row = |step: Vec3, yaw: f32| -> Vec<GpuAgent> { paints.iter().enumerate().map(|(k, c)| car("deliveryVan", step * (k as f32 - 1.0), yaw, *c)).collect() };
+    let mid = Vec3::new(0.0, 1.3, 0.0);
+    let views = [
+        ("left", looking(mid, Vec3::new(1.0, 0.06, 0.0), 13.0, row(Vec3::Z * -6.2, 0.0))),
+        ("right", looking(mid, Vec3::new(1.0, 0.06, 0.0), 13.0, row(Vec3::Z * -6.2, pi))),
+        ("rear", looking(mid, Vec3::new(0.0, 0.06, 1.0), 9.0, row(Vec3::X * 3.4, pi))),
+    ];
+    for (name, scene) in &views {
+        let (on, note, _) = shot(&ctx, true, true, Cars::Play, size, scene);
+        if let Some(note) = note {
+            eprintln!("car decals: skipped: {note}");
+            return;
+        }
+        let (off, _, _) = shot(&ctx, false, false, Cars::Play, size, scene);
+        save(&format!("brands-{name}-on"), &on[0].1, size);
+        save(&format!("brands-{name}-off"), &off[0].1, size);
+        // one van a third of the frame
+        let mut moved = [0u32; 3];
+        for (i, (a, b)) in off[0].1.chunks_exact(4).zip(on[0].1.chunks_exact(4)).enumerate() {
+            let d = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+            moved[(i as u32 % size.0 * 3 / size.0) as usize] += u32::from(d > 24);
+        }
+        eprintln!("car decals, brands {name}: pixels clearly changed on each van {moved:?}");
+        assert!(moved.iter().all(|&n| n > 300), "{name}: every van carries its brand: {moved:?}");
+    }
 }
 
 /// (evidence, `EO_CAR_DECALS_SAVE=<dir>`) Every sticker at 1, 5 and 15 m in the play look's

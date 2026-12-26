@@ -14,11 +14,21 @@ const PARTS: [&str; 9] = [
     "Wheel_RR_Spin",
 ];
 
+/// A needle's swing from empty to full in degrees, unless its node's extras say otherwise.
+const SWEEP: f32 = 264.;
+
 #[derive(Clone, Copy, Debug)]
 struct Pivot {
     origin: Vec3,
     axis: Vec3,
     rest: f32,
+    sweep: f32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Dial {
+    sweep_degrees: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -61,10 +71,15 @@ impl Instruments {
             } else {
                 0.
             };
+            let sweep = n.extras().as_ref()
+                .and_then(|e| serde_json::from_str::<Dial>(e.get()).ok())
+                .map_or(SWEEP, |d| d.sweep_degrees);
+            ensure!(sweep.is_finite() && sweep.abs() <= 360., "invalid sweep on {}", PARTS[i]);
             pivots[i] = Some(Pivot {
                 origin: world.transform_point3(Vec3::ZERO),
                 axis,
                 rest,
+                sweep: sweep.to_radians(),
             });
             tags[n.index()] = 17 + i as u32;
         }
@@ -88,7 +103,7 @@ impl Instruments {
             let r = match i {
                 0..=3 => Mat4::from_axis_angle(
                     p.axis,
-                    readings[i].clamp(0., 1.) * 264_f32.to_radians() - p.rest,
+                    readings[i].clamp(0., 1.) * p.sweep - p.rest,
                 ),
                 // The authored steering clip gives 294 degrees at 28 degrees of rack lock.
                 4 => Mat4::from_axis_angle(p.axis, -10.5 * rack),

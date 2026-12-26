@@ -26,6 +26,7 @@ use crate::{DEPTH_FORMAT, DRAW_ARGS_BYTES, GpuContext, IDS_FORMAT};
 use anyhow::{Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use eo_agents::library::Library;
+use eo_agents::rail::lrv4 as rail_lrv4;
 use eo_agents::{AgentVertex, GpuAgent, LODS};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -2300,27 +2301,56 @@ fn pack_snorm8x4(n: glam::Vec3) -> u32 {
 /// Build a compact dynamic RT model library for every vehicle body (LOD1 preferred, fallback LOD2/LOD0)
 /// plus a fast `model_id -> is_vehicle` mask for `AgentsGpu::upload`.
 /// Excludes non-vehicle helper models (selfie phone, ground contact patch, `--npc-life` handheld props & companion dog).
-/// Partition the four groups of sliding leaves. The same part codes and side
-/// test drive ag_rail_door in agents_common.wgsl.
+/// Partition the sliding leaves: four groups (side, then direction) for each
+/// kind of door in `lrv4::SLIDES`. The same part codes and side test drive
+/// ag_rail_door in agents_common.wgsl.
 fn rail_door_group(vertex: &eo_agents::AgentVertex) -> Option<usize> {
-    let part = (vertex.tag >> 16) & 255;
-    match part {
-        15 | 16 => Some(2 * usize::from(vertex.pos[0] > 0.) + (part - 15) as usize),
-        _ => None,
-    }
+    let part = ((vertex.tag >> 16) & 255).wrapping_sub(rail_lrv4::DOOR_PART) as usize;
+    (part < 2 * RAIL_DOOR_KINDS).then(|| 4 * (part / 2) + 2 * usize::from(vertex.pos[0] > 0.) + part % 2)
 }
 
 fn rail_door_offset(group: usize, phase: f32) -> glam::Vec3 {
-    let side = if group >= 2 { 1. } else { -1. };
+    let side = if group % 4 >= 2 { 1. } else { -1. };
     if side * phase <= 0. { return glam::Vec3::ZERO; }
     let smooth = |lo: f32, hi: f32| {
         let x = ((phase.abs() - lo) / (hi - lo)).clamp(0., 1.);
         x * x * (3. - 2. * x)
     };
-    let slide = if group % 2 == 0 { 0.68 } else { -0.68 };
+    let reach = rail_lrv4::SLIDES[group / 4];
+    let slide = if group % 2 == 0 { reach } else { -reach };
     glam::Vec3::new(side * 0.064 * smooth(0., 0.18), 0., slide * smooth(0.12, 1.))
 }
 
+const RAIL_DOOR_KINDS: usize = rail_lrv4::SLIDES.len();
+
+/// The descriptor of one map of a rail material (gltf_maps.wgsl `pbr_core`).
+fn rail_map(lib: &Library, material: usize, kind: eo_assets::material_extensions::MapKind) -> Option<&eo_agents::AgentMaterial> {
+    let second = Some(-lib.materials.get(material)?.emissive[3]).filter(|link| *link >= 1.)? as usize;
+    let count = (-1 - lib.materials.get(second)?.layer).max(0) as usize;
+    lib.materials.get(second + 1..=second + count)?.iter().find(|m| m.emissive[3] == kind as u32 as f32)
+}
+
+/// The texel under a vertex of a mapped rail material (linear base colour, or
+/// occlusion, roughness and metal). None without that map.
+fn rail_texel(lib: &Library, v: &eo_agents::AgentVertex, kind: eo_assets::material_extensions::MapKind) -> Option<[f32; 3]> {
+    let map = rail_map(lib, (v.tag & 0xffff) as usize, kind)?;
+    let image = lib.gltf_maps.images.get(map.params[0] as usize)?;
+    let [u, w] = [v.joints, v.weights].map(f32::from_le_bytes);
+    let at = |row: [f32; 2], offset: f32, size: u32| {
+        let t = row[0] * u + row[1] * w + offset;
+        ((t - t.floor()) * size as f32).min(size as f32 - 1.) as usize
+    };
+    let x = at([map.base[0], map.base[1]], map.emissive[0], image.width);
+    let y = at([map.base[2], map.base[3]], map.emissive[1], image.height);
+    let texel = image.rgba.get(4 * (y * image.width as usize + x)..)?;
+    Some(std::array::from_fn(|k| {
+        let c = f32::from(texel[k]) / 255.;
+        if image.srgb { eo_agents::srgb_to_linear(c) } else { c }
+    }))
+}
+
+/// Returns the bodies, which models are drawn, and the leaf bodies of the rail
+/// cars: a block of one row a model for each kind of door.
 fn build_vehicle_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibrary>, Vec<bool>, Vec<Option<[Option<u32>; 4]>>) {
     build_vehicle_rt_library_from(lib, None)
 }
@@ -2335,12 +2365,14 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
 
     let surface_lighting = crate::look::shader_features().surface_lighting;
     let mut is_vehicle = vec![false; lib.models.len()];
-    let mut doors = vec![None; lib.models.len()];
+    let mut doors = vec![None; RAIL_DOOR_KINDS * lib.models.len()];
     let mut models = Vec::new();
     for (model_id, m) in lib.models.iter().enumerate() {
         let mid = model_id as u32;
         let rail_car = eo_agents::rail::is_rolling_stock(m);
-        if rail_car { doors[model_id] = Some([None; 4]); }
+        if rail_car {
+            for kind in 0..RAIL_DOOR_KINDS { doors[kind * lib.models.len() + model_id] = Some([None; 4]); }
+        }
         if m.class != eo_agents::CLASS_VEHICLE
             || (m.skeleton == eo_agents::rail::RAIL && !rail_car)
             || Some(mid) == lib.meta.phone_model
@@ -2365,7 +2397,7 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
             }
         }
         let Some((mesh, gm)) = chosen else { continue };
-        for component in 0usize..if rail_car { 5 } else { 1 } {
+        for component in 0usize..if rail_car { 1 + 4 * RAIL_DOOR_KINDS } else { 1 } {
             let group = component.checked_sub(1usize);
             let mut remap: HashMap<u32, u32> = HashMap::new();
             let mut verts: Vec<Vertex> = Vec::new();
@@ -2378,6 +2410,9 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
                     if rail_car {
                         let Some(v) = lib.vertices.get((gm.base_vertex + tri[0] as i32) as usize) else { return Vec::new() };
                         if rail_door_group(v) != group { continue; }
+                        // Traced triangles have no cut-outs: leave the lettering to its panel.
+                        let base = rail_map(lib, (v.tag & 0xffff) as usize, eo_assets::material_extensions::MapKind::BaseColor);
+                        if base.is_some_and(|map| map.rough_flatten >= 0.) { continue; }
                     }
                     for &raw in tri {
                         let abs_v = gm.base_vertex + raw as i32;
@@ -2405,16 +2440,21 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
                                     rgb = [255, 255, 255];
                                     vtag = RT_DYN_VTAG_VEHICLE_PAINT;
                                 } else {
-                                    rgb = [lin_to_srgb_u8(mat.base[0]), lin_to_srgb_u8(mat.base[1]), lin_to_srgb_u8(mat.base[2])];
+                                    use eo_assets::material_extensions::MapKind;
+                                    let texel = |kind| if rail_car { rail_texel(lib, &av, kind) } else { None }.unwrap_or([1.; 3]);
+                                    let base = texel(MapKind::BaseColor);
+                                    rgb = std::array::from_fn(|k| lin_to_srgb_u8(mat.base[k] * base[k]));
                                     if surface_lighting {
-                                        vtag = crate::rt_scene::opaque_material_tag(mat.params[0], mat.params[1]);
+                                        let [_, rough, metal] = texel(MapKind::MetallicRoughness);
+                                        vtag = crate::rt_scene::opaque_material_tag(mat.params[0] * rough, mat.params[1] * metal);
                                     }
                                 }
                             }
                             let idx = verts.len() as u32;
                             verts.push(Vertex {
                                 pos: av.pos,
-                                normal: u32::from_le_bytes(av.normal.map(|b| b as u8)),
+                                // (`--muni-lrv4`) the spare byte is the raster's alone.
+                                normal: u32::from_le_bytes(std::array::from_fn(|k| if rail_car && k == 3 { 0 } else { av.normal[k] as u8 })),
                                 color: u32::from_le_bytes([rgb[0], rgb[1], rgb[2], vtag]),
                             });
                             idx
@@ -2435,8 +2475,9 @@ fn build_vehicle_rt_library_from(lib: &Library, mut sources: Option<&mut Vec<cra
             }
             if !parts.is_empty() && !verts.is_empty() {
                 let id = if let Some(group) = group {
-                    let id = (lib.models.len() + 4 * model_id + group) as u32;
-                    doors[model_id].as_mut().unwrap()[group] = Some(id);
+                    let row = group / 4 * lib.models.len() + model_id;
+                    let id = (lib.models.len() + 4 * row + group % 4) as u32;
+                    doors[row].as_mut().unwrap()[group % 4] = Some(id);
                     id
                 } else {
                     is_vehicle[model_id] = true;
@@ -3346,7 +3387,12 @@ impl AgentsGpu {
         // what the builder reads of the library: the people's features from their first mesh
         // (AG_HAS_RAIL also controls subway rider lighting, even if the train meshes themselves
         // are all in the vehicle range), the cars' rail
-        let people_features = |k: u32| (k, agent_material_features(lib, k..mesh_count, sf).0);
+        let people_features = |k: u32| {
+            let mut f = agent_material_features(lib, k..mesh_count, sf).0;
+            // (`--muni-lrv4`) the one mapped body drawn in the people's range
+            if rail_lrv4::id(lib).is_some() { f.pbr = draw_features.pbr; }
+            (k, f)
+        };
         let people_split = split.map(people_features);
         // An eligible library is immutable over a shader rebuild. Check its
         // mesh and material ownership here, outside the per-frame draw.
@@ -4194,12 +4240,20 @@ impl AgentsGpu {
     pub fn model_ray_tracing(&self, scene: &crate::rt_scene::RtScene, model: u32) -> bool {
         use crate::rt_scene::{RT_DYN_KIND_PERSON, RT_DYN_KIND_VEHICLE, RT_PERSON_POSE_IDLE, person_rt_model_id};
         if self.rt_vehicle_models.get(model as usize).copied().unwrap_or(false) {
-            let leaves = self.rt_rail_doors.get(model as usize).copied().flatten().unwrap_or([None; 4]);
-            return std::iter::once(model).chain(leaves.into_iter().flatten())
+            return std::iter::once(model).chain(self.rail_leaves(model).map(|(_, id)| id))
                 .all(|id| scene.dynamic_model_registered(RT_DYN_KIND_VEHICLE, id));
         }
         self.rt_person_models.get(model as usize).copied().unwrap_or(false)
             && scene.dynamic_model_registered(RT_DYN_KIND_PERSON, person_rt_model_id(model, RT_PERSON_POSE_IDLE))
+    }
+
+    /// The traced leaves of a rail car with their groups (`rail_door_group`).
+    fn rail_leaves(&self, model: u32) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let rows = self.rt_vehicle_models.len();
+        (0..RAIL_DOOR_KINDS).flat_map(move |kind| {
+            let row = self.rt_rail_doors.get(kind * rows + model as usize).copied().flatten().unwrap_or([None; 4]);
+            row.into_iter().enumerate().filter_map(move |(k, id)| Some((4 * kind + k, id?)))
+        })
     }
 
     /// Cooked dynamic RT vehicle models for `RtScene::set_agent_library` (`None` when RT is off).
@@ -4450,8 +4504,7 @@ impl AgentsGpu {
                     continue;
                 }
                 if has_v && self.rt_vehicle_models.get(a.model as usize).copied().unwrap_or(false) {
-                    let rail_doors = self.rt_rail_doors.get(a.model as usize).and_then(Option::as_ref);
-                    let rail = rail_doors.is_some();
+                    let rail = self.rt_rail_doors.get(a.model as usize).is_some_and(Option::is_some);
                     let mut rt_flags = a.flags;
                     if rail && a.anim > 0. {
                         rt_flags |= eo_agents::AGENT_IN_BORE;
@@ -4470,10 +4523,9 @@ impl AgentsGpu {
                         flags: rt_flags,
                     };
                     rt_v.push(instance);
-                    if let Some(doors) = rail_doors {
+                    if rail {
                         let rotation = glam::Quat::from_array(a.rot);
-                        for (group, model) in doors.iter().copied().enumerate() {
-                            let Some(model) = model else { continue };
+                        for (group, model) in self.rail_leaves(a.model) {
                             let offset = rotation * rail_door_offset(group, a.clip_phase) * a.scale;
                             rt_v.push(crate::rt_scene::RtAgentInstance {
                                 model,
@@ -7412,3 +7464,6 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
 #[cfg(test)]
 #[path = "advanced_pbr_tests.rs"]
 mod advanced_pbr_tests;
+
+#[cfg(test)]
+mod rail_lrv4_tests;
