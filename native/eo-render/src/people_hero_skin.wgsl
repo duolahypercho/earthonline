@@ -1158,13 +1158,13 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 out.sharp_w *= 1.0 - 0.40 * sun * detail;
                 out.vellus_mask = 0.31 * (cheek_m + 0.55 * ear_m) * detail;
                 let varied = vec3<f32>(0.194, -0.108, -0.073) * (blood + 0.43 * sun)
-                          + vec3<f32>(0.255, 0.215, 0.144) * pigment;
-                let dry = min(0.145, 0.052 * (0.87 + 1.15 * blood) + 0.07 * pigment + 0.036 * cheek);
+                          + vec3<f32>(0.206, 0.184, 0.115) * pigment;
+                let dry = clamp(0.081 + 0.055 * blood + 0.063 * pigment - 0.022 * nose, 0.0, 0.148);
                 let dry_skin = detail * (1.0 - rain_wet);
                 out.rough_broad = clamp(out.rough_broad + (dry - 0.072 * film * front) * dry_skin, 0.14, 0.89);
                 // The narrow lobe is sensitive to the oil film and to
                 // the recessed pore walls that already attenuate it.
-                let cuticle = 0.068 * pigment + 0.084 * (1.0 - out.pore_cav);
+                let cuticle = 0.066 * pigment + 0.084 * (1.0 - out.pore_cav) + 0.035 * (1.0 - film);
                 out.rough_sharp = clamp(out.rough_sharp + cuticle * dry_skin, 0.02, 1.0);
                 out.albedo *= 1.0 + detail * (front * varied - freckle * vec3<f32>(0.72, 0.79, 0.82));
                 if (HF_WRINKLES) {
@@ -1238,7 +1238,7 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 // The measured diffuse normals are already filtered over
                 // the epidermal path. Keep the wider dermal pass from
                 // washing out the thinner tissue over the lid and lip.
-                out.sss_strength *= 0.80 - 0.16 * max(out.portrait_folds.x, out.portrait_folds.y);
+                out.sss_strength *= 0.62 - 0.14 * max(out.portrait_folds.x, out.portrait_folds.y);
             }
             if (HF_NPC_REALISM) {
                 if (out.flush_scatter > 0.01) {
@@ -1745,6 +1745,23 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                     let light = 0.25 + exposed * (0.30 + 0.24 * sun);
                     let soft = 0.68 + 0.63 * exposed;
                     aperture *= mix(soft, light, enamel);
+                    // The tongue shares the dental chart, but the tissue channel
+                    // identifies its wet surface. In bind space the lip seam is
+                    // about 0.12 head heights forward of the eyes. The jaw opens
+                    // by 0.12 head heights and retracts the tongue by another 0.05.
+                    // Integrate the visible strip of sky from the middle of the gap.
+                    let tissue = oral_mask.g * (1.0 - enamel);
+                    let drop = saturate(max(hero_morph_w(slot, 48u), hero_morph_w(slot, 49u)));
+                    let half_gap = 0.061 * jaw + 0.012 * (lift + drop);
+                    let recess = max(0.012, 0.12 - in.head_local_ao.z + 0.024 * jaw);
+                    let window = half_gap * inverseSqrt(half_gap * half_gap + recess * recess);
+                    let visible = window * (1.0 - 0.89 * side);
+                    // The opening admits diffuse light even when the lip blocks
+                    // the sun. Keep the red return in shadow and the saliva
+                    // highlight on the exposed part of the tongue.
+                    let mucosa = 0.08 + 0.83 * visible;
+                    aperture = mix(aperture, mucosa, tissue);
+                    out.albedo *= mix(vec3f(1.0), vec3f(1.04, 1.18, 1.13), tissue);
                     // Retain the authored crown relief and interproximal grooves.
                     comb_xy *= 1.0 + 0.15 * enamel;
                 }
@@ -1762,7 +1779,8 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                     out.sharp_w = clamp(out.sharp_w + front_enamel * 0.10, 0.0, 0.24);
                 }
                 if (hero_is_portrait(inst.rig_info.y)) {
-                    out.mouth_spec_damp *= 0.24;
+                    let wet_tissue = oral_mask.g * (1.0 - enamel);
+                    out.mouth_spec_damp *= mix(0.24, 0.42, wet_tissue);
                 }
             } else if (is_human_dna) {
                 // `prim 5 (dna_teeth_gums)` merges teeth (`COLOR_0 = [180,120,210]`, `thick=0.71, root=0.47`)
@@ -1948,6 +1966,53 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                     let fall = hskin_vnoise2(vec2f(p.x + 0.4 * p.z, p.y - 0.2 * p.z) * 38.0) - 0.5;
                     out.albedo *= 1.0 - 0.19 * seam - 0.085 * gather + 0.072 * fall * fade;
                     out.rough_broad = clamp(out.rough_broad + 0.06 * fall * fade, 0.68, 0.96);
+                    // The wool panel and the turned collar share an atlas
+                    // swatch. Set the wale spacing in bind metres so a
+                    // sleeve boundary cannot change its size or direction.
+                    let neck = vec2f(p.x, p.z + 0.011);
+                    let r = max(length(neck), 0.005);
+                    let collar = smoothstep(1.397, 1.434, p.y) * (1.0 - smoothstep(0.099, 0.117, r));
+                    let bend = 0.36 * p.x * p.x + 0.042 * p.x;
+                    let tuck = smoothstep(0.95, 1.02, p.y) * (1.0 - smoothstep(1.2, 1.31, p.y));
+                    let fold_a = hskin_crease(p.y - 1.060 - bend - 0.14 * p.x, 0.011);
+                    let fold_b = hskin_crease(p.y - 1.142 - bend + 0.32 * p.x, 0.015);
+                    let hip = smoothstep(-0.042, 0.11, p.x);
+                    let fold = mix(fold_a, fold_b, hip) * (tuck * fade);
+                    let along = (1.0 - collar) * (1.0 - smoothstep(0.16, 0.225, x));
+                    let placket = hskin_crease(r + 0.43 * (p.y - 1.41) - 0.108, 0.0031)
+                          * smoothstep(1.363, 1.396, p.y) * (1.0 - smoothstep(1.416, 1.445, p.y));
+                    let direction = vec3f(neck.y, 0.0, -neck.x) / r;
+                    let wool = vec2f(along, collar) * (1.0 - smoothstep(0.00068, 0.00225, footprint));
+                    var ridge = 0.0;
+                    var slope = vec2f(0.);
+                    if (wool.x > 0.) {
+                        let rib = p.x * 1403.0;
+                        ridge += wool.x * cos(rib);
+                        slope.x = sin(rib) * wool.x * 0.088;
+                    }
+                    if (wool.y > 0.) {
+                        let rib = atan2(neck.x, select(neck.y, 0.005, r <= 0.005)) * 86.0;
+                        ridge += wool.y * cos(rib);
+                        slope.y = sin(rib) * wool.y * 0.244;
+                    }
+                    // Comb in the surface tangent plane. Compute the slope
+                    // from bind-space derivatives so it follows a bent arm.
+                    let fibre = vec3f(slope.x, 0., 0.) + direction * slope.y
+                              + vec3f(0., 1., 0.) * (0.26 * fold.x + 0.075 * placket.x);
+                    let du = cross(world_dy, ng);
+                    let dv = cross(ng, world_dx);
+                    let det = dot(du, world_dx);
+                    let grad = (dot(fibre, local_dx) * du + dot(fibre, local_dy) * dv)
+                        * (sign(det) / max(0.22 * abs(det), 1e-10));
+                    let bump = vec2f(dot(grad, t_vec), -dot(grad, b_vec));
+                    comb_xy += clamp(bump, vec2f(-0.39), vec2f(0.39));
+                    let melange = hskin_vnoise2(vec2f(p.x + p.z * 0.32, p.y - p.z * 0.17)
+                                                    * vec2f(175., 693.)) - 0.5;
+                    let fleck = (1.0 - smoothstep(0.00058, 0.0025, footprint)) * melange;
+                    out.albedo *= 1.0 + 0.054 * ridge + 0.236 * fleck - 0.184 * fold.y
+                                 - fade * (0.18 * collar + 0.285 * placket.y);
+                    out.pore_cav *= 1.0 - fade * (0.14 * placket.y + 0.114 * collar);
+                    out.sheen_str *= 1.0 + 0.35 * fleck;
                 }
                 if (hero_is_portrait(inst.rig_info.y) && cloth_page) {
                     // The stitched seams and yarn direction are in the
@@ -2336,11 +2401,16 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
         ind_irr_d *= vec3<f32>(1.0) + return_light * spread;
     }
     if (hero_is_portrait(h_instances[slot].rig_info.y) && s.role == HERO_ROLE_TEETH) {
-        // Integrate the light that has reflected around the inside of
-        // the mouth. More reaches surfaces shadowed from direct light.
         let occluded = 1.0 - max(dot(n_d, l_key), 0.0) * vis_key;
-        let warm = vec3<f32>(0.028, 0.0077, 0.0048);
-        diffuse_acc += ind_irr_d * (warm / HERO_PI) * (occluded * occluded);
+        // Light reflected by the lips and cheeks reaches the recessed
+        // teeth and the top of the tongue. More light returns
+        // from enamel as the lips part. The pigment attenuates
+        // each exchange, including the second one between teeth.
+        let lip = vec3f(0.028, 0.0077, 0.0048);
+        let bounce = s.albedo * (vec3f(0.194, 0.147, 0.13) + s.albedo * vec3f(0.35, 0.33, 0.31));
+        let opening = smoothstep(0.036, 0.31, s.ao);
+        let fill = ind_irr_d * mix(0.68, 2.12, opening) + e_key * (0.036 * opening);
+        diffuse_acc += fill * ((lip + bounce) / HERO_PI) * (occluded * occluded);
     }
     let dfg_d = hero_dfg(nv_d, s.rough_broad);
     let fss_d = f0_d * dfg_d.x + vec3<f32>(dfg_d.y);
