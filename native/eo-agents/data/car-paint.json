@@ -145,6 +145,17 @@
       }
     },
     {
+      "id": "car/paint/commercial",
+      "master": "paint",
+      "note": "Working vehicles' paint: a single-stage solid enamel, no flakes, its colour itself, the lacquer's lobe at car/master/paint coat_rough_old plus peel_rough (agents_draw.wgsl `works`). By body: 0 the ordinary paint, 1 this paint, 2 this paint with the cab (VehiclePaint) in the white of the body's own VehicleLiveryBodyWhite.",
+      "source": "estimate: the owner's word of 2026-12-25 (a used work truck); the gloss is the car records' old lacquer",
+      "params": {
+        "boxTruck": { "value": 2, "bounds": [0, 2] },
+        "deliveryVan": { "value": 1, "bounds": [0, 2] },
+        "cityBus": { "value": 1, "bounds": [0, 2] }
+      }
+    },
+    {
       "id": "car/fleet-colours/on-street",
       "master": "paint",
       "note": "The civilian fleet's colours by family, % of cars on a street. Each family's share is split over its palette colours as agents-js.json's civilian weights split it (eo-agents car_paint.rs FAMILIES). Red here is LA's RD (4.8 %); maroon (MR, 0.8 %) is burgundy's. An SF check: iSeeCars counts 16.9 % 'colourful' (not white, black, grey or silver) among used cars sold in the San Francisco-Oakland-San Jose metro (January 2025 to May 2026); these shares give 19.2 %.",

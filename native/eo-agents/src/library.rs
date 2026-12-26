@@ -480,6 +480,7 @@ impl Builder {
                 let l = length;
                 ([-0.9, 0.0, -l / 2.0], [0.9, 1.5, l / 2.0])
             });
+        let lods = &*crate::automotive::commercial_paint(id, lods); // (car-paint.json car/paint/commercial)
         let boxed = box_body(min, max);
         let mut meshes = [NO_MESH; LODS];
         // One block of cage offsets serves every level (agents_dents.wgsl): their cages' points must agree.
@@ -913,6 +914,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(format!("{stamp:?}").as_bytes());
     }
     h.update(include_bytes!("automotive.rs"));
+    h.update(crate::car_paint::text()); // the commercial bodies
     h.update(include_bytes!("automotive/surface.rs"));
     h.update(include_bytes!("automotive/records.rs"));
     h.update(include_bytes!("automotive/rebind.rs"));
