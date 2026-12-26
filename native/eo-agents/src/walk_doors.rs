@@ -99,10 +99,14 @@ mod tests {
             let i = 3 * (leaf * FRAMES + frame);
             Vec3::from_array([0, 1, 2].map(|k| glam::Vec4::from_array(rows[i + k]).dot(p.extend(1.0))))
         };
-        // the first front leaf's outer edge: where it was when shut, inside the bus when open
-        let edge = Vec3::new(-1.078, 1.0, 5.25);
-        assert!(at(0, 0, edge).distance(edge) < 1e-4);
-        let open = at(0, FRAMES - 1, edge);
-        assert!((open.distance(Vec3::new(-1.078, 1.0, 5.48)) - 0.23).abs() < 1e-3 && open.x > -0.9, "{open}");
+        // Door_F1 slides and glides (scripts/assets/city-bus/build/doors.py: 85 deg about +y). In the
+        // model its two edges are at x -1.25, z 5.73 (jamb) and z 5.30 (free): open, the jamb edge has
+        // come inside the bus and the free edge is still in the wall, both at the jamb end.
+        let jamb = Vec3::new(-1.25, 1.0, 5.73);
+        let free = Vec3::new(-1.25, 1.0, 5.30);
+        assert!(at(0, 0, jamb).distance(jamb) < 1e-4);
+        let (j, f) = (at(0, FRAMES - 1, jamb), at(0, FRAMES - 1, free));
+        assert!(j.distance(Vec3::new(-0.844, 1.0, 5.673)) < 2e-3, "{j}");
+        assert!(f.distance(Vec3::new(-1.273, 1.0, 5.635)) < 2e-3, "{f}");
     }
 }
