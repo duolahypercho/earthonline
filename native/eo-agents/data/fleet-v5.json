@@ -7,8 +7,8 @@
    "lods": [
     {
      "url": "/assets/vehicles/fleet-v5/sedan-lod0.glb",
-     "sha256": "adb78be284817586ef0022a51287bcf31cdc996ce1038829383126a5e2f9ea6b",
-     "bytes": 16663292
+     "sha256": "cf7a54f8df9488732de574dfe111d38c930062a9426a9837ecd68007cc1cd45b",
+     "bytes": 16663288
     },
     {
      "url": "/assets/vehicles/fleet-v5/sedan-lod1.glb",
