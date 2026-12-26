@@ -610,6 +610,11 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             f_world, eye_right, mix(0.24, 0.40, dilation), i32(hd_layer),
             in.head_local_ao.x < 0.0, duvx, duvy, gx, gy);
         base_albedo = surface.pigment;
+        if (hero_is_portrait(inst.rig_info.y)) {
+            // Dark iris stroma and a shorter lit arc beneath the upper lid.
+            let iris = mix(vec3<f32>(0.59, 0.61, 0.64), vec3<f32>(0.39, 0.42, 0.45), upper_grad);
+            base_albedo *= mix(vec3<f32>(0.72, 0.81, 0.845), iris, surface.iris_weight);
+        }
         film_n = surface.film;
         iris_n = surface.iris;
         iris_bowl_n = surface.caustic;
@@ -827,6 +832,25 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         diffuse = e_key * direct.x * (base_albedo / HERO_PI);
         let environment = heye_source_environment(world, film_n, v, wet_rough, sm_enc_e, iv);
         cornea_spec = (e_key * direct.y + environment) * cornea_lid;
+        if (hero_is_portrait(inst.rig_info.y)) {
+            // Resolve the finite highlight at glancing incidence. Integrate
+            // the wet interface over the pixel instead of a point sample.
+            let spread = max(0.145, wet_rough);
+            let lobe = heye_source_light(film_n, iris_n, iris_bowl_n, is_iris_px, v, l_key, spread);
+            let r = reflect(-v, film_n);
+            let sky = smoothstep(-0.04, 0.09, r.y);
+            let exposed = sky * (1.0 - sm_enc_e) * (1.0 - hero_probe_sample(r, wet_rough).w);
+            let dome = max(hero_sh(r) * (lk_phys() / HERO_PI), look.hemi_sky.xyz / HERO_PI);
+            let film_f = collection_fresnel(vec3<f32>(HEYE_SOURCE_F0), dot(film_n, v));
+            // Resolve the brighter portion of the sky around the key
+            // azimuth. Only add incident light in an open, lit hemisphere.
+            let horizon = normalize(vec3<f32>(l_key.x, 0.29, l_key.z));
+            let azimuth = pow(max(0.0, dot(r, horizon)), 92.0);
+            let day = smoothstep(0.0, 0.46, l_key.y);
+            let sky_light = dome * (1.0 + azimuth * 19.0 * day);
+            let reflected = max(environment, sky_light * film_f * exposed);
+            cornea_spec = (e_key * mix(direct.y, lobe.y, 0.64) + reflected) * cornea_lid;
+        }
     } else {
         let nl_sclera = clamp((dot(ng, l_key) + 0.24) / 1.24, 0.0, 1.0);
         let nl_iris = heye_iris_caustic(mapped_eye, ng, iris_bowl_n, n_diff, l_key);
@@ -855,7 +879,12 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let rl = lk_luma(rad_raw);
         let rad = select(rad_raw, rad_raw * (6.0 / max(rl, 1e-4)), rl > 6.0);
         if (direct_eye) {
-            let local = heye_source_light(film_n, iris_n, iris_bowl_n, is_iris_px, v, l, wet_rough);
+            // Integrate the projected emitter as well as the corneal
+            // normal distribution when a lamp is close to the face.
+            let angle = clamp(li.size / dist_l, 0.0, 0.22);
+            let footprint = sqrt(wet_rough * wet_rough + 0.48 * angle);
+            let gloss = select(wet_rough, max(0.15, footprint), hero_is_portrait(inst.rig_info.y));
+            let local = heye_source_light(film_n, iris_n, iris_bowl_n, is_iris_px, v, l, gloss);
             diffuse += rad * local.x * (base_albedo / HERO_PI);
             cornea_spec += rad * local.y * cornea_lid;
         } else {
@@ -885,8 +914,16 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let transmission = vec3<f32>(1.0) - collection_fresnel(vec3<f32>(f0), dot(film_n, v));
         // Direct source lights already evaluated Fresnel at VoH.
         let key_transmission = select(transmission, vec3<f32>(1.0), direct_eye);
+        var orbital = ind_irr;
+        if (hero_is_portrait(inst.rig_info.y)) {
+            // The shell already supplies lid occlusion. Integrate the
+            // warm return from the surrounding skin only over the part
+            // of the globe shaded from direct sunlight.
+            let shaded = 1.0 - vis_key * max(0.0, dot(ng, l_key));
+            orbital *= 1.0 + vec3<f32>(0.96, 0.83, 0.77) * shaded * max(l_key.y, 0.0) * (1.0 - sm_enc_e);
+        }
         diffuse = (diffuse * lid_key * key_transmission
-                 + ind_irr * (base_albedo / HERO_PI) * lid_ind * transmission) * corner_ao;
+                 + orbital * (base_albedo / HERO_PI) * lid_ind * transmission) * corner_ao;
     } else {
         diffuse = (diffuse + ind_irr * (base_albedo / HERO_PI)) * (eff_lid_ao * socket_ao * corner_ao);
     }

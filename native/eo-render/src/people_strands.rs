@@ -302,17 +302,18 @@ struct StrandDrawUniform {
     screen: [f32; 4],
 }
 
+const PORTRAIT_FIBRES: u32 = 4_608;
+const PORTRAIT_KNOTS: u32 = PORTRAIT_FIBRES * order::KNOTS;
 const LIVE_BYTES: u64 = STRAND_SIM_VERT_CAP as u64 * 32;
-const HISTORY_BYTES: u64 = STRAND_SIM_VERT_CAP as u64 * 16;
 const JOB_BYTES: u64 = (STRAND_MAX_JOBS * std::mem::size_of::<StrandJobGpu>()) as u64;
 
-fn strand_resource_bytes(roots: u64, controls: u64) -> u64 {
+fn strand_resource_bytes(roots: u64, controls: u64, knots: u32) -> u64 {
     let uniforms = std::mem::size_of::<StrandSimUniform>()
         + std::mem::size_of::<HeroStrandDomUniform>()
         + std::mem::size_of::<StrandDrawUniform>();
     // One single-sample Depth32Float and one Rgba16Float, both without mips.
     let dom = u64::from(STRAND_DOM_SIZE).pow(2) * (4 + 8);
-    LIVE_BYTES + HISTORY_BYTES + JOB_BYTES + uniforms as u64 + dom + roots + controls
+    u64::from(knots) * (32 + 16) + JOB_BYTES + uniforms as u64 + dom + roots + controls
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -356,8 +357,8 @@ pub(super) fn compact_jobs(input: &[HeroStrandInstance], slots: &[Option<u32>]) 
     }).collect()
 }
 
-fn all_fit(demands: &[(u32, u32, u32)]) -> bool {
-    let mut left = u64::from(STRAND_SIM_VERT_CAP);
+fn all_fit(demands: &[(u32, u32, u32)], capacity: u32) -> bool {
+    let mut left = u64::from(capacity);
     for &(_, n, knots) in demands {
         let Some(next) = left.checked_sub(u64::from(n) * u64::from(knots)) else { return false };
         left = next;
@@ -485,7 +486,18 @@ impl FrameState {
     }
 }
 
+// The attached curl mass already covers the scalp. Add a stable prefix of
+// the priority-sorted fibres as their spacing becomes resolvable. At most
+// one 16-knot fibre per 80 pixels of the projected head square, with a
+// fixed upper bound. The mesh alone is sufficient at gameplay distance.
+fn portrait_fibres(distance: f32, scale: f32, focal_y: f32) -> u32 {
+    let head_px = 0.24 * scale * focal_y / distance.max(0.05);
+    let area = (head_px * head_px - 224.0 * 224.0).max(0.0);
+    ((area / 80.) as u32).min(PORTRAIT_FIBRES)
+}
+
 pub struct PeopleStrandsGpu {
+    portrait: bool,
     sim_bgl: wgpu::BindGroupLayout,
     sim_pipe: wgpu::ComputePipeline,
     dom_depth_pipe: wgpu::RenderPipeline,
@@ -536,7 +548,13 @@ impl PeopleStrandsGpu {
         sample_count: u32,
         debug_ids: bool,
         measured_scalp: bool,
+        portrait_only: bool,
     ) -> Self {
+        // Mixed catalogs reserve all of the shared pool for the cast.
+        // A single verified scalp can only submit the chosen prefix once.
+        let capacity = if features.people_portrait && portrait_only {
+            PORTRAIT_KNOTS
+        } else { STRAND_SIM_VERT_CAP };
         let cs = wgpu::ShaderStages::COMPUTE;
         let vs = wgpu::ShaderStages::VERTEX;
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
@@ -573,13 +591,13 @@ impl PeopleStrandsGpu {
         });
         let live_verts_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hero-strands-live"),
-            size: LIVE_BYTES,
+            size: u64::from(capacity) * 32,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let prev_pos_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hero-strands-prev"),
-            size: HISTORY_BYTES,
+            size: u64::from(capacity) * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -829,6 +847,7 @@ impl PeopleStrandsGpu {
         );
 
         Self {
+            portrait: features.people_portrait,
             sim_bgl,
             sim_pipe,
             dom_depth_pipe,
@@ -891,14 +910,19 @@ impl PeopleStrandsGpu {
             let max_s_here = max_strands_cap.saturating_sub(all_strands.len());
             let max_v_here = max_verts_cap.saturating_sub(all_verts.len()) / vps as usize;
             let s_cnt = g.strands.len().min(g.control_verts.len() / vps as usize).min(max_s_here).min(max_v_here);
-            all_strands.extend_from_slice(&g.strands[..s_cnt]);
-            all_verts.reserve(s_cnt * vps as usize);
-            for &cv in &g.control_verts[..s_cnt * vps as usize] {
+            let measured = g.kind == STRAND_KIND_SCALP && g.flags & 2 != 0;
+            // Validate the *whole* source first. A malformed or clipped
+            // entry cannot replace the fallback. For the bounded catalog,
+            // upload only the priority prefix which can fit a live job.
+            let complete = !measured || (s_cnt == g.strands.len() && vps == 16);
+            let stored = if measured && complete {
+                s_cnt.min(live_verts_buf.size() as usize / (32 * vps as usize))
+            } else { s_cnt };
+            all_strands.extend_from_slice(&g.strands[..stored]);
+            all_verts.reserve(stored * vps as usize);
+            for &cv in &g.control_verts[..stored * vps as usize] {
                 all_verts.push(pack_f16x4(cv));
             }
-            let measured = g.kind == STRAND_KIND_SCALP && g.flags & 2 != 0;
-            // Never replace an entire scalp with a truncated catalog entry.
-            let complete = !measured || (s_cnt == g.strands.len() && vps == 16);
             // Rounded up by one f16 step, so the packed radius never exceeds it.
             let max_radius = g.control_verts[..s_cnt * vps as usize].iter().fold(0.0f32, |m, cv| m.max(cv[3])) * (1.0 + 1.0 / 1024.0);
             meta.push(GroomMeta {
@@ -997,7 +1021,7 @@ impl PeopleStrandsGpu {
     /// transient uploads and driver allocation overhead.
     pub fn bytes(&self) -> u64 {
         let cat = self.catalog.lock().unwrap();
-        strand_resource_bytes(cat.strands.size(), cat.control_verts.size())
+        strand_resource_bytes(cat.strands.size(), cat.control_verts.size(), (self.live_verts_buf.size() / 32) as u32)
             + self.ordered.as_ref().map_or(0, |(order, _)| order.bytes())
             + self.stacks.as_ref().map_or(0, |s| s.bytes())
             + self.scalp_study.as_ref().map_or(0, |s| s.indices.size())
@@ -1055,6 +1079,8 @@ impl PeopleStrandsGpu {
             return;
         }
 
+        let h = height.max(1) as f32;
+        let focal_y = 0.5 * h / (cam.fov_y_deg.to_radians() * 0.5).tan().max(1e-3);
         // Pass 1: gather all eligible in-range grooms and their distance-LOD desired counts.
         struct PendingJob {
             si: HeroStrandInstance,
@@ -1094,7 +1120,10 @@ impl PeopleStrandsGpu {
             if keep <= 0.0 {
                 continue;
             }
-            let desired = ((g.strand_count as f32 * keep).ceil() as u32).min(g.strand_count);
+            let mut desired = ((g.strand_count as f32 * keep).ceil() as u32).min(g.strand_count);
+            if self.portrait && g.measured && si.flags & crate::people_hero::HERO_JOB_PORTRAIT != 0 {
+                desired = desired.min(portrait_fibres(dist_m, scale, focal_y));
+            }
             if desired == 0 {
                 continue;
             }
@@ -1111,14 +1140,15 @@ impl PeopleStrandsGpu {
         // proportional scalp scaling + full facial reservation when 12–16+ heroes crowd close-up!).
         // The optional measured scalp consumes only spare capacity. Do not
         // thin existing subjects or hide the proxy if the full job cannot fit.
+        let capacity = (self.live_verts_buf.size() / 32) as u32;
         let measured = pending.iter().position(|pj| pj.g.measured);
         if let Some(i) = measured {
-            if !all_fit(&demands) {
+            if !all_fit(&demands, capacity) {
                 pending.remove(i);
                 demands.remove(i);
             }
         }
-        let allocs = allocate_fair_strand_budgets(&demands, STRAND_SIM_VERT_CAP);
+        let allocs = allocate_fair_strand_budgets(&demands, capacity);
         let mut scalp_slot = None;
         // (job, head distance, scale, widest radius) of the measured job.
         let mut scalp_reach = None;
@@ -1130,7 +1160,7 @@ impl PeopleStrandsGpu {
         let mut has_dom_casters = false;
 
         for (pj, &active_raw) in pending.iter().zip(&allocs) {
-            let rem = STRAND_SIM_VERT_CAP.saturating_sub(dst_vert_cursor) / pj.g.verts_per_strand;
+            let rem = capacity.saturating_sub(dst_vert_cursor) / pj.g.verts_per_strand;
             let active = active_raw.min(pj.g.strand_count).min(rem);
             if active == 0 {
                 continue;
@@ -1146,9 +1176,14 @@ impl PeopleStrandsGpu {
             if pj.g.measured {
                 // Negative alpha is GPU-only. The ECS tint remains in [0,1].
                 // It marks mm radius in each control point's fourth component.
-                tint[3] = -1.;
+                // A decimated fibre covers the projected width of a small
+                // bundle. Preserve that bound in the tile culling pass too.
+                let width = if self.portrait && pj.si.flags & crate::people_hero::HERO_JOB_PORTRAIT != 0 {
+                    (pj.g.strand_count as f32 / active as f32).sqrt().min(1.22)
+                } else { 1. };
+                tint[3] = -width;
                 scalp_slot = Some(pj.slot);
-                scalp_reach = Some((jobs.len() as u32, pj.dist_m, pj.scale, pj.g.max_radius));
+                scalp_reach = Some((jobs.len() as u32, pj.dist_m, pj.scale, pj.g.max_radius * width));
             }
             let job_idx = jobs.len() as u32;
             jobs.push(StrandJobGpu {
@@ -1207,8 +1242,6 @@ impl PeopleStrandsGpu {
         };
         q.write_buffer(&self.sim_u_buf, 0, bytemuck::bytes_of(&sim_u));
 
-        let h = height.max(1) as f32;
-        let focal_y = 0.5 * h / (cam.fov_y_deg.to_radians() * 0.5).tan().max(1e-3);
         q.write_buffer(&self.draw_u_buf, 0, bytemuck::bytes_of(&StrandDrawUniform { screen: [temporal[0], temporal[1], focal_y, 0.48] }));
 
         // Tight orthographic Deep Opacity Map frustum fitted around active close-up hero cluster (covers wide 16-hero lineups)
@@ -1545,9 +1578,30 @@ mod measured_tests {
         let knot = std::mem::size_of::<[u32; 2]>() as u64;
         // Empty binds a single root and two knots. The full scalp replaces
         // them with one record and sixteen half-precision knots per curve.
-        assert_eq!(strand_resource_bytes(root, 2 * knot), 89_866_448);
+        assert_eq!(strand_resource_bytes(root, 2 * knot, STRAND_SIM_VERT_CAP), 89_866_448);
         let curves = 111_789;
-        assert_eq!(strand_resource_bytes(curves * root, curves * 16 * knot), 107_752_640);
+        assert_eq!(strand_resource_bytes(curves * root, curves * 16 * knot, STRAND_SIM_VERT_CAP), 107_752_640);
+    }
+
+    #[test]
+    fn portrait_pool_fits_the_whole_prefix_and_rejects_partial_scalps() {
+        let job = (STRAND_KIND_SCALP, PORTRAIT_FIBRES, order::KNOTS);
+        assert!(all_fit(&[job], PORTRAIT_KNOTS));
+        assert!(!all_fit(&[job], PORTRAIT_KNOTS - 1));
+        let roots = u64::from(PORTRAIT_FIBRES) * size_of::<EoHairStrand>() as u64;
+        let controls = u64::from(PORTRAIT_KNOTS) * 8;
+        assert!(strand_resource_bytes(roots, controls, PORTRAIT_KNOTS) < 13 * 1024 * 1024);
+    }
+
+    #[test]
+    fn portrait_fibres_follow_projection_and_have_a_ceiling() {
+        let focal = 540. / 25_f32.to_radians().tan();
+        assert_eq!(portrait_fibres(1.25, 1., focal), 0);
+        let cropped = portrait_fibres(1.25, 1., 2800.);
+        assert!(cropped > 0 && cropped < PORTRAIT_FIBRES);
+        assert_eq!(portrait_fibres(2.5, 2., 2800.), cropped);
+        assert_eq!(portrait_fibres(2.5, 1., 5600.), cropped);
+        assert_eq!(portrait_fibres(0., 1., 5600.), 4_608);
     }
 
     #[test]
@@ -1599,6 +1653,7 @@ mod measured_tests {
         let measured = (STRAND_KIND_SCALP, 111789, 16);
         let available = STRAND_SIM_VERT_CAP - measured.1 * measured.2;
         let full = [measured, (STRAND_KIND_EYEBROW, available / 4, 4)];
+        let all_fit = |input: &[(u32,u32,u32)]| super::all_fit(input, STRAND_SIM_VERT_CAP);
         assert!(all_fit(&full));
         assert_eq!(allocate_fair_strand_budgets(&full, STRAND_SIM_VERT_CAP), [111789, available / 4]);
         assert!(!all_fit(&[measured, (STRAND_KIND_EYEBROW, available / 4 + 1, 4)]));

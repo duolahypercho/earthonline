@@ -17,6 +17,7 @@ const HERO_NO_INDEX: u32 = 0xffffffffu;
 
 const HERO_IFLAG_MORPHS: u32 = 1u;
 const HERO_IFLAG_HUMAN_DNA: u32 = 131072u;
+const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
 const HERO_ROLE_CLOTH: u32 = 9u;
 
 // Matches people_hero.rs::HeroVelParams (96 bytes, 16-byte aligned).
@@ -59,7 +60,7 @@ struct HeroMorphDelta {
     shape_and_dx: u32, // lo16 = shape index (0..66), hi16 = f16 dx
     dy_dz: u32,        // lo16 = f16 dy, hi16 = f16 dz
     dnx_dny: u32,      // lo16 = f16 dnx, hi16 = f16 dny
-    dnz_pad: u32,      // lo16 = f16 dnz, hi16 = 0
+    dnz_pad: u32,      // lo16 = f16 dnz, hi16 = optional f16 compression
 };
 
 // Matches people_hero.rs::HeroJob (48 bytes).
@@ -209,6 +210,7 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
 
     var thickness = 0.72;
     var root_to_tip = 0.5;
+    var hinge_radius = 0.0;
     var role = (v.tag >> 24u) & 15u;
     var morph_vi = HERO_NO_INDEX;
 
@@ -217,6 +219,9 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
         let attrs = hv_unpack_u8x4(ex.attrs_u8);
         thickness = f32(attrs.x) / 255.0;
         root_to_tip = f32(attrs.y) / 255.0;
+        if (attrs.w == 0x52u && attrs.x == 150u && (job.pad & HERO_JOB_PORTRAIT) != 0u) {
+            hinge_radius = f32(attrs.y) * 0.0005;
+        }
         let ex_role = attrs.w & 15u;
         if (ex_role != 0u) {
             role = ex_role;
@@ -278,6 +283,14 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
                 sn = sn + wk * vec3<f32>(dot(r[0], n4), dot(r[1], n4), dot(r[2], n4));
             }
         }
+    }
+
+    // Two joint rotations shorten a radial unit normal by the same
+    // factor as the radius of the cylinder they skin. Restore that
+    // lost radius along the bent normal, limiting deep flexion.
+    if (hinge_radius > 0.0) {
+        let stretch = length(sn);
+        sp += sn * (hinge_radius * clamp(1.0 - stretch, 0.0, 0.18) / max(stretch, 0.5));
     }
 
     // 3. Transform into previous-frame world space.

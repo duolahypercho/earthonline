@@ -31,6 +31,7 @@ const HERO_IFLAG_HAS_HD_BODY: u32 = 4096u;
 const HERO_IFLAG_STUBBLE: u32 = 32768u;
 const HERO_IFLAG_FRECKLES: u32 = 65536u;
 const HERO_IFLAG_HUMAN_DNA: u32 = 131072u;
+const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
 const HERO_ROLE_CLOTH: u32 = 9u;
 
 struct HeroMorphDispatch {
@@ -77,7 +78,7 @@ struct HeroMorphDelta {
     shape_and_dx: u32, // lo16 = shape index (0..66), hi16 = f16 dx
     dy_dz: u32,        // lo16 = f16 dy, hi16 = f16 dz
     dnx_dny: u32,      // lo16 = f16 dnx, hi16 = f16 dny
-    dnz_pad: u32,      // lo16 = f16 dnz, hi16 = 0
+    dnz_pad: u32,      // lo16 = f16 dnz, hi16 = optional f16 compression
 };
 
 // Matches eo_agents::HeroInstanceData (128 bytes, locked #94).
@@ -270,6 +271,7 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     var tan_sign = 1.0;
     var thickness = 0.72;
     var root_to_tip = 0.5;
+    var hinge_radius = 0.0;
     var strand_id_u8 = 230u; // defaults to high cavity AO (~0.90) on non-hair when no hero_extra
     var cavity_ao = 1.0;
     var role = (v.tag >> 24u) & 15u;
@@ -296,6 +298,9 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         let attrs = sm_unpack_u8x4(ex.attrs_u8);
         thickness = f32(attrs.x) / 255.0;
         root_to_tip = f32(attrs.y) / 255.0;
+        if (attrs.w == 0x52u && attrs.x == 150u && (job.pad & HERO_JOB_PORTRAIT) != 0u) {
+            hinge_radius = f32(attrs.y) * 0.0005;
+        }
         strand_id_u8 = attrs.z;
         let ex_role = attrs.w & 15u;
         if (ex_role != 0u) {
@@ -340,6 +345,9 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // 1. Sparse fp16 ARKit + Viseme morph target evaluation (up to 67 active shapes).
+    // Only face vertices use this interpolant for material response.
+    let portrait_skin = (job.pad & HERO_JOB_PORTRAIT) != 0u && role == 1u;
+    var compression = 0.0;
     var has_morph = 0u;
     if ((iflags & HERO_IFLAG_MORPHS) != 0u && morph_vi < dispatch_info.counts.z) {
         let hdr = morph_headers[morph_vi];
@@ -354,7 +362,11 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let dx = unpack2x16float(d.shape_and_dx).y;
                 let dyz = unpack2x16float(d.dy_dz);
                 let dnxy = unpack2x16float(d.dnx_dny);
-                let dnz = unpack2x16float(d.dnz_pad).x;
+                let last = unpack2x16float(d.dnz_pad);
+                let dnz = last.x;
+                if (portrait_skin) {
+                    compression += w * last.y;
+                }
                 dp = dp + w * vec3<f32>(dx, dyz.x, dyz.y);
                 dn = dn + w * vec3<f32>(dnxy.x, dnxy.y, dnz);
                 has_morph = 1u;
@@ -394,6 +406,14 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
                 st = st + wk * vec3<f32>(dot(r[0], t4), dot(r[1], t4), dot(r[2], t4));
             }
         }
+    }
+
+    // Two joint rotations shorten a radial unit normal by the same
+    // factor as the radius of the cylinder they skin. Restore that
+    // lost radius along the bent normal, limiting deep flexion.
+    if (hinge_radius > 0.0) {
+        let stretch = length(sn);
+        sp += sn * (hinge_radius * clamp(1.0 - stretch, 0.0, 0.18) / max(stretch, 0.5));
     }
 
     // 3. Transform into world space and Gram-Schmidt orthonormalize the tangent.
@@ -452,7 +472,7 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var o: HeroSkinnedVertex;
     o.world_thick = vec4<f32>(world, thickness);
-    o.normal_root = vec4<f32>(wn, root_to_tip);
+    o.normal_root = vec4<f32>(wn, select(root_to_tip, clamp(compression, -0.6, 0.6), portrait_skin));
     o.tangent_sign = vec4<f32>(wt, tan_sign);
     // Keep patterns anchored to the same rest coordinates as the crowd.
     // Preserve the existing local coordinates for ordinary claims, including

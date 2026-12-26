@@ -45,6 +45,22 @@ const HERO_IFLAG_SWEAT_SHIFT: u32 = 18u;
 const HERO_IFLAG_SWEAT_MASK: u32 = 0x3c0000u;
 const HERO_IFLAG_SHELTERED: u32 = 4194304u;
 const HERO_IFLAG_EXPLICIT_WETNESS: u32 = 8388608u;
+// Renderer-only bits of rig_info.y alongside the joint count.
+const HERO_JOB_REDUCED: u32 = 1u << 31u;
+const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
+
+fn hero_is_portrait(flags: u32) -> bool {
+    return HF_PORTRAIT && (flags & HERO_JOB_PORTRAIT) != 0u;
+}
+
+// The legacy rig represents opposite-sky fill by a second direction.
+// Use the projected irradiance of that sky, as in source_light_frame.
+// When the global rig has already folded it into the sky, rim is zero.
+fn hero_sky_fill(n: vec3<f32>, open: f32) -> vec3<f32> {
+    let up = max(look.rim_dir.y, 0.0);
+    let sky = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+    return look.rim.xyz * (up * sky * open / HERO_PI);
+}
 const HERO_MELANIN_SHIFT: u32 = 24u;
 
 // Procedural 3D Micro-Groom kinds encoded as `world_thick.w = 2.0 + kind` (locked #117, #155, #209).

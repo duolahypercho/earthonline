@@ -134,7 +134,7 @@ impl Rig {
         let features = HeroPeopleFeatures::ALL;
         let (bgl, stands) = hero_group(d, &draw_shader_source(features, false));
         let strands = PeopleStrandsGpu::new(d, &ctx.queue, features, &bgl, look.main_bind_group_layout(),
-            &hero_out, &indices, &instance, 1, false, true);
+            &hero_out, &indices, &instance, 1, false, true, false);
         strands.upload_grooms(d, &ctx.queue, &[groom()]);
 
         let frame = d.create_buffer(&wgpu::BufferDescriptor {

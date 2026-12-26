@@ -205,7 +205,7 @@ fn strand_sim_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         let t = select(clamp(cv.w, 0.0, 1.0), f32(k) / f32(vps - 1u), measured);
         let rest = root + scale * (cv.x * t_tri + cv.y * b_tri + cv.z * n_tri);
         let rad = select(max(mix(st.root_radius, st.tip_radius, pow(t, 1.25)) * rad_scale, 1.5e-5),
-                         cv.w * 0.001 * scale, measured);
+                         cv.w * 0.001 * scale * max(-job.color_tint.w, 1.0), measured);
         cur_r[k] = rad;
         cur_t[k] = t;
 
@@ -587,7 +587,7 @@ fn strand_hdr(rgb: vec3<f32>) -> vec3<f32> {
 }
 
 fn strand_measured_radiance(world: vec3<f32>, t: vec3<f32>, v: vec3<f32>,
-                            color: vec3<f32>, optics: vec2<f32>) -> vec3<f32> {
+                            color: vec3<f32>, optics: vec2<f32>, portrait: bool) -> vec3<f32> {
     let r = optics.x;
     let specular = optics.y;
     let iv = hero_eval_iv(world);
@@ -603,8 +603,11 @@ fn strand_measured_radiance(world: vec3<f32>, t: vec3<f32>, v: vec3<f32>,
     let visibility = hero_sun_vis_iv(world, l_env, dist, iv) * hero_strand_dom_vis(world);
     var radiance = look.key.xyz * visibility
         * collection_strand(t, v, look.key_dir.xyz, color, r, specular, 1.0, 0.0);
-    let rim = look.rim.xyz * (1.0 - hero_sm_enclosure_iv(world, iv));
-    if (any(rim > vec3<f32>(0.0))) {
+    let open = 1.0 - hero_sm_enclosure_iv(world, iv);
+    let rim = look.rim.xyz * open;
+    if (portrait) {
+        radiance += hero_sky_fill(l_env, open) * color;
+    } else if (any(rim > vec3<f32>(0.0))) {
         radiance += rim * collection_strand(t, v, look.rim_dir.xyz, color, r, specular, 1.0, 0.0);
     }
     let cl = hero_light_cluster(world);
@@ -662,7 +665,7 @@ fn strand_shade(in: StrandVertOut) -> vec4<f32> {
     let v = normalize(hframe.cam_pos.xyz - world);
     if (measured) {
         let optics = unpack2x16unorm(in.smeta.z);
-        return vec4<f32>(strand_measured_radiance(world, tan, v, in.color_cov.rgb, optics), alpha);
+        return vec4<f32>(strand_measured_radiance(world, tan, v, in.color_cov.rgb, optics, hero_is_portrait(inst.rig_info.y)), alpha);
     }
     let side_raw = cross(v, tan);
     let side = select(vec3<f32>(1.0, 0.0, 0.0), normalize(side_raw), dot(side_raw, side_raw) > 1e-8);
@@ -703,7 +706,11 @@ fn strand_shade(in: StrandVertOut) -> vec4<f32> {
     var acc = e_key * sdr_marschner(tan, n_shade, v, l_key, albedo, beta_r, shift, tt_scale);
 
     let l_rim = look.rim_dir.xyz;
-    acc = acc + look.rim.xyz * sdr_marschner(tan, n_shade, v, l_rim, albedo, beta_r, shift, tt_scale) * (0.32 * mix(0.10, 1.0, day_w) * out_w);
+    if (hero_is_portrait(inst.rig_info.y)) {
+        acc += hero_sky_fill(n_shade, out_w) * albedo;
+    } else {
+        acc = acc + look.rim.xyz * sdr_marschner(tan, n_shade, v, l_rim, albedo, beta_r, shift, tt_scale) * (0.32 * mix(0.10, 1.0, day_w) * out_w);
+    }
 
     // Local clustered lights (SF streetlamps, shop windows, Bay Market LEDs):
     // Melanin-tinted silky ribbon sheen (kills frosty silver-grey night helmets on dark hair!).
