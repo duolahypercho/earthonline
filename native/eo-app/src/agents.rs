@@ -6549,6 +6549,7 @@ impl AgentRuntime {
                             eo_data::groundscale::people() as f32 * visual.dna.map_or(1.0, |d| d.height_scale)) {
                         if let Some(g) = lib.generator { person.color = g.player(); }
                         person.flags = eo_agents::AGENT_PLAYER;
+                        crate::play::drive_hands::hold(lib, c, &mut person, &mut self.hero_rows);
                         self.extras.push(person);
                     }
                 }
