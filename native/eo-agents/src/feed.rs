@@ -845,23 +845,107 @@ pub fn keep_personal_space_with(pos: &mut [[f64; 2]], party: &[u64]) {
 struct WalkerGrid {
     first: HashMap<(i32, i32), usize>,
     next: Vec<Option<usize>>,
+    dense: Vec<usize>,
+    origin: (i32, i32),
+    width: usize,
+    height: usize,
 }
 
 impl WalkerGrid {
     fn new(n: usize) -> Self {
-        Self { first: HashMap::with_capacity(n), next: vec![None; n] }
+        Self {
+            first: HashMap::new(),
+            next: vec![None; n],
+            dense: Vec::new(),
+            origin: (0, 0),
+            width: 0,
+            height: 0,
+        }
     }
 
     fn fill(&mut self, pos: &[[f64; 2]], cell: impl Fn([f64; 2]) -> (i32, i32)) {
-        self.first.clear();
-        for (i, &p) in pos.iter().enumerate().rev() {
-            self.next[i] = self.first.insert(cell(p), i);
+        let (mut x0, mut z0) = (i32::MAX, i32::MAX);
+        let (mut x1, mut z1) = (i32::MIN, i32::MIN);
+        for &p in pos {
+            let (x, z) = cell(p);
+            x0 = x0.min(x);
+            z0 = z0.min(z);
+            x1 = x1.max(x);
+            z1 = z1.max(z);
+        }
+        let width = u64::from(x1.abs_diff(x0)) + 1;
+        let height = u64::from(z1.abs_diff(z0)) + 1;
+        let area = width.saturating_mul(height);
+        // A crowded block fits a small array. Sparse walkers may be miles apart.
+        let limit = pos.len().saturating_mul(64).min(isize::MAX as usize / size_of::<usize>());
+        if area <= limit as u64 {
+            self.origin = (x0, z0);
+            self.width = width as usize;
+            self.height = height as usize;
+            self.dense.clear();
+            self.dense.resize(area as usize, usize::MAX);
+            for (i, &p) in pos.iter().enumerate().rev() {
+                let (x, z) = cell(p);
+                let slot = z.abs_diff(z0) as usize * self.width + x.abs_diff(x0) as usize;
+                let first = std::mem::replace(&mut self.dense[slot], i);
+                self.next[i] = (first != usize::MAX).then_some(first);
+            }
+        } else {
+            self.width = 0;
+            self.first.clear();
+            self.first.reserve(pos.len());
+            for (i, &p) in pos.iter().enumerate().rev() {
+                self.next[i] = self.first.insert(cell(p), i);
+            }
         }
     }
 
     fn occupants(&self, cell: (i32, i32)) -> impl Iterator<Item = usize> + '_ {
-        std::iter::successors(self.first.get(&cell).copied(), |&i| self.next[i])
+        let head = if self.width == 0 {
+            self.first.get(&cell).copied()
+        } else {
+            let x = cell.0.wrapping_sub(self.origin.0) as u32 as usize;
+            let z = cell.1.wrapping_sub(self.origin.1) as u32 as usize;
+            if x >= self.width || z >= self.height {
+                None
+            } else {
+                let first = self.dense[z * self.width + x];
+                (first != usize::MAX).then_some(first)
+            }
+        };
+        std::iter::successors(head, |&i| self.next[i])
     }
+}
+
+#[cfg(test)]
+#[test]
+fn walker_grid_preserves_order_across_dense_and_sparse_passes() {
+    let mut grid = WalkerGrid::new(5);
+    let cell = |[x, z]: [f64; 2]| (x as i32, z as i32);
+    let dense = [[-2., -1.], [-1., 0.], [-2., -1.], [-2., 0.], [-2., -1.]];
+    grid.fill(&dense, cell);
+    assert_eq!(grid.width, 2);
+    assert!(grid.occupants((-2, -1)).eq([0, 2, 4]));
+    // Crossing a row boundary must not alias a cell in the next or previous row.
+    for outside in [(0, -1), (-3, 0), (-2, -2), (-1, 1), (-2, i32::MAX), (i32::MIN, -1)] {
+        assert_eq!(grid.occupants(outside).next(), None);
+    }
+
+    let lo = f64::from(i32::MIN);
+    let hi = f64::from(i32::MAX);
+    let sparse = [[lo, lo], [hi, hi], [hi, hi], [lo, lo], [lo, lo]];
+    grid.fill(&sparse, cell);
+    assert_eq!(grid.width, 0);
+    assert!(grid.occupants((i32::MIN, i32::MIN)).eq([0, 3, 4]));
+    assert!(grid.occupants((i32::MAX, i32::MAX)).eq([1, 2]));
+    assert_eq!(grid.occupants((-2, -1)).next(), None);
+
+    grid.fill(&[[hi, lo], [hi - 1., lo], [hi, lo], [hi, lo], [hi - 1., lo]], cell);
+    assert_eq!(grid.width, 2);
+    assert!(grid.occupants((i32::MAX, i32::MIN)).eq([0, 2, 3]));
+    assert!(grid.occupants((i32::MAX - 1, i32::MIN)).eq([1, 4]));
+    assert_eq!(grid.occupants((i32::MIN, i32::MIN)).next(), None);
+    assert_eq!(grid.occupants((i32::MAX, i32::MAX)).next(), None);
 }
 
 fn space_walkers(pos: &mut [[f64; 2]], party: &[u64], contacts: &CrowdContacts) {
