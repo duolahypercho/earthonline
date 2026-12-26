@@ -105,6 +105,8 @@ struct Sky {
     extra2: vec4<f32>,
     // natural_sky.rs `more`: x the fog's softened sun shadow, y the bay's lamp columns, z the wet road's film
     more: vec4<f32>,
+    // natural_sky.rs `lamps`: x `--lamp-optics`, y the twilight's aerosol share
+    lamps: vec4<f32>,
     // (`--sky-ground-light`) rgb the ground's albedo under the air (`at_ms_main`), w bit 1 on;
     // w bit 2 (`--sky-fit`) the clear sky held inside the CIE clear skies (`at_fit_on`)
     atmo_g: vec4<f32>,

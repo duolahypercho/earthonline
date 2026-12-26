@@ -61,6 +61,19 @@
 //! the shadow maps drew straight-edged wedges and the terrain's triangles on
 //! the fog, where drops scatter light into a shadow many times over.
 //!
+//! `--lamp-optics`: street lamps drew as hard white dots and solid white
+//! balls: a lamp's lens stood hundreds of times over the display's white at
+//! every distance, so every channel clipped and the far ones were one dot.
+//! With the switch a lens or lit glass past `LAMP_CAP_X` times the bloom's
+//! threshold is compressed (`lamp_level`: still brighter nearer), the core is
+//! smaller with a soft glow of the lamp's own colour round it, and a lit glass
+//! darkens toward its rim. The camera's glare pass is as before.
+//!
+//! `twilight_aerosol` (with `--natural-twilight`): the share of the weather's
+//! aerosol kept under a low sun. 0.62 put a veil over the city from Twin Peaks
+//! (a visual range of about 59 km at the clear day's 0.087 / km); the default
+//! `TWILIGHT_AEROSOL` gives about the coast's median 80 km (IMPROVE Point Reyes).
+//!
 //! `--station-rider-light`: the riders waiting in a station drew near-black.
 //! They took the carriage riders' fixed key, scaled by `ag_rail_exposure`
 //! (0.42 over the outdoor exposure, floor 0.16), while the platform they stand
@@ -127,10 +140,16 @@ pub const LOW_BEAM: [&str; 2] = ["--real-low-beam", "--no-real-low-beam"];
 /// A headlamp's low-beam peak with `--real-low-beam` (cd).
 pub const REAL_LOW_BEAM_CD: f64 = 12_000.0;
 /// See `TWILIGHT`.
+pub const LAMP_OPTICS: [&str; 2] = ["--lamp-optics", "--no-lamp-optics"];
+/// A lamp's lens is compressed past this many times the bloom's threshold.
+pub const LAMP_CAP_X: f64 = 3.0;
+/// The share of the weather's aerosol `--natural-twilight` keeps under a low sun.
+pub const TWILIGHT_AEROSOL: f64 = 0.43;
+/// See `TWILIGHT`.
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -254,6 +273,25 @@ pub fn lens_spill_on() -> bool {
     *ON.get_or_init(|| requested(std::env::args(), LENS_SPILL))
 }
 
+/// `--lamp-optics` on the command line (off).
+pub fn lamp_optics_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), LAMP_OPTICS))
+}
+
+/// How bright a lamp's lens is drawn, in bloom thresholds, for `level` of them
+/// (the shaders' own curve): as it is up to `LAMP_CAP_X`, past it the fifth
+/// root, so nearer lamps stay brighter.
+pub fn lamp_level(level: f64) -> f64 {
+    if level <= LAMP_CAP_X { level } else { LAMP_CAP_X * (level / LAMP_CAP_X).powf(0.2) }
+}
+
+/// `Sky::lamps`: x `--lamp-optics`, y the aerosol share of `--natural-twilight`.
+pub fn lamps() -> [f32; 4] {
+    let aerosol = crate::lab::toggle_u32("twilight_aerosol", (TWILIGHT_AEROSOL * 100.0) as u32).min(100) as f32 / 100.0;
+    [strength("lamp_optics", lamp_optics_on()).min(1.0), aerosol, 0.0, 0.0]
+}
+
 /// `Sky::more`: x how far the fog's sun shadow is softened (with the billows). The water's
 /// live strengths (lab toggles `water_streaks`, `road_film`, per cent): y the bay's lamp
 /// columns (`--long-reflections`), z the wet asphalt's share of mirroring film between the
@@ -365,7 +403,7 @@ mod tests {
         assert!(accepts("--no-fog-billows") && !accepts("--fog"));
         assert!(accepts("--true-sky-level") && accepts("--no-lamp-white-balance"));
         assert!(accepts("--dusk-contrast") && accepts("--no-low-sun-balance"));
-        assert!(accepts("--station-rider-light") && accepts("--lamp-pool-gaps") && accepts("--real-low-beam") && accepts("--lamp-lens-spill"));
+        assert!(accepts("--station-rider-light") && accepts("--lamp-pool-gaps") && accepts("--real-low-beam") && accepts("--lamp-lens-spill") && accepts("--lamp-optics"));
     }
 
     #[test]
@@ -423,5 +461,13 @@ mod tests {
         // a warm light is cooled, D65 about left alone
         let d65 = kelvin_gains(6500.0);
         assert!((d65[2] / d65[0] - 1.0).abs() < 0.06, "{d65:?}");
+    }
+
+    #[test]
+    fn natural_sky_lamp_level_keeps_nearer_lamps_brighter() {
+        assert_eq!(lamp_level(2.0), 2.0);
+        assert_eq!(lamp_level(LAMP_CAP_X), LAMP_CAP_X);
+        let (near, far) = (lamp_level(3000.0), lamp_level(30.0));
+        assert!(far > LAMP_CAP_X && near > far && near < 20.0, "{near} {far}");
     }
 }

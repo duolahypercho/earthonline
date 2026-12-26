@@ -228,8 +228,8 @@ fn at_sp_params() -> AtSpParams {
         // (`--natural-twilight`, `natural.x`) a real evening keeps its haze: more of the
         // weather's aerosol and less extra ozone, so the low sky greys as it does in photos.
         let nat = skyu.natural.x;
-        m_scat = m_scat * mix(1.0, mix(0.15, 0.62, nat), clean_w);
-        m_abs = m_abs * mix(1.0, mix(0.16, 0.62, nat), clean_w);
+        m_scat = m_scat * mix(1.0, mix(0.15, skyu.lamps.y, nat), clean_w);
+        m_abs = m_abs * mix(1.0, mix(0.16, skyu.lamps.y, nat), clean_w);
         h_m = max(h_m * mix(1.0, mix(0.66, 0.9, nat), clean_w), 0.05);
         oz_scale = oz_scale * mix(1.0, mix(1.48, 1.12, nat), clean_w);
     }

@@ -1022,6 +1022,8 @@ pub struct SkyUniform {
     extra2: [f32; 4],
     // natural_sky.rs `more`: x the fog's softened sun shadow, y the bay's lamp columns, z the wet road's film
     more: [f32; 4],
+    // natural_sky.rs `lamps`: x `--lamp-optics`, y the twilight's aerosol share
+    lamps: [f32; 4],
     // (`--sky-ground-light`) rgb the ground's albedo under the air (sky_atmo_luts.wgsl
     // `at_ms_main`'s ground term), w on (1/0)
     atmo_g: [f32; 4],
@@ -4224,7 +4226,7 @@ impl SkyGpu {
         let spec_veil_key = if o.atmosphere && w.profile.vis_far < eo_sky::weather::CLEAR.vis_far * 0.97 && w.kind != eo_sky::Kind::Marine { 2.0 } else { 0.0 };
         let natural = crate::natural_sky::uniform(m.sun.y as f64);
         // (the twilight share keys the tables with the medium: they read it)
-        s.atmo_medium = [[atmo_m[0], atmo_m[1], atmo_m[2], (if o.cloud_sculpt { 1.0 } else { 0.0 }) + spec_veil_key + natural[0] * 0.25 + natural[2] * 0.001953125 + natural[3] * 0.00006103515625], atmo_s, atmo_r, atmo_o, atmo_g];
+        s.atmo_medium = [[atmo_m[0], atmo_m[1], atmo_m[2], (if o.cloud_sculpt { 1.0 } else { 0.0 }) + spec_veil_key + natural[0] * 0.25 + natural[2] * 0.001953125 + natural[3] * 0.00006103515625 + crate::natural_sky::lamps()[1] * 0.000030517578125], atmo_s, atmo_r, atmo_o, atmo_g];
         let atmo_r0 = 6360.0_f32 + cam.eye.y.max(1.0) * 0.001_f32;
         s.atmo_view_key = Some((s.atmo_medium, [(m.sun.x as f32).to_bits(), (m.sun.y as f32).to_bits(), (m.sun.z as f32).to_bits()], atmo_r0.to_bits()));
         // (`--haze-medium`) how much the cinematic haze is the tables' medium: the physical
@@ -4489,6 +4491,7 @@ impl SkyGpu {
             extra: crate::natural_sky::extra(),
             extra2: crate::natural_sky::extra2(m.sun.y as f64),
             more: crate::natural_sky::more(),
+            lamps: crate::natural_sky::lamps(),
             atmo_g,
             cirrus: {
                 let c = decks.cirrus();
