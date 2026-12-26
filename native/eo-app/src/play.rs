@@ -1442,6 +1442,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
             s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
+            s if eo_render::natural_sky::accepts(s) => {} // read by eo-render (natural_sky.rs)
             s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
             s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
             s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)

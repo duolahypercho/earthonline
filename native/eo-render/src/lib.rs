@@ -92,6 +92,7 @@ pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a roo
 pub mod lens_streaks; // (`--lens-streaks`) the anamorphic lens's long line through each lamp
 pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
+pub mod natural_sky; // (`--natural-twilight`, `--fog-billows`) the low sun's sky and the marine layer's top
 pub mod lamp_maps_rest; // (`--idle-lamp-maps-rest`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)

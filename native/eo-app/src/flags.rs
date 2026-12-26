@@ -347,6 +347,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--indoor-finish".into(), "--no-indoor-finish".into()));
     registered.insert(("--local-light-updates".into(), "--no-local-light-updates".into()));
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
+    registered.insert(("--natural-twilight".into(), "--no-natural-twilight".into()));
+    registered.insert(("--fog-billows".into(), "--no-fog-billows".into()));
     registered.insert(("--sealed-rooms".into(), "--no-sealed-rooms".into()));
     registered.insert(("--quiet-probe-faces".into(), "--no-quiet-probe-faces".into()));
     registered.insert(("--far-shade-by-ray".into(), "--no-far-shade-by-ray".into()));
