@@ -281,7 +281,7 @@ fn a_white_fleet_car_keeps_its_own_finish() {
     assert_eq!(run(3, -5.0), (0, vec![0.45, 0.0, 0.0, -5.0]), "a paint of another family: as it was");
     // and the paint's own rule reads both, whatever the colour
     let text = crate::wgsl!("agents_draw.wgsl");
-    assert!(text.contains("let custom_paint = (family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl;") && text.contains("let finish = max(1u, ag_paint_finish);"));
+    assert!(text.contains("let custom_paint = !works && ((family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl);") && text.contains("let finish = max(1u, ag_paint_finish);"));
 }
 
 /// A cabin behind glass that passes 0.73 and 0.2 of the light: its sky and lamps by the windows'
