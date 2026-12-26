@@ -399,6 +399,14 @@ fn heye_globe_axis(e: vec2<f32>) -> vec3<f32> {
     return normalize(v);
 }
 
+// An overhead source sees the upper rim. A source below the eye
+// sees the lower rim. Keep the same visibility on both wet and
+// transmitted light and leave the direct shadow receiver intact.
+fn heye_lid_visibility(contact: vec2f, elevation: f32) -> f32 {
+    let blocked = contact.x * max(elevation, 0.0) + contact.y * max(-elevation, 0.0);
+    return 1.0 - saturate(blocked);
+}
+
 fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     // In the optional collection charts, the calibrated 6.1 mm iris spans
     // 0.25 attribute units and 0.42 of one half-width tile per radius.
@@ -679,7 +687,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     var is_iris_px = 0.0;
     var corner_ao = 1.0;
     var iris_shadow = 0.0;
-    var lid_transmittance = 1.0;
+    var lid_contact = vec2f(0.0);
+    var lid_up = eye_up;
 
     if (direct_eye) {
         let globe = HEYE_SOURCE_CHART && chart == 156u;
@@ -707,15 +716,16 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             let iris = vec3<f32>(0.59, 0.61, 0.64);
             base_albedo *= mix(vec3<f32>(0.72, 0.81, 0.845), iris, surface.iris_weight);
             iris_shadow = upper_grad * surface.iris_weight * 0.33;
-            // Paired resident heads borrow the optical chart without its m5 shell.
-            // Approximate the shell's absorption on the posed globe only where
-            // mesh_lid suppresses the existing distance fallback.
-            if (mesh_lid && !is_cornea_shell && inst.rig_info.z != 0xffffffffu && (inst.rig_info.z >> 16u) != 0u) {
-                let side = dot(ng, right) * sign(in.head_local_ao.x);
-                let corner = smoothstep(0.32, 0.68, -side) + smoothstep(0.54, 0.86, side);
-                let height = ey_up + blink * 0.45;
-                let contact = 0.21 + 0.48 * height + 0.24 * corner * smoothstep(-0.30, 0.08, height);
-                lid_transmittance = 1.0 - clamp(contact, 0.0, 0.47);
+            // Paired heads have no m5 occluder. The posed opening is in
+            // head_local_ao.x, with its sign reserved for the eye side.
+            if (paired && mesh_lid && !is_cornea_shell && inst.rig_info.x < 64u) {
+                let height = abs(in.head_local_ao.x) - 1.5;
+                let upper = smoothstep(0.48, 1.0, height);
+                let lower = 1.0 - smoothstep(0.0, 0.24, height);
+                lid_contact = vec2f(upper, lower);
+                lid_up = cross(axis, right);
+                // The contact model below covers the iris and sclera together.
+                iris_shadow = 0.0;
             }
         }
         film_n = surface.film;
@@ -935,9 +945,10 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     if (direct_eye) {
         let direct = heye_source_light(film_n, iris_n, iris_bowl_n, is_iris_px, v, l_key, wet_rough);
         let lid_visibility = 1.0 - iris_shadow * saturate(l_key.y);
-        diffuse = e_key * (direct.x * lid_visibility) * (base_albedo / HERO_PI);
+        let key_contact = heye_lid_visibility(lid_contact, dot(lid_up, l_key));
+        diffuse = e_key * (direct.x * lid_visibility * key_contact) * (base_albedo / HERO_PI);
         let environment = heye_source_environment(world, film_n, v, wet_rough, sm_enc_e, iv,
-            hero_is_portrait(inst.rig_info.y), ind_irr);
+            hero_is_portrait(inst.rig_info.y), ind_irr) * (1.0 - dot(lid_contact, vec2f(0.65, 0.22)));
         cornea_spec = (e_key * direct.y + environment) * cornea_lid;
         if (hero_is_portrait(inst.rig_info.y)) {
             // Resolve the finite highlight at glancing incidence. Integrate
@@ -947,7 +958,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             if (portrait_globe) {
                 // Use the same reflected radiance as the wet margin. The sky
                 // and local probe already account for the visible hemisphere.
-                cornea_spec = (e_key * mix(direct.y, lobe.y, 0.64) + environment) * cornea_lid;
+                cornea_spec = (e_key * (mix(direct.y, lobe.y, 0.64) * key_contact) + environment) * cornea_lid;
             } else {
                 let r = reflect(-v, film_n);
                 let sky = smoothstep(-0.04, 0.09, r.y);
@@ -1002,8 +1013,9 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             }
             let local = heye_source_light(film_n, iris_n, iris_bowl_n, is_iris_px, v, l, gloss);
             let lid_visibility = 1.0 - iris_shadow * saturate(l.y);
-            diffuse += rad * (local.x * lid_visibility) * (base_albedo / HERO_PI);
-            cornea_spec += rad * local.y * cornea_lid;
+            let contact = heye_lid_visibility(lid_contact, dot(lid_up, l));
+            diffuse += rad * (local.x * lid_visibility * contact) * (base_albedo / HERO_PI);
+            cornea_spec += rad * local.y * (cornea_lid * contact);
         } else {
             let iris_local = heye_iris_caustic(mapped_eye, ng, iris_bowl_n, n_diff, l) + max(dot(ng, l), 0.0) * (0.24 * night_w);
             let nl_l = mix(clamp((dot(ng, l) + 0.20) / 1.20, 0.0, 1.0), iris_local, is_iris_px);
@@ -1039,7 +1051,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
                 orbital *= 1.0 + vec3<f32>(0.96, 0.83, 0.77) * shaded * max(l_key.y, 0.0) * (1.0 - sm_enc_e);
             }
             // Cosine-weighted mean elevation over the visible hemisphere.
-            orbital *= 1.0 - iris_shadow * (2.0 / 3.0);
+            orbital *= 1.0 - iris_shadow * (2.0 / 3.0) - dot(lid_contact, vec2f(0.65, 0.32));
         }
         diffuse = (diffuse * lid_key * key_transmission
                  + orbital * (base_albedo / HERO_PI) * lid_ind * transmission) * corner_ao;
@@ -1048,7 +1060,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     }
     let tear_scale = select(0.88, select(0.56, 0.94, !is_human_dna) * mix(1.0, 1.24, smoothstep(0.40, 0.95, max(inst.physiology.x, arousal))), HF_NPC_REALISM);
     let tear_glint = select(vec3<f32>(0.0), tear_spec * (tear_y * tear_scale), do_tear);
-    let lit_raw = (diffuse + cornea_spec * cornea_weight + tear_glint) * lid_transmittance;
+    let lit_raw = diffuse + cornea_spec * cornea_weight + tear_glint;
     let lit = min(select(vec3<f32>(0.0), max(lit_raw, vec3<f32>(0.0)), all(lit_raw == lit_raw)), vec3<f32>(18.0));
     let final_rgb = hero_apply_fog_iv(world, lit, iv);
     return vec4<f32>(final_rgb, 1.0);
