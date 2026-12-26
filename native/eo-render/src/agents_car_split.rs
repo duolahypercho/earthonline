@@ -45,7 +45,7 @@ pub fn car_split() -> bool {
 }
 
 /// The lamp flags (agents_draw.wgsl `lamp`).
-pub const LAMP_FLAGS: u32 = M_TAIL | M_BRAKE | M_INDICATOR | M_HEAD | M_DRL | M_REVERSE;
+pub const LAMP_FLAGS: u32 = eo_agents::automotive::M_MARKER | M_TAIL | M_BRAKE | M_INDICATOR | M_HEAD | M_DRL | M_REVERSE;
 /// eo-agents vehicles.rs `M_ROLE_SHIFT` (agents_draw.wgsl `AG_ROLE_SHIFT`).
 const ROLE_SHIFT: u32 = 20;
 const ROLE_GLASS: u32 = 1;

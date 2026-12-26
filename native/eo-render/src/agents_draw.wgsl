@@ -13,6 +13,8 @@ const AG_M_HEAD: u32 = 4096u;
 const AG_M_DRL: u32 = 8192u;
 const AG_M_REVERSE: u32 = 16384u;
 const AG_M_ATLAS: u32 = 32768u;
+// eo-agents automotive.rs `M_MARKER`: a truck's steady amber front marker.
+const AG_M_MARKER: u32 = 262144u;
 // eo_agents AGENT_IN_BORE, BORE_DEPTH_SHIFT, BORE_DEPTH_QUANT (agents.rs tests them):
 // a car in a tunnel's bore and how far in from its portal.
 const AG_IN_BORE: u32 = 262144u;
@@ -508,6 +510,9 @@ fn ag_lamp(flags: u32, mflags: u32, local_x: f32) -> f32 {
     if ((mflags & AG_M_BRAKE) != 0u && braking) {
         i = max(i, brake);
     }
+    if ((mflags & AG_M_MARKER) != 0u) {
+        i = max(i, tail);
+    }
     if ((mflags & AG_M_HEAD) != 0u) {
         i = max(i, head);
     }
@@ -618,6 +623,8 @@ fn ag_sig_lamp_eval(agent_idx: u32, mflags: u32, local_x: f32, base_em: vec3<f32
         select(0.0, brake_i * 1.15, (mflags & AG_M_BRAKE) != 0u && braking),
     );
     out = max(out, AG_CAR_LED_RED * red_i);
+    // (a marker is lit with the headlamps or tail lamps, in its own amber)
+    out = max(out, base_em * select(0.0, tail_i, (mflags & AG_M_MARKER) != 0u && auto_head));
     let white_i = max(
         select(0.0, head_i, (mflags & AG_M_HEAD) != 0u && auto_head),
         max(
@@ -629,7 +636,7 @@ fn ag_sig_lamp_eval(agent_idx: u32, mflags: u32, local_x: f32, base_em: vec3<f32
     if ((mflags & AG_M_INDICATOR) != 0u && ind_on) {
         out = max(out, AG_CAR_LED_AMBER * (ind_i * 1.25 * ag_sig_blink(flags, ag_agents[agent_idx].color, ag_agents[agent_idx].model)));
     }
-    let typed = (mflags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
+    let typed = (mflags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
     return select(select(vec3<f32>(0.0), base_em, !parked), out, typed);
 }
 
@@ -1212,7 +1219,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
 // sf:PBR_MAPS+
     if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { ag_hole = true; }
 // sf:end
-    let lamp = m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
+    let lamp = m.flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
     if (SF_CAR_LAMPS) {
         ag_lamps_off = ag_car_lamps_on() && ag_car_parked(a); // (`--car-lamps`) a parked car's lamps are dark
     }
@@ -1894,7 +1901,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     lk_coupe_lacquer = ag_is_car && g.m.layer == -2 && (g.m.flags & AG_M_PAINT) != 0u && (ag.misc.z & 1024u) != 0u;
     let coupe_cover = ag_is_car && g.m.layer == -5 && (ag.misc.z & 2048u) != 0u;
     let ag_is_window = ag_is_car && !coupe_cover && ag_fam_glass(g.m.flags) && (ag_role == 0u || ag_role == AG_ROLE_GLASS || ag_role == AG_ROLE_GLASS_TINT);
-    let ag_is_lamp = AG_FAM_LAMP && (g.m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
+    let ag_is_lamp = AG_FAM_LAMP && (g.m.flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
     if (SF_CINEMATIC && AG_FAM_PAINT && ag_pipe_cars() && (g.m.flags & AG_M_PAINT) != 0u && sky_on(skyu.flags.x, SKY_CINEMATIC)) {
         let grime = clamp((g.s.rough - materials[in.material].params.x) / 0.4, 0.0, 1.0);
         sky_coat = 1.0;
@@ -2041,6 +2048,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.s.rough = gp_ow.rough;
         g.s.ao = gp_ow.ao;
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
+    }
+// sf:end
+// sf:!CAR_SIGNALS|!CAR_LAMP_MASTER+
+    if (ag_is_car) {
+        g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_warn_emit(in.agent, materials[in.material].flags, in.local.x), g.m.emissive.w);
     }
 // sf:end
     // An additive guide contributes radiance on top of its housing, without
@@ -2742,6 +2754,36 @@ fn ag_lm_state_signals(agent_idx: u32, local_x: f32) -> vec4<f32> {
     );
 }
 // sf:end
+
+// A light bar module's flash (car/lamp/warning): 13 CCR 813(a) 120 flashes a minute, each side lit
+// half the time; 818: a police bar red on the left and blue on the right. Red is the record's
+// chromaticity_xy_rec709, blue its chromaticity_xy_blue with the least white that brings it into
+// Rec. 709, amber the turn lamps'. The white modules stay unlit: 818 names no white warning lamp.
+// Held at a lamp lens's white (`AG_CAR_LAMP_WHITE`) so it keeps its hue, by day and night.
+const AG_CAR_WARN_HZ: f32 = 2.0;
+fn ag_warn_emit(agent_idx: u32, mflags: u32, local_x: f32) -> vec3<f32> {
+    let a = ag_agents[agent_idx];
+    if ((a.flags & AG_FLAG_EMERGENCY_STROBE) == 0u || ((mflags >> AG_ROLE_SHIFT) & 15u) != AG_ROLE_EMERGENCY) {
+        return vec3<f32>(0.0);
+    }
+    let stagger = fract(f32(a.color & 0xffffu) * 0.000173 + f32(a.model) * 0.137 + f32((a.color >> 16u) & 255u) * 0.00391);
+    var right_on = (a.flags & AG_FLAG_STROBE_PHASE) != 0u;
+    if (ag.lamp_misc.z > 0.01) {
+        right_on = fract(ag.lamp_misc.z * AG_CAR_WARN_HZ + stagger) >= 0.5;
+    }
+    let right = local_x <= 0.0; // +x is the body's left flank
+    if (right != right_on) {
+        return vec3<f32>(0.0);
+    }
+    let kind = (a.flags >> AG_FLAG_STROBE_KIND_SHIFT) & 3u; // 0 police, 1 ambulance, 2 tow, 3 fire
+    var col = vec3<f32>(1.0, 0.0, 0.0015);
+    if (kind == 2u || (kind == 3u && right)) {
+        col = vec3<f32>(1.0, 0.27, 0.0);
+    } else if (kind == 0u && right) {
+        col = vec3<f32>(0.0, 0.122, 1.0);
+    }
+    return col * (AG_CAR_LAMP_WHITE / max(look.key.w, 1e-4));
+}
 
 struct AgCarD {
     // the normal's squared change across the pixel (specular anti-aliasing)
@@ -3552,7 +3594,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     let dirt = select(0.2, select(select(WX_CAR_SOME, WX_CAR_FILTHY, hd > 1.0 - WX_CAR_FILTHY_SHARE), WX_CAR_CLEAN, hd < WX_CAR_CLEAN_SHARE), wx_level() != 0u);
     // the normal in the body's frame.
     let nb = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n);
-    let lamp = base.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
+    let lamp = base.flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
     let wet = select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
     // The body's own shade: the wheel arches (inside the arch round each
     // wheel, inboard of the tyre's face) and the underside (facing down, over
@@ -3608,7 +3650,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         }
 // sf:end
         var hold = 1.0;
-        if ((base.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR)) != 0u) {
+        if ((base.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_MARKER)) != 0u) {
             // (`--car-lamps`: the emitter itself, a light guide or an LED row, at
             // its core's hold; the cover round it keeps the lamp's)
             let white = select(AG_CAR_LAMP_WHITE, AG_CAR_LAMP_CORE_WHITE, ag_car_lamps_on());
@@ -5282,6 +5324,11 @@ fn ag_shade_bore_all(in: AgOut) -> vec4<f32> {
             g.s.albedo = inc.rgb;
             g.s.rough = inc.a;
         }
+    }
+// sf:end
+// sf:!CAR_SIGNALS|!CAR_LAMP_MASTER+
+    if (ag_pipe_cars()) {
+        g.m.emissive = vec4<f32>(g.m.emissive.rgb + ag_warn_emit(in.agent, materials[in.material].flags, in.local.x), g.m.emissive.w);
     }
 // sf:end
     let d = f32(ag_agents[in.agent].flags >> AG_BORE_DEPTH_SHIFT) / AG_BORE_DEPTH_QUANT;

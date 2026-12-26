@@ -414,7 +414,7 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
     let nb = normalize(ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n));
     let px = max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz));
     // (`--car-split`: a kind no material of this pipeline has compiles out)
-    let lamp = (ag_fam_role(AG_ROLE_LENS) && role == AG_ROLE_LENS) || (ag_fam_role(AG_ROLE_REFLECTOR) && role == AG_ROLE_REFLECTOR) || (AG_FAM_LAMP && (flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u);
+    let lamp = (ag_fam_role(AG_ROLE_LENS) && role == AG_ROLE_LENS) || (ag_fam_role(AG_ROLE_REFLECTOR) && role == AG_ROLE_REFLECTOR) || (AG_FAM_LAMP && (flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u);
     let paint = (AG_FAM_PAINT && (flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
     // the bumper covers: low, ahead of the front axle or behind the rear one
     let y = p.y - (md.wheel[0].y - md.wheel_radius);
