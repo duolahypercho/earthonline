@@ -1630,7 +1630,8 @@ pub(crate) fn drive_hud(
         turn | head
     });
     Some(eo_ui::DriveHud {
-        lamps: lamps.unwrap_or(0),
+        // bit 32: the engine lamp (`--crash-drive`, car_hud.rs)
+        lamps: lamps.unwrap_or(0) | if engine_fault(v) { 32 } else { 0 },
         // (the walker's yaw stays as it was at the door: the car's own nose)
         heading: (std::f64::consts::PI - v.yaw(cw)) as f32,
         first_person,
@@ -1812,6 +1813,11 @@ fn open_bit(id: &str) -> u8 {
     }
 }
 
+/// Whether the car's engine lamp is on: a crash has taken enough of its power.
+fn engine_fault(v: &eo_player::vehicle::Vehicle) -> bool {
+    v.crash().is_some_and(|c| eo_player::steam::engine_fault(c.power))
+}
+
 /// The fuel and temperature gauges of the car `i`, moved on to now.
 fn fluids(i: usize, body: &str, speed: f32, rpm: f32) -> [f32; 2] {
     static FROM: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -1845,7 +1851,7 @@ pub(crate) fn car_screen_rows(
         // the needles' readings and pivots (nav.rs rows 9 to 11)
         let shares = fluids(i, body, v.forward_speed(cw) as f32, v.telemetry(cw).engine_rpm as f32);
         let hand = if v.controls.handbrake { 1.0 } else { 0.0 };
-        rows[9] = [shares[0], shares[1], hand, f32::from(open_bits(i))];
+        rows[9] = [shares[0], shares[1], hand, f32::from(open_bits(i)) + if engine_fault(v) { 64.0 } else { 0.0 }];
         for (row, dial) in [(10, "fuel"), (11, "temp")] {
             if let Some(p) = rig.as_ref().and_then(|rig| rig.points.dials.get(dial)) {
                 rows[row] = [p.x, p.y, p.z, 1.0];

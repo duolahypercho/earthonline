@@ -149,9 +149,21 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
         }
     }
 
+    // The engine lamp stays while the engine is damaged; its line shows for a moment.
+    let damaged = d.lamps & ENGINE != 0;
+    c.mem.car.engine_at = match (damaged, c.mem.car.engine_at) {
+        (false, _) => None,
+        (true, at) => Some(at.unwrap_or(now)),
+    };
+    let engine_age = c.mem.car.engine_at.map_or(f64::INFINITY, |at| now - at);
+    if damaged {
+        engine_sign(p, c, engine_age < ENGINE_LINE_S, ex, ey);
+    }
+
     // A lamp sign for a moment when the driver changes a lamp, seen from outside.
-    if c.mem.car.lamps != d.lamps || fresh {
-        c.mem.car.lamps = d.lamps;
+    let lamps = d.lamps & !ENGINE;
+    if c.mem.car.lamps != lamps || fresh {
+        c.mem.car.lamps = lamps;
         c.mem.car.lamps_at = if fresh { f64::NEG_INFINITY } else { now };
     }
     let lamp_age = now - c.mem.car.lamps_at;
@@ -159,7 +171,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
         let a = fade(lamp_age, 3.0, OVER_S, 0.0);
         if a > 0.0 {
             p.opacity = a;
-            lamp_signs(p, c, d.lamps, ex, ey);
+            lamp_signs(p, c, lamps, ex, ey);
             p.opacity = 1.0;
         }
     }
@@ -221,7 +233,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
 
     // A fade under way needs frames though nothing else changes.
     let fading = |age: f64, hold: f64, over: f64| age < hold + over;
-    if !c.mem.car.next_street.is_empty() || fading(lamp_age, 3.0, OVER_S) || fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
+    if !c.mem.car.next_street.is_empty() || engine_age < ENGINE_LINE_S + 0.1 || fading(lamp_age, 3.0, OVER_S) || fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
         c.animating = true;
     }
     hud_prompts(p, c, ey);
@@ -252,6 +264,33 @@ fn next_turn(p: &mut Painter, c: &mut Ctx, turn: Turn, metres: f32, into: &str, 
     p.polyline(&line, size * 0.14, false, ds::ACCENT_BRIGHT);
     let b = p.text.baseline(s, r.y + (h - size * 1.15) * 0.5, 1.15);
     p.text(r.x + h, b, &text, s, theme::hex(0xf8f6f1));
+}
+
+/// The engine lamp's bit of `DriveHud::lamps`, and how long its line shows, s.
+const ENGINE: u8 = 32;
+const ENGINE_LINE_S: f64 = 5.0;
+
+/// The engine lamp (the ISO 2575 engine's outline, amber) left of the instrument plate's place,
+/// and while `say` its line.
+fn engine_sign(p: &mut Painter, c: &mut Ctx, say: bool, ex: f32, ey: f32) {
+    let size = c.len(Len::Clamp(theme::px(13.0), theme::vw(0.92), theme::px(19.0)));
+    let w = plate_w(c);
+    let (x, y) = (c.vp.w - ex - w - size * 2.6, c.vp.h - ey - size * 2.0);
+    let amber = theme::hex(0xffa31a);
+    p.rrect(Rect::new(x, y - size * 0.3, size * 2.2, size * 1.8), size * 0.4, rgba(13, 17, 24, 0.64));
+    let q = |a: f32, b: f32, wide: f32, high: f32| Rect::new(x + size * (0.35 + a), y + size * b, size * wide, size * high);
+    for part in [q(0.3, 0.4, 0.9, 0.6), q(0.5, 0.1, 0.5, 0.12), q(0.68, 0.2, 0.14, 0.22), q(0.0, 0.45, 0.14, 0.5), q(0.1, 0.62, 0.22, 0.14), q(1.2, 0.55, 0.18, 0.14), q(1.34, 0.42, 0.18, 0.6)] {
+        p.rect(part, amber);
+    }
+    if say {
+        let s = st(Stack::HudSans, 600, size).tracking(0.06).upper();
+        let line = "Engine damaged \u{b7} less power";
+        let tw = p.text_width(line, s);
+        let r = Rect::new(c.vp.w * 0.5 - tw * 0.5 - size, c.vp.h - ey - size * 3.2, tw + size * 2.0, size * 2.0);
+        p.rrect(r, size * 0.5, rgba(13, 17, 24, 0.72));
+        let b = p.text.baseline(s, r.y + size * 0.4, 1.15);
+        p.text(r.x + size, b, line, s, amber);
+    }
 }
 
 /// Indicator arrows and the head lamps' state, over the instrument plate.

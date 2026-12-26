@@ -26,6 +26,7 @@ pub mod momentum;
 pub mod moving_solids; // trains and cyclists a car can hit (`--solid-traffic`)
 pub mod player;
 pub mod routes;
+pub mod steam; // a damaged engine's steam and lamp (`--crash-drive`)
 pub mod solids; // the drawn solids besides the ground, street and prisms: landmarks, kit parts, props
 pub mod street_ground;
 pub mod swim; // the swimmer: floating on the drawn sea, the tidal current, the surf (`--swim-*`)

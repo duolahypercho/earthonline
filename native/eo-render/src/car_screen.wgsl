@@ -315,7 +315,18 @@ fn ag_dial_light(p: vec2f, par: vec4f, marks: vec2f, a: AgAgent, parked: bool, f
             out = ag_lit(vec3f(1.0, 0.04, 0.02), AG_TELL_NITS) * ink;
         }
     }
-    let open = u32(state.w);
+    // the engine lamp: the block, its cap and its two ends, amber
+    if (kind == 1u && (u32(state.w) & 64u) != 0u) {
+        let e = p - vec2f(0., -0.36);
+        let box = max(abs(e.x) - 0.12, abs(e.y) - 0.07);
+        let cap = min(max(abs(e.x) - 0.07, abs(e.y - 0.12) - 0.014), max(abs(e.x) - 0.018, abs(e.y - 0.09) - 0.03));
+        let ends = min(max(abs(e.x + 0.165) - 0.016, abs(e.y) - 0.06), max(abs(e.x - 0.175) - 0.022, abs(e.y + 0.01) - 0.075));
+        let ink = 1. - smoothstep(0., f, min(box, min(cap, ends)));
+        if (ink > 0.01) {
+            out = ag_lit(vec3f(1.0, 0.45, 0.0), AG_TELL_NITS) * ink;
+        }
+    }
+    let open = u32(state.w) & 63u;
     if (kind == 0u && open != 0u) {
         // the car from above, and what stands open swung out of it
         let q = vec2f(abs(at.x), at.y);

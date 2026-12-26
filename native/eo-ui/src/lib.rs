@@ -423,6 +423,8 @@ pub(crate) struct CarHudMemory {
     pub next_street_at: f64,
     pub lamps: u8,
     pub lamps_at: f64,
+    /// Since when the engine lamp has been on.
+    pub engine_at: Option<f64>,
 }
 
 /// What the HUD drew (`Ui::hud_readout`): counted by eo-app's play window (`play-counters.json`)
@@ -2162,5 +2164,57 @@ mod tests {
         assert_eq!(ui.clipper_kiosk().mode(), clipper::KioskMode::AddValue);
         assert_eq!(prep(&mut ui, &Input { keys: key::ESCAPE, ..Default::default() }), Some(Event::ClipperClosed));
         assert!(!ui.is_clipper_kiosk_open());
+    }
+
+    /// The player's own ways out of the pause menu, from every tab and every settings page: Esc,
+    /// twice at most, also with the mouse button held and dragging; and one click on Resume.
+    #[test]
+    fn the_player_always_gets_out_of_the_pause_menu() {
+        let Some((device, queue)) = test_device() else {
+            eprintln!("skipping the way out of the pause menu, no GPU adapter");
+            return;
+        };
+        let prep = |ui: &mut Ui, input: &Input| -> Option<Event> {
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1920, 1080, input)
+        };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        let mut tried = 0;
+        for tab in [PauseTab::Map, PauseTab::Journal, PauseTab::Inventory, PauseTab::Garage, PauseTab::Settings, PauseTab::Quit] {
+            for page in PlayerSettingsTab::ALL {
+                if tab != PauseTab::Settings && page != PlayerSettingsTab::Graphics {
+                    continue;
+                }
+                let open = |ui: &mut Ui| {
+                    ui.set_screen(Screen::Hud);
+                    ui.set_screen(Screen::Pause);
+                    ui.set_player_settings_tab(page);
+                    ui.set_pause_tab(tab);
+                    prep(ui, &Input::default());
+                };
+                for dragging in [false, true] {
+                    open(&mut ui);
+                    let mut esc = Input { keys: key::ESCAPE, ..Default::default() };
+                    if dragging {
+                        // on a slider where the page has one, else on the middle of the screen
+                        let at = ui.hits.iter().find(|h| matches!(h.action, Action::PlayerSlider(_) | Action::Volume | Action::Mix(_)))
+                            .map_or([960.0, 540.0], |h| [h.rect.x + 0.5 * h.rect.w, h.rect.y + 0.5 * h.rect.h]);
+                        prep(&mut ui, &Input { mouse: Some(at), click: true, held: true, ..Default::default() });
+                        esc = Input { mouse: Some([at[0] + 9.0, at[1]]), held: true, drag: [9.0, 0.0], ..esc };
+                    }
+                    let out = (0..2).any(|_| prep(&mut ui, &esc) == Some(Event::Resume));
+                    assert!(out, "{tab:?} {page:?} dragging {dragging}: Esc twice does not resume");
+                    prep(&mut ui, &Input { release: true, ..Default::default() });
+                }
+                open(&mut ui);
+                let resume = ui.hits.iter().find(|h| h.action == Action::Resume).unwrap_or_else(|| panic!("{tab:?} {page:?}: no Resume button")).rect;
+                let at = [resume.x + 0.5 * resume.w, resume.y + 0.5 * resume.h];
+                let pressed = prep(&mut ui, &Input { mouse: Some(at), click: true, held: true, ..Default::default() });
+                let released = prep(&mut ui, &Input { mouse: Some(at), release: true, ..Default::default() });
+                assert!([pressed, released].contains(&Some(Event::Resume)), "{tab:?} {page:?}: Resume does not resume");
+                tried += 1;
+            }
+        }
+        println!("out of the pause menu from {tried} pages, by Esc, by Esc while dragging, by Resume");
     }
 }
