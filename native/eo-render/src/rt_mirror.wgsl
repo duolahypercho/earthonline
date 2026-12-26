@@ -258,13 +258,11 @@ fn rm_trace(@builtin(global_invocation_id) gid: vec3u) {
     var past = 0.0;
     // silvered glass (agents_draw.wgsl AG_MIRROR_ROUGH and AG_MIRROR_R): smoother and brighter than
     // any lacquer or chrome
-    var own = 0u;
-    if (gc.a < 0.025 && min(gd.r, min(gd.g, gd.b)) > 0.4) { own = rm_cabin(o); }
-    if (own != 0u) {
-        past = rm_leave_cabin(o, l, own);
-    } else if (rm.limits.w != 0u) {
-        past = rm_own_shell(world, n, o, l);
+    if (gc.a < 0.025 && min(gd.r, min(gd.g, gd.b)) > 0.4) {
+        let own = rm_cabin(o);
+        if (own != 0u) { o += l * rm_leave_cabin(o, l, own); }
     }
+    if (rm.limits.w != 0u) { past = rm_own_shell(world, n, o, l); }
     o += l * past;
     let hit = rt_hit(o, l, 0.0, rr.fwd.w);
     var rad: vec3f;
