@@ -904,7 +904,7 @@ fn smaller(
     fitted: Option<(&fit::Fit, usize)>,
     sources: Option<&mut Vec<u32>>,
 ) -> Result<CookedTier> {
-    reduce(src, budget, tolerance, extra, fitted, sources, false)
+    reduce(src, budget, tolerance, extra, fitted, sources, None)
 }
 
 fn reduce(
@@ -914,7 +914,7 @@ fn reduce(
     extra: &[HeroVertexExtra],
     fitted: Option<(&fit::Fit, usize)>,
     mut sources: Option<&mut Vec<u32>>,
-    live: bool,
+    portrait: Option<(&Hero, Vec3)>,
 ) -> Result<CookedTier> {
     ensure!(
         extra.is_empty() || extra.len() == src.vertices.len(),
@@ -934,7 +934,7 @@ fn reduce(
     let mut indices = Vec::new();
     for tri in src.indices.chunks_exact(3) {
         let role = crate::vertex_role(src.vertices[tri[0] as usize].tag);
-        if live {
+        if portrait.is_some() {
             // Select whole ribbons by the authored stable strand id. Preserve
             // the curl mass, eye shells, eyes and mouth for live expressions.
             let attrs = extra[tri[0] as usize].attrs;
@@ -1030,11 +1030,13 @@ fn reduce(
     } else {
         vec![false; src.vertices.len()]
     };
-    if live {
-        for (lock, ex) in locked.iter_mut().zip(extra) {
+    if let Some((hero, offset)) = portrait {
+        let face = actions::FaceFrame::new(hero, offset);
+        for ((lock, ex), vertex) in locked.iter_mut().zip(extra).zip(&src.vertices) {
             // Simplifying lids independently of globes opens gaps during
             // blinks. Keep the eye surfaces and selected fibre paths intact.
-            *lock |= matches!(ex.attrs[3], 0x54 | 0x55 | 0x75 | 0x86 | 0x87);
+            *lock |= matches!(ex.attrs[3], 0x54 | 0x55 | 0x75 | 0x86 | 0x87)
+                || (ex.attrs[3] == 0x11 && face.is_some_and(|f| f.contact(vertex.pos)));
         }
     }
     let reduced = meshopt::simplify_with_attributes_and_locks(
@@ -1402,14 +1404,16 @@ impl Library {
                         && let Some(baked) = groom_map::bake(&mut mesh, &builder.lib.strand_grooms[id], existing.unwrap_or(1024))
                     {
                         layer.hair_aux_bc3 = baked;
+                    groom_map::compact(&mut mesh, builder.lib.strand_grooms[id].attach_tri_count);
                     }
                 }
             }
             let animated = hero || !mesh.morphs.deltas.is_empty();
-            let near = if detail {
+            let near = if detail && let Some(hero) = &actor.hero {
+                let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
                 let mut sources = Vec::new();
                 let mut tier = reduce(&mesh.tier, 40_000, 0.0012, &mesh.extra,
-                    fit.as_ref().map(|f| (f, 1)), Some(&mut sources), true)?;
+                    fit.as_ref().map(|f| (f, 1)), Some(&mut sources), Some((hero, offset)))?;
                 let extra: Vec<_> = sources.iter().map(|&i| mesh.extra[i as usize]).collect();
                 let shell = take_eye_overlay(&mut tier, &extra, 0)?;
                 Some((tier, sources, shell))

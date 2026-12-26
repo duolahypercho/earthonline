@@ -170,9 +170,112 @@ pub(super) fn bake(mesh: &mut Mesh, groom: &HeroStrandGroom, side: usize) -> Opt
     ))
 }
 
+/// The chart already integrates every verified fibre. Retain a nested
+/// sample of whole flyaway ribbons for parallax and silhouettes, then pack
+/// the live stream before deriving any LOD, contact, or ray mappings. Merely
+/// skipping triangle draws would still skin the missing vertices each frame.
+pub(super) fn compact(mesh: &mut Mesh, attached: u32) {
+    let n = mesh.extra.len();
+    if n != mesh.morphs.vertex_header.len() || n != mesh.tier.vertices.len() {
+        return;
+    }
+    let mut remap = Vec::with_capacity(n);
+    let mut next = 0;
+    let mut retained = 0;
+    for e in &mesh.extra {
+        if let [crate::HERO_GROOM_FLYAWAY, _, id, 0x86] = e.attrs {
+            if id % 2 != 0 {
+                remap.push(u32::MAX);
+                continue;
+            }
+            retained += 1;
+        }
+        remap.push(next);
+        next += 1;
+    }
+    if retained == 0 || next as usize == n {
+        return;
+    }
+    // An unfamiliar mixed ribbon or a change to an attachment corner
+    // must leave the original topology intact.
+    let indices = &mut mesh.tier.indices;
+    for (face, tri) in indices.chunks_exact(3).enumerate() {
+        let removed = tri.iter().filter(|&&i| remap[i as usize] == u32::MAX).count();
+        if (removed != 0 && removed != 3)
+            || (face < attached as usize && tri.iter().any(|&i| remap[i as usize] != i))
+        {
+            return;
+        }
+    }
+    indices.retain_mut(|i| {
+        *i = remap[*i as usize];
+        *i != u32::MAX
+    });
+    for (i, &dst) in remap.iter().enumerate() {
+        if dst != u32::MAX {
+            let j = dst as usize;
+            mesh.tier.vertices[j] = mesh.tier.vertices[i];
+            mesh.extra[j] = mesh.extra[i];
+            mesh.morphs.vertex_header[j] = mesh.morphs.vertex_header[i];
+        }
+    }
+    mesh.tier.vertices.truncate(next as usize);
+    mesh.extra.truncate(next as usize);
+    mesh.morphs.vertex_header.truncate(next as usize);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use super::super::{AgentVertex, CookedMorphs, CookedTier, HeroVertexExtra};
+
+    #[test]
+    fn portrait_compaction_keeps_attachments_ribbon_pairs_and_morph_references_together() {
+        let mut mesh = Mesh {
+            tier: CookedTier::default(),
+            extra: Vec::new(),
+            morphs: CookedMorphs::default(),
+        };
+        for (i, tag) in [0x11, 0x86, 0x86, 0x87, 0x59].into_iter().enumerate() {
+            let base = 4 * i as u32;
+            for v in base..base + 4 {
+                mesh.tier.vertices.push(AgentVertex {
+                    pos: [v as f32, 0., 0.],
+                    ..Default::default()
+                });
+                mesh.extra.push(HeroVertexExtra {
+                    attrs: [1, 0, i as u8, tag],
+                    morph_vertex: v,
+                    ..Default::default()
+                });
+                mesh.morphs.vertex_header.push(v);
+            }
+            mesh.tier.indices.extend([0, 1, 2, 1, 3, 2].map(|k| k + base));
+        }
+        let src = mesh.tier.indices.clone();
+        compact(&mut mesh, 3);
+        assert_eq!(mesh.tier.indices, src);
+        mesh.tier.indices.extend([3, 4, 5]);
+        compact(&mut mesh, 2);
+        assert_eq!(mesh.tier.indices.len(), src.len() + 3);
+        mesh.tier.indices.truncate(src.len());
+        compact(&mut mesh, 2);
+        assert_eq!(mesh.tier.vertices.len(), 16);
+        assert_eq!(&mesh.tier.indices[..6], &src[..6]);
+        for (&dst, src) in mesh
+            .tier
+            .indices
+            .iter()
+            .zip(src.iter().copied().filter(|v| !(4..8).contains(v)))
+        {
+            let dst = dst as usize;
+            assert_eq!(mesh.tier.vertices[dst].pos[0], src as f32);
+            assert_eq!(mesh.extra[dst].morph_vertex, src);
+            assert_eq!(mesh.morphs.vertex_header[dst], src);
+        }
+        assert_eq!(mesh.tier.indices.len(), 24);
+    }
 
     #[test]
     fn portrait_groom_filters_reversed_curves_without_cancelling_them() {

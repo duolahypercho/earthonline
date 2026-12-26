@@ -22,6 +22,38 @@ fn displacement(row: &[HeroMorphDelta], shape: usize) -> Vec3 {
         .map_or(Vec3::ZERO, |d| unpack_morph_delta(*d).1)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FaceFrame {
+    origin: Vec3,
+    scale: f32,
+}
+
+impl FaceFrame {
+    pub(super) fn new(hero: &Hero, offset: Vec3) -> Option<Self> {
+        let [a, b] = hero.eyes.map(|p| Vec3::from_slice(&p));
+        let spacing = a.distance(b);
+        (0.046..=0.086).contains(&spacing).then_some(Self {
+            origin: (a + b) * 0.5 + offset,
+            scale: spacing / 0.068,
+        })
+    }
+
+    fn mm(&self, p: [f32; 3]) -> Vec3 {
+        (Vec3::from(p) - self.origin) * (1000. / self.scale)
+    }
+
+    // Preserve the opposing edges that touch. An error small enough for
+    // a cheek can leave a slit between the lips or inside a blink.
+    pub(super) fn contact(&self, p: [f32; 3]) -> bool {
+        let Vec3 { x, y, z } = self.mm(p);
+        let lateral = x.abs();
+        let lid = (lateral - 34.).abs() < 15. && (-9.0..7.5).contains(&y) && z > 6.;
+        let seam = y + 76.5 + 3. * ramp(8., 30., lateral);
+        let mouth = lateral < 28. && seam.abs() < 3.5 && z > 17.;
+        lid || mouth
+    }
+}
+
 struct Rest {
     mm: Vec3,
     lower: f32,
@@ -169,13 +201,10 @@ pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
     if !authored[AK_JAW_OPEN] || authored[VI_PP..=VI_U].contains(&true) {
         return false;
     }
-    let [a, b] = hero.eyes.map(|p| Vec3::from_slice(&p));
-    let spacing = a.distance(b);
-    if !(0.046..=0.086).contains(&spacing) {
+    let Some(frame) = FaceFrame::new(hero, offset) else {
         return false;
-    }
-    let origin = (a + b) * 0.5 + offset;
-    let scale = spacing / 0.068;
+    };
+    let scale = frame.scale;
     let src = &mesh.morphs;
     let mut rows = vec![Vec::new(); mesh.tier.vertices.len()];
     let mut points = Vec::new();
@@ -188,7 +217,7 @@ pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
         if !matches!(tag, 0x11 | 0x87 | 0x75 | 0x58) {
             continue;
         }
-        let mm = (Vec3::from(v.pos) - origin) * (1000. / scale);
+        let mm = frame.mm(v.pos);
         let jaw = -displacement(&rows[i], AK_JAW_OPEN).y / scale;
         let blink = displacement(&rows[i], AK_EYE_BLINK_L) + displacement(&rows[i], AK_EYE_BLINK_R);
         points.push((
@@ -295,6 +324,22 @@ pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portrait_contact_edges_follow_the_scaled_head() {
+        let frame = FaceFrame {
+            origin: Vec3::new(0.012, 1.60, -0.04),
+            scale: 0.90,
+        };
+        let at = |p: Vec3| (frame.origin + p * (frame.scale * 0.001)).to_array();
+        for side in [-1., 1.] {
+            assert!(frame.contact(at(Vec3::new(34. * side, 3.1, 8.))));
+            assert!(frame.contact(at(Vec3::new(34. * side, -6.4, 13.))));
+            assert!(frame.contact(at(Vec3::new(12. * side, -76.5, 26.))));
+            assert!(!frame.contact(at(Vec3::new(34. * side, 20., 12.))));
+        }
+        assert!(!frame.contact(at(Vec3::new(0., -76.5, -24.))));
+    }
 
     #[test]
     fn portrait_lip_actions_respect_contact_and_preserve_teeth_and_globes() {
