@@ -28,15 +28,15 @@ fn car_beam(dep: f32, h: f32, high: bool) -> f32 {
 /// `car_beam` toward a point: `l` the unit direction from the point to the lamp; `axis`,
 /// the cone's cosines and `size` (1: high beam) are the headlamp's frame light's (its
 /// struct differs between the modules). The cone only ends the beam. `dist` (m): inside
-/// 6.5 m the lamp is no point source (its test points are far-field), so its inverse
-/// square is held as sky_light.wgsl holds every low beam's.
+/// `CAR_BEAM_NEAR_M` the lamp is no point source, so its inverse square is held
+/// (lamp_beams.rs `NEAR_HOLD_M`).
 fn car_beam_toward(l: vec3<f32>, axis: vec3<f32>, cos_outer: f32, cos_inner: f32, size: f32, dist: f32) -> f32 {
     let hl = normalize(vec2<f32>(-l.x, -l.z) + vec2<f32>(1e-6, 0.0));
     let ha = normalize(vec2<f32>(axis.x, axis.z) + vec2<f32>(1e-6, 0.0));
     let right = vec2<f32>(-ha.y, ha.x);
     let dep = asin(clamp(l.y, -1.0, 1.0)) * 57.29578;
     let h = atan2(dot(hl, right), dot(hl, ha)) * 57.29578;
-    let near = clamp(max(dist, 0.4) / 6.5, 0.0, 1.0);
+    let near = clamp(max(dist, 0.4) / CAR_BEAM_NEAR_M, 0.0, 1.0);
     return car_beam(dep, h, size > 0.5) * smoothstep(cos_outer, cos_inner, dot(hl, ha)) * near * near;
 }
 

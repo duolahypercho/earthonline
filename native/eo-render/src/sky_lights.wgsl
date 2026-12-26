@@ -795,6 +795,10 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         l.cos_inner = cos(inner);
         l.kind = 1u;
         l.size = high;
+// sf:CAR_BEAMS+
+        // (lamp_beams.rs `LOW_REACH_M`, `HIGH_REACH_M`)
+        l.range = select(70.0, 130.0, high > 0.5);
+// sf:end
         l.pad = 0.0;
         if (lt_visible(l.pos + axis * l.range * 0.5, l.range * 0.6)) {
             lt_push(l);

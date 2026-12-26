@@ -922,7 +922,8 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:end
 // sf:CAR_BEAMS+
             let right = vec2<f32>(-ha.y, ha.x);
-            shape = car_beam(dep, atan2(dot(hl, right), dot(hl, ha)) * 57.29578, li.size > 0.5) * side * near * near;
+            let hold = clamp(max(dist, 0.4) / CAR_BEAM_NEAR_M, 0.0, 1.0);
+            shape = car_beam(dep, atan2(dot(hl, right), dot(hl, ha)) * 57.29578, li.size > 0.5) * side * hold * hold;
 // sf:end
         } else if (li.kind >= 3u) {
             // A props street light: the JS lamp practical's spot (three.js
