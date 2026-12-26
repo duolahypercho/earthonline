@@ -1997,6 +1997,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         SF_PHOTOREAL,
     );
     var lk_sun_col = look.key.xyz * mix(vec3<f32>(1.0), lk_sun_tint, select(cine_day, ph_day, SF_PHOTOREAL));
+    // (`--natural-twilight`) the low sun's colour is already the key's (golden.rs, a clear beam's
+    // by altitude): the golden tint on it again made the sun at 16 degrees 0.41 blue over red
+    // where the air mass of 3.6 gives 0.47-0.50 (0.17 at 8 degrees for 0.27-0.30). Under a low
+    // sun the tint keeps its light and loses its colour.
+    if (skyu.natural.x > 0.0) {
+        let lk_day_tint = select(vec3<f32>(1.105, 1.065, 0.980), vec3<f32>(1.105, 1.014, 0.972), SF_PHOTOREAL);
+        let lk_true_tint = mix(lk_day_tint, vec3<f32>(1.04), cine_low_sun);
+        lk_sun_col = mix(lk_sun_col, look.key.xyz * mix(vec3<f32>(1.0), lk_true_tint, select(cine_day, ph_day, SF_PHOTOREAL)), min(skyu.natural.x, 1.0));
+    }
 // sf:end
 // sf:WEATHER_FX_FLOOR&NEUTRAL_SUN_KEY+
     // Fade the duplicate city-only sunlight chroma toward the measured physical
