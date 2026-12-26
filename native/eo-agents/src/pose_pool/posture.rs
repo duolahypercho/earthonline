@@ -40,7 +40,9 @@ pub(crate) fn relax_hands(p: &mut BipPose, shift: f32, gesture: [f32; 2]) {
         // Allow the arms to hang under gravity rather than following the
         // roll of the ribcage. The hand clearance solve runs afterwards.
         let down = (p.pos[wrist] - p.pos[arm]).normalize_or(Vec3::NEG_Y);
-        let to_rest = Vec3::new(0.055 * side, -1., 0.105 - 0.112 * shift * side).normalize();
+        // Let the elbow hang slightly outside the shoulder. The cuff and
+        // the fingertips need space while the pelvis shifts underneath.
+        let to_rest = Vec3::new(0.118 * side, -1., 0.105 - 0.112 * shift * side).normalize();
         let q = Quat::from_rotation_arc(down, to_rest);
         let a = q.to_axis_angle().1;
         p.rotate_subtree(

@@ -1699,6 +1699,9 @@ impl LivePosePool {
             {
                 let held = occupied_prop(req.agent_index, req.rich, attached);
                 let vertices = &lib.vertices[mesh.base_vertex as usize..];
+                if relaxed {
+                    rest.clear_forearms(&mut pose);
+                }
                 rest.clear_hands(&mut pose, held, vertices, world_rot);
             }
             // Keep the constrained arm out of clip history. The emitted item

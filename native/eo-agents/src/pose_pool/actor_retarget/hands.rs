@@ -78,6 +78,46 @@ impl ActorRest {
         }
     }
 
+    /// The fingers can pass clear of the hem while the inside of a bent
+    /// forearm cuts through the shirt. Sweep the free forearm from elbow to
+    /// wrist against tapered torso sections before solving the palms.
+    pub(in crate::pose_pool) fn clear_forearms(&self, pose: &mut BipPose) {
+        use crate::pose_pool::{J_L_UARM, J_PELVIS, J_R_UARM, J_SPINE2};
+        let span = Vec3::from(self.bind[J_L_UARM]).distance(Vec3::from(self.bind[J_R_UARM]));
+        let pelvis = pose.pos[J_PELVIS];
+        let chest = pose.pos[J_SPINE2];
+        let height = (chest.y - pelvis.y).max(0.10);
+        for (w, side) in [(J_L_HAND, 1.), (J_R_HAND, -1.)] {
+            let shoulder = pose.pos[w - 2];
+            let mut angle = 0.0_f32;
+            // Sample spacing is at most one forearm radius in the bend.
+            for i in 0..=6 {
+                let t = i as f32 / 6.;
+                let p = pose.pos[w - 1].lerp(pose.pos[w], t);
+                let h = (p.y - pelvis.y) / height;
+                let drop = shoulder.y - p.y;
+                if drop <= 0.05 || !(-0.24..=1.13).contains(&h) {
+                    continue;
+                }
+                // The fitted shirt measures 0.64 shoulder spans at the hem,
+                // 0.47 at the chest and 0.46 fore/aft. Allow for folds and
+                // taper the inflated ellipse to the thinner wrist.
+                let fade = crate::pose_pool::smoothstep(-0.24, -0.12, h)
+                    * (1. - crate::pose_pool::smoothstep(0.94, 1.13, h));
+                let h = h.clamp(0., 1.);
+                let d = p - pelvis.lerp(chest, h);
+                let arm = span * (0.16 - 0.066 * t * t) + GAP;
+                let front = d.z / (span * 0.47 + arm);
+                let width = (span * (0.655 - 0.165 * h) + arm) * (1. - front * front).max(0.).sqrt();
+                let gap = width - side * d.x;
+                angle = angle.max(fade * gap / drop);
+            }
+            if angle > 1e-6 {
+                turn_arm(pose, w, Quat::from_rotation_z(side * angle.min(0.245)));
+            }
+        }
+    }
+
     pub(in crate::pose_pool) fn clear_hands(
         &self,
         pose: &mut BipPose,
@@ -227,7 +267,11 @@ fn swing_clear(pose: &mut BipPose, wrist: usize, shift: f32) {
     let r = d.x.hypot(d.y);
     let angle = ((d.x + shift) / r).clamp(-1., 1.).asin() - d.x.atan2(-d.y);
     let turn = Quat::from_rotation_z(angle.clamp(-0.14, 0.14));
-    pose.rotate_subtree(shoulder, turn);
+    turn_arm(pose, wrist, turn);
+}
+
+fn turn_arm(pose: &mut BipPose, wrist: usize, turn: Quat) {
+    pose.rotate_subtree(wrist - 2, turn);
     pose.rotate_subtree(wrist, turn.inverse());
 }
 
@@ -262,6 +306,43 @@ mod tests {
         }
         rest.hands = Contacts::measure(&mesh, 0.9).unwrap();
         (rest, pose, mesh)
+    }
+
+    #[test]
+    fn portrait_forearm_clears_the_shirt_without_twisting_the_hand() {
+        use crate::pose_pool::{J_PELVIS, J_SPINE2};
+        let (mut rest, mut pose) = fixture();
+        pose.pos[J_PELVIS] = Vec3::Y;
+        pose.pos[J_SPINE2] = Vec3::Y * 1.36;
+        for (w, side) in [(J_L_HAND, 1.), (J_R_HAND, -1.)] {
+            rest.bind[w - 2] = [side * 0.158, 1.43, -0.048];
+            pose.pos[w - 2] = rest.bind[w - 2].into();
+            pose.pos[w - 1] = Vec3::new(side * 0.21, 1.16, -0.06);
+            pose.pos[w] = Vec3::new(side * 0.18, 1.06, 0.17);
+        }
+        let before = pose.clone();
+        rest.clear_forearms(&mut pose);
+        for w in WRISTS {
+            let inside = pose.pos[w - 1].lerp(pose.pos[w], 0.33);
+            assert!(inside.x.abs() > 0.185 + 0.045 + GAP);
+            for k in w - 1..=w {
+                let length = |p: &BipPose| p.pos[k].distance(p.pos[k - 1]);
+                assert!((length(&pose) - length(&before)).abs() < 1e-5);
+            }
+            for k in w..w + 16 {
+                let expected = before.pos[k] + pose.pos[w] - before.pos[w];
+                assert!(expected.distance(pose.pos[k]) < 1e-5);
+                assert!(pose.dq[k].dot(before.dq[k]).abs() > 0.99999);
+            }
+        }
+        // A free arm swinging in front of the torso is already clear.
+        for w in WRISTS {
+            pose.pos[w - 1].z = 0.25;
+            pose.pos[w].z = 0.45;
+        }
+        let clear = pose.pos;
+        rest.clear_forearms(&mut pose);
+        assert_eq!(pose.pos, clear);
     }
 
     #[test]

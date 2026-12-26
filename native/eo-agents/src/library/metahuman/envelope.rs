@@ -7,7 +7,7 @@ use crate::vehicles::pack_normal;
 use glam::{IVec3, Vec2, Vec3, Vec3Swizzles};
 use std::collections::HashMap;
 
-fn normal(v: &AgentVertex) -> Vec3 {
+pub(super) fn normal(v: &AgentVertex) -> Vec3 {
     let [x, y, z, _] = v.normal;
     Vec3::new(x as f32, y as f32, z as f32).normalize_or(Vec3::Y)
 }
@@ -133,63 +133,154 @@ pub(super) fn hinges(mesh: &mut Mesh, bind: Option<&[[f32; 3]]>) {
     }
 }
 
-fn ease(t: f32) -> f32 {
+pub(super) fn ease(t: f32) -> f32 {
     let v = t.clamp(0., 1.);
     v * v * (3. - 2. * v)
 }
 
-// The shirt is fitted to the body under the arms. Add slack below those
-// anchors, keeping the neckline and the sleeves fixed. Two compression
-// folds rise toward the side seams above the waistband.
-fn drape(p: Vec3) -> f32 {
-    // Distances in shirt lengths, with zero at the lower hem. The smooth
-    // field avoids discontinuities at split UVs and vanishes at the sleeves.
+// Coordinates and displacements are in shirt lengths, measured up from the
+// hem. The panels hang from the armholes and bridge the hollow at the waist.
+// Broader, shallower relief at the back lets the cloth fall from the shoulders.
+fn drape(p: Vec3, upper: f32) -> Vec3 {
     let Vec3 { x, y, z } = p;
-    let waist = ease(y / 0.095) * ease((0.65 - y) / 0.35);
-    let front = ease((z + 0.14) / 0.30);
-    let curve = 0.47 * x * x + 0.018 * (8. * x).sin();
-    let fold = |d: f32, width: f32| {
-        let q = d / width;
-        q * (-q * q).exp()
+    let support = ease((upper - y) / 0.13);
+    let waist = ease((y - 0.08) / 0.31) * support;
+    let bunch = ease(y / 0.095) * ease((0.19 - y) / 0.11);
+    let width = 0.018 * support + 0.165 * waist + 0.035 * bunch;
+    let depth = 0.051 * support + 0.19 * waist + 0.037 * bunch;
+
+    // A ridge with a shallow trough on each side. Vary the slope and span
+    // across the front so the compression folds break up toward the flanks.
+    let crease = |d: f32, width: f32| {
+        let q = (d / width).powi(2);
+        (1. - 2. * q) * (-q).exp()
     };
-    let waves = 0.011 * fold(y - 0.124 - curve, 0.047)
-        - 0.007 * fold(y - 0.218 - 0.208 * x - curve, 0.056)
-        + 0.005 * fold(y - 0.303 + 0.34 * x - 0.32 * x * x, 0.066);
-    let fall = (x * 39. + 2. * y + 0.68 * (12. * y + 3. * x).sin()).sin();
-    let loose = 0.010 * waist + 0.004 * ease((0.14 - y) / 0.12);
-    (loose + waist * (0.43 + 0.57 * front) * (waves + 0.0020 * fall)).max(0.)
+    let folds = 0.009 * crease(y - 0.095 - 0.47 * x * x + 0.09 * x, 0.050)
+        + 0.009 * crease(y - 0.195 - 0.22 * x - 0.24 * x * x, 0.056)
+        + 0.006 * crease(y - 0.29 + 0.39 * x - 0.1 * x * x, 0.054);
+    let front = ease((z + 0.17) / 0.33);
+    let fall = 0.0025 * (30. * x + 2. * y + 0.7 * (7. * y + 9. * x).sin()).sin();
+    let slack = 0.002 * ease((0.27 - y) / 0.08);
+    let ripple =
+        (folds * (0.50 + 0.50 * front) + fall + slack) * ease(y / 0.07) * ease((upper - y) / 0.17);
+    let drop = (0.005 + 0.003 * (9. * x + 3. * z).sin()) * ease((0.23 - y) / 0.19);
+    Vec3::new(x * width, -drop, z * depth - 0.016 * waist)
+        + ripple * Vec3::new(x, 0., z).normalize_or_zero()
 }
 
 pub(super) fn garment(mesh: &mut Mesh) {
+    use crate::pose_pool::{J_L_UARM, J_R_UARM};
+
     let mut hem = f32::MAX;
     let mut collar = f32::MIN;
+    let mut arm = f32::MAX;
     for (v, e) in mesh.tier.vertices.iter().zip(&mesh.extra) {
         if matches!(e.attrs, [127, _, _, 0x59]) {
             hem = hem.min(v.pos[1]);
             collar = collar.max(v.pos[1]);
+            if v.joints
+                .iter()
+                .zip(v.weights)
+                .any(|(&joint, weight)| weight > 0 && matches!(joint as usize, J_L_UARM | J_R_UARM))
+            {
+                arm = arm.min(v.pos[1]);
+            }
         }
     }
     let length = collar - hem;
     if !(0.35..=0.90).contains(&length) {
         return;
     }
-    let slack = |p| drape((p - Vec3::Y * hem) / length) * length;
-    for (v, e) in mesh.tier.vertices.iter_mut().zip(&mesh.extra) {
+    let upper = ((arm - hem) / length).min(0.52);
+    if upper < 0.35 {
+        return;
+    }
+    let mut lo = Vec3::from(mesh.tier.min);
+    let mut hi = Vec3::from(mesh.tier.max);
+    for (v, e) in mesh.tier.vertices.iter_mut().zip(&mut mesh.extra) {
         if !matches!(e.attrs, [127, _, _, 0x59]) {
             continue;
         }
-        let p = Vec3::from(v.pos);
-        let offset = slack(p);
-        if offset <= 0. {
+        let p = (Vec3::from(v.pos) - Vec3::Y * hem) / length;
+        if p.y >= upper {
             continue;
         }
+        let q = Vec3::from(v.pos) + length * drape(p, upper);
+        lo = lo.min(q);
+        hi = hi.max(q);
+        v.pos = q.to_array();
+
+        // Transport the authored frame with the deformation gradient. The
+        // same field acts on both copies of a split seam, even across UVs.
+        let slope = |axis: Vec3| {
+            axis + (drape(p + 0.002 * axis, upper) - drape(p - 0.002 * axis, upper)) / 0.004
+        };
+        let [dx, dy, dz] = [Vec3::X, Vec3::Y, Vec3::Z].map(slope);
         let n = normal(v);
-        let radial = Vec3::new(p.x, 0., p.z).normalize_or_zero();
-        let slope = |axis: Vec3| (slack(p + axis * 0.001) - slack(p - axis * 0.001)) / 0.002;
-        let grad = Vec3::new(slope(Vec3::X), slope(Vec3::Y), slope(Vec3::Z));
-        v.pos = (p + radial * offset).to_array();
-        v.normal = pack_normal((n - n.dot(radial) * grad).normalize_or(n));
+        let bent = (n.x * dy.cross(dz) + n.y * dz.cross(dx) + n.z * dx.cross(dy)).normalize_or(n);
+        v.normal = pack_normal(bent);
+        let [x, y, z, sign] = e.tangent;
+        let tangent = x as f32 * dx + y as f32 * dy + z as f32 * dz;
+        e.tangent = pack_normal(tangent - bent * tangent.dot(bent));
+        e.tangent[3] = sign;
     }
+    mesh.tier.min = lo.to_array();
+    mesh.tier.max = hi.to_array();
+}
+
+#[test]
+fn portrait_shirt_hangs_below_the_armholes_and_keeps_split_seams_closed() {
+    use crate::HeroVertexExtra;
+    use crate::pose_pool::J_L_UARM;
+
+    let vertex = |pos| AgentVertex {
+        pos,
+        normal: pack_normal(Vec3::Z),
+        weights: [255, 0, 0, 0],
+        ..Default::default()
+    };
+    let waist = vertex([0.14, 1.2, 0.072]);
+    let mut seam = waist;
+    seam.uv = [0, 65535];
+    let mut sleeve = vertex([0.21, 1.31, 0.03]);
+    sleeve.joints[0] = J_L_UARM as u8;
+    let mut mesh = Mesh {
+        tier: crate::people::CookedTier {
+            vertices: vec![
+                vertex([0., 1., 0.12]),
+                waist,
+                seam,
+                sleeve,
+                vertex([0., 1.6, 0.]),
+                vertex([0., 1., 0.11]),
+            ],
+            ..Default::default()
+        },
+        extra: vec![
+            HeroVertexExtra {
+                attrs: [127, 0, 0, 0x59],
+                tangent: [127, 0, 0, -127],
+                ..Default::default()
+            };
+            6
+        ],
+        morphs: Default::default(),
+    };
+    mesh.extra[5].attrs[0] = 128;
+    let original = mesh.tier.vertices.clone();
+    garment(&mut mesh);
+    let vs = &mesh.tier.vertices;
+    assert!(vs[0].pos[1] < original[0].pos[1]);
+    assert!(vs[1].pos[0] > waist.pos[0] + 0.02);
+    assert_eq!(vs[1].pos, vs[2].pos);
+    assert_ne!(vs[1].normal, waist.normal);
+    assert_eq!(vs[1].normal, vs[2].normal);
+    assert_eq!(vs[2].uv, seam.uv);
+    assert_eq!(vs[3..], original[3..]);
+    let [x, y, z, sign] = mesh.extra[1].tangent;
+    let tangent = Vec3::new(x as f32, y as f32, z as f32) / 127.;
+    assert_eq!(sign, -127);
+    assert!(normal(&vs[1]).dot(tangent).abs() < 0.015);
 }
 
 // A local sample of each ribbon segment is enough to reconstruct the mass

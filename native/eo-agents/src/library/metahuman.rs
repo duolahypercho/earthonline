@@ -18,6 +18,7 @@ mod collection;
 mod envelope;
 mod fit;
 mod groom_map;
+mod lining;
 mod laces;
 mod root_shadow;
 mod scalp;
@@ -1387,6 +1388,7 @@ impl Library {
                     envelope::footwear(&mut mesh);
                     laces::fit(&mut mesh, &fitted.rest.bind);
                     envelope::garment(&mut mesh);
+                    lining::fit(&mut mesh, &fitted.rest.bind);
                 }
                 if let Some(id) = groom {
                     envelope::curls(&mut mesh);
