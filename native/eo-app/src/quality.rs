@@ -133,8 +133,7 @@ impl ActorSource {
         self.root(Set { env: "EO_METAHUMAN_FIT", dir: "metahuman-fit" }, repo)
     }
 
-    fn checked_collection(&self, set: Set, repo: &std::path::Path) -> Result<std::path::PathBuf> {
-        let root = self.root(set, repo)?;
+    fn checked_collection(set: Set, root: std::path::PathBuf) -> Result<std::path::PathBuf> {
         if !root.join("cast.json").is_file() {
             bail!("--{}: missing cast.json in {}. Supply DIR or set {} to a cooked collection.", set.dir, root.display(), set.env);
         }
@@ -142,16 +141,32 @@ impl ActorSource {
     }
 
     pub fn checked_root(&self, repo: &std::path::Path) -> Result<std::path::PathBuf> {
-        self.checked_collection(external::METAHUMAN_ACTOR, repo)
+        Self::checked_collection(external::METAHUMAN_ACTOR, self.root(external::METAHUMAN_ACTOR, repo)?)
     }
 
-    pub fn crowd_root(&self, repo: &std::path::Path, npc: NpcLifeOptions) -> Result<std::path::PathBuf> {
+    pub fn crowd_root(&self, repo: &std::path::Path, npc: NpcLifeOptions) -> Result<Option<std::path::PathBuf>> {
+        self.crowd_root_with(npc, std::env::var_os(METAHUMAN_CROWD.env), external::default_enabled().then_some(repo))
+    }
+
+    fn crowd_root_with(
+        &self,
+        npc: NpcLifeOptions,
+        var: Option<std::ffi::OsString>,
+        repo: Option<&std::path::Path>,
+    ) -> Result<Option<std::path::PathBuf>> {
         use eo_agents::humans::BodyStyle;
         anyhow::ensure!(
             npc.human_generator.is_some() && matches!(npc.human_body, BodyStyle::Fitted | BodyStyle::Sculpted | BodyStyle::Closeup),
             "--metahuman-crowd requires --human-generator --human-body"
         );
-        self.checked_collection(METAHUMAN_CROWD, repo)
+        // A region package may omit the optional set. An explicit location,
+        // broken link or partial installation must still report its error.
+        let optional = matches!(self, Self::External) && var.as_ref().is_none_or(|v| v.is_empty());
+        let root = self.resolve_with(METAHUMAN_CROWD, var, repo)?;
+        if optional && matches!(root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return Ok(None);
+        }
+        Self::checked_collection(METAHUMAN_CROWD, root).map(Some)
     }
 }
 
@@ -3512,6 +3527,25 @@ mod tests {
         let npc = parse(&["--human-generator", "--human-body"]).npc;
         let missing = explicit.crowd_root(repo, npc).unwrap_err().to_string();
         assert!(missing.contains("--metahuman-crowd: missing cast.json"));
+    }
+
+    #[test]
+    fn metahuman_crowd_falls_back_only_for_an_absent_optional_pack() {
+        let dir = std::env::temp_dir().join(format!("eo-optional-crowd-{}", std::process::id()));
+        let set = dir.join("external/metahuman-crowd");
+        let npc = parse(&["--human-generator", "--human-body"]).npc;
+        let source = ActorSource::External;
+        let load = || source.crowd_root_with(npc, None, Some(&dir));
+        assert_eq!(load().unwrap(), None);
+        assert!(source.crowd_root_with(npc, None, None).is_err());
+        assert!(source.crowd_root_with(npc, Some(set.clone().into_os_string()), Some(&dir)).is_err());
+        assert!(ActorSource::Directory(set.clone()).crowd_root_with(npc, None, Some(&dir)).is_err());
+        std::fs::create_dir_all(&set).unwrap();
+        let partial = load();
+        std::fs::remove_dir(&set).unwrap();
+        std::fs::remove_dir(dir.join("external")).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(partial.unwrap_err().to_string().contains("missing cast.json"));
     }
 
     #[test]

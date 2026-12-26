@@ -3931,7 +3931,10 @@ impl LibraryRecipe {
         anyhow::ensure!(self.metahuman_fit.is_none() || self.metahuman_actor.is_some(), "--metahuman-fit requires --metahuman-actor");
         let crowd = self.metahuman_crowd.as_ref()
             .map(|source| source.crowd_root(&self.repo, self.opts.npc))
-            .transpose()?;
+            .transpose()?.flatten();
+        if self.metahuman_crowd.is_some() && crowd.is_none() {
+            eprintln!("agents: optional metahuman-crowd pack absent, using generated walkers");
+        }
         Library::load_replacing(&self.repo, self.cache.as_deref(), &self.people, self.cook, replaced).and_then(|mut lib| {
             if let Some(seed) = self.opts.npc.human_generator {
                 let preset = self.player_spec.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
