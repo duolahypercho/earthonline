@@ -2953,7 +2953,12 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let share = ag_dg_seat();
         // (the roof over one seated: 1.8 m above the car's ground)
         let roof = rail_agent.pos + vec3<f32>(0.0, AG_DG_SEAT_ROOF * rail_agent.scale, 0.0);
-        c = vec4<f32>(ag_dg_person(g, c.rgb, roof, share, rail_agent.rot), c.a);
+        var lit_g = g;
+        let away = distance(look.cam_pos.xyz, in.world);
+        if (person_class != PP_SKIN && person_class != PP_HAIR && away < 2.5) {
+            lit_g = ag_dg_cloth(g, in.uv, away * 0.0008);
+        }
+        c = vec4<f32>(ag_dg_person(lit_g, c.rgb, roof, share, rail_agent.rot), c.a);
         if (skyu.spare.r > 0.0 && distance(look.cam_pos.xyz, in.world) < 2.0) {
             // (2 lux: the cluster's and screen's light at arm's length)
             c = vec4<f32>(c.rgb + g.s.albedo * (1.0 - g.s.metal) / LK_PI * (2.0 * dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))) * g.s.ao, c.a);
@@ -5934,6 +5939,39 @@ fn ag_dg_openings(g: AgSurf, rot: vec4<f32>) -> vec3<f32> {
     e = e * lk_outdoor_visibility;
 // sf:CAR_DAY_GLASS|SEATED_LIGHT+
     return g.s.albedo * (1.0 - g.s.metal) / LK_PI * e * g.s.ao;
+}
+
+// Cloth on someone seated, seen near: the outfit's own colour and normal map stay, and a weave
+// (3 mm), creases (4 cm) with their shade, and a little dye unevenness go over them. From the
+// atlas' coordinates (about 1.5 m to the unit), so it rides the sleeve and never swims. `px` the
+// pixel's size on it (m): the weave fades out before it would shimmer.
+fn ag_dg_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec4<f32>(dot(i, vec2<f32>(127.1, 311.7)), dot(i + vec2<f32>(1.0, 0.0), vec2<f32>(127.1, 311.7)),
+        dot(i + vec2<f32>(0.0, 1.0), vec2<f32>(127.1, 311.7)), dot(i + vec2<f32>(1.0, 1.0), vec2<f32>(127.1, 311.7)));
+    let v = fract(sin(h) * 43758.547);
+    return mix(mix(v.x, v.y, u.x), mix(v.z, v.w, u.x), u.y);
+}
+
+fn ag_dg_cloth(g: AgSurf, uv: vec2<f32>, px: f32) -> AgSurf {
+    var out = g;
+    let m = uv * 1.5;
+    // creases lie across the sleeve more than along it
+    let q = m * vec2<f32>(22.0, 34.0);
+    let h = ag_dg_noise(q);
+    let slope = vec2<f32>(ag_dg_noise(q + vec2<f32>(0.25, 0.0)) - h, ag_dg_noise(q + vec2<f32>(0.0, 0.25)) - h);
+    let fine = 1.0 - smoothstep(0.0006, 0.0015, px);
+    let w = sin(m * (6.2831853 / 0.003));
+    let n = g.s.n;
+    let t = normalize(cross(n, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-4, 0.0, 0.0));
+    let b = cross(n, t);
+    let weave = cos(m * (6.2831853 / 0.003)) * (0.18 * fine);
+    out.s.n = normalize(n - t * (slope.x * 1.4 + weave.x) - b * (slope.y * 1.4 + weave.y));
+    out.s.albedo = g.s.albedo * (1.0 + 0.09 * w.x * w.y * fine + 0.14 * (ag_dg_noise(m * 140.0) - 0.5) * fine);
+    out.s.ao = g.s.ao * mix(0.72, 1.0, smoothstep(0.15, 0.65, h));
+    return out;
 }
 
 // What someone seated gives back, `c` their light as `look_light` left it, `share` (`ag_dg_seat`)
