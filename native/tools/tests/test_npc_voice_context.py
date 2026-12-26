@@ -45,3 +45,23 @@ class DialogueContext(unittest.TestCase):
             )
         send.assert_not_called()
         self.assertEqual(answer["text"], "Let's go.")
+
+    def test_voice_conditioning_respects_zero_id_and_persona_changes(self):
+        # Exercise the exact request sent to the model without loading weights.
+        synth = voice.MlxNeuralSynthesizer.__new__(voice.MlxNeuralSynthesizer)
+        synth.np = None
+        synth._citizen_instruct_cache = {}
+
+        def arguments(cid, persona):
+            with patch.object(synth, "_generate_once", return_value=(None, 24000)) as model:
+                synth.synthesize("Morning.", dict(citizen_id=cid, persona=persona, emotion="calm"))
+            _, instruct, _, _, seed = model.call_args.args
+            return instruct, seed
+
+        zero = arguments(0, "quiet voice")
+        one = arguments(1, "quiet voice")
+        self.assertNotEqual(zero[1], one[1])
+        other = arguments(0, "bright voice")
+        self.assertIn("bright voice", other[0])
+        self.assertEqual(other[1], zero[1])
+        self.assertEqual(arguments(0, "quiet voice"), zero)

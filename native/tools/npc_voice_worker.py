@@ -888,8 +888,8 @@ class MlxNeuralSynthesizer:
         self.native_rate = int(getattr(self.model, "sample_rate", 24_000) or 24_000)
         cfg = getattr(self.model, "config", None)
         self.tts_model_type = getattr(cfg, "tts_model_type", "")
-        # Lock VoiceDesign speaker conditioning per (citizen_id, emotion_family) across consecutive turns.
-        self._citizen_instruct_cache: dict[tuple[int, str], str] = {}
+        # Reuse conditioning only for the same resident, persona and emotion family.
+        self._citizen_instruct_cache: dict[tuple[int, str, str], str] = {}
 
     def _generate_once(
         self,
@@ -943,11 +943,13 @@ class MlxNeuralSynthesizer:
         np = self.np
         emotion = str(req.get("emotion") or "calm").strip().lower()
         rate = float(req.get("speaking_rate") or 1.0)
-        citizen_id = int(req.get("citizen_id") or 1)
-        family_key = (citizen_id, _emotion_voice_family(emotion))
+        citizen_id = int(req.get("citizen_id", 1))
+        family_key = (citizen_id, str(req.get("persona", "")), _emotion_voice_family(emotion))
         instruct = self._citizen_instruct_cache.get(family_key)
         if instruct is None:
             instruct = build_voice_instruct(req)
+            if len(self._citizen_instruct_cache) >= 256:
+                del self._citizen_instruct_cache[next(iter(self._citizen_instruct_cache))]
             self._citizen_instruct_cache[family_key] = instruct
         base_seed = ((citizen_id * 2654435761) & 0x7FFF_FFFF) or 1
         word_count = max(1, len(text.split()))
@@ -1112,6 +1114,7 @@ def run_stdio_loop(
             word_spans = estimate_word_spans(spoken_text, samples, sr)
             resp_obj = {
                 "id": req_id,
+                "citizen_id": req.get("citizen_id"),
                 "ok": True,
                 "text": spoken_text,
                 "wav_path": str(wav_path),

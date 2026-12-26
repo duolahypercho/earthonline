@@ -100,11 +100,13 @@ TOOLS = {t["name"]: t for t in (
     tool("earth_benchmark_status", "Read this session's latest preview benchmark, samples and noise. Check current and generation before using it.",
          ("wait_ms",), wait_ms=WAIT),
     tool("earth_benchmark_cancel", "Withdraw this session's pending trial or clear its last result. Other sessions continue."),
-    tool("earth_record_start", "Queue a silent H.264 MP4 at 60 fps. Default preview pins your ready worktree generation without showing it. Window includes HUD. Live preserves wall time and reports repeats. Step advances shared play by 1/60 per captured frame and requires host opt-in. Defaults to 5 seconds.",
-         ("source", "mode", "seconds", "generation"),
-         source={"type":"string","enum":["preview","window"]}, mode={"type":"string","enum":["live","step"]},
-         seconds={"type":"integer","minimum":1,"maximum":30}, generation=SEQ),
-    tool("earth_record_status", "Get this session's latest recording, queue position, frame counts, repeats or the completed local MP4 path."),
+    tool("earth_record_start", "Queue an H.264 MP4 at 60 fps, silent by default. Preview pins your ready worktree generation. Window includes HUD. Live preserves wall time and reports repeats. Step advances shared play by 1/60 per captured frame and requires host opt-in. Live and step accept 1–30 seconds. Observe needs an idle recorder and source window, accepts up to 600 seconds and yields at the next 30-second boundary for another recording. Pass resident with the ID in the active follow camera to observe up to 3600 seconds under the same 8 GiB limit. A long take stops if the subject changes and yields to a waiting comparison. Only observe with source window accepts speech=true to include native resident voices as stereo AAC. Defaults to 5 seconds.",
+         ("source", "mode", "seconds", "generation", "speech", "resident"),
+         source={"type":"string","enum":["preview","window"]}, mode={"type":"string","enum":["live","step","observe"]},
+         seconds={"type":"integer","minimum":1,"maximum":3600}, generation=SEQ,
+         resident={"type":"integer","minimum":0,"maximum":4294967294,"description":"ID of the resident currently in the follow camera."},
+         speech={"type":"boolean","default":False,"description":"Record resident dialogue only. Requires mode observe and source window."}),
+    tool("earth_record_status", "Get this session's latest recording, queue position, frame counts, repeats or the completed local MP4 path. Speech observations include audio.samples and audio.active_samples per channel at 48 kHz."),
     tool("earth_record_stop", "Finish this session's clip early or withdraw its queued request. Check earth_record_status until ready."),
     tool("earth_record_cancel", "Withdraw this session's queued recording or discard a recording still in progress."),
     tool("earth_record_frame", "Inspect one zero-based frame of this session's completed recording as a PNG. The MP4 path is included.", index=SEQ),
@@ -159,7 +161,7 @@ TOOLS = {t["name"]: t for t in (
     tool("performance.history", "Page retained telemetry using next as the next after cursor.", ("after", "limit"),
          after=SEQ, limit={"type": "integer", "minimum": 1, "maximum": 64}),
     tool("performance.cpu_timings", "Latest CPU work, present wait, wall time, hitch count and phase timings."),
-    tool("performance.gpu_passes", "Latest GPU interval with serial shares and lighting pass timings when available."),
+    tool("performance.gpu_passes", "Latest GPU interval. direct_median_ms measures overlapping pass durations. top_serial_ms ranks successive end times on the median frame and can include intervening work. Lighting timings are included when available."),
     tool("performance.compare", "Compare two retained CPU or GPU sample IDs from performance.history.", before=SEQ, after=SEQ),
     tool("performance.memory", "Renderer allocation counters by run for a completed benchmark job.", job=ID),
     tool("benchmark.list", "List owner-registered cases, input signatures and recent job IDs."),
@@ -209,6 +211,18 @@ def call(db, home, actor, name, args):
             valid = isinstance(value, str) and p["minLength"] <= len(value) <= p["maxLength"]
         if not valid:
             raise ValueError(f"Invalid {key}")
+    if name == "earth_record_start":
+        if args.get("mode") == "observe":
+            if args.get("source") != "window" or "generation" in args:
+                raise ValueError("Observe requires source window without a generation.")
+            if args.get("seconds", 5) > 600 and "resident" not in args:
+                raise ValueError("Observe over 600 seconds requires a followed resident.")
+        elif "resident" in args:
+            raise ValueError("A resident recording requires mode observe with source window.")
+        elif args.get("speech"):
+            raise ValueError("Speech requires mode observe with source window.")
+        elif args.get("seconds", 5) > 30:
+            raise ValueError("Live and step recordings are limited to 30 seconds.")
     if name.startswith("earth_") and (Path(home) / "sync/restart.active").is_file():
         raise ValueError("Restoring the shared scene. Check earth_sync_status before retrying.")
     if name == "earth_restart":

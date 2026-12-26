@@ -52,6 +52,17 @@ def parse(line):
         data = dict(frames=int(n), skipped=int(skipped),
                     total_ms=dict(min=float(low), median=float(med), max=float(high)),
                     serial_median_ms=float(serial), serial_min_ms=float(serial_min), gap_ms=float(gap))
+        # Per-pass timestamp intervals may overlap. The serial ranking
+        # below instead shows successive end times on one median frame.
+        detail = body[m.end():].partition("top_serial=")[0]
+        direct = {}
+        if early := re.search(r"early\(min/med\)=[\d.]+/([\d.]+)(?= |$)", detail):
+            direct["city"] = float(early[1])
+        names = {"pyr": "pyramid_late_cull", "late": "late_city",
+                 "water": "water_and_glass", "ao": "ao", "post": "post"}
+        direct.update({names[k]: v for k, v in pairs(detail).items() if k in names})
+        if direct:
+            data["direct_median_ms"] = direct
         if top := re.search(r"top_serial=\[(.*?)\]", body):
             passes, _, lights = top[1].partition(" | lx:")
             data.update(top_serial_ms=pairs(passes), lighting_ms=pairs(lights))
