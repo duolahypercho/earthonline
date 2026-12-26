@@ -527,9 +527,11 @@ impl PullOut {
         if !stays {
             let arm = driver.shoulder(LEFT) - v(0.0, 0.10, 0.0);
             let collar = driver.pelvis.lerp(driver.head, 0.72) + forward(driver.yaw) * 0.10;
-            let release = STUMBLE - 0.35 + extra;
+            // Let go once their weight is past the sill; further out the drawn
+            // arms can no longer meet them.
+            let release = PULL + 0.34 + extra;
             player.reach(LEFT, t, [GRAB, PULL - 0.04, release, release + 0.3], arm, Aim::Arm);
-            player.reach(RIGHT, t, [GRAB + 0.1, PULL, release - 0.15, release + 0.15], collar, Aim::Collar);
+            player.reach(RIGHT, t, [GRAB + 0.1, PULL, release, release + 0.3], collar, Aim::Collar);
             if self.resist == Resist::FightBack {
                 // A hand planted on the player's chest, pushing.
                 let chest = player.pelvis.lerp(player.head, 0.70) + forward(player.yaw) * 0.10;

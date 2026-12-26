@@ -226,7 +226,7 @@ fn pull_out_hands_really_take_hold() {
             // From the first haul until the driver is past saving, both hands.
             let start = frames(&take).into_iter().find(|(_, s)| s.stage == Stage::Pull).unwrap().0;
             for (t, s) in frames(&take) {
-                if t >= start && t <= start + 0.45 {
+                if t >= start && t <= start + 0.30 {
                     assert!(s.player.holds.iter().all(Option::is_some), "car {i} {resist:?}: a hand is off the driver at {t:.2}: {:?}", s.player.holds);
                 }
             }
