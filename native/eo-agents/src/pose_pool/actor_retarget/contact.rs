@@ -451,6 +451,13 @@ impl ActorRest {
             } else {
                 (low[i] - gap).max(tracks.as_ref().map_or(0., |t| t.lift(i)))
             };
+            // A generated touchdown inside the existing contact tolerance
+            // settles on the support plane before the tread reports a plant.
+            let lift = if lift < 0.00015 && tracks.as_ref().is_some_and(|t| t.standing) {
+                0.
+            } else {
+                lift
+            };
             lifts[i] = lift;
             let free = ((lift - 0.00015) / 0.025).clamp(0., 1.).sqrt();
             let release = tracks.as_ref().map_or(0., |t| t.dt * free);
