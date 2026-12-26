@@ -1771,6 +1771,9 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
             cv_covers(&s, in.world, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0), g, dpx, dpy, true);
         }
     }
+    if (PAVE_WEAR && n_geom.y > 0.62 && cls == SC_GUTTER) {
+        pv_gutter(&s, in.world, in.aux.y * 6.35, dpx, dpy);
+    }
     if (ROAD_AGE && n_geom.y > 0.62 && (cls == SC_ASPHALT || cls == SC_PAD)) {
         // (`--road-age`) the carriageway in use; `g` the kerb coordinate's gradient as above.
         let rx = cc0_drx;
