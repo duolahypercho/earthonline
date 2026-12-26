@@ -311,6 +311,26 @@ fn quarter(h: f64) -> f64 {
     (h / HOURS_STEP_H).round() * HOURS_STEP_H
 }
 
+static EVENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--evening-shops` (off by default): a busy evening street. Most shops but
+/// bars (which keep their own late hours) stay open to about 21:00, and half of
+/// the closed ones at least keep a night light on. INFERRED from evening
+/// photographs of the city's commercial streets; a vacant front stays dark.
+pub fn set_evening(on: bool) {
+    EVENING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--evening-shops` is on.
+pub fn evening() -> bool {
+    EVENING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+const EVENING_OPEN_SHARE: f64 = 0.8;
+const EVENING_CLOSE_H: f64 = 21.0;
+const EVENING_NIGHT_SHARE: f64 = 0.5;
+const EVENING_NIGHT_LEVEL: f64 = 0.18;
+
 /// When the shop of `kind` and `key` is lit.
 pub fn hours(kind: ShopKind, key: u32) -> Hours {
     let r = kind.row();
@@ -322,9 +342,17 @@ pub fn hours(kind: ShopKind, key: u32) -> Hours {
         return Hours { open: 0.0, span: 24.0, security: 0.0 };
     }
     let open = quarter(r.open + (2.0 * u(4) - 1.0) * r.open_j).rem_euclid(24.0);
-    let close = quarter(r.close + (2.0 * u(5) - 1.0) * r.close_j);
+    let mut close = quarter(r.close + (2.0 * u(5) - 1.0) * r.close_j);
+    let (mut night_share, mut night_level) = (r.security, r.sec_level);
+    if evening() {
+        if kind != ShopKind::Bar && u(8) < EVENING_OPEN_SHARE {
+            close = close.max(quarter(EVENING_CLOSE_H + (2.0 * u(9) - 1.0) * 0.75));
+        }
+        night_share = night_share.max(EVENING_NIGHT_SHARE);
+        night_level = night_level.max(EVENING_NIGHT_LEVEL);
+    }
     let span = (close - open).rem_euclid(24.0).max(HOURS_STEP_H);
-    let security = if u(6) < r.security { r.sec_level * (SECURITY_SPREAD[0] + (SECURITY_SPREAD[1] - SECURITY_SPREAD[0]) * u(7)) } else { 0.0 };
+    let security = if u(6) < night_share { night_level * (SECURITY_SPREAD[0] + (SECURITY_SPREAD[1] - SECURITY_SPREAD[0]) * u(7)) } else { 0.0 };
     Hours { open, span, security }
 }
 
@@ -376,6 +404,18 @@ pub fn reach_m(candela: f64, floor_lux: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evening_shops_are_mostly_lit_at_twenty_and_off_keeps_the_hours() {
+        let lit = |hour: f64| (0..2000u32).filter(|&i| hours(ShopKind::Retail, mix32(i)).level_at(hour) > 0.5).count();
+        let before = lit(20.0);
+        set_evening(true);
+        let (on, late) = (lit(20.0), (0..2000u32).filter(|&i| hours(ShopKind::Retail, mix32(i)).level_at(23.5) > 0.0).count());
+        set_evening(false);
+        assert!(before < 1000 && on > 1300, "{before} -> {on}");
+        assert!(late > 700, "night lights {late}");
+        assert_eq!(lit(20.0), before);
+    }
 
     fn lum(c: [f64; 3]) -> f64 {
         0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
