@@ -41,6 +41,24 @@ pub(crate) fn riders_enabled() -> bool {
     enabled() && *ON.get_or_init(|| switch("rail-riders"))
 }
 
+/// (`--platform-riders`, off by default) More riders waiting on station
+/// platforms, at the hour's level (subway_life.rs `peak_waiting_places`).
+pub(crate) fn platform_riders() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| asked("platform-riders").unwrap_or(false))
+}
+
+static HOUR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(12.0f32.to_bits());
+
+/// The drawn hour of day, for how many riders wait.
+pub(crate) fn set_hour(hour: f64) {
+    HOUR.store((hour as f32).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn hour() -> f64 {
+    f64::from(f32::from_bits(HOUR.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
 /// A train this far over or under the player, m, is no body: a bore under the street, a deck
 /// over it. Estimate, more than a car can fall in the frames it takes to get one.
 const LEVEL_M: f64 = 10.;

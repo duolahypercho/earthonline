@@ -3133,6 +3133,42 @@ fn waiting_places(
     places
 }
 
+/// (`--platform-riders`) Every waiting place at the peak hour; the trains'
+/// riders leave out what the hour does not fill (trains/riders.rs).
+fn peak_waiting_places(
+    built: &StationBuild,
+    levels: &BTreeMap<i32, LevelGeo>,
+    concourse: &ConcourseLayout,
+    routes: &[CommuterRoute],
+) -> Vec<(Vec3, f32)> {
+    let mut places: Vec<(Vec3, f32)> = Vec::new();
+    for level in [-3, -2] {
+        let Some(g) = levels.get(&level) else { continue };
+        let benches: Vec<_> = concourse.benches.iter().filter(|b| b.level == level).collect();
+        let (lo, hi) = g.floor_u;
+        for (edge, sign) in [(g.floor_v.0, -1.), (g.floor_v.1, 1.)] {
+            let seed = (i64::from(level) * 4 + if sign > 0. { 1 } else { 2 }) as u64;
+            for w in eo_agents::platform_riders::edge_riders(lo + 4., hi - 4., eo_agents::platform_riders::WAITING_PER_EDGE_M, seed) {
+                let p = g.to_xz([w.u, edge - sign * w.back]);
+                let conflict = routes.iter().filter(|r| r.level == level).any(|route| {
+                    route.segments.iter().any(|s| match s {
+                        Segment::Walk { a, b, .. } | Segment::RideEscalator { a, b, .. } => seg_dist_2d(p, [a.x, a.z], [b.x, b.z]) < 0.6,
+                        Segment::Dwell { pos, .. } | Segment::Transition { pos, .. } => (p[0] - pos.x).hypot(p[1] - pos.z) < 0.8,
+                    })
+                }) || places.iter().any(|(q, _)| (p[0] - f64::from(q.x)).hypot(p[1] - f64::from(q.z)) < 0.65 && (f64::from(q.y) - g.y).abs() < 1.0);
+                if conflict || !platform_segment_clear(built, levels, level, p, p, &benches) {
+                    continue;
+                }
+                // square-on to the track, then turned: `off` in the (u, v) frame.
+                let (s, c) = w.off.sin_cos();
+                let (dx, dz) = (sign * g.v[0] * c + g.u[0] * s, sign * g.v[1] * c + g.u[1] * s);
+                places.push((Vec3::new(p[0] as f32, g.y as f32, p[1] as f32), yaw_toward(dx, dz)));
+            }
+        }
+    }
+    places
+}
+
 /// Build Embarcadero Station's complete deterministic commuter roster + concourse layout.
 pub fn build_embarcadero_roster(street_y: &dyn Fn(f64, f64) -> f64) -> Result<SubwayRoster> {
     let dims = eo_landmarks::subway::dimensions()?;
@@ -3169,7 +3205,9 @@ pub fn build_roster_from_station(
     routes.extend(build_interior_connector_routes(built, &levels, &conveyors, esc_speed, &mut next_slot));
     routes.extend(build_platform_routes(built, &levels, &concourse, &lift_cores, &mut next_slot));
 
-    let rail_waiters = if crate::trains::riders_enabled() {
+    let rail_waiters = if crate::trains::riders_enabled() && crate::trains::platform_riders() {
+        peak_waiting_places(built, &levels, &concourse, &routes)
+    } else if crate::trains::riders_enabled() {
         waiting_places(built, &levels, &concourse, &routes)
     } else {
         vec![]
