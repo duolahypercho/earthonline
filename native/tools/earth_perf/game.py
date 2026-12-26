@@ -112,7 +112,7 @@ def request(home, actor, name, args):
     if op in {"apply", "preview", "undo", "redo", "play", "activate"}:
         command.update(action=op, actor=actor)
         op = "edit"
-    if op in {"status", "assets"}:
+    if op in {"status", "assets", "vehicle_import"}:
         command["actor"] = actor
     line = json.dumps(dict(command, op=op), allow_nan=False, separators=(",", ":")).encode() + b"\n"
     if len(line) > 65536:

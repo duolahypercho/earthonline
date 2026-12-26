@@ -59,6 +59,44 @@ No model in the library is a house plant: all were built as outdoor plants.
 The card tree of `--no-eztree` and the bare trunk that stands in for a missing
 palm GLB are not listed, as neither has a size of its own.
 
+### A car file in the game, and its materials
+
+`earth_vehicle_import` brings a `.glb` into the running game as `vehicle/<name>`, with no
+build or restart. The file has +Y up and the nose along +Z; 64 MiB at most, one file or
+up to three levels of detail (finest first), a car 2.5 to 20 m long. Centimetres,
+millimetres or inches are converted; otherwise give `length_m`. It joins at the end of the
+model library, so placed objects and traffic are not touched, and is kept in
+`external/vehicle-import/<name>` (never committed) for the next start. `EO_NO_VEHICLE_IMPORT=1`
+starts without them. No traffic drives it, it is not drivable, its wheels turn only with
+`Wheel_XX` / `Wheel_XX_Spin` nodes, and it is not in the ray-traced scene until a restart.
+
+A worked example:
+
+```json
+earth_vehicle_import {"name": "roadster", "files": ["/Users/me/roadster.glb"], "length_m": 4.2}
+```
+
+The answer has `report.parts` (each material of the file: the role and finish detected, a
+confidence and why) and `roles` (what can be chosen now). A part with no role keeps the
+file's material; import again with `"parts": {"Seat.001": "VehicleLeather"}` to name it.
+Place it and choose finishes:
+
+```json
+earth_apply {"object.r1": {"asset": "vehicle/roadster", "position": [10, 2, -4], "color": "8b1a1a"}}
+earth_apply {"object.r1.parts.VehicleLeather": "tan-leather", "vehicle.roadster.parts.VehicleInterior": "walnut"}
+```
+
+A choice is a finish name, a colour (`"#802020"`), both (`"leather #802020"`), or `null`
+for the detected one. `object.<id>.parts.<part or role>` is one placed car and wins over
+`vehicle.<name>.parts.<part or role>`, every car of that body (any body, not only an
+imported one). A choice holds for a role: parts that share a role change together.
+`earth_assets` with prefix `vehicle/roadster/parts` lists a body's roles and with
+`material/car/` (or `material/car/leather`) the finishes by group. A role takes finishes
+drawn the same way it is: glass, lamps and paint are not put on solid parts. Choices are
+saved by `earth_save` and survive a restart of the shared game; a car the player tuned in
+the garage keeps its own. In the game, F2 lists the same parts on the Objects page, and
+"Import car" on the Create page takes a file from `external/vehicle-import/inbox`.
+
 ### Automatic worktree sync
 
 From `native/` on the shared Mac, start the engine once. Subsequent

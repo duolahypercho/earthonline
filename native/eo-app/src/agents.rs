@@ -47,6 +47,7 @@
 mod corridor;
 mod takeover;
 mod paint;
+pub(crate) mod car_parts;
 mod garage;
 pub(crate) mod live_paint;
 pub(crate) mod bus_livery;
@@ -3020,6 +3021,8 @@ pub struct AgentRuntime {
     scratch: Vec<GpuAgent>,
     /// (live editor) the paint edits, `paint.<body>`
     live_paint: live_paint::LivePaint,
+    /// The cars' parts in the finishes chosen by hand.
+    car_parts: car_parts::CarParts,
     bus_livery: bus_livery::BusLivery,
     /// Instances the caller adds this frame (the player and the player's car).
     pub extras: Vec<GpuAgent>,
@@ -3643,9 +3646,33 @@ pub(crate) struct LibraryRecipe {
     test_character: Option<eo_agents::test_characters::Selection>,
     coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
     rail_ground: Ground,
+    /// The imported cars appended after the load, in the order they joined (a second set of
+    /// the live A/B must have the same models at the same places).
+    imports: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl LibraryRecipe {
+    pub(crate) fn cook_options(&self) -> eo_agents::library::CookOptions {
+        self.cook
+    }
+
+    pub(crate) fn imported(&self) -> Vec<String> {
+        self.imports.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// (`external/vehicle-import`) The cars brought in by hand, at the library's end. One that
+    /// does not cook is left out with the reason.
+    fn append_imports(&self, lib: &mut Library) {
+        use eo_agents::library::imports;
+        let root = self.repo.join(imports::ROOT);
+        for name in self.imported() {
+            match imports::read(&root, &name).and_then(|i| imports::append(lib, &i, self.cook, imports::DETECT)) {
+                Ok(r) => car_parts::name_parts(&r.asset, r.part_slots()),
+                Err(e) => eprintln!("agents: the imported car {name} is not drawn: {e:#}"),
+            }
+        }
+    }
+
     /// The library with `replaced`'s vehicle files in place (none: the start's own load), and
     /// the vehicles' footprints handed to `footprints`.
     /// The library alone, with `replaced`'s vehicle files in place.
@@ -3735,9 +3762,19 @@ impl LibraryRecipe {
             let trains = if crate::trains::enabled() {
                 Some(crate::trains::Network::load(&mut lib, &self.repo, self.cache.as_deref(), self.rail_ground.clone())?)
             } else { None };
+            // Imported cars last: every other model keeps its id, and no traffic draws them.
+            self.append_imports(&mut lib);
             Ok((lib, traffic_models, issue, trains))
         })
     }
+}
+
+/// The imported cars kept in this checkout (`EO_NO_VEHICLE_IMPORT`: none are read).
+fn kept_imports(repo: &std::path::Path) -> Vec<String> {
+    if std::env::var_os("EO_NO_VEHICLE_IMPORT").is_some() {
+        return vec![];
+    }
+    eo_agents::library::imports::kept(&repo.join(eo_agents::library::imports::ROOT))
 }
 
 /// The shader features a library's pipelines are made with. Workshop maps are embedded in the
@@ -3762,6 +3799,33 @@ impl AgentRuntime {
         -> crate::play::resident::world_abi::WorldSnapshot
     {
         self.footing.as_mut().map_or_else(Default::default, |f| f.exchange_prediction(state))
+    }
+
+    /// Draw `lib` from the next frame: its renderer is built here, between two frames, as the
+    /// live A/B builds a second set (bench/lab/library.rs), and takes the old one's place. The
+    /// ray-traced scene keeps the old models until a restart.
+    pub(crate) fn install_library(&mut self, ctx: &GpuContext, renderer: &mut Renderer, lib: Library) -> Result<()> {
+        anyhow::ensure!(renderer.agents.get().is_some(), "the game draws no agents");
+        let mut gpu = eo_render::look::with_shader_features(library_features(&lib), || eo_render::pipeline_threads::defer(|| renderer.agents_set(ctx, &lib, self.opts.car_detail)))?;
+        self.dress_gpu(&gpu);
+        anyhow::ensure!(renderer.swap_agents(&mut gpu), "the game draws no agents");
+        if !lib.strand_grooms.is_empty() {
+            renderer.upload_strand_grooms(&lib.strand_grooms);
+        }
+        self.lib = Some(Arc::new(lib));
+        self.car_parts.renew();
+        self.bus_livery = Default::default();
+        Ok(())
+    }
+
+    /// Keep an imported car's files, and append it to every later load of this run.
+    pub(crate) fn keep_import(&mut self, import: &eo_agents::library::imports::Import) -> Result<()> {
+        let recipe = self.recipe.as_ref().ok_or_else(|| anyhow::anyhow!("this run loads no agent library of its own"))?;
+        eo_agents::library::imports::save(&recipe.repo.join(eo_agents::library::imports::ROOT), import)?;
+        let mut kept = recipe.imports.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|n| *n != import.name);
+        kept.push(import.name.clone());
+        Ok(())
     }
 
     /// What the runtime sets on a new agent renderer: the heroes' budget, the bores' pipelines.
@@ -3919,6 +3983,7 @@ impl AgentRuntime {
             last_corridor_steps: 0,
             scratch: vec![],
             live_paint: live_paint::LivePaint::new(),
+            car_parts: Default::default(),
             bus_livery: Default::default(),
             extras: vec![],
             extra_people: vec![],
@@ -4062,7 +4127,8 @@ impl AgentRuntime {
             car_damage: eo_player::damage::car_damage(),
             high_stop: eo_render::car_lamp_master::car_lamp_master(),
         };
-        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, metahuman_actor: args.metahuman_actor.clone(), metahuman_fit: args.metahuman_fit.clone(), test_character, coupe, rail_ground: rt.ground.clone() };
+        let imports = Arc::new(std::sync::Mutex::new(kept_imports(&repo)));
+        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, metahuman_actor: args.metahuman_actor.clone(), metahuman_fit: args.metahuman_fit.clone(), test_character, coupe, rail_ground: rt.ground.clone(), imports };
         rt.recipe = Some(recipe.clone());
         let footprints_slot = rt.model_footprints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -5498,6 +5564,7 @@ impl AgentRuntime {
                 };
                 let list = self.lib.as_deref().and_then(|lib| self.bus_livery.dress(list, lib, |row, rows| g.bus_livery_table(&ctx.queue, row, rows))).unwrap_or(list);
                 let list = self.lib.as_deref().and_then(|lib| self.live_paint.repaint(list, lib)).unwrap_or(list);
+                let list = self.lib.as_deref().and_then(|lib| self.car_parts.dress(list, lib, |i, rows| g.vehicle_profile(&ctx.queue, i, rows))).unwrap_or(list);
                 let marked = self.lib.as_deref().and_then(|lib| self.one_car.mark(list, self.dent_cars.found(), lib));
                 g.set_own_wear(marked.map_or(&[], |m| m.1));
                 let list = marked.map_or(list, |m| m.0);
@@ -7408,6 +7475,7 @@ mod tests {
             test_character: None,
             coupe: None,
             rail_ground: Ground::Flat,
+            imports: Default::default(),
         };
         assert_eq!(recipe.metahuman_actor.as_ref().unwrap().checked_root(&recipe.repo).unwrap(), dir);
         assert!(npc.strand_depth_order && npc.eye_chart && npc.inset_shadows && npc.live_pose);
@@ -8244,6 +8312,7 @@ mod tests {
             last_corridor_steps: 0,
             scratch: vec![],
             live_paint: Default::default(),
+            car_parts: Default::default(),
             bus_livery: Default::default(),
             extras: vec![],
             extra_people: vec![],
