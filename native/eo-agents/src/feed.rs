@@ -649,6 +649,17 @@ const SEPARATE_ITERATIONS: usize = 4;
 /// when a walker first appears (its first `TWIN_DRAWS` keyed draws tried).
 pub const TWIN_RADIUS_M: f64 = 30.0;
 const TWIN_DRAWS: u32 = 8;
+/// A person's height draw, in units of 4 %: even over +-1, or with
+/// `--people-variety` normal (people_variety.rs).
+fn height_shape(k: &str) -> f64 {
+    let u = eo_sim::rng::keyed_random(k, "civilian-height");
+    if crate::people_variety::on() {
+        crate::people_variety::height_shape(u, eo_sim::rng::keyed_random(k, "civilian-height-2"))
+    } else {
+        u * 2.0 - 1.0
+    }
+}
+
 /// A vehicle's footprint for the people standing clear of it, from its model
 /// (its wheels and bounding sphere: the body's half length the larger of the
 /// sphere's radius by this share, the sphere standing for the body's length
@@ -2482,7 +2493,7 @@ impl Feeder {
         );
         let f = self.everyday_sf_pool(lib, &k, raw_f);
         // `NPC_HEIGHT_SHAPE_RANGE`: height x (1 +- 0.04 shape).
-        let shape = eo_sim::rng::keyed_random(&k, "civilian-height") * 2.0 - 1.0;
+        let shape = height_shape(&k);
         let mut loco = crate::locomotion::LocomotionState::default();
         let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
         loco.seed_phase(offset as f64);
@@ -2912,7 +2923,7 @@ impl Feeder {
                     if self.walkers.get(&key).is_none_or(|w| w.outfit != person.outfit) {
                         let cid = person.id;
                         let k = if ambient && lib.generator.is_some() { format!("ambient-{cid}") } else { format!("citizen-{cid}") };
-                        let shape = eo_sim::rng::keyed_random(&k, "civilian-height") * 2.0 - 1.0;
+                        let shape = height_shape(&k);
                         let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
                         let people = eo_data::groundscale::people();
                         let (model, pool, scale) = if nr.body_kind == NpcBodyKind::Child {
@@ -2925,7 +2936,7 @@ impl Feeder {
                             }
                         } else {
                             let (mut m, mut pool) = self.citizen_person_model(&lib, person, nr.hero_candidate).unwrap_or((lib.meta.people_models[0], 0));
-                            if former.is_none() && (self.walk_map.is_none() || ambient) && lib.generator.is_none() && (self.driver_eye.is_none() || nr.vehicle_id == ID_NONE) && nr.avatar_override == AVATAR_DEFAULT && self.separate && lib.meta.people_models.len() > 1 {
+                            if former.is_none() && (self.walk_map.is_none() || ambient) && (lib.generator.is_none() || crate::people_variety::on()) && (self.driver_eye.is_none() || nr.vehicle_id == ID_NONE) && nr.avatar_override == AVATAR_DEFAULT && self.separate && lib.meta.people_models.len() > 1 {
                                 (m, pool) = self.crowd_model(ri, [sx, sz], &k, (m, pool));
                             }
                             (m, pool, ((1.0 + 0.04 * shape) * lib.meta.person_scale(pool)) as f32)
@@ -2950,11 +2961,11 @@ impl Feeder {
                     let pick = |salt: &str| ((eo_sim::rng::keyed_random(&k, salt) * fams.len() as f64) as usize).min(fams.len() - 1);
                     let outfit = lib.generator.map_or(u32::MAX, |g| g.walker(ri, a.id));
                     let mut f = lib.generator.map_or_else(|| self.everyday_sf_pool(&lib, &k, pick("civilian-family")), |g| g.model(outfit, fams.len()));
-                    if self.separate && lib.generator.is_none() {
+                    if self.separate && (lib.generator.is_none() || crate::people_variety::on()) {
                         f = self.crowd_model(ri, [sx, sz], &k, (fams[f], f)).1;
                     }
                     // `NPC_HEIGHT_SHAPE_RANGE`: height x (1 +- 0.04 shape).
-                    let shape = eo_sim::rng::keyed_random(&k, "civilian-height") * 2.0 - 1.0;
+                    let shape = height_shape(&k);
                     let mut loco = crate::locomotion::LocomotionState::default();
                     let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
                     loco.seed_phase(offset as f64);

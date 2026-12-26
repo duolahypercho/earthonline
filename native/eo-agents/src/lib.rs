@@ -43,6 +43,7 @@ pub mod occupants;
 pub mod packed_glb; // people
 pub mod people;
 pub mod player_rig; // live 55-joint player stair IK, reach-to-handle/button IK & smooth seated pose
+pub mod people_variety; // (`--people-variety`) heights, hair, clothes, no twins
 pub mod platform_riders; // (`--platform-riders`) riders waiting along an edge
 pub mod pose_edit; // the players' emotes, edited at the bake
 pub mod swim;

@@ -117,6 +117,7 @@ fn rt_wardrobe_hit(base: vec3f, tint: vec3f, wardrobe: f32, tags: vec3u) -> vec3
 }
 
 pub(crate) fn specialize(source: &mut String) {
+    let shader = || super::city_wardrobe(shader(), eo_agents::people_variety::on());
     // Reuse the hit's existing three colour words. Mixed-role triangles
     // keep the undyed atlas sample across the entire seam.
     let old = "skin_cloth * inst_col";

@@ -980,6 +980,9 @@ fn generated_face(uv: vec2f) -> bool {
             s.albedo *= mix(vec3(0.81, 0.68, 0.64), vec3(1.93, 1.48, 1.23), tone);
             let fibres = hair_fibres(in.local, footprint);
             s.albedo *= fibres;
+            if (CLOSET_CITY) {
+                s.albedo = closet_hair(code) * fibres;
+            }
             s.rough = clamp(0.76 - 0.115 * fibres, 0.61, 0.74);
         } else if (in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y > 0.25 && in.uv.y < 0.5) {
             // The lower tear bead has its own glossy swatch. Only the
@@ -1104,9 +1107,17 @@ fn generated_face(uv: vec2f) -> bool {
         let exposed = 1.0 - 0.72*smoothstep(1.659, 1.663, in.local.y);
         c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);
     }"#);
-        src.push_str(crate::wgsl!("wardrobe.wgsl"));
+        src.push_str(&city_wardrobe(crate::wgsl!("wardrobe.wgsl").to_string(), eo_agents::people_variety::on()));
     }
     src
+}
+
+/// (`--people-variety`) `source` with the wardrobe's city colours in.
+pub(crate) fn city_wardrobe(source: String, on: bool) -> String {
+    if !on {
+        return source;
+    }
+    source.replace("CLOSET_CITY: bool = false;", "CLOSET_CITY: bool = true;")
 }
 
 /// The generated constants agents_draw.wgsl reads (`SF_PEOPLE_SHADING`,
@@ -5956,6 +5967,19 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn people_variety_wardrobe_validates_on_the_crowd_path() {
+        let src = super::city_wardrobe(super::draw_source(true), true);
+        assert!(src.contains("CLOSET_CITY: bool = true;") && src.contains("closet_hair(code) * fibres"));
+        let src = [
+            super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
+            crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
+            src, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
+        ].join("\n");
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap();
     }
 
     #[test]
