@@ -285,15 +285,15 @@ fn heye_source_environment(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
                            rough: f32, enclosure: f32, iv: IvEval,
                            portrait: bool, local_irr: vec3<f32>) -> vec3<f32> {
     let r = reflect(-v, n);
-    var environment = hero_surface_env_iv(world, r, rough, iv, true);
-    // A skyline behind the building cannot illuminate an entire cornea.
-    // Apply the same incident-radiance bound as the adjacent skin. Leave
-    // resolved probes and direct sun and lamp glints directional.
-    if (portrait) {
-        environment = hero_env_occluded(environment, local_irr);
-    }
+    let environment = hero_surface_env_iv(world, r, rough, iv, true);
     let probe = hero_probe_sample(r, rough);
-    let incident = mix(environment, probe.rgb, probe.w * (1.0 - enclosure));
+    var incident = mix(environment, probe.rgb, probe.w * (1.0 - enclosure));
+    if (portrait) {
+        // Probe texels outside the captured geometry use the open sky.
+        // Bound the mixed radiance at the socket just as on the adjacent
+        // skin. The sun, lamps and wet highlights are separate lobes.
+        incident = hero_env_occluded(incident, local_irr);
+    }
     return incident * collection_fresnel(vec3<f32>(HEYE_SOURCE_F0), dot(n, v));
 }
 
