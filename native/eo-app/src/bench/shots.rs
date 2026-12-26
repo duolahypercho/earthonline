@@ -1434,7 +1434,7 @@ impl Io<'_> {
 
     /// Draw until the temporal resolve has converged under the static camera, then write the PNG.
     fn converge_and_write(
-        &self, cam: &Camera, png: &Path, capture_fig: bool, crowd: bool, deadline: Option<Instant>,
+        &self, cam: &Camera, png: &Path, capture_fig: bool, crowd: bool, face_depth: bool, deadline: Option<Instant>,
     ) -> Result<(Value, Option<Value>, Option<Value>)> {
         // the frames start at one fixed frame phase (the TAA jitter, the frame-seeded
         // noise), as bench.rs's captures do: the settle before them draws as many
@@ -1492,6 +1492,9 @@ impl Io<'_> {
         let mut people_receipt = None;
         let mut skin_receipt = None;
         let mut sample = None;
+        if face_depth {
+            self.renderer.set_keep_depth(true);
+        }
         let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
             let mut cold_previous = None;
             if cold_requested {
@@ -1728,6 +1731,15 @@ impl Io<'_> {
         })();
         // Keep the final counter and candidate copies on the same GPU turn as the shot.
         let fig = (res.is_ok() && capture_fig).then(|| fig_shot_json(self));
+        let lens_depth = (res.is_ok() && face_depth).then(|| {
+            match super::depth_probe::read(self.ctx, self.renderer, &self.targets.depth, cam) {
+                Ok(depth) => centre_depth(&depth),
+                Err(e) => json!({"unavailable":e.to_string()}),
+            }
+        });
+        if face_depth {
+            self.renderer.set_keep_depth(false);
+        }
         let rel = eo_render::gpu_turn::release_shared(&self.ctx.device);
         let (img, frames, converged, last, trace, meter_gap, scene_light) = res?;
         rel?;
@@ -1740,6 +1752,9 @@ impl Io<'_> {
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),
             "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
         });
+        if let Some(depth) = lens_depth {
+            receipt["face_centre_depth"] = depth;
+        }
         if let Some(field) = water_gi {
             receipt["water_gi"] = field;
         }
@@ -2286,6 +2301,15 @@ fn daylight_json(hour: f64, eye: Vec3, renderer: &eo_render::Renderer) -> Value 
     v
 }
 
+/// Sample the final scene depth at the camera aim. The nearest surface may
+/// belong to a prop, a vehicle or another walker. Depth alone gives no ID.
+fn centre_depth(depth: &super::depth_probe::Depth) -> Value {
+    let x = i64::from(depth.w / 2);
+    let y = i64::from(depth.h / 2);
+    let metres = depth.view_z(x, y).filter(|z| z.is_finite());
+    json!({"pixel":[x,y],"size":[depth.w,depth.h],"surface_view_z_m":metres})
+}
+
 /// Only the installed model's current walker can be the portrait subject.
 /// An extra instance of the model without a simulation owner is ineligible.
 fn portrait_walker(
@@ -2318,6 +2342,70 @@ fn portrait_aim_height(spec: &Value, default: f32, crown_m: f32) -> Result<f32> 
     let Some(aim) = spec.get("aim_height_m") else { return Ok(default) };
     let metres = aim.as_f64().filter(|m| m.is_finite()).context("portrait aim_height_m must be finite")?;
     Ok(metres.clamp(0.0, f64::from(crown_m)) as f32)
+}
+
+/// Test the finite, eye-to-face segment in the local frame of a nearby
+/// obstacle. A ray can start inside a body or run parallel to a box face.
+fn face_segment_hits(eye: Vec3, aim: Vec3, lo: Vec3, hi: Vec3) -> bool {
+    let mut enter = 0.0f32;
+    let mut leave = 1.0f32;
+    for axis in 0..3 {
+        let delta = aim[axis] - eye[axis];
+        if delta.abs() < f32::EPSILON {
+            if eye[axis] < lo[axis] || eye[axis] > hi[axis] {
+                return false;
+            }
+            continue;
+        }
+        let a = (lo[axis] - eye[axis]) / delta;
+        let b = (hi[axis] - eye[axis]) / delta;
+        enter = enter.max(a.min(b));
+        leave = leave.min(a.max(b));
+    }
+    enter <= leave
+}
+
+/// An explicit face shot keeps its walker and tries the next camera angle
+/// when another body fills the lens. Keep every instance in the simulation.
+fn face_path_clear(
+    lib: &eo_agents::library::Library,
+    others: impl Iterator<Item = GpuAgent>,
+    eye: Vec3,
+    aim: Vec3,
+    chassis: &mut std::collections::HashMap<u32, Option<(Vec3, Vec3)>>,
+) -> bool {
+    let reach = eye.distance(aim);
+    for a in others {
+        let Some(model) = lib.models.get(a.model as usize) else { continue };
+        if a.scale <= 0.0 {
+            continue;
+        }
+        let origin = Vec3::from(a.pos);
+        let inverse = glam::Quat::from_array(a.rot).conjugate();
+        let local = inverse * (eye - origin) / a.scale;
+        if local.distance(Vec3::from(model.center)) > model.radius + reach / a.scale {
+            continue;
+        }
+        let target = inverse * (aim - origin) / a.scale;
+        let (lo, hi) = match model.class {
+            eo_agents::CLASS_PERSON => {
+                let radius = eo_agents::feed::BODY_RADIUS_M as f32;
+                let top = eo_agents::rig::head(lib, &a)
+                    .map_or(2.0 * model.center[1], |head| (head.crown.y - origin.y) / a.scale);
+                (Vec3::new(-radius, 0.0, -radius), Vec3::new(radius, top, radius))
+            }
+            eo_agents::CLASS_VEHICLE => {
+                let Some(bounds) = *chassis.entry(a.model)
+                    .or_insert_with(|| lib.vehicle_chassis_bounds(a.model)) else { continue };
+                bounds
+            }
+            _ => continue,
+        };
+        if face_segment_hits(local, target, lo, hi) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Frame a simulated pedestrian or pair after placement. A portrait follows
@@ -2469,6 +2557,7 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
         .collect();
     ranked.sort_by(|u, v| u.0.cmp(&v.0).then(u.1.total_cmp(&v.1)));
 
+    let mut chassis = std::collections::HashMap::new();
     let mut pick = None;
     let mut tried = 0;
     'people: for (rank, &(tier, _, a)) in ranked.iter().take(16).enumerate() {
@@ -2481,10 +2570,25 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
                 tried += 1;
                 let sd = side + t.to_radians();
                 let eye = feet + glam::Quat::from_rotation_y(sd) * nose * (dist * k) + Vec3::Y * height.min(head_h + 0.08);
-                if crate::bench::eye_inside_building(eye).is_none() && crate::bench::ground_line_clear(eye, feet + Vec3::Y * 0.5) {
-                    pick = Some((rank, tier, feet, head_h, eye, sd, dist * k, a.model));
-                    break 'people;
+                if crate::bench::eye_inside_building(eye).is_some() || !crate::bench::ground_line_clear(eye, feet + Vec3::Y * 0.5) {
+                    continue;
                 }
+                if requested.is_some() {
+                    if inside_building(io.world, eye).is_some() {
+                        continue;
+                    }
+                    let aim = eo_agents::rig::head(&lib, a)
+                        .map_or(feet + Vec3::Y * (head_h - 0.05), |head| head.centre);
+                    let parked = io.props.parked_agents(Some(&lib), eye);
+                    let others = snap.iter().filter(|other| !std::ptr::eq(*other, a))
+                        .chain(parked.iter().filter(|car| !io.agents.hide_parked.iter()
+                            .any(|p| Vec3::from(car.pos).distance(Vec3::from(*p)) < 0.05)));
+                    if !face_path_clear(&lib, others.copied(), eye, aim, &mut chassis) {
+                        continue;
+                    }
+                }
+                pick = Some((rank, tier, feet, head_h, eye, sd, dist * k, a.model));
+                break 'people;
             }
         }
     }
@@ -3178,7 +3282,8 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     io.renderer.photo_mode.set(shot.photo); // photo mode's pipeline (None: as before)
     let rt_before = rt_frame_counts(io.renderer); // the traced passes' counters before the shot's own frames
     let capture_fig = io.args.props2.fig_assembly && shot.info.contains_key("shots_file");
-    let result = io.converge_and_write(&cam, &png, capture_fig, cap.is_some(), deadline);
+    let face_depth = framed.as_ref().is_some_and(|f| f["npc"] == "face" && f["walker_id"].is_u64());
+    let result = io.converge_and_write(&cam, &png, capture_fig, cap.is_some(), face_depth, deadline);
     io.renderer.photo_mode.set(None);
     let (mut taa, fig, kit_sources) = result?;
     let winning_frame = taa["frames"].as_u64();
@@ -3630,6 +3735,33 @@ mod tests {
         assert!(street_walker_index(&[slot(1, 7)], key).is_err());
         assert!(street_walker_index(&[slot(1, key), slot(1, 7)], key).is_err());
         assert!(street_walker_index(&[slot(1, key), slot(2, key)], key).is_err());
+    }
+
+    #[test]
+    fn shot_face_rejects_a_body_at_the_lens_and_a_vehicle_between_eye_and_face() {
+        let eye = Vec3::new(0.0, 1.56, 1.42);
+        let aim = Vec3::new(0.0, 1.5, 0.0);
+        let radius = eo_agents::feed::BODY_RADIUS_M as f32;
+        let lo = Vec3::new(-radius, 0.0, -radius);
+        let hi = Vec3::new(radius, 1.75, radius);
+        assert!(face_segment_hits(eye - eye, aim - eye, lo, hi));
+        assert!(!face_segment_hits(eye + Vec3::X, aim + Vec3::X, lo, hi));
+        assert!(face_segment_hits(eye, aim, Vec3::new(-1.0, 0.2, 0.6), Vec3::new(1.0, 1.7, 1.2)));
+        assert!(!face_segment_hits(eye, aim, Vec3::new(-1.0, 0.2, -2.0), Vec3::new(1.0, 1.7, -0.5)));
+        assert!(!face_segment_hits(eye, aim, Vec3::new(-1.0, 0.2, 0.6), Vec3::new(1.0, 1.2, 1.2)));
+    }
+
+    #[test]
+    fn shot_face_depth_reports_the_surface_on_the_aim_axis() {
+        let cam = camera(DVec3::ZERO, 0., 0., 26., 20000., 1.);
+        let mut d = vec![0.; 9];
+        d[4] = 1.;
+        let depth = super::super::depth_probe::Depth::new(3, 3, d, cam);
+        let centre = centre_depth(&depth);
+        assert_eq!(centre["pixel"], json!([1, 1]));
+        assert!((centre["surface_view_z_m"].as_f64().unwrap() - f64::from(cam.near)).abs() < 1e-5);
+        let sky = super::super::depth_probe::Depth::new(3, 3, vec![0.; 9], cam);
+        assert!(centre_depth(&sky)["surface_view_z_m"].is_null());
     }
 
     #[test]
