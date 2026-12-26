@@ -1741,6 +1741,17 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         cc0_global_footway_patina(&s, in.world, n_geom, dpx, dpy, cc0_p_plaza.w > 0.5);
     }
 // sf:end
+    if (PAVE_WEAR && near_scan && cc0_street && n_geom.y > 0.62 && (cls == SC_FOOTWAY || cls == SC_RAMP || cls == SC_KERB_TOP)) {
+        // (`--pave-wear`) the walk as walked on; `g` the kerb coordinate's gradient as above.
+        let rx = cc0_drx;
+        let ry = cc0_dry;
+        let det = rx.x * ry.z - rx.z * ry.x;
+        var g = vec2<f32>(0.0);
+        if (abs(det) > 1e-14) {
+            g = vec2<f32>(cc0_daux.x * ry.z - cc0_daux.y * rx.z, cc0_daux.y * rx.x - cc0_daux.x * ry.x) / det * 6.35;
+        }
+        pv_wear(&s, in.world, in.rel, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0), g, dpx, dpy);
+    }
     if (CINEMATIC_SURFACES && near_scan && cc0_street && (cls == SC_ASPHALT || cls == SC_FOOTWAY)) {
         // Filter unresolved aggregate into roughness before laying down
         // the water film. Deep pores retain less sky than exposed grains.

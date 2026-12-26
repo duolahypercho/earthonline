@@ -12,9 +12,12 @@
 //! - `--station-wear` (draw.wgsl `st_wear`): a station's concrete without the
 //!   scan's repeated blotches, with form panels and tie holes, stains, run-off,
 //!   scuffs and gum where each would be, and a trodden platform edge.
+//! - `--pave-wear` (cc0.wgsl `pv_wear`): every street footway, ramp, kerb top
+//!   and footway plaza as walked on: grey not tan, each slab its own tone,
+//!   repairs, stains, gum, dirt in the joints and a polished walking line.
 
 /// The switches, for the parsers and the switch list.
-pub const SWITCHES: [&str; 6] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear"];
+pub const SWITCHES: [&str; 8] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -43,6 +46,11 @@ pub fn steel_plates() -> bool {
 pub fn station_wear() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| from_command_line("--station-wear", "--no-station-wear"))
+}
+
+pub fn pave_wear() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| from_command_line("--pave-wear", "--no-pave-wear"))
 }
 
 #[cfg(test)]

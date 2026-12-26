@@ -6870,6 +6870,7 @@ pub fn street_constants_wgsl() -> String {
     c_("ST_ASPHALT_BASE", "vec3<f32>", v3(base));
     // x the aged-concrete fold (see `concrete_aged_fold`).
     c_("ST_CONCRETE_BASE", "f32", f(m.concrete_base_mean_linear * concrete_aged_fold()));
+    c_("PAVE_WEAR", "bool", crate::surface_wear::pave_wear().to_string()); // (`--pave-wear`, cc0.wgsl `pv_wear`)
     c_("ST_AGG_TILE", "f32", f(g.tile_metres));
     c_("ST_AGG_CONTRAST", "f32", f(g.albedo_contrast));
     c_("ST_AGG_FAR_CONTRAST", "f32", f(g.far_contrast));
