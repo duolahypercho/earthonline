@@ -14,10 +14,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 mod actions;
-mod envelope;
 mod collection;
+mod envelope;
 mod fit;
 mod groom_map;
+mod laces;
 mod scalp;
 
 #[derive(Debug, Clone)]
@@ -34,6 +35,7 @@ pub struct Installed {
     pub(crate) crown_y: Option<f32>,
     rest: Option<Box<crate::pose_pool::actor_retarget::ActorRest>>,
     lod1_sources: Option<Vec<u32>>,
+    reduced_trace: Option<(u32, Vec<u32>)>,
     pub models: Vec<u32>,
     pub names: Vec<String>,
     pub first_pool: usize,
@@ -41,6 +43,27 @@ pub struct Installed {
     // Local indices into the same vertex/morph streams, keyed by mesh ID.
     // These authored translucent surfaces have no opaque crowd material.
     pub(crate) eye_overlays: BTreeMap<u32, Vec<u32>>,
+}
+
+/// Both simplifications select original vertices independently. Preserve any
+/// source needed only by the ray mesh at the end of the live vertex stream.
+/// These vertices have no raster indices and need no duplicate triangles.
+fn trace_sources(sources: &mut Vec<u32>, ray: &[u32], full_count: usize) -> Result<Vec<u32>> {
+    let mut inverse = vec![u32::MAX; full_count];
+    for (index, &source) in sources.iter().enumerate() {
+        let dst = inverse.get_mut(source as usize).context("invalid live portrait vertex")?;
+        *dst = index as u32;
+    }
+    let mut local = Vec::with_capacity(ray.len());
+    for &source in ray {
+        let index = inverse.get_mut(source as usize).context("invalid ray portrait vertex")?;
+        if *index == u32::MAX {
+            *index = sources.len() as u32;
+            sources.push(source);
+        }
+        local.push(*index);
+    }
+    Ok(local)
 }
 
 impl Installed {
@@ -61,6 +84,12 @@ impl Installed {
         self.lod1_sources
             .as_deref()
             .filter(|_| self.models.first() == Some(&model))
+    }
+
+    /// Vertex span and mesh-local LOD1 gather for the smaller live mesh.
+    pub fn reduced_trace(&self, model: u32) -> Option<(u32, &[u32])> {
+        self.reduced_trace.as_ref().filter(|_| self.models.first() == Some(&model))
+            .map(|(count, map)| (*count, map.as_slice()))
     }
 
     /// Draw m5 attenuation first and the m7 wet margin second, in source order.
@@ -1232,6 +1261,7 @@ impl Library {
             crown_y: None,
             rest: None,
             lod1_sources: None,
+            reduced_trace: None,
             first_pool,
             models: Vec::new(),
             names: Vec::new(),
@@ -1351,8 +1381,9 @@ impl Library {
                 let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
                 installed.speech_rig = actions::add_actions(&mut mesh, hero, offset);
                 envelope::hinges(&mut mesh, fit.as_ref().map(|f| f.rest.bind.as_slice()));
-                if fit.is_some() {
+                if let Some(fitted) = &fit {
                     envelope::footwear(&mut mesh);
+                    laces::fit(&mut mesh, &fitted.rest.bind);
                     envelope::garment(&mut mesh);
                 }
                 if let Some(id) = groom {
@@ -1508,9 +1539,17 @@ impl Library {
                     }
                 }
             }
-            if let Some((mut tier, sources, shell)) = near {
+            if let Some((mut tier, mut sources, shell)) = near {
                 ensure!(!shell.is_empty(), "reduced live head lost its eye overlay");
                 let base_vertex = builder.lib.meshes[gpu.meshes[0] as usize].base_vertex as usize;
+                if let Some(ray) = installed.lod1_sources.as_deref() {
+                    let count = sources.len();
+                    let map = trace_sources(&mut sources, ray, vertex_count as usize)?;
+                    for &i in &sources[count..] {
+                        tier.vertices.push(builder.lib.vertices[base_vertex + i as usize]);
+                    }
+                    installed.reduced_trace = Some((sources.len() as u32, map));
+                }
                 for (v, &i) in tier.vertices.iter_mut().zip(&sources) {
                     v.tag = builder.lib.vertices[base_vertex + i as usize].tag;
                 }
@@ -1844,6 +1883,18 @@ mod validation_tests {
             lock_collar(&src, 1.35, 1.57, 0.004),
             [true, true, false, false, false, false]
         );
+    }
+
+    #[test]
+    fn portrait_trace_maps_every_ray_vertex_and_retains_shared_seams() {
+        let mut sources = vec![11, 3, 4, 3];
+        let ray = [11, 2, 3, 8, 8, 2];
+        let map = trace_sources(&mut sources, &ray, 12).unwrap();
+        assert_eq!(sources, [11, 3, 4, 3, 2, 8]);
+        let picked: Vec<_> = map.iter().map(|&i| sources[i as usize]).collect();
+        assert_eq!(picked, ray);
+        assert!(trace_sources(&mut sources, &[12], 12).is_err());
+        assert!(trace_sources(&mut vec![12], &[], 12).is_err());
     }
 
     #[test]
