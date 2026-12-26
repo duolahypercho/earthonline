@@ -960,9 +960,14 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
             s.albedo = dress_cloth(alb.rgb, code, cloth_uv, in.local, dist);
             s.albedo *= fabric_thread(in.local, footprint);
         } else if (code != 0u && in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y < 0.25) {
-            let tone = f32((code >> 12u) & 7u) / 7.0;
-            s.albedo *= mix(vec3(0.81, 0.68, 0.64), vec3(1.93, 1.48, 1.23), tone);
-            let fibres = hair_fibres(in.local, footprint);
+            // The fitted swatch owns the pigment. Bits 12..14 also drive
+            // trousers and do not participate in the live scalp material.
+            let fitted = AG_PORTRAIT_PIGMENT && m.params.w > 0.0 && m.base.x < 0.1;
+            let fibres = hair_fibres(in.local, footprint, fitted);
+            if (!fitted) {
+                let tone = f32((code >> 12u) & 7u) / 7.0;
+                s.albedo *= mix(vec3(0.81, 0.68, 0.64), vec3(1.93, 1.48, 1.23), tone);
+            }
             s.albedo *= fibres;
             s.rough = clamp(0.76 - 0.115 * fibres, 0.61, 0.74);
         } else if (in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y > 0.25 && in.uv.y < 0.5) {
@@ -1094,6 +1099,8 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
                 s.albedo = resident_dye(alb.rgb, code, in.uv);
             }}"#, eo_agents::M_RESIDENT_DYE));
         }
+        src.push_str(&format!("\nconst AG_PORTRAIT_PIGMENT: bool = {};\n",
+            crate::people_hero::hero_features().people_portrait));
         src.push_str(crate::wgsl!("wardrobe.wgsl"));
     }
     src

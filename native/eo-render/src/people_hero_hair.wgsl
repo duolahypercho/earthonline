@@ -880,7 +880,13 @@ fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
     let close_hq = dist_cam <= 8.0;
     let iv = hero_eval_iv(world);
     let inst = h_instances[hero_slot(in.hero_aux)];
-    if (s.collection && (hero_is_portrait(inst.rig_info.y) || s.groom_kind == HERO_GROOM_LOCK)) {
+    // The generated scalp swatch and its lock charts cover the same
+    // hair. Evaluate the incident field once for both. The legacy cards
+    // add a separate sky lobe on top of the indirect sky and reflection.
+    let scalp = HF_PORTRAIT && (inst.rig_info.y & HERO_JOB_CLOSEUP) != 0u
+        && hero_role_id(in.packed_tag) == HERO_ROLE_HAIR && s.groom_kind == 0u
+        && in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y < 0.25;
+    if (scalp || (s.collection && (hero_is_portrait(inst.rig_info.y) || s.groom_kind == HERO_GROOM_LOCK))) {
         return hhair_bundle_light(world, s, v, dist_cam, iv);
     }
     let n = s.n_world;

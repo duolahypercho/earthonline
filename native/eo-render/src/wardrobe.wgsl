@@ -211,7 +211,10 @@ fn face_tone(p: vec3<f32>, footprint: f32, code: u32, mapped: bool, relief: bool
     return mix(vec3(1.0),tint,front) * (1.0+grain*(0.12+0.29*beard));
 }
 
-fn hair_fibres(p: vec3<f32>, footprint: f32) -> f32 {
+fn hair_fibres(p: vec3<f32>, footprint: f32, fitted: bool) -> f32 {
+    // At a distance there is no visible fibre pattern. The fitted scalp
+    // must then return exactly its own swatch, as it does in the live pass.
+    if (fitted && footprint >= 0.0028) { return 1.0; }
     let h = p.y - 1.72;
     let crown = smoothstep(-0.052,0.071,h);
     let sweep = h + 3.95*p.x*p.x - 0.25*p.x + p.z*0.39;
@@ -219,7 +222,8 @@ fn hair_fibres(p: vec3<f32>, footprint: f32) -> f32 {
     let phase = u + 0.0013*sin(146.0*p.z+59.0*h) + 0.00046*sin(270.0*p.x+73.0*h);
     let bands = sin(1552.0*phase+1.5*cos(281.0*u))*0.25 + 0.18*sin(826.0*phase);
     let fibre = 0.31*sin(6126.0*phase + sin(984.0*u));
-    return max(0.25, 0.80 + 0.40*crown + bands*(1.0-smoothstep(0.0011,0.0028,footprint))
+    let mean = select(0.80 + 0.40*crown, 1.0, fitted);
+    return max(0.25, mean + bands*(1.0-smoothstep(0.0011,0.0028,footprint))
         + fibre*(1.0-smoothstep(0.00025,0.00085,footprint)));
 }
 
