@@ -4398,7 +4398,7 @@ impl SkyGpu {
             amb_top: v4(amb_top, glow),
             amb_base: v4(amb_base, o.cloud_steps() as f64),
             wet: [if o.wet { eff_wetness as f32 } else { 0.0 }, eff_puddle as f32, if o.rain || o.wet { rate as f32 } else { 0.0 }, (world_s % 3600.0) as f32],
-            rain: [live_near as f32, live_far as f32, fall as f32, if is_snow { -0.3 } else { 0.3 }], // negative w signals explicit `--weather snow` without colliding with `flags.x` bits
+            rain: [live_near as f32, live_far as f32, fall as f32, if is_snow { -0.3 } else { 0.3 * crate::lit_rain::strength() }], // negative w signals explicit `--weather snow` without colliding with `flags.x` bits
             wind: {
                 // what runs on the clock takes the sustained wind (`clock_wind`)
                 let (wind, gust) = clock_wind(&o, w);

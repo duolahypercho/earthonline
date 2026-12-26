@@ -2898,6 +2898,15 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
         sky_streak_w = select(max(soak, pud), max(soak * select(0.45, 0.92, SF_PHOTOREAL), pud), relief && !asphalt) * walk_flat;
         sky_streak_pud = pud * walk_flat;
     }
+    // (`--standing-water`) Between the hollows a soaked road still carries a
+    // thin film that mirrors in patches: the water fills the asphalt's voids
+    // and the stone tops stand out of it. `road_share` is the mirroring part.
+    var road_share = 0.0;
+    if (SF_STANDING_WATER && asphalt && n_geom.y > 0.95 && skyu.extra.w > 0.0) {
+        let patch_n = st_noise(world.xz * 0.45 + vec2<f32>(3.1, 7.7)) * 0.65 + st_noise(world.xz * 2.3) * 0.35;
+        road_share = skyu.extra.w * soak * (1.0 - pud) * smoothstep(0.2, 0.75, patch_n);
+        sky_streak_pud = max(sky_streak_pud, 0.6 * road_share);
+    }
     sky_w2_water = max(soak, pud);
     if (held) {
         // (`--wet-relief`) Lekner & Dorf: the film and the ground under a pond alike
@@ -2954,6 +2963,10 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
     let film_base = normalize(mix(n_geom, vec3<f32>(0.0, 1.0, 0.0), film_up));
     let flat_k = select(select(0.70, 0.75, asphalt), select(0.18, 0.22, asphalt), SF_PHOTOREAL);
     var n = normalize(film_base + detail_n * (1.0 - clamp(soak * flat_k, 0.0, 1.0)));
+    // (`road_share`) the film's patches polish the surface toward water's
+    if (road_share > 0.0) {
+        (*s).rough = mix((*s).rough, min((*s).rough, 0.1), road_share);
+    }
     var w2_spark = 0.0;
     if (pud > 0.01) {
         let pud_r = select(sky_w2_lobe(fp), max(sky_w2_lobe(fp), 0.068), SF_PHOTOREAL);
