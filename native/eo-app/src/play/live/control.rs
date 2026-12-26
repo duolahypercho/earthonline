@@ -115,6 +115,8 @@ pub(super) struct Motion {
     vehicle: bool,
     #[serde(default)]
     handbrake: bool,
+    /// The camera of F5: true the eye of the player or driver, false behind them.
+    first_person: Option<bool>,
     duration_ms: u64,
     planet: Option<PlanetAction>,
 }
@@ -217,8 +219,8 @@ impl Control {
             "pitch requires planet look"
         );
         ensure!(
-            !(motion.vehicle || motion.handbrake) || (motion.planet.is_none() && motion.duration_ms > 0),
-            "vehicle and handbrake need a positive duration_ms and no planet action"
+            !(motion.vehicle || motion.handbrake || motion.first_person.is_some()) || (motion.planet.is_none() && motion.duration_ms > 0),
+            "vehicle, handbrake and first_person need a positive duration_ms and no planet action"
         );
         ensure!(
             slot.as_ref()
@@ -589,6 +591,11 @@ impl Session {
         Control::planet_input(&mut self.control, view, Instant::now())
     }
 
+    /// The camera a pulse asked for, once.
+    pub(in crate::play) fn camera_asked(&mut self) -> Option<bool> {
+        self.control.as_mut()?.motion.first_person.take()
+    }
+
     pub(in crate::play) fn input(
         &mut self,
         frame: InputFrame,
@@ -714,7 +721,7 @@ mod tests {
         assert!(!next.tapped(Action::VehicleToggle) && next.held(Action::Handbrake));
         assert!(!at(200).held(Action::Handbrake));
 
-        for bad in [json!({"vehicle": true, "duration_ms": 0}), json!({"handbrake": true, "duration_ms": 0}),
+        for bad in [json!({"vehicle": true, "duration_ms": 0}), json!({"handbrake": true, "duration_ms": 0}), json!({"first_person": true, "duration_ms": 0}),
                     json!({"vehicle": true, "planet": "look", "turn": 1, "duration_ms": 100})] {
             let bad: Patch = serde_json::from_value(bad).unwrap();
             assert!(Control::schedule(&mut None, "driver", &bad, Some(View::Flight), 0, now).is_err());

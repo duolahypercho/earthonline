@@ -6082,6 +6082,9 @@ mod window {
                         // Only count movement injected by the live control
                         // path, not a keyboard press or a planetary camera.
                         let remote_only = gold_before.is_some() && moving_gold::idle_input(&frame);
+                        if let Some(eye) = live.camera_asked() {
+                            self.first_person = eye;
+                        }
                         let frame = live.input(frame, dt, fly_on || self.clipper_kiosk_open);
                         gold_forward = remote_only && moving_gold::forward_input(&frame);
                         frame
