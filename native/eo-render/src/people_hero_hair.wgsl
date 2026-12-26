@@ -313,17 +313,18 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             let axis = sqrt(0.5 * vec2<f32>(1.0 + x, 1.0 - x)) *
                 vec2<f32>(1.0, select(-1.0, 1.0, doubled.y >= 0.0));
             out.t_world = normalize(t_vec * axis.x + b_vec * axis.y);
-            out.beta_r = mix(0.36, 0.21, alignment) * (1.0 - 0.23 * wet);
-            let relief = 0.5 + 0.5 * clamp((flow.a - 0.56) * 4.0, -1.0, 1.0);
-            out.albedo *= vec3<f32>(0.68, 0.72, 0.84) * (0.48 + 0.95 * relief);
-            let roots = smoothstep(0.025, 0.17, out.root_to_tip);
-            let fill = mix(smoothstep(0.04, 0.55, flow.z), smoothstep(0.015, 0.22, flow.z), roots);
-            out.alpha = mix(out.alpha * 0.84, max(out.alpha, 0.992), roots) * fill;
-            out.depth_ao = 0.26 + 0.75 * relief;
-            out.root_to_tip = relief;
-            // Angular disorder is integrated into the broad lobe. Avoid
-            // treating a broad patch as one perfectly aligned strand.
-            out.shift_jitter = (flow.a - 0.56) * 0.13;
+            // The shell stores follicle coverage in the cavity channel.
+            // Undo its skin AO floor before filtering the edge against the
+            // measured density. A bare vertex must stay transparent.
+            let roots = smoothstep(0.15, 1.0, out.alpha);
+            out.alpha = roots * smoothstep(0.03, 0.30, flow.z);
+            // The outer layer sees the light. Deeper fibres lose light to
+            // the other layers rather than changing their pigment.
+            out.albedo *= mix(1.0, 0.66, wet) * (0.58 + 0.48 * flow.a);
+            out.beta_r = mix(0.52, 0.29, alignment) * (1.0 - 0.23 * wet);
+            out.depth_ao = 0.42 + 0.58 * flow.a - 0.19 * flow.z * (1.0 - flow.a);
+            out.shift_jitter = (flow.a - 0.56) * 0.21;
+            out.collection = true;
         }
         return out;
     }
@@ -525,12 +526,19 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 let centre = 1.0 - smoothstep(0.24, 0.96, edge_d);
                 let tip = 1.0 - smoothstep(0.73, 1.0, v_along);
                 if (hero_is_portrait(inst.rig_info.y)) {
-                    // Integrate the tapered shaft over its pixel. At the
-                    // boundary of a clump a ribbon represents sparse fibres,
-                    // so only a resolved centre can write opaque depth.
-                    let density = mix(0.88, 0.40, smoothstep(0.43, 0.95, v_along));
-                    let cover = hhair_box(u_across, width_px, 1.90 - 0.64 * v_along);
-                    out.alpha = cover * fade * tip * density;
+                    // U spans the raster support; V runs along the curve.
+                    // Short, exposed hairs carry less material across the
+                    // support than long locks. Taper both ends into the scalp.
+                    let transverse = length(vec2<f32>(duvx.x, duvy.x));
+                    let longitudinal = length(vec2<f32>(duvx.y, duvy.y));
+                    let aspect = transverse / max(longitudinal, 1e-6);
+                    let bundle = smoothstep(6.0, 28.0, aspect);
+                    let shaft = mix(0.34, 1.48, bundle);
+                    out.albedo = base_hair * strand_v * mix(0.72, 1.0, v_along) * mix(1.0, 0.68, wet);
+                    let root = mix(0.55, 1.0, smoothstep(0.0, 0.22, v_along));
+                    let taper = 1.0 - 0.58 * smoothstep(0.55, 0.95, v_along);
+                    let cover = hhair_box(u_across, width_px, shaft * root * taper);
+                    out.alpha = cover * fade * tip * mix(0.52, 1.0, bundle);
                     out.integrated = out.alpha < HHAIR_CORE_CUTOFF;
                 } else {
                     out.alpha = max(out.alpha, centre * tip * fade);
@@ -691,6 +699,54 @@ fn hhair_direct(s: HeroHairSample, t: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
     return hhair_bsdf_tt(t, n, v, l, s.albedo, s.beta_r, s.shift_jitter, scale);
 }
 
+// Integrate the broadened first reflection over the captured fibre
+// direction. Bundles on the shell have a wider distribution of axes
+// than a flyaway. The same closure sees the key and every local light.
+fn hhair_bundle(s: HeroHairSample, v: vec3<f32>, l: vec3<f32>, exposure: f32) -> vec3<f32> {
+    let t = s.t_world;
+    let tl = dot(t, l);
+    let tv = dot(t, v);
+    let projected = sqrt(saturate(1.0 - tl * tl));
+    let lv = dot(l, v);
+    let radial = (lv - tl * tv) * inverseSqrt(max(0.0001, (1.0 - tv * tv) * (1.0 - tl * tl)));
+    let half_phi = sqrt(saturate(0.5 + 0.5 * radial));
+    let incidence = sqrt(saturate(0.5 + 0.5 * lv));
+    let reflected = hhair_gaussian(tl + tv + 0.139 * half_phi + s.shift_jitter, s.beta_r);
+    let sheen = half_phi * hhair_fresnel(incidence) * reflected * exposure;
+    let wrap = saturate(dot(s.n_world, l) * 0.5 + 0.5);
+    let scatter = s.albedo * (0.18 + 0.68 * wrap + 0.44 * (1.0 - half_phi)) / HERO_PI;
+    return projected * (sheen + scatter);
+}
+
+fn hhair_bundle_light(world: vec3<f32>, s: HeroHairSample, v: vec3<f32>,
+                      d: f32, iv: IvEval) -> vec3<f32> {
+    let n = s.n_world;
+    let key = hero_sun_vis_iv(world, n, d, iv) * look.key.rgb;
+    let shell = s.groom_kind == 0u;
+    let lash = s.groom_kind == HERO_GROOM_EYELASH || s.groom_kind == HERO_GROOM_EYEBROW;
+    let exposed = select(select(0.28, 0.077, shell), 0.11, lash);
+    var light = key * hhair_bundle(s, v, look.key_dir.xyz, exposed);
+    let closed = hero_sm_enclosure_iv(world, iv);
+    let cl = hero_light_cluster(world);
+    for (var k = 0u; k < cl.y; k += 1u) {
+        let li = sky_lights[sky_clusters[cl.x + k]];
+        let delta = li.pos - world;
+        let dist = max(length(delta), 1e-3);
+        let l = delta / dist;
+        let e = hero_local_light_e(li, l, dist);
+        if (e > 1e-4) {
+            let interior = closed > 0.05 && li.kind >= 4u && li.cos_outer < 0.0;
+            let energy = li.color * e * select(1.0, 0.26, interior && !HF_CROWD_LAMPS);
+            let cap = 6.0 / max(6.0, lk_luma(energy));
+            light += energy * cap * hhair_bundle(s, v, l, exposed);
+        }
+    }
+    let fill = hero_indirect_irradiance_iv(world, n, d, iv) / HERO_PI;
+    let open_sky = hero_sky_fill(n, 1.0 - closed);
+    let indirect = fill * (s.albedo * 0.74 + vec3<f32>(exposed * 0.031)) + open_sky * s.albedo;
+    return hero_apply_fog_iv(world, (light + indirect) * s.depth_ao, iv);
+}
+
 fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
     let world = in.world_thick.xyz;
     let to_cam = hframe.cam_pos.xyz - world;
@@ -698,9 +754,12 @@ fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
     let v = to_cam / max(dist_cam, 1e-5);
     let close_hq = dist_cam <= 8.0;
     let iv = hero_eval_iv(world);
+    let inst = h_instances[hero_slot(in.hero_aux)];
+    if (s.collection && hero_is_portrait(inst.rig_info.y)) {
+        return hhair_bundle_light(world, s, v, dist_cam, iv);
+    }
     let n = s.n_world;
     let t = s.t_world;
-    let inst = h_instances[hero_slot(in.hero_aux)];
 
     // Smooth macro hair-volume normal pointing outward from head center for Rocketbox hair cards
     // (`groom_kind == 0`): eliminates 180-degree back-facing ponytail fin luminance flips!
@@ -797,6 +856,8 @@ fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
             let th_l = 0.5 * (asin(clamp(dot(l, t), -0.995, 0.995)) + asin(clamp(dot(v, t), -0.995, 0.995)));
             let silky_r = hhair_gaussian(th_l - (HHAIR_ALPHA_R + s.shift_jitter), max(s.beta_r * 1.15, 0.14));
             let nl_l = pow(clamp(dot(n_shade, l), 0.0, 1.0), 0.70);
+            // The mapped curl mass already integrates the collection
+            // reflection lobe. A second highlight lights the whole shell.
             let lamp_sheen = hair_hue_t * (0.0465 * silky_r * nl_l * select(0.24, 0.10, is_facial_hair));
             acc = acc + rad * (bsdf_l + lamp_sheen);
         } else {
