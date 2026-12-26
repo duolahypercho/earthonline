@@ -1152,6 +1152,56 @@ pub struct Io<'a> {
     pub targets: &'a Targets,
 }
 
+/// Where the people within 90 m of the eye stand: under the street (a station:
+/// more than 4 m below the eye), in the camera's view, or out of it; and the
+/// nearest few in view as [metres, degrees right of straight ahead, height
+/// over the eye].
+fn people_near_eye(people: &[[f32; 3]], cam: &Camera) -> Value {
+    let vp = cam.view_proj();
+    let ahead = cam.forward();
+    let (mut under, mut seen, mut out_of_view) = (0, vec![], 0);
+    for &p in people {
+        let at = glam::Vec3::from(p);
+        let d = at - cam.eye;
+        let flat = d.x.hypot(d.z);
+        if flat >= 90.0 {
+            continue;
+        }
+        if d.y < -4.0 {
+            under += 1;
+            continue;
+        }
+        let clip = vp * (at + glam::Vec3::Y * 0.9).extend(1.0);
+        if clip.w > 0.0 && clip.x.abs() <= clip.w && clip.y.abs() <= clip.w {
+            let turn = (d.x * -ahead.z + d.z * ahead.x).atan2(d.x * ahead.x + d.z * ahead.z).to_degrees();
+            seen.push([flat, turn, d.y]);
+        } else {
+            out_of_view += 1;
+        }
+    }
+    seen.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let by_band = [0.0, 15.0, 30.0, 60.0].map(|lo| {
+        let hi = if lo == 0.0 { 15.0 } else if lo == 15.0 { 30.0 } else if lo == 30.0 { 60.0 } else { 90.0 };
+        seen.iter().filter(|s| s[0] >= lo && s[0] < hi).count()
+    });
+    json!({
+        "in_view": seen.len(), "in_view_by_0_15_30_60_90_m": by_band, "out_of_view": out_of_view, "under_street": under,
+        "nearest_in_view": seen.iter().take(12).map(|s| [s[0].round(), s[1].round(), s[2].round()]).collect::<Vec<_>>(),
+    })
+}
+
+/// The person instances in the camera's opaque draw commands, read back from
+/// the last cull (None without agents or on a failed read).
+fn people_submitted(io: &Io) -> Option<u64> {
+    let gpu = io.renderer.agents.get()?;
+    let lib = io.agents.lib.clone()?;
+    let commands = gpu.commands_readback(io.ctx).ok()?;
+    // camera opaque is the first of the five lists, a command a mesh.
+    let meshes = commands.len() / 5;
+    let people: std::collections::HashSet<u32> = lib.models.iter().filter(|m| m.class == eo_agents::CLASS_PERSON).flat_map(|m| m.meshes).collect();
+    Some(commands[..meshes].iter().enumerate().filter(|(k, _)| people.contains(&(*k as u32))).map(|(_, c)| u64::from(c[1])).sum())
+}
+
 impl Io<'_> {
     pub fn aspect(&self) -> f32 {
         self.color.width() as f32 / self.color.height() as f32
@@ -1235,8 +1285,12 @@ impl Io<'_> {
             .filter(|a| class(a) == Some(eo_agents::CLASS_PERSON))
             .filter(|a| (a.pos[0] as f64 - focus[0]).hypot(a.pos[2] as f64 - focus[1]) < 90.0)
             .count();
+        // (record only) the people near the eye, by whether the camera could see them.
+        let persons: Vec<[f32; 3]> = snap.iter().filter(|a| class(a) == Some(eo_agents::CLASS_PERSON)).map(|a| a.pos).collect();
+        let near_eye = people_near_eye(&persons, cam);
         let mut out = json!({
             "on": true, "ready": true, "density": self.agents.opts.density,
+            "people_near_eye": near_eye,
             "focus": focus, "steps": steps, "sim_time_s": self.agents.sim_time, "sync_capture": sync,
             "instances": snap.len(), "vehicles": vehicles, "people": people,
             "people_drawable": self.people_drawable(),
@@ -2922,6 +2976,13 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     m.insert("light_truth".into(), light_truth_json(shot.hour));
     m.insert("water_clock_s".into(), shot.info.get("water_clock_s").cloned().unwrap_or(json!(WATER_CLOCK_S)));
     m.insert("cloud_clock_s".into(), json!(io.renderer.look.sky.world_time()));
+    let mut agents = agents;
+    if let Some(n) = people_submitted(io) {
+        // (record only) after the still: the person instances the camera's cull
+        // handed to the draw (after LOD, streaming and occlusion; the hero's
+        // own claimed people are drawn apart and not in it).
+        agents["people_submitted_to_draw"] = json!(n);
+    }
     m.insert("agents".into(), agents);
     if let Some(f) = framed {
         m.insert("framed".into(), f);
