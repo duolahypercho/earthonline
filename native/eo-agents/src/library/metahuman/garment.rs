@@ -635,6 +635,35 @@ fn shoulder_weights(mesh: &mut Mesh, shoulder: Vec3) {
     }
 }
 
+// A collapse across the neckline and sleeve can leave two neck-bound
+// corners opposite one moving arm corner. The thin triangle turns inside
+// out as the arm lowers. Protect the shared transition on the upper front
+// panel during the near reduction, where that opening would be visible.
+pub(super) fn lock_yoke(src: &super::CookedTier, shoulder: Vec3, locked: &mut [bool]) {
+    use crate::pose_pool::J_R_UARM;
+    let influenced = |v: &AgentVertex, joint: usize| {
+        v.joints.iter().zip(v.weights).any(|(&j, w)| w > 0 && j as usize == joint)
+    };
+    for tri in src.indices.chunks_exact(3) {
+        let ids = [0, 1, 2].map(|i| tri[i] as usize);
+        let corners = ids.map(|i| &src.vertices[i]);
+        if !corners.iter().all(|v| {
+            cloth(v)
+                && v.pos[1] > shoulder.y - 0.013
+                && v.pos[2] > shoulder.z + 0.060
+        }) {
+            continue;
+        }
+        if corners.iter().any(|v| influenced(v, J_NECK))
+            && corners.iter().any(|v| influenced(v, J_L_UARM) || influenced(v, J_R_UARM))
+        {
+            for i in ids {
+                locked[i] = true;
+            }
+        }
+    }
+}
+
 pub(super) fn fit_build(mesh: &mut Mesh, bind: &[[f32; 3]], key: &super::FaceKey, seed: u64) {
     if bind.len() <= J_L_FOOT {
         return;
@@ -802,6 +831,31 @@ mod tests {
             assert_eq!(after.pos, before.pos);
             assert_eq!(after.uv, before.uv);
         }
+    }
+
+    #[test]
+    fn mixed_neck_and_arm_triangle_keeps_its_upper_join() {
+        let shoulder = Vec3::new(0.185, 1.435, 0.);
+        let make = |joint: usize, pos| AgentVertex {
+            pos,
+            tag: crate::tag_with_role(0, 0, crate::M_ROLE_CLOTH),
+            weights: [255, 0, 0, 0],
+            joints: [joint as u8, 0, 0, 0],
+            ..Default::default()
+        };
+        let tier = super::super::CookedTier {
+            vertices: vec![
+                make(J_NECK, [0.143, 1.434, 0.081]),
+                make(J_NECK, [0.174, 1.434, 0.069]),
+                make(J_L_UARM, [0.181, 1.436, 0.064]),
+                make(J_L_UARM, [0.183, 1.408, 0.064]),
+            ],
+            indices: vec![0, 1, 2, 1, 2, 3],
+            ..Default::default()
+        };
+        let mut locked = [false; 4];
+        lock_yoke(&tier, shoulder, &mut locked);
+        assert_eq!(locked, [true, true, true, false]);
     }
 
     #[test]

@@ -1104,7 +1104,7 @@ fn reduce(
     extra: &[HeroVertexExtra],
     fitted: Option<(&fit::Fit, usize)>,
     sources: Option<&mut Vec<u32>>,
-    portrait: Option<(&Hero, Vec3)>,
+    portrait: Option<(&Hero, Vec3, Option<Vec3>)>,
 ) -> Result<CookedTier> {
     ensure!(
         extra.is_empty() || extra.len() == src.vertices.len(),
@@ -1207,7 +1207,10 @@ fn reduce(
     } else {
         vec![false; src.vertices.len()]
     };
-    if let Some((hero, offset)) = portrait {
+    if let Some((hero, offset, shoulder)) = portrait {
+        if let Some(shoulder) = shoulder {
+            garment::lock_yoke(src, shoulder, &mut locked);
+        }
         let face = actions::FaceFrame::new(hero, offset);
         for ((lock, ex), vertex) in locked.iter_mut().zip(extra).zip(&src.vertices) {
             // Simplifying lids independently of globes opens gaps during
@@ -1537,12 +1540,14 @@ impl Library {
                 eye_overlay,
                 assembly.is_some() && actor.hero.as_ref().is_some_and(|hero| hero.body_res > 0),
             )?;
+            let mut shoulder = None;
             let hd_head_layer = if residents {
                 garment::fit(&mut mesh, &cast.pivots);
                 if let LocalCast::Residents(Some(seed)) = mode
                     && let (Some(hero), Some(key)) = (&actor.hero, &installed.faces[target])
                     && !actor.sha256.contains_key("mesh1.eom")
                 {
+                    shoulder = Some(Vec3::from(cast.pivots[crate::pose_pool::J_L_UARM]));
                     garment::fit_build(&mut mesh, &cast.pivots, key, seed);
                     proportions::fit(&mut mesh, hero, key, seed);
                 }
@@ -1630,7 +1635,7 @@ impl Library {
                 let target = if residents { 24_000 } else { 40_000 };
                 let budget = locks.as_ref().map_or(target, |b| b.body_budget(0, target));
                 let mut tier = reduce(&mesh.tier, budget, 0.0012, &mesh.extra,
-                    fit.as_ref().map(|f| (f, 1)), Some(&mut sources), Some((hero, offset)))?;
+                    fit.as_ref().map(|f| (f, 1)), Some(&mut sources), Some((hero, offset, shoulder)))?;
                 let extra: Vec<_> = sources.iter().map(|&i| mesh.extra[i as usize]).collect();
                 let shell = take_eye_overlay(&mut tier, &extra, 0)?;
                 if let Some(locks) = &locks {
