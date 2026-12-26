@@ -2837,6 +2837,10 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         notes.push(format!("the temporal resolve did not converge in {} frames (RMS {})", taa["frames"], taa["rms_8bit"]));
     }
     let mut m = common.clone();
+    // Read again for this picture: a first start finishes its scans after the run has begun.
+    if let Some(w) = m.get_mut("wall_materials") {
+        w["cc0_run_bits"] = json!(io.renderer.cc0.run_bits());
+    }
     capture_stats(io, &mut m);
     // Regional draws skip the city foliage update. The last city camera may
     // still have stamped copies pending, even after the regional image read.
