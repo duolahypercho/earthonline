@@ -219,15 +219,17 @@ const SKY_ABOVE_BANK_SHARE: f32 = 0.15;
 
 /// (`thin_fog`, a marine bank) What is left of the city's aerosol on a path from `eye_y` that climbs `dh`: all of it
 /// under the inversion, `SKY_ABOVE_BANK_SHARE` over it (sky_volume.wgsl `vol_aerial` has the same law).
-fn sky_above_bank(eye_y: f32, dh: f32) -> f32 {
-    if (!(skyu.lamps.w > 0.0 && skyu.cloud3.x > 0.0002)) {
+/// The caller passes the uniform's values: this file is also in shaders that have no `skyu`
+/// (the probes, the lumen haze's light), which did not build with it named here.
+fn sky_above_bank(eye_y: f32, dh: f32, thin: f32, cloud3: vec4<f32>, drop_m: f32) -> f32 {
+    if (!(thin > 0.0 && cloud3.x > 0.0002)) {
         return 1.0;
     }
-    let lid = skyu.cloud3.y - skyu.fog2.x + 25.0;
+    let lid = cloud3.y - drop_m + 25.0;
     let lo = min(eye_y, eye_y + dh);
     let hi = max(eye_y, eye_y + dh);
     let under = select(clamp((lid - lo) / max(hi - lo, 1e-3), 0.0, 1.0), 1.0, hi <= lid);
-    return mix(1.0, mix(SKY_ABOVE_BANK_SHARE, 1.0, under), min(skyu.lamps.w, 1.0));
+    return mix(1.0, mix(SKY_ABOVE_BANK_SHARE, 1.0, under), min(thin, 1.0));
 }
 
 fn sky_path_density(dh: f32) -> f32 {
