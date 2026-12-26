@@ -1464,6 +1464,12 @@ fn street_life_knows_the_crooked_block_and_the_shop_streets() {
     let near: Vec<_> = net.lanes.iter().filter(|l| l.alive && l.pts.iter().any(|p| (p[0] - at[0]).hypot(p[1] - at[1]) < 80.0)).collect();
     let crooked = near.iter().filter(|l| is_crooked(&l.highway, &l.pts)).count();
     println!("{} lanes by the crooked block, {crooked} crooked", near.len());
+    // the walks beside it draw sightseers.
+    let region = Region::new(&net, 0, RegionConfig::game_default(1), Focus { x: at[0], z: at[1], yaw: 0.0 });
+    let plain = CrowdDensity::standard(1.0);
+    let (off, on) = (region.crowd_census(&net, plain, 13.0).people, region.crowd_census(&net, CrowdDensity { busy: true, ..plain }, 13.0).people);
+    println!("people about the crooked block at 13:00: {off:.0} without, {on:.0} with --street-life");
+    assert!(on > off + 20.0, "{off:.0} -> {on:.0}");
     assert!(crooked >= 1 && crooked < near.len());
     let straight = [[0.0, 0.0], [30.0, 0.0], [60.0, 0.0], [90.0, 0.0]];
     assert!(!is_crooked("residential", &straight));

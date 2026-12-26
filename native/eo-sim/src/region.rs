@@ -230,6 +230,52 @@ pub fn is_crooked(highway: &str, pts: &[[f64; 2]]) -> bool {
     (40.0..600.0).contains(&length) && length > 1.15 * chord && turned > 3.5
 }
 
+/// (`--street-life`) Sightseers an hour past a walk beside a crooked block at
+/// midday, on top of its own people (the stairs and pavements there are full
+/// of visitors by day). A model value.
+pub const SCENIC_VISITOR_PPH: f64 = 700.0;
+/// How near a crooked block's line a walk runs to be beside it, metres.
+const BESIDE_SCENIC_M: f64 = 18.0;
+
+/// The points of the crooked blocks (`is_crooked`) about `focus`.
+pub fn scenic_points(net: &Network, focus: [f64; 2], radius_m: f64) -> Vec<[f64; 2]> {
+    net.tiles_near(focus[0], focus[1], radius_m)
+        .flat_map(|t| t.lanes.iter())
+        .map(|&l| &net.lanes[l as usize])
+        .filter(|l| l.alive && is_crooked(&l.highway, &l.pts))
+        .flat_map(|l| l.pts.iter().copied())
+        .collect()
+}
+
+/// The share of the walk `pts`'s length that runs within `BESIDE_SCENIC_M` of
+/// any of `scenic` (asked every 4 m).
+fn beside(pts: &[[f64; 2]], scenic: &[[f64; 2]]) -> f64 {
+    let (mut near, mut all) = (0u32, 0u32);
+    for w in pts.windows(2) {
+        let (dx, dz) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+        let n = (dx.hypot(dz) / 4.0).ceil().max(1.0) as u32;
+        for i in 0..n {
+            let t = (f64::from(i) + 0.5) / f64::from(n);
+            let q = [w[0][0] + dx * t, w[0][1] + dz * t];
+            all += 1;
+            near += u32::from(scenic.iter().any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) < BESIDE_SCENIC_M));
+        }
+    }
+    f64::from(near) / f64::from(all.max(1))
+}
+
+/// The walkers `inside` metres of the walk `fw` hold at `hour`.
+fn walk_people(fw: &crate::network::Footway, hour: f64, d: CrowdDensity, inside: f64, scenic: &[[f64; 2]]) -> f64 {
+    let mut a_metre = footway_density_with(fw.weight, fw.activity, hour, d.evening);
+    if d.busy {
+        a_metre *= busy_gain(fw.activity, hour);
+        if !scenic.is_empty() {
+            a_metre += beside(&fw.pts, scenic) * SCENIC_VISITOR_PPH * hour_footfall(hour) / (3600.0 * PED_CRUISE_MODE);
+        }
+    }
+    a_metre * d.scale * inside
+}
+
 /// The game camera of the JS harnesses: 52 degrees vertical at 16:9.
 pub fn game_camera_half_angle() -> f64 {
     ((26.0f64).to_radians().tan() * 16.0 / 9.0).atan()
@@ -1386,6 +1432,7 @@ impl Region {
     pub fn crowd_census(&self, net: &Network, d: CrowdDensity, hour: f64) -> CrowdCensus {
         let focus = [self.focus.x, self.focus.z];
         let mut c = CrowdCensus::default();
+        let scenic = if d.busy { scenic_points(net, focus, d.radius_m) } else { Vec::new() };
         let mut seen = std::collections::HashSet::new();
         for t in net.tiles_near(focus[0], focus[1], d.radius_m) {
             for &f in &t.footways {
@@ -1403,7 +1450,7 @@ impl Region {
                 c.night += fw.activity.night as f64 * inside;
                 c.storeys += fw.activity.storeys as f64 * inside;
                 c.class_weight += fw.weight * inside;
-                c.people += footway_density_with(fw.weight, fw.activity, hour, d.evening) * d.scale * inside * if d.busy { busy_gain(fw.activity, hour) } else { 1.0 };
+                c.people += walk_people(fw, hour, d, inside, &scenic);
             }
         }
         if c.length_m > 0.0 {
@@ -1449,6 +1496,7 @@ impl Region {
         }
         self.scan_timer = 0.0;
         // Candidate footways inside the disc, each weighted by the people it holds there.
+        let scenic = if d.busy { scenic_points(net, focus, d.radius_m) } else { Vec::new() };
         self.foot_scratch.clear();
         let mut running = 0.0;
         for t in net.tiles_near(focus[0], focus[1], d.radius_m) {
@@ -1461,7 +1509,7 @@ impl Region {
                 if inside <= 0.0 {
                     continue;
                 }
-                let people = footway_density_with(fw.weight, fw.activity, hour, d.evening) * d.scale * inside * if d.busy { busy_gain(fw.activity, hour) } else { 1.0 };
+                let people = walk_people(fw, hour, d, inside, &scenic);
                 if people <= 0.0 {
                     continue;
                 }
