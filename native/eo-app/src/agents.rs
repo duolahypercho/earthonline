@@ -3837,6 +3837,33 @@ fn map_traffic_observations(
         .collect()
 }
 
+/// The cars among `placed` (the live editor's `object.*`), as chassis traffic is to see: a body
+/// with a driver's cabin, at its drawn size. They are pictures with no physics of their own.
+fn placed_car_observations(
+    cabins: &std::collections::BTreeMap<u32, eo_agents::library::DriverCabin>,
+    placed: &[GpuAgent],
+    ground: &Ground,
+    structures: Option<&eo_structures::StructureWorld>,
+) -> Vec<eo_sim::vehicles::TrafficObservation> {
+    placed.iter().filter_map(|a| {
+        let cabin = cabins.get(&a.model)?;
+        let at = glam::Vec3::from_array(a.pos).as_dvec3();
+        let nose = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
+        let level = surface_level(ground, structures, at.x, at.y, at.z);
+        Some(eo_sim::vehicles::TrafficObservation {
+            fleet_id: None,
+            obstacle: TrafficObstacle {
+                pos: [at.x, at.z],
+                yaw: f64::from(nose.x.atan2(nose.z)),
+                length: f64::from((cabin.max[2] - cabin.min[2]) * a.scale),
+                width: f64::from((cabin.max[0] - cabin.min[0]) * a.scale),
+                level,
+            },
+            surface_y: at.y,
+        })
+    }).collect()
+}
+
 fn greeting_target(slots: &[eo_agents::feed::WalkerSlot], feet: glam::DVec3, yaw: f64,
     map: &eo_sim::navigation::WalkMap) -> Option<u32> {
     let at = [feet.x, feet.z];
@@ -5433,6 +5460,15 @@ impl AgentRuntime {
     pub fn set_fauna_player(&self, pos: Option<[f64; 3]>) {
         if let Some(f) = &self.fauna {
             f.set_player(pos);
+        }
+    }
+
+    /// Traffic is to see the live editor's cars too: those of `extras` from `from` on. After
+    /// [`set_traffic_obstacle`](Self::set_traffic_obstacle), which starts the list afresh.
+    pub fn see_placed_cars(&mut self, from: usize) {
+        if let Some(lib) = self.lib.as_deref() {
+            let placed = self.extras.get(from..).unwrap_or_default();
+            self.left_cars.extend(placed_car_observations(&lib.meta.driver_cabins, placed, &self.ground, self.structures.as_deref()));
         }
     }
 
@@ -8059,6 +8095,7 @@ impl PlayerVisual {
                 }
                 if v.wrecked() { c.flags |= hazard_flags(self.time) }
                 // (`--car-lights`) the driver's lamp switch and indicators (0 without the switch)
+                eo_player::car_lights::damage(k, cw.damage.book.get(eo_player::damage::PLAYER_KEY | k as u64));
                 c.flags |= eo_player::car_lights::drive(k, f64::from(self.time), player.mode == eo_player::Mode::Driving(k), v.telemetry(cw).reverse, raw_steer);
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
@@ -10499,6 +10536,17 @@ mod tests {
     ///   staircases, twin beacon plinths (`r = 3.45 m`), civic plaza lamps, spherical bollards,
     ///   crosswalk guide rails, wayfinding pylons, benches, bay/south café patios, or promenade props.
     /// * Verifies kill-switch parity: turning `--no-corridor-plaza-arch` restores empty zones/paths.
+    #[test]
+    fn traffic_sees_a_placed_car_at_its_size_and_heading_and_no_prop() {
+        let cabins = std::collections::BTreeMap::from([(7, eo_agents::library::DriverCabin { seat: [0.4, 0.5, 0.0], handle: None, min: [-1.0, 0.0, -2.4], max: [1.0, 1.5, 2.4] })]);
+        let car = |model| GpuAgent { model, pos: [10.0, 0.0, 20.0], rot: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(), scale: 1.0, ..Default::default() };
+        let seen = placed_car_observations(&cabins, &[car(7), car(3)], &Ground::Flat, None);
+        assert_eq!(seen.len(), 1, "a body with no cabin is not a car");
+        let o = seen[0].obstacle;
+        assert_eq!(o.pos, [10.0, 20.0]);
+        assert!((o.length - 4.8).abs() < 1e-5 && (o.width - 2.0).abs() < 1e-5 && (o.yaw - std::f64::consts::FRAC_PI_2).abs() < 1e-5, "{o:?}");
+    }
+
     #[test]
     fn ferry_corridor_populates_all_six_zones_with_zero_obstacle_clipping() {
         let _world = crate::play::world_lock();

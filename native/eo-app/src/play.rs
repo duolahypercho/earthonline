@@ -5938,6 +5938,25 @@ mod window {
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
             crate::drive_switches::sync();
+            // the live row `car/screen.open`: the pause map, Settings or back to play
+            if let Some(want) = crate::ui::screen_asked() {
+                match want {
+                    Some(tab) => {
+                        self.open_pause();
+                        if let Some(u) = self.gfx.as_mut().and_then(|g| g.ui.as_mut()) {
+                            u.set_pause_tab(tab);
+                        }
+                    }
+                    None => {
+                        self.paused = false;
+                        if let Some(u) = self.gfx.as_mut().and_then(|g| g.ui.as_mut()) {
+                            u.set_screen(eo_ui::Screen::Hud);
+                            u.release_pause_map();
+                        }
+                        self.set_looking(true);
+                    }
+                }
+            }
             if self.prefetch_startup_error.is_some() {
                 return;
             }
@@ -6400,7 +6419,8 @@ mod window {
                         && input.vehicle_toggle
                         && self.player.mode == Mode::OnFoot
                         && self.player.nearby_bicycle(&self.cw).is_none()
-                        && self.player.nearby_vehicle(&self.cw).is_none()
+                        // (the nearest door in front is the one `F` means)
+                        && g.agents.door_beats_own(&self.player, &self.cw)
                         && self.player.aboard_boat(&self.cw).is_none()
                         && self.player.nearby_boat(&self.cw).is_none()
                         && g.agents.try_steal_nearby_vehicle(&mut self.player, &mut self.cw, &mut g.visual,
@@ -6759,7 +6779,11 @@ mod window {
                 g.visual.paint.flush(gpu, &g.ctx.queue);
             }
             #[cfg(unix)]
-            if let Some(live) = &self.live { live.append(&mut g.agents.extras, g.agents.sim_time); }
+            if let Some(live) = &self.live {
+                let placed = g.agents.extras.len();
+                live.append(&mut g.agents.extras, g.agents.sim_time);
+                g.agents.see_placed_cars(placed);
+            }
             g.agents.set_traffic_obstacle(&self.player, &self.cw);
             // The simulation follows the framed position. A live transfer can
             // already have moved the player's contact with the water.
@@ -7019,7 +7043,9 @@ mod window {
                     .or(house_prompt)
             })
             // (`--car-openings`) a door, trunk or bonnet in reach, when nothing else prompts
-            .or_else(|| eo_agents::occupants::openings::live().prompt.map(|p| ("F".into(), p.into())));
+            .or_else(|| eo_agents::occupants::openings::live().prompt.map(|p| ("F".into(), p.into())))
+            // a stopped car at hand always has its prompt
+            .or_else(|| g.agents.door_prompt(&self.player, &self.cw).map(|p| ("F".into(), p.into())));
             let clipper_badge = self.subway_life.as_ref().and_then(|s| s.clipper_badge(pos));
             let mut ui_event = None;
             let mut clipper_events: [Option<eo_ui::Event>; 2] = [None, None];
