@@ -4906,6 +4906,12 @@ fn pv_wear(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, across: 
     let h = st_hash(cell + vec2<f32>(31.0, 57.0));
     c = c * (1.0 + 0.24 * (h - 0.5) * keep_slab);
     c = c * (0.90 + 0.20 * st_noise(world.xz / 5.3 + vec2<f32>(2.0, 7.0)));
+    // broad fields that read from a roof: older and newer pours, and grime
+    // where no sweeper or rain reaches. Without them a lit street is one sheet.
+    let pour = st_noise(world.xz / 8.7 + vec2<f32>(31.0, 3.0));
+    let grime = smoothstep(0.50, 0.78, st_noise(world.xz / 14.0 + vec2<f32>(5.0, 47.0)) * 0.7 + st_noise(world.xz / 3.1) * 0.3);
+    c = c * (0.76 + 0.48 * smoothstep(0.25, 0.75, pour)) * (1.0 - 0.32 * grime);
+    rough = rough - 0.10 * grime;
     // a few replaced: newer concrete, paler and cleaner.
     let replaced = step(0.95, st_hash(cell + vec2<f32>(3.0, 91.0))) * keep_slab;
     c = mix(c, c * 1.3, replaced);

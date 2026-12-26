@@ -1752,8 +1752,9 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         cc0_global_footway_patina(&s, in.world, n_geom, dpx, dpy, cc0_p_plaza.w > 0.5);
     }
 // sf:end
-    if (PAVE_WEAR && near_scan && cc0_street && n_geom.y > 0.62 && (cls == SC_FOOTWAY || cls == SC_RAMP || cls == SC_KERB_TOP)) {
+    if (PAVE_WEAR && n_geom.y > 0.62 && (cls == SC_FOOTWAY || cls == SC_RAMP || cls == SC_KERB_TOP)) {
         // (`--pave-wear`) the walk as walked on; `g` the kerb coordinate's gradient as above.
+        // At every distance: the broad unevenness is what a lamp-lit street shows.
         let rx = cc0_drx;
         let ry = cc0_dry;
         let det = rx.x * ry.z - rx.z * ry.x;
