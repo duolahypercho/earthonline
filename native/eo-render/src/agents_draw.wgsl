@@ -1248,8 +1248,21 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { ag_hole = true; }
 // sf:end
         let local_n = ag_rotate(vec4f(-a.rot.xyz,a.rot.w),n);
+// sf:CAR_SURFACES+
+        // the textured car's own row, read before the finish replaces it; a turning wheel takes none
+        let sf_row = u32(max(m.params.w - 100., 0.));
+        let sf_named = moving && m.params.w >= 100. && m.params.z != 7.;
+// sf:end
         ag_rail_finish(&s,&m,a,select(in.world,in.local,moving),in.uv,
                        select(dpx,rail_dx,moving),select(dpy,rail_dy,moving),select(n,local_n,moving));
+// sf:CAR_SURFACES+
+        if (sf_named) {
+            ag_sf_layer = ag_sf_rail(sf_row);
+            var grain = AgSurf(s,m,v,s.n,ng);
+            ag_car_surface(&grain, in.sf_rest, max(length(dpx),length(dpy)));
+            s = grain.s;
+        }
+// sf:end
         s.rough = clamp(s.rough,0.035,1.0);
         return AgSurf(s,m,v,s.n,ng);
     }
@@ -3542,9 +3555,6 @@ var<private> ag_rest_dx: vec3f;
 var<private> ag_rest_dy: vec3f;
 var<private> ag_world_dx: vec3f;
 var<private> ag_world_dy: vec3f;
-// How much a groove's floor is darkened (an estimate).
-const AG_SF_GROOVE: f32 = 0.3;
-
 // One sample on the plane of the part's own axis the face lies most in, true to
 // scale; the slope bends the normal by the surface gradient (Mikkelsen 2010), so
 // no tangents are needed and a moved part needs no rotation. Gone where a pixel
@@ -3574,7 +3584,8 @@ fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
         (*g).n = (*g).s.n;
     }
     (*g).s.rough = clamp((*g).s.rough * (1. + (t.a - 0.5) * fade), 0.04, 1.);
-    (*g).s.albedo *= 1. - AG_SF_GROOVE * (1. - t.b) * fade;
+    let tone = ag_sf_tone(ag_sf_layer);
+    (*g).s.albedo *= mix(1., (1. - tone.x * (1. - t.b)) * tone.y, fade);
 }
 // sf:end
 

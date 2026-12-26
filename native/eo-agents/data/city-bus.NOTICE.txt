@@ -1,5 +1,5 @@
 city-bus.json: digests, sizes and measurements of the city bus's model files (public/assets/vehicles/city-bus), for eo-agents' --sf-city-bus.
 Written by scripts/assets/pin-city-bus.py from the files themselves.
-Output sha256: 2b30125c7da5d187096ca5b69a999507eca9d22c36e3f15a899bc6a2dd089cb3 (city-bus.json)
+Output sha256: 0ec498d3c3df416c95e981b940d785eab17a2a9f2e998af3380d002852768ab5 (city-bus.json)
 
 Licence: Apache-2.0 (measurements by Earth Online contributors; the models carry their own notice).

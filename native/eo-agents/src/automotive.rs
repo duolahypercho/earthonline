@@ -656,6 +656,7 @@ mod tests {
     /// Moved on purpose: the light bar's modules are dark unlit, and a tail lamp part with the
     /// marker's finish binds as an amber marker; finishes that name a surface carry its layer in
     /// `rough_flatten` from bit 17 (2419 rows of 6977, nothing else in them).
+    /// And the city bus got its own finishes (car/finish-extra/bus-*).
     pub(crate) fn bind_table() -> Vec<AgentMaterial> {
         let mut rows = vec![];
         for (slot, _) in SLOTS.iter() {
@@ -694,7 +695,7 @@ mod tests {
         let rows = bind_table();
         let digest: String = Sha256::digest(bytemuck::cast_slice::<_, u8>(&rows)).iter().map(|b| format!("{b:02x}")).collect();
         println!("bind table: {} rows, sha256 {digest}", rows.len());
-        assert_eq!(digest, "fdd980650308b1d6b97925dfc9ecec2c6b6c4bab941868c4355344fab67e8efb", "the bound rows changed");
+        assert_eq!(digest, "865c461fad84b064b945d35a04bb3cab7c70b241008d7b5c4857cf9a58d45f90", "the bound rows changed");
     }
 
     #[test]

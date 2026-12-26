@@ -144,6 +144,28 @@
       "source": "procedural",
       "licence": "made by native/tools/vehicle_surfaces.py, project licence",
       "note": "4 mm long wave with a little 1 mm, rms slope 0.006 (wavelengths after BYK wave-scan, height chosen)"
+    },
+    {
+      "name": "vinyl-floor-speckle",
+      "file": "external/vehicle-surfaces/vinyl-floor-speckle.png",
+      "sha256": "331b9d87b1401e470b24642153b909d9dc837cb30efb74bd627f80e3e44c53ba",
+      "tile_mm": 250.0,
+      "source": "AI generated picture (codex-cli 0.172.0 image generation) + computed maps",
+      "licence": "AI generated; see THIRD_PARTY_NOTICES.md",
+      "note": "slip resistant sheet floor, 1 to 3 mm flecks, grit 0.15 mm proud (chosen)",
+      "tone": 0.95,
+      "mean_b": 0.3976
+    },
+    {
+      "name": "panel-perforated",
+      "file": "external/vehicle-surfaces/panel-perforated.png",
+      "sha256": "a284db683f8478ca72e2fad7308bb03fb1eb59637ee33eb0f23daf91514aa8e4",
+      "tile_mm": 96.0,
+      "source": "procedural",
+      "licence": "made by native/tools/vehicle_surfaces.py, project licence",
+      "note": "ceiling panel, 2.4 mm holes on 4.8 mm staggered centres",
+      "tone": 0.85,
+      "mean_b": 0.7687
     }
   ]
 }

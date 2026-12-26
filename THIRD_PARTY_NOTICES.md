@@ -500,6 +500,10 @@ source, licence and SHA-256; the program refuses a file that does not match.
 - **ambientCG**: CC0 1.0. The bark texture of the vegetation atlas
   (Bark001). The CC0 legal text is in
   `public/assets/world-assets-cc0-v1.LICENSE.txt`.
+- **Vehicle surface `vinyl-floor-speckle`** (`external/vehicle-surfaces/`, the bus and light
+  rail floor): AI generated. The source picture was made with the codex CLI (codex-cli 0.172.0,
+  its image generation tool) from a description of the material alone; the height, normal and
+  roughness maps are computed from it by `native/tools/vehicle_surfaces.py`.
 - **Vegetation atlas** (`public/assets/vegetation/`): leaf, grass and flower
   textures and meshes from ez-tree by Daniel Greenheck (MIT), and the
   ambientCG bark (CC0). Terms:

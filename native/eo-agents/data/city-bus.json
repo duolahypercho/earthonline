@@ -5,9 +5,9 @@
    "length_m": 12.698,
    "wheel_radius_m": 0.499,
    "lods": [
-    {"url": "/assets/vehicles/city-bus/cityBus-lod0.glb", "sha256": "7b014390d419f7877ec22eca31bd11fb4582b549d5728e9b986cd0a0dc2b2745", "bytes": 9373248},
-    {"url": "/assets/vehicles/city-bus/cityBus-lod1.glb", "sha256": "1f038652a9ef647bab8de0b3715d43edc35650606eaeeb07dde6e5d1712a0c10", "bytes": 1861728},
-    {"url": "/assets/vehicles/city-bus/cityBus-lod2.glb", "sha256": "a50cf6e4319d04995391ec322b122119f6bc2c01e18f9a69053269d60b3efa9c", "bytes": 619456}
+    {"url": "/assets/vehicles/city-bus/cityBus-lod0.glb", "sha256": "e56b28075fa295f5bf44699c3d06eda7eaa8abfb70e892d81a9a0425305175eb", "bytes": 9373384},
+    {"url": "/assets/vehicles/city-bus/cityBus-lod1.glb", "sha256": "25f3236fdd4b49e1f424ab1297671379e373bc3cde69b036c1c53e528320c134", "bytes": 1861844},
+    {"url": "/assets/vehicles/city-bus/cityBus-lod2.glb", "sha256": "5c3180456ef996b2c21e32f4e94adcd256df54191074a23776686bc47b678ff8", "bytes": 619520}
    ]
   }
  }
