@@ -531,7 +531,7 @@ fn lm_wire2_fs(in: LmWire2Out) -> @location(0) vec4<f32> {
     let mpp = lm_wire_mpp((skyu.vp * vec4<f32>(in.world, 1.0)).w);
     let r = in.radius;
     let fw = lm_curtain_filter(in.axis, q, r, mpp);
-    let cov = lm_tent_cdf(miss + r, fw) - lm_tent_cdf(miss - r, fw);
+    var cov = lm_tent_cdf(miss + r, fw) - lm_tent_cdf(miss - r, fw);
     if (!(r > 0.0) || cov < 1.0 / 1024.0) {
         return vec4<f32>(0.0); // (no discard: the depth test stays early)
     }
@@ -592,6 +592,16 @@ fn lm_wire2_fs(in: LmWire2Out) -> @location(0) vec4<f32> {
             ap = lm_aerial(rel / max(dist, 1e-3), dist, cam.y, in.atmo_gain);
         }
         c = c * ap.a + ap.rgb;
+    }
+    // (`thin_fog`, mornings `fog2.y`; natural_sky.rs) the marine bank over a cable: these are drawn after the
+    // fog's volume and took none of it, dark against a tower at the same distance lost in it.
+    // Its coverage goes as the fog's transmission, so it fades into what is behind.
+    if (skyu.lamps.w * skyu.fog2.y > 0.0 && skyu.cam_right.w >= 1.5 && skyu.cloud3.x > 0.0) {
+        let top = skyu.cloud3.y - skyu.fog2.x;
+        let lo_y = min(cam.y, p.y);
+        let hi_y = max(cam.y, p.y);
+        let inside = select(clamp((top - lo_y) / max(hi_y - lo_y, 1e-3), 0.0, 1.0), 1.0, hi_y <= top);
+        cov = cov * mix(1.0, exp(-0.9 * skyu.cloud3.x * length(p - cam) * inside), skyu.lamps.w * skyu.fog2.y);
     }
     return vec4<f32>(c, clamp(cov, 0.0, 1.0));
 }

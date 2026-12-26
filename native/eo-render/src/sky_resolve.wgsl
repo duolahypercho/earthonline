@@ -318,9 +318,9 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
                 let p = eye + ray * t;
                 let mp = rs_sf_marine_params(p.xz);
                 if (mp.x > 0.0) {
-                    let sig = mp.x * smoothstep(mp.y, mp.y - mp.z, p.y);
+                    let sig = mp.x * smoothstep(mp.y - skyu.fog2.x, mp.y - skyu.fog2.x - mp.z, p.y);
                     if (sig > 1e-6) {
-                        let below = max(mp.y - p.y, 0.0);
+                        let below = max(mp.y - skyu.fog2.x - p.y, 0.0);
                         let tau_s = sig * below / max(vol_l.y, 0.035);
                         let ms = exp(-tau_s) * (0.2 * sky_hg(cos_sun, 0.97) + 0.8 * sky_cloud_phase(cos_sun, 1.0))
                             + 0.42 * exp(-0.3 * tau_s) * sky_cloud_phase(cos_sun, 0.5)

@@ -1801,7 +1801,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cs_storm = vol_cs_storm();
     // (B) The marine layer: a bank whose top rolls over the hills.
     let billows = skyu.natural.y;
-    let top_max = skyu.cloud3.y + skyu.cloud3.z + select(0.0, 45.0, marine_on) + 70.0 * billows;
+    let top_max = skyu.cloud3.y + skyu.cloud3.z + select(0.0, 45.0, marine_on) + (70.0 - skyu.fog2.x) * billows;
     if (sky_on(bits, SKY_FOG) && (skyu.cloud3.x > 0.0 || skyu.cloud3.w > 0.0)) {
         var t0 = 0.0;
         var t1 = 0.0;
@@ -1861,10 +1861,11 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (billows > 0.0) {
                         base_top = top;
                         // (under the lowest trough the fog is whole, over the highest crest there is none)
-                        if (p.y > top - 80.0 * billows && p.y < top + 60.0 * billows) {
+                        let mid = top - skyu.fog2.x * billows;
+                        if (p.y > mid - 80.0 * billows && p.y < mid + 60.0 * billows) {
                             crest = vol_billow(p.xz, vol_footprint(t));
                         }
-                        top = top + (crest * 110.0 - 55.0) * billows;
+                        top = top + (crest * 110.0 - 55.0 - skyu.fog2.x) * billows;
                         roll = mix(roll_m, 22.0, min(billows, 1.0));
                     }
                     let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_mar_on);
@@ -1888,10 +1889,11 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (billows > 0.0) {
                         base_top = top;
                         // (under the lowest trough the fog is whole, over the highest crest there is none)
-                        if (p.y > top - 80.0 * billows && p.y < top + 60.0 * billows) {
+                        let mid = top - skyu.fog2.x * billows;
+                        if (p.y > mid - 80.0 * billows && p.y < mid + 60.0 * billows) {
                             crest = vol_billow(p.xz, vol_footprint(t));
                         }
-                        top = top + (crest * 110.0 - 55.0) * billows;
+                        top = top + (crest * 110.0 - 55.0 - skyu.fog2.x) * billows;
                         roll = mix(mp.z, 22.0, min(billows, 1.0));
                     }
                     let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_mar_on);
@@ -1909,9 +1911,11 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     // a little denser in a crest than in a trough
                     sig = sig * mix(1.0, 0.8 + 0.4 * crest, min(billows, 1.0));
                     // shaded by the neighbour toward the sun, one crest's rise up the ray
-                    let toward = vol_l.xz / max(vol_l.y, 0.14);
-                    let other = vol_billow(p.xz + toward * 40.0, max(vol_footprint(t), 40.0));
-                    let other_top = base_top + (other * 110.0 - 55.0) * billows;
+                    // (mornings, `fog2.y`: the neighbour no farther than 100 m, another part of the same roll)
+                    let reach = 40.0 / max(vol_l.y, 0.14);
+                    let toward = vol_l.xz * mix(reach, min(reach, 100.0), skyu.fog2.y);
+                    let other = vol_billow(p.xz + toward, max(vol_footprint(t), 40.0));
+                    let other_top = base_top + (other * 110.0 - 55.0 - skyu.fog2.x) * billows;
                     bsun = 1.0 - 0.85 * min(billows, 1.0) * clamp((other_top - p.y - 10.0) / 50.0, 0.0, 1.0);
                 }
                 if (cs_storm > 0.001) {
@@ -1962,7 +1966,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         // drops scatter every colour alike and many times over: the bank is
                         // whiter than the sun that lights it, and bright where it sees the sun
                         let sun_y = dot(sun, vec3<f32>(0.2126, 0.7152, 0.0722));
-                        sun = mix(sun, vec3<f32>(sun_y), 0.4 * min(billows, 1.0)) * (bsun * mix(1.0, 1.2, min(billows, 1.0)));
+                        sun = mix(sun, vec3<f32>(sun_y), 0.4 * min(billows, 1.0)) * (bsun * mix(1.0, 1.2, min(billows, 1.0) * (1.0 - skyu.fog2.y)));
                         amb = amb * mix(vec3<f32>(1.0), mix(vec3<f32>(0.60, 0.68, 0.82), vec3<f32>(1.10), crest), min(billows, 1.0));
                     }
                     let a = 1.0 - exp(-sig * dt);

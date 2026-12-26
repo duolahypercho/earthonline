@@ -1027,6 +1027,8 @@ pub struct SkyUniform {
     more2: [f32; 4],
     // natural_sky.rs `lamps`: x `--lamp-optics`, y the twilight's aerosol share
     lamps: [f32; 4],
+    // natural_sky.rs `fog2`: x the fog top's drop with the billows (m), y the morning's share
+    fog2: [f32; 4],
     // (`--sky-ground-light`) rgb the ground's albedo under the air (sky_atmo_luts.wgsl
     // `at_ms_main`'s ground term), w on (1/0)
     atmo_g: [f32; 4],
@@ -4496,6 +4498,7 @@ impl SkyGpu {
             more: crate::natural_sky::more(),
             more2: crate::natural_sky::more2(),
             lamps: crate::natural_sky::lamps(),
+            fog2: crate::natural_sky::fog2(f.hour),
             atmo_g,
             cirrus: {
                 let c = decks.cirrus();
