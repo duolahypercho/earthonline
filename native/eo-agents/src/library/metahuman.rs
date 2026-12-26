@@ -1987,6 +1987,13 @@ mod validation_tests {
         assert_eq!([0, 1, 2].map(|head| portrait_cut(Varied, head)), [Bun, SidePart, Source]);
         assert_eq!([1, 0].map(|head| portrait_cut(Varied, head)), [SidePart, Bun]);
         assert_eq!(portrait_cut(Varied, 6), Crop);
+        use crate::PortraitHair::{All, Lob, Ponytail, Waves};
+        let full = (0..8).map(|i| portrait_cut(All, i)).collect::<Vec<_>>();
+        for cut in [Bun, SidePart, Source, Crop, Ponytail, Waves, Lob] {
+            assert!(full.contains(&cut), "missing cut {cut:?}");
+        }
+        assert_eq!(All.resolve(0), Source);
+        assert_eq!(portrait_cut(All, 0), Waves);
         for cut in [Bun, Crop, SidePart, Source] {
             for head in 0..8 {
                 assert_eq!(portrait_cut(cut, head), cut);

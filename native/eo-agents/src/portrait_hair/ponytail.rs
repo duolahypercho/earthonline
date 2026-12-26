@@ -141,7 +141,7 @@ fn close_temples(cut: &mut Cut, tess: &Tessellation, salt: u32) {
 
 pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
     let tess = Tessellation::new(level, dense);
-    super::gathered(cut, &tess, salt);
+    super::gathered(cut, &tess, salt, false);
     let side = if noise(salt + 2000) > 0.5 { 1. } else { -1. };
     let outer = Tessellation {
         count: [19, 12, 12, 10][level],
@@ -180,7 +180,7 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
     wrap(cut, &lining, salt + 5120);
     if tess.wisps > 0 {
         close_temples(cut, &tess, salt + 6400);
-        tied_edge(cut, salt + 8000, 300);
+        tied_edge(cut, salt + 8000, 300, 5);
     } else {
         temples(cut, &tess, salt + 6400);
     }

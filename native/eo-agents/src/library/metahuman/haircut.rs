@@ -102,11 +102,12 @@ impl Scalp {
         };
         let end = cut.vertices.len();
         let tied = cut.tied;
+        let fit_edge_rows = tied || cut.fit_edge_rows;
         let mut pin = |start: usize, across: usize, along: usize, fringe: bool| {
             let width = across + 1;
             let rows = &mut cut.vertices[start..start + width * (along + 1)];
             let mut moved = false;
-            if fringe && tied {
+            if fringe && fit_edge_rows {
                 // A shared radial displacement preserves the cross-section of
                 // each narrow shaft as it follows the curve of the forehead.
                 for pair in rows.chunks_exact_mut(2) {
@@ -450,7 +451,7 @@ pub(super) fn bind_crowd(mesh: &mut Mesh, hero: &Hero, style: PortraitHair, inde
         atlas_max: Vec2::new(253.5, 253.5) / 256.,
         root,
     };
-    let cut = crate::portrait_hair::build(style, index, 0, false);
+    let cut = crate::portrait_hair::build_resident(style, index);
     Ok(attach(mesh, scalp, cut))
 }
 
@@ -544,8 +545,11 @@ fn tied_follicles_emerge_against_the_fitted_forehead() {
         }
     }
     let mesh = Mesh { tier, extra: Vec::new(), morphs: Default::default() };
-    for style in [PortraitHair::Ponytail, PortraitHair::Bun] {
-        let mut cut = crate::portrait_hair::build(style, 0, 0, true);
+    for mut cut in [
+        crate::portrait_hair::build(PortraitHair::Ponytail, 0, 0, true),
+        crate::portrait_hair::build(PortraitHair::Bun, 0, 0, true),
+        crate::portrait_hair::build_resident(PortraitHair::Bun, 0),
+    ] {
         scalp.fit_edge(&mesh, &mut cut);
         let (start, steps) = cut.edge.unwrap();
         let mut swept = 0;

@@ -21,6 +21,7 @@ pub enum PortraitHair {
     Ponytail,
     Waves,
     Lob,
+    All,
 }
 
 impl std::str::FromStr for PortraitHair {
@@ -28,7 +29,7 @@ impl std::str::FromStr for PortraitHair {
 
     fn from_str(name: &str) -> anyhow::Result<Self> {
         use PortraitHair::*;
-        [Source, Bun, SidePart, Crop, Ponytail, Waves, Lob, Varied]
+        [Source, Bun, SidePart, Crop, Ponytail, Waves, Lob, Varied, All]
             .into_iter()
             .find(|cut| cut.as_str() == name)
             .ok_or_else(|| anyhow::anyhow!("unknown portrait hair style {name:?}"))
@@ -43,6 +44,7 @@ impl PortraitHair {
             Self::Bun => "bun",
             Self::SidePart => "side-part",
             Self::Varied => "varied",
+            Self::All => "all",
             Self::Crop => "crop",
             Self::Ponytail => "ponytail",
             Self::Waves => "waves",
@@ -51,6 +53,15 @@ impl PortraitHair {
     }
 
     pub(crate) fn resolve(self, index: usize) -> Self {
+        if self == Self::All {
+            // Change two redundant slots per eight-person group. Keep
+            // the original player's hair and the stable varied recipes.
+            return match index % 16 {
+                1 | 12 => Self::Waves,
+                8 | 15 => Self::Lob,
+                _ => Self::Varied.resolve(index),
+            };
+        }
         if self != Self::Varied {
             return self;
         }
@@ -94,6 +105,7 @@ pub(crate) struct Cut {
     // Fringe fibres share the fitted edge but are omitted from reduced tiers.
     pub edge: Option<(usize, usize)>,
     pub tied: bool,
+    pub fit_edge_rows: bool,
 }
 
 // C1 through the comb line, temple, ear and tips, including both ends.
@@ -471,8 +483,8 @@ fn gather(u: f32, t: f32, seed: f32) -> Vec3 {
 
 // Break up the leading row at portrait distance. Offset each lock's
 // departure within the first guide interval, then rejoin the same comb.
-fn gathered(cut: &mut Cut, tess: &Tessellation, salt: u32) {
-    if tess.wisps == 0 {
+fn gathered(cut: &mut Cut, tess: &Tessellation, salt: u32, recessed: bool) {
+    if tess.wisps == 0 && !recessed {
         cut.layer(tess, salt, 0.08, gather);
         return;
     }
@@ -481,7 +493,16 @@ fn gathered(cut: &mut Cut, tess: &Tessellation, salt: u32) {
         let a = (0.5 - u) * TAU;
         let frontal = ((0.94 - a.abs()) / 0.31).clamp(0., 1.);
         let blend = (1. - 3.6 * t).max(0.);
-        let retreat = (0.017 + 0.041 * seed + 0.012 * (13. * a).sin()) * blend * blend;
+        let retreat = if recessed {
+            // Follow the forehead's shallow peak, then cut back on
+            // each side and stagger the overlapping leading rows.
+            let center = (-(a * 5.).powi(2)).exp();
+            let recess = (-((a.abs() - 0.49) * 4.1).powi(2)).exp();
+            0.021 - 0.054 * center + 0.062 * recess + 0.035 * (seed - 0.5) + 0.011 * (9. * a).sin()
+        } else {
+            0.017 + 0.041 * seed + 0.012 * (13. * a).sin()
+        };
+        let retreat = retreat * blend * blend;
         let sweep = (0.096 * (4. * a + 0.5).sin() + 0.021 * (9. * a).cos()) * (PI * t).sin();
         gather(u + frontal * sweep / TAU, t + frontal * retreat, seed)
     });
@@ -759,8 +780,7 @@ fn baby_hairs(cut: &mut Cut, key: u32, count: u32, steps: usize) {
 // Most follicles in a tied hairstyle disappear into the comb. Plant
 // them on both sides of its leading row, with shorter hairs near the
 // temple turning down. A common sweep groups neighbouring hairs.
-fn tied_edge(cut: &mut Cut, key: u32, count: u32) {
-    let steps = 5;
+fn tied_edge(cut: &mut Cut, key: u32, count: u32, steps: usize) {
     cut.edge = Some((cut.vertices.len(), steps));
     cut.tied = true;
     for i in 0..count {
@@ -794,19 +814,33 @@ fn tied_edge(cut: &mut Cut, key: u32, count: u32) {
     }
 }
 
+fn style_salt(index: usize) -> u32 {
+    ((index % 4096) as u32 + 1) * 17033
+}
+
+// A fitted resident has no authored strands. Sample the same
+// follicles as the actor on the full mesh, outside the reduced lock grids.
+pub(crate) fn build_resident(style: PortraitHair, index: usize) -> Cut {
+    let mut cut = build(style, index, 0, false);
+    if style == PortraitHair::Bun {
+        tied_edge(&mut cut, style_salt(index) + 8000, 64, 3);
+    }
+    cut
+}
+
 pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool) -> Cut {
     let mut cut = Cut::default();
-    let salt = ((index % 4096) as u32 + 1) * 17033;
+    let salt = style_salt(index);
     let tess = Tessellation::new(level, dense);
     match style.resolve(index) {
         PortraitHair::Bun => {
-            gathered(&mut cut, &tess, salt);
+            gathered(&mut cut, &tess, salt, level == 0 && !dense);
             let core = Tessellation { wisps: 0, ..tess };
             cut.layer(&core, salt + 4096, 0.09, knot);
             rolls(&mut cut, &tess, salt + 5120);
             loose_locks(&mut cut, &tess, salt + 6400);
             if tess.wisps > 0 {
-                tied_edge(&mut cut, salt + 8000, 300);
+                tied_edge(&mut cut, salt + 8000, 300, 5);
             }
         }
         PortraitHair::SidePart => {

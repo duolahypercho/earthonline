@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An angled, side-swept lob. The longer front section curves inward.
 //! The nape is shorter so the ends sit above a turned collar.
-use super::{Cut, hairline, spline};
+use super::{hairline, spline};
 use glam::{Vec3, vec3};
 use std::f32::consts::PI;
 
@@ -101,16 +101,4 @@ pub(super) fn sweep(u: f32, t: f32, seed: f32) -> Vec3 {
         0.05 * body - 0.035 * turn + 0.01 * group,
     );
     spline(&path, t) + drift * (t * t) + Vec3::Z * (0.019 * ease(5. * t - 0.5) * (1. - ease(3. * t - 1.5)))
-}
-
-pub(super) fn lift_temple_wisps(cut: &mut Cut) {
-    let Some((edge, steps)) = cut.edge else { return };
-    for shaft in cut.vertices[edge..].chunks_exact_mut(2 * (steps + 1)) {
-        let root = (shaft[0].p + shaft[1].p) * 0.5;
-        let temple = ease((root.x.abs() - 0.64) / 0.20);
-        let rise = root.normalize_or(Vec3::Z) * (0.139 * temple);
-        for hair in shaft {
-            hair.p += rise * hair.root_to_tip;
-        }
-    }
 }
