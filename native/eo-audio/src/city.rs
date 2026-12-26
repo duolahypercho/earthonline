@@ -482,6 +482,8 @@ pub struct Director {
     pub pigeon_calls: f32,
     /// (house.rs) The street heard from inside or behind a house; the default changes nothing.
     pub street: crate::house::Street,
+    /// (`--car-sound`) The city heard from the player's cabin (car.rs); the default changes nothing.
+    pub cabin: crate::house::Street,
     /// (house.rs) The listener is indoors: no wet steps there.
     pub indoors: bool,
     cut_sent: f32,
@@ -524,6 +526,7 @@ impl Director {
             npc_voice: None,
             pigeon_calls: 1.0,
             street: Default::default(),
+            cabin: Default::default(),
             indoors: false,
             cut_sent: f32::INFINITY,
         };
@@ -607,7 +610,7 @@ impl Director {
         for bus in CITY_BUSES {
             let gain = match bus {
                 Bus::Ui => self.sfx_gain,
-                Bus::Ambience | Bus::Traffic => world * self.street.gain,
+                Bus::Ambience | Bus::Traffic => world * self.street.gain * self.cabin.gain,
                 _ => world,
             };
             let sent = &mut self.bus_sent[bus as usize];
@@ -615,7 +618,7 @@ impl Director {
                 *sent = gain;
             }
         }
-        let cut = self.street.cut_hz;
+        let cut = self.street.cut_hz.min(self.cabin.cut_hz);
         if self.cut_sent != cut && [Bus::Ambience, Bus::Traffic].iter().all(|&bus| e.send(crate::Cmd::BusCut { bus, hz: cut })) {
             self.cut_sent = cut;
         }

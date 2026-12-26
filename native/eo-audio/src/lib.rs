@@ -24,6 +24,7 @@
 
 pub mod animals; // (`--npc-life` dogs, `--pigeons`) the animals' sounds
 pub mod bank;
+pub mod car; // (`--car-sound`) the player's own car, synthesised
 pub mod city;
 pub mod crash; // (`--crash-sound`) a car's crash and scrape, synthesised
 pub mod cues; // (`--audio-cues`) the world's cues

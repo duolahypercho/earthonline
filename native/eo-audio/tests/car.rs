@@ -1,0 +1,283 @@
+//! (`--car-sound`) The player's car rendered offline through the mixer: no device, no bank clip.
+//! `EO_SOUND_OUT=<folder>` keeps the WAVs; without it they are not written.
+
+use eo_audio::bank::Bank;
+use eo_audio::car::{self, CarAudio, CarInput, CarState, OpeningKind, Wheel};
+use eo_audio::city::Surface;
+use eo_audio::{Cmd, Engine, Listener, Offline};
+use std::sync::Arc;
+
+const RATE: u32 = 48_000;
+const FRAME: usize = 800; // one 60 Hz frame
+
+struct Rig {
+    e: Engine,
+    off: Offline,
+    car: CarAudio,
+    out: Vec<f32>,
+    set: &'static str,
+}
+
+impl Rig {
+    fn new(set: &'static str) -> Rig {
+        let (mut e, off) = Engine::offline(Arc::new(Bank::from_clips(vec![])), RATE);
+        // the driver's eye at the origin, looking at the nose (+z)
+        e.send(Cmd::Listener(Listener { pos: [0.4, 1.2, 0.0], forward: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], vel: [0.0; 3] }));
+        Rig { e, off, car: CarAudio::default(), out: vec![], set }
+    }
+
+    fn frame(&mut self, s: CarState) {
+        let input = CarInput { pos: [0.0, 0.7, 0.0], vel: [0.0; 3], forward: [0.0, 0.0, 1.0], state: s, sound_set: Some(self.set) };
+        self.car.frame(&mut self.e, Some(&input), 1.0 / 60.0);
+        self.off.render(&mut self.out, FRAME);
+    }
+
+    /// `seconds` of `s`; the range of samples (mono) it made.
+    fn hold(&mut self, s: CarState, seconds: f32) -> std::ops::Range<usize> {
+        let a = self.out.len() / 2;
+        for _ in 0..(seconds * 60.0).round() as usize {
+            self.frame(s);
+        }
+        a..self.out.len() / 2
+    }
+
+    fn mono(&self) -> Vec<f32> {
+        self.out.chunks(2).map(|c| 0.5 * (c[0] + c[1])).collect()
+    }
+
+    fn keep(&self, name: &str) {
+        let Some(dir) = std::env::var_os("EO_SOUND_OUT") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = hound::WavSpec { channels: 2, sample_rate: RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(dir.join(format!("{name}.wav")), spec).unwrap();
+        for &x in &self.out {
+            w.write_sample((x.clamp(-1.0, 1.0) * 32767.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+}
+
+fn state() -> CarState {
+    let wheel = Wheel { on_ground: true, spring_m: 0.08, ..Wheel::default() };
+    CarState { rpm: 780.0, idle_rpm: 780.0, redline_rpm: 6000.0, wheels: [wheel; 4], surface: Surface::Asphalt, inside: 1.0, ..CarState::default() }
+}
+
+fn power_at(x: &[f32], rate: f32, hz: f32) -> f32 {
+    // Goertzel under a Hann window
+    let n = x.len();
+    let c = 2.0 * (std::f32::consts::TAU * hz / rate).cos();
+    let (mut s1, mut s2) = (0.0f64, 0.0f64);
+    for (i, &v) in x.iter().enumerate() {
+        let w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos();
+        let s0 = f64::from(v * w) + f64::from(c) * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    ((s1 * s1 + s2 * s2 - f64::from(c) * s1 * s2) / (n as f64 * n as f64)) as f32
+}
+
+/// The strongest frequency from 15 to 700 Hz.
+fn dominant(x: &[f32]) -> f32 {
+    let low: Vec<f32> = x.chunks_exact(12).map(|c| c.iter().sum::<f32>() / 12.0).collect();
+    let rate = RATE as f32 / 12.0;
+    let mut best = (0.0, 0.0);
+    let mut hz = 15.0;
+    while hz < 700.0 {
+        let p = power_at(&low, rate, hz);
+        if p > best.0 {
+            best = (p, hz);
+        }
+        hz += 0.2;
+    }
+    best.1
+}
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+}
+
+/// The level of what is over `hz`, by a second difference.
+fn highs(x: &[f32]) -> f32 {
+    rms(&x.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>())
+}
+
+fn step_of(x: &[f32]) -> f32 {
+    x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+/// Idle, rev steps, three shifts, overrun and idle again.
+fn run(set: &'static str, redline: f32) {
+    let cyl = car::sound_set(Some(set)).cylinders;
+    let mut r = Rig::new(set);
+    let base = CarState { redline_rpm: redline, ..state() };
+    let at = |rpm: f32, gear: u8, mps: f32| CarState { rpm, gear, speed_mps: mps, throttle: 0.7, ..base };
+    let mut checks = vec![];
+    let mut shifts = vec![];
+    let idle = r.hold(base, 2.0);
+    checks.push((780.0, idle));
+    let k = redline / 6000.0;
+    for (gear, steps, mps) in [(0u8, &[1500.0, 2500.0, 3500.0, 4500.0, 5500.0][..], 6.0), (1, &[3600.0, 4600.0, 5500.0][..], 14.0), (2, &[3800.0, 5200.0][..], 22.0), (3, &[3700.0, 4400.0][..], 29.0)] {
+        if gear > 0 {
+            let a = r.hold(CarState { shifting: true, ..at(steps[0] * k, gear, mps) }, 0.35).start;
+            shifts.push(a.saturating_sub(2_400)..a + 19_200);
+        }
+        for &rpm in steps {
+            let range = r.hold(at(rpm * k, gear, mps), 1.6);
+            checks.push((rpm * k, range));
+        }
+    }
+    r.hold(CarState { rpm: 3000.0 * k, throttle: 0.0, gear: 3, speed_mps: 24.0, ..base }, 2.0);
+    r.hold(base, 1.5);
+    r.keep(&format!("run-{set}"));
+    let x = r.mono();
+    let peak = r.out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let mut worst = 0.0f32;
+    for (rpm, range) in &checks {
+        let settled = &x[range.start + 24_000..range.end];
+        let (want, got) = (car::firing_hz(*rpm, cyl), dominant(settled));
+        let off = 100.0 * (got - want).abs() / want;
+        worst = worst.max(off);
+        println!("{set}: {rpm:5.0} rpm, firing {want:6.1} Hz, dominant {got:6.1} Hz, {off:.2} %, rms {:.3}", rms(settled));
+        assert!(off < 2.0, "{set} at {rpm} rpm: {got} Hz for {want} Hz");
+    }
+    // a click is a step bigger than the steady sound beside it makes
+    let steady = checks.iter().map(|(_, r)| step_of(&x[r.start + 24_000..r.end])).fold(0.0, f32::max);
+    let at_shift = shifts.iter().map(|r| step_of(&x[r.clone()])).fold(0.0, f32::max);
+    println!("{set}: peak {peak:.3}, worst pitch error {worst:.2} %, largest sample step steady {steady:.4}, at the shifts {at_shift:.4}");
+    assert!(peak < 0.89, "{set}: peak {peak}");
+    assert!(at_shift <= steady * 1.15, "{set}: a step of {at_shift} at a shift, {steady} elsewhere");
+}
+
+#[test]
+fn an_inline_four_follows_its_firing_order_through_three_shifts() {
+    run("i4", 6000.0);
+}
+
+#[test]
+fn the_other_sets_follow_theirs() {
+    run("v6", 6500.0);
+    run("diesel-v6", 4200.0);
+    run("v8", 5500.0);
+}
+
+#[test]
+fn every_profiles_sound_set_is_in_the_table() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../eo-data/data/vehicle-profiles");
+    let sets = car::sound_sets();
+    for f in std::fs::read_dir(dir).unwrap() {
+        let path = f.unwrap().path();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        if let Some(name) = v["driving"]["sound_set"].as_str() {
+            assert!(sets.contains_key(name), "{}: no sound set {name}", path.display());
+        }
+    }
+}
+
+#[test]
+fn tyres_wind_cabin_and_horn() {
+    let mut r = Rig::new("i4");
+    let quiet = CarState { rpm: 0.0, ..state() };
+    let outside = CarState { inside: 0.0, ..quiet };
+    let part = |r: &mut Rig, s: CarState| {
+        r.hold(s, 0.6);
+        let range = r.hold(s, 1.0);
+        r.mono()[range].to_vec()
+    };
+    let roll = part(&mut r, CarState { speed_mps: 14.0, ..outside });
+    let fast = part(&mut r, CarState { speed_mps: 36.0, ..outside });
+    let shut = part(&mut r, CarState { speed_mps: 36.0, inside: 1.0, ..quiet });
+    let open = part(&mut r, CarState { speed_mps: 36.0, inside: 1.0, open: 1.0, ..quiet });
+    let gravel = part(&mut r, CarState { speed_mps: 14.0, surface: Surface::Gravel, ..outside });
+    let mut slip = outside;
+    slip.speed_mps = 14.0;
+    slip.wheels.iter_mut().for_each(|w| w.slip_angle_rad = 0.35);
+    let squeal = part(&mut r, slip);
+    let mut lock = outside;
+    lock.speed_mps = 14.0;
+    lock.brake = 1.0;
+    lock.wheels.iter_mut().for_each(|w| w.slip_mps = -13.0);
+    assert!(lock.locked() && !slip.locked());
+    let locked = part(&mut r, lock);
+    let wet = part(&mut r, CarState { wetness: 1.0, ..slip });
+    let horn = part(&mut r, CarState { horn: true, ..outside });
+    r.keep("tyres-wind-horn");
+    let tone = |x: &[f32], lo: f32, hi: f32| (0..200).map(|i| power_at(x, RATE as f32, lo + (hi - lo) * i as f32 / 200.0)).sum::<f32>();
+    println!("rms: roll {:.4}, fast {:.4}, fast shut {:.4}, fast open {:.4}, gravel {:.4}, squeal {:.4}, locked {:.4}, wet squeal {:.4}, horn {:.4}", rms(&roll), rms(&fast), rms(&shut), rms(&open), rms(&gravel), rms(&squeal), rms(&locked), rms(&wet), rms(&horn));
+    assert!(rms(&fast) > 2.0 * rms(&roll), "wind and road rise with speed");
+    assert!(rms(&shut) < 0.75 * rms(&fast) && highs(&shut) < 0.7 * highs(&fast), "a shut cabin muffles");
+    assert!(rms(&open) > 1.2 * rms(&shut), "an open window lets it in");
+    assert!(highs(&gravel) > 1.5 * highs(&roll), "gravel is brighter than asphalt");
+    assert!(tone(&squeal, 800.0, 1_000.0) > 8.0 * tone(&roll, 800.0, 1_000.0), "a sliding tyre squeals");
+    assert!(tone(&locked, 500.0, 620.0) > tone(&locked, 820.0, 940.0), "a locked wheel is lower");
+    assert!(rms(&wet) < 0.8 * rms(&squeal), "water quiets the squeal");
+    let [a, b] = car::sound_set(Some("i4")).horn_hz;
+    for hz in [a, b] {
+        assert!(power_at(&horn, RATE as f32, hz) > 20.0 * power_at(&roll, RATE as f32, hz), "horn at {hz}");
+    }
+    assert!(r.out.iter().all(|v| v.is_finite() && v.abs() < 0.89));
+}
+
+#[test]
+fn doors_bumps_shots_and_rumble() {
+    let mut r = Rig::new("i4");
+    // on foot beside the car: a door opens, then shuts gently and hard
+    let door = |r: &mut Rig, shut_s: f32| {
+        let at = [-0.9, 1.0, 0.0];
+        let a = r.out.len() / 2;
+        let go = |r: &mut Rig, f: f32| {
+            r.car.opening(&mut r.e, 1, OpeningKind::Door, f, at, 1.0 / 60.0);
+            r.car.frame(&mut r.e, None, 1.0 / 60.0);
+            r.off.render(&mut r.out, FRAME);
+        };
+        for i in 0..30 {
+            go(r, (i + 1) as f32 / 30.0);
+        }
+        let shutting = r.out.len() / 2;
+        let n = (shut_s * 60.0) as usize;
+        for i in 0..n {
+            go(r, 1.0 - (i + 1) as f32 / n as f32);
+        }
+        for _ in 0..50 {
+            go(r, 0.0);
+        }
+        let x = r.mono();
+        (rms(&x[a..a + 4_800]), x[shutting..].iter().fold(0.0f32, |m, v| m.max(v.abs())))
+    };
+    let (open_a, soft) = door(&mut r, 1.6);
+    let (_, hard) = door(&mut r, 0.25);
+    println!("latch rms {open_a:.4}, slam peak gentle {soft:.4}, hard {hard:.4}");
+    assert!(open_a > 0.001 && soft > 0.01);
+    assert!(hard > 1.5 * soft, "a harder slam is louder");
+    for _ in 0..60 {
+        r.car.opening(&mut r.e, 7, OpeningKind::Trunk, 0.5, [0.0, 1.0, -2.0], 1.0 / 60.0);
+        r.car.frame(&mut r.e, None, 1.0 / 60.0);
+        r.off.render(&mut r.out, FRAME);
+    }
+    // a bump under the front wheels while driving
+    let mut s = CarState { rpm: 0.0, speed_mps: 8.0, ..state() };
+    r.hold(s, 0.5);
+    let before = r.hold(s, 0.2);
+    let shots = r.car.shots;
+    s.wheels[0].spring_m = 0.12;
+    s.wheels[1].spring_m = 0.12;
+    r.frame(s);
+    let felt = r.car.rumble().low;
+    let after = r.hold(s, 0.2);
+    assert_eq!(r.car.shots, shots + 1, "one thump an axle");
+    let x = r.mono();
+    println!("bump rms {:.4} over {:.4}, rumble {felt:.2}", rms(&x[after.clone()]), rms(&x[before.clone()]));
+    assert!(rms(&x[after]) > 1.5 * rms(&x[before]) && felt > 0.2);
+    // a crash shakes the pad by its energy
+    r.car.impact(500.0, 1.0);
+    r.frame(s);
+    let small = r.car.rumble().low;
+    r.hold(s, 1.0);
+    r.car.impact(12_000.0, 9.0);
+    r.frame(s);
+    let big = r.car.rumble().low;
+    println!("rumble small blow {small:.2}, big blow {big:.2}");
+    assert!(big > 2.0 * small && big > 0.6);
+    r.keep("doors-bumps");
+    assert!(r.out.iter().all(|v| v.is_finite() && v.abs() < 0.89));
+}
