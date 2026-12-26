@@ -1233,7 +1233,7 @@ pub fn hero_shader_sources(features: HeroPeopleFeatures, debug_ids: bool) -> Her
         "{}\n{}\n{}\n{}\n{}\n",
         crate::look::look_common_source(),
         features.wgsl_consts(),
-        crate::wgsl!("people_hero_common.wgsl"),
+        crate::lamp_beams::splice(crate::wgsl!("people_hero_common.wgsl").to_string()),
         crate::wgsl!("people_hero_collection.wgsl"),
         hero_ambient_source(),
     );

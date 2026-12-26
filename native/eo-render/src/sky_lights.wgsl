@@ -773,12 +773,18 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     outer = 0.7;
     inner = 0.5;
     high = select(0.0, 1.0, (a.flags & LT_CAR_HIGH) != 0u);
-    if ((a.flags & (LT_CAR_DRIVEN | LT_CAR_LOW | LT_CAR_HIGH)) == LT_CAR_DRIVEN) {
+    if ((a.flags & (LT_CAR_DRIVEN | LT_CAR_LOW | LT_CAR_HIGH | LT_CAR_AUTO)) == LT_CAR_DRIVEN) {
         beams = 0;
     }
 // sf:end
     for (var s = 0; s < beams; s = s + 1) {
         let side = select(-1.0, 1.0, s == 0);
+// sf:CAR_BEAMS+
+        // a broken headlamp throws nothing (bit 24 left, 25 right)
+        if ((a.flags & (1u << (LT_CAR_BROKEN_SHIFT + u32(s)))) != 0u) {
+            continue;
+        }
+// sf:end
         var l: SkyLight;
         l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side * lat, up, fwd) * a.scale);
         l.intensity = lt.scale.y;
@@ -807,7 +813,8 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var s = 0; s < 2; s = s + 1) {
             let side = select(-1.0, 1.0, s == 0);
 // sf:CAR_BEAMS+
-            if ((a.flags & (LT_CAR_DRIVEN | LT_CAR_SIDE)) == LT_CAR_DRIVEN && (a.flags & 1u) == 0u) {
+            let dark = (a.flags & (LT_CAR_DRIVEN | LT_CAR_SIDE | LT_CAR_AUTO)) == LT_CAR_DRIVEN && (a.flags & 1u) == 0u;
+            if (dark || (a.flags & (1u << (LT_CAR_BROKEN_SHIFT + 2u + u32(s)))) != 0u) {
                 continue;
             }
 // sf:end
@@ -827,7 +834,55 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
+// sf:CAR_BEAMS+
+    // (`--car-lights`) a driver's reversing and indicator lamps on the road and the car behind
+    if ((a.flags & LT_CAR_DRIVEN) != 0u) {
+        lt_car_signal_spill(a, m, head);
+    }
+// sf:end
 }
+
+// sf:CAR_BEAMS+
+// (`--car-lights`) White pools behind a reversing car and amber ones beside a blinking
+// indicator, at the lamp records' design candela spread as a point's.
+fn lt_car_signal_spill(a: LtAgent, m: LtModel, head: vec3<f32>) {
+    let rear = lt_rear_lamp_at(m);
+    let blink = (a.flags & 131072u) != 0u;
+    let reverse = (a.flags & 16u) != 0u;
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        // 0, 1: rear indicators; 2, 3: front indicators; 4, 5: reversing lamps (left, right)
+        let side = k & 1u;
+        let front = k == 2u || k == 3u;
+        let turning = blink && (a.flags & (4u << side)) != 0u;
+        let lit = select(turning, reverse, k >= 4u);
+        let broken = (a.flags & (1u << (LT_CAR_BROKEN_SHIFT + select(2u, 0u, front) + side))) != 0u;
+        if (!lit || broken) {
+            continue;
+        }
+        let x = select(-1.0, 1.0, side == 0u);
+        var p = vec3<f32>(x * rear.x, rear.y, rear.z);
+        if (front) {
+            p = vec3<f32>(x * head.x, head.y, head.z);
+        }
+        let cd = select(select(CAR_TURN_REAR_CD_R, CAR_TURN_FRONT_CD_R, front), CAR_REVERSE_CD_R, k >= 4u);
+        var l: SkyLight;
+        l.pos = a.pos + lt_rotate(a.rot, (p + vec3<f32>(0.0, 0.0, select(-0.08, 0.08, front))) * a.scale);
+        // half: a lamp throws into the half space before its lens
+        l.intensity = 0.5 * cd * lt.scale.y / RL_LOW_BEAM_PEAK_CD;
+        l.color = select(vec3<f32>(2.1, 0.77, 0.0), vec3<f32>(0.98, 1.0, 1.02), k >= 4u);
+        l.range = 9.0;
+        l.dir = vec3<f32>(0.0, -1.0, 0.0);
+        l.cos_outer = -1.0;
+        l.cos_inner = 1.0;
+        l.kind = 2u;
+        l.size = 0.01;
+        l.pad = 0.0;
+        if (lt_visible(l.pos, l.range)) {
+            lt_push(l);
+        }
+    }
+}
+// sf:end
 
 /// (`--shop-light`, stage N1) The shop windows' lights near the eye: lit
 /// by their hours at the drawn hour (`Hours::level_at`), appended after every
@@ -1131,6 +1186,9 @@ const LT_CAR_DRIVEN: u32 = 1048576u;
 const LT_CAR_LOW: u32 = 2097152u;
 const LT_CAR_HIGH: u32 = 4194304u;
 const LT_CAR_SIDE: u32 = 8388608u;
+const LT_CAR_AUTO: u32 = 268435456u;
+const LT_CAR_BROKEN_SHIFT: u32 = 24u;
+// car-lamp-cd
 // sf:end
 // sf:CLUSTER_FIT+
 // (`--cluster-fit`, with `--source-lighting`) A light enters a cell only where

@@ -4609,10 +4609,8 @@ fn sf_select_receiver(
     if in_iv_drop {
         out.push_str("// iv:end\n");
     }
-    // (`--car-lights`) the records' beam numbers where the shader asks for them
-    if out.contains("// car-beam-consts\n") {
-        out = out.replace("// car-beam-consts\n", &crate::lamp_beams::consts_wgsl());
-    }
+    // (`--car-lights`) the one beam and its numbers where the shader asks for them
+    let out = crate::lamp_beams::splice(out);
     // (`--drawn-ground-plane`) the text as it was without it
     crate::drawn_ground::readers(out.into()).into_owned()
 }

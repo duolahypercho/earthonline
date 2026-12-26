@@ -739,8 +739,9 @@ fn ag_lamp(flags: u32, mflags: u32, local_x: f32) -> f32 {
 // sf:CAR_BEAMS+
     // (`--car-lights`, eo-player car_lights) flags 20 driven, 21 low, 22 high, 23 side: the driver says what is lit
     if ((flags & 0x100000u) != 0u) {
-        let head_on = (flags & 0x600000u) != 0u;
-        let side_on = (flags & 0x800000u) != 0u;
+        let auto_on = (flags & 0x10000000u) != 0u && night > 0.5; // bit 28: the switch at automatic
+        let head_on = (flags & 0x600000u) != 0u || auto_on;
+        let side_on = (flags & 0x800000u) != 0u || auto_on;
         var d = 0.0;
         if ((mflags & AG_M_HEAD) != 0u && head_on) { d = ag.lamp_head.y; }
         if ((mflags & AG_M_DRL) != 0u && side_on) { d = max(d, ag.lamp_misc.y); }
@@ -750,6 +751,10 @@ fn ag_lamp(flags: u32, mflags: u32, local_x: f32) -> f32 {
             if ((local_x > 0.0 && (flags & AG_FLAG_TURN_LEFT) != 0u) || (local_x <= 0.0 && (flags & AG_FLAG_TURN_RIGHT) != 0u)) { d = max(d, ind); }
         }
         if ((mflags & AG_M_REVERSE) != 0u && (flags & AG_FLAG_REVERSE) != 0u) { d = max(d, mix(ag.lamp_tail.z, ag.lamp_tail.w, night)); }
+        // bits 24 to 27: a broken lamp is dark (front left, front right, rear left, rear right)
+        let side_bit = select(1u, 0u, local_x > 0.0);
+        if ((mflags & (AG_M_HEAD | AG_M_DRL)) != 0u && (flags & (1u << (24u + side_bit))) != 0u) { d = 0.0; }
+        if ((mflags & (AG_M_TAIL | AG_M_BRAKE | AG_M_REVERSE)) != 0u && (flags & (1u << (26u + side_bit))) != 0u) { d = 0.0; }
         return d;
     }
 // sf:end
@@ -2102,6 +2107,7 @@ fn pl_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> f32 {
             vert = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
         shape = vert * side * near * near;
+        // car-beam-site: shape = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist);
     } else if (li.kind >= 3u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
     }
@@ -3325,12 +3331,14 @@ fn ag_lm_state(a: AgAgent, local_x: f32) -> vec4<f32> {
     }
     let left = local_x > 0.0; // +x is the body's left flank
     let side = (left && (a.flags & AG_FLAG_TURN_LEFT) != 0u) || (!left && (a.flags & AG_FLAG_TURN_RIGHT) != 0u);
-    return vec4<f32>(
+    var st = vec4<f32>(
         ag_lamp_night(),
         select(0.0, 1.0, (a.flags & AG_FLAG_BRAKING) != 0u),
         select(0.0, 1.0, (a.flags & AG_BLINK_ON) != 0u && side),
         select(0.0, 1.0, (a.flags & AG_FLAG_REVERSE) != 0u),
     );
+    // car-beam-site: st.x = ag_car_side_on(a.flags, st.x);
+    return st;
 }
 
 // (item 10) A headlamp cover's light through, against a new cover's, by its build year's
@@ -3399,6 +3407,7 @@ fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<
     if (!front && (mflags & AG_M_REVERSE) != 0u) {
         out = max(out, AG_LM_WHITE * (st.w * ag_lm_cd(4u, h, vd) * k / select(tail_a, r.w, r.w > 0.0)));
     }
+    // car-beam-site: out = out * ag_car_lamp_whole(a.flags, front, local.x);
     return out;
 }
 // sf:CAR_SIGNALS&CAR_LAMP_MASTER+
@@ -4940,6 +4949,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                 // record's design, `AG_CAR_PLATE_LX`: twice FMVSS 108 S7.7.13.2's 8 lx), a diffuse
                 // face's luminance E rho / pi, lit with the tail lamps
                 (*g).m.emissive = vec4<f32>(p.rgb * (ag_lamp_night() * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units()), 0.0);
+                // car-beam-site: (*g).m.emissive = vec4<f32>(p.rgb * (ag_car_side_on(a.flags, ag_lamp_night()) * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units()), 0.0);
 // sf:end
             }
         }
@@ -5383,6 +5393,7 @@ fn ag_car_far_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>
             let hr = vec2<f32>(-ha.y, ha.x);
             let side = smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
             shape = max(sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
+            // car-beam-site: shape = max(car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, 100.0), SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
         } else if (li.kind >= 4u) {
             shape = smoothstep(li.cos_outer, li.cos_inner, ca);
             if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {

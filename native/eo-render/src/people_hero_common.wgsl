@@ -986,6 +986,8 @@ fn hero_light_cluster(world: vec3<f32>) -> vec2<u32> {
     return vec2<u32>(gr.x * gr.y * gr.z + c * HERO_CLUSTER_CAP, min(sky_clusters[c], HERO_CLUSTER_CAP));
 }
 
+// car-beam-fns
+
 // A frame light's luminaire shape toward a hero, as the city shapes it for every other surface
 // (sky_light.wgsl `sky_local_lights_ao`, the copies below kept to its constants): a street
 // lamp's batwing (the cinematic look's cobra head), a headlamp's low beam with its cut-off and
@@ -1079,6 +1081,7 @@ fn hero_local_light_e(li: HeroSkyLight, l: vec3<f32>, dist: f32) -> f32 {
             vert = hero_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
         shape = vert * side * near * near;
+        // car-beam-site: shape = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist);
     } else if (li.kind >= 3u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
         if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {

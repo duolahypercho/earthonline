@@ -41,6 +41,28 @@ pub const DRIVEN: u32 = 1 << 20;
 pub const LOW: u32 = 1 << 21;
 pub const HIGH: u32 = 1 << 22;
 pub const SIDE: u32 = 1 << 23;
+/// Bits 24 to 27: a broken lamp, front left, front right, rear left, rear right.
+pub const BROKEN_SHIFT: u32 = 24;
+/// The switch stands at automatic with somebody at the wheel: the night decides.
+pub const AUTO: u32 = 1 << 28;
+/// A dent this deep (m) at an end corner breaks the lamp there.
+const BREAK_DEPTH_M: f64 = 0.03;
+/// A dent this far along the body (m from its middle) and across (m from the centre line)
+/// is at a corner where the lamps sit.
+const LAMP_END_M: f64 = 1.6;
+const LAMP_SIDE_M: f64 = 0.3;
+
+/// The broken lamps' four bits (front left, front right, rear left, rear right) of a car
+/// whose dents are at `dents`: each the hit's centre in the body's frame (+x left, +z
+/// nose) and its depth.
+pub fn broken_lamps(dents: impl IntoIterator<Item = ([f64; 3], f64)>) -> u32 {
+    dents.into_iter().fold(0, |bits, ([x, _, z], depth)| {
+        if depth < BREAK_DEPTH_M || z.abs() < LAMP_END_M || x.abs() < LAMP_SIDE_M {
+            return bits;
+        }
+        bits | 1 << (2 * u32::from(z < 0.0) + u32::from(x < 0.0))
+    })
+}
 
 /// A flasher's rate, hertz: FMVSS 108 S9.3 allows 1 to 2 (60 to 120 a minute).
 pub const FLASH_HZ: f64 = 1.4;
@@ -95,6 +117,8 @@ pub struct CarLights {
     pub hazards: bool,
     /// When the flasher started, so the first flash is at once.
     since: f64,
+    /// The broken lamps' four bits ([`broken_lamps`]).
+    pub broken: u32,
     lit: bool,
     turned: bool,
 }
@@ -138,7 +162,7 @@ impl CarLights {
     /// The flag bits of a car at `now`. `occupied`: somebody sits at the wheel.
     pub fn flags(&self, now: f64, occupied: bool, reversing: bool) -> u32 {
         let mut f = match self.head {
-            Head::Auto if occupied => 0,
+            Head::Auto if occupied => DRIVEN | AUTO,
             Head::Auto | Head::Off => DRIVEN,
             Head::Side => DRIVEN | SIDE,
             Head::Low => DRIVEN | SIDE | LOW,
@@ -157,6 +181,7 @@ impl CarLights {
         if reversing && occupied {
             f |= REVERSE;
         }
+        f |= self.broken << BROKEN_SHIFT;
         f
     }
 }
@@ -231,6 +256,13 @@ pub fn set(car: usize, head: Option<u8>, turn: Option<u8>) {
     }
 }
 
+/// The car's damage as it stands now (its crash record's dents, or none once repaired).
+pub fn damage(car: usize, record: Option<&crate::damage::DamageRecord>) {
+    let dents = record.into_iter().flat_map(|r| r.dents.iter()).map(|d| ([d.point.x, d.point.y, d.point.z], d.depth_m));
+    let broken = broken_lamps(dents);
+    car_at(&mut state(), car).broken = broken;
+}
+
 /// Once a drawn frame for each of the player's cars: the flag bits to put on the drawn
 /// car (0 without `--car-lights`), the stalk's self cancel and the flasher's clicks.
 pub fn drive(car: usize, now: f64, occupied: bool, reversing: bool, steer: f64) -> u32 {
@@ -265,14 +297,21 @@ mod tests {
     #[test]
     fn car_lights_switch_runs_round_and_says_what_is_on() {
         let mut c = CarLights::default();
-        assert_eq!(c.flags(0.0, true, false), 0, "auto with a driver: the sky decides");
+        assert_eq!(c.flags(0.0, true, false), DRIVEN | AUTO, "auto with a driver: the night decides");
         assert_eq!(c.flags(0.0, false, false), DRIVEN, "auto, nobody in it: dark");
         let mut seen = vec![];
         for _ in 0..5 {
             c.head = c.head.next();
-            seen.push(c.flags(0.0, true, false) & (DRIVEN | SIDE | LOW | HIGH));
+            seen.push(c.flags(0.0, true, false) & (DRIVEN | SIDE | LOW | HIGH | AUTO));
         }
-        assert_eq!(seen, [DRIVEN, DRIVEN | SIDE, DRIVEN | SIDE | LOW, DRIVEN | SIDE | HIGH, 0]);
+        assert_eq!(seen, [DRIVEN, DRIVEN | SIDE, DRIVEN | SIDE | LOW, DRIVEN | SIDE | HIGH, DRIVEN | AUTO]);
+    }
+
+    #[test]
+    fn car_lights_a_dent_at_a_corner_breaks_that_lamp_alone() {
+        assert_eq!(broken_lamps([([0.6, 0.7, 2.2], 0.1)]), 1, "front left");
+        assert_eq!(broken_lamps([([-0.6, 0.7, -2.2], 0.1)]), 8, "rear right");
+        assert_eq!(broken_lamps([([0.0, 0.5, 2.4], 0.2), ([0.9, 0.6, 0.2], 0.2), ([0.6, 0.7, 2.2], 0.01)]), 0, "nose middle, door, scratch");
     }
 
     #[test]

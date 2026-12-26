@@ -18,6 +18,9 @@ pub const DRIVEN: u32 = 1 << 20;
 pub const LOW: u32 = 1 << 21;
 pub const HIGH: u32 = 1 << 22;
 pub const SIDE: u32 = 1 << 23;
+/// Bits 24 to 27: a broken lamp, front left, front right, rear left, rear right.
+pub const BROKEN_SHIFT: u32 = 24;
+pub const AUTO: u32 = 1 << 28;
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -98,6 +101,34 @@ impl Beams {
         let glare = (g_left + (g_right - g_left) * smooth(-0.5, 1.0, h)) * (-v.max(0.0) / decay).exp() * gauss(h / g_h) + stray;
         glare + (lobes(&self.low) + fore - glare) * under
     }
+}
+
+/// The text with the switch on: the beam and its numbers at `// car-beam-fns`, the lamps'
+/// intensities at `// car-lamp-cd`, and each `// car-beam-site: ` line's code in force.
+/// Off, those lines stay comments. Every module that lights with a headlamp passes here
+/// (look.rs `sf_select`, lit_fog.rs, the hero people's headers).
+pub fn splice(src: String) -> String {
+    if !on() || !src.contains("// car-") {
+        return src;
+    }
+    let mut out = src.replace("// car-beam-site: ", "");
+    if out.contains("// car-beam-fns\n") {
+        out = out.replace("// car-beam-fns\n", &format!("{}{}", consts_wgsl(), crate::wgsl!("lamp_beam.wgsl")));
+    }
+    out.replace("// car-lamp-cd\n", &lamp_cd_wgsl())
+}
+
+/// The signal lamps' design intensities (cd) from their records, for the light gather.
+pub fn lamp_cd_wgsl() -> String {
+    use eo_agents::car_lamps::Kind;
+    let lamps = eo_agents::car_lamps::current();
+    let cd = |k| lamps.number(k, "design_cd");
+    format!(
+        "const CAR_REVERSE_CD_R: f32 = {:?};\nconst CAR_TURN_FRONT_CD_R: f32 = {:?};\nconst CAR_TURN_REAR_CD_R: f32 = {:?};\n",
+        cd(Kind::Reverse),
+        cd(Kind::TurnFront),
+        cd(Kind::TurnRear),
+    )
 }
 
 /// The records' numbers as the constants `car_beam` reads.
