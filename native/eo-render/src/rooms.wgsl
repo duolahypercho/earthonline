@@ -3695,6 +3695,9 @@ fn rm_blender_pane(
     if (wl_take) {
         out.night = mix(wl_near_night(out.night, wl), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, distance * work.y));
     }
+    if (SI_ON && env.x > 0.0 && is_shop) {
+        out.night = si_shade(out.night, group, n, pos, clamp(local.y / max(size.y, 0.3), 0.0, 1.0));
+    }
     if (SF_AAA_DETAIL) {
         out.day = vec4<f32>(out.day.xyz * mix(0.48, 1.0, rm_reveal_sun), out.day.w);
     }
@@ -3927,6 +3930,9 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     wl_near = -1.0;
     if (wl_take) {
         r.night = mix(wl_near_night(r.night, wl), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, pix));
+    }
+    if (SI_ON && env.x > 0.0 && (kind == 2u || shop > 0.5)) {
+        r.night = si_shade(r.night, group, n, pos, clamp(local.y / max(size.y, 0.3), 0.0, 1.0));
     }
     if (fg && fg_block > 0.0 && !office_floor) {
         // (`--facade-glass`) the mullions and the spandrels' opaque panels behind the glass
@@ -4832,4 +4838,70 @@ fn wl_near_night(night: vec3<f32>, w: WlWin) -> vec3<f32> {
     let mine = w.light / max(dot(w.light, lum), 1e-4);
     let painted = mix(night, mine * dot(night, lum), WL_NEAR_TINT);
     return painted * (w.on * dot(w.light, lum) * 1.6);
+}
+
+// ---- (`--wall-weather`, far_wear.rs) one wear rule for a wall at every distance ----
+// A wall was one even material from the street. It is now marked by the same
+// keys near and far (the building, the face, the place on the wall): the runs
+// below its parapet and under its sills, panels a little apart in tone, and a
+// cast of its own for each building. INFERRED from photographs of downtown walls.
+const WW_ON: bool = false;
+const CW_STREAK: f32 = 0.30;
+const WW_PANEL: f32 = 0.16; // panel to panel, the whole spread
+
+// the rain's marks on a wall: a factor on its albedo, streaks under the parapet and under the sills.
+fn cw_streaks(gf: u32, along: f32, y: f32, depth_top: f32, storey: f32, fx: f32) -> f32 {
+    let col = i32(floor(along / 0.9));
+    let h = wl_h(gf, col, 105u);
+    let reach = mix(3.0, 26.0, wl_h(gf, col, 106u));
+    let run = smoothstep(0.55, 0.95, h) * (1.0 - smoothstep(0.0, reach, depth_top));
+    let sill = smoothstep(0.70, 0.98, wl_h(gf, i32(floor(along / 0.6)) + i32(floor(y / storey)) * 613, 107u)) * fract(y / storey);
+    let broad = wl_h(gf, i32(floor(along / 5.5)), 108u) - 0.5;
+    let keep = 1.0 - smoothstep(0.45, 1.8, fx);
+    return 1.0 - CW_STREAK * (mix(0.16, max(run, 0.6 * sill), keep)) + 0.10 * broad;
+}
+
+// the marks: streaks and panel tones (the far layer lays its building tone on them itself).
+fn ww_marks(group: u32, n: vec3<f32>, pos: vec3<f32>, top_y: f32, fx: f32) -> f32 {
+    let gf = group ^ (wl_face(n) << 24u);
+    let along = wl_along(pos, n);
+    let key = i32(floor(along / 3.2)) * 977 + i32(floor(pos.y / 3.6));
+    let panel = (wl_h(gf, key, 111u) - 0.5) * WW_PANEL * (1.0 - smoothstep(0.8, 2.4, fx));
+    return cw_streaks(gf, along, pos.y, max(top_y - pos.y, 0.0), 3.6, fx) * (1.0 + panel);
+}
+
+// a near wall's factor: the marks and the building's own tone and cast, as hlod_draw.wgsl
+// tones the far wall (its `broad_g`, `bld_val` and `bld_hue`, the same keys).
+fn ww_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, top_y: f32, fx: f32) -> vec3<f32> {
+    let gf = group ^ (wl_face(n) << 24u);
+    let broad = 0.92 + 0.16 * wl_h(gf, i32(floor(wl_along(pos, n) / 18.0)) * 73 + i32(floor(pos.y / 38.0)), 52u);
+    let value = 0.90 + 0.22 * wl_h(group, 3, 53u);
+    let hue = mix(vec3<f32>(1.04, 1.00, 0.94), vec3<f32>(0.94, 0.99, 1.05), wl_h(group, 5, 54u));
+    return mix(vec3<f32>(1.0), hue, 0.65) * (ww_marks(group, n, pos, top_y, fx) * broad * value);
+}
+
+// ---- (`--shop-interiors`, far_wear.rs) a shop is a room with pools of light and dark corners ----
+// A lit shop drew as one flat bright panel. Its light now falls in pools under
+// the fittings, dimmer toward the floor and the corners, each shop its own
+// level and lamp colour, and no part of it past a display's luminance.
+// Interiors run 300 to 750 lux (IES practice by trade), which on goods and
+// walls is a mean near 50 cd/m2 and a peak near `SI_CAP_CD`.
+const SI_ON: bool = false;
+const SI_LEVEL: f32 = 0.5; // LIGHT's knob: the shop rooms' level
+const SI_CAP_CD: f32 = 110.0;
+
+fn si_shade(night: vec3<f32>, group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32) -> vec3<f32> {
+    let along = wl_along(pos, n);
+    let shop = i32(floor(along / 6.0));
+    let own = mix(0.55, 1.25, wl_h(group, shop, 401u));
+    // pools under fittings about 2 m apart, a slow unevenness, and the floor's and ends' shade
+    let pool = 0.72 + 0.28 * cos(along * 3.0 + wl_h(group, shop, 402u) * 6.28);
+    let c = i32(floor(along / 0.7)) * 613 + i32(floor(pos.y / 0.6));
+    let patch_k = 0.75 + 0.5 * wl_h(group, c, 403u);
+    let height = mix(0.55, 1.05, smoothstep(0.0, 0.75, up)) * (1.0 - 0.25 * smoothstep(0.85, 1.0, up));
+    let tint = mix(vec3<f32>(1.08, 0.94, 0.76), vec3<f32>(0.96, 1.0, 1.02), step(0.65, wl_h(group, shop, 404u)));
+    let lit = night * tint * (SI_LEVEL * own * pool * patch_k * height);
+    let cap = max(skyu.bloom_w2.z * SI_CAP_CD * lk_practical_gain(), 1e-6);
+    let peak = max(max(lit.x, lit.y), lit.z);
+    return lit / (1.0 + peak / cap);
 }

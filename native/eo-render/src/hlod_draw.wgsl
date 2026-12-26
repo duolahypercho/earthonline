@@ -990,7 +990,6 @@ fn cw_roof_plant(p: vec2<f32>, v: vec3<f32>, g: u32, tower: bool, fw: f32, roof:
 const CW_BLIND_SHARE: f32 = 0.42;
 const CW_BLIND_TONE: vec3<f32> = vec3<f32>(0.30, 0.27, 0.22);
 const CW_STONE_F0: f32 = 0.055; // punched windows in stone and precast: nearly clear glass
-const CW_STREAK: f32 = 0.30;
 const CW_NIGHT_GAIN: f32 = 0.80;
 const CW_NIGHT_WARM: vec3<f32> = vec3<f32>(1.10, 0.90, 0.66);
 
@@ -1028,17 +1027,6 @@ fn cw_night_vary(in: HlOut, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy:
     return mix(one, mean, smoothstep(0.35, 1.0, max(fx / wide, fy / grid.y))) * CW_NIGHT_GAIN;
 }
 
-// the rain's marks on a wall: a factor on its albedo, streaks under the parapet and under the sills.
-fn cw_streaks(gf: u32, along: f32, y: f32, depth_top: f32, storey: f32, fx: f32) -> f32 {
-    let col = i32(floor(along / 0.9));
-    let h = hl_h3(gf, col, 105u);
-    let reach = mix(3.0, 26.0, hl_h3(gf, col, 106u));
-    let run = smoothstep(0.55, 0.95, h) * (1.0 - smoothstep(0.0, reach, depth_top));
-    let sill = smoothstep(0.70, 0.98, hl_h3(gf, i32(floor(along / 0.6)) + i32(floor(y / storey)) * 613, 107u)) * fract(y / storey);
-    let broad = hl_h3(gf, i32(floor(along / 5.5)), 108u) - 0.5;
-    let keep = 1.0 - smoothstep(0.45, 1.8, fx);
-    return 1.0 - CW_STREAK * (mix(0.16, max(run, 0.6 * sill), keep)) + 0.10 * broad;
-}
 
 // (`--window-rule`, rooms.wgsl `wl_window`) the far window by the near rooms' own rule: window by
 // window, then its storey's mean once a bay is under a pixel, then the building's once a storey is.
@@ -2288,7 +2276,13 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 glass_f0 = vec3<f32>(CW_STONE_F0); // windows that differ from the wall round them
             }
             let bt_w = hl_group_top[in.group];
-            wall_albedo = wall_albedo * cw_streaks(gf, along_m, in.world.y, max(bt_w.y - in.world.y, 0.0), grid.y, fx_m);
+            if (!WW_ON) {
+                wall_albedo = wall_albedo * cw_streaks(gf, along_m, in.world.y, max(bt_w.y - in.world.y, 0.0), grid.y, fx_m);
+            }
+        }
+        if (WW_ON) {
+            // (`--wall-weather`, rooms.wgsl) the marks the near walls carry, by the same keys
+            wall_albedo = wall_albedo * ww_marks(in.group, n, in.world, hl_group_top[in.group].y, fx_m);
         }
 
         if (SF_AAA_BRDF) {
