@@ -149,9 +149,7 @@ fn car_surfaces_compile_in_every_module() {
     assert!(raw.contains("ag_car_surface(") && !bare.contains("ag_car_surface("));
     assert!(!crate::car_surfaces::car_surfaces(), "off by default");
     let jobs: Vec<(u32, bool)> = [0, ALL].into_iter().flat_map(|b| [(b, true), (b, false)]).collect();
-    // (the people's realism switch is the process's, and a test beside this one turns it on and off:
-    // two texts made one after the other differ by it without the lock)
-    crate::agents::with_npc_realism_test_lock(|| spread(&jobs, |&(bits, cars)| {
+    spread(&jobs, |&(bits, cars)| {
         let now = module(bits, cars, features(false));
         assert!(now == module_of(&bare, bits, cars, features(false)), "{} cars {cars}: off changes the text", name(bits));
         assert!(!now.contains("ag_sf_"), "{}: off leaves it out", name(bits));
@@ -161,7 +159,7 @@ fn car_surfaces_compile_in_every_module() {
             assert!(!src.contains("st_noise(surface_uv * 520.)") && !src.contains("let creases = abs(st_noise"), "{}: the old grain", name(bits));
             check(&format!("surfaces {}, cars {cars}", name(bits)), &src);
         });
-    }));
+    });
     crate::car_surfaces::with_car_surfaces(true, || {
         let role = |r: u32| 1u32 << (Kinds::ROLES + r);
         let kinds = Kinds(Kinds::PAINT | Kinds::LAMP | Kinds::OPAQUE | role(0) | role(3) | role(4) | role(5) | role(7) | role(8) | role(9) | role(12));
