@@ -1,0 +1,20 @@
+{
+  "schema": "eo-vehicle-profile/1",
+  "body": "patrolSedan",
+  "type": "patrol",
+  "note": "sf patrol sedan",
+  "abilities": {
+    "interior": true,
+    "enter": true,
+    "carjack": true,
+    "seats": 5
+  },
+  "driving": {
+    "record": "vehicle/patrol_sedan",
+    "sound_set": "v8",
+    "crash_class": "sedan"
+  },
+  "looks": {
+    "wear": "fleet"
+  }
+}

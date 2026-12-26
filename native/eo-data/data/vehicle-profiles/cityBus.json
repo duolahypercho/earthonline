@@ -1,0 +1,20 @@
+{
+  "schema": "eo-vehicle-profile/1",
+  "body": "cityBus",
+  "type": "bus",
+  "note": "sf city bus",
+  "abilities": {
+    "interior": true,
+    "enter": false,
+    "carjack": false,
+    "seats": 40
+  },
+  "driving": {
+    "record": "vehicle/city_bus",
+    "sound_set": "diesel-bus",
+    "crash_class": "cityBus"
+  },
+  "looks": {
+    "wear": "fleet"
+  }
+}

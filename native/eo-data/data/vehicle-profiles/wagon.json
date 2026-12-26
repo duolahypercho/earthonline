@@ -1,0 +1,20 @@
+{
+  "schema": "eo-vehicle-profile/1",
+  "body": "wagon",
+  "type": "wagon",
+  "note": "fleet-v3 wagon (the 12-25 build replaced its files)",
+  "abilities": {
+    "interior": true,
+    "enter": true,
+    "carjack": true,
+    "seats": 5
+  },
+  "driving": {
+    "record": "vehicle/wagon",
+    "sound_set": "i4",
+    "crash_class": "wagon"
+  },
+  "looks": {
+    "wear": "private"
+  }
+}

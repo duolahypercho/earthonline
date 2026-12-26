@@ -1326,6 +1326,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-planet-package" => o.planet.package_off = true,
             "--no-fly-mode" | "--no-map-teleport" => {} // read by fly.rs
             "--no-rocketbox" => a.rocketbox = false, // people
+            "--vehicle-check" | "--no-vehicle-check" => eo_agents::vehicle_rig::set_check(s == "--vehicle-check"), // a car that fails its check is not entered
             "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (on in the play look)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
@@ -1824,6 +1825,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
             // (`--car-own-drive`; off in the play look too) each car's own power and top speed (main.rs)
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
+            "--car-drive-feel" | "--no-car-drive-feel" => eo_player::vehicle::settings::set_drive_feel(s == "--car-drive-feel"), // each car's own brakes, springs, rack, creep and stick (off)
             // (`--crash-drive`; off in the play look too) a crash changes how the car drives (main.rs)
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
             // (`--struck-people`; on) a person whom a car hits is thrown as far as measured (main.rs)

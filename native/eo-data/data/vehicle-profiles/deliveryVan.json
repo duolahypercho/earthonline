@@ -1,0 +1,35 @@
+{
+  "schema": "eo-vehicle-profile/1",
+  "body": "deliveryVan",
+  "type": "van",
+  "note": "studio-cars parcel van",
+  "abilities": {
+    "interior": true,
+    "enter": true,
+    "carjack": true,
+    "seats": 2
+  },
+  "driving": {
+    "record": "vehicle/van",
+    "sound_set": "v6",
+    "crash_class": "van",
+    "payload_kg": 1500,
+    "size_m": [
+      5.53,
+      2.06,
+      2.55
+    ],
+    "wheels_m": [
+      0.375,
+      1.765,
+      -1.535,
+      1.74,
+      1.72
+    ],
+    "clearance_m": 0.24
+  },
+  "looks": {
+    "wear": "fleet",
+    "livery": "parcel"
+  }
+}

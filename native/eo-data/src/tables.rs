@@ -95,6 +95,12 @@ pub fn choose(live: bool, inside: bool, has_builtin: bool) -> Origin {
     if has_builtin && !(live && inside) { Origin::BuiltIn } else { Origin::Checkout }
 }
 
+/// Whether this process reads the checkout's files over its built-in copies: reads on, and the
+/// binary inside its own folder.
+pub fn live_here() -> bool {
+    live_on() && runs_inside(&crate::native_dir())
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }

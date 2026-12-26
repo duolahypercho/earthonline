@@ -601,6 +601,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
             // (`--car-own-drive`) each car's own power and top speed, on both sides
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
+            "--car-drive-feel" | "--no-car-drive-feel" => eo_player::vehicle::settings::set_drive_feel(s == "--car-drive-feel"), // each car's own brakes, springs, rack, creep and stick (off)
             // (`--car-wear`, render-only) the fleet bodies' baked masks (eo-render `car_wear::set_car_wear`)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
             // (`--car-live-look`, render-only) the cars' look constants from the material buffer (eo-render `car_records::set_live_look`)

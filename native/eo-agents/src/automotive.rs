@@ -104,6 +104,11 @@ pub fn instances() -> &'static [Instance] {
     &l.catalog[..l.library]
 }
 
+/// Whether a material's name is a role of ours as written (else the cook guesses it).
+pub fn known_material(name: &str) -> bool {
+    registration::Source::Fleet.resolve(name).is_ok()
+}
+
 pub fn find(name: &str) -> Option<&'static Instance> {
     catalog().find(|p| p.name == name)
 }

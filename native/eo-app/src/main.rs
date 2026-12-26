@@ -1745,6 +1745,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--car-own-drive`; off by default, in every tier and the play look) each car's own
             // power, gears, drag and top speed (eo-player vehicle/settings.rs)
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
+            "--car-drive-feel" | "--no-car-drive-feel" => eo_player::vehicle::settings::set_drive_feel(s == "--car-drive-feel"), // each car's own brakes, springs, rack, creep and stick (off)
             // (`--crash-drive`; off by default, in every tier and the play look; needs
             // `--car-damage`) a hard crash takes power and bends the front end, and a wrecked
             // traffic car stays in the road with its hazards on (eo-player vehicle/wreck.rs).
@@ -2419,6 +2420,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --solid-traffic      Trains, cyclists and yard fences a car can hit (opt-in, local play; --no-solid-traffic: cars pass through them, as before)\n\
     --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
     --car-own-drive     Each car's own published power, torque, gears, drag and top speed limiter (opt-in; --no-car-own-drive: a car that uses another's record has that one's, and no limiter, as before)\n\
+    --car-drive-feel    Each car's own brakes, springs, steering rack, creep and speed-sensitive stick (opt-in; --no-car-drive-feel)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
     --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (on in --play/--play-look, opt-in elsewhere; needs the sticker atlas fetched; --no-car-decals: as before)\n\
     --car-surfaces       Leather, cloth, plastic, rubber, carbon, wood and brushed metal inside and on the trim take their grain from external/vehicle-surfaces, true to size, within a few metres (on in --play/--play-look, opt-in elsewhere; with --car-materials; --no-car-surfaces: as before)\n\

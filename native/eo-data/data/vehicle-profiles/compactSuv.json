@@ -1,0 +1,20 @@
+{
+  "schema": "eo-vehicle-profile/1",
+  "body": "compactSuv",
+  "type": "suv",
+  "note": "old fleet file: the 12-25 compact SUV build is not in the game",
+  "abilities": {
+    "interior": true,
+    "enter": true,
+    "carjack": true,
+    "seats": 5
+  },
+  "driving": {
+    "record": "vehicle/compact_suv",
+    "sound_set": "i4",
+    "crash_class": "compactSuv"
+  },
+  "looks": {
+    "wear": "private"
+  }
+}
