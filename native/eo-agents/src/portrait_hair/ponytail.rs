@@ -154,6 +154,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn flyaways_follow_the_inside_of_the_ponytail_bend() {
+        for index in [28, 110] {
+            let cut = super::super::build(super::super::PortraitHair::Ponytail, index, 0, true);
+            let mut checked = 0;
+            for tri in &cut.triangles {
+                let [a, b, c] = tri.map(|i| cut.vertices[i as usize]);
+                if !a.wisp || a.p.z > -1. || a.free <= 0. {
+                    continue;
+                }
+                let face = (b.p - a.p).cross(c.p - a.p);
+                assert!(face.dot(a.normal + b.normal + c.normal) > 0., "{index} {tri:?}");
+                checked += 1;
+            }
+            assert!(checked > 0);
+        }
+    }
+
+    #[test]
     fn ponytail_stays_above_the_crown_and_falls_clear_of_the_nape() {
         for index in [0, 1, 4, 7, 13] {
             for (level, dense) in [(0, true), (0, false), (1, false), (2, false), (3, false)] {

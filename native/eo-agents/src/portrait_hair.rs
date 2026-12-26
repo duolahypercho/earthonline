@@ -197,8 +197,9 @@ impl Cut {
                 let f = key + 4 + k as u32 * 5;
                 let offset = noise(f);
                 let lift = 0.018 + 0.094 * noise(f + 1).powi(2);
-                // Tightly gathered hairs stay within their neighbouring
-                // guides as the comb line turns over the forehead.
+                // On the inside of the bend, a large lift can cross the
+                // local radius of curvature and turn the offset curve back.
+                let lift = if taper_ridge { lift.min(0.042) } else { lift };
                 let reach = if free < 0.1 { 0.63 } else { 0.86 };
                 let bend = 0.078 + reach * noise(f + 2);
                 let phi = noise(f + 3) * TAU;

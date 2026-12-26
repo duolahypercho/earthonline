@@ -60,7 +60,7 @@ impl Scalp {
         const COLUMNS: usize = 32;
         let column = |p: Vec3| {
             let x = p.x / (p.x.abs() + p.z);
-            ((0.5 + 0.5 * x) * COLUMNS as f32) as usize
+            (((0.5 + 0.5 * x) * COLUMNS as f32) as usize).min(COLUMNS - 1)
         };
         let mut surface: [Vec<_>; COLUMNS] = std::array::from_fn(|_| Vec::new());
         for tri in mesh.tier.indices.chunks_exact(3) {
@@ -84,6 +84,9 @@ impl Scalp {
             }
         }
         let offset = |p: Vec3, limit: f32| {
+            if p.z <= 0.0 {
+                return Vec3::ZERO;
+            }
             let mut hit = 0_f32;
             for &(sides, volume) in &surface[column(p)] {
                 let [a, b, c] = sides.map(|plane| plane.dot(p));
