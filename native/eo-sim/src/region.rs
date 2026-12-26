@@ -577,6 +577,9 @@ fn recycle_placements(net: &Network, focus: [f64; 2], max_d: f64, spread: bool, 
 pub struct Region {
     pub traffic_obstacle: Option<crate::vehicles::TrafficObstacle>,
     pub on_foot_player: Option<crate::vehicles::TrafficObstacle>,
+    /// A film or free camera near the ground: walkers go round it (traffic
+    /// does not see it). None in play.
+    pub camera: Option<crate::vehicles::TrafficObstacle>,
     pub traffic_observations: Vec<crate::vehicles::TrafficObservation>,
     pub id: u32,
     pub cfg: RegionConfig,
@@ -634,6 +637,7 @@ impl Region {
         let mut r = Region {
             traffic_obstacle: None,
             on_foot_player: None,
+            camera: None,
             traffic_observations: vec![],
             id,
             cfg,
@@ -1990,7 +1994,9 @@ impl Region {
         let resident_people = self.life.as_ref().map_or_else(Vec::new, LifeSim::on_foot_obstacles);
         self.walker_grid.build(&self.crowd.x, &self.crowd.z, PERSON_CELL_M, |_| true);
         self.following_gaps.clear();
-        if self.cfg.crowd.is_some() || !resident_people.is_empty() || squeeze_deadlocks {
+        let mut walkers_clear = resident_people.clone();
+        walkers_clear.extend(self.camera);
+        if self.cfg.crowd.is_some() || !walkers_clear.is_empty() || squeeze_deadlocks {
             if squeeze_deadlocks {
                 self.following_gaps.extend((0..self.crowd.walkers.len()).map(|i| {
                     let social_avoid = self
@@ -2003,14 +2009,14 @@ impl Region {
                         &self.walker_grid,
                         self.on_foot_player,
                         self.traffic_obstacle,
-                        &resident_people,
+                        &walkers_clear,
                         social_avoid,
                     )
                 }));
             } else {
                 self.following_gaps.extend(
                     (0..self.crowd.walkers.len()).map(|i| {
-                        self.crowd.following_gap(i, net, &self.walker_grid, self.on_foot_player, &resident_people)
+                        self.crowd.following_gap(i, net, &self.walker_grid, self.on_foot_player, &walkers_clear)
                     }),
                 );
             }
