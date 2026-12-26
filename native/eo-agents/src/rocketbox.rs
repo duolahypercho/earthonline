@@ -29,6 +29,8 @@
 //! only, so the bake is per proportion group: identical skeletons share one
 //! table.
 
+mod arms;
+
 use crate::morphs::CookedMorphs;
 use crate::motion::{RbClip, Role, StyleCycle};
 use crate::packed_glb::Glb;
@@ -1458,7 +1460,7 @@ pub fn bake_list_all(
     phone_grip: bool,
     realistic_gait: bool,
 ) -> Result<Baked> {
-    bake_list_on_bind(sk, None, srcs, relaxed, steady, phone_grip, realistic_gait)
+    bake_list_on_bind(sk, None, srcs, relaxed, steady, phone_grip, realistic_gait, false)
 }
 
 /// Rocketbox takes use the original node names. Their world-space joint
@@ -1472,6 +1474,7 @@ pub(crate) fn bake_list_on_bind(
     steady: bool,
     phone_grip: bool,
     realistic_gait: bool,
+    profile_arms: bool,
 ) -> Result<Baked> {
     let n = JOINTS.len();
     let mut out = Baked { rows: vec![], lifts: vec![], strides: vec![], nods: vec![] };
@@ -1549,6 +1552,9 @@ pub(crate) fn bake_list_on_bind(
                 crate::occupants::bake(sk, stand, seat)
             }
         };
+        if profile_arms {
+            arms::settle(sk, src, &mut frames);
+        }
         let sloped_style = matches!(src, BakeSrc::Style { cycle } if cycle.kind.is_sloped());
         let retain_root = matches!(src, BakeSrc::Vehicle { .. })
             || matches!(src, BakeSrc::Clip { role, .. } if role.edit.is_lounge())

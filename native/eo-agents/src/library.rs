@@ -1053,6 +1053,9 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         if opts.generated_motions && !opts.shared_skeleton {
             h.update(b"generated-motions-v1");
             h.update(include_bytes!("rocketbox.rs"));
+            if opts.build_seed.is_some() {
+                h.update(include_bytes!("rocketbox/arms.rs"));
+            }
             h.update(include_bytes!("humans/refit.rs"));
             h.update(rocketbox::Manifest::digest().as_bytes());
             motion_key(&mut h, motions, opts);
@@ -2516,6 +2519,7 @@ fn bake_generated_motions(b: &mut Builder, opts: CookOptions, motions: &MotionRo
     )?;
     let [_, source] = refit::crowd_binds()?;
     mo.standing_source = Some(source);
+    mo.profile_arms = opts.build_seed.is_some();
     let target = refit::generated_bind(opts.human_body);
     let mut missing = Vec::new();
     let (segs, tables) = bake_groups(
@@ -3180,6 +3184,7 @@ struct Seg {
 /// the Rocketbox clips the roles name and the 100STYLE cycles, each file verified.
 struct MotionSources {
     standing_source: Option<rocketbox::BipSkeleton>,
+    profile_arms: bool,
     clips: HashMap<String, crate::motion::RbClip>,
     styles: Vec<crate::motion::StyleCycle>,
     /// (`--npc-hero-gait`) 4 distinct walking + 4 distinct running HOLD Vicon NPC cycles.
@@ -3343,7 +3348,7 @@ fn motion_sources(
     } else {
         Vec::new()
     };
-    Ok(MotionSources { clips, styles, hold_cycles, roles, vehicle, standing_source: None })
+    Ok(MotionSources { clips, styles, hold_cycles, roles, vehicle, standing_source: None, profile_arms: false })
 }
 
 /// the stretches of every table, in order: one walk loop a style in slot 0,
@@ -3403,7 +3408,7 @@ fn bake_groups(
                 SegKind::Role(r) => clip_of(r).map(|clip| BakeSrc::Clip { clip, role: &roles[r], frames: s.frames, layer: layer_of(r) }),
             })
             .collect();
-        match srcs.ok_or_else(|| anyhow!("a role's clip is missing")).and_then(|srcs| rocketbox::bake_list_on_bind(sk, mo.standing_source.as_ref(), &srcs, relaxed.as_deref(), steady, phone_grip, realistic_gait)) {
+        match srcs.ok_or_else(|| anyhow!("a role's clip is missing")).and_then(|srcs| rocketbox::bake_list_on_bind(sk, mo.standing_source.as_ref(), &srcs, relaxed.as_deref(), steady, phone_grip, realistic_gait, mo.profile_arms)) {
             Ok(bk) => {
                 if g == 0 && steady {
                     let moved: Vec<String> = segs.iter().zip(&bk.nods).filter_map(|(s, n)| n.filter(|(a, b)| (a - b).abs() > 0.5).map(|(a, b)| format!("{} {a:+.0} -> {b:+.0}", match s.kind { SegKind::Style(i) => mo.styles[i].name.clone(), SegKind::HoldCycle(i) => mo.hold_cycles[i].name.clone(), SegKind::Role(r) => roles[r].name.to_string(), SegKind::Vehicle => "vehicle entry".into() }))).collect();

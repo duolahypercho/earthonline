@@ -1627,6 +1627,10 @@ pub struct MotionMeta {
     pub sprint_styles: Vec<usize>,
 }
 
+pub(crate) fn hands_occupied_style(name: &str) -> bool {
+    matches!(name, "HandsInPockets" | "ArmsBehindBack" | "ArmsFolded")
+}
+
 impl MotionMeta {
     pub fn styled(&self) -> bool {
         self.walk_frames > 0 && !self.styles.is_empty()
@@ -1735,7 +1739,7 @@ impl MotionMeta {
     pub fn is_hands_occupied_style(&self, style: usize) -> bool {
         self.styles
             .get(style)
-            .is_some_and(|s| matches!(s.name.as_str(), "HandsInPockets" | "ArmsBehindBack" | "ArmsFolded"))
+            .is_some_and(|s| hands_occupied_style(&s.name))
     }
 
     /// Pick a deterministic non-phone walk style whose arms hang free for carrying a handheld prop.
