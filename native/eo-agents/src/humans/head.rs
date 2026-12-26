@@ -3563,7 +3563,7 @@ fn portrait_locks_follow_each_head_at_all_distances() {
     use crate::PortraitHair;
 
     for (body, index) in [(BodyStyle::Original, 3), (BodyStyle::CloseupTraining, 0)] {
-        for cut in [PortraitHair::Bun, PortraitHair::SidePart] {
+        for cut in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop] {
             let mut previous = usize::MAX;
             for detail in 0..4 {
                 let mut s = body.shape(index, detail);
@@ -3611,7 +3611,7 @@ fn changing_the_cut_preserves_authored_skin_triangles() {
     let mut s = BodyStyle::CloseupTraining.shape(0, 0);
     let original = corners(&Mesh::build(&s));
     assert!(original.iter().any(|(face, _, _)| face.is_some()));
-    for cut in [PortraitHair::Bun, PortraitHair::SidePart] {
+    for cut in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop] {
         s.portrait_hair = cut;
         let changed = corners(&Mesh::build(&s));
         assert_eq!(original.len(), changed.len());

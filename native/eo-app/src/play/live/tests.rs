@@ -1154,7 +1154,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!(settings::page("setting.", 0).unwrap()["total"], f["list"].as_array().unwrap().len());
 
     let hair = f["list"].as_array().unwrap().iter().find(|v| v["name"] == "npc/portrait.hair").unwrap();
-    assert_eq!(hair["choices"], json!(["source", "bun", "side-part", "varied"]));
+    assert_eq!(hair["choices"], json!(["source", "bun", "side-part", "crop", "varied"]));
     assert_eq!(hair["default"], "source");
     assert_eq!(hair["apply"], "restart");
     assert!(edit(&mut s, &set("at.city/sf", json!({"npc/portrait.actor_hair":"unknown"}))).is_err());

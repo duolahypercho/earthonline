@@ -360,7 +360,7 @@ pub(super) fn bind(
 pub(super) fn bind_crowd(mesh: &mut Mesh, hero: &Hero, style: PortraitHair, index: usize) -> Result<Bound> {
     let vertices = &mesh.tier.vertices;
     ensure!(
-        matches!(style, PortraitHair::Bun | PortraitHair::SidePart)
+        matches!(style, PortraitHair::Bun | PortraitHair::SidePart | PortraitHair::Crop)
             && mesh.extra.len() == vertices.len()
             && mesh.morphs.vertex_header.len() == vertices.len()
             && !vertices.iter().any(|v| crate::vertex_role(v.tag) == crate::M_ROLE_HAIR),

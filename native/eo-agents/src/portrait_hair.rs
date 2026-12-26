@@ -2,6 +2,8 @@
 //! Reusable cuts in scalp coordinates. One profile is lofted into broad locks
 //! for a crowd cook, then split into overlapping sheets and loose strands for
 //! close inspection. Local +Y is up and +Z points out of the face.
+mod crop;
+
 use glam::{Vec2, Vec3, vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -12,6 +14,7 @@ pub enum PortraitHair {
     Bun,
     SidePart,
     Varied,
+    Crop,
 }
 
 impl PortraitHair {
@@ -22,6 +25,7 @@ impl PortraitHair {
             Self::Bun => "bun",
             Self::SidePart => "side-part",
             Self::Varied => "varied",
+            Self::Crop => "crop",
         }
     }
 
@@ -29,10 +33,14 @@ impl PortraitHair {
         if self != Self::Varied {
             return self;
         }
-        // Use the head, not the simulation slot or camera distance. Keep
-        // existing cuts in the mix, including on both even and odd heads.
+        // Slot zero is the authored player. Explicit cuts may replace it.
+        if index == 0 {
+            return Self::Source;
+        }
+        // Distribute each style across both bind groups by head.
         match index % 8 {
-            0 | 2 | 5 | 7 => Self::Source,
+            0 | 7 => Self::Crop,
+            2 | 5 => Self::Source,
             1 | 4 => Self::Bun,
             _ => Self::SidePart,
         }
@@ -701,6 +709,7 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
                 baby_hairs(&mut cut, salt + 24576, 120, 3);
             }
         }
+        PortraitHair::Crop => crop::build(&mut cut, salt, level, dense),
         _ => {}
     }
     cut
@@ -769,6 +778,7 @@ mod tests {
         for (style, vertices, triangles) in [
             (PortraitHair::Bun, 22980, 28010),
             (PortraitHair::SidePart, 25984, 31844),
+            (PortraitHair::Crop, 25984, 31844),
         ] {
             let hero = build(style, 0, 0, true);
             assert!(hero.vertices.len() <= vertices && hero.triangles.len() <= triangles);
@@ -779,7 +789,7 @@ mod tests {
 
     #[test]
     fn portrait_hair_has_finite_charts_and_a_stable_silhouette() {
-        for style in [PortraitHair::Bun, PortraitHair::SidePart] {
+        for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop] {
             for index in [0, 3, 13] {
                 let mut ends = Vec::new();
                 for (dense, tier) in [(true, 0), (false, 0), (false, 1), (false, 2), (false, 3)] {
@@ -803,7 +813,7 @@ mod tests {
                         assert!((b.uv - a.uv).perp_dot(c.uv - a.uv).abs() > 1e-7);
                     }
                     let crown = high.y.max(0.);
-                    let ends_at = if style == PortraitHair::Bun { crown } else { -low.y };
+                    let ends_at = if style == PortraitHair::SidePart { -low.y } else { crown };
                     ends.push(ends_at);
                 }
                 let near = ends[0];
@@ -817,7 +827,7 @@ mod tests {
         let people = (0..24)
             .map(|i| PortraitHair::Varied.resolve(i))
             .collect::<Vec<_>>();
-        for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Source] {
+        for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Source] {
             assert!(people.iter().filter(|&&s| s == style).count() >= 2);
         }
     }

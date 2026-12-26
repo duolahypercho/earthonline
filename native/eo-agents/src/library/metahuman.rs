@@ -23,6 +23,7 @@ mod haircut;
 mod head_page;
 mod lining;
 mod laces;
+mod lashes;
 mod proportions;
 mod root_shadow;
 mod scalp;
@@ -298,7 +299,7 @@ fn verify_portrait_identity(
 }
 
 fn portrait_cut(hair: crate::PortraitHair, target: usize) -> crate::PortraitHair {
-    // The first two heads show both new cuts. Keep the same mix as the
+    // The first two heads show the bun and side part. Use the same mix as the
     // ordinary cast and use target order even when looks are listed out of order.
     let index = match target {
         1 => 3,
@@ -1704,12 +1705,22 @@ impl Library {
             if let Some(locks) = &locks {
                 locks.full(&mut mesh);
             }
+            // The live reduction already owns its full 24k budget. Add
+            // the paired resident lashes only to the full portrait.
+            let lash_indices = if residents && detail && !eye_overlay
+                && hd_head_layer != u32::MAX && hd_head_layer >> 16 != 0
+                && let (Some(hero), Some(key)) = (&actor.hero, &installed.faces[target])
+            {
+                lashes::add(&mut mesh, hero, key)
+            } else {
+                0
+            };
             let mut lod = mesh.tier;
             let attachment = groom.map_or(0, |id| builder.lib.strand_grooms[id].attach_tri_count);
             let overlay = take_eye_overlay(&mut lod, &mesh.extra, attachment)?;
             let mut body_len = (
                 body_vertices,
-                lod.indices.len() - locks.as_ref().map_or(0, haircut::Bound::index_count)
+                lod.indices.len() - locks.as_ref().map_or(0, haircut::Bound::index_count) - lash_indices
             );
             let vertex_count = lod.vertices.len() as u32;
             let lo = Vec3::from(lod.min);
@@ -2004,10 +2015,11 @@ mod validation_tests {
 
     #[test]
     fn portrait_styles_follow_heads_across_look_order_and_cast_growth() {
-        use crate::PortraitHair::{Bun, SidePart, Source, Varied};
+        use crate::PortraitHair::{Bun, Crop, SidePart, Source, Varied};
         assert_eq!([0, 1, 2].map(|head| portrait_cut(Varied, head)), [Bun, SidePart, Source]);
         assert_eq!([1, 0].map(|head| portrait_cut(Varied, head)), [SidePart, Bun]);
-        for cut in [Bun, SidePart, Source] {
+        assert_eq!(portrait_cut(Varied, 6), Crop);
+        for cut in [Bun, Crop, SidePart, Source] {
             for head in 0..8 {
                 assert_eq!(portrait_cut(cut, head), cut);
             }
