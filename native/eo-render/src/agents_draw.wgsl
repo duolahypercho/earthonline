@@ -2391,7 +2391,17 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     // Subway riders outside Embarcadero's light volume, or in a moving
     // carriage, travel under the fittings of their own bay.
     if (AG_HAS_RAIL && is_person_model && (rail_agent.steer == -3. || rail_agent.steer == -4.)) {
-        return ag_rail_rider(g,rail_agent,in.world,person_class);
+        // (`--station-rider-light`, natural_sky.rs) a rider waiting inside a station's light
+        // volume is lit by it, as anyone else standing there
+        var in_hall = false;
+// sf:INTERIOR_VOLUMES_AGENTS+
+        if (skyu.extra.x > 0.0 && rail_agent.steer == -4. && ag_iv_active()) {
+            in_hall = iv_eval(in.world).weight > 0.5;
+        }
+// sf:end
+        if (!in_hall) {
+            return ag_rail_rider(g,rail_agent,in.world,person_class);
+        }
     }
     // Universal grounded shoe-sole contact AO under unified InteriorVolume lighting.
     if (ag_iv_active() && is_person_model) {

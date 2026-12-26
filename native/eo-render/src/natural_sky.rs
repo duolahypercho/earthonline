@@ -53,10 +53,28 @@
 //! mid-tone paving of 08-embarcadero: 0.38 in the scene, 0.23 on screen). The
 //! switch takes `LOW_SUN_WARM_DEGREE` of the cast under a low sun.
 //!
+//! `--station-rider-light`: the riders waiting in a station drew near-black.
+//! They took the carriage riders' fixed key, scaled by `ag_rail_exposure`
+//! (0.42 over the outdoor exposure, floor 0.16), while the platform they stand
+//! on is lit by the station's interior volume. With the switch a waiting rider
+//! inside a volume is lit as anyone else standing there (agents_draw.wgsl);
+//! carriage riders, and any outside a volume, are as before.
+//!
+//! `--lamp-pool-gaps`: the cobra heads' pools overlapped into one sheet
+//! (worked on a row of 8.5 m heads 28 m apart: 3.3 to 1 brightest to darkest
+//! along the road, where cut-off heads show about 6 to 10). The switch cuts the
+//! pool off faster away from the nadir (cos^1.5: 7.9 to 1), the nadir kept.
+//!
+//! `--real-low-beam`: each headlamp's peak was 20,000 cd, the top of a real
+//! low beam's 10,000 - 20,000; the switch takes `REAL_LOW_BEAM_CD`. The lab's
+//! toggle `low_beam_cd` is the candela itself, so 0 shows what the headlamps
+//! light and what they do not.
+//!
 //! Strengths reach the shaders in `Sky::natural` (x the sunset part, y billows, z
 //! sky level, w the twilight switch whatever the hour) and `Sky::lamp_wb` (the lamps' channel gains), and the lab sets them
 //! with the toggles `natural_twilight`, `fog_billows`, `true_sky_level`,
-//! `lamp_white`, `dusk_contrast` and `low_sun_balance` (percent).
+//! `lamp_white`, `dusk_contrast`, `low_sun_balance`, `station_rider_light` and `lamp_pool_gaps`
+//! (percent; `Sky::extra` x and y).
 
 use std::sync::OnceLock;
 
@@ -88,8 +106,17 @@ pub const LOW_BALANCE: [&str; 2] = ["--low-sun-balance", "--no-low-sun-balance"]
 pub const LOW_SUN_WARM_DEGREE: f64 = 0.65;
 pub const LOW_SUN_WB_LIMIT: f64 = 0.7;
 
+/// See `TWILIGHT`.
+pub const RIDER_LIGHT: [&str; 2] = ["--station-rider-light", "--no-station-rider-light"];
+/// See `TWILIGHT`.
+pub const POOL_GAPS: [&str; 2] = ["--lamp-pool-gaps", "--no-lamp-pool-gaps"];
+/// See `TWILIGHT`.
+pub const LOW_BEAM: [&str; 2] = ["--real-low-beam", "--no-real-low-beam"];
+/// A headlamp's low-beam peak with `--real-low-beam` (cd).
+pub const REAL_LOW_BEAM_CD: f64 = 12_000.0;
+
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -188,6 +215,36 @@ pub fn warm_balance(now: [f64; 2], sun_alt_deg: f64, strength: f64) -> [f64; 2] 
     [now[0] + (now[0].max(LOW_SUN_WARM_DEGREE) - now[0]) * w, now[1] + (LOW_SUN_WB_LIMIT - now[1]) * w]
 }
 
+/// `--station-rider-light` on the command line (off).
+pub fn rider_light_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), RIDER_LIGHT))
+}
+
+/// `--lamp-pool-gaps` on the command line (off).
+pub fn pool_gaps_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), POOL_GAPS))
+}
+
+/// `--real-low-beam` on the command line (off).
+pub fn low_beam_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), LOW_BEAM))
+}
+
+/// `Sky::extra` for a frame: x riders lit by their station, y the pool gaps.
+pub fn extra() -> [f32; 4] {
+    let riders = strength("station_rider_light", rider_light_on()).min(1.0);
+    [riders, strength("lamp_pool_gaps", pool_gaps_on()).min(1.0), 0.0, 0.0]
+}
+
+/// A headlamp's low-beam peak this frame (cd), from the built-in `peak`.
+pub fn low_beam_cd(peak: f64) -> f64 {
+    let asked = if low_beam_on() { REAL_LOW_BEAM_CD } else { peak };
+    crate::lab::toggle_u32("low_beam_cd", asked as u32) as f64
+}
+
 fn strength(toggle: &str, on: bool) -> f32 {
     crate::lab::toggle_u32(toggle, if on { 100 } else { 0 }).min(200) as f32 / 100.0
 }
@@ -256,6 +313,7 @@ mod tests {
         assert!(accepts("--no-fog-billows") && !accepts("--fog"));
         assert!(accepts("--true-sky-level") && accepts("--no-lamp-white-balance"));
         assert!(accepts("--dusk-contrast") && accepts("--no-low-sun-balance"));
+        assert!(accepts("--station-rider-light") && accepts("--lamp-pool-gaps") && accepts("--real-low-beam"));
     }
 
     #[test]
@@ -267,6 +325,8 @@ mod tests {
         assert_eq!(low_sun_weight(-0.05), 0.0);
         let _toggles = crate::lab::test_toggles();
         assert_eq!(uniform(0.0), [0.0; 4]);
+        assert_eq!(extra(), [0.0; 4]);
+        assert_eq!(low_beam_cd(20_000.0), 20_000.0);
         assert_eq!(lamp_gains(), [1.0, 1.0, 1.0, 0.0]);
     }
 

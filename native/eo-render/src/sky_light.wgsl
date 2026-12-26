@@ -871,6 +871,11 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             if (cine) {
                 shape = sky_cine_cobra(l, li.dir); // (`--look cinematic`) the cobra head's pool
             }
+            // (`--lamp-pool-gaps`, natural_sky.rs) cut off faster away from the nadir (l.y the
+            // cosine from it), so each head keeps its own pool
+            if (skyu.extra.y > 0.0) {
+                shape *= pow(max(l.y, 1e-4), 1.5 * skyu.extra.y);
+            }
 // sf:SOURCE_LIGHTING+
             if (fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }
 // sf:end
