@@ -2629,7 +2629,8 @@ Display, world, capture, streaming & hardware:\n\
     a.test_character = test_character.selection(a.agents)?;
     // (`--npc-fade`) smooth screen-space dither fade for live `--npc-life` spawns & building portal transitions
     // (gated on `NPC_LIFE_SIM_MASK` rather than `a.npc.any()` so `--npc-hero` in `--play-look` does not alter crowd shaders).
-    eo_render::agents::set_npc_fade(npc_fade.unwrap_or(a.npc.mask() & quality::NPC_LIFE_SIM_MASK != 0));
+    // (`--car-eye-flow` fades the player's own body where the lens comes close)
+    eo_render::agents::set_npc_fade(npc_fade.unwrap_or(a.npc.mask() & quality::NPC_LIFE_SIM_MASK != 0 || eo_data::drive_next::on("car-eye-flow")));
     // (`--people-contact`, `--people-capsules`) universal NPC soft contact shadows default ON
     // across all tiers (`--no-people-contact` restores prior output cleanly); full 13-capsule
     // shadows on `high`/`hyper`/`--crowd` (`--no-people-capsules` falls back to soft contact).

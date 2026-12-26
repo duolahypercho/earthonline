@@ -6601,9 +6601,12 @@ mod window {
                 cam.near = near;
             }
             // (`--car-eye-flow`) the chase and walk views keep out of cars and show the door
-            if seat_near.is_none() && !cockpit && !fly_on && !photo_on && self.drive_eye.chase(&mut view, &self.player, &self.cw, boarding.as_ref(), dt) {
+            let chasing = seat_near.is_none() && !cockpit && !fly_on && !photo_on;
+            if chasing && self.drive_eye.chase(&mut view, &self.player, &self.cw, boarding.as_ref(), dt) {
                 cam = to_camera(&view, aspect as f32, self.args.far);
             }
+            // how much of the player's body that lens draws: it fades as the lens comes to it
+            let body_share = if chasing { self.drive_eye.player_share() } else { 1.0 };
             crate::ocean_habitat::swim_lens(&mut cam, self.player.swim_options.waves && self.player.is_swimming(&self.cw));
             if self.player.aboard_boat(&self.cw).is_some()
                 || self.player.lift.is_some()
@@ -6791,6 +6794,7 @@ mod window {
             let transfer = g.agents.lib.as_ref().and_then(|lib| lib.test_player.as_ref())
                 .and_then(|body| self.car_access.frame(&self.player, &self.cw, body));
             g.agents.set_player_entry(&mut g.visual, &self.player, &self.cw, view.body_visible, wdt, transfer.as_ref(), boarding.as_ref()); // agents
+            g.agents.fade_player(body_share);
             if let Some(gpu) = g.renderer.agents.get() {
                 g.visual.paint.flush(gpu, &g.ctx.queue);
             }

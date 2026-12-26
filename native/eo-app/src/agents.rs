@@ -3837,6 +3837,16 @@ fn map_traffic_observations(
         .collect()
 }
 
+fn fade_player(extras: &mut [GpuAgent], share: f32) {
+    if share >= 1.0 {
+        return;
+    }
+    for a in extras.iter_mut().filter(|a| a.flags & eo_agents::AGENT_PLAYER != 0) {
+        let alpha = ((a.color >> 24) as f32 * share.clamp(0.0, 1.0)).round() as u32;
+        a.color = (a.color & 0x00ff_ffff) | (alpha << 24);
+    }
+}
+
 /// The cars among `placed` (the live editor's `object.*`), as chassis traffic is to see: a body
 /// with a driver's cabin, at its drawn size. They are pictures with no physics of their own.
 fn placed_car_observations(
@@ -5461,6 +5471,12 @@ impl AgentRuntime {
         if let Some(f) = &self.fauna {
             f.set_player(pos);
         }
+    }
+
+    /// The player's own body at `share` (0 to 1) of its picture: the shader dithers it away
+    /// (`SF_NPC_FADE`, the colour's high byte). After [`set_player_entry`](Self::set_player_entry).
+    pub fn fade_player(&mut self, share: f32) {
+        fade_player(&mut self.extras, share);
     }
 
     /// Traffic is to see the live editor's cars too: those of `extras` from `from` on. After
@@ -10536,6 +10552,15 @@ mod tests {
     ///   staircases, twin beacon plinths (`r = 3.45 m`), civic plaza lamps, spherical bollards,
     ///   crosswalk guide rails, wayfinding pylons, benches, bay/south café patios, or promenade props.
     /// * Verifies kill-switch parity: turning `--no-corridor-plaza-arch` restores empty zones/paths.
+    #[test]
+    fn the_players_body_fades_and_no_one_else_does() {
+        let mut list = [GpuAgent { color: 0xffaa_bbcc, flags: eo_agents::AGENT_PLAYER, ..Default::default() }, GpuAgent { color: 0xffaa_bbcc, ..Default::default() }];
+        fade_player(&mut list, 1.0);
+        assert_eq!(list[0].color, 0xffaa_bbcc);
+        fade_player(&mut list, 0.5);
+        assert_eq!((list[0].color, list[1].color), (0x80aa_bbcc, 0xffaa_bbcc));
+    }
+
     #[test]
     fn traffic_sees_a_placed_car_at_its_size_and_heading_and_no_prop() {
         let cabins = std::collections::BTreeMap::from([(7, eo_agents::library::DriverCabin { seat: [0.4, 0.5, 0.0], handle: None, min: [-1.0, 0.0, -2.4], max: [1.0, 1.5, 2.4] })]);
