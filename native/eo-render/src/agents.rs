@@ -953,7 +953,9 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
             // An authored atlas has no procedural portrait swatches or dye zones.
             s.albedo = alb.rgb;
             // RESIDENT_CLOTH_DYE
-        } else if (code != 0u && in.uv.x > 0.5 && in.uv.y < 0.5) {
+        } else if (code != 0u && in.uv.x > 0.5 && in.uv.y < 0.5 &&
+                   (in.uv.x < 0.75 || in.uv.y < 0.25)) {
+            // The tile beside the shoe is reserved for root-to-tip hair charts.
             let cloth_uv = (in.uv - vec2(0.5, 0.0)) * 2.0;
             s.albedo = dress_cloth(alb.rgb, code, cloth_uv, in.local, dist);
             s.albedo *= fabric_thread(in.local, footprint);

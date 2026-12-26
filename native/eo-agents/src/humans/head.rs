@@ -2720,7 +2720,11 @@ fn nose_and_mouth(m: &mut Mesh, s: &Shape, f: &Face, lips: &mut Rim) {
 // ribbon's own normal can turn into the head as the guide twists. Keep
 // its tangential variation without lighting it like a separate tube.
 pub(super) fn comb_normals(s: &Shape, m: &Mesh, normals: &mut [Vec3]) {
-    if !s.closeup || s.index != 0 || s.detail > 1 {
+    if !s.closeup || s.detail > 1 {
+        return;
+    }
+    let locks = s.portrait_hair.resolve(s.index) != crate::PortraitHair::Source;
+    if !locks && s.index != 0 {
         return;
     }
     // Approximate the combed crown by an ellipsoid about the parietal
@@ -2730,7 +2734,8 @@ pub(super) fn comb_normals(s: &Shape, m: &Mesh, normals: &mut [Vec3]) {
     let gradient = (axes * axes).recip();
     for (point, n) in m.points.iter().zip(normals) {
         let relief = match point.part.as_str() {
-            "hair" | "hair.swept" => 0.18,
+            "hair.portrait" if point.p.y > 1.67 && point.p.z > 0.04 => 0.44,
+            "hair" | "hair.swept" if !locks => 0.18,
             "hair.flow" | "hair.fade" => 0.31,
             // Preserve the separate fine fibres along the hairline.
             _ => continue,
@@ -3190,13 +3195,52 @@ fn hairline(m: &mut Mesh, f: &Face, border: impl Fn(f32) -> f32) {
     m.part("hair");
 }
 
-// Guide coordinates are in scalp radii about the centre of the ordinary
-// cap. Face::pt applies the character's width before the shared sculpt pass.
+// The guides use the original cap's frame. Seat the first rows on the
+// narrower sculpted forehead before applying the common head deformation.
+fn seat_locks(
+    cut: &mut crate::portrait_hair::Cut,
+    mesh: &Mesh,
+    s: &Shape,
+    f: &Face,
+    center: Vec3,
+    radii: Vec3,
+) {
+    let forehead = super::strands::skin_depth(mesh, 1.67, 1.75);
+    for &(start, [across, along]) in &cut.sheets {
+        let width = across + 1;
+        let rows = &mut cut.vertices[start as usize..][..width * (along + 1)];
+        for i in 0..width {
+            let root = rows[i].p;
+            if root.z < 0.30 || !(0.14..0.72).contains(&root.y) {
+                continue;
+            }
+            let angle = root.x.atan2(root.z - 0.128);
+            let y = 136. + 101. * root.y;
+            let [_, rx, _] = f.section(y);
+            let sn = angle.sin();
+            let x = rx * sn * (1. - 0.16 * sn.powi(4));
+            let p = f.front(x, y, 0.);
+            let deformed = sculpt(p, f, false, s.female);
+            let z = forehead(deformed).map_or(p.z - 0.003, |surface| {
+                surface - (deformed.z - p.z) - 0.0006
+            });
+            let anchor = Vec3::new(x, y, (z - f.chin.z) * 1000.);
+            let delta = (anchor - center) / radii - root;
+            for row in rows[i..].iter_mut().step_by(width) {
+                row.p += delta * (1. - 5. * row.uv.y).max(0.);
+            }
+        }
+    }
+}
+
 fn portrait_hair(m: &mut Mesh, s: &Shape, f: &Face, style: crate::PortraitHair) {
     m.part("hair.portrait");
     let center = Vec3::new(0., 131., -9.);
     let radii = Vec3::new(99., 137., 127.);
-    let cut = crate::portrait_hair::build(style, s.index, s.detail, false);
+    let mut cut = crate::portrait_hair::build(style, s.index, s.detail, false);
+    if s.closeup {
+        seat_locks(&mut cut, m, s, f, center, radii);
+    }
     let first = m.points.len() as u32;
     for sample in cut.vertices {
         let p = center + radii * sample.p;
@@ -3228,13 +3272,13 @@ pub(super) fn hair_tiles(atlas: &mut super::Atlas, s: &Shape) {
             let flow = u + 0.048 * (7. * v + phase).sin() * v;
             let streak = (51. * flow + phase).cos() + 0.46 * (29. * flow - phase).cos();
             let tint = [0.86, 0.92, 1., 1.07][group];
-            let shade = tint * (0.86 + 0.17 * v + streak * 0.075);
+            let shade = tint * (0.79 + 0.19 * v + streak * 0.06);
             let [r, g, b] = (s.hair * shade).to_array().map(|c| (255. * c).round() as u8);
             let at = 4 * ((64 + y) * 256 + 192 + x);
             for (map, pixel) in atlas.maps.iter_mut().zip([
                 [r, g, b, 255],
                 [(128. + streak * 7.).round() as u8, 128, 255, 255],
-                [255, (164. - 9. * streak).round() as u8, 0, 255],
+                [255, (182. - 9. * streak).round() as u8, 0, 255],
             ]) {
                 map[at..at + 4].copy_from_slice(&pixel);
             }
@@ -3279,6 +3323,9 @@ fn hairstyle(m: &mut Mesh, s: &Shape, f: &Face, variant: usize) {
         } else {
             133. + cs * 61.
         };
+        let undercoat = s.closeup && cut.is_none();
+        let front = cs.max(0.);
+        let hairline = hairline + if undercoat { 11. * front } else { 0. };
         let polar = ((hairline - 131.) / height).asin();
         let (sy, ry) = (polar + (FRAC_PI_2 - polar) * t).sin_cos();
         let border = if t == 0.0 { 0.89 } else { 1.0 };
@@ -3299,6 +3346,12 @@ fn hairstyle(m: &mut Mesh, s: &Shape, f: &Face, variant: usize) {
         } else {
             z.min(cz + (rz + 2.8) * cs * fit)
         };
+        if undercoat {
+            // Sink the solid layer beneath the locks' first turn. Taper the
+            // recess into the crown and keep the nape closed under the hair.
+            let recess = (1. - t * 2.5).max(0.) * front;
+            return (f.pt(x * (1. - 0.17 * recess), y, z - 22. * recess), Paint::Hair(0.76));
+        }
         (f.pt(x, y, z), Paint::Hair(fade))
     });
     if cut.is_none() {
@@ -3553,6 +3606,36 @@ fn closeup_hair_lights_follow_the_crown() {
         }
         if shape.closeup {
             assert!(reversed > 0, "expected inward-facing ribbon samples");
+        }
+    }
+}
+
+#[test]
+fn portrait_roots_follow_the_sculpted_forehead() {
+    use super::BodyStyle;
+    use crate::PortraitHair;
+
+    for cut in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop] {
+        for index in [1, 6, 9] {
+            let mut s = BodyStyle::Closeup.shape(index, 0);
+            s.portrait_hair = cut;
+            let mesh = Mesh::build(&s);
+            let skin = super::strands::skin_depth(&mesh, 1.69, 1.73);
+            let mut roots = 0;
+            for p in &mesh.points {
+                let Paint::Lock([_, v]) = p.paint else { continue };
+                if !matches!(v >> 8, 67 | 99)
+                    || p.p.x.abs() > 0.05
+                    || !(1.69..1.73).contains(&p.p.y)
+                    || p.p.z < 0.06
+                {
+                    continue;
+                }
+                let gap = p.p.z - skin(p.p).expect("missing forehead");
+                assert!(gap.abs() < 0.001, "{cut:?} {index}: {gap} m");
+                roots += 1;
+            }
+            assert!(roots > 0, "{cut:?} {index}");
         }
     }
 }

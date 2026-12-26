@@ -59,10 +59,12 @@ pub(super) fn feather(mesh: &mut Mesh, s: &Shape) {
     }
 }
 
-// The analytical face is subsequently sculpted, cut at the eyelids and
-// subdivided. Fit against that finished skin once, in the mesh cook. Keep
-// the hair triangles in their original order for existing skin tile records.
-pub(super) fn seat_brows(mesh: &mut Mesh) {
+// Index the front of the face once, then interpolate depth at each follicle.
+pub(super) fn skin_depth(
+    mesh: &Mesh,
+    bottom: f32,
+    top: f32,
+) -> impl Fn(Vec3) -> Option<f32> + use<> {
     let column = |x: f32| ((x * 400. + 32.) as usize).min(63);
     let mut columns: [Vec<[Vec3; 3]>; 64] = std::array::from_fn(|_| Vec::new());
     for tri in mesh.indices.chunks_exact(3) {
@@ -76,7 +78,7 @@ pub(super) fn seat_brows(mesh: &mut Mesh) {
         let [a, b, c] = vertices.map(|v| v.p);
         let low = a.min(b).min(c);
         let high = a.max(b).max(c);
-        if low.y > 1.70 || high.y < 1.65 || high.z < 0. {
+        if low.y > top || high.y < bottom || high.z < 0. {
             continue;
         }
         for list in &mut columns[column(low.x)..=column(high.x)] {
@@ -84,7 +86,7 @@ pub(super) fn seat_brows(mesh: &mut Mesh) {
         }
     }
     // Interpolate depth on the frontmost skin triangle at each follicle.
-    let surface = |p: Vec3| {
+    move |p: Vec3| {
         let mut depth = None::<f32>;
         for &[a, b, c] in &columns[column(p.x)] {
             let u = (b - a).truncate();
@@ -101,8 +103,14 @@ pub(super) fn seat_brows(mesh: &mut Mesh) {
                 depth = Some(depth.map_or(z, |d| d.max(z)));
             }
         }
-        depth.unwrap_or(p.z)
-    };
+        depth
+    }
+}
+
+// Fit against the finished skin. Keep the hair triangles in their original
+// order for existing skin tile records.
+pub(super) fn seat_brows(mesh: &mut Mesh) {
+    let surface = skin_depth(mesh, 1.65, 1.70);
     let mut start = 0;
     while start < mesh.points.len() {
         if !mesh.points[start].part.starts_with("brow.") {
@@ -120,7 +128,7 @@ pub(super) fn seat_brows(mesh: &mut Mesh) {
         let lift = (span * (0.084 + 0.024 * grain)).clamp(0.00013, 0.00076);
         let offsets = [-0.000085, lift * 0.67, lift, lift * (0.65 + 0.19 * grain)];
         for ((center, ring), offset) in centers.iter().zip(shaft.chunks_exact_mut(3)).zip(offsets) {
-            let dz = surface(*center) + offset - center.z;
+            let dz = surface(*center).unwrap_or(center.z) + offset - center.z;
             for v in ring {
                 v.p.z += dz;
             }
