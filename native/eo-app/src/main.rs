@@ -1801,6 +1801,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // stance each time the body sets off; `--no-player-stance` (or neither) stands in `idle-a`.
             "--player-stance" | "--no-player-stance" => {}
             // canonical group 22: crowds & pedestrian detail (`--crowd` / `--no-crowd`)
+            s if agents::life_switch(s) => {} // `--people-loose`, `--car-street-mix` (agents.rs)
             "--crowd-walls" | "--no-crowd-walls" => a.crowd_walls = s == "--crowd-walls",
             "--crowd" | "--no-crowd" => {
                 let on = s == "--crowd";

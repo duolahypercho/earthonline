@@ -1597,6 +1597,13 @@ impl LooseProps {
     }
 }
 
+/// A parked car's paint as the agent record holds it (red lowest); with
+/// `--car-street-mix`, by the counted colours and weathered (eo-agents car_mix.rs).
+fn parked_color(c: &ParkedCar) -> u32 {
+    let rgb = if eo_agents::car_mix::street_mix() { eo_agents::car_mix::parked(&c.spec, c.stall_id, c.paint) } else { c.paint };
+    (rgb >> 16 & 255) | ((rgb >> 8 & 255) << 8) | ((rgb & 255) << 16) | (255 << 24)
+}
+
 /// Resolve the actual body shown at a parking spot even in a partial asset checkout.
 pub(crate) fn parked_model(lib: &eo_agents::library::Library, spec: &str) -> Option<u32> {
     lib.model(spec).or_else(|| lib.model("sedan"))
@@ -3374,7 +3381,7 @@ impl PropsRuntime {
                 pos: [c.pos[0] as f32, g.y, c.pos[2] as f32],
                 model,
                 rot: g.rot,
-                color: (c.paint >> 16 & 255) | ((c.paint >> 8 & 255) << 8) | ((c.paint & 255) << 16) | (255 << 24),
+                color: parked_color(c),
                 flags: eo_sim::output::FLAG_STOPPED as u32,
                 anim: 0.0,
                 steer: 0.0,
@@ -3401,7 +3408,7 @@ impl PropsRuntime {
                 pos: [c.pos[0] as f32, g.y, c.pos[2] as f32],
                 model,
                 rot: g.rot,
-                color: (c.paint >> 16 & 255) | ((c.paint >> 8 & 255) << 8) | ((c.paint & 255) << 16) | (255 << 24),
+                color: parked_color(c),
                 flags: eo_sim::output::FLAG_STOPPED as u32,
                 anim: 0.0,
                 steer: 0.0,

@@ -128,6 +128,22 @@ pub static PEOPLE_STAGGER: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// evening (eo-sim `shop_footfall`, `CrowdDensity::evening`).
 pub static PEOPLE_EVENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// `--people-loose` (with `--crowd`): loose groups and walkers (eo-sim
+/// `RegionConfig::loose`).
+pub static PEOPLE_LOOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The street-life look switches that every mode's parser takes the same way:
+/// `--people-loose` and `--car-street-mix` (eo-agents car_mix.rs), both off by
+/// default in every tier and the play look. Sets what it reads.
+pub fn life_switch(arg: &str) -> bool {
+    match arg {
+        "--people-loose" | "--no-people-loose" => PEOPLE_LOOSE.store(arg == "--people-loose", std::sync::atomic::Ordering::Relaxed),
+        "--car-street-mix" | "--no-car-street-mix" => eo_agents::car_mix::set_street_mix(arg == "--car-street-mix"),
+        _ => return false,
+    }
+    true
+}
+
 fn people_groups() -> bool {
     PEOPLE_GROUPS.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -3360,6 +3376,7 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
         cfg.groups = people_groups(); // (`--people-groups`) the groups keep together
         cfg.windows = PEOPLE_WINDOWS.load(std::sync::atomic::Ordering::Relaxed); // (`--people-windows`) browsing at shop windows only
         cfg.stagger = PEOPLE_STAGGER.load(std::sync::atomic::Ordering::Relaxed); // (`--people-stagger`) the groups' lines turned
+        cfg.loose = PEOPLE_LOOSE.load(std::sync::atomic::Ordering::Relaxed); // (`--people-loose`)
     }
     cfg.incidents.incidents = TRAFFIC_INCIDENTS.load(std::sync::atomic::Ordering::Relaxed);
     cfg.incidents.emergencies = TRAFFIC_EMERGENCIES.load(std::sync::atomic::Ordering::Relaxed);
