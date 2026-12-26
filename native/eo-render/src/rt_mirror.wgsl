@@ -85,19 +85,27 @@ fn rm_bin_edge(x: f32) -> f32 {
     return 0.5 * pow(rm.near.y / 0.5, x / f32(RM_BINS));
 }
 
-// x the mirror ray's share at a pixel, y its view depth. People, glass, lakes and the sea keep
+// A mirror's glass, chrome and a polished wheel: smooth, and giving back most of the light (a
+// lacquer gives back 4 to 5 %). They claim the cap first, whatever their depth: the cap pulls
+// the reach in to the nearest surfaces, so from the seat the paint and panes took it and left a
+// mirror cut along the reach's edge, or whole to the car's coarse map (flat blue, panes, bars,
+// grain, no people). They are few pixels, and the rays' count is the cap's as before.
+// (The trace's own test of a mirror below.)
+const RM_FIRST_GIVES: f32 = 0.4;
+
+// x the mirror ray's share at a pixel, y its view depth, z the depth it claims the cap at. People, glass, lakes and the sea keep
 // their own paths, and a surface without a response keeps the raster's environment.
-fn rm_share(px: vec2i) -> vec2f {
+fn rm_share(px: vec2i) -> vec3f {
     let gn = textureLoad(rr_gb_n, px, 0);
-    if (gn.a < 0.5 || gn.a >= RR_GLASS_ALPHA) { return vec2f(0.0); }
+    if (gn.a < 0.5 || gn.a >= RR_GLASS_ALPHA) { return vec3f(0.0); }
     let rough = textureLoad(rr_gb_c, px, 0).a;
-    if (rough < 0.0 || rough >= rm.near.w) { return vec2f(0.0); }
+    if (rough < 0.0 || rough >= rm.near.w) { return vec3f(0.0); }
     let c = rr_pos(px);
     let vd = dot(c.xyz, rr.fwd.xyz);
-    if (c.w <= 0.0 || vd <= 0.0 || vd >= rm.near.y) { return vec2f(0.0); }
+    if (c.w <= 0.0 || vd <= 0.0 || vd >= rm.near.y) { return vec3f(0.0); }
     let gd = textureLoad(rr_gb_d, px, 0).rgb;
-    if (max(gd.r, max(gd.g, gd.b)) < 1e-3 || (lk_regional_view() && rr_is_sea(gn.xyz * 2.0 - 1.0))) { return vec2f(0.0); }
-    return vec2f((1.0 - smoothstep(rm.near.z, rm.near.w, rough)) * (1.0 - smoothstep(rm.near.x, rm.near.y, vd)), vd);
+    if (max(gd.r, max(gd.g, gd.b)) < 1e-3 || (lk_regional_view() && rr_is_sea(gn.xyz * 2.0 - 1.0))) { return vec3f(0.0); }
+    return vec3f((1.0 - smoothstep(rm.near.z, rm.near.w, rough)) * (1.0 - smoothstep(rm.near.x, rm.near.y, vd)), vd, select(vd, 0.0, rough < 0.045 && min(gd.r, min(gd.g, gd.b)) > RM_FIRST_GIVES));
 }
 
 // 1. How many eligible pixels lie at each depth, from one pixel of every 2 x 2.
@@ -106,7 +114,7 @@ fn rm_measure(@builtin(global_invocation_id) gid: vec3u) {
     let px = gid.xy * 2u;
     if (any(px >= rr.size.zw)) { return; }
     let s = rm_share(vec2i(px));
-    if (s.x > 0.004) { atomicAdd(&rm_state.bins[rm_bin(s.y)], 4u); }
+    if (s.x > 0.004) { atomicAdd(&rm_state.bins[rm_bin(s.z)], 4u); }
 }
 
 // 2. The depth the cap allows. It is a continuous function of this frame alone, so it neither
@@ -136,7 +144,7 @@ fn rm_list(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
         let px = vec2i(gid.xy);
         if (textureLoad(rr_gb_n, px, 0).a < RR_GLASS_ALPHA) { textureStore(rr_out_a, px, vec4f(0.0)); }
         let s = rm_share(px);
-        if (s.x * rm_reach_share(s.y) > 0.004) {
+        if (s.x * rm_reach_share(s.z) > 0.004) {
             rm_tile[atomicAdd(&rm_tile_n, 1u)] = gid.x | (gid.y << 16u);
         }
     }
@@ -246,7 +254,7 @@ fn rm_trace(@builtin(global_invocation_id) gid: vec3u) {
     let item = rm_state.items[gid.x];
     let px = vec2i(i32(item & 0xffffu), i32(item >> 16u));
     let s = rm_share(px);
-    let share = s.x * rm_reach_share(s.y);
+    let share = s.x * rm_reach_share(s.z);
     let gc = textureLoad(rr_gb_c, px, 0);
     let gd = textureLoad(rr_gb_d, px, 0);
     let c = rr_pos(px);
