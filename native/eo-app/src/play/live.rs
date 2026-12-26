@@ -4,6 +4,7 @@ mod bridge;
 mod city_stream;
 mod control;
 mod editor;
+mod import;
 mod frame;
 mod hot;
 mod materials;
@@ -45,6 +46,16 @@ enum Command {
         offset: Option<usize>,
     },
     Features {},
+    VehicleImport {
+        actor: String,
+        action: import::Step,
+        name: String,
+        #[serde(default)]
+        files: Vec<std::path::PathBuf>,
+        length_m: Option<f64>,
+        #[serde(default)]
+        parts: BTreeMap<String, String>,
+    },
     Benchmark {
         actor: String,
         action: hot::bench::Action,
@@ -159,6 +170,14 @@ impl GroveFrames {
     }
 }
 
+/// The cars' finishes by group (those of the groups that start with `group`), with their colours.
+fn finishes(group: &str) -> Value {
+    let groups: serde_json::Map<String, Value> = eo_agents::automotive::choose::by_group().into_iter().filter(|(g, _)| g.starts_with(group))
+        .map(|(g, all)| (g.to_owned(), json!(all.iter().map(|p| json!({"name": p.name, "color": p.color})).collect::<Vec<_>>())))
+        .collect();
+    json!({"finishes": groups, "groups": eo_agents::automotive::choose::GROUPS})
+}
+
 pub(super) struct Session {
     pub(super) offscreen: bool,
     city_return: CityReturn,
@@ -177,6 +196,7 @@ pub(super) struct Session {
     pending: Vec<Pending>,
     actors: BTreeMap<String, Instant>,
     drawer: panel::Drawer,
+    imports: import::Imports,
     frame: u64,
     stats: Value,
     player: Value,
@@ -366,6 +386,7 @@ impl Session {
                 distance: 9,
                 ..Default::default()
             },
+            imports: Default::default(),
             frame: 0,
             stats: Value::Null,
             player: Value::Null,
@@ -497,6 +518,12 @@ impl Session {
                 offset,
             } => {
                 self.touch(actor)?;
+                if let Some(group) = prefix.as_deref().and_then(|p| p.strip_prefix("material/car/")) {
+                    return Ok(finishes(group));
+                }
+                if let Some(body) = prefix.as_deref().and_then(|p| p.strip_suffix("/parts")) {
+                    return self.scene.catalog.part_list(body);
+                }
                 if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(materials::KEY)) {
                     return materials::page(prefix, offset.unwrap_or_default());
                 }
@@ -515,6 +542,16 @@ impl Session {
                 let mut page = self.scene.catalog.page(prefix.as_deref().unwrap_or(""), offset.unwrap_or_default());
                 page["missing"] = json!(self.scene.catalog.missing);
                 page
+            }
+            Command::VehicleImport { actor, action, name, files, length_m, parts } => {
+                self.touch(actor)?;
+                match action {
+                    import::Step::Start => {
+                        ensure!(self.enabled && !frozen, "an import needs live edit mode, out of pause and photo mode");
+                        self.imports.start(import::Ask { files: files.clone(), name: name.clone(), length_m: *length_m, parts: parts.clone() })?
+                    }
+                    import::Step::Status => self.imports.status(name)?,
+                }
             }
             Command::Features {} => {
                 let mut features = json!({"panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
@@ -537,6 +574,7 @@ impl Session {
                 "settings":settings::features(),
                 "surfaces":live_surfaces::features(),
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
+                "parts":{"object.<id>.parts.<part or role>":"a finish name, a colour RRGGBB, both, or null for the detected one; one placed car, and wins over its body's","vehicle.<name>.parts.<part or role>":"the same for every car of a body","list":"earth_assets prefix vehicle/<name>/parts gives a body's roles; prefix material/car/ every finish by group"},
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
                 "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet, a grounded on-foot player can send input.planet city with duration_ms 0 to open the SF fly camera. Wait for planet.view city before choosing a region. With the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
                 "player_look":"Offscreen hosts only. For a stationary on-foot turn, send only look_frame from your latest status, turn (nonzero, +/-180 degrees/s), and duration_ms (1-1000). Scheduling permits one automatic hour update. Daylight continues during the pulse. Wait for a fresh look_frame before the next pulse.",

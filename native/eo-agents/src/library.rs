@@ -460,6 +460,7 @@ struct Builder {
     mat_ids: HashMap<Vec<u8>, u32>,
 }
 
+pub mod imports; // a car file brought in by hand (external/vehicle-import)
 pub mod local_coupe;
 
 /// The dent weights of a car's three cooked levels, one set a vertex (`dent_stream`).

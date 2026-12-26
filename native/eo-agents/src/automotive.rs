@@ -37,6 +37,7 @@ pub struct Instance {
 pub const PAINT_COUNT: usize = 48;
 
 pub mod cages;
+pub mod choose; // a part's finish chosen by hand (live editor, side panel)
 pub mod decals;
 pub mod detect; // roles and finishes for a car file that is not named our way
 pub mod glass; // (CM5, `--car-glass-master`) the windows: light-through by position and body type
@@ -229,7 +230,7 @@ impl Bindings {
             "use --vehicle-paint for the player's paint"
         );
         ensure!(
-            family == catalog().nth(j).unwrap().master
+            choose::same_pass(family, catalog().nth(j).unwrap().master)
                 || (matches!(slot, "VehicleSeatInsert" | "VehicleSeatFabric")
                     && matches!(
                         name,
