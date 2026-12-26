@@ -4438,7 +4438,7 @@ fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy:
             // (`--brick-tone`) the brick's colour as measured against its concrete (street_pbr.rs BRICK_OVER_*)
             cal = max((sp_pave_cal(la) * SP_BRICK_TONE_FIX / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, vec3<f32>(0.05));
         }
-        cc0_p_plaza = vec4<f32>(pv.alb * cal, 0.92);
+        cc0_p_plaza = vec4<f32>(pv_far(pv.alb, gx, gy) * cal, 0.92);
         cc0_p_n = vec3<f32>(pv.tn, 1.0);
         (*f).albedo = mean;
         (*f).rough = pv.rough * mean_rough;
@@ -4500,7 +4500,7 @@ fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy:
         // Pavers past the walk's contrast clamps: the street scan's terms are
         // identity here and the pavers' own pattern multiplies the plaza tone after
         // the composition (cc0_street_post), their relief as the normal.
-        cc0_p_plaza = vec4<f32>(alb, 0.92);
+        cc0_p_plaza = vec4<f32>(pv_far(alb, gx, gy), 0.92);
         cc0_p_n = vec3<f32>(tn, 1.0);
         (*f).albedo = mean;
         (*f).rough = rough * mean_rough;
@@ -4869,6 +4869,55 @@ fn pv_joint(p: vec2<f32>) -> f32 {
     return mix(1.0, 0.14 + 0.46 * dirty, PV_K);
 }
 
+// Dry street brick, linear (sRGB about 120, 85, 70).
+const PV_BRICK: vec3<f32> = vec3<f32>(0.170, 0.087, 0.060);
+
+// A paver's pattern over its mean, gone to the mean once a pixel spans it: its
+// joints otherwise beat into a checker across a whole plaza.
+fn pv_far(pattern: vec3<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec3<f32> {
+    if (!PAVE_WEAR) {
+        return pattern;
+    }
+    let fw = max(length(gx), length(gy));
+    return mix(pattern, vec3<f32>(1.0), PV_K * smoothstep(0.04, 0.22, fw));
+}
+
+// Coverage by a band `hw` either side of the lines at a `pitch`, at footprint `f`.
+fn pv_band(x: f32, f: f32, pitch: f32, hw: f32) -> f32 {
+    let d = (fract(x / pitch + 0.5) - 0.5) * pitch;
+    let ff = max(f, 1e-4);
+    let near = clamp((min(d + 0.5 * ff, hw) - max(d - 0.5 * ff, -hw)) / ff, 0.0, 1.0);
+    return mix(near, 2.0 * hw / pitch, smoothstep(0.4 * pitch, pitch, ff));
+}
+
+// A paved plaza is laid in bays framed by bands of a contrasting stone: brick in
+// a stone plaza or dark granite, granite in a brick one. Each bay weathers its
+// own way; gum, tyre arcs from service vehicles and drain grates. INFERRED:
+// bays 7.2 by 10.8 m, bands 0.9 and 0.45 m, from photographs of SF plazas.
+fn pv_bays(c: ptr<function, vec3<f32>>, p: vec2<f32>, axis: vec2<f32>, brick: f32, px: f32) {
+    let q = vec2<f32>(dot(p, axis), dot(p, vec2<f32>(-axis.y, axis.x)));
+    let size = vec2<f32>(10.8, 7.2);
+    let bay = floor(q / size);
+    *c = *c * mix(1.0, 0.72 + 0.56 * st_hash(bay + vec2<f32>(8.0, 2.0)), 1.0 - smoothstep(2.0, 6.0, px));
+    let region = st_hash(floor(p / 60.0) + vec2<f32>(19.0, 7.0));
+    var band = select(vec3<f32>(0.085, 0.083, 0.082), PV_BRICK, region < 0.6);
+    band = mix(band, vec3<f32>(0.24, 0.23, 0.215), brick);
+    let cover = max(pv_band(q.x, px, size.x, 0.225), pv_band(q.y, px, size.y, 0.45));
+    *c = mix(*c, band * (0.82 + 0.36 * st_noise(p / 1.7)), cover);
+    // tyre arcs: wide faint rubber along the iso-lines of a slow field.
+    let arc = abs(st_noise(p / 11.0 + vec2<f32>(3.0, 14.0)) - 0.5);
+    let tyre = (1.0 - smoothstep(0.008, 0.016 + 0.03 * px, arc)) * smoothstep(0.55, 0.75, st_noise(p / 23.0));
+    *c = *c * (1.0 - 0.30 * tyre);
+    // a drain grate every other bay.
+    if (st_hash(bay + vec2<f32>(31.0, 3.0)) < 0.5) {
+        let at = (bay + vec2<f32>(0.5, 0.18)) * size;
+        let d = abs(q - at) - vec2<f32>(0.30, 0.18);
+        let grate = (1.0 - smoothstep(-0.5 * px, 0.5 * px + 0.004, max(d.x, d.y))) * (1.0 - smoothstep(0.15, 0.6, px));
+        let bars = 0.35 + 0.65 * step(0.5, fract(q.x / 0.05)) * (1.0 - smoothstep(0.01, 0.03, px));
+        *c = mix(*c, vec3<f32>(0.04, 0.038, 0.036) * bars + vec3<f32>(0.02), grate);
+    }
+}
+
 // (`--road-age`, surface_wear.rs) A city carriageway as a road in use. The
 // strength, here so the lab can overlay it (0: the road as before).
 const RA_K: f32 = 1.0;
@@ -4902,6 +4951,21 @@ fn ra_road(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f32
         let oil = smoothstep(0.64, 0.82, st_noise(world.xz / 1.1 + vec2<f32>(17.0, 2.0)) * 0.65 + st_noise(world.xz / 0.23) * 0.35) * st_noise(world.xz / 5.5);
         c = c * (1.0 - 0.6 * oil);
         rough = rough - 0.2 * oil;
+    }
+    // open paving (a car park, away from any kerb's lanes): oil under each
+    // engine, about a stall apart, and the crazing of an old surface.
+    if (across < 0.0 || across > 6.2) {
+        let stall = floor(world.xz / vec2<f32>(2.7, 5.2));
+        if (st_hash(stall + vec2<f32>(4.0, 44.0)) < 0.45) {
+            let at = (stall + vec2<f32>(0.3) + 0.4 * vec2<f32>(st_hash(stall + vec2<f32>(9.0, 1.0)), st_hash(stall + vec2<f32>(2.0, 6.0)))) * vec2<f32>(2.7, 5.2);
+            let r = length(world.xz - at) + 0.35 * (st_noise(world.xz / 0.25) - 0.5);
+            let oil = (1.0 - smoothstep(0.12, 0.55, r)) * (0.5 + 0.5 * st_hash(stall));
+            c = c * (1.0 - 0.55 * oil);
+            rough = rough - 0.18 * oil;
+        }
+        let craze = abs(st_noise(world.xz / 0.9 + vec2<f32>(51.0, 6.0)) - 0.5);
+        let old = age * smoothstep(0.55, 0.75, st_noise(world.xz / 8.0));
+        c = c * (1.0 - 0.45 * old * (1.0 - smoothstep(0.012, 0.012 + 0.6 * px, craze)) * (1.0 - smoothstep(0.03, 0.2, px)));
     }
     // along and across the street where the kerb gives a direction.
     var tan = vec2<f32>(1.0, 0.0);
@@ -4968,15 +5032,17 @@ const PV_K: f32 = 1.0;
 // kerb (negative where the paving has none), `g` its world gradient, `rel` the
 // fragment from the eye. The slab grid is the scoring's own (cc0_scoring along a
 // kerb, else cc0_promenade_scoring's world squares), so the tones meet the joints.
-fn pv_wear(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, across: f32, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
+fn pv_wear(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, across: f32, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>, plaza: bool, axis: vec2<f32>) {
     let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
     var c = (*s).albedo;
     var rough = (*s).rough;
     let px = max(length(dpx), length(dpy));
     // weathered Portland cement is a slightly warm grey, not tan. Red brick
-    // (red over green past 1.5) keeps its colour.
-    let brick = smoothstep(1.35, 1.6, c.r / max(c.g, 1e-3));
+    // (red well over green) is a dull brown: dry street brick reads about sRGB
+    // (120, 85, 70) in shade, so it keeps its pattern at that albedo.
+    let brick = smoothstep(1.2, 1.34, c.r / max(c.g, 1e-3));
     c = mix(c, vec3<f32>(dot(c, luma)) * vec3<f32>(1.02, 1.0, 0.95), 0.7 * (1.0 - brick));
+    c = mix(c, PV_BRICK * clamp(dot(c, luma) / 0.22, 0.65, 1.35), brick);
     var pitch = 1.6;
     var cell = floor(world.xz / pitch);
     var q = world.xz;
@@ -4995,7 +5061,9 @@ fn pv_wear(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, across: 
     let keep_slab = 1.0 - smoothstep(0.2 * pitch, 0.7 * pitch, px);
     // each slab poured, stained and settled on its own.
     let h = st_hash(cell + vec2<f32>(31.0, 57.0));
-    c = c * (1.0 + 0.24 * (h - 0.5) * keep_slab);
+    c = c * (1.0 + 0.40 * (h - 0.5) * keep_slab);
+    // some long overdue: darker, older squares beside the rest.
+    c = c * (1.0 - 0.26 * step(0.88, st_hash(cell + vec2<f32>(77.0, 5.0))) * keep_slab);
     c = c * (0.90 + 0.20 * st_noise(world.xz / 5.3 + vec2<f32>(2.0, 7.0)));
     // broad fields that read from a roof: older and newer pours, and grime
     // where no sweeper or rain reaches. Without them a lit street is one sheet.
@@ -5005,8 +5073,13 @@ fn pv_wear(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, across: 
     c = c * (0.82 + 0.36 * smoothstep(0.25, 0.75, pour)) * (1.0 - 0.18 * grime * cluster);
     rough = rough - 0.10 * grime;
     // a few replaced: newer concrete, paler and cleaner.
-    let replaced = step(0.95, st_hash(cell + vec2<f32>(3.0, 91.0))) * keep_slab;
-    c = mix(c, c * 1.3, replaced);
+    let replaced = step(0.93, st_hash(cell + vec2<f32>(3.0, 91.0))) * keep_slab;
+    c = mix(c, c * 1.35, replaced);
+    // the hot-poured tar joint where the walk meets the kerb stone.
+    if (kerbed) {
+        let tar_at = abs(across - 0.05);
+        c = mix(c, vec3<f32>(0.035, 0.033, 0.031), 0.7 * (1.0 - smoothstep(0.014, 0.014 + px, tar_at)) * (1.0 - smoothstep(0.03, 0.2, px)));
+    }
     // utility cuts: cold-patch asphalt or a grey mortar fill, sharp-edged.
     let cut_cell = floor(world.xz / 11.0);
     if (st_hash(cut_cell + vec2<f32>(5.0, 13.0)) < 0.16) {
@@ -5032,7 +5105,7 @@ fn pv_wear(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, across: 
     // drips, spills and ground-in blots.
     let blot = smoothstep(0.66, 0.80, st_noise(world.xz / 0.85 + vec2<f32>(21.0, 4.0)) * 0.7 + st_noise(world.xz / 0.17) * 0.3);
     let drip = smoothstep(0.80, 0.86, st_noise(world.xz / 0.07 + vec2<f32>(3.0, 33.0))) * step(0.55, st_noise(world.xz / 2.1));
-    c = c * (1.0 - 0.22 * blot * cluster) * (1.0 - 0.35 * drip * cluster * (1.0 - smoothstep(0.02, 0.09, px)));
+    c = c * (1.0 - 0.34 * blot * cluster) * (1.0 - 0.35 * drip * cluster * (1.0 - smoothstep(0.02, 0.09, px)));
     rough = rough - 0.08 * blot;
     // gum trodden flat: black, pale when old.
     let gc = floor(world.xz / 0.45);
@@ -5047,6 +5120,11 @@ fn pv_wear(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, across: 
     let dj = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * pitch;
     let joint = (1.0 - smoothstep(0.009, 0.009 + px, dj)) * (1.0 - smoothstep(0.03, 0.18, px));
     c = c * (1.0 - joint * 0.16 * smoothstep(0.45, 0.8, st_noise(world.xz / 0.7 + vec2<f32>(6.0, 6.0))));
+    // a swept walk in full sun still reads mid grey, not cream.
+    c = c * 0.86;
+    if (plaza) {
+        pv_bays(&c, world.xz, axis, brick, px);
+    }
     (*s).albedo = clamp(mix((*s).albedo, c, PV_K), vec3<f32>(0.03), vec3<f32>(0.85));
     (*s).rough = clamp(mix((*s).rough, rough, PV_K), 0.3, 1.0);
 }
