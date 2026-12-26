@@ -44,6 +44,11 @@ pub const M_OWN_PAINT: u32 = 1 << 19;
 pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::CookedBody>; 3]) -> std::borrow::Cow<'a, [Option<crate::vehicles::CookedBody>; 3]> {
     let kind = crate::car_paint::records().get("car/paint/commercial").and_then(|r| r.param(id).ok()?.value.components().ok()?.first().copied()).unwrap_or(0.0);
     let mut lods = std::borrow::Cow::Borrowed(lods);
+    if lods.iter().flatten().any(cabin_parts::one_material) {
+        for body in lods.to_mut().iter_mut().flatten() {
+            cabin_parts::split(id, body);
+        }
+    }
     if kind < 1.0 {
         return lods;
     }
@@ -68,6 +73,7 @@ pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::
 /// The paints come first in the records (`car/finish/`), then the other finishes.
 pub const PAINT_COUNT: usize = 48;
 
+pub(crate) mod cabin_parts; // one-material cabins split into seats, carpet, headliner
 pub mod cages;
 pub mod choose; // a part's finish chosen by hand (live editor, side panel)
 pub mod decals;

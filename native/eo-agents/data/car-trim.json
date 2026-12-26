@@ -1,0 +1,6 @@
+{
+  "schema": "car-trim-1",
+  "about": "Cabins that their car file gives one dark plastic (VehicleInterior) get the parts of a real cabin at cook (automotive/cabin_parts.rs): seats, carpet, headliner, console. Seat upholstery follows what the class sells: cloth on base and mid trims of hatches, compact SUVs, pickups and minivans (maker brochures: Corolla LE, RAV4 LE, F-150 XLT, Sienna LE); leather or vinyl on luxury, sports and large SUV trims and on taxis (Lexus ES, Tahoe LT, NYC taxi vinyl).",
+  "leather": ["sedanLuxe", "coupe", "exoticCoupe", "fullSizeSuv", "taxi", "taxiAdBoard", "taxiCheckered"],
+  "black_headliner": ["exoticCoupe"]
+}
