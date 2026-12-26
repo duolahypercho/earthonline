@@ -70,6 +70,15 @@
       }
     },
     {
+      "id": "car/hands",
+      "master": "setting",
+      "source": "the usual 9 and 3 o'clock grip; the rim is measured from each body's own cooked wheel",
+      "note": "The driver's own hands on the steering wheel (eo-app play/drive_hands.rs).",
+      "params": {
+        "on": {"value": 1.0, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1: the arms are posed live, the fingers close round the rim and turn with it. 0: the baked seated pose."}
+      }
+    },
+    {
       "id": "car/body",
       "master": "setting",
       "source": "derived: eo-agents AGENTS_JS, the colours and finishes each body is made in",
