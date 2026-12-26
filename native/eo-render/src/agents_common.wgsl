@@ -297,6 +297,16 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
     // a vehicle drawn at its instance scale (1.0 except in the trial
     // switch; a person's or a creature's position above already carries it).
     var pw = p;
+    // (`--wheel-travel`) the player's car: each wheel rides its own spring. Only the
+    // drawn place moves; `local` stays the model's, which the tyres' maps read.
+    if (m.model_class == AG_VEHICLE && (a.flags & AG_PLAYER) != 0u && (a.clip & 0x800000u) != 0u) {
+        let part = tag >> 16u;
+        if (part > 0u && part < 9u) {
+            let wi = (part - 1u) % 4u;
+            let corner = select(2u, 0u, wi < 2u) + select(1u, 0u, m.wheel[wi].x > 0.0);
+            pw.y += f32(extractBits(i32(a.clip), 5u * corner, 5u)) * 0.008;
+        }
+    }
     if (m.model_class == AG_VEHICLE) {
         pw = p * a.scale;
     }

@@ -4168,6 +4168,26 @@ pub fn player_car(lib: &Library, body: &str, datum: [f64; 3], rot: [f64; 4], spi
     })
 }
 
+/// (`--wheel-travel`) Each wheel's height over its resting place, metres (up as
+/// the spring is pressed), packed into a player car's `clip`: bit 23 says it is
+/// there, then 5 bits a wheel in 8 mm steps in the order front +x, front -x,
+/// rear +x, rear -x (agents_common.wgsl reads it back).
+pub fn pack_wheel_travel(travel_m: [f32; 4]) -> u32 {
+    travel_m.iter().enumerate().fold(1 << 23, |word, (i, t)| word | ((((t / WHEEL_TRAVEL_STEP_M).round().clamp(-16.0, 15.0) as i32) as u32 & 31) << (5 * i)))
+}
+
+const WHEEL_TRAVEL_STEP_M: f32 = 0.008;
+
+#[cfg(test)]
+mod wheel_travel_tests {
+    #[test]
+    fn wheel_travel_packs_each_corner_and_clamps() {
+        let w = super::pack_wheel_travel([0.04, -0.08, 0.0, 1.0]);
+        let corner = |i: u32| ((w >> (5 * i)) as i32) << 27 >> 27;
+        assert_eq!((w >> 23, [corner(0), corner(1), corner(2), corner(3)]), (1, [5, -10, 0, 15]));
+    }
+}
+
 /// Build a 3D smartphone `GpuAgent` socketed directly into `person`'s active hand
 /// for phone-holding poses (`Family::PhoneBrowse`, `Family::SitBenchPhone`,
 /// `Family::Call`, `Family::Text`, `Family::Photo`).

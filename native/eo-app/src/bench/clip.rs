@@ -560,6 +560,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         Ok(cam)
     };
     let cam0 = held(cam_at(0, io.agents.trains.as_ref())?, &drive);
+    io.renderer.look.sky.car_fx.set(&io.ctx.device, glam::Mat4::IDENTITY, &[]); // none left from a clip that failed
     let seq = dir.join(&c.name);
     std::fs::create_dir_all(&seq)?;
     eprintln!("clip: {}: {frames} frames at 60 Hz, writing every {every}", c.name);
@@ -741,6 +742,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             io.renderer.write_vertices(&io.ctx.queue, at, &v);
         }
         io.renderer.observe_view(&cam, Some(view_t0 + i as f64 / 60.0));
+        if let Some(d) = &drive {
+            d.draw_effects(io.ctx, io.renderer, &cam);
+        }
         io.models.set_camera(cam.eye);
         if let Some(w) = &mut walker {
             w.before(io, &cam, clip_t, &c.moves);
@@ -887,6 +891,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     io.agents.rail_view_time = None;
     if drive.is_some() {
         io.agents.hide_near.clear();
+        io.renderer.look.sky.car_fx.set(&io.ctx.device, glam::Mat4::IDENTITY, &[]);
     }
     if c.rail_time.is_some() {
         crate::subway_life::sync_capture_faregates(

@@ -177,6 +177,11 @@ pub(super) struct Drive {
     aim: DVec3,
     /// Where the simulation's traffic is not drawn.
     pub(super) clear: Vec<([f32; 3], f32)>,
+    /// What the physics struck in this step, and what the eye sees of the drive
+    /// (eo-player `car_fx`; both idle without their switches).
+    impacts: eo_player::impacts::Impacts,
+    fx: eo_player::car_fx::CarFx,
+    street: Option<std::sync::Arc<eo_street::StreetWorld>>,
 }
 
 impl Drive {
@@ -226,7 +231,8 @@ impl Drive {
         };
         let visual = crate::agents::PlayerVisual::with_paint(&args.game);
         let at = player.drawn_vehicle_datum(car, &cw);
-        let mut drive = Self { spec, cw, player, visual, pilot, car, yaw, aim: at, clear };
+        let street = world.street.as_ref().map(|s| s.world.clone());
+        let mut drive = Self { spec, cw, player, visual, pilot, car, yaw, aim: at, clear, impacts: Default::default(), fx: Default::default(), street };
         drive.aim = at + DVec3::Y * drive.spec.track.map_or(0.0, |t| t.up);
         Ok(drive)
     }
@@ -238,7 +244,15 @@ impl Drive {
             Some(p) => p.input(&self.player, &self.cw),
             None => input_at(&self.spec.car.drive, t),
         };
-        self.player.fixed_step(&mut self.cw, &input);
+        if eo_player::car_fx::wants_hits() {
+            // the same one step, with its contacts read
+            self.impacts.advance(&mut self.player, &mut self.cw, input, eo_player::tuning::FIXED_STEP_S, |player, cw, input, _| player.fixed_step(cw, &input));
+        } else {
+            self.player.fixed_step(&mut self.cw, &input);
+        }
+        let street = self.street.as_deref();
+        let car = self.player.vehicles.get(self.car);
+        self.fx.frame(&self.cw, car, &self.impacts, |x, z| street.is_some_and(|s| s.paved_heights(x, z).is_empty()), glam::Vec3::ZERO, eo_player::tuning::FIXED_STEP_S);
         let yaw = self.player.vehicles[self.car].yaw(&self.cw);
         let turn = (yaw - self.yaw).sin().atan2((yaw - self.yaw).cos());
         self.yaw += turn * follow(self.spec.mount.map_or(0.0, |m| m.lag_s));
@@ -262,6 +276,11 @@ impl Drive {
     pub(super) fn draw(&mut self, agents: &mut crate::agents::AgentRuntime) {
         agents.set_player(&mut self.visual, &self.player, &self.cw, true, eo_player::tuning::FIXED_STEP_S);
         agents.publish_damage(&self.cw.damage.book);
+    }
+
+    /// The effects' quads for the frame `cam` is about to see.
+    pub(super) fn draw_effects(&self, ctx: &eo_render::GpuContext, renderer: &eo_render::Renderer, cam: &eo_render::camera::Camera) {
+        crate::agents::draw_car_fx(&self.fx, ctx, renderer, cam);
     }
 
     /// (x, z), compass heading (rad) and speed (km/h): the HUD's and the record's.
