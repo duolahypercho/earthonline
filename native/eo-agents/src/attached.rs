@@ -51,6 +51,43 @@ fn finite(a: &GpuAgent) -> bool {
     a.pos.iter().chain(&a.rot).all(|v| v.is_finite()) && a.scale.is_finite() && a.steer.is_finite()
 }
 
+/// A person's body about the lens: this far out on the ground, metres (the
+/// capsule's radius and the near plane).
+const LENS_RADIUS_M: f32 = 0.6;
+/// A film camera shows no one standing still nearer than this ahead of it.
+const CLOSE_UP_M: f32 = 4.0;
+/// Half the cone "ahead" spans (cosine of 50 degrees).
+const AHEAD_COS: f32 = 0.643;
+/// Slower than this a person stands.
+const STANDING_MPS: f32 = 0.1;
+/// Walkers give a camera this much room, metres, centre to centre.
+pub const CAMERA_ROOM_M: f64 = 0.8;
+
+/// No person in the lens: anyone whose body holds or touches the camera at
+/// `eye` is not drawn (all of them: one mesh; what they carry and lead goes
+/// with them, `hide_strays`). With `film` (no one is playing: a still, a film
+/// or a free camera) neither is anyone standing within `CLOSE_UP_M` ahead. The
+/// player's own body (`AGENT_PLAYER`) is left alone. Returns how many.
+pub fn clear_camera(piece: impl Fn(u32) -> Piece, eye: glam::Vec3, forward: glam::Vec3, film: bool, out: &mut [GpuAgent]) -> usize {
+    let ahead = glam::Vec2::new(forward.x, forward.z).normalize_or_zero();
+    let mut hidden = 0;
+    for a in out {
+        if piece(a.model) != Piece::Person || a.flags & crate::AGENT_PLAYER != 0 || a.scale <= 0.0 {
+            continue;
+        }
+        let to = glam::Vec2::new(a.pos[0] - eye.x, a.pos[2] - eye.z);
+        let flat = to.length();
+        let up = eye.y - a.pos[1];
+        let inside = flat < LENS_RADIUS_M && (-0.3..=2.1 * a.scale.max(0.6)).contains(&up);
+        let close_up = film && flat < CLOSE_UP_M && a.speed < STANDING_MPS && to.dot(ahead) > flat * AHEAD_COS && up.abs() < 3.0;
+        if inside || close_up {
+            a.scale = 0.0;
+            hidden += 1;
+        }
+    }
+    hidden
+}
+
 /// Hide every stray among `out`; returns how many.
 pub fn hide_strays(piece: impl Fn(u32) -> Piece, out: &mut [GpuAgent]) -> usize {
     let places = |what| -> Vec<[f32; 3]> { out.iter().filter(|a| piece(a.model) == what && finite(a) && a.scale > 0.0).map(|a| a.pos).collect() };
@@ -85,6 +122,16 @@ pub fn hide_strays(piece: impl Fn(u32) -> Piece, out: &mut [GpuAgent]) -> usize 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    trait Moved {
+        fn moved(self, z: f32) -> Self;
+    }
+    impl Moved for GpuAgent {
+        fn moved(mut self, z: f32) -> Self {
+            self.pos[2] = z;
+            self
+        }
+    }
 
     fn at(model: u32, x: f32, y: f32, scale: f32, steer: f32) -> GpuAgent {
         GpuAgent { pos: [x, y, 0.0], model, rot: [0.0, 0.0, 0.0, 1.0], scale, steer, ..Default::default() }
@@ -138,5 +185,29 @@ mod tests {
         assert!(built == 8 && drawn == 0, "{drawn} of {built} segments across 2 km");
         assert_eq!(lead(near, collar, false, true).1, 0, "no person");
         assert_eq!(lead(near, collar, true, false).1, 0, "no dog");
+    }
+
+    /// A walker in the camera and a rider standing in front of a film camera
+    /// are not drawn; the player, a walker passing 3 m ahead, someone behind
+    /// and someone a storey below are.
+    #[test]
+    fn nobody_is_drawn_in_the_lens() {
+        let piece = |m: u32| [Piece::Person, Piece::Held, Piece::Leash, Piece::Other, Piece::Dog][m as usize];
+        let person = |x: f32, z: f32, y: f32, speed: f32| GpuAgent { speed, ..at(0, x, y, 1.0, 0.0).moved(z) };
+        let eye = glam::Vec3::new(0.0, 1.6, 0.0);
+        let fwd = glam::Vec3::new(0.0, 0.0, -1.0);
+        let mut out = vec![
+            person(0.2, -0.2, 0.0, 1.3), // around the lens
+            person(0.3, -2.5, 0.0, 0.0), // standing ahead
+            person(0.3, -3.0, 0.0, 1.3), // walking past ahead
+            person(0.0, 2.0, 0.0, 0.0),  // behind
+            person(0.0, -2.0, -6.0, 0.0), // a storey below
+            person(0.1, -0.1, 0.0, 0.0),
+        ];
+        out[5].flags = crate::AGENT_PLAYER;
+        let mut play = out.clone();
+        assert_eq!(clear_camera(piece, eye, fwd, true, &mut out), 2);
+        assert_eq!(out.iter().map(|a| a.scale > 0.0).collect::<Vec<_>>(), [false, false, true, true, true, true]);
+        assert_eq!(clear_camera(piece, eye, fwd, false, &mut play), 1, "in play only the body about the lens");
     }
 }

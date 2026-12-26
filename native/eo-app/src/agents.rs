@@ -5442,6 +5442,11 @@ impl AgentRuntime {
         let t0 = Instant::now();
         let mut st = AgentFrameStats::default();
         let player_car_proof = self.player_car_proof.take();
+        // the city's camera (none while another frame's camera is on screen).
+        let incoming = match view {
+            AgentView::City(camera) => camera,
+            AgentView::Parked => None,
+        };
         let evidence_camera = if let Some(evidence) = &mut self.vehicle_ground {
             evidence.clear();
             match (std::mem::take(&mut self.vehicle_ground_armed), view) {
@@ -5602,6 +5607,13 @@ impl AgentRuntime {
             if let Some(obs) = self.traffic_observations.take() {
                 sim.set_traffic_observations(obs);
             }
+            // walkers go round a film or free camera near the ground.
+            let film = self.on_foot_player.is_none() && self.traffic_obstacle.is_none();
+            sim.set_camera(incoming.filter(|c| film && (f64::from(c.eye.y) - self.ground.y(f64::from(c.eye.x), f64::from(c.eye.z))).abs() < 2.5).map(|c| {
+                // `following_gap` keeps centres a walker's width and this width apart, halved.
+                let wide = 2.0 * eo_agents::attached::CAMERA_ROOM_M - eo_sim::consts::WALKER_WIDTH_M;
+                eo_sim::vehicles::TrafficObstacle { pos: [f64::from(c.eye.x), f64::from(c.eye.z)], yaw: 0.0, level: 0, length: wide, width: wide }
+            }));
             sim.post_local(dt, &[(0, Focus { x: focus[0], z: focus[1], yaw: focus[2] })], self.traffic_obstacle, self.on_foot_player);
             let fr = sim.latest();
             self.sim_time = fr.time;
@@ -5894,7 +5906,7 @@ impl AgentRuntime {
                 let night_headlight_cull_on = eo_landmarks::features::corridor_plaza_arch()
                     && (tod_now < 6.5 || tod_now > 17.5);
                 let mut driver_extras_start = None;
-                let list: &[GpuAgent] = if self.extras.is_empty() && self.driver_pose.is_none() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
+                let list: &[GpuAgent] = if self.extras.is_empty() && self.driver_pose.is_none() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() && incoming.is_none() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
                     base
                 } else {
                     self.scratch.clear();
@@ -5998,6 +6010,11 @@ impl AgentRuntime {
                     }
                     // the pieces appended above too (corridor walkers' dogs and leads),
                     // and what the filters left without its person (eo-agents attached.rs).
+                    if let (Some(lib), Some(cam)) = (self.lib.as_deref(), incoming) {
+                        // no person in the lens, then nothing left without its person.
+                        let film = self.on_foot_player.is_none() && self.traffic_obstacle.is_none();
+                        eo_agents::attached::clear_camera(|m| eo_agents::attached::piece_of(lib, m), cam.eye, cam.forward(), film, &mut self.scratch);
+                    }
                     if let Some(lib) = self.lib.as_deref() {
                         eo_agents::attached::hide_strays(|m| eo_agents::attached::piece_of(lib, m), &mut self.scratch);
                     }

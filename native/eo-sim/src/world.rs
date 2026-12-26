@@ -397,6 +397,7 @@ struct Mailbox {
     foci: Vec<Option<Focus>>,
     traffic_obstacle: Option<(Option<TrafficObstacle>, Option<TrafficObstacle>)>,
     traffic_observations: Option<Vec<TrafficObservation>>,
+    camera: Option<Option<TrafficObstacle>>,
     /// Region index and local action. Through traffic has a separate identity space.
     pending_commands: Vec<(usize, SimCommand)>,
     taken_corridor: Vec<u32>,
@@ -437,6 +438,7 @@ impl AsyncSim {
                 foci: vec![None; regions],
                 traffic_obstacle: None,
                 traffic_observations: None,
+                camera: None,
                 pending_commands: Vec::new(),
                 taken_corridor: Vec::new(),
                 middle: first.clone(),
@@ -452,7 +454,7 @@ impl AsyncSim {
                 let mut back = Frame::default();
                 let mut foci: Vec<Option<Focus>> = vec![None; regions];
                 loop {
-                    let (dt, obstacle, observations, commands, taken_corridor, capture_ack) = {
+                    let (dt, obstacle, observations, camera, commands, taken_corridor, capture_ack) = {
                         let mut m = s.mail.lock().unwrap();
                         while m.pending_dt <= 0.0 && m.pending_commands.is_empty() && m.taken_corridor.is_empty() && !m.shutdown {
                             m = s.wake.wait(m).unwrap();
@@ -468,6 +470,7 @@ impl AsyncSim {
                             std::mem::take(&mut m.pending_dt),
                             m.traffic_obstacle.take(),
                             m.traffic_observations.take(),
+                            m.camera.take(),
                             std::mem::take(&mut m.pending_commands),
                             std::mem::take(&mut m.taken_corridor),
                             m.capture_ack.take(),
@@ -484,6 +487,9 @@ impl AsyncSim {
                     }
                     if let (Some(observations), Some(region)) = (observations, world.regions.first_mut()) {
                         region.traffic_observations = observations;
+                    }
+                    if let (Some(camera), Some(region)) = (camera, world.regions.first_mut()) {
+                        region.camera = camera;
                     }
                     hook(&mut world); // agents
                     let had_commands = !commands.is_empty() || !taken_corridor.is_empty();
@@ -578,6 +584,11 @@ impl AsyncSim {
 
     pub fn post_local(&self, frame_dt: f64, foci: &[(usize, Focus)], vehicle: Option<TrafficObstacle>, person: Option<TrafficObstacle>) {
         self.post_frame(frame_dt, foci, Some((vehicle,person)));
+    }
+
+    /// The film or free camera walkers go round (None: none, or play).
+    pub fn set_camera(&self, camera: Option<TrafficObstacle>) {
+        self.shared.mail.lock().unwrap().camera = Some(camera);
     }
 
     /// Stream live physical-chassis observations (e.g. `ContactTraffic` vehicles
