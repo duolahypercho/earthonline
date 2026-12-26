@@ -105,6 +105,14 @@ fn far_lamp_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
     // (`--lamp-optics`, natural_sky.rs `lamp_level`) compressed past 1.2 bloom thresholds so the
     // far lamp keeps its colour; a brighter one draws a little larger
     if (skyu.lamps.x > 0.0) {
+        // no two street lamps look alike from far off: the city's own 18,500 are 3000 K LED
+        // (SFPUC), others still high-pressure sodium (the share 0.3 is inferred), each at its own
+        // strength, and a fifth are mostly behind a tree or a roof edge (inferred)
+        if (lu_u01(seed ^ 1640531535u) < 0.3) {
+            out.rad = vec3<f32>(2.1, 0.78, 0.10) * (dot(out.rad, vec3<f32>(0.2126, 0.7152, 0.0722)) * skyu.lamps.x) + out.rad * (1.0 - skyu.lamps.x);
+        }
+        let own = exp2(mix(-1.6, 0.6, lu_u01(seed ^ 2545933u))) * select(1.0, 0.25, lu_u01(seed ^ 58349u) < 0.2);
+        out.rad = out.rad * mix(1.0, own, skyu.lamps.x);
         let level = dot(out.rad, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(skyu.bloom.x, 1e-20);
         if (level > 1.2) {
             out.rad = out.rad * mix(1.0, 1.2 * pow(level / 1.2, 0.2) / level, skyu.lamps.x);
