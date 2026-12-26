@@ -2376,6 +2376,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     let person = (SF_PEOPLE_SHADING || SF_NPC_REALISM) && is_person;
     // GENERATED_SKIN_VISIBILITY
+    var fitted_eye = false;
     // GENERATED_FITTED_SURFACE
     if (person && person_class == PP_SKIN && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         lk_vis_wrap = PP_SKIN_WRAP_REACH; // the key's visibility past the terminator, for the band's tail
@@ -2622,7 +2623,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     if (SF_PEOPLE_LAMPS && is_person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         c = vec4<f32>(c.rgb + pl_person(g, in.world, person_class), c.a);
     }
-    if (SF_NPC_REALISM && is_person_model) {
+    if (SF_NPC_REALISM && is_person_model && !fitted_eye) {
         c = vec4<f32>(c.rgb + pp_npc_realism_post(g, in, person_class, person_vrole), c.a);
     }
     // (`--people-bounce`) the ground round the feet in place of the rig's ground lobe; compiled out without it.

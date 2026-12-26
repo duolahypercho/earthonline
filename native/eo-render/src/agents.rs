@@ -1117,7 +1117,7 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
         }
     } else if (soft_skin && lk_key_vis > 0.0) {
         c = vec4(skin_diffusion(c.rgb, g.s, lk_key_vis * (1.0 - lk_fog_out)), c.a);
-    } else if (cornea) {
+    } else if (cornea && !fitted_eye) {
         // The tear film reflects the current environment. Direct highlights
         // still come from the shadowed key in look_light.
         let view_cos = clamp(dot(g.s.n, g.v), 0.0, 1.0);
@@ -1139,7 +1139,11 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
             eo_agents::M_HERO_HEAD));
         src = src.replace("// GENERATED_FITTED_SURFACE", r#"
     if (AG_PORTRAIT_PIGMENT && is_person && (g.m.flags & AG_FITTED_HEAD) != 0u) {
-        ag_fitted_surface(&g.s, person_material_role(g.m.flags), g.n, g.v, ag_dx, ag_dy, aaa_dn_x, aaa_dn_y);
+        let role = person_material_role(g.m.flags);
+        // The fitted cornea already has its filtered wet lobe in look_light.
+        // Do not add a second sky or sun after the shared visibility tests.
+        fitted_eye = role == 4u || role == 5u;
+        ag_fitted_surface(&g.s, role, g.n, g.v, ag_dx, ag_dy, aaa_dn_x, aaa_dn_y);
     }"#);
         src.push_str(crate::wgsl!("wardrobe.wgsl"));
     }
