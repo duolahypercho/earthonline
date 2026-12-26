@@ -2840,11 +2840,11 @@ fn build_skin_sources(lib: &Library, wardrobe: &rt_wardrobe::Wardrobe) -> Option
                 continue;
             }
             let col_off = src.colors.len() as u32;
-            let generated = wardrobe.mesh_uses_tiles(mesh_i);
+            let uses_tiles = wardrobe.mesh_uses_tiles(mesh_i);
             for v in lo..=hi {
                 let av = &lib.vertices[v as usize];
                 let rgb = person_vertex_srgb(lib, av, &mut atlas_cache);
-                let tag = rt_wardrobe::vertex_tag(lib, av, generated);
+                let tag = rt_wardrobe::vertex_tag(lib, av, uses_tiles);
                 src.colors.push(u32::from_le_bytes([rgb[0], rgb[1], rgb[2], tag]));
             }
             let key = SkinKey { src_first: lo, vcount, first_index: gm.first_index, index_count: count as u32, index_shift: gm.base_vertex - lo as i32, col_off };
@@ -3036,7 +3036,7 @@ fn build_person_rt_library(lib: &Library, wardrobe: &rt_wardrobe::Wardrobe) -> (
             let local = *remap.entry(abs_v as u32).or_insert_with(|| {
                 let av = lib.vertices[abs_v as usize];
                 let rgb = person_vertex_srgb(lib, &av, &mut atlas_cache);
-                let tag = rt_wardrobe::vertex_tag(lib, &av, wardrobe.contains(mid));
+                let tag = rt_wardrobe::vertex_tag(lib, &av, wardrobe.uses_tiles(mid));
                 let idx = src_verts.len() as u32;
                 src_verts.push(av);
                 vert_colors.push(u32::from_le_bytes([rgb[0], rgb[1], rgb[2], tag]));
@@ -4665,7 +4665,7 @@ impl AgentsGpu {
         }
     }
 
-    /// Generated codes in this upload. The scene can still cull these agents before tracing.
+    /// Wardrobe codes in this upload. The scene can still cull these agents before tracing.
     pub fn rt_wardrobe_upload(&self) -> serde_json::Value {
         let baked = self.rt_people.lock().unwrap().iter().filter(|p| p.color_flags[3] > 0.).count();
         let candidates = self.rt_skin_cands.lock().unwrap().iter().filter(|p| p.color_flags[3] > 0.).count();

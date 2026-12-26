@@ -893,7 +893,7 @@ pub struct RtPersonInstance {
     pub model: u32,
     /// Quantized pose index `0..RT_PERSON_POSES` (0=idle, 1=walk-L, 2=walk-R, 3=sit, 4=talk/phone).
     pub pose: u32,
-    /// Linear RGB multiplier and a 24-bit generated wardrobe code, or zero for ordinary tints.
+    /// Linear RGB multiplier and a 24-bit wardrobe code, or zero for ordinary tints.
     pub color_flags: [f32; 4],
     pub flags: u32,
     /// Its index in the frame's agent buffer (`--rt-scene-match` skips the ones it poses).
