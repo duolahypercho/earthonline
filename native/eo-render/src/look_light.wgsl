@@ -219,6 +219,9 @@ fn lk_pool_share(z: f32, far_z: f32, probe: bool) -> f32 {
 // sf:end
 }
 
+/// (`true_sky_level`) set by `look_light`; 0 where a module has no sky uniform.
+var<private> lk_grey_city: f32 = 0.0;
+
 // (`--far-street-light`) a street's light from its lamps' pools past the frame's
 // lamp lights: the map's lux at the point, as outgoing Lambert radiance per albedo,
 // where the clustered lights stop (sky_light.wgsl `sky_local_lights_ao`: past the
@@ -245,7 +248,14 @@ fn lk_far_street_light(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
     }
 // sf:end
     // (`far_pool_gain`, natural_sky.rs; 0 reads as 1) the far pools lifted against the dusk sky
-    let far_gain = select(1.0, skyu.more.w, skyu.more.w > 0.0);
+    var far_gain = select(1.0, skyu.more.w, skyu.more.w > 0.0);
+    if (skyu.lamps.x > 0.0) {
+        // (`lamp_optics`) the lamps stand in the night rig's units, hundreds of times the dusk
+        // sky's: at full strength the far streets were solid white bands where photographs show
+        // single lamps with dark road between. The pools stay low until the sky has gone dark
+        // (by eye, inferred: photometric pools would not show at all before deep twilight).
+        far_gain = mix(0.12, 1.0, smoothstep(-0.035, -0.14, look.sun.y));
+    }
     let pool = skyu.spare.rgb * (far_gain * lux * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
 // sf:SOURCE_LIGHTING+
     // A lamp's diffuse return belongs with local light. Routing through
@@ -1398,6 +1408,13 @@ fn aaa_building_env(r: vec3<f32>, rough: f32, world: vec3<f32>, ng: vec3<f32>, a
         let opp_lit = smoothstep(-0.3, 0.85, -dot(r_hz, sun_hz));
         let city_tint = mix(vec3<f32>(0.10, 0.14, 0.20), vec3<f32>(0.44, 0.38, 0.30), opp_lit * day_w);
         var city_col = sky_up * city_tint * (0.58 + 0.42 * smoothstep(-0.7, 0.0, r.y));
+        if (lk_grey_city > 0.0) {
+            // (`true_sky_level`) what glass shows below the horizon is streets and walls, not a
+            // second blue sky: grey, a little darker on the shaded side
+            let grey_tint = mix(vec3<f32>(0.11, 0.115, 0.12), vec3<f32>(0.36, 0.33, 0.29), opp_lit * day_w);
+            let grey = vec3<f32>(lk_luma(sky_up)) * grey_tint * (0.58 + 0.42 * smoothstep(-0.7, 0.0, r.y));
+            city_col = mix(city_col, grey, lk_grey_city);
+        }
         if (!SF_SOURCE_LIGHTING && night_w > 0.01) {
             let hz_band = exp(-abs(r.y) * 9.0) * (0.45 + 0.55 * smoothstep(20.0, 180.0, world.y));
             let glow_col = mix(vec3<f32>(1.0, 0.68, 0.36), vec3<f32>(0.55, 0.72, 1.0), bay_view * 0.45);
@@ -1602,29 +1619,8 @@ fn lk_thin_glass_alpha(fv: f32, fss_luma: f32, absorption: f32, conserve: bool) 
     return clamp(1.0 - (1.0 - fv_t) * (1.0 - absorption), 0.04, 1.0);
 }
 
-// (`thin_fog`, a marine bank; natural_sky.rs) a sunlit fog deck is a white floor: what stands
-// above it takes its light from below, `rho E_deck` on a face turned down and half that on a
-// wall (a wide deck: no fall with height). Albedo 0.65 (stratocumulus 0.6-0.8) less the ground's
-// 0.1 already counted. Where the bank lies: the Pacific and the Golden Gate's tongue
-// (sky_volume.wgsl `vol_sf_marine_params`).
-fn lk_deck_light(world: vec3<f32>, ny: f32, env_i: f32) -> vec3<f32> {
-    let lid = skyu.cloud3.y - skyu.fog2.x;
-    if (!(skyu.lamps.w > 0.0 && skyu.cloud3.x > 0.0002 && world.y > lid - 40.0)) {
-        return vec3<f32>(0.0);
-    }
-    let gp = world.xz - vec2<f32>(-7500.0, -5700.0);
-    let along = dot(gp, vec2<f32>(0.970725, -0.240192));
-    let across = abs(dot(gp, vec2<f32>(0.240192, 0.970725)));
-    let half_w = mix(1750.0, 3400.0, clamp(along / 9000.0, 0.0, 1.0));
-    let gate = (1.0 - smoothstep(half_w * 0.45, half_w * 1.25, across))
-        * smoothstep(-4500.0, -500.0, along) * (1.0 - smoothstep(4800.0, 10800.0, along));
-    let bank = max(gate, 1.0 - smoothstep(-11200.0, -5800.0, world.x));
-    let e_deck = look.key.xyz * max(look.key_dir.y, 0.0) + look.hemi_sky.xyz + max(lk_sh(vec3<f32>(0.0, 1.0, 0.0)), vec3<f32>(0.0)) * env_i;
-    let above = smoothstep(lid - 40.0, lid + 10.0, world.y);
-    return e_deck * (0.55 * (0.5 - 0.5 * ny) * bank * above * min(skyu.lamps.w, 1.0));
-}
-
 fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: vec3<f32>, object: u32) -> vec4<f32> {
+    lk_grey_city = min(skyu.natural.z, 1.0);
     var s = s_in; // sky
 // sf:PALACE_LAGOON+
     let is_lagoon = s.env == ENV_PALACE_LAGOON;
@@ -2472,6 +2468,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
     if (sky_ground_light_on()) {
         irr = irr * sky_ground_sky_vis(world);
+    }
+    // (`natural_twilight`) after sunset the sky toward the sun is several times brighter and
+    // warm, the sky behind dim and blue: a wall takes its share by the way it faces (shares by
+    // eye, inferred), so a tower's sides differ.
+    let lk_twi = skyu.natural.x * (1.0 - smoothstep(-0.02, 0.05, look.sun.y)) * smoothstep(-0.18, -0.05, look.sun.y);
+    if (lk_twi > 0.0) {
+        let toward = dot(n.xz, look.sun.xz / max(length(look.sun.xz), 1e-4));
+        let side = mix(vec3<f32>(0.62, 0.72, 0.92), vec3<f32>(1.75, 1.35, 1.05), smoothstep(-1.0, 1.0, toward));
+        irr *= mix(vec3<f32>(1.0), side, lk_twi * (1.0 - abs(n.y)));
     }
     irr += lk_deck_light(world, n.y, env_i);
 // sf:GARAGE_LIGHTS+
@@ -5093,3 +5098,25 @@ fn pbr_emitter_irradiance(world: vec3f, n: vec3f) -> vec3f {
     return e;
 }
 // sf:end
+
+// (`thin_fog`, a marine bank; natural_sky.rs) a sunlit fog deck is a white floor: what stands
+// above it takes its light from below, `rho E_deck` on a face turned down and half that on a
+// wall (a wide deck: no fall with height). Albedo 0.65 (stratocumulus 0.6-0.8) less the ground's
+// 0.1 already counted. Where the bank lies: the Pacific and the Golden Gate's tongue
+// (sky_volume.wgsl `vol_sf_marine_params`).
+fn lk_deck_light(world: vec3<f32>, ny: f32, env_i: f32) -> vec3<f32> {
+    let lid = skyu.cloud3.y - skyu.fog2.x;
+    if (!(skyu.lamps.w > 0.0 && skyu.cloud3.x > 0.0002 && world.y > lid - 40.0)) {
+        return vec3<f32>(0.0);
+    }
+    let gp = world.xz - vec2<f32>(-7500.0, -5700.0);
+    let along = dot(gp, vec2<f32>(0.970725, -0.240192));
+    let across = abs(dot(gp, vec2<f32>(0.240192, 0.970725)));
+    let half_w = mix(1750.0, 3400.0, clamp(along / 9000.0, 0.0, 1.0));
+    let gate = (1.0 - smoothstep(half_w * 0.45, half_w * 1.25, across))
+        * smoothstep(-4500.0, -500.0, along) * (1.0 - smoothstep(4800.0, 10800.0, along));
+    let bank = max(gate, 1.0 - smoothstep(-11200.0, -5800.0, world.x));
+    let e_deck = look.key.xyz * max(look.key_dir.y, 0.0) + look.hemi_sky.xyz + max(lk_sh(vec3<f32>(0.0, 1.0, 0.0)), vec3<f32>(0.0)) * env_i;
+    let above = smoothstep(lid - 40.0, lid + 10.0, world.y);
+    return e_deck * (0.55 * (0.5 - 0.5 * ny) * bank * above * min(skyu.lamps.w, 1.0));
+}
