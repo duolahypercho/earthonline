@@ -55,7 +55,7 @@ impl Box_ {
         let others = vec![parked(1, 0.0, step, is_parked), parked(2, 0.0, -step, is_parked)];
         let mut this = Self { world, player, scripted: TrafficBodies::default(), others };
         for _ in 0..90 {
-            this.step(StepInput { brake: 1.0, ..Default::default() });
+            this.step(StepInput { brake: 0.4, ..Default::default() });
         }
         this
     }
@@ -126,7 +126,7 @@ fn a_boxed_in_car_works_its_way_out_of_an_overlap_or_a_rammed_queue() {
             t
         }).collect();
         for _ in 0..90 {
-            b.step(StepInput { brake: 1.0, ..Default::default() });
+            b.step(StepInput { brake: 0.4, ..Default::default() });
         }
         if ram > 0.0 {
             b.world.physics.bodies[b.player.vehicles[0].body].set_linvel([0.0, 0.0, ram].into(), true);

@@ -34,7 +34,7 @@ pub(crate) fn frame(player: &Player, world: &mut CollisionWorld) {
         if std::mem::replace(rev, record.rev) == record.rev {
             continue;
         }
-        for d in &record.dents {
+        for d in record.dents.iter().filter(|d| d.energy_j > 0.0) {
             let before = told.insert(d.time_s.to_bits(), d.energy_j).unwrap_or(0.0);
             if d.energy_j > before {
                 car.strike((d.point / scale).as_vec3(), (d.radius_m / scale) as f32, d.energy_j as f32);

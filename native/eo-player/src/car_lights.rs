@@ -265,7 +265,7 @@ pub fn set(car: usize, head: Option<u8>, turn: Option<u8>) {
 
 /// The car's damage as it stands now (its crash record's dents, or none once repaired).
 pub fn damage(car: usize, record: Option<&crate::damage::DamageRecord>) {
-    let dents = record.into_iter().flat_map(|r| r.dents.iter()).map(|d| ([d.point.x, d.point.y, d.point.z], d.depth_m));
+    let dents = record.into_iter().flat_map(|r| r.dents.iter()).filter(|d| d.energy_j > 0.0).map(|d| ([d.point.x, d.point.y, d.point.z], d.depth_m));
     let broken = broken_lamps(dents);
     car_at(&mut state(), car).broken = broken;
 }

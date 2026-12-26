@@ -32,7 +32,7 @@ fn settled_spec(spec: VehicleSpec) -> (CollisionWorld, Player) {
     player.vehicles.push(car);
     player.enter_vehicle(0);
     for _ in 0..90 {
-        player.fixed_step(&mut world, &StepInput { brake: 1.0, ..Default::default() });
+        player.fixed_step(&mut world, &StepInput { brake: 0.4, ..Default::default() });
     }
     (world, player)
 }
@@ -451,6 +451,33 @@ fn performance_a_pad_brake_held_at_rest_reverses_and_back() {
         assert!(!r && v > 1.0, "{slope}: and back: {v} m/s, reverse {r}");
         println!("pad on a {slope} slope: reverses and comes forward again");
     }
+}
+
+/// Reverse chosen by the pad's brake, then the car is shoved forward to 50 km/h (or rolls down a
+/// hill): the same trigger brakes it, in the road a car in drive takes.
+#[test]
+fn performance_a_pad_brake_still_brakes_a_car_rolling_forward_in_reverse() {
+    let _lock = settings_lock();
+    let _play = crate::boxed::Play::on();
+    let mut stops = Vec::new();
+    for held in [0.4, 1.0] {
+        let (mut w, mut p) = settled(TrafficModel::Road(VehicleModel::Sedan));
+        for _ in 0..30 {
+            p.fixed_step(&mut w, &StepInput { brake: held, ..Default::default() });
+        }
+        assert_eq!(p.vehicles[0].reverse_selected(), held > 0.5);
+        let car = p.vehicles[0].body;
+        w.physics.bodies[car].set_linvel(rapier3d::prelude::Vector::new(0.0, 0.0, 50.0 / 3.6), true);
+        let from = p.vehicles[0].datum(&w).z;
+        let mut steps = 0;
+        while p.vehicles[0].forward_speed(&w) > 0.1 && steps < 1200 {
+            p.fixed_step(&mut w, &StepInput { brake: 1.0, ..Default::default() });
+            steps += 1;
+        }
+        stops.push(p.vehicles[0].datum(&w).z - from);
+    }
+    println!("50 km/h to rest on a pad's brake: {:.1} m in drive, {:.1} m with reverse chosen before", stops[0], stops[1]);
+    assert!((stops[0] - stops[1]).abs() < 1.0 && stops[1] < 16.0, "{stops:?}");
 }
 
 /// The sedan's nose: up under full throttle from rest, down under full brake (a real saloon: about

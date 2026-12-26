@@ -336,6 +336,9 @@ fn camera_feel_play_camera_is_frame_rate_independent() {
         let mut out = vec![];
         let frames = (6.0 * fps).round() as usize;
         let per_sample = (fps / 6.0).round() as usize;
+        // the camera stands behind the car before it moves off (a first frame later would begin
+        // from a speed already gained, more of it at 30 fps)
+        player.camera(&world, 1.0 / fps, ASPECT);
         let mut most_trauma = 0.0f64;
         for f in 1..=frames {
             let t = f as f64 / fps;

@@ -66,7 +66,8 @@ impl Run {
         player.enter_vehicle(0);
         let mut run = Self { world, player, scripted: TrafficBodies::default(), others: vec![], top: 0.0, rest_y: 0.0, airborne: 0, trauma: 0.0, jerk: 0.0 };
         for _ in 0..90 {
-            run.step(StepInput { brake: 1.0, ..Default::default() });
+            // (a trigger past half way, held at rest, would choose reverse)
+            run.step(StepInput { brake: 0.4, ..Default::default() });
         }
         (run.rest_y, run.top, run.airborne, run.trauma, run.jerk) = (run.at().y, 0.0, 0, 0.0, 0.0);
         run
@@ -382,4 +383,24 @@ fn contact_stopping_distance_is_the_same_at_any_picture_rate() {
     }
     let (low, high) = seen.iter().fold((f64::INFINITY, 0.0f64), |(l, h), &m| (l.min(m), h.max(m)));
     assert!(high - low < 0.5 && low > 38.0 && high < 44.0, "{seen:?}");
+}
+
+/// A car leaned into and driven at a wall keeps sane marks: no skin deeper than a body's overlap,
+/// and a crash it was not in leaves its wheels straight.
+#[test]
+fn contact_a_wall_leaves_no_wild_skin() {
+    let _lock = settings_lock();
+    let _play = boxed::Play::on();
+    let mut r = Run::new(VehicleModel::Sedan, street());
+    r.wall([0.0, 1.0, 12.0], [6.0, 1.0, 0.5], 0.3);
+    let mut deepest = 0.0_f64;
+    for tick in 0..600 {
+        r.step(StepInput { throttle: if tick % 200 < 150 { 1.0 } else { 0.0 }, ..Default::default() });
+        for (_, record) in r.world.damage.book.iter() {
+            deepest = record.dents.iter().map(|d| d.depth_m).fold(deepest, f64::max);
+        }
+    }
+    let pull = r.player.vehicles[0].crash().map_or(0.0, |c| c.pull_rad.to_degrees());
+    println!("into a wall on the slant: the deepest mark {deepest:.3} m, pull {pull:.1} deg");
+    assert!(deepest < 1.0 && pull.abs() < 10.0, "{deepest} {pull}");
 }

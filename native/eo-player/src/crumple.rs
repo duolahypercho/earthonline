@@ -40,6 +40,7 @@ pub const BUMPER_M: [f64; 2] = [0.4064, 0.508];
 const HELD_M: f64 = 0.05;
 /// A skin gives way from this overlap, and by this much more than its share of it, m.
 const SKIN_FROM_M: f64 = 0.01;
+const SKIN_MOST_M: f64 = 0.7;
 const SKIN_MARGIN_M: f64 = 0.008;
 /// How far a contact may turn in one step and still be the same one (the cosine of 45 degrees).
 const SAME_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -505,21 +506,23 @@ impl Crumple {
         for (pair, crash) in crashes.iter().filter(|(_, c)| c.skin.0 == self.step) {
             let handles = pair.map(|h| ColliderHandle::from_raw_parts(h.0, h.1));
             let (Some(a), Some(b)) = (physics.colliders.get(handles[0]), physics.colliders.get(handles[1])) else { continue };
-            // the bodies' places now, after the step: a collider's own may still be where it began
-            let now = |c: &Collider| c.parent().and_then(|h| physics.bodies.get(h)).map_or(*c.position(), |body| c.position_wrt_parent().map_or(*body.position(), |of| *body.position() * *of));
-            let (poses, points, inward) = ([now(a), now(b)], &crash.skin.1, crash.skin.2);
-            let n = -turned(&poses[0], inward[0], false);
-            let deep = points.iter().map(|p| (out(&poses[0], p[0]) - out(&poses[1], p[1])).dot(n)).fold(0.0, f64::max);
-            if !(deep > SKIN_FROM_M) || points.is_empty() {
+            // the bodies' places now, after the step
+            let body = [a, b].map(|c| c.parent().and_then(|h| physics.bodies.get(h)).filter(|b| b.is_dynamic()));
+            let (points, inward) = (&crash.skin.1, crash.skin.2);
+            let now = |k: usize, p: DVec3| body[k].map_or(p, |b| out(b.position(), p));
+            let n = -body[0].map_or(inward[0], |b| turned(b.position(), inward[0], false));
+            let deep = points.iter().map(|p| (now(0, p[0]) - now(1, p[1])).dot(n)).fold(0.0, f64::max);
+            // (past any body's overlap it is a fault, never a skin)
+            if !(deep > SKIN_FROM_M) || deep > SKIN_MOST_M || points.is_empty() {
                 continue;
             }
             let cars = pair.map(|h| self.cars.get(&h));
             let share = if cars.iter().all(Option::is_some) { 0.5 } else { 1.0 };
             let across = n.cross(DVec3::Y).normalize_or_zero();
-            let spread = points.iter().map(|p| out(&poses[0], p[0]).dot(across)).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| (l.min(x), h.max(x)));
+            let spread = points.iter().map(|p| now(0, p[0]).dot(across)).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| (l.min(x), h.max(x)));
             let width = crash.width_m.max(spread.1 - spread.0).max(0.5);
             for (k, car) in cars.into_iter().enumerate() {
-                let Some(car) = car else { continue };
+                let (Some(car), true) = (car, body[k].is_some()) else { continue };
                 let centre = points.iter().map(|p| p[k]).sum::<DVec3>() / points.len() as f64;
                 let depth = deep * share + SKIN_MARGIN_M;
                 list.push((handles[k], Dent {
@@ -611,10 +614,13 @@ impl PhysicsHooks for Crumple {
         let dt = FIXED_STEP_S;
         let u = two.closing(n, &touches);
         let crash = crashes.entry(pair).or_insert_with(|| Crash::new(self.step));
-        let [p1, p2] = &two.poses;
-        let points = touches.iter().map(|t| [into(p1, t.at[0]), into(p2, t.at[1])]);
+        // in each moving body's own frame (the world's stay where they are): a collider's pose here
+        // may be a part of a mesh's, which the step's end cannot find again
+        let held = |k: usize, p: DVec3| two.bodies[k].filter(|b| b.is_dynamic()).map_or(p, |b| into(b.position(), p));
+        let way = |k: usize, v: DVec3| two.bodies[k].filter(|b| b.is_dynamic()).map_or(v, |b| turned(b.position(), v, true));
+        let points = touches.iter().map(|t| [held(0, t.at[0]), held(1, t.at[1])]);
         if crash.skin.0 != self.step {
-            crash.skin = (self.step, points.collect(), [turned(p1, -n, true), turned(p2, n, true)]);
+            crash.skin = (self.step, points.collect(), [way(0, -n), way(1, n)]);
         } else {
             crash.skin.1.extend(points);
         }

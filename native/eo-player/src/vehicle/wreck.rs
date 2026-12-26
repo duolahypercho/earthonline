@@ -65,7 +65,8 @@ impl Vehicle {
         let on = self.spec.settings.is_some_and(|s| s.crash_drive);
         let at = record.filter(|_| on).map(|r| (r.rev, settings::revision()));
         if at != self.crash.at {
-            let crash = at.and(record).and_then(|r| Crash::of(&r.dents, model, &self.spec));
+            // (a skin of the moment, which has no energy, is no damage)
+            let crash = at.and(record).and_then(|r| Crash::of(&r.dents.iter().filter(|d| d.energy_j > 0.0).copied().collect::<Vec<_>>(), model, &self.spec));
             if crash != self.crash.crash {
                 eprintln!("crash: {model:?} drives with {crash:?}");
             }

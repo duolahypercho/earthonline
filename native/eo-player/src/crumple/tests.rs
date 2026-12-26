@@ -255,7 +255,8 @@ fn a_car_repaired_while_it_folds_starts_whole() {
     scene.run(25, |_, _| {});
     assert!(scene.dent() > 0.2, "still folding, and shown: {}", scene.dent());
     let of = |s: &Scene| s.world.damage.book.get(PLAYER_KEY).map_or(vec![], |r| r.dents.clone());
-    assert_eq!(of(&scene).len(), 1);
+    // (one dent; the skin of the moment beside it has no energy)
+    assert_eq!(of(&scene).iter().filter(|d| d.energy_j > 0.0).count(), 1);
     scene.world.damage.book.repair(PLAYER_KEY);
     scene.run(120, |_, _| {});
     assert_eq!(of(&scene), [], "nothing of it comes back");

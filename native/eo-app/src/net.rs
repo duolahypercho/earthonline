@@ -1251,7 +1251,9 @@ impl NetSession {
         if let Some((id, record, folding)) = eo_net::car_damage::read_folding(m) {
             let first = eo_net::snapshot::net_id(CLASS_PLAYER_CAR, self.client.player_id() * 16);
             if let Some(car) = id.checked_sub(first).filter(|car| *car < 16) {
-                let dents = record.dents[..record.dents.len() - folding].to_vec();
+                // (a skin of the moment, with no energy, is last and is not sent on)
+                let mut dents: Vec<_> = record.dents.iter().filter(|d| d.energy_j > 0.0).copied().collect();
+                dents.truncate(dents.len().saturating_sub(folding));
                 if let Some(p) = &mut self.pred {
                     p.know_dents(car as usize, dents.clone());
                 }

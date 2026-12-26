@@ -277,6 +277,25 @@ pub const DRAWN_SIDE_FRACTION: f64 = 0.35;
 pub const DRAWN_ENERGY_SHARE: f64 = 0.15;
 pub const DRAWN_ENERGY_J: [f64; 2] = [200_000.0, 450_000.0];
 
+/// A front wheel bends where a hard hit reaches it: not at all under the first drawn depth (m),
+/// fully from the second. Estimates: a wheel's arch starts some 0.15 m behind a front's face.
+pub const WHEEL_BEND_M: [f64; 2] = [0.15, 0.4];
+
+/// How bent the wheel centred at `wheel` (model frame) is by `dents`, 0 to 1: by the deepest of
+/// those that came at it, from ahead or from its own side.
+pub fn wheel_bend(dents: &[Dent], wheel: DVec3) -> f64 {
+    let [from, to] = WHEEL_BEND_M;
+    dents
+        .iter()
+        .filter(|d| {
+            let ahead = d.inward.z < -0.5 && d.point.z > wheel.z && d.point.x * wheel.x > -0.1;
+            let beside = d.inward.x * wheel.x < -0.5 * wheel.x.abs() && (d.point.z - wheel.z).abs() < 0.6;
+            d.energy_j > 0.0 && (ahead || beside)
+        })
+        .map(|d| ((drawn_depth(d) - from) / (to - from)).clamp(0.0, 1.0))
+        .fold(0.0, f64::max)
+}
+
 /// The share of the zone behind the face that goes back whole, drawn: the skin and what sits
 /// close behind it (the bumper's beam, the lamps' housings), which an even squeeze would press
 /// through each other. The rest of the zone takes the squeeze.
@@ -992,5 +1011,24 @@ mod tests {
         let e = |m: f64| 0.5 * m * v * v;
         let (d1, d2) = (light.depth_m(e(sedan.test_mass_kg), 1.0), heavy.depth_m(e(2.0 * sedan.test_mass_kg), 1.0));
         assert!((d1 - d2).abs() < 1e-9 && d1 > 0.0, "{d1} {d2}");
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+
+    #[test]
+    fn a_hard_hit_bends_the_front_wheel_it_reaches() {
+        let dent = |point: DVec3, inward: DVec3, depth: f64| Dent { time_s: 0.0, point, inward, energy_j: 4e4, width_m: 0.8, depth_m: depth, radius_m: 1.0, zone_m: 0.74 };
+        let (left, right) = (DVec3::new(0.8, 0.33, 1.4), DVec3::new(-0.8, 0.33, 1.4));
+        let parking = [dent(DVec3::new(0.0, 0.5, 2.4), DVec3::NEG_Z, 0.05)];
+        assert_eq!(wheel_bend(&parking, left), 0.0);
+        let offset = [dent(DVec3::new(0.6, 0.5, 2.4), DVec3::NEG_Z, 0.7)];
+        assert!(wheel_bend(&offset, left) > 0.9 && wheel_bend(&offset, right) == 0.0);
+        let rear = [dent(DVec3::new(0.0, 0.5, -2.4), DVec3::Z, 0.7)];
+        assert_eq!(wheel_bend(&rear, left), 0.0);
+        let side = [dent(DVec3::new(-0.9, 0.5, 1.4), DVec3::X, 0.7)];
+        assert!(wheel_bend(&side, right) > 0.0 && wheel_bend(&side, left) == 0.0);
     }
 }

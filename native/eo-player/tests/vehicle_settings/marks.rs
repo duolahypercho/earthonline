@@ -9,7 +9,7 @@ fn run(ground: Arc<dyn GroundProvider>, seconds: f64, speed: f32, input: StepInp
     player.vehicles.push(Vehicle::spawn(&mut world, TrafficModel::Road(VehicleModel::Sedan).reference(), DVec3::ZERO, 0.0));
     player.enter_vehicle(0);
     for _ in 0..90 {
-        player.fixed_step(&mut world, &StepInput { brake: 1.0, ..Default::default() });
+        player.fixed_step(&mut world, &StepInput { brake: 0.4, ..Default::default() });
     }
     world.physics.bodies[player.vehicles[0].body].set_linvel([0.0, 0.0, speed].into(), true);
     let mut marks = TyreMarks::default();

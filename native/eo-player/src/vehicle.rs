@@ -752,6 +752,12 @@ impl Vehicle {
             return (throttle, brake);
         }
         self.pad_reverse &= self.reverse_selected();
+        if self.pad_reverse && self.forward_speed(world) > PAD_PACE_MPS {
+            // rolling forward (shoved, or down a hill) with reverse still chosen: the brake is a
+            // brake again, not a throttle against the roll
+            (self.transmission.reverse_selected, self.transmission.gear) = (false, 0);
+            (self.pad_reverse, self.pad_hold) = (false, 0.0);
+        }
         let (braking, going) = if self.pad_reverse { (throttle, brake) } else { (brake, throttle) };
         if braking > 0.5 && going < 0.1 && self.reverse_selected() == self.pad_reverse && self.forward_speed(world).abs() < PAD_PACE_MPS {
             self.pad_hold += crate::tuning::FIXED_STEP_S;
