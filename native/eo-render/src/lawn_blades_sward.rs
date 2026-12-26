@@ -1108,7 +1108,8 @@ impl SwardGpu {
         });
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sw-data-bgl"),
-            entries: &[entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(1, wgpu::ShaderStages::VERTEX, ubuf)],
+            // The canopy shading path also reads SwDraw from the fragment stage.
+            entries: &[entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(1, vf, ubuf)],
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("sw-data-bg"), layout: &data_bgl, entries: &[bge(0, &clumps_buf), bge(1, &draw_u)] });
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
