@@ -189,7 +189,7 @@ fn heye_sample_iris(local_uv: vec2<f32>, idx: u32, duvx: vec2<f32>, duvy: vec2<f
 // The m5 chart runs outer to inner and upper to lower on both eyes.
 // Only the inner and upper shadow radii are nonzero. All four borders
 // attenuate the mask. The shared cornea pass has no scene colour for blur.
-fn heye_lid_opacity(uv: vec2<f32>) -> f32 {
+fn heye_lid_opacity(uv: vec2<f32>, portrait: bool) -> f32 {
     let d = vec4<f32>(uv.x, 1.0 - uv.x, uv.y, 1.0 - uv.y);
     let shadow = saturate((vec2<f32>(1.0) - d.yz / vec2<f32>(0.274399, 0.7504))
         / vec2<f32>(1.0 - 0.708, 1.0 - 0.4864));
@@ -199,7 +199,13 @@ fn heye_lid_opacity(uv: vec2<f32>) -> f32 {
     let union_mask = 1.0 - (1.0 - shadow.x) * (1.0 - shadow.y);
     let mask = saturate(union_mask * keep.x * keep.y * keep.z * keep.w);
     let t = mask * mask;
-    return 1.0 - (1.0 - 0.25 * t) * (1.0 - (1.0 - 0.901042) * t);
+    let opacity = 1.0 - (1.0 - 0.25 * t) * (1.0 - (1.0 - 0.901042) * t);
+    if (!portrait) { return opacity; }
+    // The shell overlaps the lid and the caruncle. Taper the contact
+    // seal at the same four boundaries as the authored absorption.
+    let h = uv.y;
+    let seal = (1.0 - smoothstep(0.03, 0.38, h)) * 0.45 + smoothstep(0.80, 1.0, h) * 0.24;
+    return opacity + (1.0 - opacity) * seal * keep.x * keep.y * keep.z * keep.w;
 }
 
 // Unreal Engine, Copyright 1998–2026 Epic Games, Inc. All rights reserved.
@@ -459,14 +465,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     if (is_cornea_shell && chart == 155u && (mat.flags & HERO_M_ATLAS) != 0u) {
         if (!lid_pass) { return vec4<f32>(0.0); }
         // Premultiplied absorption over the lit eye, before the m7 wet edge.
-        var opacity = heye_lid_opacity(in.uv);
-        if (hero_is_portrait(inst.rig_info.y)) {
-            // The soft lid shell shares its animation with the lids. Carry a
-            // denser contact shadow at the upper lashes and a lighter seal below.
-            let h = in.uv.y;
-            let seal = (1.0 - smoothstep(0.03, 0.38, h)) * 0.45 + smoothstep(0.80, 1.0, h) * 0.24;
-            opacity += (1.0 - opacity) * seal;
-        }
+        let opacity = heye_lid_opacity(in.uv, hero_is_portrait(inst.rig_info.y));
         return vec4<f32>(0.0, 0.0, 0.0, opacity);
     }
     let is_hero_cast = (vflags & HERO_VF_HERO_CAST) != 0u;
@@ -642,7 +641,10 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
                 let gloss = look.key.xyz * vis_c * cos_incidence * highlight;
                 cornea_spec = max(cornea_spec, sky) + min(gloss, look.key.xyz * 0.12);
             }
-            let alpha = fresnel * coverage;
+            // Match transmission to the same interface used for the
+            // reflected light on the portrait margin and globe.
+            let film = collection_fresnel(vec3f(HEYE_SOURCE_F0), nv).x;
+            let alpha = select(fresnel, film, portrait_margin) * coverage;
             let fog = hero_fog_factor_iv(world, iv_c);
             let air = hero_apply_fog_iv(world, vec3<f32>(0.0), iv_c);
             return vec4<f32>(cornea_spec * (coverage * (1.0 - fog)) + air * alpha, alpha);

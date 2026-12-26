@@ -1106,15 +1106,17 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             // The mouth and orbital folds already have local shadowing.
             // Allow shallow dermal diffusion into the baked cavity.
             out.ao = mix(out.ao, sqrt(out.ao), 0.91);
-            // The local groom bake contributes a short-range shadow to the
-            // brow ridge. Keep the eye socket's own visibility independent.
-            // The paired lid has a separate albedo tile. Bring the same
-            // measured visibility down to the upper lash roots as well.
+            // The face channel includes both socket visibility and the
+            // groom bake. At the lid fold it can be dark even where no
+            // fibre reaches. Apply the shelter to the lighting alone.
+            // Paired residents have a separate albedo tile for the lid.
             let edge = select(vec2f(0.022, 0.053), vec2f(-0.005, 0.018), resident_skin);
             let groom_band = smoothstep(edge.x, edge.y, hy) * (1.0 - smoothstep(0.105, 0.159, hy))
                 * smoothstep(0.01, 0.054, ax) * (1.0 - smoothstep(0.22, 0.31, ax));
             let shelter = saturate(0.99 - in.head_local_ao.w) * groom_band * front;
-            out.albedo *= 1.0 - shelter * 0.73;
+            if (resident_skin) {
+                out.albedo *= 1.0 - shelter * 0.73;
+            }
             out.pore_cav *= 1.0 - shelter;
             // The fitted face uses a continuous skin material through
             // the vermilion. Account for the opposite lip occluding the
@@ -1141,7 +1143,9 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 let fine = hskin_freckle_layer(p * 65.0, 0.19, 0.47);
                 let deep = hskin_freckle_layer(p * 39.0, 0.175, 0.27);
                 let freckle = (0.88 * fine + 0.79 * deep) * (0.33 + 0.67 * sun) * front;
-                let under_eye = exp(-hskin_sq((ax - 0.128) / 0.084) - hskin_sq((hy + 0.059) / 0.029));
+                // A calibrated regional chart already carries the lower lid pigment.
+                let under_eye = select(0.0, exp(-hskin_sq((ax - 0.128) / 0.084)
+                    - hskin_sq((hy + 0.059) / 0.029)), resident_skin || !regions);
                 let upper_lip = exp(-hskin_sq(ax / 0.10) - hskin_sq((hy + 0.278) / 0.014));
                 let lower_lip = exp(-hskin_sq(ax / 0.079) - hskin_sq((hy + 0.317) / 0.018));
                 let film = max(upper_lip, lower_lip);
