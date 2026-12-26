@@ -2539,7 +2539,8 @@ impl SkyGpu {
         // FX: luminaires and rain.
         let fx_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky-fx-bgl"),
-            entries: &[entry(0, vf, ubuf), entry(1, vf, ubuf), entry(2, wgpu::ShaderStages::VERTEX, sbuf(true))],
+            // 3-5: the ranked frame lights the rain reads (`--lit-rain`); bound either way.
+            entries: &[entry(0, vf, ubuf), entry(1, vf, ubuf), entry(2, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(3, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(4, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(5, wgpu::ShaderStages::VERTEX, sbuf(true))],
         });
         let fx_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sky-fx-bg"),
@@ -2548,6 +2549,9 @@ impl SkyGpu {
                 wgpu::BindGroupEntry { binding: 0, resource: init.look_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: sprites.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: frame_lights.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: light_order.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: counter.as_entire_binding() },
             ],
         });
         // (`--lamp-ownership` is the file's one switch block: cut out, the text is as it was.)

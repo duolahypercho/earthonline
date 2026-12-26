@@ -10,6 +10,10 @@
 @group(0) @binding(0) var<uniform> look: Look;
 @group(0) @binding(1) var<uniform> skyu: Sky;
 @group(0) @binding(2) var<storage, read> fx_lights: array<FxLight>;
+// (`--lit-rain`) the frame's lights, their nearest-first order and count.
+@group(0) @binding(3) var<storage, read> fx_frame_lights: array<FxLight>;
+@group(0) @binding(4) var<storage, read> fx_light_order: array<u32>;
+@group(0) @binding(5) var<storage, read> fx_light_count: array<u32>;
 
 struct FxLight {
     pos: vec3<f32>,
@@ -526,6 +530,42 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
 
 // ---- rain ----
 
+// (`--lit-rain`) lights read per drop (the nearest), and the drop's brightness
+// over a matte white card under the same light.
+const FX_RAIN_LIGHTS: u32 = 48u;
+const FX_RAIN_GAIN: f32 = 2.5;
+
+/// The nearest lamps' and headlamps' light a drop at `p` sends to the eye. A
+/// drop refracts most of it onward, so a lamp behind the rain lights it far
+/// more than one beside or behind the camera.
+fn fx_rain_light(p: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let to_eye = normalize(skyu.eye.xyz - p);
+    let n = min(min(fx_light_count[0], arrayLength(&fx_light_order)), FX_RAIN_LIGHTS);
+    for (var k = 0u; k < n; k = k + 1u) {
+        let l = fx_frame_lights[fx_light_order[k]];
+        let v = p - l.pos;
+        let d2 = max(dot(v, v), 1.0);
+        let q = d2 / max(l.range * l.range, 1e-3);
+        if (q >= 1.0) {
+            continue;
+        }
+        let ray = v / sqrt(d2);
+        var cone = 1.0;
+        if (l.cos_inner > l.cos_outer) {
+            cone = smoothstep(l.cos_outer, l.cos_inner, dot(ray, l.dir));
+        }
+        let ahead = max(dot(ray, to_eye), 0.0);
+        let back = max(-dot(ray, to_eye), 0.0);
+        let ahead2 = ahead * ahead;
+        let back4 = back * back * back * back;
+        let phase = 0.12 + 2.4 * ahead2 * ahead2 + 0.35 * back4 * back4;
+        let window = (1.0 - q * q) * (1.0 - q * q);
+        sum += l.color * (l.intensity * cone * window * phase / d2);
+    }
+    return min(sum * skyu.bloom_w2.z * (FX_RAIN_GAIN / 3.14159), vec3<f32>(24.0 * skyu.bloom_w2.z));
+}
+
 const FX_NEAR_N: u32 = 6000u;
 const FX_FAR_N: u32 = 5000u;
 
@@ -688,7 +728,12 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let glint_drop = select(0.0, select(0.0, 0.24, h2 < 0.06 && near), weather_fx)
         + select(0.0, select(0.0, 0.38, h2 < 0.10 && near && skyu.night.x > 0.25), cs_rain);
     let flash_tint = vec3<f32>(1.0) + vec3<f32>(2.4, 3.0, 4.4) * skyu.wind.w;
-    let base_tint = (look.fog_color.xyz * select(1.1, mix(0.98, 1.14, heavy_r), vc_on) + lamp_lit + sun_lit);
+    var drop_light = lamp_lit;
+    if (SF_LIT_RAIN) {
+        // a quarter of the constant tint stays for the lights past the nearest
+        drop_light = lamp_lit * 0.25 + fx_rain_light(0.5 * (a + b));
+    }
+    let base_tint = (look.fog_color.xyz * select(1.1, mix(0.98, 1.14, heavy_r), vc_on) + drop_light + sun_lit);
     let tint = base_tint * select(vec3<f32>(1.0 + 3.0 * skyu.wind.w), flash_tint, vc_on) * (1.0 + 0.35 * (h1 - 0.5) + select(0.0, 0.28, h2 < 0.12) + glint_drop);
     let cov_floor = select(0.18, select(select(mix(0.11, 0.20, heavy_r), mix(0.20, 0.30, heavy_r), cs_rain), select(mix(0.09, 0.16, heavy_r), mix(0.16, 0.26, heavy_r), cs_rain), near), vc_on);
     let alpha_cap = select(1.0, select(select(0.28, 0.32, cs_rain), select(0.20, 0.25, cs_rain), near), vc_on);
