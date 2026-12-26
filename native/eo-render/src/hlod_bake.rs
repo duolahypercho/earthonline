@@ -2078,8 +2078,12 @@ fn kit_far(ctx: &BakeContext, b: u32, group: u32) -> Option<Far> {
     let mut plant: Vec<(f32, Vec<([[f32; 3]; 3], [f32; 3], [f32; 3])>)> = vec![];
     let mut raw_bays: Vec<(Option<usize>, Vec<[f32; 3]>)> = vec![];
     let mut pitched = false;
+    // (`--side-walls`) the side and rear faces' own finish, as the near kit draws it.
+    let side = eo_kit::side_walls::finish(&planned, &drawn);
     for part in &parts {
-        let name = drawn.materials.get(&part.slot).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| wall.clone());
+        let name = eo_kit::side_walls::name_for(&planned, part, side.as_deref())
+            .or_else(|| drawn.materials.get(&part.slot).cloned().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| wall.clone());
         let (mut rgb, glass) = colour_of(&name);
         sink.positions.clear();
         sink.normals.clear();
