@@ -4974,6 +4974,22 @@ fn pv_gutter(s: ptr<function, Surface>, world: vec3<f32>, across: f32, dpx: vec3
     (*s).rough = clamp(mix((*s).rough, rough, PV_K), 0.3, 1.0);
 }
 
+// (`--garage-aprons`) Ten years of cars over an apron: two streaks of rubber
+// and dirt running out to the kerb, and oil where an engine waited. `g` the
+// kerb coordinate's gradient (the streaks run along it, across the walk).
+fn ga_marks(s: ptr<function, Surface>, world: vec3<f32>, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
+    let px = max(length(dpx), length(dpy));
+    var q = world.xz;
+    if (length(g) > 0.3) {
+        q = vec2<f32>(cv_along(world.xz, g), dot(world.xz, normalize(g)));
+    }
+    let streak = smoothstep(0.52, 0.80, st_noise(vec2<f32>(q.x / 0.20, q.y / 1.9) + vec2<f32>(4.0, 1.0))) * (0.6 + 0.4 * st_noise(q / 0.12));
+    let oil = smoothstep(0.68, 0.86, st_noise(q / 0.42 + vec2<f32>(27.0, 8.0)) * 0.7 + st_noise(q / 0.09) * 0.3);
+    let grit = (st_noise(q / 0.03) - 0.5) * (1.0 - smoothstep(0.01, 0.04, px));
+    (*s).albedo = clamp((*s).albedo * (1.0 - 0.34 * streak) * (1.0 - 0.50 * oil) * (1.0 + 0.22 * grit), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp((*s).rough - 0.2 * oil - 0.06 * streak, 0.3, 1.0);
+}
+
 // Dry street brick, linear (sRGB about 120, 85, 70).
 const PV_BRICK: vec3<f32> = vec3<f32>(0.170, 0.087, 0.060);
 

@@ -336,6 +336,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--pave-wear".into(), "--no-pave-wear".into()));
     registered.insert(("--road-age".into(), "--no-road-age".into()));
     registered.insert(("--zip-barrier".into(), "--no-zip-barrier".into()));
+    registered.insert(("--garage-aprons".into(), "--no-garage-aprons".into()));
     registered.insert(("--dry-ground".into(), "--no-dry-ground".into()));
     registered.insert(("--ground-banks".into(), "--no-ground-banks".into()));
     registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));

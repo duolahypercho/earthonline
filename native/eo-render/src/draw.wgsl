@@ -1771,6 +1771,16 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
             cv_covers(&s, in.world, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0), g, dpx, dpy, true);
         }
     }
+    if (GARAGE_APRONS && distance(in.color, GARAGE_APRON_TINT) < 0.003) {
+        let rx = cc0_drx;
+        let ry = cc0_dry;
+        let det = rx.x * ry.z - rx.z * ry.x;
+        var g = vec2<f32>(0.0);
+        if (abs(det) > 1e-14) {
+            g = vec2<f32>(cc0_daux.x * ry.z - cc0_daux.y * rx.z, cc0_daux.y * rx.x - cc0_daux.x * ry.x) / det * 6.35;
+        }
+        ga_marks(&s, in.world, g, dpx, dpy);
+    }
     if (PAVE_WEAR && n_geom.y > 0.62 && cls == SC_GUTTER) {
         pv_gutter(&s, in.world, in.aux.y * 6.35, dpx, dpy);
     }

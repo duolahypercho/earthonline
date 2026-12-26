@@ -23,9 +23,11 @@
 //!   wheel paths, drip and parking oil, sealed cracks, patches, worn paint.
 //! - `--zip-barrier` (eo-landmarks bridge_roads.rs, which reads it): the Golden
 //!   Gate's movable median as separate hinged units.
+//! - `--garage-aprons` (eo-street street_dress.rs, which reads it): a kerb cut
+//!   and a marked apron at every house's garage door.
 
 /// The switches, for the parsers and the switch list.
-pub const SWITCHES: [&str; 16] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier"];
+pub const SWITCHES: [&str; 18] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier", "--garage-aprons", "--no-garage-aprons"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
