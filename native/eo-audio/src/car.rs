@@ -621,8 +621,8 @@ fn shot_sample(shot: Shot, t: f32, n: f32, v: &mut ShotVoice, muffle: f32, rate:
         *lp
     };
     match shot {
-        Shot::Handle => 0.10 * hit(0.0, 0.004) * (tone(1_400.0) + 0.5 * n) + 0.08 * hit(0.045, 0.006) * (tone(760.0) + 0.3 * n),
-        Shot::Latch => 0.17 * hit(0.0, 0.005) * (0.6 * tone(1_850.0) + 0.5 * n) + 0.14 * hit(0.028, 0.009) * (tone(880.0) + 0.3 * n),
+        Shot::Handle => 0.15 * hit(0.0, 0.004) * (tone(1_400.0) + 0.5 * n) + 0.12 * hit(0.045, 0.006) * (tone(760.0) + 0.3 * n),
+        Shot::Latch => 0.25 * hit(0.0, 0.005) * (0.6 * tone(1_850.0) + 0.5 * n) + 0.21 * hit(0.028, 0.009) * (tone(880.0) + 0.3 * n),
         Shot::Slam(leaf, k) => {
             // the leaf's own notes: a door, a slider, a trunk lid, a bonnet's thin sheet
             let (boom, low_note, high_note, ring_s) = match leaf {
@@ -639,7 +639,8 @@ fn shot_sample(shot: Shot, t: f32, n: f32, v: &mut ShotVoice, muffle: f32, rate:
             let latch = hit(0.012, 0.006) * (0.5 * tone(1_250.0) + 0.5 * n);
             // inside the car the shell keeps only the thump
             let mids = 1.0 - 0.85 * muffle;
-            arrive * k * ((0.16 - 0.09 * mids) * body + 0.16 * mids * panel + 0.3 * air) + (0.3 + 0.7 * k) * 0.08 * mids * latch
+            // a shut door is well over an idling engine: some 10 dB at the peak
+            1.8 * (arrive * k * ((0.16 - 0.09 * mids) * body + 0.16 * mids * panel + 0.3 * air) + (0.3 + 0.7 * k) * 0.08 * mids * latch)
         }
         Shot::Strut => {
             let env = (t / 0.06).min(1.0) * if t > 0.7 { (1.0 - (t - 0.7) / 0.2).max(0.0) } else { 1.0 };
@@ -725,7 +726,7 @@ pub struct CarAudio {
     open: f32,
     /// Seconds since which a latch caught is still recent.
     slammed: f32,
-    locks: u32,
+    locks: Option<u32>,
     near: [f32; 3],
     at: [f32; 3],
     /// Seconds the chassis voice stays after the car was left or a door moved.
@@ -855,7 +856,7 @@ impl CarAudio {
         self.shook *= (-dt / 0.16).exp();
         self.slammed = (self.slammed - dt).max(0.0);
         let locks = LOCKS.load(Ordering::Relaxed);
-        if std::mem::replace(&mut self.locks, locks) != locks {
+        if self.locks.replace(locks).is_some_and(|heard| heard != locks) {
             // a locked car is tried from outside: heard at the door the player stands at
             let at = input.map_or(self.near, |i| i.pos);
             self.at = at;

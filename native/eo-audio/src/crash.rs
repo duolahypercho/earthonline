@@ -179,10 +179,10 @@ impl Rub {
     }
 }
 
-/// How sharp a blow is: the frequency its force reaches up to, Hz. Estimate: 400 at walking
-/// speed, 6,000 from 14 m/s.
+/// How sharp a blow is: the frequency its force reaches up to, Hz. Estimate: 1,200 at walking
+/// speed (struck sheet steel rings mostly from 500 Hz to 2 kHz), 6,000 from 14 m/s.
 fn edge_hz(closing_mps: f32) -> f32 {
-    400.0 + 5_600.0 * (closing_mps / 14.0).clamp(0.0, 1.0).powf(1.3)
+    1_200.0 + 4_800.0 * (closing_mps / 14.0).clamp(0.0, 1.0).powf(1.3)
 }
 
 struct Ringing {
@@ -430,8 +430,8 @@ pub(crate) struct Voice {
 
 /// Set so that the full blow peaks just under the limiter (0.9) and the full scrape has a level
 /// of about -24 dBFS, the bank's loop loudness (tests/crash.rs prints both).
-const SHELL_OUT: f32 = 0.30;
-const PANEL_OUT: f32 = 0.22;
+const SHELL_OUT: f32 = 0.20;
+const PANEL_OUT: f32 = 0.30;
 const CRUNCH_OUT: f32 = 0.30;
 const GLASS_OUT: f32 = 0.11;
 const SCRAPE_OUT: f32 = 0.20;
@@ -440,7 +440,8 @@ impl Voice {
     pub(crate) fn crash(owner: u32, blow: Blow, tone: &Tone, rate: f32) -> Self {
         let mut rng = blow.seed | 1;
         let mut near = |hz: f32| hz * (1.0 + 0.08 * xorshift_f32(&mut rng)); // no two cars alike
-        let edge = edge_hz(blow.closing_mps);
+        // a kerb is met by a tyre first: no sharp edge to it
+        let edge = edge_hz(blow.closing_mps) * if blow.struck == Struck::Kerb { 0.25 } else { 1.0 };
         // a mode over the edge is struck less
         let reach = |hz: f32| 1.0 / (1.0 + (hz / edge).powi(2));
         let metal = match blow.struck {
