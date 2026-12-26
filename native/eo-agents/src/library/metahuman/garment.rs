@@ -668,8 +668,8 @@ impl Build {
 }
 
 // The outer cap has to follow the descending arm through its turn. Keep
-// its shared rest points and quantized joint support. At the inside of
-// the armhole, the source weights already preserve clearance to the yoke.
+// its shared rest points and quantized joint support. At the front
+// seam, the panel follows the neck while the sleeve follows the arm.
 fn shoulder_weights(mesh: &mut Mesh, shoulder: Vec3) {
     use crate::pose_pool::J_R_UARM;
     for (v, extra) in mesh.tier.vertices.iter_mut().zip(&mesh.extra) {
@@ -685,10 +685,23 @@ fn shoulder_weights(mesh: &mut Mesh, shoulder: Vec3) {
             * falloff(p.z - shoulder.z - 0.010, 0.025);
         let arm = if p.x > 0. { J_L_UARM } else { J_R_UARM };
         let Some(j) = v.joints.iter().position(|&j| j as usize == arm) else { continue };
-        if cap == 0. || v.weights[j] == 0 || v.weights[j] == 255 {
+        if v.weights[j] == 0 || v.weights[j] == 255 {
             continue;
         }
         let Some(k) = v.joints.iter().position(|&k| k as usize == arm - 1) else { continue };
+        // As the arm lowers, the moving edge can turn a narrow triangle
+        // over against the chest. Share the load with the clavicle at the
+        // front of the armhole, tapering away before the cap and underarm.
+        let front = ease(-x / 0.045)
+            * ease((y + 0.050) / 0.050)
+            * ease((0.012 - y) / 0.032)
+            * ease((p.z - shoulder.z - 0.085) / 0.030)
+            * ease((x + 0.084) / 0.024);
+        if v.weights[k] != 0 {
+            let shift = ((12.750 * front).round() as u8).min(v.weights[j] - 1);
+            v.weights[j] -= shift;
+            v.weights[k] += shift;
+        }
         let shift = ((24. * cap).round() as u8).min(v.weights[k].saturating_sub(1));
         v.weights[j] += shift;
         v.weights[k] -= shift;
