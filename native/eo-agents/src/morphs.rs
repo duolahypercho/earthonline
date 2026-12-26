@@ -1777,6 +1777,16 @@ impl FacialController {
             target[VI_AA] = 0.45 * laugh_osc;
             target[AK_CHEEK_SQUINT_L] = (target[AK_CHEEK_SQUINT_L] + 0.25).min(1.0);
             target[AK_CHEEK_SQUINT_R] = (target[AK_CHEEK_SQUINT_R] + 0.25).min(1.0);
+            if portrait {
+                // Let the expression filter ease the laugh in and out. The jaw
+                // can oscillate with each breath while the cheeks stay raised.
+                for i in 0..2 {
+                    let strength = smile * (1.0 - target[AK_EYE_WIDE_L + i]);
+                    target[AK_EYE_SQUINT_L + i] = target[AK_EYE_SQUINT_L + i].max(0.53 * strength);
+                    target[AK_NOSE_SNEER_L + i] = target[AK_NOSE_SNEER_L + i].max(0.19 * strength);
+                    target[AK_MOUTH_UPPER_UP_L + i] = target[AK_MOUTH_UPPER_UP_L + i].max(0.13 * strength);
+                }
+            }
         } else if living_face {
             let raw_sv = if let Some(sv) = inp.speech_viseme {
                 sv

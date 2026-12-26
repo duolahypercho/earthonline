@@ -79,7 +79,6 @@ pub fn articulate_portrait(w: &mut [f32]) {
         w[AK_MOUTH_PRESS_L + i] = w[AK_MOUTH_PRESS_L + i].max(seal);
         w[AK_MOUTH_UPPER_UP_L + i] = w[AK_MOUTH_UPPER_UP_L + i].max(lift) * (1. - seal);
         w[AK_MOUTH_LOWER_DOWN_L + i] = w[AK_MOUTH_LOWER_DOWN_L + i].max(drop) * (1. - seal);
-        w[AK_EYE_WIDE_L + i] *= 1. - w[AK_EYE_BLINK_L + i];
     }
 }
 
@@ -98,24 +97,23 @@ pub fn couple_portrait_expression(w: &mut [f32], sparse_lids: bool) {
         let smile = w[AK_MOUTH_SMILE_L + i].clamp(0., 1.);
         let wide = w[AK_EYE_WIDE_L + i].clamp(0., 1.);
         let strength = smile * (1. - wide);
-        let open = w[AK_JAW_OPEN].clamp(0., 1.);
-        let laugh = strength * (2.6 * open).min(1.);
+        // A vowel can open the jaw as far as a laugh. Only the controller
+        // knows whether this is a laugh, so keep speech out of the smile.
         if sparse_lids {
             // Follow the smile with a small amount of upper lid travel.
             // A deeper blink or downward glance takes priority.
-            let rest = 0.10 * strength + 0.055 * laugh;
+            let rest = 0.10 * strength;
             w[AK_EYE_BLINK_L + i] = w[AK_EYE_BLINK_L + i].max(rest);
         }
         let lid = 1. - w[AK_EYE_BLINK_L + i].clamp(0., 1.);
-        let contraction = ((1.09 * strength + 0.27 * laugh) * lid).min(1.);
+        let contraction = (1.09 * strength * lid).min(1.);
         w[AK_CHEEK_SQUINT_L + i] = w[AK_CHEEK_SQUINT_L + i].max(contraction);
         // Keep the authored blink in charge of contact. The lower lid and
         // upper lid must reach the same edge even on a smiling or surprised face.
         w[AK_EYE_WIDE_L + i] = wide * lid;
-        w[AK_EYE_SQUINT_L + i] = w[AK_EYE_SQUINT_L + i].max(0.40 * strength + 0.13 * laugh) * lid;
-        w[AK_MOUTH_DIMPLE_L + i] = w[AK_MOUTH_DIMPLE_L + i].max(0.065 * strength + 0.048 * laugh);
-        w[AK_NOSE_SNEER_L + i] = w[AK_NOSE_SNEER_L + i].max(0.069 * strength + 0.125 * laugh);
-        w[AK_MOUTH_UPPER_UP_L + i] = w[AK_MOUTH_UPPER_UP_L + i].max(0.13 * laugh);
+        w[AK_EYE_SQUINT_L + i] = w[AK_EYE_SQUINT_L + i].max(0.40 * strength) * lid;
+        w[AK_MOUTH_DIMPLE_L + i] = w[AK_MOUTH_DIMPLE_L + i].max(0.065 * strength);
+        w[AK_NOSE_SNEER_L + i] = w[AK_NOSE_SNEER_L + i].max(0.069 * strength);
     }
 }
 
@@ -156,6 +154,55 @@ mod tests {
         assert_eq!(w[AK_EYE_SQUINT_L], 0.);
         assert_eq!(w[AK_EYE_WIDE_R], 0.6);
         assert_eq!(w[AK_MOUTH_SMILE_L], 0.7);
+    }
+
+    #[test]
+    fn portrait_speech_preserves_a_steady_smile_across_vowels_and_lip_contact() {
+        for sparse_lids in [false, true] {
+            let pose = |phone| {
+                let mut w = [0.; HERO_MORPH_WEIGHTS];
+                w[phone] = 1.;
+                w[AK_MOUTH_SMILE_L] = 0.64;
+                w[AK_MOUTH_SMILE_R] = 0.48;
+                articulate_portrait(&mut w);
+                couple_portrait_expression(&mut w, sparse_lids);
+                w
+            };
+            let closed = pose(VI_PP);
+            let open = pose(VI_AA);
+            assert_eq!(closed[AK_JAW_OPEN], 0.);
+            assert!(open[AK_JAW_OPEN] > 0.5);
+            for key in [AK_EYE_BLINK_L, AK_EYE_SQUINT_R, AK_CHEEK_SQUINT_L, AK_NOSE_SNEER_R] {
+                assert_eq!(closed[key], open[key]);
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_laugh_raises_cheeks_and_nose_even_at_the_same_smile() {
+        let mut input = FacialInput { smile: 0.85, ..Default::default() };
+        let pose = |input: &FacialInput| {
+            let mut w = FacialController::default().step_portrait(input).weights;
+            articulate_portrait(&mut w);
+            couple_expression(&mut w);
+            w
+        };
+        let smile = pose(&input);
+        input.laughing = true;
+        let laugh = pose(&input);
+        assert!(laugh[AK_NOSE_SNEER_L] > smile[AK_NOSE_SNEER_L]);
+        assert!(laugh[AK_EYE_SQUINT_R] > smile[AK_EYE_SQUINT_R]);
+        assert!(laugh[AK_MOUTH_UPPER_UP_L] > smile[AK_MOUTH_UPPER_UP_L]);
+    }
+
+    #[test]
+    fn portrait_blink_attenuates_wide_eyes_once() {
+        let mut w = [0.; HERO_MORPH_WEIGHTS];
+        w[AK_EYE_WIDE_R] = 0.6;
+        w[AK_EYE_BLINK_R] = 0.5;
+        articulate_portrait(&mut w);
+        couple_expression(&mut w);
+        assert_eq!(w[AK_EYE_WIDE_R], 0.3);
     }
 
     #[test]
