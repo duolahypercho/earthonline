@@ -1119,7 +1119,20 @@ fn hero_fog_factor(world: vec3<f32>) -> f32 {
 }
 
 // Range + aerial fog + `IV_DEPTH_HAZE` subterranean/conservatory distance haze matching `look_light.wgsl`.
-fn hero_apply_fog_iv(world: vec3<f32>, col: vec3<f32>, iv: IvEval) -> vec3<f32> {
+/// (`--station-rider-light`, natural_sky.rs) A person below ground whose light is dim is
+/// raised by `extra.x` times: what already stands as bright as a lit floor (about 0.1 of the
+/// renderer's units) is left as it is.
+fn hero_station_person(c: vec3<f32>, y: f32) -> vec3<f32> {
+    let gain = skyu.extra.x;
+    if (gain <= 1.0 || y > -2.5) {
+        return c;
+    }
+    let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return c * mix(gain, 1.0, smoothstep(0.02, 0.1, lum));
+}
+
+fn hero_apply_fog_iv(world: vec3<f32>, lit_in: vec3<f32>, iv: IvEval) -> vec3<f32> {
+    let col = hero_station_person(lit_in, world.y);
     if (SF_INTERIOR_VOLUMES && iv_enabled()) {
         let vd = length(world - look.cam_pos.xyz);
         let dh = world.y - look.cam_pos.y;
