@@ -97,6 +97,12 @@ pub(super) struct Species {
     area: f32,
 }
 
+// Inspection specimens carry their own crown records outside the street
+// survey. Keep using those records at every distance, including the wood.
+pub(in crate::survey_models) fn applies(row: usize) -> bool {
+    leaf_shapes::measured() && crate::survey_models::index(row).is_some()
+}
+
 pub(super) fn species(crown: &Crown, tree: &Growth) -> Result<Species> {
     let group = family(&tree.key, &crown.kind);
     let row = TABLE
@@ -332,7 +338,7 @@ fn close_shoot(raw: &[i16; 12], pos: &[i16; 3], seed: u64) -> (Sprig, ramify::Sh
 /// has too few cards for wood of their own.
 pub(in crate::survey_models) fn net(crown: &Crown, tree: &Growth, level: usize, close: bool, nodes: &[[i16; 5]]) -> Result<Option<ramify::Net>> {
     let own = crate::survey_models::botanical_box() && tree.key == box_tree::KEY;
-    if !leaf_shapes::full() || level > 1 || own {
+    if !leaf_shapes::full() || level > 1 || own || !applies(tree.row) {
         return Ok(None);
     }
     let shoots: Vec<ramify::Shoot> = if close {

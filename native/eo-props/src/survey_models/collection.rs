@@ -208,6 +208,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nursery_crowns_keep_their_geometry_with_measured_street_trees() -> Result<()> {
+        if !SET.root().is_some_and(|p| p.join("collection.json.gz").exists()) {
+            eprintln!("optional tree collection not installed");
+            return Ok(());
+        }
+        // The process-wide leaf switches are set once at game startup.
+        const CHILD: &str = "EO_TEST_NURSERY_CROWNS";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .env(CHILD, "1")
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .status()?;
+            ensure!(status.success(), "nursery crown check failed");
+            return Ok(());
+        }
+        set_natural_leaves(true);
+        leaf_shapes::set(true);
+        let original = specimens()?;
+        leaf_shapes::set_measured(true);
+        leaf_shapes::set_full(true);
+        let measured = specimens()?;
+        assert_eq!(original.len(), measured.len());
+        for ((row, key, a), (other, name, b)) in original.into_iter().zip(measured) {
+            assert_eq!((row, &key), (other, &name));
+            assert!(a.positions == b.positions && a.indices == b.indices, "{key} geometry");
+            assert!(a.uvs == b.uvs && a.normals == b.normals && a.colors == b.colors, "{key} surface");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn collection_excludes_all_street_rows_and_empty_sites() -> Result<()> {
         if !SET
             .root()
