@@ -5509,7 +5509,14 @@ fn lm_conservatory_surface(
     let lamps_cl = skyu.night.x;
     if (lamps_cl > 0.001) {
         let is_vert = 1.0 - lm_ss(0.25, 0.55, abs(n.y));
-        let vert_glow = vec3<f32>(0.94, 0.62, 0.26);
+        var vert_glow = vec3<f32>(0.94, 0.62, 0.26);
+        if (WL_ON) {
+            // (`--window-rule`) each arch its own: a few dark, the rest uneven and warm
+            let arch = i32(floor(wl_along(world, n) / 5.0));
+            let h = wl_h(0x46455252u, arch, 313u);
+            let lamp = mix(vec3<f32>(1.0, 0.56, 0.24), vec3<f32>(1.0, 0.76, 0.50), wl_h(0x46455252u, arch, 314u));
+            vert_glow = lamp * (select(0.1, mix(0.3, 0.95, wl_h(0x46455252u, arch, 315u)), h > 0.2) * WL_LEVEL);
+        }
         let roof_glow = vec3<f32>(0.34, 0.25, 0.14);
         rm_emit = rm_emit + mix(roof_glow, vert_glow, is_vert) * lamps_cl;
     }
@@ -5778,6 +5785,13 @@ fn lm_crown_led(u_m: f32, y_rel: f32, crown_m: f32) -> vec3<f32> {
     return mix(wash, white, top);
 }
 
+// (`--window-rule`) a landmark tower's glazing by the one rule (rooms.wgsl `wl_far_light`);
+// its building is told apart by where it stands (the style's `params`).
+fn lm_rule_light(m: Material, world: vec3<f32>, n: vec3<f32>, fx: f32, fy: f32) -> vec3<f32> {
+    let group = bitcast<u32>(m.params.z) ^ (bitcast<u32>(m.params.w) * 2654435761u);
+    return wl_far_light(group, n, world, true, fx, fy, look.rooms_env, look.rooms_work);
+}
+
 fn lm_authored(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
     let i = min(u32(round(max(m.rough_flatten, 0.0))), max(LM_FACADE_COUNT, 1u) - 1u) * LM_FACADE_ROWS;
     let r0 = LM_FACADES[i];
@@ -5846,7 +5860,12 @@ fn lm_authored(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3
             pane_mod0 = mix(1.0, clamp(mix(cg0 * vb0, cg0 * 0.46 * vs0, ib0), 0.24, 1.24), 1.0 - a_lm0);
         }
         // The far boxes' window luminance: 25 lux on a diffuser (sky_far_windows).
-        rm_emit = rm_emit + col * (k * pane_mod0) * glass * level * 25.0 / LK_PI;
+        if (WL_ON) {
+            let fw = abs(dpx) + abs(dpy);
+            rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * 25.0 / LK_PI;
+        } else {
+            rm_emit = rm_emit + col * (k * pane_mod0) * glass * level * 25.0 / LK_PI;
+        }
     }
 }
 
@@ -6054,7 +6073,12 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         let col = select(warm_c, cool_c, cool > 0.5);
         // past a bay a pixel, the mean (the floors' mean share x the mean dimming).
         let k = mix(lit * dim, occ * 0.78, lm_ss(0.25, 0.6, max(fu / bay, fv)));
-        rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1);
+        if (WL_ON) {
+            let fw = abs(dpx) + abs(dpy);
+            rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * max(r3.w, 0.1);
+        } else {
+            rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1);
+        }
     }
 }
 
@@ -6521,6 +6545,9 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
                 let col_acc = lm_aaa_night_accent(accent_code);
                 let acc_gain = select(1.0, 1.45, accent_code == 1u);
                 rm_emit = rm_emit + col_acc * glass * level * max(r3.w, 0.1) * acc_gain;
+            } else if (WL_ON) {
+                let fw = abs(dpx) + abs(dpy);
+                rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * max(r3.w, 0.1);
             } else {
                 // Multi-scale irregular office/residential tenant suites surviving at 1.5-4 km:
                 // never collapses to a uniform per-floor neon blind at Bay Bridge distance.
