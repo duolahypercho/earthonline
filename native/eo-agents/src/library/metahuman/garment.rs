@@ -387,6 +387,10 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
             return;
         }
     }
+    // Read the cut from the whole authored lip. A short band can dip
+    // at the throat while still covering the neck join along the sides.
+    // Use one decision around the ring, including both copies of the seam.
+    let scoop = rings[4].iter().all(|&i| vertices[i].pos[1] - neck.y < 0.027);
     let center = neck + Vec3::NEG_Z * 0.014;
     let mut positions = Vec::with_capacity(n);
     let mut cavities = Vec::with_capacity(n);
@@ -401,11 +405,20 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
         let front = outward.z.max(0.);
         let back = (-outward.z).max(0.);
         let height = (lip.y - neck.y - 0.023).clamp(0., 0.035);
-        let top = neck.y + 0.039 + 0.55 * height - 0.013 * front
-            + 0.004 * back
-            + 0.002 * outward.x * (1. - 0.6 * back);
-        let opening = (inside - center).with_y(0.).length() + 0.003 + 0.007 * front - 0.002 * back
-            + height * (0.18 * front - 0.25 * back);
+        let (top, opening) = if scoop {
+            (
+                neck.y + 0.039 - 0.033 * front.powi(3) + 0.004 * back,
+                0.070 + 0.003 * front - 0.003 * back,
+            )
+        } else {
+            (
+                neck.y + 0.039 + 0.55 * height - 0.013 * front
+                    + 0.004 * back
+                    + 0.002 * outward.x * (1. - 0.6 * back),
+                (inside - center).with_y(0.).length() + 0.003 + 0.007 * front - 0.002 * back
+                    + height * (0.18 * front - 0.25 * back),
+            )
+        };
         let radius = (lower - center).with_y(0.).length();
         let width = radius - opening;
         if !(0.014..=0.06).contains(&width)
@@ -424,17 +437,22 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
         let phase = std::f32::consts::TAU * (j % (n - 1)) as f32 * ribs as f32 / (n - 1) as f32;
         let groove = (36. * (1. - phase.cos())) as u8;
         cavities.push([210, 184, 245 - groove, 255 - groove, 255 - groove / 2, 222, 172]);
+        let (rise, turn, depth, tuck) = if scoop {
+            (0.58, 0.62, 0.004, 0.007)
+        } else {
+            (0.50, 0.72, 0.008, 0.011)
+        };
         positions.push([
             base,
             lower,
             point(
                 radius + fold + 0.04 * height,
-                lower.y + 0.50 * (top - lower.y),
+                lower.y + rise * (top - lower.y),
             ),
-            point(opening + 0.72 * width, top - 0.008),
+            point(opening + turn * width, top - depth),
             point(opening + 0.45 * width, top),
             point(opening + 0.12 * width, top - 0.002),
-            point(opening - 0.001, top - 0.011),
+            point(opening - 0.001, top - tuck),
         ]);
     }
     // Use the actual surface directions through the fold. Both copies of
@@ -603,7 +621,14 @@ impl Build {
             * ease((t - 0.040) / 0.044) * ease((0.14 - t) / 0.042);
         let taper = -0.09 + 0.04 * self.girth + 0.03 * self.frame + 0.02 * self.ease;
         let arm = lower * (sleeve * taper);
-        p + leg * (1. - seat) + torso + Vec3::new(side * arm.x, arm.y, arm.z)
+        // Open the inner seam gradually into the upper thigh. The
+        // displacement vanishes on the centreline, so mirrored panels
+        // stay joined and the original folds keep their shape.
+        let clearance = ease((y - hip + 0.30) / 0.09)
+            * ease((hip - 0.040 - y) / 0.118)
+            * ease((0.12 - u) / 0.12)
+            * ease((0.10 - z.abs()) / 0.080);
+        p + leg * (1. - seat) + torso + Vec3::new(side * arm.x + 0.63 * x * clearance, arm.y, arm.z)
     }
 }
 
@@ -632,6 +657,35 @@ fn shoulder_weights(mesh: &mut Mesh, shoulder: Vec3) {
         let shift = ((24. * cap).round() as u8).min(v.weights[k].saturating_sub(1));
         v.weights[j] += shift;
         v.weights[k] -= shift;
+    }
+}
+
+// Both thighs pull on the same strip between the legs. Give the middle of
+// the rise to the pelvis as the legs separate. Keep the original joint
+// support on either side of the seam and use identical weights on UV splits.
+fn rise_weights(v: &mut AgentVertex, hip: f32) {
+    let [x, y, z] = v.pos;
+    let share = ease((0.075 - x.abs()) / 0.061)
+        * ease((y - hip + 0.184) / 0.055)
+        * ease((hip - 0.097 - y) / 0.070)
+        * ease((0.140 - z.abs()) / 0.090);
+    if share == 0. {
+        return;
+    }
+    let Some(pelvis) = v.joints.iter().position(|&j| j as usize == J_PELVIS) else {
+        return;
+    };
+    if v.weights[pelvis] == 0 {
+        return;
+    }
+    for k in 0..4 {
+        if !matches!(v.joints[k] as usize, J_L_THIGH | J_R_THIGH) {
+            continue;
+        }
+        let shift = ((0.88 * share * f32::from(v.weights[k])).round() as u8)
+            .min(v.weights[k].saturating_sub(1));
+        v.weights[k] -= shift;
+        v.weights[pelvis] += shift;
     }
 }
 
@@ -685,6 +739,7 @@ pub(super) fn fit_build(mesh: &mut Mesh, bind: &[[f32; 3]], key: &super::FaceKey
             continue;
         }
         let p = Vec3::from(v.pos);
+        rise_weights(v, build.hip.y);
         let q = build.position(p);
         if q == p {
             continue;
@@ -834,6 +889,46 @@ mod tests {
     }
 
     #[test]
+    fn trouser_rise_keeps_its_winding_during_a_split_stride() {
+        // A narrow strip shared by both thighs at the saddle. Its
+        // three vertices have different blends of the same joints.
+        let sample = |pos, weights| AgentVertex {
+            pos,
+            joints: [J_PELVIS as u8, J_L_THIGH as u8, J_R_THIGH as u8, 0],
+            weights,
+            tag: crate::tag_with_role(0, 0, crate::M_ROLE_CLOTH),
+            ..Default::default()
+        };
+        let mut strip = [
+            sample([0.0002, 0.7956, -0.0031], [138, 70, 47, 0]),
+            sample([0., 0.7959, -0.0089], [138, 58, 59, 0]),
+            sample([0., 0.7961, -0.0123], [139, 70, 46, 0]),
+        ];
+        let original = strip;
+        for v in &mut strip {
+            rise_weights(v, 0.91);
+        }
+        for (before, after) in original.iter().zip(&strip) {
+            assert_eq!(before.joints, after.joints);
+            assert_eq!(before.weights.map(|w| w != 0), after.weights.map(|w| w != 0));
+            assert_eq!(after.weights.map(u16::from).iter().sum::<u16>(), 255);
+        }
+        let normal = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a);
+        let rest = normal(strip.map(|v| Vec3::from(v.pos)));
+        let posed = normal(strip.map(|v| {
+            let p = Vec3::from(v.pos);
+            let turn = |angle: f32| {
+                let hip = Vec3::Y * 0.91;
+                hip + glam::Quat::from_rotation_x(angle) * (p - hip)
+            };
+            (p * f32::from(v.weights[0])
+                + turn(0.55) * f32::from(v.weights[1])
+                + turn(-0.12) * f32::from(v.weights[2])) / 255.
+        }));
+        assert!(posed.dot(rest) > 0.);
+    }
+
+    #[test]
     fn mixed_neck_and_arm_triangle_keeps_its_upper_join() {
         let shoulder = Vec3::new(0.185, 1.435, 0.);
         let make = |joint: usize, pos| AgentVertex {
@@ -934,5 +1029,31 @@ mod tests {
         assert!(front(4).pos[1] > front(3).pos[1] && front(4).pos[1] > front(5).pos[1]);
         assert!(normal(&front(4)).y > 0.85);
         assert!(normal(&front(6)).z < -0.4);
+
+        // A shorter authored band on the same rig opens at the throat.
+        // Its buried edge, chart seam and neck corrective stay attached.
+        let raised = front(4).pos[1];
+        mesh.tier.vertices = before.clone();
+        mesh.extra = extras;
+        for row in 2..7 {
+            let start = row * (count + 1);
+            for v in &mut mesh.tier.vertices[start..start + count + 1] {
+                v.pos[1] -= 0.010;
+            }
+        }
+        roll_band(&mut mesh, neck);
+        let after = &mesh.tier.vertices;
+        let front = |row: usize| after[row * (count + 1) + count / 4];
+        assert!(raised - front(4).pos[1] > 0.020);
+        assert!(front(4).pos[1] > front(3).pos[1] && front(4).pos[1] > front(5).pos[1]);
+        assert_eq!(after.last(), before.last());
+        for row in 0..7 {
+            let start = row * (count + 1);
+            assert_eq!(after[start].pos, after[start + count].pos);
+            assert_eq!(after[start].normal, after[start + count].normal);
+            if row < 2 {
+                assert_eq!(after[start].pos, before[start].pos);
+            }
+        }
     }
 }
