@@ -1882,6 +1882,9 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         roll = mix(roll_m, 22.0, min(billows, 1.0));
                     }
                     top = mix(top, skyu.cloud3.y - skyu.fog2.x, 0.9 * far_b);
+                    // (the inversion caps it: crests and the dam bulge stood over an eye at 228 m and
+                    // veiled the sky inside the bulge's curved outline)
+                    top = mix(top, min(top, skyu.cloud3.y - skyu.fog2.x + 40.0), skyu.fog2.y * min(billows, 1.0));
                     let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_mar_on);
                     if (transport_fast() && top_f == 0.0) { continue; }
                     let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
@@ -1911,6 +1914,9 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         roll = mix(mp.z, 22.0, min(billows, 1.0));
                     }
                     top = mix(top, skyu.cloud3.y - skyu.fog2.x, 0.9 * far_b);
+                    // (the inversion caps it: crests and the dam bulge stood over an eye at 228 m and
+                    // veiled the sky inside the bulge's curved outline)
+                    top = mix(top, min(top, skyu.cloud3.y - skyu.fog2.x + 40.0), skyu.fog2.y * min(billows, 1.0));
                     let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_mar_on);
                     if (transport_fast() && top_f == 0.0) { continue; }
                     let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
