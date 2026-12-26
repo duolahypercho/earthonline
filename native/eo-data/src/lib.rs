@@ -477,7 +477,7 @@ pub fn tower_heights() -> bool {
 
 /// The tag in the kit tile cache key (empty off).
 pub fn tower_heights_tag() -> &'static str {
-    if tower_heights() { "tower-heights-v1" } else { "" }
+    if tower_heights() { "tower-heights-v2" } else { "" }
 }
 
 /// Past this a footprint is a podium or a block, not one tower, m2.
@@ -499,8 +499,27 @@ pub fn published_height(key: &str, area: f64) -> Option<f64> {
     (area <= TOWER_FOOTPRINT_MAX_M2).then_some(*h)
 }
 
+/// The outline file's towers, as footprint records with their published height.
+fn tower_outlines() -> Vec<RawBuilding> {
+    let json: serde_json::Value = serde_json::from_str(include_str!("../../assets/sf-tower-outlines.json")).expect("sf-tower-outlines.json");
+    let rows = json["towers"].as_array().cloned().unwrap_or_default();
+    rows.iter()
+        .filter_map(|r| {
+            let row = serde_json::json!({ "id": r["id"].as_str()?.parse::<u64>().ok()?, "building": "yes", "name": r["name"], "height": r["height_m"], "points": r["points"] });
+            serde_json::from_value(row).ok()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tower_height_tests {
+    #[test]
+    fn every_outline_in_the_file_reads_as_a_footprint_record() {
+        let towers = super::tower_outlines();
+        assert_eq!(towers.len(), 11);
+        assert!(towers.iter().all(|t| t.height.is_some_and(|h| h > 60.0) && t.points.len() >= 6));
+    }
+
     #[test]
     fn only_sure_matches_on_a_tower_sized_footprint_take_the_published_height() {
         assert!(super::published_height("sf-building-288511106", 3442.0).is_some_and(|h| h > 230.0), "555 California");
@@ -606,6 +625,15 @@ impl City {
             .map(|b| (b, BuildingSource::Extract))
             .chain(supplement.into_iter().map(|b| (b, BuildingSource::Supplement)))
             .chain(pack_kept.into_iter().map(|b| (b, BuildingSource::Pack)));
+        // (`--tower-heights`) towers the city file has no outline of (tools/tower_outlines.py)
+        let tagged: Vec<(RawBuilding, BuildingSource)> = tagged.collect();
+        let outlines = if tower_heights() {
+            let have: std::collections::HashSet<String> = tagged.iter().map(|(b, _)| b.id.key()).collect();
+            tower_outlines().into_iter().filter(|b| !have.contains(&b.id.key())).collect()
+        } else {
+            vec![]
+        };
+        let tagged = tagged.into_iter().chain(outlines.into_iter().map(|b| (b, BuildingSource::Pack)));
         for (b, source) in tagged {
             let key = b.id.key();
             if b.location.as_deref() == Some("underground") || SUPERSEDED_FOOTPRINTS.contains(&key.as_str()) {

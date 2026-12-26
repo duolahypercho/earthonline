@@ -1,0 +1,5 @@
+sf-tower-outlines.json: tower footprints the city file lacks, cut from the
+OpenStreetMap extract by tools/tower_outlines.py.
+Map data (c) OpenStreetMap contributors, Open Database License (ODbL) 1.0,
+https://www.openstreetmap.org/copyright. Heights are from the tower table
+(sf-tower-records.json and its notice).

@@ -80,7 +80,7 @@
    "name": "Two Embarcadero Center",
    "system": "precast-fin",
    "wall_srgb": "#d6d0c2",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://buildingsdb.com/CA/san-francisco/one-embarcadero-center/"
   },
@@ -92,7 +92,7 @@
    "name": "Three Embarcadero Center",
    "system": "precast-fin",
    "wall_srgb": "#d6d0c2",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://buildingsdb.com/CA/san-francisco/one-embarcadero-center/"
   },
@@ -104,7 +104,7 @@
    "name": "One Embarcadero Center",
    "system": "precast-fin",
    "wall_srgb": "#d6d0c2",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "published",
    "source": "https://buildingsdb.com/CA/san-francisco/one-embarcadero-center/"
   },
@@ -152,7 +152,7 @@
    "name": "601 California Street",
    "system": "curtain-mullion",
    "wall_srgb": "#8b9092",
-   "glass": "glass-sky",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
@@ -236,7 +236,7 @@
    "name": "First Market Tower",
    "system": "masonry-pier",
    "wall_srgb": "#cbc1ae",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "published",
    "source": "https://buildingsdb.com/CA/san-francisco/first-market-tower/"
   },
@@ -296,7 +296,7 @@
    "name": "Ritz Carlton Residence Club",
    "system": "masonry-pier",
    "wall_srgb": "#96604a",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
@@ -356,7 +356,7 @@
    "name": "275 Battery Street",
    "system": "precast-punched",
    "wall_srgb": "#cabfae",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
@@ -368,7 +368,7 @@
    "name": "One Sansome Street",
    "system": "precast-punched",
    "wall_srgb": "#9d9b97",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "published",
    "source": "https://buildingsdb.com/CA/san-francisco/one-sansome-street-building/"
   },
@@ -455,6 +455,18 @@
    "glass": "glass-sky",
    "basis": "published",
    "source": "https://buildingsdb.com/CA/san-francisco/millennium-tower/"
+  },
+  {
+   "key": "79375246",
+   "height_m": 150.3,
+   "height_sure": true,
+   "top": "screen",
+   "name": "Hilton San Francisco Union Square",
+   "system": "precast-punched",
+   "wall_srgb": "#c4b7a2",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
   {
    "key": "79377189",
@@ -560,7 +572,7 @@
    "name": "100 First Plaza",
    "system": "precast-punched",
    "wall_srgb": "#b89c8a",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/100_First_Plaza"
   },
@@ -685,9 +697,9 @@
    "source": "https://buildingsdb.com/CA/san-francisco/central-tower/"
   },
   {
-   "key": "132238424",
+   "key": "132238423",
    "height_m": 172.0,
-   "height_sure": false,
+   "height_sure": true,
    "top": "flat",
    "name": "Spear Tower",
    "system": "precast-punched",
@@ -707,6 +719,18 @@
    "glass": "glass-dark",
    "basis": "published",
    "source": "https://en.wikipedia.org/wiki/Southern_Pacific_Building"
+  },
+  {
+   "key": "132238431",
+   "height_m": 111.0,
+   "height_sure": true,
+   "top": "screen",
+   "name": "Steuart Tower",
+   "system": "precast-punched",
+   "wall_srgb": "#cbc6ba",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
   {
    "key": "148710877",
@@ -824,7 +848,7 @@
    "name": "The Paramount",
    "system": "precast-punched",
    "wall_srgb": "#c3ae93",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
@@ -860,7 +884,7 @@
    "name": "199 Fremont Street",
    "system": "curtain-mullion",
    "wall_srgb": "#8e989c",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
@@ -1004,7 +1028,7 @@
    "name": "Bellaire Tower",
    "system": "masonry-pier",
    "wall_srgb": "#e0d8c0",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "published",
    "source": "https://buildingsdb.com/CA/san-francisco/the-bellaire-tower/"
   },
@@ -1079,18 +1103,6 @@
    "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
-  },
-  {
-   "key": "260320982",
-   "height_m": 184.4,
-   "height_sure": false,
-   "top": "screen",
-   "name": "One Rincon Hill",
-   "system": "ribbon-band",
-   "wall_srgb": "#c2c6c4",
-   "glass": "glass-sky",
-   "basis": "published",
-   "source": "https://buildingsdb.com/CA/san-francisco/one-rincon-hill-south-tower/"
   },
   {
    "key": "260320985",
@@ -1184,7 +1196,7 @@
    "name": "Sentinel Building",
    "system": "masonry-pier",
    "wall_srgb": "#6fa392",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
@@ -1196,7 +1208,7 @@
    "name": "Clay-Jones Apartments",
    "system": "masonry-pier",
    "wall_srgb": "#d9cfb6",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
@@ -1244,7 +1256,7 @@
    "name": "Salesforce West",
    "system": "masonry-pier",
    "wall_srgb": "#c4bbab",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "published",
    "source": "https://buildingsdb.com/CA/san-francisco/salesforce-west/"
   },
@@ -1285,6 +1297,30 @@
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
   {
+   "key": "421816059",
+   "height_m": 106.7,
+   "height_sure": true,
+   "top": "screen",
+   "name": "LUMINA II",
+   "system": "curtain-mullion",
+   "wall_srgb": "#bfc3c1",
+   "glass": "glass-reflective",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "421816060",
+   "height_m": 121.9,
+   "height_sure": true,
+   "top": "screen",
+   "name": "LUMINA I",
+   "system": "curtain-mullion",
+   "wall_srgb": "#bfc3c1",
+   "glass": "glass-reflective",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
    "key": "421816061",
    "height_m": 128.0,
    "height_sure": true,
@@ -1319,6 +1355,54 @@
    "glass": "glass-sky",
    "basis": "published",
    "source": "https://en.wikipedia.org/wiki/Salesforce_Tower"
+  },
+  {
+   "key": "436477702",
+   "height_m": 99.1,
+   "height_sure": true,
+   "top": "screen",
+   "name": "Fairmont San Francisco",
+   "system": "precast-punched",
+   "wall_srgb": "#d8ceb8",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "436647632",
+   "height_m": 106.0,
+   "height_sure": true,
+   "top": "screen",
+   "name": "Hilton San Francisco Union Square Tower II",
+   "system": "precast-punched",
+   "wall_srgb": "#c4b7a2",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "436648187",
+   "height_m": 147.5,
+   "height_sure": true,
+   "top": "screen",
+   "name": "St. Regis Museum Tower",
+   "system": "curtain-mullion",
+   "wall_srgb": "#c8c2b6",
+   "glass": "glass-reflective",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "436648569",
+   "height_m": 132.9,
+   "height_sure": true,
+   "top": "",
+   "name": "San Francisco Marriott Marquis",
+   "system": "curtain-mullion",
+   "wall_srgb": "#c6ab98",
+   "glass": "glass-reflective",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
   {
    "key": "438098525",
@@ -1364,7 +1448,7 @@
    "name": "345 California Center",
    "system": "precast-punched",
    "wall_srgb": "#b3a296",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "published",
    "source": "https://sfyimby.com/?p=12647"
   },
@@ -1376,7 +1460,7 @@
    "name": "Park Tower at Transbay",
    "system": "curtain-flush",
    "wall_srgb": "#5a6672",
-   "glass": "glass-sky",
+   "glass": "glass-dark",
    "basis": "published",
    "source": "https://buildingsdb.com/CA/san-francisco/park-tower-at-transbay/"
   },
@@ -1388,7 +1472,7 @@
    "name": "Four Embarcadero Center",
    "system": "precast-fin",
    "wall_srgb": "#d6d0c2",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "published",
    "source": "https://buildingsdb.com/CA/san-francisco/one-embarcadero-center/"
   },
@@ -1400,7 +1484,7 @@
    "name": "Fifteen Fifty",
    "system": "precast-punched",
    "wall_srgb": "#d5d3cc",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
@@ -1437,18 +1521,6 @@
    "system": "curtain-mullion",
    "wall_srgb": "#b8bab8",
    "glass": "glass-reflective",
-   "basis": "inferred",
-   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
-  },
-  {
-   "key": "700791868",
-   "height_m": 150.3,
-   "height_sure": false,
-   "top": "screen",
-   "name": "Hilton San Francisco Union Square",
-   "system": "precast-punched",
-   "wall_srgb": "#c4b7a2",
-   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
@@ -1501,6 +1573,30 @@
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
   {
+   "key": "944990390",
+   "height_m": 184.4,
+   "height_sure": true,
+   "top": "screen",
+   "name": "One Rincon Hill",
+   "system": "ribbon-band",
+   "wall_srgb": "#c2c6c4",
+   "glass": "glass-sky",
+   "basis": "published",
+   "source": "https://buildingsdb.com/CA/san-francisco/one-rincon-hill-south-tower/"
+  },
+  {
+   "key": "944990391",
+   "height_m": 165.0,
+   "height_sure": true,
+   "top": "",
+   "name": "The Harrison",
+   "system": "ribbon-band",
+   "wall_srgb": "#c2c6c4",
+   "glass": "glass-sky",
+   "basis": "published",
+   "source": "https://buildingsdb.com/CA/san-francisco/the-harrison-building/"
+  },
+  {
    "key": "1122226053",
    "height_m": 132.6,
    "height_sure": false,
@@ -1532,7 +1628,7 @@
    "name": "150 California Street",
    "system": "precast-punched",
    "wall_srgb": "#c9bda7",
-   "glass": "glass-reflective",
+   "glass": "glass-dark",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },
@@ -1581,18 +1677,6 @@
    "system": "precast-punched",
    "wall_srgb": "#b3ab9e",
    "glass": "glass-dark",
-   "basis": "inferred",
-   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
-  },
-  {
-   "key": "1328554757",
-   "height_m": 121.9,
-   "height_sure": false,
-   "top": "screen",
-   "name": "LUMINA I",
-   "system": "curtain-mullion",
-   "wall_srgb": "#bfc3c1",
-   "glass": "glass-reflective",
    "basis": "inferred",
    "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
   },

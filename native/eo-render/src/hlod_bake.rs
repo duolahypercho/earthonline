@@ -2069,6 +2069,7 @@ fn kit_far(ctx: &BakeContext, b: u32, group: u32) -> Option<Far> {
     let mut wall_top = f64::MIN;
     let mut kit_roof_peak = f64::MIN;
     let mut kit_has_penthouse = false;
+    let mut tower_top_peak = f64::MIN;
     let mut sink = eo_kit::mesh::Sink::default();
     // the measured roof colour exactly on the roof slots (the near tint
     // reaches it only through the finish's nominal colour), the largest plant kept.
@@ -2095,7 +2096,11 @@ fn kit_far(ctx: &BakeContext, b: u32, group: u32) -> Option<Far> {
         if part.kind == "bay" && !sink.positions.is_empty() {
             raw_bays.push((part.edge, sink.positions.iter().map(|q| [q[0] as f32, q[1] as f32, q[2] as f32]).collect()));
         }
-        let form = is_roof_form(&part.kind);
+        // (`--tower-records`) a tower's top is geometry at every distance
+        let form = is_roof_form(&part.kind) || eo_kit::tower_top::is_top(part);
+        if eo_kit::tower_top::is_top(part) {
+            tower_top_peak = tower_top_peak.max(part.y1);
+        }
         // a roof-slot form takes the measured colour (blended by confidence).
         if let Some((_, w, target)) = measured_rgb {
             if form && !glass && eo_kit::roof_measured::ROOF_SLOTS.contains(&part.slot.as_str()) {
@@ -2219,7 +2224,12 @@ fn kit_far(ctx: &BakeContext, b: u32, group: u32) -> Option<Far> {
     let system = planned.plan.extra.get("archetype").and_then(|a| a.get("system")).and_then(|v| v.as_str());
     let mat_class = classify_mat_class(arch, &wall, &glass_name, system, tower, group);
     let peak = if kit_roof_peak > top { kit_roof_peak } else { top + 2.0 };
-    let (massing, emit_extra) = resolve_massing(&rec.key, group, &ring, base_y, top, arch, tower, pitched, peak, kit_has_penthouse, patch_share);
+    let (mut massing, mut emit_extra) = resolve_massing(&rec.key, group, &ring, base_y, top, arch, tower, pitched, peak, kit_has_penthouse, patch_share);
+    if tower_top_peak > top {
+        // its own top stands on it: no invented crown, and the district's box rises as high
+        massing = MassingDesc { form: MASSING_STEPPED, ridge_rise: (tower_top_peak - top) as f32, roof_axis: massing.roof_axis, pent_scale: 0.7, pent_h: 0.0, pent_off: [0.0; 2] };
+        emit_extra = false;
+    }
     if emit_extra {
         if emit_massing_roof_tris(&ring, group, top, &massing, wall_rgb, roof_rgb, pitched, kit_has_penthouse && massing.form != MASSING_CROWN, &mut roof) {
             roofs.pitched = true;

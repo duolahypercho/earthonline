@@ -11,7 +11,7 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "
 
 
 def glass_material(tint, srgb):
-    if tint in ("black", "bronze"):
+    if tint in ("black", "bronze") or sum(int(srgb[i : i + 2], 16) for i in (1, 3, 5)) / 3 < 75:
         return "glass-dark"
     if tint in ("blue", "green", "blue-green"):
         return "glass-sky"
@@ -41,6 +41,12 @@ def main(path):
         data = json.load(f)
     rows = data if isinstance(data, list) else data["towers"]
     out, seen = [], set()
+    # a tower with an outline of its own (tools/tower_outlines.py) is keyed by it
+    with open(os.path.join(os.path.dirname(OUT), "sf-tower-outlines.json")) as f:
+        outlines = {o["name"]: o["id"] for o in json.load(f)["towers"]}
+    for row in rows:
+        if row.get("name") in outlines:
+            row["key"], row["match"], row["note"] = outlines[row["name"]], "high: own outline", ""
     shared = collections.Counter(str(r.get("key") or "") for r in rows)
     for row in rows:
         key, wall = str(row.get("key") or ""), str(row.get("wall_srgb") or "")
