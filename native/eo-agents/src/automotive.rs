@@ -303,6 +303,9 @@ fn workshop_paint(m: &mut AgentMaterial, factors: [f32; 2], has_rm: bool) {
 /// of one slot that differ by colour alone (a dial's face, its marks and its needle).
 pub const OWN_COLOUR: &str = "own";
 
+/// The finish name that makes a `VehicleTaillamp` part a steady amber marker (`vehicles::M_MARKER`).
+pub const MARKER_FINISH: &str = "marker-orange";
+
 /// Finishes whose colour is the part's own pigment (not lacquer, glass, light or a mark on the paint).
 fn has_pigment(master: Master) -> bool {
     matches!(master, Opaque | Masked | Textile | Rotor)
@@ -393,6 +396,14 @@ impl Binding {
                 let peak = m.emissive[..3].iter().copied().fold(0f32, f32::max);
                 let intensity = if peak > 0. { peak } else { 1. };
                 m.emissive[..3].copy_from_slice(&color.map(|c| c * amount * intensity));
+                // A tail lamp part asking for the marker's finish is a front marker: amber
+                // of the side marker record (J578), no longer a tail or stop lamp.
+                if name == "VehicleTaillamp" && p.name == MARKER_FINISH {
+                    let amber = crate::car_lamps::current().get(crate::car_lamps::Kind::SideMarkerFront).rec709_drawn().map(|c| c as f32);
+                    let top = amber.iter().copied().fold(f32::MIN_POSITIVE, f32::max);
+                    m.emissive[..3].copy_from_slice(&amber.map(|c| c / top * amount * intensity));
+                    m.flags = (m.flags & !crate::M_TAIL) | crate::vehicles::M_MARKER;
+                }
             }
             Decal => {
                 // The sign distinguishes body vinyl from fixed artwork. Preserve
@@ -450,6 +461,21 @@ mod tests {
                 assert!(repaintable, "{id} LOD {lod} has no paintable body");
             }
         }
+    }
+
+    #[test]
+    fn automotive_marker_finish_makes_a_steady_amber_marker_not_a_tail_lamp() {
+        use crate::{M_TAIL, vehicles::M_MARKER};
+        let set = Bindings::default();
+        let part = AgentMaterial { flags: M_TAIL, emissive: [1., 0.02, 0.01, 0.], ..Default::default() };
+        let (mut marker, mut tail) = (part, part);
+        set.bind("VehicleTaillamp@marker-orange", &mut marker);
+        set.bind("VehicleTaillamp", &mut tail);
+        assert_eq!(marker.flags & (M_TAIL | M_MARKER), M_MARKER);
+        assert_eq!(tail.flags & (M_TAIL | M_MARKER), M_TAIL);
+        // J578 amber: green well over blue and a fair share of red, where the tail's red has next to none
+        let [r, g, b, _] = marker.emissive;
+        assert!(g > 0.2 * r && g < 0.6 * r && b < 0.1 * r, "amber {r} {g} {b}");
     }
 
     #[test]

@@ -13,6 +13,8 @@ const AG_M_HEAD: u32 = 4096u;
 const AG_M_DRL: u32 = 8192u;
 const AG_M_REVERSE: u32 = 16384u;
 const AG_M_ATLAS: u32 = 32768u;
+// eo-agents vehicles.rs `M_MARKER`: a truck's steady amber front marker.
+const AG_M_MARKER: u32 = 262144u;
 // eo_agents AGENT_IN_BORE, BORE_DEPTH_SHIFT, BORE_DEPTH_QUANT (agents.rs tests them):
 // a car in a tunnel's bore and how far in from its portal.
 const AG_IN_BORE: u32 = 262144u;
@@ -508,6 +510,9 @@ fn ag_lamp(flags: u32, mflags: u32, local_x: f32) -> f32 {
     if ((mflags & AG_M_BRAKE) != 0u && braking) {
         i = max(i, brake);
     }
+    if ((mflags & AG_M_MARKER) != 0u) {
+        i = max(i, tail);
+    }
     if ((mflags & AG_M_HEAD) != 0u) {
         i = max(i, head);
     }
@@ -618,6 +623,7 @@ fn ag_sig_lamp_eval(agent_idx: u32, mflags: u32, local_x: f32, base_em: vec3<f32
         select(0.0, brake_i * 1.15, (mflags & AG_M_BRAKE) != 0u && braking),
     );
     out = max(out, AG_CAR_LED_RED * red_i);
+    out = max(out, AG_CAR_LED_AMBER * select(0.0, tail_i, (mflags & AG_M_MARKER) != 0u && auto_head));
     let white_i = max(
         select(0.0, head_i, (mflags & AG_M_HEAD) != 0u && auto_head),
         max(
@@ -629,7 +635,7 @@ fn ag_sig_lamp_eval(agent_idx: u32, mflags: u32, local_x: f32, base_em: vec3<f32
     if ((mflags & AG_M_INDICATOR) != 0u && ind_on) {
         out = max(out, AG_CAR_LED_AMBER * (ind_i * 1.25 * ag_sig_blink(flags, ag_agents[agent_idx].color, ag_agents[agent_idx].model)));
     }
-    let typed = (mflags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
+    let typed = (mflags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
     return select(select(vec3<f32>(0.0), base_em, !parked), out, typed);
 }
 
@@ -1212,7 +1218,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
 // sf:PBR_MAPS+
     if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { ag_hole = true; }
 // sf:end
-    let lamp = m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
+    let lamp = m.flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
     if (SF_CAR_LAMPS) {
         ag_lamps_off = ag_car_lamps_on() && ag_car_parked(a); // (`--car-lamps`) a parked car's lamps are dark
     }
@@ -1894,7 +1900,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     lk_coupe_lacquer = ag_is_car && g.m.layer == -2 && (g.m.flags & AG_M_PAINT) != 0u && (ag.misc.z & 1024u) != 0u;
     let coupe_cover = ag_is_car && g.m.layer == -5 && (ag.misc.z & 2048u) != 0u;
     let ag_is_window = ag_is_car && !coupe_cover && ag_fam_glass(g.m.flags) && (ag_role == 0u || ag_role == AG_ROLE_GLASS || ag_role == AG_ROLE_GLASS_TINT);
-    let ag_is_lamp = AG_FAM_LAMP && (g.m.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
+    let ag_is_lamp = AG_FAM_LAMP && (g.m.flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
     if (SF_CINEMATIC && AG_FAM_PAINT && ag_pipe_cars() && (g.m.flags & AG_M_PAINT) != 0u && sky_on(skyu.flags.x, SKY_CINEMATIC)) {
         let grime = clamp((g.s.rough - materials[in.material].params.x) / 0.4, 0.0, 1.0);
         sky_coat = 1.0;
@@ -3552,7 +3558,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     let dirt = select(0.2, select(select(WX_CAR_SOME, WX_CAR_FILTHY, hd > 1.0 - WX_CAR_FILTHY_SHARE), WX_CAR_CLEAN, hd < WX_CAR_CLEAN_SHARE), wx_level() != 0u);
     // the normal in the body's frame.
     let nb = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n);
-    let lamp = base.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
+    let lamp = base.flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE);
     let wet = select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
     // The body's own shade: the wheel arches (inside the arch round each
     // wheel, inboard of the tyre's face) and the underside (facing down, over
@@ -3608,7 +3614,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         }
 // sf:end
         var hold = 1.0;
-        if ((base.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR)) != 0u) {
+        if ((base.flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_MARKER)) != 0u) {
             // (`--car-lamps`: the emitter itself, a light guide or an LED row, at
             // its core's hold; the cover round it keeps the lamp's)
             let white = select(AG_CAR_LAMP_WHITE, AG_CAR_LAMP_CORE_WHITE, ag_car_lamps_on());
