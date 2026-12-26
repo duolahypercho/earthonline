@@ -64,7 +64,7 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
     let current = hero.filter(|_| renderer.planet_scene().is_none() && agents.enabled());
     let draws = current.map(|h| h.portrait_draws());
     let uploaded = current.and_then(|h| {
-        let (slot, inst) = h.uploaded_mesh(p.base_vertex)?;
+        let (slot, inst) = h.uploaded_portrait(p.model, p.base_vertex)?;
         let [pose_slot, joints, layers, flags] = inst.rig_info;
         let head = layers & 0xffff;
         let body = (layers >> 16).checked_sub(1).unwrap_or(head);
@@ -288,6 +288,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
     registered.insert(("--rt-player-lod".into(), "--no-rt-player-lod".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
+    registered.insert(("--people-portrait".into(), "--no-people-portrait".into()));
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
     registered.insert(("--npc-living".into(), "--no-npc-living".into()));
     registered.insert(("--npc-behavior".into(), "--no-npc-behavior".into()));

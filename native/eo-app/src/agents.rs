@@ -3449,7 +3449,8 @@ fn portrait_hand_rows(
 ) -> Result<PortraitHandRows, &'static str> {
     use serde_json::json;
     let row = row.ok_or("missing_draw_row")?;
-    if row["slot"] != slot || row["model"] != model || row["lod"] != 0
+    let live_tier = row["lod"] == 0 || (row["lod"] == 1 && row["reduced_live_mesh"] == true);
+    if row["slot"] != slot || row["model"] != model || !live_tier
         || row["agent_index"] != inst.mesh_slice[3] || row["pose_slot"] != inst.rig_info[0]
         || row["joints"] != inst.rig_info[1] || row["mesh_slice"] != json!(inst.mesh_slice)
         || row["position_scale"] != json!(inst.pos_scale)
@@ -5660,6 +5661,14 @@ impl AgentRuntime {
                             let agent_idx = inst.mesh_slice[3] as usize;
                             if let Some(&key) = idx_to_key.get(&agent_idx) {
                                 if let Some(&snap) = self.npc_realism_cache.get(&key) {
+                                    // Cavity occlusion estimates viseme area. The articulated jaw
+                                    // already supplies its own aperture and temporal limit.
+                                    let mut snap = snap;
+                                    if let Some(a) = agents_mut.get(agent_idx)
+                                        && self.lib.as_deref().is_some_and(|lib| eo_agents::pose_pool::portrait_speech_rig(lib, a.model))
+                                    {
+                                        snap.mouth_open_ao = 0.;
+                                    }
                                     apply_npc_realism_ext(snap, None, Some((inst, &mut hero_mut.morph_weights)));
                                 }
                             }
@@ -6028,7 +6037,7 @@ impl AgentRuntime {
                     let city = city && g.enabled();
                     let posed = self.last_hero.as_ref().is_some_and(|h| h.instances.iter().any(|i|
                         i.mesh_slice[0] == actor.base_vertex && Some(i.mesh_slice[3] as usize) == p.agent_index));
-                    let upload = g.hero().filter(|_| city && posed).and_then(|h| h.uploaded_mesh(actor.base_vertex))
+                    let upload = g.hero().filter(|_| city && posed).and_then(|h| h.uploaded_portrait(actor.model, actor.base_vertex))
                         .filter(|(_, i)| Some(i.mesh_slice[3] as usize) == p.agent_index);
                     let draws = upload.and_then(|_| g.hero().map(|h| h.portrait_draws()));
                     let row = upload.and_then(|(slot, _)| draws.as_ref()?.as_array()?.iter().find(|r| r["slot"] == slot));
@@ -8839,6 +8848,12 @@ mod tests {
         let check = |row: Option<&serde_json::Value>| portrait_hand_rows(row, 1, &inst, 58);
         assert_eq!(check(Some(&row)), Ok(rows));
         assert_eq!(check(None), Err("missing_draw_row"));
+        let mut live = row.clone();
+        live["lod"] = json!(1);
+        live["reduced_live_mesh"] = json!(true);
+        assert_eq!(check(Some(&live)), Ok(rows));
+        live["mesh_slice"] = json!([42, 572, 0, 7]);
+        assert_eq!(check(Some(&live)), Err("draw_row_mismatch"));
         for (key, value, reason) in [
             ("model", json!(51), "draw_row_mismatch"), ("pose_slot", json!(0), "draw_row_mismatch"),
             ("agent_index", json!(8), "draw_row_mismatch"), ("lod", json!(1), "draw_row_mismatch"),
