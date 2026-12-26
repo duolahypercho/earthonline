@@ -4033,6 +4033,8 @@ impl ShaderFeatures {
                 ("SF_STANDING_WATER", crate::pbr_pipeline::standing_water()),
                 ("SF_STILL_WATER", crate::still_water::on()),
                 ("SF_LIT_RAIN", crate::lit_rain::on()),
+                ("SF_LONG_REFLECTIONS", crate::long_reflections::on()),
+                ("SF_RAIN_BEADS", crate::rain_beads::on()),
                 ("SF_PUDDLE_SHORE", crate::pbr_pipeline::puddle_shore()),
                 ("SF_CLEAN_PUDDLES", crate::pbr_pipeline::clean_puddles()),
                 ("SF_ONE_BRDF", crate::pbr_pipeline::one_brdf()),

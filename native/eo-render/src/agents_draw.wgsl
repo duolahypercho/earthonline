@@ -1322,6 +1322,41 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
 const AG_CINE_COAT_ROUGH: f32 = 0.07;
 const AG_CINE_COAT_GRIME_ROUGH: f32 = 0.35;
 
+// (`--rain-beads`) Drops standing on paint: one in most 14 mm cells, 2 to 5 mm
+// across its radius, round on the roof and bonnet and drawn into short runs
+// down the doors. Returns the normal (xyz) and the drop's coverage (w), faded
+// out before a drop is smaller than a pixel.
+const AG_BEAD_CELL_M: f32 = 0.014;
+const AG_BEAD_FADE_M: vec2<f32> = vec2<f32>(3.5, 9.0);
+fn ag_rain_bead(local: vec3<f32>, n: vec3<f32>, dist: f32, wet: f32) -> vec4<f32> {
+    let near = 1.0 - smoothstep(AG_BEAD_FADE_M.x, AG_BEAD_FADE_M.y, dist);
+    if (near <= 0.0) {
+        return vec4<f32>(n, 0.0);
+    }
+    let up = abs(n.y);
+    let side = 1.0 - smoothstep(0.35, 0.75, up);
+    var q = vec2<f32>(local.x + local.z, local.y);
+    if (up > 0.6) {
+        q = local.xz;
+    }
+    q = q / (AG_BEAD_CELL_M * vec2<f32>(1.0, mix(1.0, 2.6, side)));
+    let cell = floor(q);
+    let h = fract(sin(vec3<f32>(dot(cell, vec2<f32>(127.1, 311.7)), dot(cell, vec2<f32>(269.5, 183.3)), dot(cell, vec2<f32>(419.2, 371.9)))) * 43758.5453);
+    if (h.z > 0.35 + 0.5 * wet) {
+        return vec4<f32>(n, 0.0);
+    }
+    let radius = mix(0.14, 0.36, h.z * h.z);
+    let d = (fract(q) - (0.36 + 0.28 * h.xy)) / radius;
+    let r2 = dot(d, d);
+    if (r2 >= 1.0) {
+        return vec4<f32>(n, 0.0);
+    }
+    let cover = (1.0 - smoothstep(0.7, 1.0, r2)) * near;
+    let t = normalize(cross(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), up > 0.9), n));
+    let b = cross(n, t);
+    return vec4<f32>(normalize(n + (t * d.x + b * d.y) * 0.75 * cover), cover);
+}
+
 // ---- the people's materials (`--people-shading`; agents.rs `SF_PEOPLE_SHADING`) ----
 // The Rocketbox atlases carry colour, a normal map and the roughness the cook
 // sets per material class (eo-agents rocketbox.rs `ROUGH_*`: skin 0.5 on the
@@ -2271,6 +2306,13 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
             sky_coat_rough = sqrt(min(cr_base * cr_base + min(0.28 * aaa_dn, 0.06), 1.0));
             g.s.rough = sqrt(min(g.s.rough * g.s.rough + min(0.35 * aaa_dn, 0.10), 1.0));
         }
+    }
+    if (SF_RAIN_BEADS && AG_FAM_PAINT && ag_pipe_cars() && (g.m.flags & AG_M_PAINT) != 0u && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.15) {
+        let bead = ag_rain_bead(in.local, g.n, length(in.world - look.cam_pos.xyz), skyu.wet.x);
+        g.n = bead.xyz;
+        g.s.albedo *= 1.0 - 0.12 * bead.w;
+        sky_coat = max(sky_coat, bead.w);
+        sky_coat_rough = mix(sky_coat_rough, 0.03, bead.w);
     }
     // (`--car-materials`) the cars' own materials and lamps: the surface and
     // its coat set before the one look_light, the glass's reflection after.
