@@ -616,8 +616,13 @@ fn dress_receiver(mut src: String) -> String {
 fn receiver_keeps_the_scale(mut src: String) -> String {
     let sun = if src.contains("var<private> ag_dg_sun: f32") { "ag_dg_sun" } else { "0.0" };
     let cabin = "select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0)";
+    let silver = if src.contains("var<private> ag_silver: vec3<f32>") {
+        "        if (ag_silver.x > 0.0) { rtg_d = vec4<f32>(ag_silver * (1.0 - lk_fog_out), rtg_d.a); }\n"
+    } else {
+        ""
+    };
     let calls = [
-        (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n    }}\n")),
+        (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n{silver}    }}\n")),
         (SEAT_RECEIVER_KEEP_AT, "    if (in_cabin) {\n        ag_receiver_scale(vec3<f32>(seat.x), vec3<f32>(seat.x + seat.y));\n    }\n".to_owned()),
     ];
     let mut scaled = false;

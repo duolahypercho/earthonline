@@ -208,10 +208,11 @@ fn rm_kind_colour(kind: u32) -> vec3f {
 // A mirror inside a cabin. The traced scene holds a car as a closed copy whose windows are solid
 // too, so a ray from in there meets the inside of its own car and never the street behind.
 // The car over the mirror, as its instance and 1 (0: none, a mirror out on the door): the first
-// thing straight up is the back of a vehicle's skin.
+// thing above and behind its glass is a vehicle's roof. (Not straight up: a saloon's mirror hangs
+// ahead of the roof's front edge.)
 const RM_ROOF_M: f32 = 0.9;
-fn rm_cabin(o: vec3f) -> u32 {
-    let up = vec3f(0.0, 1.0, 0.0);
+fn rm_cabin(o: vec3f, n: vec3f) -> u32 {
+    let up = normalize(vec3f(0.0, 1.0, 0.0) + 0.7 * n);
     var rq: ray_query;
     rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, 0.0, RM_ROOF_M, o, up));
     while (rayQueryProceed(&rq)) {}
@@ -257,9 +258,9 @@ fn rm_trace(@builtin(global_invocation_id) gid: vec3u) {
     var o = world + n * (min(rr.params.x, max(0.003, s.y * 0.004)) + rr.params.y * s.y);
     var past = 0.0;
     // silvered glass (agents_draw.wgsl AG_MIRROR_ROUGH and AG_MIRROR_R): smoother and brighter than
-    // any lacquer or chrome
-    if (gc.a < 0.025 && min(gd.r, min(gd.g, gd.b)) > 0.4) {
-        let own = rm_cabin(o);
+    // any lacquer or chrome (look_light.wgsl keeps every roughness at 0.04 or more in play)
+    if (gc.a < 0.045 && min(gd.r, min(gd.g, gd.b)) > 0.4) {
+        let own = rm_cabin(o, n);
         if (own != 0u) { o += l * rm_leave_cabin(o, l, own); }
     }
     if (rm.limits.w != 0u) { past = rm_own_shell(world, n, o, l); }

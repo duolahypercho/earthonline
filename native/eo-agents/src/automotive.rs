@@ -49,6 +49,12 @@ pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::
             cabin_parts::split(id, body);
         }
     }
+    let own = lods[0].as_ref().map(cabin_parts::own_colours).unwrap_or_default();
+    if !own.is_empty() {
+        for (level, body) in lods.to_mut().iter_mut().enumerate() {
+            body.iter_mut().for_each(|b| cabin_parts::keep_colours(&own, level > 0, b));
+        }
+    }
     if kind < 1.0 {
         return lods;
     }

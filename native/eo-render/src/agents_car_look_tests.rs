@@ -380,6 +380,8 @@ fn a_cabins_receiver_is_scaled_as_its_colour() {
     // after the colour's own scale, before anything is added to it
     let scale = src.find("(c.rgb - cg_fog) * car.cg").unwrap();
     let keep = src.find("ag_receiver_scale(max(car.cg").unwrap();
+    // a mirror's glass gives the rays its whole reflection, after the cabin's scale
+    assert!(src[keep..].contains("if (ag_silver.x > 0.0) { rtg_d = vec4<f32>(ag_silver * (1.0 - lk_fog_out), rtg_d.a); }"));
     assert!(scale < keep && keep < src[scale..].find("cg_direct * cg_sun").unwrap() + scale);
 
     // a shaded seat under a blue sky: a cabin's traced light is a tenth of the map's
@@ -482,7 +484,8 @@ fn a_cabin_seen_from_its_seat_is_tinted_once() {
         assert!((twice[k] - once[k] * once[k] / lum(&once)).abs() < 2e-3, "seen through the glass again: {twice:?}");
     }
     let text = crate::wgsl!("agents_draw.wgsl");
-    assert!(text.contains("ag_cf_cabin = select(AG_CF_CABIN, AG_CF_GLASS_T, ag_cg_eye_inside(a));") && text.contains("(o.rgb - ff) * ag_cf_cabin + ff"));
+    // (from a seat its dimming alone, no colour: the street through it has none of ours either)
+    assert!(text.contains("ag_cf_cabin = select(AG_CF_CABIN, vec3<f32>(dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722))), ag_cg_eye_inside(a));") && text.contains("(o.rgb - ff) * ag_cf_cabin + ff"));
     assert!(!text.contains("* AG_CF_CABIN"), "every use by the eye's place");
     // the model's own cabin colours: a dial's white marks, a pale headlining
     let cabin = &text[at_role(text)..];

@@ -316,7 +316,8 @@ fn ag_age_screen(c: vec3<f32>, tint: vec3<f32>, f: f32) -> vec3<f32> {
 fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) {
     let flags = (*g).m.flags;
     let role = (flags >> AG_ROLE_SHIFT) & 15u;
-    if (role == AG_ROLE_GLASS || role == AG_ROLE_GLASS_TINT || role == AG_ROLE_INTERIOR) {
+    // (and a mirror's silvered glass, agents_draw.wgsl AG_MIRROR_ROUGH: wiped, as the panes are)
+    if (role == AG_ROLE_GLASS || role == AG_ROLE_GLASS_TINT || role == AG_ROLE_INTERIOR || (*g).s.rough <= 0.02) {
         return;
     }
     let paint = (flags & AG_M_PAINT) != 0u;

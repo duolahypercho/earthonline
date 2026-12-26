@@ -2901,6 +2901,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         // more on what faces up and lies under the windows, less in the footwells and on the lining
         var fill = 1.0;
         let from_seat = (ag_dg_in > 0.0 && car_on && ag_cg_eye_inside(ag_agents[in.agent])) || (in_cabin && distance(look.cam_pos.xyz, in.world) < 1.6);
+        // (seat_lift) and by day all its other light but the sun's own and a screen's
+        let own = select(cg_fog + cg_direct * cg_sun, cabin_fog + ag_dg_direct(g, seat_lit, vec3<f32>(1.0 - lk_fog_out)) * seat.y, in_cabin);
+        let lift = select(0.0, (AG_CG_SEAT_LIFT - 1.0) * smoothstep(-0.05, 0.12, look.sun.y), from_seat);
+        c = vec4<f32>(c.rgb + max(c.rgb - own, vec3<f32>(0.0)) * lift, c.a);
         if (from_seat) {
             let open = select(0.8 * AG_CG_SEAT_OPEN, ag_dg_vis, ag_dg_vis > 0.0);
             fill = 1.0 + AG_CG_SEAT_FILL * (0.75 + 0.25 * g.n.y) * clamp(open / 0.16, 0.35, 1.4);
@@ -4919,6 +4923,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             if (coded.params.w < 0. && ((u32(abs(coded.rough_flatten)) >> 11u) & 63u) == AG_SLOT_MIRROR) {
                 (*g).s.rough = AG_MIRROR_ROUGH;
                 k.cg = AG_MIRROR_R;
+                ag_silver = (*g).s.albedo * AG_MIRROR_R;
                 ag_dg_in = 0.0;
                 ag_dg_sun = 0.0;
             }
@@ -4981,7 +4986,8 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             // clear) behind it (`ag_shade` scales the lit colour); with `--car-finish` the
             // cabin's colour (`AG_CF_CABIN`) already holds float glass's light-through once
             k.cg = ag_cg_cabin(ag_cg_frame(a.model), hs, local.z) / select(1.0, dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722)), k.fx.y > 0.0);
-            ag_cf_cabin = select(AG_CF_CABIN, AG_CF_GLASS_T, ag_cg_eye_inside(a));
+            // (from a seat the street has no pane's colour on it either: the glass's dimming alone)
+            ag_cf_cabin = select(AG_CF_CABIN, vec3<f32>(dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722))), ag_cg_eye_inside(a));
 // sf:CAR_DAY_GLASS+
             // (`--car-day-glass`) and of all of it but the sun's, only what the windows leave open
             let inside = ag_dg_cabin(true, 0.0, false, k.cg);
@@ -5950,8 +5956,13 @@ var<private> ag_dg_vis: f32 = 0.0;
 const AG_CG_SEAT_OPEN: f32 = 0.3;
 // How many times its bounced light a cabin shows to one seated in it (car-glass/cabin/light seat_fill).
 const AG_CG_SEAT_FILL: f32 = 16.0;
+// How many times its other light, the sun's own aside, by day (car-glass/cabin/light seat_lift).
+const AG_CG_SEAT_LIFT: f32 = 2.2;
 // How much of this surface is in a cabin (`ag_dg_cabin` z): there the traced passes change nothing.
 var<private> ag_dg_in: f32 = 0.0;
+// What a mirror's silvered glass gives back (0: not one). The traced passes get all of it: the
+// raster's guess at what stands in the way took three quarters, and the ray itself finds that.
+var<private> ag_silver: vec3<f32> = vec3<f32>(0.0);
 
 // The light on a part of a car by a window, for `t` the light-through of the glass there: x what
 // all of its light is scaled by, y the share `ag_dg_direct` adds back, z how much of it is in the
@@ -6040,7 +6051,10 @@ fn ag_dg_traced(cg: f32) -> f32 {
 // The sun's own light on a surface after `look_light` (its shadow as found there), and the
 // surface's own glow, of `lit`, all of its light; `kept` what is left of both on the way out.
 fn ag_dg_direct(g: AgSurf, lit: vec3<f32>, kept: vec3<f32>) -> vec3<f32> {
-    let sun = g.s.albedo * (1.0 - g.s.metal) / LK_PI * look.key.xyz * (lk_key_vis * max(dot(g.s.n, look.key_dir.xyz), 0.0));
+    // (the surface itself turned to the sun: grain on one that is not, or that it only grazes, took
+    // stray texels of the shadow as white specks)
+    let faces = smoothstep(0.02, 0.28, dot(g.ng, look.key_dir.xyz));
+    let sun = g.s.albedo * (1.0 - g.s.metal) / LK_PI * look.key.xyz * (lk_key_vis * faces * max(dot(g.s.n, look.key_dir.xyz), 0.0));
     return min((sun + g.m.emissive.rgb) * kept, max(lit, vec3<f32>(0.0)));
 }
 

@@ -178,9 +178,78 @@ pub(crate) fn split(id: &str, body: &mut CookedBody) {
     }
 }
 
+/// The slots of a cabin that are plain pigment: trim, hide, cloth, carpet, wood.
+const PIGMENTS: [&str; 10] = [
+    "VehicleInterior", "VehicleInteriorTrim", "VehicleLeather", "VehicleHeadliner", "VehicleFloor",
+    "VehicleWood", "VehicleSuede", "VehicleBelt", "VehicleSeatFabric", "VehicleSeatInsert",
+];
+
+/// The slots whose parts `body`'s file tells apart by colour alone, with no finish named: its
+/// exporter numbers them (`VehicleLeather:3`), and one standard colour would make cream seats,
+/// pale pillars and a red stripe all the same black. Each with the colour most of it has.
+pub(crate) fn own_colours(body: &CookedBody) -> Vec<(&'static str, [f32; 4])> {
+    let mut used = vec![0usize; body.materials.len()];
+    for t in body.opaque.chunks_exact(3) {
+        used[(body.vertices[t[0] as usize].tag & 0xffff) as usize] += 1;
+    }
+    PIGMENTS.iter().filter_map(|&slot| {
+        let of: Vec<usize> = (0..used.len()).filter(|&i| used[i] > 0 && body.material_names.get(i).is_some_and(|n| super::blender_slot(n) == (slot, None))).collect();
+        let most = body.materials[*of.iter().max_by_key(|&&i| used[i])?].base;
+        let differs = |i: &usize| (0..3).any(|k| (body.materials[*i].base[k] - most[k]).abs() > 0.02);
+        of.iter().any(differs).then_some((slot, most))
+    }).collect()
+}
+
+/// Those slots' parts take their finish in the file's own colour. A `far` level has one material a
+/// slot, whose colour is any one of them: it takes the one most of the slot has near.
+pub(crate) fn keep_colours(own: &[(&'static str, [f32; 4])], far: bool, body: &mut CookedBody) {
+    for (name, m) in body.material_names.iter_mut().zip(&mut body.materials) {
+        let Some((slot, most)) = own.iter().find(|o| super::blender_slot(name) == (o.0, None)) else {
+            continue;
+        };
+        *name = format!("{slot}@{}", super::OWN_COLOUR);
+        if far {
+            m.base = *most;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sedan with cream seats and pale pillars keeps them, near and far; a body whose slots have
+    /// one colour each keeps the standard finishes.
+    #[test]
+    fn car_cabin_colours_of_one_slot_are_the_files() {
+        use crate::automotive::{Bindings, commercial_paint};
+        let js = crate::catalog::AgentsJs::load().unwrap();
+        let cook = |path: &str| {
+            let glb = std::fs::read(format!("{}/../../public/assets/vehicles/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            crate::vehicles::cook_body_with(&glb, &crate::vehicles::LampColours::from_js(&js), false).unwrap()
+        };
+        let lods = [0, 1, 2].map(|l| Some(cook(&format!("fleet-v5/sedan-lod{l}.glb"))));
+        let out = commercial_paint("sedan", &lods);
+        let set = Bindings::default();
+        let bound = |b: &CookedBody, i: usize| {
+            let mut m = b.materials[i];
+            set.bind(&b.material_names[i], &mut m);
+            m.base
+        };
+        let near = lods[0].as_ref().unwrap();
+        for name in ["VehicleInteriorTrim:7", "VehicleLeather:3"] {
+            let i = near.material_names.iter().position(|n| n == name).unwrap();
+            assert!(near.materials[i].base[0] > 0.3, "{name} is pale in the file");
+            assert_eq!(bound(out[0].as_ref().unwrap(), i), near.materials[i].base, "{name}");
+        }
+        for level in &out[1..] {
+            let b = level.as_ref().unwrap();
+            for i in (0..b.material_names.len()).filter(|&i| b.material_names[i].starts_with("VehicleLeather")) {
+                assert!((bound(b, i)[0] - 0.402).abs() < 0.01, "far seats {:?}", bound(b, i));
+            }
+        }
+        assert_eq!(own_colours(&cook("studio-cars/sedanLuxe-lod0.glb")), vec![]);
+    }
 
     #[test]
     fn car_cabin_pieces_are_named_by_place() {
