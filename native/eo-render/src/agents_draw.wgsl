@@ -5243,6 +5243,8 @@ fn ag_car_lens_flat(tinted: bool, red: bool, local: vec3<f32>, md: AgModel, a: A
         // (`--car-lamps`: a clear cover is filled by its headlamps, not the running lamps' strip under it)
         lf = select(AG_M_HEAD | AG_M_DRL, AG_M_HEAD, ag_car_lamps_on());
     }
+    // (`--car-lights`) a clear front cover is glass, not a lit panel: its own optics and LEDs show the lamp
+    // car-beam-site: if (!tinted && local.z > md.center.z) { return col * ag_lamp(a.flags, lf, local.x) * hold * car_cover_fill(); }
     return col * ag_lamp(a.flags, lf, local.x) * hold * select(AG_CAR_LENS_FILL_CLEAR, AG_CAR_LENS_FILL, tinted);
 }
 

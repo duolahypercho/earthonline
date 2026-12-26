@@ -54,3 +54,9 @@ fn ag_car_lamp_whole(flags: u32, front: bool, local_x: f32) -> f32 {
     let bit = select(26u, 24u, front) + select(1u, 0u, local_x > 0.0);
     return select(1.0, 0.0, (flags & (1u << bit)) != 0u);
 }
+
+/// The share of its lamp's luminance a clear front cover scatters at the eye: a new lens
+/// passes its optics' light and glows faintly round them (0.05 drew one flat white patch).
+fn car_cover_fill() -> f32 {
+    return 0.008;
+}
