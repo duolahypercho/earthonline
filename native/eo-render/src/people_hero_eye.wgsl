@@ -282,9 +282,16 @@ fn heye_source_light(n: vec3<f32>, iris: vec3<f32>, bowl: vec3<f32>, weight: f32
 // Do not reconstruct sky over a dark reflection, or layer another wet
 // highlight over the measured interface. Interior volumes take priority.
 fn heye_source_environment(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
-                           rough: f32, enclosure: f32, iv: IvEval) -> vec3<f32> {
+                           rough: f32, enclosure: f32, iv: IvEval,
+                           portrait: bool, local_irr: vec3<f32>) -> vec3<f32> {
     let r = reflect(-v, n);
-    let environment = hero_surface_env_iv(world, r, rough, iv, true);
+    var environment = hero_surface_env_iv(world, r, rough, iv, true);
+    // A skyline behind the building cannot illuminate an entire cornea.
+    // Apply the same incident-radiance bound as the adjacent skin. Leave
+    // resolved probes and direct sun and lamp glints directional.
+    if (portrait) {
+        environment = hero_env_occluded(environment, local_irr);
+    }
     let probe = hero_probe_sample(r, rough);
     let incident = mix(environment, probe.rgb, probe.w * (1.0 - enclosure));
     return incident * collection_fresnel(vec3<f32>(HEYE_SOURCE_F0), dot(n, v));
@@ -583,7 +590,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             margin_rough = sqrt(sqrt(min(variance, 0.028) + pow(HEYE_SOURCE_ROUGH, 4.0)));
             let nl = max(dot(ng, look.key_dir.xyz), 0.0);
             let sun = hero_ggx(ng, v, look.key_dir.xyz, vec3<f32>(HEYE_SOURCE_F0), margin_rough);
-            cornea_spec = heye_source_environment(world, ng, v, margin_rough, sm_enc_c, iv_c)
+            let local_irr = hero_indirect_irradiance_iv(world, ng, dist, iv_c);
+            cornea_spec = heye_source_environment(world, ng, v, margin_rough, sm_enc_c, iv_c, true, local_irr)
                 + min(look.key.xyz * vis_c * nl * sun, vec3<f32>(4.6));
         } else {
             cornea_spec = heye_cornea_sun_env(world, ng, v, wet_lid, HEYE_CORNEA_ROUGH, vis_c, sm_enc_c, iv_c, edge);
@@ -915,6 +923,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     let do_tear = !direct_eye && (!is_human_dna || HF_NPC_REALISM) && tear_y > 0.01 && dist < 5.0;
     let n_meniscus = normalize(ng + eye_up * 0.46);
 
+    let iris_ind_scale = select(mix(0.78, 1.24, night_w), 1.0, direct_eye);
+    let ind_irr = hero_indirect_irradiance_iv(world, n_diff, dist, iv) * mix(1.0, iris_ind_scale, is_iris_px);
     let wet_base = select(HEYE_CORNEA_ROUGH, HEYE_SOURCE_ROUGH, direct_eye);
     let filtered = pow(min(variance, 0.0016) + pow(wet_base, 4.0), 0.25);
     let wet_rough = select(HEYE_CORNEA_ROUGH, filtered, mapped_eye);
@@ -924,7 +934,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         let direct = heye_source_light(film_n, iris_n, iris_bowl_n, is_iris_px, v, l_key, wet_rough);
         let lid_visibility = 1.0 - iris_shadow * saturate(l_key.y);
         diffuse = e_key * (direct.x * lid_visibility) * (base_albedo / HERO_PI);
-        let environment = heye_source_environment(world, film_n, v, wet_rough, sm_enc_e, iv);
+        let environment = heye_source_environment(world, film_n, v, wet_rough, sm_enc_e, iv,
+            hero_is_portrait(inst.rig_info.y), ind_irr);
         cornea_spec = (e_key * direct.y + environment) * cornea_lid;
         if (hero_is_portrait(inst.rig_info.y)) {
             // Resolve the finite highlight at glancing incidence. Integrate
@@ -947,7 +958,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
                 let azimuth = pow(max(0.0, dot(r, horizon)), 92.0);
                 let day = smoothstep(0.0, 0.46, l_key.y);
                 let sky_light = dome * (1.0 + azimuth * 19.0 * day);
-                let reflected = max(environment, sky_light * film_f * exposed);
+                let reflected = max(environment, hero_env_occluded(sky_light, ind_irr) * film_f * exposed);
                 cornea_spec = (e_key * mix(direct.y, lobe.y, 0.64) + reflected) * cornea_lid;
             }
         }
@@ -1005,8 +1016,6 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     // Indirect environment irradiance + baked eye-socket cavity + upper-lid & corner orbital shadow!
     let sock_raw = select(in.head_local_ao.w, in.world_thick.w, use_photo_eye);
     let socket_ao = mix(0.72, 1.0, clamp(select(1.0, sock_raw, sock_raw > 0.01), 0.25, 1.0));
-    let iris_ind_scale = select(mix(0.78, 1.24, night_w), 1.0, direct_eye);
-    let ind_irr = hero_indirect_irradiance_iv(world, n_diff, dist, iv) * mix(1.0, iris_ind_scale, is_iris_px);
     let eff_lid_ao = mix(lid_ao, max(lid_ao, mix(0.14, 0.28, night_w)), is_iris_px);
     if (mapped_eye) {
         // attrs.x is the chart layout, not cavity AO. Diffuse sky
