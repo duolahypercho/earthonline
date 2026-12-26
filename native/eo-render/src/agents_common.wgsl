@@ -7,7 +7,7 @@
 // the level of detail it was drawn at in the top 4. The agent gives the
 // model, pose and animation state; a person is skinned from the baked joint
 // matrices (two frames of the walk and two of the standing clip, blended by
-// ground speed); a car's wheel parts spin about their pivot's x axis and the
+// explicit gait weight or ground speed); a car's wheel parts spin about their pivot's x axis and the
 // front ones steer about y.
 
 @group(2) @binding(0) var<uniform> ag: AgParams;
@@ -27,6 +27,15 @@ struct AgPose {
 
 fn ag_rotate_axis(v: vec3<f32>, axis: vec3<f32>, cs: f32, sn: f32) -> vec3<f32> {
     return v * cs + cross(axis, v) * sn + axis * dot(axis, v) * (1.0 - cs);
+}
+
+// The locomotion controller stores its blend in steer so speed can still
+// describe actual ground travel, including a turn on the spot.
+fn ag_walk_weight(clip: u32, steer: f32, speed: f32) -> f32 {
+    if (clip < 4u && steer >= 1.0) {
+        return clamp(steer - 1.0, 0.0, 1.0);
+    }
+    return smoothstep(0.15, 0.60, speed);
 }
 
 // One joint's skinning matrix, rows r0..r2, blended over two frames of the
@@ -138,11 +147,13 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
         var frames = ag.clip_frames;
         var bases = ag.clip_base;
         // locomotionBlend's walk ramp (smoothstep 0.15 .. 0.60 m/s); a creature's walk weight is its steer.
-        var ww = smoothstep(0.15, 0.60, a.speed);
+        var ww: f32;
         if (creature) {
             frames = vec4<u32>(m.wheel[0]);
             bases = vec4<u32>(m.wheel[1]);
             ww = clamp(a.steer, 0.0, 1.0);
+        } else {
+            ww = ag_walk_weight(a.clip, a.steer, a.speed);
         }
         // Walk: the clip's own phase (0 = left heel strike), one stride a cycle.
         let transfer = !creature && a.clip == AG_MOUNTING_BICYCLE_CLIP;
@@ -165,11 +176,6 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
         let wb = select(bases.x, bases.w, transfer);
         if (transfer) {
             ww = a.steer;
-        } else if (!creature && a.clip < 4u && a.steer >= 1.0) {
-            // Explicit [0, 1] blend weight encoded in steer = 1.0 + w
-            // (enabling Idle<->Walk, Walk<->Jog<->Run<->Sprint, and Crouch blends
-            // without corrupting ground speed used by TAA velocity).
-            ww = clamp(a.steer - 1.0, 0.0, 1.0);
         }
         var sp = vec3<f32>(0.0);
         var sn = vec3<f32>(0.0);

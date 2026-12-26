@@ -7478,6 +7478,71 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     }
 
     #[test]
+    fn previous_pedestrian_pose_replays_explicit_gait_across_lods() {
+        use crate::wgsl_cpu::{Shader, V};
+        let prev = crate::wgsl!("sky_velocity.wgsl").split_once("struct AgVelOut").unwrap().0;
+        let src = format!("{}\n{}\n{prev}", crate::wgsl!("agents_types.wgsl"), crate::wgsl!("agents_common.wgsl"));
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap();
+        let stage = Shader::new(module);
+        let record = |ty: &str, fields: &[(&str, V)]| {
+            let V::L(mut values) = stage.zeros(ty) else { unreachable!() };
+            for (name, value) in fields {
+                values[stage.member(ty, name)] = value.clone();
+            }
+            V::L(values)
+        };
+        let params = record("AgParams", &[
+            ("clip_frames", V::L(vec![V::U(2); 4])),
+            ("clip_base", V::L([0, 2, 4, 6].map(V::U).to_vec())),
+        ]);
+        stage.store(&stage.global("ag"), params);
+        let model = record("AgModel", &[
+            ("model_class", stage.named("AG_PERSON")),
+            ("meshes", V::L([0, 1, 2, 3].map(V::U).to_vec())),
+        ]);
+        stage.store(&stage.global("ag_models"), V::L(vec![model]));
+        let mesh = record("AgMesh", &[("joints", V::U(1))]);
+        stage.store(&stage.global("ag_meshes"), V::L(vec![mesh; 4]));
+        // One joint, moving along x in the walk and still in the standing clips.
+        let bones = [0.0, 0.2, 0., 0., 0., 0., 0., 0.].into_iter().flat_map(|x| [
+            V::vec(&[1., 0., 0., x]), V::vec(&[0., 1., 0., 0.]), V::vec(&[0., 0., 1., 0.]),
+        ]);
+        stage.store(&stage.global("ag_bones"), V::L(bones.collect()));
+        let point = V::vec(&[0.1, 1., 0.]);
+        let joints = V::L(vec![V::U(0); 4]);
+        let weights = V::vec(&[1., 0., 0., 0.]);
+        for (speed, steer) in [(0., 1.5), (1.2, 1.25), (0.38, 0.)] {
+            let fields = [
+                ("rot", V::vec(&[0., 0., 0., 1.])), ("scale", V::F(1.)), ("clip", V::U(1)),
+                ("speed", V::F(speed)), ("steer", V::F(steer)), ("anim", V::F(0.25)),
+            ];
+            let agent = record("AgAgent", &fields);
+            let mut old = fields.to_vec();
+            old.push(("valid", V::U(1)));
+            stage.store(&stage.global("ag_prev"), V::L(vec![record("AgPrevAgent", &old)]));
+            for lod in 0..4 {
+                stage.store(&stage.global("ag_agents"), V::L(vec![agent.clone()]));
+                let entry = V::U(lod << 28);
+                let pose = stage.call("ag_pose", vec![
+                    entry.clone(), point.clone(), V::vec(&[0., 1., 0.]), joints.clone(), weights.clone(), V::U(0),
+                ]).unwrap();
+                let world = &pose.list()[stage.member("AgPose", "world")];
+                let replay = stage.call("ag_prev_world", vec![
+                    entry, point.clone(), joints.clone(), weights.clone(), V::U(0), world.clone(), point.clone(),
+                ]).unwrap();
+                assert_eq!(&replay, world, "a held frame must have zero motion at LOD {lod}, speed {speed}, steer {steer}");
+                // The same rig at a new distance must still use the previous blend.
+                let current = record("AgAgent", &[("speed", V::F(1.4)), ("steer", V::F(2.))]);
+                stage.store(&stage.global("ag_agents"), V::L(vec![current]));
+                let changed = stage.call("ag_prev_world", vec![
+                    V::U(((lod + 1) % 4) << 28), point.clone(), joints.clone(), weights.clone(), V::U(0), point.clone(), point.clone(),
+                ]).unwrap();
+                assert_eq!(&changed, world, "the previous blend must survive a change of tier");
+            }
+        }
+    }
+
+    #[test]
     fn sky_velocity_validates_with_and_without_prev_pose() {
         use wgpu::naga;
         assert_eq!(std::mem::size_of::<super::AgPrevAgent>(), 64);
