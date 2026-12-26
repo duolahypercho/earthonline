@@ -88,8 +88,23 @@ impl Wheel {
         Some(Self { hub, axis, grips: [grip(1.0)?, grip(-1.0)?] })
     }
 
-    /// The model's wheel in body space, from its finest mesh.
+    /// The model's wheel in body space. The last one measured is kept: the driver's own car is
+    /// asked for every frame and its mesh is large.
     pub fn of(lib: &Library, model: u32) -> Option<Self> {
+        type Kept = ((usize, usize, u32), Option<Wheel>);
+        static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+        let key = (std::ptr::from_ref(lib) as usize, lib.vertices.len(), model);
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((k, wheel)) = *kept && k == key {
+            return wheel;
+        }
+        let wheel = Self::read(lib, model);
+        *kept = Some((key, wheel));
+        wheel
+    }
+
+    /// From its finest mesh.
+    fn read(lib: &Library, model: u32) -> Option<Self> {
         let rows = lib.meta.vehicle_cockpits.get(&model)?;
         let mesh_id = *lib.models.get(model as usize)?.meshes.iter().find(|&&m| m != NO_MESH)?;
         let mesh = lib.meshes.get(mesh_id as usize)?;
