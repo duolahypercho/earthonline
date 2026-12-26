@@ -878,6 +878,9 @@ fn cook_model(
                 if part == crate::cockpit::PART_STEERING_WHEEL {
                     out.cockpit.wheel.push(wp);
                 }
+                if parts.is_empty() && !bicycle && slot == "VehicleScreen" {
+                    out.cockpit.screen(wp);
+                }
                 if is_steer_wheel {
                     steer_sum += wp;
                     steer_cnt += 1;

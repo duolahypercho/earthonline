@@ -57,13 +57,13 @@
     {
       "id": "car/cockpit",
       "master": "setting",
-      "source": "eye over the seat: SAE J941 puts the eyellipse about 0.64 m over the seating reference point, and the box truck's own Eye_FL node is 0.65 m over its seat; near plane: the workshop coupe's cockpit; head, field of view and pitch: estimates",
+      "source": "eye over the seat: SAE J941 puts the eyellipse about 0.64 m over the seating reference point, and the box truck's own Eye_FL node is 0.65 m over its seat; near plane: the workshop coupe's cockpit; eye back of the anchor as the SAE J941 eyellipse sits behind the seating reference point on a leaning seat back (estimate 0.12 m; an upright cab keeps the truck's own 0.02 m, drive_eye.rs); field of view: 55 degrees vertical, 86 across at 16:9 (65 made the near cabin small and the horizontal 97 degrees); head and pitch: estimates",
       "note": "The driver's view of every car (F5 while driving, eo-app play/drive_eye.rs), for all cars or one body.",
       "params": {
-        "fov_deg": {"value": 65.0, "bounds": [45, 85], "unit": "degrees", "scopes": ["asset", "world"], "note": "Vertical field of view from the seat."},
+        "fov_deg": {"value": 55.0, "bounds": [45, 85], "unit": "degrees", "scopes": ["asset", "world"], "note": "Vertical field of view from the seat."},
         "eye_up_m": {"value": 0.635, "bounds": [0.45, 0.85], "unit": "m", "scopes": ["asset", "world"], "note": "The eye over the body's seat anchor."},
-        "eye_back_m": {"value": 0.02, "bounds": [-0.2, 0.3], "unit": "m", "scopes": ["asset", "world"], "note": "The eye behind the body's seat anchor."},
-        "pitch_down_deg": {"value": 4.0, "bounds": [-5, 20], "unit": "degrees", "scopes": ["asset", "world"], "note": "The resting look below level."},
+        "eye_back_m": {"value": 0.12, "bounds": [-0.2, 0.3], "unit": "m", "scopes": ["asset", "world"], "note": "The eye behind the body's seat anchor."},
+        "pitch_down_deg": {"value": 3.0, "bounds": [-5, 20], "unit": "degrees", "scopes": ["asset", "world"], "note": "The resting look below level."},
         "near_m": {"value": 0.035, "bounds": [0.02, 0.1], "unit": "m", "scopes": ["asset", "world"], "note": "The near plane from the seat: nothing of the cabin is cut."},
         "head_m_per_mps2": {"value": 0.004, "bounds": [0, 0.008], "unit": "m per m/s^2", "scopes": ["asset", "world"], "note": "How far the head gives under braking and in turns, at most 3 cm. 0: the head is still."},
         "roll_with_car": {"value": 1.0, "bounds": [0, 1], "unit": "share", "scopes": ["asset", "world"], "note": "1: the head rides the car, the cabin holds still and the horizon tilts with the road. 0: the horizon stays level and the cabin rocks."}
