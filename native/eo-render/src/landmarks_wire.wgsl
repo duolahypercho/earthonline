@@ -184,6 +184,71 @@ fn lm_curtain_filter(axis_pt: vec3<f32>, q: vec3<f32>, r: f32, mpp: f32) -> f32 
     return max(mpp, sep * lm_ss(4.0, 2.0, k));
 }
 
+/// The marine bank's extinction (1/m), top (m) and the depth over which it thins at the top, at a place on the ground:
+/// sky_volume.wgsl `vol_sf_marine_params`, for what is drawn without the volume (the wires over the finished frame).
+fn sky_marine_params(xz: vec2<f32>) -> vec3<f32> {
+    let mf_mode = skyu.cam_right.w;
+    let base_top = skyu.cloud3.y;
+    if (mf_mode < 0.5) {
+        let off = smoothstep(-13000.0, -16000.0, xz.x);
+        let sig0 = max(skyu.cloud3.x, 0.35 * skyu.cloud3.w * off);
+        return vec3<f32>(sig0, select(base_top, base_top * 0.55, skyu.cloud3.x <= 0.0), mix(70.0, 180.0, off));
+    }
+    let gdir = vec2<f32>(0.970725, -0.240192);
+    let gp = xz - vec2<f32>(-7500.0, -5700.0);
+    let along = dot(gp, gdir);
+    let across = abs(dot(gp, vec2<f32>(-gdir.y, gdir.x)));
+    let half_w = mix(1750.0, 3400.0, clamp(along / 9000.0, 0.0, 1.0));
+    let gate = (1.0 - smoothstep(half_w * 0.45, half_w * 1.25, across))
+        * smoothstep(-4500.0, -500.0, along) * (1.0 - smoothstep(4800.0, 10800.0, along));
+    let ocean = smoothstep(-5800.0, -11200.0, xz.x);
+    let d_tp = length((xz - vec2<f32>(-3500.0, 3100.0)) / vec2<f32>(2600.0, 2800.0));
+    let d_mh = length((xz - vec2<f32>(-8000.0, -7600.0)) / vec2<f32>(2800.0, 2200.0));
+    let dam = max(exp(-d_tp * d_tp), exp(-d_mh * d_mh));
+    let lee = smoothstep(-2800.0, 1200.0, xz.x) * smoothstep(-4200.0, -1600.0, xz.y);
+    if (mf_mode > 1.5) {
+        let adv = clamp(max(ocean, max(gate * 0.95, 0.45 * exp(-d_tp * d_tp))), 0.0, 1.0);
+        let spatial = mix(max(adv, 0.14), max(adv * 0.65, 0.14), lee * 0.75);
+        return vec3<f32>(skyu.cloud3.x * spatial, base_top + 45.0 * dam - 35.0 * (1.0 - adv), mix(55.0, 95.0, 1.0 - adv));
+    }
+    if (skyu.cloud3.x > 0.0) {
+        let adv = clamp(max(ocean, gate), 0.0, 1.0);
+        return vec3<f32>(skyu.cloud3.x * mix(0.62, 1.15, adv), base_top + 35.0 * dam, mix(75.0, 60.0, adv));
+    }
+    return vec3<f32>(0.0, base_top, 140.0);
+}
+
+/// How much of a point's light the marine bank lets through to the eye (six steps over the part of the path under the
+/// bank's highest top).
+fn sky_marine_through(eye: vec3<f32>, p: vec3<f32>) -> f32 {
+    if (!sky_on(skyu.flags.x, SKY_FOG) || !(skyu.cloud3.x > 0.0)) {
+        return 1.0;
+    }
+    let rel = p - eye;
+    let top = skyu.cloud3.y + 45.0;
+    if (min(eye.y, p.y) >= top) {
+        return 1.0;
+    }
+    var a = 0.0;
+    var b = 1.0;
+    let cut = clamp((top - eye.y) / select(rel.y, 1e-3, abs(rel.y) < 1e-3), 0.0, 1.0);
+    if (eye.y > top) {
+        a = cut;
+    } else if (p.y > top) {
+        b = cut;
+    }
+    let ds = length(rel) * (b - a) / 6.0;
+    var tau = 0.0;
+    for (var i = 0; i < 6; i = i + 1) {
+        let q = eye + rel * mix(a, b, (f32(i) + 0.5) / 6.0);
+        let m = sky_marine_params(q.xz);
+        // (natural_sky.rs `fog2`: the top's drop; mornings, the inversion's cap)
+        let tp = mix(m.y - skyu.fog2.x, min(m.y - skyu.fog2.x, skyu.cloud3.y - skyu.fog2.x + 40.0), skyu.fog2.y);
+        tau = tau + m.x * smoothstep(tp, tp - m.z, q.y) * ds;
+    }
+    return exp(-tau);
+}
+
 struct LmWire2Out {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -437,7 +502,7 @@ const LM_AIR_RGB_CHROMA: f32 = 0.8;
 
 fn lm_aerial_over(dir: vec3<f32>, dist: f32, eye_y: f32, sky: LmAerialSky) -> vec4<f32> {
     let dh = dir.y * dist;
-    let dens = sky_path_density(dh);
+    let dens = sky_path_density(dh) * sky_above_bank(eye_y, dh);
     let ray = AT_RAY * 0.001 * exp(-max(eye_y + 0.5 * dh, 0.0) / 8000.0);
     // (`--spectral-air`) the aerosol by its Angstrom law in each channel (`atmo_s`)
     let spec_air = lm_spectral_air_on();
@@ -593,15 +658,9 @@ fn lm_wire2_fs(in: LmWire2Out) -> @location(0) vec4<f32> {
         }
         c = c * ap.a + ap.rgb;
     }
-    // (`thin_fog`, mornings `fog2.y`; natural_sky.rs) the marine bank over a cable: these are drawn after the
-    // fog's volume and took none of it, dark against a tower at the same distance lost in it.
-    // Its coverage goes as the fog's transmission, so it fades into what is behind.
-    if (skyu.lamps.w * skyu.fog2.y > 0.0 && skyu.cam_right.w >= 1.5 && skyu.cloud3.x > 0.0) {
-        let top = skyu.cloud3.y - skyu.fog2.x;
-        let lo_y = min(cam.y, p.y);
-        let hi_y = max(cam.y, p.y);
-        let inside = select(clamp((top - lo_y) / max(hi_y - lo_y, 1e-3), 0.0, 1.0), 1.0, hi_y <= top);
-        cov = cov * mix(1.0, exp(-0.9 * skyu.cloud3.x * length(p - cam) * inside), skyu.lamps.w * skyu.fog2.y);
-    }
-    return vec4<f32>(c, clamp(cov, 0.0, 1.0));
+    // (`thin_fog`, natural_sky.rs) the marine bank in front of the member. It is drawn over the finished frame, fog and
+    // all, so its coverage fades by what the bank lets through and the fogged scene behind shows by the rest; without
+    // it a cable stood dark and sharp beside a tower at the same distance lost in the fog.
+    let through = mix(1.0, sky_marine_through(cam, p), skyu.lamps.w);
+    return vec4<f32>(c, clamp(cov * through, 0.0, 1.0));
 }

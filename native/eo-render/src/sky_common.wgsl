@@ -217,6 +217,19 @@ fn sky_on(bits: u32, flag: u32) -> bool {
 // free-tropospheric air, not a measurement over this coast.
 const SKY_ABOVE_BANK_SHARE: f32 = 0.15;
 
+/// (`thin_fog`, a marine bank) What is left of the city's aerosol on a path from `eye_y` that climbs `dh`: all of it
+/// under the inversion, `SKY_ABOVE_BANK_SHARE` over it (sky_volume.wgsl `vol_aerial` has the same law).
+fn sky_above_bank(eye_y: f32, dh: f32) -> f32 {
+    if (!(skyu.lamps.w > 0.0 && skyu.cloud3.x > 0.0002)) {
+        return 1.0;
+    }
+    let lid = skyu.cloud3.y - skyu.fog2.x + 25.0;
+    let lo = min(eye_y, eye_y + dh);
+    let hi = max(eye_y, eye_y + dh);
+    let under = select(clamp((lid - lo) / max(hi - lo, 1e-3), 0.0, 1.0), 1.0, hi <= lid);
+    return mix(1.0, mix(SKY_ABOVE_BANK_SHARE, 1.0, under), min(skyu.lamps.w, 1.0));
+}
+
 fn sky_path_density(dh: f32) -> f32 {
     let u = max(abs(dh) - 20.0, 0.0) / 400.0;
     return select(1.0, (1.0 - exp(-u)) / u, u > 1e-2);

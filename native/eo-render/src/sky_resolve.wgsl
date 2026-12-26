@@ -344,7 +344,7 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
     // (2) Analytical aerial perspective + weather fog veil up to `dist`.
     if (skyu.atmo2.x > 0.5 && dist < 1e8) {
         let dh = ray.y * dist;
-        let dens = sky_path_density(dh);
+        let dens = sky_path_density(dh) * sky_above_bank(eye.y, dh);
         let ray_e = AT_RAY * 0.001 * exp(-max(eye.y + 0.5 * dh, 0.0) / 8000.0);
         // (`--spectral-air`) the aerosol by its Angstrom law in each channel, as the volume's
         let spec_air = rs_spectral_air_on();
@@ -398,6 +398,57 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(max(L, vec3<f32>(0.0)), clamp(T, 0.0, 1.0));
 }
 
+/// (`thin_fog`) The volume for a pixel its four texels do not stand for. Sky: the nearest sky texels round it (its
+/// radiance is the volume's alone). A thing: the air's own colour (what the volume adds over what it takes away at a
+/// texel behind it; at a sky texel all of it) over the air's depth to the thing, which is the texel's depth scaled by
+/// the analytical depths at the two distances, so the thing stands in the same fog as what is round it.
+fn rs_thin_volume(b: vec2<i32>, vd: vec2<i32>, dist: f32, ray: vec3<f32>, plain: vec4<f32>) -> vec4<f32> {
+    var sky = vec4<f32>(0.0);
+    var sky_n = 0.0;
+    var behind = vec4<f32>(0.0);
+    var behind_z = 0.0;
+    var behind_n = 0.0;
+    let reach = select(2, 5, dist < 0.0);
+    for (var r = 0; r < reach; r = r + 1) {
+        for (var y = -r; y <= r + 1; y = y + 1) {
+            for (var x = -r; x <= r + 1; x = x + 1) {
+                if (r > 0 && x > -r && x < r + 1 && y > -r && y < r + 1) {
+                    continue; // the inner texels are done
+                }
+                let p = clamp(b + vec2<i32>(x, y), vec2<i32>(0), vd - 1);
+                let z = textureLoad(rs_volz, p, 0).r;
+                let v = textureLoad(rs_vol, p, 0);
+                if (z < 0.0) {
+                    sky = sky + v;
+                    sky_n = sky_n + 1.0;
+                } else if (dist >= 0.0 && z > dist && v.a < 0.985) {
+                    behind = behind + v;
+                    behind_z = behind_z + z;
+                    behind_n = behind_n + 1.0;
+                }
+            }
+        }
+        if (behind_n > 0.0 || sky_n > 0.0) {
+            break;
+        }
+    }
+    if (dist < 0.0) {
+        return select(plain, sky / max(sky_n, 1.0), sky_n > 0.0);
+    }
+    let own = rs_fallback_fog(dist, ray);
+    if (behind_n > 0.0) {
+        let v = behind / behind_n;
+        let far = rs_fallback_fog(behind_z / behind_n, ray);
+        let k = clamp(log(clamp(own.a, 1e-4, 0.9999)) / log(clamp(far.a, 1e-4, 0.9999)), 0.0, 1.0);
+        let t = pow(clamp(v.a, 1e-4, 1.0), k);
+        return vec4<f32>(v.rgb * ((1.0 - t) / max(1.0 - v.a, 1e-3)), t);
+    }
+    if (sky_n > 0.0) {
+        return vec4<f32>(sky.rgb / sky_n * (1.0 - own.a), own.a);
+    }
+    return own;
+}
+
 /// The volume at a full-resolution pixel: four half-resolution texels,
 /// bilinear x depth agreement.
 fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
@@ -408,11 +459,18 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
     var acc = vec4<f32>(0.0);
     var wsum = 0.0;
     var agree = 0.0; // the best depth agreement among the four
+    var missed = 0.0; // the weight of the texels with no sample
+    var near_acc = vec4<f32>(0.0); // the others, whatever their weight
+    var near_w = 0.0;
     for (var k = 0; k < 4; k = k + 1) {
         let o = vec2<i32>(k & 1, k >> 1);
         let p = clamp(b + o, vec2<i32>(0), vd - 1);
         let bw = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
         let z = textureLoad(rs_volz, p, 0).r;
+        if (z == 0.0 && skyu.lamps.w > 0.0) {
+            missed = missed + bw; // (sky_recon.wgsl) no sample here: its (0, 0, 0, 1) is a mark, not clear air
+            continue;
+        }
         var dw = 0.001;
         let v4 = textureLoad(rs_vol, p, 0);
         if (dist < 0.0) {
@@ -439,6 +497,8 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
         let w = bw * dw;
         acc = acc + v4 * w;
         wsum = wsum + w;
+        near_acc = near_acc + v4 * ((bw + 0.05) * dw);
+        near_w = near_w + (bw + 0.05) * dw;
         agree = max(agree, dw);
     }
     // Thin full-resolution geometry (bridge lattice, poles, tree tips, tower spires)
@@ -446,6 +506,16 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
     // sky/cloud texels (which would paint cloud puffs over foreground poles), nor can
     // it take zero fog (which pops dark crisp silhouettes through dense fog): evaluate
     // the smooth analytical aerial + marine fog fallback at its exact depth `dist`.
+    if (missed > 0.0) {
+        acc = near_acc;
+        wsum = near_w;
+    }
+    // A pixel none of its four half-resolution texels stands for: a sky gap a pixel or two wide in a lattice or
+    // under a cross beam, or a thing that thin in front of what the texels saw. (`thin_fog`, natural_sky.rs) takes
+    // the air from the volume itself; the analytical fallback below left dark and blue specks.
+    if (agree < 0.05 && skyu.lamps.w > 0.0) {
+        return rs_thin_volume(b, vd, dist, ray, acc / max(wsum, 1e-6));
+    }
     if (dist >= 0.0 && agree < 0.05) {
         var fog = rs_fallback_fog(dist, ray);
         // (`thin_fog`, natural_sky.rs) a thin thing far inside a fog bank: the fallback does not
