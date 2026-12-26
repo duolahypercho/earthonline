@@ -4869,6 +4869,77 @@ fn pv_joint(p: vec2<f32>) -> f32 {
     return mix(1.0, 0.14 + 0.46 * dirty, PV_K);
 }
 
+// A street's frame from its kerb gradient, its bearing held to 2 degrees so
+// that positions along it do not slide between triangles.
+fn cv_along(world: vec2<f32>, g: vec2<f32>) -> f32 {
+    let a = round(atan2(g.x, -g.y) * 28.6479) / 28.6479;
+    return dot(world, vec2<f32>(cos(a), sin(a)));
+}
+
+// Manhole lids, utility lids and kerb drains in the carriageway (`--road-age`)
+// and the walk (`--pave-wear`). Only where the kerb gives the street's frame,
+// and placed across it in the middle of a lane, never on a line's place.
+// INFERRED: a 66 cm lid in a sawn patch, one about every 19 m; a drain about
+// every 31 m; walk lids 60 by 45 cm.
+fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>, walk: bool) {
+    if (across < 0.0 || across > 5.4 || length(g) < 0.3) {
+        return;
+    }
+    let px = max(length(dpx), length(dpy));
+    if (px > 0.25) {
+        return;
+    }
+    let near = 1.0 - smoothstep(0.015, 0.06, px);
+    let along = cv_along(world.xz, g);
+    var c = (*s).albedo;
+    var rough = (*s).rough;
+    var metal = (*s).metal;
+    let iron = vec3<f32>(0.052, 0.046, 0.040);
+    if (!walk) {
+        let k = floor(along / 19.0);
+        let target_at = select(select(1.35, 4.1, st_hash(vec2<f32>(k, 3.0)) < 0.72), 3.45, st_hash(vec2<f32>(k, 8.0)) < 0.2);
+        let q = vec2<f32>(along - (k + 0.2 + 0.6 * st_hash(vec2<f32>(k, 5.0))) * 19.0, across - target_at);
+        let r = length(q);
+        // the patch sawn square round it.
+        let d = max(abs(q.x), abs(q.y)) - 0.62;
+        let patched = (1.0 - smoothstep(-px, px, d)) * step(st_hash(vec2<f32>(k, 11.0)), 0.7);
+        c = mix(c, c * 0.62, patched);
+        let lid = 1.0 - smoothstep(0.33 - px, 0.33 + px, r);
+        let frame_ring = 1.0 - smoothstep(0.012, 0.012 + px, abs(r - 0.37));
+        let ribs = 0.8 + 0.4 * step(0.5, fract(r / 0.055)) * near + 0.25 * step(0.5, fract(atan2(q.y, q.x) * 3.82)) * near;
+        c = mix(c, iron * ribs, lid);
+        c = mix(c, iron * 1.8, frame_ring);
+        rough = mix(rough, 0.5, lid);
+        metal = mix(metal, 0.6, lid);
+        // a kerb drain: a barred grate in the gutter.
+        let dk = floor(along / 31.0);
+        let e = vec2<f32>(abs(along - (dk + 0.5) * 31.0) - 0.45, abs(across - 0.32) - 0.22);
+        let grate = 1.0 - smoothstep(-px, px, max(e.x, e.y));
+        let bars = mix(0.5, step(0.45, fract(along / 0.07)), near);
+        c = mix(c, mix(vec3<f32>(0.008, 0.008, 0.008), iron * 1.5, bars), grate);
+        metal = mix(metal, 0.5, grate * bars);
+    } else {
+        let k = floor(along / 7.0);
+        if (st_hash(vec2<f32>(k, 29.0)) < 0.55) {
+            let target_at = 0.45 + 1.7 * st_hash(vec2<f32>(k, 31.0));
+            let q = vec2<f32>(along - (k + 0.2 + 0.6 * st_hash(vec2<f32>(k, 37.0))) * 7.0, across - target_at);
+            let half_size = select(vec2<f32>(0.30, 0.225), vec2<f32>(0.14, 0.14), st_hash(vec2<f32>(k, 41.0)) < 0.45);
+            let e = abs(q) - half_size;
+            let d = max(e.x, e.y);
+            let lid = 1.0 - smoothstep(-px, px, d);
+            let rim = 1.0 - smoothstep(0.006, 0.006 + px, abs(d));
+            let tread = 0.85 + 0.3 * step(0.5, fract((q.x + q.y) / 0.045)) * step(0.5, fract((q.x - q.y) / 0.045)) * near;
+            let body = select(iron * tread, vec3<f32>(0.23, 0.22, 0.20), st_hash(vec2<f32>(k, 43.0)) < 0.4);
+            c = mix(c, body, lid);
+            c = mix(c, vec3<f32>(0.03, 0.028, 0.026), rim);
+            rough = mix(rough, 0.55, lid);
+        }
+    }
+    (*s).albedo = clamp(c, vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = rough;
+    (*s).metal = metal;
+}
+
 // Dry street brick, linear (sRGB about 120, 85, 70).
 const PV_BRICK: vec3<f32> = vec3<f32>(0.170, 0.087, 0.060);
 
