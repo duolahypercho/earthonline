@@ -134,6 +134,11 @@ impl PaintEditor {
             self.preview = None;
         }
     }
+    /// Car `i`'s own choice, where one was made.
+    pub(super) fn chosen(&self, i: usize) -> Option<PaintChoice> {
+        self.get(i)
+    }
+
     pub(super) fn get(&self, i: usize) -> Option<PaintChoice> {
         self.preview
             .as_ref()

@@ -3168,6 +3168,8 @@ pub struct AgentRuntime {
     pub(crate) walk_doors: Option<(u64, [f32; 4])>,
     /// (`--crash-drive`) The cars a crash stopped in the road: their hazards flash.
     wrecks: Vec<u64>,
+    /// (`--car-wreck-cleanup`) where each wreck not yet cleared was last.
+    wreck_places: std::collections::BTreeMap<u64, Vec3>,
     vehicle_slots: Vec<eo_agents::feed::VehicleSlot>,
     /// (`--car-damage`) the drawn cars' crash marks, by draw instance (`publish_damage`).
     pub damage_marks: Vec<eo_agents::feed::DamageMark>,
@@ -3847,6 +3849,20 @@ fn fade_player(extras: &mut [GpuAgent], share: f32) {
     }
 }
 
+/// A wreck nearer than this stays.
+const WRECK_GONE_M: f64 = 120.0;
+
+/// Whether something at `at` is far off and out of the player's sight: not within 70 degrees of
+/// the lens's way, and, behind mirrors, not within 30 degrees of straight back either.
+fn gone_from_sight(eye: glam::DVec3, forward: glam::DVec3, at: glam::DVec3, mirrors: bool) -> bool {
+    let to = (at - eye).with_y(0.0);
+    if to.length() <= WRECK_GONE_M {
+        return false;
+    }
+    let angle = to.angle_between(forward.with_y(0.0)).to_degrees();
+    angle > 70.0 && !(mirrors && angle > 150.0)
+}
+
 /// The cars among `placed` (the live editor's `object.*`), as chassis traffic is to see: a body
 /// with a driver's cabin, at its drawn size. They are pictures with no physics of their own.
 fn placed_car_observations(
@@ -4211,6 +4227,7 @@ impl AgentRuntime {
             physical_traffic: Default::default(),
             walk_doors: None,
             wrecks: vec![],
+            wreck_places: Default::default(),
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
             dent_cars: Default::default(),
@@ -5477,6 +5494,38 @@ impl AgentRuntime {
     /// (`SF_NPC_FADE`, the colour's high byte). After [`set_player_entry`](Self::set_player_entry).
     pub fn fade_player(&mut self, share: f32) {
         fade_player(&mut self.extras, share);
+    }
+
+    /// (`--car-wreck-cleanup`) Take away each wreck that is far off and out of the player's
+    /// sight: off the road, out of the simulation and out of the picture. `eye` and `forward`
+    /// are the lens's; `mirrors`: the player sits behind them.
+    pub fn clear_far_wrecks(&mut self, eye: glam::DVec3, forward: glam::DVec3, mirrors: bool) {
+        if !eo_data::drive_next::on("car-wreck-cleanup") {
+            self.wreck_places.clear();
+            return;
+        }
+        for &id in &self.wrecks {
+            self.wreck_places.entry(id).or_default();
+        }
+        // where each is now: its body while it has one, else its picture
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        for (id, at) in self.wreck_places.iter_mut() {
+            if let Some((p, _, _)) = self.physical_traffic.get(id) {
+                *at = Vec3::from(*p);
+            } else if let Some(car) = self.vehicle_slots.iter().find(|s| s.id == *id).and_then(|s| drawn.get(s.index)) {
+                *at = Vec3::from(car.pos);
+            }
+        }
+        let gone: Vec<u64> = self.wreck_places.iter()
+            .filter(|&(_, at)| *at != Vec3::ZERO && gone_from_sight(eye, forward, at.as_dvec3(), mirrors))
+            .map(|(&id, _)| id).collect();
+        let Some(sim) = &self.sim else { return };
+        for id in gone {
+            self.wreck_places.remove(&id);
+            self.stolen_sim_vehicles.insert(id);
+            self.physical_traffic.remove(&id);
+            sim.remove_traffic_vehicle(id);
+        }
     }
 
     /// Traffic is to see the live editor's cars too: those of `extras` from `from` on. After
@@ -7555,6 +7604,22 @@ impl PlayerVisual {
         }
     }
 
+    /// The player's cars are now car `i` alone, as car 0 (`Player::keep_only`), of `len` before.
+    pub fn keep_vehicle(&mut self, i: usize, len: usize) {
+        let body = self.vehicle_overrides.get(i).cloned().flatten();
+        let fitted = self.fitted_chassis.get(i).cloned().flatten();
+        let paint = self.paint.chosen(i);
+        (0..len).for_each(|k| self.paint.reset(k));
+        if let Some(choice) = paint {
+            self.paint.put(0, choice);
+        }
+        self.vehicle_overrides = vec![body];
+        self.fitted_chassis = vec![fitted];
+        self.coupe_panels.clear();
+        self.spins.truncate(1);
+        self.steers.truncate(1);
+    }
+
     pub fn vehicle_body<'a>(&'a self, idx: usize, car: &'a eo_player::vehicle::Vehicle) -> &'a str {
         self.vehicle_overrides
             .get(idx)
@@ -9163,6 +9228,7 @@ mod tests {
             physical_traffic: Default::default(),
             walk_doors: None,
             wrecks: vec![],
+            wreck_places: Default::default(),
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
             dent_cars: Default::default(),
@@ -10552,6 +10618,17 @@ mod tests {
     ///   staircases, twin beacon plinths (`r = 3.45 m`), civic plaza lamps, spherical bollards,
     ///   crosswalk guide rails, wayfinding pylons, benches, bay/south café patios, or promenade props.
     /// * Verifies kill-switch parity: turning `--no-corridor-plaza-arch` restores empty zones/paths.
+    #[test]
+    fn a_wreck_goes_only_when_far_and_out_of_sight() {
+        let (eye, ahead) = (glam::DVec3::new(0.0, 1.5, 0.0), glam::DVec3::Z);
+        let at = |deg: f64, d: f64| glam::DVec3::new(deg.to_radians().sin() * d, 0.0, deg.to_radians().cos() * d);
+        assert!(!gone_from_sight(eye, ahead, at(180.0, 110.0), false), "near: it stays");
+        assert!(!gone_from_sight(eye, ahead, at(0.0, 500.0), false), "in view: it stays");
+        assert!(!gone_from_sight(eye, ahead, at(65.0, 130.0), false), "at the picture's edge");
+        assert!(gone_from_sight(eye, ahead, at(90.0, 130.0), true) && gone_from_sight(eye, ahead, at(180.0, 130.0), false));
+        assert!(!gone_from_sight(eye, ahead, at(170.0, 130.0), true), "in a mirror: it stays");
+    }
+
     #[test]
     fn the_players_body_fades_and_no_one_else_does() {
         let mut list = [GpuAgent { color: 0xffaa_bbcc, flags: eo_agents::AGENT_PLAYER, ..Default::default() }, GpuAgent { color: 0xffaa_bbcc, ..Default::default() }];

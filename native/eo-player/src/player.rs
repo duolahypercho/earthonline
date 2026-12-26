@@ -609,6 +609,27 @@ impl Player {
         true
     }
 
+    /// Take every car but `i` out of the world, with their bodies and crash records; `i` becomes
+    /// the player's only car, index 0, and stays sat in if it was. How many went.
+    pub fn keep_only(&mut self, world: &mut CollisionWorld, i: usize) -> usize {
+        let len = self.vehicles.len();
+        if i >= len {
+            return 0;
+        }
+        for (k, car) in self.vehicles.iter().enumerate() {
+            if k != i {
+                world.physics.remove_body(car.body);
+            }
+        }
+        world.damage.keep_only_player_car(i, len);
+        let car = self.vehicles.swap_remove(i);
+        self.vehicles = vec![car];
+        if self.mode == Mode::Driving(i) {
+            self.mode = Mode::Driving(0);
+        }
+        len - 1
+    }
+
     /// The feet (on foot, and the body in the seat when driving): what the app's feeds read.
     pub fn position_now(&self) -> DVec3 {
         self.character.feet()

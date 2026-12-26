@@ -115,14 +115,24 @@ impl Cars {
         from_the_end.take_while(|&(&i, end)| i == end && player.mode != eo_player::Mode::Driving(i)).count()
     }
 
-    /// How many of the player's cars can go, the newest first: an index names a car everywhere,
-    /// so not the one the player sits in nor any older than it.
+    /// How many of the player's cars can go: all but the one sat in.
     fn last_free(player: &eo_player::Player) -> usize {
         let len = player.vehicles.len();
         match player.mode {
-            eo_player::Mode::Driving(i) => len.saturating_sub(i + 1),
+            eo_player::Mode::Driving(_) => len.saturating_sub(1),
             _ => len,
         }
+    }
+
+    /// Every car but the one sat in goes; that one becomes the only car. How many went.
+    fn keep_seat(&mut self, i: usize, player: &mut eo_player::Player, cw: &mut CollisionWorld, visual: &mut crate::agents::PlayerVisual) -> usize {
+        let len = player.vehicles.len();
+        visual.keep_vehicle(i, len);
+        let n = player.keep_only(cw, i);
+        self.placed = if self.placed.contains(&i) { vec![0] } else { Vec::new() };
+        (0..len).for_each(|k| eo_agents::occupants::openings::live().forget(k));
+        eprintln!("live cars: {n} cars taken out from round the one sat in");
+        n
     }
 
     /// Ask for "placed" cars or "all" to go (`preview`: only say how many would).
@@ -142,6 +152,9 @@ impl Cars {
     /// steps. How many went.
     pub fn take_out(&mut self, player: &mut eo_player::Player, cw: &mut CollisionWorld, visual: &mut crate::agents::PlayerVisual) -> usize {
         let (placed, all) = (std::mem::take(&mut self.remove), std::mem::take(&mut self.all));
+        if all && let eo_player::Mode::Driving(i) = player.mode && player.vehicles.len() > 1 {
+            return self.keep_seat(i, player, cw, visual);
+        }
         let n = if all { Self::last_free(player) } else if placed { self.last_placed(player) } else { 0 };
         for _ in 0..n {
             let i = player.vehicles.len() - 1;
@@ -244,7 +257,7 @@ mod tests {
         assert_eq!(cars.status()[0]["damage"], Value::Null);
     }
 
-    /// "all" takes every car but the one sat in (and those older than it), with bodies and
+    /// "all" takes every car but the one sat in, with bodies and
     /// records; `player.place` puts the player on foot out of a car, which stays put.
     #[test]
     fn all_cars_go_and_the_player_is_put_where_asked() {
@@ -273,13 +286,19 @@ mod tests {
         assert!((player.yaw - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
         assert!(player.vehicles[1].datum(&cw).distance(left) < 0.5, "the car left stays");
         player.mode = eo_player::Mode::Driving(1);
+        let sat = player.vehicles[1].datum(&cw);
+        visual.set_vehicle_override(1, "sedan".into(), "#112233".into());
         cars.look(&player, &cw);
-        assert_eq!(cars.remove(&json!("all"), false).unwrap()["removed"], 1, "only the newer one");
-        assert_eq!(cars.take_out(&mut player, &mut cw, &mut visual), 1);
+        assert_eq!(cars.remove(&json!("all"), false).unwrap()["removed"], 2, "older and newer");
+        assert_eq!(cars.take_out(&mut player, &mut cw, &mut visual), 2);
+        assert_eq!((player.vehicles.len(), player.mode), (1, eo_player::Mode::Driving(0)));
+        assert!(player.vehicles[0].datum(&cw).distance(sat) < 0.01 && visual.override_body(0) == Some("sedan"), "the car sat in stays as it was");
+        let keys: Vec<u64> = cw.damage.book.iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, [PLAYER_KEY], "its record is car 0's");
         player.mode = eo_player::Mode::OnFoot;
         cars.look(&player, &cw);
-        assert_eq!(cars.remove(&json!("all"), false).unwrap()["removed"], 2);
-        assert_eq!(cars.take_out(&mut player, &mut cw, &mut visual), 2);
+        assert_eq!(cars.remove(&json!("all"), false).unwrap()["removed"], 1);
+        assert_eq!(cars.take_out(&mut player, &mut cw, &mut visual), 1);
         assert_eq!((player.vehicles.len(), cw.physics.bodies.len(), cw.damage.book.len()), (0, empty, 0));
         cars.look(&player, &cw);
         assert_eq!(cars.remove(&json!("all"), false).unwrap()["removed"], 0, "nothing to take is not an error");

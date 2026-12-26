@@ -873,6 +873,22 @@ impl CarDamage {
         self.taken.retain(|_, k| *k != key);
     }
 
+    /// Forget the player's cars `0..len` but `index`, whose record and names become car 0's.
+    pub(crate) fn keep_only_player_car(&mut self, index: usize, len: usize) {
+        (0..len).filter(|&k| k != index).for_each(|k| self.forget_player_car(k));
+        if index == 0 {
+            return;
+        }
+        let (from, to) = (PLAYER_KEY | index as u64, PLAYER_KEY);
+        if let Some(record) = self.book.repair(from) {
+            self.book.put(to, record);
+        }
+        if let Some(model) = self.adopted.remove(&from) {
+            self.adopted.insert(to, model);
+        }
+        self.taken.values_mut().filter(|k| **k == from).for_each(|k| *k = to);
+    }
+
     /// Take each named car's state before the step.
     pub(crate) fn before_step(&mut self, physics: &mut PhysicsWorld) {
         let (records, book, told) = (self.mode == DamageMode::Record, &self.book, &self.told);

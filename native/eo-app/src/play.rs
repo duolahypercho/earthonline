@@ -6805,6 +6805,8 @@ mod window {
                 g.agents.see_placed_cars(placed);
             }
             g.agents.set_traffic_obstacle(&self.player, &self.cw);
+            // (`--car-wreck-cleanup`) a wreck far off and out of sight goes
+            g.agents.clear_far_wrecks(cam.eye.as_dvec3(), cam.forward().as_dvec3(), self.first_person && matches!(self.player.mode, Mode::Driving(_)));
             // The simulation follows the framed position. A live transfer can
             // already have moved the player's contact with the water.
             let mut input = water::WaterInput {

@@ -567,6 +567,17 @@ impl AsyncSim {
         self.shared.wake.notify_one();
     }
 
+    /// Clear the traffic car `key` out of the simulation (a wreck nobody sees).
+    pub fn remove_traffic_vehicle(&self, key: u64) {
+        let mut m = self.shared.mail.lock().unwrap();
+        if key & (1 << 63) != 0 {
+            m.taken_corridor.push(key as u32);
+        } else {
+            m.pending_commands.push(((key >> 32) as usize, SimCommand::RemoveVehicle { vehicle_id: key as u32 }));
+        }
+        self.shared.wake.notify_one();
+    }
+
     /// Render thread, once per frame: hand over the frame's time and focus inputs.
     pub fn post(&self, frame_dt: f64, foci: &[(usize, Focus)]) {
         self.post_frame(frame_dt, foci, None);

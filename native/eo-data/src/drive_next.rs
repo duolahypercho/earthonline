@@ -22,8 +22,9 @@ const fn at_launch(name: &'static str) -> Switch {
     Switch { name, live: false }
 }
 
-pub const SWITCHES: [Switch; 15] = [
+pub const SWITCHES: [Switch; 16] = [
     live("car-drive-feel"),
+    live("car-wreck-cleanup"), // a wreck out of sight and far off goes
     live("vehicle-check"),
     live("car-hud"),
     at_launch("seated-light"),
