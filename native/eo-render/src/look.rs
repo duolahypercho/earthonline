@@ -8847,6 +8847,15 @@ impl LookGpu {
             terms.lamps_on = eo_sky::night::lamps_on_photocell(f, &terms.weather);
         }
         self.cinematic_night(f, Some(terms));
+        // (`--dusk-contrast`, natural_sky.rs) the rig's fill follows the twilight's own fall.
+        let fill = eo_look::math::luminance(f.hemi_sky) + eo_look::math::luminance(f.ambient);
+        let k = crate::natural_sky::fill_factor(f.model.sun.altitude_deg, fill, crate::natural_sky::dusk_strength());
+        if k < 1.0 {
+            f.hemi_sky = f.hemi_sky.map(|v| v * k);
+            f.hemi_ground = f.hemi_ground.map(|v| v * k);
+            f.ambient = f.ambient.map(|v| v * k);
+            f.rig.environment_intensity *= k;
+        }
     }
 
     /// (`--look cinematic`, stage L1) the night of the look on a frame `frame` has

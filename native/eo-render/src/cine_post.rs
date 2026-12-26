@@ -500,6 +500,9 @@ impl CineUniform {
             let warm = wb_warm_degree(sun_alt_deg, eo_look::features::daylight().wb_high_sun);
             u.cam6 = [(n[0] + (warm - n[0]) * d) as f32, (n[1] + (dd[1] - n[1]) * d) as f32, CAM_WB_TINT_DEGREE as f32, CAM_WB_LIMIT[0] as f32];
         }
+        // (`--dusk-contrast`, natural_sky.rs) from sunset to full night the meter lifts the
+        // frame no further than `DUSK_LIFT_EV` over the hour's exposure.
+        u.cam0[2] = crate::natural_sky::meter_lift(u.cam0[2] as f64, sun_alt_deg, crate::natural_sky::dusk_strength()) as f32;
         u
     }
 }
