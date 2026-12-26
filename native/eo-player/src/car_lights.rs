@@ -209,6 +209,28 @@ pub fn key(car: usize, code: &str) -> bool {
     true
 }
 
+/// Set the switch and the stalk from numbers (the live setting `car/lamps`, so a test tool
+/// that cannot press keys can drive them): `head` 0 automatic, 1 off, 2 side, 3 low,
+/// 4 high; `turn` 0 none, 1 left, 2 right, 3 hazards. Only a changed value moves it.
+pub fn set(car: usize, head: Option<u8>, turn: Option<u8>) {
+    let mut s = state();
+    let now = s.now;
+    let c = car_at(&mut s, car);
+    if let Some(h) = head {
+        c.head = [Head::Auto, Head::Off, Head::Side, Head::Low, Head::High][usize::from(h.min(4))];
+    }
+    if let Some(t) = turn {
+        c.hazards = t == 3;
+        c.turn = match t {
+            1 => Turn::Left,
+            2 => Turn::Right,
+            _ => Turn::None,
+        };
+        c.since = now;
+        c.turned = false;
+    }
+}
+
 /// Once a drawn frame for each of the player's cars: the flag bits to put on the drawn
 /// car (0 without `--car-lights`), the stalk's self cancel and the flasher's clicks.
 pub fn drive(car: usize, now: f64, occupied: bool, reversing: bool, steer: f64) -> u32 {
