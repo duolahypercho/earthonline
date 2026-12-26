@@ -156,7 +156,8 @@ pub(super) fn cars(src: &str, f: Facts) -> Option<String> {
     let mut s = car_split::specialise(src, f.kinds).map_or_else(|| src.to_string(), |(s, _)| s);
     by_materials(&mut s, f)?;
     // the people's code, behind `AG_PIPE`
-    cut(&mut s, 0, "return ag_rail_rider(g,rail_agent,in.world,person_class);", "")?;
+    cut(&mut s, 0, "let rider = ag_rail_rider(g,rail_agent,in.world,person_class);", "")?;
+    cut(&mut s, 0, "return vec4<f32>(ag_station_person(rider.rgb, in.world.y), rider.a);", "")?;
     cut(&mut s, 0, "c = vec4<f32>(c.rgb + pp_person(g, person_class), c.a);", "")?;
     cut(&mut s, 0, "c = vec4<f32>(c.rgb + pl_person(g, in.world, person_class), c.a);", "")?;
     cut(&mut s, 0, "c = vec4<f32>(max(c.rgb + pb_person(g, in.world, ag_agents[in.agent].pos) * (1.0 - lk_fog_out), vec3<f32>(0.0)), c.a);", "")?;
