@@ -1,10 +1,11 @@
 //! A thing a person carries or leads is drawn only with its person: a held
 //! prop (a bag, a cup, a phone, an umbrella) with nobody by it, a leash whose
-//! girth or segment is not a leash's, and a body with a broken pose value are
-//! not drawn. Instances are kept in place (other records index them) and drawn
+//! girth or segment is not a leash's or with no person and dog at its ends,
+//! and a body with a broken pose value are not drawn. Instances are kept in place (other records index them) and drawn
 //! with no size.
 
 use crate::GpuAgent;
+use crate::library::Library;
 
 /// What an instance is, for this rule.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,6 +15,7 @@ pub enum Piece {
     Held,
     /// A leash's segment (`CREATURE_STRETCH`: steer its length, scale its girth).
     Leash,
+    Dog,
     Other,
 }
 
@@ -25,6 +27,25 @@ const REACH_DOWN_M: f32 = 0.4;
 /// A lead's webbing is 6 mm half thick and a segment 1.8 m / 8.
 const LEASH_GIRTH_MOST_M: f32 = 0.02;
 const LEASH_SEGMENT_MOST_M: f32 = 0.6;
+/// A segment of a lead starts within this of its person's and its dog's feet
+/// on the ground (the lead is 1.8 m).
+const LEASH_END_M: f32 = 2.6;
+
+/// What `model` of the library is.
+pub fn piece_of(lib: &Library, model: u32) -> Piece {
+    let meta = &lib.meta;
+    if meta.leash_model == Some(model) {
+        Piece::Leash
+    } else if meta.phone_model == Some(model) || meta.handheld_prop_models.contains(&model) {
+        Piece::Held
+    } else if lib.creature(crate::creatures::BULLDOG.name).is_some_and(|d| d.model == model) {
+        Piece::Dog
+    } else if lib.models.get(model as usize).is_some_and(|m| m.class == crate::CLASS_PERSON) {
+        Piece::Person
+    } else {
+        Piece::Other
+    }
+}
 
 fn finite(a: &GpuAgent) -> bool {
     a.pos.iter().chain(&a.rot).all(|v| v.is_finite()) && a.scale.is_finite() && a.steer.is_finite()
@@ -32,7 +53,10 @@ fn finite(a: &GpuAgent) -> bool {
 
 /// Hide every stray among `out`; returns how many.
 pub fn hide_strays(piece: impl Fn(u32) -> Piece, out: &mut [GpuAgent]) -> usize {
-    let people: Vec<[f32; 3]> = out.iter().filter(|a| piece(a.model) == Piece::Person && finite(a) && a.scale > 0.0).map(|a| a.pos).collect();
+    let places = |what| -> Vec<[f32; 3]> { out.iter().filter(|a| piece(a.model) == what && finite(a) && a.scale > 0.0).map(|a| a.pos).collect() };
+    let people = places(Piece::Person);
+    let dogs = places(Piece::Dog);
+    let by = |list: &[[f32; 3]], p: [f32; 3]| list.iter().any(|q| (p[0] - q[0]).hypot(p[2] - q[2]) <= LEASH_END_M && (p[1] - q[1]).abs() <= LEASH_END_M);
     let held_by_someone = |p: [f32; 3]| {
         people.iter().any(|q| {
             let dy = p[1] - q[1];
@@ -44,8 +68,8 @@ pub fn hide_strays(piece: impl Fn(u32) -> Piece, out: &mut [GpuAgent]) -> usize 
         let stray = !finite(a)
             || match piece(a.model) {
                 Piece::Held => !held_by_someone(a.pos),
-                Piece::Leash => a.scale > LEASH_GIRTH_MOST_M || a.steer > LEASH_SEGMENT_MOST_M,
-                Piece::Person | Piece::Other => false,
+                Piece::Leash => a.scale > LEASH_GIRTH_MOST_M || a.steer > LEASH_SEGMENT_MOST_M || !by(&people, a.pos) || !by(&dogs, a.pos),
+                Piece::Person | Piece::Dog | Piece::Other => false,
             };
         if stray && a.scale != 0.0 {
             (a.scale, a.steer) = (0.0, 0.0);
@@ -70,7 +94,7 @@ mod tests {
     /// not drawn; the bag in a hand and the thin leash are.
     #[test]
     fn attached_pieces_are_drawn_only_with_their_person() {
-        let piece = |m: u32| [Piece::Person, Piece::Held, Piece::Leash, Piece::Other][m as usize];
+        let piece = |m: u32| [Piece::Person, Piece::Held, Piece::Leash, Piece::Other, Piece::Dog][m as usize];
         let mut out = vec![
             at(0, 0.0, 0.0, 1.0, 0.0),
             at(1, 0.4, 0.9, 1.0, 0.0),   // in the person's hand
@@ -81,9 +105,38 @@ mod tests {
             at(2, 0.2, 0.8, 0.006, 4.0),  // a lead across the street
             at(0, f32::NAN, 0.0, 1.0, 0.0),
             at(3, 50.0, 0.0, 1.0, 0.0),
+            at(4, 0.8, 0.0, 1.0, 0.0),
         ];
         assert_eq!(hide_strays(piece, &mut out), 5);
         let drawn: Vec<bool> = out.iter().map(|a| a.scale > 0.0).collect();
-        assert_eq!(drawn, [true, true, false, false, true, false, false, false, true]);
+        assert_eq!(drawn, [true, true, false, false, true, false, false, false, true, true]);
+    }
+
+    /// A walker (and so its hand) moved 2 km in one step while its dog has
+    /// not been placed again: the lead built between them is not drawn, nor a
+    /// lead whose person or dog is gone; with both there it is.
+    #[test]
+    fn a_lead_across_a_jump_is_not_drawn() {
+        let piece = |m: u32| [Piece::Person, Piece::Held, Piece::Leash, Piece::Other, Piece::Dog][m as usize];
+        let lead = |hand: glam::Vec3, collar: glam::Vec3, with_person: bool, with_dog: bool| {
+            let points = crate::feed::leash_points(hand, collar, crate::feed::LEASH_M, 0.0);
+            let mut out = vec![];
+            if with_person {
+                out.push(at(0, hand.x + 0.2, 0.0, 1.0, 0.0));
+            }
+            if with_dog {
+                out.push(at(4, collar.x, 0.0, 1.0, 0.0));
+            }
+            let first = out.len();
+            crate::feed::leash_instances(2, &points, crate::feed::LEASH_RADIUS_M, 0, &mut out);
+            hide_strays(piece, &mut out);
+            (out.len() - first, out[first..].iter().filter(|a| a.scale > 0.0).count())
+        };
+        let (collar, near) = (glam::Vec3::new(0.7, 0.3, 0.0), glam::Vec3::new(0.0, 0.9, 0.0));
+        assert_eq!(lead(near, collar, true, true), (8, 8));
+        let (built, drawn) = lead(near + glam::Vec3::X * 2000.0, collar, true, true);
+        assert!(built == 8 && drawn == 0, "{drawn} of {built} segments across 2 km");
+        assert_eq!(lead(near, collar, false, true).1, 0, "no person");
+        assert_eq!(lead(near, collar, true, false).1, 0, "no dog");
     }
 }
