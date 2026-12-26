@@ -4847,6 +4847,7 @@ mod window {
         people_bodies: eo_player::people_contact::PeopleBodies,
         /// (`--crash-sound`) what the cars struck and scraped in the frame.
         impacts: eo_player::impacts::Impacts,
+        car_fx: eo_player::car_fx::CarFx,
         /// (`--solid-traffic`) the trains and cyclists near the player as bodies.
         moving_solids: eo_player::moving_solids::MovingSolids,
         door: Option<crate::house::Door>,
@@ -5103,6 +5104,7 @@ mod window {
             traffic_bodies: Default::default(),
             people_bodies: Default::default(),
             impacts: Default::default(),
+            car_fx: Default::default(),
             moving_solids: Default::default(),
             door,
             kit_doors,
@@ -6787,6 +6789,17 @@ mod window {
                         &mut self.liquid_impulses,
                         eo_render::liquid::MAX_IMPULSES,
                     );
+                }
+                // (`--skid-marks`, `--tyre-smoke`, `--road-dust`, `--impact-sparks`,
+                // `--glass-pieces`) what the eye sees round the driven car.
+                if eo_player::car_fx::switches() != 0 {
+                    let street = self.world.street.as_ref().map(|s| &s.world);
+                    let car = match self.player.mode {
+                        Mode::Driving(i) => self.player.vehicles.get(i),
+                        _ => None,
+                    };
+                    self.car_fx.frame(&self.cw, car, &self.impacts, |x, z| street.is_some_and(|s| s.paved_heights(x, z).is_empty()), glam::Vec3::ZERO, wdt);
+                    crate::agents::draw_car_fx(&self.car_fx, &g.ctx, &g.renderer, &cam);
                 }
                 let weather = g.renderer.look.sky.weather();
                 let wetness = weather.wetness.max(weather.puddle_fill) as f32;

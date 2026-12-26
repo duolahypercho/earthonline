@@ -237,7 +237,7 @@ impl Impacts {
         mut run: impl FnMut(&mut Player, &mut CollisionWorld, StepInput, f64),
     ) {
         self.hits.clear();
-        if !crash_sound() || (player.vehicles.is_empty() && world.contact_traffic.is_empty() && self.also.is_empty()) {
+        if !(crash_sound() || crate::car_fx::wants_hits()) || (player.vehicles.is_empty() && world.contact_traffic.is_empty() && self.also.is_empty()) {
             self.also.clear();
             self.scrapes.clear();
             self.touches.clear();

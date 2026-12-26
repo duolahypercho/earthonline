@@ -1925,6 +1925,8 @@ pub struct SkyGpu {
     /// (`--look cinematic`, stage L1) the lamp glare (sky_fx.wgsl `glare_vs`), with SF_CINEMATIC compiled in.
     glare_pipe: Option<wgpu::RenderPipeline>,
     rain_pipe: wgpu::RenderPipeline,
+    /// What flies and lies round a driven car (car_fx.rs), drawn with the effects.
+    pub car_fx: crate::car_fx::CarFxPass,
     /// (`--motion-vectors`) rain reactive-mask pipeline into `sky-velocity` (`sky_fx.wgsl::rain_vel_fs`).
     rain_vel_pipe: Option<wgpu::RenderPipeline>,
     /// A 1 x 1 stand-in for the previous frame before there is one.
@@ -2740,6 +2742,7 @@ impl SkyGpu {
             glitter_pipe,
             glare_pipe,
             rain_pipe,
+            car_fx: crate::car_fx::CarFxPass::new(init.hdr_format, init.depth_format),
             rain_vel_pipe,
             dummy_hist,
             lit_fog_stand_in,
@@ -5252,7 +5255,8 @@ impl SkyGpu {
         // Skip the full-screen HDR + depth TBDR pass altogether when neither sprites nor rain are live.
         let draw_sprites = o.sprites && o.lights && sprites_live;
         let draw_rain = o.rain && rain_live;
-        let fx_pass = draw_sprites || draw_rain;
+        let draw_car_fx = self.car_fx.live();
+        let fx_pass = draw_sprites || draw_rain || draw_car_fx;
         if fx_pass {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sky-fx"),
@@ -5267,6 +5271,9 @@ impl SkyGpu {
             if drs_subrect {
                 pass.set_viewport(0.0, 0.0, active_render_size.0 as f32, active_render_size.1 as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, active_render_size.0, active_render_size.1);
+            }
+            if draw_car_fx {
+                self.car_fx.draw(&mut pass);
             }
             pass.set_bind_group(0, &self.fx_bg, &[]);
             if draw_sprites {
