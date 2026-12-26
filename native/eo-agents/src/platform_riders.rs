@@ -17,6 +17,9 @@ pub struct Waiting {
     pub with_last: bool,
 }
 
+/// The strip either side of the platform's middle left for walking, m.
+pub const WALKWAY_HALF_M: f64 = 1.2;
+
 /// The riders along one platform edge from `lo` to `hi`: unevenly spaced,
 /// about a quarter of them in pairs turned to each other.
 pub fn edge_riders(lo: f64, hi: f64, per_m: f64, seed: u64) -> Vec<Waiting> {
@@ -34,7 +37,8 @@ pub fn edge_riders(lo: f64, hi: f64, per_m: f64, seed: u64) -> Vec<Waiting> {
         if u >= hi {
             return out;
         }
-        let back = 1.65 + 1.5 * draw(k + 1);
+        // near the doors, not out in the walkway down the middle.
+        let back = 1.65 + 0.65 * draw(k + 1);
         if draw(k + 2) < 0.25 {
             let turn = 1.2 + 0.4 * draw(k + 3);
             out.push(Waiting { u, back, off: turn, with_last: false });

@@ -3149,7 +3149,13 @@ fn peak_waiting_places(
         for (edge, sign) in [(g.floor_v.0, -1.), (g.floor_v.1, 1.)] {
             let seed = (i64::from(level) * 4 + if sign > 0. { 1 } else { 2 }) as u64;
             for w in eo_agents::platform_riders::edge_riders(lo + 4., hi - 4., eo_agents::platform_riders::WAITING_PER_EDGE_M, seed) {
-                let p = g.to_xz([w.u, edge - sign * w.back]);
+                // never in the walkway down the middle.
+                let half = 0.5 * (g.floor_v.1 - g.floor_v.0);
+                let back = w.back.min(half - eo_agents::platform_riders::WALKWAY_HALF_M);
+                if back < 1.5 {
+                    continue;
+                }
+                let p = g.to_xz([w.u, edge - sign * back]);
                 let conflict = routes.iter().filter(|r| r.level == level).any(|route| {
                     route.segments.iter().any(|s| match s {
                         Segment::Walk { a, b, .. } | Segment::RideEscalator { a, b, .. } => seg_dist_2d(p, [a.x, a.z], [b.x, b.z]) < 0.6,
@@ -3167,6 +3173,24 @@ fn peak_waiting_places(
                 let (s, c) = w.off.sin_cos();
                 let (dx, dz) = (sign * g.v[0] * c + g.u[0] * s, sign * g.v[1] * c + g.u[1] * s);
                 places.push((Vec3::new(p[0] as f32, g.y as f32, p[1] as f32), yaw_toward(dx, dz)));
+            }
+        }
+        // ... and a rider or two waiting by each bench, out of the walkway.
+        let mid = 0.5 * (g.floor_v.0 + g.floor_v.1);
+        for (i, b) in benches.iter().enumerate() {
+            for end in [-1.0, 1.0] {
+                if (i + usize::from(end > 0.0) + level.unsigned_abs() as usize) % 2 == 0 {
+                    continue;
+                }
+                let reach = 0.5 * b.len_u + 0.85;
+                let p = [b.center[0] + b.u_axis[0] * end * reach, b.center[1] + b.u_axis[1] * end * reach];
+                let taken = places.iter().any(|(q, _)| (p[0] - f64::from(q.x)).hypot(p[1] - f64::from(q.z)) < 1.6 && (f64::from(q.y) - g.y).abs() < 1.0);
+                if taken || !platform_segment_clear(built, levels, level, p, p, &benches) {
+                    continue;
+                }
+                // toward the track on its own side of the middle.
+                let side = if g.to_uv(b.center)[1] + 0.01 * end >= mid { 1.0 } else { -1.0 };
+                places.push((Vec3::new(p[0] as f32, g.y as f32, p[1] as f32), yaw_toward(side * g.v[0], side * g.v[1])));
             }
         }
     }
