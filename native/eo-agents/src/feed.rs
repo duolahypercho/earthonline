@@ -2010,7 +2010,10 @@ impl Feeder {
                 } else {
                     0.0
                 };
-                if mouth_ao > 0.0 {
+                if mouth_ao > 0.0
+                    && !out.get(ev.instance.mesh_slice[3] as usize)
+                        .is_some_and(|a| crate::pose_pool::portrait_speech_rig(lib, a.model))
+                {
                     let jaw_idx = slot
                         .saturating_mul(crate::HERO_MORPH_WEIGHTS)
                         .saturating_add(crate::morphs::AK_JAW_OPEN);

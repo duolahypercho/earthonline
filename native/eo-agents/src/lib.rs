@@ -362,7 +362,8 @@ pub const HERO_FLAG_HD_HEAD: u32 = 1 << 1;
 pub const HERO_FLAG_HERO_CAST: u32 = 1 << 2;
 pub const HERO_FLAG_SEATED: u32 = 1 << 3;
 pub const HERO_EYE_COLOR_SHIFT: u32 = 4;
-pub const HERO_EYE_COLOR_MASK: u32 = 0xf << HERO_EYE_COLOR_SHIFT;
+/// Eight iris tiles, identical to the three-bit lookup in the eye shader.
+pub const HERO_EYE_COLOR_MASK: u32 = 0x7 << HERO_EYE_COLOR_SHIFT;
 pub const HERO_FLAG_IN_BORE: u32 = 1 << 8;
 /// Male avatar flag for subtle lower-jaw/upper-lip cool chromophore & stubble micro-relief.
 pub const HERO_FLAG_IS_MALE: u32 = 1 << 9;
@@ -386,7 +387,8 @@ pub const HERO_FLAG_FRECKLES: u32 = 1 << 16;
 pub const HERO_FLAG_HUMAN_DNA: u32 = 1 << 17;
 /// (`--struck-joints`) Drawn before anyone nearer, as far as `pose_pool::STRUCK_RADIUS_M`: a person
 /// whom a car knocked down, whose fall the crowd's baked poses cannot show.
-pub const HERO_FLAG_STRUCK: u32 = 1 << 18;
+pub const HERO_FLAG_STRUCK: u32 = 1 << 7;
+const _: () = assert!(HERO_FLAG_STRUCK & HERO_EYE_COLOR_MASK == 0);
 /// Sampled cheek skin melanin index in bits `24..31` (`0` = fairest pale .. `255` = deepest melanin).
 pub const HERO_MELANIN_SHIFT: u32 = 24;
 pub const HERO_MELANIN_MASK: u32 = 0xff << HERO_MELANIN_SHIFT;

@@ -21,11 +21,22 @@ pub(super) fn upper(p: &mut BipPose, shift: f32) {
     p.rotate_subtree(J_SPINE2, Quat::from_rotation_z(-2.18 * roll));
     p.rotate_subtree(J_NECK, Quat::from_rotation_z(0.72 * roll));
     p.rotate_subtree(J_HEAD, Quat::from_rotation_y(-0.076 * shift));
+}
 
+/// Finish each free hand after gesture blending. A raised forearm may still
+/// have a vertical upper arm, so test both segments independently.
+pub(crate) fn relax_hands(p: &mut BipPose, shift: f32, gesture: [f32; 2]) {
     for (arm, wrist, right, side) in [
         (J_L_UARM, J_L_HAND, false, 1.),
         (J_R_UARM, J_R_HAND, true, -1.),
     ] {
+        let upper = (p.pos[arm + 1] - p.pos[arm]).normalize_or(Vec3::NEG_Y);
+        let lower = (p.pos[wrist] - p.pos[arm + 1]).normalize_or(Vec3::NEG_Y);
+        let hang = super::smoothstep(0.38, 0.88, (-upper.y).min(-lower.y));
+        let weight = hang * (1. - gesture[right as usize]);
+        if weight <= 0. {
+            continue;
+        }
         // Allow the arms to hang under gravity rather than following the
         // roll of the ribcage. The hand clearance solve runs afterwards.
         let down = (p.pos[wrist] - p.pos[arm]).normalize_or(Vec3::NEG_Y);
@@ -34,11 +45,11 @@ pub(super) fn upper(p: &mut BipPose, shift: f32) {
         let a = q.to_axis_angle().1;
         p.rotate_subtree(
             arm,
-            Quat::IDENTITY.slerp(q, (0.205 / a.max(0.001)).min(0.93)),
+            Quat::IDENTITY.slerp(q, (0.205 / a.max(0.001)).min(0.93) * weight),
         );
         p.rotate_subtree(
             arm + 1,
-            Quat::from_rotation_x(-0.120 + 0.126 * side * shift),
+            Quat::from_rotation_x((-0.120 + 0.126 * side * shift) * weight),
         );
 
         // A hanging palm follows the forearm, with a small deflection
@@ -47,8 +58,8 @@ pub(super) fn upper(p: &mut BipPose, shift: f32) {
         let (along, _, _) = hand_local_basis(p, right);
         let aim = lower.lerp(Vec3::NEG_Y, 0.18).normalize_or(lower);
         let q = Quat::from_rotation_arc(along, aim);
-        p.rotate_subtree(wrist, Quat::IDENTITY.slerp(q, 0.82));
-        fingers(p, arm, wrist, right, side, 0.76 + 0.13 * side * shift);
+        p.rotate_subtree(wrist, Quat::IDENTITY.slerp(q, 0.82 * weight));
+        fingers(p, arm, wrist, right, side, (0.76 + 0.13 * side * shift) * weight);
     }
 }
 
@@ -144,7 +155,7 @@ pub(super) fn transfer(p: &BipPose, shift: f32) -> BipPose {
 
 /// Free gaze has stable fixation intervals. The ordinary facial controller
 /// adds the fast saccades and convergence for the resulting target.
-pub(super) fn fixation(time: f64, citizen: u64) -> Vec3 {
+pub(crate) fn fixation(time: f64, citizen: u64) -> Vec3 {
     let t = time * 0.44 + (citizen % 227) as f64 * 0.54;
     let index = t.floor();
     let point = |k: f64| {
