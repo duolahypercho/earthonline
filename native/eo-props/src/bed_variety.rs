@@ -8,7 +8,9 @@ use crate::switchback_plants::{SwitchbackPlant, SwitchbackPlantKind as Kind};
 /// The bit eo-app sets in a bush's `variant` word for spent flower heads (props_draw.wgsl).
 pub const SPENT_BIT: u32 = 1 << 8;
 /// The patch of a bed that shares its bloom, colour and vigour (m).
-const PATCH_M: f64 = 4.0;
+const PATCH_M: f64 = 5.0;
+/// A clipped hedge segment's height scale (its mesh stands about 0.4 m at 1).
+const HEDGE_SCALE_Y: f32 = 1.55;
 const HYDRANGEAS: [Kind; 4] = [Kind::HydrangeaRose, Kind::HydrangeaLavender, Kind::HydrangeaCream, Kind::HydrangeaMauve];
 
 /// Whether this process draws it: the last of `--bed-variety` and `--no-bed-variety`.
@@ -32,7 +34,10 @@ fn unit(ix: i64, iz: i64, salt: u64) -> f64 {
     (h >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// The plant as the bed has it, and whether its heads are spent; None: a gap.
+/// The plant as the tended bed has it, and whether its heads are spent; None: not planted here.
+///
+/// A tended bed reads as clipped hedge along its kerbs and, behind it, separate rounded mounds
+/// 1 to 1.5 m high, each one mass of large heads, in groups of one colour.
 pub fn vary(p: &SwitchbackPlant) -> Option<(SwitchbackPlant, bool)> {
     let (ix, iz) = ((p.pos[0] * 100.0).round() as i64, (p.pos[2] * 100.0).round() as i64);
     let (cx, cz) = ((p.pos[0] / PATCH_M).floor() as i64, (p.pos[2] / PATCH_M).floor() as i64);
@@ -40,28 +45,30 @@ pub fn vary(p: &SwitchbackPlant) -> Option<(SwitchbackPlant, bool)> {
     let patch = |salt| unit(cx, cz, salt);
     let mut p = *p;
     if p.is_hedge {
-        // a clipped hedge: only its top is uneven
-        p.scale[1] *= (0.9 + 0.18 * mine(1)) as f32;
+        // box clipped level and straight: one height (about 0.6 m) and a full width, no jitter
+        p.scale[1] = HEDGE_SCALE_Y;
+        p.scale[0] = p.scale[0].max(1.1);
         return Some((p, false));
     }
-    // gaps: thin patches lose a third of their plants, the rest one in twenty-five
-    if mine(2) < if patch(3) < 0.15 { 0.35 } else { 0.04 } {
+    if !HYDRANGEAS.contains(&p.kind) {
+        // other bed filling keeps its size, a little uneven
+        let s = (0.85 + 0.23 * mine(9)) as f32;
+        p.scale = [p.scale[0] * s, p.scale[1] * s, p.scale[2] * s];
+        return Some((p, false));
+    }
+    // fewer, larger plants, so that each reads as one mass with its own edge
+    if mine(2) < 0.4 {
         return None;
     }
-    if HYDRANGEAS.contains(&p.kind) {
-        // how much of this patch is in flower
-        if mine(4) > 0.35 + 0.65 * patch(5) {
-            p.kind = Kind::HillsideEvergreenShrub;
-        } else if mine(6) < 0.6 {
-            // one colour leads in a patch
-            p.kind = HYDRANGEAS[(patch(7) * 4.0) as usize % 4];
-        }
+    // a group is one colour: blue, pink or white
+    p.kind = [Kind::HydrangeaLavender, Kind::HydrangeaRose, Kind::HydrangeaCream][(patch(7) * 3.0) as usize % 3];
+    if mine(4) < 0.08 {
+        p.kind = Kind::HillsideEvergreenShrub;
     }
-    // vigour by patch and by plant; never much wider than placed (the walks and the road)
-    let s = ((0.78 + 0.28 * patch(8)) * (0.86 + 0.24 * mine(9))).min(1.08) as f32;
-    let tall = (0.88 + 0.28 * mine(10)) as f32;
-    p.scale = [p.scale[0] * s, p.scale[1] * s * tall, p.scale[2] * s];
-    let spent = HYDRANGEAS.contains(&p.kind) && mine(11) < 0.15 + 0.5 * patch(12);
+    let wide = (1.18 + 0.2 * mine(9)) as f32;
+    let tall = (1.4 + 0.4 * mine(10) + 0.15 * patch(8)) as f32;
+    p.scale = [p.scale[0] * wide, p.scale[1] * tall, p.scale[2] * wide];
+    let spent = HYDRANGEAS.contains(&p.kind) && mine(11) < 0.04 + 0.18 * patch(12);
     Some((p, spent))
 }
 
@@ -70,22 +77,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_bed_has_gaps_green_colour_patches_and_spent_heads() {
+    fn a_tended_bed_has_level_hedges_and_big_mounds_in_colour_groups() {
         let bed: Vec<SwitchbackPlant> = (0..2000)
             .map(|k| SwitchbackPlant { kind: HYDRANGEAS[k % 4], pos: [(k % 40) as f64 * 0.8, 10.0, (k / 40) as f64 * 0.8], yaw: 0.0, scale: [1.0; 3], tint: [1.0; 3], grad: [0.0; 2], seed: 0, terrace_id: 1, crown_radius_m: 0.5, is_hedge: false })
             .collect();
         let out: Vec<_> = bed.iter().filter_map(vary).collect();
         assert_eq!(out, bed.iter().filter_map(vary).collect::<Vec<_>>(), "the same bed every time");
-        let gaps = bed.len() - out.len();
-        assert!((60..300).contains(&gaps), "{gaps}");
-        let green = out.iter().filter(|(p, _)| p.kind == Kind::HillsideEvergreenShrub).count();
-        assert!((200..900).contains(&green), "{green}");
-        let spent = out.iter().filter(|(_, s)| *s).count();
-        assert!((200..900).contains(&spent), "{spent}");
-        assert!(out.iter().all(|(p, _)| p.scale[0] <= 1.08 && p.scale[0] > 0.6));
-        // a hedge keeps every segment and its width
-        let hedge = SwitchbackPlant { kind: Kind::HedgeBoxwoodSeg, is_hedge: true, ..bed[0] };
-        let (h, s) = vary(&hedge).unwrap();
-        assert!(!s && h.scale[0] == 1.0 && h.scale[2] == 1.0);
+        assert!((1000..1400).contains(&out.len()), "{}", out.len());
+        assert!(out.iter().all(|(p, _)| p.scale[1] > 1.3 || p.kind == Kind::HillsideEvergreenShrub), "mounds stand high");
+        assert!(out.iter().all(|(p, _)| p.kind != Kind::HydrangeaMauve));
+        // within one 5 m group one colour
+        let group: std::collections::HashSet<_> = out.iter().filter(|(p, _)| p.pos[0] < 4.9 && p.pos[2] < 4.9 && p.kind != Kind::HillsideEvergreenShrub).map(|(p, _)| p.kind).collect();
+        assert_eq!(group.len(), 1, "{group:?}");
+        let hedge = |k: usize| SwitchbackPlant { kind: Kind::HedgeBoxwoodSeg, is_hedge: true, pos: [k as f64, 0.0, 0.0], ..bed[0] };
+        assert!((0..50).all(|k| vary(&hedge(k)).unwrap().0.scale[1] == HEDGE_SCALE_Y), "clipped level");
     }
 }

@@ -218,7 +218,10 @@ pub(crate) fn append(
             );
             let start = out.b.v.len();
             let leaf = m_leaf + u32::from(model.transmission_class.saturating_sub(1));
-            tree_mesh(&mut out.b, mesh, m_bark, leaf);
+            // (`--crown-rim`) the street crown opens at its edge; the vertices stay (only
+            // triangles go), so wind, light and the box tree's blade groups are as they were
+            let opened = (!botanical && crate::crown_rim::on()).then(|| crate::crown_rim::open(mesh, "broadleaf"));
+            tree_mesh(&mut out.b, opened.as_ref().unwrap_or(mesh), m_bark, leaf);
             if let Some(barks) = barks {
                 bark_wood(out, start, mesh, barks.cell, barks.materials[i]);
             }

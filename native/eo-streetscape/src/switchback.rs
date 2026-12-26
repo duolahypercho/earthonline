@@ -387,6 +387,10 @@ impl SwitchbackCorridor {
 pub struct SwitchbackLayout {
     pub corridors: Vec<SwitchbackCorridor>,
     pub stairways: Vec<crate::stairway::StairwayRun>,
+    /// `StreetscapeBuildOptions::deep_footings`, read when the stairs are meshed (also by the
+    /// later levels of detail).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deep_footings: bool,
 }
 
 impl SwitchbackLayout {
@@ -2068,6 +2072,7 @@ pub fn build_switchback_layout(
     Ok(SwitchbackLayout {
         corridors: corridors_out,
         stairways: Vec::new(),
+        deep_footings: false,
     })
 }
 

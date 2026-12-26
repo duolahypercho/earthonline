@@ -1273,6 +1273,9 @@ impl PropLibrary {
         if x.switchback_plants {
             h.update(b"switchback-plants-v1");
             h.update(include_bytes!("props_lib2/switchback_plants.rs"));
+            if eo_props::bed_variety::on() {
+                h.update(b"bed-variety-heads-v1");
+            }
         }
         h.update([x.bedding as u8, x.bed_edges as u8, x.park_birds as u8, x.bank_flowers as u8]);
         h.update(include_bytes!("park_tree_mesh.rs"));

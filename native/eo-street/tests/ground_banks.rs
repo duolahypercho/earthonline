@@ -43,3 +43,13 @@ fn ground_banks_close_the_open_step_and_change_nothing_when_off() {
     assert!(!covers(&off), "the step is open without the switch");
     assert!(covers(&on), "the bank closes it");
 }
+
+#[test]
+fn ground_banks_give_the_street_cache_its_own_key() {
+    let mut o = eo_street::options::StreetOptions::load().unwrap();
+    let off = o.structures_tag();
+    o.ground_banks = true;
+    let on = o.structures_tag();
+    assert_ne!(off, on, "two launches with different switches must not read each other's stairs");
+    assert!(on.contains("ground-banks-v2") && !off.contains("ground-banks"), "{off} / {on}");
+}
