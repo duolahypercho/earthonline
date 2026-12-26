@@ -2013,6 +2013,7 @@ pub fn common_json(io: &Io, mode: &str) -> Map<String, Value> {
         "lit_rain": eo_render::lit_rain::on(),
         "long_reflections": eo_render::long_reflections::on(),
         "rain_beads": eo_render::rain_beads::on(),
+        "water_line": eo_render::water_line::on(),
     }));
     // (`--camera-colour`) whether the camera's colour rendering drew this run, and its values.
     m.insert("camera_colour".into(), eo_render::camera_colour::record());

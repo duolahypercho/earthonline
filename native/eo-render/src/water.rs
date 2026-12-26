@@ -504,6 +504,9 @@ struct State {
     copy: bool,
     fft_ever: bool,
     near_waterline: bool,
+    /// (`--water-line`) the sheet draining off the port, and its age this frame (s)
+    drain: crate::water_line::Drain,
+    drain_age: f64,
     /// All water is past the fog's far end this frame: nothing drawn.
     fogged: bool,
     /// The reach's extra run south (m; 0, or `CINEMATIC_SOUTH_REACH_M` under the cinematic look).
@@ -978,6 +981,7 @@ pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String 
     // + baseline vs full underwater optics constants, display transforms (look.rs `DISPLAY_SHADER`, camera look at group 0 bindings 16, 17)
     draw_src + &format!("\nconst UW_CLEAR_WATER: bool = {};\nconst UW_WAVE_OPTICS: bool = {};\n", o.clear_water, o.wave_optics)
         + &format!("const UW_OPTICS: bool = {};\nconst UW_DEPTH_EXPOSURE: bool = {};\nconst UW_DIVE_DETAIL: bool = {};\nconst UW_COASTAL_HABITAT: bool = {};\nconst UW_DIVE_DAYLIGHT: bool = {};\n", opt, opt && o.dive_exposure, opt && o.dive_detail, opt && o.coastal_habitat, opt && o.dive_daylight)
+        + &format!("const UW_WATER_LINE: bool = {};\n", crate::water_line::on())
         + &format!("const UW_SHADE: bool = {};\nconst UW_CLOUD_SHADOW: bool = {};\nconst UW_SILT_PATCHES: bool = {};\nconst UW_MENISCUS: bool = {};\nconst UW_DEBUG: u32 = {}u;\n", opt && uw_fx_on(UW_FX_SHADE), opt && uw_fx_on(UW_FX_CLOUD_SHADOW), opt && uw_fx_on(UW_FX_SILT_PATCHES), uw_fx_on(UW_FX_MENISCUS), uw_debug())
         // (water-look) the in-water light field, the dive's meter, the motes and the shafts, and the bay's water (eo-water `dive`)
         + &format!("const UW_RADIANCE: bool = {};\nconst UW_METER: bool = {};\nconst UW_MOTES: bool = {};\nconst UW_SHAFTS: bool = {};\nconst UW_KELP_FOREST: bool = {};\n", opt && uw_fx_on(UW_FX_RADIANCE), opt && uw_fx_on(UW_FX_METER), opt && uw_fx_on(UW_FX_MOTES), opt && uw_fx_on(UW_FX_SHAFTS), opt && (o.habitat_env & crate::ocean_life::ENV_KELP_FOREST != 0)) + &eo_water::dive::wgsl_constants()
@@ -1604,6 +1608,8 @@ impl WaterGpu {
                 copy: false,
                 fft_ever: false,
                 near_waterline: false,
+                drain: Default::default(),
+                drain_age: 0.0,
                 fogged: false,
                 south_m: 0.0,
                 active: false,
@@ -2052,6 +2058,15 @@ impl WaterGpu {
                 && mapped_ocean.map(|v| v.wet).unwrap_or_else(||field.signed_at(cam.eye.x as f64, cam.eye.z as f64) > 0.0)
         });
         st.near_waterline = near_sea || inland.is_some();
+        // (`--water-line`) still and mean levels: a passing crest moves the
+        // moment a little, and the sheet is drawn on dry pixels alone
+        if crate::water_line::on() {
+            let under = match inland {
+                Some(lake) => lake.submerged(cam),
+                None => near_sea && cam.eye.y < sea,
+            };
+            st.drain_age = st.drain.age(under, cam.eye, time);
+        }
         let recent = st.always || near_sea
             || match st.seen {
                 Some(s) => frame.saturating_sub(s) <= SEEN_HOLD_FRAMES,
@@ -2193,7 +2208,8 @@ impl WaterGpu {
                 tr[3] = (eo_water::transport::enabled() & eo_water::transport::ACTION != 0) as u32 as f32;
                 tr
             },
-            particles: st.particles,
+            // (`--water-line`) z: the sheet's age (s), 0 none
+            particles: [st.particles[0], st.particles[1], st.drain_age as f32, st.particles[3]],
             near_water: st.near_water.as_ref().map_or([[0.; 4]; eo_water::near_water::COUNT], |w| w.cells),
             inland: inland.map_or([0.0; 4], |v| [v.level, v.bank, v.openness, v.floor]),
             inland_bed: inland.map_or([0.0; 4], |v| [v.albedo[0], v.albedo[1], v.albedo[2], InlandView::lens_fraction(cam)]),
