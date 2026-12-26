@@ -28,10 +28,20 @@
 //! (`LAMP_WHITE_SHARE`) of the dominant 3000 K lamp's remaining tint, each
 //! lamp keeping its luminance, so 2700 K, 4000 K and sodium stay apart.
 //!
+//! `--dusk-contrast`: from sunset to full night the frame read as one grey.
+//! Measured on the film's dusk frames (sun 1.7 degrees down), by the display's
+//! rank in each frame's recorded luminance: pale towers stood as bright as the
+//! sky beside them (a wall under a sky cannot pass about 0.3 of it), the rig's
+//! fill was 0.53 of its sunset level where the twilight light (`twilight_lux`)
+//! is 0.23, and the meter lifted the canyon frame by 2.0 EV and the skyline by
+//! 1.1 EV. Lit windows stood 2 - 3 times the sky, about as real offices do, and
+//! clipped only through that lift. The switch holds the rig's fill to the
+//! twilight's fall (`fill_factor`) and the meter's lift to `DUSK_LIFT_EV`.
+//!
 //! Strengths reach the shaders in `Sky::natural` (x twilight, y billows, z sky
 //! level) and `Sky::lamp_wb` (the lamps' channel gains), and the lab sets them
-//! with the toggles `natural_twilight`, `fog_billows`, `true_sky_level` and
-//! `lamp_white` (percent).
+//! with the toggles `natural_twilight`, `fog_billows`, `true_sky_level`,
+//! `lamp_white` and `dusk_contrast` (percent).
 
 use std::sync::OnceLock;
 
@@ -47,8 +57,17 @@ pub const LAMP_WHITE: [&str; 2] = ["--lamp-white-balance", "--no-lamp-white-bala
 /// The share of the 3000 K lamp's remaining tint the switch balances out.
 pub const LAMP_WHITE_SHARE: f64 = 0.8;
 
+/// See `TWILIGHT`.
+pub const DUSK: [&str; 2] = ["--dusk-contrast", "--no-dusk-contrast"];
+/// The rig's fill (sky lobe and ambient, look units) at sunset in clear weather.
+pub const FILL_SUNSET: f64 = 0.31;
+/// The least the twilight's fall takes the fill down to: the city's own glow.
+pub const FILL_FLOOR: f64 = 0.035;
+/// The most the meter lifts the frame over the hour's exposure at dusk (EV).
+pub const DUSK_LIFT_EV: f64 = 0.25;
+
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -78,6 +97,47 @@ pub fn sky_level_on() -> bool {
 pub fn lamp_white_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| requested(std::env::args(), LAMP_WHITE))
+}
+
+/// `--dusk-contrast` on the command line (off).
+pub fn dusk_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), DUSK))
+}
+
+/// `--dusk-contrast`'s strength (0 off).
+pub fn dusk_strength() -> f64 {
+    strength("dusk_contrast", dusk_on()).min(1.0) as f64
+}
+
+/// How much of the dusk rule the sun's altitude takes: all of it from sunset to
+/// 6 degrees under, none above 2 degrees up or in full night (9 degrees under).
+pub fn dusk_weight(sun_alt_deg: f64) -> f64 {
+    let s = |e0: f64, e1: f64| {
+        let t = ((sun_alt_deg - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    s(-9.0, -6.0) * (1.0 - s(0.0, 2.0))
+}
+
+/// The factor on the rig's fill, whose sky lobe and ambient are `fill` now.
+pub fn fill_factor(sun_alt_deg: f64, fill: f64, strength: f64) -> f64 {
+    let w = strength * dusk_weight(sun_alt_deg);
+    if w <= 0.0 || fill <= 0.0 {
+        return 1.0;
+    }
+    let fall = eo_sky::night::twilight_lux(sun_alt_deg.min(0.0)) / eo_sky::night::twilight_lux(0.0);
+    let target = (FILL_SUNSET * fall).max(FILL_FLOOR);
+    1.0 - w * (1.0 - (target / fill).min(1.0))
+}
+
+/// The meter's lift limit (EV) from `limit`.
+pub fn meter_lift(limit: f64, sun_alt_deg: f64, strength: f64) -> f64 {
+    let w = strength * dusk_weight(sun_alt_deg);
+    if w <= 0.0 {
+        return limit;
+    }
+    limit + (limit.min(DUSK_LIFT_EV) - limit) * w
 }
 
 fn strength(toggle: &str, on: bool) -> f32 {
@@ -143,6 +203,7 @@ mod tests {
         assert!(!on(&["--fog-billows"]));
         assert!(accepts("--no-fog-billows") && !accepts("--fog"));
         assert!(accepts("--true-sky-level") && accepts("--no-lamp-white-balance"));
+        assert!(accepts("--dusk-contrast"));
     }
 
     #[test]
@@ -167,5 +228,20 @@ mod tests {
         }
         let (led, na) = (balanced(led, g), balanced(eo_sky::cine_lamps::LampTint::Sodium.colour(), g));
         assert!(na[2] / na[0] < led[2] / led[0], "sodium stays the warmer");
+    }
+
+    #[test]
+    fn natural_sky_dusk_follows_the_twilight_and_leaves_day_and_night() {
+        assert_eq!(fill_factor(10.0, 0.4, 1.0), 1.0);
+        assert_eq!(fill_factor(-15.0, 0.09, 1.0), 1.0);
+        assert_eq!(fill_factor(-1.69, 0.18, 0.0), 1.0);
+        // the film's dusk: the fill 0.18 comes down to 0.31 x 112 / 490 lx
+        let k = fill_factor(-1.69, 0.18, 1.0);
+        assert!((0.3..0.5).contains(&k), "{k}");
+        // never up
+        assert_eq!(fill_factor(-4.0, 0.01, 1.0), 1.0);
+        assert_eq!(meter_lift(3.0, 30.0, 1.0), 3.0);
+        assert_eq!(meter_lift(3.0, -1.69, 1.0), DUSK_LIFT_EV);
+        assert_eq!(meter_lift(0.1, -1.69, 1.0), 0.1);
     }
 }
