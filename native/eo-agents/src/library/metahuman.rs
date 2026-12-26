@@ -1665,11 +1665,16 @@ impl Library {
             // A resident uses the globe chart instead of a separate wet shell.
             // Its native jaw actions and pose can still share the portrait rig.
             let detail = detail && (eye_overlay || residents) && hero && n == 0;
+            let paired = residents && detail && !eye_overlay
+                && hd_head_layer != u32::MAX && hd_head_layer >> 16 != 0;
             let mut portrait = Portrait { hair: cut, ..Default::default() };
             if detail && let Some(hero) = &actor.hero {
                 let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
-                root_shadow::bake(&mut mesh);
                 portrait.speech_rig = actions::add_actions(&mut mesh, hero, offset);
+                if paired {
+                    lashes::upper(&mut mesh, hero);
+                }
+                root_shadow::bake(&mut mesh);
                 envelope::hinges(&mut mesh, fit.as_ref().map(|f| f.rest.bind.as_slice()));
                 if let Some(fitted) = &fit {
                     envelope::footwear(&mut mesh);
@@ -1718,8 +1723,7 @@ impl Library {
             }
             // The live reduction already owns its full 24k budget. Add
             // the paired resident lashes only to the full portrait.
-            let lash_indices = if residents && detail && !eye_overlay
-                && hd_head_layer != u32::MAX && hd_head_layer >> 16 != 0
+            let lash_indices = if paired
                 && let (Some(hero), Some(key)) = (&actor.hero, &installed.faces[target])
             {
                 lashes::add(&mut mesh, hero, key)

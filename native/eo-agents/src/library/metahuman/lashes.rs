@@ -1,4 +1,4 @@
-//! Lower lashes on paired resident portraits. Find the roll from the wet
+//! Lashes on paired resident portraits. Find the roll from the wet
 //! margin into the outer lid in the fitted skin. The full live mesh owns the
 //! ribbons. The reduced live mesh and the three crowd tiers omit them.
 use super::{FaceKey, Hero, HeroVertexExtra, Mesh, envelope};
@@ -99,6 +99,234 @@ fn roots(mesh: &Mesh, eye: [f32; 4], side: f32) -> Option<Vec<usize>> {
                 .any(|d| d.shape_and_dx as u16 as usize == blink)
         })
         .then_some(roots)
+}
+
+// Follow the two sides of each source ribbon by their UV edges. The
+// vertices of a strand need not be contiguous or in increasing v order.
+fn upper_ribbons(mesh: &Mesh) -> Option<Vec<Vec<[usize; 2]>>> {
+    use std::collections::BTreeMap;
+    let mut across = BTreeMap::new();
+    let mut along = BTreeMap::new();
+    let vertices = &mesh.extra;
+    for tri in mesh.tier.indices.chunks_exact(3) {
+        let ids = [tri[0], tri[1], tri[2]].map(|i| i as usize);
+        if !ids
+            .iter()
+            .all(|&i| matches!(mesh.extra[i].attrs, [0x43, _, _, 0x87]))
+        {
+            continue;
+        }
+        for (a, b) in [(ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])] {
+            let [u, v] = vertices[a].hd_uv;
+            let [x, y] = vertices[b].hd_uv;
+            if v == y && u != x {
+                let (lo, hi) = if u == 0 && x == u16::MAX {
+                    (a, b)
+                } else if x == 0 && u == u16::MAX {
+                    (b, a)
+                } else {
+                    return None;
+                };
+                if across.insert(lo, hi).is_some_and(|j| j != hi) {
+                    return None;
+                }
+            }
+            if u == 0 && x == 0 {
+                let (lo, hi) = if v < y { (a, b) } else { (b, a) };
+                if v == y {
+                    return None;
+                }
+                along
+                    .entry(lo)
+                    .and_modify(|next| *next = None)
+                    .or_insert(Some(hi));
+            }
+        }
+    }
+    let mut ribbons = Vec::new();
+    'strands: for &root in across.keys().filter(|&&i| vertices[i].hd_uv[1] == 0) {
+        let mut rows = Vec::new();
+        let mut i = root;
+        loop {
+            rows.push([i, *across.get(&i)?]);
+            if vertices[i].hd_uv[1] == u16::MAX {
+                break;
+            }
+            let Some(&Some(next)) = along.get(&i) else {
+                continue 'strands;
+            };
+            i = next;
+        }
+        if rows.len() < 3 {
+            return None;
+        }
+        ribbons.push(rows);
+    }
+    Some(ribbons)
+}
+
+pub(super) fn upper(mesh: &mut Mesh, hero: &Hero) {
+    let eyes = hero.eyes;
+    if eyes.iter().any(|v| v[3] <= 0.0) {
+        return;
+    }
+    let Some(ribbons) = upper_ribbons(mesh) else {
+        return;
+    };
+    // Only update source rows owned by individual lash vertices. Shared
+    // morph headers may drive unrelated surfaces on other head packs.
+    let mut unique = vec![0usize; mesh.morphs.headers.len()];
+    for &header in &mesh.morphs.vertex_header {
+        if let Some(n) = unique.get_mut(header as usize) {
+            *n += 1;
+        }
+    }
+    for eye in eyes {
+        let center = Vec3::from_slice(&eye);
+        let radius = eye[3];
+        let vertices = &mesh.tier.vertices;
+        let local = |i: usize| (Vec3::from(vertices[i].pos) - center) / radius;
+        let blink = if center.x > 0.0 {
+            AK_EYE_BLINK_L
+        } else {
+            AK_EYE_BLINK_R
+        };
+        let mut rim = Vec::new();
+        for (i, extra) in mesh.extra.iter().enumerate() {
+            if !matches!(extra.attrs, [158, _, _, 0x11]) {
+                continue;
+            }
+            let p = local(i);
+            let v = &vertices[i];
+            if p.x.abs() > 1.25
+                || !(-0.13..0.58).contains(&p.y)
+                || p.z < 0.30
+                || v.joints[0] as usize != J_HEAD
+                || v.weights[0] != 255
+                || !(-70..62).contains(&v.normal[1])
+                || v.normal[2] < 72
+            {
+                continue;
+            }
+            let Some(header) = mesh.morphs.headers.get(extra.morph_vertex as usize) else {
+                continue;
+            };
+            let start = header.delta_offset as usize;
+            if mesh.morphs.deltas[start..start + header.delta_count as usize]
+                .iter()
+                .any(|&d| {
+                    let (key, offset, _) = crate::morphs::unpack_morph_delta(d);
+                    key as usize == blink && offset.y < -0.28 * radius
+                })
+            {
+                rim.push(i);
+            }
+        }
+        let mut matches = Vec::new();
+        for rows in &ribbons {
+            if rows
+                .iter()
+                .flatten()
+                .any(|&i| unique.get(mesh.extra[i].morph_vertex as usize) != Some(&1))
+            {
+                continue;
+            }
+            let [a, b] = rows[0];
+            let root = (local(a) + local(b)) * 0.5;
+            if root.x.abs() > 1.24 || root.y < -0.13 || root.z < 0.28 {
+                continue;
+            }
+            let Some(&home) = rim.iter().min_by(|&&i, &&j| {
+                local(i)
+                    .distance_squared(root)
+                    .total_cmp(&local(j).distance_squared(root))
+            }) else {
+                continue;
+            };
+            if local(home).distance(root) > 0.13 {
+                continue;
+            }
+            matches.push((rows, home));
+        }
+        for (rows, home) in matches {
+            fit_upper(mesh, rows, home, radius);
+        }
+    }
+}
+
+fn fit_upper(mesh: &mut Mesh, rows: &[[usize; 2]], home: usize, radius: f32) {
+    let v = mesh.tier.vertices[home];
+    let anchor = Vec3::from(v.pos);
+    let normal = envelope::normal(&v);
+    let axis = Vec3::new(1.0, 0.0, -normal.x / normal.z).normalize();
+    let mut tangent = pack_normal(axis);
+    tangent[3] = -127;
+    let center = |[a, b]: [usize; 2]| {
+        (Vec3::from(mesh.tier.vertices[a].pos) + Vec3::from(mesh.tier.vertices[b].pos)) * 0.5
+    };
+    let root = center(rows[0]);
+    let shaft = center(rows[rows.len() - 1]) - root;
+    let mm = radius / 14.6;
+    let length = shaft.length();
+    // A small slide along the rim preserves sub-vertex spacing.
+    let spread = 0.12 * mm * normal.z;
+    let shift = (root - anchor).dot(axis).clamp(-spread, spread);
+    let origin = anchor + axis * shift;
+    if length < 3.0 * mm || length > 14.0 * mm {
+        return;
+    }
+    // Preserve the source fan and length variation. Curl away from the
+    // lid instead of pointing the narrow edge of the card at the camera.
+    let lift = (0.24 * length + 0.42 * shaft.y).clamp(1.1 * mm, 4.0 * mm);
+    let width = 0.34 * mm;
+    let reach = shaft.z.max(0.58 * length);
+    let root_header = mesh.extra[home].morph_vertex;
+
+    let range = |i: usize| {
+        let h = mesh.morphs.headers[mesh.extra[i].morph_vertex as usize];
+        let start = h.delta_offset as usize;
+        start..start + h.delta_count as usize
+    };
+    let lid = mesh.morphs.deltas[range(home)].to_vec();
+    let first = mesh.morphs.deltas[range(rows[0][0])].to_vec();
+    let last = mesh.morphs.deltas[range(rows[rows.len() - 1][0])].to_vec();
+    let find = |row: &[crate::HeroMorphDelta], key: u16| {
+        row.iter()
+            .find(|d| d.shape_and_dx as u16 == key)
+            .map(|d| crate::morphs::unpack_morph_delta(*d).1)
+            .unwrap_or(Vec3::ZERO)
+    };
+    for &[a, b] in rows {
+        let t = f32::from(mesh.extra[a].hd_uv[1]) / 65535.0;
+        // The root follows the skin exactly. Interpolate the source tip’s
+        // rotation relative to its own root, preserving the downward sweep
+        // on closure without a bend at the first free knot.
+        let header = if t == 0.0 {
+            root_header
+        } else {
+            mesh.extra[a].morph_vertex
+        };
+        if t > 0.0 {
+            let h = mesh.morphs.headers[header as usize];
+            let start = h.delta_offset as usize;
+            for delta in &mut mesh.morphs.deltas[start..start + h.delta_count as usize] {
+                let (key, _, n) = crate::morphs::unpack_morph_delta(*delta);
+                let tilt = find(&last, key) - find(&first, key);
+                *delta =
+                    crate::morphs::pack_morph_delta(key, find(&lid, key) + tilt * (t * 0.78), n);
+            }
+        }
+        let position = origin + Vec3::new(shaft.x * t, lift * t * (0.28 + 0.72 * t), reach * t);
+        let forward = Vec3::new(shaft.x, lift * (0.28 + 1.44 * t), reach);
+        let normal = pack_normal(forward.cross(axis));
+        for (i, s) in [(a, -1.0), (b, 1.0)] {
+            mesh.tier.vertices[i].pos = (position + axis * (s * width * 0.5)).to_array();
+            mesh.tier.vertices[i].normal = normal;
+            mesh.extra[i].tangent = tangent;
+            mesh.extra[i].morph_vertex = header;
+            mesh.morphs.vertex_header[i] = header;
+        }
+    }
 }
 
 fn ribbon(mesh: &mut Mesh, root: usize, eye: [f32; 4], side: f32, seed: u64, blade: u64) {
