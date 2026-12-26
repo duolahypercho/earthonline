@@ -20,7 +20,7 @@ use crate::mixer::{Bus, Cmd, Play, Source, Spatial, svf_coeffs, xorshift_f32};
 use crate::spatial::{Falloff, one_pole_coeff};
 use crate::{Engine, Handle};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -587,12 +587,15 @@ pub struct CarInput<'a> {
     pub sound_set: Option<&'a str>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpeningKind {
-    Door,
-    Slide,
-    Trunk,
-    Bonnet,
+/// What a door, trunk or bonnet of the car just did (eo-agents `occupants::openings`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DoorEvent {
+    /// The catch let go.
+    Unlatched,
+    /// The end of the travel, at this speed (travel a second).
+    Stopped(f32),
+    /// The catch caught, at this speed.
+    Latched(f32),
 }
 
 /// The city heard from the player's car: -9 dB and a 900 Hz cut with all shut.
@@ -605,19 +608,16 @@ pub fn cabin(inside: f32, open: f32) -> Street {
     Street { gain: 1.0 - 0.65 * k, cut_hz: (20_000f32.ln() + (900f32.ln() - 20_000f32.ln()) * k).exp() }
 }
 
-struct Opening {
-    fraction: f32,
-    /// Fraction a second, while shutting.
-    speed: f32,
-}
-
 #[derive(Default)]
 pub struct CarAudio {
     engine: Handle,
     chassis: Handle,
     set: Option<SoundSet>,
     prev: Option<CarState>,
-    openings: HashMap<u32, Opening>,
+    /// The widest any opening stands, 0..1.
+    open: f32,
+    /// Seconds since which a latch caught is still recent.
+    slammed: f32,
     at: [f32; 3],
     /// Seconds the chassis voice stays after the car was left or a door moved.
     linger: f32,
@@ -630,8 +630,6 @@ pub struct CarAudio {
     /// The last state sent, for a report and tests.
     pub last: CarState,
     pub shots: u64,
-    /// Set once any opening was reported: door sounds then follow the doors.
-    pub heard_openings: bool,
 }
 
 impl CarAudio {
@@ -647,35 +645,39 @@ impl CarAudio {
         }
     }
 
-    /// Any door, trunk or bonnet of the player's car, once a frame while it is not shut and once
-    /// when it shuts: `fraction` 0 shut .. 1 open.
-    pub fn opening(&mut self, e: &mut Engine, id: u32, kind: OpeningKind, fraction: f32, at: [f32; 3], dt: f32) {
-        self.heard_openings = true;
-        let o = self.openings.entry(id).or_insert(Opening { fraction: 0.0, speed: 0.0 });
-        let (was, fraction) = (o.fraction, fraction.clamp(0.0, 1.0));
-        let step = (was - fraction) / dt.max(1e-3);
-        if step > 0.0 {
-            o.speed = o.speed.max(step) * 0.5 + step * 0.5;
-        } else if step < 0.0 {
-            o.speed = 0.0;
-        }
-        o.fraction = fraction;
-        let speed = o.speed;
-        let lid = matches!(kind, OpeningKind::Trunk | OpeningKind::Bonnet);
-        if was <= 0.001 && fraction > 0.001 {
-            self.at = at;
-            self.voice(e, at, [0.0; 3]);
-            self.shoot(e, Shot::Handle);
-            self.shoot(e, Shot::Latch);
-            if lid {
-                self.shoot(e, Shot::Strut);
+    /// A door (`lid`: the trunk or bonnet, on gas struts) of a car at `at` did `event`.
+    pub fn door(&mut self, e: &mut Engine, lid: bool, event: DoorEvent, at: [f32; 3]) {
+        self.at = at;
+        self.voice(e, at, [0.0; 3]);
+        match event {
+            DoorEvent::Unlatched => {
+                self.shoot(e, Shot::Handle);
+                self.shoot(e, Shot::Latch);
+                if lid {
+                    self.shoot(e, Shot::Strut);
+                }
             }
-        } else if was > 0.001 && fraction <= 0.001 {
-            self.at = at;
-            self.voice(e, at, [0.0; 3]);
+            // the check strap or the strut taking the end of the travel
+            DoorEvent::Stopped(speed) => {
+                if speed.abs() > 0.6 {
+                    self.shoot(e, Shot::Clunk);
+                }
+            }
             // a door swung shut in half a second moves 2 a second
-            self.shoot(e, Shot::Slam(0.25 + 0.75 * smooth(0.4, 3.5, speed)));
+            DoorEvent::Latched(speed) => {
+                self.slammed = 2.0;
+                self.shoot(e, Shot::Slam(0.25 + 0.75 * smooth(0.4, 3.5, speed.abs())));
+            }
         }
+    }
+
+    /// How far the widest opening of the driven car stands open, for the mix.
+    pub fn set_open(&mut self, fraction: f32) {
+        self.open = smooth(0.0, 0.25, fraction);
+    }
+
+    pub fn open_fraction(&self) -> f32 {
+        self.open
     }
 
     /// Where the car (or its last door heard) is.
@@ -683,20 +685,16 @@ impl CarAudio {
         self.at
     }
 
-    /// The player got in or out and nothing reports the doors: one latches and shuts.
+    /// The player got in or out with no latch heard (the driver's door of that animation
+    /// reports none): one latches and shuts.
     pub fn door_unreported(&mut self, e: &mut Engine, at: [f32; 3]) {
-        if self.heard_openings {
+        if self.slammed > 0.0 {
             return;
         }
         self.at = at;
         self.voice(e, at, [0.0; 3]);
         self.shoot(e, Shot::Latch);
         self.shoot(e, Shot::Slam(0.55));
-    }
-
-    /// How far any opening stands open, for the mix.
-    pub fn open_fraction(&self) -> f32 {
-        self.openings.values().map(|o| smooth(0.0, 0.25, o.fraction)).fold(0.0, f32::max)
     }
 
     /// The car was struck with `impulse_ns` closing at `closing_mps`: the controller's share.
@@ -739,6 +737,7 @@ impl CarAudio {
     pub fn frame(&mut self, e: &mut Engine, input: Option<&CarInput>, dt: f32) {
         let dt = dt.clamp(0.0, 0.1);
         self.shook *= (-dt / 0.16).exp();
+        self.slammed = (self.slammed - dt).max(0.0);
         self.cooldown.iter_mut().for_each(|c| *c = (*c - dt).max(0.0));
         let Some(inp) = input else {
             self.rumble = Rumble::default();
@@ -746,7 +745,7 @@ impl CarAudio {
                 e.stop(self.engine, 0.35);
                 self.engine = Handle(0);
                 // the car's state goes quiet; a door may still be heard
-                let quiet = CarState { open: self.open_fraction(), ..CarState::default() };
+                let quiet = CarState { open: self.open, ..CarState::default() };
                 e.send(Cmd::Car(quiet));
                 self.last = quiet;
             }
@@ -759,7 +758,7 @@ impl CarAudio {
             return;
         };
         let mut s = inp.state;
-        s.open = s.open.max(self.open_fraction());
+        s.open = s.open.max(self.open);
         s.horn |= self.horn;
         let set = sound_set(inp.sound_set);
         if self.set != Some(set) {

@@ -2,7 +2,7 @@
 //! `EO_SOUND_OUT=<folder>` keeps the WAVs; without it they are not written.
 
 use eo_audio::bank::Bank;
-use eo_audio::car::{self, CarAudio, CarInput, CarState, OpeningKind, Wheel};
+use eo_audio::car::{self, CarAudio, CarInput, CarState, DoorEvent, Wheel};
 use eo_audio::city::Surface;
 use eo_audio::{Cmd, Engine, Listener, Offline};
 use std::sync::Arc;
@@ -221,39 +221,33 @@ fn tyres_wind_cabin_and_horn() {
 #[test]
 fn doors_bumps_shots_and_rumble() {
     let mut r = Rig::new("i4");
-    // on foot beside the car: a door opens, then shuts gently and hard
-    let door = |r: &mut Rig, shut_s: f32| {
-        let at = [-0.9, 1.0, 0.0];
+    // on foot beside the car: a door's catch lets go, then it shuts gently and hard
+    let at = [-0.9, 1.0, 0.0];
+    let play = |r: &mut Rig, lid: bool, event: DoorEvent| {
         let a = r.out.len() / 2;
-        let go = |r: &mut Rig, f: f32| {
-            r.car.opening(&mut r.e, 1, OpeningKind::Door, f, at, 1.0 / 60.0);
+        r.car.door(&mut r.e, lid, event, at);
+        for _ in 0..60 {
             r.car.frame(&mut r.e, None, 1.0 / 60.0);
             r.off.render(&mut r.out, FRAME);
-        };
-        for i in 0..30 {
-            go(r, (i + 1) as f32 / 30.0);
-        }
-        let shutting = r.out.len() / 2;
-        let n = (shut_s * 60.0) as usize;
-        for i in 0..n {
-            go(r, 1.0 - (i + 1) as f32 / n as f32);
-        }
-        for _ in 0..50 {
-            go(r, 0.0);
         }
         let x = r.mono();
-        (rms(&x[a..a + 4_800]), x[shutting..].iter().fold(0.0f32, |m, v| m.max(v.abs())))
+        (rms(&x[a..a + 4_800]), x[a..].iter().fold(0.0f32, |m, v| m.max(v.abs())))
     };
-    let (open_a, soft) = door(&mut r, 1.6);
-    let (_, hard) = door(&mut r, 0.25);
+    let (open_a, _) = play(&mut r, false, DoorEvent::Unlatched);
+    let (_, soft) = play(&mut r, false, DoorEvent::Latched(0.5));
+    let (_, hard) = play(&mut r, false, DoorEvent::Latched(3.5));
     println!("latch rms {open_a:.4}, slam peak gentle {soft:.4}, hard {hard:.4}");
     assert!(open_a > 0.001 && soft > 0.01);
     assert!(hard > 1.5 * soft, "a harder slam is louder");
-    for _ in 0..60 {
-        r.car.opening(&mut r.e, 7, OpeningKind::Trunk, 0.5, [0.0, 1.0, -2.0], 1.0 / 60.0);
+    for _ in 0..90 {
         r.car.frame(&mut r.e, None, 1.0 / 60.0);
         r.off.render(&mut r.out, FRAME);
     }
+    let shots = r.car.shots;
+    r.car.door_unreported(&mut r.e, at);
+    assert_eq!(r.car.shots, shots + 2, "long after the last latch, getting in still sounds");
+    let (lid, _) = play(&mut r, true, DoorEvent::Unlatched);
+    assert!(lid > 0.001);
     // a bump under the front wheels while driving
     let mut s = CarState { rpm: 0.0, speed_mps: 8.0, ..state() };
     r.hold(s, 0.5);
