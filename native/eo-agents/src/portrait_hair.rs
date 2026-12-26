@@ -156,7 +156,9 @@ impl Cut {
             let width = (1.83 + 0.32 * noise(key + 2)) / n;
             let strip = |u: f32, t: f32| {
                 let s = (t - 0.74).max(0.) / 0.26;
-                let taper = if free > 0.5 { 1. - 0.876 * s * s } else { 1. };
+                // The long locks keep some width at the cut ends. Vary
+                // the taper so neighbouring tips break up the outline.
+                let taper = if free > 0.5 { 1. - (0.72 + 0.13 * phase) * s * s } else { 1. };
                 let frac = u0 + (u - 0.5) * width * taper;
                 let p = surface(frac, t, phase);
                 let lateral = surface(frac + 0.002, t, phase) - surface(frac - 0.002, t, phase);
@@ -201,7 +203,8 @@ fn wave(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
     // Overlap at the part, but don't extrapolate the first row down
     // into the forehead when a ribbon extends past the start of the guide.
     let z = 0.805 - 1.464 * u.max(0.);
-    let x = -0.236 + 0.203 * u - 0.012 * side;
+    let x = -0.236 + 0.203 * u + 0.006 * side
+        + 0.026 * (TAU * u.max(0.) * 1.3).sin() + 0.032 * body * (3. * u).clamp(0., 1.);
     let root = vec3(x, (1. - x * x - z * z).max(0.20).sqrt(), z).normalize_or(Vec3::Y);
     let a = 0.763 + 2.416 * u;
     let outer = vec3(side * a.sin(), 0., a.cos());
@@ -216,7 +219,9 @@ fn wave(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
         let dir = root.lerp(outer, s)
             + side_dir * (lift * 0.134)
             + Vec3::Y * (lift * (0.083 + 0.167 * front + 0.037 * heavy) + 0.042 * s);
-        let r = 0.998 + 0.169 * (3.72 * s).min(1.).sqrt() + (0.039 + 0.08 * body + 0.025 * edge) * lift;
+        let rise = (3.72 * s).min(1.);
+        let r = 0.998 + 0.169 * rise * (2. - rise)
+            + (0.039 + 0.08 * body + 0.025 * edge) * lift;
         let mut p = dir.normalize_or(Vec3::Y) * r;
         p.y *= 0.935 + 0.033 * body;
         p.z += 0.087 * (1. - s) + 0.038 * front;
@@ -236,29 +241,34 @@ fn wave(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
             0.018 * front + 0.048 * curl,
         ),
         fall(
-            1.252 + 0.063 * front - 0.039 * curl,
+            1.245 + 0.067 * front + 0.035 * bend,
             -0.581 + 0.052 * edge,
-            0.063 * bend,
+            0.047 * bend + 0.025 * curl,
         ),
         fall(
-            1.224 + 0.113 * front + 0.064 * curl,
+            1.218 + 0.102 * front + 0.042 * curl,
             -0.939 + 0.102 * body,
-            0.064 * curl,
+            0.047 * curl + 0.037 * bend,
         ),
         fall(
-            1.207 + 0.154 * front + 0.087 * bend,
+            1.182 + 0.139 * front + 0.041 * curl,
             -1.317 + 0.154 * front + 0.203 * body,
-            0.081 * bend,
+            0.063 * bend + 0.029 * curl,
         ),
         fall(
-            1.078 + 0.173 * front + 0.068 * bend,
+            1.107 + 0.144 * front + 0.042 * bend,
             -1.598 + 0.189 * front + 0.366 * body + 0.139 * edge,
-            0.129 * curl,
+            0.085 * curl,
         ),
     ];
-    let sway = (t * PI * 4.12 + 1.2 * bend + 0.5 * side).sin();
-    let drift = (t * PI * 3.1 + 0.8 * curl + body).cos();
-    spline(&p, t) + (outer * (0.042 * sway + 0.065 * body) + Vec3::Z * (0.067 * drift + 0.032 * body)) * t
+    // A lock turns around the ear, then relaxes into a longer wave
+    // under its own weight. Shift the crest along the comb line.
+    let phase = 1.45 * bend + 0.75 * curl + 0.5 * side;
+    let sway = (t * PI * 3.65 + phase).sin();
+    let drift = (t * PI * 3.1 + phase + body).cos();
+    let settle = (t * t) * (3. - 2. * t);
+    spline(&p, t)
+        + (outer * (0.061 * sway + 0.065 * body) + Vec3::Z * (0.048 * drift + 0.032 * body)) * settle
 }
 
 // The longer side sweeps across a wider section of the hairline.
@@ -287,12 +297,12 @@ fn fringe(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
             + vec3(0., 0.041 + 0.068 * (1. - u), 0.033 + 0.048 * (1. - u)),
         temple,
         vec3(side * (0.86 + 0.085 * u), 0.115 + arch, 0.855 - 0.13 * u),
-        vec3(side * (0.94 + 0.09 * u), -0.19 + arch, 0.805 - 0.15 * u),
-        vec3(side * (0.86 + 0.132 * u), -0.49, 0.854 - 0.17 * u),
-        vec3(side * (0.87 + 0.19 * u), -0.828, 0.824 - 0.15 * u),
-        vec3(side * (0.945 + 0.158 * u), -1.19, 0.737 - 0.14 * u),
+        vec3(side * (0.932 + 0.09 * u), -0.19 + arch, 0.82 - 0.16 * u),
+        vec3(side * (0.914 + 0.132 * u), -0.49, 0.815 - 0.17 * u),
+        vec3(side * (0.915 + 0.15 * u), -0.828, 0.789 - 0.15 * u),
+        vec3(side * (0.94 + 0.158 * u), -1.19, 0.758 - 0.14 * u),
     ];
-    let turn = (t * 2.67 * PI + 1.4 * u + side * 0.6).sin();
+    let turn = (t * 2.67 * PI + 2.4 * u + side * 0.6).sin();
     let bend = vec3(
         side * (0.06 * turn + 0.08 * body),
         0.26 * body + 0.19 * (1. - u),
@@ -333,15 +343,15 @@ fn nape(u: f32, t: f32, seed: f32) -> Vec3 {
         vec3(0.059 + 1.06 * s, 0.663 - 0.332 * s * s, -1.005 + 0.318 * s * s),
         vec3(0.013 + 1.255 * s, 0.153, -1.197 + 0.422 * s * s),
         vec3(-0.063 + 1.486 * s, -0.336, -1.257 + 0.619 * s * s),
-        vec3(-0.043 + 1.47 * s, -0.865, -1.226 + 0.609 * s * s),
-        vec3(0.025 + 1.53 * s, -1.362, -1.183 + 0.728 * s * s),
+        vec3(-0.025 + 1.47 * s, -0.865, -1.226 + 0.609 * s * s),
+        vec3(0.003 + 1.53 * s, -1.362, -1.183 + 0.728 * s * s),
         vec3(
             0.011 + 1.633 * s,
             -1.676 + 0.127 * curl + 0.279 * weight,
-            -1.046 + 0.587 * s * s,
+            -1.096 + 0.587 * s * s,
         ),
     ];
-    let wind = 0.057 * weight + 0.037 * (t * PI * 3.93 + 3. * u).cos();
+    let wind = 0.057 * weight + 0.046 * (t * PI * 3.93 + 4.5 * u).cos();
     spline(&knots, t) + vec3(wind * t, 0.022 * weight, wind - 0.048 * curl * t)
 }
 
@@ -718,10 +728,11 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
                 },
                 salt + 20480,
                 0.86,
-                nape,
+                // Reverse the span so the descending nape locks face out.
+                |u, t, s| nape(1. - u, t, s),
             );
-            cut.layer(&framing, salt + 8192, 0.8, |u, t, s| fringe(1., 1. - u, t, s));
-            cut.layer(&framing, salt + 12288, 0.8, |u, t, s| fringe(-1., u, t, s));
+            cut.layer(&framing, salt + 8192, 0.8, |u, t, s| fringe(1., u, t, s));
+            cut.layer(&framing, salt + 12288, 0.8, |u, t, s| fringe(-1., 1. - u, t, s));
             if tess.wisps > 0 {
                 baby_hairs(&mut cut, salt + 24576, 120, 3);
             }
