@@ -278,6 +278,8 @@ pub mod feel {
     /// produce gentle lane adjustments rather than abrupt swerves.
     pub const STEER_KEYBOARD_EXPONENT: f64 = 1.35;
     /// Speeds of the two side accelerations a car's settings limit keyboard steering to.
+    /// A stick's full deflection over what a held key asks for, in side acceleration.
+    pub const ANALOG_LATERAL_SHARE: f64 = 1.2;
     pub const KEYBOARD_CITY_SPEED_MPS: f64 = 50.0 / 3.6;
     pub const KEYBOARD_HIGHWAY_SPEED_MPS: f64 = 100.0 / 3.6;
     pub const STEER_RACK_REFERENCE_WHEELBASE_M: f64 = 2.82;
@@ -780,10 +782,13 @@ impl Vehicle {
             const HIGHWAY_SPEED_SQ: f64 = KEYBOARD_HIGHWAY_SPEED_MPS * KEYBOARD_HIGHWAY_SPEED_MPS;
             let v = world.physics.bodies[self.body].linvel();
             let speed_sq = f64::from(v.x).powi(2) + f64::from(v.z).powi(2);
-            if !analog {
+            // (`own_drive`) a stick is speed-sensitive too: its whole travel maps onto what the
+            // tyres can use at this speed, so it stays proportional.
+            if !analog || set.own_drive {
                 let blend = ((speed_sq - CITY_SPEED_SQ) / (HIGHWAY_SPEED_SQ - CITY_SPEED_SQ)).clamp(0.0, 1.0);
                 let [city, highway] = set.steer_accel_mps2;
                 let lateral = city + (highway - city) * blend;
+                let lateral = if analog { lateral * ANALOG_LATERAL_SHARE } else { lateral };
                 let rack_limit = (lateral * self.spec.wheelbase).atan2(speed_sq);
                 c.steer *= (rack_limit / self.spec.max_steer_rad).min(1.0);
             }

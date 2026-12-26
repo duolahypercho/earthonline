@@ -189,7 +189,14 @@ impl Vehicle {
             let taper = ((gone + speed) / (gone - fade)).clamp(0.0, 1.0);
             wheel_force = wheel_force.min(s.mass_kg * (drive.reverse_accel_mps2 + uphill)) * taper;
         }
-        let force = throttle * wheel_force * power;
+        let mut force = throttle * wheel_force * power;
+        // (`own_drive`) an automatic in gear with both pedals up creeps, and holds on a gentle slope.
+        if drive.own_drive && drive.automatic && c.throttle == 0.0 && c.brake == 0.0 && !c.handbrake && power > 0.0 {
+            let [creep_mps, creep_mps2] = drive.creep;
+            let direction = if self.transmission.reverse_selected { -1.0 } else { 1.0 };
+            let short = (1.0 - direction * speed / creep_mps.max(0.1)).clamp(0.0, 1.0);
+            force += direction * s.mass_kg * creep_mps2 * short * power;
+        }
         self.traction_w = force.abs() * speed.abs().max(2.);
 
         let chassis_mass = p.bodies[self.body].mass();
@@ -210,7 +217,8 @@ impl Vehicle {
             let other = p.colliders[collider].parent();
             others[i] = other;
             if other.is_none() && !p.colliders[collider].collision_groups().memberships.contains(layer::STREET) {
-                footing[i] = drive.bare_ground;
+                // (`own_drive` with the sliding tyre) grass and loose ground feel different.
+                footing[i] = if drive.own_drive && drive.tyre_slip { drive.loose_ground } else { drive.bare_ground };
             }
             let at = hit.contact_point_ws;
             let n = hit.contact_normal_ws;
@@ -406,7 +414,9 @@ impl Vehicle {
             // Smooth engine-braking ramp near zero throttle (avoids step jerk at lift-off).
             let coast = (1.0 - c.throttle.abs() / 0.08).clamp(0.0, 1.0);
             if coast > 0.0 {
-                let speed_ramp = ((speed.abs() - 0.5) / 3.0).clamp(0.0, 1.0);
+                // (`own_drive`) below its creeping speed an automatic's converter pushes, not brakes.
+                let held = if drive.own_drive && drive.automatic { drive.creep[0] } else { 0.5 };
+                let speed_ramp = ((speed.abs() - held) / 3.0).clamp(0.0, 1.0);
                 retarding +=
                     (s.engine_brake_force_n * wheel_share * coast * speed_ramp) as f32;
             }

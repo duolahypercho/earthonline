@@ -9,6 +9,9 @@ use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput, 
 use glam::DVec3;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[path = "vehicle_settings/performance.rs"]
+mod performance;
+
 /// The settings are the process's: a test that edits them, or reads what one edits, waits
 /// here, and leaves them as the table has them, also when it fails.
 struct Settings(#[allow(dead_code)] MutexGuard<'static, ()>);

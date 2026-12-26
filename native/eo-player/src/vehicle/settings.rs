@@ -198,6 +198,11 @@ pub struct Settings {
     pub crash_bounce: Curve,
     /// `vehicle/all`: how unevenly fronts fold (crash_marks.rs `Uneven`).
     pub crash_uneven: [f64; 3],
+    /// `vehicle/all`, with `own_drive`: the speed (m/s) and the pull (m/s^2) of an automatic
+    /// creeping with both pedals up.
+    pub creep: [f64; 2],
+    /// `vehicle/all`, with `own_drive` and `tyre_slip`: `bare_ground` for grass and loose ground.
+    pub loose_ground: [f64; 2],
 }
 
 /// A record's values, each read once.
@@ -207,15 +212,22 @@ struct Reader<'a> {
     engine: &'a Record,
     edits: Fields,
     read: BTreeSet<&'static str>,
+    /// `own_drive`: a value the record declares as `own_<name>` stands in for `<name>`.
+    own: bool,
 }
 
 impl<'a> Reader<'a> {
     fn new(record: &'a Record) -> Self {
-        Self { record, engine: record, edits: Fields::new(), read: BTreeSet::new() }
+        Self { record, engine: record, edits: Fields::new(), read: BTreeSet::new(), own: false }
     }
 
     fn param(&mut self, name: &'static str) -> Result<&'a Param> {
         self.read.insert(name);
+        // Declared by this record itself: one car's character is not handed to the cars that use it.
+        let own = format!("own_{name}");
+        if self.own && !self.edits.contains_key(name) && self.record.params.contains_key(&own) && !self.record.taken.contains(&own) {
+            return self.record.param(&own);
+        }
         let lent = ENGINE.contains(&name) && !self.edits.contains_key(name);
         if lent { self.engine } else { self.record }.param(name)
     }
@@ -252,7 +264,7 @@ impl<'a> Reader<'a> {
     }
 
     fn done(self) -> Result<()> {
-        let extra: Vec<_> = self.record.params.keys().filter(|k| !self.read.contains(k.as_str())).collect();
+        let extra: Vec<_> = self.record.params.keys().filter(|k| !self.read.contains(k.as_str()) && !k.strip_prefix("own_").is_some_and(|name| self.read.contains(name))).collect();
         ensure!(extra.is_empty(), "{}: nothing reads {extra:?}", self.record.id);
         Ok(())
     }
@@ -270,13 +282,17 @@ struct Shared {
     crash_crumple: bool,
     crash_bounce: Curve,
     crash_uneven: [f64; 3],
+    creep: [f64; 2],
+    loose_ground: [f64; 2],
 }
 
 impl Shared {
-    fn read(record: &Record) -> Result<Self> {
+    fn read(record: &Record, own: Option<bool>) -> Result<Self> {
         let mut r = Reader::new(record);
+        let own_drive = r.switch("own_drive")?;
+        r.own = own.unwrap_or(own_drive);
         let s = Self {
-            own_drive: r.switch("own_drive")?,
+            own_drive: r.own,
             tyre_slip: r.switch("tyre_slip")?,
             air_density: r.number("air_density")?,
             bare_ground: r.some("bare_ground")?,
@@ -285,6 +301,8 @@ impl Shared {
             crash_crumple: r.switch("crash_crumple")?,
             crash_bounce: r.curve("crash_bounce")?,
             crash_uneven: r.some("crash_uneven")?,
+            creep: r.some("creep")?,
+            loose_ground: r.some("loose_ground")?,
         };
         r.done()?;
         ensure!(s.crash_power_crush[0] < s.crash_power_crush[1], "{ALL}.crash_power_crush: power falls before it is gone");
@@ -367,6 +385,8 @@ impl Settings {
             crash_crumple: shared.crash_crumple,
             crash_bounce: shared.crash_bounce,
             crash_uneven: shared.crash_uneven,
+            creep: shared.creep,
+            loose_ground: shared.loose_ground,
         };
         r.done()?;
         let id = &record.id;
@@ -398,15 +418,14 @@ impl Table {
     /// `own` in place of the switch `own_drive`; `edits` are a record's live ones.
     fn build(set: &RecordSet, own: Option<bool>, edits: impl Fn(&str) -> Fields) -> Result<Self> {
         let get = |id: &str| set.get(id).with_context(|| format!("no record {id}"));
-        let mut shared = Shared::read(get(ALL)?)?;
-        shared.own_drive = own.unwrap_or(shared.own_drive);
+        let shared = Shared::read(get(ALL)?, own)?;
         let read = |&(car, id): &(Car, &str)| {
             let record = get(id)?;
             let engine = match &record.uses {
                 Some(used) if !shared.own_drive => get(used)?,
                 _ => record,
             };
-            Settings::read(car, Reader { engine, edits: edits(id), ..Reader::new(record) }, shared)
+            Settings::read(car, Reader { engine, edits: edits(id), own: shared.own_drive, ..Reader::new(record) }, shared)
         };
         let all = CARS.iter().map(read).collect::<Result<Vec<_>>>()?;
         let extra: Vec<_> = set.records.iter().map(|r| r.id.as_str()).filter(|id| *id != ALL && !CARS.iter().any(|(_, c)| c == id)).collect();
