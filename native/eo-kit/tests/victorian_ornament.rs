@@ -55,6 +55,19 @@ fn victorian_ornament_is_off_until_asked_and_dresses_every_row() {
         before / n
     );
     assert!(rows > 50 && dressed * 10 >= rows * 9, "{dressed} of {rows}");
+    // the postcard row has its porches, posts and stairs, and nothing hangs in front of its glass.
+    victorian_ornament::set_enabled(true);
+    for (i, r) in kc.records.iter().enumerate() {
+        if !r.id.ends_with("261412879") && !r.id.ends_with("261412894") {
+            continue;
+        }
+        let p = plan_building(r, &kc.world, i as u32, 0.0).expect("plans");
+        for kind in ["vic-porch", "stoop", "canopy-rod", "vic-casing"] {
+            assert!(p.plan.parts.iter().any(|q| q.kind == kind), "{}: no {kind}", r.id);
+        }
+        assert!(p.plan.parts.iter().all(|q| q.kind != "vic-curtain" && q.slot != "fabric"));
+    }
+    victorian_ornament::set_enabled(false);
     assert!(lod1_drops("vic-fret") && !lod1_drops("vic-curtain") && lod2_drops("vic-curtain") && lod2_drops("vic-casing"));
     assert!(!lod2_drops("vic-accent") && !lod2_drops("vic-porch"));
 }
