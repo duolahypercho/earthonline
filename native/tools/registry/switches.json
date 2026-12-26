@@ -4,17 +4,17 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1664,
-  "names": 2849,
+  "features": 1666,
+  "names": 2853,
   "kill_only": 320,
   "opt_in_only": 159,
-  "both_forms": 1185,
+  "both_forms": 1187,
   "play_look_on": 279,
-  "refused": 31,
+  "refused": 33,
   "other_program": 24,
   "accepted_unread": 28,
   "read_by_index": 0,
-  "documented_refused": 25
+  "documented_refused": 28
  },
  "by_stream": {
   "AU": 9,
@@ -23,7 +23,7 @@
   "CH": 64,
   "DA": 2,
   "EN": 6,
-  "GA": 469,
+  "GA": 471,
   "LF": 20,
   "LI": 232,
   "ON": 8,
@@ -48,6 +48,7 @@
    "distant-road-surfaces",
    "east-span-optics",
    "east-span-shoulders",
+   "evening-shops",
    "furniture",
    "golden-gate-deck-seals",
    "golden-gate-distant-lamps",
@@ -70,7 +71,8 @@
    "room-lit-runs",
    "shared-ramp-joints",
    "stacked-portal-cover",
-   "structure-edge-lines"
+   "structure-edge-lines",
+   "zip-barrier"
   ],
   "accepted_unread": [
    "aged-aggregate",
@@ -107,11 +109,13 @@
    "--area-paint",
    "--brake",
    "--check",
+   "--evening-shops",
    "--frontage",
    "--glb",
    "--install",
    "--lawn-blades",
    "--measured-aerosol",
+   "--no-evening-shops",
    "--no-frontage-datum",
    "--no-frontage-drives",
    "--no-frontage-planting",
@@ -128,7 +132,8 @@
    "--root",
    "--runtime",
    "--tower-crowns",
-   "--tyre-type"
+   "--tyre-type",
+   "--zip-barrier"
   ]
  },
  "switches": [
@@ -12721,6 +12726,45 @@
    },
    "status": [
     "accepted_unread"
+   ]
+  },
+  {
+   "feature": "evening-shops",
+   "on": "--evening-shops",
+   "off": "--no-evening-shops",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "971b55c5",
+   "parser": {
+    "--evening-shops": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-evening-shops": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
    ]
   },
   {
@@ -59487,6 +59531,48 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "zip-barrier",
+   "on": "--zip-barrier",
+   "off": "--no-zip-barrier",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-landmarks",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-landmarks/src/bridge_roads.rs",
+    "native/eo-render/src/surface_wear.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "c58368e5",
+   "parser": {
+    "--zip-barrier": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-zip-barrier": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   }
  ],
  "documented": [
