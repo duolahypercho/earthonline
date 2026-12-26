@@ -134,7 +134,8 @@ const TWIST_RAD: f32 = 0.8;
 const LEAN_RAD: f32 = 0.62;
 
 pub fn lean_out(pose: &mut BipPose, target: Vec3, amount: f32) {
-    let amount = amount.clamp(0.0, 1.0);
+    // 1: the usual lean-out; up to 1.25 where a car's pull is a little farther
+    let amount = amount.clamp(0.0, 1.25);
     let toward = (target - pose.pos[pp::J_SPINE]) * Vec3::new(1.0, 0.0, 1.0);
     let Some(way) = toward.try_normalize() else { return };
     let feet = [pose.pos[pp::J_L_FOOT], pose.pos[pp::J_R_FOOT]];

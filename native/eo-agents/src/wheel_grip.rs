@@ -30,9 +30,13 @@ const FOLLOWS_RADIUS_M: f32 = 0.19;
 /// The seat back's angle from upright, the share of the arm's length the wheel is held at, how
 /// far the seat comes forward for it (m), and the way the elbows hang (out, down, back).
 const SEAT_BACK_RAD: f32 = 23.5 * std::f32::consts::PI / 180.0;
-const ARM_EASE: f32 = 0.9;
+const ARM_EASE: f32 = 0.86;
 const SEAT_TRAVEL_M: f32 = 0.24;
-const ELBOW_POLE: [f32; 3] = [0.2, -1.0, 0.1];
+const ELBOW_POLE: [f32; 3] = [0.1, -1.0, 0.1];
+/// How far the neck draws back, and the head turns forward again (rad).
+const CHIN_BACK_RAD: f32 = 0.3;
+/// The hands lie this far under the profile's places on the rim (rad): at 9 and 3, not above.
+const RIDE_LOWER_RAD: f32 = 0.2;
 /// Upper arms and forearms, left then right: the bone and the joint it runs to.
 const ARM_BONES: [(usize, usize); 4] = [(pp::J_L_UARM, pp::J_L_FARM), (pp::J_L_FARM, pp::J_L_HAND), (pp::J_R_UARM, pp::J_R_FARM), (pp::J_R_FARM, pp::J_R_HAND)];
 /// A knit jacket's sleeve from its bone (m): about 0.11 across on the upper arm, 0.09 along the
@@ -424,6 +428,18 @@ pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f
     let back = (hips.z - neck.z).atan2(neck.y - hips.y) - SEAT_BACK_RAD;
     pose.rotate_subtree(pp::J_SPINE, Quat::from_rotation_x(back));
     pose.rotate_subtree(pp::J_NECK, Quat::from_rotation_x(-back));
+    // square to the wheel: shoulders level with each other fore and aft, their middle behind the hub
+    let (l, r) = (pose.pos[pp::J_L_UARM], pose.pos[pp::J_R_UARM]);
+    let twist = (l.z - r.z).atan2(l.x - r.x);
+    pose.rotate_subtree(pp::J_SPINE, Quat::from_rotation_y(twist));
+    pose.rotate_subtree(pp::J_NECK, Quat::from_rotation_y(-twist));
+    let aside = wheel.hub.x - (pose.pos[pp::J_L_UARM].x + pose.pos[pp::J_R_UARM].x) * 0.5;
+    for p in &mut pose.pos {
+        p.x += aside;
+    }
+    // the chin drawn back over the chest, the head still upright: the eyes back toward the seat
+    pose.rotate_subtree(pp::J_NECK, Quat::from_rotation_x(-CHIN_BACK_RAD));
+    pose.rotate_subtree(pp::J_HEAD, Quat::from_rotation_x(CHIN_BACK_RAD));
     let slide = arms.iter().zip(&frames).map(|(arm, f)| {
         let shoulder = pose.pos[arm.0];
         let reach = (pose.pos[arm.0].distance(pose.pos[arm.1]) + pose.pos[arm.1].distance(pose.pos[arm.2])) * ARM_EASE;
@@ -629,7 +645,7 @@ pub fn hold_moving(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &
         let (left, up) = frame(wheel.axis);
         for (side, at) in [(0, grips[1]), (1, grips[0])] {
             let d = at - hub;
-            wheel.grips[side].at = d.dot(up).atan2(d.dot(left).abs());
+            wheel.grips[side].at = d.dot(up).atan2(d.dot(left).abs()) - RIDE_LOWER_RAD;
         }
     }
     let wheel = wheel.in_space(seat, scale);

@@ -124,6 +124,33 @@ fn people_module_has_the_seat_light_with_its_switch_only() {
     }
 }
 
+/// A seated person's cloth near the eye: the normal breaks up from place to place (weave and
+/// creases), and the weave is gone where a pixel is too big for it.
+#[test]
+fn seated_cloth_has_weave_and_creases_near_and_no_shimmer_far() {
+    use crate::wgsl_cpu::{Shader, V};
+    let src = agents::with_seated_light(true, || forward(profile(false, false), false, false));
+    let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
+    let put = |of: V, k: usize, v: V| {
+        let V::L(mut l) = of else { unreachable!() };
+        l[k] = v;
+        V::L(l)
+    };
+    let fields = [("albedo", V::vec(&[0.3, 0.2, 0.1])), ("n", V::vec(&[0.0, 0.6, 0.8])), ("ao", V::F(1.0))];
+    let surface = fields.into_iter().fold(s.zeros("Surface"), |f, (k, v)| put(f, s.member("Surface", k), v));
+    let g = put(s.zeros("AgSurf"), s.member("AgSurf", "s"), surface);
+    let at = |u: f32, px: f32| {
+        let V::L(out) = s.call("ag_dg_cloth", vec![g.clone(), V::vec(&[u, 0.3]), V::F(px)]).unwrap() else { unreachable!() };
+        let V::L(of) = out[s.member("AgSurf", "s")].clone() else { unreachable!() };
+        (of[s.member("Surface", "n")].clone().floats(), of[s.member("Surface", "albedo")].clone().floats())
+    };
+    let differ = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>();
+    let (a, b) = (at(0.3, 0.0003), at(0.3005, 0.0003));
+    assert!(differ(&a.0, &b.0) > 0.02, "no weave: {:?} {:?}", a.0, b.0);
+    let (c, d) = (at(0.3, 0.01), at(0.3005, 0.01));
+    assert!(differ(&c.0, &d.0) < differ(&a.0, &b.0) / 3.0 && differ(&c.1, &d.1) < 1e-4, "shimmers far: {:?} {:?}", c, d);
+}
+
 /// The people's module and receiver with the seat light as Metal source in `EO_MSL_DIR`, for
 /// `xcrun metal -c`: Apple's compiler has refused texts of this shader that naga takes.
 #[test]

@@ -158,13 +158,6 @@ fn path(t: f32, keys: &[(f32, Vec3)]) -> Vec3 {
         + tangent(i + 1) * h * (u3 - u2)
 }
 
-/// The dip under the roof while crossing the sill: the car entry's, but less
-/// far back, so a player pushing in past an open door stays clear of the pillar.
-fn crossing(sit: f32) -> Vec3 {
-    let cross = 4.0 * sit * (1.0 - sit);
-    Vec3::new(0.0, -0.075 * cross, -0.06 * cross)
-}
-
 /// A foot that only moves during its steps `(from_s, to_s, mark, lift_m)`.
 fn foot(t: f32, start: Vec3, steps: &[(f32, f32, Vec3, f32)]) -> Vec3 {
     let mut at = start;
@@ -260,6 +253,16 @@ impl PullOut {
         }
         self.shift = Vec3::ZERO;
         None
+    }
+
+    /// The body's root and turn at `phase` of the get-in, by the one way in
+    /// (`occupants::entry_path`), door on +x. It starts on the station's own
+    /// feet and joins that way as the step begins.
+    fn entry_root(&self, phase: f32) -> (Vec3, f32) {
+        let (station, seat) = (self.base_station(), self.base(self.door.seat));
+        let (at, yaw) = occupants::entry_path(station, seat, 1.0, 1.0, phase);
+        let (first, _) = occupants::entry_path(station, seat, 1.0, 1.0, STANDING);
+        (at + (station - first) * (1.0 - smooth(STANDING, 0.30, phase)), yaw)
     }
 
     fn base(&self, p: Vec3) -> Vec3 {
@@ -398,7 +401,7 @@ impl PullOut {
         let driver_entry = 0.78 * (1.0 - smooth(PULL, PULL + 0.75, u)) + 0.22 * (1.0 - smooth(STUMBLE + 0.45, STUMBLE + 0.95, u));
         // As the ladder faces (ahead seated, the car when out), flung toward
         // the rear, then round to whoever did it.
-        let ladder = -FRAC_PI_2 * (1.0 - settling(driver_entry));
+        let ladder = self.entry_root(driver_entry).1;
         let rear = smooth(PULL + 0.55, STUMBLE + 0.1, u);
         let face_back = smooth(STUMBLE + 0.45, STUMBLE + 1.1, u);
         let driver_yaw = (ladder - FRAC_PI_2 * rear) * (1.0 - face_back);
@@ -445,7 +448,7 @@ impl PullOut {
 
         // ---- the player ----
         // A high seat puts the driver's arm above the player: stand closer in.
-        let close_in = 0.07 * ((seat.y - 0.6) / 0.4).clamp(0.0, 1.0);
+        let close_in = 0.045 * ((seat.y - 0.6) / 0.4).clamp(0.0, 1.0);
         let grab_at = v(handle.x + 0.26 - close_in, 0.0, seat.z + 0.04);
         // Out of the driver's way while they pass to the rear.
         let aside = v(handle.x + 0.86, 0.0, seat.z + 0.02);
@@ -456,7 +459,8 @@ impl PullOut {
         let player_entry = STANDING + (1.0 - STANDING) * entry_t;
         let entering = p > step_in && !stays;
         let sit = settling(player_entry);
-        let player_yaw = -FRAC_PI_2 * (1.0 - if entering { sit } else { 0.0 });
+        let (way_in, way_yaw) = self.entry_root(player_entry);
+        let player_yaw = if entering { way_yaw } else { -FRAC_PI_2 };
         let stand = |p: Vec3| p + v(0.0, 0.92, 0.0);
         let station_pelvis = stand(station);
         let mut pelvis = path(p, &[
@@ -478,9 +482,7 @@ impl PullOut {
             (ENTER, v(0.0, 0.67, 0.0)),
         ]) + v(0.12 * struggle, 0.0, 0.0);
         if entering {
-            let from = station_pelvis;
-            let to = v(seat.x, seat.y + occupants::CAR_HIP_M, seat.z);
-            pelvis = from.lerp(to, sit) + crossing(sit);
+            pelvis = way_in + v(0.0, 0.92 * (1.0 - sit) + occupants::CAR_HIP_M * sit, 0.0);
             let duck = smooth(0.32, 0.45, player_entry) * (1.0 - smooth(0.68, 0.86, player_entry));
             spine = v(0.0, 0.67 - 0.07 * sit, 0.0).lerp(v(0.14, 0.40, 0.10), duck);
         }
@@ -608,14 +610,11 @@ impl PullOut {
     /// feet while standing, carried to the cushion as the entry pose settles.
     /// The pose itself is the car entry ladder at `*_entry`.
     pub fn roots(&self, scene: &Scene) -> [Vec3; 2] {
-        let root = |body: &Body, entry: f32| {
-            let mid = body.feet[0].lerp(body.feet[1], 0.5).with_y(0.0);
-            let sit = settling(entry);
-            let outside = if sit > 0.0 { self.station().lerp(self.door.seat, sit) } else { mid };
-            outside
+        let player = if scene.player_entry > STANDING {
+            self.world(self.entry_root(scene.player_entry).0)
+        } else {
+            scene.player.feet[0].lerp(scene.player.feet[1], 0.5).with_y(0.0)
         };
-        let sit = settling(scene.player_entry);
-        let player = root(&scene.player, scene.player_entry) + crossing(sit);
         // The driver leaves the seat for their own two feet, not the player's mark.
         let sit = settling(scene.driver_entry);
         let mid = scene.driver.feet[0].lerp(scene.driver.feet[1], 0.5).with_y(0.0);

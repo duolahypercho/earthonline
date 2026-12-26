@@ -71,7 +71,11 @@ pub fn settling(t: f32) -> f32 { smooth(0.32, 0.74, t) }
 /// and its turn about up (0 faces the nose).
 pub fn entry_path(station: Vec3, seat: Vec3, side: f32, unit: f32, t: f32) -> (Vec3, f32) {
     let doorway = Vec3::new(seat.x + side * 0.45 * unit, station.y, seat.z + 0.15 * unit);
-    let way = station.lerp(doorway, smooth(0.16, 0.40, t)).lerp(seat, smooth(0.40, 0.74, t));
+    // a step back with the pull, out of the sweeping door's way (+z is the nose)
+    let back = station - Vec3::Z * 0.14 * unit * smooth(0.11, 0.20, t);
+    // round the open door's edge: forward first, outside the body and clear of the pillar, only then in
+    let ahead = Vec3::new(station.x - side * 0.08 * unit, station.y, doorway.z);
+    let way = back.lerp(ahead, smooth(0.20, 0.30, t)).lerp(doorway, smooth(0.29, 0.42, t)).lerp(seat, smooth(0.40, 0.74, t));
     let sit = settling(t);
     let at = Vec3::new(way.x, station.y + (seat.y - station.y) * sit, way.z) + sill_offset(sit) * unit;
     let quarter = side * std::f32::consts::FRAC_PI_2;
@@ -198,7 +202,7 @@ pub(crate) fn bake(sk: &BipSkeleton, mut standing: Pose, mut seated: Pose) -> Ve
     pose_edit::rotate(sk, &mut seated.0, &mut seated.1, spine, hip, Quat::from_rotation_x(-recline));
     let neck = pose_edit::joint("Bip01 Neck");
     let at = seated.0[neck];
-    pose_edit::rotate(sk, &mut seated.0, &mut seated.1, neck, at, Quat::from_rotation_x(0.4 * recline));
+    pose_edit::rotate(sk, &mut seated.0, &mut seated.1, neck, at, Quat::from_rotation_x(0.85 * recline)); // the head upright, off the restraint behind it
     // Reaching the wheel also rolls the shoulders forwards from the backrest.
     for (side, sign) in [(Side::Left, 1.0), (Side::Right, -1.0)] {
         let shoulder = side.j("Clavicle");

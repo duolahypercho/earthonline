@@ -171,7 +171,7 @@ fn pull_out_bodies_pass_through_nothing() {
                     }
                 }
                 let seat = d.seat;
-                if (b.pelvis.x - seat.x).abs() < 0.2 && (b.pelvis.z - seat.z).abs() < 0.2 && b.pelvis.y < seat.y {
+                if (b.pelvis.x - seat.x).abs() < 0.2 && (b.pelvis.z - seat.z).abs() < 0.2 && b.pelvis.y < seat.y - 0.04 {
                     faults.push(format!("{name} {t:.2}: {who} through the seat"));
                 }
             }

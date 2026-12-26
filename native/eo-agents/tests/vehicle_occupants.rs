@@ -90,26 +90,26 @@ fn every_driver_fits_below_the_sedan_roof_and_above_the_floor() {
     let repo = eo_data::DataPaths::discover().unwrap().repo_root;
     let file = repo.join("public").join(lib.meta.vehicle_lods["sedan"][0].url.trim_start_matches('/'));
     let shape = eo_agents::vehicle_rig::Model::read(&std::fs::read(file).unwrap()).unwrap();
-    let above = |from: Vec3| shape.prims.iter().flat_map(|p| p.indices.chunks_exact(3).map(move |t| [0, 1, 2].map(|i| p.positions[t[i] as usize])))
-        .filter_map(|[a, b, c]| {
+    let above = |from: Vec3| shape.prims.iter().flat_map(|p| p.indices.chunks_exact(3).map(move |t| (p.node, [0, 1, 2].map(|i| p.positions[t[i] as usize]))))
+        .filter_map(|(node, [a, b, c])| {
             // where the upright line through `from` meets the triangle
             let (u, v) = (b - a, c - a);
             let det = u.x * v.z - u.z * v.x;
             if det.abs() < 1e-9 { return None; }
             let (dx, dz) = (from.x - a.x, from.z - a.z);
             let (s, t) = ((dx * v.z - dz * v.x) / det, (u.x * dz - u.z * dx) / det);
-            (s >= 0.0 && t >= 0.0 && s + t <= 1.0).then(|| a.y + s * u.y + t * v.y).filter(|&y| y > from.y)
+            (s >= 0.0 && t >= 0.0 && s + t <= 1.0).then(|| a.y + s * u.y + t * v.y).filter(|&y| y > from.y).map(|y| (y, node))
         })
-        .fold(f32::INFINITY, f32::min);
+        .min_by(|a, b| a.0.total_cmp(&b.0)).map_or((f32::INFINITY, "nothing"), |(y, node)| (y, shape.nodes[node].name.as_str()));
     for &model in &lib.meta.people_models {
         let body = eo_agents::occupants::seated(&lib, &car, model, 1.04).unwrap();
         let head = rig::head(&lib, &body).unwrap().crown;
         // from inside the head, so that nothing of the seat or wheel below it counts
-        let lining = above(Vec3::new(head.x, head.y - 0.08, head.z));
+        let (lining, part) = above(Vec3::new(head.x, head.y - 0.08, head.z));
         let ankle = rig::joint_at(&lib, &body, joint("Bip01 R Foot")).unwrap();
-        eprintln!("model {model}: crown {head:?}, lining {lining:.3}, ankle {ankle:?}");
+        eprintln!("model {model}: crown {head:?}, lining {lining:.3} ({part}), ankle {ankle:?}");
         // under the lining, not through it (the tallest body clears the new sedan's by 9 mm)
-        assert!(head.y < lining && ankle.y >= 0.25 && ankle.z >= 0.42, "model {model}, crown {:.3}, lining {lining:.3}, right ankle {ankle:?}", head.y);
+        assert!(head.y < lining && ankle.y >= 0.25 && ankle.z >= 0.42, "model {model}, crown {:.3}, {part} at {lining:.3}, right ankle {ankle:?}", head.y);
     }
 }
 

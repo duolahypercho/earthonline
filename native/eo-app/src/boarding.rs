@@ -54,11 +54,13 @@ struct Swing {
     close_to: f32,
     /// The inner pull's place along the leaf: 1 by the handle, less toward the hinge.
     pull: f32,
+    /// The lean-out the pull takes ([`transfer_pose::lean_out`]'s amount).
+    lean: f32,
 }
 
 impl Default for Swing {
     fn default() -> Self {
-        Self { open_from: 0.075, share: 1.0, close_from: 0.79, close_to: 0.975, pull: 1.0 }
+        Self { open_from: 0.075, share: 1.0, close_from: 0.79, close_to: 0.975, pull: 1.0, lean: 1.0 }
     }
 }
 
@@ -171,9 +173,12 @@ impl Cabin {
                 let inner = self.door.opening.transform(share).transform_point3(self.inner()).as_dvec3() * scale;
                 for k in 0..=14 {
                     let c = 0.70 + 0.01 * k as f32;
-                    let Some(m) = entry_miss(library, seat_height, station, seat, side, across, c, inner, false, 1.0) else { continue };
+                    // the usual lean, then a little more before the door is narrowed
+                    let tried = [1.0, 1.25].into_iter().filter_map(|lean| Some((entry_miss(library, seat_height, station, seat, side, across, c, inner, false, lean)?, lean)));
+                    let Some((m, lean)) = tried.clone().find(|t| t.0 <= ON_M).or_else(|| tried.min_by(|a, b| a.0.total_cmp(&b.0))) else { continue };
                     if m <= ON_M {
                         (self.swing.share, self.swing.close_from, self.swing.close_to) = (share, c + 0.012, (c + 0.15).min(0.965));
+                        self.swing.lean = lean;
                         return station;
                     }
                     if stop == CHECK_STOPS_DEG[3] && m < nearest.0 {
@@ -284,7 +289,7 @@ fn door_grip(c: &Cabin, car: &eo_player::vehicle::Vehicle, world: &CollisionWorl
     }
     let turned = c.door.opening.transform(swing.door(phase)).transform_point3(mark);
     // the lean-out comes and goes with the hand on the pull
-    let lean = if outer > 0.0 { 0.0 } else { weight };
+    let lean = if outer > 0.0 { 0.0 } else { weight * swing.lean };
     Some(Grip { right: mirrored, at: (world_point(car, world, turned) - position).as_vec3(), weight, palm_up: outer > 0.0, lean })
 }
 
@@ -1047,7 +1052,10 @@ mod tests {
                             let body = (turn.inverse() * (world_at - datum)).as_vec3() / scale;
                             // to the swung leaf, taken back to where it was built
                             let own = leaf.transform_point3(body);
-                            let gap = |p: Vec3, a: Vec3, b: Vec3| p.distance(p.clamp(a, b));
+                            let gap = |p: Vec3, a: Vec3, b: Vec3| {
+                                let out = p.distance(p.clamp(a, b));
+                                if out > 0.0 { out } else { -(p - a).min(b - p).min_element() }
+                            };
                             let outer_x = if parts.door.out.x > 0.0 { hi.x } else { lo.x };
                             let skin = gap(own, Vec3::new(outer_x - 0.04, lo.y, lo.z), Vec3::new(outer_x + 0.04, hi.y, hi.z));
                             // the jamb behind the door: the upright at its rear edge
