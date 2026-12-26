@@ -3792,9 +3792,22 @@ fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
     let tu = select(vec3f(1., 0., 0.), vec3f(0., 0., 1.), along_x);
     let tv = select(vec3f(0., 1., 0.), vec3f(0., 0., 1.), flat_y);
     let s = ag_sf_per_m(ag_sf_layer);
-    let t = textureSampleGrad(ag_sf_tiles, ag_sf_sampler, vec2f(dot(p, tu), -dot(p, tv)) * s, i32(ag_sf_layer) - 1,
-        vec2f(dot(dx, tu), -dot(dx, tv)) * s, vec2f(dot(dy, tu), -dot(dy, tv)) * s);
-    let xy = t.xy * 2. - 1.;
+    let at = vec2f(dot(p, tu), -dot(p, tv));
+    let ax = vec2f(dot(dx, tu), -dot(dx, tv));
+    let ay = vec2f(dot(dy, tu), -dot(dy, tv));
+    let t = textureSampleGrad(ag_sf_tiles, ag_sf_sampler, at * s, i32(ag_sf_layer) - 1, ax * s, ay * s);
+    // (x how much the scan's slopes are raised, y its creases: hide folds in wrinkles some
+    // six grains wide, which still read at a seat's distance where the grain is a pixel)
+    let lift = ag_sf_relief(ag_sf_layer);
+    var xy = (t.xy * 2. - 1.) * lift.x;
+    var fold = 1.;
+    if (lift.y > 0.) {
+        let q = s * 0.17;
+        let c = textureSampleGrad(ag_sf_tiles, ag_sf_sampler, at.yx * q + 0.37, i32(ag_sf_layer) - 1, ax.yx * q, ay.yx * q);
+        xy += (c.yx * 2. - 1.) * lift.y;
+        fold = 1. - 0.16 * lift.y * (1. - c.b);
+    }
+    xy = clamp(xy, vec2f(-0.7), vec2f(0.7));
     let grad = (xy.x * tu + xy.y * tv) * (-fade / sqrt(max(1. - dot(xy, xy), 0.1)));
     let n = (*g).s.n;
     let r1 = cross(ag_world_dy, n);
@@ -3807,7 +3820,7 @@ fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
     }
     (*g).s.rough = clamp((*g).s.rough * (1. + (t.a - 0.5) * fade), 0.04, 1.);
     let tone = ag_sf_tone(ag_sf_layer);
-    (*g).s.albedo *= mix(1., (1. - tone.x * (1. - t.b)) * tone.y, fade);
+    (*g).s.albedo *= mix(1., (1. - tone.x * (1. - t.b)) * tone.y * fold, fade);
 }
 // sf:end
 
@@ -4645,8 +4658,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         if (custom_paint && !muni) {
             let satin = finish == 4u;
             let gloss = select(0.085, 0.055, base.layer == -6 && (ag.misc.z & 1024u) != 0u);
-            let lacquer = select(select(gloss, 0.065, finish == 2u), 0.34, satin);
-            sky_coat = mix(select(1., 0.66, satin), 1., wet) * (1. - 0.42 * grime) * painted_fraction;
+            // (satin still mirrors: shapes show in it, soft-edged)
+            let lacquer = select(select(gloss, 0.065, finish == 2u), 0.21, satin);
+            sky_coat = mix(select(1., 0.88, satin), 1., wet) * (1. - 0.42 * grime) * painted_fraction;
             sky_coat_rough = ag_car_aa(mix(lacquer + 0.07 * grime, 0.04, wet), d.dn / 12.);
             ag_topcoat(g,a,local,nb,d,flake);
             k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
