@@ -570,9 +570,13 @@ impl SurfaceTile {
         })
     }
 
+    fn top_hit(&self, x: f64, z: f64) -> Option<(Layer, f64)> {
+        self.hits_at(x, z).reduce(|a, b| if b.1 > a.1 { b } else { a })
+    }
+
     /// The layer of the highest walkable triangle, with the first face winning a shared edge.
     pub fn top_layer(&self, x: f64, z: f64) -> Option<Layer> {
-        self.hits_at(x, z).reduce(|a, b| if b.1 > a.1 { b } else { a }).map(|(layer, _)| layer)
+        self.top_hit(x, z).map(|(layer, _)| layer)
     }
 
     /// The highest walkable triangle over (x, z), if any.
@@ -3294,6 +3298,15 @@ impl StreetWorld {
         })
     }
 
+    /// Street level for perception across districts. Only read the road index
+    /// and terrain so sensing cannot build tiles or depend on rendering history.
+    /// Physical contact and camera tracking still use the drawn surface.
+    pub fn pedestrian_level(&self, x: f64, z: f64) -> f64 {
+        let root = self.surface_owner();
+        root.analytic_paved_layer_and_height(x, z)
+            .map_or_else(|| root.carpet_y(x, z), |(y, _)| y)
+    }
+
     /// O(1) analytic street paving query using the prebuilt 32 m `road_cells` / `node_cells`
     /// corridor index (zero `TileMesh`, `SurfaceTile`, `paving_cache`, or `eo-streetscape`
     /// builds, ~50 ns/query). Used by `far_surface_world()` for city-wide far sweeps.
@@ -3464,6 +3477,10 @@ impl StreetWorld {
             }
             return walk;
         }
+        self.off_paving_at(x, z)
+    }
+
+    fn off_paving_at(&self, x: f64, z: f64) -> f64 {
         // (`--one-ground`) off the paving, the ground as drawn: the street ground, not the
         // carpet dug under it (a seat on the dug carpet stood in a moat)
         if eo_data::one_ground::on() { self.open_ground_at(x, z) } else { self.carpet_y(x, z) }
@@ -3521,6 +3538,79 @@ pub struct GroundAt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn walker_support_uses_only_drawn_local_relief() {
+        let mut o = StreetOptions::parse(options::OPTIONS_JSON).unwrap();
+        o.streetscape = false;
+        o.surveyed_junction = None;
+        o.pavement_repairs = true;
+        o.lot_surface = false;
+        let grid = Arc::new(ElevationGrid {
+            meta: eo_data::ElevationMeta {
+                version: "test".into(),
+                origin_x: -16.0,
+                origin_z: -16.0,
+                cell_size: 8.0,
+                width: 5,
+                height: 5,
+                nodata: -32768,
+            },
+            lidar: vec![4.0; 25],
+            topobathy: vec![-32768; 25],
+            height_scale: 1.0,
+        });
+        let terrain = Terrain { grid, carpet_lift: o.open_ground_lift };
+        let mut w = StreetWorld::build(o, StreetCity::default(), terrain, BuildingIndex::new(vec![]));
+        let key = (0, 0);
+        let level = w.pedestrian_level(0.5, 1.5);
+        assert_eq!(level, w.carpet_y(0.5, 1.5));
+        assert!(w.mesh_cache.keys().is_empty() && w.surface_cache.keys().is_empty());
+        w.surface_cache.insert(key, Arc::new(SurfaceTile::build(&[], key)));
+        let base = w.surface_at(0.5, 1.5, None);
+        assert_eq!(w.walker_surface_at(0.5, 1.5), base);
+        assert!(w.overlay_cache.keys().is_empty());
+
+        // One half of a sloping cell is drawn. The other half is a gap.
+        let relief = ground::OverlayGrid {
+            i0: 0,
+            j0: 0,
+            side: 2,
+            pos: vec![
+                [0., base, 0.], [2., base + 0.4, 0.],
+                [0., base + 0.2, 2.], [2., base + 0.6, 2.],
+            ],
+            nrm: vec![[0., 1., 0.]; 4],
+            drawn: vec![[true, false]],
+            kerb: vec![f32::NAN; 4],
+            plaza_stitch: vec![false; 4],
+            island_tris: vec![],
+            island_faces: vec![],
+        };
+        w.overlay_cache.insert(key, Some(Arc::new(relief)));
+        assert!((w.walker_surface_at(0.5, 1.5) - (base + 0.25)).abs() < 1e-8);
+        assert_eq!(w.walker_surface_at(1.5, 0.5), w.surface_at(1.5, 0.5, None));
+        assert_eq!(w.overlay_cache.keys(), vec![key]);
+
+        let mut openings = road_openings::RoadOpenings::default();
+        openings.add(0, [[0., base, 0.], [1., base, 0.]], [[0., base, 2.], [1., base, 2.]], 1., 1.);
+        *w.site_openings.get_mut().unwrap() = Some(Arc::new(openings));
+        assert_eq!(w.walker_surface_at(0.5, 1.5), base);
+        *w.site_openings.get_mut().unwrap() = None;
+
+        // Explicit paving above the relief remains the selected floor.
+        let mut paving = TileMesh::default();
+        let high = base + 4.0;
+        paving.tri(Layer::Sidewalk, [[0., high, 0.], [0., high, 2.], [2., high, 2.]], [[0; 3]; 3]);
+        w.surface_cache.clear();
+        w.surface_cache.insert(key, Arc::new(SurfaceTile::build(&[&paving], key)));
+        assert!((w.walker_surface_at(0.5, 1.5) - high).abs() < 1e-5);
+        assert_eq!(w.pedestrian_level(0.5, 1.5), level);
+        w.surface_cache.clear();
+        w.surface_cache.insert(key, Arc::new(SurfaceTile::build(&[], key)));
+        w.o.pavement_repairs = false;
+        assert_eq!(w.walker_surface_at(0.5, 1.5), w.surface_at(0.5, 1.5, None));
+    }
 
     #[test]
     fn underpass_trench_preserves_carolina_street_sidewalks() {
