@@ -11,7 +11,7 @@
 //!   windows are darker than the wall, lit windows differ in level and lamp,
 //!   and the walls carry the rain's streaks.
 
-pub const SWITCHES: [&str; 8] = ["--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
+pub const SWITCHES: [&str; 12] = ["--wall-weather", "--no-wall-weather", "--shop-interiors", "--no-shop-interiors", "--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -43,10 +43,24 @@ pub fn window_rule() -> bool {
 
 /// rooms.wgsl with `--window-rule`'s constant as this process was started (off: the text as it is).
 pub fn rooms_wgsl(src: &str) -> String {
-    if window_rule() { src.replace(WL_OFF, WL_ONWARD) } else { src.to_string() }
+    let mut s = src.to_string();
+    for (on, off, new) in [
+        (window_rule(), WL_OFF, WL_ONWARD),
+        (from_env("--wall-weather", "--no-wall-weather"), WW_OFF, WW_ONWARD),
+        (from_env("--shop-interiors", "--no-shop-interiors"), SI_OFF, SI_ONWARD),
+    ] {
+        if on {
+            s = s.replace(off, new);
+        }
+    }
+    s
 }
 
-/// rooms.wgsl's constant, off and on.
+/// rooms.wgsl's constants, off and on.
+pub const WW_OFF: &str = "const WW_ON: bool = false;";
+pub const WW_ONWARD: &str = "const WW_ON: bool = true;";
+pub const SI_OFF: &str = "const SI_ON: bool = false;";
+pub const SI_ONWARD: &str = "const SI_ON: bool = true;";
 pub const WL_OFF: &str = "const WL_ON: bool = false;";
 pub const WL_ONWARD: &str = "const WL_ON: bool = true;";
 
@@ -77,10 +91,12 @@ mod tests {
             assert!(off.contains("const FL_ROOF_TOPS: bool = false;") && off.contains("const FL_WALL_LIFE: bool = false;"));
             let on = off.replace("const FL_ROOF_TOPS: bool = false;", "const FL_ROOF_TOPS: bool = true;").replace("const FL_WALL_LIFE: bool = false;", "const FL_WALL_LIFE: bool = true;");
             assert!(off.contains(WL_OFF), "{label}: the far shader holds rooms.wgsl");
-            let ruled = off.replace(WL_OFF, WL_ONWARD);
+            assert!(off.contains(WW_OFF) && off.contains(SI_OFF));
+            let all = |s: &str| s.replace(WL_OFF, WL_ONWARD).replace(WW_OFF, WW_ONWARD).replace(SI_OFF, SI_ONWARD);
+            let ruled = all(&off);
             let near = look::with_shader_features(features, look::city_shader_source);
             assert!(near.contains(WL_OFF) && near.contains("fn lm_authored4("));
-            let near_ruled = near.replace(WL_OFF, WL_ONWARD);
+            let near_ruled = all(&near);
             for (side, src) in [("off", &off), ("on", &on), ("window rule, far", &ruled), ("window rule, near", &near_ruled)] {
                 let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label} {side}: {}", e.emit_to_string(src)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
