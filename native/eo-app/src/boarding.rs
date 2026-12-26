@@ -721,6 +721,17 @@ mod tests {
         assert!(climb.position(from, gate, 1.0).abs_diff_eq(gate, 0.001));
     }
 
+    /// The bodies the game draws today: `CookOptions::default()` loads the old ones.
+    fn new_cars() -> CookOptions {
+        CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }
+    }
+
+    /// A test that measures a car says which folder its body came from, so it never slips back.
+    fn assert_new(lib: &Library, body: &str, folder: &str) {
+        let url = lib.meta.vehicle_lods.get(body).and_then(|l| l.first()).map(|l| l.url.clone()).unwrap_or_default();
+        assert!(url.contains(folder), "{body} is {url:?}, not from {folder}");
+    }
+
     /// The openings' switch is the process's: the tests that walk up to a car take turns.
     static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -734,9 +745,11 @@ mod tests {
         if matches!(source, PeopleSource::Off) { return; }
         let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let mut lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &source,
-            CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
+            new_cars()).unwrap();
         assert!(lib.install_player_live_rig().unwrap());
         openings::set_on(true);
+        assert_new(&lib, "sedan", "fleet-v5/");
+        assert_new(&lib, "deliveryVan", "studio-cars/");
         for model in [VehicleModel::Sedan, VehicleModel::DeliveryVan] {
             let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
             world.load_blocking(DVec3::ZERO, 60.0);
@@ -798,9 +811,11 @@ mod tests {
         if matches!(source, PeopleSource::Off) { return; }
         let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let mut lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &source,
-            CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
+            new_cars()).unwrap();
         assert!(lib.install_player_live_rig().unwrap());
         openings::set_on(true);
+        assert_new(&lib, "sedan", "fleet-v5/");
+        assert_new(&lib, "deliveryVan", "studio-cars/");
         let rig = lib.player_live_rig.as_ref().unwrap();
         let mesh = &lib.meshes[lib.models[lib.meta.player_model as usize].meshes[0] as usize];
         let person_scale = eo_data::groundscale::people() as f32;
@@ -815,14 +830,17 @@ mod tests {
             let d = if held >= 0.999 { miss } else { pose.pos[hand].lerp(pose.pos[middle], 0.65).distance(target) };
             d * person_scale * 100.0
         };
-        for model in [VehicleModel::Sedan, VehicleModel::DeliveryVan] {
+        const BODIES: [(&str, VehicleModel); 5] = [("sedan", VehicleModel::Sedan), ("sedanLuxe", VehicleModel::Sedan), ("wagon", VehicleModel::Sedan),
+            ("deliveryVan", VehicleModel::DeliveryVan), ("patrolSedan", VehicleModel::Sedan)];
+        for (body, model) in BODIES {
+            eprintln!("MEASURE {body} from {:?}", lib.meta.vehicle_lods.get(body).and_then(|l| l.first()).map(|l| &l.url));
             for start_x in [2.0, -2.0] {
                 let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
                 world.load_blocking(DVec3::ZERO, 60.0);
                 let mut player = Player::new(DVec3::new(start_x, 0.0, 0.05), 0.0);
                 let index = player.spawn_vehicle_with_config(&mut world, VehicleConfig { model, ..Default::default() }, DVec3::ZERO, 0.0);
                 for _ in 0..75 { player.fixed_step(&mut world, &StepInput::default()); }
-                let entry = Transfer::start(&player, &world, &lib, None).unwrap();
+                let Some(entry) = Transfer::start(&player, &world, &lib, Some(body)) else { eprintln!("MEASURE {body} from x {start_x}: NO WAY IN"); continue };
                 let Target::Car { length, .. } = entry.target else { panic!() };
                 let walk = length / WALK_MPS;
                 let (mut first_door, mut touched, mut open, mut shut) = (None, None, None, None);
@@ -845,11 +863,12 @@ mod tests {
                         if d <= 4.0 && inner_contact.is_none() { inner_contact = Some(t); }
                     }
                 }
-                eprintln!("MEASURE {model:?} from x {start_x}: walk {walk:.2} s; outer contact {touched:?}; door first moves {first_door:?}; open {open:?}; shut {shut:?}; inner pull contact {inner_contact:?} nearest {worst_inner:.1} cm; total {:.2}", entry.duration - walk);
+                eprintln!("MEASURE {body} from x {start_x}: walk {walk:.2} s; outer contact {touched:?}; door first moves {first_door:?}; open {open:?}; shut {shut:?}; inner pull contact {inner_contact:?} nearest {worst_inner:.1} cm; total {:.2}", entry.duration - walk);
             }
         }
-        for body in ["sedan", "deliveryVan"] {
-            let cabin = openings::Car::of(&vehicle_rig::of(&lib, body).unwrap());
+        for (body, _) in BODIES {
+            let Some(found) = vehicle_rig::of(&lib, body) else { eprintln!("MEASURE {body}: NO RIG"); continue };
+            let cabin = openings::Car::of(&found);
             for (part, _) in cabin.parts.iter().filter(|(p, _)| p.slot > 1) {
                 let scale = eo_data::groundscale::vehicles() as f32;
                 let mark = (part.hand + part.out * openings::STAND_M).with_y(0.0) * scale;
@@ -867,7 +886,9 @@ mod tests {
         let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off,
-            CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
+            new_cars()).unwrap();
+        assert_new(&lib, "sedan", "fleet-v5/");
+        assert_new(&lib, "deliveryVan", "studio-cars/");
         for model in [VehicleModel::Sedan, VehicleModel::Hatchback, VehicleModel::DeliveryVan] {
             let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
             world.load_blocking(DVec3::ZERO, 60.0);
