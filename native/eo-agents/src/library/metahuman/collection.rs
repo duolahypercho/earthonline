@@ -300,7 +300,7 @@ impl Registry {
                 // The registry validates that every target has an appearance.
                 // Cycle the uncorrelated garment and groom choices across heads.
                 let phase = seed.map_or(0, |key| {
-                    let roll = crate::human_dna::splitmix64(key ^ target as u64);
+                    let roll = crate::wardrobe::splitmix64(key ^ target as u64);
                     (roll % count as u64) as usize
                 });
                 let pick = ((target ^ (target >> 1)) + phase) % count;

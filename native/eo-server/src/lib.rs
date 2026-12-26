@@ -74,8 +74,8 @@ pub struct ServerConfig {
     pub structures: Option<eo_structures::StructureOptions>,
     /// Preview of authoritative contact between a player's vehicle and the traffic fleet.
     pub traffic_contact: bool,
-    /// Send the original region of each walker for persistent character recipes.
-    pub human_recipes: bool,
+    /// Send the original region of each walker to keep the same resident across clients.
+    pub resident_origins: bool,
     /// (`--car-damage`) keep each car's crash record and send it to the clients (damage.rs).
     pub car_damage: bool,
     /// (`--crash-crumple`; with `car_damage`) cars fold up against what they hit, and a client
@@ -131,7 +131,7 @@ impl Default for ServerConfig {
             streets: true,
             structures: None,
             traffic_contact: false,
-            human_recipes: false,
+            resident_origins: true,
             car_damage: false,
             crash_crumple: false,
             max_players: 512,
@@ -500,7 +500,7 @@ impl Server {
         };
         let tiles = tiles::SharedTiles::start(game.ground.clone(), game.buildings.clone(), cfg.tile_threads);
         let mut regions = Regions::new(source, cfg.seed, cfg.sim_threads.saturating_sub(1));
-        if cfg.human_recipes {
+        if cfg.resident_origins {
             regions.set_cast_home(cfg.default_spawn);
         }
         let npc_contacts = cfg.traffic_contact.then(|| npc_contact::NpcContacts::new(&game, tiles.clone(), &cfg));
@@ -1119,7 +1119,7 @@ impl Server {
                         kind: a.kind as u8,
                         flags: a.flags,
                         ..Default::default()
-                    }.with_walker_origin(if self.cfg.human_recipes { self.regions.walker_origin(a.id) } else { 0 })
+                    }.with_walker_origin(if self.cfg.resident_origins { self.regions.walker_origin(a.id) } else { 0 })
                         .with_cast_page(self.regions.is_cast_page(a.id)),
                 ));
             }

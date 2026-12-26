@@ -1,7 +1,7 @@
 //! Filter verified scalp curves into a direction and coverage map for
 //! unresolved fibres. No light is baked into the map. Both detail levels use
 //! the same tangent frame and the same lighting as the individual fibres.
-use super::{Mesh, rocketbox, valid_chart};
+use super::{Mesh, skeleton, valid_chart};
 use crate::HeroStrandGroom;
 use glam::{Vec2, Vec3, Vec3Swizzles};
 
@@ -131,7 +131,7 @@ pub(super) fn bake(mesh: &mut Mesh, groom: &HeroStrandGroom, side: usize) -> Opt
     if triangles.is_empty() {
         return None;
     }
-    let tan = rocketbox::compute_mikkt_tangents(&positions, &normals, &uv, &triangles);
+    let tan = skeleton::compute_mikkt_tangents(&positions, &normals, &uv, &triangles);
     let mut pixels = vec![Texel::default(); side * side];
     let knots = groom.verts_per_strand as usize;
     for (strand, controls) in groom
@@ -160,7 +160,7 @@ pub(super) fn bake(mesh: &mut Mesh, groom: &HeroStrandGroom, side: usize) -> Opt
         mesh.extra[i].hd_uv = packed[k];
         mesh.extra[i].tangent = tan[k];
     }
-    Some(rocketbox::compress_hd_chain(
+    Some(skeleton::compress_hd_chain(
         map,
         side as u32,
         texpresso::Format::Bc3,

@@ -247,7 +247,7 @@ impl SkinSources {
 /// One agent this frame that the slots could pose (agents.rs `upload`, only with the part on).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinCand {
-    /// Camera tier origin for a generated player on its dedicated live palette.
+    /// Camera tier origin for a player on its dedicated live palette.
     pub player_center: Option<[f32; 3]>,
     /// Its index in this frame's agent buffer (the entry `ag_pose` takes).
     pub agent: u32,

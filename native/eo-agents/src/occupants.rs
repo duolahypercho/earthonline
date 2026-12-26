@@ -5,7 +5,7 @@ pub mod climb;
 pub use car_entry::sill_offset;
 use crate::library::Library;
 use crate::pose_edit::{self, Side};
-use crate::rocketbox::{BipSkeleton, Pose};
+use crate::skeleton::{BipSkeleton, Pose};
 use crate::GpuAgent;
 use glam::{Quat, Vec3};
 

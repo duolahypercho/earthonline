@@ -59,13 +59,13 @@ fn yaw_delta(a: f32, b: f32) -> f32 {
 
 impl Footing {
     // A queue stop may leave the last stride offset from the idle pose.
-    // Only start a generated turn on heading error, then finish its swing.
+    // Only start a shared-bind turn on heading error, then finish its swing.
     pub(in crate::pose_pool) fn turning(&self, yaw: f32) -> bool {
         self.turn.is_some() || self.feet.iter().flatten()
             .any(|foot| yaw_delta(yaw, foot.heading).abs() > TURN_THRESHOLD)
     }
 
-    pub(in crate::pose_pool) fn generated_turn(&mut self, yaw: f32, dt: f32, standing: bool) {
+    pub(in crate::pose_pool) fn shared_bind_turn(&mut self, yaw: f32, dt: f32, standing: bool) {
         self.turn(yaw, dt, standing && self.turning(yaw));
         self.standing = standing;
     }
@@ -98,7 +98,7 @@ impl Footing {
         }
     }
 
-    // Retarget the generated step to the distance travelled in this
+    // Retarget the baked step to the distance travelled in this
     // walker's cycle. On a bend the planted foot describes an arc in
     // character space. Use the heading at mid-stance as the step axis.
     pub(in crate::pose_pool) fn stride(
@@ -388,9 +388,9 @@ impl Shoe {
 }
 
 impl ActorRest {
-    // Generated soles include gear-tagged rubber as well as cloth uppers.
-    // Use the original bind and only measure the shoe, without rebaking clips.
-    pub(in crate::pose_pool) fn generated(bind: &[[f32; 3]], vertices: &[AgentVertex]) -> Option<Self> {
+    // Imported footwear may have gear-tagged rubber and cloth uppers.
+    // Keep the reference palette and measure only the contacting mesh.
+    pub(in crate::pose_pool) fn with_footwear(bind: &[[f32; 3]], vertices: &[AgentVertex]) -> Option<Self> {
         let bind = bind.try_into().ok()?;
         let mut rest = Self::from_metres(bind, bind).ok()?;
         let [mut left, mut right] = [Shoe::empty(), Shoe::empty()];
@@ -451,7 +451,7 @@ impl ActorRest {
             } else {
                 (low[i] - gap).max(tracks.as_ref().map_or(0., |t| t.lift(i)))
             };
-            // A generated touchdown inside the existing contact tolerance
+            // A touchdown inside the existing contact tolerance
             // settles on the support plane before the tread reports a plant.
             let lift = if lift < 0.00015 && tracks.as_ref().is_some_and(|t| t.standing) {
                 0.
@@ -594,11 +594,31 @@ impl ActorRest {
 }
 
 #[cfg(test)]
+pub(in crate::pose_pool) fn shoe_fixture(bind: &[[f32; 3]]) -> Vec<AgentVertex> {
+    let mut vertices = Vec::new();
+    for ankle in ANKLES {
+        for x in [-0.05, 0.05] {
+            // Heel, ball and toe on the reference shoe's contact plane.
+            for (z, toe) in [(-0.073, 0), (bind[ankle + 1][2], 128), (0.205, 255)] {
+                vertices.push(AgentVertex {
+                    pos: [bind[ankle][0] + x, 0., z],
+                    joints: [ankle as u8, ankle as u8 + 1, 0, 0],
+                    weights: [255 - toe, toe, 0, 0],
+                    tag: crate::tag_with_role(0, 0, crate::M_ROLE_GEAR),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    vertices
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn generated_shoes_retain_mixed_and_repeated_toe_lanes() {
+    fn measured_shoes_retain_mixed_and_repeated_toe_lanes() {
         let bind = crate::npc_live_motion::canonical_bip_bind();
         let mut vertices = Vec::new();
         for ankle in ANKLES {
@@ -612,25 +632,24 @@ mod tests {
                 vertices.push(AgentVertex { pos, joints, weights, tag: crate::tag_with_role(0, 0, role), ..Default::default() });
             }
         }
-        let rest = ActorRest::generated(&bind, &vertices).unwrap();
+        let rest = ActorRest::with_footwear(&bind, &vertices).unwrap();
         for shoe in rest.shoes {
             assert_eq!(shoe.points, [(Vec3::new(0., 0., -0.08), 0.), (Vec3::new(0.1, 0., 0.18), 155. / 255.)]);
         }
     }
 
     #[test]
-    fn generated_live_walk_keeps_the_rubber_sole_on_the_floor() {
-        use crate::humans::{BodyStyle, CharacterRecipe};
+    fn live_walk_keeps_the_rubber_sole_on_the_floor() {
         use crate::npc_live_motion::{LiveMotionInput, LiveMotionState, MotionProfile, step_profiled_pose};
         use crate::pose_pool::sample_agent_base_pose;
         let mut lib = crate::library::Library::default();
-        crate::humans::bake(&mut lib, false, true);
+        crate::humans::bake(&mut lib, false);
         lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
         lib.meshes.push(crate::GpuMesh { pad: [0, 55, 0], ..Default::default() });
         let bind = &lib.meta.motion.group_bind[0];
-        let (_, [tier, ..]) = CharacterRecipe::same(2, crate::PortraitHair::Source).build(BodyStyle::Fitted);
-        let rest = ActorRest::generated(bind, &tier.vertices).unwrap();
-        let outsole: Vec<_> = tier.vertices.iter()
+        let vertices = shoe_fixture(bind);
+        let rest = ActorRest::with_footwear(bind, &vertices).unwrap();
+        let outsole: Vec<_> = vertices.iter()
             .filter(|v| v.pos[1] < 0.15 && v.joints[0] >= 49)
             .collect();
         assert!(outsole.iter().any(|v| crate::vertex_role(v.tag) == crate::M_ROLE_GEAR));
@@ -709,7 +728,7 @@ mod tests {
 
     fn step_fixture() -> (ActorRest, BipPose) {
         let mut library = crate::library::Library::default();
-        crate::humans::bake(&mut library, false, true);
+        crate::humans::bake(&mut library, false);
         let bind: [[f32; 3]; 55] = library.meta.motion.group_bind[0].as_slice().try_into().unwrap();
         let mut rest = ActorRest::from_metres(bind, bind).unwrap();
         let pose = BipPose::bind(&bind);
@@ -723,16 +742,15 @@ mod tests {
 
     #[test]
     fn starting_on_a_grade_keeps_the_first_step_within_reach() {
-        use crate::humans::{BodyStyle, CharacterRecipe};
         use crate::npc_live_motion::MAX_JOINT_VEL_DEG_S_GATE;
         use crate::pose_pool::{J_PELVIS, JOINT_PARENT, sample_agent_base_pose};
         let mut lib = crate::library::Library::default();
-        crate::humans::bake(&mut lib, false, true);
+        crate::humans::bake(&mut lib, false);
         lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
         lib.meshes.push(crate::GpuMesh { pad: [0, 55, 0], ..Default::default() });
         let bind = &lib.meta.motion.group_bind[0];
-        let (_, [tier, ..]) = CharacterRecipe::same(2, crate::PortraitHair::Source).build(BodyStyle::Fitted);
-        let rest = ActorRest::generated(bind, &tier.vertices).unwrap();
+        let vertices = shoe_fixture(bind);
+        let rest = ActorRest::with_footwear(bind, &vertices).unwrap();
         for hz in [24, 60, 120] {
             let dt = 1. / hz as f32;
             for grade in [-0.13, 0., 0.13] {
@@ -807,7 +825,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_turn_releases_a_foot_only_for_a_heading_change() {
+    fn shared_bind_turn_releases_a_foot_only_for_a_heading_change() {
         let (rest, pose) = step_fixture();
         let floor = |_: f64, z: f64| z * 0.13;
         for hz in [30., 120.] {
@@ -824,7 +842,7 @@ mod tests {
                     track.feet[0].as_mut().unwrap().error = 0.1;
                     assert!(!track.turning(yaw));
                 }
-                track.generated_turn(yaw, 1. / hz, true);
+                track.shared_bind_turn(yaw, 1. / hz, true);
                 rest.grounded(&pose, Vec3::ZERO, rot, 1., floor, Some(&mut track)).unwrap();
                 let contacts = track.planted(&rest.bind, 1.);
                 assert!(contacts.iter().any(Option::is_some));
@@ -930,7 +948,7 @@ mod tests {
     #[test]
     fn metahuman_fit_keeps_both_soles_on_a_bank_without_moving_the_swing_foot_sideways() {
         let mut library = crate::library::Library::default();
-        crate::humans::bake(&mut library, false, true);
+        crate::humans::bake(&mut library, false);
         let bind: [[f32; 3]; 55] = library.meta.motion.group_bind[0].as_slice().try_into().unwrap();
         let mut rest = ActorRest::from_metres(bind, bind).unwrap();
         let mut pose = BipPose::bind(&bind);

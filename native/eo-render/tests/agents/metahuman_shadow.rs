@@ -35,19 +35,16 @@ fn fitted_library_with_profile(profile_enabled: bool) -> Option<Library> {
     };
     let actor = std::env::var_os("EO_METAHUMAN_ACTOR").expect("supply the matching fitted actor pack");
     let root = eo_data::DataPaths::discover().unwrap().repo_root;
-    let mut base = Library::load_opts(
+    let base = Library::load_opts(
         &root,
         Some(&eo_assets::default_cache_dir()),
         &PeopleSource::Off,
         CookOptions {
-            generate_outfits: true,
             vehicle_poses: true,
-            human_body: eo_agents::humans::BodyStyle::Fitted,
             ..Default::default()
         },
     )
     .unwrap();
-    base.generator = Some(eo_agents::wardrobe::Generator::new(42));
     if profile_enabled {
         Some(base.with_local_portrait(Path::new(&actor), Some(Path::new(&profile)), true).unwrap())
     } else {
@@ -116,7 +113,6 @@ fn exercise(ctx: &GpuContext, lib: &Library, opts: LookOptions) {
             cold_fog: 0.,
             rain_wetness: 0.,
             wind_world: Vec3::ZERO,
-            dna: None,
             emit_strands: false,
             pose_override: None,
         };
@@ -370,7 +366,7 @@ fn fitted_portrait_pose(
     let request = LiveHeroRequest {
         citizen_key: 7, agent_index: 0, agent: &a, rich: None, region_origin: [0.; 2],
         dist_to_cam: 1.25, seated_wheel_local: None, seated_steer_rad: 0., ev100: 10.,
-        cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO, dna: None,
+        cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO,
         emit_strands: true, pose_override: None,
     };
     let (mut frame, _) = LivePosePool::new(1).evaluate(lib, &[request], 0., |_, _| 0.);

@@ -2,7 +2,13 @@
 //! Each kind of actor has its own range of numbers. Permuting these numbers,
 //! instead of hashing each one into a small palette, avoids birthday collisions.
 
-use crate::human_dna::splitmix64;
+/// Stable permutation shared by clothes, fitted profiles and attachment choices.
+pub(crate) fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
 
 const MASK: u32 = 0x00ff_ffff;
 

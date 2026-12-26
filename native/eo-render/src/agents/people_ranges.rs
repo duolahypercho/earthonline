@@ -225,7 +225,7 @@ mod tests {
         partition(&lib, 0, &[0, 1]);
         lib.materials[1].flags |= eo_agents::M_RESIDENT_DYE;
         partition(&lib, 0, &[0, 1]);
-        for flags in [M_ATLAS | eo_agents::M_RESIDENT_DYE, 0, eo_agents::M_HERO_CAST, M_ATLAS | eo_agents::F_BLEND,
+        for flags in [M_ATLAS | eo_agents::M_RESIDENT_DYE, 0, M_ATLAS | eo_agents::M_HEAD, M_ATLAS | eo_agents::F_BLEND,
             M_ATLAS | eo_agents::F_GLASS, M_ATLAS | eo_agents::M_CONTACT, M_ATLAS | eo_agents::M_PAINT] {
             lib.materials[1].flags = flags;
             partition(&lib, 0, &[0]);

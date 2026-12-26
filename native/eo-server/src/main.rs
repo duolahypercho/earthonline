@@ -90,7 +90,7 @@ fn server_config(f: &Flags) -> Result<ServerConfig> {
         c.conditions = Conditions::parse(&s).ok_or_else(|| anyhow!("--net-sim RTT,JITTER,LOSS"))?;
     }
     c.streets = !f.has("--no-streets");
-    c.human_recipes = f.switch("--human-recipes", "--no-human-recipes", c.human_recipes);
+    c.resident_origins = f.switch("--resident-origins", "--no-resident-origins", c.resident_origins);
     c.structures = f.structures();
     c.traffic_contact = f.switch("--traffic-contact", "--no-traffic-contact", c.traffic_contact);
     // (`--car-damage`, off by default) each car's crash record, kept here and sent to the clients

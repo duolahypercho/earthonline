@@ -180,9 +180,9 @@ mod patina_response_tests;
 pub mod occlusion; // occlusion
 pub mod pace;
 pub mod split_finish; // (`--split-finish`, opt-in) a frame's command buffers finished on worker threads
-pub mod people_hero; // (`--npc-hero`, `--player-dna`) the near-field hero people: skin, subsurface, eyes, hair, morphs, live poses
+pub mod people_hero; // (`--npc-hero`) the near-field hero people: skin, subsurface, eyes, hair, morphs, live poses
 pub mod people_hero_probe; // (`--npc-hero`) the hero's local street reflection and SH9 bounce probe
-pub mod people_strands; // (`--player-dna`) the digital humans' strand hair and its deep opacity map
+pub mod people_strands; // (`--strand-hair`) the digital humans' strand hair and its deep opacity map
 pub mod photo; // the photographic finish's post pass (`--photo-finish`, stage W4)
 pub mod photo_mode; // photo mode: depth of field and its finish
 pub mod cine_post; // the cinematic look's post pass (`--look cinematic`, stage L1)
@@ -246,7 +246,6 @@ pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
 pub mod building_hours; // who is where and which lamps are on by the hour, from published schedules
 pub mod window_habits; // (`--window-habits`) lamps, coverings and televisions as people keep them
 pub mod furnished_rooms; // (`--furnished-rooms`) the lived-in rooms behind the windows
-pub mod room_people; // (`--room-people`) the people in the rooms behind the windows
 pub mod window_identity; // (both) one window is one window at every distance
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
 pub mod one_lawn; // (`--one-lawn`) the clump lawn and its ground as one canopy
@@ -4031,7 +4030,7 @@ impl Renderer {
         self.look.set_portrait_dof(target);
     }
 
-    /// (`--player-dna`) Upload the cooked `.eohair` strand grooms to the hero renderer.
+    /// (`--strand-hair`) Upload the cooked `.eohair` strand grooms to the hero renderer.
     pub fn upload_strand_grooms(&self, grooms: &[eo_agents::HeroStrandGroom]) {
         if let Some(a) = self.agents.get() {
             a.upload_hero_strand_grooms(grooms);

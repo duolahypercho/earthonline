@@ -13,7 +13,6 @@
 //! by the bore, not by the sun and sky.
 
 use crate::catalog::AgentsJs;
-use crate::human_dna::CitizenDna;
 use crate::library::Library;
 pub use crate::pose_pool::LiveCitizenSpeechCue;
 use crate::pose_pool::{EvaluatedHero, LIVE_POSE_RADIUS_M, LiveHeroRequest, LivePosePool};
@@ -44,7 +43,7 @@ pub struct FeedLifeConfig {
     pub npc_fade: bool,
 }
 
-/// (`--npc-hero`, `--player-dna`) The near-field hero: live poses, the facial
+/// (`--npc-hero`) The near-field hero: live poses, the facial
 /// controller and the hero renderer's per-frame output (all off by default:
 /// without it the feed does what it did, and `Feeder::hero_output` stays empty).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,24 +55,19 @@ pub struct FeedHeroConfig {
     pub max_live_slots: usize,
     /// How far from the camera a person is posed live (metres).
     pub live_radius_m: f32,
-    /// The close-up cast's models for the residents the sim marks as hero candidates.
-    pub hero_cast: bool,
     /// (with `--npc-life`'s residents' cars) a seated driver in an occupied car near the camera.
     pub seated_drivers: bool,
-    /// (`--player-dna`) the unified digital-human pack: the player one of the people.
-    pub human_dna: bool,
-    /// (`--player-dna`) the `.eohair` strand instances of the digital humans near the camera.
+    /// Emit bound strands when the imported head includes a groom.
     pub strand_hair: bool,
 }
 
 impl Default for FeedHeroConfig {
     fn default() -> Self {
-        Self { live_pose: false, max_live_slots: HERO_MAX_SLOTS, live_radius_m: LIVE_POSE_RADIUS_M, hero_cast: false, seated_drivers: false, human_dna: false, strand_hair: false }
+        Self { live_pose: false, max_live_slots: HERO_MAX_SLOTS, live_radius_m: LIVE_POSE_RADIUS_M, seated_drivers: false, strand_hair: false }
     }
 }
 
-/// (`--player-dna`) The playable character, posed by the same digital-human
-/// pipeline as every person near the camera.
+/// The player uses the live animation path shared with nearby residents.
 #[derive(Clone, Debug)]
 pub struct PlayerHeroInput {
     pub feet: [f64; 3],
@@ -81,10 +75,6 @@ pub struct PlayerHeroInput {
     pub speed: f64,
     pub walk_phase: f64,
     pub time: f64,
-    /// Deterministic 64-bit DNA seed (used when `dna_preset` is `None`).
-    pub dna_seed: u64,
-    /// The identity preset (`--player-dna <preset>`), else the seed.
-    pub dna_preset: Option<usize>,
     /// A world-space point the head and eyes look at.
     pub look_target_world: Option<[f32; 3]>,
     /// Speaking energy `[0..1]`.
@@ -96,7 +86,7 @@ pub struct PlayerHeroInput {
 
 impl Default for PlayerHeroInput {
     fn default() -> Self {
-        Self { feet: [0.0; 3], yaw: 0.0, speed: 0.0, walk_phase: 0.0, time: 0.0, dna_seed: 0, dna_preset: Some(0), look_target_world: None, speaking: 0.0, visible: false, pose_override: None }
+        Self { feet: [0.0; 3], yaw: 0.0, speed: 0.0, walk_phase: 0.0, time: 0.0, look_target_world: None, speaking: 0.0, visible: false, pose_override: None }
     }
 }
 
@@ -115,7 +105,7 @@ pub struct FeedContext {
     pub cold_fog: f32,
     pub rain_wetness: f32,
     pub wind_world: [f32; 3],
-    /// (`--player-dna`) the playable character, posed with the people.
+    /// Playable character for the near-actor pool.
     pub player: Option<PlayerHeroInput>,
     /// `cam_pos` stands on the ground at eye height: its y is the ground's under (x, z) plus
     /// `GROUND_EYE_M`, found by the feed's thread (the street surface's lookup can take tens of
@@ -1241,76 +1231,6 @@ struct Car {
     steer: f32,
 }
 
-/// Choose appearance once from a stable wardrobe code and the matching
-/// body group. This selection cannot depend on camera, publication order or
-/// what other clients can see. Measured portrait overrides have priority.
-#[derive(Default)]
-struct BackgroundCast {
-    models: [Vec<Option<(u32, f32)>>; 2],
-    profiled: [Vec<(u32, f32)>; 2],
-    candidates: Vec<((usize, u32), usize)>,
-}
-
-impl BackgroundCast {
-    fn new(lib: &Library) -> Self {
-        let mut cast = Self::default();
-        if let (Some(_), Some(actors)) = (lib.generator, &lib.meta.metahuman_crowd) {
-            for (slot, &model) in actors.models.iter().enumerate() {
-                if let Some(person) = lib.meta.hero_models.iter().find(|p| p.model == model) {
-                    let reserved = lib.meta.metahuman_actor.as_ref().is_some_and(|p| actors.shares_face(slot, p));
-                    let profiled = actors.build_for(model).is_some();
-                    let inv_stature = if profiled && eo_data::stature::real() {
-                        actors.stature_for(model).map_or(0., f32::recip)
-                    } else {
-                        0.
-                    };
-                    let group = usize::from(!person.is_male);
-                    cast.models[group].push((!reserved).then_some((model, inv_stature)));
-                    if profiled && !reserved {
-                        cast.profiled[group].push((model, inv_stature));
-                    }
-                }
-            }
-        }
-        cast
-    }
-
-    fn enabled(&self) -> bool {
-        self.models.iter().any(|group| !group.is_empty())
-    }
-
-    fn assign(&self, lib: &Library, walkers: &HashMap<(usize, u32), Walker>, out: &mut [GpuAgent]) {
-        for &(key, index) in &self.candidates {
-            let Some(walker) = walkers.get(&key) else { continue };
-            if out[index].model != walker.model {
-                continue;
-            }
-            let Some(female) = lib.meta.person_female(walker.pool) else { continue };
-            let group = usize::from(female);
-            let models = &self.models[group];
-            // Preserve previously assigned residents, including the holes
-            // for the principal cast. Body profiles also fit walkers who
-            // would otherwise keep a procedural face. Pick once from the
-            // same frame group, independent of the camera and pose budget.
-            let draw = crate::human_dna::splitmix64(u64::from(walker.outfit & 0x00ff_ffff));
-            let index_in_pool = (draw % (models.len() + 1) as u64) as usize;
-            let fitted = models.get(index_in_pool).copied().flatten().or_else(|| {
-                let choices = &self.profiled[group];
-                let slot = (draw >> 32).checked_rem(choices.len() as u64)?;
-                Some(choices[slot as usize])
-            });
-            if let Some((model, inv_stature)) = fitted {
-                out[index].model = model;
-                // Keep this walker's measured height, including its individual
-                // variation. Each fitted wardrobe has its own sole and crown.
-                if inv_stature > 0. {
-                    out[index].scale *= lib.meta.family_heights[walker.pool] * inv_stature;
-                }
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Walker {
     model: u32,
@@ -1633,7 +1553,6 @@ pub struct Feeder {
     /// One persistent walker per imported model, in the installed cast's order.
     portraits: Vec<PortraitFeed>,
     portrait_slots: Vec<usize>,
-    background: BackgroundCast,
     pub walk_map: Option<Arc<eo_sim::navigation::WalkMap>>,
     last_feet: HashMap<u64, ([f32;3], f64)>,
     /// Vehicle key to its occupant in this publication. Never infer identity from proximity.
@@ -1693,7 +1612,7 @@ pub struct Feeder {
     /// used to distinguish camera cuts / initial warmup frames from live incremental spawns.
     last_build_time: Option<f64>,
     last_origin: Option<[f64; 2]>,
-    /// (`--npc-hero`, `--player-dna`) The near-field hero; all off by default.
+    /// (`--npc-hero`) The near-field hero; all off by default.
     pub hero: FeedHeroConfig,
     /// (`--npc-hero`) The camera and the air for the live poses.
     pub context: FeedContext,
@@ -1885,7 +1804,7 @@ mod visit_motion_tests {
     use super::*;
     use crate::motion::{Family, LoopMeta};
 
-    /// The original cast's library: a bench seat, no phone on it and no sit-down.
+    /// A basic motion palette: a bench seat, no phone on it and no sit-down.
     #[test]
     fn a_sitter_stays_seated_where_the_library_has_only_the_plain_seat() {
         let mut lib = Library::default();
@@ -1947,18 +1866,17 @@ struct DriverCandidate {
     distance: f32,
     car: GpuAgent,
     person: Person,
-    hero: bool,
 }
 
 /// Keep at most the nearest eight, before avatar lookup or skinning.
-fn consider_driver(nearest: &mut Vec<DriverCandidate>, id: u64, eye: glam::Vec3, car: GpuAgent, person: Person, hero: bool) {
+fn consider_driver(nearest: &mut Vec<DriverCandidate>, id: u64, eye: glam::Vec3, car: GpuAgent, person: Person) {
     use crate::occupants::{DRIVER_RADIUS_M, MAX_NPC_DRIVERS};
     let distance = eye.distance_squared(car.pos.into());
     if !(distance <= DRIVER_RADIUS_M * DRIVER_RADIUS_M) { return; }
     let at = nearest.partition_point(|item| (item.distance, item.person.id) <= (distance, person.id));
     if at == MAX_NPC_DRIVERS { return; }
     if nearest.len() == MAX_NPC_DRIVERS { nearest.pop(); }
-    nearest.insert(at, DriverCandidate { id, distance, car, person, hero });
+    nearest.insert(at, DriverCandidate { id, distance, car, person });
 }
 
 // Most walkers never reach a live slot. Borrow their simulation records
@@ -1989,9 +1907,6 @@ struct PendingPerson<'a> {
     /// A seated driver's steering wheel in its body frame.
     seated_wheel_local: Option<Vec3>,
     seated_steer_rad: f32,
-    /// The player has a resolved identity. Walkers resolve their override
-    /// only after their settled feet pass the live view test.
-    player_dna: Option<Box<CitizenDna>>,
     /// (`--hero-locomotion`) optional pre-evaluated 6-layer locomotion pose.
     pose_override: Option<Arc<crate::pose_pool::BipPose>>,
 }
@@ -1999,16 +1914,6 @@ struct PendingPerson<'a> {
 impl PendingPerson<'_> {
     fn rich(&self) -> Option<&NpcRichState> {
         self.rich.as_ref().map(PendingRich::as_ref)
-    }
-
-    fn dna(&self, lib: &Library) -> Option<CitizenDna> {
-        if self.speaker.is_some() && self.seated_wheel_local.is_none()
-            && let Some(nr) = self.rich()
-            && nr.avatar_override != AVATAR_DEFAULT
-        {
-            return lib.human_dna.as_ref()?.resolve_archetype(nr.avatar_override as usize);
-        }
-        self.player_dna.as_deref().copied()
     }
 
     fn speech(&self, cues: &HashMap<u64, LiveCitizenSpeechCue>) -> Option<LiveCitizenSpeechCue> {
@@ -2135,7 +2040,7 @@ impl Feeder {
     fn seat_driver(&mut self, lib: &Library, region: usize, vr: &VehicleRichState, rich: Option<&NpcRichState>, car_model: u32, pos: [f32; 3], rotation: [f32; 4], steer: f32, bore: Option<f64>, origin: [f64; 2], out: &mut Vec<GpuAgent>, pending: &mut Vec<PendingPerson>) {
         let cid = vr.seated_driver_citizen_id;
         let driver = Person::resident(lib, region, cid, vr.driver_avatar_override);
-        let Some((model, pool)) = self.citizen_person_model(lib, driver, rich.is_some_and(|nr| nr.hero_candidate)) else { return };
+        let Some((model, pool)) = self.citizen_person_model(lib, driver) else { return };
         let cabin = lib.cabin(car_model).copied().unwrap_or_default();
         let mut seat = if cabin.driver_seat != [0.0; 3] { Vec3::from(cabin.driver_seat) } else { Vec3::new(0.37, 0.46, 0.04) };
         let wheel = if cabin.steering_wheel != [0.0; 3] { Vec3::from(cabin.steering_wheel) } else { seat + Vec3::new(0.0, 0.46, 0.31) };
@@ -2174,19 +2079,13 @@ impl Feeder {
             region_origin: origin,
             seated_wheel_local: Some((wheel - seat) * (veh_scale / p_scale.max(0.2))),
             seated_steer_rad: steer,
-            player_dna: None,
             pose_override: None,
         });
     }
 
-    /// (`--player-dna`) The playable character as one of the people: its body,
-    /// and its place in the live poses.
+    /// The lead and the resident pack share the live pose queue.
     fn add_player(&mut self, lib: &Library, p: PlayerHeroInput, out: &mut Vec<GpuAgent>, pending: &mut Vec<PendingPerson>) {
-        let dna = lib.human_dna.as_ref().and_then(|cat| match p.dna_preset {
-            Some(idx) => cat.resolve_preset(idx),
-            None => cat.resolve_seed(p.dna_seed),
-        });
-        let Some(body) = player_body_with_dna(lib, dna.as_ref(), p.feet, p.yaw, p.speed, p.walk_phase, p.time) else { return };
+        let Some(body) = player_body(lib, p.feet, p.yaw, p.speed, p.walk_phase, p.time) else { return };
         let agent_index = out.len();
         out.push(body);
         let rich = (p.look_target_world.is_some() || p.speaking > 0.01).then(|| {
@@ -2198,12 +2097,12 @@ impl Feeder {
             }
             nr
         });
-        let citizen_key = lib.generator.map_or_else(|| dna.map_or(p.dna_seed, |d| d.seed), |g| u64::from(g.player() & 0xffffff));
+        let citizen_key = lib.generator.map_or(0, |g| u64::from(g.player() & 0xffffff));
         pending.push(PendingPerson {
             citizen_key, speaker: None, agent_index,
             rich: rich.map(|nr| PendingRich::Owned(Box::new(nr))),
             region_origin: [0.0, 0.0], seated_wheel_local: None, seated_steer_rad: 0.0,
-            player_dna: dna.map(Box::new), pose_override: p.pose_override,
+            pose_override: p.pose_override,
         });
     }
 
@@ -2254,7 +2153,6 @@ impl Feeder {
                     cold_fog: self.context.cold_fog,
                     rain_wetness: self.context.rain_wetness,
                     wind_world: wind,
-                    dna: p.dna(lib),
                     emit_strands,
                     pose_override: p.pose_override.as_deref(),
                 })
@@ -2322,7 +2220,6 @@ impl Feeder {
             driver_eye: None,
             portraits: vec![PortraitFeed::default(); lib.meta.metahuman_actor.as_ref().map_or(0, |c| c.models.len())],
             portrait_slots: vec![],
-            background: BackgroundCast::new(&lib),
             walker_slots: vec![],
             vehicle_slots: vec![],
             dog_slots: vec![],
@@ -2411,73 +2308,33 @@ impl Feeder {
         (roof > 0.0).then_some(roof)
     }
 
-    /// (`--corridor-life`) Keep simulated street walkers inside everyday SF street
-    /// attire (no repeated traditional robes, neon hoodies, or sports uniforms) while
-    /// preserving exact prior draws when `--no-corridor-life` is active or `generator`
-    /// supplies custom outfits.
-    fn everyday_sf_pool(&self, lib: &Library, key: &str, pool: usize) -> usize {
-        if !self.corridor_life || lib.generator.is_some() {
-            return pool;
-        }
-        let fams = &lib.meta.people_models;
-        let ok = |i: usize| {
-            fams.get(i)
-                .and_then(|&m| lib.meta.model_names.get(m as usize))
-                .map_or(true, |n| crate::corridor_life::is_everyday_sf_avatar(n))
+    /// Resolve the same registered model for a resident on foot, in a vehicle
+    /// or at work. The pool excludes the named portrait and all its other looks.
+    fn citizen_person_model(&self, lib: &Library, person: Person) -> Option<(u32, usize)> {
+        let count = lib.meta.resident_count();
+        let key = if person.avatar != AVATAR_DEFAULT {
+            usize::from(person.avatar)
+        } else if let Some(wardrobe) = lib.generator {
+            wardrobe.model(person.outfit, count)
+        } else {
+            let id = format!("citizen-{}", person.id);
+            (eo_sim::rng::keyed_random(&id, "civilian-family") * count as f64) as usize
         };
-        if ok(pool) {
-            return pool;
-        }
-        let count = (0..fams.len()).filter(|&i| ok(i)).count();
-        if count == 0 {
-            return pool;
-        }
-        let target = ((eo_sim::rng::keyed_random(key, "sf-everyday-avatar") * count as f64) as usize).min(count - 1);
-        (0..fams.len()).filter(|&i| ok(i)).nth(target).unwrap_or(pool)
+        let pool = lib.meta.resident_pool(key)?;
+        Some((lib.meta.people_models[pool], pool))
     }
 
-    /// (`--npc-life`) A resident's person model and pool index: its avatar override
-    /// when the sim sets one, else a keyed draw on its citizen id (stable across
-    /// walking, driving and venues). (`--npc-hero`) A hero candidate with no
-    /// override draws one of the close-up cast's models.
-    fn citizen_person_model(&self, lib: &Library, person: Person, hero_candidate: bool) -> Option<(u32, usize)> {
-        let Person { id: citizen_id, avatar: avatar_override, outfit } = person;
-        let fams = &lib.meta.people_models;
-        if fams.is_empty() {
-            return None;
-        }
-        if avatar_override != AVATAR_DEFAULT {
-            let pool = (avatar_override as usize) % fams.len();
-            return Some((fams[pool], pool));
-        }
-        if let Some(g) = lib.generator {
-            let pool = g.model(outfit, fams.len());
-            return Some((fams[pool], pool));
-        }
-        let k = format!("citizen-{citizen_id}");
-        if self.hero.hero_cast && hero_candidate && !lib.meta.hero_cast_models.is_empty() {
-            let hc = &lib.meta.hero_cast_models;
-            let m = hc[(citizen_id as usize) % hc.len()];
-            let raw_pool = fams.iter().position(|&pm| pm == m).unwrap_or(0);
-            let pool = self.everyday_sf_pool(lib, &k, raw_pool);
-            return Some((fams[pool], pool));
-        }
-        let raw_pool = ((eo_sim::rng::keyed_random(&k, "civilian-family") * fams.len() as f64) as usize).min(fams.len() - 1);
-        let pool = self.everyday_sf_pool(lib, &k, raw_pool);
-        Some((fams[pool], pool))
-    }
-
-    /// Pool slots for spacing outfits. Rocketbox m250 and m251 have distinct
-    /// faces but matching white robes and red patterned headwear. Keep both
-    /// eligible, and count either one as already wearing that outfit.
     fn outfit_slots(lib: &Library) -> Vec<usize> {
-        let mut matching_pair = None;
-        lib.meta.people_models.iter().enumerate().map(|(i, &model)| {
-            match lib.meta.model_names.get(model as usize).map(String::as_str) {
-                Some("male-adult-19" | "male-adult-21") => *matching_pair.get_or_insert(i),
-                _ => i,
+        // A second cut of the same imported face shares a spacing group.
+        let mut slots: Vec<_> = (0..lib.meta.people_models.len()).collect();
+        if let Some(cast) = &lib.meta.metahuman_crowd {
+            for i in 0..cast.models.len() {
+                if let (Some(dst), Some(target)) = (slots.get_mut(cast.first_pool + i), cast.target_index(i)) {
+                    *dst = cast.first_pool + target;
+                }
             }
-        }).collect()
+        }
+        slots
     }
 
     /// Pick once at spawn. Walking past somebody in the same outfit must never
@@ -2511,12 +2368,7 @@ impl Feeder {
                 }
             }
         }
-        let everyday_ok = |i: usize| {
-            !self.corridor_life
-                || self.lib.meta.model_names
-                    .get(models[i] as usize)
-                    .map_or(true, |n| crate::corridor_life::is_everyday_sf_avatar(n))
-        };
+        let everyday_ok = |i: usize| self.lib.meta.resident_slots.as_ref().is_none_or(|slots| slots.contains(&i));
         let salt = eo_sim::rng::Key::new().str(key).sep().str("civilian-family-");
         for n in 1..TWIN_DRAWS {
             let i = (salt.int(u64::from(n)).draw() * models.len() as f64) as usize;
@@ -2716,7 +2568,7 @@ impl Feeder {
         body.clip = crate::bicycle::VEHICLE_CLIP;
         body.clip_phase = crank;
         out.push(body);
-        if let Some(person) = citizen && let Some((model, pool)) = self.citizen_person_model(lib, person, false) {
+        if let Some(person) = citizen && let Some((model, pool)) = self.citizen_person_model(lib, person) {
             let position = glam::Vec3::from(body.pos) + Quat::from_array(body.rot) * glam::Vec3::from(bike.anchors.saddle);
             let scale = if lib.generator.is_some() { person.driver_scale(lib, pool) } else { 1.0 };
             let mut rider = GpuAgent { pos: position.to_array(), rot: body.rot, model, scale,
@@ -2744,26 +2596,22 @@ impl Feeder {
     }
 
     /// The corridor walker drawn for `key`: family, clothing, height and clip offset.
-    fn walker_entry(&mut self, lib: &Library, key: (usize, u32), id: u32) -> Walker {
+    fn walker_entry(&mut self, lib: &Library, key: (usize, u32), id: u32) -> Option<Walker> {
         if let Some(&w) = self.walkers.get(&key) {
-            return w;
+            return Some(w);
         }
         let k = format!("ambient-{}", id);
-        let fams = &lib.meta.people_models;
-        let outfit = Person::corridor(lib, id).outfit;
-        let raw_f = lib.generator.map_or_else(
-            || ((eo_sim::rng::keyed_random(&k, "civilian-family") * fams.len() as f64) as usize).min(fams.len() - 1),
-            |g| g.model(outfit, fams.len()),
-        );
-        let f = self.everyday_sf_pool(lib, &k, raw_f);
+        let person = Person::corridor(lib, id);
+        let outfit = person.outfit;
+        let (model, f) = self.citizen_person_model(lib, person)?;
         // `NPC_HEIGHT_SHAPE_RANGE`: height x (1 +- 0.04 shape).
         let shape = eo_sim::rng::keyed_random(&k, "civilian-height") * 2.0 - 1.0;
         let mut loco = crate::locomotion::LocomotionState::default();
         let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
         loco.seed_phase(offset as f64);
-        let w = Walker { model: fams[f], outfit, scale: ((1.0 + 0.04 * shape) * lib.meta.person_scale(f)) as f32, offset, pool: f, motion: Default::default(), loco, at: [0.0; 2], support_y: None, seen: 0.0, first_seen: -10.0, vis_yaw: None, vis_speed: None, vis_bank: 0.0 }; // * person_scale: the mean stature of its sex, times the trial's people scale
+        let w = Walker { model, outfit, scale: ((1.0 + 0.04 * shape) * lib.meta.person_scale(f)) as f32, offset, pool: f, motion: Default::default(), loco, at: [0.0; 2], support_y: None, seen: 0.0, first_seen: -10.0, vis_yaw: None, vis_speed: None, vis_bank: 0.0 }; // * person_scale: the mean stature of its sex, times the trial's people scale
         self.walkers.insert(key, w);
-        w
+        Some(w)
     }
 
     fn remember_walker(&mut self, key: (usize, u32), id: u64, index: usize, feet: [f32; 3], speed: f32, anim: f32, active: Option<(usize, f32, f32)>) {
@@ -2825,15 +2673,15 @@ impl Feeder {
                 if a.kind == eo_sim::output::KIND_BICYCLE && self.emit_cyclist(lib, &car, body, a.anim, (a.flags & eo_sim::output::FLAG_PARKED == 0).then(|| Person::corridor(lib, a.id)), out) { continue; }
                 out.push(body);
                 if let Some(eye) = self.driver_eye && a.flags & eo_sim::output::FLAG_PARKED == 0 {
-                    consider_driver(drivers, id, eye, *out.last().unwrap(), Person::corridor(lib, a.id), false);
+                    consider_driver(drivers, id, eye, *out.last().unwrap(), Person::corridor(lib, a.id));
                 }
-            } else if !lib.meta.people_models.is_empty() {
+            } else if lib.meta.resident_count() != 0 {
                 let route_y = f64::from(y);
                 let y = self.bridge_walk.as_ref()
                     .and_then(|walk| walk.support(x.into(), z.into(), route_y + WALKER_STEP_M))
                     .filter(|h| (h - route_y).abs() <= WALKER_STEP_M)
                     .map_or(y, |h| h as f32);
-                let w = self.walker_entry(lib, key, a.id);
+                let Some(w) = self.walker_entry(lib, key, a.id) else { continue };
                 let prev_seen = w.seen;
                 let dt_c = if prev_seen > 0.0 { (frame.corridor_time - prev_seen).clamp(0.0, 0.25) } else { 0.0 };
                 let secs = lib.meta.clip_seconds[CLIP_IDLE as usize].max(0.1) as f64;
@@ -2894,9 +2742,6 @@ impl Feeder {
                 }
                 if self.separate {
                     crowd.add_walker(lib, w, y, 0, false);
-                }
-                if self.background.enabled() {
-                    self.background.candidates.push((key, out.len()));
                 }
                 self.remember_walker(key, (1 << 63) | u64::from(a.id), out.len(), [x,y,z], a.speed, anim, active_slot);
                 out.push(GpuAgent {
@@ -2973,9 +2818,10 @@ impl Feeder {
         if live {
             pending.reserve(frame.regions.iter().map(|r| r.walkers.len()).sum());
         }
-        let cast = lib.meta.metahuman_actor.as_ref();
+        // When a player owns the lead, keep the same residents even while the
+        // player is hidden by a first-person camera or inside a vehicle.
+        let cast = lib.meta.metahuman_actor.as_ref().filter(|_| self.context.player.is_none());
         self.portrait_slots.clear();
-        self.background.candidates.clear();
         let cam_ref = if live || cast.is_some() { self.camera_reference(frame) } else { Vec3::ZERO };
         let seated_max_dist = self.hero.live_radius_m.max(4.0) * 1.35;
         for (ri, r) in frame.regions.iter().enumerate() {
@@ -3087,13 +2933,12 @@ impl Feeder {
                     let drawn = body;
                     if let Some(v) = vrich {
                         if v.seated_driver_citizen_id != ID_NONE {
-                            let hero = self.walk_map.is_some() && seated_rich.get(&v.seated_driver_citizen_id).is_some_and(|nr| nr.hero_candidate);
-                            consider_driver(&mut drivers, id, eye, drawn, Person::resident(&lib, ri, v.seated_driver_citizen_id, v.driver_avatar_override), hero);
+                            consider_driver(&mut drivers, id, eye, drawn, Person::resident(&lib, ri, v.seated_driver_citizen_id, v.driver_avatar_override));
                         } else if eye.distance_squared(drawn.pos.into()) <= crate::occupants::DRIVER_RADIUS_M.powi(2) {
                             transferring_cars.insert(a.id, drawn);
                         }
                     } else if a.flags & eo_sim::output::FLAG_PARKED == 0 && !matches!(a.kind, eo_sim::output::KIND_BICYCLE | eo_sim::output::KIND_MOTORCYCLE) {
-                        consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id), false);
+                        consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id));
                     }
                 }
             }
@@ -3133,6 +2978,22 @@ impl Feeder {
                     continue;
                 }
                 let rich = if npc_rich.is_empty() { None } else { npc_rich.get(&a.id).copied() };
+                // With only a lead installed, render solely the explicitly
+                // assigned role. Simulated walkers retain their state unseen.
+                let assigned = if lib.meta.resident_count() == 0 {
+                    let id = (ri as u64) << 32 | u64::from(a.id);
+                    let ordinal = match remote {
+                        Some(s) => s.cast_page.then_some(usize::from(s.birth as u16)),
+                        None => self.context.local_cast.as_deref().and_then(|v| v.binary_search(&id).ok()),
+                    };
+                    ordinal.and_then(|slot| {
+                        let cast = cast?;
+                        let model = *cast.models.get(slot)?;
+                        Some((model, cast.first_pool + slot))
+                    })
+                } else {
+                    None
+                };
                 if let Some(nr) = rich {
                     // (`--npc-life`) a companion dog: its own procedural body, no human rig.
                     if nr.body_kind == NpcBodyKind::CompanionDog {
@@ -3182,6 +3043,9 @@ impl Feeder {
                         }
                         continue;
                     }
+                    // No child rig is installed. Scaling down an adult would
+                    // introduce an unrelated face, body and gait.
+                    if nr.body_kind == NpcBodyKind::Child { continue; }
                     // Region's ambient social records repeat the walker ID as citizen_id.
                     // Keep them in the ambient population, including on social state changes.
                     let ambient = nr.citizen_id == ID_NONE || (nr.citizen_id == a.id && a.id < eo_sim::life::RESIDENT_WALKER_ID_BASE);
@@ -3204,43 +3068,29 @@ impl Feeder {
                         let k = if ambient && lib.generator.is_some() { format!("ambient-{cid}") } else { format!("citizen-{cid}") };
                         let shape = eo_sim::rng::keyed_random(&k, "civilian-height") * 2.0 - 1.0;
                         let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
-                        let people = eo_data::groundscale::people();
-                        let (model, pool, scale) = if nr.body_kind == NpcBodyKind::Child {
-                            if lib.meta.child_models.is_empty() {
-                                let (m, pool) = self.citizen_person_model(&lib, person, false).unwrap_or((lib.meta.people_models[0], 0));
-                                (m, pool, ((0.68 + 0.03 * shape) * people) as f32)
-                            } else {
-                                let ci = (cid as usize) % lib.meta.child_models.len();
-                                (lib.meta.child_models[ci], lib.meta.child_pools.get(ci).copied().unwrap_or(0), ((1.0 + 0.03 * shape) * people) as f32)
-                            }
-                        } else {
-                            let (mut m, mut pool) = self.citizen_person_model(&lib, person, nr.hero_candidate).unwrap_or((lib.meta.people_models[0], 0));
+                        let Some((mut m, mut pool)) = self.citizen_person_model(&lib, person).or(assigned) else { continue };
                             if former.is_none() && (self.walk_map.is_none() || ambient) && lib.generator.is_none() && (self.driver_eye.is_none() || nr.vehicle_id == ID_NONE) && nr.avatar_override == AVATAR_DEFAULT && self.separate && lib.meta.people_models.len() > 1 {
                                 (m, pool) = self.crowd_model(ri, [sx, sz], &k, (m, pool));
                             }
-                            (m, pool, ((1.0 + 0.04 * shape) * lib.meta.person_scale(pool)) as f32)
-                        };
+                        let model = m;
+                        let scale = ((1.0 + 0.04 * shape) * lib.meta.person_scale(pool)) as f32;
                         let mut loco = crate::locomotion::LocomotionState::default();
                         loco.seed_phase(offset as f64);
                         let w = Walker { model, outfit: person.outfit, scale, offset, pool, motion: Default::default(), loco, at: [sx, sz], support_y: None, seen: frame.time, first_seen: spawn_first_seen, vis_yaw: None, vis_speed: None, vis_bank: 0.0 };
                         self.walkers.insert(key, w);
-                    } else if self.hero.hero_cast && nr.hero_candidate && nr.avatar_override == AVATAR_DEFAULT && nr.body_kind != NpcBodyKind::Child && lib.human_dna.is_none() {
-                        // (`--npc-hero`) a resident who has become a hero candidate draws the close-up cast's model.
-                        if let Some((m, pool)) = self.citizen_person_model(&lib, person, true) {
-                            if let Some(e) = self.walkers.get_mut(&key) {
-                                e.model = m;
-                                e.pool = pool;
-                            }
-                        }
                     }
                 }
                 // The rich path already selected or refreshed this walker.
                 if rich.is_none() && self.walkers.get(&key).is_none_or(|w| look.is_some() && w.outfit != outfit_for_walk()) {
                     let k = format!("ambient-{appearance}");
                     let fams = &lib.meta.people_models;
-                    let pick = |salt: &str| ((eo_sim::rng::keyed_random(&k, salt) * fams.len() as f64) as usize).min(fams.len() - 1);
                     let outfit = outfit_for_walk();
-                    let mut f = lib.generator.map_or_else(|| self.everyday_sf_pool(&lib, &k, pick("civilian-family")), |g| g.model(outfit, fams.len()));
+                    let count = lib.meta.resident_count();
+                    let key_index = lib.generator.map_or_else(
+                        || (eo_sim::rng::keyed_random(&k, "civilian-family") * count as f64) as usize,
+                        |g| g.model(outfit, count),
+                    );
+                    let Some(mut f) = lib.meta.resident_pool(key_index).or_else(|| assigned.map(|(_, p)| p)) else { continue };
                     if self.separate && lib.generator.is_none() {
                         f = self.crowd_model(ri, [sx, sz], &k, (fams[f], f)).1;
                     }
@@ -3413,7 +3263,7 @@ impl Feeder {
                     (0.0, 1.0)
                 };
                 let drawn_speed = out_speed * slope_pace;
-                // the walk styles and the Rocketbox clips.
+                // the walk styles and the imported clips.
                 let mo = &lib.meta.motion;
                 if mo.any() {
                     let corridor_override = if self.corridor_life && mo.corridor_life {
@@ -3587,7 +3437,7 @@ impl Feeder {
                 if !in_car_access {
                     self.remember_walker(key, ((ri as u64) << 32) | u64::from(a.id), agent_index, [x as f32, y as f32, z as f32], a.speed, anim, active_slot);
                     self.walker_slots.last_mut().unwrap().action = action;
-                    if (cast.is_some() || self.background.enabled())
+                    if cast.is_some()
                         && a.kind >= KIND_WALKER_BASE && a.id < eo_sim::life::RESIDENT_WALKER_ID_BASE
                         && rich.is_none_or(|p| p.body_kind == NpcBodyKind::Adult
                             && p.avatar_override == AVATAR_DEFAULT && (p.citizen_id == ID_NONE || p.citizen_id == a.id)
@@ -3599,8 +3449,6 @@ impl Feeder {
                         // page can bind roles, independent of client camera or
                         // arrival order. Reuse the local slot for motion and
                         // diagnostics, skipping the nearest-person search.
-                        let mut named = false;
-                        if cast.is_some() {
                             let index = self.walker_slots.len() - 1;
                             if remote.is_none() && self.context.local_cast.is_none() {
                                 self.portrait_slots.push(index);
@@ -3614,13 +3462,8 @@ impl Feeder {
                                 if let Some(role) = ordinal.and_then(|i| self.portraits.get_mut(i)) {
                                     role.walker_id = Some(self.walker_slots[index].id);
                                     self.portrait_slots.push(index);
-                                    named = true;
                                 }
                             }
-                        }
-                        if !named && self.background.enabled() {
-                            self.background.candidates.push((key, agent_index));
-                        }
                     }
                 }
                 // The transition pose owns both hands. The last carried prop
@@ -3708,7 +3551,7 @@ impl Feeder {
                     pending.push(PendingPerson {
                         citizen_key, speaker: Some(walker_id), agent_index,
                         rich: rich.map(PendingRich::Borrowed), region_origin: r.origin,
-                        seated_wheel_local: None, seated_steer_rad: 0.0, player_dna: None, pose_override: None,
+                        seated_wheel_local: None, seated_steer_rad: 0.0, pose_override: None,
                     });
                 }
                 out.push(GpuAgent {
@@ -3848,9 +3691,6 @@ impl Feeder {
                 }
             }
         }
-        if !self.background.candidates.is_empty() {
-            self.background.assign(&lib, &self.walkers, out);
-        }
         // (`--npc-hero`) the live poses: the player among the people, then the pool.
         let mut posed: HashMap<usize, EvaluatedHero> = HashMap::new();
         if live {
@@ -3899,7 +3739,7 @@ impl Feeder {
             }
         }
         for driver in drivers {
-            if let Some((model, pool)) = self.citizen_person_model(&lib, driver.person, driver.hero) {
+            if let Some((model, pool)) = self.citizen_person_model(&lib, driver.person) {
                 let scale = driver.person.driver_scale(&lib, pool);
                 // Above this distance the hand movement is too small to resolve. Retain
                 // the driver's identity and the neutral seated frame.
@@ -4349,19 +4189,10 @@ impl Drop for FeedThread {
 
 /// The player's body on its feet, facing `yaw`.
 pub fn player_body(lib: &Library, feet: [f64; 3], yaw: f64, speed: f64, walk_phase: f64, time: f64) -> Option<GpuAgent> {
-    let dna = lib.human_dna.as_ref().and_then(|cat| cat.resolve_preset(0));
-    player_body_with_dna(lib, dna.as_ref(), feet, yaw, speed, walk_phase, time)
-}
-
-/// (`--player-dna`) The player's body for an identity: its archetype's model at its
-/// height, the clips evaluated as for any person with it; `None` uses the generated
-/// player when enabled, otherwise the first pool person.
-pub fn player_body_with_dna(lib: &Library, dna: Option<&CitizenDna>, feet: [f64; 3], yaw: f64, speed: f64, walk_phase: f64, time: f64) -> Option<GpuAgent> {
     if lib.meta.people_models.is_empty() {
         return None;
     }
-    let model = dna.map_or(lib.meta.player_model, |d| d.model);
-    let dna_scale = dna.map_or(1.0f32, |d| d.height_scale);
+    let model = lib.meta.player_model;
     let secs = lib.meta.clip_seconds[CLIP_IDLE as usize].max(0.1) as f64;
     // the player walks the first walk style and stands in the first idle loop.
     let mo = &lib.meta.motion;
@@ -4385,7 +4216,7 @@ pub fn player_body_with_dna(lib: &Library, dna: Option<&CitizenDna>, feet: [f64;
         anim,
         steer: 0.0,
         speed: speed as f32,
-        scale: if dna.is_some() { lib.meta.model_scale(model) as f32 * dna_scale } else if lib.generator.is_some() { lib.meta.model_scale(model) as f32 } else { lib.meta.person_scale(0) as f32 },
+        scale: lib.meta.model_scale(model) as f32,
         clip_phase,
         clip,
     })
@@ -4606,7 +4437,7 @@ mod crowd_model_tests {
     }
 
     #[test]
-    fn generated_carry_gaits_keep_the_grip_and_match_free_stride() {
+    fn resident_carry_gaits_keep_the_grip_and_match_free_stride() {
         use crate::motion::{GaitKind, StyleMeta};
         use crate::pose_pool::{BipPose, J_L_HAND, J_R_HAND, J_R_UARM};
         use eo_sim::output::HeldPropKind::*;
@@ -4624,7 +4455,7 @@ mod crowd_model_tests {
         let lib = Arc::get_mut(&mut feeder.lib).unwrap();
         lib.models.push(crate::GpuModel::default());
         lib.meta.handheld_prop_models = vec![1; crate::props::HANDHELD_PROP_COUNT];
-        let sk = crate::humans::refit::generated_bind(crate::humans::BodyStyle::Closeup);
+        let sk = crate::humans::bind();
         let bind: Vec<_> = sk.pos.iter().map(|p| p.to_array()).collect();
         lib.meshes.push(crate::GpuMesh { pad: [0, bind.len() as u32, 0], ..Default::default() });
         let mo = &mut lib.meta.motion;
@@ -4667,7 +4498,7 @@ mod crowd_model_tests {
                 lib.bones.truncate(start + bind.len() * 3);
             }
         }
-        crate::rocketbox::add_generated_carry_gaits(&sk, mo, &mut lib.bones);
+        crate::skeleton::add_carry_gaits(&sk, mo, &mut lib.bones);
         lib.meta.clip_frames[0] = mo.styles.len() as u32 * (mo.walk_frames + 1);
         let mut output = Vec::new();
         for (speed, kind) in [(2.9, GaitKind::Jog), (4.8, GaitKind::Run), (7.2, GaitKind::Sprint)] {
@@ -4788,9 +4619,7 @@ mod crowd_model_tests {
     #[test]
     fn alternate_faces_in_the_same_outfit_share_spacing_but_remain_eligible() {
         let (mut feeder, frame) = scene(3, &[(0, 2.0)], true);
-        let lib = Arc::get_mut(&mut feeder.lib).unwrap();
-        lib.meta.model_names = vec!["male-adult-21".into(), "male-adult-19".into(), "male-adult-01".into()];
-        feeder.outfit_slots = Feeder::outfit_slots(lib);
+        feeder.outfit_slots = vec![0, 0, 2];
         let mut residents = frame;
         residents.regions[0].walkers.pop();
         feeder.build(&residents, &mut Vec::new());
@@ -4822,7 +4651,7 @@ mod crowd_model_tests {
 }
 
 #[cfg(test)]
-mod generated_people_tests {
+mod resident_people_tests {
     use super::*;
     use crate::wardrobe::Generator;
     use eo_sim::output::{AgentBuffer, AgentInstance, CorridorInstance, KIND_SEDAN};
@@ -4846,6 +4675,7 @@ mod generated_people_tests {
             lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
             lib.meta.people_models.push(model);
             lib.meta.model_names.push(format!("male-{i}"));
+            lib.meta.motion.person_group.push(0);
             lib.meta.family_heights.push(1.87);
         }
         lib
@@ -4921,13 +4751,7 @@ mod generated_people_tests {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let mut lib = Library::default();
         lib.generator = Some(Generator::new(42));
-        crate::humans::bake(&mut lib, false, true);
-        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, joints: 55, ..Default::default() });
-        lib.meshes.push(crate::GpuMesh { pad: [0, 55, 0], ..Default::default() });
-        lib.meta.people_models.push(0);
-        lib.meta.motion.person_group.push(0);
-        lib.meta.family_heights.push(1.75);
-        lib.meta.model_names.push("base".into());
+        crate::humans::bake(&mut lib, false);
         lib.install_runtime_models(&repo, crate::library::CookOptions {
             handheld_props: true, carry_grip: true, ..Default::default()
         });
@@ -4940,6 +4764,7 @@ mod generated_people_tests {
         let cart = HeldPropKind::ShoppingCart;
         let cart_model = lib.meta.handheld_prop_models[crate::props::prop_slot(cart).unwrap()];
         let mut feed = Feeder::new(Arc::new(lib), Ground::Flat, None, 42).unwrap();
+        feed.context.local_cast = Some(Arc::from([7u64]));
         feed.hero.live_pose = true;
         feed.hero.max_live_slots = 1;
         feed.hero.live_radius_m = 16.;
@@ -4996,7 +4821,7 @@ mod generated_people_tests {
     }
 
     #[test]
-    fn generated_speech_uses_the_speaker_even_when_an_outfit_matches_another_walker() {
+    fn resident_speech_uses_the_speaker_even_when_an_outfit_matches_another_walker() {
         let generator = Generator::new(42);
         let walker = |region: usize, id: u32, citizen_id: u32| PendingPerson {
             citizen_key: u64::from(generator.walker(region, id) & 0xffffff),
@@ -5006,7 +4831,6 @@ mod generated_people_tests {
             region_origin: [0.; 2],
             seated_wheel_local: None,
             seated_steer_rad: 0.,
-            player_dna: None,
             pose_override: None,
         };
         let a = walker(0, 94, 94);
@@ -5186,12 +5010,10 @@ mod generated_people_tests {
                 assert!((lib.meta.drawn_height(slot) - expected * eo_data::groundscale::people()).abs() < 1e-6);
             }
         }
-        lib.meta.child_pools.push(1);
-        assert_eq!(lib.meta.person_scale(1), eo_data::groundscale::people());
     }
 
     #[test]
-    fn background_cast_preserves_generated_identity_and_yields_to_portraits() {
+    fn resident_models_keep_identity_and_yield_to_named_portraits() {
         let mut base = library();
         let g = base.generator.unwrap();
         base.meta.model_names[1] = "female-0".into();
@@ -5227,28 +5049,26 @@ mod generated_people_tests {
             feed.build(frame, &mut out);
             feed.walker_slots.iter().map(|s| (s.id, out[s.index])).collect::<HashMap<_, _>>()
         };
-        let reference = draw(&mut new_feed(base.clone()), &frame);
         let mut cast = crate::library::metahuman::Installed::default();
         cast.models = (5..=12).collect();
         for &model in &cast.models {
             base.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
             base.meta.hero_models.push(crate::people::HeroModelMeta { model, is_male: false, ..Default::default() });
         }
+        cast.first_pool = base.meta.people_models.len();
+        for &model in &cast.models {
+            base.meta.people_models.push(model);
+            base.meta.family_heights.push(1.87);
+            base.meta.model_names.push(format!("metahuman-resident-male-{model}"));
+        }
+        base.meta.resident_slots = Some((cast.first_pool..base.meta.people_models.len()).collect());
         base.meta.metahuman_crowd = Some(cast);
         let mut feed = new_feed(base.clone());
         let first = draw(&mut feed, &frame);
-        let mut seen = std::collections::HashSet::new();
-        for (&id, &body) in &first {
-            let original = reference[&id];
-            assert_eq!(GpuAgent { model: original.model, ..body }, original);
-            if body.model != original.model {
-                assert!((5..=12).contains(&body.model));
-                seen.insert(body.model);
-                assert!(matches!(original.model, 1 | 2));
-                assert!(id > 5);
-            }
-        }
-        assert_eq!(seen.len(), 8);
+        assert!(!first.contains_key(&1), "never fabricate a child from an adult mesh");
+        let seen: std::collections::HashSet<_> = first.values().map(|person| person.model).collect();
+        assert_eq!(seen, (5..=12).collect());
+        assert_eq!(first[&2].model, 6, "avatar overrides stay in the resident pack");
         assert!((5..=12).contains(&first[&8].model));
         assert_eq!(first[&8].color, g.walker(0, 8) & 0x80ff_ffff);
         assert_eq!(first[&(1 << 63 | 7)].color, g.corridor(7));
@@ -5385,6 +5205,13 @@ mod generated_people_tests {
                 ..Default::default()
             });
         }
+        cast.first_pool = base.meta.people_models.len();
+        for &model in &cast.models {
+            base.meta.people_models.push(model);
+            base.meta.family_heights.push(1.87);
+            base.meta.model_names.push(format!("metahuman-resident-male-{model}"));
+        }
+        base.meta.resident_slots = Some((cast.first_pool..base.meta.people_models.len()).collect());
         base.meta.metahuman_crowd = Some(cast);
         let client = |eye_z| {
             let mut feed = Feeder::new(Arc::new(base.clone()), Ground::Flat, None, 42).unwrap();
@@ -5449,7 +5276,7 @@ mod generated_people_tests {
     }
 
     #[test]
-    fn generated_walkers_return_with_the_same_look_after_leaving_a_car_free_region() {
+    fn resident_walkers_return_with_the_same_look_after_leaving_a_car_free_region() {
         let mut feed = Feeder::new(Arc::new(library()), Ground::Flat, None, 7).unwrap();
         let mut out = Vec::new();
         let draw = |feed: &mut Feeder, out: &mut Vec<GpuAgent>, start: u32, time: f64| {
@@ -5482,7 +5309,7 @@ mod generated_people_tests {
     }
 
     #[test]
-    fn generated_people_keep_their_outfits_when_reordered_or_faded() {
+    fn resident_people_keep_their_outfits_when_reordered_or_faded() {
         let lib = Arc::new(library());
         let g = lib.generator.unwrap();
         let walker = |id| AgentInstance { id, kind: KIND_WALKER_BASE, ..Default::default() };
@@ -5525,7 +5352,7 @@ mod generated_people_tests {
     }
 
     #[test]
-    fn generated_people_keep_their_appearance_across_player_and_driver_poses() {
+    fn resident_people_keep_their_appearance_across_player_and_driver_poses() {
         let mut lib = library();
         lib.meta.player_model = lib.meta.people_models[2];
         let lib = Arc::new(lib);
@@ -5977,7 +5804,7 @@ mod lamp_flag_tests {
     fn person_held_phone_instance_attaches_to_phone_poses_and_respects_fallbacks() {
         use crate::motion::Family;
         use crate::pose_edit::{Side, joint};
-        use crate::rocketbox::JOINTS;
+        use crate::skeleton::JOINTS;
 
         let mut lib = Library::default();
         let n = JOINTS.len();
@@ -6361,13 +6188,13 @@ mod lamp_flag_tests {
         lib.meta.motion.run_styles = vec![4];
         lib.meta.motion.sprint_styles = vec![5];
 
-        // Off: keeps style 0 on player_body_with_dna.
+        // Off: keeps style 0 on player_body.
         lib.meta.motion.npc_hero_gait = false;
         assert_eq!(lib.meta.motion.player_walk_style(), 0);
-        let b_off = player_body_with_dna(&lib, None, [0.0; 3], 0.0, 1.3, 0.25, 1.0).unwrap();
+        let b_off = player_body(&lib, [0.0; 3], 0.0, 1.3, 0.25, 1.0).unwrap();
         assert!((b_off.anim - lib.meta.motion.walk_anim(0, 0.25)).abs() < 1e-6);
 
-        // On: selects HoldWalkEveryday (style 2) on both player_body_with_dna and player_body_loco,
+        // On: selects HoldWalkEveryday (style 2) on both player_body and player_body_loco,
         // even when realistic_gait is off!
         lib.meta.motion.npc_hero_gait = true;
         lib.meta.motion.realistic_gait = false;
@@ -6375,7 +6202,7 @@ mod lamp_flag_tests {
         assert_eq!(lib.meta.motion.player_jog_style(), Some(3));
         assert_eq!(lib.meta.motion.player_run_style(), Some(4));
         assert_eq!(lib.meta.motion.player_sprint_style(), Some(5));
-        let b_on = player_body_with_dna(&lib, None, [0.0; 3], 0.0, 1.3, 0.25, 1.0).unwrap();
+        let b_on = player_body(&lib, [0.0; 3], 0.0, 1.3, 0.25, 1.0).unwrap();
         assert!((b_on.anim - lib.meta.motion.walk_anim(2, 0.25)).abs() < 1e-6);
 
         let mut loco = crate::locomotion::LocomotionState::default();
@@ -6395,16 +6222,11 @@ mod lamp_flag_tests {
     }
 
     #[test]
-    fn feeder_corridor_life_filters_robe_and_neon_outliers_from_simulated_crowds() {
+    fn corridor_and_street_walkers_respect_reserved_models_and_missing_packs() {
         let mut lib = Library::default();
-        let names = [
-            "female-adult-08",
-            "male-adult-07",
-            "male-adult-19",
-            "male-adult-21",
-            "female-adult-12",
-            "business-male-02",
-        ];
+        let names = ["actor", "resident-1", "resident-2", "same-head-as-actor", "resident-3", "resident-4"];
+        lib.meta.resident_slots = Some(vec![1, 2, 4, 5]);
+        lib.generator = Some(crate::wardrobe::Generator::new(7));
         for (i, &nm) in names.iter().enumerate() {
             lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
             lib.meta.model_names.push(nm.into());
@@ -6434,21 +6256,20 @@ mod lamp_flag_tests {
         let mut out_on = vec![];
         feeder_on.build(&frame, &mut out_on);
         assert_eq!(out_on.len(), 48);
-        for a in &out_on {
-            let nm = &lib.meta.model_names[a.model as usize];
-            assert!(
-                crate::corridor_life::is_everyday_sf_avatar(nm),
-                "corridor_life ON must exclude outlier {nm} from simulated crowd"
-            );
-        }
-
-        // Kill switch (`corridor_life = false`): all models remain eligible as before.
+        assert!(out_on.iter().all(|a| matches!(a.model, 1 | 2 | 4 | 5)));
         let mut feeder_off = Feeder::new(lib.clone(), Ground::Flat, None, 7).unwrap();
         feeder_off.corridor_life = false;
         let mut out_off = vec![];
         feeder_off.build(&frame, &mut out_off);
-        let saw_outlier = out_off.iter().any(|a| !crate::corridor_life::is_everyday_sf_avatar(&lib.meta.model_names[a.model as usize]));
-        assert!(saw_outlier, "corridor_life OFF preserves legacy unfiltered pool");
+        assert_eq!(out_off.len(), 48);
+        assert_eq!(out_off.iter().map(|a|a.model).collect::<Vec<_>>(),
+                   out_on.iter().map(|a|a.model).collect::<Vec<_>>());
+        let mut solo = (*lib).clone();
+        solo.meta.resident_slots = Some(vec![]);
+        let mut no_crowd = Feeder::new(Arc::new(solo), Ground::Flat, None, 7).unwrap();
+        let mut out = vec![];
+        no_crowd.build(&frame, &mut out);
+        assert!(out.is_empty());
     }
 
     #[test]

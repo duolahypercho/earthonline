@@ -23,14 +23,12 @@ const HERO_VFLAG_MICRO_GROOM: u32 = 1u << 7u;
 
 const HERO_IFLAG_MORPHS: u32 = 1u;
 const HERO_IFLAG_HD_HEAD: u32 = 2u;
-const HERO_IFLAG_HERO_CAST: u32 = 4u;
 const HERO_IFLAG_SEATED: u32 = 8u;
 const HERO_IFLAG_IN_BORE: u32 = 256u;
 const HERO_IFLAG_IS_MALE: u32 = 512u;
 const HERO_IFLAG_HAS_HD_BODY: u32 = 4096u;
 const HERO_IFLAG_STUBBLE: u32 = 32768u;
 const HERO_IFLAG_FRECKLES: u32 = 65536u;
-const HERO_IFLAG_HUMAN_DNA: u32 = 131072u;
 const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
 const HERO_ROLE_CLOTH: u32 = 9u;
 
@@ -41,7 +39,7 @@ struct HeroMorphDispatch {
     // x = hd_body_layers (0 if no 2K body array), y = hd_head_layers (0 if no 2K head array),
     // z = fallback joint stride, w = feature flags
     baked: vec4<u32>,
-    // xyz = SF world wind vector (m/s), w = elapsed time (s) for DNA secondary cloth sway
+    // xyz = SF world wind vector (m/s), w = elapsed time (s)
     wind_time: vec4<f32>,
 };
 
@@ -123,7 +121,6 @@ struct HeroJob {
     pad: u32,
     // Fallback bind-space head center (from HeroModelMeta) when instance head_origin.w == 0
     head_origin: vec4<f32>,
-    lid_fit: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> dispatch_info: HeroMorphDispatch;
@@ -295,7 +292,7 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Decode decoupled `(skin_layer, body_layer)` packed in `inst.rig_info.z` (#264):
     //   - `HERO_NO_INDEX` -> no HD layers
-    //   - low 16 bits = `skin_layer`, high 16 bits = `0` (same as `skin_layer`, P1/Rocketbox compat)
+    //   - low 16 bits = `skin_layer`, high 16 bits = `0` (same as `skin_layer`, single layer)
     //     or `body_layer + 1` (Phase 2 independent skin vs wardrobe arrays).
     let raw_hd = inst.rig_info.z;
     let skin_hd_layer = select(HERO_NO_INDEX, raw_hd & 0xffffu, raw_hd != HERO_NO_INDEX);
@@ -410,15 +407,6 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    if (job.lid_fit.y > 0.0) {
-        let part = (v.tag >> 16u) & 255u;
-        if ((part >= 1u && part <= 3u) || part == 7u || part == 8u) {
-            let local = bind_pos - job.head_origin.xyz + vec3f(0.0, 1.60, 0.04);
-            let blink = sm_morph_weight_raw(job.hero_slot, select(24u, 23u, local.x > 0.0));
-            pos += generated_lid_delta(local, part, job.lid_fit, blink);
-        }
-    }
-
     // 2. 4-bone linear blend skinning from 64-slot live joint palette (or baked fallback).
     let joints = sm_unpack_u8x4(v.joints_u8);
     let weights = sm_unpack_unorm8x4(v.weights_unorm8);
@@ -475,42 +463,18 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         wt = sm_fallback_tangent(wn);
     }
 
-    // 3b. Unified DNA GPU secondary cloth sway on loose hems, collars, sleeves & scarves:
-    //     driven by per-vertex cloth flexibility (`attrs.y = root_to_tip`) & stiffness
-    //     (`attrs.x = thickness`), with strict outward-normal projection so garments NEVER
-    //     clip into the anatomical body mesh underneath!
-    if (role == HERO_ROLE_CLOTH && (iflags & HERO_IFLAG_HUMAN_DNA) != 0u && root_to_tip > 0.01) {
-        let cloth_flex = clamp(root_to_tip, 0.0, 1.0);
-        let cloth_stiff = clamp(thickness, 0.05, 1.0);
-        let wind = dispatch_info.wind_time.xyz;
-        let t_sec = dispatch_info.wind_time.w;
-        let phase = t_sec * 3.1 + world.x * 2.4 + world.z * 2.1 + bind_pos.y * 4.5;
-        let flutter = 0.55 + 0.35 * sin(phase) + 0.15 * cos(phase * 1.67 + 0.9);
-        let sway_w = cloth_flex * cloth_flex * (1.0 - 0.65 * cloth_stiff);
-        let wind_disp = vec3<f32>(wind.x, -0.08 * length(wind.xz), wind.z) * (0.0022 * flutter);
-        let inertia_disp = -inst.hair_dynamics.xyz * 0.014;
-        let raw_disp = (wind_disp + inertia_disp) * sway_w;
-        let dlen = length(raw_disp);
-        let max_cloth_sway = 0.018;
-        let clamped_disp = select(raw_disp, raw_disp * (max_cloth_sway / dlen), dlen > max_cloth_sway);
-        // Project out inward displacement along the surface normal (zero cloth-body penetration!)
-        let dn = dot(clamped_disp, wn);
-        let safe_disp = clamped_disp - wn * min(dn + 0.0004, 0.0);
-        world = world + safe_disp;
-    }
-
     // 4. Compute exact 3D head-local anatomical coordinates (origin = bind-space eye midpoint,
     // normalized by head_h from HeroModelMeta in `job.head_origin`) before skinning so
-    // facial zones/chromophores/stubble/AO stay 100% locked across all 115 Rocketbox avatars!
+    // facial zones/chromophores/stubble/AO stay 100% locked across the portrait!
     let h_scale = select(0.22, job.head_origin.w, job.head_origin.w > 0.01);
     let h_center = select(vec3<f32>(0.0, 1.60, 0.04), job.head_origin.xyz, job.head_origin.w > 0.01);
     let head_local = (bind_pos - h_center) / max(h_scale, 0.10);
 
     // Pack output vertex attributes:
     //   out_flags bit 0 = HERO_VF_HD_UV, bit 1 = HERO_VF_CORNEA_SHELL,
-    //   bit 2 = HERO_VF_HD_BODY, bit 3 = HERO_VF_HERO_CAST
+    //   bit 2 = HERO_VF_HD_BODY
     let mat_id = v.tag & 0xffffu;
-    let out_flags = ((vflags >> 4u) & 7u) | (select(0u, 8u, (iflags & HERO_IFLAG_HERO_CAST) != 0u));
+    let out_flags = (vflags >> 4u) & 7u;
     let packed_tag = mat_id | ((role & 15u) << 16u) | ((out_flags & 15u) << 20u) | ((strand_id_u8 & 255u) << 24u);
     let out_layer_u32 = select(skin_hd_layer, body_hd_layer, (vflags & HERO_VFLAG_HD_BODY) != 0u);
     let hd_layer = select(0xffffu, out_layer_u32 & 0xffffu, out_layer_u32 != HERO_NO_INDEX);
@@ -522,10 +486,9 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     o.tangent_sign = vec4<f32>(wt, tan_sign);
     // Keep patterns anchored to the same rest coordinates as the crowd.
     // Preserve the existing local coordinates for ordinary claims, including
-    // the standalone sentinel. Job.pad opts in the first walker too.
     // Both textile coordinates and fitted footwear are anchored to the
     // rest pose even when the registered actor occupies crowd slot zero.
-    let authored = (job.pad & (1u | HERO_JOB_PORTRAIT)) != 0u;
+    let authored = (job.pad & HERO_JOB_PORTRAIT) != 0u;
     let use_bind = role == HERO_ROLE_CLOTH && (inst.mesh_slice.w != 0u || authored);
     o.head_local_ao = vec4<f32>(select(head_local, material_pos, use_bind), cavity_ao);
     // HeroPeopleFeatures::eye_chart is bit 14. Chart 156 reads its iris

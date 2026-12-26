@@ -281,7 +281,7 @@ mod tests {
 
     fn fixture() -> (ActorRest, BipPose) {
         let mut library = crate::library::Library::default();
-        crate::humans::bake(&mut library, false, true);
+        crate::humans::bake(&mut library, false);
         let bind: [[f32; 3]; N] = library.meta.motion.group_bind[0].as_slice().try_into().unwrap();
         (ActorRest::from_metres(bind, bind).unwrap(), BipPose::bind(&bind))
     }

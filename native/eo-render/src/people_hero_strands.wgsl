@@ -10,7 +10,7 @@
 // compact and compiles cleanly on Apple Metal without IR pressure:
 //   1. `sim`  (`strand_sim_cs`): skins every strand's root from live morphed/skinned LOD0
 //      `hero_out` triangle `(p0, p1, p2)` + barycentrics `(bary_u, bary_v)` (inheriting 100%
-//      of DNA identity morphs, 67 ARKit expressions & 4-bone live joint skinning!), integrates
+//      of the facial rig, 67 ARKit expressions & 4-bone live joint skinning!), integrates
 //      damped spring inertia + SF breeze sway with teleport-snap & head-sphere collision guard.
 //   2. `dom`  (`strand_dom_depth_vs`, `strand_dom_accum_vs/fs`): renders a compact `256x256`
 //      4-layer Deep Opacity Map from the key/sun light for soft volumetric hair-on-hair and
@@ -743,7 +743,7 @@ fn strand_shade(in: StrandVertOut, measured: bool) -> vec3<f32> {
         acc = acc + rad * (bsdf_l + lamp_sheen);
     }
     // Cap summed multi-troffer indoor ceiling radiance so 16+ Bay Market troffers never wash
-    // jet-black hair/afros into chalky grey (`dna-lineup-market.png`).
+    // jet-black hair/afros into chalky grey.
     if (sm_enc > 0.05) {
         let al = lk_luma(acc);
         let int_cap = mix(0.28, 1.35, smoothstep(0.02, 0.35, c_lum));

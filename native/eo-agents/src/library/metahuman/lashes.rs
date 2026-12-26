@@ -2,7 +2,7 @@
 //! also need lower lashes. Those extra ribbons belong to the full live
 //! mesh and are omitted from the reduced live mesh and the crowd tiers.
 use super::{FaceKey, Hero, HeroVertexExtra, Mesh, envelope};
-use crate::human_dna::splitmix64;
+use crate::wardrobe::splitmix64;
 use crate::morphs::{AK_EYE_BLINK_L, AK_EYE_BLINK_R};
 use crate::pose_pool::J_HEAD;
 use crate::vehicles::pack_normal;

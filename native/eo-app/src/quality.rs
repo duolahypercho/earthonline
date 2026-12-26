@@ -102,18 +102,47 @@
 
 use crate::Args;
 use anyhow::{Result, anyhow, bail};
-use eo_data::external::{self, Set};
+use eo_data::external::{self, Set, METAHUMAN_CROWD, METAHUMAN_FIT};
 use eo_render::look::{LightingOptions, LookProfile};
 
-/// Resolve the optional collection only when loading the selected agent library.
-/// This keeps parser probes independent of local assets and lets the last flag win.
+/// The selected collection is verified when loading the agent library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActorSource {
     External,
     Directory(std::path::PathBuf),
 }
 
-const METAHUMAN_CROWD: Set = Set { env: "EO_METAHUMAN_CROWD", dir: "metahuman-crowd" };
+/// An omitted option discovers an installed pack. An explicit request is
+/// resolved at load time so a missing directory produces a useful error.
+#[derive(Clone, Debug, Default)]
+enum CastChoice {
+    #[default]
+    Auto,
+    Disabled,
+    Required(ActorSource),
+}
+
+impl CastChoice {
+    fn select(&self, set: Set, repo: Option<&std::path::Path>, enabled: bool) -> Option<ActorSource> {
+        match self {
+            Self::Disabled => None,
+            Self::Required(source) => Some(source.clone()),
+            Self::Auto if enabled => Self::automatic(set, std::env::var_os(set.env), repo),
+            Self::Auto => None,
+        }
+    }
+
+    fn automatic(set: Set, var: Option<std::ffi::OsString>, repo: Option<&std::path::Path>) -> Option<ActorSource> {
+        let explicit = var.as_ref().is_some_and(|v| !v.is_empty());
+        let root = set.resolve(var, repo)?;
+        // A configured override or incomplete installation must surface its
+        // own error. Only a genuinely absent optional directory is skipped.
+        if !explicit && matches!(root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return None;
+        }
+        Some(ActorSource::Directory(root))
+    }
+}
 
 impl ActorSource {
     fn resolve_with(&self, set: Set, var: Option<std::ffi::OsString>, repo: Option<&std::path::Path>) -> Result<std::path::PathBuf> {
@@ -130,7 +159,11 @@ impl ActorSource {
     }
 
     pub fn fit_root(&self, repo: &std::path::Path) -> Result<std::path::PathBuf> {
-        self.root(Set { env: "EO_METAHUMAN_FIT", dir: "metahuman-fit" }, repo)
+        let root = self.root(METAHUMAN_FIT, repo)?;
+        if !root.join("fit.json").is_file() {
+            bail!("--metahuman-fit: missing fit.json in {}", root.display());
+        }
+        Ok(root)
     }
 
     fn checked_collection(set: Set, root: std::path::PathBuf) -> Result<std::path::PathBuf> {
@@ -144,29 +177,8 @@ impl ActorSource {
         Self::checked_collection(external::METAHUMAN_ACTOR, self.root(external::METAHUMAN_ACTOR, repo)?)
     }
 
-    pub fn crowd_root(&self, repo: &std::path::Path, npc: NpcLifeOptions) -> Result<Option<std::path::PathBuf>> {
-        self.crowd_root_with(npc, std::env::var_os(METAHUMAN_CROWD.env), external::default_enabled().then_some(repo))
-    }
-
-    fn crowd_root_with(
-        &self,
-        npc: NpcLifeOptions,
-        var: Option<std::ffi::OsString>,
-        repo: Option<&std::path::Path>,
-    ) -> Result<Option<std::path::PathBuf>> {
-        use eo_agents::humans::BodyStyle;
-        anyhow::ensure!(
-            npc.human_generator.is_some() && matches!(npc.human_body, BodyStyle::Fitted | BodyStyle::Sculpted | BodyStyle::Closeup),
-            "--metahuman-crowd requires --human-generator --human-body"
-        );
-        // A region package may omit the optional set. An explicit location,
-        // broken link or partial installation must still report its error.
-        let optional = matches!(self, Self::External) && var.as_ref().is_none_or(|v| v.is_empty());
-        let root = self.resolve_with(METAHUMAN_CROWD, var, repo)?;
-        if optional && matches!(root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-            return Ok(None);
-        }
-        Self::checked_collection(METAHUMAN_CROWD, root).map(Some)
+    pub fn crowd_root(&self, repo: &std::path::Path) -> Result<std::path::PathBuf> {
+        Self::checked_collection(METAHUMAN_CROWD, self.root(METAHUMAN_CROWD, repo)?)
     }
 }
 
@@ -192,14 +204,11 @@ pub const NPC_MORPHS: u32 = 1 << 7;
 pub const NPC_SSS: u32 = 1 << 8;
 pub const NPC_EYES: u32 = 1 << 9;
 pub const NPC_HAIR_HQ: u32 = 1 << 10;
-pub const NPC_HERO_CAST: u32 = 1 << 11;
 pub const NPC_WRINKLES: u32 = 1 << 12;
 pub const NPC_FUR: u32 = 1 << 13;
-/// (`--player-dna`) The unified digital-human pack and its strand hair.
-pub const NPC_HUMAN_DNA: u32 = 1 << 14;
 pub const NPC_STRAND_HAIR: u32 = 1 << 15;
 pub const NPC_HERO_PROBE: u32 = 1 << 16;
-/// (`--portrait-dof`, with `--npc-hero` or `--player-dna`, under the camera model) the depth
+/// (`--portrait-dof`, with `--npc-hero`, under the camera model) the depth
 /// of field focused on the nearest hero's eyes. A camera choice that blurs the whole frame
 /// behind the hero, so a switch of its own: `--npc-hero` alone leaves the frame's focus as it was.
 pub const NPC_PORTRAIT_DOF: u32 = 1 << 17;
@@ -210,19 +219,16 @@ pub const NPC_PEOPLE_WARDROBE: u32 = 1 << 21;
 /// Local, fitted actor. Adds a mouth rig and screen-dependent groom detail.
 pub const NPC_PEOPLE_PORTRAIT: u32 = 1 << 22;
 /// What `--npc-hero` turns on: live poses (IK, car entry and exit, seated drivers with
-/// `--npc-life`'s cars), HD heads and morphs, subsurface skin, eyes, hair, the close-up
-/// cast, wrinkles, fuzz and stubble, and the hero probe.
-pub const NPC_HERO_MASK: u32 = NPC_LIVE_POSE | NPC_HD_HEAD | NPC_MORPHS | NPC_SSS | NPC_EYES | NPC_HAIR_HQ | NPC_HERO_CAST | NPC_WRINKLES | NPC_FUR | NPC_HERO_PROBE;
-/// What `--player-dna` turns on: the people (the player among them) from the unified
-/// digital-human pack, with their strand hair.
-pub const NPC_PLAYER_DNA_MASK: u32 = NPC_HUMAN_DNA | NPC_STRAND_HAIR;
+/// `--npc-life` cars), HD heads and morphs, subsurface skin, eyes, hair,
+/// wrinkles, fuzz and stubble, and the hero probe.
+pub const NPC_HERO_MASK: u32 = NPC_LIVE_POSE | NPC_HD_HEAD | NPC_MORPHS | NPC_SSS | NPC_EYES | NPC_HAIR_HQ | NPC_WRINKLES | NPC_FUR | NPC_HERO_PROBE;
 /// The hero renderer's parts, any switch's.
-pub const NPC_HERO_ALL: u32 = NPC_HERO_MASK | NPC_PLAYER_DNA_MASK | NPC_PORTRAIT_DOF | NPC_INSET_SHADOWS | NPC_EYE_CHART | NPC_STRAND_DEPTH_ORDER | NPC_PEOPLE_WARDROBE | NPC_PEOPLE_PORTRAIT;
+pub const NPC_HERO_ALL: u32 = NPC_HERO_MASK | NPC_STRAND_HAIR | NPC_PORTRAIT_DOF | NPC_INSET_SHADOWS | NPC_EYE_CHART | NPC_STRAND_DEPTH_ORDER | NPC_PEOPLE_WARDROBE | NPC_PEOPLE_PORTRAIT;
 const _: () = assert!(NPC_HERO_ALL & NPC_LIFE_SIM_MASK == 0 && NPC_HERO_ALL & (1 << 3) == 0);
 
-/// (`--npc-life` / `--no-npc-life`, `--npc-hero`, `--player-dna`) The resident NPC
+/// (`--npc-life` / `--no-npc-life`, `--npc-hero`) The resident NPC
 /// life and near-field hero switches, resolved. All off by default (`OFF`), on every tier.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NpcLifeOptions {
     pub daily: bool,
     /// Persistent residents with daily schedules and A* trips (eo-sim `life`).
@@ -269,36 +275,22 @@ pub struct NpcLifeOptions {
     pub eyes: bool,
     /// (`--npc-hero`) the Marschner hair shading (R, TT, TRT).
     pub hair_hq: bool,
-    /// (`--npc-hero`) the close-up cast for the residents' hero candidates.
-    pub hero_cast: bool,
     /// (`--npc-hero`) the expression wrinkles.
     pub wrinkles: bool,
     /// (`--npc-hero`) the cloth fuzz and the stubble shells.
     pub fur: bool,
-    /// (`--player-dna`) the unified digital-human pack.
-    pub human_dna: bool,
-    /// Runtime cast seed. Does not affect the simulated population.
-    pub human_generator: Option<u64>,
-    /// Fitted silhouettes for the original cast. No simulation or network bit.
-    pub human_body: eo_agents::humans::BodyStyle,
-    /// (`--shared-skeleton`, with `--human-generator`) the original cast on
-    /// the crowd's own skeletons, moved by the crowd's clips. No simulation or
-    /// network bit.
-    pub human_skeleton: bool,
-    /// Bake optional motion packs on the generator bind, keeping fitted actors compatible.
-    pub human_motions: bool,
+    /// Stable appearance seed, independent of the simulation and graphics tier.
+    pub resident_seed: u64,
     /// Cook a complementary outfit and frame for each fitted resident, when available.
     pub resident_variants: bool,
-    pub no_human_cache: bool,
     /// Source when unset, varied when requested. A negative switch closes both style overrides.
     pub portrait_hair: Option<bool>,
     pub portrait_hair_all: Option<bool>,
     pub portrait_sculpt: bool,
     pub portrait_tint: bool,
-    pub human_recipes: bool,
-    /// Fit adult body profiles once on the generator's existing binds.
+    /// Fit adult body profiles to the shared skeleton.
     pub human_proportions: bool,
-    /// (`--player-dna`) the digital humans' strand hair.
+    /// Render authored hair strands on compatible portraits.
     pub strand_hair: bool,
     /// (`--npc-hero`) the hero's street reflection and bounce probe.
     pub hero_probe: bool,
@@ -313,6 +305,10 @@ pub struct NpcLifeOptions {
     pub strand_depth_order: bool,
     pub people_wardrobe: bool,
     pub people_portrait: bool,
+}
+
+impl Default for NpcLifeOptions {
+    fn default() -> Self { Self::OFF }
 }
 
 impl NpcLifeOptions {
@@ -340,21 +336,14 @@ impl NpcLifeOptions {
             sss: mask & NPC_SSS != 0,
             eyes: mask & NPC_EYES != 0,
             hair_hq: mask & NPC_HAIR_HQ != 0,
-            hero_cast: mask & NPC_HERO_CAST != 0,
             wrinkles: mask & NPC_WRINKLES != 0,
             fur: mask & NPC_FUR != 0,
-            human_dna: mask & NPC_HUMAN_DNA != 0,
-            human_generator: None,
-            human_body: eo_agents::humans::BodyStyle::Original,
-            human_skeleton: false,
-            human_motions: false,
+            resident_seed: 42,
             resident_variants: false,
-            no_human_cache: false,
             portrait_hair: None,
             portrait_hair_all: None,
             portrait_sculpt: false,
             portrait_tint: false,
-            human_recipes: false,
             human_proportions: false,
             strand_hair: mask & NPC_STRAND_HAIR != 0,
             hero_probe: mask & NPC_HERO_PROBE != 0,
@@ -378,10 +367,8 @@ impl NpcLifeOptions {
             | (self.sss as u32 * NPC_SSS)
             | (self.eyes as u32 * NPC_EYES)
             | (self.hair_hq as u32 * NPC_HAIR_HQ)
-            | (self.hero_cast as u32 * NPC_HERO_CAST)
             | (self.wrinkles as u32 * NPC_WRINKLES)
             | (self.fur as u32 * NPC_FUR)
-            | (self.human_dna as u32 * NPC_HUMAN_DNA)
             | (self.strand_hair as u32 * NPC_STRAND_HAIR)
             | (self.hero_probe as u32 * NPC_HERO_PROBE)
             | (self.portrait_dof as u32 * NPC_PORTRAIT_DOF)
@@ -392,12 +379,12 @@ impl NpcLifeOptions {
             | (self.people_portrait as u32 * NPC_PEOPLE_PORTRAIT)
     }
 
-    /// (`--npc-hero`, `--player-dna`) Whether any part of the hero renderer is on.
+    /// (`--npc-hero`) Whether any part of the hero renderer is on.
     pub const fn any_hero(self) -> bool {
         self.mask() & NPC_HERO_ALL != 0
     }
 
-    /// (`--npc-hero`, `--player-dna`) The hero renderer's switches (eo-render `people_hero`).
+    /// (`--npc-hero`) The hero renderer's switches (eo-render `people_hero`).
     pub fn hero_features(self) -> eo_render::people_hero::HeroPeopleFeatures {
         eo_render::people_hero::HeroPeopleFeatures {
             hd_head: self.hd_head,
@@ -406,10 +393,9 @@ impl NpcLifeOptions {
             eyes: self.eyes,
             hair_hq: self.hair_hq,
             live_pose: self.live_pose,
-            hero_cast: self.hero_cast,
+
             wrinkles: self.wrinkles,
             fur: self.fur,
-            human_dna: self.human_dna,
             strand_hair: self.strand_hair,
             hero_probe: self.hero_probe,
             portrait_dof: self.portrait_dof,
@@ -865,7 +851,7 @@ pub struct Switches {
     // the world switches (no tier sets them).
     structures: Option<bool>,
     tunnels: Option<bool>,
-    // (`--npc-hero`, `--player-dna [preset|seed]`, `--portrait-dof`, granular `--people-*` / `--hero-probe`;
+    // (`--npc-hero`, `--portrait-dof`, granular `--people-*` / `--hero-probe`;
     // no quality tier sets them; `--play` / `--play-look` enables `--npc-hero` via `play::play_tier`).
     npc_hero: Option<bool>,
     npc_behavior: Option<bool>,
@@ -879,23 +865,17 @@ pub struct Switches {
     hero_set: u32,
     hero_clr: u32,
     portrait_dof: Option<bool>,
-    player_dna: Option<(bool, Option<String>)>,
-    metahuman_actor: Option<ActorSource>,
-    metahuman_fit: Option<ActorSource>,
-    metahuman_crowd: Option<ActorSource>,
-    human_generator: Option<u64>,
-    human_body: eo_agents::humans::BodyStyle,
-    human_sculpt: bool,
-    human_closeup: bool,
-    human_skeleton: bool,
-    human_motions: bool,
+    people_motions: Option<bool>,
+    no_external: bool,
+    metahuman_actor: CastChoice,
+    metahuman_fit: CastChoice,
+    metahuman_crowd: CastChoice,
+    resident_seed: Option<u64>,
     resident_variants: bool,
-    no_human_cache: bool,
     portrait_hair: Option<bool>,
     portrait_hair_all: Option<bool>,
     portrait_sculpt: bool,
     portrait_tint: bool,
-    human_recipes: bool,
     human_proportions: bool,
     // (`--photoreal` / `--no-photoreal`; opt-in everywhere, no tier or play-look sets it)
     photoreal: Option<bool>,
@@ -1736,6 +1716,7 @@ impl Switches {
                 self.tunnels = Some(flag == "--tunnels");
                 0
             }
+            "--no-external" => { self.no_external = true; return Ok(None); }
             "--metahuman-actor" | "--metahuman-fit" | "--metahuman-crowd" => {
                 let target = match flag {
                     "--metahuman-fit" => &mut self.metahuman_fit,
@@ -1746,75 +1727,48 @@ impl Switches {
                     if path.trim().is_empty() {
                         bail!("{flag} expects a nonempty directory");
                     }
-                    *target = Some(ActorSource::Directory(path.into()));
+                    *target = CastChoice::Required(ActorSource::Directory(path.into()));
                     1
                 } else {
-                    *target = Some(ActorSource::External);
+                    *target = CastChoice::Required(ActorSource::External);
                     0
                 }
             }
             "--no-metahuman-fit" => {
-                self.metahuman_fit = None;
+                self.metahuman_fit = CastChoice::Disabled;
                 0
             }
             "--no-metahuman-crowd" => {
-                self.metahuman_crowd = None;
+                self.metahuman_crowd = CastChoice::Disabled;
                 0
             }
             "--no-metahuman-actor" => {
-                self.metahuman_actor = None;
-                self.metahuman_fit = None;
+                self.metahuman_actor = CastChoice::Disabled;
+                self.metahuman_fit = CastChoice::Disabled;
                 0
             }
-            "--human-generator" => {
-                if let Some(v) = next.filter(|s| !s.starts_with("--")) {
-                    self.human_generator = Some(v.parse().map_err(|_| anyhow!("--human-generator expects an unsigned integer seed"))?);
-                    1
-                } else {
-                    self.human_generator = Some(42);
-                    0
-                }
-            }
-            "--no-human-generator" => {
-                self.human_generator = None;
+            "--metahumans" | "--no-metahumans" => {
+                let choice = if on { CastChoice::Auto } else { CastChoice::Disabled };
+                self.metahuman_actor = choice.clone();
+                self.metahuman_fit = choice.clone();
+                self.metahuman_crowd = choice;
                 0
             }
-            "--human-body" | "--no-human-body" | "--human-training" | "--no-human-training" => {
-                use eo_agents::humans::BodyStyle;
-                self.human_body = match flag {
-                    "--human-training" => BodyStyle::Training,
-                    "--no-human-body" => BodyStyle::Original,
-                    "--no-human-training" if self.human_body != BodyStyle::Training => self.human_body,
-                    _ => BodyStyle::Fitted,
-                };
-                0
+            "--resident-seed" => {
+                self.resident_seed = Some(next.and_then(|s| s.parse().ok())
+                    .ok_or_else(|| anyhow!("--resident-seed expects an unsigned 64-bit integer"))?);
+                1
             }
-            "--human-closeup" | "--no-human-closeup" => {
-                self.human_closeup = flag == "--human-closeup";
-                0
-            }
-            "--human-sculpt" | "--no-human-sculpt" => {
-                self.human_sculpt = flag == "--human-sculpt";
+            "--people-motions" | "--no-people-motions" => {
+                self.people_motions = Some(on);
                 0
             }
             "--resident-variants" | "--no-resident-variants" => {
                 self.resident_variants = flag == "--resident-variants";
                 0
             }
-            "--human-motions" | "--no-human-motions" => {
-                self.human_motions = flag == "--human-motions";
-                0
-            }
-            "--shared-skeleton" | "--no-shared-skeleton" => {
-                self.human_skeleton = flag == "--shared-skeleton";
-                0
-            }
             "--human-proportions" | "--no-human-proportions" => {
                 self.human_proportions = flag == "--human-proportions";
-                0
-            }
-            "--human-recipes" | "--no-human-recipes" => {
-                self.human_recipes = flag == "--human-recipes";
                 0
             }
             "--portrait-sculpt" | "--no-portrait-sculpt" => {
@@ -1831,10 +1785,6 @@ impl Switches {
             }
             "--portrait-hair" | "--no-portrait-hair" => {
                 self.portrait_hair = Some(flag == "--portrait-hair");
-                0
-            }
-            "--no-human-generator-cache" => {
-                self.no_human_cache = true;
                 0
             }
             "--npc-carry-grip" | "--no-npc-carry-grip" => {
@@ -1896,7 +1846,6 @@ impl Switches {
             | "--people-hair-hq" | "--no-people-hair-hq"
             | "--strand-hair" | "--no-strand-hair"
             | "--strand-depth-order" | "--no-strand-depth-order"
-            | "--people-hero-cast" | "--no-people-hero-cast"
             | "--people-wrinkles" | "--no-people-wrinkles"
             | "--people-fur" | "--no-people-fur"
             | "--hero-probe" | "--no-hero-probe" => {
@@ -1925,8 +1874,6 @@ impl Switches {
                     "--no-strand-depth-order" => (NPC_STRAND_DEPTH_ORDER, false),
                     "--people-hair-hq" => (NPC_HAIR_HQ, true),
                     "--no-people-hair-hq" => (NPC_HAIR_HQ, false),
-                    "--people-hero-cast" => (NPC_HERO_CAST, true),
-                    "--no-people-hero-cast" => (NPC_HERO_CAST, false),
                     "--people-wrinkles" => (NPC_WRINKLES, true),
                     "--no-people-wrinkles" => (NPC_WRINKLES, false),
                     "--people-fur" => (NPC_FUR, true),
@@ -1945,21 +1892,6 @@ impl Switches {
             }
             "--portrait-dof" | "--no-portrait-dof" => {
                 self.portrait_dof = Some(flag == "--portrait-dof");
-                0
-            }
-            // an optional identity: a preset's name or index, or a seed (decimal or 0x hex).
-            "--player-dna" => match next.filter(|v| !v.is_empty() && !v.starts_with("--")) {
-                Some(v) => {
-                    self.player_dna = Some((true, Some(v.to_string())));
-                    1
-                }
-                None => {
-                    self.player_dna = Some((true, None));
-                    0
-                }
-            },
-            "--no-player-dna" => {
-                self.player_dna = Some((false, None));
                 0
             }
             "--photoreal" | "--no-photoreal" => {
@@ -2335,15 +2267,13 @@ impl Switches {
         a.look.micro_shadow = self.micro_shadow.unwrap_or(false); // (`--micro-shadow`) opt-in on every tier and the play look
         a.look.kit_scan_gaps = self.kit_scan_gaps.unwrap_or(false); // (`--kit-scan-gaps`) opt-in on every tier and the play look
         a.structures = self.structures.unwrap_or(false).then(|| eo_structures::StructureOptions { tunnels: self.tunnels.unwrap_or(false) });
-        // (`--npc-hero`, `--player-dna`, `--portrait-dof`, granular `--people-*` / `--hero-probe`)
+        // (`--npc-hero`, `--portrait-dof`, granular `--people-*` / `--hero-probe`)
         // over whatever `--npc-life` set; no quality tier sets them (`--play` / `--play-look`
         // enables `--npc-hero` via `play::play_tier`). Portrait focus needs a hero to focus on.
-        let dna = self.player_dna.as_ref().is_some_and(|(on, _)| *on);
         let base_hero = if self.npc_hero.unwrap_or(false) { NPC_HERO_MASK } else { 0 };
-        let hero = ((base_hero | self.hero_set) & !self.hero_clr) | if dna { NPC_PLAYER_DNA_MASK & !self.hero_clr } else { 0 };
-        // Strand jobs need the live head and its hair pass. Player DNA
-        // already provided a strand pipeline before the separate switch.
-        let hero = if dna || hero & (NPC_HD_HEAD | NPC_LIVE_POSE | NPC_HAIR_HQ) == (NPC_HD_HEAD | NPC_LIVE_POSE | NPC_HAIR_HQ) {
+        let hero = (base_hero | self.hero_set) & !self.hero_clr;
+        // Strand jobs need the live head and its hair pass.
+        let hero = if hero & (NPC_HD_HEAD | NPC_LIVE_POSE | NPC_HAIR_HQ) == (NPC_HD_HEAD | NPC_LIVE_POSE | NPC_HAIR_HQ) {
             hero
         } else {
             hero & !NPC_STRAND_HAIR
@@ -2371,26 +2301,29 @@ impl Switches {
         a.npc.stories = self.npc_stories.unwrap_or(false);
         a.npc.raw_dialogue = self.npc_raw_dialogue.unwrap_or(false);
         a.npc.carry_grip = self.carry_grip && a.npc.live_pose;
-        a.metahuman_actor = self.metahuman_actor.clone();
-        a.metahuman_fit = self.metahuman_fit.clone();
-        a.metahuman_crowd = self.metahuman_crowd.clone();
-        a.npc.human_generator = self.human_generator;
-        if self.human_generator.is_some() {
-            a.npc.human_body = self.human_body.with_sculpt(self.human_sculpt).with_closeup(self.human_closeup);
-            a.npc.human_skeleton = self.human_skeleton;
-            a.npc.human_motions = self.human_motions && !self.human_skeleton;
-            a.npc.human_recipes = self.human_recipes;
-            a.npc.human_proportions = self.human_proportions
-                && a.npc.human_body != eo_agents::humans::BodyStyle::Original;
-            a.npc.resident_variants = self.resident_variants && a.npc.human_recipes
-                && a.npc.human_proportions && a.npc.people_portrait && a.metahuman_crowd.is_some();
+        let repo = if a.agents && !self.no_external && external::default_enabled() {
+            eo_data::DataPaths::discover().ok().map(|p| p.repo_root)
+        } else {
+            None
+        };
+        a.metahuman_actor = self.metahuman_actor.select(external::METAHUMAN_ACTOR, repo.as_deref(), a.agents);
+        a.metahuman_crowd = self.metahuman_crowd.select(METAHUMAN_CROWD, repo.as_deref(), a.agents);
+        // A separately supplied head must not silently inherit another
+        // installation's measurements. Explicit fit requests still win.
+        let auto_fit = a.metahuman_actor.is_some()
+            && !matches!(self.metahuman_actor, CastChoice::Required(ActorSource::Directory(_)));
+        a.metahuman_fit = self.metahuman_fit.select(METAHUMAN_FIT, repo.as_deref(), auto_fit);
+        a.npc.resident_seed = self.resident_seed.unwrap_or(42);
+        if let Some(on) = self.people_motions {
+            a.people_motions = on;
         }
-        a.npc.no_human_cache = self.no_human_cache;
+        a.npc.human_proportions = self.human_proportions;
+        a.npc.resident_variants = self.resident_variants && a.npc.human_proportions
+            && a.npc.people_portrait && a.metahuman_crowd.is_some();
         a.npc.portrait_hair = self.portrait_hair;
         a.npc.portrait_hair_all = self.portrait_hair_all;
         a.npc.portrait_sculpt = self.portrait_sculpt;
         a.npc.portrait_tint = self.portrait_tint;
-        a.player_dna = self.player_dna.as_ref().filter(|(on, _)| *on).and_then(|(_, spec)| spec.clone());
         // (eo-ui light_switches) the critic-gated lighting switches: the table's for this tier (the
         // play look's is High's), the line's `--X` / `--no-X` over them. What an earlier pass took
         // from the line stays (ui.rs re-applies a stored tier with a fresh `Switches`).
@@ -3446,96 +3379,42 @@ mod tests {
     }
 
     #[test]
-    fn human_motions_use_the_original_bind_and_preserve_simulation_switches() {
-        let original = parse(&["--human-generator", "37"]);
-        let cast = parse(&["--human-generator", "37", "--human-motions"]);
-        assert!(!original.npc.human_motions);
-        assert!(cast.npc.human_motions && !cast.npc.human_skeleton);
-        assert_eq!(cast.npc.mask(), original.npc.mask());
-        assert!(!parse(&["--human-motions", "--no-human-generator"]).npc.human_motions);
-        assert!(!parse(&["--human-generator", "--human-motions", "--no-human-motions"]).npc.human_motions);
-        let shared = parse(&["--human-generator", "--shared-skeleton", "--human-motions"]);
-        assert!(shared.npc.human_skeleton && !shared.npc.human_motions);
+    fn resident_seed_is_deterministic_and_independent_of_simulation() {
+        assert_eq!(NpcLifeOptions::default().resident_seed, 42);
+        let base = parse(&["--npc-life"]);
+        assert_eq!(base.npc.resident_seed, 42);
+        for value in [0, 37, u64::MAX] {
+            let seed = value.to_string();
+            let a = parse(&["--npc-life", "--resident-seed", "9", "--resident-seed", &seed]);
+            assert_eq!(a.npc.resident_seed, value);
+            assert_eq!(a.npc.mask(), base.npc.mask());
+        }
+        for raw in [&["--resident-seed"][..], &["--resident-seed", "-1"], &["--resident-seed", "bad"], &["--resident-seed", "18446744073709551616"]] {
+            assert!(crate::parse_args_from(&raw.iter().map(|s| s.to_string()).collect::<Vec<_>>()).is_err());
+        }
     }
 
     #[test]
-    fn human_proportions_require_a_fitted_generator_and_respect_the_last_switch() {
-        let cast = ["--human-generator", "37", "--human-body"];
-        assert!(!parse(&cast).npc.human_proportions);
-        assert!(!parse(&["--human-proportions"]).npc.human_proportions);
-        assert!(!parse(&["--human-generator", "37", "--no-human-body", "--human-proportions"]).npc.human_proportions);
-        let on = parse(&[&cast[..], &["--human-proportions"]].concat());
+    fn human_proportions_respect_the_last_switch() {
+        let base = parse(&["--metahuman-crowd", "local"]);
+        assert!(!base.npc.human_proportions);
+        let on = parse(&["--metahuman-crowd", "local", "--human-proportions"]);
         assert!(on.npc.human_proportions);
-        assert_eq!(parse(&cast).npc.mask(), on.npc.mask());
-        assert!(!parse(&[&cast[..], &["--human-proportions", "--no-human-proportions"]].concat()).npc.human_proportions);
+        assert_eq!(base.npc.mask(), on.npc.mask());
+        assert!(!parse(&["--human-proportions", "--no-human-proportions"]).npc.human_proportions);
     }
 
     #[test]
-    fn human_recipes_preserve_generator_seed_and_simulation() {
-        let single = parse(&["--human-generator", "37", "--human-body"]);
-        let cast = parse(&["--human-generator", "37", "--human-body", "--human-recipes"]);
-        assert!(!single.npc.human_recipes);
-        assert!(cast.npc.human_recipes);
-        assert_eq!(cast.npc.human_generator, Some(37));
-        assert_eq!(single.npc.mask(), cast.npc.mask());
-        assert!(!parse(&["--human-recipes"]).npc.human_recipes);
-        assert_eq!(single.npc, parse(&[
-            "--human-generator", "37", "--human-body", "--human-recipes", "--no-human-recipes",
-        ]).npc);
-    }
-
-    #[test]
-    fn human_generator_body_is_opt_in_and_does_not_change_the_seed_or_life_mask() {
-        let prior = parse(&["--human-generator", "17", "--npc-life"]);
-        let next = parse(&["--human-body", "--human-generator", "17", "--npc-life"]);
-        use eo_agents::humans::BodyStyle;
-        assert_eq!(prior.npc.human_body, BodyStyle::Original);
-        assert_eq!(next.npc.human_body, BodyStyle::Fitted);
-        assert_eq!(parse(&["--human-generator", "--human-training"]).npc.human_body, BodyStyle::Training);
-        assert_eq!(parse(&["--human-generator", "--human-training", "--no-human-training"]).npc.human_body, BodyStyle::Fitted);
-        let sculpt = parse(&["--human-sculpt", "--human-body", "--human-generator", "17", "--npc-life"]);
-        assert_eq!(sculpt.npc.human_body, BodyStyle::Sculpted);
-        let detail = parse(&["--human-generator", "17", "--human-closeup", "--human-sculpt", "--human-training"]);
-        assert_eq!(detail.npc.human_body, BodyStyle::CloseupTraining);
-        assert_eq!(detail.npc.human_generator, Some(17));
-        assert_eq!(parse(&["--human-generator", "--human-sculpt", "--human-training", "--human-closeup", "--no-human-closeup"]).npc.human_body, BodyStyle::SculptedTraining);
-        assert_eq!(parse(&["--human-generator", "--human-body", "--human-sculpt", "--human-closeup"]).npc.human_body, BodyStyle::Closeup);
-        assert_eq!(parse(&["--human-generator", "--human-closeup", "--no-human-sculpt", "--human-body"]).npc.human_body, BodyStyle::Fitted);
-        assert_eq!(sculpt.npc.mask(), next.npc.mask());
-        assert_eq!(parse(&["--human-generator", "--human-training", "--human-sculpt"]).npc.human_body, BodyStyle::SculptedTraining);
-        assert_eq!(parse(&["--human-generator", "--human-sculpt", "--human-training", "--no-human-sculpt"]).npc.human_body, BodyStyle::Training);
-        assert_eq!(parse(&["--human-generator", "--human-sculpt", "--no-human-body"]).npc.human_body, BodyStyle::Original);
-        assert_eq!(prior.npc.mask(), next.npc.mask());
-        assert_eq!(next.npc.human_generator, Some(17));
-        assert_eq!(parse(&["--human-body", "--human-generator", "17", "--no-human-body", "--npc-life"]).npc, prior.npc);
-        assert_eq!(parse(&["--human-body", "--no-human-generator"]).npc, NpcLifeOptions::OFF);
-    }
-
-    #[test]
-    fn shared_skeleton_is_opt_in_with_the_generator_and_changes_no_life_bit() {
-        let prior = parse(&["--human-generator", "17", "--human-body", "--npc-life"]);
-        let next = parse(&["--human-generator", "17", "--human-body", "--npc-life", "--shared-skeleton"]);
-        assert!(!prior.npc.human_skeleton);
-        assert!(next.npc.human_skeleton);
-        assert_eq!(prior.npc.mask(), next.npc.mask());
-        assert_eq!(prior.npc.human_body, next.npc.human_body);
-        assert_eq!(parse(&["--human-generator", "--shared-skeleton", "--no-shared-skeleton"]).npc, parse(&["--human-generator"]).npc);
-        // Without the generator there is no cast to put on it.
-        assert_eq!(parse(&["--shared-skeleton"]).npc, NpcLifeOptions::OFF);
-    }
-
-    #[test]
-    fn metahuman_actor_is_opt_in_and_reversible() {
+    fn metahuman_actor_selection_is_reversible() {
         let a = parse(&["--metahuman-actor", "local"]);
         assert_eq!(a.metahuman_actor, Some(ActorSource::Directory("local".into())));
         assert_eq!(a.npc, parse(&[]).npc);
-        let normal = ["--play-look", "--human-generator", "17", "--human-body"];
+        let normal = ["--play-look", "--resident-seed", "17"];
         let opt = [normal.as_slice(), &["--metahuman-actor"]].concat();
         assert_eq!(parse(&normal).npc, parse(&opt).npc);
-        let base = parse(&["--human-generator", "17", "--player-dna", "3"]);
-        let off = parse(&["--human-generator", "17", "--player-dna", "3", "--metahuman-actor", "none", "--no-metahuman-actor"]);
+        let base = parse(&["--resident-seed", "17"]);
+        let off = parse(&["--resident-seed", "17", "--metahuman-actor", "none", "--no-metahuman-actor"]);
         assert_eq!(base.npc, off.npc);
-        assert_eq!(base.player_dna, off.player_dna);
         assert_eq!(off.metahuman_actor, None);
         assert_eq!(parse(&["--metahuman-actor", "local", "--no-metahuman-actor"]).npc, parse(&[]).npc);
         assert!(crate::parse_args_from(&["--metahuman-actor".into(), "".into()]).is_err());
@@ -3563,8 +3442,8 @@ mod tests {
 
     #[test]
     fn resident_variants_require_a_fitted_population() {
-        let cast = ["--human-generator", "17", "--human-body", "--npc-hero", "--people-portrait",
-            "--human-recipes", "--human-proportions", "--metahuman-crowd", "local"];
+        let cast = ["--resident-seed", "17", "--npc-hero", "--people-portrait",
+            "--human-proportions", "--metahuman-crowd", "local"];
         let configured = |off: &str| parse(&[&cast[..], &["--resident-variants", off]].concat()).npc;
         let baseline = parse(&cast).npc;
         assert!(!baseline.resident_variants);
@@ -3572,7 +3451,7 @@ mod tests {
         assert!(fitted.resident_variants);
         fitted.resident_variants = false;
         assert_eq!(fitted, baseline);
-        for flag in ["--no-resident-variants", "--no-human-recipes", "--no-human-proportions",
+        for flag in ["--no-resident-variants", "--no-human-proportions",
                      "--no-people-portrait", "--no-metahuman-crowd"] {
             assert!(!configured(flag).resident_variants, "{flag}");
         }
@@ -3580,15 +3459,15 @@ mod tests {
 
     #[test]
     fn metahuman_crowd_is_independent_and_reversible() {
-        let ordinary = parse(&["--human-generator", "17", "--human-body"]);
+        let ordinary = parse(&["--no-metahumans", "--resident-seed", "17"]);
         assert!(ordinary.metahuman_crowd.is_none());
-        let crowd = parse(&["--metahuman-crowd", "local", "--human-generator", "17", "--human-body"]);
+        let crowd = parse(&["--no-metahumans", "--metahuman-crowd", "local", "--resident-seed", "17"]);
         let local = Some(ActorSource::Directory("local".into()));
         assert_eq!(crowd.metahuman_crowd, local);
         assert!(crowd.metahuman_actor.is_none() && crowd.metahuman_fit.is_none());
         assert_eq!(crowd.npc, ordinary.npc);
 
-        let all = ["--human-generator", "--human-body", "--metahuman-actor", "cast",
+        let all = ["--metahuman-actor", "cast",
                    "--metahuman-fit", "fit", "--metahuman-crowd", "local"];
         let combined = parse(&all);
         assert_eq!(combined.metahuman_crowd, local);
@@ -3606,41 +3485,70 @@ mod tests {
     }
 
     #[test]
-    fn metahuman_crowd_checks_roots_and_generator_requirements() {
-        let repo = std::path::Path::new("game");
-        let source = ActorSource::External;
-        assert_eq!(source.resolve_with(METAHUMAN_CROWD, None, Some(repo)).unwrap(), repo.join("external/metahuman-crowd"));
-        assert_eq!(source.resolve_with(METAHUMAN_CROWD, Some("private".into()), None).unwrap(), std::path::Path::new("private"));
-        let disabled = source.resolve_with(METAHUMAN_CROWD, None, None).unwrap_err().to_string();
-        assert!(disabled.contains("EO_METAHUMAN_CROWD") && disabled.contains("--no-external"));
-        let explicit = ActorSource::Directory(std::env::current_exe().unwrap());
-        assert_eq!(explicit.resolve_with(METAHUMAN_CROWD, Some("private".into()), None).unwrap(), std::env::current_exe().unwrap());
-        for flags in [&[][..], &["--human-generator"], &["--human-generator", "--human-body", "--no-human-body"]] {
-            let err = explicit.crowd_root(repo, parse(flags).npc).unwrap_err().to_string();
-            assert!(err.contains("--human-generator --human-body"));
+    fn metahuman_defaults_only_discover_installed_sources() {
+        let args = parse(&[]);
+        let expected = |set: Set| {
+            let path = set.root()?;
+            (set.from_env() || path.symlink_metadata().is_ok()).then_some(ActorSource::Directory(path))
+        };
+        assert_eq!(args.metahuman_actor, expected(external::METAHUMAN_ACTOR));
+        assert_eq!(args.metahuman_crowd, expected(METAHUMAN_CROWD));
+        assert_eq!(args.metahuman_fit, args.metahuman_actor.as_ref().and_then(|_| expected(METAHUMAN_FIT)));
+
+        let disabled = parse(&["--no-external"]);
+        for (set, source) in [(external::METAHUMAN_ACTOR, disabled.metahuman_actor),
+                              (METAHUMAN_CROWD, disabled.metahuman_crowd),
+                              (METAHUMAN_FIT, disabled.metahuman_fit)] {
+            if !set.from_env() { assert_eq!(source, None); }
         }
-        let npc = parse(&["--human-generator", "--human-body"]).npc;
-        let missing = explicit.crowd_root(repo, npc).unwrap_err().to_string();
-        assert!(missing.contains("--metahuman-crowd: missing cast.json"));
+        let explicit = parse(&["--no-external", "--metahuman-actor", "private", "--metahuman-crowd", "people"]);
+        assert_eq!(explicit.metahuman_actor, Some(ActorSource::Directory("private".into())));
+        assert_eq!(explicit.metahuman_crowd, Some(ActorSource::Directory("people".into())));
+        assert!(explicit.metahuman_fit.is_none());
+        let none = parse(&["--no-agents"]);
+        assert!(none.metahuman_actor.is_none() && none.metahuman_crowd.is_none() && none.metahuman_fit.is_none());
     }
 
     #[test]
-    fn metahuman_crowd_falls_back_only_for_an_absent_optional_pack() {
+    fn metahuman_sources_distinguish_absent_and_explicit_packs() {
         let dir = std::env::temp_dir().join(format!("eo-optional-crowd-{}", std::process::id()));
         let set = dir.join("external/metahuman-crowd");
-        let npc = parse(&["--human-generator", "--human-body"]).npc;
-        let source = ActorSource::External;
-        let load = || source.crowd_root_with(npc, None, Some(&dir));
-        assert_eq!(load().unwrap(), None);
-        assert!(source.crowd_root_with(npc, None, None).is_err());
-        assert!(source.crowd_root_with(npc, Some(set.clone().into_os_string()), Some(&dir)).is_err());
-        assert!(ActorSource::Directory(set.clone()).crowd_root_with(npc, None, Some(&dir)).is_err());
+        let load = || CastChoice::automatic(METAHUMAN_CROWD, None, Some(&dir));
+        assert_eq!(load(), None);
+        assert_eq!(CastChoice::automatic(METAHUMAN_CROWD, None, None), None);
+        let override_path = dir.join("private");
+        let override_source = CastChoice::automatic(METAHUMAN_CROWD, Some(override_path.clone().into_os_string()), Some(&dir));
+        assert_eq!(override_source, Some(ActorSource::Directory(override_path)));
+        let private = CastChoice::automatic(METAHUMAN_CROWD, Some(set.clone().into_os_string()), None).unwrap();
+        assert!(private.crowd_root(&dir).unwrap_err().to_string().contains("missing cast.json"));
+        assert!(ActorSource::Directory(set.clone()).crowd_root(&dir).is_err());
         std::fs::create_dir_all(&set).unwrap();
-        let partial = load();
+        let partial = load().unwrap().crowd_root(&dir);
+        std::fs::write(set.join("cast.json"), "{}").unwrap();
+        let installed = load().unwrap().crowd_root(&dir);
+        std::fs::remove_file(set.join("cast.json")).unwrap();
         std::fs::remove_dir(&set).unwrap();
         std::fs::remove_dir(dir.join("external")).unwrap();
         std::fs::remove_dir(&dir).unwrap();
         assert!(partial.unwrap_err().to_string().contains("missing cast.json"));
+        assert_eq!(installed.unwrap(), set);
+        assert!(ActorSource::External.resolve_with(METAHUMAN_CROWD, None, None).unwrap_err()
+            .to_string().contains("--no-external"));
+        assert!(ActorSource::Directory(dir.clone()).fit_root(&dir).unwrap_err().to_string().contains("missing fit.json"));
+    }
+
+    #[test]
+    fn metahuman_kill_switch_and_explicit_packs_follow_the_last_choice() {
+        let off = parse(&["--metahuman-actor", "lead", "--metahuman-fit", "fit", "--metahuman-crowd", "crowd", "--no-metahumans"]);
+        assert!(off.metahuman_actor.is_none() && off.metahuman_crowd.is_none() && off.metahuman_fit.is_none());
+        let crowd = parse(&["--no-metahumans", "--metahuman-crowd", "local"]);
+        assert_eq!(crowd.metahuman_crowd, Some(ActorSource::Directory("local".into())));
+        assert!(crowd.metahuman_actor.is_none() && crowd.metahuman_fit.is_none());
+        let restored = parse(&["--no-metahumans", "--metahumans"]);
+        let default = parse(&[]);
+        assert_eq!(restored.metahuman_actor, default.metahuman_actor);
+        assert_eq!(restored.metahuman_fit, default.metahuman_fit);
+        assert_eq!(restored.metahuman_crowd, default.metahuman_crowd);
     }
 
     #[test]
@@ -3660,17 +3568,10 @@ mod tests {
     }
 
     #[test]
-    fn human_generator_keeps_simulation_and_explicit_player_choices() {
-        let a = parse(&["--npc-life", "--human-generator", "0", "--player-dna", "4"]);
-        assert_eq!(a.npc.human_generator, Some(0));
-        assert_eq!(a.npc.mask(), NPC_LIFE_SIM_MASK | NPC_PLAYER_DNA_MASK);
-        assert_eq!(a.player_dna.as_deref(), Some("4"));
-        let a = parse(&["--human-generator", "--no-human-generator-cache"]);
-        assert_eq!(a.npc.human_generator, Some(42));
-        assert!(a.npc.no_human_cache);
-        assert_eq!(parse(&["--human-generator", "1", "--no-human-generator"]).npc, NpcLifeOptions::OFF);
-        assert_eq!(parse(&["--human-generator", "--no-human-generator", "--player-dna"]).npc.mask(), NPC_PLAYER_DNA_MASK);
-        assert!(crate::parse_args_from(&["--human-generator".into(), "bad".into()]).is_err());
+    fn old_character_options_are_rejected() {
+        for flag in ["--human-generator", "--human-body", "--human-recipes", "--human-motions", "--shared-skeleton", "--player-dna", "--people-hero-cast", "--test-character", "--no-rocketbox", "--no-rocketbox-motions"] {
+            assert!(crate::parse_args_from(&[flag.into()]).is_err(), "{flag}");
+        }
     }
 
     #[test]
@@ -3684,8 +3585,6 @@ mod tests {
         for gate in ["--no-people-live-pose", "--no-people-hair-hq", "--no-people-hd-head"] {
             assert!(!parse(&["--play-look", flag, gate]).npc.strand_hair);
         }
-        assert_eq!(parse(&["--player-dna", off]).npc.mask(), NPC_HUMAN_DNA);
-        assert_eq!(parse(&["--player-dna", off, flag]).npc.mask(), NPC_PLAYER_DNA_MASK);
     }
 
     #[test]
@@ -3789,12 +3688,10 @@ mod tests {
         for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--npc-life"]] {
             let a = parse(line);
             assert!(!a.npc.any_hero(), "{line:?}");
-            assert_eq!(a.player_dna, None, "{line:?}");
         }
         for line in [&["--play-look"][..], &["--play-look", "--quality", "hyper"]] {
             let a = parse(line);
             assert_eq!(a.npc.mask(), NPC_HERO_MASK, "{line:?}");
-            assert_eq!(a.player_dna, None, "{line:?}");
         }
         assert_eq!(parse(&["--play-look", "--no-npc-hero"]).npc, NpcLifeOptions::OFF);
         // Granular hero kill switches work on `--play-look` and `--npc-hero`.
@@ -3804,26 +3701,16 @@ mod tests {
         assert_eq!(parse(&["--play-look", "--no-people-sss", "--people-sss"]).npc.mask(), NPC_HERO_MASK);
         let a = parse(&["--quality", "hyper", "--npc-hero"]);
         assert_eq!(a.npc.mask(), NPC_HERO_MASK);
-        assert!(a.npc.live_pose && a.npc.sss && a.npc.eyes && !a.npc.portrait_dof && !a.npc.human_dna && !a.npc.any_sim());
+        assert!(a.npc.live_pose && a.npc.sss && a.npc.eyes && !a.npc.portrait_dof && !a.npc.any_sim());
         // the portrait focus: its own switch, and only with a hero to focus on.
         assert_eq!(parse(&["--npc-hero", "--portrait-dof"]).npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
-        assert_eq!(parse(&["--portrait-dof", "--player-dna"]).npc.mask(), NPC_PLAYER_DNA_MASK | NPC_PORTRAIT_DOF);
         assert_eq!(parse(&["--portrait-dof"]).npc, NpcLifeOptions::OFF);
         assert_eq!(parse(&["--npc-hero", "--portrait-dof", "--no-portrait-dof"]).npc.mask(), NPC_HERO_MASK);
         assert_eq!(parse(&["--npc-hero", "--no-npc-hero"]).npc, NpcLifeOptions::OFF);
         // `--npc-life` and the hero combine in either order.
         assert_eq!(parse(&["--npc-hero", "--npc-life"]).npc.mask(), NPC_HERO_MASK | NPC_LIFE_SIM_MASK);
         assert_eq!(parse(&["--npc-life", "--npc-hero", "--no-npc-life"]).npc.mask(), NPC_HERO_MASK);
-        // `--player-dna` with or without an identity.
-        let a = parse(&["--player-dna"]);
-        assert_eq!((a.npc.mask(), a.player_dna.clone()), (NPC_PLAYER_DNA_MASK, None));
-        let a = parse(&["--player-dna", "42", "--npc-hero"]);
-        assert_eq!((a.npc.mask(), a.player_dna.as_deref()), (NPC_PLAYER_DNA_MASK | NPC_HERO_MASK, Some("42")));
-        let a = parse(&["--player-dna", "--npc-hero"]);
-        assert_eq!((a.npc.mask(), a.player_dna.clone()), (NPC_PLAYER_DNA_MASK | NPC_HERO_MASK, None), "a switch after it is not its value");
-        let a = parse(&["--player-dna", "7", "--no-player-dna"]);
-        assert_eq!((a.npc, a.player_dna), (NpcLifeOptions::OFF, None));
-        for m in [NPC_LIFE_SIM_MASK, NPC_HERO_MASK, NPC_PLAYER_DNA_MASK, NPC_PORTRAIT_DOF, NPC_HERO_ALL | NPC_LIFE_SIM_MASK] {
+        for m in [NPC_LIFE_SIM_MASK, NPC_HERO_MASK, NPC_STRAND_HAIR, NPC_PORTRAIT_DOF, NPC_HERO_ALL | NPC_LIFE_SIM_MASK] {
             assert_eq!(NpcLifeOptions::from_mask(m).mask(), m);
         }
     }

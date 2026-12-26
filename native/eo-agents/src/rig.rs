@@ -57,22 +57,14 @@ pub fn joint_rows(lib: &Library, a: &GpuAgent, j: usize) -> Option<[Vec4; 3]> {
     Some(out)
 }
 
-// Imported portraits use the first generator's verified skeleton without
-// joining the population pool. An explicit fit has its own bind.
+// The model's position in the imported library indexes its motion group.
 pub(crate) fn adult_pool(lib: &Library, model: u32) -> Option<usize> {
     lib.meta.people_models.iter().position(|&m| m == model)
-        .or_else(|| lib.meta.metahuman_actor.as_ref()?.models.contains(&model).then_some(0))
-        .or_else(|| lib.meta.metahuman_crowd.as_ref()?.models.contains(&model).then_some(0))
 }
 
 /// The bind positions of `a`'s skeleton (`MotionMeta::group_bind`).
 fn bind_of<'a>(lib: &'a Library, a: &GpuAgent) -> Option<&'a [[f32; 3]]> {
-    if let Some(bind) = lib.meta.metahuman_actor.as_ref().and_then(|c| c.actor_bind(a.model)) {
-        return Some(bind);
-    }
-    let person = adult_pool(lib, a.model)?;
-    let g = *lib.meta.motion.person_group.get(person)? as usize;
-    lib.meta.motion.group_bind.get(g).map(|v| v.as_slice())
+    lib.meta.model_bind(a.model)
 }
 
 /// A point fixed to joint `j` (at `bind`, in the bind's cooked frame), in the world.
@@ -453,7 +445,7 @@ mod tests {
     #[test]
     fn rows_blend_as_the_shader() {
         let mut lib = Library::default();
-        let j = crate::rocketbox::JOINTS.len();
+        let j = crate::skeleton::JOINTS.len();
         lib.meta.clip_frames = [2, 2, 0, 0];
         lib.meta.clip_base = [0, 2, 4, 4];
         // Four frames of one joint table (2 walk, 2 standing), each joint's rows a translation by the frame number.

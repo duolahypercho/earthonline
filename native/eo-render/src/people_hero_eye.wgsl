@@ -1,24 +1,21 @@
 // Dedicated LOD0 Hero AAA Caustic Anatomical Eye Shader (`people_hero.rs`).
 //
 // Prepended with `look_common.wgsl`, `sky_common.wgsl`, feature constants
-// (`HF_HD_HEAD`, `HF_SSS`, `HF_EYES`, `HF_HAIR_HQ`, `HF_HERO_CAST`), and
+// (`HF_HD_HEAD`, `HF_SSS`, `HF_EYES`, `HF_HAIR_HQ`), and
 // `people_hero_common.wgsl`.
 //
-// Works gracefully on BOTH:
-//   - Upgraded single-mesh Rocketbox eye regions (2K `h_hd_albedo` + forward-pole
-//     alignment `normal_root.w` + live gaze axis `eye_target`), AND
-//   - Dedicated anatomical separate-cornea Hero Cast meshes (`HERO_VF_CORNEA_SHELL`,
-//     `HERO_ROLE_CORNEA_IRIS`, `HERO_ROLE_SCLERA`).
+// Mapped globes use the body page. The single-mesh atlas fallback
+// uses the same gaze axis and packed ocular coordinates.
 //
 // Markers 152 and 156 use the licensed eye charts, material masks and
-// single wet interface below. The following effects belong to older rigs:
+// single wet interface below. The atlas path supports:
 //   - True cornea-focused opposite-side iris caustic glow: refracts incoming sun
 //     and local lights through convex cornea (`IOR 1.376`) onto inward-tilted
 //     concave iris bowl so light focuses brightly across the opposite iris arc
 //   - Ultra-crisp wet cornea dual-reflection (`rough = 0.012` pinpoint sun/lamp
 //     catchlight + `0.045` soft sky/cloud sheen)
 //   - Radial stromal iris fiber relief + collarette warmth + dark collagen limbus
-//     ring (cleanly overlaid on both Rocketbox 2K iris and Hero Cast iris atlas)
+//     ring (cleanly overlaid on the photographic iris atlas)
 //   - Live pupil dilation driven by scene exposure (`EV100`) + emotional arousal
 //   - Sclera corner vascularity + warm reddish sclera subsurface terminator wrap
 //   - Soft top-22% upper-eyelid contact shadow gradient (with live blink tracking)
@@ -28,8 +25,6 @@ const HEYE_CORNEA_IOR: f32 = 1.376;
 const HEYE_INV_IOR: f32 = 0.7267442; // 1.0 / 1.376
 const HEYE_CORNEA_F0: f32 = 0.0251;  // ((1.376 - 1) / (1.376 + 1))^2
 const HEYE_CORNEA_ROUGH: f32 = 0.012;
-const HEYE_IRIS_RADIUS: f32 = 0.25;  // anatomical 11.4 mm iris mapped to ~0.24..0.25 in eye UV
-const HEYE_IRIS_DEPTH: f32 = 0.088;  // optical anterior chamber depth for Snell parallax (~2.2 mm)
 
 @vertex
 fn hero_eye_vs(
@@ -458,9 +453,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     let vflags = hero_vflags(in.packed_tag);
     // EOH1 roles 0x54 and 0x55 opt into two eye tiles on the body page.
     // Keep the face chart and the original photographic atlas independent.
-    // Both feature paths can upload the collection's HD eye/body page.
-    // When neither is active, keep the original crowd UV fallback.
-    let mapped_eye = (HF_HD_HEAD || HF_HUMAN_DNA) && (mat.flags & HERO_M_ATLAS) != 0u
+    // Without the HD body page use the crowd atlas.
+    let mapped_eye = HF_HD_HEAD && (mat.flags & HERO_M_ATLAS) != 0u
         && ((mat.flags >> 27u) & 15u) != 0u
         && (vflags & HERO_VF_HD_UV) != 0u && (vflags & HERO_VF_HD_BODY) != 0u
         && hd_layer < textureNumLayers(h_hd_body_albedo)
@@ -473,15 +467,13 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     // Testing fragment distance here would switch the opaque eye and its
     // transparent lid at different ranges.
     let to_actor = inst.pos_scale.xyz + vec3<f32>(0.0, 1.0, 0.0) - hframe.cam_pos.xyz;
-    let lid_pass = mapped_eye && (HF_EYES || HF_HERO_CAST) && dot(to_actor, to_actor) <= 64.0;
+    let lid_pass = mapped_eye && HF_EYES && dot(to_actor, to_actor) <= 64.0;
     if (is_cornea_shell && chart == 155u && (mat.flags & HERO_M_ATLAS) != 0u) {
         if (!lid_pass) { return vec4<f32>(0.0); }
         // Premultiplied absorption over the lit eye, before the m7 wet edge.
         let opacity = heye_lid_opacity(in.uv, hero_is_portrait(inst.rig_info.y));
         return vec4<f32>(0.0, 0.0, 0.0, opacity);
     }
-    let is_hero_cast = (vflags & HERO_VF_HERO_CAST) != 0u;
-    let is_human_dna = HF_HUMAN_DNA && (inst.rig_info.w & HERO_IFLAG_HUMAN_DNA) != 0u;
     let iris_idx = (inst.rig_info.w >> 4u) & 7u;
 
     // Smooth, C1-continuous world-space optical gaze hint (NEVER hard-branches across the eyeball!)
@@ -576,7 +568,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         return vec4<f32>(hero_apply_fog_iv(world, max(premul_rgb, vec3<f32>(0.0)), iv_m), total_a);
     }
 
-    // Separate transparent outer cornea shell mesh (Hero Cast GLBs):
+    // Separate transparent outer cornea shell mesh:
     // premultiplied physical Fresnel transmission (`L_out = cornea_spec + (1 - F) * L_iris`).
     if (is_cornea_shell) {
         let edge = chart == 153u && (mat.flags & HERO_M_ATLAS) != 0u;
@@ -677,11 +669,11 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     );
     let dilation = clamp(mix(light_dilate, arousal, 0.55), 0.0, 1.0);
 
-    let use_hd = (HF_HD_HEAD || HF_HUMAN_DNA) && (vflags & HERO_VF_HD_UV) != 0u
+    let use_hd = HF_HD_HEAD && (vflags & HERO_VF_HD_UV) != 0u
         && hd_layer < textureNumLayers(h_hd_albedo)
         && textureDimensions(h_hd_albedo).x > 1u;
     let use_atlas = !use_hd && (mat.flags & HERO_M_ATLAS) != 0u;
-    let use_photo_eye = !is_hero_cast && (use_hd || use_atlas || is_human_dna);
+    let use_photo_eye = use_hd || use_atlas;
 
     var base_albedo = vec3<f32>(0.78, 0.73, 0.69);
     var n_diff = ng;
@@ -747,8 +739,6 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         // DIRECT 2K `512x512` photographic `h_iris_atlas` driven by exact linear 2D iris coords
         // `(ix, iy) in [-2..+2]` packed in `(normal_root.w, head_local_ao.w)` (`#172`)!
         // Passes linearly through exact `(0.0, 0.0)` -> razor-sharp circular velvet jet-black pupil!
-        // NOTE: On Unified DNA (`is_human_dna`), `h_hd_albedo` holds the 4K face-skin texture (NOT an
-        // eyeball map!), so NEVER sample `h_hd_albedo` onto sclera/iris — use clean anatomical sclera!
         var tex_rgb = vec3<f32>(0.60, 0.57, 0.54);
         var tex_avg = vec3<f32>(0.50, 0.50, 0.50);
         if (mapped_eye) {
@@ -758,7 +748,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             let uv = clamp(in.uv * scale, vec2<f32>(pad), vec2<f32>(scale - pad));
             let sclera_sample = textureSampleGrad(h_hd_body_albedo, h_samp_clamp, uv, i32(hd_layer), duvx * scale, duvy * scale);
             tex_rgb = sclera_sample.rgb;
-        } else if (!is_human_dna) {
+        } else {
             tex_rgb = select(
                 textureSampleGrad(h_atlas_albedo, h_samp_clamp, in.uv, max(mat.layer, 0), duvx, duvy).rgb,
                 textureSampleGrad(h_hd_albedo, h_samp_clamp, in.uv, i32(hd_layer), duvx, duvy).rgb,
@@ -773,9 +763,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
 
         let p_lin = (vec2<f32>(in.normal_root.w, in.head_local_ao.w) * 2.0 - 1.0) * 2.0;
         let r_raw_p = length(p_lin);
-        // On Unified DNA, inner eyeball (`prim 3`) carries both sclera AND recessed iris+pupil inside
-        // outer transparent Fresnel `dna_cornea` (`prim 4`), so always evaluate iris on DNA inner eyeballs!
-        is_iris_px = select(1.0 - smoothstep(0.94, 1.04, r_raw_p), 0.0, role == HERO_ROLE_SCLERA && !is_human_dna);
+        is_iris_px = select(1.0 - smoothstep(0.94, 1.04, r_raw_p), 0.0, role == HERO_ROLE_SCLERA);
 
         // Smooth world-space radial vector pointing outward from pupil along eyeball tangent plane
         let rad_raw = ng - f_world * dot(ng, f_world);
@@ -817,7 +805,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         // Physically calibrated natural human iris reflectance in daylight (`0.46..0.28`), smoothly lifted
         // at night (`* 1.72`) so night eyes show living warm hazel/brown depth instead of black marbles!
         let iris_refl = mix(0.46, 0.28, smoothstep(0.45, 0.90, mel_eye)) * mix(1.0, 1.72, night_w);
-        var iris_rich = select(mix(atlas_col, atlas_col * hue_tint, 0.22), atlas_col, is_human_dna) * iris_refl;
+        var iris_rich = mix(atlas_col, atlas_col * hue_tint, 0.22) * iris_refl;
         if (mapped_eye) {
             iris_rich = atlas_col;
         } else if (detail_fade > 0.005) {
@@ -832,7 +820,7 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         iris_rich = mix(vec3<f32>(0.003, 0.003, 0.003), iris_rich, pupil_edge);
 
         // Warm natural living sclera (eliminates stark chalky white "wide-eyed" stare in daylight & night!)
-        let corner_m = select(smoothstep(1.05, 1.85, r_raw_p), smoothstep(0.92, 1.55, r_raw_p), is_human_dna);
+        let corner_m = smoothstep(1.05, 1.85, r_raw_p);
         var vessels = 0.0;
         if (detail_fade > 0.005) {
             let v_wave = sin(ang * 38.0 + sin(min(r_norm, 1.8) * 18.0) * 1.8) * cos(min(r_norm, 1.8) * 32.0 - ang * 14.0);
@@ -845,10 +833,9 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
         );
         let night_damp = mix(0.66, 1.0, smoothstep(1.5, 6.5, ev100));
         let sclera_base = max(tex_rgb, vec3<f32>(0.52, 0.49, 0.46));
-        let mel_sclera = select(1.0, mix(1.0, 0.70, smoothstep(0.30, 0.85, mel_eye)), is_human_dna);
-        var sclera_col = sclera_base * vec3<f32>(0.84, 0.78, 0.74) * (night_damp * mel_sclera);
+        var sclera_col = sclera_base * vec3<f32>(0.84, 0.78, 0.74) * night_damp;
         sclera_col = mix(sclera_col, sclera_col * vec3<f32>(1.08, 0.76, 0.72), clamp(corner_m * 0.64 + vessels + anger_red * corner_m * 0.35, 0.0, 0.86));
-        corner_ao = mix(1.0, select(0.62, 0.24, is_human_dna), corner_m * (1.0 - is_iris_px));
+        corner_ao = mix(1.0, 0.62, corner_m * (1.0 - is_iris_px));
 
         base_albedo = mix(select(sclera_col, tex_rgb, mapped_eye), iris_rich, is_iris_px);
 
@@ -863,66 +850,6 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             n_fib = normalize(iris_bowl_n * nz + eye_right * iris_slope.x + axis_up * iris_slope.y);
         }
         n_diff = normalize(mix(ng, n_fib, is_iris_px));
-    } else {
-        // Dedicated Hero Cast eyeball with centered `[0..1]^2` UV:
-        // Snell-refracted parallax concave iris from `h_iris_atlas` + dark limbus + sclera vessels.
-        let p_uv = in.uv - vec2<f32>(0.5);
-        let r_raw = length(p_uv);
-        let pupil_r = mix(0.14, 0.37, dilation);
-
-        let v_ts = vec3<f32>(dot(v, t_vec), dot(v, b_vec), max(dot(v, ng), 0.08));
-        let refr_ts = refract(-normalize(v_ts), vec3<f32>(0.0, 0.0, 1.0), HEYE_INV_IOR);
-        let iris_mask_soft = 1.0 - smoothstep(HEYE_IRIS_RADIUS * 0.88, HEYE_IRIS_RADIUS * 1.04, r_raw);
-        let bowl_depth = HEYE_IRIS_DEPTH * max(1.0 - (r_raw / HEYE_IRIS_RADIUS) * (r_raw / HEYE_IRIS_RADIUS), 0.0);
-        let parallax_off = (refr_ts.xy / max(-refr_ts.z, 0.30)) * bowl_depth * iris_mask_soft;
-        let p_refr = p_uv + parallax_off;
-        let r_iris = length(p_refr) / HEYE_IRIS_RADIUS;
-
-        var iris_albedo = vec3<f32>(0.012, 0.010, 0.009);
-        var n_iris = ng;
-        if (r_iris < 1.06) {
-            let radial_t = clamp((r_iris - pupil_r) / max(1.0 - pupil_r, 0.1), 0.0, 1.0);
-            let dir2 = select(vec2<f32>(1.0, 0.0), p_refr / max(length(p_refr), 1e-5), length(p_refr) > 1e-5);
-            let warped_r = mix(0.24, 0.96, radial_t) * 0.46;
-            let iris_uv = vec2<f32>(0.5) + dir2 * warped_r;
-            let atlas_col = heye_sample_iris(iris_uv, iris_idx, duvx, duvy);
-            var col_i = atlas_col;
-            var fib_z = 0.0;
-            if (detail_fade > 0.005) {
-                let fib = heye_iris_fibers(atan2(p_refr.y, p_refr.x), radial_t);
-                col_i = atlas_col * mix(0.76, 1.24, fib.x);
-                col_i = col_i + col_i * vec3<f32>(0.20, 0.13, 0.04) * fib.y * 0.36;
-                fib_z = fib.z;
-            }
-            let limbus = smoothstep(0.78, 0.98, r_iris);
-            col_i = mix(col_i, col_i * vec3<f32>(0.18, 0.21, 0.26), limbus * 0.86);
-            let pupil_edge = smoothstep(pupil_r * 0.88, pupil_r * 1.12, r_iris);
-            iris_albedo = mix(vec3<f32>(0.007, 0.006, 0.006), col_i, pupil_edge);
-
-            let inward = -dir2 * (0.48 * smoothstep(0.1, 0.85, radial_t));
-            let fib_tilt = vec2<f32>(-dir2.y, dir2.x) * (fib_z * 0.24 * detail_fade);
-            n_iris = normalize(t_vec * (inward.x + fib_tilt.x) + b_vec * (inward.y + fib_tilt.y) + ng * 0.88);
-            iris_bowl_n = normalize(t_vec * (inward.x * 1.25) + b_vec * (inward.y * 1.25) + ng * 0.80);
-        }
-
-        let corner_t = smoothstep(0.48, 0.95, r_raw * 2.0);
-        var vessels = 0.0;
-        if (detail_fade > 0.005) {
-            let vessel_n = sin(p_uv.x * 95.0 + sin(p_uv.y * 42.0) * 2.2) * cos(p_uv.y * 80.0 - p_uv.x * 35.0);
-            vessels = smoothstep(0.68, 0.95, vessel_n) * corner_t * 0.34 * detail_fade;
-        }
-        var sclera_col = mix(vec3<f32>(0.76, 0.71, 0.67), vec3<f32>(0.74, 0.46, 0.40), corner_t * 0.48 + vessels);
-        let anger_red = select(
-            smoothstep(0.55, 1.0, inst.physiology.x),
-            smoothstep(0.40, 0.95, vasc_eye),
-            HF_NPC_REALISM,
-        );
-        sclera_col = mix(sclera_col, sclera_col * vec3<f32>(1.04, 0.86, 0.82), anger_red * corner_t * 0.48);
-
-        is_iris_px = select(1.0 - smoothstep(0.92, 1.05, r_iris), 0.0, role == HERO_ROLE_SCLERA);
-        corner_ao = mix(1.0, 0.58, corner_t * (1.0 - is_iris_px));
-        base_albedo = mix(sclera_col, iris_albedo, is_iris_px);
-        n_diff = normalize(mix(ng, n_iris, is_iris_px));
     }
 
     // 3. Unified Diffuse + Iris Caustics + Wet Cornea Dual-Reflection + Conditional Tear Meniscus
@@ -938,11 +865,8 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     let vis_key = hero_key_vis_iv(world, ng, dist, iv, inset);
     let e_key = look.key.xyz * vis_key;
 
-    let has_hero_cast_shell = !direct_eye && ((is_hero_cast && HF_HERO_CAST) || is_human_dna);
-    let shell_sclera_w = select(0.45, 0.12, is_human_dna);
-    let cornea_weight = select(1.0, select(0.18, shell_sclera_w, is_iris_px < 0.5), has_hero_cast_shell);
     let tear_y = smoothstep(-0.16, -0.38, ey_up) * (1.0 - smoothstep(-0.48, -0.74, ey_up));
-    let do_tear = !direct_eye && (!is_human_dna || HF_NPC_REALISM) && tear_y > 0.01 && dist < 5.0;
+    let do_tear = !direct_eye && tear_y > 0.01 && dist < 5.0;
     let n_meniscus = normalize(ng + eye_up * 0.46);
 
     let iris_ind_scale = select(mix(0.78, 1.24, night_w), 1.0, direct_eye);
@@ -1068,9 +992,9 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     } else {
         diffuse = (diffuse + ind_irr * (base_albedo / HERO_PI)) * (eff_lid_ao * socket_ao * corner_ao);
     }
-    let tear_scale = select(0.88, select(0.56, 0.94, !is_human_dna) * mix(1.0, 1.24, smoothstep(0.40, 0.95, max(inst.physiology.x, arousal))), HF_NPC_REALISM);
+    let tear_scale = select(0.88, 0.94 * mix(1.0, 1.24, smoothstep(0.40, 0.95, max(inst.physiology.x, arousal))), HF_NPC_REALISM);
     let tear_glint = select(vec3<f32>(0.0), tear_spec * (tear_y * tear_scale), do_tear);
-    let lit_raw = diffuse + cornea_spec * cornea_weight + tear_glint;
+    let lit_raw = diffuse + cornea_spec + tear_glint;
     let lit = min(select(vec3<f32>(0.0), max(lit_raw, vec3<f32>(0.0)), all(lit_raw == lit_raw)), vec3<f32>(18.0));
     let final_rgb = hero_apply_fog_iv(world, lit, iv);
     return vec4<f32>(final_rgb, 1.0);

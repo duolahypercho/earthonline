@@ -160,43 +160,51 @@ pub(super) fn simplify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PortraitHair;
-    use crate::humans::{BodyStyle, CharacterRecipe};
     #[test]
-    fn generated_distance_tiers_keep_contact_charts_and_joint_weights() {
-        let recipes = CharacterRecipe::cast(452, PortraitHair::Varied);
-        for recipe in [recipes[1], recipes[6], recipes[13], recipes[22]] {
-            let (atlas, mut tiers) = recipe.build(BodyStyle::Closeup);
-            let near = tiers[0].clone();
-            let original: Vec<_> = tiers[1..]
-                .iter()
-                .map(|t| (t.vertices.len(), t.indices.len()))
-                .collect();
-            reduce_cast(&mut tiers).unwrap();
-            assert_eq!(near.vertices, tiers[0].vertices);
-            assert_eq!(near.indices, tiers[0].indices);
-            for (tier, (v, i)) in tiers[1..].iter().zip(original) {
-                assert!(!tier.vertices.is_empty() && tier.vertices.len() < v);
-                assert!(!tier.indices.is_empty() && tier.indices.len() < i);
+    fn metahuman_distance_tiers_keep_contact_charts_and_joint_weights() {
+        let Some(root) = eo_data::external::METAHUMAN_ACTOR.root().filter(|p| p.join("cast.json").is_file()) else {
+            eprintln!("no MetaHuman actor pack, skipping distance tiers");
+            return;
+        };
+        let fit = std::env::var_os("EO_METAHUMAN_FIT").map(std::path::PathBuf::from);
+        let mut lib = crate::library::Library::default()
+            .with_portrait_build(&root, fit.as_deref(), true, crate::PortraitHair::Source.into(), None).unwrap();
+        if let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD") {
+            lib = lib.with_resident_profiles(std::path::Path::new(&crowd), crate::PortraitHair::Source, 452).unwrap();
+        }
+        assert!(!lib.meta.people_models.is_empty());
+        for &model in &lib.meta.people_models {
+            let gpu = lib.models[model as usize];
+            let mut previous = None;
+            for mesh in gpu.meshes {
+                let m = lib.meshes[mesh as usize];
+                let indices = &lib.indices[m.first_index as usize..][..m.index_count as usize];
+                let base = m.base_vertex as usize;
+                let used: std::collections::HashSet<_> = indices.iter().copied().collect();
+                assert!(!indices.is_empty() && !used.is_empty());
+                if let Some((v, i)) = previous {
+                    assert!(used.len() < v && indices.len() < i, "model {model} at mesh {mesh}");
+                }
+                previous = Some((used.len(), indices.len()));
                 let mut low = f32::MAX;
                 let mut high = f32::MIN;
-                for p in &tier.vertices {
+                for j in used {
+                    let p = lib.vertices[base + j as usize];
                     low = low.min(p.pos[1]);
                     high = high.max(p.pos[1]);
                     assert_eq!(p.weights.map(u16::from).iter().sum::<u16>(), 255);
                     assert!(p.joints.iter().all(|&j| j < 55));
+                    let material = &lib.materials[(p.tag & 0xffff) as usize];
+                    let atlas = &lib.atlases[material.layer as usize];
                     let [u, w] = p.uv.map(|x| usize::from(x >> 8));
                     assert_eq!(atlas.maps[0][(w * 256 + u) * 4 + 3], 255);
                 }
-                assert!((low - tier.min[1]).abs() < 1e-5 && (high - tier.max[1]).abs() < 1e-5);
-                for tri in tier.indices.chunks_exact(3) {
-                    let corners = [0, 1, 2].map(|k| tier.vertices[tri[k] as usize]);
+                assert!(low.abs() < 0.12 && (1.2..2.5).contains(&(high - low)));
+                for tri in indices.chunks_exact(3) {
+                    let corners = [0, 1, 2].map(|k| lib.vertices[base + tri[k] as usize]);
                     let [a, b, c] = corners.map(|v| Vec3::from(v.pos));
                     assert!((b - a).cross(c - a).length_squared() > 1e-22);
                     assert!(valid_chart(corners.map(|v| v.uv)));
-                    let [q, r, s] = corners.map(|v| v.uv.map(|x| x >> 14));
-                    assert_eq!(q, r);
-                    assert_eq!(q, s);
                 }
             }
         }

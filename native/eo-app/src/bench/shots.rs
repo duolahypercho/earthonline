@@ -1343,7 +1343,7 @@ impl Io<'_> {
 
     /// The agent library has people models (the optional people assets are present).
     pub fn people_drawable(&self) -> bool {
-        self.agents.lib.as_ref().is_some_and(|l| !l.meta.people_models.is_empty())
+        self.agents.lib.as_ref().is_some_and(|l| l.meta.resident_count() > 0)
     }
 
     /// Stream until the view is resident (the upload queue empty, every
@@ -1910,7 +1910,7 @@ pub fn switches_json(args: &Args) -> Value {
         "height_scale": gs::height_scale(), "height_scale_source": gs::height_source(),
         "low_camera": gs::low_camera(), "people_scale": gs::people(), "vehicle_scale": gs::vehicles(),
         "models": args.models, "kit": args.kit, "streets": args.streets, "terrain_lod": args.terrain_lod,
-        "props": args.props, "agents": args.agents, "water_life": args.water_life, "beach_life": args.beach_life, "agent_density": args.agent_density, "rocketbox": args.rocketbox,
+        "props": args.props, "agents": args.agents, "water_life": args.water_life, "beach_life": args.beach_life, "agent_density": args.agent_density, "people_motions": args.people_motions,
         "landmarks": args.landmarks, "landmarks2": args.landmarks2, "msaa": args.msaa, "far_m": args.far,
         "play_look": args.play_globals.is_some(),
         "look_digest": look_digest(args),
@@ -3519,6 +3519,7 @@ fn stage_subject(io: &mut Io, spec_name: &str, shot: &mut Shot) {
     }
     let (speed, phase) = if s.walking { (eo_player::tuning::speed::WALK_MPS, 0.3) } else { (0.0, 0.0) };
     let spacing = 0.85 * eo_data::groundscale::people();
+    let mut staged = std::collections::HashSet::new();
     for i in 0..s.lineup {
         let offset = (i as f64 - (s.lineup - 1) as f64 * 0.5) * spacing;
         let feet = if offset == 0.0 {
@@ -3531,22 +3532,19 @@ fn stage_subject(io: &mut Io, spec_name: &str, shot: &mut Shot) {
         io.agents.hide_near.push((feet.map(|v| v as f32), 0.9));
         let Some(lib) = io.agents.lib.as_deref() else { break };
         let Some(mut a) = eo_agents::feed::player_body(lib, feet, yaw, speed, phase, 0.0) else { break };
-        let models = &lib.meta.people_models;
         let pool = if i == 0 {
             s.model
         } else {
             a.flags &= !eo_agents::AGENT_PLAYER;
-            Some(if let Some(g) = lib.generator {
-                a.color = g.walker(0, i as u32);
-                g.model(a.color, models.len())
-            } else {
-                i % models.len()
-            })
+            let Some(pool) = lib.meta.resident_pool(i - 1) else { break };
+            Some(pool)
         };
-        if let Some(&model) = pool.and_then(|k| models.get(k)) {
+        if let Some(pool) = pool {
+            let Some(&model) = lib.meta.people_models.get(pool) else { continue };
             a.model = model;
             a.scale = lib.meta.model_scale(model) as f32;
         }
+        if !staged.insert(a.model) { continue; }
         if i == 0 {
             shot.info.insert("subject_stance".into(), stance_json(Some(lib), &a));
             if std::env::var("EO_RT_PLAYER_WITNESS").is_ok_and(|s| s == "1") {

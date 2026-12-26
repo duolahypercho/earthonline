@@ -711,13 +711,6 @@ pub struct LookOptions {
     /// Optional severe-incident smoke/steam/debris FX when `--car-signals` is on
     /// (`--no-injury-fx` disables them while keeping turn/brake/reverse/strobe signals active).
     pub injury_fx: bool,
-    /// (`--shop-patrons` / `--no-shop-patrons`; with `--shop-light`) the people behind a lit
-    /// shop's window by the hour: each trade's opening hours and the shops' evening
-    /// occupancy (`rooms_env.z`) decide who is in, a third card (a second patron) in a
-    /// busy trade's room, and the cards' slow sway and stroll by the world clock
-    /// (shop_rooms.wgsl `sr_person_at`, its `// sf:SHOP_PATRONS` blocks). Off by default:
-    /// its code is compiled out, the frame as before (`ShaderFeatures::shop_patrons`).
-    pub shop_patrons: bool,
     /// (`--grade-retune` / `--no-grade-retune`; under `--look cinematic`) the cinematic
     /// grade's retuned day and golden-hour keys (eo-look `grade::RETUNE_GRADE_KEYS`, and
     /// under the camera model cine_post.rs `CAM_GRADE_KEYS_RETUNE`, its white balance's
@@ -1299,7 +1292,6 @@ impl Default for LookOptions {
             structure_weather: false,
             car_signals: false,
             injury_fx: true,
-            shop_patrons: false,
             grade_retune: false,
             interior_pbr: false,
             house_cycles_pbr: false,
@@ -2695,7 +2687,7 @@ pub struct ShaderFeatures {
     /// Live traffic & emergency vehicle lighting (`--car-signals`; `SF_CAR_SIGNALS`,
     /// `// sf:CAR_SIGNALS`). Opt-in (`ALL` and `NONE` leave it false).
     pub car_signals: bool,
-    /// The near-field hero's claim on the crowd's cull (eo-app `--npc-hero`, `--player-dna`;
+    /// The near-field hero's claim on the crowd's cull (eo-app `--npc-hero`;
     /// `// sf:NPC_HERO` blocks in agents_cull.wgsl). Its own shaders (people_hero.rs) are
     /// made only with it. The app's: `of` leaves it off; `ALL` and `NONE` too.
     pub npc_hero: bool,
@@ -2705,10 +2697,6 @@ pub struct ShaderFeatures {
     /// `--cine-camera`; `// sf:PORTRAIT_DOF` blocks in look_cine_camera.wgsl). The app's:
     /// `of` leaves it off; `ALL` and `NONE` too.
     pub portrait_dof: bool,
-    /// The shop rooms' people by the hour (`--shop-patrons`, with `--shop-light`;
-    /// `// sf:SHOP_PATRONS`, rooms.wgsl and shop_rooms.wgsl, the city's near pipelines
-    /// only). New code with no runtime test: opt-in (`ALL` and `NONE` leave it false).
-    pub shop_patrons: bool,
     /// The cinematic grade's retuned keys (`--grade-retune`, under `--look cinematic`): no
     /// shader code; cine_post.rs `CineGpu::new` bakes the grade's tables from them at start,
     /// as it bakes the camera's bits' keys. Opt-in (`ALL` and `NONE` leave it false).
@@ -3123,7 +3111,6 @@ impl ShaderFeatures {
         npc_hero: false,
         pcg_opening_trim: false,
         portrait_dof: false,
-        shop_patrons: false,
         grade_retune: false,
         supermarket: false,
         park_aaa: false,
@@ -3277,7 +3264,6 @@ impl ShaderFeatures {
         npc_hero: false,
         pcg_opening_trim: false,
         portrait_dof: false,
-        shop_patrons: false,
         grade_retune: false,
         supermarket: false,
         park_aaa: false,
@@ -3491,7 +3477,6 @@ impl ShaderFeatures {
             npc_hero: false,
             pcg_opening_trim: false,
             portrait_dof: false,
-            shop_patrons: o.sky.shop_light > 0 && o.shop_patrons,
             grade_retune: o.look.is_cinematic() && o.grade_retune,
             supermarket: false,
             park_aaa: false,
@@ -3809,7 +3794,6 @@ impl ShaderFeatures {
         l.sky.aaa_aerial &= (self.aaa_buildings & AAA_AERIAL) != 0;
         l.structure_weather &= self.structure_weather;
         l.car_signals &= self.car_signals;
-        l.shop_patrons &= self.shop_patrons;
         l.grade_retune &= self.grade_retune;
         l.interior_pbr &= self.interior_pbr;
         l.house_cycles_pbr &= self.house_cycles_pbr;
@@ -4249,9 +4233,6 @@ fn sf_select_receiver(
         // (`--npc-hero`) the hero's claim on the crowd's cull and its portrait focus
         "NPC_HERO" => f.npc_hero,
         "PORTRAIT_DOF" => f.portrait_dof && f.camera,
-        // (`--shop-patrons`) the shop rooms' people by the hour: the city's near pipelines only
-        // (the far layer, props and agents never draw a shop room: their shaders as before)
-        "SHOP_PATRONS" => f.shop_patrons && weather_fx_floor,
         // (`--supermarket`, `--interior-pbr`) the market's code in the city's pipelines only (not the
         // far layer's, the props' or the agents'), and in the traced scene's: the shaders as before without it
         "SUPERMARKET" => f.supermarket && weather_fx_floor,
@@ -4282,8 +4263,6 @@ fn sf_select_receiver(
         "GLASS_RT_ALL" => f.glass_rt,
         // (`--hybrid-rooms`) Stage 2 Hybrid Interiors (city near/blend pipelines only)
         "HYBRID_ROOMS" => f.hybrid_rooms && weather_fx_floor,
-        // (`--room-people`) the people in those rooms, painted and 3D (room_people.wgsl)
-        "ROOM_PEOPLE" => crate::room_people::on(),
         // (`--window-habits`) their lamps, coverings and televisions (window_habits.wgsl)
         "WINDOW_HABITS" => crate::window_habits::on(),
         "COVERING_RELIEF" => crate::window_habits::relief_on(),

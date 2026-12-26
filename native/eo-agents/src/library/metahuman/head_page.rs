@@ -131,7 +131,7 @@ impl DetailSource {
                 _ => {}
             }
         }
-        Some(crate::human_dna::pack_hd_layer(albedo, self.layer))
+        Some(crate::people::pack_hd_layer(albedo, self.layer))
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Adult rest dimensions. The rig stays in its authored units. Height is
 //! the instance scale, so the head, clothes and foot contacts agree.
-use crate::human_dna::splitmix64;
+use crate::wardrobe::splitmix64;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -126,7 +126,14 @@ mod tests {
     #[test]
     fn build_partial_profile_keeps_the_ordinary_starting_composition() {
         let build: Build = serde_json::from_str(r#"{"height_m":1.87,"seat":0.6}"#).unwrap();
-        assert_eq!(build, Build { height_m: 1.87, seat: 0.6, ..Build::default() });
+        assert_eq!(
+            build,
+            Build {
+                height_m: 1.87,
+                seat: 0.6,
+                ..Build::default()
+            }
+        );
         assert_eq!((build.fat, build.muscle), (0.30, 0.32));
         assert_eq!(build.checked().unwrap(), build);
     }

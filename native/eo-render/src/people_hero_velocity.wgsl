@@ -16,16 +16,14 @@ const HERO_MAX_JOINTS: u32 = 128u;       // matches people_hero.rs HERO_MAX_JOIN
 const HERO_NO_INDEX: u32 = 0xffffffffu;
 
 const HERO_IFLAG_MORPHS: u32 = 1u;
-const HERO_IFLAG_HUMAN_DNA: u32 = 131072u;
 const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
-const HERO_ROLE_CLOTH: u32 = 9u;
 
 // Matches people_hero.rs::HeroVelParams (96 bytes, 16-byte aligned).
 struct HeroVelParams {
     view_proj: mat4x4<f32>,
     // x = active_heroes, y = active_verts, z = morph_headers_len, w = first vertex of hero_extra, or HERO_NO_INDEX
     counts: vec4<u32>,
-    // xyz = prev SF world wind vector (m/s), w = prev elapsed time (s) for DNA cloth sway
+    // xyz = prev SF world wind vector (m/s), w = prev elapsed time (s)
     prev_wind_time: vec4<f32>,
 };
 
@@ -63,7 +61,7 @@ struct HeroMorphDelta {
     dnz_pad: u32,      // lo16 = f16 dnz, hi16 = optional f16 compression
 };
 
-// Matches people_hero.rs::HeroJob (64 bytes).
+// Matches people_hero.rs::HeroJob (48 bytes).
 struct HeroJob {
     hero_slot: u32,
     src_base: u32,
@@ -74,7 +72,6 @@ struct HeroJob {
     baked_frame: u32,
     pad: u32,
     head_origin: vec4<f32>,
-    lid_fit: vec4<f32>,
 };
 
 // Matches people_hero.rs::HeroPrevInstance (64 bytes, 16-byte aligned).
@@ -207,11 +204,8 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
     var pos = vec3<f32>(v.px, v.py, v.pz);
     let bind_pos = pos;
 
-    var thickness = 0.72;
-    var root_to_tip = 0.5;
     var hinge_radius = 0.0;
     var has_lock_tip = false;
-    var role = (v.tag >> 24u) & 15u;
     var morph_vi = HERO_NO_INDEX;
 
     let extra_first = vel_params.counts.w;
@@ -220,22 +214,15 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
         let attrs = hv_unpack_u8x4(ex.attrs_u8);
         has_lock_tip = (job.pad & HERO_JOB_LOCK_CLEARANCE) != 0u
             && lock_tip(attrs, v.joints_u8 & 255u, job.head_origin.w, job.head_origin.y - bind_pos.y);
-        thickness = f32(attrs.x) / 255.0;
-        root_to_tip = f32(attrs.y) / 255.0;
         if (attrs.w == 0x52u && attrs.x == 150u && (job.pad & HERO_JOB_PORTRAIT) != 0u) {
             hinge_radius = f32(attrs.y) * 0.0005;
-        }
-        let ex_role = attrs.w & 15u;
-        if (ex_role != 0u) {
-            role = ex_role;
         }
         morph_vi = ex.morph_vertex;
     }
 
-    // Only hinge expansion and cloth contact need a previous normal.
+    // Only hinge expansion needs a previous normal.
     // The other vertices need just the morphed, skinned position.
-    let cloth_sway = role == HERO_ROLE_CLOTH && (prev_flags & HERO_IFLAG_HUMAN_DNA) != 0u && root_to_tip > 0.01;
-    let needs_normal = hinge_radius > 0.0 || cloth_sway;
+    let needs_normal = hinge_radius > 0.0;
     var nrm = vec3<f32>(0.0);
     if (needs_normal) {
         let n_raw = hv_unpack_snorm8x4(v.normal_snorm8).xyz;
@@ -274,15 +261,6 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
             if (dot(n_m, n_m) > 1e-6) {
                 nrm = normalize(n_m);
             }
-        }
-    }
-
-    if (job.lid_fit.y > 0.0) {
-        let part = (v.tag >> 16u) & 255u;
-        if ((part >= 1u && part <= 3u) || part == 7u || part == 8u) {
-            let local = bind_pos - job.head_origin.xyz + vec3f(0.0, 1.60, 0.04);
-            let blink = hv_prev_morph_weight_raw(prev_morph_slot, select(24u, 23u, local.x > 0.0));
-            pos += generated_lid_delta(local, part, job.lid_fit, blink);
         }
     }
 
@@ -329,29 +307,7 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
 
     // 3. Transform into previous-frame world space.
     let scale = max(pi.pos_scale.w, 1e-4);
-    var pw = pi.pos_scale.xyz + hv_rotate_q(pi.rot, sp * scale);
-
-    // 3b. Unified DNA secondary cloth sway at previous-frame wind/time & inertia (1:1 with people_skin_morph.wgsl).
-    if (cloth_sway) {
-        var wn = hv_rotate_q(pi.rot, sn);
-        wn = select(vec3<f32>(0.0, 1.0, 0.0), normalize(wn), dot(wn, wn) > 1e-8);
-        let cloth_flex = clamp(root_to_tip, 0.0, 1.0);
-        let cloth_stiff = clamp(thickness, 0.05, 1.0);
-        let wind = vel_params.prev_wind_time.xyz;
-        let t_sec = vel_params.prev_wind_time.w;
-        let phase = t_sec * 3.1 + pw.x * 2.4 + pw.z * 2.1 + bind_pos.y * 4.5;
-        let flutter = 0.55 + 0.35 * sin(phase) + 0.15 * cos(phase * 1.67 + 0.9);
-        let sway_w = cloth_flex * cloth_flex * (1.0 - 0.65 * cloth_stiff);
-        let wind_disp = vec3<f32>(wind.x, -0.08 * length(wind.xz), wind.z) * (0.0022 * flutter);
-        let inertia_disp = -pi.prev_dyn.xyz * 0.014;
-        let raw_disp = (wind_disp + inertia_disp) * sway_w;
-        let dlen = length(raw_disp);
-        let max_cloth_sway = 0.018;
-        let clamped_disp = select(raw_disp, raw_disp * (max_cloth_sway / dlen), dlen > max_cloth_sway);
-        let dn = dot(clamped_disp, wn);
-        let safe_disp = clamped_disp - wn * min(dn + 0.0004, 0.0);
-        pw = pw + safe_disp;
-    }
+    let pw = pi.pos_scale.xyz + hv_rotate_q(pi.rot, sp * scale);
 
     return pw;
 }

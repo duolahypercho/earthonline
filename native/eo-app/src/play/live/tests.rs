@@ -1159,7 +1159,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!(lip["default"], 1.);
     assert_eq!(lip["apply"], "live");
     let mut npc = crate::quality::NpcLifeOptions::OFF;
-    npc.human_generator = Some(42);
+    npc.resident_seed = 42;
     npc.portrait_hair = Some(false);
     crate::agents::portrait_options(&mut crate::scoped_settings::store().unwrap(), npc, true).unwrap();
     let error = edit(&mut s, &set("at.city/sf", json!({(tint):0.5}))).unwrap_err();

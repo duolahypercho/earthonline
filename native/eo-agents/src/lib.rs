@@ -10,11 +10,7 @@
 //!     (wheel rig `Wheel_XX` / `Wheel_XX_Spin`, lamp channels by material name,
 //!     `HERO_LAMP`, the hero tiers' radii and caps), `src/citygen/traffic.js`
 //!     (`spawnCar`'s keyed catalogue pick);
-//!   * people: the Microsoft Rocketbox avatars (`rocketbox.rs`) moved by their
-//!     own clips and the 100STYLE walks (`motion.rs`), all read from outside
-//!     the repository and checked against the manifests in `native/assets/`;
-//!     the crowd bands, caps and gait come from the earlier browser version
-//!     (`pedestrian-presentation.js`).
+//!   * people: verified local MetaHuman assemblies sharing one animation palette.
 //!
 //! The numbers the JS computes are exported by the earlier browser version's exporter
 //! into `data/agents-js.json`.
@@ -34,7 +30,6 @@ pub mod wardrobe;
 pub mod humans;
 mod portrait_hair;
 pub use portrait_hair::PortraitHair;
-pub mod human_dna; // (`--npc-hero`, `--player-dna`) the unified digital-human pack: identities, skins, wardrobe, strand grooms
 pub mod library;
 pub mod morphs; // (`--npc-hero`) the 67 facial blendshapes (ARKit + visemes) and the facial controller
 pub mod locomotion;
@@ -53,8 +48,7 @@ pub mod rail;
 pub mod rail_geometry;
 pub mod remote; // other players' bodies (online)
 pub mod rig; // where a drawn body's head and hands are (name tags, the selfie's phone)
-pub mod rocketbox; // people
-pub mod test_characters;
+pub mod skeleton;
 pub mod automotive;
 pub mod bus_livery; // (`--bus-livery`) the city bus's paint schemes and how a bus carries one
 pub mod car_paint; // (CM4, `--car-paint-master`) the layered paint's records and the fleet's colour shares
@@ -320,8 +314,6 @@ pub const M_RESIDENT_DYE: u32 = 1 << 18;
 pub const M_CONTACT: u32 = 1 << 24;
 /// Person material has a dedicated 1K/2K HD head & hair layer in `Library::hd_heads`.
 pub const M_HERO_HEAD: u32 = 1 << 25;
-/// Person material belongs to a dedicated Hero Close-Up Cast mesh (`--people-hero-cast`).
-pub const M_HERO_CAST: u32 = 1 << 26;
 /// Explicit character material role (`M_ROLE_*`) stored in `AgentMaterial::flags` bits 27..30.
 pub const M_PERSON_ROLE_SHIFT: u32 = 27;
 pub const M_PERSON_ROLE_MASK: u32 = 0xf << M_PERSON_ROLE_SHIFT;
@@ -357,15 +349,12 @@ pub const HERO_GROOM_STUBBLE: u8 = 4;
 pub const HERO_GROOM_SCALP_CARD: u8 = 5;
 /// Wet lower-eyelid tear meniscus & inner lacrimal caruncle ribbon (`M_ROLE_CORNEA_IRIS | HERO_ATTR_IS_CORNEA`).
 pub const HERO_GROOM_TEAR_MENISCUS: u8 = 6;
-/// Baked hair-card fallback on Unified DNA LOD0 (`M_ROLE_HAIR`); hidden `< 15.5 m` when GPU 3D strands are active.
-pub const HERO_GROOM_DNA_CARD_LOD: u8 = 7;
 /// A scalp-bound lock covering the same hair volume through all detail levels.
 pub const HERO_GROOM_LOCK: u8 = 8;
 
 /// `HeroInstanceData::rig_info[3]` bit flags.
 pub const HERO_FLAG_MORPHS: u32 = 1 << 0;
 pub const HERO_FLAG_HD_HEAD: u32 = 1 << 1;
-pub const HERO_FLAG_HERO_CAST: u32 = 1 << 2;
 pub const HERO_FLAG_SEATED: u32 = 1 << 3;
 pub const HERO_EYE_COLOR_SHIFT: u32 = 4;
 /// Eight iris tiles, identical to the three-bit lookup in the eye shader.
@@ -389,8 +378,6 @@ pub const HERO_AGE_MASK: u32 = 0x3 << HERO_AGE_SHIFT;
 pub const HERO_FLAG_STUBBLE: u32 = 1 << 15;
 /// Enables subtle organic nose-bridge & upper-cheek sun-freckles in `people_hero_skin.wgsl`.
 pub const HERO_FLAG_FRECKLES: u32 = 1 << 16;
-/// Set on Unified Digital-Human DNA citizens (Player == every NPC; 4K skin/wrinkle maps, cloth sway, GPU 3D strands).
-pub const HERO_FLAG_HUMAN_DNA: u32 = 1 << 17;
 /// (`--struck-joints`) Drawn before anyone nearer, as far as `pose_pool::STRUCK_RADIUS_M`: a person
 /// whom a car knocked down, whose fall the crowd's baked poses cannot show.
 pub const HERO_FLAG_STRUCK: u32 = 1 << 7;

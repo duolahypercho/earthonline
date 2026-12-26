@@ -38,7 +38,7 @@ fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, people: &Library, weath
         r.attach_agents(ctx, people).unwrap();
         // people over the same ground, each at another clip, blend, size and heading
         let models = &people.meta.people_models;
-        assert!(!models.is_empty(), "no people in the agent library: these need the Rocketbox people");
+        assert!(!models.is_empty(), "no skinned mesh in the test library");
         let crowd: Vec<GpuAgent> = (0..90u32)
             .map(|k| {
                 let pos = [(k % 15) as f32 * 2.7 - 19.0, 0.0, (k / 15) as f32 * -4.3 + 4.0];
@@ -124,7 +124,8 @@ fn pages_with_their_own_tree_lists_hold_the_same_depth() {
     let ez = eo_props::eztree::cook_all(Some(&eo_assets::default_cache_dir())).unwrap();
     let extras = LibExtras { ez: Some(&ez), ..Default::default() };
     let props = PropLibrary::cook_full(&paths.repo_root, &js, lens, &extras, eo_render::props_lib2::dome_standards(&ca).unwrap()).unwrap();
-    let people = Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).expect("agent library");
+    let mut people = Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).expect("agent library");
+    crate::agents::add_skinned_fixture(&mut people);
     for weather in [eo_sky::Kind::Clear, eo_sky::Kind::Storm] {
         let all = run(&ctx, &props, &people, weather, false);
         let culled = run(&ctx, &props, &people, weather, true);

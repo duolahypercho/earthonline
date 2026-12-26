@@ -640,7 +640,7 @@ struct Build {
 
 impl Build {
     fn new(bind: &[[f32; 3]], key: &super::FaceKey, seed: u64) -> Self {
-        use crate::human_dna::splitmix64;
+        use crate::wardrobe::splitmix64;
         let mut state = splitmix64(seed ^ splitmix64(key.identity) ^ key.seed.rotate_left(24));
         // A separate stream lets the build vary independently of the face.
         let mut signed = || {

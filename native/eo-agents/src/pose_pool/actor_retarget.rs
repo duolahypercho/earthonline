@@ -2,9 +2,11 @@
 //! Actor-local rest and constrained transfer of Earth Online's 55-joint motion.
 //! The source character supplies the rest positions, existing Bip01 order,
 //! in metres. The motion library retains its original group and skin table.
-//! Do not pass the actor bind to a sampler reading the generator's rows.
+//! Do not pass the actor bind to a sampler reading the reference palette.
 
 mod contact;
+#[cfg(test)]
+pub(super) use contact::shoe_fixture;
 pub(super) use contact::Footing;
 mod handover;
 mod hands;
@@ -272,7 +274,7 @@ impl ActorRest {
     }
 }
 
-/// The starting frame and row count of the original generator are left
+/// The starting frame and row count of the reference palette are left
 /// unchanged. The new table uses the exact same clip offsets and phases.
 impl ActorRest {
     pub(crate) fn bake(

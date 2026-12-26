@@ -4,7 +4,7 @@
 //! - Head + neck + binocular eye look-at IK + rigid jaw assist
 //! - 2-bone analytical foot-locking IK on San Francisco slopes and curbs
 //! - Seated-driver steering wheel IK poses inside fleet vehicles
-//! - Synchronized car-enter / car-exit door-aligned poses retargeted onto Rocketbox Bip01
+//! - Synchronized car-enter / car-exit door-aligned poses retargeted onto the 55-joint bind
 //! - Live `FacialController` morph weight & physiological flush / hair inertia output
 //!
 //! Distant NPCs (>22 m) remain on the zero-CPU-cost baked joint table.
@@ -14,14 +14,13 @@ mod carry;
 pub(crate) mod posture;
 pub mod struck; // (`--struck-joints`) a person whom a car knocked down, from the physics' parts
 
-use crate::human_dna::CitizenDna;
 use crate::library::Library;
 use crate::morphs::{FacialController, FacialInput, FacialOutput, SpeechVisemeInput};
-use crate::rocketbox::JOINTS;
+use crate::skeleton::JOINTS;
 use crate::{
     CLASS_PERSON, GpuAgent, HERO_AGE_SHIFT, HERO_CLOTH_KIND_SHIFT, HERO_EYE_COLOR_SHIFT,
-    HERO_FLAG_FRECKLES, HERO_FLAG_HAS_HD_BODY, HERO_FLAG_HD_HEAD, HERO_FLAG_HERO_CAST,
-    HERO_FLAG_HUMAN_DNA, HERO_FLAG_IN_BORE, HERO_FLAG_IS_MALE, HERO_FLAG_MORPHS,
+    HERO_FLAG_FRECKLES, HERO_FLAG_HAS_HD_BODY, HERO_FLAG_HD_HEAD,
+    HERO_FLAG_IN_BORE, HERO_FLAG_IS_MALE, HERO_FLAG_MORPHS,
     HERO_FLAG_SEATED, HERO_FLAG_STUBBLE, HERO_MAX_JOINTS, HERO_MAX_SLOTS, HERO_MELANIN_SHIFT,
     HeroFrameOutput, HeroInstanceData, HeroStrandInstance,
 };
@@ -52,7 +51,7 @@ pub fn hero_view_distance(eye: Vec3, planes: Option<&[Vec4; 6]>, feet: Vec3, sca
 pub const LIPS_NEAR_M: f32 = 3.0;
 pub const LIPS_FAR_M: f32 = 6.0;
 
-// Key Bip01 joint indices in `rocketbox::JOINTS`.
+// Key Bip01 joint indices in `skeleton::JOINTS`.
 pub const J_PELVIS: usize = 0;
 pub const J_SPINE: usize = 1;
 pub const J_SPINE1: usize = 2;
@@ -87,7 +86,7 @@ pub const J_R_CALF: usize = 52;
 pub const J_R_FOOT: usize = 53;
 pub const J_R_TOE: usize = 54;
 
-/// Static parent table for the 55 Bip01 joints (matches `rocketbox::JOINTS`, parents always < child).
+/// Static parent table for the 55 Bip01 joints (matches `skeleton::JOINTS`, parents always < child).
 pub const JOINT_PARENT: [Option<usize>; LIVE_POSE_JOINTS] = [
     None,     // 0 Pelvis
     Some(0),  // 1 Spine
@@ -368,7 +367,7 @@ fn sample_baked_frame(lib: &Library, base: usize, joints: usize, frame: usize, b
     out
 }
 
-/// Each row table has one matching rest. A generator bind cannot be
+/// Each row table has one matching rest. A reference bind cannot be
 /// multiplied by a different actor's matrices, even at identical phase.
 fn actor_rest(lib: &Library, model: u32) -> Option<&actor_retarget::ActorRest> {
     lib.meta.metahuman_actor.as_ref()?.rest(model)
@@ -383,18 +382,12 @@ pub fn portrait_speech_rig(lib: &Library, model: u32) -> bool {
 
 /// The bind pose that a person's live bones turn from.
 pub fn live_bind(lib: &Library, model: u32) -> Option<&[[f32; 3]]> {
-    let person = crate::rig::adult_pool(lib, model)
-        .or_else(|| {
-            lib.meta
-                .child_models
-                .iter()
-                .position(|&cm| cm == model)
-                .and_then(|ci| lib.meta.child_pools.get(ci).copied())
-        });
-    let group = person.and_then(|pi| lib.meta.motion.person_group.get(pi).copied()).unwrap_or(0) as usize;
-    actor_rest(lib, model)
-        .map(|r| r.bind.as_slice())
-        .or_else(|| lib.meta.motion.group_bind.get(group).map(Vec::as_slice))
+    if let Some(rest) = actor_rest(lib, model) {
+        return Some(&rest.bind);
+    }
+    let person = crate::rig::adult_pool(lib, model)?;
+    let group = *lib.meta.motion.person_group.get(person)? as usize;
+    lib.meta.motion.group_bind.get(group).map(Vec::as_slice)
         .filter(|b| b.len() >= LIVE_POSE_JOINTS)
 }
 
@@ -640,7 +633,7 @@ pub(crate) fn orient_hand_frame(pose: &mut BipPose, right: bool, want_fdir: Vec3
 }
 
 /// Reset the 15 finger joints of left (`right=false`) or right (`right=true`) hand cleanly to
-/// their bind-relative open hand pose under `pose.dq[hand]` (wiping out Rocketbox clip finger
+/// their bind-relative open hand pose under `pose.dq[hand]` (wiping out baked clip finger
 /// splay/twist/hyper-extension).
 pub(crate) fn reset_fingers_to_bind(pose: &mut BipPose, bind: Option<&[[f32; 3]]>, right: bool) {
     let base_idx = if right { J_R_FINGER0 } else { J_L_FINGER0 };
@@ -659,7 +652,7 @@ pub(crate) fn reset_fingers_to_bind(pose: &mut BipPose, bind: Option<&[[f32; 3]]
     }
 }
 
-/// Normalize a relaxed free hand (`HeldPropKind::None` or non-prop free hand) so Rocketbox
+/// Normalize a relaxed free hand (`HeldPropKind::None` or non-prop free hand) so baked
 /// standing/idle/talk clips NEVER twist hanging wrists backward, splay fingers into spider claws,
 /// or freeze standing arms in stiff outstretched T-pose angles:
 /// - Softly adducts stiff straight outstretched arms (`> 34°` lateral abduction with straight elbow)
@@ -927,7 +920,7 @@ pub fn apply_prop_upper_body_layer_with_bind(pose: &mut BipPose, bind: Option<&[
 /// the top of a tall adult's scalp/hair crown in `build_seated_driver_pose`.
 pub const SEATED_CROWN_ABOVE_SEAT_M: f32 = 0.78;
 
-/// Construct an anatomically grounded seated-driver pose on Rocketbox Bip01,
+/// Construct an anatomically grounded seated-driver pose on the 55-joint bind,
 /// with hands gripping the steering wheel rim at 10-and-2 rotated by `steer_rad`.
 pub fn build_seated_driver_pose(bind: &[[f32; 3]], steer_rad: f32, wheel_local: Vec3) -> BipPose {
     let mut pose = BipPose::bind(bind);
@@ -1088,8 +1081,6 @@ pub struct LiveHeroRequest<'a> {
     pub cold_fog: f32,
     pub rain_wetness: f32,
     pub wind_world: Vec3,
-    /// Optional explicit Unified Digital-Human DNA override (identical for Player & NPCs).
-    pub dna: Option<CitizenDna>,
     /// Emit `.eohair` GPU 3D strand instances when `Library::strand_grooms` is loaded (`--strand-hair`).
     pub emit_strands: bool,
     /// (`--hero-locomotion`) Optional pre-evaluated 55-joint locomotion pose (already
@@ -1119,7 +1110,6 @@ pub struct EvaluatedHero {
     pub right_hand: HandSocketWorld,
     pub(crate) carry_origin: Option<crate::props::GripContact>,
     pub pelvis_world: Vec3,
-    pub dna: Option<CitizenDna>,
 }
 
 impl EvaluatedHero {
@@ -1149,12 +1139,12 @@ pub struct LiveCitizenSpeechCue {
 }
 
 #[derive(Default)]
-struct GeneratedShoes {
+struct FootwearCache {
     source: Option<(crate::library::LiveMeshSpans, usize, usize)>,
     models: HashMap<u32, Option<actor_retarget::ActorRest>>,
 }
 
-impl GeneratedShoes {
+impl FootwearCache {
     fn get(&mut self, lib: &Library, model: u32, bind: &[[f32; 3]]) -> Option<&actor_retarget::ActorRest> {
         let spans = &lib.meta.live_mesh_spans;
         let vertices = lib.vertices.as_ptr() as usize;
@@ -1171,7 +1161,7 @@ impl GeneratedShoes {
             let start = mesh.base_vertex as usize;
             let count = lib.live_vertex_count(id, mesh) as usize;
             let vertices = lib.vertices.get(start..start + count)?;
-            actor_retarget::ActorRest::generated(bind, vertices)
+            actor_retarget::ActorRest::with_footwear(bind, vertices)
         }).as_ref()
     }
 }
@@ -1183,7 +1173,7 @@ pub struct LivePosePool {
     live_cues: HashMap<u64, LiveCitizenSpeechCue>,
     action_cues: HashMap<u64, crate::npc_live_motion::ActionChoreography>,
     interrupted_portraits: HashSet<u32>,
-    shoes: GeneratedShoes,
+    shoes: FootwearCache,
     pub max_slots: usize,
     /// (`--struck-joints`) The agents that get a slot before anyone nearer: only a live pose shows
     /// that they fell.
@@ -1197,7 +1187,7 @@ impl LivePosePool {
             live_cues: HashMap::new(),
             action_cues: HashMap::new(),
             interrupted_portraits: HashSet::new(),
-            shoes: GeneratedShoes::default(),
+            shoes: FootwearCache::default(),
             max_slots: max_slots.clamp(1, HERO_MAX_SLOTS),
             first: Vec::new(),
         }
@@ -1407,15 +1397,17 @@ impl LivePosePool {
                 crate::npc_live_motion::ActionChoreography::None
             };
             let walk = req.agent.speed < 2.6 && !action_cue.is_active();
-            let generated = live_motion_on && walker && walk && rest.is_none()
+            // A fitted actor owns its measured rest. Residents on the shared
+            // bind can measure the imported footwear once per mesh instead.
+            let shared_bind = live_motion_on && walker && walk && rest.is_none()
+                && mesh.pad[0] == lib.meta.reference_palette
                 && req.agent.flags & crate::AGENT_PLAYER == 0
-                && lib.generator.is_some() && lib.meta.people_source == "original"
+                && lib.meta.people_models.contains(&req.agent.model)
                 && lib.meta.motion.group_bind.len() == 1
-                // Packed walks still use generated shoes, including carry cycles.
                 && (lib.meta.motion.styled()
                     || occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None);
             // Measure the active model's shoe once, including missing soles.
-            let shoes = if generated {
+            let shoes = if shared_bind {
                 self.shoes.get(lib, req.agent.model, bind)
             } else {
                 None
@@ -1436,7 +1428,7 @@ impl LivePosePool {
                 (state.tread.take(), world_pos - state.prev_world_pos)
             });
             let mut gait = *req.agent;
-            if live_motion_on && track_tread && lib.generator.is_some() && !lib.meta.motion.styled() {
+            if live_motion_on && track_tread && !lib.meta.motion.styled() {
                 gait.anim = tread.get_or_insert_with(Default::default).cadence(req.agent, bind, travel);
             }
             let req = &LiveHeroRequest { agent: &gait, ..*req };
@@ -1481,7 +1473,7 @@ impl LivePosePool {
                         }
                     }
                     // Normalize every free hand (both hands when `HeldPropKind::None`, or the free hand
-                    // opposite a single-handed prop) so Rocketbox clips never splay fingers like claws
+                    // opposite a single-handed prop) so the baked clips never splay fingers like claws
                     // or twist hanging wrists backward.
                     // A retargeted hand carries its own measured finger axes
                     // and free-arm clearance through the clip.
@@ -1700,15 +1692,14 @@ impl LivePosePool {
 
             let tracks = track_tread.then(|| {
                 let track = slot_state.tread.get_or_insert_with(Default::default);
-                // Both fitted portraits and generated walkers can stand on measured soles.
-                // A generated walker also needs a step to avoid winding up both knees.
+                // Shared-bind walkers step when the heading changes.
                 let standing = idle && req.agent.speed < 0.05;
                 if shoes.is_some() {
-                    track.generated_turn(yaw, dt, standing);
+                    track.shared_bind_turn(yaw, dt, standing);
                 } else {
                     track.turn(yaw, dt, standing && free);
                 }
-                if lib.generator.is_some() && !lib.meta.motion.styled() {
+                if !lib.meta.motion.styled() {
                     track.stride(&mut pose, req.agent, yaw, slot_state.prev_yaw, world_pos - slot_state.prev_world_pos, dt);
                 }
                 if live_motion_on {
@@ -2028,12 +2019,6 @@ impl LivePosePool {
                 } else {
                     slot_state.facial.step_portrait(&facial_in)
                 }
-            } else if lib.generator.is_some() && lib.meta.people_source == "original"
-                && !portrait
-                && !lib.meta.metahuman_crowd.as_ref().is_some_and(|c| c.models.contains(&req.agent.model))
-                && lib.generated_lid_fit(mesh).is_some()
-            {
-                slot_state.facial.step_generated_closeup(&facial_in)
             } else {
                 slot_state.facial.step(&facial_in)
             };
@@ -2096,29 +2081,13 @@ impl LivePosePool {
             }
 
             let hero_meta = lib.meta.hero_models.iter().find(|h| h.model == req.agent.model);
-            let is_dna = hero_meta.is_some_and(|h| h.is_human_dna) || req.dna.is_some();
-            let resolved_dna = if is_dna {
-                req.dna.or_else(|| {
-                    lib.human_dna
-                        .as_ref()
-                        .and_then(|cat| cat.resolve_for_model(req.agent.model, req.citizen_key))
-                })
-            } else {
-                None
-            };
             let vert_count = hero_meta.map_or_else(
                 || lib.live_vertex_count(m.meshes[0], mesh),
                 |h| h.vertex_count,
             );
-            let hd_layer = resolved_dna
-                .map(|d| d.hd_head_layer)
-                .or_else(|| hero_meta.map(|h| h.hd_head_layer))
-                .unwrap_or(u32::MAX);
-            let iris_idx = resolved_dna
-                .filter(|d| d.iris_color_idx < 8)
-                .map(|d| d.iris_color_idx as u32)
-                .or_else(|| hero_meta.filter(|h| h.iris_color_idx < 8).map(|h| h.iris_color_idx as u32))
-                .unwrap_or(facial.eye_color_idx);
+            let hd_layer = hero_meta.map_or(u32::MAX, |h| h.hd_head_layer);
+            let iris_idx = hero_meta.filter(|h| h.iris_color_idx < 8)
+                .map_or(facial.eye_color_idx, |h| h.iris_color_idx as u32);
             let mut flags = (iris_idx << HERO_EYE_COLOR_SHIFT) & crate::HERO_EYE_COLOR_MASK;
             if hero_meta.is_some_and(|h| h.has_morphs) {
                 flags |= HERO_FLAG_MORPHS;
@@ -2126,36 +2095,14 @@ impl LivePosePool {
             if hd_layer != u32::MAX {
                 flags |= HERO_FLAG_HD_HEAD;
             }
-            if hero_meta.is_some_and(|h| h.is_hero_cast) {
-                flags |= HERO_FLAG_HERO_CAST;
-            }
             if is_seated {
                 flags |= HERO_FLAG_SEATED;
             }
             if req.agent.flags & crate::AGENT_IN_BORE != 0 {
                 flags |= HERO_FLAG_IN_BORE;
             }
-            if is_dna {
-                flags |= HERO_FLAG_HUMAN_DNA;
-            }
             let mut hair_rgb = [0.22f32, 0.16, 0.12];
-            if let Some(dna) = resolved_dna {
-                if dna.is_male {
-                    flags |= HERO_FLAG_IS_MALE;
-                }
-                flags |= ((dna.cloth_kind as u32) & 0x3) << HERO_CLOTH_KIND_SHIFT;
-                flags |= ((dna.age_wrinkle as u32) & 0x3) << HERO_AGE_SHIFT;
-                if dna.grooms[3] != u32::MAX {
-                    flags |= HERO_FLAG_STUBBLE;
-                }
-                if dna.has_freckles {
-                    flags |= HERO_FLAG_FRECKLES;
-                }
-                flags |= ((dna.skin_melanin as u32) & 0xff) << HERO_MELANIN_SHIFT;
-                if dna.hair_color_grad[0] + dna.hair_color_grad[1] + dna.hair_color_grad[2] > 0.005 {
-                    hair_rgb = [dna.hair_color_grad[0], dna.hair_color_grad[1], dna.hair_color_grad[2]];
-                }
-            } else if let Some(hm) = hero_meta {
+            if let Some(hm) = hero_meta {
                 if hm.is_male {
                     flags |= HERO_FLAG_IS_MALE;
                 }
@@ -2172,7 +2119,7 @@ impl LivePosePool {
                     hair_rgb = hm.hair_rgb;
                 }
             }
-            let (_, body_layer) = crate::human_dna::unpack_hd_layer(hd_layer);
+            let (_, body_layer) = crate::people::unpack_hd_layer(hd_layer);
             if lib.hd_heads.get(body_layer as usize).is_some_and(|h| !h.body_albedo_bc3.is_empty()) {
                 flags |= HERO_FLAG_HAS_HD_BODY;
             }
@@ -2227,13 +2174,8 @@ impl LivePosePool {
             // Emit `.eohair` GPU 3D strand instances identically for Player and every nearby NPC!
             if req.emit_strands && !lib.strand_grooms.is_empty() {
                 let face_first = hero_meta.map_or(mesh.first_index, |h| h.face_first_index);
-                let grooms = resolved_dna
-                    .map(|d| d.grooms)
-                    .or_else(|| hero_meta.map(|h| h.default_grooms))
-                    .unwrap_or([u32::MAX; 4]);
-                let color_tint = resolved_dna
-                    .map(|d| d.hair_color_grad)
-                    .unwrap_or([hair_rgb[0], hair_rgb[1], hair_rgb[2], 0.25]);
+                let grooms = hero_meta.map_or([u32::MAX; 4], |h| h.default_grooms);
+                let color_tint = [hair_rgb[0], hair_rgb[1], hair_rgb[2], 0.25];
                 for &gid in &grooms {
                     if let Some(gm) = lib.strand_grooms.get(gid as usize) {
                         out.strand_instances.push(HeroStrandInstance {
@@ -2257,7 +2199,6 @@ impl LivePosePool {
                 right_hand,
                 carry_origin,
                 pelvis_world,
-                dna: resolved_dna,
             });
         }
         (out, evaluated)
@@ -2386,13 +2327,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn generated_sole_cache_tracks_replaced_libraries_and_missing_shoes() {
-        use crate::humans::{BodyStyle, CharacterRecipe};
+    fn sole_cache_tracks_replaced_libraries_and_missing_shoes() {
         let mut lib = Library::default();
-        crate::humans::bake(&mut lib, false, true);
-        let (_, [tier, ..]) = CharacterRecipe::same(2, crate::PortraitHair::Source).build(BodyStyle::Fitted);
-        lib.vertices = tier.vertices;
-        lib.indices = tier.indices;
+        crate::humans::bake(&mut lib, false);
+        lib.vertices = actor_retarget::shoe_fixture(&lib.meta.motion.group_bind[0]);
+        lib.indices = (0..lib.vertices.len() as u32).collect();
         lib.models.push(crate::GpuModel { class: CLASS_PERSON, ..Default::default() });
         lib.meshes.push(crate::GpuMesh { index_count: lib.indices.len() as u32, ..Default::default() });
         let mut next = lib.clone();
@@ -2403,8 +2342,8 @@ mod tests {
         }
         let mut missing = lib.clone();
         missing.vertices.clear();
-        let mut shoes = GeneratedShoes::default();
-        let ankle = |cache: &mut GeneratedShoes, source: &Library| {
+        let mut shoes = FootwearCache::default();
+        let ankle = |cache: &mut FootwearCache, source: &Library| {
             let bind = &source.meta.motion.group_bind[0];
             let rest = cache.get(source, 0, bind)?;
             let pose = BipPose::bind(bind);
@@ -2421,8 +2360,8 @@ mod tests {
     #[test]
     fn baked_portraits_keep_their_own_crowns_and_share_the_verified_bind() {
         let mut lib = Library::default();
-        lib.meta.people_models.push(0);
-        lib.meta.motion.person_group.push(1);
+        lib.meta.people_models.extend([73, 81]);
+        lib.meta.motion.person_group.extend([1, 1]);
         lib.meta.motion.group_bind = vec![vec![], synthetic_bind()];
         lib.meta.metahuman_actor = Some(crate::library::metahuman::Installed::test_portraits([73, 81]));
         lib.models.resize(83, crate::GpuModel {
@@ -2446,8 +2385,8 @@ mod tests {
     #[test]
     fn portrait_cast_keeps_per_model_rigs_and_bounded_live_slots() {
         let mut lib = Library::default();
-        lib.meta.people_models.push(0);
-        lib.meta.motion.person_group.push(0);
+        lib.meta.people_models.extend([0, 1, 2]);
+        lib.meta.motion.person_group.extend([0, 0, 0]);
         lib.meta.motion.group_bind.push(synthetic_bind());
         // Cast order differs from the library's mesh order.
         lib.meta.metahuman_actor = Some(crate::library::metahuman::Installed::test_portraits([2, 1]));
@@ -2473,7 +2412,7 @@ mod tests {
         let mut requests: Vec<_> = agents.iter().enumerate().map(|(i, agent)| LiveHeroRequest {
             citizen_key: i as u64, agent_index: i as u32, agent, rich: None, region_origin: [0.; 2],
             dist_to_cam: i as f32 + 1., seated_wheel_local: None, seated_steer_rad: 0.,
-            ev100: 10., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO, dna: None,
+            ev100: 10., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO,
             emit_strands: false, pose_override: Some(&pose),
         }).collect();
         let mut pool = LivePosePool::new(2);

@@ -98,7 +98,6 @@ struct NetOpts {
     weather_seed: u32,
     weather_start_tick: u32,
     weather_physics: bool,
-    human_recipes: bool,
     day_rate: f64,
     people_gait: Option<bool>,
     hero_locomotion: Option<bool>,
@@ -108,7 +107,7 @@ struct NetOpts {
 /// What the client draws of the other players (each a kill switch).
 #[derive(Clone, Copy, Debug)]
 pub struct Presence {
-    /// Rocketbox bodies moved by `eo_agents::remote` (off: the previous drawing).
+    /// MetaHuman residents moved by `eo_agents::remote`.
     pub bodies: bool,
     pub tags: bool,
     /// The server's hour and weather (off: this client's own).
@@ -140,6 +139,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     let mut raw = raw;
     crate::play::apply_population_default(&mut raw);
     Some(parse(&raw).and_then(|(args, o)| {
+        eo_agents::motion::set_enabled(args.people_motions);
         if let Some(v) = o.people_gait {
             eo_agents::motion::set_realistic_gait(v);
         }
@@ -308,15 +308,13 @@ fn base_args() -> Args {
         bicycle: false,
         vehicle_occupants: false,
         vehicle_entry: false,
-        rocketbox: true, // people
-        rocketbox_motions: true,
+        people_motions: true,
         sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
         fleet_v5: false,
         sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
-        test_character: None,
         props: true,
         props2: Default::default(),
         boat_interiors: false,
@@ -340,7 +338,6 @@ fn base_args() -> Args {
         metahuman_actor: None,
         metahuman_fit: None,
         metahuman_crowd: None,
-        player_dna: None, // `--player-dna`: not online
         supermarket: false, // `--supermarket` (accepted, no effect online)
         gas_station: false, // `--gas-station` (accepted, no effect online)
         aged_signs: true, // `--aged-signs` / `--no-aged-signs` (accepted, no effect online)
@@ -369,7 +366,7 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
 
 fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     let mut a = base_args();
-    let mut o = NetOpts { vehicle: eo_player::vehicle::VehicleConfig { model: eo_player::vehicle::VehicleModel::Sedan, ..Default::default() }, mode: Mode2::Window, connect: String::new(), name: "player".into(), spawn: None, subway_spawn: false, cond: Conditions::NONE, frames: 16_000, seconds: 40.0, bots: 0, hud: true, presence: Presence::default(), shots: None, only: None, pair_before: None, weather: 0, weather_seed: a.look.sky.seed, weather_start_tick: 0, weather_physics: true, human_recipes: false, day_rate: 1.0, people_gait: None, hero_locomotion: None, npc_hero_gait: None };
+    let mut o = NetOpts { vehicle: eo_player::vehicle::VehicleConfig { model: eo_player::vehicle::VehicleModel::Sedan, ..Default::default() }, mode: Mode2::Window, connect: String::new(), name: "player".into(), spawn: None, subway_spawn: false, cond: Conditions::NONE, frames: 16_000, seconds: 40.0, bots: 0, hud: true, presence: Presence::default(), shots: None, only: None, pair_before: None, weather: 0, weather_seed: a.look.sky.seed, weather_start_tick: 0, weather_physics: true, day_rate: 1.0, people_gait: None, hero_locomotion: None, npc_hero_gait: None };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     let mut it = raw.iter();
     while let Some(s) = it.next() {
@@ -532,7 +529,6 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-continuous-weather" => a.look.sky.continuous_weather = false,
             "--no-weather-fx" => a.look.sky.weather_fx = false,
             // the shop rooms' people by the hour (render-only, opt-in; with `--shop-light`)
-            "--shop-patrons" | "--no-shop-patrons" => a.look.shop_patrons = s == "--shop-patrons",
             // the cinematic grade's retuned day and golden hours (render-only, opt-in)
             "--grade-retune" | "--no-grade-retune" => a.look.grade_retune = s == "--grade-retune",
             // the trees' crowns over the ground (render-only, opt-in; eo-render canopy.rs)
@@ -655,7 +651,6 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--landmark-access" => a.landmark_access = true,
             "--no-landmark-access" => a.landmark_access = false, // the landmark decks and lifts (a local server follows)
             "--no-agents" => a.agents = false,
-            "--no-rocketbox" => a.rocketbox = false, // people
             "--people-gait" | "--no-people-gait" => o.people_gait = Some(s == "--people-gait"),
             "--hero-locomotion" | "--no-hero-locomotion" => o.hero_locomotion = Some(s == "--hero-locomotion"),
             "--npc-hero-gait" | "--no-npc-hero-gait" => o.npc_hero_gait = Some(s == "--npc-hero-gait"),
@@ -882,25 +877,19 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     }
     tier.apply(&mut a);
     // Snapshots already supply the walk cycle and identity. Keep the
-    // requested render path for generated walkers without starting local
+    // requested render path for residents without starting local
     // routines or replacing an account's body with a camera-dependent one.
-    use crate::quality::{NPC_HERO_ALL, NPC_HERO_CAST, NPC_HUMAN_DNA, NpcLifeOptions};
-    let generated = a.npc.human_generator.is_some();
-    let detail = generated && (a.npc.people_portrait || a.npc.human_recipes && a.npc.live_pose);
-    let render = if detail { a.npc.mask() & NPC_HERO_ALL & !(NPC_HUMAN_DNA | NPC_HERO_CAST) } else { 0 };
+    use crate::quality::{NPC_HERO_ALL, NpcLifeOptions};
+    let detail = a.npc.people_portrait && (a.metahuman_actor.is_some() || a.metahuman_crowd.is_some());
+    let render = if detail { a.npc.mask() & NPC_HERO_ALL } else { 0 };
     a.npc = NpcLifeOptions {
-        human_generator: a.npc.human_generator,
-        human_body: a.npc.human_body,
-        human_skeleton: a.npc.human_skeleton,
-        human_motions: a.npc.human_motions,
+        resident_seed: a.npc.resident_seed,
         resident_variants: a.npc.resident_variants,
-        no_human_cache: a.npc.no_human_cache,
         portrait_hair: a.npc.portrait_hair,
         portrait_hair_all: a.npc.portrait_hair_all,
         portrait_sculpt: a.npc.portrait_sculpt,
         portrait_tint: a.npc.portrait_tint,
         human_proportions: a.npc.human_proportions,
-        human_recipes: a.npc.human_recipes,
         live_motion: detail && a.npc.live_motion,
         realism: detail && a.npc.realism,
         ..NpcLifeOptions::from_mask(render)
@@ -908,7 +897,6 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     crate::play::daily_life_options(raw, &mut a);
     // Vehicle authority remains on the server.
     a.vehicle_entry = false;
-    a.player_dna = None;
     crate::apply_cove_look(&mut a, raw);
     crate::apply_natural_grass(&mut a, raw);
     // The contact patches' shading compiled in only when they are drawn (`ShaderFeatures::player_contact`).
@@ -930,7 +918,6 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;
-    o.human_recipes = a.npc.human_recipes;
     Ok((a, o))
 }
 
@@ -973,7 +960,7 @@ impl NetOpts {
     fn server_sky(&self, hour: f64, day_rate: f64, weather: u8) -> eo_server::ServerConfig {
         eo_server::ServerConfig { hour, day_rate, weather, weather_seed: self.weather_seed,
             traffic_contact: crate::last_switch("traffic-contact").unwrap_or(false),
-            human_recipes: self.human_recipes,
+            resident_origins: true,
             car_damage: eo_player::damage::car_damage(),
             crash_crumple: eo_player::vehicle::settings::of(eo_player::vehicle::settings::Car::Sedan).crash_crumple,
             weather_start_tick: self.weather_start_tick, weather_physics: self.weather_physics, ..Default::default() }
@@ -1079,15 +1066,13 @@ fn online_walker(s: &Shown, pos: [f32; 3]) -> AgentInstance {
     }
 }
 
-fn push_online_walker(buf: &mut AgentBuffer, s: &Shown, pos: [f32; 3], recipes: bool) {
+fn push_online_walker(buf: &mut AgentBuffer, s: &Shown, pos: [f32; 3]) {
     let walker = online_walker(s, pos);
-    if recipes {
-        buf.walker_looks.push(eo_sim::output::WalkerLook {
-            id: walker.id,
-            birth: s.walker_look.unwrap_or(walker.id),
-            cast_page: s.cast_page,
-        });
-    }
+    buf.walker_looks.push(eo_sim::output::WalkerLook {
+        id: walker.id,
+        birth: s.walker_look.unwrap_or(walker.id),
+        cast_page: s.cast_page,
+    });
     buf.walkers.push(walker);
 }
 
@@ -1535,7 +1520,7 @@ impl NetSession {
                     buf.vehicles.push(AgentInstance { pos, heading: s.yaw as f32, speed: s.speed as f32, anim: (*t % 10_000.0) as f32, kind: s.kind as u16, flags: s.flags & !physical, id: local });
                 }
                 CLASS_WALKER => {
-                    push_online_walker(buf, s, pos, agents.opts.npc.human_recipes);
+                    push_online_walker(buf, s, pos);
                 }
                 CLASS_PLAYER if local != mine => {
                     players += 1;
@@ -1545,6 +1530,7 @@ impl NetSession {
                         self.others.push(Other { id: local, feet: s.pos, emote, speed: s.speed, head: None });
                     }
                     if self.presence.bodies {
+                        if lib.meta.resident_count() == 0 { continue; }
                         // Locomotion from the replicated speed and state, emotes, stops on a planted foot.
                         if s.flags & flag::DRIVING == 0 {
                             let body = self.bodies.entry(s.id).or_default();
@@ -1582,7 +1568,7 @@ impl NetSession {
                                         agents.extras.push(ph);
                                     }
                                 }
-                                if lib.generator.is_none() && !player_models.contains(&b.model) {
+                                if !player_models.contains(&b.model) {
                                     player_models.push(b.model);
                                 }
                                 // The ground under the shoes, shins and a crouch's seat.
@@ -1598,15 +1584,14 @@ impl NetSession {
                     }
                     // `--no-remote-bodies`: the previous drawing.
                     let r = self.remote.entry(s.id).or_insert((0.0, 0.0));
-                    let height = lib.meta.drawn_height(0);
+                    let Some(pool) = lib.meta.resident_pool(s.kind as usize) else { continue };
+                    let height = lib.meta.drawn_height(pool);
                     r.0 = eo_agents::gait::advance_phase(r.0, s.speed, dt, height);
                     if s.flags & 1 == 0 {
                         if let Some(mut b) = eo_agents::feed::player_body(lib, s.pos, s.yaw, s.speed, r.0, v.sim_time) {
                             apply_player_wardrobe(lib, s.kind, &mut b);
-                            if !lib.meta.people_models.is_empty() {
-                                b.model = lib.meta.people_models[s.kind as usize % lib.meta.people_models.len()];
-                                b.scale = lib.meta.model_scale(b.model) as f32;
-                            }
+                            b.model = lib.meta.people_models[pool];
+                            b.scale = lib.meta.model_scale(b.model) as f32;
                             agents.extras.push(b);
                         }
                     }
@@ -1646,7 +1631,9 @@ impl NetSession {
             let female = |m: u32| pool.iter().position(|&x| x == m).and_then(|i| lib.meta.motion.person_group.get(i)).and_then(|&g| lib.meta.motion.group_female.get(g as usize)).copied();
             for &m in &player_models {
                 let Some(i) = pool.iter().position(|&x| x == m) else { continue };
-                if let Some(to) = (1..pool.len()).map(|k| pool[(i + k) % pool.len()]).find(|&c| !player_models.contains(&c) && female(c) == female(m)) {
+                if let Some(to) = (0..lib.meta.resident_count()).filter_map(|k| lib.meta.resident_pool(i + k))
+                    .map(|k| pool[k])
+                    .find(|&c| !player_models.contains(&c) && female(c) == female(m)) {
                     agents.remap_people.push((m, to));
                 }
             }
@@ -1669,20 +1656,17 @@ impl NetSession {
             }
             // The look the server gives this player (its account's), as the others see it.
             let look = self.shown.iter().find(|e| class_of(e.id) == CLASS_PLAYER && e.id & 0x3FFF_FFFF == mine).map(|e| e.kind).unwrap_or((mine % 251) as u8);
-            let hero_model = lib.hero_locomotion.as_ref().map(|hl| hl.model);
             for e in &mut agents.extras[n0..] {
                 e.pos[0] += offset.x as f32;
                 e.pos[1] += offset.y as f32;
                 e.pos[2] += offset.z as f32;
-                if hero_model == Some(e.model) {
-                    apply_player_wardrobe(lib, look, e);
-                } else if (e.model == lib.meta.player_model || (lib.generator.is_some() && lib.meta.people_models.contains(&e.model))) && !lib.meta.people_models.is_empty() {
-                    apply_player_wardrobe(lib, look, e);
-                    e.model = lib.meta.people_models[look as usize % lib.meta.people_models.len()];
-                    e.scale = lib.meta.model_scale(e.model) as f32;
-                } else {
-                    e.color = online_paint(lib, e.model, e.color, PAINTS[look as usize % PAINTS.len()]);
-                }
+                    if e.model == lib.meta.player_model || lib.meta.people_models.contains(&e.model)
+                        || lib.hero_locomotion.as_ref().is_some_and(|hl| hl.model == e.model) {
+                        apply_player_wardrobe(lib, look, e);
+                    } else {
+                        e.color = online_paint(lib, e.model, e.color, PAINTS[look as usize % PAINTS.len()]);
+                    }
+
             }
         }
         agents.mark_bores(); // the players' bodies and cars in a tunnel's bore (`--tunnels`)
@@ -3520,6 +3504,7 @@ mod tests {
             lib.meta.family_heights.push(1.79);
         }
         lib.meta.player_model = first_model;
+        lib.meta.resident_slots = Some((1..24).collect());
         lib
     }
 
@@ -3556,6 +3541,7 @@ mod tests {
                     },
                 )
                 .unwrap();
+            assert_ne!(body.model, lib.meta.player_model);
             super::apply_player_wardrobe(&lib, shown.kind, &mut body);
             assert_eq!(
                 body.color,
@@ -3618,9 +3604,9 @@ mod tests {
                 let mut buf = AgentBuffer::default();
                 for s in &shown {
                     let pos = [s.pos[0] as f32, 0.0, s.pos[2] as f32];
-                    super::push_online_walker(&mut buf, s, pos, origin.is_some());
+                    super::push_online_walker(&mut buf, s, pos);
                 }
-                assert_eq!(buf.walker_looks.len(), if origin.is_some() { 100 } else { 0 });
+                assert_eq!(buf.walker_looks.len(), 100);
                 let frame = Frame {
                     regions: vec![buf],
                     time: f64::from(batch),
@@ -3631,6 +3617,7 @@ mod tests {
                 assert_eq!(feeder.walker_slots.len(), 100);
                 for slot in &feeder.walker_slots {
                     let body = out[slot.index];
+                    assert_ne!(body.model, lib.meta.player_model);
                     let name = &lib.meta.model_names[body.model as usize];
                     let appearance = (name.clone(), body.color & 0x00ff_ffff, body.scale.to_bits());
                     let ordinal = slot.id - u64::from(first_id);
@@ -3654,7 +3641,7 @@ mod tests {
                     .map(|a| &a.0)
                     .collect::<HashSet<_>>()
                     .len(),
-                24
+                23
             );
             if block == 2 {
                 assert_eq!(
@@ -3680,54 +3667,52 @@ mod tests {
     }
 
     #[test]
-    fn human_recipes_follow_the_client_into_a_local_server() {
-        let base = ["--connect", "local", "--human-generator", "42", "--human-body"].map(String::from);
-        let mut args = base.to_vec();
-        for (switch, enabled) in [("--human-recipes", true), ("--no-human-recipes", false)] {
-            args.push(switch.into());
+    fn resident_origins_follow_the_client_into_a_local_server() {
+        for seed in [42, 17] {
+            let args = ["--connect", "local", "--resident-seed", &seed.to_string()].map(String::from);
             let (game, network) = parse(&args).unwrap();
-            assert_eq!(game.npc.human_recipes, enabled);
-            assert_eq!(network.server_sky(12., 1., 0).human_recipes, enabled);
+            assert_eq!(game.npc.resident_seed, seed);
+            assert!(network.server_sky(12., 1., 0).resident_origins);
         }
     }
 
     #[test]
     fn network_walkers_keep_the_requested_render_detail_and_the_server_clock() {
-        let raw = ["--connect", "local", "--human-generator", "17", "--human-body",
-            "--human-recipes", "--npc-hero", "--people-portrait", "--people-wardrobe",
+        let raw = ["--connect", "local", "--resident-seed", "17", "--metahuman-crowd", "local",
+            "--npc-hero", "--people-portrait", "--people-wardrobe",
             "--portrait-hair", "--strand-hair", "--people-eye-chart"].map(String::from);
         let configured = |extra: &[&str]| {
             let flags: Vec<_> = raw.iter().cloned().chain(extra.iter().map(|s| s.to_string())).collect();
             parse(&flags).unwrap().0.npc
         };
         let npc = configured(&[]);
-        assert_eq!(npc.human_generator, Some(17));
-        assert!(npc.human_recipes && npc.people_portrait && npc.people_wardrobe);
+        assert_eq!(npc.resident_seed, 17);
+        assert!(npc.people_portrait && npc.people_wardrobe);
         assert!(!npc.human_proportions);
-        let cast = configured(&["--human-motions", "--human-proportions", "--portrait-sculpt", "--portrait-tint", "--portrait-hair-all"]);
-        assert!(cast.human_motions && cast.human_proportions && cast.portrait_tint && cast.portrait_sculpt);
+        let cast = configured(&["--human-proportions", "--portrait-sculpt", "--portrait-tint", "--portrait-hair-all"]);
+        assert!(cast.human_proportions && cast.portrait_tint && cast.portrait_sculpt);
         assert_eq!(cast.portrait_hair_all, Some(true));
         assert!(configured(&["--human-proportions", "--metahuman-crowd", "local", "--resident-variants"]).resident_variants);
         assert!(!cast.any_sim());
         assert!(npc.live_pose && npc.hd_head && npc.morphs && npc.eyes && npc.sss && npc.eye_chart);
         assert!(npc.strand_hair && npc.hair_hq && npc.portrait_hair == Some(true));
-        assert!(!npc.any_sim() && !npc.human_dna && !npc.hero_cast);
+        assert!(!npc.any_sim());
         let off = configured(&["--no-npc-hero"]);
         assert!(!off.live_pose && !off.people_portrait && !off.people_wardrobe);
-        let original = configured(&["--no-people-portrait", "--no-human-recipes"]);
+        let original = configured(&["--no-people-portrait"]);
         assert!(!original.any_hero());
-        let no_body = configured(&["--no-human-generator"]);
+        let no_body = configured(&["--no-metahumans"]);
         assert!(!no_body.any_hero());
     }
 
     #[test]
-    fn metahuman_crowd_keeps_network_generator_settings() {
-        let raw = ["--connect", "local", "--human-generator", "17", "--human-body", "--metahuman-crowd", "local"]
+    fn metahuman_crowd_keeps_network_resident_settings() {
+        let raw = ["--connect", "local", "--resident-seed", "17", "--no-metahumans", "--metahuman-crowd", "local"]
             .map(String::from);
         let (args, _) = parse(&raw).unwrap();
         assert_eq!(args.metahuman_crowd, Some(crate::quality::ActorSource::Directory("local".into())));
-        assert_eq!(args.npc.human_generator, Some(17));
-        assert_eq!(args.npc.human_body, eo_agents::humans::BodyStyle::Fitted);
+        assert_eq!(args.npc.resident_seed, 17);
+        assert!(args.metahuman_actor.is_none() && args.metahuman_fit.is_none());
     }
 
     #[test]

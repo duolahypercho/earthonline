@@ -32,19 +32,16 @@ fn fitted_actor_rt_skin_tracks_current_pose_and_retires() {
         return;
     };
     let root = eo_data::DataPaths::discover().unwrap().repo_root;
-    let mut lib = Library::load_opts(
+    let lib = Library::load_opts(
         &root,
         Some(&eo_assets::default_cache_dir()),
         &PeopleSource::Off,
         CookOptions {
-            generate_outfits: true,
             vehicle_poses: true,
-            human_body: eo_agents::humans::BodyStyle::Fitted,
             ..Default::default()
         },
     )
     .unwrap();
-    lib.generator = Some(eo_agents::wardrobe::Generator::new(42));
     let lib = lib
         .with_metahuman_fit(Path::new(&actor), Path::new(&profile))
         .unwrap();
@@ -165,7 +162,6 @@ fn exercise(ctx: &GpuContext, lib: &Library, opts: LookOptions) {
             cold_fog: 0.,
             rain_wetness: 0.,
             wind_world: Vec3::ZERO,
-            dna: None,
             emit_strands: false,
             pose_override: None,
         };

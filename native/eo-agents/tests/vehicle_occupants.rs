@@ -8,11 +8,12 @@ use std::{sync::{Arc, OnceLock}, time::Instant};
 fn library() -> Option<Arc<Library>> {
     static LIB: OnceLock<Option<Arc<Library>>> = OnceLock::new();
     LIB.get_or_init(|| {
-        let source = PeopleSource::from_env();
-        if matches!(source, PeopleSource::Off) { return None; }
+        let root = crate::hero_rig::actor_pack()?;
+        let source = PeopleSource::MetaHuman;
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = Library::load_opts(&repo, Some(&repo.join("native/cache")), &source,
             CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
+        let lib = crate::hero_rig::attach_actor(lib, &root);
         assert!(lib.meta.vehicle_poses && !lib.meta.people_models.is_empty(), "{:?}", lib.meta.people_fallback);
         Some(Arc::new(lib))
     }).clone()

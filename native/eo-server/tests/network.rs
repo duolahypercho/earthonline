@@ -350,11 +350,11 @@ fn shared_births(a: &NetClient, b: &NetClient) -> HashMap<u32, bool> {
 }
 
 #[test]
-fn human_recipes_survive_rejoin_and_reversed_join_order() {
+fn resident_origins_survive_rejoin_and_reversed_join_order() {
     let mut sessions = Vec::new();
     println!("protocol {}", eo_net::proto::PROTOCOL_VERSION);
     for (first, second) in [("ada", "bo"), ("bo", "ada")] {
-        let h = Harness::with_config(ServerConfig { human_recipes: true, ..Default::default() });
+        let h = Harness::with_config(ServerConfig { resident_origins: true, ..Default::default() });
         let join = |name: &str| {
             let client = NetClient::connect(ClientConfig::new(h.addr, &format!("dev:{name}"))).unwrap();
             let start = Instant::now();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Keep a hanging arm close to the clothed flank on the shared generated bind.
+//! Keep a hanging arm close to the clothed flank on the shared bind.
 //! The moving-body envelope is in shoulder spans, so the same closed cycle
 //! can serve different statures and outfits without adding another palette.
 
@@ -130,19 +130,19 @@ pub(super) fn settle(sk: &BipSkeleton, src: &BakeSrc<'_>, frames: &mut [Pose]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::humans::{BodyStyle, refit::generated_bind};
+    use super::super::tests::test_bind;
     use crate::motion::StyleCycle;
     use crate::pose_pool::BipPose;
 
     #[test]
     fn hanging_arm_clears_the_flank_without_turning_the_phone() {
-        let sk = generated_bind(BodyStyle::Closeup);
+        let sk = test_bind();
         let bind = sk.pos.iter().map(|p| p.to_array()).collect::<Vec<_>>();
         let pose = BipPose::bind(&bind);
         let mut frames = Vec::new();
         for phase in [0., 0.2, 0., -0.2, 0.] {
             let mut frame = pose.clone();
-            frame.rotate_subtree(J_L_UARM, Quat::from_rotation_z(-0.93));
+            frame.rotate_subtree(J_L_UARM, Quat::from_rotation_z(-1.55));
             frame.rotate_subtree(J_L_UARM, Quat::from_rotation_x(phase));
             frame.rotate_subtree(J_R_UARM, Quat::from_rotation_z(1.1));
             frame.rotate_subtree(J_R_UARM + 1, Quat::from_rotation_x(-1.1));

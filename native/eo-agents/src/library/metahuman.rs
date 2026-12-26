@@ -5,7 +5,7 @@ use super::{
     HeroVertexExtra, Library,
 };
 use crate::morphs::{CookedMorphs, finalize_morphs, pack_morph_delta};
-use crate::{M_ATLAS, M_HERO_HEAD, rocketbox};
+use crate::{M_ATLAS, M_HERO_HEAD, skeleton};
 use anyhow::{Context, Result, ensure};
 use super::people_lod::{self, Surface, valid_chart};
 use glam::Vec3;
@@ -751,7 +751,7 @@ fn cook_maps(dir: &Path, rough_mips: bool) -> Result<()> {
         let pixels = load(source, size, srgb)?;
         maps.push((
             output,
-            rocketbox::compress_hd_chain(pixels, size, format, srgb, false, normal),
+            skeleton::compress_hd_chain(pixels, size, format, srgb, false, normal),
         ));
     }
     for (output, bytes) in maps {
@@ -1083,7 +1083,7 @@ fn decode_mesh(bytes: &[u8], assembled: bool) -> Result<Mesh> {
     }
     ensure!(!eoh2 || has_corrective, "EOH2 head has no corrective");
     let morphs = finalize_morphs(per_vertex);
-    let tangents = rocketbox::compute_mikkt_tangents(&positions, &normals, &uvs, &tier.indices);
+    let tangents = skeleton::compute_mikkt_tangents(&positions, &normals, &uvs, &tier.indices);
     for (i, e) in extra.iter_mut().enumerate() {
         e.tangent = tangents[i];
         e.morph_vertex = morphs.vertex_header[i];
@@ -1377,8 +1377,7 @@ impl Library {
         self.assemble_local(root, LocalCast::Styled, profile, detail, style, build)
     }
 
-    /// Install the optional 1K wardrobe alongside a measured portrait. No
-    /// resident can be selected as a player or take a fitted portrait slot.
+    /// Mount the verified resident meshes after the optional portrait.
     pub fn with_local_crowd(
         self,
         root: &Path,
@@ -1407,7 +1406,7 @@ impl Library {
 
     /// Install after cache load. Consuming self prevents observing a partial cast.
     fn assemble_local(
-        self,
+        mut self,
         root: &Path,
         mode: LocalCast,
         profile: Option<&Path>,
@@ -1466,20 +1465,28 @@ impl Library {
             "collection target count mismatch"
         );
         ensure!(
-            self.generator.is_some()
-                && (residents || self.meta.metahuman_actor.is_none())
-                && self.meta.metahuman_crowd.is_none()
-                && self.human_dna.is_none()
-                && (self.hd_heads.is_empty() || (residents && self.meta.metahuman_actor.is_some())),
-            "expected a generator without a conflicting local library"
+            (residents || self.meta.metahuman_actor.is_none())
+            && self.meta.metahuman_crowd.is_none()
+            && (self.hd_heads.is_empty() || (residents && self.meta.metahuman_actor.is_some())),
+            "a conflicting MetaHuman library is already loaded"
         );
         let first_pool = self.meta.people_models.len();
         ensure!(
-            first_pool > 0
-                && self.meta.family_heights.len() == first_pool
+            self.meta.family_heights.len() == first_pool
+                && self.meta.builds.len() == first_pool
                 && self.meta.motion.person_group.len() == first_pool,
-            "inconsistent person pool"
+            "inconsistent MetaHuman pool"
         );
+        if self.meta.motion.group_bind.is_empty() {
+            self.meta.reference_palette = (self.bones.len()/3) as u32;
+            let vehicle = self.meta.vehicle_poses;
+            crate::humans::bake(&mut self, vehicle);
+        }
+        if self.meta.atlas_res == 0 {
+            self.meta.atlas_res = 256;
+        }
+        ensure!(self.meta.atlas_res == 256, "incompatible body atlas size");
+        self.generator.get_or_insert_with(|| crate::wardrobe::Generator::new(wardrobe.flatten().unwrap_or(42)));
         ensure!(
             self.meshes.len() + count * 4 <= super::MAX_MESHES,
             "insufficient agent mesh slots for {count} actors"
@@ -1491,12 +1498,8 @@ impl Library {
             eprintln!("Portrait detail disabled: insufficient live mesh slots for {count} actors");
         }
         let detail = detail && (portraits || residents) && live_slots;
-        let old = self.models[self.meta.people_models[0] as usize];
-        ensure!(
-            old.joints == 55 && old.class == crate::CLASS_PERSON,
-            "expected generated 55-joint person"
-        );
-        let group = self.meta.motion.person_group[0];
+        let group = 0;
+        let palette = self.meta.reference_palette;
         check_bind(
             &cast.pivots,
             self.meta
@@ -1622,11 +1625,12 @@ impl Library {
             let build = if !detail || actor.sha256.contains_key("mesh1.eom") {
                 None
             } else if residents {
-                installed.faces[target].as_ref().and_then(|key| {
-                    let count = (crate::humans::CAST_SIZE - 1) as u64;
-                    let canonical = key.identity.saturating_sub(1) % count;
-                    let index = 1 + ((canonical + if alternate { 9 } else { 0 }) % count) as usize;
-                    builder.lib.meta.builds.get(index).copied().flatten()
+                installed.faces[target].as_ref().zip(wardrobe.flatten()).map(|(key, seed)| {
+                    // Derive each rest profile from the verified identity. A pack
+                    // reorder or missing portrait cannot change an existing body.
+                    let index = key.identity.saturating_sub(1) % 23;
+                    let index = 1 + ((index + if alternate { 9 } else { 0 }) % 23) as usize;
+                    crate::humans::Build::seeded(seed, index)
                 })
             } else if slot == 0 && fit.is_some() && eye_overlay {
                 lead_build
@@ -1657,7 +1661,7 @@ impl Library {
                     && !actor.sha256.contains_key("mesh1.eom")
                 {
                     shoulder = Some(Vec3::from(cast.pivots[crate::pose_pool::J_L_UARM]));
-                    let seed = if alternate { crate::human_dna::splitmix64(seed ^ 0x1319_8a2e_0370_7344) } else { seed };
+                    let seed = if alternate { crate::wardrobe::splitmix64(seed ^ 0x1319_8a2e_0370_7344) } else { seed };
                     garment::fit_build(&mut mesh, &cast.pivots, key, seed);
                     brow_width = proportions::fit(&mut mesh, hero, key, seed);
                 }
@@ -1818,11 +1822,16 @@ impl Library {
             } else {
                 hi.y - lo.y.min(0.0)
             };
-            let mut gpu = old;
+            let mut gpu = crate::GpuModel {
+                class: crate::CLASS_PERSON,
+                joints: 55,
+                skeleton: palette,
+                ..Default::default()
+            };
             portrait.stature_m = Some(stature);
             if let Some(fit) = &mut fit {
                 ensure!(n == 0, "authored LODs require matched rest surfaces");
-                gpu.skeleton = fit.rest.bake(&mut builder.lib, old.skeleton, &cast.pivots, &lod.vertices)?;
+                gpu.skeleton = fit.rest.bake(&mut builder.lib, palette, &cast.pivots, &lod.vertices)?;
             }
             let skeleton = gpu.skeleton;
             for (level, dst) in gpu.meshes.iter_mut().enumerate() {
@@ -1883,7 +1892,7 @@ impl Library {
                     &lod,
                     u32::MAX,
                     skeleton,
-                    old.joints,
+                    gpu.joints,
                     (level == 0 && animated).then_some(mesh.extra.as_slice()),
                     (level == 0 && animated).then_some(&mesh.morphs),
                 );
@@ -1941,7 +1950,7 @@ impl Library {
                 // Reuse the exact full-detail tangent, UV set and already
                 // rebased sparse header. No second copy of the morph bank.
                 let start = builder.lib.vertices.len();
-                let id = builder.tier(&tier, u32::MAX, skeleton, old.joints);
+                let id = builder.tier(&tier, u32::MAX, skeleton, gpu.joints);
                 let (source, dest) = builder.lib.hero_extra.split_at_mut(start);
                 for (v, &i) in dest.iter_mut().zip(&sources) {
                     *v = source[base_vertex + i as usize];
@@ -1968,11 +1977,13 @@ impl Library {
             lib.models.push(gpu);
             installed.models.push(model);
             installed.names.push(name.to_owned());
-            if !portraits && !residents {
-                lib.meta.people_models.push(model);
-                lib.meta.motion.person_group.push(group);
-                lib.meta.family_heights.push(stature);
+            if lib.meta.people_models.is_empty() {
+                lib.meta.player_model = model;
             }
+            lib.meta.people_models.push(model);
+            lib.meta.motion.person_group.push(group);
+            lib.meta.family_heights.push(stature);
+            lib.meta.builds.push(build);
             // Stature belongs to the actor even when the optional HD maps
             // are absent. Older pilot manifests stored this inside hero.
             let male = actor
@@ -1993,10 +2004,8 @@ impl Library {
                     has_morphs: !mesh.morphs.deltas.is_empty(),
                     // Keep the native photometric iris path for faces whose
                     // eyes have independent charts and signed iris coordinates.
-                    is_hero_cast: false,
                     is_male: male,
                     iris_color_idx: u8::MAX,
-                    dna_identity_idx: u16::MAX,
                     default_grooms: [u32::MAX; 4],
                     ..Default::default()
                 };
@@ -2050,6 +2059,19 @@ impl Library {
         } else {
             builder.lib.meta.metahuman_actor = Some(installed);
         }
+        let meta = &mut builder.lib.meta;
+        meta.people_source = "metahuman".into();
+        let mut slots = Vec::new();
+        if let Some(crowd) = &meta.metahuman_crowd {
+            for slot in 0..crowd.models.len() {
+                if meta.metahuman_actor.as_ref().is_some_and(|lead| crowd.shares_face(slot, lead)) {
+                    continue;
+                }
+                slots.push(crowd.first_pool + slot);
+            }
+        }
+        meta.resident_slots = Some(slots);
+        builder.lib.prepare_live_mesh_spans();
         Ok(builder.lib)
     }
 }
@@ -2673,16 +2695,7 @@ mod validation_tests {
         fs::create_dir_all(&dir).unwrap();
         let mut lib = Library::default();
         lib.generator = Some(crate::wardrobe::Generator::new(42));
-        lib.models.push(crate::GpuModel {
-            class: crate::CLASS_PERSON,
-            joints: 55,
-            skeleton: 7,
-            ..Default::default()
-        });
-        lib.meta.people_models.push(0);
-        lib.meta.family_heights.push(1.75);
-        lib.meta.model_names.push("base".to_owned());
-        lib.meta.motion.person_group.push(0);
+        lib.meta.reference_palette = 7;
         lib.meta.motion.group_bind.push(vec![[0.; 3]; 55]);
         let mut mesh = triangle();
         mesh[124..128].copy_from_slice(&1.75f32.to_le_bytes());
@@ -2751,9 +2764,11 @@ mod validation_tests {
             crate::M_ROLE_FACE_SKIN
         );
         let binding = installed.meta.metahuman_actor.as_ref().unwrap();
-        assert_eq!(&installed.meta.people_models[..binding.first_pool], &[0]);
-        assert_eq!(installed.meta.people_models[1], binding.models[0]);
-        assert_eq!(installed.models[1].skeleton, 7);
+        assert_eq!(binding.first_pool, 0);
+        assert_eq!(installed.meta.people_models, binding.models);
+        assert_eq!(installed.meta.people_source, "metahuman");
+        assert_eq!(installed.models.len(), 1);
+        assert_eq!(installed.models[0].skeleton, 7);
         assert_eq!(installed.meshes.len(), 4);
         assert_eq!(installed.morph_deltas.len(), 3);
         assert!(installed.hd_heads.is_empty());
@@ -2762,7 +2777,7 @@ mod validation_tests {
             let actor = &mut variant["actors"][0];
             actor["male"] = json!(male);
             let plain = load(&variant).unwrap();
-            assert_eq!(plain.meta.person_female(1), Some(!male));
+            assert_eq!(plain.meta.person_female(0), Some(!male));
             let actor = &mut variant["actors"][0];
             actor["hero"] = json!({"male":male,"head_center":[0,1.6,0,0.23],
                 "eyes":[[-0.03,1.62,0.08,0.012],[0.03,1.62,0.08,0.012]],
@@ -2771,7 +2786,7 @@ mod validation_tests {
                 actor["sha256"][file] = json!(write(file, &vec![0; 1398096]));
             }
             let hd = load(&variant).unwrap();
-            assert_eq!(plain.meta.model_scale(1), hd.meta.model_scale(1));
+            assert_eq!(plain.meta.model_scale(0), hd.meta.model_scale(0));
             assert_eq!(hd.meta.hero_models[0].is_male, male);
         }
         cast["pivots"][6][2] = json!(0.01);

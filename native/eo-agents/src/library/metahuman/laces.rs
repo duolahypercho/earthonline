@@ -1,7 +1,7 @@
 //! Fit the woven crossing to the actual instep. Reuse each curved trim
 //! strip and its UVs. No new vertices, draw calls, textures or joints.
 //! Soles, toe pivots and the indices used by the contact solver stay put.
-use super::{Mesh, rocketbox};
+use super::{Mesh, skeleton};
 use crate::pose_pool::{J_L_FOOT, J_R_FOOT};
 use crate::vehicles::pack_normal;
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
@@ -189,7 +189,7 @@ pub(super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) {
                 normals[k] = rest;
             }
         }
-        let tan = rocketbox::compute_mikkt_tangents(&positions, &normals, &uv, &triangles);
+        let tan = skeleton::compute_mikkt_tangents(&positions, &normals, &uv, &triangles);
         for (k, &i) in ids.iter().enumerate() {
             let e = &mut mesh.extra[i];
             e.tangent = tan[k];

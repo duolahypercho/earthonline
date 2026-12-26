@@ -3,7 +3,7 @@
 //! Consumes compact binary `.eohair` grooms (`#207`/`#209`) for scalp hair, 3D strand
 //! eyebrows, curved 3D eyelashes, and facial stubble/beards:
 //! 1. **Compute Skin & Sway (`strand_sim_cs`):** Skins every strand root directly from
-//!    the live morphed+skinned LOD0 `hero_out` triangle (`dna_face_skin`) + barycentrics,
+//!    the live morphed+skinned LOD0 `hero_out` triangle + barycentrics,
 //!    integrates damped spring inertia & SF breeze sway with teleport-snap & skull-sphere
 //!    collision protection.
 //! 2. **Deep Opacity Map (`384x384`, 4 transmittance slabs):** Soft volumetric hair-on-hair
@@ -84,7 +84,7 @@ fn measured_core_is_empty(head_distance: f32, scale: f32, max_radius_mm: f32, fo
     nearest > 0.0 && radius.is_finite() && 2.0 * radius * focal_y < CORE_SKIP_MAX_COVERAGE * nearest
 }
 
-/// Two-pass fair-share strand budget allocator for crowded scenes (e.g. 16 simultaneous Phase 2 DNA citizens).
+/// Two-pass fair-share strand budget allocator for crowded scenes (e.g. 16 simultaneous subjects).
 ///
 /// Each entry in `demands` is `(kind, desired_strands, verts_per_strand)`.
 /// - When total demand fits inside `vert_cap`, every job keeps 100% of `desired_strands` (bit-identical to Phase 1!).

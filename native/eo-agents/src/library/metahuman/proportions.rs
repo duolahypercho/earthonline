@@ -2,7 +2,7 @@
 //! Rest dimensions for opt-in resident recipes. The lips share one field
 //! across the seal, with the source jaw travel and teeth held fixed.
 use super::{FaceKey, Hero, Mesh, actions::FaceFrame, envelope};
-use crate::human_dna::splitmix64;
+use crate::wardrobe::splitmix64;
 use glam::Vec3;
 
 #[derive(Clone, Copy, Default)]

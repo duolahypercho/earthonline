@@ -191,7 +191,7 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
         }
         if (a.clip == AG_RIDING_CLIP && abs(a.steer) > 0.001) {
             // The standard civilian rig has a 19-joint arm on each side:
-            // clavicle, upper arm, forearm, wrist, fingers (Rocketbox JOINTS).
+            // clavicle, upper arm, forearm, wrist, fingers.
             var amount = 0.0;
             for (var i = 0u; i < 4u; i += 1u) {
                 let j = joints[i];

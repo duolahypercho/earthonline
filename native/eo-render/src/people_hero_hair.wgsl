@@ -1,7 +1,7 @@
 // Dedicated LOD0 Hero AAA Strand-Synthesized Marschner / Chiang Hair + 3D Micro-Groom Shader (`people_hero.rs`).
 //
 // Prepended with `look_common.wgsl`, `sky_common.wgsl`, feature constants
-// (`HF_HD_HEAD`, `HF_SSS`, `HF_EYES`, `HF_HAIR_HQ`, `HF_HERO_CAST`, `HF_WRINKLES`, `HF_FUR`),
+// (`HF_HD_HEAD`, `HF_SSS`, `HF_EYES`, `HF_HAIR_HQ`, `HF_WRINKLES`, `HF_FUR`),
 // and `people_hero_common.wgsl`.
 //
 // Features:
@@ -53,7 +53,7 @@ fn hero_hair_vs(
         && groom_kind != HERO_GROOM_EYEBROW
         && groom_kind != HERO_GROOM_EYELASH
         && groom_kind != HERO_GROOM_STUBBLE;
-    let is_card_lod = groom_kind == HERO_GROOM_SCALP_CARD || groom_kind == HERO_GROOM_DNA_CARD_LOD || groom_kind == HERO_GROOM_LOCK;
+    let is_card_lod = groom_kind == HERO_GROOM_SCALP_CARD || groom_kind == HERO_GROOM_LOCK;
     let min_tip = select(0.05, 0.22, is_card_lod);
     if (HF_HAIR_HQ && can_sway && root_to_tip > min_tip) {
         let tip_w = root_to_tip * root_to_tip;
@@ -290,8 +290,6 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
     let inst = h_instances[slot];
 
     let dist = length(in.world_thick.xyz - hframe.cam_pos.xyz);
-    let world_dx = dpdx(in.world_thick.xyz);
-    let world_dy = dpdy(in.world_thick.xyz);
     let fine_fade = 1.0 - smoothstep(0.65, 2.45, dist);
     let lock_fade = 1.0 - smoothstep(0.95, 3.40, dist);
 
@@ -356,9 +354,7 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         HF_NPC_REALISM && wet_raw > 0.02,
     );
 
-    // ---- Fast Path for Procedural 3D Micro-Groom Strands & Unified DNA Hair-Card LOD (`#117`, `#155`, `#209`) ----
-    // Handles: 1=flyaway, 2=eyebrow, 3=eyelash, 4=3D slanted stubble, 5=layered 3D scalp cards,
-    // 7=Unified DNA hair-card proxy (hidden < 14.5 m & cross-faded 14.5..16.5 m when `--strand-hair` is ON).
+    // Micro-groom strands and cards. Keep the imported curl underlay opaque.
     if (underlay) {
         // Opaque curl mass has no straight card atlas. Vertex coverage
         // comes from source roots and feeds the common core/fringe split.
@@ -390,25 +386,6 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         }
         return out;
     }
-    // The generator packs the two-dimensional guides beside the shoe.
-    // Recover the animated root-to-tip direction from the same chart the
-    // ordinary crowd pass uses. No extra vertex stream or texture binding.
-    if (HF_PORTRAIT && (inst.rig_info.y & HERO_JOB_CLOSEUP) != 0u &&
-        hero_role_id(in.packed_tag) == HERO_ROLE_HAIR &&
-        in.uv.x > 0.75 && in.uv.y > 0.25 && in.uv.y < 0.5) {
-        let chart = in.uv * 256.0 - vec2f(192.0, 64.0);
-        let bank = floor(chart / 32.0);
-        let uv = (chart - bank * 32.0 - 3.0) / 26.0;
-        let width = length(vec2f(duvx.x, duvy.x)) * (256.0 / 26.0);
-        let sign_v = sign(duvx.x * duvy.y - duvy.x * duvx.y);
-        let axis = sign_v * (duvx.x * world_dy - duvy.x * world_dx);
-        let along = axis - ng * dot(ng, axis);
-        let d = dot(along, along);
-        let t = select(t_vec, along * inverseSqrt(max(d, 1e-18)), d > 1e-18);
-        let col = textureSampleLevel(h_atlas_albedo, h_samp_clamp, in.uv, max(mat.layer, 0), 0.0).rgb;
-        out.strand_id = (bank.x + bank.y * 2.0 + 0.5) * 0.25;
-        return hhair_lock(out, col, uv, width, ng, t, cross(ng, t), wet);
-    }
     if (is_micro) {
         let has_tint = dot(inst.hair_tint.rgb, inst.hair_tint.rgb) > 1e-5;
         let base_hair = select(vec3<f32>(0.18, 0.13, 0.09), inst.hair_tint.rgb, has_tint);
@@ -417,33 +394,6 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         if (out.groom_kind == HERO_GROOM_LOCK) {
             return hhair_lock(out, base_hair, in.uv, length(vec2f(duvx.x, duvy.x)), ng, t_vec, b_vec, wet);
         }
-        if (out.groom_kind == HERO_GROOM_DNA_CARD_LOD) {
-            let lod_fade = select(1.0, smoothstep(14.5, 16.5, dist), HF_STRAND_HAIR);
-            if (lod_fade <= 0.01) {
-                out.alpha = 0.0;
-                return out;
-            }
-            let use_hd_card = HF_HD_HEAD && hd_layer < textureNumLayers(h_hd_hair_albedo)
-                && textureDimensions(h_hd_hair_albedo).x > 1u;
-            var card_rgb = base_hair;
-            var card_a = 1.0;
-            if (use_hd_card) {
-                let ha = textureSampleGrad(h_hd_hair_albedo, h_samp_clamp, in.uv, i32(hd_layer), duvx, duvy);
-                card_rgb = mix(ha.rgb, base_hair * (0.85 + 0.30 * out.strand_id), clamp(inst.hair_tint.a * 0.55, 0.0, 0.55));
-                card_a = ha.a;
-            } else {
-                let st = textureSampleGrad(h_hair_strands, h_samp_clamp, in.uv, duvx, duvy);
-                card_rgb = base_hair * mix(0.84, 1.16, st.a);
-                card_a = st.r;
-            }
-            out.alpha = clamp(card_a * lod_fade, 0.0, 1.0);
-            out.albedo = clamp(card_rgb * mix(1.0, 0.64, wet), vec3<f32>(0.018, 0.015, 0.013), vec3<f32>(0.94));
-            out.depth_ao = mix(0.62, 1.0, smoothstep(0.05, 0.55, out.root_to_tip));
-            out.beta_r = mix(0.118, 0.068, wet);
-            out.shift_jitter = (out.strand_id - 0.5) * 0.14;
-            return out;
-        }
-
         // Dedicated path for Layered 3D Cranial Hair Strand Cards (`HERO_GROOM_SCALP_CARD = 5`):
         // Directly samples the 2K 8-column `hair-strands-atlas.png` + `hair-strands-flow.png` (`#157`)!
         if (out.groom_kind == HERO_GROOM_SCALP_CARD) {
@@ -667,14 +617,6 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
         flow_xy = aux.gb * 2.0 - 1.0;
         out.root_to_tip = clamp(mix(out.root_to_tip, aux.a, 0.7), 0.0, 1.0);
         out.strand_id = fract(out.strand_id * 0.5 + strand_tex.a * 0.5);
-    } else if ((vflags & HERO_VF_HERO_CAST) != 0u && textureDimensions(h_hair_strands).x > 1u) {
-        let strand_tex = textureSampleGrad(h_hair_strands, h_samp_clamp, in.uv, duvx, duvy);
-        let flow_tex = textureSampleGrad(h_hair_flow, h_samp_clamp, in.uv, duvx, duvy);
-        out.alpha = strand_tex.r;
-        out.root_to_tip = clamp(mix(out.root_to_tip, strand_tex.b, 0.8), 0.0, 1.0);
-        out.strand_id = strand_tex.a;
-        out.depth_ao = mix(0.55, 1.0, flow_tex.a);
-        flow_xy = select(vec2<f32>((strand_tex.g * 2.0 - 1.0) * 0.45, 1.0), flow_tex.rg * 2.0 - 1.0, textureDimensions(h_hair_flow).x > 1u);
     } else if ((mat.flags & HERO_M_ATLAS) != 0u) {
         let layer = max(mat.layer, 0);
         let alb = textureSampleGrad(h_atlas_albedo, h_samp_clamp, in.uv, layer, duvx, duvy);
@@ -744,23 +686,20 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
 
     let fl_len = length(flow_xy);
     let fl = select(vec2<f32>(0.0, 1.0), flow_xy / fl_len, fl_len > 1e-4);
-    var t_flow = t_vec * fl.y + b_vec * fl.x;
-    if ((vflags & HERO_VF_HERO_CAST) == 0u) {
-        // UV-seam-free C1-continuous gravity-projected strand tangent for Rocketbox hair caps & ponytails:
-        // eliminates 90-degree UV-island MikkT tangent flips that caused bright flat chalk-grey forehead
-        // bang quads at night and discontinuous specular patches across overlapping hair cards!
-        let down_p = vec3<f32>(0.0, -1.0, 0.0) - ng * (-ng.y);
-        let down_l2 = dot(down_p, down_p);
-        let crown_r = vec3<f32>(ng.x, 0.0, ng.z);
-        let crown_l2 = dot(crown_r, crown_r);
-        let t_grav = select(
-            select(vec3<f32>(0.0, 0.0, -1.0), crown_r * inverseSqrt(crown_l2), crown_l2 > 1e-4),
-            down_p * inverseSqrt(down_l2),
-            down_l2 > 0.04,
-        );
-        let b_grav = normalize(cross(ng, t_grav));
-        t_flow = t_grav + b_grav * (fl.x * 0.28);
-    }
+    // UV-seam-free C1-continuous gravity-projected strand tangent for hair caps & ponytails:
+    // eliminates 90-degree UV-island MikkT tangent flips that caused bright flat chalk-grey forehead
+    // bang quads at night and discontinuous specular patches across overlapping hair cards!
+    let down_p = vec3<f32>(0.0, -1.0, 0.0) - ng * (-ng.y);
+    let down_l2 = dot(down_p, down_p);
+    let crown_r = vec3<f32>(ng.x, 0.0, ng.z);
+    let crown_l2 = dot(crown_r, crown_r);
+    let t_grav = select(
+        select(vec3<f32>(0.0, 0.0, -1.0), crown_r * inverseSqrt(crown_l2), crown_l2 > 1e-4),
+        down_p * inverseSqrt(down_l2),
+        down_l2 > 0.04,
+    );
+    let b_grav = normalize(cross(ng, t_grav));
+    var t_flow = t_grav + b_grav * (fl.x * 0.28);
     t_flow = t_flow - ng * dot(t_flow, ng);
     out.t_world = select(t_vec, normalize(t_flow), dot(t_flow, t_flow) > 1e-6);
 
@@ -880,19 +819,13 @@ fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
     let close_hq = dist_cam <= 8.0;
     let iv = hero_eval_iv(world);
     let inst = h_instances[hero_slot(in.hero_aux)];
-    // The generated scalp swatch and its lock charts cover the same
-    // hair. Evaluate the incident field once for both. The legacy cards
-    // add a separate sky lobe on top of the indirect sky and reflection.
-    let scalp = HF_PORTRAIT && (inst.rig_info.y & HERO_JOB_CLOSEUP) != 0u
-        && hero_role_id(in.packed_tag) == HERO_ROLE_HAIR && s.groom_kind == 0u
-        && in.uv.x > 0.25 && in.uv.x < 0.5 && in.uv.y < 0.25;
-    if (scalp || (s.collection && (hero_is_portrait(inst.rig_info.y) || s.groom_kind == HERO_GROOM_LOCK))) {
+    if (s.collection && (hero_is_portrait(inst.rig_info.y) || s.groom_kind == HERO_GROOM_LOCK)) {
         return hhair_bundle_light(world, s, v, dist_cam, iv);
     }
     let n = s.n_world;
     let t = s.t_world;
 
-    // Smooth macro hair-volume normal pointing outward from head center for Rocketbox hair cards
+    // Smooth macro hair-volume normal pointing outward from head center for hair cards
     // (`groom_kind == 0`): eliminates 180-degree back-facing ponytail fin luminance flips!
     let head_c = inst.pos_scale.xyz + vec3<f32>(0.0, 1.56 * max(inst.pos_scale.w, 0.5), 0.0);
     let to_w = world - head_c;
@@ -931,7 +864,7 @@ fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
     // 8 to 38 % of the key once lit shaded hair, a glowing head in the shade).
     let vis_hair = vis_key;
     let e_key = look.key.xyz * vis_hair;
-    // When backlit (`dot(v, -l_key) > 0.22`) on Rocketbox hair (`groom_kind == 0`), damp oblique
+    // When backlit (`dot(v, -l_key) > 0.22`) on hair (`groom_kind == 0`), damp oblique
     // protruding fins sitting on the shadow side of the head/ponytail so they blend seamlessly into
     // the shadowed ponytail mass instead of flashing 2 stark cream stripes!
     let backlit_w = smoothstep(0.22, 0.55, dot(v, -l_key));

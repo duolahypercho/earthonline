@@ -516,6 +516,7 @@ mod tests {
         let mut lib = Library::default();
         lib.models.push(GpuModel { class: CLASS_PERSON, ..Default::default() });
         lib.meta.people_models.push(0);
+        lib.meta.player_model = u32::MAX;
         let mut feed = Feeder::new(Arc::new(lib), Ground::Elevation(elevation.clone()), None, 7).unwrap();
         feed.separate = true;
         feed.bridge_walk = Some(paving.clone());

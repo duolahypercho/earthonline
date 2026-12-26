@@ -46,7 +46,6 @@ const WINDOWS: &[Row] = &[
     ("insect-screens", &["open-windows"]),
     ("window-joinery", &["real-windows"]),
     ("pane-weather", &["real-windows"]),
-    ("room-people", &["real-windows"]),
     ("window-habits", &["real-windows"]),
     ("tower-glass", &["real-windows"]),
     ("facade-sun", &["tower-glass"]),

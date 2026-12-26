@@ -4,7 +4,7 @@ const HERO_JOB_LOCK_CLEARANCE: u32 = 1u << 1u;
 // Fitted locks use the same clearance in current and previous skinning.
 // The eye midpoint and head height are supplied by the fitted rig.
 fn lock_tip(attrs: vec4<u32>, joint: u32, height: f32, rest_y: f32) -> bool {
-    // Hair micro-groom: generated lock or its flyaway, rigidly attached to J_HEAD.
+    // Hair micro-groom: a lock or its flyaway, rigidly attached to J_HEAD.
     return attrs.w == 0x86u && (attrs.x == 8u || attrs.x == 1u)
         && joint == 5u && height > 0.05 && rest_y > 0.065 * height;
 }
