@@ -378,16 +378,6 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
         c = mix(c, blue * (dot(c, lw) / max(dot(blue, lw), 1e-12)), up);
     }
 
-    // (`--natural-twilight`, `lamps.z`) the earth's shadow: the tables, with most of the haze
-    // taken out and extra ozone, left a hard deep-blue band under the pink (about a third of its
-    // light). The haze lit from above fills it in photographs: a slate blue, little saturated,
-    // most of the pink's light, fading out over some 9 degrees.
-    let shade = skyu.lamps.z * twi_w * smoothstep(0.16, 0.0, el) * smoothstep(1.1, 2.0, c.b / max(c.r, 1e-9));
-    if (shade > 0.0) {
-        let slate = vec3<f32>(0.92, 0.99, 1.16);
-        c = mix(c, slate * (2.4 * dot(c, lw) / dot(slate, lw)), shade);
-    }
-
     return max(mix(c_in, c, cw), vec3<f32>(0.0));
 }
 
@@ -1009,6 +999,48 @@ fn at_view_march_spectral(r: f32, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     return at_sp_to_rgb(AtSpec3(lum0, lum1, lum2));
 }
 
+// (`--natural-twilight`, `lamps.z`) the earth's shadow and the belt of Venus as one soft band.
+// The tables (little haze, more ozone) drew the shadow as a flat dark wedge with a sharp top
+// some 3 degrees up; photographs show a dull blue-grey rising through rose into the sky above
+// over some 8 degrees, strongest opposite the sun and gone towards it. So under 10 degrees,
+// away from the sun, the texel is a smooth curve up to the sky's own colour at 10 degrees: no
+// threshold on the texel's colour, so no edge anywhere. The shares are by eye from photographs
+// (inferred).
+const AT_BELT_TOP: f32 = 0.175;
+fn at_twilight_belt(lum: vec3<f32>, r: f32, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -> vec3<f32> {
+    let w = skyu.lamps.z * (1.0 - smoothstep(-0.02, 0.03, sun.y)) * smoothstep(-0.18, -0.04, sun.y);
+    let el = max(asin(clamp(dir.y, -1.0, 1.0)) - el_h, 0.0);
+    let flat_len = length(dir.xz);
+    if (!(w > 0.0) || el >= AT_BELT_TOP || flat_len < 1e-4) {
+        return lum;
+    }
+    let h = dir.xz / flat_len;
+    let anti = -dot(h, sun.xz / max(length(sun.xz), 1e-4));
+    let away = smoothstep(-0.5, 0.35, anti);
+    if (away <= 0.0) {
+        return lum;
+    }
+    let top_el = el_h + AT_BELT_TOP;
+    let top_dir = vec3<f32>(h.x * cos(top_el), sin(top_el), h.y * cos(top_el));
+    var top = at_view_march_spectral(r, top_dir, sun);
+    if (at_fit_on()) {
+        top = top * at_fit_gain(r, top_dir, sun, top);
+    }
+    top = at_sp_agx_grade(top, top_dir, sun, el_h);
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let l_top = dot(top, lw);
+    let deep = smoothstep(-0.2, 1.0, anti);
+    let slate = vec3<f32>(0.90, 0.99, 1.20) / dot(vec3<f32>(0.90, 0.99, 1.20), lw);
+    let shadow = mix(top, slate * l_top, 0.35 + 0.65 * deep) * mix(0.82, 0.55, deep);
+    var c = mix(shadow, top, smoothstep(0.015, AT_BELT_TOP, el));
+    // the belt itself: rose over the shadow's top, at the same light
+    let rose = vec3<f32>(1.22, 0.86, 1.08) / dot(vec3<f32>(1.22, 0.86, 1.08), lw);
+    let k = (el - 0.095) / 0.038;
+    let belt = 0.55 * deep * exp(-k * k) * smoothstep(AT_BELT_TOP, AT_BELT_TOP - 0.03, el);
+    c = mix(c, rose * dot(c, lw), belt);
+    return mix(lum, c, w * away);
+}
+
 @compute @workgroup_size(8, 8)
 fn at_view_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = textureDimensions(at_out);
@@ -1026,6 +1058,7 @@ fn at_view_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             lum = lum * at_fit_gain(r, dir, sun, lum);
         }
         lum = at_sp_agx_grade(lum, dir, sun, el_h);
+        lum = at_twilight_belt(lum, r, dir, sun, el_h);
         textureStore(at_out, vec2<i32>(gid.xy), vec4<f32>(lum, 1.0));
         return;
     }
