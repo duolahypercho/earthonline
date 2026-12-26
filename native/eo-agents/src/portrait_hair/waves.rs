@@ -13,9 +13,10 @@ fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
     let radial = vec3(side * angle.sin(), 0., angle.cos());
     let along = vec3(side * angle.cos(), 0., -angle.sin());
     let crest = (5. * u + 0.84 * side + 0.45 * body).sin();
-    let phase = 2.3 * crest + 0.64 * side + 0.62 * body;
-    let turn = (2.4 * PI * s + phase).sin();
-    let reach = 1.277 + 0.038 * crest + 0.052 * body + 0.06 * u;
+    let layer = (13. * u + 0.8 * side + 0.4 * body).sin();
+    let phase = 0.63 * side + 1.56 * crest + 0.84 * layer + 1.68 * body;
+    let turn = ((2.06 + 0.25 * layer) * PI * s + phase).sin();
+    let reach = 1.233 + 0.048 * crest + 0.150 * body + 0.024 * u + 0.028 * layer;
     let lift = (PI * t).sin();
     let front = (1. - 2. * u).max(0.).powi(2);
     let x = -0.234 + 0.216 * u;
@@ -27,13 +28,14 @@ fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
     let dome = dir.normalize() * r
         + Vec3::Z * (0.106 * (1. - h))
         + vec3(side * 0.064, 0.035 + 0.028 * side, 0.043) * lift;
-    let sweep = 0.128 * (3.5 * PI * s + phase).sin() + 0.065 * body;
-    let width = 0.084 * turn + 0.032 * body + 0.063 * s;
+    let sweep = 0.097 * (2.61 * PI * s + phase).sin() + 0.082 * body;
+    let width = 0.083 * turn + 0.055 * body - 0.026 * s;
     let end = dome + radial * (0.099 + width) + along * sweep + vec3(0., 0., 0.115 * front - 0.04 * s);
-    let blend = (s * 2.3).min(1.);
-    let mut p = dome.lerp(end, blend * (2. - blend));
+    let blend = ((s + 0.115) * (1.67 + 0.44 * layer + 0.47 * body)).min(1.);
+    let weight = blend * blend * (3. - 2. * blend);
+    let mut p = dome.lerp(end, weight * (h * h));
     p.y -= s * reach;
-    let p = p + radial * (0.117 * angle.sin().powi(4) * (t * 2.).min(1.) * (1. - 0.56 * s));
+    let p = p + radial * (0.109 * angle.sin().powi(4) * h * (1. - 0.56 * s));
     if inner { p - radial * (0.041 * lift) } else { p }
 }
 

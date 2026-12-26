@@ -104,9 +104,44 @@ fn temples(cut: &mut Cut, tess: &Tessellation, salt: u32) {
     }
 }
 
+fn close_temples(cut: &mut Cut, tess: &Tessellation, salt: u32) {
+    for side in [-1., 1.] {
+        let mirror = vec3(side, 1., 1.);
+        let base = salt + if side < 0. { 0 } else { 512 };
+        for i in 0..3 {
+            let k = base + i * 41;
+            let f = i as f32;
+            let angle = side * (0.73 + 0.103 * f + 0.031 * (noise(k + 2) - 0.5));
+            let root = gather(0.5 - angle / TAU, 0., 0.5) * mirror;
+            let length = 0.80 - 0.21 * f + 0.15 * noise(k);
+            let bend = 0.11 * (noise(k + 1) - 0.5);
+            let z = 0.755 - 0.064 * f;
+            let temple = vec3(0.867 + 0.027 * f, 0.15 - 0.049 * f, z + 0.014);
+            let strand = [
+                root,
+                root.lerp(temple, 0.5) + vec3(0.046, 0.012, 0.032),
+                temple,
+                vec3(0.907 + 0.021 * f, -0.015, z + 0.033),
+                vec3(0.949 + 0.028 * f + bend, -0.19, z - 0.032),
+                vec3(0.931 + 0.022 * f, -0.38, z + 0.039),
+                vec3(0.901 + bend, -0.59, z + 0.061),
+            ];
+            lock(cut, tess, k, 1, 0.64, |t| {
+                let width = (0.012 - 0.002 * f) * (1. - 0.88 * t * t);
+                let v = t * length;
+                let wave = v * (TAU * 1.14 * v + f + 3. * bend).sin();
+                let p = spline(&strand, v)
+                    + vec3(0.09, 0., 0.071) * (PI * t).sin() * (1. - t).powi(2)
+                    + vec3(0.033, 0., -0.055) * wave;
+                (p * mirror, vec3(1., 0., -0.76 * side) * width)
+            });
+        }
+    }
+}
+
 pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
     let tess = Tessellation::new(level, dense);
-    cut.layer(&tess, salt, 0.08, gather);
+    super::gathered(cut, &tess, salt);
     let side = if noise(salt + 2000) > 0.5 { 1. } else { -1. };
     let outer = Tessellation {
         count: [19, 12, 12, 10][level],
@@ -143,9 +178,11 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
     }
     cut.sheets[first..].sort_unstable_by_key(|sheet| sheet.0);
     wrap(cut, &lining, salt + 5120);
-    temples(cut, &tess, salt + 6400);
     if tess.wisps > 0 {
-        tied_edge(cut, salt + 8000, 240);
+        close_temples(cut, &tess, salt + 6400);
+        tied_edge(cut, salt + 8000, 300);
+    } else {
+        temples(cut, &tess, salt + 6400);
     }
 }
 

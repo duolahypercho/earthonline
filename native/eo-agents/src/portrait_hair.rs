@@ -215,7 +215,13 @@ impl Cut {
                 // On the inside of the bend, a large lift can cross the
                 // local radius of curvature and turn the offset curve back.
                 let lift = if taper_ridge { lift.min(0.042) } else { lift };
-                let reach = if free < 0.1 { 0.63 } else { 0.86 };
+                let reach = if taper_ridge && free < 0.1 {
+                    0.32
+                } else if free < 0.1 {
+                    0.63
+                } else {
+                    0.86
+                };
                 let bend = 0.078 + reach * noise(f + 2);
                 let phi = noise(f + 3) * TAU;
                 let end = 0.66 + 0.34 * noise(f + 4);
@@ -455,6 +461,24 @@ fn gather(u: f32, t: f32, seed: f32) -> Vec3 {
     let band = (t * 4.3).min(1.);
     let shape = Vec3::splat(root.length()).lerp(vec3(1.092, 1.099, 1.134), band * band * (3. - 2. * band));
     arc * (shape + Vec3::splat(fullness * lift)) + Vec3::X * (0.031 * (seed - 0.5) * lift)
+}
+
+// Break up the leading row at portrait distance. Offset each lock's
+// departure within the first guide interval, then rejoin the same comb.
+fn gathered(cut: &mut Cut, tess: &Tessellation, salt: u32) {
+    if tess.wisps == 0 {
+        cut.layer(tess, salt, 0.08, gather);
+        return;
+    }
+    // On the inside of a tight turn, an offset strand can double back.
+    cut.layer_profile(tess, salt, 0.08, true, |u, t, seed| {
+        let a = (0.5 - u) * TAU;
+        let frontal = ((0.94 - a.abs()) / 0.31).clamp(0., 1.);
+        let blend = (1. - 3.6 * t).max(0.);
+        let retreat = (0.017 + 0.041 * seed + 0.012 * (13. * a).sin()) * blend * blend;
+        let sweep = (0.096 * (4. * a + 0.5).sin() + 0.021 * (9. * a).cos()) * (PI * t).sin();
+        gather(u + frontal * sweep / TAU, t + frontal * retreat, seed)
+    });
 }
 
 const TIE: Vec3 = vec3(-0.045, 0.782, -0.668);
@@ -726,32 +750,40 @@ fn baby_hairs(cut: &mut Cut, key: u32, count: u32, steps: usize) {
     }
 }
 
-// Break up the last few millimetres of the tied hairline. Short hairs
-// crowd the comb, while the more isolated ones fan across the temple.
+// Most follicles in a tied hairstyle disappear into the comb. Plant
+// them on both sides of its leading row, with shorter hairs near the
+// temple turning down. A common sweep groups neighbouring hairs.
 fn tied_edge(cut: &mut Cut, key: u32, count: u32) {
     let steps = 5;
     cut.edge = Some((cut.vertices.len(), steps));
     cut.tied = true;
     for i in 0..count {
-        let k = key + i * 7;
-        let a = 2.12 * ((i as f32 + noise(k)) / count as f32 - 0.5);
-        let rim = gather(0.5 - a / TAU, 0., 0.5);
+        let k = key + i * 11;
+        let a = 2.26 * ((i as f32 + noise(k)) / count as f32 - 0.5);
+        let u = 0.5 - a / TAU;
+        let rim = gather(u, 0., 0.5);
         let outward = rim.normalize_or(Vec3::Z);
-        let across = (hairline(a + 0.005, 0.5) - hairline(a - 0.005, 0.5)).normalize_or(Vec3::X);
-        let down = across.cross(outward).normalize_or(-Vec3::Y);
-        let side = outward.cross(down);
-        let length = 0.074 + 0.137 * noise(k + 1).powi(2);
-        let entry = 0.092 * (noise(k + 2) - 0.79);
-        let sweep = 0.5 * a + 0.89 * (noise(k + 3) - 0.5);
-        let bend = 0.54 * (noise(k + 4) - 0.5);
-        let shaft = 0.0038 + 0.0038 * noise(k + 5);
-        let lift = (0.005 + 0.021 * noise(k + 6)).min(length * 0.13);
-        cut.sheet([1, steps], (noise(k + 1) * 255.) as u8, 0.04, true, |u, t| {
+        let along = (gather(u, 0.04, 0.5) - rim).reject_from_normalized(outward).normalize_or(Vec3::Y);
+        let across = outward.cross(along);
+        let temple = ((a.abs() - 0.56) / 0.49).clamp(0., 1.);
+        let short = noise(k + 1) < 0.21 + 0.17 * temple;
+        let reach = noise(k + 2);
+        let entry = (0.028 + 0.115 * reach + 0.022 * (18. * a).sin()) * (1. - 0.2 * temple);
+        let start = if short { 0.070 * noise(k + 3) - 0.007 } else { -entry };
+        let length = if short { 0.063 + 0.112 * reach } else { 0.16 + 0.12 * noise(k + 3) + entry };
+        let sign = if short { -1. } else { 1. };
+        let sweep = 0.30 * (5. * a + 0.8).sin() + 0.25 * (noise(k + 4) - 0.5);
+        let bend = 0.34 * (noise(k + 5) - 0.5) - 0.30 * sweep;
+        let shaft = 0.0066 + 0.0038 * noise(k + 6);
+        let lift = 0.058 + 0.073 * noise(k + 7);
+        let seed = (noise(k + 8) * 255.) as u8;
+        cut.sheet([1, steps], seed, 0.04, true, |s, t| {
             let span = length * t;
-            let curl = span * (sweep + t * bend);
-            let taper = shaft * (1. - t * t * 0.76);
-            let p = rim + down * (span + entry) + side * (curl + (u - 0.5) * taper);
-            p.normalize_or(outward) * (1.006 + lift * (PI * t).sin())
+            let drift = span * (sweep + t * bend);
+            let taper = shaft * (1. - 0.68 * t * t);
+            let p = rim + along * (start + sign * span) + across * (drift + sign * (s - 0.5) * taper);
+            let rise = if short { 0.19 * lift * (PI * t).sin() } else { lift * t * (2. - t) };
+            p.normalize_or(outward) * (1. - 0.0015 + 0.0045 * t + rise)
         });
     }
 }
@@ -762,7 +794,7 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
     let tess = Tessellation::new(level, dense);
     match style.resolve(index) {
         PortraitHair::Bun => {
-            cut.layer(&tess, salt, 0.08, gather);
+            gathered(&mut cut, &tess, salt);
             let core = Tessellation { wisps: 0, ..tess };
             cut.layer(&core, salt + 4096, 0.09, knot);
             rolls(&mut cut, &tess, salt + 5120);

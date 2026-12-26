@@ -512,3 +512,59 @@ fn curved_cuts_keep_their_winding_when_reduced() {
         }
     }
 }
+
+#[test]
+fn tied_follicles_emerge_against_the_fitted_forehead() {
+    // A smooth dome of a different size to the reference head. Construct
+    // the front patch in the same local frame used for the face lookup.
+    let scalp = Scalp {
+        center: Vec3::new(0.003, 1.70, -0.014),
+        radii: Vec3::new(0.084, 0.107, 0.093),
+        atlas_min: Vec2::ZERO,
+        atlas_max: Vec2::ONE,
+        root: AgentVertex::default(),
+    };
+    let mut tier = super::CookedTier::default();
+    let width = 81u32;
+    for row in 0..=48 {
+        for col in 0..width {
+            let (s, c) = ((col as f32 - 40.) * 0.032).sin_cos();
+            let (y, r) = ((row as f32 - 4.) * 0.027).sin_cos();
+            let p = Vec3::new(r * s, y, r * c) * 1.05;
+            tier.vertices.push(AgentVertex {
+                pos: (scalp.center + p * scalp.radii).to_array(),
+                tag: crate::tag_with_role(0, 0, crate::M_ROLE_FACE_SKIN),
+                ..Default::default()
+            });
+            if row != 0 && col != 0 {
+                let a = (row - 1) * width + col - 1;
+                let b = a + width;
+                tier.indices.extend([a, a + 1, b, a + 1, b + 1, b]);
+            }
+        }
+    }
+    let mesh = Mesh { tier, extra: Vec::new(), morphs: Default::default() };
+    for style in [PortraitHair::Ponytail, PortraitHair::Bun] {
+        let mut cut = crate::portrait_hair::build(style, 0, 0, true);
+        scalp.fit_edge(&mesh, &mut cut);
+        let (start, steps) = cut.edge.unwrap();
+        let mut swept = 0;
+        let mut loose = 0;
+        let mut temples = [false; 2];
+        for ribbon in cut.vertices[start..].chunks_exact(2 * (steps + 1)) {
+            let root = (ribbon[0].p + ribbon[1].p) * 0.5;
+            assert!((1.046..1.05).contains(&root.length()));
+            assert!(ribbon[2..].iter().all(|v| v.p.length() > 1.05));
+            let tip = (ribbon[2 * steps].p + ribbon[2 * steps + 1].p) * 0.5;
+            if (tip - root).dot(Vec3::new(-0.04, 0.82, -0.61) - root) > 0. {
+                swept += 1;
+                if root.x.abs() > 0.7 {
+                    temples[usize::from(root.x > 0.)] = true;
+                }
+            } else {
+                loose += 1;
+            }
+        }
+        assert!(swept > loose && loose > 0 && temples == [true; 2]);
+    }
+}
