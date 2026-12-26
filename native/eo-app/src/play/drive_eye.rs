@@ -243,6 +243,10 @@ pub(super) struct DriveEye {
     handing: bool,
     /// Seconds into the transfer under way, and whether it goes in.
     transfer: Option<(f64, bool)>,
+    /// (the chase and walk views) how far the lens is lifted over a car, and the door's side
+    /// view: its share of the picture and its last lens.
+    lift: f64,
+    door: (f64, Option<(DVec3, DVec3)>),
 }
 
 impl DriveEye {
@@ -282,6 +286,63 @@ impl DriveEye {
             |own| (own + DVec3::new(0.0, self.numbers.eye_up_m - d.eye_up_m, d.eye_back_m - self.numbers.eye_back_m)) * scale,
         );
         (seat * scale, n, eye)
+    }
+
+    /// (`--car-eye-flow`) The chase and walk views: a side view of the door while the player
+    /// gets in or out, never inside a car or through an open leaf, and the player's own body
+    /// left out when the lens is at it. Whether `view` changed.
+    pub(super) fn chase(&mut self, view: &mut CameraView, player: &Player, cw: &CollisionWorld, boarding: Option<&crate::boarding::Frame>, dt: f64) -> bool {
+        if !head::flow() {
+            return false;
+        }
+        let dt = dt.clamp(0.0, 0.1);
+        let ease = |rate: f64| 1.0 - (-rate * dt).exp();
+        let car = boarding.filter(|f| matches!(f.posture, None | Some(Posture::Entry(_) | Posture::HighEntry(_))))
+            .and_then(|f| match player.mode {
+                Mode::Driving(i) => Some((f, i)),
+                _ => player.nearby_vehicle(cw).map(|i| (f, i)),
+            });
+        if let Some((frame, i)) = car {
+            let (_, turn) = player.drawn_vehicle_pose(i, cw);
+            let datum = player.drawn_vehicle_datum(i, cw);
+            let side = if (turn.inverse() * (frame.position - datum)).x < 0.0 { -1.0 } else { 1.0 };
+            let (eye, aim) = door_view(side);
+            self.door.1 = Some((datum + turn * eye, datum + turn * aim));
+        }
+        self.door.0 += (f64::from(u8::from(car.is_some())) - self.door.0) * ease(5.0);
+        let mut aim = view.eye + view.forward.normalize_or(DVec3::Z) * 5.0;
+        let mut eye = view.eye;
+        let mut changed = false;
+        match self.door.1 {
+            Some((from, to)) if self.door.0 > 0.005 => {
+                eye = eye.lerp(from, self.door.0);
+                aim = aim.lerp(to, self.door.0);
+                changed = true;
+            }
+            _ => self.door.1 = None,
+        }
+        let (bodies, leaves) = solids(player, cw, eye);
+        let share = leaves.iter().map(|s| s.clear(aim, eye)).fold(1.0, f64::min);
+        if share < 1.0 {
+            eye = aim.lerp(eye, (share - 0.05).max(0.3));
+            changed = true;
+        }
+        // up and over at once, down again slowly
+        let need = bodies.iter().chain(&leaves).map(|s| s.lift(eye)).fold(0.0, f64::max);
+        self.lift += (need - self.lift) * ease(if need > self.lift { 14.0 } else { 3.0 });
+        if self.lift > 0.005 {
+            eye.y += self.lift;
+            changed = true;
+        }
+        if changed {
+            view.eye = eye;
+            view.forward = (aim - eye).normalize_or(view.forward);
+        }
+        if player.mode == Mode::OnFoot && eye.distance(player.drawn_feet() + DVec3::Y * 1.2) < 0.55 {
+            view.body_visible = false;
+            changed = true;
+        }
+        changed
     }
 
     /// Put `view` at the player's eye in or at a car. The near plane's distance, or None where
@@ -371,6 +432,89 @@ impl DriveEye {
         view.body_visible = true;
         Some(n.near_m as f32)
     }
+}
+
+/// A car's body or an open leaf, as the lens may not enter it: its middle, turn and half sizes.
+#[derive(Clone, Copy, Debug)]
+struct Solid {
+    at: DVec3,
+    turn: DQuat,
+    half: DVec3,
+}
+
+/// The room kept round a solid: more than the near plane and the lens' own width.
+const SKIN_M: f64 = 0.2;
+
+impl Solid {
+    fn local(&self, p: DVec3) -> DVec3 {
+        self.turn.inverse() * (p - self.at)
+    }
+
+    /// How far the lens at `eye` must rise to clear the top (0: it is outside).
+    fn lift(&self, eye: DVec3) -> f64 {
+        let q = self.local(eye).abs();
+        let half = self.half + DVec3::splat(SKIN_M);
+        if q.x < half.x && q.y < half.y && q.z < half.z { (half.y - self.local(eye).y).max(0.0) } else { 0.0 }
+    }
+
+    /// The share of the way from `aim` to `eye` that is clear of it (1: all of it, and where
+    /// `aim` itself is inside).
+    fn clear(&self, aim: DVec3, eye: DVec3) -> f64 {
+        let (from, to) = (self.local(aim), self.local(eye));
+        let half = self.half + DVec3::splat(SKIN_M);
+        let (mut near, mut far) = (0.0_f64, 1.0_f64);
+        for k in 0..3 {
+            let d = to[k] - from[k];
+            if d.abs() < 1e-9 {
+                if from[k].abs() >= half[k] {
+                    return 1.0;
+                }
+                continue;
+            }
+            let (a, b) = ((-half[k] - from[k]) / d, (half[k] - from[k]) / d);
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+        }
+        if near < far && near > 1e-3 { near } else { 1.0 }
+    }
+}
+
+/// The cars near `eye` and their open leaves.
+fn solids(player: &Player, cw: &CollisionWorld, eye: DVec3) -> (Vec<Solid>, Vec<Solid>) {
+    let (mut bodies, mut leaves) = (vec![], vec![]);
+    let open = occupants::openings::live();
+    for (i, v) in player.vehicles.iter().enumerate() {
+        let datum = player.drawn_vehicle_datum(i, cw);
+        if datum.distance(eye) > 9.0 {
+            continue;
+        }
+        let (_, turn) = player.drawn_vehicle_pose(i, cw);
+        let half = DVec3::new(v.spec.width, v.spec.height, v.spec.length) * 0.5;
+        bodies.push(Solid { at: datum + turn * DVec3::new(0.0, half.y, 0.0), turn, half });
+        let scale = eo_data::groundscale::vehicles();
+        for (part, state) in open.cars.get(&i).map_or(&[][..], |c| &c.parts) {
+            if state.t < 0.05 || state.lying.is_some() {
+                continue;
+            }
+            let moved = part.opening.transform(state.t);
+            let (a, b) = part.shut;
+            let (mut lo, mut hi) = (DVec3::MAX, DVec3::MIN);
+            for k in 0..8 {
+                let corner = glam::Vec3::new(if k & 1 == 0 { a.x } else { b.x }, if k & 2 == 0 { a.y } else { b.y }, if k & 4 == 0 { a.z } else { b.z });
+                let q = moved.transform_point3(corner).as_dvec3() * scale;
+                (lo, hi) = (lo.min(q), hi.max(q));
+            }
+            leaves.push(Solid { at: datum + turn * ((lo + hi) * 0.5), turn, half: (hi - lo) * 0.5 });
+        }
+    }
+    (bodies, leaves)
+}
+
+/// The view of a door while someone gets in or out by it, in the car's frame (`side` 1 the
+/// left): the lens and what it looks at. Behind the leaf's sweep and well off the flank, so
+/// the hand on the handle and the seat are both in the picture.
+fn door_view(side: f64) -> (DVec3, DVec3) {
+    (DVec3::new(3.0 * side, 1.65, -1.9), DVec3::new(0.65 * side, 0.95, 0.15))
 }
 
 /// Where the head goes to look back: over the cabin side shoulder it comes away from the
@@ -465,6 +609,38 @@ mod tests {
             assert!(lowest < 1.3, "{lowest}");
             let end = if entering { seated.eye } else { station + DVec3::Y * STAND_EYE_M };
             assert!(shown.eye.distance(end) < 0.01, "{entering} {}", shown.eye);
+        }
+    }
+
+    #[test]
+    fn the_lens_goes_over_a_van_alongside_and_its_own_roof_and_stops_before_an_open_door() {
+        let van = Solid { at: DVec3::new(2.0, 1.25, 0.0), turn: DQuat::IDENTITY, half: DVec3::new(1.0, 1.25, 2.7) };
+        // inside the van: lifted clear of its top
+        let eye = DVec3::new(1.6, 1.7, 0.4);
+        assert!(eye.y + van.lift(eye) >= 2.5 + SKIN_M - 1e-9);
+        assert_eq!(van.lift(DVec3::new(-1.0, 1.7, 0.0)), 0.0);
+        // pulled in among the rear head rests of its own car
+        let car = Solid { at: DVec3::new(0.0, 0.73, 0.0), turn: DQuat::from_rotation_y(0.7), half: DVec3::new(0.92, 0.73, 2.4) };
+        let seat = car.at + car.turn * DVec3::new(0.3, 0.45, -0.9);
+        assert!(seat.y + car.lift(seat) >= 1.46 + SKIN_M - 1e-9);
+        // a door open between the lens and the seat
+        let leaf = Solid { at: DVec3::new(1.4, 0.8, 0.5), turn: DQuat::IDENTITY, half: DVec3::new(0.5, 0.6, 0.05) };
+        let (aim, eye) = (DVec3::new(1.4, 0.9, 0.0), DVec3::new(1.4, 1.0, 3.0));
+        let share = leaf.clear(aim, eye);
+        assert!(share < 1.0 && aim.lerp(eye, share).z < 0.5 - SKIN_M, "{share}");
+        assert_eq!(leaf.clear(aim, DVec3::new(1.4, 1.0, -3.0)), 1.0);
+    }
+
+    #[test]
+    fn the_doors_view_stands_outside_the_car_and_behind_the_leaf_on_both_sides() {
+        let body = Solid { at: DVec3::new(0.0, 0.73, 0.0), turn: DQuat::IDENTITY, half: DVec3::new(0.92, 0.73, 2.4) };
+        for side in [1.0, -1.0] {
+            let (eye, aim) = door_view(side);
+            // the sedan's front leaf open 65 degrees from its hinge at x 0.88, z 0.96: its free
+            // edge at x 1.8, z 0.54
+            let leaf = Solid { at: DVec3::new(1.34 * side, 0.85, 0.75), turn: DQuat::IDENTITY, half: DVec3::new(0.46, 0.6, 0.21) };
+            assert!(body.lift(eye) == 0.0 && leaf.lift(eye) == 0.0 && leaf.clear(aim, eye) == 1.0);
+            assert!(eye.x * side > 2.5 && eye.z < aim.z);
         }
     }
 
