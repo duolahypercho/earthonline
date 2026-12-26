@@ -747,8 +747,17 @@ pub(crate) fn emit_with_grip_receipt(
             let x = y.cross(z).normalize_or(Vec3::X);
             let r = Quat::from_mat3(&Mat3::from_cols(x, y, z)).normalize();
             let phone_pos = if along_fingers {
+                // The live crowd rig's sleeve can extend past the wrist
+                // during IK. Leave room at the lower edge of the handset.
+                let cuff = if live.is_some()
+                    && lib.meta.metahuman_crowd.as_ref().is_some_and(|cast| cast.models.contains(&npc.model))
+                {
+                    0.004
+                } else {
+                    0.0
+                };
                 hand.wrist
-                    + hand.fingers * (0.076 * s)
+                    + hand.fingers * ((0.076 + cuff) * s)
                     + z * (0.021 * s + crate::rig::PHONE_M[2] * 0.5)
             } else {
                 hand.wrist
@@ -831,6 +840,40 @@ mod tests {
                 assert!(body.max[k] > body.min[k], "{kind:?} axis {k} degenerate");
             }
         }
+    }
+
+    #[test]
+    fn live_crowd_phone_clears_the_cuff_without_turning_the_screen() {
+        let mut lib = Library::default();
+        let kind = HeldPropKind::Phone;
+        lib.meta.handheld_prop_models = vec![crate::NO_MESH; HANDHELD_PROP_COUNT];
+        lib.meta.handheld_prop_models[prop_slot(kind).unwrap()] = 42;
+        let mut cast = crate::library::metahuman::Installed::default();
+        cast.models.push(7);
+        lib.meta.metahuman_crowd = Some(cast);
+        let mut npc = GpuAgent {
+            model: 7,
+            rot: Quat::IDENTITY.to_array(),
+            scale: 1.,
+            ..Default::default()
+        };
+        let hands = LiveHands {
+            left: HandSocketWorld {
+                wrist: Vec3::ZERO, fingers: Vec3::NEG_Y,
+                palm_normal: Vec3::NEG_X, lateral: Vec3::Z,
+            },
+            right: HandSocketWorld {
+                wrist: Vec3::Y, fingers: Vec3::Y,
+                palm_normal: Vec3::NEG_Z, lateral: Vec3::NEG_X,
+            },
+        };
+        let phone = emit_handheld_prop(&lib, &npc, kind, Some(&hands), 0.).unwrap();
+        let edge = Vec3::from(phone.pos).y - crate::rig::PHONE_M[1] * 0.5;
+        assert!(edge > hands.right.wrist.y + 0.006);
+        npc.model = 8;
+        let other = emit_handheld_prop(&lib, &npc, kind, Some(&hands), 0.).unwrap();
+        assert_eq!(phone.rot, other.rot);
+        assert!((phone.pos[1] - other.pos[1] - 0.004).abs() < 1e-6);
     }
 
     #[test]

@@ -92,6 +92,31 @@ fn leg(hip: Vec3, bind: &[Vec3], foot: [Mat4; 2], k: f32) -> [Mat4; 4] {
     ]
 }
 
+// Aim the palm-mounted display at the eyes by rolling the forearm and hand
+// together. This preserves the wrist position and the fingers' grip.
+fn phone_arm(sk: &BipSkeleton, head: Mat4, lower: Mat4, hand: Mat4) -> (Mat4, Mat4) {
+    use crate::pose_pool::{J_LEYE, J_REYE, J_R_FARM, J_R_FINGER1, J_R_FINGER2, J_R_FINGER4, J_R_HAND};
+
+    let elbow = sk.pos[J_R_FARM];
+    let wrist = sk.pos[J_R_HAND];
+    // Open the elbow a little to keep the handset clear of the chest.
+    let hinge = pivot(lower.transform_point3(elbow), Quat::from_rotation_x(0.19));
+    let lower = hinge * lower;
+    let hand = hinge * hand;
+    let fingers = (sk.pos[J_R_FINGER2] - wrist).normalize();
+    let across = sk.pos[J_R_FINGER1] - sk.pos[J_R_FINGER4];
+    let palm = hand.transform_vector3(across.cross(fingers).normalize());
+    let eye = head.transform_point3((sk.pos[J_LEYE] + sk.pos[J_REYE]) * 0.5);
+    let view = (eye - hand.transform_point3(wrist)).normalize();
+    let axis = lower.transform_vector3((wrist - elbow).normalize());
+    // Signed angle between the palm and the view projected around the forearm.
+    let turn = axis
+        .dot(palm.cross(view))
+        .atan2(palm.dot(view) - axis.dot(palm) * axis.dot(view));
+    let twist = pivot(lower.transform_point3(elbow), Quat::from_axis_angle(axis, turn));
+    (twist * lower, twist * hand)
+}
+
 fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
     let t = phase * TAU;
     let walking = clip == crate::CLIP_WALK;
@@ -252,6 +277,11 @@ fn pose(s: &Shape, sk: &BipSkeleton, clip: u32, phase: f32) -> [Mat4; 55] {
                 -k * if s.body.is_some() { 0.763 } else { 0.704 },
             ),
         );
+        let (lower, hand) = if holding && fitted {
+            phone_arm(sk, head, lower, hand)
+        } else {
+            (lower, hand)
+        };
         bones[arm - 1..arm + 3].copy_from_slice(&[clavicle, upper, lower, hand]);
         for finger in 0..5 {
             let mut parent = hand;
@@ -612,6 +642,42 @@ mod tests {
                     assert!(heel.y.min(toe.y) > 0.02);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn generated_browse_keeps_the_screen_facing_the_eyes_through_the_loop() {
+        let mut lib = Library::default();
+        bake(&mut lib, true, true);
+        lib.meta.people_models.push(0);
+        lib.meta.motion.person_group.push(0);
+        lib.meta.phone_model = Some(1);
+        lib.meshes.push(GpuMesh {
+            pad: [0, JOINTS.len() as u32, 0],
+            ..Default::default()
+        });
+        lib.models.push(GpuModel {
+            class: CLASS_PERSON,
+            ..Default::default()
+        });
+        let mut a = GpuAgent {
+            rot: Quat::from_rotation_y(0.74).to_array(),
+            scale: 1.,
+            ..Default::default()
+        };
+        for i in 0..64 {
+            (a.clip, a.clip_phase) = lib.meta.motion
+                .sample_loop(Family::PhoneBrowse, "person", 2.9 * i as f64 / 64., 0.)
+                .unwrap();
+            let ph = crate::feed::person_held_phone_instance(&lib, &a, Family::PhoneBrowse).unwrap();
+            let joint = |j| rig::joint_at(&lib, &a, j).unwrap();
+            let eye = (joint(7) + joint(8)) * 0.5;
+            let direction = (eye - Vec3::from(ph.pos)).normalize();
+            let screen = Quat::from_array(ph.rot) * Vec3::Z;
+            assert!(screen.dot(direction) > 0.9, "phase {i}: screen {screen}, eyes {direction}");
+            let (wrist, fingers, _, _) = rig::right_hand(&lib, &a).unwrap();
+            assert!(fingers.dot((wrist - joint(30)).normalize()) > 0.95);
+            assert!(wrist.distance(Vec3::from(ph.pos)) < 0.10);
         }
     }
 
