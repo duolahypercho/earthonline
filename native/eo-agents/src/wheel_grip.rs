@@ -37,6 +37,11 @@ const ELBOW_POLE: [f32; 3] = [0.1, -1.0, 0.1];
 const CHIN_BACK_RAD: f32 = 0.3;
 /// The hands lie this far under the profile's places on the rim (rad): at 9 and 3, not above.
 const RIDE_LOWER_RAD: f32 = 0.2;
+/// A flatter wheel (a van's) is held higher, toward 10 and 2: this much more (rad), coming in as
+/// the wheel's plane tilts from FLAT_FROM_RAD to FLAT_FULL_RAD off upright.
+const FLAT_HIGHER_RAD: f32 = 0.21;
+const FLAT_FROM_RAD: f32 = 0.48;
+const FLAT_FULL_RAD: f32 = 0.54;
 /// Upper arms and forearms, left then right: the bone and the joint it runs to.
 const ARM_BONES: [(usize, usize); 4] = [(pp::J_L_UARM, pp::J_L_FARM), (pp::J_L_FARM, pp::J_L_HAND), (pp::J_R_UARM, pp::J_R_FARM), (pp::J_R_FARM, pp::J_R_HAND)];
 /// A knit jacket's sleeve from its bone (m): about 0.11 across on the upper arm, 0.09 along the
@@ -615,6 +620,12 @@ pub fn hold(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &mut Vec
     hold_moving(lib, car, person, rows, &Motion { moved: [1.0; 2], ..Motion::default() })
 }
 
+/// How much higher the hands lie on a wheel whose axis is `axis`, for its tilt (rad).
+fn flat_higher(axis: Vec3) -> f32 {
+    let tilt = axis.normalize_or_zero().y.abs().asin();
+    FLAT_HIGHER_RAD * smooth((tilt - FLAT_FROM_RAD) / (FLAT_FULL_RAD - FLAT_FROM_RAD))
+}
+
 /// The body's own measured points (vehicle_rig.rs): the hands' places on the rim and the
 /// selector's knob, body space.
 fn measured(lib: &Library, model: u32) -> (Option<[Vec3; 2]>, Option<Vec3>, Option<Vec3>) {
@@ -645,7 +656,7 @@ pub fn hold_moving(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &
         let (left, up) = frame(wheel.axis);
         for (side, at) in [(0, grips[1]), (1, grips[0])] {
             let d = at - hub;
-            wheel.grips[side].at = d.dot(up).atan2(d.dot(left).abs()) - RIDE_LOWER_RAD;
+            wheel.grips[side].at = d.dot(up).atan2(d.dot(left).abs()) - RIDE_LOWER_RAD + flat_higher(wheel.axis);
         }
     }
     let wheel = wheel.in_space(seat, scale);
@@ -726,6 +737,13 @@ mod tests {
         assert_eq!(at(0.0), (0.0, 0.0), "just seated");
         assert!(at(REGRASP_EVERY_S[0] + 0.5 * REGRASP_S).0 > 0.99 && at(REGRASP_EVERY_S[0] + 0.5 * REGRASP_S).1 == 0.0);
         assert!(at(REGRASP_EVERY_S[0] + 2.0 * REGRASP_S) == (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_flat_wheel_is_held_higher_and_an_upright_one_is_not() {
+        let tilted = |deg: f32| flat_higher(Vec3::new(0.0, -deg.to_radians().sin(), deg.to_radians().cos()));
+        assert_eq!((tilted(16.0), tilted(22.0)), (0.0, 0.0));
+        assert!((tilted(32.0) - FLAT_HIGHER_RAD).abs() < 1e-6 && tilted(45.0) == FLAT_HIGHER_RAD);
     }
 
     #[test]

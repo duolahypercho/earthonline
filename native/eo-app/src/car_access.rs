@@ -205,6 +205,12 @@ impl CarAccess {
     }
 
     pub fn advance_all(&mut self, player: &mut Player, world: &mut CollisionWorld, library: Option<&Library>, visual: &crate::agents::PlayerVisual, mut input: StepInput, dt: f64) -> usize {
+        // (`--car-openings`) a second F gives a get-in up until the first foot is in
+        if openings::on() && input.vehicle_toggle && let Some(transfer) = &mut self.boarding {
+            transfer.cancel(player);
+            input.vehicle_toggle = false;
+            player.clear_vehicle_toggle();
+        }
         if openings::on() && let Some(library) = library {
             self.openings(player, world, library, visual, &mut input);
         }

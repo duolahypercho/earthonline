@@ -26,13 +26,15 @@ pub(super) fn pose(sk: &BipSkeleton, standing: &Pose, seated: &Pose, high: bool,
     let local = |world: Vec3| facing.inverse() * (world - root);
     let mut pose = pose_edit::blend(sk, standing, seated, sit);
 
-    let latch_load = smooth(0.0, 0.065, t) * (1.0 - smooth(0.21, 0.37, t));
+    let latch_load = smooth(0.0, 0.065, t) * (1.0 - smooth(0.13, 0.22, t));
     let duck = smooth(0.20, 0.40, t) * (1.0 - smooth(0.60, 0.77, t));
     let close = smooth(0.64, 0.79, t) * (1.0 - smooth(0.87, 0.98, t));
     let hip = pose.0[0];
     for p in &mut pose.0 { p.y -= 0.105 * duck; }
     let spine = pose_edit::joint("Bip01 Spine");
-    let lean = Quat::from_rotation_z(-0.17 * close) * Quat::from_rotation_x(0.50 * duck + 0.46 * latch_load);
+    // past the pillar: head and near shoulder lead, bent low and away from it, the hip first on the seat
+    let pillar = smooth(0.34, 0.44, t) * (1.0 - smooth(0.56, 0.66, t));
+    let lean = Quat::from_rotation_z(-0.17 * close + 0.25 * pillar) * Quat::from_rotation_x(0.50 * duck + 0.46 * latch_load + 0.35 * pillar);
     pose_edit::rotate(sk, &mut pose.0, &mut pose.1, spine, hip, lean);
 
     // The legs come in last, the one toward the nose first, once the hips are on the cushion.

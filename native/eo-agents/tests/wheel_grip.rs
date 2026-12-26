@@ -258,6 +258,9 @@ fn the_arms_sit_low_and_slim_in_the_drivers_view() {
             let hip = at("Bip01 Pelvis");
             let under = mesh.iter().filter(|v| (v.0.x - hip.x).abs() < 0.1 && (v.0.z - hip.z).abs() < 0.06).map(|v| v.0.y).fold(f32::MAX, f32::min);
             line += &format!("  hip {:.3} underside {under:.3} (cushion -0.060)", hip.y);
+            // the back against the seat back, at the shoulder blades
+            let back = mesh.iter().filter(|v| (v.0.x - hip.x).abs() < 0.12 && (0.28..0.38).contains(&v.0.y) && TORSO.iter().any(|n| joint(n) == v.1)).map(|v| v.0.z).fold(f32::MAX, f32::min);
+            line += &format!("  back {back:.3} wheel axis y {:.2}", wg::Wheel::of(&lib, model).unwrap().axis.y);
             if degrees == 0.0 && !(-0.12..=-0.05).contains(&under) { faults.push(format!("{body}: the underside is at {under:.3} m from the anchor, the cushion at -0.06")); }
             // sleeve across, at a tenth and nine tenths of the forearm: twice the mean reach of the outer skin
             let across = |from: Vec3, to: Vec3, j: usize, share: f32| {

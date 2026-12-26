@@ -9,7 +9,11 @@ use eo_player::{BoardingTarget, CollisionWorld, Mode, Player, StepInput, charact
 use glam::{DQuat, DVec3};
 
 const WALK_MPS: f64 = 1.65;
-const CAR_ENTRY_SECONDS: f64 = 1.57;
+const CAR_ENTRY_SECONDS: f64 = 2.1;
+/// The share of the get-in after which the first foot is in and it is no longer given up.
+const FOOT_IN: f64 = 0.52;
+/// A second press or a move key this soon is the same press.
+const SAME_PRESS_SECONDS: f64 = 0.25;
 const CAR_EXIT_SECONDS: f64 = 2.0;
 /// (`--car-openings`) The hand on the part while it starts to move, then back to the side.
 const PULL_SECONDS: f64 = 0.45;
@@ -60,7 +64,7 @@ struct Swing {
 
 impl Default for Swing {
     fn default() -> Self {
-        Self { open_from: 0.075, share: 1.0, close_from: 0.79, close_to: 0.975, pull: 1.0, lean: 1.0 }
+        Self { open_from: 0.12, share: 1.0, close_from: 0.79, close_to: 0.975, pull: 1.0, lean: 1.0 }
     }
 }
 
@@ -154,7 +158,7 @@ impl Cabin {
         let mut station = station;
         'found: for (along, out) in shifts {
             let mark = station + DVec3::new(side * out, 0.0, along);
-            for from in [0.085, 0.1, 0.12, 0.14] {
+            for from in [0.12, 0.13, 0.14, 0.15] {
                 if entry_miss(library, seat_height, mark, seat, side, across, from, outer, true, 0.0).is_some_and(|m| m <= ON_M) {
                     station = mark;
                     self.swing.open_from = from;
@@ -253,6 +257,8 @@ pub struct Transfer {
     pull: Option<PullOut>,
     /// The pull was given up: nothing is entered at the end.
     cancelled: bool,
+    /// When a get-in was given up: from then the clip runs back to the mark.
+    backed: Option<f64>,
     target: Target,
     started: u64,
     duration: f64,
@@ -279,7 +285,7 @@ fn slide_point(from: DVec3, to: DVec3, rotation: DQuat, u: f32, cabin: Option<&C
 /// get-out): the outer handle first, the inner pull to shut it.
 fn door_grip(c: &Cabin, car: &eo_player::vehicle::Vehicle, world: &CollisionWorld, position: DVec3, phase: f32, mirrored: bool) -> Option<Grip> {
     let swing = c.swing;
-    let outer = occupants::smooth(0.0, swing.open_from - 0.006, phase) * (1.0 - occupants::smooth(0.20, 0.28, phase));
+    let outer = occupants::smooth(0.0, swing.open_from - 0.006, phase) * (1.0 - occupants::smooth(0.24, 0.32, phase));
     // on the pull before the door moves, either way the clip runs
     let inner = occupants::smooth(swing.close_from - 0.11, swing.close_from - 0.006, phase)
         * (1.0 - occupants::smooth(swing.close_to + 0.004, swing.close_to + 0.03, phase));
@@ -409,7 +415,7 @@ impl Transfer {
             let pace = if leaving { 1.0 } else { 0.85 };
             let duration = (underway + if jet { 0.9 } else { 0.3 }) * pace;
             let travel_time = if taking_helm { underway * pace } else { duration };
-            return Some(Self { driver: None, pull: None, cancelled: false, target: Target::Boat { index, action, start_on_deck, start, climb, travel_time, jet }, started, duration, yaw });
+            return Some(Self { driver: None, pull: None, cancelled: false, backed: None, target: Target::Boat { index, action, start_on_deck, start, climb, travel_time, jet }, started, duration, yaw });
         }
         let (index, entering) = match player.mode {
             Mode::OnFoot if player.lift.is_none() && player.aboard_boat(world).is_none() => (player.nearby_vehicle(world)?, true),
@@ -488,7 +494,7 @@ impl Transfer {
         if across { action_time += SLIDE_SECONDS; }
         if !entering && rig.is_some() { action_time += PARK_SECONDS; }
         let target = Target::Car { index, entering, seat, seat_height: cabin.seat[1], station, side, route, length, across, cabin: cabin_parts, by_driver };
-        Some(Self { driver: None, pull: None, cancelled: false, target, started, duration: length / WALK_MPS + action_time, yaw })
+        Some(Self { driver: None, pull: None, cancelled: false, backed: None, target, started, duration: length / WALK_MPS + action_time, yaw })
     }
 
     /// (`--car-openings`) The walk to `station` on car `index` and the hand's work there, facing
@@ -503,7 +509,7 @@ impl Transfer {
         let walk = length / WALK_MPS;
         let target = Target::Part { index, part: Box::new(part.clone()), route, length, face: yaw_of(look, player.facing_yaw), crouch };
         let duration = walk + f64::from(openings::HAND_S) + PULL_SECONDS + RELEASE_SECONDS;
-        Some((Self { driver: None, pull: None, cancelled: false, target, started: player.ticks, duration, yaw: player.facing_yaw }, walk))
+        Some((Self { driver: None, pull: None, cancelled: false, backed: None, target, started: player.ticks, duration, yaw: player.facing_yaw }, walk))
     }
 
     /// (`--car-pull-out`) Walk to `station`, face `look` and play the player's side of `take` at a
@@ -517,13 +523,34 @@ impl Transfer {
         // the car's own turn, from where the script's walker faces at its start
         let turn = yaw_of(look, player.facing_yaw) - f64::from(take.at(0.0).player.yaw);
         let duration = length / WALK_MPS + f64::from(take.end_s());
-        Some(Self { driver: None, pull: Some(take), cancelled: false, target: Target::Try { route: vec![from, station], length, turn },
+        Some(Self { driver: None, pull: Some(take), cancelled: false, backed: None, target: Target::Try { route: vec![from, station], length, turn },
             started: player.ticks, duration, yaw: player.facing_yaw })
+    }
+
+    /// A plain get-in given up: on the way there the walker stops where they are; at the door the
+    /// clip runs back, until the first foot is in.
+    fn back_out(&mut self, player: &Player) -> bool {
+        let Target::Car { length, entering: true, .. } = &self.target else { return false };
+        let (walk, t) = (length / WALK_MPS, self.elapsed(player));
+        if self.cancelled || self.driver.is_some() || t < SAME_PRESS_SECONDS || (t - walk) / CAR_ENTRY_SECONDS >= FOOT_IN {
+            return false;
+        }
+        if t < walk {
+            self.duration = t;
+        } else {
+            self.backed = Some(t);
+            self.duration = t + (t - walk);
+        }
+        self.cancelled = true;
+        true
     }
 
     /// (`--car-pull-out`) The player lets go: before the driver is past saving the pull runs back
     /// and nothing is entered. False when there is nothing to give up.
     pub fn cancel(&mut self, player: &Player) -> bool {
+        if self.pull.is_none() {
+            return self.back_out(player);
+        }
         let length = match &self.target {
             Target::Car { length, entering: true, .. } | Target::Try { length, .. } => *length,
             _ => return false,
@@ -690,7 +717,7 @@ impl Transfer {
                     let slide = if *across { SLIDE_SECONDS } else { 0.0 };
                     let park = if !*entering && cabin.is_some() { PARK_SECONDS } else { 0.0 };
                     let clip = self.duration - walk_time - extra - slide - park;
-                    let since = time - walk_time;
+                    let since = self.backed.map_or(time, |at| if time > at { 2.0 * at - time } else { time }) - walk_time;
                     // getting out: P, then across, then the door
                     if !*entering && since < park + slide {
                         frame.walk_speed = 0.0;
@@ -1009,6 +1036,8 @@ mod tests {
         };
         const BODIES: [(&str, VehicleModel); 5] = [("sedan", VehicleModel::Sedan), ("sedanLuxe", VehicleModel::Sedan), ("wagon", VehicleModel::Sedan),
             ("deliveryVan", VehicleModel::DeliveryVan), ("patrolSedan", VehicleModel::Sedan)];
+        // every part that goes into the car by more than 2 cm, with where in the clip
+        let mut through = Vec::new();
         for (body, model) in BODIES {
             eprintln!("MEASURE {body} from {:?}", lib.meta.vehicle_lods.get(body).and_then(|l| l.first()).map(|l| &l.url));
             for start_x in [2.0, -2.0] {
@@ -1033,7 +1062,7 @@ mod tests {
                     let t = entry.elapsed(&player) - walk;
                     let Some(frame) = entry.frame(&player, &world) else { continue };
                     let door = entry.scripted(&player).map(|s| s.2).or(frame.door.map(|d| d.1)).unwrap_or(0.0);
-                    if let Some(posture) = frame.posture && (0.0..=1.57).contains(&t) {
+                    if let Some(posture) = frame.posture && (0.0..=CAR_ENTRY_SECONDS).contains(&t) {
                         let mut pose = transfer_pose::sample(&lib, posture).unwrap();
                         if frame.live.mirrored { pose = transfer_pose::mirror(&pose); }
                         if frame.live.turn != 0.0 { transfer_pose::turn(&mut pose, frame.live.turn); }
@@ -1063,7 +1092,7 @@ mod tests {
                             let part = usize::from(upper);
                             for (k, d) in [skin, jamb].into_iter().enumerate() {
                                 if (d - radius) * 100.0 < room[part][k] {
-                                    (room[part][k], when[part][k]) = ((d - radius) * 100.0, (t / 1.57) as f32);
+                                    (room[part][k], when[part][k]) = ((d - radius) * 100.0, (t / CAR_ENTRY_SECONDS) as f32);
                                 }
                             }
                         }
@@ -1082,6 +1111,13 @@ mod tests {
                     open_seen = open_seen || (peak > 0.3 && t > 0.6);
                 }
                 eprintln!("MEASURE {body} from x {start_x}: walk {walk:.2} s; outer contact {touched:?}; door first moves {first_door:?}; open {open:?}; shut {shut:?}; closing starts (s, palm cm) {close_start:?}; door share {peak:.2} = {:.0} deg; room cm: hips leaf {:.1} jamb {:.1}, shoulders leaf {:.1} jamb {:.1} (at phase {when:.2?}); total {:.2}", peak * parts.door.opening.hinge.map_or(0.0, |h| h.1.abs().to_degrees()), room[0][0], room[0][1], room[1][0], room[1][1], entry.duration - walk);
+                for (k, part) in ["hips", "shoulders"].into_iter().enumerate() {
+                    for (o, what) in ["leaf", "jamb"].into_iter().enumerate() {
+                        if room[k][o] < -2.0 {
+                            through.push(format!("{body} from x {start_x}: {part} {:.1} cm into the {what} at phase {:.2}", -room[k][o], when[k][o]));
+                        }
+                    }
+                }
             }
         }
         for (body, _) in BODIES {
@@ -1098,7 +1134,35 @@ mod tests {
                 eprintln!("MEASURE {body} {}: palm to hand point {cm:.1} cm, point {:?}, stands {:?}, knees {crouch}", part.opening.node, part.hand, mark - part.hand.with_y(0.0));
             }
         }
+        assert!(through.is_empty(), "{through:#?}");
         openings::set_on(false);
+    }
+
+    /// A second F (or a move key) before the first foot is in runs the get-in back to the mark.
+    #[test]
+    fn a_get_in_is_given_up_until_the_first_foot_is_in() {
+        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, new_cars()).unwrap();
+        for (after, gives_up) in [(0.3, true), (0.7, false)] {
+            let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+            world.load_blocking(DVec3::ZERO, 60.0);
+            let mut player = Player::new(DVec3::new(2.0, 0.0, 0.05), 0.0);
+            let index = player.spawn_vehicle_with_config(&mut world, VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, DVec3::ZERO, 0.0);
+            for _ in 0..75 { player.fixed_step(&mut world, &StepInput::default()); }
+            let mut entry = Transfer::start(&player, &world, &lib, None).unwrap();
+            let Target::Car { length, station, .. } = entry.target else { panic!() };
+            while entry.elapsed(&player) < length / WALK_MPS + after * CAR_ENTRY_SECONDS { player.fixed_step(&mut world, &hold()); }
+            assert_eq!(entry.cancel(&player), gives_up, "at {after}");
+            while !entry.expired(&player) { player.fixed_step(&mut world, &hold()); }
+            entry.finish(&mut player, &mut world);
+            if gives_up {
+                assert_eq!(player.mode, Mode::OnFoot);
+                assert!(player.character.feet().distance(station) < 0.3, "{}", player.character.feet());
+            } else {
+                assert_eq!(player.mode, Mode::Driving(index));
+            }
+        }
     }
 
     #[test]
