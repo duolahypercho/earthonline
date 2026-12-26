@@ -3693,7 +3693,7 @@ fn rm_blender_pane(
     rm_soft_frame = false;
     wl_near = -1.0;
     if (wl_take) {
-        out.night = wl_near_night(out.night, wl);
+        out.night = mix(wl_near_night(out.night, wl), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, distance * work.y));
     }
     if (SF_AAA_DETAIL) {
         out.day = vec4<f32>(out.day.xyz * mix(0.48, 1.0, rm_reveal_sun), out.day.w);
@@ -3926,7 +3926,7 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     rm_shop_override = vec4<f32>(0.0);
     wl_near = -1.0;
     if (wl_take) {
-        r.night = wl_near_night(r.night, wl);
+        r.night = mix(wl_near_night(r.night, wl), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, pix));
     }
     if (fg && fg_block > 0.0 && !office_floor) {
         // (`--facade-glass`) the mullions and the spandrels' opaque panels behind the glass
@@ -4814,6 +4814,16 @@ fn wl_far_light(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32,
         light = mix(light, mean * 0.25, a2);
     }
     return light;
+}
+
+// past this pixel footprint on the pane (metres) its room cannot be seen: the window is the
+// rule's own light, as the far layer draws it, so a kit pane a kilometre off (`--lens-detail`)
+// is as bright and as often lit as the far cell it stands in for.
+const WL_ROOM_GONE: vec2<f32> = vec2<f32>(0.06, 0.20);
+
+// the rule's lit window as a plain diffuser: the far layer's unit (25 lux, hlod_draw.wgsl).
+fn wl_plain(w: WlWin, dusk: f32) -> vec3<f32> {
+    return w.light * (w.on * skyu.bloom_w2.z * 25.0 / LK_PI * dusk);
 }
 
 // a near room's night radiance under the rule: the rule's lamp colour over the room's own picture.
