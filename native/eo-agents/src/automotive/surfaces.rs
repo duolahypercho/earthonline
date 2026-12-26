@@ -158,3 +158,90 @@ mod bus_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod census {
+    use crate::library::{CookOptions, Library, PeopleSource, local_coupe::LocalCoupe};
+
+    /// Every bound part of every car the play look loads: `EO_CENSUS=file` writes them.
+    #[test]
+    fn car_materials_census() {
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let opts = CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, sf_city_bus: true, sf_patrol_sedan: true, car_materials: true, car_panels: true, high_stop: true, vehicle_materials: Some(Default::default()), ..Default::default() };
+        let mut lib = Library::load_opts(&root, None, &PeopleSource::Off, opts).unwrap();
+        match LocalCoupe::for_play(false).map(|c| c.with_textures(true).with_optics(true)).and_then(|c| c.install(&mut lib, opts)) {
+            Ok(()) => {}
+            Err(e) => println!("no private coupe: {e:#}"),
+        }
+        let cat = crate::automotive::records::current();
+        let mut out = String::new();
+        for m in &lib.meta.missing {
+            out += &format!("missing\t{m}\n");
+        }
+        for (id, &model) in &lib.meta.vehicle_models {
+            let mesh = &lib.meshes[lib.models[model as usize].meshes[0] as usize];
+            let mut area = std::collections::BTreeMap::<u32, f64>::new();
+            for (first, count) in [(mesh.first_index, mesh.index_count), (mesh.glass_first, mesh.glass_count)] {
+                for t in lib.indices[first as usize..(first + count) as usize].chunks_exact(3) {
+                    let v = |i: u32| lib.vertices[mesh.base_vertex as usize + i as usize];
+                    let p = |i: u32| glam::Vec3::from(v(i).pos);
+                    *area.entry(v(t[0]).tag & 0xffff).or_default() += 0.5 * f64::from((p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length());
+                }
+            }
+            for (row, a) in area {
+                let m = &lib.materials[row as usize];
+                let bound = lib.bound.iter().find(|b| b.row == row);
+                let finish = bound.map_or("-", |b| cat.catalog[b.binding.finish as usize].name);
+                let slot = crate::automotive::slot_of(m).map_or("-", |s| crate::automotive::SLOTS[s].0);
+                let layer = if m.params[3] < 0.0 { (m.rough_flatten.abs() as u32) >> 17 } else { 0 };
+                let surface = if layer > 0 { super::layers()[layer as usize - 1].name.as_str() } else { "-" };
+                out += &format!("{id}\t{slot}\t{finish}\t{surface}\t{:.3},{:.3},{:.3},{:.2}\t{:.2}\t{:.2}\t{}\t{}\t{a:.3}\t{row}\n", m.base[0], m.base[1], m.base[2], m.base[3], m.params[0], m.params[1], m.layer, m.flags);
+            }
+        }
+        if let Ok(file) = std::env::var("EO_CENSUS") {
+            std::fs::write(file, &out).unwrap();
+        }
+        // Every road body's cabin: seats, carpet and a headliner of their own, each grained.
+        let mut bare = vec![];
+        for id in lib.meta.vehicle_models.keys().filter(|id| *id != "cityBus") {
+            let has = |part: &[&str]| out.lines().any(|l| {
+                let f: Vec<_> = l.split('\t').collect();
+                f[0] == id && part.iter().any(|p| f[1].starts_with(p)) && f[3] != "-"
+            });
+            for (what, slots) in [("seat", &["VehicleSeat", "VehicleLeather"][..]), ("floor", &["VehicleFloor"]), ("headliner", &["VehicleHeadliner", "VehicleSuede"])] {
+                // The private coupe is open over its seats and keeps its own file's cabin.
+                if !has(slots) && !(id == "localCoupe" && what == "headliner") {
+                    bare.push(format!("{id} {what}"));
+                }
+            }
+        }
+        assert!(bare.is_empty(), "no grained {bare:?}");
+        // Every grained kind of part has its picture (painted cargo lining has none).
+        let flat: Vec<_> = out.lines().filter(|l| {
+            let f: Vec<_> = l.split('\t').collect();
+            f.len() > 3 && f[3] == "-" && !["ceramic", "white-enamel"].contains(&f[2])
+                && ["VehicleInterior", "VehicleSeat", "VehicleLeather", "VehicleFloor", "VehicleHeadliner", "VehicleSuede", "VehicleBelt", "VehicleWood"].iter().any(|p| f[1].starts_with(p))
+        }).collect();
+        assert!(flat.is_empty(), "no surface on {flat:?}");
+        // Every material of every body's file has a role; the ones listed keep their own look on purpose
+        // (voids, plates, the taxi sign and compactHatchSport's authored lamp optics).
+        let mut js = crate::catalog::AgentsJs::load_fleet(true).unwrap();
+        js.apply_studio_cars().unwrap();
+        js.apply_fleet_v5().unwrap();
+        js.apply_city_bus().unwrap();
+        js.apply_sf_patrol_sedan().unwrap();
+        let mut unknown = std::collections::BTreeSet::new();
+        for (id, body) in &js.vehicles {
+            let Some(Ok(doc)) = body.lods.first().and_then(|l| std::fs::read(l.asset().path(&root)).ok()).map(|b| gltf::Gltf::from_slice(&b)) else {
+                continue;
+            };
+            for name in doc.materials().filter_map(|m| m.name()) {
+                let slot = crate::automotive::blender_slot(name).0;
+                if !["VehicleVoid", "VehiclePlate", "VehicleSign", "VehicleGarnet", "VehicleMetroLens", "VehiclePrism", "VehicleRuby"].contains(&slot) && !crate::automotive::SLOTS.iter().any(|s| s.0 == slot) {
+                    unknown.insert(format!("{id}: {name}"));
+                }
+            }
+        }
+        assert!(unknown.is_empty(), "no role for {unknown:?}");
+    }
+}
