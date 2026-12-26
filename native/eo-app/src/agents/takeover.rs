@@ -316,6 +316,9 @@ mod tests {
             vehicle_poses: true,
             fleet_v4: true,
             studio_cars: true,
+            fleet_v5: true,
+            sf_patrol_sedan: true,
+            sf_city_bus: true,
             ..Default::default()
         };
         let lib = Library::load_opts(
@@ -325,6 +328,9 @@ mod tests {
             opts,
         )
         .unwrap();
+        // the newest sedan (fleet-v5, 430 k triangles), not the old one
+        let sedan = lib.model("sedan").unwrap() as usize;
+        assert!(lib.meshes[lib.models[sedan].meshes[0] as usize].index_count / 3 > 300_000);
         let models = TrafficModels::load(&lib).unwrap();
         assert!(models.catalog.vehicles.len() >= 23);
         for requested in models.catalog.vehicles.keys() {
