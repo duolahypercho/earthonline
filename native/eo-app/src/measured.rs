@@ -214,6 +214,7 @@ const ENGINE: &[Row] = &[
     ("strand-hair", &[]),
     ("strand-depth-order", &[]),
     ("people-eye-chart", &[]),
+    ("people-portrait", &[]),
     ("people-inset-shadows", &[]),
     ("stable-car-shadows", &[]),
     ("virtual-texturing", &[]),

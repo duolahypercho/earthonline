@@ -480,6 +480,12 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["clear-starter-parking"]["requires"] = json!(
         "fresh on-foot city start, props, agents and full vehicle scale. See the spawn decision for the actual placement"
     );
+    let portrait = &mut status["launch_switches"]["people-portrait"];
+    portrait["requires"] = json!("local actor, live pose, HD head and hair. Speech needs morphs. Fine fibre detail needs strand hair, single sample and a visible head.");
+    portrait["default"] = json!(false);
+    portrait["restart_required"] = json!(true);
+    portrait["unit"] = json!("boolean");
+    portrait["range"] = json!([false, true]);
     status["launch_switches"]["people-wardrobe"]["requires"] =
         json!("a generated walker accepted for a live pose in the current crowd upload");
     status["launch_switches"]["rt-interior-emitters"]["requires"] =
@@ -1125,6 +1131,13 @@ mod tests {
             assert!(!survey_active(&s, "ways") && !survey_active(&s, "asphalt_parking"));
             s[field] = json!(true);
         }
+    }
+
+    #[test]
+    fn portrait_has_a_reversible_launch_control_in_the_play_registry() {
+        let pair = ("--people-portrait".to_owned(), "--no-people-portrait".to_owned());
+        assert!(crate::switch_census::play_switch_pairs().contains(&pair));
+        assert!(!is_live("people-portrait"));
     }
 
     #[test]

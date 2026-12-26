@@ -3873,10 +3873,10 @@ impl LibraryRecipe {
                 let root = source.checked_root(&self.repo)?;
                 lib = if let Some(profile) = &self.metahuman_fit {
                     let dir = profile.fit_root(&self.repo)?;
-                    lib.with_metahuman_fit(&root, &dir)
+                    lib.with_local_portrait(&root, Some(&dir), self.opts.npc.people_portrait)
                         .map_err(|err| anyhow::anyhow!("--metahuman-fit {} for {}: {err:#}", dir.display(), root.display()))?
                 } else {
-                    lib.with_metahuman_actor(&root).map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?
+                    lib.with_local_portrait(&root, None, self.opts.npc.people_portrait).map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?
                 };
             }
             let traffic_models = TrafficModels::load(&lib)?;
@@ -8124,6 +8124,59 @@ mod tests {
 
     #[test]
     fn metahuman_actor_play_preserves_the_cast_and_binds_one_walker() {
+        exercise_fitted_walker(false);
+    }
+
+    #[test]
+    fn portrait_play_preserves_the_cast_and_binds_one_fitted_walker() {
+        if std::env::var_os("EO_METAHUMAN_FIT").is_none()
+            || std::env::var_os("EO_METAHUMAN_ACTOR").is_none()
+        {
+            eprintln!("skipping the optional matched actor and rest measurements");
+            return;
+        }
+        exercise_fitted_walker(true);
+    }
+
+    fn verify_fitted_arm_swing(lib: &eo_agents::library::Library, model: u32) {
+        use eo_agents::pose_pool::{J_L_HAND, J_R_HAND, LiveHeroRequest, LivePosePool};
+        let bind = lib.meta.metahuman_actor.as_ref().unwrap().actor_bind(model).unwrap();
+        let mut pool = LivePosePool::new(1);
+        let mut samples = Vec::new();
+        for frame in 0..150 {
+            let t = frame as f64 / 60.;
+            let phase = (t / f64::from(lib.meta.clip_seconds[eo_agents::CLIP_WALK as usize])).fract();
+            let actor = eo_agents::GpuAgent {
+                model, speed: 1.28, clip: eo_agents::CLIP_WALK, anim: phase as f32,
+                pos: [0., 0., 1.28 * t as f32], rot: glam::Quat::IDENTITY.to_array(), scale: 1.,
+                color: u32::MAX, ..Default::default()
+            };
+            let request = LiveHeroRequest {
+                citizen_key: 7, agent_index: 0, agent: &actor, rich: None, region_origin: [0.; 2],
+                dist_to_cam: 1.25, seated_wheel_local: None, seated_steer_rad: 0.,
+                ev100: 11.7, cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO,
+                dna: None, emit_strands: false, pose_override: None,
+            };
+            let (pose, _) = pool.evaluate(lib, &[request], t, |_, _| 0.);
+            samples.push([J_L_HAND, J_R_HAND].map(|j| {
+                let p = Vec3::from(bind[j]).extend(1.);
+                Vec3::from_array(std::array::from_fn(|i| glam::Vec4::from(pose.live_bones[j * 3 + i]).dot(p)))
+            }));
+        }
+        for hand in 0..2 {
+            let (lo, hi) = samples.iter().map(|s| s[hand].z)
+                .fold((f32::MAX, f32::MIN), |(a, b), z| (a.min(z), b.max(z)));
+            assert!(hi - lo > 0.22, "wrist stopped swinging");
+            for span in samples.windows(3) {
+                // A sudden change of separating plane at the hip used to
+                // shift the palm 38 mm further in one frame at 60 Hz.
+                let change = span[2][hand] - 2. * span[1][hand] + span[0][hand];
+                assert!(change.length() < 0.012, "wrist jumped at the hip {change:?}");
+            }
+        }
+    }
+
+    fn exercise_fitted_walker(portrait: bool) {
         let set = eo_data::external::METAHUMAN_ACTOR;
         let Some(dir) = set.root().filter(|p| set.from_env() || p.exists()) else {
             eprintln!("skipping the optional single-actor pack");
@@ -8132,6 +8185,9 @@ mod tests {
         let mut raw = ["--play", "--human-generator", "--human-body", "--metahuman-actor",
             "--people-eye-chart", "--strand-hair", "--people-inset-shadows", "--strand-depth-order"]
             .into_iter().map(str::to_owned).collect::<Vec<_>>();
+        if portrait {
+            raw.extend(["--people-portrait".to_owned(), "--metahuman-fit".to_owned()]);
+        }
         if set.from_env() {
             raw.push("--no-external".into());
         }
@@ -8165,8 +8221,10 @@ mod tests {
         };
         assert_eq!(recipe.metahuman_actor.as_ref().unwrap().checked_root(&recipe.repo).unwrap(), dir);
         assert!(npc.strand_depth_order && npc.eye_chart && npc.inset_shadows && npc.live_pose);
+        assert_eq!(npc.people_portrait, portrait);
         let mut ordinary = recipe.clone();
         ordinary.metahuman_actor = None;
+        ordinary.metahuman_fit = None;
         let base = ordinary.library(&Default::default()).unwrap();
         let library = recipe.library(&Default::default()).unwrap();
         let cast = library.meta.metahuman_actor.as_ref().expect("requested portrait missing");
@@ -8177,7 +8235,15 @@ mod tests {
         assert_eq!(library.meta.player_model, base.meta.player_model);
         assert_eq!(library.meta.motion.group_bind, base.meta.motion.group_bind);
         assert_eq!(library.meta.motion.person_group, base.meta.motion.person_group);
-        assert_eq!(library.meshes.len(), base.meshes.len() + 4);
+        if portrait {
+            assert_eq!(library.meshes.len(), base.meshes.len() + 5);
+            assert!(cast.portrait_mesh.is_some() && cast.speech_rig);
+            assert!(cast.actor_bind(model).is_some());
+            verify_fitted_arm_swing(&library, model);
+        } else {
+            assert_eq!(library.meshes.len(), base.meshes.len() + 4);
+            assert!(cast.portrait_mesh.is_none() && !cast.speech_rig);
+        }
         assert!(!library.meta.people_models.contains(&model));
         let m = library.models[model as usize];
         assert_eq!(m.joints, 55);

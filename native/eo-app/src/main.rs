@@ -2285,6 +2285,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --human-training / --no-human-training  Show the fitted cast in training gear or everyday clothing.\n\
     --human-body / --no-human-body  Use fitted proportions and clothing with --human-generator. Off by default.\n\
     --shared-skeleton / --no-shared-skeleton  Put the --human-generator cast on the crowd's own skeletons and move it with the crowd's clips and walks (needs external/people, people-motions and people-styles). Off by default.\n\
+    --people-portrait / --no-people-portrait  Use projected detail, speech shapes and relaxed stance on the local fitted walker (off by default).\n\
     --metahuman-fit [DIR]     Apply matching rest measurements to --metahuman-actor (DIR or EO_METAHUMAN_FIT). Off by default.\n\
     --metahuman-actor [DIR]   One fitted walker with --human-generator --human-body. DIR defaults to EO_METAHUMAN_ACTOR or external/metahuman-actor.\n\
     --human-generator [SEED]    Generate a cast with individual outfits (default seed 42). --no-human-generator restores the previous cast. --no-human-generator-cache forces a fresh cook.\n\

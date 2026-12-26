@@ -178,6 +178,8 @@ pub const NPC_INSET_SHADOWS: u32 = 1 << 18;
 pub const NPC_EYE_CHART: u32 = 1 << 19;
 pub const NPC_STRAND_DEPTH_ORDER: u32 = 1 << 20;
 pub const NPC_PEOPLE_WARDROBE: u32 = 1 << 21;
+/// Local, fitted actor. Adds a mouth rig and screen-dependent groom detail.
+pub const NPC_PEOPLE_PORTRAIT: u32 = 1 << 22;
 /// What `--npc-hero` turns on: live poses (IK, car entry and exit, seated drivers with
 /// `--npc-life`'s cars), HD heads and morphs, subsurface skin, eyes, hair, the close-up
 /// cast, wrinkles, fuzz and stubble, and the hero probe.
@@ -186,7 +188,7 @@ pub const NPC_HERO_MASK: u32 = NPC_LIVE_POSE | NPC_HD_HEAD | NPC_MORPHS | NPC_SS
 /// digital-human pack, with their strand hair.
 pub const NPC_PLAYER_DNA_MASK: u32 = NPC_HUMAN_DNA | NPC_STRAND_HAIR;
 /// The hero renderer's parts, any switch's.
-pub const NPC_HERO_ALL: u32 = NPC_HERO_MASK | NPC_PLAYER_DNA_MASK | NPC_PORTRAIT_DOF | NPC_INSET_SHADOWS | NPC_EYE_CHART | NPC_STRAND_DEPTH_ORDER | NPC_PEOPLE_WARDROBE;
+pub const NPC_HERO_ALL: u32 = NPC_HERO_MASK | NPC_PLAYER_DNA_MASK | NPC_PORTRAIT_DOF | NPC_INSET_SHADOWS | NPC_EYE_CHART | NPC_STRAND_DEPTH_ORDER | NPC_PEOPLE_WARDROBE | NPC_PEOPLE_PORTRAIT;
 const _: () = assert!(NPC_HERO_ALL & NPC_LIFE_SIM_MASK == 0 && NPC_HERO_ALL & (1 << 3) == 0);
 
 /// (`--npc-life` / `--no-npc-life`, `--npc-hero`, `--player-dna`) The resident NPC
@@ -269,6 +271,7 @@ pub struct NpcLifeOptions {
     /// Blend measured scalp sections in camera depth order after resolve.
     pub strand_depth_order: bool,
     pub people_wardrobe: bool,
+    pub people_portrait: bool,
 }
 
 impl NpcLifeOptions {
@@ -311,6 +314,7 @@ impl NpcLifeOptions {
             eye_chart: mask & NPC_EYE_CHART != 0,
             strand_depth_order: mask & NPC_STRAND_DEPTH_ORDER != 0,
             people_wardrobe: mask & NPC_PEOPLE_WARDROBE != 0,
+            people_portrait: mask & NPC_PEOPLE_PORTRAIT != 0,
         }
     }
 
@@ -336,6 +340,7 @@ impl NpcLifeOptions {
             | (self.eye_chart as u32 * NPC_EYE_CHART)
             | (self.strand_depth_order as u32 * NPC_STRAND_DEPTH_ORDER)
             | (self.people_wardrobe as u32 * NPC_PEOPLE_WARDROBE)
+            | (self.people_portrait as u32 * NPC_PEOPLE_PORTRAIT)
     }
 
     /// (`--npc-hero`, `--player-dna`) Whether any part of the hero renderer is on.
@@ -363,6 +368,7 @@ impl NpcLifeOptions {
             eye_chart: self.eye_chart,
             strand_depth_order: self.strand_depth_order,
             people_wardrobe: self.people_wardrobe,
+            people_portrait: self.people_portrait,
         }
     }
 
@@ -1788,6 +1794,7 @@ impl Switches {
             | "--people-eyes" | "--no-people-eyes"
             | "--people-eye-chart" | "--no-people-eye-chart"
             | "--people-wardrobe" | "--no-people-wardrobe"
+            | "--people-portrait" | "--no-people-portrait"
             | "--people-hair-hq" | "--no-people-hair-hq"
             | "--strand-hair" | "--no-strand-hair"
             | "--strand-depth-order" | "--no-strand-depth-order"
@@ -1808,6 +1815,8 @@ impl Switches {
                     "--no-people-sss" => (NPC_SSS, false),
                     "--people-eyes" => (NPC_EYES, true),
                     "--no-people-eyes" => (NPC_EYES, false),
+                    "--people-portrait" => (NPC_PEOPLE_PORTRAIT, true),
+                    "--no-people-portrait" => (NPC_PEOPLE_PORTRAIT, false),
                     "--people-wardrobe" => (NPC_PEOPLE_WARDROBE, true),
                     "--no-people-wardrobe" => (NPC_PEOPLE_WARDROBE, false),
                     "--people-eye-chart" => (NPC_EYE_CHART, true),
@@ -2243,6 +2252,8 @@ impl Switches {
         };
         let hero = if hero & NPC_HD_HEAD != 0 && hero & NPC_LIVE_POSE != 0 { hero } else { hero & !NPC_INSET_SHADOWS };
         let hero = if hero & NPC_LIVE_POSE != 0 { hero } else { hero & !NPC_PEOPLE_WARDROBE };
+        let portrait = NPC_HD_HEAD | NPC_LIVE_POSE | NPC_HAIR_HQ;
+        let hero = if hero & portrait == portrait { hero } else { hero & !NPC_PEOPLE_PORTRAIT };
         let optical = NPC_HD_HEAD | NPC_LIVE_POSE | NPC_EYES;
         let hero = if hero & optical == optical { hero } else { hero & !NPC_EYE_CHART };
         let ordered = NPC_STRAND_HAIR | NPC_HAIR_HQ | NPC_LIVE_POSE | NPC_HD_HEAD;
@@ -3475,6 +3486,24 @@ mod tests {
         assert!(active.hero_features().eye_chart);
         assert_eq!(active.mask(), plain.mask() | NPC_EYE_CHART);
         for gate in ["--no-people-eyes", "--no-people-live-pose", "--no-people-hd-head", "--no-people-eye-chart"] {
+            assert_eq!(parse(&["--play-look", on, gate]).npc, parse(&["--play-look", gate]).npc);
+        }
+    }
+
+    #[test]
+    fn people_portrait_preserves_the_play_look_and_needs_live_head_and_hair() {
+        let on = "--people-portrait";
+        let off = "--no-people-portrait";
+        let plain = parse(&["--play-look"]).npc;
+        assert!(!plain.people_portrait);
+        assert_eq!(parse(&[on]).npc, parse(&[]).npc);
+        assert_eq!(parse(&["--play-look", on, off]).npc, plain);
+        let active = parse(&["--play-look", off, on]).npc;
+        assert_eq!(active.mask(), plain.mask() | NPC_PEOPLE_PORTRAIT);
+        let features = active.hero_features();
+        assert!(features.people_portrait);
+        assert_eq!(eo_render::people_hero::HeroPeopleFeatures::from_bits(features.to_bits()), features);
+        for gate in ["--no-people-live-pose", "--no-people-hd-head", "--no-people-hair-hq"] {
             assert_eq!(parse(&["--play-look", on, gate]).npc, parse(&["--play-look", gate]).npc);
         }
     }
