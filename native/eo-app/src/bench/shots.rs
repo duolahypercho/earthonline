@@ -2675,7 +2675,7 @@ impl CrowdSamples {
     pub(super) fn live_target(ctx: &GpuContext) -> wgpu::Buffer {
         ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("moving walker timestamps"),
-            size: CROWD_SAMPLES as u64 * Self::ROW_BYTES,
+            size: super::TS_FRAMES as u64 * Self::ROW_BYTES,
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         })
@@ -2686,8 +2686,17 @@ impl CrowdSamples {
         enc.resolve_query_set(set, first..first + eo_render::QUERIES_PER_FRAME, target, index as u64 * Self::ROW_BYTES);
     }
 
+    fn live_rows(batch: &[u64]) -> Vec<u64> {
+        batch.chunks_exact(Self::ROW_BYTES as usize / 8).take(CROWD_SAMPLES)
+            .flat_map(|row| row[..eo_render::QUERIES_PER_FRAME as usize].iter().copied()).collect()
+    }
+
     pub(super) fn read_live(self, ctx: &GpuContext, target: &wgpu::Buffer) -> Result<Value> {
-        let times = super::read_resolved_rows(ctx, target, CROWD_SAMPLES, eo_render::QUERIES_PER_FRAME as usize, Self::ROW_BYTES)?;
+        // The common bench reader maps one full batch at once. Here each
+        // frame also has alignment padding after its final timestamp.
+        let words = (Self::ROW_BYTES / 8) as u32;
+        let batch = super::read_resolved(ctx, target, 1, words, super::ts_chunk_stride(words))?;
+        let times = Self::live_rows(&batch);
         Self::receipt(&self.cpu, &times, f64::from(ctx.queue.get_timestamp_period()) / 1e6)
     }
 
@@ -4073,6 +4082,18 @@ mod tests {
             {"name":"again","eye":[0,3,0],"yaw":0,"pitch":0}
         ])).unwrap();
         assert_eq!(shots.iter().map(|s| s.agent_steps).collect::<Vec<_>>(), [Some(1), None, Some(600), None]);
+    }
+
+    #[test]
+    fn shot_walker_cap_ignores_padding_between_logged_frames() {
+        let stride = CrowdSamples::ROW_BYTES as usize / 8;
+        let width = eo_render::QUERIES_PER_FRAME as usize;
+        let expected: Vec<_> = (1..=CROWD_SAMPLES as u64 * width as u64).collect();
+        let mut batch = vec![u64::MAX; stride * super::super::TS_FRAMES];
+        for (row, ticks) in batch.chunks_exact_mut(stride).zip(expected.chunks_exact(width)) {
+            row[..width].copy_from_slice(ticks);
+        }
+        assert_eq!(CrowdSamples::live_rows(&batch), expected);
     }
 
     #[test]
