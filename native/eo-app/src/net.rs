@@ -1563,9 +1563,9 @@ impl NetSession {
                 CLASS_PLAYER_CAR if local / 16 != mine && self.player_cars => {
                     let Some(lib) = &lib else { continue };
                     let r = self.remote.entry(s.id).or_insert((0.0, 0.0));
-                    r.1 += s.speed * dt / 0.33;
                     let q = eo_server::compose_ypr(s.yaw, s.pitch, s.roll);
                     let model = remote_vehicle_model(s.flags);
+                    r.1 += eo_agents::feed::wheel_angle(s.speed * dt, eo_agents::feed::drawn_wheel_radius(lib, model.body()).unwrap_or(0.34));
                     let paint = crate::agents::player_car_paint(model, PAINTS[s.kind as usize % PAINTS.len()]);
                     if let Some(c) = eo_agents::feed::player_car(lib, model.body(), s.pos, [q.x, q.y, q.z, q.w], r.1, s.steer, s.speed, s.flags & 1 != 0, paint) {
                         agents.dent_extras.push((u64::from(s.id), agents.extras.len(), c.model)); // (`--car-damage`) its record: the network id

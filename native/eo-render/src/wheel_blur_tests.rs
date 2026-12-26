@@ -14,10 +14,12 @@ fn shaped() -> [ShaderFeatures; 4] {
 }
 
 #[test]
-fn wheel_blur_is_off_until_named_and_then_leaves_the_text() {
+fn wheel_blur_is_on_in_play_and_off_it_leaves_the_text() {
     let [on, off] = SWITCHES.map(str::to_owned);
-    assert!(!launched_in(&["--play".into(), "--play-look".into(), "--motion-blur".into()]));
-    assert!(launched_in(std::slice::from_ref(&on)) && !launched_in(&[on.clone(), off.clone()]) && launched_in(&[off, on]));
+    assert!(!launched_in(&["--motion-blur".into()], false) && launched_in(&["--play".into()], true));
+    assert!(launched_in(std::slice::from_ref(&on), false) && !launched_in(&[on.clone(), off.clone()], true) && launched_in(&[off, on], false));
+    // 180 degrees: -v to +v, v being `shutter_scale` of the frame's way, is half a frame
+    assert_eq!(2.0 * crate::motion_blur::DEFAULT_SHUTTER_SCALE, 0.5);
     for f in shaped() {
         with_shader_features(f, || {
             let bare = format!("{}\n{}", crate::look::look_common_source(), crate::look::sf_select(crate::wgsl!("motion_blur.wgsl")));
@@ -84,7 +86,7 @@ fn wheel_blur_tells_the_wheel_from_what_is_in_front_of_it() {
     let (hub, half) = ([0.0, 0.0, -3.0, R], 0.11);
     let at = |x: f32, y: f32, z: f32| {
         let ray = [x / 3.0, y / 3.0, -1.0];
-        s.call("wb_point", vec![V::vec(&hub), V::vec(&[0.0, 0.0, 1.0, half]), V::vec(&ray), V::F(z)]).unwrap().floats()
+        s.call("wb_point", vec![V::vec(&hub), V::vec(&[0.0, 0.0, 1.0, half]), V::vec(&[0.0, 1.0, 0.0]), V::vec(&ray), V::F(z)]).unwrap().floats()
     };
     let face = 3.0 - half;
     assert_eq!(at(0.1, 0.1, face)[3], 1.0, "the rim");
@@ -95,11 +97,12 @@ fn wheel_blur_tells_the_wheel_from_what_is_in_front_of_it() {
     assert_eq!(at(0.5, 0.0, 3.0)[3], 0.0, "beside the wheel");
     assert_eq!(at(0.0, 0.95 * R, face + 0.04)[3], 1.0, "the tyre's round shoulder");
     assert_eq!(at(0.0, 0.95 * R, 9.0)[3], 0.0, "the road seen past that shoulder");
+    assert_eq!(at(0.0, (0.005 - R) * 3.0 / face, face)[3], 0.0, "the road and the shadow at the contact patch");
     let p = at(0.1, 0.1, 9.0);
     assert!((p[2] - half).abs() < 1e-5, "the point is on the face: {p:?}");
     // the same wheel from the front: the axle across the view, the tread toward the eye
     let tread = |x: f32, z: f32| {
-        s.call("wb_point", vec![V::vec(&hub), V::vec(&[1.0, 0.0, 0.0, half]), V::vec(&[x / z, 0.0, -1.0]), V::F(z)]).unwrap().floats()[3]
+        s.call("wb_point", vec![V::vec(&hub), V::vec(&[1.0, 0.0, 0.0, half]), V::vec(&[0.0, 1.0, 0.0]), V::vec(&[x / z, 0.0, -1.0]), V::F(z)]).unwrap().floats()[3]
     };
     assert_eq!(tread(0.05, 3.0 - R), 2.0, "the tread");
     assert_eq!(tread(0.4, 3.0 - R), 0.0, "the road beside the tread");

@@ -1,4 +1,5 @@
-//! `--wheel-blur` (opt-in): turning wheels smear along their own path in the motion blur.
+//! `--wheel-blur` (on in play; `--no-wheel-blur`): turning wheels smear along their own path in
+//! the motion blur.
 //!
 //! The blur (motion_blur.rs) smears each pixel along one straight line, 20 pixels at most. A
 //! wheel at 30 m/s turns some 86 degrees in a sixtieth of a second, so its spokes stayed sharp or
@@ -28,8 +29,8 @@ pub const MAX: usize = 48;
 const SLOWEST: f32 = 0.3;
 const SMALLEST_PX: f32 = 3.0;
 
-fn launched_in(args: &[String]) -> bool {
-    crate::facade::last_switch(args, SWITCHES[0], SWITCHES[1])
+fn launched_in(args: &[String], play: bool) -> bool {
+    crate::facade::given_switch(args, SWITCHES[0], SWITCHES[1]).unwrap_or(play)
 }
 
 #[cfg(test)]
@@ -41,7 +42,7 @@ thread_local! {
 pub fn enabled() -> bool {
     #[cfg(test)]
     if let Some(on) = FORCED.get() { return on; }
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| launched_in(crate::rt_gi::process_args()));
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| launched_in(crate::rt_gi::process_args(), crate::facade::play_default()));
     *ON
 }
 

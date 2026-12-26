@@ -6,7 +6,7 @@
 // 3-pass McGuire/Guertin tile-based velocity reconstruction:
 // - Pass 1 (`mb_vel_tile`, 16x16 tiles): reconstruct screen velocity (`mb_vel` if < 1000,
 //   else unjittered camera motion from `depth` + `skyu.vp`/`skyu.prev_vp`, 180 deg shutter
-//   0.5, clamped to `MB_MAX_PX = 20 px` at 1080p, zeroed on camera cuts `skyu.taa.y < 0.5`),
+//   0.25 each side, clamped to `MB_MAX_PX = 20 px` at 1080p, zeroed on camera cuts `skyu.taa.y < 0.5`),
 //   pack per-pixel velocity into `r32uint` (`pack2x16float`) and reduce tile max velocity.
 // - Pass 2 (`mb_neighbor_max`): 3x3 tile neighborhood dominant velocity max.
 // - Pass 3 (`mb_blur`): full-res HDR reconstruction with lossless `< 0.5 px` tile early-out,
