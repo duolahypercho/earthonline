@@ -151,6 +151,24 @@
       }
     },
     {
+      "id": "car-glass/cabin/bounce",
+      "master": "glass",
+      "source": "derived: the split flux method for daylight in rooms (Hopkinson, Petherbridge and Longmore, Daylighting, 1966), agents_draw.wgsl ag_dg_bounce",
+      "note": "(--car-day-glass) The light that bounces inside the cabin, as an average: flux let in times rho over (area times (1 - mean reflectance))",
+      "params": {
+        "rho": {"value": 0.14, "bounds": [0.04, 0.4], "wgsl": "AG_CG_CABIN_RHO", "source": "derived: a 2.6 x 1.5 x 1.2 m box whose roof (0.22 of its surface) is the headlining's #B7B6AE (car-finishes.json car/finish/headliner, 0.47) and whose rest is the mean of the fleet bodies' cabin base colours, area-weighted, 0.047: 0.22 x 0.47 + 0.78 x 0.047"}
+      }
+    },
+    {
+      "id": "car-glass/cabin/mirror",
+      "master": "glass",
+      "source": "49 CFR 571.111 (FMVSS 111) S11: a mirror's reflectance is at least 35 %",
+      "note": "(--car-day-glass) The mirror inside a cabin: this share of the street, seen through the rear window's glass",
+      "params": {
+        "reflectance": {"value": 0.35, "bounds": [0.04, 0.95], "wgsl": "AG_CG_MIRROR_R", "source": "49 CFR 571.111 S11: at least 35 %"}
+      }
+    },
+    {
       "id": "car-glass/cabin/space",
       "master": "glass",
       "source": "measured: rays over every fleet body and level, eo-agents automotive/glass.rs test car_glass_marks_the_cabin_and_nothing_outside_it",

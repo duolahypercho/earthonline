@@ -2621,6 +2621,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:CAR_GLASS+
     c = select(c, select(vec4<f32>(cg_fog + (c.rgb - cg_fog) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0), car_on & (car.cg != 1.0));
 // sf:CAR_DAY_GLASS+
+    let cg_in = select(0.0, car.cg - (1.0 - ag_dg_in), ag_dg_in > 0.0); // (the cabin's share times its glass, for the bounce below)
     car.cg = ag_dg_traced(car.cg);
 // sf:end
 // sf:CAR_GLASS+
@@ -2674,6 +2675,12 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     var seat = ag_dg_cabin(true, 0.0, false, AG_CG_T_FRONT);
     let seat_lit = c.rgb - cabin_fog;
     c = select(c, vec4<f32>(cabin_fog + seat_lit * seat.x + ag_dg_direct(g, seat_lit, vec3<f32>(1.0 - lk_fog_out)) * seat.y, c.a), in_cabin);
+    // the light that bounces about inside (`ag_dg_bounce`), once, for the car's parts or the one seated
+    let bounce_in = select(cg_in, seat.x, in_cabin);
+    let bounce_kept = select((1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0), vec3<f32>(1.0 - lk_fog_out), in_cabin);
+    if (bounce_in > 0.0) {
+        c = vec4<f32>(c.rgb + ag_dg_bounce(g, in.agent, bounce_in) * bounce_kept, c.a);
+    }
     seat = vec3<f32>(0.0, seat.x + seat.y, 1.0); // (the traced passes keep out, as above)
     // SEAT_RECEIVER_KEEP
 // sf:end
@@ -4565,6 +4572,15 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.env = ENV_PAINTED_METAL;
             (*g).s.rough = ag_car_aa((*g).s.rough, d.dn);
             k.far = 2u;
+// sf:CAR_DAY_GLASS+
+            // A mirror shows the street dimly, never white: in the cabin through the rear window too.
+            // (beside the cabin: chrome that faces back, ahead of the B-pillar, at window height)
+            let mirror_fr = ag_cg_frame(a.model);
+            let wing = (role == AG_ROLE_CHROME) & (nb.z < -0.8) & (local.z > mirror_fr.x) & (local.y > 0.55 * mirror_fr.y);
+            if ((in.glass_pane == 8u) | wing) {
+                k.cg = AG_CG_MIRROR_R * select(1.0, AG_CG_T_REAR, in.glass_pane == 8u);
+            }
+// sf:end
             if (role == AG_ROLE_REFLECTOR && !parked) {
                 let front = local.z > md.center.z;
                 // (`--car-lamps`: a front bowl glows with the headlamps alone, not the running lamps' strip)
@@ -5509,6 +5525,34 @@ const AG_CG_OPEN_SHARE: f32 = 0.23;
 // traced for this pixel or it met nothing, 0 where its colour is what the ray saw
 // (agents_rt_glass.wgsl `ag_rt_pane`).
 var<private> ag_dg_open: f32 = 1.0;
+
+// The mean reflectance of a cabin's surfaces (car-glass.json car-glass/cabin/bounce), and of the
+// glass seen from inside: its two faces' 0.04 each with what bounces between, 2 x 0.04 / 1.04.
+const AG_CG_CABIN_RHO: f32 = 0.14;
+const AG_CG_GLASS_INNER: f32 = 0.077;
+// A cabin mirror: the least a car's mirror may reflect (car-glass/cabin/mirror).
+const AG_CG_MIRROR_R: f32 = 0.35;
+
+// The light that bounced at least once inside the cabin, spread over all of it as an average: the
+// split flux method for daylight in rooms (Hopkinson, Petherbridge and Longmore, Daylighting, 1966),
+// E = flux let in x rho / (surface area x (1 - mean reflectance)). The windows are the share
+// AG_CG_OPEN_SHARE of the surface, so the flux over the area is `mine` (that share times the glass)
+// times the light on the windows: the sky and street on a standing pane, and a quarter of the sun
+// (a convex body shows any direction a quarter of its surface on average, Cauchy), where the sun
+// reaches the roof. One shadow read, no ray. Night keeps only the night's own sky and moon.
+fn ag_dg_bounce(g: AgSurf, agent: u32, mine: f32) -> vec3<f32> {
+    let a = ag_agents[agent];
+    var sky = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, 0.5) + look.ambient.xyz + lk_sh(vec3<f32>(1.0, 0.0, 0.0)) * mix(look.ambient.w, 1.0, lk_phys());
+// sf:CAR_DAY_GLASS&ENCLOSED_LIGHT+
+    sky = sky * lk_outdoor_visibility;
+// sf:CAR_DAY_GLASS+
+    // (over the roof: the glass's top, or a car's for one seated)
+    let roof = a.pos + vec3<f32>(0.0, (max(ag_cg_frame(a.model).y, 1.5) + 0.3) * a.scale, 0.0);
+    let sun = look.key.xyz * (0.25 * lk_shadow_tent(roof, vec3<f32>(0.0, 1.0, 0.0)));
+    let mean = (1.0 - AG_CG_OPEN_SHARE) * AG_CG_CABIN_RHO + AG_CG_OPEN_SHARE * AG_CG_GLASS_INNER;
+    let e = (max(sky, vec3<f32>(0.0)) + sun) * (mine * AG_CG_CABIN_RHO / (1.0 - mean));
+    return g.s.albedo * (1.0 - g.s.metal) / LK_PI * e * g.s.ao;
+}
 
 // The share of the sun's own light, and of a part's own glow, that a surface in a cabin gets back
 // after its light was scaled (`ag_dg_cabin` y): the sun's shadow already says where it reaches in.
