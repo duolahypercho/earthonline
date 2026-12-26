@@ -49,6 +49,14 @@ const ENV_PALACE_LAGOON: i32 = 10;
 // Use the same share for reflected light and transmission through the water.
 fn lk_lagoon_fresnel(cosine: f32) -> f32 {
     let grazing = 1.0 - clamp(cosine, 0.0, 1.0);
+    if (SF_STILL_WATER) {
+        // (`--still-water`) unpolarised Fresnel of fresh water, n = 1.333
+        let c = clamp(cosine, 0.0, 1.0);
+        let ct = sqrt(1.0 - (1.0 - c * c) / (1.333 * 1.333));
+        let rs = (c - 1.333 * ct) / (c + 1.333 * ct);
+        let rp = (1.333 * c - ct) / (1.333 * c + ct);
+        return 0.5 * (rs * rs + rp * rp);
+    }
     return 0.0204 + 0.9796 * grazing * grazing * (0.80 + 0.20 * grazing);
 }
 // sf:end
