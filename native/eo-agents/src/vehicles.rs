@@ -296,6 +296,11 @@ fn brushed_vehicle_parts_keep_authored_optics_and_reserved_roles() {
 
 /// The material's role sits in these bits of its flags (above the agent
 /// flags `M_*`, below nothing draw.wgsl reads): 0 none (as before).
+/// A steady amber marker or identification lamp at the front of a truck (49 CFR 571.108,
+/// table I-a): lit with the tail lamps, amber, not brightened by the brake and no rear
+/// lamp (`automotive.rs` gives it by the part's finish name, `marker-orange` on a
+/// VehicleTaillamp part).
+pub const M_MARKER: u32 = 1 << 18;
 pub const M_ROLE_SHIFT: u32 = 20;
 pub const M_ROLE_MASK: u32 = 0xf << M_ROLE_SHIFT;
 /// VehicleGlass: the windscreen, side and rear glass.
