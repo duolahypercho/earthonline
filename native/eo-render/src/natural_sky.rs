@@ -79,12 +79,14 @@
 //! (a visual range of about 59 km at the clear day's 0.087 / km); the default
 //! `TWILIGHT_AEROSOL` gives about the coast's median 80 km (IMPROVE Point Reyes).
 //!
-//! `--station-rider-light`: the riders waiting in a station drew near-black.
-//! They took the carriage riders' fixed key, scaled by `ag_rail_exposure`
-//! (0.42 over the outdoor exposure, floor 0.16), while the platform they stand
-//! on is lit by the station's interior volume. With the switch a waiting rider
-//! inside a volume is lit as anyone else standing there (agents_draw.wgsl);
-//! carriage riders, and any outside a volume, are as before.
+//! `--station-rider-light`: people in a station drew near-black. On the
+//! 06-tram frame the platform reads 2,151 cd/m2 and a yellow shirt on it 375:
+//! about a seventh of the floor's light on the person once both albedos are
+//! allowed for. The first attempt (lighting a waiting rider by the station's
+//! interior volume) changed nothing, so the switch now raises the dim light of
+//! anyone below ground by `STATION_PEOPLE_GAIN` (lab toggle
+//! `station_people_gain`), leaving what is already as bright as the floor:
+//! a stand-in for the ceiling luminaires their shaders do not receive.
 //!
 //! `--lamp-pool-gaps`: the cobra heads' pools overlapped into one sheet
 //! (worked on a row of 8.5 m heads 28 m apart: 3.3 to 1 brightest to darkest
@@ -310,6 +312,9 @@ pub fn more() -> [f32; 4] {
     [strength("fog_soft_shadow", strength("fog_billows", billows_on()) > 0.0).min(1.0), streaks, film, 0.0]
 }
 
+/// How many times the light of a dim person below ground `--station-rider-light` raises.
+pub const STATION_PEOPLE_GAIN: f64 = 4.0;
+
 /// `--station-rider-light` on the command line (off).
 pub fn rider_light_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -331,10 +336,13 @@ pub fn low_beam_on() -> bool {
 /// `Sky::extra` for a frame: x riders lit by their station, y the pool gaps, z
 /// the share taken off each headlamp, w the turn lamps' spill behind the lens.
 pub fn extra() -> [f32; 4] {
+    let gain = crate::lab::toggle_u32("station_people_gain", (STATION_PEOPLE_GAIN * 100.0) as u32) as f32 / 100.0;
     let riders = strength("station_rider_light", rider_light_on()).min(1.0);
+    // 0 off; else the gain's share of the way from 1 (as before)
+    let riders = if riders > 0.0 { 1.0 + (gain.max(1.0) - 1.0) * riders } else { 0.0 };
     let peak = eo_sky::photometry::LOW_BEAM_PEAK_CD;
     let off = (1.0 - low_beam_cd(peak) / peak).clamp(0.0, 1.0) as f32;
-    [riders, strength("lamp_pool_gaps", pool_gaps_on()).min(1.0), off, strength("lamp_lens_spill", lens_spill_on()).min(1.0)]
+    [riders, strength("lamp_pool_gaps", pool_gaps_on()), off, strength("lamp_lens_spill", lens_spill_on()).min(1.0)]
 }
 
 /// A headlamp's low-beam peak this frame (cd), from the built-in `peak`.

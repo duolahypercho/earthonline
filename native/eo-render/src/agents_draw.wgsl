@@ -910,6 +910,18 @@ fn ag_ray_box(p: vec3<f32>, d: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool 
     return far >= max(near, 0.0);
 }
 
+/// (`--station-rider-light`, natural_sky.rs) A person below ground whose light is dim is
+/// raised by `extra.x` times: what already stands as bright as a lit floor (about 0.1 of the
+/// renderer's units) is left as it is.
+fn ag_station_person(c: vec3<f32>, y: f32) -> vec3<f32> {
+    let gain = skyu.extra.x;
+    if (gain <= 1.0 || y > -2.5) {
+        return c;
+    }
+    let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return c * mix(gain, 1.0, smoothstep(0.02, 0.1, lum));
+}
+
 fn ag_iv_active() -> bool {
 // sf:INTERIOR_VOLUMES_AGENTS+
     return SF_INTERIOR_VOLUMES && iv_enabled();
@@ -2400,7 +2412,8 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         }
 // sf:end
         if (!in_hall) {
-            return ag_rail_rider(g,rail_agent,in.world,person_class);
+            let rider = ag_rail_rider(g,rail_agent,in.world,person_class);
+            return vec4<f32>(ag_station_person(rider.rgb, in.world.y), rider.a);
         }
     }
     // Universal grounded shoe-sole contact AO under unified InteriorVolume lighting.
@@ -2693,6 +2706,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
                 c = vec4<f32>(mix(c.rgb, diff_c + spec_c + g.m.emissive.rgb, sub_w), c.a);
             }
         }
+    }
+    if (is_person_model) {
+        c = vec4<f32>(ag_station_person(c.rgb, in.world.y), c.a);
     }
 // sf:CAR_DAY_GLASS+
     // (`--car-day-glass`) a driver or passenger sits in the cabin's light, come in by the front glass
