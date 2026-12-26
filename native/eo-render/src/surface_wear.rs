@@ -17,9 +17,11 @@
 //!   repairs, stains, gum, dirt in the joints and a polished walking line.
 //! - `--dry-ground` (scene.rs terrain colours): ground with no lidar return
 //!   that stands above the shore is land, not the sea bed's dark green.
+//! - `--bridge-chamfers` (eo-landmarks golden_gate.rs, which reads it): the
+//!   tower openings' corners clipped clean in place of stacked boxes.
 
 /// The switches, for the parsers and the switch list.
-pub const SWITCHES: [&str; 10] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground"];
+pub const SWITCHES: [&str; 12] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)

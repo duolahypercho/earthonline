@@ -322,6 +322,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--lit-rain".into(), "--no-lit-rain".into()));
     registered.insert(("--deck-wear".into(), "--no-deck-wear".into()));
     registered.insert(("--steel-plates".into(), "--no-steel-plates".into()));
+    registered.insert(("--bridge-chamfers".into(), "--no-bridge-chamfers".into()));
     registered.insert(("--station-wear".into(), "--no-station-wear".into()));
     registered.insert(("--pave-wear".into(), "--no-pave-wear".into()));
     registered.insert(("--dry-ground".into(), "--no-dry-ground".into()));
