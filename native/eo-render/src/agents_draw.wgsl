@@ -2224,6 +2224,10 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
 }
 
 fn ag_shade_all(in: AgOut) -> vec4<f32> {
+    // (`ao_fetch`) read last frame's occlusion where this car was then, its travel as the velocity pass's.
+    let ta = ag_agents[in.agent];
+    let still = ag_models[ta.model].skeleton == AG_RAIL && (ta.clip & 255u) != 1u;
+    ao_travel = ag_rotate(ta.rot, vec3<f32>(0.0, 0.0, 1.0)) * select(ta.speed, 0.0, still) * skyu.taa.w;
     if (LK_SUN_PRE) {
         ag_sun_pre(in); // (`--soft-shadows`) the penumbra first, where little else is live (look_light.wgsl `lk_sun_pre`)
     }
