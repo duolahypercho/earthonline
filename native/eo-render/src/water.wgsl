@@ -2447,6 +2447,14 @@ fn w_vc_cloud_shadow(world: vec3<f32>, l: vec3<f32>) -> vec2<f32> {
 
 const W_WALL_TAPS = array<f32, 3>(3.0, 9.0, 20.0);
 const W_FACET_NODES = array<f32, 6>(-2.0, -1.2, -0.4, 0.4, 1.2, 2.0);
+// (`--bay-colour`) remote-sensing reflectance (1/sr; red, green, blue) of the
+// central bay at about 20 g/m3 of suspended matter. Red from Nechad, Ruddick and
+// Park 2010 (Remote Sens. Environ. 114, 854), SPM = A rw / (1 - rw / C) + B at
+// 665 nm with A 355.85, B 1.74 g/m3, C 0.1728: rw 0.040, Rrs 0.0126. Green and
+// blue INFERRED from the shape of turbid estuaries' spectra (green over red by
+// a third, blue under half of green: CDOM and particles absorb it).
+const W_BAY_SPM_RRS: vec3<f32> = vec3<f32>(0.0126, 0.0165, 0.0075);
+const W_BAY_SPM_PLUME: vec3<f32> = vec3<f32>(0.065, 0.082, 0.045);
 fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) -> Shade {
     let t = wu.cam.w;
     w_frag_px = frag.xy;
@@ -2572,6 +2580,20 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let ln = textureSampleLevel(w_detail, w_repeat, vec2<f32>(al / 2600.0, ac / 28.0) + vec2<f32>(0.37, 0.11), 0.0).z;
         let lines = wg_smooth(0.66, 0.78, ln) * (1.0 - det.y * 0.7) * wg_smooth(9.0, 3.0, wv_u10(p.x));
         det.z = max(det.z * (1.0 - far_sl), lines);
+    }
+    // (`--sea-patches`) The wind lays the small waves unevenly: patches 20 to
+    // 200 m across, drawn out along it, where the ripples stand or lie down.
+    if (W_SEA_PATCHES) {
+        let pw = w_sea_wind_dir(p.x);
+        let pm = p - pw * (t * wv_u10(p.x) * 0.5);
+        let q = vec2<f32>(dot(pm, pw) * 0.45, dot(pm, vec2<f32>(-pw.y, pw.x)));
+        let pn = mx_noise(vec3<f32>(q / 90.0, t * 0.008)) * 0.6 + mx_noise(vec3<f32>(q / 33.0 + vec2<f32>(7.3, 2.1), t * 0.02)) * 0.4
+            + mx_noise(vec3<f32>(q / 13.0 + vec2<f32>(1.7, 9.4), t * 0.05)) * 0.2;
+        let patch_k = wg_smooth(-0.3, 0.3, pn);
+        // a patch is lost once it is smaller than a few pixels
+        let keep = 1.0 - wg_smooth(400.0, 1600.0, view_dist);
+        det.x = det.x * mix(1.0, mix(0.35, 1.5, patch_k), keep);
+        det.y = clamp(det.y + (patch_k - 0.5) * 0.7 * keep, 0.0, 1.0);
     }
     // (`FEAT_AERIAL_OCEAN`) Non-periodic macro wind-squall envelope & octave cross-fade weight
     // at incommensurate scales (~830 m and rotated 31 deg ~370 m) to shatter FFT tile repetition
@@ -3701,7 +3723,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         // 2010 integrate the same product over the slope distribution).
         // The drawn sky's ratio to the dome at the main direction (its clouds,
         // haze and far land) carries over to every tilt.
-        let spread = wc_reflection_spread(m2, max(wv_var_all - wv_var_res, 0.0), wv_var_lat_un);
+        var spread = wc_reflection_spread(m2, max(wv_var_all - wv_var_res, 0.0), wv_var_lat_un);
         let vh = normalize(v.xz + vec2<f32>(1e-5, 0.0));
 
         let carry = dome / max(dome_main, vec3<f32>(1e-5));
@@ -3736,6 +3758,37 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
 // sf:LIQUID_PHYSICS_ALL-
             ppr_in = 1.0;
 // sf:end
+        }
+        // (`--wave-reflections`) The waves turn a ray up and down by twice their
+        // slope, so water beyond the flat mirror's outline still finds what
+        // stands there on some facet: look for it up and down the frame by that
+        // much, and read with the whole of the slopes' spread. Without this the
+        // image ended in the flat mirror's straight edge.
+        if (W_WAVE_REFL && ppr_blur) {
+            let sig = clamp(sqrt(max(wv_var_all, m2)), 0.03, 0.18);
+            if (t0 < 0.0) {
+                let flat_r = vec3<f32>(-v.x, max(v.y, 0.002), -v.z);
+                let c0 = wu.view_proj * vec4<f32>(world + flat_r * 200.0, 1.0);
+                let c1 = wu.view_proj * vec4<f32>(world + (flat_r + vec3<f32>(0.0, 2.0 * sig, 0.0)) * 200.0, 1.0);
+                if (c0.w > 1e-3 && c1.w > 1e-3) {
+                    let step_px = (c1.y / c1.w - c0.y / c0.w) * -0.5 * f32(w_active_dims().y);
+                    // the nearest first, on a slant that differs pixel by pixel
+                    // so the search's own steps do not show
+                    let jit = 0.75 + 0.5 * fract(52.9829189 * fract(dot(frag.xy, vec2<f32>(0.06711056, 0.00583715))));
+                    for (var j = 0; j < 8; j = j + 1) {
+                        let away = f32(j / 2 + 1) * 0.3 * jit * select(1.0, -1.0, (j & 1) == 1);
+                        let s1 = w_ppr_src3(vec2<i32>(frag.xy + vec2<f32>(0.0, step_px * away)));
+                        if (s1.x >= 0) {
+                            t0 = length(w_px_world(s1) - world);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (t0 > 0.0) {
+                spread.x = max(spread.x, 0.7 * sig);
+                ppr_in = 1.0;
+            }
         }
         let crs = vec2<f32>(-vh.y, vh.x);
         // the unresolved spread across the view: half the isotropic part (under the spectrum's cut, foam, rain) and the cascades' own
@@ -3783,7 +3836,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             w_dbg_ppr.x = w_dbg_ppr.x / acc_f;
 // sf:LIQUID_PHYSICS_ALL+
             if (ppr_blur) {
-                if (t0 > 0.0 && acc_ppr_w > 0.04 * acc_f) {
+                if (t0 > 0.0 && (W_WAVE_REFL || acc_ppr_w > 0.04 * acc_f)) {
                     ppr_in = 1.0;
                 } else if (t0 <= 0.0) {
                     // Signal `fs_copy` that flat PPR already missed (skip redundant 5-tap `w_ppr_reflect`
@@ -4255,6 +4308,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             fill = vec3f(1.0) - exp(-mass.kd * (deep + up));
             vol.tview = wp_bottom_transmission(mass, deep, up);
         }
+        // (`--bay-colour`) the estuary's measured reflectance in place of the
+        // model's green, the silt-stirred shallows a fifth brighter
+        if (W_BAY_SPM && !W_PROFILES) {
+            rrs = mix(rrs, W_BAY_SPM_RRS * (1.0 + 0.2 * silt), 1.0 - ocean);
+        }
         vol.inscatter = rrs * e_d * fill / (1.0 - WO_F0);
         // the bottom through the same water, down and back up (what it does
         // not send back, the body above has); the clear constants' underwater
@@ -4270,6 +4328,9 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let bay_plume_rrs = vec3<f32>(0.032, 0.092, 0.092);
         let silt_plume_rrs = vec3<f32>(0.052, 0.146, 0.156);
         var p_rrs = mix(mix(bay_plume_rrs, pac_plume_rrs, ocean), silt_plume_rrs, silt * 0.65);
+        if (W_BAY_SPM) {
+            p_rrs = mix(W_BAY_SPM_PLUME, p_rrs, ocean);
+        }
         p_rrs = mix(p_rrs, vec3<f32>(lk_luma(p_rrs)) * vec3<f32>(0.88, 1.00, 1.05), 0.68 * ovc);
         let p_cov = clamp(w_fm.z * (1.0 - 0.18 * ovc), 0.0, 0.88);
         let p_rad = p_rrs * e_d_body / (1.0 - WO_F0);

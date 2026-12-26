@@ -328,6 +328,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--tree-stature".into(), "--no-tree-stature".into()));
     registered.insert(("--scattered-undersides".into(), "--no-scattered-undersides".into()));
     registered.insert(("--still-water".into(), "--no-still-water".into()));
+    registered.insert(("--wave-reflections".into(), "--no-wave-reflections".into()));
+    registered.insert(("--bay-colour".into(), "--no-bay-colour".into()));
+    registered.insert(("--sea-patches".into(), "--no-sea-patches".into()));
     registered.insert(("--lit-rain".into(), "--no-lit-rain".into()));
     registered.insert(("--long-reflections".into(), "--no-long-reflections".into()));
     registered.insert(("--rain-beads".into(), "--no-rain-beads".into()));
