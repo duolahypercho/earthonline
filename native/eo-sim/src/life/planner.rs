@@ -199,11 +199,24 @@ impl ResidentPlanner {
         let mut nearby: Vec<_> = life
             .citizens
             .iter()
-            .filter(|b| can_hear(c, b) && !life.dialogue.is_citizen_speaking(b.id, time))
+            .filter(|b| {
+                can_hear(c, b)
+                    && life.dialogue.pair_available(c.id, b.id, time)
+                    && !life.dialogue.is_citizen_speaking(b.id, time)
+            })
             .collect();
         nearby.sort_by(|a, b| distance(a.pos, c.pos).total_cmp(&distance(b.pos, c.pos)));
         nearby.truncate(4);
-        let block = c.schedule[c.active_block];
+        let trip = match purpose {
+            WalkPurpose::ToPlace(id) | WalkPurpose::ToCar { dest_place: id, .. } => {
+                life.places.get(id).map(|place| place.kind)
+            }
+            _ => None,
+        };
+        let heading = trip.map_or_else(
+            || "out for a walk".to_owned(),
+            |kind| format!("headed to {kind:?}"),
+        );
         let mut places = Vec::new();
         let destination =
             detour_destination(life, c, purpose).filter(|_| !self.visited.contains_key(&c.id));
@@ -233,12 +246,8 @@ impl ResidentPlanner {
         }
         let listeners: Vec<_> = nearby.iter().map(|b| b.id).collect();
         let mut context = format!(
-            "YOU: id={} {:?}, headed to {:?}, time {hour:.2}, rain {:.1}, sociability {:.1}. ",
-            c.id,
-            c.profile.occupation,
-            block.place_kind,
-            life.rain_intensity,
-            c.personality.sociability
+            "YOU: id={} {:?}, {heading}, time {hour:.2}, rain {:.1}, sociability {:.1}. ",
+            c.id, c.profile.occupation, life.rain_intensity, c.personality.sociability
         );
         if destination.is_none() {
             context.push_str("Stay on this trip. Only speak or reflect. ");
@@ -252,8 +261,23 @@ impl ResidentPlanner {
         if let Some(m) = life.behavior.strongest_player_memory(c.id, time) {
             context.push_str(&format!("Remembered {:?}. ", m.kind));
         }
+        let mut passing_friend = None;
         for b in &nearby {
-            context.push_str(&format!("Nearby id={} {:?}. ", b.id, b.profile.occupation));
+            let edge = life.social.graph.get(c.id, b.id);
+            let relation = edge.map_or(crate::social::RelationKind::Stranger, |e| e.kind);
+            context.push_str(&format!(
+                "Nearby id={} {:?}, {:?}, {:.1} metres away. ",
+                b.id,
+                b.profile.occupation,
+                relation,
+                distance(c.pos, b.pos)
+            ));
+            if edge.is_some_and(|e| {
+                e.effective_affinity() >= crate::social::FRIENDLY_AFFINITY_THRESHOLD
+            }) {
+                context.push_str("You recognize each other and are on good terms. ");
+                passing_friend.get_or_insert(b.id);
+            }
         }
         for id in &places {
             if let Some(p) = life.places.get(*id) {
@@ -266,10 +290,21 @@ impl ResidentPlanner {
         if let Some(e) = life
             .dialogue
             .recent_events()
-            .filter(|e| !e.lookahead_prebuffer && e.listener_id == Some(c.id))
+            .filter(|e| {
+                !e.lookahead_prebuffer
+                    && e.listener_id == Some(c.id)
+                    && listeners.contains(&e.speaker_id)
+            })
             .last()
         {
-            context.push_str(&format!("Heard from {}: {:?}. ", e.speaker_id, e.text));
+            context.push_str(&format!(
+                "Heard from {}: {:?}. Answer briefly as you pass.",
+                e.speaker_id, e.text
+            ));
+        } else if let Some(id) = passing_friend {
+            context.push_str(&format!(
+                "Greet your friend (id={id}) in passing while continuing on your way."
+            ));
         }
         let job = MindPromptPayload {
             citizen_id: c.id,
@@ -278,8 +313,9 @@ impl ResidentPlanner {
             urgency: Urgency::Routine,
             trigger: "walking".into(),
             system_prompt: concat!(
-                "Choose one action. Reflect to keep walking, speak briefly to a nearby resident, ",
-                "approach one, or walk to a listed place. Use only listed IDs or coordinates. JSON only."
+                "Choose one action. You can speak without stopping. Reply if addressed, or greet ",
+                "a passing friend with a short, natural line. Otherwise reflect to continue quietly, ",
+                "approach someone, or walk to a listed place. Use only listed IDs or coordinates. JSON only."
             ).into(),
             user_prompt: context,
             choices: Some(ResidentChoices {
@@ -342,7 +378,10 @@ impl ResidentPlanner {
                 let Some(other) = target_id.and_then(listener) else {
                     return false;
                 };
-                if line.is_empty() || life.dialogue.is_citizen_speaking(other.id, time) {
+                if line.is_empty()
+                    || life.dialogue.is_citizen_speaking(other.id, time)
+                    || !life.dialogue.pair_available(id, other.id, time)
+                {
                     return false;
                 }
                 let pos = [
@@ -358,7 +397,7 @@ impl ResidentPlanner {
                 let voice = life.citizen_voice_profile(id);
                 life.dialogue.say_planned(
                     &actor,
-                    Some((other.id, pos)),
+                    (other.id, pos),
                     voice,
                     line,
                     map_emotion_to_static_tag(&emotion, false, false, volume),

@@ -5889,6 +5889,19 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
                 PlaceKind::Supermarket,
             ));
         }
+        if case == "talk" {
+            life.social.graph.set_edge(
+                7,
+                8,
+                eo_sim::social::RelationshipEdge {
+                    affinity: 0.9,
+                    familiarity: 1.,
+                    kind: eo_sim::social::RelationKind::Friend,
+                    grievance: 0.,
+                    last_interaction_s: f64::NEG_INFINITY,
+                },
+            );
+        }
         if case == "to-car" {
             let CitizenLeg::Walking { purpose, .. } = &mut life.citizens[0].leg else {
                 panic!("missing walk to car")
@@ -5979,6 +5992,7 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
         }
         let action = if case == "talk" {
             assert!(prompt.contains("id=8 "));
+            assert!(prompt.contains("Friend"));
             json!({"action":"speak","target_id":8,"line":"Have you seen the new cafe?","emotion":"warm","volume":"normal"})
         } else {
             let x = if case == "unlisted" { 24. } else { 45. };

@@ -33,6 +33,7 @@ pub const DIALOGUE_LOOKAHEAD_MAX_S: f64 = 4.0;
 /// Mirrors `fauna_events` so multi-step `World::advance` and triple-buffered `AsyncSim`
 /// consumers tracking `last_utterance_id` never miss an event.
 pub const DIALOGUE_EVENT_KEEP_S: f64 = 2.0;
+const PAIR_DIALOGUE_COOLDOWN_S: f64 = 35.0;
 /// Hard cap on retained `DialogueEvent` records in `AgentBuffer::npc_dialogue`.
 pub const MAX_RECENT_DIALOGUE_EVENTS: usize = 64;
 /// Maximum turn index (`0..=4`) in a multi-turn pairwise exchange.
@@ -1513,32 +1514,9 @@ impl DialogueDirector {
                     time,
                 );
 
-                thread.last_line = Some(spoken_text);
-                if thread.turn_index == 1 {
-                    self.stats.multi_turn_exchanges += 1;
-                }
-
-                // Advance to next speaker turn (or retire conversation cleanly).
-                if thread.turn_index >= thread.max_turns || thread.topic == DialogueTopic::FriendlyGreeting {
-                    self.pair_dialogue_cooldown.insert(pair, time + 35.0);
+                if !self.advance_conversation(&mut thread, listener_id, spoken_text, dur, time) {
                     continue;
                 }
-
-                thread.turn_index += 1;
-                thread.next_speaker = listener_id;
-                let pause = 0.35
-                    + 0.45
-                        * Key::new()
-                            .int(self.seed as u64)
-                            .str("-dlg-gap-")
-                            .int(pair.0 as u64)
-                            .sep()
-                            .int(thread.turn_index as u64)
-                            .draw();
-                // Keep lookahead window naturally inside 2.0..4.0 s ahead.
-                let next_lead = (dur + pause).clamp(DIALOGUE_LOOKAHEAD_MIN_S, DIALOGUE_LOOKAHEAD_MAX_S);
-                thread.next_turn_at_s = time + next_lead;
-                thread.expires_at_s = thread.next_turn_at_s + 10.0;
 
                 // Immediately pre-buffer the partner's reply turn (2..4 s ahead) so it hits 0 ms latency!
                 let reply_voice = NpcVoiceProfile::for_citizen(
@@ -2573,28 +2551,123 @@ impl DialogueDirector {
         ev
     }
 
-    /// Use the same utterance sequence, speech cues and retention as a regular
-    /// conversation. A line already spoken by the planner needs no rewrite.
+    /// Both authored and planned openings advance the same conversation.
+    fn advance_conversation(
+        &mut self,
+        thread: &mut ConversationThread,
+        listener_id: u32,
+        spoken_text: String,
+        dur: f64,
+        time: f64,
+    ) -> bool {
+        let pair = thread.pair;
+        thread.prebuffered = None;
+        thread.last_line = Some(spoken_text);
+        if thread.turn_index == 1 {
+            self.stats.multi_turn_exchanges += 1;
+        }
+
+        // Advance to next speaker turn (or retire conversation cleanly).
+        if thread.turn_index >= thread.max_turns || thread.topic == DialogueTopic::FriendlyGreeting
+        {
+            self.pair_dialogue_cooldown
+                .insert(pair, time + PAIR_DIALOGUE_COOLDOWN_S);
+            return false;
+        }
+
+        thread.turn_index += 1;
+        thread.next_speaker = listener_id;
+        let pause = 0.35
+            + 0.45
+                * Key::new()
+                    .int(self.seed as u64)
+                    .str("-dlg-gap-")
+                    .int(pair.0 as u64)
+                    .sep()
+                    .int(thread.turn_index as u64)
+                    .draw();
+        // Keep lookahead window naturally inside 2.0..4.0 s ahead.
+        let next_lead = (dur + pause).clamp(DIALOGUE_LOOKAHEAD_MIN_S, DIALOGUE_LOOKAHEAD_MAX_S);
+        thread.next_turn_at_s = time + next_lead;
+        thread.expires_at_s = thread.next_turn_at_s + 10.0;
+        true
+    }
+
+    /// A lookahead buffer is a proposed line. Only its scheduled speaker may
+    /// replace it, before the first live turn of a friendly conversation.
+    pub(crate) fn pair_available(&self, a: u32, b: u32, now: f64) -> bool {
+        let pair = canonical_pair(a, b);
+        self.pair_dialogue_cooldown
+            .get(&pair)
+            .is_none_or(|&until| now >= until)
+            && self.conversations.get(&pair).is_none_or(|thread| {
+                thread.next_speaker == a
+                    && thread.turn_index == 0
+                    && thread.last_line.is_none()
+                    && matches!(
+                        thread.topic,
+                        DialogueTopic::SmallTalk
+                            | DialogueTopic::FriendlyGreeting
+                            | DialogueTopic::RainWeather
+                            | DialogueTopic::CafeBanter
+                            | DialogueTopic::MarketBanter
+                            | DialogueTopic::DogWalk
+                    )
+            })
+    }
+
     pub(crate) fn say_planned(
         &mut self,
         speaker: &DialogueActorInput,
-        listener: Option<(u32, [f64; 3])>,
+        listener: (u32, [f64; 3]),
         voice: NpcVoiceProfile,
         line: String,
         emotion_tag: &'static str,
         time: f64,
     ) {
-        let utt = DialogueUtterance {
-            est_duration_s: estimate_speech_duration_s(&line, voice.speaking_rate, speaker.emotion.arousal),
+        let pair = canonical_pair(speaker.citizen_id, listener.0);
+        let pending = self.conversations.remove(&pair);
+        let utterance = DialogueUtterance {
+            est_duration_s: estimate_speech_duration_s(
+                &line,
+                voice.speaking_rate,
+                speaker.emotion.arousal,
+            ),
             text: line,
-            topic: DialogueTopic::SmallTalk,
+            topic: pending
+                .as_ref()
+                .map_or(DialogueTopic::SmallTalk, |t| t.topic),
             turn_index: 0,
             emotion_tag,
             slm_context_json: String::new(),
             pre_authored_by_llm: true,
         };
-        self.emit_event(speaker, listener.map(|l| l.0), listener.map_or([f64::NAN; 3], |l| l.1),
-            voice, utt, PRIORITY_AMBIENT_CHAT, false, false, time, time);
+        let event = self.emit_event(
+            speaker,
+            Some(listener.0),
+            listener.1,
+            voice,
+            utterance,
+            PRIORITY_AMBIENT_CHAT,
+            false,
+            false,
+            time,
+            time,
+        );
+        if let Some(mut thread) = pending {
+            if self.advance_conversation(
+                &mut thread,
+                listener.0,
+                event.text,
+                event.est_duration_s.into(),
+                time,
+            ) {
+                self.conversations.insert(pair, thread);
+            }
+        } else {
+            self.pair_dialogue_cooldown
+                .insert(pair, time + PAIR_DIALOGUE_COOLDOWN_S);
+        }
     }
 
     fn prune_expired(&mut self, now: f64) {
@@ -5477,6 +5550,68 @@ mod tests {
             strongest_player_memory: None,
             player_affinity: 0.0,
         }
+    }
+
+    #[test]
+    fn planned_opening_preserves_the_reply_and_cannot_supersede_an_active_exchange() {
+        let mut dir = DialogueDirector::new(99);
+        let actors = [sample_actor(7, [0., 0.]), sample_actor(8, [2., 0.])];
+        let graph = RelationshipGraph::default();
+        let step = |dir: &mut DialogueDirector, t: f64| {
+            dir.step(
+                &actors,
+                &[],
+                &[],
+                &graph,
+                [0.; 3],
+                None,
+                0.,
+                10.,
+                t,
+                1. / 60.,
+            );
+        };
+        dir.start_or_replace_conversation((7, 8), DialogueTopic::SmallTalk, None, 7, 3., 0.);
+        step(&mut dir, 0.);
+        assert!(
+            dir.recent_events()
+                .any(|ev| ev.speaker_id == 7 && ev.lookahead_prebuffer)
+        );
+        assert!(dir.pair_available(7, 8, 0.5));
+        assert!(!dir.pair_available(8, 7, 0.5));
+        dir.say_planned(
+            &actors[0],
+            (8, actors[1].eye_pos()),
+            NpcVoiceProfile::from_id(7, 99),
+            "Have you seen the new cafe?".into(),
+            "warm",
+            0.5,
+        );
+        assert!(!dir.pair_available(8, 7, 0.6));
+        assert!(!dir.pair_available(7, 8, 0.6));
+        let mut live = Vec::new();
+        for frame in 31..=300 {
+            step(&mut dir, frame as f64 / 60.);
+            for event in dir
+                .recent_events()
+                .filter(|ev| !ev.lookahead_prebuffer && ev.listener_id.is_some())
+            {
+                let turn = (
+                    event.speaker_id,
+                    event.listener_id,
+                    event.turn_index,
+                    event.pre_authored_by_llm,
+                );
+                if live.last() != Some(&turn) {
+                    live.push(turn);
+                }
+            }
+        }
+        assert!(
+            live.starts_with(&[(7, Some(8), 0, true), (8, Some(7), 1, false)]),
+            "{live:?}"
+        );
+        assert_eq!(live.iter().filter(|turn| turn.2 == 0).count(), 1);
     }
 
     #[test]
