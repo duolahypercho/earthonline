@@ -452,3 +452,38 @@ fn attach(mesh: &mut Mesh, scalp: Scalp, mut cut: crate::portrait_hair::Cut) -> 
         cut,
     }
 }
+
+#[test]
+fn curved_cuts_keep_their_winding_when_reduced() {
+    fn check(vertices: &[AgentVertex], indices: &[u32]) {
+        assert!(!indices.is_empty());
+        for tri in indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| vertices[tri[i] as usize]);
+            let p = Vec3::from(a.pos);
+            let face = (Vec3::from(b.pos) - p).cross(Vec3::from(c.pos) - p);
+            let normal = |v: AgentVertex| Vec3::from_slice(&v.normal.map(f32::from));
+            assert!(face.dot(normal(a) + normal(b) + normal(c)) > 0.);
+        }
+    }
+    let scalp = Scalp {
+        center: Vec3::ZERO,
+        radii: Vec3::new(0.088, 0.112, 0.098),
+        atlas_min: Vec2::ZERO,
+        atlas_max: Vec2::ONE,
+        root: AgentVertex::default(),
+    };
+    for style in [PortraitHair::Bun, PortraitHair::Ponytail] {
+        for index in 0..9 {
+            for dense in [false, true] {
+                let cut = crate::portrait_hair::build(style, index, 0, dense);
+                let (vertices, extra) = cut.vertices.iter().map(|&s| scalp.vertex(s)).unzip();
+                let bound = Bound { base: 0, vertices, extra, cut };
+                for level in 0..4 {
+                    let mut tier = super::CookedTier::default();
+                    bound.reduced(&mut tier, level, None);
+                    check(&tier.vertices, &tier.indices);
+                }
+            }
+        }
+    }
+}

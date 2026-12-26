@@ -155,6 +155,17 @@ impl Cut {
     // Adjacent guide ribbons overlap. Fine escaping fibres are lifted off
     // their own sheet and have the same flow and bend weighting at the root.
     fn layer(&mut self, tess: &Tessellation, salt: u32, free: f32, surface: impl Fn(f32, f32, f32) -> Vec3) {
+        self.layer_profile(tess, salt, free, false, surface);
+    }
+
+    fn layer_profile(
+        &mut self,
+        tess: &Tessellation,
+        salt: u32,
+        free: f32,
+        taper_ridge: bool,
+        surface: impl Fn(f32, f32, f32) -> Vec3,
+    ) {
         let n = tess.count as f32;
         for i in 0..tess.count {
             let key = salt + i as u32 * 41;
@@ -176,7 +187,9 @@ impl Cut {
                 let ridge = (0.006 + phase * 0.010)
                     * (1. - (u * 2. - 1.).powi(2))
                     * (0.69 + 0.31 * (t * TAU * 2.1 + 8. * phase).cos());
-                p + normal * ridge
+                // A full-height ridge can fold over a narrower tip when
+                // a reduced lock retains only two columns of its chart.
+                p + normal * ridge * if taper_ridge { taper } else { 1. }
             };
             self.sheet([tess.across, tess.along], seed, free, false, strip);
             for k in 0..tess.wisps {
@@ -432,7 +445,7 @@ fn knot_axes() -> (Vec3, Vec3, Vec3) {
 // A compact inner roll fills the space between the folded outer sections.
 fn knot(u: f32, t: f32, seed: f32) -> Vec3 {
     let (axis, right, back) = knot_axes();
-    let a = TAU * (0.5 - u) - 3.65 * t;
+    let a = TAU * (0.5 - u) - 1.20 * t;
     let dir = right * a.cos() + back * a.sin();
     let radius = (0.062 + 0.462 * (PI * t).sin()) * (0.96 + 0.08 * seed);
     TIE + axis * (0.329 - 0.404 * (PI * t).cos()) + dir * radius
@@ -482,10 +495,33 @@ fn lock(
             let (p, side, normal) = frame(t);
             let bend = (PI * t).sin();
             let s = offset + bend * (0.32 * (phase + TAU * t).sin() + 0.24 * phase.cos());
+            // Keep a flyaway from doubling back at a narrow nape lock.
+            let lift = lift.min(2.8 * side.length());
             p + side * s
                 + normal * (side.length() * 0.24 * (1. - s * s) + lift * bend)
                 + side.normalize_or(Vec3::X) * ((u - 0.5) * 0.007)
         });
+    }
+}
+
+// Assign a different arc of the spiral to each lane for the actor's
+// reduced mesh. Sampling the entire turn with two segments would run
+// backwards across the knot. The full mesh still draws all the lanes.
+fn roll(
+    cut: &mut Cut,
+    grid: &Tessellation,
+    key: u32,
+    lanes: usize,
+    free: f32,
+    guide: impl Fn(f32) -> (Vec3, Vec3),
+) {
+    let first = cut.sheets.len();
+    lock(cut, grid, key, lanes, free, guide);
+    for (i, (base, [across, along])) in cut.sheets[first..].iter_mut().enumerate() {
+        let start = i * *along / lanes;
+        let end = (i + 1) * *along / lanes;
+        *base += (start * (*across + 1)) as u32;
+        *along = end - start;
     }
 }
 
@@ -495,17 +531,11 @@ fn rolls(cut: &mut Cut, tess: &Tessellation, key: u32) {
     let (axis, right, back) = knot_axes();
     let grid = Tessellation {
         across: tess.across,
-        along: if tess.wisps > 0 { 32 } else { tess.along + 6 },
+        along: if tess.wisps > 0 { 32 } else { (tess.along + 6).max(12) },
         count: tess.count,
         wisps: tess.wisps * 2,
     };
-    let lanes = if tess.across > 2 {
-        4
-    } else if tess.across == 2 {
-        2
-    } else {
-        1
-    };
+    let lanes = if tess.across > 2 { 4 } else { tess.across };
     for (i, (start, turn, volume)) in [
         (0.17, 1.17, 1.02),
         (1.94, 1.04, 0.91),
@@ -515,7 +545,7 @@ fn rolls(cut: &mut Cut, tess: &Tessellation, key: u32) {
     .into_iter()
     .enumerate()
     {
-        lock(cut, &grid, key + i as u32 * 97, lanes, 0.12, |t| {
+        roll(cut, &grid, key + i as u32 * 97, lanes, 0.12, |t| {
             let a = start - TAU * turn * t;
             let dir = right * a.cos() + back * a.sin();
             let v = spline(
@@ -535,13 +565,13 @@ fn rolls(cut: &mut Cut, tess: &Tessellation, key: u32) {
             let wave = (3. * a + start + 0.8).sin() * bend;
             let radius = v.x * volume + 0.043 * wave;
             let height = v.y + 0.037 * (2. * a - start).sin() * bend;
-            let width = (0.035 + 0.128 * bend) * volume;
+            let width = (0.035 + 0.128 * bend) * volume * if lanes == 1 { 0.72 } else { 1. };
             let side = dir * v.z.sin() - axis * v.z.cos();
             (TIE + dir * radius + axis * height, side * width)
         });
     }
     // A section folded across the spiral covers the last turn at the crown.
-    lock(cut, &grid, key + 450, lanes, 0.13, |t| {
+    roll(cut, &grid, key + 450, lanes, 0.13, |t| {
         let p = spline(
             &[
                 vec3(0.21, 0.13, 0.06),
@@ -728,6 +758,10 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
                     0.42,
                     |u, t, s| {
                         let u = if side > 0. { u } else { 1. - u };
+                        // With two wide sheets the first edge extends past
+                        // the comb line. Stop it before the wave turns back
+                        // across the face at eye level.
+                        let u = if level >= 2 { u.max(0.) } else { u };
                         let p = wave(side, u, t * 0.78, 0.47 + s * 0.04);
                         // Overlap at the part and tuck the short ends behind the cheek locks.
                         let part = (1. - u * 3.).clamp(0., 1.) * (1. - t * 1.6).max(0.);
@@ -887,7 +921,11 @@ mod tests {
                     }
                     for tri in &cut.triangles {
                         let [a, b, c] = tri.map(|i| cut.vertices[i as usize]);
-                        assert!((b.p - a.p).cross(c.p - a.p).length_squared() > 1e-20);
+                        let face = (b.p - a.p).cross(c.p - a.p);
+                        assert!(face.length_squared() > 1e-20);
+                        if matches!(style, PortraitHair::Bun | PortraitHair::Ponytail) {
+                            assert!(face.dot(a.normal + b.normal + c.normal) > 0.);
+                        }
                         assert!((b.uv - a.uv).perp_dot(c.uv - a.uv).abs() > 1e-7);
                     }
                     let crown = high.y.max(0.);

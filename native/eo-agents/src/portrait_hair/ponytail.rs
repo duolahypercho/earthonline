@@ -119,11 +119,11 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
     };
     let first = cut.sheets.len();
     if level < 2 {
-        cut.layer(&lining, salt + 3200, 0.88, |u, t, seed| {
+        cut.layer_profile(&lining, salt + 3200, 0.88, true, |u, t, seed| {
             bundle(u, t, seed, side, true)
         });
     }
-    cut.layer(&outer, salt + 4096, 0.95, |u, t, seed| {
+    cut.layer_profile(&outer, salt + 4096, 0.95, true, |u, t, seed| {
         bundle(u, t, seed, side, false)
     });
     // The coarsest actor mesh samples just two segments per sheet. Split
