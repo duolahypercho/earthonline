@@ -1190,7 +1190,10 @@ mod tests {
         println!("a person shows in the side windows of {} / {} / {} of {} bodies", shows(0), shows(1), shows(2), found.len());
         assert!(shows(0) >= 14 && shows(2) >= 3, "{found:?}");
         let upright: Vec<_> = found.iter().filter(|(_, (lean, _))| lean.abs() < 8.0).collect();
-        assert!(!upright.is_empty() && upright.iter().all(|(_, (_, r))| r.iter().flatten().all(|s| *s > 0.005)), "upright windows: {upright:?}");
+        // The mirrored ray turns by twice the lean: at the delivery van's 7.7 degrees it rises about 15
+        // and passes over a head at 3 m, so only glass under 5 degrees must show someone there.
+        let shown = |shares: &[[f32; 2]]| shares.iter().flatten().all(|s| *s > 0.005);
+        assert!(!upright.is_empty() && upright.iter().all(|(_, (lean, r))| shown(&r[..2]) && (lean.abs() >= 5.0 || shown(&r[2..]))), "upright windows: {upright:?}");
     }
 
     /// What a pane shows of a level line opposite: along 40 rows of points over the pane, how
