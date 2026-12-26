@@ -11,7 +11,7 @@
   },
   "driving": {
     "record": "vehicle/van",
-    "sound_set": "v6",
+    "sound_set": "diesel-v6",
     "crash_class": "van",
     "payload_kg": 1500,
     "size_m": [

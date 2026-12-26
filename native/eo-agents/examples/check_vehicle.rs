@@ -4,7 +4,7 @@
 //! Exit 1 when any car fails.
 
 use anyhow::{Context, Result};
-use eo_agents::{catalog, vehicle_rig};
+use eo_agents::{automotive::{cages::Cages, masks::kit}, catalog, vehicle_rig};
 
 fn main() -> Result<()> {
     let mut bodies: Vec<String> = std::env::args().skip(1).collect();
@@ -29,7 +29,11 @@ fn main() -> Result<()> {
         let text = match report {
             Ok((url, rig)) => {
                 failed |= !rig.passes();
-                format!("{url}\n{}", rig.report())
+                // dents need a cage: a listed one, or the body's kit's (build_kit.py --parts cage)
+                let lod = &js.vehicles[&body].lods[0];
+                let caged = !Cages::compiled()?.files(&url).is_empty() || kit::of(&lod.sha256)?.is_some_and(|k| k.cage.is_some());
+                let dents = if caged { "" } else { "  gap: no dent cage: a crash draws no dents (scripts/assets build_kit.py --parts cage)\n" };
+                format!("{url}\n{}{dents}", rig.report())
             }
             Err(e) => {
                 failed = true;

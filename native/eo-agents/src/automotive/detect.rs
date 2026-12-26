@@ -216,7 +216,8 @@ fn rules() -> Result<&'static [Rule]> {
     if let Some(r) = R.get() {
         return Ok(r);
     }
-    let read = eo_data::tables::parsed(RULES, parse_rules)?;
+    // the path written out: eo-builtin finds the tables it must carry by it
+    let read = eo_data::tables::parsed("eo-agents/data/vehicle-detect.json", parse_rules)?;
     Ok(R.get_or_init(|| read))
 }
 

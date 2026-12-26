@@ -19,6 +19,7 @@ pub mod parking_junctions;
 pub mod movable_spans;
 pub mod shelf;
 pub mod decks; // roof decks the bare-earth survey keeps as ground, brought down to the streets' grade (--no-deck-ground)
+pub mod drive_next; // (`--drive-next`) the DRIVE team's switches
 pub mod detail_ground; // a finer drawn ground than the 8 m grid, when a provider is set (none yet)
 pub mod one_ground; // (`--one-ground`) one ground height for the streets, the terrain, the seats and collision (TE1)
 pub mod external; // where the optional open assets are read from (<repo>/external/<set>, or the set's variable)

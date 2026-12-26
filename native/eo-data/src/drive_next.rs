@@ -1,0 +1,97 @@
+//! The DRIVE team's switches (board/SWITCHES.md), all off by default. `--drive-next` turns every
+//! one on; `--<name>` turns one on; `--no-<name>` turns one off, over the umbrella too. Of
+//! `--<name>` and `--no-<name>` the last wins.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const UMBRELLA: &str = "--drive-next";
+
+pub struct Switch {
+    /// The flag without its dashes.
+    pub name: &'static str,
+    /// Whether the running game reads it each frame (live setting `car/drive.<name with _>`).
+    pub live: bool,
+}
+
+const fn live(name: &'static str) -> Switch {
+    Switch { name, live: true }
+}
+
+const fn at_launch(name: &'static str) -> Switch {
+    Switch { name, live: false }
+}
+
+pub const SWITCHES: [Switch; 10] = [
+    live("car-drive-feel"),
+    live("vehicle-check"),
+    live("car-hud"),
+    at_launch("seated-light"),
+    at_launch("car-openings"), // the cars are cooked with their parts
+    live("car-pull-out"),
+    at_launch("car-lights"),
+    live("car-sound"),
+    live("car-head-motion"),
+    live("car-eye-flow"),
+];
+
+/// Whether `arg` is one of these flags, or the umbrella.
+pub fn is_flag(arg: &str) -> bool {
+    arg == UMBRELLA || arg.strip_prefix("--").map(|a| a.strip_prefix("no-").unwrap_or(a)).is_some_and(|a| SWITCHES.iter().any(|s| s.name == a))
+}
+
+/// What the line `args` asks of the switch `name`.
+pub fn from_args<'a>(args: impl IntoIterator<Item = &'a str>, name: &str) -> bool {
+    let (mut own, mut umbrella) = (None, false);
+    for a in args {
+        if a == UMBRELLA {
+            umbrella = true;
+        } else if let Some(a) = a.strip_prefix("--") {
+            match a.strip_prefix("no-") {
+                Some(n) if n == name => own = Some(false),
+                None if a == name => own = Some(true),
+                _ => {}
+            }
+        }
+    }
+    own.unwrap_or(umbrella)
+}
+
+fn states() -> &'static [AtomicBool; SWITCHES.len()] {
+    static S: OnceLock<[AtomicBool; SWITCHES.len()]> = OnceLock::new();
+    S.get_or_init(|| {
+        let args: Vec<String> = std::env::args().collect();
+        std::array::from_fn(|i| AtomicBool::new(from_args(args.iter().map(String::as_str), SWITCHES[i].name)))
+    })
+}
+
+fn state(name: &str) -> Option<&'static AtomicBool> {
+    SWITCHES.iter().position(|s| s.name == name).map(|i| &states()[i])
+}
+
+/// Whether `name` is on now: the process's line, until [`set`]. False for a name not listed.
+pub fn on(name: &str) -> bool {
+    state(name).is_some_and(|s| s.load(Ordering::Relaxed))
+}
+
+pub fn set(name: &str, on: bool) {
+    if let Some(s) = state(name) {
+        s.store(on, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_umbrella_turns_all_on_and_a_no_flag_wins() {
+        let line = ["eo-app", "--no-car-hud", "--drive-next", "--no-car-sound"];
+        for s in &SWITCHES {
+            assert_eq!(from_args(line, s.name), !matches!(s.name, "car-hud" | "car-sound"), "{}", s.name);
+            assert!(!from_args(["--play"], s.name), "off by default: {}", s.name);
+        }
+        assert!(from_args(["--no-car-hud", "--car-hud"], "car-hud"), "of the two the last wins");
+        assert!(is_flag("--drive-next") && is_flag("--no-seated-light") && !is_flag("--car-damage"));
+    }
+}

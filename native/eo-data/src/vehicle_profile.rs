@@ -63,6 +63,9 @@ pub struct Driving {
     /// Tyre radius, front and rear axle z, front and rear track.
     pub wheels_m: Option<[f64; 5]>,
     pub clearance_m: Option<f64>,
+    /// A car's own numbers over `record`'s, by the record's names (`curb_lb`, `power_hp`,
+    /// `gears`, `brake_mps2`, `spring`, ...): a new car needs no record and no code.
+    pub params: BTreeMap<String, crate::material_record::Value>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]

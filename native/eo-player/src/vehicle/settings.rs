@@ -120,7 +120,10 @@ impl Curve {
 /// One car's settings. The record's notes say what each is; pairs are in the table's order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
+    /// The record the numbers stand on.
     pub car: Car,
+    /// The profile whose own numbers are over it (profiled.rs); None: an old fleet car.
+    pub profile: Option<&'static str>,
     pub curb_lb: f64,
     pub front_share: f64,
     pub cg_height_m: f64,
@@ -327,6 +330,7 @@ impl Settings {
         let ticks = (r.number("shift_s")? / crate::tuning::FIXED_STEP_S).round();
         let s = Self {
             car,
+            profile: None,
             curb_lb: r.number("curb_lb")?,
             front_share: r.number("front_share")?,
             cg_height_m: r.number("cg_height_m")?,
@@ -443,6 +447,25 @@ impl Table {
     pub fn of(&self, car: Car) -> &Settings {
         &self.0[car as usize]
     }
+}
+
+/// `base`'s settings as they are now with `over` in place of its values, each checked as a live
+/// edit is, and its own engine and wheels.
+pub(super) fn over(base: Car, body: &'static str, over: &Fields) -> Result<Settings> {
+    let records = records();
+    let (_, set) = records.sets().next().context("no vehicle records")?;
+    let get = |id: &str| set.get(id).with_context(|| format!("no record {id}"));
+    let mut shared = Shared::read(get(ALL)?)?;
+    shared.own_drive = true;
+    let mut record = get(base.record())?.clone();
+    for (name, value) in over {
+        let p = record.params.get_mut(name).with_context(|| format!("{body}: no setting {name}"))?;
+        p.accepts(value).with_context(|| format!("{body}: {name}"))?;
+        p.value = value.clone();
+    }
+    let reader = Reader { edits: over.clone(), ..Reader::new(&record) };
+    let settings = Settings::read(base, reader, shared)?;
+    Ok(Settings { profile: Some(body), ..settings })
 }
 
 struct Live {

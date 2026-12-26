@@ -967,12 +967,15 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(crate::catalog::fleet_v5().unwrap_or_default().as_bytes());
         // each body's kit (`masks::kit`): a kit made or taken away re-cooks
         for b in js.vehicles.values() {
-            let kit = b.lods.first().and_then(|l| crate::automotive::masks::kit::of_url(&l.url).ok().flatten());
+            let kit = b.lods.first().and_then(|l| crate::automotive::masks::kit::of(&l.sha256).ok().flatten());
             h.update(kit.and_then(|k| std::fs::read(k.dir.join("kit.json")).ok()).unwrap_or_default());
         }
     }
     if opts.sf_city_bus {
         h.update(crate::catalog::CITY_BUS.as_bytes());
+    }
+    if crate::occupants::openings::on() {
+        h.update(b"car-openings-1");
     }
     if opts.walk_doors {
         h.update(b"walk-doors-v1");
@@ -2197,9 +2200,10 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     for (id, lods) in &by_body {
         let body = &js.vehicles[id];
         let caged = body.lods.first().and_then(|l| dent_cages(&l.url));
-        // (`--fleet-v5`) a body with a kit of its own: its masks and dent weights, as an imported car's
+        // a body with no listed cage takes its kit's (`--fleet-v5` cars and any other that has one):
+        // its masks and dent weights, as an imported car's
         let kitted = match (body.lods.first(), &lods[0]) {
-            (Some(l), Some(lod0)) if l.url.contains("/fleet-v5/") => local_coupe::Kitted::of(&l.sha256, lod0, lods, opts),
+            (Some(l), Some(lod0)) if caged.is_none() => local_coupe::Kitted::of(&l.sha256, lod0, lods, opts),
             _ => None,
         };
         let dents = kitted.as_ref().and_then(|k| k.dents.as_ref());

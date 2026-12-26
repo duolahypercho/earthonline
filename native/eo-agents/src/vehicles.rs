@@ -777,6 +777,10 @@ fn cook_model(
                 _ => part,
             };
         }
+        // (`--car-openings`) every door, trunk and bonnet turns as its own part
+        if parts.is_empty() && !bicycle && crate::occupants::openings::on() && let Some(p) = crate::occupants::openings::part_of(name) {
+            part = p;
+        }
         // the driver's moving parts (cockpit.rs), in a road car's own cook
         if parts.is_empty() && !bicycle {
             if part == 0 {
