@@ -332,7 +332,7 @@ impl Evidence {
             "uploaded_motion":uploaded_motion(&row.agent),
             "controller":controller,"post_upload_player_tick":player.ticks,
             "materials":material,
-            "headlamp_map":headlamp_join(row,model,frame,atlas),
+            "headlamp_map":headlamp_join(row,&lib.models_with_rear_lamps()[row.agent.model as usize],frame,atlas), // as the GPU has it
             "scope":"Accepted CPU upload and exact optional atlas winner join. Cooked material ranges, candidate projection, selected map, redraw, depth and cluster membership do not measure winning material/light pixels or optical quality."
         })
     }

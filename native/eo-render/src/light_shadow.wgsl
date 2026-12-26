@@ -412,6 +412,7 @@ fn ls_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 /// A vehicle's two low beams as the gather places them (sky_lights.wgsl
 /// `lights_agents`), and their axis: xyz, and the beam axis in [2].
 fn ls_headlamps(a: LsAgAgent, m: LsAgModel) -> array<vec3<f32>, 3> {
+    // sky_lights.wgsl's places (agents_lamps.wgsl `lt_head_lamp_at`)
     let fl = m.wheel[0].xyz;
     var lat = abs(fl.x) * 0.78;
     var up = fl.y + 0.28;
@@ -420,6 +421,15 @@ fn ls_headlamps(a: LsAgAgent, m: LsAgModel) -> array<vec3<f32>, 3> {
         lat = 0.62;
         up = 0.7;
         fwd = m.center.z + m.radius * 0.85;
+    }
+    let u = bitcast<u32>(m.wheel[3].w);
+    if ((u >> 28u) == 1u) {
+        lat = f32(u & 255u) / 100.0;
+        up = f32((u >> 8u) & 511u) / 100.0;
+        fwd = f32((u >> 17u) & 2047u) / 100.0 - 10.24;
+        if (m.pad.y != 0u) {
+            fwd = max(fwd, unpack2x16snorm(m.pad.y).y * 32.767 - 0.2);
+        }
     }
     var out: array<vec3<f32>, 3>;
     out[0] = a.pos + ls_rotate(a.rot, vec3<f32>(lat, up, fwd) * a.scale);

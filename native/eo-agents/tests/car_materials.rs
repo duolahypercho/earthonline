@@ -123,13 +123,22 @@ fn rear_lamps_sit_at_the_tail() {
             let v = &body.vertices[i as usize];
             (v, body.materials[(v.tag & 0xffff) as usize].flags)
         });
-        let Some(p) = v::rear_lamp(parts, mid) else { continue };
+        let parts: Vec<_> = parts.collect();
+        let head = v::head_lamp(parts.iter().copied(), mid);
+        let Some(p) = v::rear_lamp(parts.iter().copied(), mid) else { continue };
+        println!("{id}: rear {p:?} head {head:?} (x {:?} y {:?} z {:?})", [body.min[0], body.max[0]], [body.min[1], body.max[1]], [body.min[2], body.max[2]]);
+        if let Some(h) = head {
+            assert!(h[0] > 0.2 && h[0] <= body.max[0] + 1e-3 && h[1] > 0.3 && h[1] < 0.6 * body.max[1], "{id}: headlamp {h:?}");
+            assert!(h[2] > mid + 0.3 * (body.max[2] - body.min[2]) && h[2] <= body.max[2] + 1e-3, "{id}: headlamp along {h:?}");
+            let back = v::lamp_from_word(v::lamp_word(h)).expect("a lamp");
+            assert!((0..3).all(|k| (back[k] - h[k]).abs() <= 0.006), "{id}: {h:?} read back {back:?}");
+        }
         found += 1;
         let rear_axle = body.pivots[2].map(|q| q[2]).unwrap_or(mid);
         assert!(p[0] > 0.2 && p[0] <= body.max[0].abs().max(body.min[0].abs()) + 1e-3, "{id}: across {p:?}");
         assert!(p[1] > 0.3 && p[1] < body.max[1], "{id}: height {p:?}");
         assert!(p[2] < rear_axle && p[2] >= body.min[2] - 1e-3, "{id}: along {p:?} (rear axle {rear_axle})");
-        let back = v::rear_lamp_from_words(v::rear_lamp_words(p)).expect("a lamp");
+        let back = v::lamp_from_word(v::lamp_word(p)).expect("a lamp");
         assert!((0..3).all(|k| (back[k] - p[k]).abs() <= 0.006), "{id}: {p:?} read back {back:?}");
     }
     assert!(found > 0 || js.vehicles.is_empty(), "no shipped body in this checkout has rear lamps");
@@ -139,7 +148,8 @@ fn rear_lamps_sit_at_the_tail() {
         (v, boxed.materials[(v.tag & 0xffff) as usize].flags)
     });
     assert_eq!(v::rear_lamp(parts, 0.0), None, "the box has no lamps");
-    assert_eq!(v::rear_lamp_from_words([0.0, 0.0]), None);
+    assert_eq!(v::lamp_from_word(0.0), None);
+    assert_eq!(v::lamp_from_word(0.62), None, "a wheel's own float is no lamp");
 }
 
 /// (`--car-panels`) The panels' filter: on a cylinder's panel (a door's crown, 1.2 m radius) of a
