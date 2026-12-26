@@ -2287,6 +2287,12 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                 row["wall_interval_ms"] = json!(interval_ms[k]);
                 row["active_ms"] = json!(traces[k + warmup].on_cpu_ms);
             }
+            submissions::attach_hitches(
+                report["hitch"]["worst_frames"].as_array_mut().unwrap(),
+                timings["frames"].as_array().unwrap(),
+                warmup,
+                &serial,
+            );
             let median = worst.and_then(|_| timings["frame_total_ms"]["median"].as_f64());
             timings["budget_ms"] = json!(budget_ms);
             timings["max_verdict"] = json!(worst.map_or("FAIL", verdict));

@@ -273,6 +273,22 @@ fn survey_active(surface: &Value, family: &str) -> bool {
         }))
 }
 
+// This default-on feature has only a disable switch. It cannot be inferred
+// from the registry of paired command-line switches.
+fn water_foam_lace(features: u32, water_on: bool) -> Value {
+    use eo_render::water::{FEAT_ALL, FEAT_FOAM_LACE};
+    let configured = features & FEAT_FOAM_LACE != 0;
+    serde_json::json!({
+        "control": "launch",
+        "switches": ["--no-water-foam-lace"],
+        "default": FEAT_ALL & FEAT_FOAM_LACE != 0,
+        "requested": configured,
+        "water_on": water_on,
+        "active": configured && water_on,
+        "requires": ["water pass", "visible foam or surf"]
+    })
+}
+
 /// Configured options, selected shader specialization and asset coverage.
 pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTreeMap<String, u32>) -> Value {
     use serde_json::json;
@@ -553,6 +569,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--nanite-groves", "--foliage-light", "resident modeled blades"]);
     status["launch_switches"]["grove-transmission"]["specialized"] =
         json!(renderer.props.get().is_some_and(|p| p.grove_transmission_specialized()));
+    status["launch_switches"]["water-foam-lace"] = water_foam_lace(
+        look.water_features,
+        renderer.planet_scene().is_none() && renderer.water.get().is_some_and(|w| w.on()),
+    );
     status["launch_switches"]["water-ppr"] = json!({
         "control":"launch", "switches":["--water-ppr","--no-water-ppr"],
         "requested":look.water_features & eo_render::water::FEAT_PPR != 0,
@@ -1098,6 +1118,21 @@ pub fn resolve_cli(raw: &[String], sky: &mut LookOptions) {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn water_foam_lace_reports_default_disable_and_inactive_water_separately() {
+        use eo_render::water::{FEAT_ALL, FEAT_BUBBLES, FEAT_FOAM_LACE};
+        let running = water_foam_lace(FEAT_ALL, true);
+        assert_eq!(running["default"], true);
+        assert_eq!(running["requested"], true);
+        assert_eq!(running["active"], true);
+        let disabled = water_foam_lace((FEAT_ALL | FEAT_BUBBLES) & !FEAT_FOAM_LACE, true);
+        assert_eq!(disabled["requested"], false);
+        assert_eq!(disabled["active"], false);
+        let dry = water_foam_lace(FEAT_ALL, false);
+        assert_eq!(dry["requested"], true);
+        assert_eq!(dry["active"], false);
+    }
 
     #[test]
     fn surveyed_parking_requires_a_bound_scan_of_the_right_family() {

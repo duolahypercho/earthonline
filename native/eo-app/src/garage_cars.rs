@@ -15,11 +15,11 @@
 //! lots park (eo-props `lots::park`: the kerbs' occupancy, body and paint
 //! mix), its car standing on the deck.
 //!
-//! The cars are planned once for the whole city, then handed to the street
-//! tile their stall's middle lies in (`cars_in_tile`).
+//! Each garage is planned on first demand, then its cars go to the street
+//! tiles containing their final body centres (`cars_in_tile`).
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use eo_props::{ParkedCar, PropsWorld};
 use eo_street::lots::StallKind;
@@ -29,6 +29,7 @@ use eo_street::lots::StallKind;
 const OBSTACLE_CLEAR_M: f64 = 0.14;
 /// Minimum horizontal gap (m) between two parked vehicle bodies on the same garage deck. INFERRED.
 const CAR_GAP_M: f64 = 0.30;
+const MAX_LATERAL_SHIFT_M: f64 = 0.34;
 
 /// Oriented 2D bounding box in world XZ.
 #[derive(Clone, Copy, Debug)]
@@ -165,7 +166,7 @@ fn seat_clear(
     let max_lat = (stall_w * 0.5 - hw - 0.06).max(0.0);
     let base = car.pos;
     let in_steps: [f64; 4] = [0.0, (max_in * 0.5).min(0.25), max_in.min(0.45), max_in];
-    let lat_steps: [f64; 5] = [0.0, 0.18, -0.18, 0.34, -0.34];
+    let lat_steps = [0.0, 0.18, -0.18, MAX_LATERAL_SHIFT_M, -MAX_LATERAL_SHIFT_M];
     for &di in &in_steps {
         for &dl in &lat_steps {
             if dl.abs() > max_lat + 1e-6 {
@@ -209,49 +210,183 @@ fn plan_garage(world: &PropsWorld, rec: &eo_kit::pipeline::LoadedRecord, planned
     out
 }
 
-fn plan(world: &PropsWorld) -> HashMap<(i32, i32), Vec<ParkedCar>> {
-    let mut by_tile: HashMap<(i32, i32), Vec<ParkedCar>> = HashMap::new();
-    let Some(reg) = eo_kit::garages::registry() else { return by_tile };
-    let Some(kc) = eo_render::kit::shared_kit_city(std::time::Duration::from_secs(5), std::time::Duration::from_secs(180)) else {
-        eprintln!("garage cars: no kit city: no cars on the decks");
+type Tile = (i32, i32);
+type CarsByTile = HashMap<Tile, Vec<ParkedCar>>;
+type Plans = Mutex<HashMap<u32, Arc<OnceLock<CarsByTile>>>>;
+
+/// The kit's occlusion index already bounds the same polygon passed to
+/// deck_stalls. The lot solver keeps every corner inside it. A car starts
+/// midway along the stall and seat_clear advances it by at most half its
+/// length, so only the lateral adjustment can extend the centre past those
+/// bounds. Include both endpoints and a rounding allowance at tile seams.
+fn index_footprint(index: &mut HashMap<Tile, Vec<u32>>, shape: &eo_kit::street::Shape) {
+    let margin = MAX_LATERAL_SHIFT_M + 1e-6;
+    let lo = eo_street::tile_key(shape.min_x - margin, shape.min_z - margin);
+    let hi = eo_street::tile_key(shape.max_x + margin, shape.max_z + margin);
+    for x in lo.0..=hi.0 {
+        for z in lo.1..=hi.1 {
+            index.entry((x, z)).or_default().push(shape.id);
+        }
+    }
+}
+
+fn garage_index(city: &eo_kit::city::KitCity, registry: &eo_kit::garages::Registry) -> HashMap<Tile, Vec<u32>> {
+    let mut index = HashMap::new();
+    for shape in &city.world.occlusion.shapes {
+        let b = shape.id as usize;
+        let rec = &city.records[b];
+        if registry.garages.contains_key(&rec.key) && !city.excluded.contains(&b) && rec.polygon.len() >= 3 {
+            index_footprint(&mut index, shape);
+        }
+    }
+    // Preserve the original city record order when several garages share a tile.
+    for buildings in index.values_mut() {
+        buildings.sort_unstable();
+    }
+    index
+}
+
+struct WorldPlans {
+    street: Weak<eo_street::StreetWorld>,
+    js: Weak<eo_props::JsProps>,
+    seed: String,
+    garage_tag: String,
+    plans: Arc<Plans>,
+}
+
+/// The kit city is shared for the process. Grounding and the parking draw
+/// also depend on the street world, vehicle catalogue, seed and garage rules.
+fn world_plans(world: &PropsWorld) -> Arc<Plans> {
+    static WORLDS: Mutex<Vec<WorldPlans>> = Mutex::new(Vec::new());
+    let street = Arc::downgrade(&world.street);
+    let js = Arc::downgrade(&world.js);
+    let garage_tag = eo_kit::garages::cache_tag();
+    let mut worlds = WORLDS.lock().unwrap_or_else(|e| e.into_inner());
+    worlds.retain(|w| w.street.strong_count() > 0 && w.js.strong_count() > 0);
+    if let Some(w) = worlds.iter().find(|w| {
+        w.street.ptr_eq(&street) && w.js.ptr_eq(&js) && w.seed == world.seed && w.garage_tag == garage_tag
+    }) {
+        return w.plans.clone();
+    }
+    let plans = Arc::new(Plans::default());
+    worlds.push(WorldPlans { street, js, seed: world.seed.clone(), garage_tag, plans: plans.clone() });
+    plans
+}
+
+fn plan_building(world: &PropsWorld, city: &eo_kit::city::KitCity, b: u32) -> CarsByTile {
+    let mut by_tile = CarsByTile::new();
+    let (floor, _, _) = eo_render::kit::kit_floor(city, &world.street, b);
+    let Some(planned) = eo_render::kit::plan_kit_building(city, Some(&world.street), b, floor.y) else {
         return by_tile;
     };
-    let sw = &world.street;
-    let (t0, mut garages, mut cars) = (std::time::Instant::now(), 0, 0);
-    for b in 0..kc.records.len() {
-        let rec = &kc.records[b];
-        if !reg.garages.contains_key(&rec.key) || kc.excluded.contains(&b) || rec.polygon.len() < 3 {
-            continue;
-        }
-        let (floor, _, _) = eo_render::kit::kit_floor(&kc, sw, b as u32);
-        let Some(planned) = eo_render::kit::plan_kit_building(&kc, Some(sw), b as u32, floor.y) else { continue };
-        if planned.classified.archetype != eo_kit::classify::PARKING_STRUCTURE {
-            continue;
-        }
-        garages += 1;
-        for car in plan_garage(world, rec, &planned) {
-            cars += 1;
+    if planned.classified.archetype == eo_kit::classify::PARKING_STRUCTURE {
+        for car in plan_garage(world, &city.records[b as usize], &planned) {
             by_tile.entry(eo_street::tile_key(car.pos[0], car.pos[2])).or_default().push(car);
         }
     }
-    eprintln!("garage cars: {cars} cars on {garages} garages' decks ({:.1} s)", t0.elapsed().as_secs_f64());
     by_tile
 }
 
-/// The cars on the garages' decks whose stall's middle is in street tile `key`
-/// (none unless `--garage-structures` and `--lot-cars` are both on).
-pub fn cars_in_tile(world: &PropsWorld, key: (i32, i32)) -> Vec<ParkedCar> {
-    static PLANNED: OnceLock<HashMap<(i32, i32), Vec<ParkedCar>>> = OnceLock::new();
+fn collect_cars(plans: &Plans, buildings: &[u32], key: Tile, plan: impl Fn(u32) -> CarsByTile) -> Vec<ParkedCar> {
+    let mut cars = Vec::new();
+    for &b in buildings {
+        // Only workers requesting the same garage share its expensive cook.
+        let slot = {
+            let mut slots = plans.lock().unwrap_or_else(|e| e.into_inner());
+            slots.entry(b).or_default().clone()
+        };
+        if let Some(parked) = slot.get_or_init(|| plan(b)).get(&key) {
+            cars.extend_from_slice(parked);
+        }
+    }
+    cars
+}
+
+/// The cars on the garages' decks whose final body centre is in street tile
+/// `key` (none unless `--garage-structures` and `--lot-cars` are both on).
+pub fn cars_in_tile(world: &PropsWorld, key: Tile) -> Vec<ParkedCar> {
+    type Index = (Arc<eo_kit::city::KitCity>, HashMap<Tile, Vec<u32>>);
+    static INDEX: OnceLock<Index> = OnceLock::new();
     if !(eo_kit::garages::enabled() && eo_props::lots::lot_cars()) {
         return vec![];
     }
-    PLANNED.get_or_init(|| plan(world)).get(&key).cloned().unwrap_or_default()
+    let Some(registry) = eo_kit::garages::registry() else { return vec![] };
+    // Publish only the footprint lookup. No city-wide lock is held during
+    // the wait for the kit, grounding a building, or solving its decks.
+    let (city, index) = if let Some(ready) = INDEX.get() {
+        ready
+    } else {
+        // A slow loader may time out before the city is published. Let a
+        // later tile retry and share only the first successful index.
+        let Some(city) = eo_render::kit::shared_kit_city(
+            std::time::Duration::from_secs(5), std::time::Duration::from_secs(180),
+        ) else { return vec![] };
+        INDEX.get_or_init(|| {
+            let index = garage_index(&city, registry);
+            (city, index)
+        })
+    };
+    let Some(buildings) = index.get(&key) else { return vec![] };
+    collect_cars(&world_plans(world), buildings, key, |b| plan_building(world, city, b))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+
+    #[test]
+    fn garage_tile_bounds_cover_negative_seams_and_lateral_adjustment() {
+        use eo_kit::frame::P2;
+        use eo_kit::street::OcclusionIndex;
+        let t = eo_street::STREET_TILE_M;
+        let footprints = OcclusionIndex::build([
+            (4, vec![P2::new(-t - 1., -1.), P2::new(-t + 1., -1.), P2::new(-t, 1.)], 10.),
+            (7, vec![P2::new(t + 1., 1.), P2::new(2. * t - 0.2, 1.), P2::new(t + 1., 2.)], 10.),
+        ]);
+        let mut index = HashMap::new();
+        for shape in &footprints.shapes {
+            index_footprint(&mut index, shape);
+        }
+        for key in [(-2, -1), (-2, 0), (-1, -1), (-1, 0)] {
+            assert_eq!(index[&key], [4]);
+        }
+        assert_eq!(index[&(1, 0)], [7]);
+        assert_eq!(index[&(2, 0)], [7]);
+        assert_eq!(index.len(), 6);
+    }
+
+    #[test]
+    fn garage_tiles_share_plans_and_preserve_record_and_car_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let plans = Plans::default();
+        let calls = [const { AtomicUsize::new(0) }; 3];
+        let plan = |b: u32| {
+            calls[b as usize].fetch_add(1, Ordering::Relaxed);
+            let car = |i, x| ParkedCar {
+                stall_id: u64::from(b) * 10 + i,
+                spec: String::new(),
+                pos: [x, 0., -1.],
+                yaw: 0.,
+                paint: 0,
+                entry: 0,
+                side: 0,
+                station: 0.,
+            };
+            CarsByTile::from([
+                ((-1, -1), vec![car(1, -1.), car(2, -2.)]),
+                ((0, -1), vec![car(3, 1.)]),
+            ])
+        };
+        let ids = |cars: Vec<ParkedCar>| cars.into_iter().map(|c| c.stall_id).collect::<Vec<_>>();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| collect_cars(&plans, &[0, 2], (-1, -1), plan));
+            let second = scope.spawn(|| collect_cars(&plans, &[0, 2], (0, -1), plan));
+            assert_eq!(ids(first.join().unwrap()), [1, 2, 21, 22]);
+            assert_eq!(ids(second.join().unwrap()), [3, 23]);
+        });
+        assert_eq!(ids(collect_cars(&plans, &[0, 2], (-1, -1), plan)), [1, 2, 21, 22]);
+        assert_eq!(calls.map(|n| n.load(Ordering::Relaxed)), [1, 0, 1]);
+    }
 
     /// Every parked car on every deck of 833 Mission St (`156123224`) must clear every structural
     /// column, core wall, and bollard OBB with at least `OBSTACLE_CLEAR_M` margin and never overlap
@@ -281,6 +416,45 @@ mod tests {
 
         let cars = plan_garage(&props, rec, &planned);
         assert!(cars.len() > 200, "expected >200 parked cars across 833 Mission decks, got {}", cars.len());
+
+        // Compare the cached tile result with the original whole-garage plan,
+        // including the post-clearance position used by collision publication.
+        let registry = eo_kit::garages::registry().unwrap();
+        let started = std::time::Instant::now();
+        let index = garage_index(&kc, registry);
+        let index_ms = started.elapsed().as_secs_f64() * 1000.;
+        let indexed: std::collections::BTreeSet<_> = index.values().flatten().copied().collect();
+        let eligible = kc.records.iter().enumerate().filter_map(|(b, r)| {
+            (registry.garages.contains_key(&r.key) && !kc.excluded.contains(&b)
+                && r.polygon.len() >= 3).then_some(b as u32)
+        }).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(indexed, eligible);
+        assert!(index.values().all(|ids| ids.windows(2).all(|pair| pair[0] < pair[1])));
+        eprintln!(
+            "garage index: {} buildings on {} tiles in {index_ms:.2} ms, busiest tile {} buildings",
+            indexed.len(), index.len(), index.values().map(Vec::len).max().unwrap_or_default()
+        );
+        let mut expected = HashMap::<Tile, Vec<&ParkedCar>>::new();
+        for car in &cars {
+            let key = eo_street::tile_key(car.pos[0], car.pos[2]);
+            assert!(index[&key].contains(&(idx as u32)), "missing garage for tile {key:?}");
+            expected.entry(key).or_default().push(car);
+        }
+        let plans = world_plans(&props);
+        let first = std::time::Instant::now();
+        let count = expected.len();
+        for (key, expected) in expected {
+            let actual = collect_cars(&plans, &[idx as u32], key, |b| plan_building(&props, &kc, b));
+            assert_eq!(actual.len(), expected.len());
+            for (a, b) in actual.iter().zip(expected) {
+                assert_eq!((a.stall_id, &a.spec, a.pos, a.yaw, a.paint), (b.stall_id, &b.spec, b.pos, b.yaw, b.paint));
+                assert_eq!((a.entry, a.side, a.station), (b.entry, b.side, b.station));
+            }
+        }
+        let plan_ms = first.elapsed().as_secs_f64() * 1000.;
+        assert!(Arc::ptr_eq(&plans, &world_plans(&props)));
+        assert_eq!(plans.lock().unwrap().len(), 1);
+        eprintln!("garage plan with parity checks: {count} tiles in {plan_ms:.2} ms");
 
         let mut col_hits = 0usize;
         let mut car_hits = 0usize;
