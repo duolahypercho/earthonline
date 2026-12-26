@@ -123,6 +123,145 @@ pub const DK_BRIDGE_RUST_STREAK: u32 = 24;
 /// Plaza & park patina: Ferry Building arcade wear / Dolores walkway & court scuffs (`alt=false`),
 /// or Conservatory damp brick moss/water rings (upward) & cornice rainwater drips (vertical) (`alt=true`).
 pub const DK_PLAZA_PATINA: u32 = 25;
+/// (`--kerb-marks`) A painted kerb zone: `seed` is its colour (`KERB_*`) plus a
+/// hash below one.
+pub const DK_KERB_ZONE: u32 = 26;
+/// (`--kerb-marks`) A house number stencilled on the kerb top beside a driveway.
+pub const DK_KERB_NUMBER: u32 = 27;
+/// (`--kerb-marks`) A sewer vent lid in the walk near the kerb, one per house.
+pub const DK_VENT: u32 = 28;
+
+/// The colours of California Vehicle Code 21458 (standards table `curb-colors`),
+/// as San Francisco paints them: red no stopping, white passenger loading
+/// (theatres, hotels, schools), green short-stay parking (shops), yellow
+/// loading (shop streets), blue accessible parking.
+pub const KERB_RED: u32 = 0;
+pub const KERB_WHITE: u32 = 1;
+pub const KERB_GREEN: u32 = 2;
+pub const KERB_YELLOW: u32 = 3;
+pub const KERB_BLUE: u32 = 4;
+
+/// The colour a building's record asks at its kerb, or None.
+pub fn kerb_colour_for(amenity: &str, building: &str) -> Option<u32> {
+    Some(match (amenity, building) {
+        ("theatre" | "cinema" | "school" | "place_of_worship" | "motel" | "hotel", _) | (_, "hotel" | "school") => KERB_WHITE,
+        ("bank" | "pharmacy" | "cafe" | "convenience" | "bakery" | "dry_cleaning" | "post_office" | "fast_food", _) => KERB_GREEN,
+        ("supermarket" | "restaurant" | "bar" | "pub" | "marketplace", _) | (_, "retail" | "commercial" | "supermarket") => KERB_YELLOW,
+        ("hospital" | "clinic" | "library" | "social_facility" | "community_centre", _) => KERB_BLUE,
+        _ => return None,
+    })
+}
+
+static KERB_PLACES: OnceLock<Vec<([f64; 2], u32)>> = OnceLock::new();
+
+/// eo-app, once, before any street tile cooks: the buildings that ask a kerb
+/// colour (their centre, `KERB_*`), in world metres.
+pub fn set_kerb_places(places: Vec<([f64; 2], u32)>) {
+    let _ = KERB_PLACES.set(places);
+}
+
+/// (`--kerb-marks`) The painted zones, stencilled numbers and vents of one run
+/// between stations `first` and `last`.
+fn kerb_marks(out: &mut Vec<Decal>, world: &StreetWorld, ei: usize, first: usize, last: usize) {
+    let e = &world.plan.entries[ei];
+    let g = &world.geoms[ei];
+    let st = &g.stations;
+    if e.highway == "service" || st.len() < 2 || first >= st.len() - 1 {
+        return;
+    }
+    let std_ = standards();
+    let (s_lo, s_hi) = (st[first].s, st[last.min(st.len() - 1)].s);
+    let run = eo_street::hash32(&e.id);
+    let half = e.half;
+    let kerbed = |wi: usize| e.walks[wi] >= world.o.min_sidewalk_width;
+    let mut zone = |out: &mut Vec<Decal>, wi: usize, a: f64, b: f64, colour: u32, salt: u32| {
+        let side = if wi == 0 { 1.0 } else { -1.0 };
+        let (a, b) = (a.max(s_lo), b.min(s_hi));
+        if b - a < 0.3 || !kerbed(wi) {
+            return;
+        }
+        // in pieces, so a bend keeps the paint on the kerb
+        let n = ((b - a) / 4.0).ceil().max(1.0) as usize;
+        for i in 0..n {
+            let (p, q) = (a + (b - a) * i as f64 / n as f64, a + (b - a) * (i + 1) as f64 / n as f64);
+            if let (Some(p), Some(q)) = (at_s(g, p, side * (half + 0.05)), at_s(g, q, side * (half + 0.05))) {
+                push_strip(out, p, q, KERB_PAINT_HALF_M as f32, DK_KERB_ZONE, colour as f32 + 0.999 * hash(run ^ salt, (wi as u32) << 8 | colour));
+            }
+        }
+    };
+    // the points near this stretch, each on the kerb it stands beside
+    let mid = &st[(first + last.min(st.len() - 1)) / 2];
+    let reach = (s_hi - s_lo) * 0.5 + 45.0;
+    let beside = |p: [f64; 2], out_to: f64| -> Option<(usize, f64)> {
+        if (p[0] - mid.x).hypot(p[1] - mid.z) > reach {
+            return None;
+        }
+        let i = (first..=last.min(st.len() - 1)).min_by(|&a, &b| {
+            (p[0] - st[a].x).hypot(p[1] - st[a].z).total_cmp(&(p[0] - st[b].x).hypot(p[1] - st[b].z))
+        })?;
+        let f = &st[i];
+        let along = (p[0] - f.x) * f.tx + (p[1] - f.z) * f.tz;
+        let across = (p[0] - f.x) * f.nx + (p[1] - f.z) * f.nz;
+        let s = f.s + along;
+        let off = across.abs() - half;
+        (s >= s_lo && s < s_hi && off > -0.5 && off < out_to).then_some((usize::from(across < 0.0), s))
+    };
+    let hot = Hotspots::get();
+    let stall = std_.stall_length_m.max(5.0);
+    let near = |g: &std::collections::HashMap<(i32, i32), Vec<[f64; 2]>>, cell: f64| -> Vec<[f64; 2]> {
+        let r = (reach / cell).ceil() as i32;
+        let (cx, cz) = ((mid.x / cell).floor() as i32, (mid.z / cell).floor() as i32);
+        (-r..=r).flat_map(|dz| (-r..=r).map(move |dx| (cx + dx, cz + dz))).filter_map(|k| g.get(&k)).flatten().copied().collect()
+    };
+    for p in near(&hot.hydrants, hot.cell) {
+        if let Some((wi, s)) = beside(p, 4.0) {
+            zone(out, wi, s - std_.hydrant_m, s + std_.hydrant_m, KERB_RED, 0x41);
+        }
+    }
+    for p in near(&hot.stops, hot.cell) {
+        if let Some((wi, s)) = beside(p, 5.0) {
+            zone(out, wi, s - stall * 1.5, s + stall * 1.5, KERB_RED, 0x42);
+        }
+    }
+    if let Some(places) = KERB_PLACES.get() {
+        for &(p, colour) in places {
+            if let Some((wi, s)) = beside(p, e.walks[0].max(e.walks[1]) + 18.0) {
+                let len = if colour == KERB_WHITE { stall * 2.0 } else { stall };
+                zone(out, wi, s - len * 0.5, s + len * 0.5, colour, 0x43 + colour);
+            }
+        }
+    }
+    // red at each driveway's edges, a number beside some of them
+    for wi in 0..2 {
+        let side = if wi == 0 { 1.0 } else { -1.0 };
+        for (n, (flare_lo, flare_hi)) in e.driveway_spans(wi).into_iter().enumerate() {
+            zone(out, wi, flare_lo - 0.6, flare_lo, KERB_RED, 0x51 + n as u32);
+            zone(out, wi, flare_hi, flare_hi + 0.6, KERB_RED, 0x71 + n as u32);
+            let s = flare_hi + 1.0;
+            let h = hash(run ^ 0x9a17, (n as u32) << 1 | wi as u32);
+            if h < 0.4 && s >= s_lo && s + 0.45 < s_hi && kerbed(wi) {
+                if let (Some(p), Some(q)) = (at_s(g, s, side * (half + 0.08)), at_s(g, s + 0.44, side * (half + 0.08))) {
+                    push_strip(out, p, q, 0.075, DK_KERB_NUMBER, hash(run ^ 0x33c1, (n as u32) << 1 | wi as u32));
+                }
+            }
+        }
+        // a vent lid at each house's walk (a 25 ft lot; residential runs)
+        if e.highway == "residential" && kerbed(wi) {
+            let mut k = (s_lo / 7.62).ceil() as i64;
+            while (k as f64) * 7.62 < s_hi {
+                let h = hash(run ^ 0x5ee7, (k as u32) << 1 | wi as u32);
+                let s = k as f64 * 7.62 + 2.0 * h as f64;
+                if h < 0.75 && s + 0.16 < s_hi {
+                    let u = side * (half + 0.35 + 0.3 * hash(run ^ 0x11, k as u32) as f64);
+                    if let (Some(p), Some(q)) = (at_s(g, s, u), at_s(g, s + 0.2, u)) {
+                        push_strip(out, p, q, 0.1, DK_VENT, hash(run ^ 0x71d, (k as u32) << 1 | wi as u32));
+                    }
+                }
+                k += 1;
+            }
+        }
+    }
+}
 
 pub const WORLD_DECAL_Y_SHIFT: u32 = 8;
 pub const WORLD_DECAL_Y_MASK: u32 = 0xfff;
@@ -548,7 +687,8 @@ impl Decal {
         }
         match self.kind {
             DK_MANHOLE | DK_VAULT | DK_GRATE => 0,
-            DK_PATCH | DK_KERB_PAINT => 1,
+            DK_PATCH | DK_KERB_PAINT | DK_KERB_ZONE | DK_KERB_NUMBER => 1,
+            DK_VENT => 2,
             DK_CRACK | DK_WALK_CRACK => 2,
             DK_WHEEL => 3,
             DK_TYRE => 4,
@@ -612,6 +752,8 @@ pub struct Standards {
     pub line_width_m: f64,
     /// `no-parking-crosswalk-daylighting` approach side (20 ft): the red kerb at a corner (weathering).
     pub daylighting_m: f64,
+    /// `no-parking-fire-hydrant` (15 ft): the red kerb either side of a hydrant.
+    pub hydrant_m: f64,
 }
 
 pub fn standards() -> Standards {
@@ -628,6 +770,7 @@ pub fn standards() -> Standards {
                 _ => 0.0,
             },
             daylighting_m: t.metric_key("no-parking-crosswalk-daylighting", "approachSide").unwrap_or(0.0),
+            hydrant_m: t.metric("no-parking-fire-hydrant").unwrap_or(0.0),
         }
     })
 }
@@ -641,6 +784,7 @@ pub struct Hotspots {
     stops: std::collections::HashMap<(i32, i32), Vec<[f64; 2]>>,
     shops: std::collections::HashMap<(i32, i32), Vec<[f64; 2]>>,
     drains: std::collections::HashMap<(i32, i32), Vec<[f64; 2]>>,
+    hydrants: std::collections::HashMap<(i32, i32), Vec<[f64; 2]>>,
     pub stop_count: usize,
     pub shop_count: usize,
     pub drain_count: usize,
@@ -671,7 +815,7 @@ impl Hotspots {
     pub fn get() -> &'static Hotspots {
         static H: OnceLock<Hotspots> = OnceLock::new();
         H.get_or_init(|| {
-            let stops: Vec<[f64; 2]> = eo_props::parking_rules::ParkingJs::load().map(|p| p.bus_stops).unwrap_or_default();
+            let (stops, hydrants): (Vec<[f64; 2]>, Vec<[f64; 2]>) = eo_props::parking_rules::ParkingJs::load().map(|p| (p.bus_stops, p.hydrants)).unwrap_or_default();
             let (shops, drains) = POINTS.get().cloned().unwrap_or_default();
             let cell = 32.0;
             Hotspots {
@@ -679,6 +823,7 @@ impl Hotspots {
                 stops: Self::grid(&stops, cell),
                 shops: Self::grid(&shops, cell),
                 drains: Self::grid(&drains, eo_street::STREET_TILE_M),
+                hydrants: Self::grid(&hydrants, cell),
                 stop_count: stops.len(),
                 shop_count: shops.len(),
                 drain_count: drains.len(),
@@ -990,7 +1135,10 @@ pub fn place_with(world: &StreetWorld, key: (i32, i32), weather: bool) -> Vec<De
         // vehicle approach side of each end with an intersection approach (right-hand
         // traffic: the -n kerb toward the run's end, the +n kerb toward its start; a
         // one-way run's both kerbs at its end), placed with the stretch that holds the end's span.
-        if (weather || ssl_on) && std_.daylighting_m > 0.0 {
+        if crate::surface_wear::kerb_marks() {
+            kerb_marks(&mut out, world, ei as usize, spans[k].1 as usize, spans[j].1 as usize + 1);
+        }
+        if (weather || ssl_on || crate::surface_wear::kerb_marks()) && std_.daylighting_m > 0.0 {
             if let (Some(f0), Some(f1)) = (g.stations.first(), g.stations.last()) {
                 let last_span = g.stations.len().saturating_sub(2) as u32;
                 for (at_end, toward) in [(true, e.approach_end.is_some()), (false, e.approach_start.is_some())] {
