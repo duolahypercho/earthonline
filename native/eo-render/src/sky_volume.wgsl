@@ -1178,24 +1178,30 @@ fn vol_fog_scatter(lobes: vec3f, tau_light: f32, tau_eye: f32, visibility: f32) 
     return (first + spread) * exp(-tau_light * (1.0 - g));
 }
 
-/// the key scattered at a point under optical depth `tau` toward it:
-/// three multiple-scattering octaves (x0.6 scatter, x0.35 extinction, x0.6
-/// g), the cloud deck's own law.
+// The ray-to-sun angle is fixed across the bank. The first octave carries
+// the droplets' forward peak. Each following octave halves the anisotropy.
+fn vol_ms_phases(cos_sun: f32) -> vec4f {
+    return vec4f(
+        vol_droplet_phase(cos_sun),
+        sky_cloud_phase(cos_sun, 0.5),
+        sky_cloud_phase(cos_sun, 0.25),
+        sky_cloud_phase(cos_sun, 0.125),
+    );
+}
+
+// Cloud reflections also sample this law, once per contributing point.
 fn vol_ms(tau: f32, cos_sun: f32) -> f32 {
-    // four octaves, each 0.5 the light, 0.3 the extinction and 0.6 the
-    // anisotropy of the one before (three at 0.6 / 0.35 before: the octaves
-    // kept a backlit core nearly as bright as its rim); the first octave's
-    // phase carries the droplets' strong forward peak (the silver lining).
+    return vol_ms_with_phases(tau, vol_ms_phases(cos_sun));
+}
+
+fn vol_ms_with_phases(tau: f32, phases: vec4f) -> f32 {
     var e = 0.0;
     var a = 1.0;
     var b = 1.0;
-    var k = 1.0;
     for (var o = 0; o < 4; o = o + 1) {
-        e = e + a * exp(-b * tau) * select(sky_cloud_phase(cos_sun, k), vol_droplet_phase(cos_sun), o == 0);
-        // 0.42 (0.5 before: a thick core toward a low sun stayed lit cream)
+        e = e + a * exp(-b * tau) * phases[o];
         a = a * 0.42;
         b = b * 0.3;
-        k = k * 0.5; // 0.5 (0.6): the deeper octaves near isotropic, a backlit core darker
     }
     return e;
 }
@@ -1777,12 +1783,17 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let span = t1 - t0;
             var tprev = t0;
             var eye_tau = 0.0;
-            // The ray-to-sun angle is invariant across all 10 or 16 samples.
             let scatter = transport_enabled(256u);
             var lobes: vec3f;
-            if (transport_fast() && scatter) {
+            var phases: vec4f;
+            if (!scatter) {
+                phases = vol_ms_phases(cos_sun);
+            } else if (transport_fast()) {
                 lobes = vol_fog_lobes(cos_sun);
             }
+            let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
+            let shade = mix(1.0, skyu.cloud1.w, clamp((skyu.cloud0.z - 0.75) / 0.2, 0.0, 1.0));
+            let mapped = sky_on(bits, SKY_CLOUD_SHADOWS) && look.key_dir.y > 0.06;
             for (var i = 0; i < n; i = i + 1) {
                 let f = (f32(i) + jit) / f32(n);
                 let t = t0 + span * f * f;
@@ -1807,8 +1818,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let roll_m = mix(70.0, 180.0, off);
                     roll = roll_m;
                     let top_f = select(smoothstep(top, top - roll_m, p.y), 1.0 - smoothstep(top - roll_m, top, p.y), cs_mar_on);
-                    if (transport_fast() && top_f == 0.0) { continue; }
-                    let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
+                    if (top_f == 0.0) { continue; }
                     let fq = mix(
                         textureSampleLevel(vol_noise, vol_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 600.0, 1.0),
                         vec4<f32>(0.5),
@@ -1825,8 +1835,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     roll = mp.z;
                     // Above the rolling bank, no 3D noise sample can change extinction.
                     let top_f = select(smoothstep(top, top - mp.z, p.y), 1.0 - smoothstep(top - mp.z, top, p.y), cs_mar_on);
-                    if (transport_fast() && top_f == 0.0) { continue; }
-                    let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
+                    if (top_f == 0.0) { continue; }
                     let fq = mix(
                         textureSampleLevel(vol_noise, vol_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 600.0, 1.0),
                         vec4<f32>(0.5),
@@ -1840,7 +1849,6 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (sig > 0.0) {
                     let below = max(top - p.y, 0.0);
                     let tau = sig * below / max(vol_l.y, 0.035);
-                    let shade = mix(1.0, skyu.cloud1.w, clamp((skyu.cloud0.z - 0.75) / 0.2, 0.0, 1.0));
                     var shadow_v = 1.0;
                     if (marine_on && look.key_dir.w > 0.0 && skyu.sun_rad.w < 0.5) {
                         if (t < look.cascade_split.z) {
@@ -1855,11 +1863,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         if (!transport_fast()) { lobes = vol_fog_lobes(cos_sun); }
                         let phase = vol_fog_scatter(lobes, tau_up, eye_tau + sig * dt * 0.5, shadow_v);
                         // vol_cloud_t already includes the deck transmission when mapped.
-                        let mapped = sky_on(bits, SKY_CLOUD_SHADOWS) && look.key_dir.y > 0.06;
                         sun = key * phase * select(shade, vol_cloud_t(p), mapped);
                         eye_tau += sig * dt;
                     } else {
-                        sun = key * vol_ms(tau, cos_sun) * 2.5 * vol_cloud_t(p) * shade * mix(0.24, 1.0, shadow_v);
+                        sun = key * vol_ms_with_phases(tau, phases) * 2.5 * vol_cloud_t(p) * shade * mix(0.24, 1.0, shadow_v);
                     }
                     let fr = clamp(1.0 - below / 250.0, 0.0, 1.0);
                     var amb = (mix(skyu.amb_base.xyz, skyu.amb_top.xyz, fr) + vol_extra_amb(p, dir)) * (0.45 + 0.55 * fr);
@@ -1906,6 +1913,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 * (vec3<f32>(1.0) + vec3<f32>(0.55, 0.74, 1.25) * flash_r * 1.15);
             let wdir = normalize(skyu.wind.xy + vec2<f32>(1e-4, 0.0));
             let perp = vec2<f32>(-wdir.y, wdir.x);
+            let lean = mix(0.35, 0.52, storm_r);
+            let mist_strength = smoothstep(6.0, 18.0, rate);
+            let up_hi = mix(mix(0.46, 0.26, storm_r), 0.08, cs_storm);
+            let up = mix(1.0, up_hi, smoothstep(select(0.04, 0.03, cs_storm > 0.001), select(0.22, 0.18, cs_storm > 0.001), dir.y));
             var tp = 0.0;
             for (var i = 0; i < 16; i = i + 1) {
                 let f = (f32(i) + jit) / 16.0;
@@ -1916,18 +1927,22 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 tp = tn;
                 let q = eye + dir * tt;
                 let below = max(base - q.y, 0.0);
-                let qs = q.xz - wdir * below * mix(0.35, 0.52, storm_r);
+                let qs = q.xz - wdir * below * lean;
                 let c = textureSampleLevel(vol_sheet, vol_rep, (qs + skyu.cloud2.xy * 0.55) / 6000.0, 4.0);
                 let c2 = textureSampleLevel(vol_sheet, vol_rep, (qs + skyu.cloud2.xy * 0.85) / 1800.0, 2.2);
-                let streak = textureSampleLevel(vol_sheet, vol_rep, vec2<f32>(dot(qs, perp) / 520.0, below / 1500.0 + 0.37), 2.0).a;
                 let taper = 0.07 * clamp(below / max(base, 1.0), 0.0, 1.0);
-                let cell = smoothstep(0.36 + taper, 0.84 + taper, c.b * 0.46 + c.a * 0.22 + c2.g * 0.32) * (0.58 + 0.42 * streak);
-                // Low wind-driven mist sheets hugging street canyons & Bay during heavy downpours/storms.
-                let mist_h = exp(-max(q.y, 0.0) / 170.0) * smoothstep(6.0, 18.0, rate);
-                let mist_n = textureSampleLevel(vol_sheet, vol_rep, (q.xz + skyu.cloud2.xy * 1.15) / 960.0, 2.0).g;
-                let mist_sig = (0.00055 * mist_h) * smoothstep(0.22, 0.78, mist_n) * smoothstep(35.0, 240.0, tt) * mix(1.0, 0.12, cs_storm);
-                let up_hi = mix(mix(0.46, 0.26, storm_r), 0.08, cs_storm);
-                let up = mix(1.0, up_hi, smoothstep(select(0.04, 0.03, cs_storm > 0.001), select(0.22, 0.18, cs_storm > 0.001), dir.y));
+                var cell = smoothstep(0.36 + taper, 0.84 + taper, c.b * 0.46 + c.a * 0.22 + c2.g * 0.32);
+                if (cell > 0.0) {
+                    let streak = textureSampleLevel(vol_sheet, vol_rep, vec2<f32>(dot(qs, perp) / 520.0, below / 1500.0 + 0.37), 2.0).a;
+                    cell = cell * (0.58 + 0.42 * streak);
+                }
+                // The mist fades in above 6 mm/h and past 35 m. Skip its noise while either weight is zero.
+                var mist_sig = 0.0;
+                if (mist_strength > 0.0 && tt > 35.0) {
+                    let mist_h = exp(-max(q.y, 0.0) / 170.0) * mist_strength;
+                    let mist_n = textureSampleLevel(vol_sheet, vol_rep, (q.xz + skyu.cloud2.xy * 1.15) / 960.0, 2.0).g;
+                    mist_sig = (0.00055 * mist_h) * smoothstep(0.22, 0.78, mist_n) * smoothstep(35.0, 240.0, tt) * mix(1.0, 0.12, cs_storm);
+                }
                 let sig = sig_r * (0.12 + 2.05 * cell * cell) * up * smoothstep(base, base - 140.0, q.y) + mist_sig;
                 if (sig > 1e-6) {
                     let a = 1.0 - exp(-sig * dt);

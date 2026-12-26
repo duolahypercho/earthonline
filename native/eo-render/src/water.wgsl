@@ -808,7 +808,7 @@ fn w_foam_tex(p: vec2<f32>, t: f32, near: f32) -> f32 {
 // sf:WAVE_OPTICS+
 // Filter the two simulated coverages together in cascade texels. Bilinear
 // samples 3/4 of a cell apart share support even at grazing angles.
-fn w_wind_foam(center: vec4f, uv: vec2f, c: u32, wind: vec2f, x: f32, gust: f32) -> f32 {
+fn w_wind_foam(center: vec4f, uv: vec2f, c: u32, wind: vec2f, scale: vec3f) -> f32 {
     var local_foam = center;
     if (wg_gg2(32u) && c > 0u) {
         let step_uv = wind * (0.75 / f32(textureDimensions(w_deriv, 0).x));
@@ -816,7 +816,7 @@ fn w_wind_foam(center: vec4f, uv: vec2f, c: u32, wind: vec2f, x: f32, gust: f32)
         let older = textureSampleLevel(w_deriv, w_repeat, uv - 2.0 * step_uv, c, 0.0).zw;
         local_foam = vec4f(center.xy, wf_drift(center.zw, recent, older));
     }
-    return wv_foam(local_foam, x, gust);
+    return wv_foam(local_foam, scale);
 }
 // sf:end
 
@@ -898,12 +898,12 @@ fn w_whitecap(raw: f32, fine: f32, p: vec2<f32>, t: f32, gust: f32, far: f32) ->
 // sf:WAVE_OPTICS-
         let near = 1.0 - wg_smooth(0.28, 1.6, w_fp_lat);
 // sf:end
-        let fm = w_foam_atlas_eval(p, W_FOAM_WIND_AX, 2.25, 0.32, t, 15.5);
         // Trim stray isolated bright white confetti ticks while keeping cohesive wind-sheared streaks & gossamer tails.
         let c_surf = c * wg_smooth(0.10, 0.30, c);
         if (c_surf <= 0.004) {
             return 0.0;
         }
+        let fm = w_foam_atlas_eval(p, W_FOAM_WIND_AX, 2.25, 0.32, t, 15.5);
         let ew_n = mix(0.155, 0.078, wg_smooth(0.12, 0.48, c_surf));
         let du = w_foam_dual(fm.x, fm.w, c_surf, near, ew_n);
         let far_k = max(far * wg_smooth(0.30, 1.6, w_fp_lat), 1.0 - near);
@@ -2230,11 +2230,14 @@ fn w_ppr_src3(q: vec2<i32>) -> vec2<i32> {
 }
 
 // the world point the frame holds at a pixel (the far layer's depth form included)
-fn w_px_world(q: vec2<i32>) -> vec3<f32> {
+fn w_px_world_at_depth(q: vec2<i32>, depth: f32) -> vec3<f32> {
     let dims = vec2<f32>(w_active_dims());
-    let d = max(textureLoad(w_depth, q, 0), 1e-30);
     let uv = (vec2<f32>(q) + 0.5) / dims;
-    return w_world_at_depth(uv, d);
+    return w_world_at_depth(uv, max(depth, 1e-30));
+}
+
+fn w_px_world(q: vec2<i32>) -> vec3<f32> {
+    return w_px_world_at_depth(q, textureLoad(w_depth, q, 0));
 }
 
 // A valid history tap supplies the entire colour, including last frame's haze.
@@ -2388,12 +2391,16 @@ fn w_chop(p: vec2<f32>, t: f32, footprint: f32, fine_fade: f32, rough: f32) -> v
     // The chop (v15): three octaves of noise slope at non-harmonic spacings,
     // each turned off the wind and drifting at its own phase speed, scaled by
     // a travelling patchiness.
-    if (fine_fade > 0.0) {
+    // The first octave has the longest wavelength. Past its last
+    // resolved footprint even the patchiness would multiply zero.
+    let scale = max(WS_CHOP_ALONG, WS_CHOP_CROSS);
+    let longest = 1.0 / (scale * WS_CHOP_OCTAVES[0].x);
+    if (fine_fade > 0.0 && footprint < longest * WS_RESOLVE.y) {
         let patchy = mx_noise(vec3<f32>((p.x - t * WS_WIND_DIR.x * 1.4) / WS_PATCH_M, (p.y - t * WS_WIND_DIR.y * 1.4) / WS_PATCH_M, t * 0.03));
         let ruffle = rough * mix(WS_PATCH_RANGE.x, WS_PATCH_RANGE.y, wg_smooth(-0.3, 0.35, patchy));
         for (var i = 0u; i < 3u; i = i + 1u) {
             let o = WS_CHOP_OCTAVES[i];
-            let lam = 1.0 / (max(WS_CHOP_ALONG, WS_CHOP_CROSS) * o.x);
+            let lam = 1.0 / (scale * o.x);
             let fade = fine_fade * (1.0 - wg_smooth(lam * WS_RESOLVE.x, lam * WS_RESOLVE.y, footprint));
             if (fade <= 0.0) {
                 continue;
@@ -2511,7 +2518,8 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     // along the view ray, made vertical (water-surface.js `column`).
     let uv_here = frag.xy / vec2<f32>(w_active_dims());
     let ray_scale = dist / view_dist;
-    let straight = max(w_scene_depth(uv_here) - view_dist, 0.0) * ray_scale;
+    let scene_here = w_scene_depth(uv_here);
+    let straight = max(scene_here - view_dist, 0.0) * ray_scale;
     var column = min(straight, 400.0) * max(abs(v.y), 0.02);
     // (shore) past the earlier 4 m cut into a wall's land the sea draws only
     // over a sunken pier footprint (eo-water field.rs `PIERS_OVER_WATER`, the
@@ -2616,10 +2624,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             if (q.y >= dimsi.y) {
                 break;
             }
-            if (textureLoad(w_depth, q, 0) <= 0.0) {
+            let depth = textureLoad(w_depth, q, 0);
+            if (depth <= 0.0) {
                 continue;
             }
-            let pw = w_px_world(q);
+            let pw = w_px_world_at_depth(q, depth);
             if (pw.y > wu.grid.z + 0.1 && w_view_depth(pw) < view_dist) {
                 wall_near = max(wall_near, wg_smooth(3.5, 0.3, length(pw.xz - world.xz)));
             }
@@ -2944,6 +2953,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         // (foam cover: each cascade's foam only while the pixel spans under
         // about two of its texels; past that its mean cover, not one texel's foam)
         let foam_mean = wv_feat(4u);
+        let foam_scale = wv_foam_scale(p.x, select(det.y, ae_sq, wv_feat(16384u)));
         var kres = 0.0;
         for (var c = 0u; c < 4u; c = c + 1u) {
             // the slope variance this cascade carries here and the share the normal keeps
@@ -3074,13 +3084,12 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                 // the area in the wake, so filter it before mixing wave trains.
                 if (c < 3u && fb[c] * kc > 0.0) {
                     let wind = w_sea_wind_dir(p.x);
-                    let gust = select(det.y, ae_sq, wv_feat(16384u));
-                    let crest = w_wind_foam(d, uv, c, wind, p.x, gust);
+                    let crest = w_wind_foam(d, uv, c, wind, foam_scale);
                     var caps = crest;
                     if (wv_feat(16384u)) {
                         if (has_d2) {
                             let axis = vec2f(wind.x * d2_rot.x - wind.y * d2_rot.y, wind.x * d2_rot.y + wind.y * d2_rot.x);
-                            let second = w_wind_foam(d2_full, w_casc_uv(d2_rp, c), c, axis, p.x, gust);
+                            let second = w_wind_foam(d2_full, w_casc_uv(d2_rp, c), c, axis, foam_scale);
                             // A pixel spans more of a shrunken, rotated copy.
                             let resolved = 1.0 - wg_smooth(0.5, 2.0, wv_lod(footprint * d2_inv_s, c));
                             caps = wf_coverage(crest, second, ae_blend * resolved, ae_alt);
@@ -3097,15 +3106,15 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                     // peaks never stamp diagonal lattices across the Bay or Pacific.
                     let bay_calm = mix(0.28 + 0.72 * clamp(tide.x * 1.4 + storm * 1.2, 0.0, 1.0), 1.0, wg_ocean(p.x));
                     let ae_gate = mix(1.0, ae_cluster * bay_calm, ae_alt * 0.92);
-                    let f1 = wv_foam(d, p.x, ae_sq);
+                    let f1 = wv_foam(d, foam_scale);
                     var f_comb = f1;
                     if (has_d2) {
-                        let f2 = wv_foam(d2_full, p.x, ae_sq);
+                        let f2 = wv_foam(d2_full, foam_scale);
                         f_comb = mix(f1, f2, ae_blend) * mix(0.68, 0.22, ae_alt) + sqrt(max(f1 * f2, 0.0)) * mix(0.72, 1.22, ae_alt);
                     }
                     wv_raw = max(wv_raw, f_comb * ae_gate * fb[c] * kc * dop_foam);
                 } else {
-                    wv_raw = max(wv_raw, wv_foam(d, p.x, det.y) * fb[c] * kc * dop_foam); // the place's whitecap foam of this cascade
+                    wv_raw = max(wv_raw, wv_foam(d, foam_scale) * fb[c] * kc * dop_foam); // the place's whitecap foam of this cascade
                 }
                 if (wg_gg2(32u) && (c == 1u || c == 2u) && fb[c] * kc > 0.02) {
                     // (iteration 2, streak caps: water-10) a whitecap's foam is combed
@@ -3126,7 +3135,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                             for (var k = 1; k <= 5; k = k + 1) {
                                 let fk = f32(k);
                                 let dk = textureSampleLevel(w_deriv, w_repeat, w_casc_uv(p - wdc * (fk * st_step), c), c, 0.0);
-                                wv_raw = max(wv_raw, wv_foam(dk, p.x, ae_sq) * pri_w * fb[c] * kc * dop_foam * (1.0 - fk * 0.16));
+                                wv_raw = max(wv_raw, wv_foam(dk, foam_scale) * pri_w * fb[c] * kc * dop_foam * (1.0 - fk * 0.16));
                             }
                             if (has_d2 && ae_blend > 0.12) {
                                 let wdc_r = vec2<f32>(wdc.x * d2_rot.x - wdc.y * d2_rot.y, wdc.x * d2_rot.y + wdc.y * d2_rot.x) * d2_inv_s;
@@ -3134,7 +3143,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                                 for (var k = 1; k <= 3; k = k + 1) {
                                     let fk = f32(k);
                                     let dkr = textureSampleLevel(w_deriv, w_repeat, w_casc_uv(d2_rp - wdc_r * (fk * st_step * 1.2), c), c, 0.0);
-                                    wv_raw = max(wv_raw, wv_foam(dkr, p.x, ae_sq) * rot_w * fb[c] * kc * dop_foam * (1.0 - fk * 0.24));
+                                    wv_raw = max(wv_raw, wv_foam(dkr, foam_scale) * rot_w * fb[c] * kc * dop_foam * (1.0 - fk * 0.24));
                                 }
                             }
                         }
@@ -3147,12 +3156,14 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                         for (var k = 1; k <= 5; k = k + 1) {
                             let fk = f32(k);
                             let dk = textureSampleLevel(w_deriv, w_repeat, w_casc_uv(p - wdc * (fk * st_step), c), c, 0.0);
-                            wv_raw = max(wv_raw, wv_foam(dk, p.x, det.y) * fb[c] * kc * dop_foam * (1.0 - fk * 0.16));
+                            wv_raw = max(wv_raw, wv_foam(dk, foam_scale) * fb[c] * kc * dop_foam * (1.0 - fk * 0.16));
                         }
                     } else {
+                        // Without foam lace the streaks use the local gust even on the aerial ocean.
+                        let streak_scale = wv_foam_scale(p.x, det.y);
                         for (var k = 1; k <= 6; k = k + 1) {
                             let dk = textureSampleLevel(w_deriv, w_repeat, w_casc_uv(p - wdc * (f32(k) * WV_MID_M[c] * 0.33), c), c, 0.0);
-                            wv_raw = max(wv_raw, wv_foam(dk, p.x, det.y) * fb[c] * kc * dop_foam * (1.0 - f32(k) * 0.12));
+                            wv_raw = max(wv_raw, wv_foam(dk, streak_scale) * fb[c] * kc * dop_foam * (1.0 - f32(k) * 0.12));
                         }
                     }
                 }
@@ -3213,7 +3224,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         if (wv_raw > 0.02 && wv_farness < 0.98 && !wv_feat(128u)) {
             wv_lace = mx_noise(vec3<f32>(p * 0.9, t * 0.05)) * 0.65 + mx_noise(vec3<f32>(p * 2.6, t * 0.11 + 3.0)) * 0.35;
         }
-        whitecap = wv_edge(wv_raw, wv_fine, wv_lace * 1.6, wv_farness, p.x, foam_mean);
+        // The lit foam replaces this edge unless a full crest film can
+        // take its place. Keep the original input to that film's blend.
+        if (!wv_feat(128u) || wv_feat(65536u)) {
+            whitecap = wv_edge(wv_raw, wv_fine, wv_lace * 1.6, wv_farness, p.x, foam_mean);
+        }
         if (wv_feat(128u)) {
             if (wv_feat(65536u) && wv_feat(8192u) && wv_raw > 0.002) {
                 // Fade to the original coverage once a pixel spans a whole strand.
@@ -3755,11 +3770,10 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             // white cloud reflections pink and blue-hour reflections purple whenever saturated sky
             // has tiny linear R): keep exact `sky_k` gradient on open sky and scalar-scaled `dome`
             // on clouds / drawn-sky overrides.
-            let lk_base = select(
-                sky_k * carry,
-                mix(sky_k * lum_ratio, dome * clamp(lk_luma(sky_k) / dm_l, 0.25, 2.5), w_ov),
-                spec_sky_g,
-            );
+            var lk_base = sky_k * carry;
+            if (spec_sky_g) {
+                lk_base = mix(sky_k * lum_ratio, dome * clamp(lk_luma(sky_k) / dm_l, 0.25, 2.5), w_ov);
+            }
             var lk = lk_base * mix(0.35, 1.0, wg_smooth(-0.12, 0.08, rk.y));
             let ppr_rk_min = select(-0.02, -0.06, SF_LIQUID_PHYSICS);
             if (ppr_blur && t0 > 0.0 && rk.y > ppr_rk_min) {
@@ -4082,8 +4096,12 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     // a beach's surf zone carries churned sand: opaque grey-green to
     // tan, never clear blue (strongest inside the break, gone past 450 m).
     // (sea r3: not in a wave's rising face, which is clearer green-grey water drawn up from outside the break)
-    var silt = beach * wg_smooth(450.0, 120.0, signed) * (1.0 - 0.75 * surf_face) * surf_silt(base.x, column); // x surf_silt (water_surf.wgsl)
-    if (wv_feat(16384u)) {
+    var silt = 0.0;
+    if (!wv_feat(16384u)) {
+        silt = beach * wg_smooth(450.0, 120.0, signed) * (1.0 - 0.75 * surf_face) * surf_silt(base.x, column);
+    } else if (beach != 0.0 && signed < 310.0) {
+        // The clamped plume edge cannot reach past 310 m. Outside the
+        // beach the sediment weight is zero regardless of the two detail taps.
         // (`FEAT_AERIAL_OCEAN`) Confine surf-zone sediment to the active breaking zone (~0..260 m)
         // with organic rip-current plume fingers rather than a broad 450 m uniform olive smear,
         // and soften outer-face silt cutout so shoaling shoulders blend smoothly.
@@ -4101,15 +4119,22 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     let tv = normalize(vec3<f32>(tr.x, min(tr.y, -0.08), tr.z));
     let t_down = max(-tv.y, 0.04);
     let l0 = column / t_down;
+    // Reuse the depth that admitted the refracted tap, or the one already
+    // read for the column when that tap is off screen or behind the surface.
     var uv_f = uv_here;
+    var scene_f = scene_here;
     if (with_copy) {
         let p_end = world + tv * min(l0, 80.0);
         let s_end = w_to_screen(p_end);
-        if (s_end.x > 0.0 && s_end.x < 1.0 && s_end.y > 0.0 && s_end.y < 1.0 && w_scene_depth(s_end.xy) - view_dist > 0.05) {
-            uv_f = s_end.xy;
+        if (s_end.x > 0.0 && s_end.x < 1.0 && s_end.y > 0.0 && s_end.y < 1.0) {
+            let scene_end = w_scene_depth(s_end.xy);
+            if (scene_end - view_dist > 0.05) {
+                uv_f = s_end.xy;
+                scene_f = scene_end;
+            }
         }
     }
-    let hit_path = max(w_scene_depth(uv_f) - view_dist, 0.0) * ray_scale;
+    let hit_path = max(scene_f - view_dist, 0.0) * ray_scale;
     let path = clamp(min(l0, hit_path), 0.0, 400.0);
     let p_bottom = world + tv * path;
     let bottom_depth = max(wu.grid.z - p_bottom.y, 0.0);

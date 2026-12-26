@@ -267,12 +267,10 @@ fn wg_wind_k() -> f32 {
 fn wg_node(v: f32, a: vec4<f32>, b: vec4<f32>) -> vec2<f32> {
     let x = clamp(v, a.x, b.w);
     let n = array<f32, 8>(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
-    var i = 0u;
-    for (var k = 1u; k < 7u; k = k + 1u) {
-        if (x > n[k]) {
-            i = k;
-        }
-    }
+    // The nodes ascend. Count the interior nodes strictly below x, so
+    // equality stays on the lower interval, as in the CPU sea.
+    let i = u32(x > a.y) + u32(x > a.z) + u32(x > a.w)
+          + u32(x > b.x) + u32(x > b.y) + u32(x > b.z);
     return vec2<f32>(f32(i), clamp((x - n[i]) / max(n[i + 1u] - n[i], 1e-6), 0.0, 1.0));
 }
 
@@ -326,18 +324,21 @@ fn wg_band(footprint: f32) -> vec4<f32> {
 // what the wave simulation hands the shading (eo-water waves.rs, water_fft.wgsl).
 // The derivative layers carry each place's whitecap foam in z (open Pacific) and w (bay).
 
-// The whitecap foam of one cascade's derivative sample at world x (the place's
-// foam, 1 fresh and fading with its age), gathered into the gusts (`gust` 0..1,
-// the sea detail's: whitecaps cluster where the wind is strongest, and the
-// cascades' tiles stop repeating).
-fn wv_foam(d: vec4<f32>, x: f32, gust: f32) -> f32 {
-    let raw = mix(d.w * wg_foam_k(), d.z, wg_ocean(x));
+// All the cascade and wake taps at this pixel use the same exposure,
+// ocean share and gust. Only the derivative sample changes along a wake.
+fn wv_foam_scale(x: f32, gust: f32) -> vec3f {
+    let bay = wg_foam_k();
+    let ocean = wg_ocean(x);
     if (wv_feat(16384u)) {
         // (`FEAT_AERIAL_OCEAN`) Lower calm-trough floor (0.08 vs 0.45) so whitecaps cluster
         // organically in wind squalls instead of stamping a uniform periodic grid across calm troughs.
-        return raw * mix(0.08, 1.48, smoothstep(0.18, 0.78, gust));
+        return vec3f(bay, ocean, mix(0.08, 1.48, smoothstep(0.18, 0.78, gust)));
     }
-    return raw * mix(0.45, 1.3, smoothstep(0.2, 0.75, gust));
+    return vec3f(bay, ocean, mix(0.45, 1.3, smoothstep(0.2, 0.75, gust)));
+}
+
+fn wv_foam(d: vec4<f32>, scale: vec3f) -> f32 {
+    return mix(d.w * scale.x, d.z, scale.y) * scale.z;
 }
 
 // How many of cascade c's texels a footprint (m) spans, as a log2 (0 at one).
