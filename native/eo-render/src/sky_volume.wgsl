@@ -318,6 +318,24 @@ fn vol_sf_marine_params(xz: vec2<f32>, sh_b: f32) -> vec3<f32> {
     return vec3<f32>(0.40 * skyu.cloud3.w * off, base_top * 0.58, 140.0);
 }
 
+/// (`--fog-billows`, natural_sky.rs) The marine layer's top in rounded cells, 0 (trough) to 1
+/// (crest). Inverted Worley cells of ~800, 400 and 200 m from one noise tile and ~60 m from a
+/// second; the tile's third axis runs with the clock, so the cells roll as they drift with the
+/// bank. `foot` is the pixel's width at the sample (m): finer cells fade into their mean.
+fn vol_billow(xz: vec2<f32>, foot: f32) -> f32 {
+    let q = xz + skyu.cloud4.xy;
+    let t = skyu.eye.w;
+    let a = textureSampleLevel(vol_noise, vol_rep, vec3<f32>(q.x / 2400.0, t / 700.0, q.y / 2400.0), clamp(log2(max(foot, 1.0) / 37.5), 0.0, 4.0));
+    let fine = 1.0 - smoothstep(30.0, 120.0, foot);
+    var b = 0.5;
+    if (fine > 0.0) {
+        let r = q + vec2<f32>(3.1, -1.7) * t;
+        b = textureSampleLevel(vol_noise, vol_rep, vec3<f32>(r.x / 560.0, t / 160.0, r.y / 560.0), clamp(log2(max(foot, 1.0) / 8.75), 0.0, 4.0)).b;
+    }
+    let h = 0.52 * a.g + 0.28 * a.b + 0.12 * a.a + 0.08 * mix(0.5, b, fine);
+    return smoothstep(0.22, 0.78, h);
+}
+
 /// Unified medium extinction (1/m) and marine overhead attenuation `(sigma, sun_atten)` at `p`
 /// for far sun shafts (`300–900 m`), matching `lit_fog.wgsl::lf_density` 1:1.
 fn vol_shaft_medium(p: vec3<f32>, sun_dir: vec3<f32>, bits: u32, atmo_on: bool, cine_on: bool) -> vec2<f32> {
@@ -1753,7 +1771,8 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let above = eye.y > skyu.cloud0.y;
     let cs_storm = vol_cs_storm();
     // (B) The marine layer: a bank whose top rolls over the hills.
-    let top_max = skyu.cloud3.y + skyu.cloud3.z + select(0.0, 45.0, marine_on);
+    let billows = skyu.natural.y;
+    let top_max = skyu.cloud3.y + skyu.cloud3.z + select(0.0, 45.0, marine_on) + 60.0 * billows;
     if (sky_on(bits, SKY_FOG) && (skyu.cloud3.x > 0.0 || skyu.cloud3.w > 0.0)) {
         var t0 = 0.0;
         var t1 = 0.0;
@@ -1771,7 +1790,8 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let marine_reach = skyu.cloud3.x > 0.0 || min(eye.x + dir.x * t0, eye.x + dir.x * t1) < clear_cutoff_x;
         if (t1 > t0 && marine_reach) {
             // Keep `medium` at 10 steps (`fog_elevated_sweep` budget); bump to 16 under `--marine-fog`.
-            let n = select(10, 16, marine_on);
+            // (`--fog-billows`) a shaped top needs finer steps than a flat one.
+            let n = select(select(10, 16, marine_on), 40, billows > 0.0);
             let cs_mar_on = cl_cloud_sculpt_on();
             // Denser samples near the start of the segment.
             let span = t1 - t0;
@@ -1793,6 +1813,9 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 var sig = 0.0;
                 var top = skyu.cloud3.y;
                 var roll = 0.0;
+                // (`--fog-billows`) this sample's cell (0 trough, 1 crest) and the bank's own top
+                var crest = 0.5;
+                var base_top = 0.0;
                 if (!marine_on) {
                     let off = select(smoothstep(-13000.0, -16000.0, p.x), 1.0 - smoothstep(-16000.0, -13000.0, p.x), cs_mar_on);
                     let sig0 = max(skyu.cloud3.x, 0.35 * skyu.cloud3.w * off);
@@ -1806,7 +1829,13 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     }
                     let roll_m = mix(70.0, 180.0, off);
                     roll = roll_m;
-                    let top_f = select(smoothstep(top, top - roll_m, p.y), 1.0 - smoothstep(top - roll_m, top, p.y), cs_mar_on);
+                    if (billows > 0.0) {
+                        base_top = top;
+                        crest = vol_billow(p.xz, vol_footprint(t));
+                        top = top + (crest - 0.55) * 105.0 * billows;
+                        roll = mix(roll_m, 34.0, min(billows, 1.0));
+                    }
+                    let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_mar_on);
                     if (transport_fast() && top_f == 0.0) { continue; }
                     let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
                     let fq = mix(
@@ -1824,7 +1853,13 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     top = mp.y;
                     roll = mp.z;
                     // Above the rolling bank, no 3D noise sample can change extinction.
-                    let top_f = select(smoothstep(top, top - mp.z, p.y), 1.0 - smoothstep(top - mp.z, top, p.y), cs_mar_on);
+                    if (billows > 0.0) {
+                        base_top = top;
+                        crest = vol_billow(p.xz, vol_footprint(t));
+                        top = top + (crest - 0.55) * 105.0 * billows;
+                        roll = mix(mp.z, 34.0, min(billows, 1.0));
+                    }
+                    let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_mar_on);
                     if (transport_fast() && top_f == 0.0) { continue; }
                     let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
                     let fq = mix(
@@ -1833,6 +1868,16 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         hi_mar,
                     );
                     sig = mp.x * top_f * (0.55 + 0.9 * s.a) * (0.30 + 1.15 * fq.r) * (0.72 + 0.56 * fq.g);
+                }
+                var bsun = 1.0;
+                if (billows > 0.0 && sig > 0.0) {
+                    // a little denser in a crest than in a trough
+                    sig = sig * mix(1.0, 0.6 + 0.8 * crest, min(billows, 1.0));
+                    // shaded by the neighbour toward the sun, one crest's rise up the ray
+                    let toward = vol_l.xz / max(vol_l.y, 0.14);
+                    let other = vol_billow(p.xz + toward * 40.0, max(vol_footprint(t), 40.0));
+                    let other_top = base_top + (other - 0.55) * 105.0 * billows;
+                    bsun = 1.0 - 0.72 * min(billows, 1.0) * clamp((other_top - p.y - 30.0) / 55.0, 0.0, 1.0);
                 }
                 if (cs_storm > 0.001) {
                     sig = sig * mix(1.0, 0.18, cs_storm);
@@ -1869,6 +1914,11 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         // Luminous pearly coastal sky-bounce on sunlit Pacific marine fog crests (`09_sf_marine_fog.jpg`).
                         let crest_w = smoothstep(0.25, 0.95, fr) * smoothstep(-0.02, 0.14, skyu.atmo.y);
                         amb = amb * mix(vec3<f32>(0.96, 0.99, 1.04), vec3<f32>(1.10, 1.13, 1.18), crest_w);
+                    }
+                    if (billows > 0.0) {
+                        // troughs see less of the sky than crests, and what they see is its blue
+                        sun = sun * bsun;
+                        amb = amb * mix(vec3<f32>(1.0), mix(vec3<f32>(0.60, 0.68, 0.82), vec3<f32>(1.10), crest), min(billows, 1.0));
                     }
                     let a = 1.0 - exp(-sig * dt);
                     L = L + T * (sun + amb) * a;
