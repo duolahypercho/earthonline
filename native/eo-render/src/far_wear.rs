@@ -11,7 +11,7 @@
 //!   windows are darker than the wall, lit windows differ in level and lamp,
 //!   and the walls carry the rain's streaks.
 
-pub const SWITCHES: [&str; 6] = ["--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
+pub const SWITCHES: [&str; 8] = ["--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)

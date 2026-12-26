@@ -97,7 +97,7 @@ pub fn cache_tag() -> String {
             if period_primer() { "-period-primer" } else { "" },
             if chroma_cap() { format!("-chroma{WALL_CHROMA_MAX}") } else { String::new() },
             if palette_v2() { "-palette-v2" } else { "" },
-            if house_paints() { "-house-paints-v1" } else { "" },
+            if house_paints() { "-house-paints-v2" } else { "" },
             crate::presidio::cache_tag()
         )
     } else {
@@ -335,16 +335,18 @@ const HOUSE_TRIMS: [([u8; 3], f32); 4] = [
 ];
 
 /// The Postcard Row, 722 to 710 Steiner (victorian_row.rs `STEINER_ROW`'s
-/// order, north to south): read by eye from Wikimedia Commons photographs of
-/// 2012 and 2013. Each wears white trim.
+/// order, north to south): the hues of Wikimedia Commons photographs of 2012
+/// and 2013, set deeper and further apart than they read in an overcast
+/// picture, so neighbours stay apart under a warm low sun (which turns every
+/// pale paint cream): cool and warm, dark and light by turns, white trim.
 const POSTCARD_PAINTS: [[u8; 3]; 7] = [
-    [122, 134, 102], // 722 olive sage
-    [180, 168, 144], // 720 taupe
-    [162, 168, 148], // 718 sage grey
-    [222, 204, 148], // 716 butter yellow
-    [208, 208, 216], // 714 lavender white
-    [170, 192, 210], // 712 pale blue
-    [168, 150, 114], // 710 khaki tan
+    [92, 112, 88],   // 722 deep sage
+    [138, 130, 128], // 720 taupe grey
+    [106, 134, 128], // 718 grey green
+    [224, 190, 112], // 716 butter yellow
+    [212, 218, 238], // 714 lavender white
+    [104, 148, 196], // 712 blue
+    [134, 98, 74],   // 710 brown tan
 ];
 
 fn draw(list: &[([u8; 3], f32)], roll: f32) -> [u8; 3] {
@@ -362,7 +364,7 @@ fn draw(list: &[([u8; 3], f32)], roll: f32) -> [u8; 3] {
 pub fn house_colours(seed: u32, record_id: &str) -> ([f32; 3], [f32; 3]) {
     let key = record_id.strip_prefix("sf-building-").unwrap_or(record_id);
     if let Some(i) = crate::archetypes::victorian_row::STEINER_ROW.iter().position(|id| *id == key) {
-        return (lin(POSTCARD_PAINTS[i]), lin(HOUSE_TRIMS[0].0));
+        return (lin(POSTCARD_PAINTS[i]), lin([238, 240, 238]));
     }
     let v = 0.88 + 0.12 * unit(seed, "value");
     let body = lin(draw(&HOUSE_BODIES, unit(seed, "house"))).map(|x| x * v);
@@ -667,7 +669,13 @@ mod tests {
     fn house_paints_differ_by_house_and_the_postcard_row_takes_its_photographed_run() {
         let (a, trim) = house_colours(1, "sf-building-261412895");
         assert_eq!(a, lin(POSTCARD_PAINTS[5]), "712 Steiner is the pale blue one");
-        assert_eq!(trim, lin(HOUSE_TRIMS[0].0));
+        assert_eq!(trim, lin([238, 240, 238]));
+        // neighbours along the row are apart in colour (CIELAB distance).
+        let row: Vec<[f32; 3]> = POSTCARD_PAINTS.iter().map(|&c| cielab(lin(c))).collect();
+        for p in row.windows(2) {
+            let d = (0..3).map(|k| (p[0][k] - p[1][k]).powi(2)).sum::<f32>().sqrt();
+            assert!(d > 12.0, "{d}");
+        }
         let bodies: std::collections::BTreeSet<u32> = (0..200u32).map(|s| linear_hex(house_colours(s, "x").0)).collect();
         assert!(bodies.len() > 60, "{}", bodies.len());
         // neutral whites are a minority, and no dark trim goes on a dark body.
