@@ -160,6 +160,16 @@ fn beside(at: DVec3, yaw: f64, o: [f64; 3]) -> DVec3 {
     at + right * o[0] + DVec3::Y * o[1] + ahead * o[2]
 }
 
+/// Whether a car at `p` stands within two cars' half widths of the way.
+fn in_the_way(way: &[[f64; 2]], p: [f64; 2]) -> bool {
+    let p = glam::DVec2::from(p);
+    way.windows(2).any(|w| {
+        let (a, b) = (glam::DVec2::from(w[0]), glam::DVec2::from(w[1]));
+        let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
+        p.distance(a.lerp(b, t)) < 2.4
+    })
+}
+
 /// The share of the way an eased value goes in one frame of a `lag_s` time constant.
 fn follow(lag_s: f64) -> f64 {
     if lag_s <= 0.0 { 1.0 } else { 1.0 - (-eo_player::tuning::FIXED_STEP_S / lag_s).exp() }
@@ -177,6 +187,8 @@ pub(super) struct Drive {
     aim: DVec3,
     /// Where the simulation's traffic is not drawn.
     pub(super) clear: Vec<([f32; 3], f32)>,
+    /// The line the car takes: its start and path (with listed inputs, straight on from the start).
+    way: Vec<[f64; 2]>,
 }
 
 impl Drive {
@@ -209,11 +221,17 @@ impl Drive {
             player.vehicles[car].launch(&mut cw, c.speed_kmh / 3.6);
         }
         let pilot = (!c.path.is_empty()).then(|| DrivePilot::new(c.path.clone(), c.path_kmh / 3.6));
+        let mut way = vec![c.at];
+        if c.path.is_empty() {
+            let h = c.heading.to_radians();
+            way.push([c.at[0] + 200.0 * h.sin(), c.at[1] - 200.0 * h.cos()]);
+        } else {
+            way.extend_from_slice(&c.path);
+        }
         let clear = if c.clear_m > 0.0 {
-            let way = if c.path.is_empty() { &[c.at][..] } else { &c.path[..] };
             let mut list = vec![];
-            for w in std::iter::once(&c.at).chain(way).collect::<Vec<_>>().windows(2) {
-                let (a, b) = (glam::DVec2::from(*w[0]), glam::DVec2::from(*w[1]));
+            for w in way.windows(2) {
+                let (a, b) = (glam::DVec2::from(w[0]), glam::DVec2::from(w[1]));
                 let n = (a.distance(b) / f64::from(c.clear_m)).ceil().max(1.0) as usize;
                 for k in 0..=n {
                     let p = a.lerp(b, k as f64 / n as f64);
@@ -226,7 +244,7 @@ impl Drive {
         };
         let visual = crate::agents::PlayerVisual::with_paint(&args.game);
         let at = player.drawn_vehicle_datum(car, &cw);
-        let mut drive = Self { spec, cw, player, visual, pilot, car, yaw, aim: at, clear };
+        let mut drive = Self { spec, cw, player, visual, pilot, car, yaw, aim: at, clear, way };
         drive.aim = at + DVec3::Y * drive.spec.track.map_or(0.0, |t| t.up);
         Ok(drive)
     }
@@ -258,10 +276,24 @@ impl Drive {
         }
     }
 
+    /// Street-parked cars standing in the car's way are taken off the list: they are not solid in
+    /// this world (late solids stay out of a lockstep one), so the car would be seen to pass
+    /// through them. Those along the kerb stay.
+    pub(super) fn unpark(&self, parked: &mut Vec<eo_agents::GpuAgent>) {
+        parked.retain(|a| !in_the_way(&self.way, [f64::from(a.pos[0]), f64::from(a.pos[2])]));
+    }
+
     /// The car (and the parked ones) handed to the renderer, with their damage, for this frame.
     pub(super) fn draw(&mut self, agents: &mut crate::agents::AgentRuntime) {
+        // the collision box trimmed to the drawn body, as play fits it
+        agents.fit_player_vehicles(&mut self.visual, &mut self.player, &mut self.cw);
         agents.set_player(&mut self.visual, &self.player, &self.cw, true, eo_player::tuning::FIXED_STEP_S);
         agents.publish_damage(&self.cw.damage.book);
+    }
+
+    /// How far the car is from `eye` (the lens's focus without a `focus_m`).
+    pub(super) fn distance(&self, eye: DVec3) -> f64 {
+        (self.player.drawn_vehicle_datum(self.car, &self.cw) + DVec3::Y * 0.8).distance(eye)
     }
 
     /// (x, z), compass heading (rad) and speed (km/h): the HUD's and the record's.
@@ -292,6 +324,13 @@ mod tests {
         for bad in [json!({"model": "tank"}), json!({"path": [[0, 0]]}), json!({"speed_kmh": 900}), json!({"wheels": 3}), json!({"path": [[0, 0], [9, 0]], "drive": [{"t": 0}]})] {
             assert!(car(bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_a_car_in_the_way_is_in_the_way() {
+        let way = [[0.0, 0.0], [100.0, 0.0]];
+        assert!(in_the_way(&way, [50.0, 1.5]));
+        assert!(!in_the_way(&way, [50.0, 3.0]) && !in_the_way(&way, [110.0, 0.0]));
     }
 
     #[test]

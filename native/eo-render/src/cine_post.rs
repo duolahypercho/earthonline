@@ -2958,6 +2958,8 @@ pub struct CineGpu {
     camera: Option<CameraGpu>,
     /// (`--npc-hero`, under the camera model) the portrait focus `(focus_m, f_number)`, None as before.
     portrait_dof: Mutex<Option<(f32, f32)>>,
+    /// (eo-app `--clip`) the clip's own lens `(focus_m, f_number)`, None as before.
+    clip_lens: Mutex<Option<(f32, f32)>>,
 }
 
 /// (`--cine-camera`) the meter's passes and their buffers; the grid's are sized with the frame.
@@ -3270,7 +3272,7 @@ impl CineGpu {
                 .collect()
         };
         let camera = camera_in.then(|| CameraGpu::new(device));
-        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None) }
+        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), clip_lens: Mutex::new(None) }
     }
 
     /// One bind group per post source (the HDR scene, the resolved history 0, 1).
@@ -3378,6 +3380,10 @@ impl CineGpu {
     /// `camera`: the camera model draws this frame (`--cine-camera`; sky.rs `camera_on`):
     /// its uniform terms, its meter's passes and its grade's keys.
     /// (`--npc-hero`) Focus the camera model's depth of field on `(focus_m, f_number)`; None: its own focus.
+    pub(crate) fn set_clip_lens(&self, lens: Option<(f32, f32)>) {
+        *self.clip_lens.lock().unwrap() = lens;
+    }
+
     pub(crate) fn set_portrait_dof(&self, target: Option<(f32, f32)>) {
         *self.portrait_dof.lock().unwrap() = target;
     }
@@ -3499,6 +3505,13 @@ impl CineGpu {
                     u.bloom[2] = 1.0 / focus_m.max(0.25);
                     u.bloom[3] = f_num.clamp(1.4, 16.0);
                 }
+            }
+        }
+        // the clip's lens takes the same words, its f-number negated (`cam_coc`).
+        if camera {
+            if let Some((focus_m, f_num)) = *self.clip_lens.lock().unwrap() {
+                u.bloom[2] = 1.0 / focus_m.max(0.25);
+                u.bloom[3] = -f_num.clamp(1.0, 32.0);
             }
         }
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
@@ -5163,5 +5176,39 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// (eo-app `--clip`) The lens `t` seconds in, from the keys that give one: `marks` is
+/// `(time, focus_m or None for the camera's aim, f_number)` in increasing time. Between two marks
+/// the focus is pulled evenly in dioptres and the iris evenly in stops, eased at both ends;
+/// `aim_m` stands in where a mark leaves the focus to the aim.
+pub fn lens_at(marks: &[(f64, Option<f64>, f64)], t: f64, aim_m: f64) -> Option<(f64, f64)> {
+    let (first, last) = (marks.first()?, marks.last()?);
+    let dioptres = |m: &(f64, Option<f64>, f64)| 1.0 / m.1.unwrap_or(aim_m).max(0.25);
+    let i = marks.partition_point(|m| m.0 <= t);
+    let (a, b) = if i == 0 { (first, first) } else if i == marks.len() { (last, last) } else { (&marks[i - 1], &marks[i]) };
+    let x = if b.0 > a.0 { ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 0.0 };
+    let x = x * x * (3.0 - 2.0 * x);
+    let d = dioptres(a) + (dioptres(b) - dioptres(a)) * x;
+    Some((1.0 / d.max(1e-6), a.2 * (b.2 / a.2).powf(x)))
+}
+
+#[cfg(test)]
+mod clip_lens_tests {
+    use super::lens_at;
+
+    #[test]
+    fn a_clips_lens_pulls_in_dioptres_and_stops() {
+        assert!(lens_at(&[], 1.0, 5.0).is_none());
+        let marks = [(1.0, Some(2.0), 2.0), (3.0, Some(20.0), 8.0)];
+        let at = |t| lens_at(&marks, t, 7.0).unwrap();
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+        // held before the first and after the last
+        assert!(near(at(0.0), (2.0, 2.0)) && near(at(9.0), (20.0, 8.0)));
+        // half way: the mean of the dioptres (0.5 and 0.05), and one stop in two
+        assert!(near(at(2.0), (1.0 / 0.275, 4.0)), "{:?}", at(2.0));
+        // a mark without a distance holds the camera's aim
+        assert!(near(lens_at(&[(0.0, None, 2.8)], 0.5, 7.0).unwrap(), (7.0, 2.8)));
     }
 }

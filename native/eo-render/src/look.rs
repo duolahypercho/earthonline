@@ -10023,6 +10023,14 @@ impl LookGpu {
 
     /// (`--npc-hero`) Lock the portrait focus to `(focus_m, f_number)`, or `None` to follow
     /// the nearest hero's eyes.
+    /// (eo-app `--clip`, `focus_m` / `f_number`) The clip's own lens `(focus_m, f_number)` under
+    /// the camera model, in place of the metered focus; None as before.
+    pub fn set_clip_lens(&self, lens: Option<(f32, f32)>) {
+        if let Some(c) = &self.cine {
+            c.set_clip_lens(lens);
+        }
+    }
+
     pub fn set_portrait_dof(&self, target: Option<(f32, f32)>) {
         *self.portrait_dof_override.lock().unwrap() = target;
     }
