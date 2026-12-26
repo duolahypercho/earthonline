@@ -39,7 +39,7 @@ pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
 pub const COOK_VERSION: u32 = 12; // -> 12 (the cockpit table carries the screens, whole cabins are split into parts)
-// // -> 11 (no car triangle keeps corner normals on both sides of its face)
+// -> 11 (no car triangle keeps corner normals on both sides of its face)
 const MAGIC: &[u8; 4] = b"EOAL";
 /// People tiers in LOD slot order.
 pub const PERSON_TIERS: [&str; LODS] = ["hero", "near", "mid", "far"];
