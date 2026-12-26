@@ -1227,6 +1227,23 @@ impl Library {
         count.min(self.vertices.len().saturating_sub(mesh.base_vertex as usize) as u32)
     }
 
+    /// The close-up generator uses its first surface's base channels for
+    /// the orbital centre, lid span, lip radius and lid height. Both pose
+    /// selection and rendering use the same test for the legacy swatch.
+    pub fn generated_lid_fit(&self, mesh: &GpuMesh) -> Option<[f32; 4]> {
+        if mesh.index_count == 0 {
+            return None;
+        }
+        let base = usize::try_from(mesh.base_vertex).ok()?;
+        let index = *self.indices.get(mesh.first_index as usize)?;
+        let v = self.vertices.get(base.checked_add(index as usize)?)?;
+        let mat = self.materials.get((v.tag & 0xffff) as usize)?;
+        (mat.params[3] > 0.0
+            && (0.0..0.1).contains(&mat.base[0])
+            && (0.0..0.1).contains(&mat.base[1]))
+            .then_some(mat.base)
+    }
+
     /// Append the selected local player after loading the normal agent cache.
     /// The cache contains only the city library and the original player fallback.
     pub fn install_test_player(&mut self, selection: &crate::test_characters::Selection) -> Result<()> {

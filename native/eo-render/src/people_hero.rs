@@ -2287,12 +2287,7 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
             // Original close-up materials encode orbital centre and span in metres.
             // Legacy generated swatches store [1; 4] here.
             let lid_fit = if features.people_portrait && generated && lod == 0 {
-                lib.indices.get(first)
-                    .and_then(|&i| lib.vertices.get(base as usize + i as usize))
-                    .and_then(|v| lib.materials.get((v.tag & 0xffff) as usize))
-                    .filter(|mat| mat.params[3] > 0.0 && (0.0..0.1).contains(&mat.base[0])
-                        && (0.0..0.1).contains(&mat.base[1]))
-                    .map_or([0.; 4], |mat| mat.base)
+                lib.generated_lid_fit(&gm).unwrap_or([0.; 4])
             } else {
                 [0.; 4]
             };

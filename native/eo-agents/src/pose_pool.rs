@@ -1944,6 +1944,12 @@ impl LivePosePool {
             let articulated = portrait_speech_rig(lib, req.agent.model);
             let facial = if articulated {
                 slot_state.facial.step_portrait(&facial_in)
+            } else if lib.generator.is_some() && lib.meta.people_source == "original"
+                && !portrait
+                && !lib.meta.metahuman_crowd.as_ref().is_some_and(|c| c.models.contains(&req.agent.model))
+                && lib.generated_lid_fit(mesh).is_some()
+            {
+                slot_state.facial.step_generated_closeup(&facial_in)
             } else {
                 slot_state.facial.step(&facial_in)
             };

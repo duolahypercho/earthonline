@@ -1241,16 +1241,28 @@ fn synthesize_fallback_speech_viseme(
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum FacialRig {
+    Crowd,
+    GeneratedCloseup,
+    Portrait,
+}
+
 impl FacialController {
     pub fn step(&mut self, inp: &FacialInput) -> FacialOutput {
-        self.evaluate(inp, false)
+        self.evaluate(inp, FacialRig::Crowd)
+    }
+
+    pub(crate) fn step_generated_closeup(&mut self, inp: &FacialInput) -> FacialOutput {
+        self.evaluate(inp, FacialRig::GeneratedCloseup)
     }
 
     pub(crate) fn step_portrait(&mut self, inp: &FacialInput) -> FacialOutput {
-        self.evaluate(inp, true)
+        self.evaluate(inp, FacialRig::Portrait)
     }
 
-    fn evaluate(&mut self, inp: &FacialInput, portrait: bool) -> FacialOutput {
+    fn evaluate(&mut self, inp: &FacialInput, rig: FacialRig) -> FacialOutput {
+        let portrait = rig == FacialRig::Portrait;
         let mut target = [0.0f32; HERO_MORPH_WEIGHTS];
         let seed = inp.citizen_id;
         let t = inp.time;
@@ -1968,8 +1980,8 @@ impl FacialController {
                     ));
             let mut a = if is_fast { fast_a } else { slow_a };
             let delta = target[i] - self.smoothed[i];
-            if portrait && self.initialized {
-                if i == AK_JAW_OPEN {
+            if rig != FacialRig::Crowd && self.initialized {
+                if portrait && i == AK_JAW_OPEN {
                     // A social event can switch off during a wide vowel.
                     // Limit the fitted jaw's travel to five ranges per
                     // second, keeping the rapid tongue and lip response.
@@ -2085,6 +2097,39 @@ mod tests {
         assert_eq!(canonical_morph_index("browDownLeft"), Some(AK_BROW_DOWN_L));
         assert_eq!(canonical_morph_index("jawOpen"), Some(AK_JAW_OPEN));
         assert_eq!(canonical_morph_index("mouthSmileRight"), Some(AK_MOUTH_SMILE_R));
+    }
+
+    #[test]
+    fn generated_closeup_preserves_bilateral_closure_without_changing_speech_or_gaze() {
+        for id in [49, 46, 6, 310] {
+            for fps in [30, 60, 120] {
+                let mut crowd = FacialController::default();
+                let mut generated = FacialController::default();
+                let mut closed = false;
+                for frame in 0..fps * 12 {
+                    let input = FacialInput {
+                        citizen_id: id,
+                        time: frame as f64 / fps as f64,
+                        dt: 1.0 / fps as f32,
+                        look_target_local: Some(Vec3::new(0.13, -0.09, 1.12)),
+                        ..Default::default()
+                    };
+                    let base = crowd.step(&input);
+                    let live = generated.step_generated_closeup(&input);
+                    assert_eq!(base.eye_left_yaw_pitch, live.eye_left_yaw_pitch);
+                    assert_eq!(base.eye_right_yaw_pitch, live.eye_right_yaw_pitch);
+                    assert_eq!(base.pupil_dilation, live.pupil_dilation);
+                    assert_eq!(base.jaw_open_rad, live.jaw_open_rad);
+                    for i in 0..HERO_MORPH_WEIGHTS {
+                        if i != AK_EYE_BLINK_L && i != AK_EYE_BLINK_R {
+                            assert_eq!(base.weights[i], live.weights[i]);
+                        }
+                    }
+                    closed |= live.weights[AK_EYE_BLINK_L].min(live.weights[AK_EYE_BLINK_R]) > 0.95;
+                }
+                assert!(closed, "both lids must meet at {fps} Hz for {id}");
+            }
+        }
     }
 
     #[test]
