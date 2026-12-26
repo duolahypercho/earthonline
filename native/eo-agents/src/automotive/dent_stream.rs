@@ -920,4 +920,114 @@ mod tests {
             assert_eq!((is, mixed(&body)), (0, 0), "{id}");
         }
     }
+
+    /// Per pixel of one view: 0 other, 1 paint facing the eye, 2 paint facing away, 3 paint
+    /// facing away with eye-facing paint within 5 mm behind it (the dark shard).
+    fn paint_seen(b: &crate::vehicles::CookedBody, eye: Vec3) -> Vec<u8> {
+        const W: usize = 800;
+        const H: usize = 650;
+        let paint: Vec<bool> = b.material_names.iter().map(|n| n.starts_with("VehiclePaint") || n.starts_with("VehicleLivery")).collect();
+        let middle = (Vec3::from(b.min) + Vec3::from(b.max)) * 0.5;
+        let f = (middle - eye).normalize();
+        let r = f.cross(Vec3::Y).normalize();
+        let u = r.cross(f);
+        // the body's bounding sphere fills the height
+        let radius = (Vec3::from(b.max) - middle).length();
+        let fl = H as f32 * 0.5 * (middle - eye).length() / radius;
+        // every pixel a triangle covers, with its depth along the ray
+        let raster = |p: [Vec3; 3], hit: &mut dyn FnMut(usize, f32)| {
+            let s = p.map(|p| {
+                let z = (p - eye).dot(f);
+                (W as f32 / 2.0 + (p - eye).dot(r) / z * fl, H as f32 / 2.0 - (p - eye).dot(u) / z * fl, z)
+            });
+            let area = (s[1].0 - s[0].0) * (s[2].1 - s[0].1) - (s[2].0 - s[0].0) * (s[1].1 - s[0].1);
+            if area.abs() < 1e-9 || s.iter().any(|s| s.2 < 0.1) {
+                return;
+            }
+            let low = |a: f32| a.floor().max(0.0) as usize;
+            for y in low(s[0].1.min(s[1].1).min(s[2].1))..low(s[0].1.max(s[1].1).max(s[2].1) + 1.0).min(H) {
+                for x in low(s[0].0.min(s[1].0).min(s[2].0))..low(s[0].0.max(s[1].0).max(s[2].0) + 1.0).min(W) {
+                    let q = (x as f32 + 0.5, y as f32 + 0.5);
+                    let e = |a: usize, c: usize| ((s[a].0 - q.0) * (s[c].1 - q.1) - (s[c].0 - q.0) * (s[a].1 - q.1)) / area;
+                    let l = [e(1, 2), e(2, 0), e(0, 1)];
+                    if l.iter().all(|&v| v >= -1e-5) {
+                        hit(y * W + x, 1.0 / (l[0] / s[0].2 + l[1] / s[1].2 + l[2] / s[2].2));
+                    }
+                }
+            }
+        };
+        let corners = |t: &[u32]| [0, 1, 2].map(|k| Vec3::from(b.vertices[t[k] as usize].pos));
+        // two nearest of each pixel: (depth, paint, faces the eye)
+        let mut hits = vec![[(f32::MAX, false, false); 2]; W * H];
+        for t in b.opaque.chunks_exact(3) {
+            let p = corners(t);
+            let n = t.iter().fold(Vec3::ZERO, |s, &i| s + unpack_normal_fine(b.vertices[i as usize].normal));
+            let is_paint = paint[(b.vertices[t[0] as usize].tag & 0xffff) as usize];
+            let faces = n.dot(eye - (p[0] + p[1] + p[2]) / 3.0) >= 0.0;
+            raster(p, &mut |i, z| {
+                let px = &mut hits[i];
+                if z < px[0].0 {
+                    px[1] = px[0];
+                    px[0] = (z, is_paint, faces);
+                } else if z < px[1].0 {
+                    px[1] = (z, is_paint, faces);
+                }
+            });
+        }
+        // what lies behind a window is the cabin, not the skin
+        let mut glass = vec![f32::MAX; W * H];
+        for t in b.glass.chunks_exact(3) {
+            raster(corners(t), &mut |i, z| glass[i] = glass[i].min(z));
+        }
+        hits.iter().enumerate()
+            .map(|(i, [a, b])| match (a.1, a.2) {
+                _ if glass[i] < a.0 => 0,
+                (false, _) => 0,
+                (true, true) => 1,
+                (true, false) if b.1 && b.2 && b.0 - a.0 < 0.005 => 3,
+                (true, false) => 2,
+            })
+            .collect()
+    }
+
+    /// (`vehicles::hide_inner_paint`) The delivery van's dark shards: its inner paint sheet lies
+    /// through, or flush under, the outer skin. Every body is looked at from six places: the
+    /// van's dark rays go (4746 -> 9 of 405,381 on the skin at level 0), and on no body does
+    /// the mend open the skin past 0.2% of its rays. Skipped where a body is not fetched.
+    #[test]
+    fn inner_paint_does_not_lie_through_the_skin() {
+        use crate::catalog::AgentsJs;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let mut js = AgentsJs::load_fleet(true).unwrap();
+        js.apply_studio_cars().unwrap();
+        let lamps = crate::vehicles::LampColours::from_js(&js);
+        let eyes = [[3.3, 1.75, 6.2], [-3.3, 1.75, 6.2], [3.3, 1.75, -6.2], [-3.3, 1.75, -6.2], [0.0, 1.7, 8.0], [7.0, 1.7, 0.0]].map(Vec3::from);
+        for (id, spec) in &js.vehicles {
+            for (level, l) in spec.lods.iter().take(2).enumerate() {
+                let Ok(glb) = crate::catalog::read_verified(&repo, &l.asset()) else {
+                    eprintln!("{id} level {level} is not fetched; skipped");
+                    continue;
+                };
+                let mut body = crate::vehicles::cook_body_opts(&glb, &lamps, true, true).unwrap();
+                crate::vehicles::mend_normals(&mut body);
+                let was: Vec<_> = eyes.iter().map(|&e| paint_seen(&body, e)).collect();
+                let count = body.opaque.len();
+                let hidden = crate::vehicles::hide_inner_paint(&mut body);
+                assert_eq!(body.opaque.len(), count, "{id}: the triangle list must keep its places");
+                let is: Vec<_> = eyes.iter().map(|&e| paint_seen(&body, e)).collect();
+                let of = |v: &[Vec<u8>], k: u8| v.iter().flatten().filter(|&&p| p == k).count();
+                // a ray that met paint turned to it and now meets no paint at all
+                let holes = was.iter().flatten().zip(is.iter().flatten()).filter(|(a, b)| **a == 1 && **b == 0).count();
+                let (before, after, skin) = (of(&was, 3), of(&is, 3), of(&was, 1));
+                eprintln!("inner paint {id} level {level}: dark within 5 mm {before} -> {after} rays ({skin} on the skin), {holes} opened, {hidden} triangles hidden");
+                assert!(holes * 500 <= skin, "{id} level {level}: {holes} rays see through where the skin was");
+                // (a few rays of noise at sheet edges: the exotic coupe's 1 -> 9)
+                assert!(after <= before + 10, "{id} level {level}: {before} -> {after}");
+                if id == "deliveryVan" && level == 0 {
+                    assert!(before > 1000, "the fault this mends is gone from the file");
+                    assert!(after * 50 < before, "{after} of {before} dark rays left");
+                }
+            }
+        }
+    }
 }
