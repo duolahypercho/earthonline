@@ -447,7 +447,23 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
     // it take zero fog (which pops dark crisp silhouettes through dense fog): evaluate
     // the smooth analytical aerial + marine fog fallback at its exact depth `dist`.
     if (dist >= 0.0 && agree < 0.05) {
-        return rs_fallback_fog(dist, ray);
+        var fog = rs_fallback_fog(dist, ray);
+        // (`thin_fog`, natural_sky.rs) a thin thing far inside a fog bank: the fallback does not
+        // know the bank's shape and left it dark specks; where the texels beside it hold more
+        // fog than the fallback, take most of theirs
+        let thin = skyu.lamps.w * smoothstep(150.0, 800.0, dist);
+        if (thin > 0.0) {
+            var near = fog;
+            for (var k = 0; k < 4; k = k + 1) {
+                let p = clamp(b + vec2<i32>(k & 1, k >> 1), vec2<i32>(0), vd - 1);
+                let v = textureLoad(rs_vol, p, 0);
+                if (v.a < near.a) {
+                    near = v;
+                }
+            }
+            fog = mix(fog, near, 0.75 * thin);
+        }
+        return fog;
     }
     return acc / max(wsum, 1e-6);
 }
