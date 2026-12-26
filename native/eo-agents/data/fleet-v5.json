@@ -1,6 +1,27 @@
 {
  "note": "The next road cars (--fleet-v5), written by scripts/assets/pin-fleet-v5.py.",
  "vehicles": {
+  "sedan": {
+   "length_m": 4.853,
+   "wheel_radius_m": 0.34,
+   "lods": [
+    {
+     "url": "/assets/vehicles/fleet-v5/sedan-lod0.glb",
+     "sha256": "8b5f4b7ddc2ed32b19a7eeadd09e9b110c802763b47e403e280b8e91e560815e",
+     "bytes": 15635120
+    },
+    {
+     "url": "/assets/vehicles/fleet-v5/sedan-lod1.glb",
+     "sha256": "865b58735ad83b4dfdc2437d706b34ed12b461364f5b9aaaa5df3b6f699ebe6e",
+     "bytes": 1898276
+    },
+    {
+     "url": "/assets/vehicles/fleet-v5/sedan-lod2.glb",
+     "sha256": "615f117a6eef36f99291b0918b67398e6c5d2d31c6dbdcf8872b0fe72cd2c8a9",
+     "bytes": 519728
+    }
+   ]
+  },
   "sedanSport": {
    "length_m": 4.823,
    "wheel_radius_m": 0.34,

@@ -505,6 +505,39 @@
     }
    ]
   },
+  "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
+   "cage_points": 1426,
+   "cage_sha256": "a8aeb8e0ae131dacc85952969216e75ec040054e0e15a864da334491b428b0f8",
+   "lods": [
+    {
+     "url": "/assets/vehicles/studio-cars/deliveryVan-lod0.glb",
+     "glb_sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+     "path": "studio-cars/deliveryVan-lod0.cage.bin",
+     "sha256": "885896c6b8f03974719eacc8f734cad00beeeec28d757e1d4e79fdd846a88ecf",
+     "bytes": 5266860,
+     "vertices": 163992,
+     "rigid_vertices": 33704
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/deliveryVan-lod1.glb",
+     "glb_sha256": "a233bf66ef345b8e06a7890c228c70df727237400f253061375912414191988a",
+     "path": "studio-cars/deliveryVan-lod1.cage.bin",
+     "sha256": "3a6d02f4f8cf03fa8eacda0c408c8b75bb8f0fe69394f26f4fc28923b54f73c5",
+     "bytes": 941724,
+     "vertices": 28851,
+     "rigid_vertices": 5506
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/deliveryVan-lod2.glb",
+     "glb_sha256": "a56b920c5ed9c17621af98510a53268b14060b5fd24163cdb416edeac6942dbf",
+     "path": "studio-cars/deliveryVan-lod2.cage.bin",
+     "sha256": "bd776b6970732a50413fbab9f8fd5f9f9741ec89791636c77ed8b27fba058cca",
+     "bytes": 320064,
+     "vertices": 9438,
+     "rigid_vertices": 1470
+    }
+   ]
+  },
   "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {
    "cage_points": 670,
    "cage_sha256": "d17f3027ab97589a8c187b86515b8b3ea42060972401efa0823e98c07ff50f74",

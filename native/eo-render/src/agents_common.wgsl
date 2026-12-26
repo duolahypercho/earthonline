@@ -49,12 +49,33 @@ fn ag_joint_rows(base: u32, joints: u32, j: u32, wf0: u32, wf1: u32, wt: f32, cf
 
 // Sliding leaves use the same pose in the colour, shadow and velocity
 // passes. A stopped train must have zero residual motion in a held frame.
+// Parts 15 and 16 are the plain cars' leaves, 17 to 20 the textured car's
+// double and single doors. Odd ones slide to +Z, all as far as `SLIDES` in
+// eo_agents::rail::lrv4 (rail_lrv4_tests.rs compares the two).
+const AG_RAIL_SLIDES: vec3f = vec3f(0.68, 0.60, 0.88);
 fn ag_rail_door(pos: vec3f, tag: u32, phase: f32) -> vec3f {
     let part = (tag >> 16u) & 255u;
-    if (pos.x * phase <= 0.0 || (part != 15u && part != 16u)) { return pos; }
+    if (pos.x * phase <= 0.0 || part < 15u || part > 20u) { return pos; }
     let plug = sign(pos.x) * 0.064 * smoothstep(0.0, 0.18, abs(phase));
-    let slide = select(-0.68, 0.68, part == 15u) * smoothstep(0.12, 1.0, abs(phase));
+    let reach = AG_RAIL_SLIDES[(part - 15u) / 2u];
+    let slide = select(-reach, reach, (part & 1u) == 1u) * smoothstep(0.12, 1.0, abs(phase));
     return pos + vec3f(plug, 0., slide);
+}
+
+// The textured car's wheelsets are parts 21 to 26 from the B end (rail::lrv4
+// `TRUCK`, `AXLE`, `WHEEL_RADIUS`). Its `steer` carries the travel direction
+// in the sign and one plus the wheel's turn in the magnitude.
+fn ag_rail_axle(pos: vec3f, normal: ptr<function, vec3f>, tag: u32, steer: f32) -> vec3f {
+    let axle = ((tag >> 16u) & 255u) - 21u;
+    if (axle > 5u) { return pos; }
+    let hub = vec3f(0., 0.33, (f32(axle / 2u) - 1.) * 7.25 + select(-0.95, 0.95, (axle & 1u) == 1u));
+    let angle = (abs(steer) - 1.) * 6.283185307;
+    let c = cos(angle);
+    let s = sin(angle);
+    let d = pos - hub;
+    let n = *normal;
+    *normal = vec3f(n.x, n.y * c - n.z * s, n.y * s + n.z * c);
+    return hub + vec3f(d.x, d.y * c - d.z * s, d.y * s + d.z * c);
 }
 
 fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, weights: vec4<f32>, tag: u32) -> AgPose {
@@ -103,7 +124,7 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
             p.x *= a.steer;
             n = normalize(vec3f(n.x/max(0.01,a.steer),n.yz));
         } else if (kind == 1u) {
-            p = ag_rail_door(pos, tag, a.clip_phase);
+            p = ag_rail_axle(ag_rail_door(pos, tag, a.clip_phase), &n, tag, a.steer);
         }
     } else if (creature && (m.pad.w & AG_CREATURE_STRETCH) != 0u) {
         // a leash's segment: the unit-long part stretched to its span (steer), its

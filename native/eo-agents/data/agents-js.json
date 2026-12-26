@@ -58,13 +58,13 @@
    "lods": [
     {
      "url": "/assets/vehicles/fleet-v3/wagon-lod0.glb",
-     "sha256": "d898bdd5d1e6102bd1f86d834e1856c287d43f7ceed99959414ee14bc246e4b3",
-     "bytes": 6589460
+     "sha256": "b5505c954ec2773a8d079eee99dc4bb6f5b99fe1d73da45c539b6ded1cb0ff49",
+     "bytes": 6597712
     },
     {
      "url": "/assets/vehicles/fleet-v3/wagon-lod1.glb",
-     "sha256": "a33237bbc8c2b7ad1ae6abaf5282177514a6e3e715eb9a67857368935aa6d395",
-     "bytes": 1554856
+     "sha256": "ef37e98002f715a4185a7102ad1e8339dcdfdc92397b062b29fb2144c74dc518",
+     "bytes": 1562108
     },
     {
      "url": "/assets/vehicles/fleet-v3/wagon-lod2.glb",

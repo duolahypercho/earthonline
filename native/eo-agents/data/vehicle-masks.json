@@ -223,6 +223,20 @@
    },
    "corners": 430944
   },
+  "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
+   "glb_sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+   "maps": {
+    "path": "studio-cars/deliveryVan-lod0.masks.png",
+    "sha256": "3ea4579cc8d91ed4111026bfa5abfd8f92f59980c0edf91d32c18f8a894c571b",
+    "bytes": 20044114
+   },
+   "uv": {
+    "path": "studio-cars/deliveryVan-lod0.mask-uv.bin",
+    "sha256": "c84090a6d579d7ce34f814c7ebe2e7621da377181db13bbd3ef74d730eabccbc",
+    "bytes": 1739712
+   },
+   "corners": 434916
+  },
   "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {
    "glb_sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
    "maps": {

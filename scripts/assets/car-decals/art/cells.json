@@ -520,6 +520,72 @@
    "record": "car/livery/delivery-van",
    "density": 1,
    "tint": true
+  },
+  {
+   "cell": "parcel-sloth-side",
+   "svg": "parcel-sloth-side.svg",
+   "size_mm": [
+    2500,
+    950
+   ],
+   "record": "car/livery/parcel-brands",
+   "density": 0.75,
+   "tint": false
+  },
+  {
+   "cell": "parcel-whoops-side",
+   "svg": "parcel-whoops-side.svg",
+   "size_mm": [
+    2500,
+    950
+   ],
+   "record": "car/livery/parcel-brands",
+   "density": 0.75,
+   "tint": false
+  },
+  {
+   "cell": "parcel-fedup-side",
+   "svg": "parcel-fedup-side.svg",
+   "size_mm": [
+    2500,
+    950
+   ],
+   "record": "car/livery/parcel-brands",
+   "density": 0.75,
+   "tint": false
+  },
+  {
+   "cell": "parcel-sloth-rear",
+   "svg": "parcel-sloth-rear.svg",
+   "size_mm": [
+    600,
+    600
+   ],
+   "record": "car/livery/parcel-brands",
+   "density": 1,
+   "tint": false
+  },
+  {
+   "cell": "parcel-whoops-rear",
+   "svg": "parcel-whoops-rear.svg",
+   "size_mm": [
+    600,
+    600
+   ],
+   "record": "car/livery/parcel-brands",
+   "density": 1,
+   "tint": false
+  },
+  {
+   "cell": "parcel-fedup-rear",
+   "svg": "parcel-fedup-rear.svg",
+   "size_mm": [
+    600,
+    600
+   ],
+   "record": "car/livery/parcel-brands",
+   "density": 1,
+   "tint": false
   }
  ]
 }

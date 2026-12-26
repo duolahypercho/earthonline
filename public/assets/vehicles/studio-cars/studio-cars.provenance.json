@@ -56,6 +56,15 @@
       "aiGenerated": true,
       "aiTraining": "not permitted",
       "note": "Cab shape from an image-to-3D model (Tripo H3.5, paid plan), rebuilt as separate parts by script; cargo box, chassis, wheels, cabin and lamps modelled by script. The files hold no picture."
+    },
+    "deliveryVan": {
+      "imported": true,
+      "master": "van.blend",
+      "masterSha256": "825a338121e95522f68eec9c06e8fba60f4a885c8e1d9d39541f6c8c2994d605",
+      "generator": "Tripo H3.5 (AI-generated body shape), rebuilt by script in Blender 4.5.3 LTS",
+      "aiGenerated": true,
+      "aiTraining": "not permitted",
+      "note": "Body shape from an image-to-3D model (Tripo H3.5, paid plan), rebuilt as separate parts by script; cabin, wheels, engine bay, load space, underside and lamps modelled by script. No picture is used."
     }
   },
   "outputs": {
@@ -148,6 +157,21 @@
       "triangles": 5999,
       "sha256": "254e633a2a61587593599c77c021c6ce93600b8aa69aa8c5fd389d3dadfee20a",
       "bytes": 493360
+    },
+    "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
+      "triangles": 144972,
+      "sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+      "bytes": 6257848
+    },
+    "/assets/vehicles/studio-cars/deliveryVan-lod1.glb": {
+      "triangles": 21846,
+      "sha256": "a233bf66ef345b8e06a7890c228c70df727237400f253061375912414191988a",
+      "bytes": 1151336
+    },
+    "/assets/vehicles/studio-cars/deliveryVan-lod2.glb": {
+      "triangles": 5952,
+      "sha256": "a56b920c5ed9c17621af98510a53268b14060b5fd24163cdb416edeac6942dbf",
+      "bytes": 403068
     }
   }
 }

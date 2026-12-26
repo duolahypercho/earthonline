@@ -268,14 +268,25 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
     // consume the road fleet's LOD quota nor cast through the ground.
     if (m.skeleton == AG_RAIL) {
         let r = vec3<f32>(s.r);
+        // A car with its own levels picks one by the distance to its nearest
+        // point, a long body seen from beside it. Its casters start a level down.
+        var lod = 0u;
+        var caster = vec3<u32>(0u);
+        if (any(m.meshes.yzw != m.meshes.xxx)) {
+            let along = ag_rotate(a.rot, vec3<f32>(0.0, 0.0, 1.0));
+            let to = ag.cam.xyz - s.c;
+            let near = s.c + along * clamp(dot(to, along), -s.r, s.r);
+            lod = min(ag_tier_by_distance(0u, distance(near, ag.cam.xyz)), 3u);
+            caster = max(vec3<u32>(lod), vec3<u32>(1u, 2u, 3u));
+        }
         if ((views & 1u) != 0u && ag_in_camera(s) && !ag_occluded(s.c - r, s.c + r)) {
-            ag_records[i * AG_VIEWS] = ag_take(0u, m.meshes.x, 0u);
+            ag_records[i * AG_VIEWS] = ag_take(0u, m.meshes[lod], lod);
         }
         // Only above-ground trains and structures can cast a sun shadow.
         if (a.anim == 0.0) {
             for (var c = 0u; c < 3u; c++) {
                 if ((views & (2u << c)) != 0u && ag_in_cascade(c, s)) {
-                    ag_records[i * AG_VIEWS + c + 1u] = ag_take(c + 1u, m.meshes.x, 0u);
+                    ag_records[i * AG_VIEWS + c + 1u] = ag_take(c + 1u, m.meshes[caster[c]], caster[c]);
                 }
             }
         }

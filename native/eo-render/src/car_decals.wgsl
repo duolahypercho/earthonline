@@ -47,6 +47,11 @@ const AG_CAR_DECAL_CLEAN_AIR_SHARE: f32 = 0.4;
 const AG_CAR_DECAL_PLUGIN_SHARE: f32 = 0.08;
 const AG_CAR_DECAL_TRADE_SHARE: f32 = 0.5;
 const AG_CAR_DECAL_DELIVERY_SHARE: f32 = 0.4;
+const AG_CAR_DECAL_SLOTH_PAINT: vec3<f32> = vec3<f32>(47.0, 74.0, 104.0) / 255.0;
+const AG_CAR_DECAL_WHOOPS_PAINT: vec3<f32> = vec3<f32>(90.0, 70.0, 55.0) / 255.0;
+const AG_CAR_DECAL_FEDUP_PAINT: vec3<f32> = vec3<f32>(233.0, 234.0, 230.0) / 255.0;
+const AG_CAR_DECAL_FEDUP_SHARE: f32 = 0.22;
+const AG_CAR_DECAL_REWRAP: f32 = 4.0;
 const AG_CAR_DECAL_CUT_NEAR: f32 = 60.0;
 const AG_CAR_DECAL_CUT_FAR: f32 = 160.0;
 const AG_CAR_DECAL_FACING: f32 = 0.5;
@@ -78,6 +83,7 @@ const AG_DECAL_BUMPER: u32 = 8u;
 const AG_DECAL_TAXI: u32 = 9u; // 9..15: words, scheme, numbers
 const AG_DECAL_TRADE: u32 = 16u; // 16, 17
 const AG_DECAL_DELIVERY: u32 = 18u; // 18, 19
+const AG_DECAL_BRAND: u32 = 20u; // 20..22: a parcel brand's sides and rear door
 // A slot's flags (t0.w).
 const AG_DECAL_INSIDE: u32 = 1u;
 const AG_DECAL_FLAT: u32 = 2u;
@@ -214,10 +220,24 @@ fn ag_decal_clean_year(h: f32, model_year: f32) -> f32 {
     return max(2022.0 + floor(ag_decal_draw(h, 9u) * 4.0), ceil(model_year));
 }
 
+// The parcel brand a van painted `color` belongs to: 0 none, 1 jungle sloth, 2 Whoops, 3 Fed Up
+// (car/livery/parcel-brands: the paint picks it, and a share of the white vans).
+fn ag_decal_brand(h: f32, color: u32) -> u32 {
+    let c = vec3<f32>(f32(color & 255u), f32((color >> 8u) & 255u), f32((color >> 16u) & 255u)) / 255.0;
+    let near = vec3<f32>(0.5 / 255.0);
+    let sloth = all(abs(c - AG_CAR_DECAL_SLOTH_PAINT) < near);
+    let whoops = all(abs(c - AG_CAR_DECAL_WHOOPS_PAINT) < near);
+    let fedup = all(abs(c - AG_CAR_DECAL_FEDUP_PAINT) < near) & (select(ag_decal_draw(h, 15u), 0.0, AG_DECAL_ALL) < AG_CAR_DECAL_FEDUP_SHARE);
+    return select(0u, 1u, sloth) + select(0u, 2u, whoops) + select(0u, 3u, fedup);
+}
+
 // What a car carries in slot `s`: the cell's step from the slot's first, and its years on
 // the car. Recomputed from the hash per slot (no array indexed per pixel: compiled in, one
 // costs the agents' pipelines whether it runs or not).
-fn ag_decal_slot(h: f32, s: u32, snapshot: f32, age: f32, model_year: f32) -> vec2<f32> {
+fn ag_decal_slot(h: f32, s: u32, snapshot: f32, age: f32, model_year: f32, brand: u32) -> vec2<f32> {
+    if (s >= AG_DECAL_BRAND) {
+        return vec2<f32>(f32(max(brand, 1u) - 1u), min(age, AG_CAR_DECAL_REWRAP));
+    }
     if (s <= AG_DECAL_PERMIT_BUMPER) {
         let year = ag_decal_permit_year(h, model_year);
         return vec2<f32>(year - 2019.0, snapshot - year + 0.5);
@@ -244,7 +264,7 @@ fn ag_decal_slot(h: f32, s: u32, snapshot: f32, age: f32, model_year: f32) -> ve
 
 // The slots a car carries of those its body has (`have`) (their cells and years:
 // `ag_decal_slot`).
-fn ag_decal_pick(h: f32, have: u32, liveries: u32, dist: f32, snapshot: f32, age: f32, model_year: f32) -> u32 {
+fn ag_decal_pick(h: f32, have: u32, liveries: u32, dist: f32, snapshot: f32, age: f32, model_year: f32, brand: u32) -> u32 {
     // (selects, no branch: agents_draw.wgsl `ag_cp_settle`)
     let small = dist < AG_CAR_DECAL_CUT_NEAR;
     // an SF permit (virtual since 2022-04-01): a relic of a year the car was on the road
@@ -261,7 +281,7 @@ fn ag_decal_pick(h: f32, have: u32, liveries: u32, dist: f32, snapshot: f32, age
     on |= select(0u, 127u << AG_DECAL_TAXI, (liveries & AG_DECAL_IS_TAXI) != 0u);
     let u = select(ag_decal_draw(h, 13u), 0.0, AG_DECAL_ALL);
     let van = select(select(0u, 3u << AG_DECAL_DELIVERY, u < AG_CAR_DECAL_TRADE_SHARE + AG_CAR_DECAL_DELIVERY_SHARE), 3u << AG_DECAL_TRADE, u < AG_CAR_DECAL_TRADE_SHARE);
-    on |= select(0u, van, (liveries & AG_DECAL_IS_VAN) != 0u);
+    on |= select(0u, select(van, 7u << AG_DECAL_BRAND, brand != 0u), (liveries & AG_DECAL_IS_VAN) != 0u);
     return on & have;
 }
 
@@ -300,7 +320,8 @@ fn ag_decal_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut
     let state = ag_decal_car_state(a, h, snapshot);
     let age = state.x;
     let model_year = state.y;
-    var live = ag_decal_pick(h, head.x, head.y, dist, snapshot, age, model_year);
+    let brand = ag_decal_brand(h, a.color);
+    var live = ag_decal_pick(h, head.x, head.y, dist, snapshot, age, model_year, brand);
     let nb = ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n);
     let lum = dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
     let letter = ag_decal_linear(select(AG_CAR_DECAL_LETTER_LIGHT, AG_CAR_DECAL_LETTER_DARK, lum > 0.18));
@@ -317,7 +338,7 @@ fn ag_decal_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut
         }
         let t1 = ag_decal_texel(2u + 4u * s, a.model + 1u);
         let t3 = ag_decal_f(4u + 4u * s, a.model + 1u);
-        let slot = ag_decal_slot(h, s, snapshot, age, model_year);
+        let slot = ag_decal_slot(h, s, snapshot, age, model_year, brand);
         let cell = t1.w + u32(slot.x);
         let digits = (flags >> AG_DECAL_DIGITS_SHIFT) & 15u;
         // the cell's art at its real size times the slot's scale; a number its digits' run
@@ -355,7 +376,7 @@ fn ag_decal_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut
             cell_st.x = digit_geo.z + (f32(value) + f) * digit_geo.w;
         }
         let face = smoothstep(AG_CAR_DECAL_FACING, min(AG_CAR_DECAL_FACING + 0.15, 1.0), dot(nb, n));
-        let reach = select(near, far, (flags & AG_DECAL_TINT) != 0u);
+        let reach = select(near, far, s >= AG_DECAL_TAXI); // (the liveries, tinted or not)
         let rect = ag_decal_f(cell, AG_DECAL_CELL_ROW);
         // (the atlas is on the GPU from its 2048 level: half its texels)
         var texels_per_m = (rect.z - rect.x) * AG_DECAL_ATLAS * 0.5 / cell_size.x;

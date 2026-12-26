@@ -3112,7 +3112,7 @@
   "/assets/vehicles/fleet-v3/wagon-lod0.glb": {
    "set": "fleet-v3",
    "body": "wagon",
-   "glb_sha256": "d898bdd5d1e6102bd1f86d834e1856c287d43f7ceed99959414ee14bc246e4b3",
+   "glb_sha256": "b5505c954ec2773a8d079eee99dc4bb6f5b99fe1d73da45c539b6ded1cb0ff49",
    "type": "passenger",
    "brake": "car/brake/midsize",
    "tread": "ribbed",
@@ -3121,7 +3121,7 @@
    "lods": [
     {
      "url": "/assets/vehicles/fleet-v3/wagon-lod0.glb",
-     "sha256": "d898bdd5d1e6102bd1f86d834e1856c287d43f7ceed99959414ee14bc246e4b3",
+     "sha256": "b5505c954ec2773a8d079eee99dc4bb6f5b99fe1d73da45c539b6ded1cb0ff49",
      "wheels": {
       "FL": [
        {
@@ -3187,7 +3187,7 @@
     },
     {
      "url": "/assets/vehicles/fleet-v3/wagon-lod1.glb",
-     "sha256": "a33237bbc8c2b7ad1ae6abaf5282177514a6e3e715eb9a67857368935aa6d395",
+     "sha256": "ef37e98002f715a4185a7102ad1e8339dcdfdc92397b062b29fb2144c74dc518",
      "wheels": {
       "FL": [
        {
@@ -5459,6 +5459,150 @@
         "groove_depths_mm": [],
         "tread_tiles": 11,
         "knots_mm": [[-100.0, -51.0], [100.0, -34.0]]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
+   "set": "studio-cars",
+   "body": "deliveryVan",
+   "glb_sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+   "type": "light_truck",
+   "brake": "car/brake/van",
+   "tread": "ribbed",
+   "tread_face": "off",
+   "why": "[2] modelled grooves, the light_truck map has 3: sidewall map only",
+   "lods": [
+    {
+     "url": "/assets/vehicles/studio-cars/deliveryVan-lod0.glb",
+     "sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+     "wheels": {
+      "FL": [
+       {
+        "axial_mm": [-115.0, 117.5],
+        "band_mm": [-63.0, 63.0],
+        "outer_radius_mm": 374.89,
+        "bead_radius_mm": 222.98,
+        "shoulder_radius_mm": [374.89, 374.89],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-16.59, 16.59],
+        "groove_depths_mm": [8.59, 8.59],
+        "tread_tiles": 12,
+        "knots_mm": [[-95.0, -63.0], [95.0, 63.0]]
+       }
+      ],
+      "FR": [
+       {
+        "axial_mm": [-115.0, 117.5],
+        "band_mm": [-63.0, 63.0],
+        "outer_radius_mm": 374.89,
+        "bead_radius_mm": 222.98,
+        "shoulder_radius_mm": [374.89, 374.89],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-16.69, 16.69],
+        "groove_depths_mm": [8.59, 8.59],
+        "tread_tiles": 12,
+        "knots_mm": [[-95.0, -63.0], [95.0, 63.0]]
+       }
+      ],
+      "RL": [
+       {
+        "axial_mm": [-113.0, 117.5],
+        "band_mm": [-63.0, 63.0],
+        "outer_radius_mm": 374.89,
+        "bead_radius_mm": 222.98,
+        "shoulder_radius_mm": [374.89, 374.89],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-16.59, 16.59],
+        "groove_depths_mm": [8.59, 8.59],
+        "tread_tiles": 12,
+        "knots_mm": [[-95.0, -63.0], [95.0, 63.0]]
+       }
+      ],
+      "RR": [
+       {
+        "axial_mm": [-115.0, 117.5],
+        "band_mm": [-63.0, 63.0],
+        "outer_radius_mm": 374.89,
+        "bead_radius_mm": 222.98,
+        "shoulder_radius_mm": [374.89, 374.89],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [-16.69, 16.69],
+        "groove_depths_mm": [8.59, 8.59],
+        "tread_tiles": 12,
+        "knots_mm": [[-95.0, -63.0], [95.0, 63.0]]
+       }
+      ]
+     }
+    },
+    {
+     "url": "/assets/vehicles/studio-cars/deliveryVan-lod1.glb",
+     "sha256": "a233bf66ef345b8e06a7890c228c70df727237400f253061375912414191988a",
+     "wheels": {
+      "FL": [
+       {
+        "axial_mm": [-105.0, 114.07],
+        "band_mm": [-77.0, 89.0],
+        "outer_radius_mm": 374.89,
+        "bead_radius_mm": 208.85,
+        "shoulder_radius_mm": [360.89, 366.0],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [60.84],
+        "groove_depths_mm": [164.89],
+        "tread_tiles": 12,
+        "knots_mm": [[-95.0, -77.0], [95.0, 89.0]]
+       }
+      ],
+      "FR": [
+       {
+        "axial_mm": [-105.0, 114.07],
+        "band_mm": [-77.0, 89.0],
+        "outer_radius_mm": 374.89,
+        "bead_radius_mm": 208.85,
+        "shoulder_radius_mm": [360.89, 366.0],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [60.84],
+        "groove_depths_mm": [164.89],
+        "tread_tiles": 12,
+        "knots_mm": [[-95.0, -77.0], [95.0, 89.0]]
+       }
+      ],
+      "RL": [
+       {
+        "axial_mm": [-105.0, 114.07],
+        "band_mm": [-77.0, 89.0],
+        "outer_radius_mm": 374.89,
+        "bead_radius_mm": 208.85,
+        "shoulder_radius_mm": [360.89, 366.0],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [60.84],
+        "groove_depths_mm": [164.89],
+        "tread_tiles": 12,
+        "knots_mm": [[-95.0, -77.0], [95.0, 89.0]]
+       }
+      ],
+      "RR": [
+       {
+        "axial_mm": [-105.0, 114.07],
+        "band_mm": [-77.0, 89.0],
+        "outer_radius_mm": 374.89,
+        "bead_radius_mm": 208.85,
+        "shoulder_radius_mm": [360.89, 366.0],
+        "tread": "ribbed",
+        "cut_share": 0.0,
+        "grooves_mm": [60.84],
+        "groove_depths_mm": [164.89],
+        "tread_tiles": 12,
+        "knots_mm": [[-95.0, -77.0], [95.0, 89.0]]
        }
       ]
      }

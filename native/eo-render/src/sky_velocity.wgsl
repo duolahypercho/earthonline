@@ -45,7 +45,8 @@ fn ag_prev_world(
     let m = ag_models[a.model];
     if (m.skeleton == AG_RAIL) {
         if ((a.clip & 255u) != 1u) { return cur_world; }
-        return pa.pos + ag_rotate(pa.rot, ag_rail_door(pos, tag, pa.clip_phase));
+        var n: vec3f;
+        return pa.pos + ag_rotate(pa.rot, ag_rail_axle(ag_rail_door(pos, tag, pa.clip_phase), &n, tag, pa.steer));
     }
     var p = pos;
     if (m.model_class == AG_PERSON) {

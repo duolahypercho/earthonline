@@ -1703,10 +1703,10 @@ on 2026-12-10, each with the date of the owner's words it carries.
 3. **Factories, not assets.** A street, a building front, a roof, an
    interior, a plant, a patch of ground, a street prop and a person each
    come from a generator that reads the world record and a seed. One-off
-   models are for landmarks and for vehicles, which stay hand-built in
-   Blender by the repository's rule (AGENTS.md:293-294). The owner's
-   2026-12-04 budget for generated cars runs against that rule; C6
-   settles where generated assets are allowed, per class. A fix to a
+   models are for landmarks and for vehicles. Vehicle bodies may be
+   hand-built, generated (Tripo) or external where the licence allows
+   (the owner, 2026-12-25; AGENTS.md). C6 settles where generated assets
+   are allowed in the other classes. A fix to a
    kind of thing changes the shared generator or material for every
    instance of that kind, driven by data, and is proven by a citywide
    census and varied captures (the owner, 2026-12-09: "make sure you know
@@ -12218,7 +12218,7 @@ material value moves only on a measurement.
 | Id | Decision | Recommendation |
 | --- | --- | --- |
 | VHO1 | Push `engine/vehicles` (S22 keeps feed-driven vehicles opt-in and unpushed) | Push as a draft pull request, all opt-in; the feed stays in `external/`; shipping waits on counsel (F2, RL4, RL5). This conflicts with the master loop's wave rule "nothing pushed" (R06, 2026-12-09) and with S22's recommendation to keep it unpushed: only the owner's word moves it; until then it stays on one machine and the bench bot cannot reach it |
-| VHO2 | Making bodies: AGENTS.md:293-294 (2026-11-18) forbids a generator even as a shape guide; R43 (2026-12-04) sets $1 to $2 and under 10 h per generated car (C6). `urbanUtility`, a "generated-vehicle" receipt, already holds a sedan slot | Say which governs; if R43, change AGENTS.md by your word, keep the AI label and no-training rule (R61); the same blind round for every body, `urbanUtility` included |
+| VHO2 | Making bodies. **Answered 2026-12-25:** the owner allows Tripo bodies and external assets where legal; AGENTS.md is changed. R43's budget ($1 to $2, under 10 h a car) and the AI label and no-training rule (R61) stay | Done; the same blind round for every body, `urbanUtility` included |
 | VHO3 | Liveries and signs before counsel | Measured colours and feed route numbers with the notice; no logo, wordmark, seal or fleet number |
 | VHO4 | Who owns the rails' look (S24) | Streets (ST15, SD3); VH4 supplies the data |
 | VHO5 | Downloads (S27): the DMV counts, ferry feeds, fleet plans and the transit profile, bicycle and traffic counts, an NGSIM sample, charts and approaches | Each by a `DOWNLOAD:` request with size and licence when its item starts |
@@ -22241,7 +22241,7 @@ critics' eyes until counsel answers.
 | C3 | The lost builders | Rebuild in DA2's order. Freeze the eight `*-js` tables with a NOTICE and digest until their open sources are traced: their inputs are not in the repository (5.2) |
 | C4 | The ownership rulings of appendix A | As written, with the finished parts' rulings: the rails' look to streets (SD3, VHO4); one solids module (S15); light under trees has one owner (V2a is LI5.4) |
 | C5 | The next places | **Decided 2026-12-10 (R04, R05): not now.** "ignore the next city but the infra should be there". The Bay Area pilot and the layout cities wait until the owner names them; Earth readiness is O9 |
-| C6 | Where generated assets are allowed, per class | Class by class, as RL13's ledger: each labelled, never a reference. Already settled by the owner: generated sound effects are owner-only (R61; AO3), and generated models keep their AI label (R61; CH-D4). Shown by trial: generated PBR maps are not a surface (R18; SU10). Open for cars: AGENTS.md:293-294 forbids a generator even as a shape guide, while R43 set a budget per generated car. The owner says which governs (VHO2) |
+| C6 | Where generated assets are allowed, per class | Class by class, as RL13's ledger: each labelled, never a reference. Already settled by the owner: generated sound effects are owner-only (R61; AO3), and generated models keep their AI label (R61; CH-D4). Shown by trial: generated PBR maps are not a surface (R18; SU10). Cars, settled 2026-12-25: generated and external bodies are allowed where legal (VHO2; AGENTS.md) |
 | C7 | Real business names and private homes | Generic lettering and no owner data until counsel answers. Invented names already exist: 48 undrawn shop names (`shop_ground.rs:449-460`), and the supermarket's store and product names, which are drawn in play's look. Check the supermarket's names against the business register first (RL-D7). 21 Beaver Street is IN-D1 |
 | C8 (new) | Built real places not on in play's look (R16): the 19th Avenue fuel station (off everywhere, `--gas-station`, `play.rs:424`) and the garages (`--garage-structures`: 103 multi-storey, 102 of them generated; 5.6, `sf-garages.json.gz` at `46b37bbc`) | On now, each with its cost per bench path: the fuel station, and 833 Mission through IN12's `--surveyed-garages`. The 102 generated garages only if IN-D4 counts them as built from references. The Beaver Street house is already on (`play.rs:1273`; 5.6), so 3.9's list names it in error, as 3.2's Interiors row does in calling it opt-in |
 

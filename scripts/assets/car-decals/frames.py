@@ -26,7 +26,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 OUT = REPO / "native/eo-agents/data/car-decal-frames.json"
-SETS = ["public/assets/vehicles/fleet-v4", "public/assets/vehicles/fleet-v3", "public/assets/vehicles/patrol-sedan"]
+SETS = ["public/assets/vehicles/fleet-v4", "public/assets/vehicles/fleet-v3", "public/assets/vehicles/studio-cars", "public/assets/vehicles/patrol-sedan"]
 GLASS = {"VehicleGlass", "VehicleGlassTint", "VehicleWindshield"}
 COMP = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
@@ -150,6 +150,35 @@ def make(at, n, on):
     return {"origin": r(at), "across": r(across), "up": r(up), "normal": r(n), "on": on}
 
 
+def clear_panel(tris, mats, origin, direction):
+    """The frame at the middle of the smooth painted panel a ray meets, with the panel's size: up and
+    down to the first pressed edge, rail or trim (a step over 2.5 mm in a centimetre), and along the
+    body to its end or to other material, across door gaps and pillars up to 6 cm (lettering is
+    laid over those)."""
+    side = np.cross(np.array([0.0, 1.0, 0.0]), direction)
+
+    def run(step, jump, gap):
+        got = cast(tris, origin, direction)
+        at, last, bad = 0, got[0], 0
+        for k in range(1, 400):
+            got = cast(tris, origin + step * k, direction)
+            if got and mats[got[1]] == "paint" and abs(got[0] - last) <= jump * (bad + 1):
+                at, last, bad = k, got[0], 0
+            elif (bad := bad + 1) > gap:
+                break
+        return at * 0.01
+
+    first = cast(tris, origin, direction)
+    if first is None or mats[first[1]] != "paint":
+        return None
+    up, down = (run(np.array([0.0, d, 0.0]), 0.0025, 0) for d in (0.01, -0.01))
+    origin = origin + np.array([0.0, (up - down) / 2, 0.0])
+    fore, aft = (run(side * d, 0.01, 6) for d in (0.01, -0.01))
+    f = frame(tris, mats, origin, direction)
+    f["size"] = [round(2 * min(fore, aft), 4), round(up + down, 4)]
+    return f
+
+
 def body_frames(path: Path) -> dict:
     tris, mats, nodes = read_glb(path)
     lo, hi = tris.reshape(-1, 3).min(0), tris.reshape(-1, 3).max(0)
@@ -270,6 +299,22 @@ def body_frames(path: Path) -> dict:
         f = frame(tris, mats, np.array(o, dtype=np.float64), np.array(d, dtype=np.float64))
         if f:
             out[name] = f
+    # a plate on the rear door instead of the bumper (the studio van): the permit goes on the bumper's face
+    if out.get("rear_bumper_left", {}).get("on") == "plate":
+        f = frame(tris, mats, np.array([lo[0] + 0.68 * W, lo[1] + 0.18 * H, lo[2] - far]), np.array([0.0, 0.0, 1.0]))
+        if f:
+            out["rear_bumper_left"] = f
+    # a van's load space: the clear panel of its sides behind the doors, and of its left rear door
+    if path.name.startswith("deliveryVan"):
+        rays = {
+            "cargo_left": ([hi[0] + far, lo[1] + 0.63 * H, lo[2] + 0.3 * L], [-1, 0, 0]),
+            "cargo_right": ([lo[0] - far, lo[1] + 0.63 * H, lo[2] + 0.3 * L], [1, 0, 0]),
+            "rear_door_left": ([mid[0] + 0.17 * W, lo[1] + 0.66 * H, lo[2] - far], [0, 0, 1]),
+        }
+        for name, (o, d) in rays.items():
+            f = clear_panel(tris, mats, np.array(o, dtype=np.float64), np.array(d, dtype=np.float64))
+            if f:
+                out[name] = f
     seat = nodes.get("Seat_FL")
     return {"frames": out, "bounds": [[round(float(v), 4) for v in lo], [round(float(v), 4) for v in hi]],
             "driver_seat_x": None if seat is None else round(float(seat[0]), 4)}
