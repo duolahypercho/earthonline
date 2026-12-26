@@ -754,6 +754,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::sill_runs::accepts(s) => {} // read by eo-render (sill_runs.rs)
             s if eo_street::options::accepts(s) => {} // read by eo-street (options.rs)
             s if eo_landmarks::headland::accepts(s) => {} // read by eo-landmarks (headland.rs)
+            s if eo_props::bed_variety::accepts(s) => {} // read by eo-props (bed_variety.rs)
             s if eo_render::front_yard::PLAIN_SWITCHES.contains(&s) => {} // read by eo-render (front_yard.rs)
             s if eo_render::front_fit::SWITCHES.contains(&s) => {} // read by eo-render (front_fit.rs)
             s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)

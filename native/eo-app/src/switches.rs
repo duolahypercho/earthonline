@@ -537,6 +537,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--headland-scrub", "--no-headland-scrub", C::CommandLine, L::Crate, false, false, "eo-landmarks headland (eo-app props.rs, props/hill_rock.rs; eo-render props_types.wgsl pr_reach)", "coastal headlands' scrub and outcrops seen to about 800 m (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_landmarks::headland::accepts(a)).is_some_and(|a| a == "--headland-scrub")))
         .calls(&["headland::accepts("]),
+    row("--bed-variety", "--no-bed-variety", C::CommandLine, L::Crate, false, false, "eo-props bed_variety (eo-app props.rs; props_draw.wgsl spent heads)", "planted beds uneven: gaps, sizes, green among bloom, colour patches, spent heads (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_props::bed_variety::accepts(a)).is_some_and(|a| a == "--bed-variety")))
+        .calls(&["bed_variety::accepts("]),
     row("--leaf-litter", "--no-leaf-litter", C::CommandLine, L::Crate, false, true, "eo-render cc0::set_a_from_args (SET_A_LEAF_LITTER)", "the ground under trees and scrub as the CC0 fallen-leaves scan")
         .probe(|_, r| Some(eo_render::cc0::set_a_from_args(r) & eo_render::cc0::SET_A_LEAF_LITTER != 0))
         .calls(&["set_a_from_args(", "SET_A_LEAF_LITTER"]),
