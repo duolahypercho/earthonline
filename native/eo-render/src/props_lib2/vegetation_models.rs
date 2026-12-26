@@ -1932,7 +1932,10 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
                     Some(m) => {
                         // (`--crown-rim`) the trees' crowns open at their edges; not the shrubs'
                         let opened = (model < V_SHRUB && crate::crown_rim::on()).then(|| crate::crown_rim::open(m, id));
-                        lit_tree_mesh(&mut out.b, opened.as_ref().unwrap_or(m), m_bark, m_leaf, f32::INFINITY, light.as_ref());
+                        let opened = opened.as_ref().unwrap_or(m);
+                        // (`--leaf-size`) a tree's near cards at a leaf's size
+                        let small = (k == 0 && model < V_SHRUB && crate::leaf_size::on()).then(|| crate::leaf_size::split(opened));
+                        lit_tree_mesh(&mut out.b, small.as_ref().unwrap_or(opened), m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[k] = out.finish();
                     }
                     None => out.missing.push(format!("coastal species {id} {tier}: not cooked")),
@@ -1957,6 +1960,7 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
                 match crate::park_tree_mesh::forked(species, tier) {
                     Ok(tree) => {
                         let tree = if crate::crown_rim::on() { crate::crown_rim::open(&tree, species) } else { tree };
+                        let tree = if lod == 0 && crate::leaf_size::on() { crate::leaf_size::split(&tree) } else { tree };
                         lit_tree_mesh(&mut out.b, &tree, m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[lod] = out.finish();
                     }

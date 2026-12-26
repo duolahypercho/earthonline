@@ -546,6 +546,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--crown-rim", "--no-crown-rim", C::CommandLine, L::Crate, false, false, "eo-render crown_rim (props_lib2 vegetation_models.rs)", "park and hill trees' crowns open at the rim and between masses (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_rim::accepts(a)).is_some_and(|a| a == "--crown-rim")))
         .calls(&["crown_rim::accepts("]),
+    row("--leaf-size", "--no-leaf-size", C::CommandLine, L::Crate, false, false, "eo-render leaf_size (props_lib2 vegetation_models.rs)", "park and hill trees' near leaf cards over half a metre drawn as four of half the size (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::leaf_size::accepts(a)).is_some_and(|a| a == "--leaf-size")))
+        .calls(&["leaf_size::accepts("]),
     row("--park-soil-tone", "--no-park-soil-tone", C::CommandLine, L::Crate, false, false, "eo-render park_soil_tone (draw.wgsl)", "a park's earth grey-brown with green patches, never brick red (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::park_soil_tone::accepts(a)).is_some_and(|a| a == "--park-soil-tone")))
         .calls(&["park_soil_tone::accepts("]),
