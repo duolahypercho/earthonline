@@ -4,28 +4,28 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1666,
-  "names": 2853,
+  "features": 1670,
+  "names": 2861,
   "kill_only": 320,
   "opt_in_only": 159,
-  "both_forms": 1187,
+  "both_forms": 1191,
   "play_look_on": 279,
-  "refused": 33,
+  "refused": 35,
   "other_program": 24,
   "accepted_unread": 28,
   "read_by_index": 0,
-  "documented_refused": 28
+  "documented_refused": 30
  },
  "by_stream": {
   "AU": 9,
-  "BU": 198,
+  "BU": 200,
   "CA": 74,
   "CH": 64,
   "DA": 2,
   "EN": 6,
   "GA": 471,
   "LF": 20,
-  "LI": 232,
+  "LI": 233,
   "ON": 8,
   "PF": 66,
   "PH": 2,
@@ -34,7 +34,7 @@
   "ST": 71,
   "SU": 24,
   "TE": 56,
-  "VG": 143,
+  "VG": 144,
   "VH": 75,
   "WA": 81
  },
@@ -48,8 +48,9 @@
    "distant-road-surfaces",
    "east-span-optics",
    "east-span-shoulders",
-   "evening-shops",
+   "ferry-dark-doors",
    "furniture",
+   "garage-aprons",
    "golden-gate-deck-seals",
    "golden-gate-distant-lamps",
    "golden-gate-exposed-aggregate",
@@ -64,6 +65,7 @@
    "golden-gate-toll-lanes",
    "highway-rock-clearance",
    "joined-road-decks",
+   "leaf-size",
    "pane-transmittance",
    "room-blind-runs",
    "room-dim",
@@ -72,7 +74,7 @@
    "shared-ramp-joints",
    "stacked-portal-cover",
    "structure-edge-lines",
-   "zip-barrier"
+   "wavy-glass"
   ],
   "accepted_unread": [
    "aged-aggregate",
@@ -109,13 +111,14 @@
    "--area-paint",
    "--brake",
    "--check",
-   "--evening-shops",
+   "--ferry-dark-doors",
    "--frontage",
+   "--garage-aprons",
    "--glb",
    "--install",
    "--lawn-blades",
    "--measured-aerosol",
-   "--no-evening-shops",
+   "--no-ferry-dark-doors",
    "--no-frontage-datum",
    "--no-frontage-drives",
    "--no-frontage-planting",
@@ -125,6 +128,7 @@
    "--no-overlap",
    "--no-victorian-clad-basement",
    "--no-victorian-post-fix",
+   "--no-wavy-glass",
    "--offline",
    "--rear",
    "--record",
@@ -133,7 +137,7 @@
    "--runtime",
    "--tower-crowns",
    "--tyre-type",
-   "--zip-barrier"
+   "--wavy-glass"
   ]
  },
  "switches": [
@@ -12749,23 +12753,21 @@
    "added_commit": "971b55c5",
    "parser": {
     "--evening-shops": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-evening-shops": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   },
   {
    "feature": "exact",
@@ -14193,6 +14195,49 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "ferry-dark-doors",
+   "on": "--ferry-dark-doors",
+   "off": "--no-ferry-dark-doors",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-landmarks",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-landmarks/src/ferry_building.rs",
+    "native/eo-render/src/far_wear.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "a4ab6681",
+   "parser": {
+    "--ferry-dark-doors": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-ferry-dark-doors": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "ferry-interior",
@@ -15734,6 +15779,48 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "garage-aprons",
+   "on": "--garage-aprons",
+   "off": "--no-garage-aprons",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render",
+    "eo-street"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/surface_wear.rs",
+    "native/eo-street/src/street_dress.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "8fe40597",
+   "parser": {
+    "--garage-aprons": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-garage-aprons": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "garage-arrows",
@@ -25434,6 +25521,47 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "leaf-size",
+   "on": "--leaf-size",
+   "off": "--no-leaf-size",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-render/src/leaf_size.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "714426f7",
+   "parser": {
+    "--leaf-size": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-leaf-size": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "leaf-sky-wrap",
@@ -57828,6 +57956,47 @@
    "status": []
   },
   {
+   "feature": "wavy-glass",
+   "on": "--wavy-glass",
+   "off": "--no-wavy-glass",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-render/src/far_wear.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "a4ab6681",
+   "parser": {
+    "--wavy-glass": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-wavy-glass": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
+  },
+  {
    "feature": "wb-high-sun",
    "on": null,
    "off": "--no-wb-high-sun",
@@ -59556,23 +59725,21 @@
    "added_commit": "c58368e5",
    "parser": {
     "--zip-barrier": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-zip-barrier": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
-     "net": "unknown",
-     "ui": "unknown"
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
-   "status": [
-    "refused"
-   ]
+   "status": []
   }
  ],
  "documented": [
