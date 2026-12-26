@@ -332,6 +332,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));
     registered.insert(("--far-roofs".into(), "--no-far-roofs".into()));
     registered.insert(("--far-walls".into(), "--no-far-walls".into()));
+    registered.insert(("--window-rule".into(), "--no-window-rule".into()));
     registered.insert(("--house-paints".into(), "--no-house-paints".into()));
     registered.insert(("--people-loose".into(), "--no-people-loose".into()));
     registered.insert(("--car-street-mix".into(), "--no-car-street-mix".into()));

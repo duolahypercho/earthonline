@@ -802,6 +802,9 @@ fn hl_windows(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: vec3<f
     if (!sky_on(skyu.flags.x, SKY_LIGHTS) || dusk <= 0.0 || glass <= 0.0 || abs(n.y) > 0.3) {
         return vec3<f32>(0.0);
     }
+    if (WL_ON) {
+        return hl_rule_night(in, world, n, glass, dpx, dpy, dusk);
+    }
     if (FL_NIGHT) {
         var lit_room = hl_night_windows(in, world, n, glass, dpx, dpy, dusk);
         if (FL_WALL_LIFE) {
@@ -1035,6 +1038,27 @@ fn cw_streaks(gf: u32, along: f32, y: f32, depth_top: f32, storey: f32, fx: f32)
     let broad = hl_h3(gf, i32(floor(along / 5.5)), 108u) - 0.5;
     let keep = 1.0 - smoothstep(0.45, 1.8, fx);
     return 1.0 - CW_STREAK * (mix(0.16, max(run, 0.6 * sill), keep)) + 0.10 * broad;
+}
+
+// (`--window-rule`, rooms.wgsl `wl_window`) the far window by the near rooms' own rule: window by
+// window, then its storey's mean once a bay is under a pixel, then the building's once a storey is.
+fn hl_rule_night(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: vec3<f32>, dpy: vec3<f32>, dusk: f32) -> vec3<f32> {
+    let tower = (in.flags & HL_TOWER) != 0u;
+    let office = (in.flags & HL_RESIDENTIAL) == 0u;
+    let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+    let fx = abs(dot(dpx.xz, t)) + abs(dot(dpy.xz, t));
+    let fy = abs(dpx.y) + abs(dpy.y);
+    let up = fract(world.y / WL_STOREY_M);
+    let a1 = smoothstep(0.35, 0.9, fx / WL_BAY_M);
+    var light = wl_far_light(in.group, n, world, office, fx, fy, look.rooms_env, look.rooms_work);
+    // the slab and spandrel between a storey's head and the next sill stay dark
+    let slab = mix(1.0 - smoothstep(0.78, 0.86, up) * 0.9, 0.82, smoothstep(0.45, 1.0, fy / WL_STOREY_M));
+    // a lit lobby and entrance at a tower's foot
+    let foot = in.world.y - hl_group_top[in.group].x;
+    if (tower && foot < 6.0) {
+        light = max(light, vec3<f32>(0.7, 0.52, 0.32) * (WL_LEVEL * (1.0 - 0.5 * a1)));
+    }
+    return light * (glass * slab * skyu.bloom_w2.z * 25.0 / LK_PI * dusk);
 }
 
 // ---- (`--far-facades`, facade_age.wgsl `ff_on()`) the far roofs and glass ----

@@ -622,6 +622,11 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
     // The street's canyon: the lowest storeys see less sky.
     (*s).ao = (*s).ao * mix(0.78, 1.0, smoothstep(0.0, 12.0, y));
     var emit = fb_night(in.object, cell, cov, office && cls != FB_ROW_BAYS, a);
+    if (WL_ON && look.rooms_env.x > 0.0 && sky_on(skyu.flags.x, SKY_LIGHTS) && cov > 0.0 && frame.copy_step.z < 0.5) {
+        // (`--window-rule`) the far box's windows by the one rule
+        let wl_w = wl_window(objects[in.object].lod_group, (*s).n, in.world, fract(in.world.y / WL_STOREY_M), office, look.rooms_env, look.rooms_work);
+        emit = wl_w.light * (wl_w.on * cov * skyu.bloom_w2.z * 25.0 / LK_PI * look.rooms_env.x);
+    }
     if (SF_PHOTOREAL && cov > 0.01 && look.rooms_env.x > 0.0 && sky_on(skyu.flags.x, SKY_LIGHTS)) {
         // Subtle ceiling-to-sill interior luminance gradient + partial horizontal/vertical blinds
         // on distant night tower panes (card6 Pin 6) so lit windows read as occupied office floors

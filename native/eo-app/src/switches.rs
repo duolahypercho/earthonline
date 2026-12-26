@@ -839,6 +839,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-far-roofs", "as --far-roofs"),
     ("--far-walls", "the far layer's windows one by one, darker stone windows and rain streaks (eo-render far_wear.rs): buildings"),
     ("--no-far-walls", "as --far-walls"),
+    ("--window-rule", "one rule for lit windows at every distance (eo-render far_wear.rs, rooms.wgsl wl_window): buildings by night"),
+    ("--no-window-rule", "as --window-rule"),
     ("--no-tower-crowns", "a tall tower's crown floodlit at night (eo-render hlod.rs tower_crowns): buildings"),
     ("--front-yards", "the front yard paved to the facade at the walk's level (eo-street grounding, main.rs kit_look_switch): street and kit ground"),
     ("--no-front-yards", "as --front-yards"),
