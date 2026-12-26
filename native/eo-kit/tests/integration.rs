@@ -2,6 +2,7 @@ mod clutter;
 mod pcg;
 mod pcg_neighborhood;
 mod determinism;
+mod facade_orders;
 mod front_doors;
 mod frontage_datum;
 mod frontage_levels;

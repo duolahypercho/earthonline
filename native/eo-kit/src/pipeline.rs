@@ -774,6 +774,9 @@ pub fn plan_building_with(rec: &LoadedRecord, world: &KitWorld, self_id: u32, ba
     }
     let mut plan = plan_elevation(&spec, &frame, base_y);
     archetypes::detail_for(c.archetype, &mut plan, &frame, &spec);
+    if crate::facade_orders::enabled() {
+        crate::facade_orders::add(&mut plan, &frame, &c); // (`--facade-orders`) base, piers, courses, penthouse by age
+    }
     if !garage {
         crate::shop_ground::add(&mut plan, &frame, &spec);
     }
