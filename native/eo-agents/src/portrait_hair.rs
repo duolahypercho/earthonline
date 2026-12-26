@@ -183,7 +183,10 @@ impl Cut {
                 let f = key + 4 + k as u32 * 5;
                 let offset = noise(f);
                 let lift = 0.018 + 0.094 * noise(f + 1).powi(2);
-                let bend = 0.078 + 0.86 * noise(f + 2);
+                // Tightly gathered hairs stay within their neighbouring
+                // guides as the comb line turns over the forehead.
+                let reach = if free < 0.1 { 0.63 } else { 0.86 };
+                let bend = 0.078 + reach * noise(f + 2);
                 let phi = noise(f + 3) * TAU;
                 let end = 0.66 + 0.34 * noise(f + 4);
                 self.sheet([1, tess.along], (offset * 255.) as u8, free, true, |u, t| {
@@ -387,24 +390,33 @@ fn hairline(a: f32, seed: f32) -> Vec3 {
 }
 
 fn gather(u: f32, t: f32, seed: f32) -> Vec3 {
-    let a = (0.5 - u) * TAU;
-    // Shared roots follow the same contour. Let the locks separate only
-    // after leaving the scalp, where differences in lift are visible.
-    let mut root = hairline(a, 0.5 + 0.21 * (seed - 0.5));
-    // Tuck the pulled-back section over the ear before it falls to the nape.
-    let ear = (1. - ((a.abs() - 1.72) / 0.82).powi(2)).max(0.);
-    root.y += 0.57 * ear * ear;
-    root.x *= 1. - 0.058 * ear * ear;
+    let (sin, cos) = ((0.5 - u) * TAU).sin_cos();
+    let a = sin.atan2(cos);
+    let b = a.abs();
+    let ease = |x: f32| {
+        let v = x.clamp(0., 1.);
+        v * v * (3. - 2. * v)
+    };
+    // Lower the comb line to the top of the ear, then trace the hollow
+    // behind it. A second rise here reverses the direction of the locks.
+    let rim = hairline(a, 0.5 + 0.21 * (seed - 0.5));
+    let edge = 0.31 - 0.262 * ease((b - 0.75) / 0.65)
+        - 0.133 * ease((b - 1.53) / 0.34)
+        - 0.583 * ease((b - 1.73) / 0.48)
+        - 0.12 * ease((b - 2.21) / 0.81);
+    let depth = (1. - edge * edge).sqrt() *
+        (0.971 - 0.035 * ease((b - 1.42) / 0.38) + 0.032 * ease((b - 2.18) / 0.44));
+    let root = rim.lerp(vec3(sin * depth, edge, cos * depth), ease((b - 0.74) / 0.31));
     // Follow the scalp closely for the first few rows before lifting.
     let t = t * (1. - 0.36 * (1. - t).powi(4));
     let lift = (PI * t).sin();
-    let sweep = a + lift * (-0.259 + 0.107 * (a * 2. + 0.67).sin() + 0.021 * (6. * a - 7. * t).sin());
-    let (sin, cos) = (sweep - a).sin_cos();
+    let sweep = lift * (-0.081 + 0.031 * (a * 2. + 0.67).sin());
+    let (sin, cos) = sweep.sin_cos();
     let arc_root = vec3(root.x * cos + root.z * sin, root.y, root.z * cos - root.x * sin);
     let aim = vec3(-0.04, 0.82, -0.61);
     let arc = arc_root.lerp(aim, 0.91 * t).normalize_or(aim);
-    let fullness = 0.082 + 0.042 * (4. * a - 0.7).sin() + 0.043 * (seed - 0.5)
-        + 0.016 * (7. * a + 5. * t + seed).sin();
+    let fullness = 0.065 + 0.021 * (4. * a - 0.7).sin() + 0.026 * (seed - 0.5)
+        + 0.013 * (7. * a + 5. * t + seed).sin();
     let band = (t * 4.3).min(1.);
     let shape = Vec3::splat(root.length()).lerp(vec3(1.092, 1.099, 1.134), band * band * (3. - 2. * band));
     arc * (shape + Vec3::splat(fullness * lift)) + Vec3::X * (0.031 * (seed - 0.5) * lift)
@@ -757,6 +769,34 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gathered_roots_follow_the_ear_and_nape_without_folding() {
+        for style in [PortraitHair::Bun, PortraitHair::Ponytail] {
+            for index in [0, 1, 4, 7, 13] {
+                for (level, dense) in [(0, true), (0, false), (1, false), (2, false), (3, false)] {
+                    let cut = build(style, index, level, dense);
+                    let root_count = Tessellation::new(level, dense).count;
+                    let end = cut.sheets[root_count].0 as usize;
+                    for tri in &cut.triangles {
+                        if tri[0] as usize >= end {
+                            break;
+                        }
+                        let [a, b, c] = tri.map(|i| cut.vertices[i as usize]);
+                        let face = (b.p - a.p).cross(c.p - a.p);
+                        assert!(face.dot(a.normal + b.normal + c.normal) > 0.);
+                    }
+                }
+            }
+        }
+        for side in [-1., 1.] {
+            let edge = |angle: f32| gather(0.5 - side * angle / TAU, 0., 0.5);
+            assert!((0.02..0.15).contains(&edge(1.55).y));
+            assert!(edge(1.95).y < -0.25);
+            assert!(edge(2.45).y < -0.65);
+            assert!(edge(1.55).x.abs() < 1.);
+        }
+    }
 
     #[test]
     fn portrait_hair_keeps_the_part_close_to_the_forehead() {
