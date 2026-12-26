@@ -1310,7 +1310,6 @@ const LT_REAR_COS_OUTER: f32 = {:.6};\n\
 const LT_REAR_COS_INNER: f32 = {:.6};\n\
 const LT_REAR_KIND: u32 = {REAR_LAMP_KIND}u;\n\
 const LT_REAR_LENS_M2: f32 = {:?};\n\
-const LT_REAR_PACK: f32 = {:?};\n\
 // a body without its own lamps: above the rear axle by this, behind it by this (m)\n\
 const LT_REAR_STAND_IN: vec3<f32> = vec3<f32>(0.0, 0.55, 0.95);\n\
 // the light leaves this far behind the body's tail (m)\n\
@@ -1330,7 +1329,6 @@ const LT_HEAD_LENS_SHARE: f32 = 0.06;\n{}{}",
         REAR_LAMP_EDGE_DEG.to_radians().cos(),
         REAR_LAMP_FULL_DEG.to_radians().cos(),
         rear.lens_m2,
-        eo_agents::vehicles::REAR_LAMP_PACK,
         rear_lamp_shape_fn("lt"),
         // (`--car-lamp-master`, item 9) the turn, hazard and reversing lights from the records
         crate::car_lamp_master::signal_lights_wgsl(crate::wgsl!("agents_lamps.wgsl"))

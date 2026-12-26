@@ -755,18 +755,13 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     lt_signal_lights(a, m, false);
-    // The headlamps: above the front wheels' pivots, at the nose; aimed 14 m
-    // ahead and 1.15 m down (vehicle-presentation.js VEHICLE_LIGHTS), cone
-    // 0.42 rad, penumbra 0.55.
-    let fl = m.wheel[0].xyz;
-    var lat = abs(fl.x) * 0.78;
-    var up = fl.y + 0.28;
-    var fwd = fl.z + 0.8;
-    if (lat < 0.2) {
-        lat = 0.62;
-        up = 0.7;
-        fwd = m.center.z + m.radius * 0.85;
-    }
+    // The headlamps: at the body's own lenses (agents_lamps.wgsl `lt_head_lamp_at`);
+    // aimed 14 m ahead and 1.15 m down (vehicle-presentation.js VEHICLE_LIGHTS),
+    // cone 0.42 rad, penumbra 0.55.
+    let head = lt_head_lamp_at(m);
+    let lat = head.x;
+    let up = head.y;
+    let fwd = head.z;
     let axis = normalize(lt_rotate(a.rot, vec3<f32>(0.0, -0.0819, 1.0)));
     let outer = 0.42;
     for (var s = 0; s < 2; s = s + 1) {

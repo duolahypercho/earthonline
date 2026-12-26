@@ -1049,45 +1049,95 @@ pub fn contact_words(s: &ContactShape) -> ([u32; 4], [f32; 2]) {
     ([mm(s.lower_half_w, s.clearance), mm(s.z0, s.z1), mm(s.belt, s.upper_half_w), mm(s.uz0, s.uz1)], [s.top, s.tyre_half_w])
 }
 
-/// (`--car-lamps`) Where a body's rear lamps are: the mean of the vertices of
-/// its tail and brake lamp materials (`M_TAIL`, `M_BRAKE`) behind `mid_z`,
-/// x as the distance from the centre line (the left lamp; the right one
-/// mirrors it), y up, z along, metres in the body frame. `parts` yields each
-/// vertex of the body's full level with its material's flags (a vertex once
-/// per triangle it is in, so a lamp's larger faces weigh more). None for a
-/// body without rear lamps.
+/// (`--car-lamps`) Where a body's rear lamps are: the area-weighted centre of
+/// its tail and brake lamp faces (`M_TAIL`, `M_BRAKE`) behind `mid_z`, x as the
+/// distance from the centre line (the left lamp; the right one mirrors it), y
+/// up, z along, metres in the body frame. `parts` yields the full level's
+/// triangles, three vertices each with its material's flags. None for a body
+/// without rear lamps.
 pub fn rear_lamp<'a>(parts: impl Iterator<Item = (&'a AgentVertex, u32)>, mid_z: f32) -> Option<[f32; 3]> {
-    let (mut s, mut n) = ([0f64; 3], 0u32);
-    for (v, flags) in parts {
-        if flags & (M_TAIL | M_BRAKE) != 0 && v.pos[2] < mid_z {
-            s[0] += v.pos[0].abs() as f64;
-            s[1] += v.pos[1] as f64;
-            s[2] += v.pos[2] as f64;
-            n += 1;
+    lamp_centre(&lamp_faces(parts), M_TAIL | M_BRAKE, mid_z, false)
+}
+
+/// The same for the headlamps, ahead of `mid_z`: the lit `M_HEAD` faces (the
+/// projectors and reflector elements), else the running lamps' (`M_DRL`). The
+/// highest group found on both flanks: fog lamps sit under the headlamps, a
+/// spotlight on one side only.
+pub fn head_lamp<'a>(parts: impl Iterator<Item = (&'a AgentVertex, u32)>, mid_z: f32) -> Option<[f32; 3]> {
+    let faces = lamp_faces(parts);
+    lamp_centre(&faces, M_HEAD, mid_z, true).or_else(|| lamp_centre(&faces, M_DRL, mid_z, true))
+}
+
+/// A lamp face: its material's flags, area (m^2) and centre.
+fn lamp_faces<'a>(parts: impl Iterator<Item = (&'a AgentVertex, u32)>) -> Vec<(u32, f64, [f64; 3])> {
+    let mut parts = parts;
+    let mut out = Vec::new();
+    while let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) {
+        if a.1 & (M_TAIL | M_BRAKE | M_HEAD | M_DRL) == 0 {
+            continue;
+        }
+        let [p, q, r] = [a.0, b.0, c.0].map(|v| Vec3::from(v.pos));
+        let area = f64::from((q - p).cross(r - p).length()) * 0.5;
+        if area > 0.0 {
+            out.push((a.1, area, ((p + q + r) / 3.0).to_array().map(f64::from)));
         }
     }
-    (n > 0).then(|| s.map(|c| (c / n as f64) as f32))
+    out
 }
 
-/// The packing of `rear_lamp` in a model's spare words (eo-render
-/// agents_lamps.wgsl `lt_rear_lamp_at`): the lamp's z in wheel 2's w, its x
-/// and y in centimetres as `x * REAR_LAMP_PACK + y` in wheel 3's w (an exact
-/// integer in an f32; 0 there means no lamp).
-pub const REAR_LAMP_PACK: f32 = 512.0;
-
-pub fn rear_lamp_words(p: [f32; 3]) -> [f32; 2] {
-    let x = (p[0] * 100.0).round().clamp(0.0, 511.0);
-    let y = (p[1] * 100.0).round().clamp(1.0, REAR_LAMP_PACK - 1.0);
-    [p[2], x * REAR_LAMP_PACK + y]
-}
-
-/// `rear_lamp_words` read back (as the shader reads them; None for 0).
-pub fn rear_lamp_from_words(w: [f32; 2]) -> Option<[f32; 3]> {
-    if w[1] <= 0.0 {
-        return None;
+/// The centre of the biggest lamp of `mask` on a flank at one end: faces off the
+/// centre line (not the high-mounted stop lamp), grouped where their heights are
+/// within `LAMP_GAP_M`, the group of the most area (not the roof's small markers).
+fn lamp_centre(faces: &[(u32, f64, [f64; 3])], mask: u32, mid_z: f32, front: bool) -> Option<[f32; 3]> {
+    const LAMP_GAP_M: f64 = 0.3;
+    let mut at: Vec<(f64, [f64; 3])> = faces
+        .iter()
+        .filter(|f| f.0 & mask != 0 && (f.2[2] > f64::from(mid_z)) == front && f.2[0].abs() > 0.2)
+        .map(|f| (f.1, f.2))
+        .collect();
+    at.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+    let mut best = (0.0f64, [0.0f64; 3]);
+    for group in at.chunk_by(|a, b| b.1[1] - a.1[1] <= LAMP_GAP_M) {
+        let area: f64 = group.iter().map(|g| g.0).sum();
+        let pair = group.iter().any(|g| g.1[0] > 0.0) && group.iter().any(|g| g.1[0] < 0.0);
+        if (front && pair) || (!front && area > best.0) || best.0 == 0.0 {
+            let mut s = [0.0; 3];
+            for (a, p) in group {
+                s[0] += a * p[0].abs();
+                s[1] += a * p[1];
+                s[2] += a * p[2];
+            }
+            best = (area, s.map(|c| c / area));
+        }
     }
-    let xi = (w[1] / REAR_LAMP_PACK).floor();
-    Some([xi / 100.0, (w[1] - xi * REAR_LAMP_PACK) / 100.0, w[0]])
+    (best.0 > 0.0).then(|| best.1.map(|c| c as f32))
+}
+
+/// A lamp's place as one of a model's spare words (eo-render agents_lamps.wgsl
+/// `lt_lamp_word`; the rear lamps' in wheel 2's w, the headlamps' in wheel 3's):
+/// centimetres, x in bits 0-7, y in 8-16, z + 1024 in 17-27, and 1 in bits 28-31,
+/// which tells it from a float a wheel's w holds otherwise (0: no lamp).
+pub fn lamp_word(p: [f32; 3]) -> f32 {
+    let q = |m: f32, max: f32| (m * 100.0).round().clamp(0.0, max) as u32;
+    f32::from_bits((1 << 28) | q(p[0], 255.0) | (q(p[1], 511.0) << 8) | (q(p[2] + 10.24, 2047.0) << 17))
+}
+
+/// `lamp_word` read back (as the shaders read it; None for none).
+pub fn lamp_from_word(w: f32) -> Option<[f32; 3]> {
+    let u = w.to_bits();
+    (u >> 28 == 1).then(|| [(u & 255) as f32 / 100.0, ((u >> 8) & 511) as f32 / 100.0, ((u >> 17) & 2047) as f32 / 100.0 - 10.24])
+}
+
+/// Where a model's low beam leaves (the left one), from its headlamps' word: the
+/// lens's centre, held no deeper than 0.2 m behind the body's nose (the shaders'
+/// `lt_head_lamp_at` and `ls_headlamps`). None for a model without the word.
+pub fn head_lamp_place(m: &crate::GpuModel) -> Option<[f32; 3]> {
+    let mut p = lamp_from_word(m.wheel[3][3])?;
+    if m.pad[1] != 0 {
+        let nose = ((m.pad[1] >> 16) as u16 as i16) as f32 / 1000.0;
+        p[2] = p[2].max(nose - 0.2);
+    }
+    Some(p)
 }
 
 /// A painted box over a body's bounds: the last distance level, and the

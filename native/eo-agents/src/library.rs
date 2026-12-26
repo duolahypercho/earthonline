@@ -1915,10 +1915,12 @@ impl Library {
                 let flags = self.materials.get((v.tag & 0xffff) as usize)?.flags;
                 Some((v, flags))
             });
-            if let Some(p) = crate::vehicles::rear_lamp(parts, m.center[2]) {
-                let w = crate::vehicles::rear_lamp_words(p);
-                m.wheel[2][3] = w[0];
-                m.wheel[3][3] = w[1];
+            let parts: Vec<_> = parts.collect();
+            if let Some(p) = crate::vehicles::rear_lamp(parts.iter().copied(), m.center[2]) {
+                m.wheel[2][3] = crate::vehicles::lamp_word(p);
+            }
+            if let Some(p) = crate::vehicles::head_lamp(parts.iter().copied(), m.center[2]) {
+                m.wheel[3][3] = crate::vehicles::lamp_word(p);
             }
         }
         out
