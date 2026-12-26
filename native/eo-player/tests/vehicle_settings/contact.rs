@@ -288,3 +288,42 @@ fn contact_a_side_hit_at_town_speed_does_not_roll_a_car_over() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// Two cars that crash do not end one inside the other: what they still overlap once the wreck
+/// stands, with the throttle held on into it, is no more than what their two dents show.
+#[test]
+fn contact_crashed_cars_overlap_no_more_than_their_dents_show() {
+    let _lock = settings_lock();
+    let _play = boxed::Play::on();
+    let mut failed = Vec::new();
+    for (name, model) in CARS {
+        let length = TrafficModel::Road(model).reference().length;
+        for (what, yaw) in [("head on", std::f32::consts::PI), ("from behind", 0.0)] {
+            for kmh in [30.0, 50.0, 70.0] {
+                let mut r = Run::new(model, street());
+                let gap = 0.5 * (length + 4.85);
+                r.others = vec![parked(1, 0.0, (gap + 0.6) as f32, yaw)];
+                for _ in 0..30 {
+                    r.step(StepInput { handbrake: true, ..Default::default() });
+                }
+                r.set_velocity(kmh / 3.6, 0.0);
+                let other = |r: &Run| r.world.contact_traffic.bodies().next().map(|(_, c, _, _)| c.datum(&r.world));
+                let (mut most, mut end): (f64, f64) = (0.0, 0.0);
+                for tick in 0..480 {
+                    r.step(StepInput { throttle: if tick > 120 { 1.0 } else { 0.0 }, ..Default::default() });
+                    if let Some(o) = other(&r) {
+                        let across = (o.x - r.at().x).abs();
+                        end = if across < 1.0 { gap - (o.z - r.at().z).abs() } else { 0.0 };
+                        most = most.max(end);
+                    }
+                }
+                let shown: f64 = r.world.damage.book.iter().map(|(_, d)| d.dents.iter().map(eo_player::crash_marks::drawn_depth).fold(0.0, f64::max)).sum();
+                println!("{name} {what} at {kmh} km/h: overlap {most:.2} m at most, {end:.2} m standing, the two dents show {shown:.2} m");
+                if end > shown + 0.12 || most > 1.3 {
+                    failed.push(format!("{name} {what} {kmh}: {most:.2} at most, {end:.2} standing, {shown:.2} shown"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}

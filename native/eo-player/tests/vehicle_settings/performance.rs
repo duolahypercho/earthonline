@@ -310,3 +310,105 @@ fn performance_drawn_car_moves_evenly_and_answers_at_once() {
     // Drawn between the steps, a car at a steady speed moves evenly on any display.
     assert!(blended.iter().all(|&(_, mm)| mm < 5.0), "{blended:?}");
 }
+
+/// The engine as heard and read, full throttle from rest for 40 s: it climbs as the car pulls
+/// away (not held at one figure), changes gear over a few tenths of a second, and a diesel stays
+/// under its red line.
+#[test]
+fn performance_engine_speed_climbs_changes_softly_and_keeps_under_the_red_line() {
+    let _lock = settings_lock();
+    set_up((true, true));
+    for (name, model, red) in [("sedan", TrafficModel::Road(VehicleModel::Sedan), 6400.0), ("deliveryVan", TrafficModel::Road(VehicleModel::DeliveryVan), 4200.0), ("cityBus", TrafficModel::CityBus, 2350.0)] {
+        let (mut world, mut p) = settled(model);
+        let idle = p.vehicles[0].telemetry(&world).engine_rpm;
+        let (mut last, mut most, mut step, mut early, mut flat) = (idle, 0.0f64, 0.0f64, Vec::new(), 0);
+        for tick in 0..2400 {
+            p.fixed_step(&mut world, &StepInput { throttle: 1.0, ..Default::default() });
+            wrap(&mut world, &mut p);
+            let t = p.vehicles[0].telemetry(&world);
+            most = most.max(t.engine_rpm);
+            step = step.max((t.engine_rpm - last).abs());
+            if tick > 30 && tick < 150 {
+                flat += usize::from((t.engine_rpm - last).abs() < 0.5);
+            }
+            if tick % 20 == 0 && tick <= 100 {
+                early.push(t.engine_rpm.round());
+            }
+            last = t.engine_rpm;
+        }
+        let top = p.vehicles[0].forward_speed(&world) / MPH;
+        println!("{name}: idle {idle:.0}, pulling away {early:?}, most {most:.0} (red {red:.0}), biggest change in a step {step:.0}, flat steps {flat}, {top:.1} mph after 40 s");
+        assert!(most < red && idle < 850.0 && step < 260.0 && flat < 20, "{name}: idle {idle:.0}, most {most:.0}, step {step:.0}, flat {flat}");
+    }
+    while settings::undo().unwrap().is_some() {}
+}
+
+/// The `sedan` against what a test track measures: `board/REFERENCES.md`. Step steer at 50 km/h
+/// (the stick held where it gives about 0.4 g), 0 to 100 km/h, 100 to 0, coasting down from
+/// 100 km/h, and one circle on full lock.
+#[test]
+fn performance_sedan_at_the_track() {
+    let _lock = settings_lock();
+    set_up((true, true));
+    let model = TrafficModel::Road(VehicleModel::Sedan);
+    let moving = |v: f32| {
+        let (mut w, mut p) = settled(model);
+        w.physics.bodies[p.vehicles[0].body].set_linvel([0.0, 0.0, v].into(), true);
+        for _ in 0..60 {
+            p.fixed_step(&mut w, &StepInput { throttle: 0.12, ..Default::default() });
+        }
+        (w, p)
+    };
+    for stick in [0.35, 0.6] {
+        let (mut w, mut p) = moving(13.9);
+        let level = (p.vehicles[0].pose(&w).1 * DVec3::X).y.asin();
+        let mut yaws = Vec::new();
+        for _ in 0..180 {
+            let throttle = if speed(&w, &p) < 13.9 { 0.4 } else { 0.0 };
+            p.fixed_step(&mut w, &StepInput { steer: stick, analog_steer: true, throttle, ..Default::default() });
+            yaws.push(f64::from(w.physics.bodies[p.vehicles[0].body].angvel().y));
+        }
+        let steady = yaws[150..].iter().sum::<f64>() / 30.0;
+        let at = |share: f64| yaws.iter().position(|y| *y >= share * steady).map_or(f64::NAN, |i| (i + 1) as f64 * FIXED_STEP_S);
+        let most = yaws.iter().copied().fold(0.0, f64::max);
+        let g = steady * speed(&w, &p) / 9.81;
+        let roll = ((p.vehicles[0].pose(&w).1 * DVec3::X).y.asin() - level).abs().to_degrees();
+        println!("step steer {stick} at 50 km/h: {:.1} deg/s, {g:.2} g, roll {roll:.2} deg ({:.1} deg/g), first move {:.3} s, 90 % at {:.3} s, overshoot {:.0} %",
+            steady.to_degrees(), roll / g.max(0.01), at(0.02), at(0.9), (most / steady - 1.0) * 100.0);
+    }
+    let (mut w, mut p) = settled(model);
+    let mut t = 0.0;
+    while speed(&w, &p) < 100.0 / 3.6 && t < 40.0 {
+        p.fixed_step(&mut w, &StepInput { throttle: 1.0, ..Default::default() });
+        t += FIXED_STEP_S;
+        wrap(&mut w, &mut p);
+    }
+    println!("0 to 100 km/h {t:.2} s");
+    let (mut w, mut p) = settled(model);
+    w.physics.bodies[p.vehicles[0].body].set_linvel([0.0, 0.0, 100.0 / 3.6].into(), true);
+    let from = p.vehicles[0].datum(&w).z;
+    while speed(&w, &p) > 0.1 {
+        p.fixed_step(&mut w, &StepInput { brake: 1.0, ..Default::default() });
+    }
+    println!("100 to 0 km/h {:.1} m", p.vehicles[0].datum(&w).z - from);
+    let (mut w, mut p) = settled(model);
+    w.physics.bodies[p.vehicles[0].body].set_linvel([0.0, 0.0, 100.0 / 3.6].into(), true);
+    for _ in 0..60 {
+        p.fixed_step(&mut w, &StepInput::default());
+        wrap(&mut w, &mut p);
+    }
+    for kmh in [90.0, 50.0] {
+        let v0 = speed(&w, &p);
+        for _ in 0..180 {
+            p.fixed_step(&mut w, &StepInput::default());
+            wrap(&mut w, &mut p);
+        }
+        println!("coasting from {:.0} km/h: {:.2} m/s2", v0 * 3.6, (v0 - speed(&w, &p)) / 3.0);
+        while speed(&w, &p) > kmh / 3.6 - 10.0 && kmh > 60.0 {
+            p.fixed_step(&mut w, &StepInput::default());
+            wrap(&mut w, &mut p);
+        }
+    }
+    println!("full lock circle {:.2} m across", turning_ft(model, 60.0) * 0.3048);
+    while settings::undo().unwrap().is_some() {}
+}

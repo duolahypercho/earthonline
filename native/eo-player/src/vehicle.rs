@@ -420,6 +420,8 @@ pub struct Vehicle {
     crash: wreck::Read,
     /// Steps at full throttle without getting anywhere (tires.rs, `drive_feel`).
     stalled: u16,
+    /// (`drive_feel`) The engine speed a driver hears and reads, following [`Self::engine_rpm`].
+    revs: f64,
 }
 
 /// One wheel after a step.
@@ -448,6 +450,13 @@ pub struct Telemetry {
     pub shifting: bool,
     pub wheels: [WheelTelemetry; 4],
 }
+
+/// The engine's flywheel: how long its speed takes to follow (a change of gear is heard over it).
+const REVS_S: f64 = 0.1;
+/// The fastest it moves, rpm/s: an automatic's change takes about a quarter of a second.
+const REVS_PER_S: f64 = 9000.0;
+/// A converter's stall speed above idle, over the car's `idle_rpm` lift.
+const CONVERTER_STALL: f64 = 1.4;
 
 /// Wheel roles in catalogue order: front-left, front-right, rear-left, rear-right.
 pub const DRIVEN: [bool; 4] = [false, false, true, true];
@@ -597,7 +606,7 @@ impl Vehicle {
             let (axle_tuning, rest) = spec.wheel(z == spec.front_axle_z);
             controller.add_wheel(Vector::new(x as f32, y, z as f32), Vector::new(0.0, -1.0, 0.0), Vector::new(-1.0, 0.0, 0.0), rest as f32, spec.wheel_radius as f32, &axle_tuning);
         }
-        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, tuned_at: settings::revision(), spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default(), wheels: Default::default(), crash: Default::default(), stalled: 0 }
+        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, tuned_at: settings::revision(), spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default(), wheels: Default::default(), crash: Default::default(), stalled: 0, revs: 0.0 }
     }
 
     /// Drive by the car's settings as they are now, if they were edited since the last step.
@@ -669,16 +678,23 @@ impl Vehicle {
     pub fn telemetry(&self, world: &CollisionWorld) -> Telemetry {
         let speed_mps = self.forward_speed(world);
         let t = self.transmission;
-        Telemetry { speed_mps, engine_rpm: self.engine_rpm(speed_mps), reverse: t.reverse_selected, gear: t.gear, shifting: t.shift_left > 0, wheels: self.wheels }
+        let feel = self.spec.settings.as_ref().is_some_and(|s| s.drive_feel);
+        Telemetry { speed_mps, engine_rpm: if feel && self.revs > 0.0 && !self.is_flooded() { self.revs } else { self.engine_rpm(speed_mps) }, reverse: t.reverse_selected, gear: t.gear, shifting: t.shift_left > 0, wheels: self.wheels }
     }
 
     /// The engine's speed at this road speed, idling where the gear would turn it slower.
     fn engine_rpm(&self, speed: f64) -> f64 {
         let Some(engine) = self.spec.settings.as_ref().filter(|_| !self.is_flooded()) else { return 0.0 };
         let demand = if self.controls.handbrake { 0.0 } else { self.controls.throttle.abs() };
-        engine
-            .engaged_rpm(speed + self.driven_slip(), self.spec.wheel_radius, self.transmission)
-            .max(engine.idle_rpm[0] + engine.idle_rpm[1] * demand)
+        let turbine = engine.engaged_rpm(speed + self.driven_slip(), self.spec.wheel_radius, self.transmission);
+        let [idle, lift] = engine.idle_rpm;
+        // (`drive_feel`) pulling away, an automatic's converter slips: the engine runs toward its
+        // stall speed and the gearbox side catches it up. Above first gear it is locked.
+        if engine.drive_feel && engine.automatic && (self.transmission.gear == 0 || self.transmission.reverse_selected) {
+            let stall = idle + CONVERTER_STALL * lift * demand;
+            return (turbine.powi(3) + stall.powi(3)).cbrt();
+        }
+        turbine.max(idle + lift * demand)
     }
 
     /// The driven wheels' mean slip, which the engine turns with.
@@ -809,6 +825,9 @@ impl Vehicle {
         if self.spec.settings.is_some() {
             self.traction_w = 0.;
             self.road_step(world, c, weather, speed);
+            let target = self.engine_rpm(speed);
+            let most = REVS_PER_S * dt;
+            self.revs = if self.revs > 0.0 { self.revs + ((target - self.revs) * (dt / REVS_S).min(1.0)).clamp(-most, most) } else { target };
             return;
         }
         let s = &self.spec;
