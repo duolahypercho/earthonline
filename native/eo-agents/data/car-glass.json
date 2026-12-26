@@ -177,7 +177,6 @@
       "params": {
         "margin_m": {"value": 0.02, "unit": "m", "bounds": [0.0, 0.2], "source": "measured: at 0.04 m 14.1 % of the surfaces seen through the windows kept the street's light, at 0.02 m 12.5 %, at 0.01 m 10.9 %; parts marked from outside 0.27, 0.43 and 0.66 %"},
         "lining_m": {"value": 0.1, "unit": "m", "bounds": [0.0, 0.5], "source": "estimate: the headlining's height over the side windows' top edge; it is taken only where it faces down, so a roof never is"},
-        "bus_rise_m": {"value": 0.46, "unit": "m", "bounds": [0.0, 0.8], "source": "measured: the city bus's ceiling panel lies at 2.77 m, its side windows end at 2.34 m (public/assets/vehicles/city-bus); 0.03 m over it and under its roof's skin (2.81 m)"},
         "under_m": {"value": 0.15, "unit": "m", "bounds": [0.0, 0.5], "source": "measured: at the windows' own margin, bonnets' and tailgates' upper edges were marked on the hatchbacks and the coupe; at 0.15 m they are not"},
         "depth_m": {"value": 0.7, "unit": "m", "bounds": [0.0, 1.0], "source": "estimate: from the side windows' lower edge (0.9 to 1.0 m on the cars) down to the seats' foot"},
         "arch": {"value": 1.5, "bounds": [1.0, 2.0], "source": "derived: between the 1.3 and 1.6 wheel radii over which agents_draw.wgsl ag_car_prepare takes a wheel arch's lining as ending"}

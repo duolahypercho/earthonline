@@ -510,8 +510,6 @@ pub struct CabinRules {
     pub margin_m: f32,
     /// A surface facing down is the headlining to this far over the side windows' top, m.
     pub lining_m: f32,
-    /// A bus's ceiling stands this far over its side windows' top, m.
-    pub bus_rise_m: f32,
     /// Under the windscreen's and the rear window's foot the cabin starts this far inside it, m.
     pub under_m: f32,
     /// The cabin reaches this far under the side windows' lower edge, m.
@@ -524,7 +522,7 @@ impl CabinRules {
     pub fn from_records() -> Result<Self> {
         let set = records()?;
         let get = |name| number(&set, "car-glass/cabin/space", name).map(|v| v as f32);
-        Ok(Self { margin_m: get("margin_m")?, lining_m: get("lining_m")?, bus_rise_m: get("bus_rise_m")?, under_m: get("under_m")?, depth_m: get("depth_m")?, arch: get("arch")? })
+        Ok(Self { margin_m: get("margin_m")?, lining_m: get("lining_m")?, under_m: get("under_m")?, depth_m: get("depth_m")?, arch: get("arch")? })
     }
 }
 
@@ -585,7 +583,6 @@ pub struct Cabin {
     foot: [f64; 2],
     wheels: [[f32; 4]; 4],
     wheel_radius: f32,
-    bus: bool,
 }
 
 impl Cabin {
@@ -635,7 +632,6 @@ impl Cabin {
             z: [z.0, z.1],
             wheels: m.wheel,
             wheel_radius: m.wheel_radius,
-            bus: f[1] > rules.bus_top,
         })
     }
 
@@ -664,7 +660,7 @@ impl Cabin {
         let back = if self.rear.is_some() { margin } else { f64::from(rules.depth_m) };
         let walls = [
             (across - x.abs(), margin, margin, glam::DVec3::new(x.signum(), 0.0, 0.0)),
-            (self.y[1] + if self.bus { f64::from(rules.bus_rise_m) } else { 0.0 } - y, margin, lining, glam::DVec3::Y),
+            (self.y[1] - y, margin, lining, glam::DVec3::Y),
             (ahead - z, under(self.foot[0]), margin, glam::DVec3::new(-fa[0], -fa[1], 1.0)),
             (z - behind, under(self.foot[1]), back, glam::DVec3::new(ra[0], ra[1], -1.0)),
         ];
