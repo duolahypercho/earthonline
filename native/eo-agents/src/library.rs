@@ -928,6 +928,8 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     h.update(include_bytes!("automotive.rs"));
     h.update(crate::car_paint::text()); // the commercial bodies
     h.update(include_bytes!("automotive/surface.rs"));
+    h.update(include_bytes!("automotive/cabin_parts.rs"));
+    h.update(include_bytes!("../data/car-trim.json"));
     h.update(include_bytes!("automotive/records.rs"));
     h.update(include_bytes!("automotive/rebind.rs"));
     // (CM2) the finishes the roles bind, as this run reads them (eo-agents/data/car-finishes.json):
