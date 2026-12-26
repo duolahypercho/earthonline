@@ -532,10 +532,11 @@ fn rs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (clamp_delta > 0.08 || (min_bd < 5.0 && bd_delta > 0.45)) {
         prev_n = min(prev_n, 1.0);
     }
-    // Close blockers (wheels, shoes, hydrants, poles < 3 m) have negligible solar
-    // penumbra noise and move dynamically -> short cap (3 frames); tall buildings
-    // (> 12 m) get the full 8-frame cap for silky soft penumbrae.
-    let close_max = mix(3.0, rs.params.w, smoothstep(2.0, 12.0, min_bd));
+    // Close blockers (car bodies, wheels, shoes, poles < 2 m) have a penumbra of about
+    // 2 cm (the sun's 0.53 degrees) and move on their own, while history is reprojected
+    // by the camera alone: none is kept for them, or a driven car's shadow drags with
+    // the road. Tall buildings (> 12 m) keep the full 8 frames.
+    let close_max = mix(1.0, rs.params.w, smoothstep(2.0, 12.0, min_bd));
     let eff_max = max(1.0, mix(close_max, min(close_max, 3.0), smoothstep(1.0, 8.0, vel_px)));
     let n_frames = min(prev_n + 1.0, eff_max);
     let alpha = 1.0 / n_frames;
