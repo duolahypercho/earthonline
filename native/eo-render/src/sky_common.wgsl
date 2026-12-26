@@ -103,8 +103,11 @@ struct Sky {
     extra: vec4<f32>,
     // natural_sky.rs `extra2`: rgb the low sun's preset gains, w their share
     extra2: vec4<f32>,
-    // natural_sky.rs `more`: x the fog's softened sun shadow, y the bay's lamp columns, z the wet road's film
+    // natural_sky.rs `more`: x the fog's softened sun shadow, y the bay's lamp columns, z the wet road's film,
+    // w the far lamps' pools
     more: vec4<f32>,
+    // natural_sky.rs `more2`: x the lamps' trails on the wet road (-1 paints the wet surfaces), rest free
+    more2: vec4<f32>,
     // natural_sky.rs `lamps`: x `--lamp-optics`, y the twilight's aerosol share
     lamps: vec4<f32>,
     // (`--sky-ground-light`) rgb the ground's albedo under the air (`at_ms_main`), w bit 1 on;

@@ -308,12 +308,26 @@ pub fn lamps() -> [f32; 4] {
 /// `Sky::more`: x how far the fog's sun shadow is softened (with the billows). The water's
 /// live strengths (lab toggles `water_streaks`, `road_film`, per cent): y the bay's lamp
 /// columns (`--long-reflections`), z the wet asphalt's share of mirroring film between the
-/// puddles (`--standing-water`).
+/// puddles (`--standing-water`), w how many times the far lamps' pools are lifted.
 pub fn more() -> [f32; 4] {
     let streaks = if crate::long_reflections::on() { strength("water_streaks", true) } else { 0.0 };
     let film = if crate::pbr_pipeline::standing_water() { crate::lab::toggle_u32("road_film", 60).min(100) as f32 / 100.0 } else { 0.0 };
     let pools = crate::lab::toggle_u32("far_pool_gain", if lamp_optics_on() { FAR_POOL_GAIN_PCT } else { 100 }).min(800) as f32 / 100.0;
     [strength("fog_soft_shadow", strength("fog_billows", billows_on()) > 0.0).min(1.0), streaks, film, pools]
+}
+
+/// `Sky::more2`: x (`--standing-water`) the lamps' trails on the wet road (lab toggle
+/// `wet_streaks`, per cent), or -1 with `wet_debug`, which paints each wet ground surface by
+/// its class and tilt; y, z and w are free.
+pub fn more2() -> [f32; 4] {
+    let wet = if !crate::pbr_pipeline::standing_water() {
+        0.0
+    } else if crate::lab::toggle_u32("wet_debug", 0) == 1 {
+        -1.0
+    } else {
+        crate::lab::toggle_u32("wet_streaks", 160).min(400) as f32 / 100.0
+    };
+    [wet, 0.0, 0.0, 0.0]
 }
 
 /// How many times the light of a dim person below ground `--station-rider-light` raises.

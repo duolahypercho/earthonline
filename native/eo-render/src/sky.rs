@@ -1020,8 +1020,11 @@ pub struct SkyUniform {
     extra: [f32; 4],
     // natural_sky.rs `extra2`: rgb the low sun's preset gains, w their share
     extra2: [f32; 4],
-    // natural_sky.rs `more`: x the fog's softened sun shadow, y the bay's lamp columns, z the wet road's film
+    // natural_sky.rs `more`: x the fog's softened sun shadow, y the bay's lamp columns, z the wet road's film,
+    // w the far lamps' pools
     more: [f32; 4],
+    // natural_sky.rs `more2`: x the lamps' trails on the wet road (-1 paints the wet surfaces), rest free
+    more2: [f32; 4],
     // natural_sky.rs `lamps`: x `--lamp-optics`, y the twilight's aerosol share
     lamps: [f32; 4],
     // (`--sky-ground-light`) rgb the ground's albedo under the air (sky_atmo_luts.wgsl
@@ -4491,6 +4494,7 @@ impl SkyGpu {
             extra: crate::natural_sky::extra(),
             extra2: crate::natural_sky::extra2(m.sun.y as f64),
             more: crate::natural_sky::more(),
+            more2: crate::natural_sky::more2(),
             lamps: crate::natural_sky::lamps(),
             atmo_g,
             cirrus: {
