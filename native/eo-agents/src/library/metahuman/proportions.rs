@@ -21,6 +21,11 @@ struct Proportions {
     asymmetry: f32,
     philtrum: f32,
     angle: f32,
+    brow_depth: f32,
+    brow_lift: f32,
+    orbit: f32,
+    hollow: f32,
+    malar: f32,
 }
 
 impl Proportions {
@@ -40,12 +45,17 @@ impl Proportions {
             bridge: 1.2 * signed(),
             projection: 2.2 * signed(),
             alae: 2.2 * signed(),
-            chin_width: 2.2 * signed(),
-            cheek_width: 2.6 * signed(),
+            chin_width: 2.9 * signed(),
+            cheek_width: 3.6 * signed(),
             rotation: 1.7 * signed(),
             asymmetry: 0.7 * signed(),
             philtrum: 0.7 * signed(),
             angle: 2.2 * signed(),
+            brow_depth: 2.4 * signed(),
+            brow_lift: 2.8 * signed(),
+            orbit: 2.1 * signed(),
+            hollow: 3.0 * signed(),
+            malar: 2.4 * signed(),
         }
     }
 
@@ -86,7 +96,7 @@ impl Proportions {
         self.chin = (self.chin + 0.5 * (chin - 129.)).clamp(-3.8, 3.8);
         self.projection = (self.projection + 0.5 * (projection - 27.)).clamp(-3.4, 3.4);
         self.chin_width = (self.chin_width + 0.7 * (chin_width - 30.)).clamp(-3.6, 3.6);
-        self.cheek_width = (self.cheek_width + 0.8 * (cheek_width - 79.)).clamp(-3.6, 3.6);
+        self.cheek_width = (self.cheek_width + 0.8 * (cheek_width - 78.)).clamp(-3.6, 3.6);
         self
     }
 
@@ -94,6 +104,17 @@ impl Proportions {
         use envelope::ease;
         let x = p.x.abs();
         let h = -p.y;
+        if h < -10. {
+            // Move the brow and skin together. Leave the forehead centre
+            // clear for the scalp fit, and the lid and lash roots untouched.
+            let ridge = ease((-h - 10.) / 8.)
+                * ease((46. + h) / 20.)
+                * ease((x - 22.) / 10.)
+                * ease((65. - x) / 13.)
+                * ease((p.z + 6.) / 12.);
+            let arch = ease((x - 16.) / 21.);
+            return Vec3::new(0., self.brow_lift * (arch - 0.25), self.brow_depth) * ridge;
+        }
         if !(10.0..148.).contains(&h) || p.z <= -63. {
             return Vec3::ZERO;
         }
@@ -102,21 +123,34 @@ impl Proportions {
         };
         let side = p.x.signum();
         let jaw = window(h, 32., 86., 144.) * ease((x - 30.) / 24.) * ease((p.z + 63.) / 37.);
-        let corner = window(h, 66., 97., 136.) * window(x, 32., 55., 76.) * ease((p.z + 53.) / 28.);
+        let corner = window(h, 63., 95., 131.) * window(x, 34., 58., 79.) * ease((p.z + 53.) / 28.);
         let chin = window(h, 89., 118., 147.) * ease((p.z + 19.) / 30.) * ease((54. - x) / 26.);
         let arch = window(h, 17., 34., 75.) * window(x, 30., 48., 78.) * ease((p.z + 28.) / 37.);
         let cheek = window(h, 17., 36., 82.) * ease((x - 35.) / 28.) * ease((p.z + 58.) / 21.);
+        let orbit = ease((h - 10.) / 8.)
+            * ease((39. - h) / 21.)
+            * ease((x - 18.) / 12.)
+            * ease((61. - x) / 16.)
+            * ease((p.z + 5.) / 13.);
+        let hollow = window(h, 26., 55., 86.) * window(x, 30., 47., 70.) * ease((p.z + 27.) / 28.);
         let bridge = window(h, 10., 29., 50.) * ease((19. - x) / 11.) * ease((p.z - 16.) / 18.);
         let tip = window(h, 13., 39., 60.) * ease((24. - x) / 16.) * ease((p.z - 19.) / 16.);
         let wing = window(h, 20., 43., 60.) * window(x, 3., 17., 28.) * ease((p.z - 17.) / 10.);
         let ridge = window(h, 54., 60., 66.) * window(x, 1., 6., 11.) * ease((p.z - 21.) / 10.);
+        // A prominent cheekbone projects forward and sits higher. The
+        // hollow below it can vary independently with soft tissue volume.
+        let malar = self.malar * arch;
         Vec3::new(
-            side * (self.jaw * jaw + self.cheek_width * cheek + self.alae * wing)
+            side * (self.jaw * jaw
+                + self.angle * corner
+                + self.cheek_width * cheek
+                + self.alae * wing)
                 + self.chin_width * (p.x / 26.) * chin
                 + self.bridge * (p.x / 10.) * bridge
                 + self.asymmetry * tip,
-            -self.chin * chin + self.rotation * tip - self.angle * corner,
-            self.tip * tip + self.cheek * arch + self.projection * chin + self.philtrum * ridge,
+            -self.chin * chin + self.rotation * tip - self.angle * corner + 0.5 * malar,
+            self.tip * tip + self.cheek * arch + self.projection * chin + self.philtrum * ridge
+                + self.orbit * orbit + self.hollow * hollow + malar,
         )
         .clamp_length_max(5.8)
     }
@@ -159,7 +193,8 @@ fn displace(mesh: &mut Mesh, frame: FaceFrame, offset: impl Fn(Vec3) -> Vec3) {
     let mut lo = Vec3::from(mesh.tier.min);
     let mut hi = Vec3::from(mesh.tier.max);
     for (v, e) in mesh.tier.vertices.iter_mut().zip(&mut mesh.extra) {
-        if e.attrs[3] != 0x11 {
+        // Before head-page remapping the brow is 2 and the lash is 3.
+        if e.attrs[3] != 0x11 && !matches!(e.attrs, [2, _, _, 0x87]) {
             continue;
         }
         let p = frame.mm(v.pos);
@@ -201,11 +236,8 @@ mod tests {
         assert!(chin.x < 0. && chin.z < 0.);
     }
 
-    #[test]
-    fn measured_profiles_preserve_and_enlarge_source_differences() {
-        use crate::{AgentVertex, HeroVertexExtra, people::CookedTier};
-
-        let hero = Hero {
+    fn hero() -> Hero {
+        Hero {
             male: false,
             head_center: [0.; 4],
             eyes: [[0.034, 0., 0., 0.0146], [-0.034, 0., 0., 0.0146]],
@@ -214,7 +246,14 @@ mod tests {
             melanin: 0,
             res: 1024,
             body_res: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn measured_profiles_preserve_and_enlarge_source_differences() {
+        use crate::{AgentVertex, HeroVertexExtra, people::CookedTier};
+
+        let hero = hero();
         let key = FaceKey {
             generator: "g".into(),
             seed: 42,
@@ -270,6 +309,42 @@ mod tests {
         for (a, b) in narrow.into_iter().zip(broad) {
             assert!(b > a);
         }
+    }
+
+    #[test]
+    fn brow_roots_follow_skin_but_lashes_and_globes_stay_fixed() {
+        use crate::{AgentVertex, HeroVertexExtra};
+
+        let frame = FaceFrame::new(&hero(), Vec3::ZERO).unwrap();
+        let vertex = AgentVertex {
+            pos: [0.034, 0.021, 0.020],
+            normal: [0, 0, 127, 0],
+            ..Default::default()
+        };
+        let mut mesh = Mesh {
+            tier: crate::people::CookedTier {
+                vertices: vec![vertex; 4],
+                ..Default::default()
+            },
+            extra: [[150, 0, 0, 0x11], [2, 0, 0, 0x87], [3, 0, 0, 0x87], [0, 0, 0, 4]]
+                .map(|attrs| HeroVertexExtra {
+                    attrs,
+                    tangent: [127, 0, 0, 127],
+                    ..Default::default()
+                })
+                .to_vec(),
+            morphs: Default::default(),
+        };
+        let shape = Proportions {
+            brow_lift: 2.,
+            brow_depth: 1.,
+            ..Default::default()
+        };
+        displace(&mut mesh, frame, |p| shape.offset(p));
+        let vertices = &mesh.tier.vertices;
+        assert_ne!(vertices[0].pos, vertex.pos);
+        assert_eq!(vertices[0], vertices[1]);
+        assert_eq!(vertices[2..], [vertex; 2]);
     }
 
     #[test]
