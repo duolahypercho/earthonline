@@ -544,7 +544,7 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             // The narrower lash support carries the upper row alone. Keep
             // the root visible against the lid and taper to the same fine tip.
             let variation = fract(157.6 * out.strand_id);
-            let diameter = select(mix(0.42, 0.83, variation), mix(0.88, 1.10, variation), paired_fibre);
+            let diameter = select(mix(0.64, 0.98, variation), mix(0.88, 1.10, variation), paired_fibre);
             let lash_w = mix(0.95, 0.20, pow(v_along, 1.35)) * select(1.0, diameter, portrait_fibre);
             var across_c = 1.0 - smoothstep(lash_w * 0.44, lash_w, edge_d);
             if (out.integrated) {
@@ -563,7 +563,7 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             // Preserve variation across the shorter paired brow ribbons.
             // The two-segment shaft needs more coverage at its middle knot.
             let variation = fract(157.6 * out.strand_id);
-            let diameter = select(mix(0.44, 0.79, variation), mix(0.80, 0.98, variation), paired_fibre);
+            let diameter = select(mix(0.58, 0.96, variation), mix(0.80, 0.98, variation), paired_fibre);
             let brow_base = select(0.84, diameter, portrait_fibre);
             let brow_w = mix(brow_base, 0.20, pow(v_along, select(1.25, 1.65, paired_fibre)));
             var across_c = 1.0 - smoothstep(brow_w * 0.40, brow_w, edge_d);
@@ -579,7 +579,7 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             let brow_mul = mix(0.68, 0.82, smoothstep(0.10, 0.26, lk_luma(base_hair)));
             // The common floor clips all three channels of dark brows,
             // erasing the variation between neighbouring hairs.
-            let pigment_floor = select(vec3f(0.026, 0.022, 0.020), vec3f(0.012, 0.006, 0.004), paired_fibre);
+            let pigment_floor = select(vec3f(0.026, 0.022, 0.020), vec3f(0.012, 0.006, 0.004), portrait_fibre);
             out.albedo = clamp(base_hair * brow_mul * strand_v, pigment_floor, vec3<f32>(0.82));
             out.beta_r = mix(0.130, 0.078, wet);
             out.depth_ao = mix(0.74, 1.0, smoothstep(0.0, 0.55, v_along)) * mix(0.84, 1.0, cyl_z);

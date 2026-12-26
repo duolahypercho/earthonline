@@ -1115,7 +1115,7 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 * smoothstep(0.01, 0.054, ax) * (1.0 - smoothstep(0.22, 0.31, ax));
             let shelter = saturate(0.99 - in.head_local_ao.w) * groom_band * front;
             if (resident_skin) {
-                out.albedo *= 1.0 - shelter * 0.73;
+                out.albedo *= 1.0 - shelter * 0.34;
             }
             out.pore_cav *= 1.0 - shelter;
             // The fitted face uses a continuous skin material through
@@ -1134,7 +1134,10 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             let detail = 1.0 - smoothstep(0.00050, 0.0014, max(pixel_span.x, pixel_span.y));
             if (detail > 0.0 && front > 0.0) {
                 // Fixed to the bind surface, including during a blink.
-                let p = hl.xy + hl.z * vec2<f32>(0.31, -0.19);
+                // Offset the microvariation by the face tile. A wardrobe
+                // change never moves a freckle or changes the pore slope.
+                let tile = select(vec2f(0.0), floor(in.uv * 4.0), resident_skin);
+                let p = hl.xy + hl.z * vec2<f32>(0.31, -0.19) + tile * vec2f(0.238, 0.371);
                 let blood = hskin_vnoise2(p * 47.0) - 0.5;
                 let pigment = hskin_vnoise2(p * 112.0) - 0.5;
                 let nose = exp(-hskin_sq(ax / 0.087) - hskin_sq((hy + 0.133) / 0.069));
@@ -2420,7 +2423,10 @@ fn hskin_shade_combined(in: HeroVertOut, s: HeroSkinSample, iv: IvEval, dist: f3
         let folds = dot(s.portrait_folds, vec2<f32>(0.83, 0.58));
         let return_light = vec3<f32>(0.94, 0.81, 0.74)
             + vec3<f32>(1.0, 0.84, 0.75) * (facing * opposing * folds);
-        ind_irr_d *= vec3<f32>(1.0) + return_light * spread;
+        // Sky and ground are already in the shared field. Only the
+        // opposing tissue supplies an additional diffuse reflection.
+        let backscatter = clamp(s.albedo * 1.6, vec3f(0.12), vec3f(0.52));
+        ind_irr_d *= vec3f(1.0) + return_light * spread * backscatter;
     }
     if (hero_is_portrait(h_instances[slot].rig_info.y) && s.role == HERO_ROLE_TEETH) {
         let occluded = 1.0 - max(dot(n_d, l_key), 0.0) * vis_key;

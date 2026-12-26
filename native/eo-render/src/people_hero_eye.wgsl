@@ -373,7 +373,11 @@ fn heye_source_surface(uv: vec2<f32>, optical_xy: vec2<f32>, v: vec3<f32>,
     if (iris_slot < 8u && masks.x > 0.0) {
         let uv_iris = vec2f(0.5) + iris_rot * (direction * flip) * min(r, 0.465);
         let tint = heye_sample_iris(uv_iris, iris_slot, ix * 2.0, iy * 2.0);
-        pigment = mix(pigment, tint, 0.40);
+        // The scanned iris contains its own radial falloff. Change pigment
+        // in optical density, preserving the darker fibre structure under
+        // the palette and the natural pupil transition on the chart.
+        let ratio = tint / max(vec3f(0.012), pigment);
+        pigment *= sqrt(clamp(ratio, vec3f(0.12), vec3f(2.20)));
     }
     let sampled = textureSampleGrad(h_hd_body_normal, h_samp_clamp, iris_uv, layer, ix, iy).xy * 2.0 - 1.0;
     let xy = (transpose(iris_rot) * (sampled * flip)) * flip;
@@ -720,9 +724,15 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             // head_local_ao.x, with its sign reserved for the eye side.
             if (paired && mesh_lid && !is_cornea_shell && inst.rig_info.x < 64u) {
                 let height = abs(in.head_local_ao.x) - 1.5;
-                let upper = smoothstep(0.48, 1.0, height);
-                let lower = 1.0 - smoothstep(0.0, 0.24, height);
+                // The paired globe has no occluding shell. Its projected
+                // lashes shelter the upper half of the opening. At the
+                // corners the visible sky narrows towards both canthi.
+                let upper = smoothstep(0.23, 0.94, height);
+                let lower = 1.0 - smoothstep(-0.05, 0.31, height);
                 lid_contact = vec2f(upper, lower);
+                let corners = smoothstep(0.25, 0.51, length(centre - 0.5));
+                let lids = max(upper, 0.65 * lower);
+                corner_ao = (1.0 - 0.50 * corners) * (1.0 - 0.51 * lids);
                 lid_up = cross(axis, right);
                 // The contact model below covers the iris and sclera together.
                 iris_shadow = 0.0;
