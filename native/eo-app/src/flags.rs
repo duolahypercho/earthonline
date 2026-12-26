@@ -318,6 +318,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--cluster-models".into(), "--no-cluster-models".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
     registered.insert(("--lens-detail".into(), "--no-lens-detail".into()));
+    registered.insert(("--crown-gaps".into(), "--no-crown-gaps".into()));
     registered.insert(("--still-water".into(), "--no-still-water".into()));
     registered.insert(("--lit-rain".into(), "--no-lit-rain".into()));
     registered.insert(("--long-reflections".into(), "--no-long-reflections".into()));
