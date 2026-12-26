@@ -877,4 +877,47 @@ mod tests {
             eprintln!("{l}");
         }
     }
+
+    /// (`vehicles::mend_normals`) The delivery van's black shards: triangles whose corner
+    /// normals lie on both sides of their face. Its file has them; none is left after the
+    /// mend, nor after the cuts, and no corner moves. Skipped when the body is not fetched.
+    #[test]
+    fn dent_stream_bodies_have_no_triangle_with_normals_on_both_sides() {
+        use crate::catalog::AgentsJs;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let mut studio = AgentsJs::load_fleet(true).unwrap();
+        studio.apply_studio_cars().unwrap();
+        let lamps = crate::vehicles::LampColours::from_js(&studio);
+        let mixed = |b: &crate::vehicles::CookedBody| {
+            b.opaque
+                .chunks_exact(3)
+                .filter(|t| {
+                    let v = [0, 1, 2].map(|k| b.vertices[t[k] as usize]);
+                    let p = v.map(|v| Vec3::from(v.pos));
+                    let face = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+                    let back = v.iter().filter(|v| unpack_normal_fine(v.normal).dot(face) < 0.0).count();
+                    !(1..=8).contains(&((v[0].tag >> 16) & 0xff)) && (back == 1 || back == 2)
+                })
+                .count()
+        };
+        for id in ["deliveryVan", "sedan"] {
+            let l = &studio.vehicles[id].lods[0];
+            let Ok(glb) = crate::catalog::read_verified(&repo, &l.asset()) else {
+                eprintln!("{id} is not fetched; skipped");
+                continue;
+            };
+            let mut body = crate::vehicles::cook_body_opts(&glb, &lamps, true, true).unwrap();
+            let corners = |b: &crate::vehicles::CookedBody| b.opaque.iter().map(|&i| b.vertices[i as usize].pos).collect::<Vec<_>>();
+            let (was, at) = (mixed(&body), corners(&body));
+            let added = crate::vehicles::mend_normals(&mut body);
+            let is = mixed(&body);
+            assert!(corners(&body) == at, "{id}: a corner moved");
+            let points = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [2.0, 0.0, 0.0]];
+            let mut words = vec![[FULL << 16, 0, 0, 0]; body.vertices.len()];
+            split_long(&mut body, &mut words, &points, SPLIT_M);
+            eprintln!("{id}: {was} mixed triangles, {is} after the mend ({added} vertices added), {} after the cuts", mixed(&body));
+            assert!(id != "deliveryVan" || was > 0, "the fault this mends is gone from the file");
+            assert_eq!((is, mixed(&body)), (0, 0), "{id}");
+        }
+    }
 }

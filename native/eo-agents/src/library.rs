@@ -38,7 +38,7 @@ pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
-pub const COOK_VERSION: u32 = 10; // -> 10 (the cars' moving wheel and needles, cockpit.rs)
+pub const COOK_VERSION: u32 = 11; // -> 11 (no car triangle keeps corner normals on both sides of its face)
 const MAGIC: &[u8; 4] = b"EOAL";
 /// People tiers in LOD slot order.
 pub const PERSON_TIERS: [&str; LODS] = ["hero", "near", "mid", "far"];
@@ -2130,7 +2130,8 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
                         .map(|(id, k, l)| (id.clone(), *k, read(l).and_then(|bytes| {
                             let path = l.asset().path(repo_root);
                             let mut pins = Vec::new();
-                            let body = crate::vehicles::cook_fleet(&bytes, lamps, opts, path.parent().context("missing vehicle directory")?, &mut pins)?;
+                            let mut body = crate::vehicles::cook_fleet(&bytes, lamps, opts, path.parent().context("missing vehicle directory")?, &mut pins)?;
+                            crate::vehicles::mend_normals(&mut body);
                             Ok((body, pins))
                         }).with_context(|| l.url.clone())))
                         .collect::<Vec<_>>()

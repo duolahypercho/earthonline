@@ -411,6 +411,45 @@ pub fn filter_panel_normals(positions: &[Vec3], normals: &mut [Vec3], areas: &[f
     }
 }
 
+/// A triangle with one or two corner normals past 90 degrees from its face is shaded
+/// black in jagged patches (the fragment stage turns a normal that looks away, per pixel).
+/// Some files have them where a sheet folds (the studio delivery van's paint: 206
+/// triangles, the fleet sedan's: none). The corners on the fewer side get a vertex of their
+/// own, after the file's, with the others' mean normal. A triangle whose three corners
+/// agree is left alone, and so are the wheels (their vertices must stay rigid). Returns how
+/// many vertices were added.
+pub fn mend_normals(body: &mut CookedBody) -> usize {
+    let before = body.vertices.len();
+    let mut made: std::collections::HashMap<(u32, [i8; 4]), u32> = Default::default();
+    for t in body.opaque.chunks_exact_mut(3) {
+        let v = [0, 1, 2].map(|k| body.vertices[t[k] as usize]);
+        if (1..=8).contains(&((v[0].tag >> 16) & 0xff)) {
+            continue;
+        }
+        let p = v.map(|v| Vec3::from(v.pos));
+        let face = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        let n = v.map(|v| unpack_normal_fine(v.normal));
+        let back = n.map(|n| n.dot(face) < 0.0);
+        let backs = back.iter().filter(|b| **b).count();
+        if face == Vec3::ZERO || backs == 0 || backs == 3 {
+            continue;
+        }
+        let odd = backs == 1; // the side the lone corner is on
+        let mean = (0..3).filter(|&k| back[k] != odd).fold(Vec3::ZERO, |s, k| s + n[k]).normalize_or_zero();
+        if mean == Vec3::ZERO {
+            continue;
+        }
+        let normal = pack_normal_fine(mean);
+        for k in (0..3).filter(|&k| back[k] == odd) {
+            t[k] = *made.entry((t[k], normal)).or_insert_with(|| {
+                body.vertices.push(AgentVertex { normal, ..v[k] });
+                body.vertices.len() as u32 - 1
+            });
+        }
+    }
+    body.vertices.len() - before
+}
+
 /// Whether a node is a badge's emblem (`ROLE_BADGE`): a `Badge_*` mesh thin
 /// across its face (its own z under a quarter of its width and height), not a
 /// bar or a band.
