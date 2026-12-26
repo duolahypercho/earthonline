@@ -40,6 +40,54 @@ pub fn prop_slot(kind: HeldPropKind) -> Option<usize> {
     }
 }
 
+/// The simulation supplies a grip point, using the nominal distances
+/// from the support in cafe_life::CUP_HALF_M and Interactions::sync_bag.
+/// The drawn base can differ slightly, e.g. the feet of a briefcase.
+pub(crate) fn support_offset(kind: HeldPropKind, min_y: f32) -> f32 {
+    let nominal = match kind {
+        HeldPropKind::CoffeeCup => 0.075,
+        HeldPropKind::Briefcase => 0.35,
+        HeldPropKind::GroceryBag => 0.36,
+        _ => return 0.,
+    };
+    -min_y - nominal
+}
+
+/// Adjust a local copy of the simulation targets before live IK and both
+/// emission paths see them. The pickup spring starts at the same point as
+/// the released cup. Carry sockets and unrelated fixture targets stay put.
+pub(crate) fn supported_pose(
+    lib: &Library, rich: &eo_sim::output::NpcRichState,
+) -> Option<eo_sim::output::NpcRichState> {
+    let offset = |kind| prop_slot(kind).map_or(0., |slot| lib.meta.support_offsets[slot]);
+    let cup = if rich.held_prop != HeldPropKind::CoffeeCup && rich.set_down[1].is_finite() {
+        offset(HeldPropKind::CoffeeCup)
+    } else {
+        0.
+    };
+    let bag = rich.interaction.and_then(|p| p.bag)
+        .filter(|b| b.support.is_some()).map_or(0., |b| offset(b.kind));
+    if cup == 0. && bag == 0. {
+        return None;
+    }
+    let mut adjusted = *rich;
+    adjusted.set_down[1] += cup;
+    if let Some(pose) = &mut adjusted.interaction {
+        for hand in [&mut pose.hand, &mut pose.carry].into_iter().flatten() {
+            if hand.point == rich.set_down {
+                hand.point[1] += cup;
+            }
+        }
+        if let Some(b) = &mut pose.bag
+            && let Some((floor, rest)) = &mut b.support
+        {
+            floor[1] += bag;
+            b.hand.point[1] += bag * *rest;
+        }
+    }
+    Some(adjusted)
+}
+
 /// Filename under `public/assets/props/handheld/` for each prop kind.
 pub fn prop_glb_name(kind: HeldPropKind) -> Option<&'static str> {
     match kind {
@@ -541,9 +589,72 @@ pub fn emit_handheld_prop(
     emit_with_grip(lib, npc, kind, live, ground_y, None)
 }
 
+pub(crate) fn grip_centre(hand: HandSocketWorld, scale: f32, radius: f32) -> Vec3 {
+    hand.wrist
+        + hand.fingers * (0.062 * scale)
+        + hand.palm_normal * (radius.clamp(0.008, 0.12) + 0.006 * scale)
+        - hand.lateral * (0.020 * scale)
+}
+
+/// Draw the owned bag once, from the final free hand or its reserved floor
+/// spot. The active cup or phone retains its own socket and grip receipt.
+pub(crate) fn emit_bag(
+    lib: &Library,
+    npc: &GpuAgent,
+    live: Option<&LiveHands>,
+    bag: eo_sim::interaction::BagTarget,
+    origin: [f64; 2],
+    hook: Option<(Vec3, Quat)>,
+) -> Option<GpuAgent> {
+    let slot = prop_slot(bag.kind)?;
+    let model = *lib.meta.handheld_prop_models.get(slot).filter(|&&m| m != crate::NO_MESH)?;
+    let local = |[x, y, z]: [f32; 3]| {
+        Vec3::new((origin[0] + f64::from(x)) as f32, y, (origin[1] + f64::from(z)) as f32)
+    };
+    let left = bag.hand.left;
+    let socket = live.map(|hands| if left { hands.left } else { hands.right }).or_else(|| {
+        let (wrist, fingers, palm_normal, lateral) = if left {
+            crate::rig::left_hand(lib, npc)?
+        } else {
+            crate::rig::right_hand(lib, npc)?
+        };
+        Some(HandSocketWorld { wrist, fingers, palm_normal, lateral })
+    });
+    let mut position = hook.map(|(point, _)| point).unwrap_or_else(|| {
+        socket.map_or_else(|| local(bag.hand.point), |hand| {
+            grip_centre(hand, npc.scale, bag.hand.radius_m)
+        })
+    });
+    if let Some((point, rest)) = bag.support {
+        let floor = local(point);
+        position = position.lerp(floor, rest);
+        position.y = position.y.max(floor.y);
+    }
+    let forward = Quat::from_array(npc.rot) * Vec3::Z;
+    let yaw = Quat::from_rotation_y(forward.x.atan2(forward.z));
+    let alignment = if bag.kind == HeldPropKind::GroceryBag {
+        Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+    } else {
+        Quat::IDENTITY
+    };
+    let rotation = hook.map_or(Quat::IDENTITY, |(_, rotation)| rotation);
+    Some(GpuAgent {
+        pos: position.to_array(),
+        model,
+        rot: (yaw * rotation * alignment).to_array(),
+        color: 0x00ff_ffff | (npc.color & 0xff00_0000),
+        flags: AGENT_PLAYER | (npc.flags & crate::AGENT_IN_BORE),
+        scale: 1.,
+        ..Default::default()
+    })
+}
+
 /// (`--cafe-life`) The cup a person has put down (`NpcRichState::set_down`), upright, turned as they
 /// face; `origin` is the region's, `color` the person's, for its fade.
 pub(crate) fn set_down_cup(lib: &Library, rich: &eo_sim::output::NpcRichState, origin: [f64; 2], yaw: f32, color: u32) -> Option<GpuAgent> {
+    if rich.interaction.is_some() && rich.held_prop == HeldPropKind::CoffeeCup {
+        return None;
+    }
     let [x, y, z] = rich.set_down;
     let model = *lib.meta.handheld_prop_models.get(prop_slot(HeldPropKind::CoffeeCup)?).filter(|&&m| m != crate::NO_MESH)?;
     (x.is_finite() && y.is_finite() && z.is_finite()).then(|| GpuAgent {
@@ -570,6 +681,8 @@ pub(crate) struct GripContact {
     /// True once the published arm has completed its pickup/swap transition.
     pub transition_settled: bool,
     pub transition_candidate: Option<bool>,
+    /// Which hand is constrained and the object's world orientation.
+    pub object_frame: Option<(bool, Quat)>,
 }
 
 /// The actual socket and origin contribution used when emitting a handheld item.
@@ -676,7 +789,10 @@ pub(crate) fn emit_with_grip_receipt(
     let right_socket = || live.map(|h| h.right).or_else(baked_right);
 
     let s = npc.scale;
-    let (hand, active_hand) = if kind == HeldPropKind::ShoppingBasket {
+    let contact = solution.filter(|g| g.kind == kind && live.is_some() && g.object_frame.is_some());
+    let (hand, active_hand) = if let Some((right, _)) = contact.and_then(|g| g.object_frame) {
+        if right { (right_socket()?, "right") } else { (left_socket()?, "left") }
+    } else if kind == HeldPropKind::ShoppingBasket {
         (left_socket()?, "left")
     } else if kind == HeldPropKind::Phone {
         // Phone animations vary by take: some raise the left hand to the left ear,
@@ -778,6 +894,8 @@ pub(crate) fn emit_with_grip_receipt(
         }
         HeldPropKind::None | HeldPropKind::ShoppingCart => unreachable!(),
     };
+
+    let (pos, rot) = contact.and_then(|g| g.object_frame.map(|(_, q)| (g.position, q))).unwrap_or((pos, rot));
 
     // These values come from the same branch as place() above. A selected
     // hand or a requested grip alone cannot establish the measured origin.

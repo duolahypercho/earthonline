@@ -10,6 +10,9 @@
 //! Distant NPCs (>22 m) remain on the zero-CPU-cost baked joint table.
 
 pub(crate) mod actor_retarget;
+mod interaction;
+pub use interaction::{ChairStops, InteractionDiagnostics};
+pub(crate) use interaction::{hip_clearance, world_point};
 mod carry;
 pub mod struck; // (`--struck-joints`) a person whom a car knocked down, from the physics' parts
 
@@ -173,6 +176,12 @@ impl BipPose {
             out.pos[k] = Vec3::from(bind[k]);
         }
         out
+    }
+
+    /// Reconstruct a tread through the same weighted rows used by the final
+    /// skin and the walking contact diagnostics.
+    pub(crate) fn skin_tread(&self, bind: &[[f32; 3]], foot: usize, marks: [(Vec3, f32); 2]) -> [Vec3; 2] {
+        actor_retarget::skin_marks(self, bind, foot, marks)
     }
 
     /// Recompute every child joint's position from `pos[0]` and `dq[0..55]` via exact FK.
@@ -1066,6 +1075,7 @@ struct LiveSlotState {
     hair_inertia: Vec3,
     last_time: f64,
     live_motion: Option<Box<crate::npc_live_motion::LiveMotionState>>,
+    interaction: Option<Box<interaction::InteractionState>>,
 }
 
 /// Request for evaluating one near-field person (Player or NPC — identical pipeline!) inside `LivePosePool`.
@@ -1113,6 +1123,10 @@ pub struct EvaluatedHero {
     pub left_hand: HandSocketWorld,
     pub right_hand: HandSocketWorld,
     pub(crate) carry_origin: Option<crate::props::GripContact>,
+    pub(crate) bag_hook: Option<(Vec3, Quat)>,
+    /// An owned handset may still be inside the pocket on the draw.
+    pub(crate) phone_in_pocket: bool,
+    pub(crate) placed_cup: Option<Vec3>,
     pub pelvis_world: Vec3,
     pub dna: Option<CitizenDna>,
 }
@@ -1147,6 +1161,11 @@ pub struct LiveCitizenSpeechCue {
 #[derive(Default)]
 pub struct LivePosePool {
     states: HashMap<u64, LiveSlotState>,
+    pub(crate) interactions: Vec<InteractionDiagnostics>,
+    pub(crate) chair_stops: ChairStops,
+    // One measurement per visible rig. A library swap invalidates its mesh IDs.
+    tread_source: usize,
+    treads: HashMap<u32, Option<[actor_retarget::SoleMarks; 2]>>,
     live_cues: HashMap<u64, LiveCitizenSpeechCue>,
     action_cues: HashMap<u64, crate::npc_live_motion::ActionChoreography>,
     portrait_interrupted: bool,
@@ -1157,9 +1176,18 @@ pub struct LivePosePool {
 }
 
 impl LivePosePool {
+    /// Contact measurements from this pool's most recent live evaluation.
+    pub fn interaction_diagnostics(&self) -> &[InteractionDiagnostics] {
+        &self.interactions
+    }
+
     pub fn new(max_slots: usize) -> Self {
         Self {
             states: HashMap::new(),
+            interactions: Vec::new(),
+            chair_stops: ChairStops::default(),
+            tread_source: 0,
+            treads: HashMap::new(),
             live_cues: HashMap::new(),
             action_cues: HashMap::new(),
             portrait_interrupted: false,
@@ -1266,6 +1294,21 @@ impl LivePosePool {
         {
             order[..=i].rotate_right(1);
         }
+        self.interactions.clear();
+        let source = lib.vertices.as_ptr() as usize;
+        if source != self.tread_source {
+            self.treads.clear();
+            self.tread_source = source;
+        }
+        if crate::npc_live_motion::enabled() && requests.iter().any(|r| r.rich.is_some_and(|n| n.interaction.is_some())) {
+            // Keep the pool's reserved slots before promoting nearby contacts.
+            order.sort_by_key(|&i| {
+                let r = &requests[i];
+                let reserved = self.first.contains(&r.agent_index)
+                    || lib.meta.metahuman_actor.as_ref().is_some_and(|c| c.models.contains(&r.agent.model));
+                !reserved && !r.rich.is_some_and(|n| n.interaction.is_some())
+            });
+        }
         let cap = self.max_slots.min(HERO_MAX_SLOTS);
         let first_excluded = order.get(cap).map(|&i| requests[i].dist_to_cam);
         order.truncate(cap);
@@ -1315,12 +1358,25 @@ impl LivePosePool {
             let live_motion_on = crate::npc_live_motion::enabled() && req.pose_override.is_none();
             let portrait = portrait_model == Some(req.agent.model);
             let mut baked = None;
+            let interaction = if live_motion_on && walker && req.agent.flags & crate::AGENT_PLAYER == 0 {
+                req.rich.and_then(|r| r.interaction)
+            } else {
+                None
+            };
             let mut pose = if let Some(ov) = req.pose_override {
                 ov.clone()
             } else if is_seated {
                 build_seated_driver_pose(bind, req.seated_steer_rad, wheel_local)
             } else {
-                let mut base = sample_agent_base_pose(lib, req.agent, bind).unwrap_or_else(|| BipPose::bind(bind));
+                let mut base = if let Some(rich) = req.rich.filter(|_| interaction.is_some())
+                    && (mesh.pad[1] < LIVE_POSE_JOINTS as u32 || lib.bones.is_empty())
+                {
+                    crate::npc_live_motion::synthesize_locomotion_base_pose(
+                        bind, req.agent.speed, req.agent.anim, 0., rich.behavior.reaction, rich, time as f32,
+                    )
+                } else {
+                    sample_agent_base_pose(lib, req.agent, bind).unwrap_or_else(|| BipPose::bind(bind))
+                };
                 if carry.is_some() {
                     baked = Some(carry::Arm::read(&base));
                 }
@@ -1414,6 +1470,7 @@ impl LivePosePool {
                 hair_inertia: Vec3::ZERO,
                 last_time: time,
                 live_motion: None,
+                interaction: None,
             });
             let elapsed = time - slot_state.last_time;
             if portrait {
@@ -1463,12 +1520,35 @@ impl LivePosePool {
             };
             let mut live_telemetry: Option<crate::npc_live_motion::NpcPoseTelemetry> = None;
             let mut action_facial = crate::npc_live_motion::ActionFacialDrives::default();
+            if !walker || !live_motion_on || !(0.0..=0.5).contains(&elapsed) {
+                slot_state.interaction = None;
+            }
             if live_motion_on {
                 let lm_dt = if is_new_slot { 1.0 / 60.0 } else { dt };
+                let mut matched_stance = None;
+                let mut resident_soles = None;
+                if interaction.is_some() || slot_state.interaction.is_some() {
+                    let state = slot_state.interaction.get_or_insert_with(Default::default);
+                    state.update(req, interaction, &pose, lm_dt);
+                    state.constrain_chair(&self.chair_stops);
+                    if interaction.is_none() && !state.active() {
+                        slot_state.interaction = None;
+                    } else {
+                        matched_stance = state.locomotion(req, lib, &mut pose, bind, time, lm_dt, &ground_fn);
+                        if rest.is_none() {
+                            state.treads = *self.treads.entry(req.agent.model).or_insert_with(|| {
+                                actor_retarget::model_marks(lib, mesh, bind)
+                            });
+                            resident_soles = state.walking_soles(bind);
+                        }
+                    }
+                }
                 let flat_interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
                 let lm_state = slot_state
                     .live_motion
                     .get_or_insert_with(|| Box::new(crate::npc_live_motion::LiveMotionState::new(req.citizen_key)));
+                lm_state.matched_stance = matched_stance;
+                lm_state.resident_soles = resident_soles;
                 let sv_opt = live_cue.and_then(|c| c.speech_viseme);
                 let beh_opt = req.rich.map(|r| r.behavior);
                 let beh_partner = beh_opt.and_then(|b| {
@@ -1520,7 +1600,8 @@ impl LivePosePool {
                         .and_then(|c| c.conversation_partner_world)
                         .map(Vec3::from_array)
                         .or(beh_partner),
-                    personality_sociability: Some(derive_personality_sociability(req.citizen_key, req.rich)),
+                    personality_sociability: interaction.map(|i| i.sociability).filter(|v| v.is_finite())
+                        .or_else(|| Some(derive_personality_sociability(req.citizen_key, req.rich))),
                     action: action_cue,
                 };
                 let (live_pose, tel) = crate::npc_live_motion::step_npc_pose(lm_state, &pose, bind, &lm_inp, &ground_fn);
@@ -1564,6 +1645,10 @@ impl LivePosePool {
                         WARN.call_once(|| eprintln!("MetaHuman: keeping authored pose for unreachable foot contact: {error}"));
                     }
                 }
+            }
+
+            if let Some(state) = &mut slot_state.interaction {
+                state.pose_body(req, &mut pose, bind, rest, &ground_fn);
             }
 
             // 3. Head + Neck look-at IK toward attention target, plus residual eye target.
@@ -1657,7 +1742,10 @@ impl LivePosePool {
             }
             // Keep the constrained arm out of clip history. The emitted item
             // follows the final wrist through a pickup or a live-slot change.
-            let carry_origin = if grip_enabled && walker
+            let carry_origin = if let Some(state) = slot_state.interaction.as_mut().filter(|s| s.controls_hand()) {
+                slot_state.carry = None;
+                state.pose_hands(req, &mut pose, bind, dt)
+            } else if grip_enabled && walker
                 && req.agent.flags & crate::AGENT_PLAYER == 0
                 && (carry.is_some() || occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None)
             {
@@ -1716,6 +1804,7 @@ impl LivePosePool {
                         handoff,
                         transition_settled,
                         transition_candidate,
+                        object_frame: None,
                     }
                 })
             } else {
@@ -1743,6 +1832,16 @@ impl LivePosePool {
                     ..Default::default()
                 },
             };
+            if interaction.is_some() {
+                // Use the same fixation as the head after the seat and reach
+                // have moved the eyes, including a conversational partner.
+                facial_in.look_target_local = slot_state.live_motion.as_ref().and_then(|s| s.gaze_world)
+                    .map(|p| {
+                        let offset = world_rot.inverse() * (p - world_pos)
+                            - 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]) * scale;
+                        pose.dq[J_HEAD].inverse() * offset
+                    });
+            }
             // Ambient records may omit the citizen ID between social events.
             // Keep blink and eye jitter on the social record seed for the
             // same fitted walker without changing the target coordinates.
@@ -1781,13 +1880,15 @@ impl LivePosePool {
                     let has_partner = b.conversation_partner_pos.iter().all(|v| v.is_finite());
                     if b.is_speaking || has_partner || b.listening_nod > 0.02 {
                         facial_in.in_conversation = true;
-                    }
-                    if !b.is_speaking && (b.listening_nod > 0.02 || has_partner) {
-                        facial_in.is_listening = true;
+                        facial_in.is_listening = !b.is_speaking;
+                        if facial_in.is_listening {
+                            facial_in.speaking = 0.0;
+                            facial_in.shouting = false;
+                        }
                     }
                 }
                 if let Some(cue) = live_cue {
-                    if cue.listening_engagement > 0.05 {
+                    if cue.listening_engagement > 0.05 && !req.rich.is_some_and(|r| r.behavior.is_speaking) {
                         facial_in.is_listening = true;
                         facial_in.in_conversation = true;
                     }
@@ -1797,6 +1898,7 @@ impl LivePosePool {
                     if let Some(mut sv) = cue.speech_viseme {
                         if sv.is_speaking {
                             facial_in.in_conversation = true;
+                            facial_in.is_listening = false;
                             // Attenuate conversational viseme amplitude smoothly past 6..10 m so distant mouths stay crisp.
                             if !facial_in.shouting {
                                 let t_dist = ((req.dist_to_cam - LIPS_FAR_M) / 4.0).clamp(0.0, 1.0);
@@ -1874,6 +1976,13 @@ impl LivePosePool {
             slot_state.last_time = time;
 
             // 6. Emit GPU live bones, morph weights, and HeroInstanceData.
+            if let Some(state) = &mut slot_state.interaction {
+                // Late grounding can update the contact after the live pose solve.
+                let measured = live_telemetry.map(|tel| {
+                    slot_state.live_motion.as_ref().map_or(tel, |motion| motion.last_telemetry())
+                });
+                self.interactions.push(state.measure(req, &pose, bind, measured, rest, &ground_fn));
+            }
             pose.write_skin_rows(bind, &mut out.live_bones);
             out.morph_weights.extend_from_slice(&facial.weights);
             if live_motion_on && facial.mouth_open_ao.is_finite() && facial.mouth_open_ao > 0.0 {
@@ -2042,12 +2151,18 @@ impl LivePosePool {
             let left_hand = pose.hand_socket_world(world_pos, world_rot, scale, false);
             let right_hand = pose.hand_socket_world(world_pos, world_rot, scale, true);
             let pelvis_world = world_pos + world_rot * (pose.pos[J_PELVIS] * scale);
+            let phone = slot_state.interaction.as_ref().and_then(|s| s.phone());
             evaluated.push(EvaluatedHero {
                 instance: inst,
                 facial,
                 left_hand,
                 right_hand,
-                carry_origin,
+                carry_origin: carry_origin.or_else(|| phone.and_then(|p| p.contact)),
+                bag_hook: slot_state.interaction.as_ref().and_then(|s| s.bag_hook(req, &pose)),
+                phone_in_pocket: phone.is_some_and(|p| p.contact.is_none())
+                    || (phone.is_none() && interaction.is_some()
+                        && req.rich.is_some_and(|r| r.held_prop == HeldPropKind::Phone)),
+                placed_cup: slot_state.interaction.as_ref().and_then(|s| s.placed_cup()),
                 pelvis_world,
                 dna: resolved_dna,
             });

@@ -210,6 +210,8 @@ pub const DECK_UP_MIN: f32 = 0.7;
 const DECK_CELL_M: f64 = 16.0;
 /// Maximum single step in the crowd's walkable-surface query.
 const WALKER_STEP_M: f64 = 0.30;
+/// Maximum filtered heading change of a moving walker, in radians per second.
+pub(crate) const WALKER_TURN_RATE: f32 = 5.5;
 
 impl Decks {
     pub fn new(tris: Vec<[[f32; 3]; 3]>) -> Self {
@@ -320,6 +322,15 @@ impl Ground {
             Ground::Street(w) => w.surface_at(x, z, None),
             Ground::Elevation(g) => g.ground(x, z),
             Ground::Flat => 0.0,
+        }
+    }
+
+    /// Street relief supports the person and their camera at the same height.
+    /// Vehicles and explicit elevated routes keep their original ground datum.
+    pub fn walker_ground_y(&self, x: f64, z: f64) -> f64 {
+        match self {
+            Ground::Street(w) => w.walker_surface_at(x, z),
+            _ => self.y(x, z),
         }
     }
 }
@@ -1198,6 +1209,16 @@ pub struct HeldSlot {
     pub live: bool,
 }
 
+/// A second item emitted alongside the primary hand prop. Both indices
+/// refer to the unfiltered publication. A floor support is a world-space
+/// grip point and the fraction of the load resting there.
+#[derive(Clone, Copy, Debug)]
+pub struct BagSlot {
+    pub owner: usize,
+    pub index: usize,
+    pub support: Option<(Vec3, f32)>,
+}
+
 /// A simulation identity and its draw instance in this particular feed result.
 #[derive(Clone, Copy, Debug)]
 pub struct WalkerSlot {
@@ -1443,6 +1464,7 @@ pub struct Feeder {
     /// Close driver candidates are selected on the feed worker at simulation publication rate.
     pub driver_eye: Option<glam::Vec3>,
     pub walker_slots: Vec<WalkerSlot>,
+    pub bag_slots: Vec<BagSlot>,
     pub vehicle_slots: Vec<VehicleSlot>,
     pub dog_slots: Vec<DogSlot>,
     physical: TrafficPoses,
@@ -1509,32 +1531,37 @@ pub struct Feeder {
     cabin_roof_cache: HashMap<u32, f32>,
 }
 
-/// Where a walker stands at (x, z) (`Feeder::walker_y`), from the parts it reads
-/// (so the live poses and post-feed clamps can ask while the feeder is borrowed).
-pub fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&Decks>, bridge_walk: Option<&Decks>, x: f64, z: f64, previous: Option<([f64; 2], f64)>) -> f64 {
-    // Under `--streetscape`, tucked `Layer::Verge` skirts slope beneath plazas and
-    // waterfront quay aprons; only true street paving (carriageway, sidewalk, curb top,
-    // ramp) counts as street surface that blocks landmark footway decks from seating a
-    // walker. When `--streetscape` is off, preserve exact legacy `paved_at` semantics.
-    let has_surface_paving = |sw: &eo_street::StreetWorld| {
-        if !sw.o.streetscape {
-            return sw.paved_at(x, z).is_some();
-        }
-        matches!(
-            sw.paved_layer_at(x, z),
-            Some(eo_street::Layer::Carriageway | eo_street::Layer::Sidewalk | eo_street::Layer::CurbTop | eo_street::Layer::Ramp)
-        )
-    };
-    let mut y = ground.y(x, z);
+// Under `--streetscape`, tucked `Layer::Verge` skirts slope beneath plazas and
+// waterfront quay aprons; only true street paving (carriageway, sidewalk, curb top,
+// ramp) counts as street surface that blocks landmark footway decks from seating a
+// walker. When `--streetscape` is off, preserve exact legacy `paved_at` semantics.
+fn has_surface_paving(sw: &eo_street::StreetWorld, x: f64, z: f64) -> bool {
+    if !sw.o.streetscape {
+        return sw.paved_at(x, z).is_some();
+    }
+    matches!(
+        sw.paved_layer_at(x, z),
+        Some(eo_street::Layer::Carriageway | eo_street::Layer::Sidewalk | eo_street::Layer::CurbTop | eo_street::Layer::Ramp)
+    )
+}
+
+fn walker_floor(ground: &Ground, plazas: Option<&Plazas>, x: f64, z: f64, mut y: f64) -> f64 {
     if let (Some(p), Ground::Street(sw)) = (plazas, ground) {
-        if p.contains(x, z) && !has_surface_paving(sw) {
+        if p.contains(x, z) && !has_surface_paving(sw, x, z) {
             y = y.max(sw.ground(x, z) + sw.o.footway_lift);
         }
     }
+    y
+}
+
+/// Where a walker stands at (x, z) (`Feeder::walker_y`), from the parts it reads
+/// (so the live poses and post-feed clamps can ask while the feeder is borrowed).
+pub fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&Decks>, bridge_walk: Option<&Decks>, x: f64, z: f64, previous: Option<([f64; 2], f64)>) -> f64 {
+    let mut y = walker_floor(ground, plazas, x, z, ground.walker_ground_y(x, z));
     // (`--crowd`) on the landmarks' paving where one is laid over the ground.
     let ceiling = match previous {
         Some(([px, pz], h)) => h + WALKER_STEP_M + (x - px).hypot(z - pz),
-        None if matches!(ground, Ground::Street(sw) if has_surface_paving(sw)) => y + WALKER_STEP_M,
+        None if matches!(ground, Ground::Street(sw) if has_surface_paving(sw, x, z)) => y + WALKER_STEP_M,
         None => f64::INFINITY,
     };
     if let Some(d) = decks {
@@ -1582,7 +1609,7 @@ pub fn walker_y_elevated(
     z: f64,
     deck_offset_m: f64,
 ) -> f64 {
-    let base_floor = walker_y_parts(ground, plazas, None, None, x, z, None);
+    let base_floor = walker_floor(ground, plazas, x, z, ground.y(x, z));
     let mut target = base_floor + deck_offset_m;
     if let Some(d) = decks {
         if let Some(lo) = d.lowest_above(x, z, base_floor - DECK_HEADROOM_M)
@@ -2037,6 +2064,7 @@ impl Feeder {
             portrait: None,
             portrait_slots: vec![],
             walker_slots: vec![],
+            bag_slots: vec![],
             vehicle_slots: vec![],
             dog_slots: vec![],
             physical: Default::default(),
@@ -2090,6 +2118,11 @@ impl Feeder {
     /// Clear all per-citizen live speech & physiological cues.
     pub fn clear_live_speech(&mut self) {
         self.live_speech.clear();
+    }
+
+    /// Final contacts from the most recent live pose evaluation.
+    pub fn interaction_diagnostics(&self) -> &[crate::pose_pool::InteractionDiagnostics] {
+        self.pose_pool.interaction_diagnostics()
     }
 
     /// (`--npc-live-motion`) Return the last biomechanical pose telemetry recorded for `citizen_key`.
@@ -2643,7 +2676,9 @@ impl Feeder {
 
     /// Build the instances of one simulation frame (appended to `out`).
     pub fn build(&mut self, frame: &Frame, out: &mut Vec<GpuAgent>) {
+        self.pose_pool.interactions.clear();
         self.walker_slots.clear();
+        self.bag_slots.clear();
         self.vehicle_slots.clear();
         self.drivers.clear();
         self.dog_slots.clear();
@@ -2662,14 +2697,25 @@ impl Feeder {
         self.in_bores = 0;
         let dt_frame = self.last_build_time.map_or(f64::INFINITY, |t| frame.time - t);
         let cur_origin = frame.regions.first().map(|r| r.origin);
-        let origin_jump = self.last_origin.zip(cur_origin).is_some_and(|([lx, lz], [cx, cz])| (cx - lx).hypot(cz - lz) > 40.0);
-        let is_cut_or_init = self.walkers.is_empty() || dt_frame < -1e-6 || dt_frame > 2.5 || origin_jump;
+        let origin_delta = self.last_origin.zip(cur_origin)
+            .map(|([lx, lz], [cx, cz])| [cx - lx, cz - lz]);
+        let origin_jump = origin_delta.is_some_and(|[x, z]| x.hypot(z) > 40.0);
+        let clock_cut = self.walkers.is_empty() || dt_frame < -1e-6 || dt_frame > 2.5;
+        let is_cut_or_init = clock_cut || origin_jump;
+        // A camera crossing a simulation tile changes the packet origin,
+        // even if the same resident is still standing at the same counter.
+        // Keep only verified continuations from the immediately preceding build.
+        let rebase = origin_jump && !clock_cut && self.walk_map.is_some()
+            && dt_frame > 0. && dt_frame <= 0.5
+            && origin_delta.is_some_and(|[x, z]| x.abs().max(z.abs()) <= eo_sim::network::TILE_M);
+        let mut prior_feet = rebase.then(|| std::mem::take(&mut self.last_feet));
         if is_cut_or_init { self.last_feet.clear(); }
         let spawn_first_seen = if is_cut_or_init { frame.time - 10.0 } else { frame.time };
         let mut crowd = CrowdFrame::default();
         // (`--npc-life`) the residents whose hands hold a prop: (agent index, prop, walker slot).
         let mut held: Vec<(usize, HeldPropKind, usize)> = vec![];
-        let mut set_down: Vec<GpuAgent> = vec![];
+        let mut set_down: Vec<(usize, GpuAgent)> = vec![];
+        let mut bags = Vec::new();
         // (`FeedLifeConfig::skinned_dogs`) the dogs, drawn once their owners are, and the owners by (region, citizen).
         let mut dogs: Vec<PendingDog> = vec![];
         let mut owners: HashMap<(usize, u32), (usize, u64)> = HashMap::new();
@@ -2831,6 +2877,8 @@ impl Feeder {
                     continue;
                 }
                 let rich = if npc_rich.is_empty() { None } else { npc_rich.get(&a.id).copied() };
+                let adjusted = rich.and_then(|nr| crate::props::supported_pose(&lib, nr));
+                let rich = adjusted.as_ref().or(rich);
                 if let Some(nr) = rich {
                     // (`--npc-life`) a companion dog: its own procedural body, no human rig.
                     if nr.body_kind == NpcBodyKind::CompanionDog {
@@ -2954,14 +3002,34 @@ impl Feeder {
                     let e = self.walkers.get_mut(&key).expect("inserted above");
                     let previous = *e;
                     let dt = frame.time - previous.seen;
-                    let re_emerged = !is_cut_or_init && dt > 0.5;
+                    let mut cut = is_cut_or_init;
+                    if let Some(feet) = &mut prior_feet
+                        && rich.is_some_and(|r| a.id.checked_sub(eo_sim::life::RESIDENT_WALKER_ID_BASE) == Some(r.citizen_id))
+                        && Some(previous.seen) == self.last_build_time
+                        && (sx - previous.at[0]).hypot(sz - previous.at[1]) < 4.0
+                    {
+                        let id = ((ri as u64) << 32) | u64::from(a.id);
+                        if let Some(last) = feet.remove(&id) {
+                            self.last_feet.insert(id, last);
+                            cut = false;
+                        }
+                    }
+                    let re_emerged = !cut && dt > 0.5;
                     if re_emerged {
                         // Re-emerging from an indoor portal or recycled ID: fade in smoothly.
                         e.first_seen = frame.time;
-                    } else if is_cut_or_init {
+                    } else if cut {
                         e.first_seen = frame.time - 10.0;
                     }
-                    let (oy, ob, os) = if !smooth_motion || is_cut_or_init || re_emerged || !(dt > 0.0 && dt <= 0.5) || e.vis_yaw.is_none() || e.vis_speed.is_none() || !a.heading.is_finite() {
+                    // A camera-only repost can select new live slots without
+                    // advancing the resident. Keep the previous displayed turn
+                    // and speed instead of snapping to the unsmoothed sample.
+                    let (oy, ob, os) = if smooth_motion && !cut && dt == 0.
+                        && previous.at == [sx, sz]
+                        && let (Some(yaw), Some(speed)) = (previous.vis_yaw, previous.vis_speed)
+                    {
+                        (yaw, previous.vis_bank, speed)
+                    } else if !smooth_motion || cut || re_emerged || !(dt > 0.0 && dt <= 0.5) || e.vis_yaw.is_none() || e.vis_speed.is_none() || !a.heading.is_finite() {
                         e.vis_yaw = Some(a.heading);
                         e.vis_speed = Some(a.speed);
                         e.vis_bank = 0.0;
@@ -2979,7 +3047,7 @@ impl Feeder {
                         let diff = wrap_angle_f32(a.heading - prev_yaw);
                         let walking_now = ns > 0.25 || a.speed > 0.25;
                         let tau_y = if walking_now { 0.11 } else { 0.15 };
-                        let max_rate = if walking_now { 5.5 } else { 3.6 };
+                        let max_rate = if walking_now { WALKER_TURN_RATE } else { 3.6 };
                         let ky = 1.0 - (-dtf / tau_y).exp();
                         let step = (diff * ky).clamp(-max_rate * dtf, max_rate * dtf);
                         let ny = wrap_angle_f32(prev_yaw + step);
@@ -3089,10 +3157,14 @@ impl Feeder {
                 } else {
                     None
                 };
+                let interacting = live && rich.is_some_and(|nr| nr.interaction.is_some()) && crate::npc_live_motion::enabled();
+                let bag = rich.and_then(|r| {
+                    r.interaction?.bag.map(|bag| bag.on_drawn_floor(r.interior_y, y as f32))
+                });
                 let effective_prop = rich
                     .map(|nr| nr.held_prop)
-                    .filter(|&p| p != HeldPropKind::None)
-                    .or(city_prop);
+                    .filter(|&p| p != HeldPropKind::None && bag.is_none_or(|b| b.kind != p))
+                    .or(city_prop.filter(|_| !interacting && bag.is_none()));
                 let on_phone = activity == 3 || effective_prop == Some(HeldPropKind::Phone) || live_phone_cue.is_some();
                 let has_handheld_pool = self.life.handheld_props || (citywide_play && !lib.meta.handheld_prop_models.is_empty());
                 let carrying_non_phone_prop = has_handheld_pool
@@ -3292,11 +3364,20 @@ impl Feeder {
                 }
                 // The transition pose owns both hands. The last carried prop
                 // can survive one simulation tick into car entry.
-                if has_handheld_pool && action.is_none() && !in_car_access {
+                if let Some(bag) = bag && !in_car_access && (interacting || has_handheld_pool) {
+                    bags.push((agent_index, bag, r.origin));
+                }
+                if interacting && !in_car_access {
+                    // The simulation's ownership is authoritative during a
+                    // contact. Do not invent a bag or phone from a walk style.
+                    if let Some(kind) = effective_prop {
+                        held.push((agent_index, kind, self.walker_slots.len() - 1));
+                    }
+                } else if has_handheld_pool && action.is_none() && !in_car_access {
                     let prop_kind = effective_prop
                         .or_else(|| on_phone.then_some(HeldPropKind::Phone))
                         .or_else(|| {
-                            (activity == 6).then(|| match a.id % 3 {
+                            (activity == 6 && bag.is_none()).then(|| match a.id % 3 {
                                 0 => HeldPropKind::CoffeeCup,
                                 1 => HeldPropKind::GroceryBag,
                                 _ => HeldPropKind::Briefcase,
@@ -3363,8 +3444,10 @@ impl Feeder {
                 } else {
                     w.outfit
                 };
-                set_down.extend(rich.and_then(|nr| crate::props::set_down_cup(&lib, nr, [ox, oz], out_yaw, walker_color)));
-                if live && action.is_none() {
+                if let Some(cup) = rich.and_then(|nr| crate::props::set_down_cup(&lib, nr, [ox, oz], out_yaw, walker_color)) {
+                    set_down.push((agent_index, cup));
+                }
+                if live && (action.is_none() || interacting) {
                     // (`--npc-hero`) keyed on its citizen (stable across walking, driving and venues).
                     let citizen_key = if lib.generator.is_some() {
                         u64::from(w.outfit & 0xffffff)
@@ -3467,7 +3550,12 @@ impl Feeder {
                 let phase = (slot.id % 89) as f64 / 89.;
                 let once = matches!(action.pose,eo_sim::activities::Pose::SitDown | eo_sim::activities::Pose::StandUp | eo_sim::activities::Pose::Tap);
                 let drawn = apply_visit_motion(&lib, a, family, &key, frame.time, phase, once.then_some(f64::from(action.phase)));
-                if action.moving.is_none() && let Some(family) = drawn.filter(|f| f.holds_phone()) && let Some(phone)=person_held_phone_instance(&lib,a,family) {
+                if action.moving.is_none() && let Some(family) = drawn.filter(|f| f.holds_phone())
+                    && !held.iter().any(|&(index, _, _)| index == slot.index)
+                    // An actor with a visit action enters the live pose queue only when
+                    // its interaction already controls the hand and phone attachment.
+                    && !pending.iter().any(|p| p.agent_index == slot.index)
+                    && let Some(phone)=person_held_phone_instance(&lib,a,family) {
                     slot.held = Some(HeldSlot { index: out.len(), kind: HeldPropKind::Phone, live: false });
                     out.push(phone);
                 }
@@ -3528,13 +3616,51 @@ impl Feeder {
         {
             self.pose_pool.interrupt_portrait();
         }
-        out.append(&mut set_down);
+        for (owner, bag, origin) in bags {
+            let hero = posed.get(&owner);
+            let hands = hero.map(EvaluatedHero::live_hands);
+            let hook = hero.and_then(|h| h.bag_hook);
+            if let Some(prop) = crate::props::emit_bag(&lib, &out[owner], hands.as_ref(), bag, origin, hook) {
+                self.bag_slots.push(BagSlot {
+                    owner,
+                    index: out.len(),
+                    support: bag.support.map(|(p, rest)| (crate::pose_pool::world_point(origin, p), rest)),
+                });
+                out.push(prop);
+            }
+        }
+        for (owner, mut cup) in set_down {
+            if let Some(position) = posed.get(&owner).and_then(|p| p.placed_cup) {
+                cup.pos = position.to_array();
+            }
+            out.push(cup);
+        }
         // (`--npc-life`) the residents' handheld props, in the baked pose's hands
         // (`--npc-hero`: in the live pose's, after its IK, for a person posed live).
+        // A handset being returned belongs to the final live hand until it
+        // reaches the pocket. Merge by walker slot before the single emitter.
+        if live && crate::npc_live_motion::enabled()
+            && posed.values().any(|h| h.carry_origin.is_some_and(|g| g.kind == HeldPropKind::Phone))
+        {
+            // Requests are appended in walker order, before any return slots.
+            let requested = held.len();
+            for (owner, slot) in self.walker_slots.iter().enumerate() {
+                if slot.held.is_none()
+                    && posed.get(&slot.index).and_then(|h| h.carry_origin)
+                        .is_some_and(|g| g.kind == HeldPropKind::Phone)
+                    && held[..requested].binary_search_by_key(&owner, |entry| entry.2).is_err()
+                {
+                    held.push((slot.index, HeldPropKind::Phone, owner));
+                }
+            }
+        }
         if !held.is_empty() && !lib.meta.handheld_prop_models.is_empty() {
             for (i, kind, owner) in held {
                 let npc = out[i];
                 let hero = posed.get(&i);
+                if kind == HeldPropKind::Phone && hero.is_some_and(|h| h.phone_in_pocket) {
+                    continue;
+                }
                 let hands = hero.map(EvaluatedHero::live_hands);
                 let grip = hero.and_then(|h| h.carry_origin);
                 if let Some((prop, emission)) = crate::props::emit_with_grip_receipt(&lib, &npc, kind, hands.as_ref(), npc.pos[1], grip) {
@@ -3781,11 +3907,13 @@ pub struct FeedThread {
 }
 
 pub struct FeedOutput {
+    pub interactions: Vec<crate::pose_pool::InteractionDiagnostics>,
     pub portrait: Option<PortraitFeed>,
     pub landed_drivers: Vec<u64>,
     pub drivers: HashMap<u64, usize>,
     pub agents: Arc<Vec<GpuAgent>>,
     pub walkers: Vec<WalkerSlot>,
+    pub bags: Vec<BagSlot>,
     pub vehicles: Vec<VehicleSlot>,
     /// Drawn companion dogs paired with their owner and leash slices (for `eo-player::dog_contact`).
     pub dogs: Vec<DogSlot>,
@@ -3801,6 +3929,7 @@ pub struct FeedOutput {
 struct FeedMail {
     input: Option<(Frame, TrafficPoses, Option<glam::Vec3>, Option<FeedContext>)>,
     live_speech: Option<HashMap<u64, LiveCitizenSpeechCue>>,
+    chair_stops: crate::pose_pool::ChairStops,
     output: Option<FeedOutput>,
     // Only the single worker consumes this flag, when taking the next
     // input. Coalescing posts cannot lose the world boundary.
@@ -3826,7 +3955,7 @@ impl FeedThread {
             .spawn(move || {
                 let mut buf: Vec<GpuAgent> = vec![];
                 loop {
-                    let ((frame, physical, eye, context), live_speech, seq, reset) = {
+                    let ((frame, physical, eye, context), live_speech, chair_stops, seq, reset) = {
                         let mut m = s.0.lock().unwrap();
                         while m.input.is_none() && !m.shutdown {
                             m = s.1.wait(m).unwrap();
@@ -3834,13 +3963,14 @@ impl FeedThread {
                         if m.shutdown {
                             return;
                         }
-                        (m.input.take().unwrap(), m.live_speech.take(), m.posted, std::mem::take(&mut m.reset_pending))
+                        (m.input.take().unwrap(), m.live_speech.take(), m.chair_stops, m.posted, std::mem::take(&mut m.reset_pending))
                     };
                     on_take(seq);
                     if reset {
                         feeder.reset_world();
                     }
                     buf.clear();
+                    feeder.pose_pool.chair_stops = chair_stops;
                     feeder.physical = physical;
                     feeder.driver_eye = eye;
                     if let Some(c) = context {
@@ -3859,12 +3989,14 @@ impl FeedThread {
                         portrait: feeder.portrait,
                         agents: Arc::new(buf.clone()),
                         walkers: feeder.walker_slots.clone(),
+                        bags: feeder.bag_slots.clone(),
                         vehicles: feeder.vehicle_slots.clone(),
                         landed_drivers: frame.regions.iter().flat_map(|r| r.former_drivers.iter().map(|&(_, key)| key)).collect(),
                         drivers: feeder.drivers.clone(),
                         dogs: feeder.dog_slots.clone(),
                         dog_sounds: feeder.dog_sounds.clone(),
                         hero,
+                        interactions: std::mem::take(&mut feeder.pose_pool.interactions),
                         time: frame.time,
                     });
                     m.build_ms = feeder.last_ms;
@@ -3902,15 +4034,31 @@ impl FeedThread {
         context: Option<FeedContext>,
         live_speech: HashMap<u64, LiveCitizenSpeechCue>,
     ) -> u64 {
+        self.post_visible_interactions(frame, physical, eye, context, Some(live_speech), Default::default())
+    }
+
+    /// Deliver physical obstructions in the same mailbox update as the frame.
+    /// They apply even when camera and lighting data are unchanged.
+    pub fn post_visible_interactions(
+        &self,
+        frame: Frame,
+        physical: TrafficPoses,
+        eye: Option<glam::Vec3>,
+        context: Option<FeedContext>,
+        live_speech: Option<HashMap<u64, LiveCitizenSpeechCue>>,
+        chair_stops: crate::pose_pool::ChairStops,
+    ) -> u64 {
         let mut m = self.shared.0.lock().unwrap();
         m.input = Some((frame, physical, eye, context));
-        m.live_speech = Some(live_speech);
+        if live_speech.is_some() {
+            m.live_speech = live_speech;
+        }
+        m.chair_stops = chair_stops;
         m.posted += 1;
         self.shared.1.notify_one();
         m.posted
     }
 
-    /// Hand over a frame; returns its post number (`take_seq`).
     pub fn post(&self, frame: Frame) -> u64 {
         self.post_with_traffic(frame, TrafficPoses::new())
     }
@@ -3930,11 +4078,7 @@ impl FeedThread {
 
     /// `post_with_traffic` with both the occupant visibility eye and (`--npc-hero`) live-pose context.
     pub fn post_visible_with_context(&self, frame: Frame, physical: TrafficPoses, eye: Option<glam::Vec3>, context: Option<FeedContext>) -> u64 {
-        let mut m = self.shared.0.lock().unwrap();
-        m.input = Some((frame, physical, eye, context));
-        m.posted += 1;
-        self.shared.1.notify_one();
-        m.posted
+        self.post_visible_interactions(frame, physical, eye, context, None, Default::default())
     }
 
     /// The newest instances, if any arrived since the last take; and the feed's last build time.
@@ -4245,6 +4389,194 @@ mod crowd_model_tests {
         }
         region.walkers.push(AgentInstance { id: 123, kind: KIND_WALKER_BASE, ..Default::default() });
         (feeder, Frame { regions: vec![region], ..Default::default() })
+    }
+
+    #[test]
+    fn camera_repost_preserves_a_residents_turn_at_slow_display_rates() {
+        for hz in [10, 15, 20] {
+            let (mut feed, mut frame) = scene(1, &[(0, -3.)], true);
+            feed.walk_map = Some(Arc::new(eo_sim::navigation::WalkMap::default()));
+            let mut out = Vec::new();
+            for step in 0..=4 {
+                frame.time = f64::from(step) / f64::from(hz);
+                let walker = &mut frame.regions[0].walkers[0];
+                walker.heading = (eo_sim::consts::PEDESTRIAN_TURN_RATE * frame.time) as f32;
+                walker.speed = 0.95;
+                if step > 0 {
+                    let distance = walker.speed / hz as f32;
+                    walker.pos[0] += walker.heading.sin() * distance;
+                    walker.pos[2] += walker.heading.cos() * distance;
+                }
+                out.clear();
+                feed.build(&frame, &mut out);
+            }
+            let body = out[feed.walker_slots.iter().find(|w| w.id == 1).unwrap().index];
+            // The shot reframes the same simulation publication.
+            feed.context.cam_pos = [0.5, 1.6, -2.];
+            out.clear();
+            feed.build(&frame, &mut out);
+            let next = out[feed.walker_slots.iter().find(|w| w.id == 1).unwrap().index];
+            assert_eq!(body.pos, next.pos);
+            assert_eq!(body.rot, next.rot, "{hz} Hz: camera changed body rotation");
+            assert_eq!(body.speed, next.speed);
+        }
+    }
+
+    #[test]
+    fn cafe_feed_exterior_bag_uses_drawn_surface_without_a_hand_socket() {
+        use eo_sim::interaction::{BagTarget, HandAction, HandTarget, InteractionPose};
+
+        let (mut feeder, mut frame) = scene(1, &[(0, -3.)], true);
+        feeder.corridor_life = false;
+        feeder.ground = Ground::Elevation(Arc::new(eo_data::ElevationGrid {
+            meta: eo_data::ElevationMeta {
+                version: eo_data::SF_ELEVATION_GRID_VERSION.into(),
+                origin_x: -10., origin_z: -10., cell_size: 10.,
+                width: 2, height: 2, nodata: -32768,
+            },
+            lidar: vec![10.; 4], topobathy: vec![-32768; 4], height_scale: 1.,
+        }));
+        let kind = HeldPropKind::Briefcase;
+        let lib = Arc::get_mut(&mut feeder.lib).unwrap();
+        lib.meta.handheld_prop_models = vec![crate::NO_MESH; crate::props::HANDHELD_PROP_COUNT];
+        lib.meta.handheld_prop_models[crate::props::prop_slot(kind).unwrap()] = 1;
+        let rich = &mut frame.regions[0].npc_rich[0];
+        rich.held_prop = kind;
+        rich.interaction = Some(InteractionPose {
+            bag: Some(BagTarget {
+                kind,
+                hand: HandTarget {
+                    point: [-2.64, 0.79, 0.05],
+                    left: true,
+                    action: HandAction::Carry,
+                    weight: 1.,
+                    ..Default::default()
+                },
+                support: None,
+            }),
+            ..Default::default()
+        });
+        let mut out = Vec::new();
+        feeder.build(&frame, &mut out);
+        let [bag] = feeder.bag_slots.as_slice() else { panic!("expected one bag") };
+        let feet = out[bag.owner].pos;
+        assert!((feet[1] - 10.).abs() < 1e-5);
+        assert!((out[bag.index].pos[1] - feet[1] - 0.79).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cafe_feed_emits_one_bag_and_one_supported_cup_across_region_shift() {
+        use eo_sim::interaction::{BagTarget, HandTarget, InteractionPose};
+
+        for kind in [HeldPropKind::Briefcase, HeldPropKind::GroceryBag] {
+            let (mut feeder, mut frame) = scene(1, &[(0, -3.)], true);
+            feeder.corridor_life = false;
+            let lib = Arc::get_mut(&mut feeder.lib).unwrap();
+            lib.meta.handheld_prop_models = vec![crate::NO_MESH; crate::props::HANDHELD_PROP_COUNT];
+            lib.meta.handheld_prop_models[crate::props::prop_slot(kind).unwrap()] = 1;
+            lib.meta.handheld_prop_models[crate::props::prop_slot(HeldPropKind::CoffeeCup).unwrap()] = 2;
+            let mut out = Vec::new();
+            for (origin, rest) in [([0., 0.], 0.), ([5., 2.], 0.5), ([5., 2.], 1.), ([0., 0.], 0.)] {
+                let region = &mut frame.regions[0];
+                region.origin = origin;
+                region.walkers[0].pos = [-3. - origin[0] as f32, 0., -origin[1] as f32];
+                let rich = &mut region.npc_rich[0];
+                let local = |[x, y, z]: [f32; 3]| [x - origin[0] as f32, y, z - origin[1] as f32];
+                let floor = [-2.53, 0.35, 0.05];
+                let grip = [-2.64, 0.79, 0.05];
+                rich.held_prop = if rest == 1. { HeldPropKind::None } else { kind };
+                rich.set_down = local([-3., 0.82, 0.45]);
+                rich.interaction = Some(InteractionPose {
+                    bag: Some(BagTarget {
+                        kind,
+                        hand: HandTarget { point: local(grip), left: true, ..Default::default() },
+                        support: Some((local(floor), rest)),
+                    }),
+                    ..Default::default()
+                });
+                out.clear();
+                feeder.build(&frame, &mut out);
+                let mut bags = out.iter().filter(|prop| prop.model == 1);
+                let expected = Vec3::from(grip).lerp(Vec3::from(floor), rest);
+                assert!(Vec3::from(bags.next().unwrap().pos).distance(expected) < 1e-5);
+                let [bag] = feeder.bag_slots.as_slice() else { panic!("expected one bag") };
+                assert_eq!(bag.owner, feeder.walker_slots[0].index);
+                assert_eq!(out[bag.index].model, 1);
+                let (anchor, weight) = bag.support.unwrap();
+                assert!(anchor.distance(Vec3::from(floor)) < 1e-5);
+                assert_eq!(weight, rest);
+                assert!(bags.next().is_none());
+                assert_eq!(out.iter().filter(|prop| prop.model == 2).count(), 1);
+            }
+            frame.regions[0].npc_rich[0] = NpcRichState {
+                walker_id: 1, citizen_id: 101, avatar_override: 0, ..Default::default()
+            };
+            out.clear();
+            feeder.build(&frame, &mut out);
+            assert!(out.iter().all(|prop| prop.model == 0));
+            assert!(feeder.bag_slots.is_empty());
+        }
+    }
+
+    #[test]
+    fn cafe_feed_supports_use_the_installed_mesh_base_without_moving_a_free_grip() {
+        use eo_sim::interaction::{BagTarget, HandAction, HandTarget, InteractionPose};
+
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let (mut feeder, mut frame) = scene(1, &[(0, -3.)], true);
+        feeder.corridor_life = false;
+        let lib = Arc::get_mut(&mut feeder.lib).unwrap();
+        lib.install_handheld_props(&root);
+        let model = |kind| lib.meta.handheld_prop_models[crate::props::prop_slot(kind).unwrap()];
+        let low = |kind| {
+            let mesh = lib.meshes[lib.models[model(kind) as usize].meshes[0] as usize];
+            let start = mesh.first_index as usize;
+            lib.indices[start..start + mesh.index_count as usize].iter()
+                .map(|&i| lib.vertices[mesh.base_vertex as usize + i as usize].pos[1])
+                .fold(f32::INFINITY, f32::min)
+        };
+        let cup = model(HeldPropKind::CoffeeCup);
+        let cup_base = low(HeldPropKind::CoffeeCup);
+        let bags = [(HeldPropKind::Briefcase, 0.35), (HeldPropKind::GroceryBag, 0.36)]
+            .map(|(kind, height)| (kind, height, low(kind)));
+        let mut out = Vec::new();
+        for (kind, nominal, base) in bags {
+            for rest in [0., 0.5, 1.] {
+                let rich = &mut frame.regions[0].npc_rich[0];
+                let anchor = [-2.53, nominal, 0.05];
+                let hand = [-2.64, 0.79, 0.05];
+                let surface = [-3., 1.06 + 0.075, 0.45];
+                rich.set_down = surface;
+                rich.interaction = Some(InteractionPose {
+                    hand: Some(HandTarget { point: surface, action: HandAction::Grip, ..Default::default() }),
+                    bag: Some(BagTarget {
+                        kind,
+                        hand: HandTarget { point: hand, left: true, ..Default::default() },
+                        support: (rest > 0.).then_some((anchor, rest)),
+                    }),
+                    ..Default::default()
+                });
+                let input = *rich;
+                out.clear();
+                feeder.build(&frame, &mut out);
+                let mug = out.iter().find(|a| a.model == cup).unwrap();
+                let [bag] = feeder.bag_slots.as_slice() else { panic!("expected a single bag") };
+                let prop = out[bag.index];
+                assert!((mug.pos[1] + cup_base - 1.06).abs() < 0.00001);
+                // A placeholder person has no socket. The fallback blends
+                // the requested hand point into the corrected support.
+                let hand_y = hand[1] + (-base - nominal) * rest;
+                let expected = hand_y * (1. - rest) - base * rest;
+                assert!((prop.pos[1] - expected).abs() < 0.00001);
+                if rest > 0. {
+                    let (support, weight) = bag.support.unwrap();
+                    assert!((support.y + base).abs() < 0.00001 && weight == rest);
+                }
+                let raw = &frame.regions[0].npc_rich[0];
+                assert_eq!(raw.set_down, input.set_down);
+                assert_eq!(raw.interaction, input.interaction);
+            }
+        }
     }
 
     #[test]

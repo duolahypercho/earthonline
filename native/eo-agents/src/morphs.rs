@@ -1272,10 +1272,11 @@ impl FacialController {
             (inp.anger, inp.valence, inp.surprise)
         };
 
-        let active_speaking_now = inp
-            .speech_viseme
-            .is_some_and(|sv| sv.is_speaking && sv.vocal_energy > 0.06)
-            || inp.speaking > 0.08;
+        // A silent frame during synthesis must not trigger an onset blink
+        // or the wider gaze aversion used while speaking.
+        let active_speaking_now = inp.speech_viseme.map_or(inp.speaking > 0.08, |sv| {
+            sv.is_speaking && sv.vocal_energy > 0.06
+        });
 
         // 1. Natural asymmetric blink cadence (~15-20 blinks/min = 3.0-4.8 s cycle, suppressed on angry glare),
         //    including 4-12 ms left/right inter-eye onset asymmetry and occasional 32-46% partial micro-blinks.
@@ -2297,6 +2298,47 @@ mod tests {
         // After utterance completes, timeline returns cleanly to VI_SIL.
         let tail = tl.sample(tl.duration_s() + 0.25);
         assert!(!tail.is_speaking && tail.visemes[VI_SIL] > 0.99 && tail.jaw_open == 0.0);
+    }
+
+    #[test]
+    fn silent_audio_defers_the_speaker_blink_and_gaze_until_voice_onset() {
+        let mut delayed = FacialController::default();
+        let mut reference = FacialController::default();
+        let mut vowel = SpeechVisemeInput {
+            is_speaking: true,
+            vocal_energy: 0.9,
+            jaw_open: 0.6,
+            ..Default::default()
+        };
+        vowel.visemes[VI_SIL] = 0.0;
+        vowel.visemes[VI_O] = 0.8;
+        let mut peak_blink = 0.0f32;
+        let mut peak_jaw = 0.0f32;
+        for frame in 0..60 {
+            let voiced = (24..42).contains(&frame);
+            let mut input = FacialInput {
+                citizen_id: 17,
+                time: f64::from(frame) / 60.0,
+                dt: 1.0 / 60.0,
+                speaking: if frame < 42 { 0.8 } else { 0.0 },
+                in_conversation: true,
+                speech_viseme: Some(if voiced { vowel } else { SpeechVisemeInput::default() }),
+                ..Default::default()
+            };
+            let actual = delayed.step(&input);
+            input.speaking = if voiced { 0.8 } else { 0.0 };
+            let expected = reference.step(&input);
+            assert_eq!(actual.blink, expected.blink);
+            assert_eq!(actual.gaze_offset_yaw_pitch, expected.gaze_offset_yaw_pitch);
+            if voiced {
+                peak_blink = peak_blink.max(actual.blink);
+                peak_jaw = peak_jaw.max(actual.jaw_open_rad);
+            }
+            if frame == 59 {
+                assert!(actual.jaw_open_rad < 0.01);
+            }
+        }
+        assert!(peak_blink > 0.45 && peak_jaw > 0.05);
     }
 
     #[test]

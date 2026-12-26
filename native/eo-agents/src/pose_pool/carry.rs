@@ -13,6 +13,91 @@ use glam::{Quat, Vec3};
 
 const PAD: f32 = 0.009;
 const TUBE: f32 = 0.0055;
+/// Outer rim of the shipped coffee cup. The entire tapered body, sleeve
+/// and lid fit inside this radius, including the procedural replacement.
+pub(super) const CUP_RADIUS_M: f32 = 0.0455;
+
+pub(super) fn digit_pad(digit: usize) -> f32 {
+    if digit == 0 { 0.0115 } else { PAD }
+}
+
+/// A Bip01 finger ends at the DIP. The last segment follows its own
+/// skinning row, which can rotate independently of the preceding bone.
+pub(super) fn digit_tip(pose: &BipPose, bind: &[[f32; 3]], digit: usize, distal: usize) -> Vec3 {
+    let length = [0.020, 0.018, 0.019, 0.018, 0.016][digit];
+    let extension = Vec3::from(bind[distal]) - Vec3::from(bind[distal - 1]);
+    pose.pos[distal] + pose.dq[distal] * extension.normalize_or_zero() * length
+}
+
+/// Minimum distance to the cup's axis over a whole phalanx, including
+/// the two end points. Use the cylinder enclosing the whole prop.
+fn axis_distance(a: Vec3, b: Vec3, axis: Vec3) -> f32 {
+    let a = a - axis * a.dot(axis);
+    let b = b - axis * b.dot(axis);
+    let d = b - a;
+    let t = (-a.dot(d) / d.length_squared().max(1e-12)).clamp(0., 1.);
+    (a + d * t).length()
+}
+
+pub(super) fn cup_penetration(
+    pose: &BipPose, bind: &[[f32; 3]], base: usize, centre: Vec3, axis: Vec3, scale: f32,
+) -> f32 {
+    let mut depth = 0.0f32;
+    for digit in 0..5 {
+        let j = base + digit * 3;
+        let points = [pose.pos[j], pose.pos[j + 1], pose.pos[j + 2], digit_tip(pose, bind, digit, j + 2)];
+        for link in points.windows(2) {
+            let distance = axis_distance(link[0] - centre, link[1] - centre, axis);
+            depth = depth.max(CUP_RADIUS_M + (digit_pad(digit) - distance) * scale);
+        }
+    }
+    depth
+}
+
+/// Closest legal planar direction for a finger link intersecting a
+/// cylinder. A short link first touches at its tip. Turning it all the
+/// way to the tangent at that instant would pop the next hinge out.
+fn wrap_direction(d: f32, radius: f32, length: f32) -> (f32, f32) {
+    let tangent_sq = (d * d - radius * radius).max(0.);
+    if length * length < tangent_sq {
+        // |root + bone|² = radius², with |bone| fixed.
+        let inward = ((tangent_sq + length * length) / (2. * d * length).max(1e-12)).min(1.);
+        (inward, (1. - inward * inward).sqrt())
+    } else {
+        let side = (radius / d.max(1e-6)).min(1.);
+        ((1. - side * side).sqrt(), side)
+    }
+}
+
+/// Redirect only links that cross the padded cup. Preserve each link's
+/// axial component and length.
+pub(super) fn wrap_cup(
+    pose: &mut BipPose, bind: &[[f32; 3]], base: usize, centre: Vec3, axis: Vec3, scale: f32,
+) {
+    for digit in 0..5 {
+        let radius = CUP_RADIUS_M / scale + digit_pad(digit);
+        let start = base + digit * 3;
+        for j in start..start + 3 {
+            let end = if j == start + 2 { digit_tip(pose, bind, digit, j) } else { pose.pos[j + 1] };
+            let offset = pose.pos[j] - centre;
+            if axis_distance(offset, end - centre, axis) >= radius {
+                continue;
+            }
+            let radial = offset - axis * offset.dot(axis);
+            let d = radial.length();
+            let normal = radial.normalize_or(axis.any_orthonormal_vector());
+            let bone = end - pose.pos[j];
+            let planar = bone - axis * bone.dot(axis);
+            let tangent = (planar - normal * planar.dot(normal)).normalize_or(axis.cross(normal));
+            let length = planar.length();
+            let (inward, side) = wrap_direction(d, radius, length);
+            let corrected = (tangent * side - normal * inward) * length + axis * bone.dot(axis);
+            if let (Some(before), Some(after)) = (bone.try_normalize(), corrected.try_normalize()) {
+                pose.rotate_subtree(j, Quat::from_rotation_arc(before, after));
+            }
+        }
+    }
+}
 const DIGITS: [usize; 5] = [J_R_FINGER0, J_R_FINGER1, J_R_FINGER2, J_R_FINGER2 + 3, J_R_FINGER4];
 
 #[derive(Clone, Debug)]
@@ -287,6 +372,27 @@ mod tests {
     use eo_sim::output::{CarAccessPhase, NpcRichState};
     use glam::Vec4;
 
+    #[test]
+    fn short_digit_first_contacts_the_cylinder_at_its_tip() {
+        let radius = 0.050;
+        let mut previous = None;
+        for i in 0..=150 {
+            let length = 0.012 + i as f32 * 0.0002;
+            let start = Vec3::new(0.062, 0., 0.);
+            let (inward, side) = wrap_direction(start.x, radius, length);
+            let end = start + Vec3::new(-inward, 0., side) * length;
+            assert!((start.distance(end) - length).abs() < 1e-6);
+            assert!((axis_distance(start, end, Vec3::Y) - radius).abs() < 1e-6);
+            if length <= 0.036 {
+                assert!((end.length() - radius).abs() < 1e-6);
+            }
+            if let Some(old) = previous {
+                assert!(end.distance(old) < 0.0021, "jump at {length} m");
+            }
+            previous = Some(end);
+        }
+    }
+
     fn crowd(fitted: bool) -> Library {
         let mut lib = Library::default();
         lib.generator = Some(crate::wardrobe::Generator::new(42));
@@ -341,7 +447,7 @@ mod tests {
             // segment along its skinned extension, not just three pivots.
             let tip = at(j) + (at(j) - at(j - 1)).normalize() * [0.020, 0.018, 0.019, 0.018, 0.016][digit];
             let path = [skin(root, at(root)), skin(root + 1, at(root + 1)), skin(j, at(j)), skin(j, tip)];
-            let pad = if digit == 0 { 0.0115 } else { 0.009 };
+            let pad = digit_pad(digit);
             for (i, bone) in path.windows(2).enumerate() {
                 if bag {
                     for sign in [-1., 1.] {

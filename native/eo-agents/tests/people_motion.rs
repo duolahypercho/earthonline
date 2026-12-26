@@ -2970,6 +2970,1707 @@ mod npc_live_motion_suite {
         Arc::new(lib)
     }
 
+    // Exercise the navigation forecast through the render feed with the
+    // same verified motion database and skin as the walk/stop/restart test.
+    fn measure_resident_route(lib: &Arc<Library>, rich: NpcRichState, hz: usize) {
+        let mut feed = Feeder::new(Arc::clone(lib), Ground::Flat, None, 11).unwrap();
+        feed.hero = FeedHeroConfig {
+            live_pose: true,
+            max_live_slots: 1,
+            live_radius_m: 16.,
+            ..Default::default()
+        };
+        feed.life.handheld_props = true;
+        feed.context.cam_pos = [0., 1.6, 0.];
+        let mut scene = Frame {
+            regions: vec![AgentBuffer {
+                walkers: vec![AgentInstance {
+                    id: rich.walker_id,
+                    kind: KIND_WALKER_BASE,
+                    pos: [0.; 3],
+                    heading: 0.,
+                    speed: 0.,
+                    anim: 0.,
+                    flags: 0,
+                }],
+                npc_rich: vec![rich],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let db = &lib.hero_locomotion.as_ref().unwrap().db;
+        let mut agents = Vec::new();
+        let mut phase = 0.;
+        let mut peak_leg = 0.0f32;
+        let mut peak_slide = 0.0f32;
+        let mut peak_tread = 0.0f32;
+        let mut previous: Option<eo_agents::pose_pool::InteractionDiagnostics> = None;
+        let mut worst_tread = String::new();
+        let mut floor_pairs = 0;
+        let mut braking_frames = 0;
+        let mut restarted = false;
+        let mut rested = false;
+        // A right turn after one metre, a stop at the next waypoint,
+        // then a new goal after a one-second pause.
+        let position = |t: f32| Vec3::new((t - 1.).clamp(0., 1.) + (t - 3.).max(0.), 0., t.min(1.));
+        for frame in 0..4 * hz {
+            let t = frame as f32 / hz as f32;
+            let root = position(t);
+            let speed = if (2.0..3.0).contains(&t) { 0. } else { 1. };
+            let heading = if t < 1. {
+                0.
+            } else {
+                std::f32::consts::FRAC_PI_2
+            };
+            phase = gait::advance_phase(
+                phase,
+                f64::from(speed),
+                1. / hz as f64,
+                gait::REFERENCE_HEIGHT_M,
+            );
+            scene.time = frame as f64 / hz as f64;
+            let region = &mut scene.regions[0];
+            let walker = &mut region.walkers[0];
+            walker.pos = root.to_array();
+            walker.heading = heading;
+            walker.speed = speed;
+            walker.anim = phase as f32 * std::f32::consts::TAU;
+            region.npc_rich[0].behavior.future_offsets_xz = [0.2, 0.4, 0.6].map(|h| {
+                let offset = position(t + h) - root;
+                [offset.x, offset.z]
+            });
+            agents.clear();
+            feed.build(&scene, &mut agents);
+            let report = feed.interaction_diagnostics()[0];
+            if let Some(gait) = report.gait {
+                let meta = db.meta[gait.frame.floor() as usize];
+                if (1.6..2.0).contains(&t) && meta.stop_dist_m >= 0. {
+                    braking_frames += 1;
+                }
+                restarted |= t > 3.2;
+            }
+            let shoes = report.walking_feet.unwrap();
+            rested |= (2.6..3.0).contains(&t) && shoes.iter().all(|shoe| shoe.planted);
+            peak_leg = peak_leg.max(report.max_leg_delta_rad);
+            peak_slide = peak_slide.max(report.foot_slide_m);
+            for (side, shoe) in shoes.into_iter().enumerate() {
+                if let Some(slide) = shoe.near_ground_slide_m {
+                    if slide > peak_tread && let Some(last) = previous {
+                        peak_tread = slide;
+                        let old = last.walking_feet.unwrap()[side];
+                        worst_tread = format!(
+                            "frame {frame} side {side} gait {:?}->{:?} shoes {old:?}->{shoe:?}",
+                            last.gait, report.gait,
+                        );
+                    }
+                    floor_pairs += 1;
+                }
+                assert!(
+                    shoe.clearance_m.into_iter().all(|y| y >= -0.001),
+                    "{hz} Hz frame {frame} {shoe:?}"
+                );
+            }
+            previous = Some(report);
+        }
+        eprintln!(
+            "resident route {hz} Hz: {braking_frames} braking frames before arrival, both feet down {rested}, restarted {restarted}, peak leg {peak_leg:.4} rad, stance {peak_slide:.4} m, tread {peak_tread:.4} m / {floor_pairs} pairs"
+        );
+        assert!(braking_frames > 0 && rested && restarted);
+        assert!(floor_pairs > 0);
+        assert!(
+            peak_leg <= npc_live_motion::MAX_JOINT_VEL_DEG_S_GATE.to_radians() / hz as f32 + 0.001
+        );
+        assert!(peak_slide <= npc_live_motion::MAX_FOOT_SLIDE_CM_GATE * 0.01);
+        assert!(peak_tread <= 0.015, "{hz} Hz: {peak_tread:.5} m, {worst_tread}");
+    }
+
+    #[test]
+    fn npc_live_motion_listener_releases_the_jaw_on_turn_change() {
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        let lib = make_synthetic_live_lib();
+        let mut pool = LivePosePool::new(8);
+        let mut rich = NpcRichState {
+            citizen_id: 32,
+            social_state: SocialState::ChatTalk,
+            ..Default::default()
+        };
+        rich.expression.speaking = 0.8;
+        rich.behavior.conversation_partner_pos = [0.0, 1.62, 1.2];
+        let agent = GpuAgent {
+            scale: 1.0,
+            rot: Quat::IDENTITY.to_array(),
+            ..Default::default()
+        };
+        let mut vowel = SpeechVisemeInput {
+            is_speaking: true,
+            jaw_open: 0.6,
+            vocal_energy: 0.9,
+            ..Default::default()
+        };
+        vowel.visemes[VI_SIL] = 0.0;
+        vowel.visemes[VI_O] = 0.8;
+        let mut peak_jaw = 0.0f32;
+        let mut peak_residual = 0.0f32;
+        for frame in 0..90 {
+            rich.behavior.is_speaking = frame < 24;
+            if rich.behavior.is_speaking {
+                pool.set_speech_viseme(32, vowel);
+            } else {
+                pool.clear_live_cues();
+            }
+            let request = LiveHeroRequest {
+                citizen_key: 32,
+                agent_index: 0,
+                agent: &agent,
+                rich: Some(&rich),
+                region_origin: [0.0; 2],
+                dist_to_cam: 2.0,
+                seated_wheel_local: None,
+                seated_steer_rad: 0.0,
+                ev100: 12.0,
+                cold_fog: 0.0,
+                rain_wetness: 0.0,
+                wind_world: Vec3::ZERO,
+                dna: None,
+                emit_strands: false,
+                pose_override: None,
+            };
+            let (out, _) = pool.evaluate(&lib, &[request], f64::from(frame) / 60.0, |_, _| 0.0);
+            let jaw = out.morph_weights[AK_JAW_OPEN];
+            if frame < 24 {
+                peak_jaw = peak_jaw.max(jaw);
+            } else if frame >= 42 {
+                peak_residual = peak_residual.max(jaw);
+            }
+        }
+        assert!(peak_jaw > 0.3, "speaker jaw: {peak_jaw}");
+        assert!(peak_residual < 0.02, "listener jaw: {peak_residual}");
+    }
+
+    #[test]
+    fn npc_live_motion_resident_walk_stop_restart_skin_at_renderer_rates() {
+        use eo_agents::pose_pool::{J_L_FOOT, J_R_FOOT};
+        use eo_sim::interaction::InteractionPose;
+
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        let mut lib = Arc::try_unwrap(make_synthetic_live_lib()).unwrap();
+        lib.meta.player_model = 0;
+        let matched = lib.install_hero_locomotion(None).unwrap();
+        if !matched {
+            eprintln!("no hero-motions pack, exercising procedural resident gait");
+            lib.bones.clear();
+        }
+        let bind = canonical_bip_bind();
+        let mut lib = Arc::new(lib);
+        let rich = NpcRichState {
+            walker_id: 83,
+            citizen_id: 83,
+            interior_y: 0.,
+            interaction: Some(InteractionPose::default()),
+            ..Default::default()
+        };
+        // Decelerate, briefly advance to the doorway, reverse, wait, and
+        // advance again. Speeds in m/s reflect the recorded approach.
+        let samples = [1.14f32, 1.12, 0.74, 0.39, 0.14, 0.059, 0.614, 0.092, 0.032, 0., 0.468, 0.08, 0.];
+        // Keep the abrupt input as a stress test. Also evaluate it through
+        // the real feed, which smooths the root before issuing the request.
+        for (hz, via_feed) in [(12, false), (30, false), (60, false), (12, true), (30, true), (60, true)] {
+            let dt = 1. / hz as f64;
+            let mut pool = LivePosePool::new(1);
+            if via_feed && hz == 12 {
+                // Include actual skinned shoe vertices on the feed path. Use a
+                // blended toe tip and an offset vertex range to catch sampling from
+                // the wrong model or dropping the toe contribution.
+                let model = Arc::get_mut(&mut lib).unwrap();
+                model.vertices.clear();
+                model.vertices.push(Default::default());
+                model.meshes[0].base_vertex = 1;
+                model.meshes[0].first_index = 3;
+                model.indices = vec![0, 0, 0, 0, 1, 2, 3, 4, 5];
+                for foot in [J_L_FOOT, J_R_FOOT] {
+                    for (x, z, toe) in [(0., -0.07, 0u8), (0.04, 0.06, 42), (0., 0.21, 128)] {
+                        model.vertices.push(eo_agents::AgentVertex {
+                            pos: [bind[foot][0] + x, 0., z],
+                            joints: [foot as u8, (foot + 1) as u8, 0, 0],
+                            weights: [255 - toe, toe, 0, 0],
+                            tag: eo_agents::tag_with_role(0, 0, eo_agents::M_ROLE_CLOTH),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+            let mut feed = Feeder::new(Arc::clone(&lib), Ground::Flat, None, 11).unwrap();
+            feed.hero = FeedHeroConfig { live_pose: true, max_live_slots: 1, live_radius_m: 16., ..Default::default() };
+            feed.life.handheld_props = true;
+            feed.context.cam_pos = [0., 1.6, 0.];
+            let mut frame_data = Frame {
+                regions: vec![AgentBuffer {
+                    walkers: vec![AgentInstance {
+                        id: 83, kind: KIND_WALKER_BASE, pos: [0.; 3], heading: 0., speed: 0., anim: 0., flags: 0,
+                    }],
+                    npc_rich: vec![rich],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let mut agents = Vec::new();
+            let mut root = Vec3::ZERO;
+            let mut phase = 0.;
+            let mut matches = 0;
+            let mut locked = [0; 2];
+            let mut swinging = [0; 2];
+            let mut peak_leg = 0.0f32;
+            let mut peak_slide = 0.0f32;
+            let mut peak_tread = 0.0f32;
+            let mut peak_span = 0.0f32;
+            let mut floor_pairs = 0;
+            let mut previous: Option<(f32, eo_agents::pose_pool::InteractionDiagnostics)> = None;
+            let mut by_transition = [0.0f32; 5];
+            let mut peak_at = [0usize; 5];
+            let mut lowest_point = 0.0f32;
+            let mut lowest_at = String::new();
+            let mut worst_motion = String::new();
+            let mut peak_planted_tread = 0.0f32;
+            let mut peak_planted_height = 0.0f32;
+            let mut peak_support_gap = 0.0f32;
+            let mut peak_swing_height = 0.0f32;
+            let mut planted_frames = 0;
+            for frame in 0..(samples.len() - 1) * hz as usize {
+                let second = frame / hz as usize;
+                let progress = (frame % hz as usize) as f32 / hz as f32;
+                let speed = samples[second] + progress * (samples[second + 1] - samples[second]);
+                let yaw = if (7..10).contains(&second) { 0.7854 } else { -2.3562 };
+                let rot = Quat::from_rotation_y(yaw);
+                root += rot * Vec3::Z * (speed * dt as f32);
+                phase = gait::advance_phase(phase, f64::from(speed), dt, gait::REFERENCE_HEIGHT_M);
+                let actor = GpuAgent {
+                    pos: root.to_array(),
+                    rot: rot.to_array(),
+                    scale: 1.,
+                    speed,
+                    anim: phase as f32,
+                    clip: CLIP_IDLE,
+                    ..Default::default()
+                };
+                let req = LiveHeroRequest {
+                    citizen_key: 83,
+                    agent_index: 0,
+                    agent: &actor,
+                    rich: Some(&rich),
+                    region_origin: [0., 0.],
+                    dist_to_cam: 3.1,
+                    seated_wheel_local: None,
+                    seated_steer_rad: 0.,
+                    ev100: 12.,
+                    cold_fog: 0.,
+                    rain_wetness: 0.,
+                    wind_world: Vec3::ZERO,
+                    dna: None,
+                    emit_strands: false,
+                    pose_override: None,
+                };
+                let direct;
+                let (out, report) = if via_feed {
+                    frame_data.time = frame as f64 * dt;
+                    let walker = &mut frame_data.regions[0].walkers[0];
+                    walker.pos = root.to_array();
+                    walker.heading = yaw;
+                    walker.speed = speed;
+                    walker.anim = phase as f32 * std::f32::consts::TAU;
+                    agents.clear();
+                    feed.build(&frame_data, &mut agents);
+                    (&feed.hero_output, feed.interaction_diagnostics()[0])
+                } else {
+                    direct = pool.evaluate(&lib, &[req], frame as f64 * dt, |_, _| 0.).0;
+                    (&direct, pool.interaction_diagnostics()[0])
+                };
+                let instance = &out.instances[0];
+                let drawn_origin = Vec3::from_slice(&instance.pos_scale[..3]);
+                let drawn_rot = Quat::from_array(instance.rot);
+                let drawn_forward = drawn_rot * Vec3::Z;
+                let yaw = drawn_forward.x.atan2(drawn_forward.z);
+                let scale = instance.pos_scale[3];
+                let shoes = report.walking_feet.unwrap();
+                matches += usize::from(report.matched_motion);
+                peak_slide = peak_slide.max(report.foot_slide_m);
+                peak_leg = peak_leg.max(report.max_leg_delta_rad);
+                let mut ankles = [Vec3::ZERO; 2];
+                for (side, foot) in [J_L_FOOT, J_R_FOOT].into_iter().enumerate() {
+                    let shoe = shoes[side];
+                    let skin = |joint: usize, p: Vec3| {
+                        let row = |k| glam::Vec4::from(out.live_bones[3 * joint + k]).dot(p.extend(1.));
+                        drawn_origin + drawn_rot * (Vec3::new(row(0), row(1), row(2)) * scale)
+                    };
+                    ankles[side] = skin(foot, Vec3::from(bind[foot]));
+                    assert_eq!(shoe.measured_skin, via_feed);
+                    let points = if via_feed {
+                        let heel = Vec3::new(bind[foot][0], 0., -0.07);
+                        let toe = Vec3::new(bind[foot][0], 0., 0.21);
+                        [
+                            skin(foot, heel),
+                            skin(foot, toe).lerp(skin(foot + 1, toe), 128. / 255.),
+                        ]
+                    } else {
+                        [foot, foot + 1].map(|j| {
+                            let mut mark = Vec3::from(bind[j]);
+                            mark.y = 0.;
+                            skin(j, mark)
+                        })
+                    };
+                    for (point, actual) in points.into_iter().zip([shoe.heel_world, shoe.toe_world]) {
+                        assert!(point.distance(Vec3::from(actual)) < 0.0001);
+                    }
+                    if let Some(slide) = shoe.near_ground_slide_m {
+                        floor_pairs += 1;
+                        if let Some((last_yaw, last)) = previous {
+                            let prior: eo_agents::pose_pool::InteractionDiagnostics = last;
+                            let old = prior.walking_feet.unwrap()[side];
+                            let transition = if (yaw - last_yaw).abs() > 0.001 {
+                                4
+                            } else {
+                                2 * usize::from(old.planted) + usize::from(shoe.planted)
+                            };
+                            if slide > by_transition[transition] {
+                                by_transition[transition] = slide;
+                                peak_at[transition] = frame;
+                            }
+                            if slide > peak_tread {
+                                worst_motion = format!("frame {frame} side {side} speed {speed:.3} yaw {last_yaw:.3}->{yaw:.3} gait {:?}->{:?} shoes {old:?}->{shoe:?}", prior.gait, report.gait);
+                            }
+                        }
+                        peak_tread = peak_tread.max(slide);
+                    }
+                    let middle = Vec3::new(bind[foot][0] + 0.04, 0., 0.06);
+                    let mid = skin(foot, middle).lerp(skin(foot + 1, middle), 42. / 255.);
+                    let low = points[0].y.min(points[1].y).min(if via_feed { mid.y } else { f32::INFINITY });
+                    if low < lowest_point {
+                        lowest_point = low;
+                        lowest_at = format!("frame {frame} side {side} speed {speed:.3} gait {:?} ankle {:?} shoe {shoe:?}", report.gait, ankles[side]);
+                    }
+                    if shoe.planted {
+                        planted_frames += 1;
+                        peak_support_gap = peak_support_gap.max(points[0].y.min(points[1].y));
+                        peak_planted_height = peak_planted_height.max(points[0].y.abs()).max(points[1].y.abs());
+                        if let Some((_, last)) = previous {
+                            let old = last.walking_feet.unwrap()[side];
+                            if old.planted {
+                                for (point, prev) in points.into_iter().zip([old.heel_world, old.toe_world]) {
+                                    let d = point - Vec3::from(prev);
+                                    peak_planted_tread = peak_planted_tread.max(d.x.hypot(d.z));
+                                }
+                            }
+                        }
+                    } else {
+                        peak_swing_height = peak_swing_height.max(low);
+                    }
+                    if speed > 0.35 {
+                        locked[side] += usize::from(shoe.planted);
+                        swinging[side] += usize::from(!shoe.planted && ankles[side].y > drawn_origin.y + bind[foot][1] * scale + 0.02);
+                    }
+                }
+                previous = Some((yaw, report));
+                let span = ankles[0] - ankles[1];
+                peak_span = peak_span.max(span.x.hypot(span.z));
+                assert!(report.max_leg_delta_rad <= npc_live_motion::MAX_JOINT_VEL_DEG_S_GATE.to_radians() * dt as f32 + 0.001,
+                    "{hz} Hz frame {frame} {report:?}");
+            }
+            eprintln!("resident {hz} Hz via_feed {via_feed} matched {matches} locks {locked:?} swings {swinging:?} leg {peak_leg:.4} rad stance {peak_slide:.4} m tread {peak_tread:.4} m / {floor_pairs} pairs span {peak_span:.4} m");
+            eprintln!("resident {hz} Hz via_feed {via_feed} tread by transition [swing, land, lift, plant, turn] {by_transition:.5?} at {peak_at:?}, minimum height {lowest_point:.5} m, {worst_motion}");
+            eprintln!("resident {hz} Hz via_feed {via_feed} planted {planted_frames} tread {peak_planted_tread:.5} m height {peak_planted_height:.5} m support gap {peak_support_gap:.5} m swing {peak_swing_height:.5} m lowest {lowest_at}");
+            assert_eq!(matches != 0, matched);
+            assert!(locked.into_iter().all(|n| n > 0) && swinging.into_iter().all(|n| n > 0));
+            assert!(floor_pairs > 0 && peak_span < 1.0, "{hz} Hz: {peak_span} m");
+            assert!(peak_slide <= npc_live_motion::MAX_FOOT_SLIDE_CM_GATE * 0.01, "{hz} Hz: {peak_slide} m");
+            assert!(lowest_point >= -0.001, "{hz} Hz: shoe below floor {lowest_point} m, {lowest_at}");
+            assert!(peak_support_gap <= 0.0031, "{hz} Hz: unsupported plant {peak_support_gap} m");
+            assert!(peak_swing_height < 0.25, "{hz} Hz: shoe swing {peak_swing_height} m");
+            // The direct stress case teleports the actor through a half-turn
+            // in one frame. The playable feed resolves that turn over time.
+            if via_feed {
+                assert!(peak_tread <= 0.015, "{hz} Hz: floor slip {peak_tread} m, {worst_motion}");
+                assert!(peak_planted_tread <= 0.015, "{hz} Hz: planted tread slip {peak_planted_tread} m");
+                assert!(floor_pairs >= (samples.len() - 1) * hz as usize / 2, "{hz} Hz: only {floor_pairs} near floor pairs");
+            }
+        }
+        if matched {
+            for hz in [30, 60] {
+                measure_resident_route(&lib, rich, hz);
+            }
+        }
+    }
+
+    #[test]
+    fn npc_live_motion_autonomous_cafe_handoff_and_interruption() {
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        cafe_rigs(|seed, rig, lib| cafe_handoff(seed, rig, lib, false));
+    }
+
+    #[test]
+    fn npc_live_motion_fixed_step_cafe_handoff_at_presentation_rates() {
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        cafe_rigs(|seed, rig, lib| cafe_handoff(seed, rig, lib, true));
+    }
+
+    fn cafe_rigs(mut run: impl FnMut(u32, &str, Library)) {
+        let packs = (super::rocketbox::root_from_env(), super::motion::MotionRoots::from_env().clips);
+        let (Some(people), Some(clips)) = packs else {
+            eprintln!("cafe handoffs: optional people or motion pack missing, using canonical Bip01");
+            for seed in [5, 19] {
+                run(seed, "canonical Bip01", Arc::try_unwrap(make_synthetic_live_lib()).unwrap());
+            }
+            return;
+        };
+
+        // Keep the original pool entry. Choose the opposite adult body
+        // from the same verified manifest without cooking the full cast.
+        let manifest = super::rocketbox::Manifest::load().unwrap();
+        let clip_manifest = super::Manifest::clips().unwrap();
+        let first = super::rocketbox::pool(&manifest, 1)[0];
+        let second = super::rocketbox::pool(&manifest, manifest.avatars.len()).into_iter()
+            .find(|a| a.kind == "adult" && a.id.contains("female") != first.id.contains("female"))
+            .expect("a second adult body in the street pool");
+        let first_bind = super::rocketbox::skeleton_only(&people, &manifest, first).unwrap();
+        let second_bind = super::rocketbox::skeleton_only(&people, &manifest, second).unwrap();
+        assert!(!super::rocketbox::same_bind(&first_bind, &second_bind), "the two adults need distinct rest poses");
+        for (seed, avatar, bind) in [(5, first, first_bind), (19, second, second_bind)] {
+            let mut lib = Arc::try_unwrap(make_synthetic_live_lib()).unwrap();
+            let role = &super::ROLES[0];
+            let idle = if avatar.id.contains("female") { role.female } else { role.male };
+            let clip = super::motion::load_rb_clip(&clips, &clip_manifest, idle).unwrap();
+            let baked = super::rocketbox::bake_list(&bind, &[super::BakeSrc::Clip {
+                clip: &clip, role, frames: 61, layer: None,
+            }], None).unwrap();
+            lib.meta.motion.group_bind[0] = bind.pos.iter().map(|p| p.to_array()).collect();
+            lib.meta.clip_frames = [61; 4];
+            lib.meta.clip_seconds = [role.seconds; 4];
+            lib.bones = baked.rows;
+            eprintln!("cafe rig {} clip {idle}, pelvis {:.3} m", avatar.id, bind.pos[J_PELVIS].y);
+            run(seed, &avatar.id, lib);
+        }
+    }
+
+    struct CupHand {
+        wrist: Vec3,
+        tips: [Vec3; 5],
+        penetration_m: f32,
+    }
+
+    /// Check the uploaded joint palette independently of the contact solver.
+    /// The palm grip is a virtual point, whereas these four skin samples
+    /// cover each finger's actual three links, including the distal tip.
+    fn cup_hand(
+        frame: &eo_agents::HeroFrameOutput, actor: u32, bind: &[[f32; 3]],
+        cup: GpuAgent, radius: f32, left: bool,
+    ) -> Option<CupHand> {
+        use eo_agents::pose_pool::{J_L_FINGER0, J_R_FINGER0};
+        let inst = frame.instances.iter().find(|i| i.mesh_slice[3] == actor)?;
+        let rows = inst.rig_info[0] as usize * eo_agents::HERO_MAX_JOINTS * 3;
+        let scale = inst.pos_scale[3];
+        let world = Vec3::from_slice(&inst.pos_scale[..3]);
+        let rot = Quat::from_array(inst.rot);
+        let cup_axis = Quat::from_array(cup.rot) * Vec3::Y;
+        let centre = Vec3::from(cup.pos);
+        let sample = |joint: usize, vertex: Vec3| {
+            let row = |k| glam::Vec4::from(frame.live_bones[rows + 3 * joint + k]).dot(vertex.extend(1.));
+            world + rot * (Vec3::new(row(0), row(1), row(2)) * scale)
+        };
+        let base = if left { J_L_FINGER0 } else { J_R_FINGER0 };
+        let wrist = if left { J_L_HAND } else { J_R_HAND };
+        let wrist = sample(wrist, Vec3::from(bind[wrist]));
+        let mut tips = [Vec3::ZERO; 5];
+        let mut depth = 0.0f32;
+        for digit in 0..5 {
+            let j = base + 3 * digit;
+            let tip = Vec3::from(bind[j + 2]);
+            let delta = tip - Vec3::from(bind[j + 1]);
+            let end = tip + delta.normalize_or_zero() * [0.020, 0.018, 0.019, 0.018, 0.016][digit];
+            let path = [
+                sample(j, Vec3::from(bind[j])),
+                sample(j + 1, Vec3::from(bind[j + 1])),
+                sample(j + 2, tip),
+                sample(j + 2, end),
+            ];
+            tips[digit] = path[3];
+            let path = path.map(|p| {
+                let offset = p - centre;
+                offset - cup_axis * cup_axis.dot(offset)
+            });
+            let pad = if digit == 0 { 0.0115 } else { 0.009 };
+            for link in path.windows(2) {
+                let span = link[1] - link[0];
+                let along = (-link[0].dot(span) / span.length_squared().max(1e-12)).clamp(0., 1.);
+                let distance = link[0].lerp(link[1], along).length();
+                depth = depth.max(radius * cup.scale + pad * scale - distance);
+            }
+        }
+        Some(CupHand { wrist, tips, penetration_m: depth })
+    }
+
+    fn cup_radius(paths: &eo_data::DataPaths) -> f32 {
+        let geometry = eo_agents::props::load_prop_body(&paths.repo_root, HeldPropKind::CoffeeCup);
+        let radius = geometry.vertices.iter().map(|v| v.pos[0].hypot(v.pos[2])).fold(0.0f32, f32::max);
+        assert!(radius > 0.04, "missing cup geometry");
+        radius
+    }
+
+    fn cafe_handoff(seed: u32, rig: &str, mut lib: Library, fixed: bool) {
+        let paths = eo_data::DataPaths::discover().unwrap();
+        if fixed {
+            lib.meta.player_model = 0;
+            if !lib.install_hero_locomotion(None).unwrap() {
+                eprintln!("no hero-motions pack, using the procedural resident gait");
+            }
+        }
+        let radius = cup_radius(&paths);
+        let cup_model = lib.models.len() as u32;
+        lib.models.push(GpuModel::default());
+        lib.meta.handheld_prop_models = vec![eo_agents::NO_MESH; 4];
+        lib.meta.handheld_prop_models[3] = cup_model;
+        let lib = Arc::new(lib);
+        for &hz in if fixed { &[30, 60][..] } else { &[60] } {
+            measure_cafe_handoff(seed, rig, &lib, cup_model, radius, fixed, hz, false);
+        }
+    }
+
+    #[test]
+    fn npc_live_motion_cafe_fixture_penetration() {
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        cafe_rigs(|seed, rig, mut lib| {
+            if seed != 5 {
+                return;
+            }
+            lib.meta.player_model = 0;
+            lib.install_hero_locomotion(None).unwrap();
+            lib.install_handheld_props(&paths.repo_root);
+            let cup_model = lib.meta.handheld_prop_models[3];
+            let radius = cup_radius(&paths);
+            measure_cafe_handoff(seed, rig, &Arc::new(lib), cup_model, radius, true, 60, true);
+        });
+    }
+
+    // Use the room's fitted counter surfaces when the household pack is
+    // present. The bar's origin and axis conversion are those of the item
+    // export and plan in build-shop-items.py, not inferred from hand targets.
+    fn fit_counter_meshes(root: &std::path::Path, room: &mut eo_sim::cafe::CafeRecord) {
+        use eo_data::external::HOUSEHOLD_ITEMS;
+        use eo_sim::interaction::CounterGeometry;
+        let mut triangles = Vec::new();
+        for (key, depth) in [("cafe_bar", room.size[2] * 0.68), ("cafe_back_bar", room.size[2])] {
+            let provenance = root.join(format!("public/assets/items/{key}/{key}.provenance.json"));
+            let Ok(bytes) = std::fs::read(provenance) else {
+                eprintln!("no {key} record, using the authored room slabs");
+                return;
+            };
+            let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let entry = &data["assets"][key];
+            let Some(path) = HOUSEHOLD_ITEMS.file(root, entry["path"].as_str().unwrap())
+                .filter(|path| path.is_file()) else {
+                eprintln!("no {key} mesh, using the authored room slabs");
+                return;
+            };
+            let mesh = eo_assets::park_models::load_glb_verified(
+                &path, entry["bytes"].as_u64().unwrap(), entry["sha256"].as_str().unwrap(),
+            ).unwrap();
+            triangles.extend(mesh.indices.chunks_exact(3).map(|face| {
+                std::array::from_fn(|i| {
+                    let [x, height, front] = mesh.positions[face[i] as usize].map(f64::from);
+                    [x, height, depth - front]
+                })
+            }));
+        }
+        let fitted = CounterGeometry::measure(room, false, triangles).expect("counter supports");
+        assert!(fitted.preparation.is_some() && fitted.pickup_offsets.len() >= 2);
+        room.counter_geometry = Some(fitted);
+        eprintln!("verified front and back counter meshes fitted");
+    }
+
+    #[derive(Default, Debug)]
+    struct FixturePeak {
+        depth_m: f32,
+        tick: i32,
+        index: usize,
+        room_point: Vec3,
+    }
+
+    struct FixtureProbe {
+        at: eo_sim::cafe::Placing,
+        room: eo_sim::cafe::CafeRecord,
+        props: [(u32, Vec<Vec3>); 2],
+        // Cup, bag and joint landmarks against floor, counters, table and seat.
+        peaks: [[FixturePeak; 5]; 3],
+        frames: [usize; 3],
+        resting: usize,
+        worst_rest_gap: f32,
+    }
+
+    impl FixtureProbe {
+        fn new(lib: &Library, at: eo_sim::cafe::Placing, room: &eo_sim::cafe::CafeRecord) -> Self {
+            let props = [HeldPropKind::CoffeeCup, HeldPropKind::GroceryBag].map(|kind| {
+                let model = lib.meta.handheld_prop_models[eo_agents::props::prop_slot(kind).unwrap()];
+                let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+                let first = mesh.first_index as usize;
+                let mut ids = lib.indices[first..first + mesh.index_count as usize].to_vec();
+                ids.sort_unstable();
+                ids.dedup();
+                let vertices: Vec<_> = ids.into_iter().map(|i| {
+                    Vec3::from(lib.vertices[mesh.base_vertex as usize + i as usize].pos)
+                }).collect();
+                assert!(!vertices.is_empty());
+                eprintln!("{kind:?} {} cooked vertices, low y {:.6} m", vertices.len(),
+                    vertices.iter().map(|p| p.y).fold(f32::INFINITY, f32::min));
+                (model, vertices)
+            });
+            Self {
+                at, room: room.clone(), props, peaks: Default::default(), frames: [0; 3],
+                resting: 0, worst_rest_gap: 0.,
+            }
+        }
+
+        fn local(&self, p: Vec3) -> Vec3 {
+            let [x, y, z] = self.at.origin.map(|v| v as f32);
+            let [ix, iz] = self.at.into.map(|v| v as f32);
+            let delta = p - Vec3::new(x, y, z);
+            Vec3::new(-iz * delta.x + ix * delta.z, delta.y, ix * delta.x + iz * delta.z)
+        }
+
+        // Vertex samples give a lower bound on penetration. A joint centre
+        // inside a solid is evidence of overlap, not a skin thickness model.
+        fn sample_point(&mut self, tick: i32, index: usize, kind: usize, p: Vec3) {
+            assert!(p.is_finite());
+            let p = self.local(p);
+            let [x, y, z] = p.to_array();
+            if x.abs() > self.room.size[0] as f32 * 0.5 || z < 0. || z > self.room.size[2] as f32 {
+                return;
+            }
+            let mut hit = |surface: usize, depth: f32| {
+                let peak = &mut self.peaks[kind][surface];
+                if depth > peak.depth_m {
+                    *peak = FixturePeak { depth_m: depth, tick, index, room_point: p };
+                }
+            };
+            hit(0, -y);
+            // The third navigation box covers the bench's empty space above
+            // the cushion. Do not use it as a solid for seated residents.
+            for (i, bounds) in self.room.solid.iter().take(2).enumerate() {
+                let [left, right, near, far, top] = bounds.map(|n| n as f32);
+                hit(1 + i, (x - left).min(right - x).min(z - near).min(far - z).min(top - y).min(y));
+            }
+            // build-furnished-rooms.py's bistro_table and bentwood_chair
+            // give the marble thickness and the round seat's inner pad.
+            for table in &self.room.tables {
+                let [cx, cz, radius, top] = table.map(|n| n as f32);
+                hit(3, (radius - (x - cx).hypot(z - cz)).min(top - y).min(y - (top - 0.022)));
+            }
+            for seat in &self.room.seats {
+                let [cx, cz, _, top, _] = seat.map(|n| n as f32);
+                if top < 0.48 {
+                    hit(4, (0.15 - (x - cx).hypot(z - cz)).min(top - y).min(y - (top - 0.034)));
+                }
+            }
+        }
+
+        fn sample(&mut self, tick: i32, feed: &Feeder, out: &[GpuAgent], bind: &[[f32; 3]], rich: &[NpcRichState]) {
+            for (index, item) in out.iter().enumerate() {
+                let Some(kind) = self.props.iter().position(|(m, _)| *m == item.model) else { continue };
+                self.frames[kind] += 1;
+                let centre = Vec3::from(item.pos);
+                let rot = Quat::from_array(item.rot);
+                let mut low = f32::INFINITY;
+                for i in 0..self.props[kind].1.len() {
+                    let point = centre + rot * (self.props[kind].1[i] * item.scale);
+                    low = low.min(point.y);
+                    self.sample_point(tick, index, kind, point);
+                }
+                if kind == 0 && !feed.walker_slots.iter().any(|s| s.held.is_some_and(|h| h.index == index)) {
+                    let p = self.local(centre);
+                    if let Some(slab) = self.room.solid.iter().take(2).find(|b| {
+                        (b[0]..=b[1]).contains(&f64::from(p.x)) && (b[2]..=b[3]).contains(&f64::from(p.z))
+                    }) {
+                        let gap = low - self.at.origin[1] as f32 - slab[4] as f32;
+                        self.worst_rest_gap = self.worst_rest_gap.max(gap.abs());
+                        self.resting += 1;
+                    }
+                }
+            }
+            for inst in &feed.hero_output.instances {
+                let index = inst.mesh_slice[3] as usize;
+                let Some(slot) = feed.walker_slots.iter().find(|s| s.index == index) else { continue };
+                if !rich.iter().any(|r| u64::from(r.walker_id) == slot.id && r.interaction.is_some()) {
+                    continue;
+                }
+                self.frames[2] += 1;
+                let rows = inst.rig_info[0] as usize * eo_agents::HERO_MAX_JOINTS * 3;
+                let world = Vec3::from_slice(&inst.pos_scale[..3]);
+                let rot = Quat::from_array(inst.rot);
+                use eo_agents::pose_pool::{J_L_CALF, J_R_CALF, J_L_FOOT, J_R_FOOT};
+                for joint in [J_L_HAND, J_R_HAND, J_L_CALF, J_R_CALF, J_L_FOOT, J_R_FOOT, J_PELVIS] {
+                    let v = Vec3::from(bind[joint]).extend(1.);
+                    let point = Vec3::from_array(std::array::from_fn(|i| {
+                        glam::Vec4::from(feed.hero_output.live_bones[rows + joint * 3 + i]).dot(v)
+                    }));
+                    self.sample_point(tick, index, 2, world + rot * (point * inst.pos_scale[3]));
+                }
+            }
+        }
+
+        fn report(&self) {
+            eprintln!("fixture samples cup/bag/joints {:?}, stationary counter cups {}, max base gap {:.6} m",
+                self.frames, self.resting, self.worst_rest_gap);
+            for (what, row) in ["cup", "bag", "joint"].into_iter().zip(&self.peaks) {
+                for (surface, peak) in ["floor", "front counter", "back counter", "table", "seat"]
+                    .into_iter().zip(row)
+                {
+                    eprintln!("{what} vs {surface}: {:.6} m at tick {}, instance {}, room {:?}",
+                        peak.depth_m, peak.tick, peak.index, peak.room_point);
+                }
+            }
+            assert!(self.frames.iter().all(|&n| n > 0) && self.resting > 0);
+            assert!(self.worst_rest_gap <= 0.0031, "counter support separated from the actual cup base");
+        }
+    }
+
+    fn measure_cafe_handoff(
+        seed: u32, rig: &str, lib: &Arc<Library>, cup_model: u32, radius: f32,
+        fixed: bool, hz: usize, inspect_fixtures: bool,
+    ) {
+        use eo_data::places::{DoorAnchor, Place, PlaceIndex, PlaceKind};
+        use eo_sim::cafe::{CafeIntent, CafeRecord, Placing, Work};
+        use eo_sim::interaction::{Use, belonging};
+        use eo_sim::life::LifeSim;
+        use eo_sim::navigation::WalkMap;
+        use eo_sim::vehicles::Fleet;
+        use eo_sim::venues::VenueRegistry;
+        use eo_sim::{Network, ParkingDims, SignalTiming, StallRegistry, Standards};
+
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let mut net = Network::new(SignalTiming::from_standards(&Standards::load(&paths).unwrap()).unwrap());
+        net.walk_map = Some(Arc::new(WalkMap::default()));
+        let at = Placing { origin: [0., 1.5, 0.], into: [0., -1.], mirrored: false };
+        let place = |id, name: &str, kind, pos| Place {
+            id,
+            building_id: name.into(),
+            name: name.into(),
+            kind,
+            door: DoorAnchor { pos, normal: [0., 1.] },
+            centroid: pos,
+            residential_units: 1,
+            storeys: 2,
+            open_hours: [0., 24.],
+        };
+        // Same population and placement as eo-sim's town fixture.
+        let mut places = vec![place(0, "cafe", PlaceKind::Cafe, [0.4, 1.])];
+        for i in 0..40 {
+            places.push(place(i + 1, &format!("home{i}"), PlaceKind::Home, [-60. + 3. * f64::from(i), 14.]));
+        }
+        places.push(place(41, "office", PlaceKind::Workplace, [20., 14.]));
+        let mut record = CafeRecord::parse(include_str!("../../../public/data/interiors/cafe-01.json")).unwrap();
+        if inspect_fixtures {
+            fit_counter_meshes(&paths.repo_root, &mut record);
+        }
+        let mut venues = VenueRegistry::new();
+        let venue = venues.register(record.layout("cafe", "Corner cafe", &at));
+        let stalls = StallRegistry::new(ParkingDims::bundled().unwrap());
+        let mut life = LifeSim::new(seed, Arc::new(PlaceIndex::from_places(places)), stalls, venues);
+        life.enable_vehicles = false;
+        life.enable_social = false;
+        life.populate_near(&net, [0., 0.], 300., 40, 9.);
+        life.enable_cafe_life = true;
+        // A shopper may arrive with groceries. Supply the initial item only,
+        // leaving every choice, handoff, route and seat to the simulation.
+        if inspect_fixtures {
+            for c in &mut life.citizens {
+                if c.profile.age_group == eo_sim::life::AgeGroup::Adult
+                    && c.held_prop == HeldPropKind::None
+                {
+                    c.held_prop = HeldPropKind::GroceryBag;
+                }
+            }
+        }
+        let mut probe = inspect_fixtures.then(|| FixtureProbe::new(lib, at, &record));
+
+        let bind = &lib.meta.motion.group_bind[0];
+        let mut feeder = Feeder::new(Arc::clone(lib), Ground::Flat, None, 11).unwrap();
+        feeder.hero = FeedHeroConfig {
+            live_pose: true,
+            max_live_slots: if fixed { 12 } else { 32 },
+            live_radius_m: 16.,
+            ..Default::default()
+        };
+        feeder.context.cam_pos = [0., 3., -2.];
+        if fixed {
+            feeder.walk_map = net.walk_map.clone();
+            feeder.life.handheld_props = true;
+        }
+        let sim_hz = if fixed { 60 } else { 10 };
+        let dt = if fixed { eo_sim::consts::FIXED_STEP_S } else { 0.1 };
+        let stride = if fixed { 60 / hz } else { 1 };
+        let subframes = if fixed { 1 } else { 6 };
+        let guest_frames = 2 * hz;
+        let mut focus = [0., 0.];
+        eprintln!("cafe {rig} seed {seed} simulation {sim_hz} Hz, display {hz} Hz");
+        let mut frame = Frame { regions: vec![AgentBuffer::default()], ..Default::default() };
+        let fleet = Fleet::default();
+        let mut out = Vec::new();
+        let mut transfer = None;
+        let mut interrupted = false;
+        let mut resumed = false;
+        let mut samples = [0usize; 3];
+        let mut contact_frames = 0;
+        let mut seated_frames = 0;
+        let mut last_cup: Option<Vec3> = None;
+        let mut worst_step = 0.0f32;
+        let mut worst_by_stage = [0.0f32;3];
+        let mut peak_cup_steps = [None; 3];
+        let mut last_body: Option<(u32, Vec3, Quat, Option<Vec3>)> = None;
+        let mut last_stage = None;
+        let mut worst_slide_step = 0.0f32;
+        let mut worst_grip = 0.0f32;
+        let mut worst_reach = 0.0f32;
+        let mut worst_slide = 0.0f32;
+        let mut worst_sole = 0.0f32;
+        let mut worst_joint = 0.0f32;
+        let mut transient_reach = 0.0f32;
+        let mut peak_approach = None;
+        let mut first_pickup = None;
+        let mut grip_by_stage = [0.0f32; 3];
+        let mut grip_samples = [0usize; 3];
+        // Peak displacement, simulation tick and render subframe.
+        // The rotation peak also reports its joint index.
+        let mut wrist_steps = [(0.0f32, 0, 0); 3];
+        let mut tip_steps = wrist_steps;
+        let mut joint_steps = [(0.0f32, 0, 0, 0usize); 3];
+        let mut previous_hand: Option<(u32, bool, usize, CupHand)> = None;
+        let mut motion_samples = [0usize; 3];
+        let mut worst_penetration = 0.0f32;
+        let mut approach_penetration = 0.0f32;
+        let mut worst_skin_penetration = 0.0f32;
+        let mut skin_frames = 0;
+        let mut supported_at = None;
+        let mut picked_up_at = None;
+        let mut gripped_at = None;
+        let mut handoffs = [None; 2];
+        let mut held_grip = 0.0f32;
+        let mut matched_frames = 0;
+        let mut floor_pairs = 0;
+        let mut peak_tread = 0.0f32;
+        let mut peak_planted = 0.0f32;
+        for tick in 0..500 * sim_hz {
+            let time = f64::from(tick) * dt;
+            life.step(&net, &fleet, focus, 9. + time / 3600., time, dt, &[]);
+            let counter = life.venues.get(venue).unwrap().counter.as_ref().unwrap();
+            // Start the fixed-step feed during preparation so the server
+            // already has a pose and grip history at the first service frame.
+            if transfer.is_none() && (counter.work == Work::Serve || fixed && counter.work == Work::Brew)
+                && let Some(order) = counter.making.filter(|o| o.guest != eo_sim::output::ID_NONE)
+            {
+                transfer = Some((counter.barista, order.guest));
+                if fixed {
+                    assert!(life.follow_citizen(Some(order.guest)));
+                }
+            }
+            let Some((staff, guest)) = transfer else { continue };
+            let id = belonging(guest, Use::Carry);
+            if let Some(decision) = life.cafe_decision(guest) && decision.intent == CafeIntent::Collect {
+                if !interrupted && decision.age_s >= 0.4 {
+                    assert!(life.interrupt_cafe(guest));
+                    interrupted = true;
+                } else if interrupted && !decision.interrupted {
+                    resumed = true;
+                }
+            }
+            if fixed {
+                // The app posts the spectator eye as focus. Use the same
+                // unobstructed orbit and tile-local packet as a native camera.
+                let feet = life.followed_position().expect("lost the followed customer");
+                let pitch = 0.18f64;
+                focus = [feet[0], feet[2] + 2.65 * pitch.cos()];
+                feeder.context.cam_pos = [
+                    focus[0] as f32, (feet[1] + 1.12 + 2.65 * pitch.sin()) as f32, focus[1] as f32,
+                ];
+            }
+            if tick as usize % stride != 0 {
+                continue;
+            }
+            let origin = eo_sim::TileKey::of(focus[0], focus[1]).origin();
+            let offset = Vec3::new(origin[0] as f32, 0., origin[1] as f32);
+            frame.regions[0] = AgentBuffer { origin, ..Default::default() };
+            life.write_output(&mut frame.regions[0], origin);
+            let rich = &frame.regions[0].npc_rich;
+            let customer = rich.iter().find(|r| r.citizen_id == guest);
+            let worker = rich.iter().find(|r| r.citizen_id == staff);
+            let serving = worker.is_some_and(|r| r.held_prop == HeldPropKind::CoffeeCup
+                && r.interaction.and_then(|p| p.hand).is_some_and(|h| h.object_id == id));
+            let holding = customer.is_some_and(|r| r.held_prop == HeldPropKind::CoffeeCup);
+            let supported = customer.is_some_and(|r| r.set_down.iter().all(|v| v.is_finite()));
+            let tracking = samples[2] < guest_frames && (serving || supported || holding);
+            if !tracking && !(fixed && samples[2] < guest_frames)
+                && !rich.iter().any(|r| r.interaction.and_then(|p| p.seat).is_some())
+            {
+                continue;
+            }
+            if tracking {
+                assert_eq!(usize::from(serving) + usize::from(supported) + usize::from(holding), 1);
+            }
+            let expected = rich.iter().filter(|r| r.held_prop == HeldPropKind::CoffeeCup
+                || r.set_down.iter().all(|x| x.is_finite())).count();
+            // The coarse stress run repeats a publication across six
+            // builds. The fixed-step path consumes each selected tick once.
+            for sub in 0..subframes {
+                frame.time = time + sub as f64 / 60.;
+                out.clear();
+                feeder.build(&frame, &mut out);
+                if let Some(probe) = &mut probe {
+                    probe.sample(tick, &feeder, &out, bind, rich);
+                }
+                assert_eq!(out.iter().filter(|a| a.model == cup_model).count(), expected, "tick {tick}");
+                for pose in feeder.interaction_diagnostics() {
+                    if pose.seat_weight > 0.99 {
+                        seated_frames += 1;
+                        worst_sole = worst_sole.max(pose.sole_error_m);
+                        worst_slide = worst_slide.max(pose.foot_slide_m);
+                    }
+                }
+                if !tracking {
+                    continue;
+                }
+                let stage = if serving { 0 } else if supported { 1 } else { 2 };
+                samples[stage] += 1;
+                let owner = (if serving { worker } else { customer }).unwrap();
+                let slot = feeder.walker_slots.iter()
+                    .find(|slot| slot.id == u64::from(owner.walker_id)).unwrap();
+                let cup = if supported {
+                    let target = Vec3::from(owner.set_down) + offset;
+                    out.iter().enumerate()
+                        .filter(|(i, a)| a.model == cup_model
+                            && !feeder.walker_slots.iter().any(|s| s.held.is_some_and(|h| h.index == *i)))
+                        .map(|(_, a)| *a)
+                        .min_by(|a, b| Vec3::from(a.pos).distance_squared(target)
+                            .total_cmp(&Vec3::from(b.pos).distance_squared(target)))
+                        .expect("missing cup on support")
+                } else {
+                    let item = slot.held.expect("missing held cup");
+                    assert_eq!(item.kind, HeldPropKind::CoffeeCup);
+                    assert!(item.live);
+                    out[item.index]
+                };
+                assert_eq!(cup.model, cup_model);
+                let centre = Vec3::from(cup.pos);
+                let body = out[slot.index];
+                let root = Vec3::from(body.pos);
+                let rot = Quat::from_array(body.rot);
+                let target = owner.interaction.and_then(|p| p.hand);
+                let goal = target.filter(|h| h.object_id == id).map(|h| Vec3::from(h.point) + offset);
+                if let Some(last) = last_cup.replace(centre) {
+                    let step = last.distance(centre);
+                    worst_step = worst_step.max(step);
+                    if stage > 0 && last_stage == Some(stage - 1) {
+                        handoffs[stage - 1] = Some((tick, step));
+                    }
+                    if step > worst_by_stage[stage] {
+                        worst_by_stage[stage] = step;
+                        // A change of owner has no meaningful actor-local delta.
+                        let motion = last_body.filter(|p| p.0 == owner.citizen_id)
+                            .map(|(_, old_root, old_rot, old_goal)| {
+                                let local = rot.inverse() * (centre - root);
+                                let old_local = old_rot.inverse() * (last - old_root);
+                                (root.distance(old_root), rot.angle_between(old_rot),
+                                    local.distance(old_local), goal.zip(old_goal).map(|(a, b)| a.distance(b)))
+                            });
+                        peak_cup_steps[stage] = Some((tick, sub, step, motion));
+                    }
+                    if supported && last_stage == Some(1) {
+                        worst_slide_step = worst_slide_step.max(step);
+                    }
+                }
+                last_body = Some((owner.citizen_id, root, rot, goal));
+                last_stage = Some(stage);
+                if supported {
+                    supported_at.get_or_insert(frame.time);
+                } else if holding {
+                    picked_up_at.get_or_insert(frame.time);
+                }
+                // Sample the same hand even before its target appears. Never
+                // compare different actors or bridge a gap in the live palette.
+                let left = target.is_some_and(|h| h.left);
+                let skin = cup_hand(&feeder.hero_output, slot.index as u32, bind, cup, radius, left);
+                let frame_no = tick as usize / stride * subframes as usize + sub as usize;
+                if let Some(hand) = &skin {
+                    assert!(hand.wrist.is_finite() && hand.tips.iter().all(|p| p.is_finite()));
+                    if let Some((actor, side, previous, old)) = &previous_hand
+                        && *actor == owner.citizen_id && *side == left && *previous + 1 == frame_no
+                    {
+                        let wrist = old.wrist.distance(hand.wrist);
+                        let tip = old.tips.iter().zip(hand.tips)
+                            .map(|(a, b)| a.distance(b)).fold(0.0f32, f32::max);
+                        if wrist > wrist_steps[stage].0 {
+                            wrist_steps[stage] = (wrist, tick, sub);
+                        }
+                        if tip > tip_steps[stage].0 {
+                            tip_steps[stage] = (tip, tick, sub);
+                        }
+                        motion_samples[stage] += 1;
+                    }
+                }
+                for pose in feeder.interaction_diagnostics() {
+                    if pose.citizen_id != owner.citizen_id {
+                        continue;
+                    }
+                    matched_frames += usize::from(pose.matched_motion);
+                    for foot in pose.walking_feet.into_iter().flatten() {
+                        if let Some(slide) = foot.near_ground_slide_m {
+                            peak_tread = peak_tread.max(slide);
+                            floor_pairs += 1;
+                        }
+                        if let Some(slide) = foot.planted_slide_m {
+                            peak_planted = peak_planted.max(slide);
+                        }
+                    }
+                    if pose.object_id != Some(id) {
+                        continue;
+                    }
+                    assert_eq!(pose.agent_index as usize, slot.index);
+                    let penetration = skin.as_ref().expect("live cup carrier").penetration_m;
+                    worst_skin_penetration = worst_skin_penetration.max(penetration);
+                    skin_frames += 1;
+                    let measured = Vec3::from(pose.object_world.expect("emitted cup centre"));
+                    assert!(measured.distance(centre) < 0.0001, "{rig} {seed} tick {tick} sub {sub}: {pose:?}");
+                    assert!(pose.penetration_m + 0.0001 >= penetration, "skin depth {penetration}: {pose:?}");
+                    let hand = Vec3::from(pose.hand_world.unwrap());
+                    let grip_error = hand.distance(centre);
+                    let reach = hand.distance(Vec3::from(pose.target_world.unwrap()));
+                    assert!((pose.grip_error_m.unwrap() - grip_error).abs() < 0.0001);
+                    assert!((pose.hand_error_m.unwrap() - reach).abs() < 0.0001);
+                    assert_eq!(pose.object_attached, !supported, "{rig} {seed} tick {tick}/{sub}: {pose:?}");
+                    if !supported {
+                        held_grip = held_grip.max(grip_error);
+                    }
+                    grip_by_stage[stage] = grip_by_stage[stage].max(grip_error);
+                    grip_samples[stage] += 1;
+                    if pose.max_joint_delta_rad > joint_steps[stage].0 {
+                        joint_steps[stage] = (pose.max_joint_delta_rad, tick, sub, pose.max_joint_index);
+                    }
+                    if holding {
+                        first_pickup.get_or_insert((tick, sub, pose.hand_weight, grip_error, reach));
+                    }
+                    if pose.hand_weight > 0. && pose.hand_weight <= 0.99 {
+                        if reach > transient_reach {
+                            peak_approach = Some((tick, sub, stage, owner.citizen_id, target.map(|h| h.action),
+                                pose.hand_weight, grip_error, reach));
+                        }
+                        transient_reach = transient_reach.max(pose.hand_error_m.unwrap());
+                        approach_penetration = approach_penetration.max(penetration);
+                    }
+                    if pose.hand_weight > 0.99 {
+                        if holding && grip_error < 0.025 {
+                            gripped_at.get_or_insert(frame.time);
+                        }
+                        worst_grip = worst_grip.max(grip_error);
+                        worst_reach = worst_reach.max(pose.hand_error_m.unwrap());
+                        worst_penetration = worst_penetration.max(pose.penetration_m);
+                        if pose.max_joint_delta_rad > worst_joint && pose.max_joint_delta_rad > 0.26 {
+                            eprintln!("contact peak {rig} {seed} tick {tick}/{sub}, stage {stage}, joint {} step {:.5} rad, hand {:.3} reach {:.4} m, seat {:.3}, owner {}, action {:?}",
+                                pose.max_joint_index, pose.max_joint_delta_rad, pose.hand_weight,
+                                pose.hand_error_m.unwrap(), pose.seat_weight, owner.citizen_id,
+                                owner.interaction.and_then(|p| p.hand));
+                        }
+                        worst_joint = worst_joint.max(pose.max_joint_delta_rad);
+                        contact_frames += 1;
+                    }
+                }
+                previous_hand = skin.map(|hand| (owner.citizen_id, left, frame_no, hand));
+            }
+            if samples[2] >= guest_frames && seated_frames >= 30 && resumed {
+                break;
+            }
+        }
+        if let Some(probe) = probe {
+            probe.report();
+        }
+        let on_counter = picked_up_at.zip(supported_at).map(|(end, start)| end - start);
+        let to_grip = gripped_at.zip(picked_up_at).map(|(end, start)| end - start);
+        eprintln!("cafe seed {seed} rig {rig} {transfer:?}, frames server/support/guest {samples:?}, contacts {contact_frames}, seated {seated_frames}, step {worst_step:.5} m, stages {worst_by_stage:.5?}, supported step {worst_slide_step:.5} m, grip {worst_grip:.5} m, reach {worst_reach:.5} m, foot slide {worst_slide:.5} m, sole {worst_sole:.5} m, joint {worst_joint:.5} rad");
+        eprintln!("counter dwell {on_counter:?} s, pickup to settled grip {to_grip:?} s, transient reach {transient_reach:.5} m, settled penetration {worst_penetration:.5} m, approach {approach_penetration:.5} m, skin {worst_skin_penetration:.5} m over {skin_frames} frames");
+        eprintln!("peak cup steps server/support/guest (tick, sub, world m, same owner (root m, turn rad, local cup m, target m)) {peak_cup_steps:.5?}");
+        eprintln!("all weights, server/support/guest: grip samples {grip_samples:?}, gap m {grip_by_stage:.5?}, motion samples {motion_samples:?}, wrist step {wrist_steps:.5?}, fingertip step {tip_steps:.5?}, joint step (rad, tick, sub, joint) {joint_steps:.5?}");
+        eprintln!("peak approach (tick, sub, stage, actor, action, weight, grip m, reach m) {peak_approach:.5?}, first pickup (tick, sub, weight, grip m, reach m) {first_pickup:.5?}");
+        if fixed {
+            eprintln!("fixed {hz} Hz seed {seed} transfer (tick, step m) {handoffs:.5?}, held grip {held_grip:.5} m, matched {matched_frames}, floor pairs {floor_pairs}, near-ground {peak_tread:.5} m, planted {peak_planted:.5} m");
+            assert!(handoffs.iter().all(Option::is_some) && floor_pairs > 0);
+            assert!(lib.hero_locomotion.is_none() || matched_frames > 0);
+            assert!(held_grip < 0.025 && peak_planted < 0.02);
+        }
+        assert!(motion_samples.iter().all(|&n| n > 0) && first_pickup.is_some());
+        assert!(skin_frames >= contact_frames && worst_skin_penetration < 0.003,
+            "{rig} {seed}: {worst_skin_penetration:.6} m skin penetration");
+        assert!(worst_penetration < 0.003, "{rig} {seed}: {worst_penetration:.6} m contact penetration");
+        assert!(interrupted && resumed);
+        assert!(samples.iter().all(|&n| n > 0) && contact_frames > 0 && seated_frames > 0);
+        assert!(worst_slide_step < 0.04, "supported cup skipped {worst_slide_step} m");
+        assert!(worst_step < 0.12 && worst_grip < 0.025 && worst_reach < 0.075);
+        assert!(worst_slide < 0.02 && worst_sole < 0.02);
+        assert!(worst_joint < 0.65);
+    }
+
+    #[test]
+    fn npc_live_motion_object_contact_camera_rebase_preserves_carried_cup() {
+        use eo_sim::consts::{FIXED_STEP_S, PEDESTRIAN_TURN_RATE};
+        use eo_sim::interaction::{HandAction, HandTarget, InteractionPose, Use, belonging};
+        use eo_sim::life::RESIDENT_WALKER_ID_BASE;
+        use eo_sim::network::TileKey;
+
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        let mut lib = Arc::try_unwrap(make_synthetic_live_lib()).unwrap();
+        let cup_model = lib.models.len() as u32;
+        lib.models.push(GpuModel::default());
+        lib.meta.handheld_prop_models = vec![eo_agents::NO_MESH; 4];
+        lib.meta.handheld_prop_models[3] = cup_model;
+        let lib = Arc::new(lib);
+        let walker = RESIDENT_WALKER_ID_BASE + 4002;
+
+        // The guest turns in place after pickup. Only the camera moves
+        // across a region boundary. The two runs have the same world-space
+        // pose, target, clock and resident ID at every simulation step.
+        let sample = |crosses: bool| {
+            let mut feed = Feeder::new(Arc::clone(&lib), Ground::Flat, None, 11).unwrap();
+            feed.walk_map = Some(Arc::new(eo_sim::navigation::WalkMap::default()));
+            feed.life.handheld_props = true;
+            feed.hero = FeedHeroConfig {
+                live_pose: true,
+                max_live_slots: 1,
+                live_radius_m: 12.,
+                ..Default::default()
+            };
+            let mut frame = Frame { regions: vec![AgentBuffer::default()], ..Default::default() };
+            let mut out = Vec::new();
+            let feet = Vec3::new(0.25, 0., 2.);
+            for step in 0..=60 {
+                let eye_x = if crosses && step == 60 { 0.05 } else { -0.05 };
+                feed.context.cam_pos = [eye_x as f32, 1.6, 0.];
+                frame.time = f64::from(step) * FIXED_STEP_S;
+                let region = &mut frame.regions[0];
+                region.origin = TileKey::of(eye_x, 0.).origin();
+                let origin = region.origin;
+                let local = |p: Vec3| {
+                    [p.x - origin[0] as f32, p.y, p.z - origin[1] as f32]
+                };
+                let heading = (f64::from((step - 50).max(0)) * FIXED_STEP_S * PEDESTRIAN_TURN_RATE) as f32;
+                let target = feet + Quat::from_rotation_y(heading) * Vec3::new(-0.21, 1.06, 0.28);
+                region.walkers = vec![AgentInstance {
+                    id: walker, kind: KIND_WALKER_BASE, pos: local(feet), heading, ..Default::default()
+                }];
+                region.npc_rich = vec![NpcRichState {
+                    walker_id: walker,
+                    citizen_id: 4002,
+                    interior_y: 0.,
+                    held_prop: HeldPropKind::CoffeeCup,
+                    look_at: local(Vec3::new(0.75, 1.625, 3.5)),
+                    look_at_weight: 1.,
+                    interaction: Some(InteractionPose {
+                        hand: Some(HandTarget {
+                            object_id: belonging(4002, Use::Carry),
+                            action: HandAction::Carry,
+                            point: local(target),
+                            up: Vec3::Y.to_array(),
+                            normal: Vec3::Y.to_array(),
+                            radius_m: 0.041,
+                            weight: 1.,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }];
+                out.clear();
+                feed.build(&frame, &mut out);
+            }
+            let slot = &feed.walker_slots[0];
+            let item = slot.held.expect("guest lost the drink");
+            assert!(item.live && out[item.index].model == cup_model);
+            let centre = Vec3::from(out[item.index].pos);
+            let pose = &feed.interaction_diagnostics()[0];
+            assert_eq!(pose.citizen_id, 4002);
+            assert!(pose.object_attached);
+            assert!(Vec3::from(pose.hand_world.unwrap()).distance(centre) < 0.025);
+            let actor = &feed.hero_output.instances[0];
+            let gaze = Vec3::from_slice(&actor.eye_target[..3]);
+            (Quat::from_array(out[slot.index].rot), centre, gaze)
+        };
+        let (steady, cup, gaze) = sample(false);
+        let (rebased, other, other_gaze) = sample(true);
+        let turn = steady.angle_between(rebased);
+        let displacement = cup.distance(other);
+        let eye_delta = gaze.distance(other_gaze);
+        eprintln!("camera crossing changed heading by {turn:.5} rad, drink by {displacement:.5} m, eye target by {eye_delta:.5} m");
+        assert!(turn < 0.001 && displacement < 0.001 && eye_delta < 0.001);
+    }
+
+    #[test]
+    fn npc_live_motion_object_contact_counter_handoff_emits_one_continuous_cup() {
+        use eo_sim::interaction::{HandAction, HandTarget, InteractionPose, Use, belonging};
+
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        let mut lib = Arc::try_unwrap(make_synthetic_live_lib()).unwrap();
+        let cup_model = lib.models.len() as u32;
+        lib.models.push(GpuModel::default());
+        lib.meta.handheld_prop_models = vec![eo_agents::NO_MESH; 4];
+        lib.meta.handheld_prop_models[3] = cup_model;
+        let mut feed = Feeder::new(Arc::new(lib), Ground::Flat, None, 11).unwrap();
+        feed.hero = FeedHeroConfig {
+            live_pose: true,
+            max_live_slots: 2,
+            live_radius_m: 12.,
+            ..Default::default()
+        };
+        feed.context.cam_pos = [0., 1.6, 0.];
+        let actor = |id, z, heading| AgentInstance {
+            id,
+            pos: [0., 0., z],
+            heading,
+            kind: KIND_WALKER_BASE,
+            speed: 0.,
+            anim: 0.,
+            flags: 0,
+        };
+        let mut frame = Frame {
+            regions: vec![AgentBuffer {
+                walkers: vec![actor(4001, 2., 0.), actor(4002, 3.45, std::f32::consts::PI)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let contact = |point, action| HandTarget {
+            point,
+            action,
+            normal: Vec3::Y.to_array(),
+            up: Vec3::Y.to_array(),
+            radius_m: 0.041,
+            weight: 1.,
+            object_id: belonging(4002, Use::Carry),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        let mut last_centre: Option<Vec3> = None;
+        let mut handoff_step = 0.0f32;
+        let mut counter_error = 0.0f32;
+        let mut hand_error = 0.0f32;
+        let mut peak_joint = 0.0f32;
+        for i in 0..300 {
+            let on_counter = (90..190).contains(&i);
+            let transfer = Vec3::new(0., 1.135, 2.45 + ((i as f32 - 90.) * 0.8 / 60.).clamp(0., 0.5));
+            let server = NpcRichState {
+                walker_id: 4001,
+                citizen_id: 4001,
+                interior_y: 0.,
+                held_prop: if i < 90 { HeldPropKind::CoffeeCup } else { HeldPropKind::None },
+                interaction: Some(InteractionPose {
+                    hand: (i < 90).then(|| contact(transfer.to_array(), HandAction::Grip)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let guest = NpcRichState {
+                walker_id: 4002,
+                citizen_id: 4002,
+                interior_y: 0.,
+                held_prop: if i >= 190 { HeldPropKind::CoffeeCup } else { HeldPropKind::None },
+                set_down: if on_counter { transfer.to_array() } else { [f32::NAN; 3] },
+                interaction: Some(InteractionPose {
+                    hand: if (125..190).contains(&i) {
+                        Some(contact(transfer.to_array(), HandAction::Grip))
+                    } else if i >= 190 && !(220..245).contains(&i) {
+                        Some(contact([0.21, 1.06, 3.17], HandAction::Carry))
+                    } else {
+                        None
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            frame.time = f64::from(i) / 60.;
+            frame.regions[0].npc_rich = vec![server, guest];
+            out.clear();
+            feed.build(&frame, &mut out);
+            let mut cups = out.iter().filter(|a| a.model == cup_model);
+            let centre = Vec3::from(cups.next().expect("missing cup").pos);
+            assert!(cups.next().is_none(), "duplicate cup on frame {i}");
+            if let Some(prev) = last_centre {
+                if i >= 60 {
+                    handoff_step = handoff_step.max(prev.distance(centre));
+                }
+            }
+            last_centre = Some(centre);
+            if on_counter {
+                counter_error = counter_error.max(centre.distance(transfer));
+            }
+            let id = if i < 90 { 4001 } else { 4002 };
+            let pose = feed.interaction_diagnostics().iter().find(|p| p.citizen_id == id).unwrap();
+            if (70..90).contains(&i) || (165..190).contains(&i) || i >= 210 {
+                assert_eq!(pose.object_id, Some(belonging(4002, Use::Carry)));
+                let hand = Vec3::from(pose.hand_world.unwrap());
+                hand_error = hand_error.max(hand.distance(centre));
+                peak_joint = peak_joint.max(pose.max_joint_delta_rad);
+            }
+        }
+        eprintln!("handoff step {handoff_step:.6} m, counter error {counter_error:.6} m, hand error {hand_error:.6} m, joint step {peak_joint:.6} rad");
+        assert!(counter_error < 0.0001);
+        assert!(handoff_step < 0.06);
+        assert!(hand_error < 0.01);
+        assert!(peak_joint < 0.65);
+    }
+
+    #[test]
+    fn npc_live_motion_object_contact_opens_door_without_switching_cup_hands() {
+        check_door_contact(None);
+    }
+
+    #[test]
+    fn npc_live_motion_object_contact_hooks_bag_while_grasping_latch() {
+        for kind in [HeldPropKind::Briefcase, HeldPropKind::GroceryBag] {
+            check_door_contact(Some(kind));
+        }
+    }
+
+    fn check_door_contact(bag_kind: Option<HeldPropKind>) {
+        use eo_agents::pose_pool::J_L_FINGER4;
+        use eo_sim::interaction::{BagTarget, HandAction, HandTarget, InteractionPose, Use, belonging, fixture};
+
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        let mut lib = Arc::try_unwrap(make_synthetic_live_lib()).unwrap();
+        let bind = lib.meta.motion.group_bind[0].clone();
+        let radius = cup_radius(&eo_data::DataPaths::discover().unwrap());
+        let cup_model = lib.models.len() as u32;
+        lib.models.push(GpuModel::default());
+        lib.meta.handheld_prop_models = vec![eo_agents::NO_MESH; eo_agents::props::HANDHELD_PROP_COUNT];
+        lib.meta.handheld_prop_models[3] = cup_model;
+        let bag_model = bag_kind.map(|kind| {
+            let model = lib.models.len() as u32;
+            lib.models.push(GpuModel::default());
+            lib.meta.handheld_prop_models[eo_agents::props::prop_slot(kind).unwrap()] = model;
+            model
+        });
+        let mut feed = Feeder::new(Arc::new(lib), Ground::Flat, None, 11).unwrap();
+        feed.hero = FeedHeroConfig {
+            live_pose: true,
+            max_live_slots: 1,
+            live_radius_m: 12.,
+            ..Default::default()
+        };
+        feed.context.cam_pos = [0., 1.6, 0.];
+        let id = 4001;
+        let mut frame = Frame {
+            regions: vec![AgentBuffer {
+                walkers: vec![AgentInstance {
+                    id, pos: [0., 0., 2.], heading: 0., kind: KIND_WALKER_BASE,
+                    speed: 0., anim: 0., flags: 0,
+                }],
+                npc_rich: vec![NpcRichState {
+                    walker_id: id, citizen_id: id, interior_y: 0., held_prop: HeldPropKind::CoffeeCup,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let item = HandTarget {
+            point: [-0.21, 1.06, 2.28],
+            normal: Vec3::Y.to_array(),
+            up: Vec3::Y.to_array(),
+            left: false,
+            radius_m: 0.041,
+            action: HandAction::Carry,
+            weight: 1.,
+            object_id: belonging(id, Use::Carry),
+        };
+        let mut latch = HandTarget {
+            point: [0.18, 1.12, 2.31],
+            normal: Vec3::NEG_Z.to_array(),
+            left: true,
+            radius_m: 0.022,
+            action: HandAction::Grip,
+            object_id: fixture(7, u32::MAX),
+            ..item
+        };
+        let bag = bag_kind.map(|kind| BagTarget {
+            kind,
+            hand: HandTarget {
+                point: [0.36, 0.79, 2.05],
+                left: true,
+                radius_m: 0.024,
+                object_id: fixture(u32::MAX - 2, id),
+                ..item
+            },
+            support: None,
+        });
+        let mut previous_bag: Option<(Vec3, Quat, Vec3)> = None;
+        let mut worst_bag_step = 0.0f32;
+        let mut worst_bag_turn = 0.0f32;
+        let mut worst_wrist_step = 0.0f32;
+        let mut step_frame = 0;
+        let mut turn_frame = 0;
+        let mut out = Vec::new();
+        let mut previous: Option<Vec3> = None;
+        let mut worst_step = 0.0f32;
+        let mut worst_skin = 0.0f32;
+        let mut worst_handle = 0.0f32;
+        let mut worst_grip = 0.0f32;
+        let mut worst_joint = 0.0f32;
+        // Start already holding the latch, release it and grasp it again.
+        // The same right hand must keep the same item without a prior slot.
+        for i in 0..300 {
+            let opening = i < 100 || (180..260).contains(&i);
+            latch.point[2] = 2.31 + ((i as f32 - 68.) / 32.).clamp(0., 1.) * 0.04;
+            frame.regions[0].npc_rich[0].interaction = Some(InteractionPose {
+                hand: Some(if opening { latch } else { item }),
+                carry: opening.then_some(item),
+                bag,
+                ..Default::default()
+            });
+            frame.time = f64::from(i) / 60.;
+            out.clear();
+            feed.build(&frame, &mut out);
+            let slots = &feed.walker_slots;
+            let slot = slots.iter().find(|s| s.id == u64::from(id)).unwrap();
+            let held = slot.held.expect("cup dropped while opening door");
+            assert!(held.live && held.kind == HeldPropKind::CoffeeCup);
+            assert_eq!(out.iter().filter(|a| a.model == cup_model).count(), 1);
+            let cup = out[held.index];
+            assert_eq!(cup.model, cup_model);
+            let centre = Vec3::from(cup.pos);
+            let pose = feed.interaction_diagnostics().iter().find(|p| p.citizen_id == id).unwrap();
+            let hero = &feed.hero_output;
+            let actor = hero.instances.iter().find(|v| v.mesh_slice[3] == pose.agent_index).unwrap();
+            let rows = actor.rig_info[0] as usize * eo_agents::HERO_MAX_JOINTS * 3;
+            let wrist = |joint: usize| {
+                let vertex = Vec3::from(bind[joint]).extend(1.);
+                let row = |k| glam::Vec4::from(hero.live_bones[rows + 3 * joint + k]).dot(vertex);
+                Vec3::from_slice(&actor.pos_scale[..3])
+                    + Quat::from_array(actor.rot) * (Vec3::new(row(0), row(1), row(2)) * actor.pos_scale[3])
+            };
+            assert!(wrist(J_R_HAND).distance(centre) < 0.16, "frame {i}: {pose:?}");
+            assert!(wrist(J_L_HAND).distance(centre) > 0.20, "frame {i}: {pose:?}");
+            if let Some(model) = bag_model {
+                let mut bags = out.iter().filter(|a| a.model == model);
+                let emitted = bags.next().expect("bag dropped while opening door");
+                assert!(bags.next().is_none());
+                let handle = Vec3::from(emitted.pos);
+                let rotation = Quat::from_array(emitted.rot);
+                assert!(handle.is_finite() && rotation.is_finite());
+                assert!(handle.distance(wrist(J_L_HAND)) < 0.12);
+                assert!(handle.distance(centre) > 0.20);
+                let left_wrist = wrist(J_L_HAND);
+                if let Some((last, last_rotation, last_wrist)) = previous_bag && i >= 60 {
+                    let step = handle.distance(last);
+                    let turn = rotation.angle_between(last_rotation);
+                    if step > worst_bag_step {
+                        step_frame = i;
+                        worst_bag_step = step;
+                    }
+                    if turn > worst_bag_turn {
+                        turn_frame = i;
+                        worst_bag_turn = turn;
+                    }
+                    worst_wrist_step = worst_wrist_step.max(left_wrist.distance(last_wrist));
+                }
+                previous_bag = Some((handle, rotation, left_wrist));
+                if (68..100).contains(&i) || (245..260).contains(&i) {
+                    let knuckles = (wrist(J_L_FINGER4 - 2) + wrist(J_L_FINGER4 + 1)) * 0.5;
+                    assert!(handle.distance(knuckles) < 0.025, "frame {i}: {handle} {knuckles}");
+                    assert!(handle.distance(Vec3::from(latch.point)) > 0.045);
+                } else if (160..180).contains(&i) {
+                    let carrying = pose.carry.unwrap();
+                    assert_eq!(carrying.object_id, bag.unwrap().hand.object_id);
+                    assert!(handle.distance(Vec3::from(carrying.hand_world)) < 0.001);
+                }
+            }
+            let (hand, object) = if opening {
+                assert_eq!(pose.object_id, Some(latch.object_id));
+                assert_eq!(pose.target_world, Some(latch.point));
+                assert!(pose.object_world.is_none());
+                let carry = pose.carry.expect("independent held contact");
+                assert_eq!(carry.object_id, item.object_id);
+                assert_eq!(carry.target_world, item.point);
+                if (68..100).contains(&i) || (245..260).contains(&i) {
+                    worst_handle = worst_handle.max(pose.hand_error_m.unwrap());
+                    assert!(wrist(J_L_HAND).distance(Vec3::from(latch.point)) < 0.11);
+                }
+                (carry.hand_world, carry.object_world)
+            } else {
+                if bag.is_none() {
+                    assert!(pose.carry.is_none());
+                }
+                assert_eq!(pose.object_id, Some(item.object_id));
+                (pose.hand_world.unwrap(), pose.object_world)
+            };
+            assert!(Vec3::from(object.unwrap()).distance(centre) < 0.0001);
+            let skin = cup_hand(&feed.hero_output, pose.agent_index, &bind, cup, radius, false)
+                .expect("live cup carrier");
+            worst_skin = worst_skin.max(skin.penetration_m);
+            if i >= 60 {
+                worst_grip = worst_grip.max(Vec3::from(hand).distance(centre));
+                worst_step = worst_step.max(previous.unwrap().distance(centre));
+                worst_joint = worst_joint.max(pose.max_joint_delta_rad);
+            }
+            previous = Some(centre);
+        }
+        eprintln!("door contact {worst_handle:.6} m, cup grip {worst_grip:.6} m, skin depth {worst_skin:.6} m, cup step {worst_step:.6} m, joint step {worst_joint:.6} rad");
+        if let Some(kind) = bag_kind {
+            eprintln!(
+                "{kind:?} handle step {worst_bag_step:.6} m at {step_frame}, wrist step {worst_wrist_step:.6} m, turn {worst_bag_turn:.6} rad at {turn_frame}"
+            );
+            assert!(worst_bag_step < 0.06 && worst_bag_turn < 0.35);
+        }
+        assert!(worst_skin < 0.003 && worst_grip < 0.01);
+        assert!(worst_handle < 0.015 && worst_step < 0.06 && worst_joint < 0.65);
+    }
+
+    #[test]
+    fn npc_live_motion_object_contact_reaches_skin_rows_and_yields_on_interruption() {
+        use eo_agents::pose_pool::{J_L_FINGER1, J_L_FOOT, J_R_FOOT, JOINT_PARENT};
+        use eo_sim::interaction::{HandAction, HandTarget, InteractionPose, SeatTarget};
+
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        let lib = make_synthetic_live_lib();
+        let bind = canonical_bip_bind();
+        let mut pool = LivePosePool::new(1);
+        let yaw = 0.73;
+        let rot = Quat::from_rotation_y(yaw);
+        let origin = Vec3::new(125., 8., -40.);
+        let agent = GpuAgent {
+            pos: origin.to_array(),
+            rot: rot.to_array(),
+            scale: 1.,
+            clip: CLIP_IDLE,
+            ..Default::default()
+        };
+        let region = [125., -40.];
+        let relative = |local: Vec3| (rot * local + Vec3::Y * origin.y).to_array();
+        let seat = SeatTarget {
+            point: relative(Vec3::Y * 0.46),
+            yaw,
+            weight: 1.,
+            ..Default::default()
+        };
+        let grip = HandTarget {
+            point: relative(Vec3::new(-0.16, 0.87, 0.36)),
+            normal: (rot * Vec3::NEG_X).to_array(),
+            up: Vec3::Y.to_array(),
+            radius_m: 0.038,
+            action: HandAction::Grip,
+            object_id: 913,
+            weight: 1.,
+            ..Default::default()
+        };
+        let press = HandTarget {
+            point: relative(Vec3::new(0.21, 1.22, 0.46)),
+            normal: (rot * Vec3::NEG_Z).to_array(),
+            left: true,
+            action: HandAction::Press,
+            ..grip
+        };
+        let mut rich = NpcRichState {
+            citizen_id: 71,
+            interior_y: origin.y,
+            ..Default::default()
+        };
+        let mut previous = None;
+        let mut worst_step = 0.0f32;
+        let mut worst_bone_drift = 0.0f32;
+        let mut worst_slide = 0.0f32;
+        let mut worst_sole_error = 0.0f32;
+        let mut worst_penetration = 0.0f32;
+        for frame in 0..300 {
+            rich.interaction = match frame {
+                0..=99 => Some(InteractionPose {
+                    hand: Some(grip),
+                    seat: Some(seat),
+                    look_at: Some(grip.point),
+                    ..Default::default()
+                }),
+                100..=199 => None,
+                _ => Some(InteractionPose {
+                    hand: Some(press),
+                    look_at: Some(press.point),
+                    ..Default::default()
+                }),
+            };
+            let req = LiveHeroRequest {
+                citizen_key: 71,
+                agent_index: 0,
+                agent: &agent,
+                rich: Some(&rich),
+                region_origin: region,
+                dist_to_cam: 2.,
+                seated_wheel_local: None,
+                seated_steer_rad: 0.,
+                ev100: 12.,
+                cold_fog: 0.,
+                rain_wetness: 0.,
+                wind_world: Vec3::ZERO,
+                dna: None,
+                emit_strands: false,
+                pose_override: None,
+            };
+            let (out, posed) = pool.evaluate(&lib, &[req], frame as f64 / 60., |_, _| 8.);
+            assert_eq!(posed.len(), 1);
+            let joint = |i: usize| {
+                let b = Vec3::from(bind[i]).extend(1.);
+                let row = |k: usize| glam::Vec4::from(out.live_bones[3 * i + k]).dot(b);
+                origin + rot * Vec3::new(row(0), row(1), row(2))
+            };
+            for (i, parent) in JOINT_PARENT.iter().enumerate() {
+                if let Some(p) = parent {
+                    let len = Vec3::from(bind[i]).distance(Vec3::from(bind[*p]));
+                    worst_bone_drift = worst_bone_drift.max((joint(i).distance(joint(*p)) - len).abs());
+                }
+            }
+            let wrist = joint(J_R_HAND);
+            if let Some(prev) = previous {
+                worst_step = worst_step.max(wrist.distance(prev));
+            }
+            previous = Some(wrist);
+            if frame == 199 {
+                assert!(pool.interaction_diagnostics().is_empty(), "released contact was retained");
+            }
+            if (75..100).contains(&frame) {
+                let data = pool.interaction_diagnostics()[0];
+                let hip = joint(J_PELVIS);
+                assert!((hip.y - origin.y - 0.46 - 0.42 * 0.225).abs() < 0.002, "{data:?}");
+                assert!(data.hand_error_m.unwrap() < 0.005, "{data:?}");
+                assert!(data.seat_error_m.unwrap() < 0.002, "{data:?}");
+                assert_eq!(data.object_id, Some(913));
+                worst_penetration = worst_penetration.max(data.penetration_m);
+                worst_slide = worst_slide.max(data.foot_slide_m);
+                for foot in [J_L_FOOT, J_R_FOOT] {
+                    worst_sole_error = worst_sole_error.max((joint(foot).y - origin.y - bind[foot][1]).abs());
+                }
+            }
+            if frame >= 275 {
+                let data = pool.interaction_diagnostics()[0];
+                let tip = joint(J_L_FINGER1 + 2);
+                let skin_tip = tip + (tip - joint(J_L_FINGER1 + 1)) * 0.78;
+                let target = Vec3::from(press.point) + Vec3::new(origin.x, 0., origin.z);
+                assert!(skin_tip.distance(target) < 0.005, "{data:?}");
+                assert!(skin_tip.distance(Vec3::from(data.hand_world.unwrap())) < 0.0001);
+                worst_penetration = worst_penetration.max(data.penetration_m);
+            }
+        }
+        eprintln!("pose drift {worst_bone_drift:.6} m, wrist step {worst_step:.6} m, foot slide {worst_slide:.6} m, sole error {worst_sole_error:.6} m, penetration {worst_penetration:.6} m");
+        assert!(worst_bone_drift < 0.0001);
+        assert!(worst_step < 0.10);
+        assert!(worst_slide < 0.003 && worst_sole_error < 0.003);
+        assert!(worst_penetration < 0.012);
+    }
+
     /// 22. Wave 2 `eo-agents` Integration: end-to-end `NpcActionCue` -> `LivePosePool` ->
     ///     `ActionChoreography`, `FacialInput::from_rich` (`fear_terror`/`shove_pain`/`mouth_open_ao`),
     ///     explicit `set_action_choreography` precedence, and bit-exact OFF-parity.

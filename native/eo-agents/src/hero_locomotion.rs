@@ -38,7 +38,7 @@ use crate::pose_pool::{
     J_L_TOE, J_L_UARM, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FINGER0, J_R_FOOT,
     J_R_HAND, J_R_THIGH, J_R_TOE, J_R_UARM, J_SPINE, J_SPINE1, J_SPINE2, LIVE_POSE_JOINTS,
 };
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -709,9 +709,64 @@ impl HeroLocomotionController {
         inp: &HeroLocoInput,
         ground_fn: impl Fn(f64, f64) -> f64,
     ) -> (BipPose, HeroLocoDiagnostics) {
+        self.evaluate(db, bind, inp, ground_fn, None)
+    }
+
+    /// Residents use the same search, inertialization and stride warping.
+    /// Return their unpinned pose and recorded stance to the live pose layer,
+    /// which owns their world anchors after upper-body and prop blending.
+    pub(crate) fn sample_resident(
+        &mut self,
+        db: &MotionDatabase,
+        bind: &[[f32; 3]],
+        inp: &HeroLocoInput,
+        future_offsets_xz: &[[f32; 2]; 3],
+        ground_fn: impl Fn(f64, f64) -> f64,
+    ) -> (BipPose, HeroLocoDiagnostics) {
+        let (mut pose, motion) = self.evaluate(db, bind, inp, ground_fn, Some(future_offsets_xz));
+        let factor = motion.stride_warp - 1.0;
+        if !inp.airborne && factor.abs() > 0.015 {
+            let travel = Vec3::new(self.move_angle.sin(), 0.0, self.move_angle.cos());
+            let hips = (pose.pos[J_L_THIGH] + pose.pos[J_R_THIGH]) * 0.5;
+            for (thigh, calf, foot, side) in [
+                (J_L_THIGH, J_L_CALF, J_L_FOOT, 1.0),
+                (J_R_THIGH, J_R_CALF, J_R_FOOT, -1.0),
+            ] {
+                let ankle = pose.pos[foot];
+                let target = ankle + travel * ((ankle - hips).dot(travel) * factor);
+                solve_soft_leg_ik(&mut pose, thigh, calf, foot, target, side);
+            }
+        }
+        (pose, motion)
+    }
+
+    fn evaluate(
+        &mut self,
+        db: &MotionDatabase,
+        bind: &[[f32; 3]],
+        inp: &HeroLocoInput,
+        ground_fn: impl Fn(f64, f64) -> f64,
+        resident_offsets: Option<&[[f32; 2]; 3]>,
+    ) -> (BipPose, HeroLocoDiagnostics) {
         let dt = inp.dt.clamp(1e-4, 0.12);
         let scale = inp.scale.max(0.25);
         let idle_core = inp.idle_pose.unwrap_or(db.idle_pose);
+        let resident = resident_offsets.is_some();
+        let sy = inp.yaw.sin();
+        let cy = inp.yaw.cos();
+        // The database stores local metres at the source rig size. Use the
+        // same conversion as resident cadence and stride warping.
+        let rig_scale = scale * inp.pelvis_y_scale.clamp(0.75, 1.35);
+        let path = resident_offsets
+            .map(|samples| {
+                samples.map(|[x, z]| Vec2::new(x * cy - z * sy, x * sy + z * cy) / rig_scale)
+            })
+            .filter(|samples| samples.iter().all(|p| p.is_finite()));
+        // Navigation clamps both later samples at the goal. Measure along
+        // the bend so the stop clip has room for the last step around it.
+        let stop_distance = path.and_then(|[near, middle, far]| {
+            (middle == far).then(|| near.length() + near.distance(middle))
+        });
 
         // 0. Initialize on first frame or teleport (> 3.0 m single-frame jump).
         let jumped = self.initialized && (inp.pos - self.last_pos).length_squared() > 9.0;
@@ -730,13 +785,11 @@ impl HeroLocomotionController {
             self.prev_core_out = idle_core;
             self.past_ring.push_back(PastSample { time: inp.time, pos_xz: [inp.pos.x, inp.pos.z] });
             if !self.in_idle && !db.search_frames.is_empty() {
-                self.active_frame = self.initial_match(db, inp.yaw);
+                self.active_frame = self.initial_match(db, inp.yaw, path);
             }
         }
 
         // 1. Observe exact momentum velocity, acceleration, yaw rate, and past trajectory.
-        let sy = inp.yaw.sin();
-        let cy = inp.yaw.cos();
         let target_speed = if inp.airborne { self.shown_speed } else { inp.speed.max(0.0) };
         let disp_xz = [inp.pos.x - self.last_pos.x, inp.pos.z - self.last_pos.z];
         let raw_vel = inp.vel_xz.unwrap_or_else(|| {
@@ -816,11 +869,17 @@ impl HeroLocomotionController {
         let want_stop = !inp.airborne
             && !want_idle
             && !want_pivot
-            && ((target_speed < 0.16 && self.shown_speed >= 0.24)
+            && (stop_distance.is_some()
+                || (target_speed < 0.16 && self.shown_speed >= 0.24)
                 || (self.accel_fwd < -5.5 && target_speed < 0.40 && self.shown_speed >= 0.45));
 
         let (cur_raw_pose, cur_meta) = if self.in_idle {
-            (idle_core, db.meta.first().copied().unwrap_or_else(frame_meta_idle))
+            let meta = if resident {
+                frame_meta_idle()
+            } else {
+                db.meta.first().copied().unwrap_or_else(frame_meta_idle)
+            };
+            (idle_core, meta)
         } else {
             db.sample_pose(self.active_frame)
         };
@@ -876,7 +935,9 @@ impl HeroLocomotionController {
             if want_stop {
                 // Physical braking distance: v^2 / (2 * a_brake), matched to eo-player BRAKE_MPS2 ~ 16-20.
                 let a_brake = (-self.accel_fwd).clamp(6.0, 22.0);
-                self.stop_dist_rem = ((self.shown_speed * self.shown_speed) / (2.0 * a_brake)).clamp(0.0, 2.2);
+                self.stop_dist_rem = stop_distance
+                    .unwrap_or(self.shown_speed * self.shown_speed / (2.0 * a_brake))
+                    .clamp(0.0, 2.2);
             } else {
                 self.in_stop = false;
                 self.stop_dist_rem = 0.0;
@@ -902,8 +963,7 @@ impl HeroLocomotionController {
             if should_search {
                 self.search_timer = 0.0;
                 self.searches += 1;
-                let query_raw = self.build_query_feature(inp, &cur_meta, want_stop);
-                let query = db.normalize_query(&query_raw);
+                let query = self.build_query_feature(inp, &cur_meta, want_stop, path);
                 let cur_f_u = (self.active_frame.round() as u32).min(db.poses.len().saturating_sub(1) as u32);
 
                 if let Some((best_f, switched)) = self.pose_search(
@@ -968,6 +1028,15 @@ impl HeroLocomotionController {
                 let clip_yr = m_now.root_yaw_rate.abs().max(0.6);
                 playrate = (self.yaw_rate.abs() / clip_yr).clamp(0.75, 1.35);
                 stride_warp = 1.0;
+                self.active_frame = (self.active_frame + dt * HERO_DB_FPS * playrate).min(span_end);
+            } else if resident {
+                // The avatar may slow to a shuffle at a queue. Use the clip
+                // average so a single slow source frame cannot lengthen a
+                // step. Account for the target skeleton and world scale.
+                let source_speed = span_now.mean_speed.max(0.45) * rig_scale;
+                let ratio = (self.shown_speed / source_speed).clamp(0.12, 1.55);
+                playrate = ratio.powf(0.42).clamp(0.55, 1.26);
+                stride_warp = (ratio / playrate).clamp(0.20, 1.24);
                 self.active_frame = (self.active_frame + dt * HERO_DB_FPS * playrate).min(span_end);
             } else {
                 // Split speed mismatch naturally: 42% cadence, 58% stride length (tight AAA bounds!).
@@ -1180,7 +1249,7 @@ impl HeroLocomotionController {
         //    + Uphill Swing Clearance + Soft-Limit Knee IK + Terrain-Normal Sole Conformance!
         let world_rot = Quat::from_rotation_y(inp.yaw);
         let world_rot_inv = world_rot.inverse();
-        if !inp.airborne {
+        if !inp.airborne && !resident {
             let leg_defs = [
                 (J_L_THIGH, J_L_CALF, J_L_FOOT, J_L_TOE),
                 (J_R_THIGH, J_R_CALF, J_R_FOOT, J_R_TOE),
@@ -1411,7 +1480,7 @@ impl HeroLocomotionController {
                     pose.rotate_subtree(toe, Quat::IDENTITY.slerp(q_flat, toe_push_w[idx] * 0.80).normalize());
                 }
             }
-        } else {
+        } else if inp.airborne {
             for f in &mut self.feet {
                 f.phase = LockPhase::Swing;
                 f.lock_weight = 0.0;
@@ -1435,10 +1504,10 @@ impl HeroLocomotionController {
             bank_rad: self.bank_rad,
             pitch_rad: self.pitch_rad,
             gaze_yaw_rad: self.gaze_yaw,
-            l_locked: self.feet[0].phase != LockPhase::Swing,
-            r_locked: self.feet[1].phase != LockPhase::Swing,
-            l_toe_locked: self.feet[0].phase == LockPhase::ToeOff,
-            r_toe_locked: self.feet[1].phase == LockPhase::ToeOff,
+            l_locked: if resident { raw_contacts[0] } else { self.feet[0].phase != LockPhase::Swing },
+            r_locked: if resident { raw_contacts[1] } else { self.feet[1].phase != LockPhase::Swing },
+            l_toe_locked: if resident { toe_only[0] } else { self.feet[0].phase == LockPhase::ToeOff },
+            r_toe_locked: if resident { toe_only[1] } else { self.feet[1].phase == LockPhase::ToeOff },
             pivoting: self.in_pivot,
             searches: self.searches,
             switches: self.switches,
@@ -1508,6 +1577,7 @@ impl HeroLocomotionController {
         inp: &HeroLocoInput,
         cur_meta: &FrameMeta,
         want_stop: bool,
+        path: Option<[Vec2; 3]>,
     ) -> [f32; FEATURE_DIM] {
         let mut q = [0.0f32; FEATURE_DIM];
         let sy = inp.yaw.sin();
@@ -1515,35 +1585,50 @@ impl HeroLocomotionController {
         let loc_vx = self.vel_xz[0] * cy - self.vel_xz[1] * sy;
         let loc_vz = self.vel_xz[0] * sy + self.vel_xz[1] * cy;
 
-        let horizons = [0.20f32, 0.40, 0.60];
-        let target_v = if want_stop { 0.0 } else { inp.speed.max(0.0) };
-        let mut px = 0.0f32;
-        let mut pz = 0.0f32;
-        let mut pyaw = 0.0f32;
-        let mut vx = loc_vx;
-        let mut vz = loc_vz;
-        let mut yr = self.yaw_rate;
-        let sub_dt = 0.05f32;
-        let mut h_idx = 0usize;
-        let mut t = 0.0f32;
-        while h_idx < 3 {
-            t += sub_dt;
-            let k_v = 1.0 - (-sub_dt / 0.16).exp();
-            let k_y = 1.0 - (-sub_dt / 0.24).exp();
-            let want_vx = pyaw.sin() * target_v;
-            let want_vz = pyaw.cos() * target_v;
-            vx += (want_vx - vx) * k_v;
-            vz += (want_vz - vz) * k_v;
-            pyaw += yr * sub_dt;
-            yr *= 1.0 - k_y * 0.45;
-            px += vx * sub_dt;
-            pz += vz * sub_dt;
-            if t + 1e-4 >= horizons[h_idx] {
-                q[h_idx * 2] = px;
-                q[h_idx * 2 + 1] = pz;
-                q[6 + h_idx * 2] = pyaw.sin();
-                q[6 + h_idx * 2 + 1] = pyaw.cos();
-                h_idx += 1;
+        if let Some(samples) = path {
+            let mut previous = Vec2::ZERO;
+            let mut facing = Vec2::Y;
+            for (i, point) in samples.into_iter().enumerate() {
+                // Preserve the last heading at a stationary endpoint.
+                let step = point - previous;
+                if let Some(direction) = step.try_normalize() {
+                    facing = direction;
+                }
+                q[i * 2..i * 2 + 2].copy_from_slice(&point.to_array());
+                q[6 + i * 2..8 + i * 2].copy_from_slice(&facing.to_array());
+                previous = point;
+            }
+        } else {
+            let horizons = [0.20f32, 0.40, 0.60];
+            let target_v = if want_stop { 0.0 } else { inp.speed.max(0.0) };
+            let mut px = 0.0f32;
+            let mut pz = 0.0f32;
+            let mut pyaw = 0.0f32;
+            let mut vx = loc_vx;
+            let mut vz = loc_vz;
+            let mut yr = self.yaw_rate;
+            let sub_dt = 0.05f32;
+            let mut h_idx = 0usize;
+            let mut t = 0.0f32;
+            while h_idx < 3 {
+                t += sub_dt;
+                let k_v = 1.0 - (-sub_dt / 0.16).exp();
+                let k_y = 1.0 - (-sub_dt / 0.24).exp();
+                let want_vx = pyaw.sin() * target_v;
+                let want_vz = pyaw.cos() * target_v;
+                vx += (want_vx - vx) * k_v;
+                vz += (want_vz - vz) * k_v;
+                pyaw += yr * sub_dt;
+                yr *= 1.0 - k_y * 0.45;
+                px += vx * sub_dt;
+                pz += vz * sub_dt;
+                if t + 1e-4 >= horizons[h_idx] {
+                    q[h_idx * 2] = px;
+                    q[h_idx * 2 + 1] = pz;
+                    q[6 + h_idx * 2] = pyaw.sin();
+                    q[6 + h_idx * 2 + 1] = pyaw.cos();
+                    h_idx += 1;
+                }
             }
         }
 
@@ -1586,10 +1671,10 @@ impl HeroLocomotionController {
         q
     }
 
-    fn initial_match(&mut self, db: &MotionDatabase, yaw: f32) -> f32 {
+    fn initial_match(&mut self, db: &MotionDatabase, yaw: f32, path: Option<[Vec2; 3]>) -> f32 {
         let inp = HeroLocoInput { yaw, speed: self.shown_speed, ..Default::default() };
         let meta = frame_meta_idle();
-        let query = db.normalize_query(&self.build_query_feature(&inp, &meta, false));
+        let query = self.build_query_feature(&inp, &meta, false, path);
         let regime = self.choose_regime(&inp, false, false);
         self.active_regime = regime;
         self.pose_search(db, &query, regime, u32::MAX, true, false, false, &inp)
@@ -1621,7 +1706,12 @@ impl HeroLocomotionController {
         let loc_vx = self.vel_xz[0] * cy - self.vel_xz[1] * sy;
         let loc_vz = self.vel_xz[0] * sy + self.vel_xz[1] * cy;
         let want_strafe_or_back = loc_vz < -0.22 || loc_vx.abs() > loc_vz.abs() * 0.78;
-        let straight_travel = !want_strafe_or_back && !want_pivot && self.yaw_rate.abs() < 0.35;
+        // Use the same 0.4 s turn threshold as the database flags. A
+        // corner ahead is relevant even while the current yaw rate is zero.
+        let turning_ahead = query[8].atan2(query[9]).abs() > 0.45;
+        let straight_travel =
+            !want_strafe_or_back && !want_pivot && self.yaw_rate.abs() < 0.35 && !turning_ahead;
+        let query = db.normalize_query(query);
 
         let eval_candidate = |si: usize| -> f32 {
             let fi = db.search_frames[si];
@@ -1633,7 +1723,7 @@ impl HeroLocomotionController {
             if r_pen >= 1e5 {
                 return f32::MAX;
             }
-            let mut cost = feature_dist_sq(query, &db.search_features[si]) + r_pen;
+            let mut cost = feature_dist_sq(&query, &db.search_features[si]) + r_pen;
             if straight_travel && m.sharp_turn() {
                 cost += 8.0;
             }
@@ -1660,7 +1750,7 @@ impl HeroLocomotionController {
         if !must_switch && (cur_frame as usize) < db.meta.len() {
             if let Ok(pos) = db.search_frames.binary_search(&cur_frame) {
                 let cm = db.meta[cur_frame as usize];
-                let mut c = feature_dist_sq(query, &db.search_features[pos])
+                let mut c = feature_dist_sq(&query, &db.search_features[pos])
                     + regime_penalty(cm.regime_enum(), desired);
                 if !want_strafe_or_back && cm.strafe_or_back() {
                     c += 50.0;
@@ -1793,6 +1883,116 @@ mod tests {
 
     fn synthetic_bind() -> Vec<[f32; 3]> {
         crate::cmu_retarget::tests::synthetic_bind()
+    }
+
+    #[test]
+    fn resident_trajectory_anticipates_corners_and_stops_in_rig_space() {
+        use crate::cmu_retarget::{ClipSpan, FLAG_SHARP_TURN, HERO_DB_VERSION};
+
+        let bind = synthetic_bind();
+        let idle = core_pose_from_bip(&BipPose::bind(&bind));
+        let mut db = MotionDatabase {
+            version: HERO_DB_VERSION,
+            fps: HERO_DB_FPS,
+            clips: vec![],
+            poses: vec![],
+            meta: vec![],
+            search_features: vec![],
+            search_frames: vec![],
+            regime_buckets: Default::default(),
+            feat_mean: [0.; FEATURE_DIM],
+            feat_inv_std: [1.; FEATURE_DIM],
+            idle_pose: idle,
+            bind: bind.clone(),
+        };
+        // Identical stance and speed isolate the path as the only signal
+        // that can distinguish the two turns before any change of heading.
+        for (clip, side) in [0., -1., 1., 1.].into_iter().enumerate() {
+            let stopping = clip == 3;
+            let regime = if stopping {
+                MotionRegime::Stop
+            } else {
+                MotionRegime::Walk
+            };
+            let start = db.poses.len() as u32;
+            db.clips.push(ClipSpan {
+                name: clip.to_string(),
+                role: "walk".into(),
+                mirrored: side < 0.,
+                start,
+                len: 24,
+                mean_speed: 1.,
+            });
+            let mut meta = frame_meta_idle();
+            meta.clip_idx = clip as u16;
+            meta.regime = regime as u8;
+            meta.root_vel_xz = [0., 1.];
+            if side != 0. {
+                meta.flags |= FLAG_SHARP_TURN;
+            }
+            for frame in 0..24 {
+                meta.stop_dist_m = if stopping {
+                    0.4 - frame as f32 / 60.
+                } else {
+                    -1.
+                };
+                db.meta.push(meta);
+                db.poses.push(idle);
+            }
+            let mut raw = [0.; FEATURE_DIM];
+            let forward = if side == 0. { 1. } else { 0. };
+            let last_x = if stopping { side * 0.2 } else { side * 0.4 };
+            raw[..12].copy_from_slice(&[
+                0.,
+                0.2,
+                side * 0.2,
+                0.2 + forward * 0.2,
+                last_x,
+                0.2 + forward * 0.4,
+                0.,
+                1.,
+                side,
+                forward,
+                side,
+                forward,
+            ]);
+            db.search_frames.push(start);
+            db.search_features.push(db.normalize_query(&raw));
+            db.regime_buckets[regime as usize].push(clip as u32);
+        }
+
+        // The resident faces world +X. A local +X turn heads toward world -Z.
+        let mut input = HeroLocoInput {
+            speed: 1.25,
+            scale: 1.25,
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..Default::default()
+        };
+        let mut controller = HeroLocomotionController::default();
+        for (side, expected) in [(-1., 1), (1., 2)] {
+            controller.reset();
+            let route = [[0.25, 0.], [0.25, -0.25 * side], [0.25, -0.5 * side]];
+            let (_, motion) = controller.sample_resident(&db, &bind, &input, &route, |_, _| 0.);
+            assert_eq!(motion.clip_idx, expected);
+        }
+        let stop = [[0.25, 0.], [0.25, -0.25], [0.25, -0.25]];
+        input.time += f64::from(input.dt);
+        let (_, motion) = controller.sample_resident(&db, &bind, &input, &stop, |_, _| 0.);
+        assert_eq!(motion.regime, MotionRegime::Stop);
+        assert_eq!(motion.clip_idx, 3);
+        assert!((controller.stop_dist_rem - 0.4).abs() < 1e-5);
+        input.speed = 0.;
+        for _ in 0..24 {
+            input.time += f64::from(input.dt);
+            controller.sample_resident(&db, &bind, &input, &[[0.; 2]; 3], |_, _| 0.);
+        }
+        assert!(controller.in_idle);
+        input.speed = 1.25;
+        input.time += f64::from(input.dt);
+        let missing = [[0.25, 0.], [f32::NAN, 0.], [0.25, 0.5]];
+        let (_, restart) = controller.sample_resident(&db, &bind, &input, &missing, |_, _| 0.);
+        assert_eq!(restart.regime, MotionRegime::Walk);
+        assert_eq!(restart.clip_idx, 0);
     }
 
     #[test]

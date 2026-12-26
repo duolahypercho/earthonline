@@ -17,7 +17,7 @@ use crate::pose_pool::{
     solve_two_bone_ik,
 };
 use eo_sim::output::{HeldPropKind, NpcBehaviorCue, NpcReactionKind, NpcRichState, SocialState};
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -208,7 +208,7 @@ fn decay_spring_damper_vec3(x: &mut Vec3, v: &mut Vec3, halflife: f32, dt: f32) 
 }
 
 #[inline]
-fn track_spring_f32(x: &mut f32, v: &mut f32, goal: f32, halflife: f32, dt: f32) {
+pub(crate) fn track_spring_f32(x: &mut f32, v: &mut f32, goal: f32, halflife: f32, dt: f32) {
     let goal = finite_or(goal, 0.0);
     let mut dx = finite_or(*x, goal) - goal;
     decay_spring_damper_f32(&mut dx, v, halflife, dt);
@@ -216,7 +216,7 @@ fn track_spring_f32(x: &mut f32, v: &mut f32, goal: f32, halflife: f32, dt: f32)
 }
 
 #[inline]
-fn track_spring_vec3(x: &mut Vec3, v: &mut Vec3, goal: Vec3, halflife: f32, dt: f32) {
+pub(crate) fn track_spring_vec3(x: &mut Vec3, v: &mut Vec3, goal: Vec3, halflife: f32, dt: f32) {
     let goal = if goal.is_finite() { goal } else { Vec3::ZERO };
     let mut dx = if x.is_finite() { *x - goal } else { Vec3::ZERO };
     decay_spring_damper_vec3(&mut dx, v, halflife, dt);
@@ -458,6 +458,20 @@ fn solve_soft_leg_ik(
     let cur_l = (pose.pos[foot] - pose.pos[calf]).normalize_or(dn);
     let want_l = (end_want - pose.pos[calf]).normalize_or(dn);
     pose.rotate_subtree(calf, safe_rotation_arc(cur_l, want_l));
+}
+
+/// A shortest-arc solve locates the knee but leaves arbitrary axial twist
+/// from the sampled clip. Build the hinge frame from the solved bend plane
+/// so the local slew cap only limits changes in the leg itself.
+fn align_leg_hinge(pose: &mut BipPose, bind: &[[f32; 3]], foot: usize) {
+    let upper = (pose.pos[foot - 1] - pose.pos[foot - 2]).normalize_or(Vec3::NEG_Y);
+    let lower = (pose.pos[foot] - pose.pos[foot - 1]).normalize_or(Vec3::NEG_Y);
+    let Some(axis) = upper.cross(lower).try_normalize() else { return };
+    for (joint, down) in [(foot - 2, upper), (foot - 1, lower)] {
+        let frame = Mat3::from_cols(axis, -down, axis.cross(-down));
+        let rest = Vec3::from(bind[joint + 1]) - Vec3::from(bind[joint]);
+        pose.dq[joint] = safe_quat(Quat::from_mat3(&frame) * safe_rotation_arc(rest.normalize_or(Vec3::NEG_Y), Vec3::NEG_Y));
+    }
 }
 
 /// 2-bone arm IK with safe physiological reach bounds (`[36%, 97.5%]` of arm span so elbows
@@ -795,12 +809,20 @@ enum NpcFootPhase {
 #[derive(Clone, Copy, Debug, Default)]
 struct NpcFootLock {
     phase: NpcFootPhase,
+    // IK targets the ankle. A planted shoe rolls about its first support point.
     anchor_xz: [f32; 2],
     touchdown_xz: [f32; 2],
+    toe_anchor: bool,
     lock_weight: f32,
     slope_weight: f32,
     swing_floor_y: f32,
     stance_time: f32,
+    // A planted tread has a world heading independent of the body turn.
+    tread_yaw: Option<f32>,
+    last_ankle: Option<Vec3>,
+    last_tread: Option<[Vec3; 2]>,
+    // A clip can request stance before the final skinned foot reaches the floor.
+    awaiting_floor: bool,
     /// Latched when stance releases early (reach/drift/pivot guard) so the foot
     /// must lift cleanly into swing before it can re-anchor on the next touchdown.
     released_until_swing: bool,
@@ -1430,12 +1452,19 @@ pub struct LiveMotionState {
     brake_pitch: f32,
     brake_vel: f32,
     feet: [NpcFootLock; 2],
+    /// Recorded heel contact for this sample, left then right. A missing
+    /// sample uses the existing height-based detector for baked clips.
+    pub(crate) matched_stance: Option<[bool; 2]>,
+    /// Heel and forefoot material points, supplied for ordinary resident walkers.
+    pub(crate) resident_soles: Option<[[(Vec3, f32); 2]; 2]>,
     pelvis_drop: f32,
     pivot_step_toggle: usize,
 
     // Layer 6: Previous final output for exact joint-velocity telemetry & slew capping
     prev_final_loc: [Quat; LIVE_POSE_JOINTS],
     last_telemetry: NpcPoseTelemetry,
+    /// Same world-space fixation used by the head and the final eyes.
+    pub(crate) gaze_world: Option<Vec3>,
 }
 
 impl Default for LiveMotionState {
@@ -1509,10 +1538,13 @@ impl LiveMotionState {
             brake_pitch: 0.0,
             brake_vel: 0.0,
             feet: [NpcFootLock::default(); 2],
+            matched_stance: None,
+            resident_soles: None,
             pelvis_drop: 0.0,
             pivot_step_toggle: 0,
             prev_final_loc: [Quat::IDENTITY; LIVE_POSE_JOINTS],
             last_telemetry: NpcPoseTelemetry::default(),
+            gaze_world: None,
         }
     }
 
@@ -2317,6 +2349,13 @@ where
     F: Fn(f64, f64) -> f64,
 {
     let dt = finite_or(inp.dt, 1.0 / 60.0).clamp(1e-4, 0.10);
+    let matched_stance = state.matched_stance.take();
+    let requested_soles = state.resident_soles.take();
+    if requested_soles.is_none() {
+        for foot in &mut state.feet {
+            foot.awaiting_floor = false;
+        }
+    }
     let scale = finite_or(inp.scale, 1.0).clamp(0.5, 2.0);
     let speed = finite_or(inp.speed, 0.0).max(0.0);
     let time_s = if inp.time.is_finite() { inp.time } else { 0.0 };
@@ -2416,10 +2455,12 @@ where
             state.smooth_ground_y = world_pos.y;
         }
 
-        // Automatic pose-jump detection across ALL 55 parent-relative joints (> 18 deg jump),
-        // PLUS discrete clip, reaction, or prop switches!
+        // The matcher already inertializes leg transitions. At a low frame
+        // rate a normal knee swing can exceed the discontinuity threshold;
+        // repeatedly restarting the spring would hold the leg behind.
         let mut max_base_jump = 0.0f32;
-        for k in 0..LIVE_POSE_JOINTS {
+        let joints = if matched_stance.is_some() { J_L_THIGH } else { LIVE_POSE_JOINTS };
+        for k in 0..joints {
             let a = quat_to_scaled_axis_short(safe_quat(base_loc[k] * state.prev_base_loc[k].inverse())).length();
             max_base_jump = max_base_jump.max(a);
         }
@@ -2698,7 +2739,9 @@ where
     let cue_emph = finite_or(cue.speaking_emphasis, 0.0).clamp(0.0, 1.0);
     let cue_listen_nod = finite_or(cue.listening_nod, 0.0).clamp(0.0, 1.0);
     let cue_has_partner = cue.conversation_partner_pos.iter().all(|v| v.is_finite());
-    let rich_speaking = inp.rich.map_or(0.0, |r| {
+    // The dialogue turn supersedes ambient talk poses, including a stale
+    // ChatTalk state on a resident who has just become the listener.
+    let rich_speaking = inp.rich.filter(|_| !cue_has_partner).map_or(0.0, |r| {
         if matches!(r.social_state, SocialState::ChatTalk | SocialState::ArgueTalk | SocialState::Laugh) {
             finite_or(r.expression.speaking, 0.0).max(0.55)
         } else {
@@ -2775,7 +2818,7 @@ where
         };
         state.move_angle += (want_move_ang - state.move_angle) * exp_alpha(dt, 0.12);
 
-        if state.move_angle.abs() > 0.015 {
+        if matched_stance.is_none() && state.move_angle.abs() > 0.015 {
             let lower_yaw = state.move_angle * 0.65;
             pose.rotate_subtree(J_PELVIS, Quat::from_rotation_y(lower_yaw));
             pose.rotate_subtree(J_SPINE, Quat::from_rotation_y(-lower_yaw * 0.25));
@@ -3366,6 +3409,11 @@ where
     let mut want_total_pitch = 0.0f32;
     let mut target_side_hint: Option<f32> = None;
 
+    let partner = inp.conversation_partner_world.filter(|v| v.is_finite()).or_else(|| {
+        let p = cue.conversation_partner_pos;
+        p.iter().all(|v| v.is_finite()).then(|| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32))
+    });
+    state.gaze_world = None;
     let mut target_world_chosen: Option<(Vec3, f32)> = None;
     if let Some(rich) = inp.rich {
         let aw = finite_or(rich.behavior.alert_weight, 0.0);
@@ -3383,11 +3431,24 @@ where
         } else {
             None
         };
-        if let Some((raw_tgt, raw_w)) = chosen {
+        if !use_alert && rich.interaction.is_some()
+            && (cue.is_speaking || inp.speaking_energy > 0.02 || inp.listening_engagement > 0.02)
+        {
+            target_world_chosen = partner.map(|p| (p, 0.92));
+        }
+        if !use_alert && target_world_chosen.is_none() && let Some(point) = rich.interaction.and_then(|p| p.look_at) {
+            let gaze = crate::pose_pool::world_point(inp.region_origin, point);
+            if gaze.is_finite() {
+                target_world_chosen = Some((gaze, 0.90));
+            }
+        }
+        if target_world_chosen.is_none() && let Some((raw_tgt, raw_w)) = chosen {
             let tx = inp.region_origin[0] as f32 + raw_tgt[0];
             let tz = inp.region_origin[1] as f32 + raw_tgt[2];
             let ty = if raw_tgt[1].is_finite() {
-                if rich.interior_y.is_finite() {
+                // Interaction alerts carry the world eye height of the observer.
+                // An ordinary outdoor look-at is an offset above the feet.
+                if rich.interior_y.is_finite() || (use_alert && rich.interaction.is_some()) {
                     raw_tgt[1]
                 } else {
                     world_pos.y + raw_tgt[1]
@@ -3399,16 +3460,25 @@ where
         }
     }
     if target_world_chosen.is_none() {
-        if let Some(pw) = inp.conversation_partner_world.filter(|v| v.is_finite()) {
-            target_world_chosen = Some((pw, 0.92));
-        } else if cue.conversation_partner_pos.iter().all(|v| v.is_finite()) {
-            let p = cue.conversation_partner_pos;
-            target_world_chosen = Some((Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), 0.90));
-        }
+        target_world_chosen = partner.map(|p| (p, 0.92));
     }
     if let Some((world_tgt, raw_w)) = target_world_chosen {
         let eye_mid_body = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
-        let eye_mid_world = world_pos + world_rot * (eye_mid_body * scale);
+        let mut eye_mid_world = world_pos + world_rot * (eye_mid_body * scale);
+        // The contact pass seats the actor after the anticipatory gaze
+        // solve. Aim from the expected eye height so the neck follows the
+        // same target as the eyes on the finished pose.
+        if let Some(seat) = inp.rich.and_then(|r| r.interaction).and_then(|p| p.seat)
+            && seat.weight.is_finite() && seat.weight > 0. && seat.yaw.is_finite()
+        {
+            let chair = crate::pose_pool::world_point(inp.region_origin, seat.point);
+            if chair.distance(world_pos) < 1.6 * scale {
+                let hip = chair.y + crate::pose_pool::hip_clearance(bind, scale);
+                let pelvis = world_pos + world_rot * (pose.pos[J_PELVIS] * scale);
+                eye_mid_world.y += (hip - pelvis.y) * seat.weight.min(1.);
+            }
+        }
+        state.gaze_world = Some(world_tgt);
         let delta_w = world_tgt - eye_mid_world;
         if delta_w.is_finite() && delta_w.length_squared() > 1e-4 {
             let to_tgt_body = world_rot_inv * delta_w;
@@ -3487,7 +3557,14 @@ where
         } else {
             0.0
         };
-        let mag = explicit_nod.max(auto_nod) * state.conv_listen_w;
+        // A zero from the dialogue director is intentional during a pause
+        // or a confrontation. Only ambient listeners need the free-running nod.
+        let pulse = if cue_has_partner || want_conv_listen == 0.0 || social_state == SocialState::ArgueListen {
+            explicit_nod
+        } else {
+            explicit_nod.max(auto_nod)
+        };
+        let mag = pulse * state.conv_listen_w;
         -0.145 * mag
     } else {
         0.0
@@ -3628,6 +3705,10 @@ where
     let mut just_touched_down = [false; 2];
     let mut planted_slide_cm = 0.0f32;
     let mut ground_err_cm = 0.0f32;
+    let mut resident_soles = None;
+    let mut shoe_rotations = [Quat::IDENTITY; 2];
+    let mut swing_clearance = [0.; 2];
+    let mut near_floor_support = [None; 2];
 
     let sample_ground = |wx: f64, wz: f64| -> f32 {
         if inp.flat_interior || !wx.is_finite() || !wz.is_finite() {
@@ -3643,6 +3724,9 @@ where
             (pose.pos[J_L_FOOT].y - bind[J_L_FOOT][1]).max(0.0),
             (pose.pos[J_R_FOOT].y - bind[J_R_FOOT][1]).max(0.0),
         ];
+        // A later grounding pass can own the legs. Only refine the soles
+        // when this pass actually computed the ankle and swing targets.
+        resident_soles = requested_soles;
 
         let curb_glide_dy = ((state.smooth_ground_y - world_pos.y) / scale).clamp(-0.22, 0.22);
         if curb_glide_dy.abs() > 1e-4 {
@@ -3656,6 +3740,13 @@ where
             (J_R_THIGH, J_R_CALF, J_R_FOOT, J_R_TOE, -1.0f32),
         ];
 
+        // A normal capped turn can exceed 0.35 rad between samples below
+        // 16 Hz. Keep its support foot; a cut still drops the old anchors.
+        let walking_turn = inp.rich.is_some_and(|r| r.interaction.is_some())
+            && dyaw.abs() <= crate::feed::WALKER_TURN_RATE * dt + 1e-5;
+        let root_snap = (world_pos - state.last_world_pos).length() > 0.30 * scale
+            || root_yaw_snap
+            || (dyaw.abs() > 0.35 && !walking_turn);
         let sharp_pivot = state.yaw_rate.abs() > 1.5;
         let standing = speed < 0.14;
         if sharp_pivot && standing {
@@ -3694,6 +3785,8 @@ where
                 } else {
                     true
                 }
+            } else if let Some(stance) = matched_stance {
+                stance[idx]
             } else if state.feet[idx].phase == NpcFootPhase::Stance {
                 lift < 0.015
             } else {
@@ -3719,6 +3812,7 @@ where
                 }
                 (NpcFootPhase::Stance, true) => {
                     st.stance_time += dt;
+                    just_touched_down[idx] = st.awaiting_floor;
                 }
                 (NpcFootPhase::Stance, false) => {
                     st.phase = NpcFootPhase::Swing;
@@ -3746,8 +3840,7 @@ where
                 } else {
                     (l1 + l2) * 0.50
                 };
-                let root_pos_snap = (world_pos - state.last_world_pos).length() > 0.30 * scale;
-                if root_pos_snap || dyaw.abs() > 0.35 || root_yaw_snap {
+                if root_snap {
                     // Abrupt root position or heading snap in the sim: lift out of stance for this frame
                     // so the pre-snap world anchor is never dragged across the body while planted.
                     st.phase = NpcFootPhase::Swing;
@@ -3783,10 +3876,8 @@ where
         // Continuous grounded ball-of-foot pivot guarantee: when grounded and not sprinting
         // (`speed < 2.6 m/s`), never allow a double-unplanted mid-turn gap (`l_contact || r_contact`!)
         // while keeping both feet strictly inside physical leg reach and near ground height.
-        let root_snap = (world_pos - state.last_world_pos).length() > 0.30 * scale
-            || dyaw.abs() > 0.35
-            || root_yaw_snap;
         if speed < 2.6
+            && matched_stance.is_none()
             && !root_snap
             && state.feet[0].phase == NpcFootPhase::Swing
             && state.feet[1].phase == NpcFootPhase::Swing
@@ -3850,7 +3941,10 @@ where
                 active_contacts[idx] = true;
             } else {
                 let is_step_foot = action_fx.step_foot_idx == Some(idx);
-                let (tau_l, max_dw) = if is_step_foot { (0.050, 0.145) } else { (0.095, 0.085) };
+                let (tau_l, release_rate) = if is_step_foot { (0.050, 8.7) } else { (0.095, 5.1) };
+                // An elapsed-time bound preserves the 60 Hz feel and prevents
+                // a swing from dragging its old anchor for ten slow frames.
+                let max_dw = release_rate * dt;
                 let al = exp_alpha(dt, tau_l);
                 let step_dw = ((0.0 - st.lock_weight) * al).clamp(-max_dw, max_dw);
                 st.lock_weight = (st.lock_weight + step_dw).clamp(0.0, 1.0);
@@ -3858,8 +3952,28 @@ where
                 active_contacts[idx] = false;
             }
 
-            let lock_x = anim_foot_w.x + (st.anchor_xz[0] - anim_foot_w.x) * st.lock_weight;
-            let lock_z = anim_foot_w.z + (st.anchor_xz[1] - anim_foot_w.z) * st.lock_weight;
+            let mut lock_x = anim_foot_w.x + (st.anchor_xz[0] - anim_foot_w.x) * st.lock_weight;
+            let mut lock_z = anim_foot_w.z + (st.anchor_xz[1] - anim_foot_w.z) * st.lock_weight;
+            let mut travel_weight = 1.;
+            if (just_touched_down[idx] || !active_contacts[idx]) && resident_soles.is_some()
+                && let (Some(prev), Some(points)) = (st.last_ankle, st.last_tread)
+            {
+                // Take weight off the shoe before moving it. A low-rate
+                // sample can skip the original heel-rise section completely.
+                let heights = points.map(|p| p.y - sample_ground(f64::from(p.x), f64::from(p.z)));
+                let mark = usize::from(heights[1] < heights[0]);
+                let height = heights[mark];
+                if !root_snap && height <= 0.015 {
+                    near_floor_support[idx] = Some((mark, points[mark]));
+                }
+                travel_weight = smoothstep(0.004, 0.045, height);
+                let travel = (lock_x - prev.x).hypot(lock_z - prev.z) / dt;
+                if !active_contacts[idx] {
+                    swing_clearance[idx] = smoothstep(0.10, 0.85, travel) * 0.055 * scale;
+                }
+                lock_x = prev.x + (lock_x - prev.x) * travel_weight;
+                lock_z = prev.z + (lock_z - prev.z) * travel_weight;
+            }
             let gy = sample_ground(lock_x as f64, lock_z as f64);
 
             let look_gy = if !active_contacts[idx] && !inp.flat_interior && speed > 0.25 {
@@ -3881,7 +3995,17 @@ where
                 let swing_y = raw_y.max(min_clear_y);
                 // Smoothly release vertical height off the ground via `lock_weight` so toe-off
                 // never creates a 1-frame 1.5 cm vertical step discontinuity in leg IK!
-                swing_y + (ground_ankle_y - swing_y) * st.lock_weight
+                let released = swing_y + (ground_ankle_y - swing_y) * st.lock_weight;
+                if (resident_soles.is_some() || matched_stance.is_some()) && let Some(last) = st.last_ankle {
+                    // A released foot must clear the floor as it travels.
+                    // Drive clearance by actual horizontal travel, including
+                    // a stepping pivot, rather than the nominal body speed.
+                    let travel = (lock_x - last.x).hypot(lock_z - last.z) / dt;
+                    let lift = smoothstep(0.25, 1.65, travel) * 0.052 * scale;
+                    released.max(min_clear_y + lift)
+                } else {
+                    released
+                }
             };
 
             let world_tgt = Vec3::new(lock_x, world_ankle_y, lock_z);
@@ -3908,6 +4032,50 @@ where
                 } else {
                     n_loc
                 };
+            }
+            if let Some(soles) = resident_soles {
+                // The incoming pose often rolls the ankle far past vertical
+                // during push-off. Work in world space so turning the body
+                // cannot rotate a planted shoe, including through a slow stop.
+                let facing = world_rot * pose.dq[foot] * Vec3::Z;
+                let angle = facing.x.atan2(facing.z);
+                let previous = st.tread_yaw.unwrap_or(angle);
+                let heading = if !active_contacts[idx] || just_touched_down[idx] {
+                    previous + wrap_angle(angle - previous) * travel_weight
+                } else {
+                    previous
+                };
+                st.tread_yaw = Some(heading);
+                let up = world_rot * ground_normals_local[idx];
+                let flat = safe_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(heading);
+                let pitch = if active_contacts[idx] {
+                    0.
+                } else {
+                    (-facing.y).clamp(-1., 1.).asin().clamp(-0.20, 0.26) * (0.25 + 0.75 * travel_weight)
+                };
+                let q = flat * Quat::from_rotation_x(pitch);
+                shoe_rotations[idx] = world_rot_inv * q;
+
+                // With a shared foot/toe rotation the entire tread is rigid,
+                // regardless of the forefoot vertex weights. Target the lower
+                // material point instead of the nominal bind ankle height.
+                let offset = soles[idx].map(|(point, _)| {
+                    q * (point - Vec3::from(bind[foot])) * scale
+                });
+                let support = offset.into_iter().map(|p| {
+                    sample_ground(f64::from(lock_x + p.x), f64::from(lock_z + p.z)) - p.y
+                }).fold(f32::NEG_INFINITY, f32::max);
+                let clearance = (world_ankle_y - ground_ankle_y).max(0.);
+                if !active_contacts[idx] && let Some(previous) = st.last_tread {
+                    let travel = offset.into_iter().zip(previous).map(|(delta, old)| {
+                        (lock_x + delta.x - old.x).hypot(lock_z + delta.z - old.z)
+                    }).fold(0., f32::max);
+                    // A pivot can sweep the toe while the ankle stays still.
+                    // Also lift on the first step out of a planted turn.
+                    swing_clearance[idx] = swing_clearance[idx].max(smoothstep(0.12, 1.0, travel / dt) * 0.055 * scale);
+                }
+                let target = Vec3::new(lock_x, support + clearance.max(swing_clearance[idx]), lock_z);
+                target_local[idx] = world_rot_inv * ((target - world_pos) / scale);
             }
         }
 
@@ -3953,11 +4121,37 @@ where
             }
         }
 
-        for (idx, &(thigh, calf, foot, _toe, side_sign)) in leg_defs.iter().enumerate() {
+        for (idx, &(thigh, calf, foot, toe, side_sign)) in leg_defs.iter().enumerate() {
+            // A two-bone solve rotates the entire subtree. Keep the authored
+            // shoe attitude for a swing and stabilize it during full stance.
+            let ankle = pose.dq[foot];
+            let tip = pose.dq[toe];
             solve_soft_leg_ik(&mut pose, thigh, calf, foot, target_local[idx], side_sign);
             let n_loc = ground_normals_local[idx];
-            let sw = state.feet[idx].slope_weight;
-            if sw > 0.01 && (1.0 - n_loc.y) > 1e-4 {
+            let st = &mut state.feet[idx];
+            let sw = st.slope_weight;
+            if resident_soles.is_some() {
+                align_leg_hinge(&mut pose, bind, foot);
+                let correction = safe_quat(shoe_rotations[idx] * pose.dq[foot].inverse());
+                pose.rotate_subtree(foot, correction);
+                let toe_correction = safe_quat(shoe_rotations[idx] * pose.dq[toe].inverse());
+                pose.rotate_subtree(toe, toe_correction);
+            } else if matched_stance.is_some() {
+                let facing = world_rot * ankle * Vec3::Z;
+                let angle = facing.x.atan2(facing.z);
+                if just_touched_down[idx] || st.tread_yaw.is_none() {
+                    st.tread_yaw = Some(angle);
+                }
+                let up = if inp.flat_interior || sw <= 0.01 { Vec3::Y } else { world_rot * n_loc };
+                let flat = world_rot_inv * safe_rotation_arc(Vec3::Y, up)
+                    * Quat::from_rotation_y(st.tread_yaw.unwrap_or(angle));
+                let q = safe_slerp(ankle, flat, st.lock_weight);
+                let t = safe_slerp(tip, flat, st.lock_weight);
+                let correction = safe_quat(q * pose.dq[foot].inverse());
+                pose.rotate_subtree(foot, correction);
+                let toe_correction = safe_quat(t * pose.dq[toe].inverse());
+                pose.rotate_subtree(toe, toe_correction);
+            } else if sw > 0.01 && (1.0 - n_loc.y) > 1e-4 {
                 let q_slope = safe_rotation_arc(Vec3::Y, n_loc);
                 pose.rotate_subtree(foot, safe_slerp(Quat::IDENTITY, q_slope, sw));
             }
@@ -3969,6 +4163,7 @@ where
         for f in &mut state.feet {
             f.phase = NpcFootPhase::Swing;
             f.lock_weight = 0.0;
+            f.awaiting_floor = false;
         }
         state.pelvis_drop = 0.0;
     }
@@ -3984,6 +4179,23 @@ where
         let max_leg_rad = MAX_LEG_SLEW_DEG_S.to_radians() * dt;
         let max_planted_leg_rad = MAX_PLANTED_LEG_SLEW_DEG_S.to_radians() * dt;
         let mut slew_applied = false;
+        if resident_soles.is_some() && !inp.is_seated && !inp.in_car_transfer {
+            // The thigh and knee normally move together. Clamping one before
+            // the other can drive the heel sideways while it is trying to
+            // rise, even when the IK target has zero lateral displacement.
+            for (thigh, planted) in [(J_L_THIGH, l_contact), (J_R_THIGH, r_contact)] {
+                let limit = if planted { max_planted_leg_rad } else { max_leg_rad };
+                let largest = (thigh..=thigh + 1).map(|j| {
+                    state.prev_final_loc[j].angle_between(final_loc[j])
+                }).fold(0., f32::max);
+                if largest > limit {
+                    for j in thigh..=thigh + 1 {
+                        final_loc[j] = safe_slerp(state.prev_final_loc[j], final_loc[j], limit / largest);
+                    }
+                    slew_applied = true;
+                }
+            }
+        }
         for k in 0..LIVE_POSE_JOINTS {
             let is_l_leg = (J_L_THIGH..=J_L_TOE).contains(&k);
             let is_r_leg = (J_R_THIGH..=J_R_TOE).contains(&k);
@@ -4016,12 +4228,57 @@ where
         }
         for k in 0..LIVE_POSE_JOINTS {
             let prev_q = safe_quat(state.prev_final_loc[k]);
+            if k == J_L_THIGH && resident_soles.is_some() {
+                break;
+            }
             let d = safe_quat(prev_q.inverse() * final_loc[k]);
             let ang_deg = (2.0 * d.w.abs().min(1.0).acos()).to_degrees();
             max_joint_vel_deg_s = max_joint_vel_deg_s.max(finite_or(ang_deg / dt, 0.0));
         }
     }
+    if !was_first_frame && resident_soles.is_some() && !inp.is_seated && !inp.in_car_transfer {
+        let max_leg_rad = MAX_LEG_SLEW_DEG_S.to_radians() * dt;
+        let max_planted_leg_rad = MAX_PLANTED_LEG_SLEW_DEG_S.to_radians() * dt;
+        // A limited knee changes the orientation of its entire subtree.
+        // Recompute the ankle in the final calf frame before measuring
+        // angular velocity, keeping the same local joint slew cap.
+        for (idx, (foot, planted)) in [(J_L_FOOT, l_contact), (J_R_FOOT, r_contact)].into_iter().enumerate() {
+            let calf = pose.dq[foot - 1];
+            let goal = safe_quat(calf.inverse() * shoe_rotations[idx]);
+            let prev = state.prev_final_loc[foot];
+            let limit = if planted { max_planted_leg_rad } else { max_leg_rad };
+            let delta = prev.angle_between(goal);
+            let ankle = if delta > limit { safe_slerp(prev, goal, limit / delta) } else { goal };
+            pose.rotate_subtree(foot, safe_quat(calf * ankle * pose.dq[foot].inverse()));
+        }
+    }
 
+    // Use the final skinned points for support. A toe with mixed weights
+    // cannot generally be located by subtracting the bind ankle height.
+    let tread = |pose: &BipPose, foot: usize| {
+        let side = usize::from(foot == J_R_FOOT);
+        resident_soles.map(|soles| pose.skin_tread(bind, foot, soles[side])
+            .map(|point| world_pos + world_rot * (point * scale)))
+    };
+    let clearance = |pose: &BipPose, foot: usize| {
+        if let Some(points) = tread(pose, foot) {
+            points.map(|p| p.y - sample_ground(f64::from(p.x), f64::from(p.z)))
+                .into_iter().fold(f32::INFINITY, f32::min)
+        } else {
+            let ankle = world_pos + world_rot * (pose.pos[foot] * scale);
+            ankle.y - bind[foot][1] * scale - sample_ground(f64::from(ankle.x), f64::from(ankle.z))
+        }
+    };
+    // The ankle moves as the shoe rolls flat. Measure support error at the
+    // same skinned point that touched down, even after the other end lands.
+    let anchor_error = |pose: &BipPose, st: &NpcFootLock, foot: usize| {
+        let point = if let Some(points) = tread(pose, foot) {
+            points[usize::from(st.toe_anchor)]
+        } else {
+            world_pos + world_rot * (pose.pos[foot] * scale)
+        };
+        (point.x - st.touchdown_xz[0], point.z - st.touchdown_xz[1])
+    };
     // Compensate any residual planted-foot offset (from soft-knee reach clamping, joint limits,
     // or angular slew clamping) strictly via bounded pelvis translation: zero extra joint angular
     // velocity, exact bone lengths preserved, and planted soles stay locked cleanly on the ground!
@@ -4031,13 +4288,8 @@ where
         // keep the steadier pivot foot planted and lift the lagging foot into a step so
         // single-foot pelvis compensation locks cleanly!
         if l_contact && r_contact && !just_touched_down[0] && !just_touched_down[1] {
-            let err_vec = |idx: usize, foot: usize| -> (f32, f32) {
-                let aw = world_pos + world_rot * (pose.pos[foot] * scale);
-                let td = state.feet[idx].touchdown_xz;
-                (aw.x - td[0], aw.z - td[1])
-            };
-            let (elx, elz) = err_vec(0, J_L_FOOT);
-            let (erx, erz) = err_vec(1, J_R_FOOT);
+            let (elx, elz) = anchor_error(&pose, &state.feet[0], J_L_FOOT);
+            let (erx, erz) = anchor_error(&pose, &state.feet[1], J_R_FOOT);
             let residual = 0.5 * (elx - erx).hypot(elz - erz);
             if residual > 0.0015 * scale {
                 let el = elx.hypot(elz);
@@ -4063,15 +4315,12 @@ where
         let mut v_cnt = 0.0f32;
         for (idx, &(foot, contact)) in [(J_L_FOOT, l_contact), (J_R_FOOT, r_contact)].iter().enumerate() {
             if contact {
-                let ankle_w = world_pos + world_rot * (pose.pos[foot] * scale);
-                let sole_y = ankle_w.y - bind[foot][1] * scale;
-                let gy = sample_ground(ankle_w.x as f64, ankle_w.z as f64);
-                sum_vy += sole_y - gy;
+                sum_vy += clearance(&pose, foot);
                 v_cnt += 1.0;
                 if !just_touched_down[idx] {
-                    let td = state.feet[idx].touchdown_xz;
-                    sum_hx += ankle_w.x - td[0];
-                    sum_hz += ankle_w.z - td[1];
+                    let (dx, dz) = anchor_error(&pose, &state.feet[idx], foot);
+                    sum_hx += dx;
+                    sum_hz += dz;
                     h_cnt += 1.0;
                 }
             }
@@ -4096,39 +4345,147 @@ where
         }
     }
 
-    // Measure post-slew exact world foot contact slide & ground error on final published pose.
-    // On the initial touchdown frame, pin anchor_xz & touchdown_xz to the actual post-slew landed
-    // world foot position so slew clamping during touchdown never creates a phantom offset!
-    if !inp.is_seated && !inp.in_car_transfer {
-        for (idx, &(foot, contact)) in [(J_L_FOOT, l_contact), (J_R_FOOT, r_contact)].iter().enumerate() {
-            if contact {
-                let ankle_w = world_pos + world_rot * (pose.pos[foot] * scale);
-                if just_touched_down[idx] {
-                    state.feet[idx].anchor_xz = [ankle_w.x, ankle_w.z];
-                    state.feet[idx].touchdown_xz = [ankle_w.x, ankle_w.z];
+    if resident_soles.is_some() && !inp.is_seated && !inp.in_car_transfer {
+        // Restoring one support also moves the other shoe. A leg can meet
+        // its vertical target while still sliding tangentially at lift-off
+        // or touchdown. Recover its previous tread position until clear.
+        for (idx, (foot, planted)) in [(J_L_FOOT, l_contact), (J_R_FOOT, r_contact)].into_iter().enumerate() {
+            if planted && near_floor_support[idx].is_none() {
+                continue;
+            }
+            let height = clearance(&pose, foot);
+            let dy = swing_clearance[idx] - height;
+            let support_error = |pose: &BipPose| {
+                let (mark, previous) = near_floor_support[idx]?;
+                let point = tread(pose, foot)?[mark];
+                Some((previous - point).with_y(0.))
+            };
+            let hold = near_floor_support[idx].is_some() && height <= 0.015;
+            let correction = if hold {
+                let Some(held) = support_error(&pose) else { continue };
+                if held.length_squared() < 1e-6 && dy < 0.001 {
+                    continue;
                 }
-                let sole_y = ankle_w.y - bind[foot][1] * scale;
-                let gy = sample_ground(ankle_w.x as f64, ankle_w.z as f64);
-                ground_err_cm = ground_err_cm.max((sole_y - gy).abs() * 100.0);
-
-                let td = state.feet[idx].touchdown_xz;
-                let slide_cm = (ankle_w.x - td[0]).hypot(ankle_w.z - td[1]) * 100.0;
-                planted_slide_cm = planted_slide_cm.max(slide_cm);
+                // The leg has already tried to rise. Spending the remaining
+                // angular travel on the full lift again can push the tread
+                // farther forward before the lower leg straightens.
+                held
+            } else {
+                if dy < 0.001 {
+                    continue;
+                }
+                let ankle = world_pos + world_rot * (pose.pos[foot] * scale);
+                (state.feet[idx].last_ankle.unwrap_or(ankle) - ankle).with_y(dy)
+            };
+            let mut adjusted = pose.clone();
+            let target = pose.pos[foot] + world_rot_inv * (correction / scale);
+            let side = if idx == 0 { 1. } else { -1. };
+            solve_soft_leg_ik(&mut adjusted, foot - 2, foot - 1, foot, target, side);
+            align_leg_hinge(&mut adjusted, bind, foot);
+            let rate = if planted { MAX_PLANTED_LEG_SLEW_DEG_S } else { MAX_LEG_SLEW_DEG_S };
+            let limit = rate.to_radians() * dt;
+            let mut fraction = 1.;
+            for j in foot - 2..foot {
+                let goal = adjusted.dq[JOINT_PARENT[j].unwrap()].inverse() * adjusted.dq[j];
+                let angle = state.prev_final_loc[j].angle_between(goal);
+                if !was_first_frame && angle > limit {
+                    fraction = f32::min(fraction, limit / angle);
+                }
+            }
+            for j in foot - 2..=foot {
+                let parent = adjusted.dq[JOINT_PARENT[j].unwrap()];
+                let goal = if j == foot { shoe_rotations[idx] } else { adjusted.dq[j] };
+                let prev = state.prev_final_loc[j];
+                let local = safe_quat(parent.inverse() * goal);
+                let delta = prev.angle_between(local);
+                let q = if j != foot {
+                    safe_slerp(prev, local, fraction)
+                } else if !was_first_frame && delta > limit {
+                    safe_slerp(prev, local, limit / delta)
+                } else {
+                    local
+                };
+                adjusted.rotate_subtree(j, safe_quat(parent * q * adjusted.dq[j].inverse()));
+            }
+            let new_height = clearance(&adjusted, foot);
+            let improved = if hold {
+                let old_error = correction.length_squared();
+                new_height >= -1e-5
+                    && support_error(&adjusted).is_some_and(|error| error.length_squared() < old_error)
+            } else {
+                (swing_clearance[idx] - new_height).abs() < dy.abs()
+            };
+            if improved && count_hyper_extensions(&adjusted) == 0 {
+                pose = adjusted;
+            }
+        }
+        let low = clearance(&pose, J_L_FOOT).min(clearance(&pose, J_R_FOOT));
+        if low < -1e-5 {
+            pose.pos[J_PELVIS] -= world_rot_inv * (Vec3::Y * (low / scale));
+            pose.solve_fk(bind);
+        }
+        // A heel strike is a valid first support even with a raised toe.
+        // When neither point reaches the floor, keep solving the requested
+        // stance but do not pin the ankle in mid-air. Capture the anchor
+        // on the actual touchdown frame, after all angular and root limits.
+        for (idx, (foot, contact)) in [(J_L_FOOT, &mut l_contact), (J_R_FOOT, &mut r_contact)].into_iter().enumerate() {
+            let pending = *contact && clearance(&pose, foot) > 0.003;
+            state.feet[idx].awaiting_floor = pending;
+            if pending {
+                *contact = false;
             }
         }
     }
-
+    if !was_first_frame && resident_soles.is_some() {
+        final_loc = pose_to_local_quats(&pose);
+        // Measure the corrected legs once the last contact has settled.
+        for k in J_L_THIGH..LIVE_POSE_JOINTS {
+            let prev_q = safe_quat(state.prev_final_loc[k]);
+            let d = safe_quat(prev_q.inverse() * final_loc[k]);
+            let ang_deg = (2.0 * d.w.abs().min(1.0).acos()).to_degrees();
+            max_joint_vel_deg_s = max_joint_vel_deg_s.max(finite_or(ang_deg / dt, 0.0));
+        }
+    }
     // ------------------------------------------------------------------ 9. Telemetry
-    let l_ankle_w = world_pos + world_rot * (pose.pos[J_L_FOOT] * scale);
-    let r_ankle_w = world_pos + world_rot * (pose.pos[J_R_FOOT] * scale);
-    let l_sole_w = [l_ankle_w.x, l_ankle_w.y - bind[J_L_FOOT][1] * scale, l_ankle_w.z];
-    let r_sole_w = [r_ankle_w.x, r_ankle_w.y - bind[J_R_FOOT][1] * scale, r_ankle_w.z];
+    // Capture the first material point on the floor after slew and pelvis
+    // correction. Keep that reference through heel strike and toe settling.
+    let mut sole_world = [[0.; 3]; 2];
+    for (idx, (foot, contact)) in [(J_L_FOOT, l_contact), (J_R_FOOT, r_contact)].into_iter().enumerate() {
+        let st = &mut state.feet[idx];
+        let ankle = world_pos + world_rot * (pose.pos[foot] * scale);
+        let marks = tread(&pose, foot);
+        let sole = if let Some(points) = marks {
+            if just_touched_down[idx] || !contact {
+                let heights = points.map(|p| p.y - sample_ground(f64::from(p.x), f64::from(p.z)));
+                st.toe_anchor = heights[1] < heights[0];
+            }
+            points[usize::from(st.toe_anchor)]
+        } else {
+            ankle - Vec3::Y * (bind[foot][1] * scale)
+        };
+        if contact {
+            if just_touched_down[idx] {
+                st.touchdown_xz = [sole.x, sole.z];
+            }
+            // The next IK target follows the ankle around the fixed support.
+            if just_touched_down[idx] || marks.is_some() {
+                st.anchor_xz = [ankle.x, ankle.z];
+            }
+            ground_err_cm = ground_err_cm.max(clearance(&pose, foot).abs() * 100.0);
+            let td = st.touchdown_xz;
+            let slide_cm = (sole.x - td[0]).hypot(sole.z - td[1]) * 100.0;
+            planted_slide_cm = planted_slide_cm.max(slide_cm);
+        }
+        st.last_ankle = Some(ankle);
+        st.last_tread = marks;
+        sole_world[idx] = sole.to_array();
+    }
 
     let telemetry = NpcPoseTelemetry {
         time_s,
         dt_s: dt,
-        l_foot_world: l_sole_w,
-        r_foot_world: r_sole_w,
+        l_foot_world: sole_world[0],
+        r_foot_world: sole_world[1],
         l_contact,
         r_contact,
         planted_foot_slide_cm: finite_or(planted_slide_cm, 0.0),
@@ -4174,6 +4531,143 @@ mod tests {
                 assert!(drift < 0.05, "spd={spd} ph={ph}: bone drift {drift} mm");
                 assert_eq!(count_hyper_extensions(&pose), 0, "spd={spd} ph={ph}: hyper extension");
             }
+        }
+    }
+
+    #[test]
+    fn dialogue_listener_follows_only_the_directed_nod_and_releases_it_on_cut() {
+        let bind = canonical_bip_bind();
+        let base = BipPose::bind(&bind);
+        let mut state = LiveMotionState::new(32);
+        let mut rich = NpcRichState {
+            social_state: SocialState::ChatTalk,
+            ..Default::default()
+        };
+        rich.expression.speaking = 0.8;
+        rich.behavior.conversation_partner_pos = [0.0, 1.62, 1.2];
+        let mut quiet_min = f32::MAX;
+        let mut quiet_max = f32::MIN;
+        let mut nod_min = f32::MAX;
+        let mut final_pitch = 0.0;
+        for frame in 0..360 {
+            // A stale ambient talk pose must not mask the actual listener.
+            rich.behavior.listening_nod = if (270..300).contains(&frame) {
+                (std::f32::consts::PI * (frame - 270) as f32 / 30.0).sin()
+            } else {
+                0.0
+            };
+            if frame == 300 {
+                rich.behavior.conversation_partner_pos = [f64::NAN; 3];
+                rich.social_state = SocialState::None;
+                rich.expression.speaking = 0.0;
+            }
+            let input = LiveMotionInput {
+                citizen_key: 32,
+                time: f64::from(frame) / 60.0,
+                rich: Some(&rich),
+                ..Default::default()
+            };
+            let (pose, _) = step_npc_pose(&mut state, &base, &bind, &input, |_, _| 0.0);
+            let pitch = (pose.dq[J_HEAD] * Vec3::Z).y;
+            if (60..270).contains(&frame) {
+                quiet_min = quiet_min.min(pitch);
+                quiet_max = quiet_max.max(pitch);
+            } else if frame >= 270 {
+                nod_min = nod_min.min(pitch);
+            }
+            final_pitch = pitch;
+        }
+        assert!(quiet_max - quiet_min < 0.035, "undirected nod: {quiet_min}..{quiet_max}");
+        assert!(quiet_min - nod_min > 0.04, "missed listener pulse: {quiet_min} to {nod_min}");
+        assert!(final_pitch - nod_min > 0.04, "head did not recover: {final_pitch}");
+    }
+
+    #[test]
+    fn npc_live_motion_exterior_wave_uses_world_eye_height_and_relative_look_at() {
+        let bind = canonical_bip_bind();
+        let pose = BipPose::bind(&bind);
+        let mut state = LiveMotionState::new(41);
+        let mut rich = NpcRichState {
+            interaction: Some(Default::default()),
+            look_at: [1.5, 1.55, 4.],
+            look_at_weight: 1.,
+            ..Default::default()
+        };
+        rich.behavior.alert_target = [1.8, 11.62, 4.5];
+        for (frame, weight, expected) in [
+            (0, 1., Vec3::new(41.8, 11.62, -7.5)),
+            (1, 0., Vec3::new(41.5, 11.55, -8.)),
+        ] {
+            rich.behavior.alert_weight = weight;
+            let input = LiveMotionInput {
+                citizen_key: 41,
+                world_pos: Vec3::new(41., 10., -9.),
+                region_origin: [40., -12.],
+                rich: Some(&rich),
+                time: frame as f64 / 60.,
+                dt: 1. / 60.,
+                ..Default::default()
+            };
+            step_npc_pose(&mut state, &pose, &bind, &input, |_, _| 10.);
+            let gaze = state.gaze_world.unwrap();
+            assert!(gaze.distance(expected) < 1e-5, "{gaze:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn npc_live_motion_resident_turn_keeps_a_pivot_at_slow_render_rates() {
+        let bind = canonical_bip_bind();
+        let pose = BipPose::bind(&bind);
+        let rich = NpcRichState {
+            interaction: Some(Default::default()),
+            interior_y: 0.,
+            ..Default::default()
+        };
+        let soles = [J_L_FOOT, J_R_FOOT].map(|foot| {
+            [foot, foot + 1].map(|j| {
+                let mut point = Vec3::from(bind[j]);
+                point.y = 0.;
+                (point, (j - foot) as f32)
+            })
+        });
+        for hz in [12, 15, 30, 60] {
+            let dt = 1. / hz as f32;
+            let mut state = LiveMotionState::new(41);
+            let mut input = LiveMotionInput {
+                citizen_key: 41,
+                dt,
+                rich: Some(&rich),
+                flat_interior: true,
+                ..Default::default()
+            };
+            // The walking rate applies on the first step out of a queue,
+            // while the smoothed speed is still in the standing range.
+            for _ in 0..hz {
+                state.resident_soles = Some(soles);
+                step_npc_pose(&mut state, &pose, &bind, &input, |_, _| 0.);
+                input.time += f64::from(dt);
+            }
+            let before = state.feet.each_ref().map(|f| f.last_tread.unwrap());
+            input.world_rot = Quat::from_rotation_y(crate::feed::WALKER_TURN_RATE * dt);
+            input.speed = 0.12;
+            state.resident_soles = Some(soles);
+            let (_, turn) = step_npc_pose(&mut state, &pose, &bind, &input, |_, _| 0.);
+            assert!(turn.l_contact || turn.r_contact, "{hz} Hz turn lost both supports");
+            for (side, planted) in [turn.l_contact, turn.r_contact].into_iter().enumerate() {
+                if planted {
+                    let after = state.feet[side].last_tread.unwrap();
+                    for (old, new) in before[side].into_iter().zip(after) {
+                        let travel = new - old;
+                        assert!(travel.x.hypot(travel.z) <= MAX_FOOT_SLIDE_CM_GATE * 0.01);
+                    }
+                }
+            }
+            // A genuine heading discontinuity invalidates every old lock.
+            input.time += f64::from(dt);
+            input.world_rot *= Quat::from_rotation_y(std::f32::consts::PI);
+            state.resident_soles = Some(soles);
+            let (_, cut) = step_npc_pose(&mut state, &pose, &bind, &input, |_, _| 0.);
+            assert!(!cut.l_contact && !cut.r_contact);
         }
     }
 
