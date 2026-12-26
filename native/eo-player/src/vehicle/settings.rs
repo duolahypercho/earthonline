@@ -209,6 +209,8 @@ pub struct Settings {
     pub creep: [f64; 2],
     /// `vehicle/all`, with `drive_feel` and `tyre_slip`: `bare_ground` for grass and loose ground.
     pub loose_ground: [f64; 2],
+    /// `vehicle/all`, with `drive_feel`: the fastest a car pitches, rad/s.
+    pub pitch_rate_max: f64,
 }
 
 /// A record's values, each read once.
@@ -291,6 +293,7 @@ struct Shared {
     drive_feel: bool,
     creep: [f64; 2],
     loose_ground: [f64; 2],
+    pitch_rate_max: f64,
 }
 
 impl Shared {
@@ -309,6 +312,7 @@ impl Shared {
             crash_uneven: r.some("crash_uneven")?,
             creep: r.some("creep")?,
             loose_ground: r.some("loose_ground")?,
+            pitch_rate_max: r.number("pitch_rate_max")?,
         };
         r.done()?;
         ensure!(s.crash_power_crush[0] < s.crash_power_crush[1], "{ALL}.crash_power_crush: power falls before it is gone");
@@ -395,6 +399,7 @@ impl Settings {
             drive_feel: shared.drive_feel,
             creep: shared.creep,
             loose_ground: shared.loose_ground,
+            pitch_rate_max: shared.pitch_rate_max,
         };
         r.done()?;
         let id = &record.id;

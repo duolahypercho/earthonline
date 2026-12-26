@@ -9,6 +9,7 @@
       "source": "derived: the switches of the driving model",
       "note": "every car on the road",
       "params": {
+        "pitch_rate_max": {"value": 0.4, "bounds": [0.3, 20], "unit": "rad/s", "source": "estimate: keeps the van's tail down on a pole at 45 mph", "note": "with drive_feel: the fastest a car pitches"},
         "drive_feel": {"value": 0, "bounds": [0, 1], "source": "derived: the switches of the driving model", "note": "each car's own_ brakes, springs, rack and engine losses, creep, a speed-sensitive stick and slippery grass"},
         "creep": {"value": [1.8, 0.45], "bounds": [0, 6], "source": "estimate: the car's character, chosen for this game, not measured", "note": "with drive_feel: an automatic's creeping speed (m/s) and pull (m/s2), pedals up"},
         "loose_ground": {"value": [0.65, 3.0], "bounds": [0.1, 6], "source": "estimate: grass and loose ground against dry asphalt", "note": "with drive_feel and tyre_slip: grip and rolling resistance on grass and loose ground"},

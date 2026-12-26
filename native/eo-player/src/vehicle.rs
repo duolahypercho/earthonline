@@ -658,6 +658,11 @@ impl Vehicle {
         self.controller.wheels().iter().filter(|w| w.raycast_info().is_in_contact).count()
     }
 
+    /// Its front tyre's section width, m.
+    pub fn car_width_tyre_m(&self) -> f64 {
+        self.spec.settings.as_ref().map_or(0.215, |s| s.front_tyre_width_m)
+    }
+
     /// What the car is doing after its last step.
     pub fn telemetry(&self, world: &CollisionWorld) -> Telemetry {
         let speed_mps = self.forward_speed(world);

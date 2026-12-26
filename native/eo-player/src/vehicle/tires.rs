@@ -141,6 +141,18 @@ impl Vehicle {
         }
 
         // A crash bends the front end (wreck.rs); the lock still limits the wheels.
+        // (`drive_feel`) a crash's stop under the mass centre tips the nose down; a real car's
+        // suspension and crush take most of that, which this body has not got.
+        if drive.drive_feel {
+            let right = *chassis.rotation() * Vector::X;
+            let spin = chassis.angvel();
+            let pitch = spin.dot(right);
+            let most = drive.pitch_rate_max as f32;
+            if pitch.abs() > most {
+                chassis.set_angvel(spin - right * (pitch - pitch.clamp(-most, most)), false);
+            }
+        }
+
         let crash = self.crash.crash;
         let rack = (c.steer * s.max_steer_rad + crash.map_or(0.0, |c| c.pull_rad)).clamp(-s.max_steer_rad, s.max_steer_rad);
         for (i, w) in self.controller.wheels_mut().iter_mut().enumerate() {

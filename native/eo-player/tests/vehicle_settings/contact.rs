@@ -189,13 +189,8 @@ fn contact_walls_kerbs_and_poles_do_not_stick_launch_or_spin() {
             r.set_velocity(mph * MPH, 0.0);
             r.drive(3.0, 0.0);
             println!("{name} pole {mph} mph: stops at z {:.2}, {:.1} m/s, {}", r.at().z, r.velocity().length(), r.feel());
-            // Known fault: at 45 mph the van, its front folded as deep as its class ever folds, is
-            // then solid below its mass centre and rears up 0.7 m (no wheel set leaves the road as
-            // a whole). Printed above, not held here.
-            let lift = match (model, mph > 40.0) {
-                (VehicleModel::DeliveryVan, true) => 0.8,
-                _ => 0.3,
-            };
+            // (the van rose 0.71 m at 45 mph before pitch_rate_max; 0.32 m with it)
+            let lift = if mph > 40.0 { 0.35 } else { 0.3 };
             assert!(r.at().z < 10.0 && r.top < lift && r.airborne == 0 && (mph < 20.0 || r.dent() > 0.1), "{name} pole {mph}: through or launched: z {} {}", r.at().z, r.feel());
         }
     }
