@@ -59,6 +59,19 @@ pub struct Rig {
     pub rpm: Option<Vec3>,
     /// The cluster screen's and the centre screen's bounds.
     pub screens: [Option<(Vec3, Vec3)>; 2],
+    /// Each needle's node origin and corners: speed, engine, fuel, temperature ([`needle_of`]).
+    pub needles: [(Option<Vec3>, Vec<Vec3>); 4],
+    /// Corners of parts that print a dial face of the file's own (white marks, a texture).
+    pub print: Vec<Vec3>,
+}
+
+pub fn needle_of(node: &str) -> Option<usize> {
+    ["Needle_Speedometer", "Needle_RPM", "Needle_Fuel", "Needle_Temperature"].iter().position(|n| *n == node)
+}
+
+/// Whether a file's part carries a printed face: white marks, a print material or a picture.
+pub fn prints(source: &str, textured: bool) -> bool {
+    textured || source.contains("LiveryWhite") || source.contains("print")
 }
 
 /// The direction the points spread least in, turned to +z (away from the driver): a ring's or a
@@ -97,6 +110,47 @@ impl Rig {
         (*lo, *hi) = (lo.min(at), hi.max(at));
     }
 
+    /// The faces to draw, one a needle, on a body whose file prints none. Empty without a
+    /// speedometer, or where a print stands round it.
+    pub fn faces(&self) -> Vec<Face> {
+        let Some(rows) = self.rows() else { return vec![] };
+        let axis = [rows[3], rows[5]].into_iter().map(|r| Vec3::from_slice(&r)).find(|a| a.length_squared() > 0.5);
+        let Some(axis) = axis.map(Vec3::normalize) else { return vec![] };
+        // right and up as the driver reads the face (the body's left is +x)
+        let right = (Vec3::NEG_X + axis * axis.x).normalize();
+        let up = right.cross(axis);
+        let across = |v: Vec3| v - axis * v.dot(axis);
+        let mut faces = vec![];
+        for (kind, (pivot, corners)) in self.needles.iter().enumerate() {
+            let Some(pivot) = *pivot else { continue };
+            let Some(tip) = corners.iter().map(|&v| across(v - pivot)).max_by(|a, b| a.length().total_cmp(&b.length())) else { continue };
+            let length = tip.length();
+            if length < 0.005 {
+                continue;
+            }
+            // a print on any dial: the file has its own faces
+            let printed = self.print.iter().any(|&v| across(v - pivot).length() < length * PRINT_REACH && (v - pivot).dot(axis).abs() < 0.03);
+            if printed {
+                return vec![];
+            }
+            // half a millimetre in front of the blade's back (1.1 mm thick in the files): over the
+            // face the file has there (the sport sedan's stands 0.6 mm before the blade's back),
+            // under the needle's front
+            let depth = corners.iter().filter(|&&v| across(v - pivot).length() > 0.5 * length).map(|&v| (v - pivot).dot(axis)).fold(f32::MIN, f32::max);
+            faces.push(Face {
+                kind,
+                centre: pivot + axis * (depth - 0.0005),
+                axis,
+                right,
+                up,
+                // inside the bezel: the files' inner rings start 1.12 to 1.17 needle lengths out
+                radius: length * if kind < 2 { 1.1 } else { 1.35 },
+                rest: tip.dot(up).atan2(tip.dot(right)),
+            });
+        }
+        if faces.iter().any(|f| f.kind == 0) { faces } else { vec![] }
+    }
+
     pub fn rows(&self) -> Option<Rows> {
         let mut rows = [[0.0; 4]; 8];
         if !self.wheel.is_empty() {
@@ -126,6 +180,97 @@ impl Rig {
             }
         }
         (rows != [[0.0; 4]; 8]).then_some(rows)
+    }
+}
+
+/// A print this many needle lengths from a pivot is the dial's own (the wagon's marks reach 1.4,
+/// the delivery van's 1.05).
+const PRINT_REACH: f32 = 1.3;
+
+/// Corners round a drawn face.
+const FACE_SIDES: u32 = 40;
+
+/// The surface kind (`surface_code`'s bits 7..11) a drawn dial face carries; agents_draw.wgsl
+/// reads the same number. Its slot is none, so no finish is ever bound over it.
+pub const DIAL_KIND: u32 = 13;
+
+const FACE_NAME: &str = "DialFace";
+
+/// A dial face to draw (agents_draw.wgsl `ag_dial_face`).
+#[derive(Clone, Copy, Debug)]
+pub struct Face {
+    /// 0 speed, 1 engine, 2 fuel, 3 temperature.
+    pub kind: usize,
+    pub centre: Vec3,
+    pub axis: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+    pub radius: f32,
+    /// The needle's angle in the file, from `right` towards `up` (radians): its zero.
+    pub rest: f32,
+}
+
+/// The engine speed a body's red band starts at: its record's `rated_rpm` (eo-player
+/// data/vehicles.json), else the sedan's.
+pub fn redline_rpm(body: &str) -> f32 {
+    let mut record = String::from("vehicle/");
+    for c in body.chars() {
+        if c.is_ascii_uppercase() {
+            record.push('_');
+        }
+        record.push(c.to_ascii_lowercase());
+    }
+    let table: serde_json::Value = serde_json::from_str(include_str!("../../eo-player/data/vehicles.json")).unwrap_or_default();
+    let rated = |id: &str| table["records"].as_array()?.iter().find(|r| r["id"] == id)?["params"]["rated_rpm"]["value"].as_f64();
+    rated(&record).or_else(|| rated("vehicle/sedan")).unwrap_or(6000.0) as f32
+}
+
+/// Puts a disc behind every needle of a body whose file prints no faces, each with a material of
+/// its own that says which dial it is (`base`: kind / 4, the needle's zero in turns, the red
+/// line's share of [`RPM_FULL`]), for the shader to print. `uv` runs 0..1 across and up it.
+pub fn add_dial_faces(body: &mut crate::vehicles::CookedBody, id: &str, fine_normals: bool) {
+    let faces = body.cockpit.faces();
+    body.cockpit.print = Vec::new();
+    // the file's own dash material, to be lit as it is
+    let dash = body.material_names.iter().position(|n| n == "VehicleInterior" || n.starts_with("VehicleInterior@"));
+    let Some(dash) = dash else { return };
+    for face in faces {
+        let mut m = body.materials[dash];
+        // the dash's finish for its master and flags; no slot after, so none is bound over it
+        crate::automotive::Bindings::default().bind("VehicleInterior", &mut m);
+        let turns = (face.rest / std::f32::consts::TAU).rem_euclid(1.0);
+        m.base = [face.kind as f32 / 4.0, turns, redline_rpm(id) / RPM_FULL, 1.0];
+        m.rough_flatten = (DIAL_KIND << 7) as f32;
+        m.layer = -1;
+        m.emissive = [0.0; 4];
+        let material = body.materials.len() as u32;
+        body.materials.push(m);
+        // (a name of no slot: the library binds finishes by name)
+        body.material_names.push(FACE_NAME.to_owned());
+        body.extensions.resize(body.materials.len(), Default::default());
+        if !body.extension_maps.is_empty() {
+            body.extension_maps.resize_with(body.materials.len(), Default::default);
+        }
+        let n = -face.axis;
+        let normal = if fine_normals { crate::vehicles::pack_normal_fine(n) } else { crate::vehicles::pack_normal(n) };
+        let base = body.vertices.len() as u32;
+        let rim = (0..FACE_SIDES).map(|k| {
+            let (sin, cos) = (k as f32 / FACE_SIDES as f32 * std::f32::consts::TAU).sin_cos();
+            (cos, sin)
+        });
+        for (x, y) in std::iter::once((0.0, 0.0)).chain(rim) {
+            let pos = face.centre + (face.right * x + face.up * y) * face.radius;
+            let uv = [x, y].map(|v| ((v * 0.5 + 0.5) * 65535.0).round() as u16);
+            body.vertices.push(crate::AgentVertex { pos: pos.to_array(), normal, uv, joints: [0; 4], weights: [0; 4], tag: material });
+        }
+        let start = body.opaque.len() as u32;
+        for k in 0..FACE_SIDES {
+            body.opaque.extend([base, base + 1 + k, base + 1 + (k + 1) % FACE_SIDES]);
+        }
+        body.triangles += FACE_SIDES;
+        if let Some(runs) = &mut body.corner_runs {
+            runs.extend((0..FACE_SIDES).map(|k| crate::vehicles::CornerRun { glass: false, start: start + 3 * k, count: 3, corner: 0 }));
+        }
     }
 }
 
@@ -186,6 +331,63 @@ mod tests {
         let rows = rig.rows().unwrap();
         assert!((rows[6][0] - 0.46).abs() < 1e-4 && (rows[6][2] - 0.13).abs() < 1e-4, "{:?}", rows[6]);
         assert!((rows[7][0] - 0.12).abs() < 1e-4 && (rows[7][3] - 0.04).abs() < 1e-4, "{:?}", rows[7]);
+    }
+
+    /// A speed and an engine needle resting at -138 degrees on a face leaning as the sedan's.
+    fn cluster() -> Rig {
+        let mut rig = Rig::default();
+        for (i, x) in [(0, 0.317_f32), (1, 0.438)] {
+            let pivot = Vec3::new(x, 0.859, 0.691);
+            let (sin, cos) = (-138.0_f32).to_radians().sin_cos();
+            // the body's left is +x, so the driver's right is -x
+            let tip = pivot + Vec3::new(-cos, sin, 0.0) * 0.041;
+            rig.needles[i] = (Some(pivot), vec![pivot, tip]);
+            rig.dials.push(pivot);
+        }
+        rig.speed = Some(Vec3::new(0.317, 0.859, 0.691));
+        rig.rpm = Some(Vec3::new(0.438, 0.859, 0.691));
+        rig
+    }
+
+    #[test]
+    fn the_needle_points_at_its_tick() {
+        let rig = cluster();
+        let faces = rig.faces();
+        assert_eq!(faces.len(), 2);
+        let sweep = 4.60767_f32;
+        // the needle's sweep and the shader's, one number
+        assert!(include_str!("../../eo-render/src/agents_common.wgsl").contains("4.60767"));
+        assert!(include_str!("../../eo-render/src/agents_draw.wgsl").contains("const AG_DIAL_SWEEP: f32 = 4.60767;"));
+        let rows = rig.rows().unwrap();
+        for f in &faces {
+            let (pivot, corners) = &rig.needles[f.kind];
+            let (pivot, tip) = (pivot.unwrap(), corners[1]);
+            let axis = Vec3::from_slice(&rows[3 + 2 * f.kind]);
+            // 0, 60 mph and the red line, as shares of the dial; each is a tick of its own dial
+            let shares: &[(f32, f32)] = if f.kind == 0 { &[(0.0, 24.0), (60.0 / 120.0, 24.0)] } else { &[(0.0, 16.0), (6000.0 / 8000.0, 16.0), (5500.0 / 8000.0, 16.0)] };
+            for &(share, ticks) in shares {
+                assert!(((share * ticks).round() - share * ticks).abs() < 1e-4, "no tick at {share}");
+                let turned = glam::Quat::from_axis_angle(axis, share * sweep) * (tip - pivot);
+                let needle = turned.dot(f.up).atan2(turned.dot(f.right));
+                let tick = f.rest - share * sweep;
+                let off = (needle - tick).sin().atan2((needle - tick).cos()).to_degrees();
+                assert!(off.abs() < 0.5, "dial {} at {share}: {off} degrees", f.kind);
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_that_prints_its_own_face_is_left_alone() {
+        let mut rig = cluster();
+        rig.print.push(Vec3::new(0.317, 0.899, 0.695));
+        assert!(rig.faces().is_empty());
+        assert!(prints("VehicleLiveryWhite", false) && prints("VehicleInterior | instrument print", false));
+        assert!(!prints("VehicleTrimSatin", false) && !prints("VehicleInterior:7", false));
+    }
+
+    #[test]
+    fn each_body_has_its_records_red_line() {
+        assert_eq!([redline_rpm("sedan"), redline_rpm("patrolSedan"), redline_rpm("sedanSport")], [6000.0, 5500.0, 6000.0]);
     }
 
     #[test]

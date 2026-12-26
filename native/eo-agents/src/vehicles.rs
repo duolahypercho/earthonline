@@ -785,6 +785,9 @@ fn cook_model(
             if name.starts_with("Needle_") {
                 let at = world.transform_point3(Vec3::ZERO);
                 out.cockpit.dials.push(at);
+                if let Some(k) = crate::cockpit::needle_of(name) {
+                    out.cockpit.needles[k].0 = Some(at);
+                }
                 match name {
                     "Needle_Speedometer" => out.cockpit.speed = Some(at),
                     "Needle_RPM" => out.cockpit.rpm = Some(at),
@@ -964,6 +967,7 @@ fn cook_model(
                 }
                 (lo,(hi-lo).max(Vec3::splat(1e-4)))
             });
+            let printed = crate::cockpit::prints(source, p.material().pbr_metallic_roughness().base_color_texture().is_some());
             let base = out.vertices.len() as u32;
             out.prims.push([node.index() as u32, p.index() as u32, base, positions.len() as u32]);
             for (i, p3) in positions.iter().enumerate() {
@@ -972,6 +976,13 @@ fn cook_model(
                 mx = mx.max(wp);
                 if part == crate::cockpit::PART_STEERING_WHEEL {
                     out.cockpit.wheel.push(wp);
+                }
+                if parts.is_empty() && !bicycle {
+                    if let Some(k) = crate::cockpit::needle_of(name) {
+                        out.cockpit.needles[k].1.push(wp);
+                    } else if printed {
+                        out.cockpit.print.push(wp);
+                    }
                 }
                 if parts.is_empty() && !bicycle && slot == "VehicleScreen" {
                     out.cockpit.screen(wp);

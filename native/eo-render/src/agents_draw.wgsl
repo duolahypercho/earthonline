@@ -204,6 +204,92 @@ fn ag_screen_char(p: vec2f, c: vec2f, h: vec2f, k: u32, f: f32) -> f32 {
     return ag_car_font_ink(ag_car_font(k), q, vec2f(f) / (2. * h));
 }
 
+// The needles' sweep from zero to full (agents_common.wgsl turns them by the same), and the
+// full scales: 120 mph and 8000 rpm (cockpit.rs).
+const AG_DIAL_SWEEP: f32 = 4.60767;
+
+// A line `half` wide, `off` from the pixel's middle, the pixel `f` across: its share of the
+// pixel, so a mark thinner than a pixel fades instead of crawling.
+fn ag_dial_line(off: f32, half: f32, f: f32) -> f32 {
+    return clamp((half + 0.5 * f - off) / f, 0., 1.) * min(2. * half / f, 1.);
+}
+
+fn ag_dial_at(angle: f32, r: f32) -> vec2f {
+    return vec2f(cos(angle), sin(angle)) * r;
+}
+
+// The printed face of a drawn dial (eo-agents cockpit.rs `add_dial_faces`) at `p`, -1..1 across
+// and up the disc as the driver reads it: x the white ink, y the red. `par` is the material's
+// `base` (kind / 4, the needle's zero in turns, the red line's share), `f` a pixel in radii.
+// Marks as production clusters print them: on a 45 mm radius, numerals 5.6 mm and major ticks 6.
+fn ag_dial_face(p: vec2f, par: vec4f, f: f32) -> vec2f {
+    let kind = u32(par.x * 4. + 0.5);
+    let r = length(p);
+    var ink = 0.;
+    var red = 0.;
+    if (kind >= 2u) {
+        // fuel and temperature: from lower left, 270 degrees clockwise to lower right
+        let zero = -2.35619;
+        let sweep = 4.71239;
+        let t = ((zero - atan2(p.y, p.x)) / 6.283185 + 1.) % 1. * 6.283185 / sweep;
+        let k = round(t * 4.);
+        if (k >= 0. && k <= 4.) {
+            let major = (u32(k) % 2u) == 0u;
+            ink = ag_dial_line(abs(t * 4. - k) * sweep / 4. * r, 0.02, f)
+                * ag_dial_line(abs(r - select(0.76, 0.72, major)), select(0.06, 0.1, major), f);
+        }
+        // E and F, or C and H, inside the ends
+        let h = vec2f(0.09, 0.13);
+        ink += ag_screen_char(p, ag_dial_at(zero, 0.42), h, select(14u, 12u, kind == 3u), f)
+            + ag_screen_char(p, ag_dial_at(zero - sweep, 0.42), h, select(15u, 17u, kind == 3u), f);
+        return vec2f(min(ink, 1.), 0.);
+    }
+    let zero = par.y * 6.283185;
+    // how far round from zero, the needle's way (clockwise); the gap below counts from -gap/2
+    let gap = 6.283185 - AG_DIAL_SWEEP;
+    let turn = ((zero - atan2(p.y, p.x) + 0.5 * gap) / 6.283185 + 2.) % 1. * 6.283185 - 0.5 * gap;
+    let t = turn / AG_DIAL_SWEEP;
+    let majors = select(8., 6., kind == 0u);
+    let minors = select(16., 24., kind == 0u);
+    let each = u32(minors / majors);
+    let k = clamp(round(t * minors), 0., minors);
+    let major = (u32(k) % each) == 0u;
+    let tick = ag_dial_line(abs(t * minors - k) * AG_DIAL_SWEEP / minors * r, select(0.008, 0.014, major), f)
+        * ag_dial_line(abs(r - select(0.9, 0.865, major)), select(0.035, 0.067, major), f);
+    if (kind == 1u && t >= par.z && t <= 1. + 0.01) {
+        red = max(ag_dial_line(abs(r - 0.955), 0.022, f), tick);
+    } else {
+        ink = tick;
+    }
+    // the numeral of the nearest major tick: 0 to 120 by 20, or 0 to 8 (times 1000)
+    let m = clamp(round(t * majors), 0., majors);
+    let c = ag_dial_at(zero - m / majors * AG_DIAL_SWEEP, 0.64);
+    let h = vec2f(0.04, 0.062);
+    if (kind == 0u) {
+        let v = u32(m) * 20u;
+        if (v >= 100u) {
+            ink += ag_screen_char(p, c - vec2f(0.095, 0.), h, 1u, f) + ag_screen_char(p, c, h, (v / 10u) % 10u, f)
+                + ag_screen_char(p, c + vec2f(0.095, 0.), h, 0u, f);
+        } else if (v > 0u) {
+            ink += ag_screen_char(p, c - vec2f(0.048, 0.), h, v / 10u, f) + ag_screen_char(p, c + vec2f(0.048, 0.), h, 0u, f);
+        } else {
+            ink += ag_screen_char(p, c, h, 0u, f);
+        }
+        // MPH
+        let s = vec2f(0.035, 0.052);
+        ink += ag_screen_char(p, vec2f(-0.085, -0.42), s, 21u, f) + ag_screen_char(p, vec2f(0., -0.42), s, 23u, f)
+            + ag_screen_char(p, vec2f(0.085, -0.42), s, 17u, f);
+    } else {
+        ink += ag_screen_char(p, c, h, u32(m), f);
+        // X1000
+        let s = vec2f(0.028, 0.042);
+        ink += ag_screen_char(p, vec2f(-0.14, -0.42), s, 30u, f) + ag_screen_char(p, vec2f(-0.07, -0.42), s, 1u, f)
+            + ag_screen_char(p, vec2f(0., -0.42), s, 0u, f) + ag_screen_char(p, vec2f(0.07, -0.42), s, 0u, f)
+            + ag_screen_char(p, vec2f(0.14, -0.42), s, 0u, f);
+    }
+    return vec2f(min(ink, 1.), red);
+}
+
 // Our own pictures for a car's screens, at `uv` (`ag_screen_uv`), `f` a pixel's footprint in
 // those units: the cluster's speed in miles an hour and its gear (P, D, R), the centre's map,
 // north up, that moves with the car. Shares of the screen's own glow.
@@ -4845,6 +4931,21 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.ao = (*g).s.ao * AG_CAR_CABIN_AO;
 // sf:end
             (*g).m.emissive = (*g).m.emissive * select(0.35, 0.0, parked);
+            // a drawn dial's face: dark, white marks lit as the dash is, softly lit from
+            // behind by night; past 4 mm a pixel (a few metres off) only the dark face
+            if (ag_treatment == 13u) {
+                let par = materials[in.material].base;
+                var marks = vec2f(0.);
+                if (d.px < 0.004) {
+                    marks = ag_dial_face(in.uv * 2. - 1., par, d.px / select(0.045, 0.025, par.x > 0.4));
+                }
+                let red = vec3f(0.45, 0.012, 0.008);
+                (*g).s.albedo = mix(mix(vec3f(0.006), vec3f(0.72), marks.x), red, marks.y);
+                (*g).s.metal = 0.;
+                (*g).s.rough = 0.6;
+                let lit = select(0.03, 0., parked);
+                (*g).m.emissive = vec4f((vec3f(marks.x) + red * 2. * marks.y) * lit, 0.);
+            }
             // a screen's picture in the glow its finish would have had
             if (ag_treatment == 12u && !parked) {
                 let y = vec3f(0.2126, 0.7152, 0.0722);
