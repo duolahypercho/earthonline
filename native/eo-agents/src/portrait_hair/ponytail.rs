@@ -69,71 +69,28 @@ fn bundle(u: f32, t: f32, seed: f32, side: f32, inner: bool) -> Vec3 {
     p + radial * (depth * radius)
 }
 
-// Shorter hairs escape forward of the ears. The tips stop above the jaw
-// so they can move with the head even when the chin turns to a shoulder.
+// Short temple hairs separate from the comb in groups. Follow the
+// forehead around the skull before tapering at different lengths.
 fn temples(cut: &mut Cut, tess: &Tessellation, salt: u32) {
     for side in [-1., 1.] {
-        let mirror = vec3(side, 1., 1.);
         let base = salt + if side < 0. { 0 } else { 512 };
         for i in 0..3 {
             let k = base + i * 41;
             let f = i as f32;
-            let angle = side * (0.76 + 0.096 * f + 0.043 * (noise(k + 2) - 0.5));
-            let root = gather(0.5 - angle / TAU, 0., 0.5) * mirror;
-            let length = 0.78 - 0.16 * f + 0.19 * noise(k);
-            let bend = 0.15 * (noise(k + 1) - 0.5);
-            let z = 0.753 - 0.07 * f;
-            let strand = [
-                root,
-                vec3(0.924 + 0.025 * f, 0.17 - 0.05 * f, z + 0.089),
-                vec3(0.986 + 0.032 * f, -0.029, z + 0.069),
-                vec3(1.017 + 0.038 * f + 0.5 * bend, -0.215, z + 0.035),
-                vec3(1.021 + bend, -0.407, z + 0.047 + bend),
-                vec3(0.962 + bend, -0.618, z + 0.088),
-            ];
-            lock(cut, tess, k, 1, 0.64, |t| {
-                let width = (0.014 - 0.003 * f) * (1. - 0.86 * t * t);
-                (
-                    (spline(&strand, length * t)
-                        + vec3(0.035, 0., -0.021) * t * (5.4 * t + f + 3. * bend).sin()
-                        + vec3(0.064, 0., 0.050) * (PI * t).sin() * (1. - t).powi(2)) * mirror,
-                    vec3(1., 0., -0.65 * side) * width,
-                )
-            });
-        }
-    }
-}
-
-fn close_temples(cut: &mut Cut, tess: &Tessellation, salt: u32) {
-    for side in [-1., 1.] {
-        let mirror = vec3(side, 1., 1.);
-        let base = salt + if side < 0. { 0 } else { 512 };
-        for i in 0..3 {
-            let k = base + i * 41;
-            let f = i as f32;
-            let angle = side * (0.73 + 0.103 * f + 0.031 * (noise(k + 2) - 0.5));
-            let root = gather(0.5 - angle / TAU, 0., 0.5) * mirror;
-            let length = 0.80 - 0.21 * f + 0.15 * noise(k);
-            let bend = 0.11 * (noise(k + 1) - 0.5);
-            let z = 0.755 - 0.064 * f;
-            let temple = vec3(0.867 + 0.027 * f, 0.15 - 0.049 * f, z + 0.014);
-            let strand = [
-                root,
-                root.lerp(temple, 0.5) + vec3(0.046, 0.012, 0.032),
-                temple,
-                vec3(0.907 + 0.021 * f, -0.015, z + 0.033),
-                vec3(0.949 + 0.028 * f + bend, -0.19, z - 0.032),
-                vec3(0.931 + 0.022 * f, -0.38, z + 0.039),
-                vec3(0.901 + bend, -0.59, z + 0.061),
-            ];
-            lock(cut, tess, k, 1, 0.64, |t| {
-                let width = (0.012 - 0.002 * f) * (1. - 0.88 * t * t);
-                let v = t * length;
-                let wave = v * (TAU * 1.14 * v + f + 3. * bend).sin();
-                let p = spline(&strand, v)
-                    + vec3(0.09, 0., 0.071) * (PI * t).sin() * (1. - t).powi(2)
-                    + vec3(0.033, 0., -0.055) * wave;
-                (p * mirror, vec3(1., 0., -0.76 * side) * width)
+            let angle = side * (0.68 + 0.104 * f + 0.034 * (noise(k + 2) - 0.5));
+            let root = gather(0.5 - angle / TAU, 0., 0.5);
+            let length = 0.35 - 0.074 * f + 0.09 * noise(k);
+            let bend = 0.115 * (noise(k + 1) - 0.5);
+            let azimuth = root.x.atan2(root.z);
+            lock(cut, tess, k, 1, 0.34, |t| {
+                let curve = (PI * t).sin();
+                let a = azimuth + side * (0.16 * t + bend * curve);
+                let (sin, cos) = a.sin_cos();
+                let y = root.y - length * t;
+                let radius = root.length() + 0.063 * curve + 0.029 * t;
+                let radial = (radius * radius - y * y).sqrt();
+                let width = (0.016 - 0.002 * f) * (1. - 0.89 * t * t);
+                (vec3(sin * radial, y, cos * radial), vec3(cos, 0., -sin) * width)
             });
         }
     }
@@ -141,7 +98,7 @@ fn close_temples(cut: &mut Cut, tess: &Tessellation, salt: u32) {
 
 pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
     let tess = Tessellation::new(level, dense);
-    super::gathered(cut, &tess, salt, false);
+    super::gathered(cut, &tess, salt, level == 0 && !dense);
     let side = if noise(salt + 2000) > 0.5 { 1. } else { -1. };
     let outer = Tessellation {
         count: [19, 12, 12, 10][level],
@@ -178,11 +135,9 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
     }
     cut.sheets[first..].sort_unstable_by_key(|sheet| sheet.0);
     wrap(cut, &lining, salt + 5120);
+    temples(cut, &tess, salt + 6400);
     if tess.wisps > 0 {
-        close_temples(cut, &tess, salt + 6400);
         tied_edge(cut, salt + 8000, 300, 5);
-    } else {
-        temples(cut, &tess, salt + 6400);
     }
 }
 

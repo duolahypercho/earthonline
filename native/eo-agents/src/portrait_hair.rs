@@ -459,16 +459,17 @@ fn gather(u: f32, t: f32, seed: f32) -> Vec3 {
     // The forehead rises in two shallow recesses. The guide roots
     // overlap at different depths, so no one row defines the outline.
     let hollow = (-((b - 0.52) * 4.4).powi(2)).exp();
-    let rise = 0.043 * hollow + 0.043 * (seed - 0.5);
+    let rise = 0.022 * hollow + 0.024 * (seed - 0.5);
     rim.y += rise * (1. - ease((b - 0.66) / 0.22));
-    let edge = 0.31 - 0.262 * ease((b - 0.75) / 0.65)
-        - 0.133 * ease((b - 1.53) / 0.34)
-        - 0.583 * ease((b - 1.73) / 0.48)
+    let edge = 0.31 - 0.189 * ease((b - 0.75) / 0.65)
+        - 0.206 * ease((b - 1.58) / 0.33)
+        - 0.583 * ease((b - 1.75) / 0.46)
         - 0.12 * ease((b - 2.21) / 0.81);
     let depth = (1. - edge * edge).sqrt() *
-        (0.971 - 0.035 * ease((b - 1.42) / 0.38) + 0.032 * ease((b - 2.18) / 0.44));
+        (0.971 - 0.108 * ease((b - 1.37) / 0.36) + 0.088 * ease((b - 1.91) / 0.45));
     let root = rim.lerp(vec3(sin * depth, edge, cos * depth), ease((b - 0.74) / 0.31));
     // Follow the scalp closely for the first few rows before lifting.
+    let front = 1. - ease((b - 0.92) / 0.64);
     let t = t * (1. - 0.36 * (1. - t).powi(4));
     let lift = (PI * t).sin();
     let sweep = lift * (-0.081 + 0.031 * (a * 2. + 0.67).sin());
@@ -476,7 +477,7 @@ fn gather(u: f32, t: f32, seed: f32) -> Vec3 {
     let arc_root = vec3(root.x * cos + root.z * sin, root.y, root.z * cos - root.x * sin);
     let aim = vec3(-0.04, 0.82, -0.61);
     let arc = arc_root.lerp(aim, 0.91 * t).normalize_or(aim);
-    let fullness = 0.065 + 0.021 * (4. * a - 0.7).sin() + 0.026 * (seed - 0.5)
+    let fullness = 0.065 + 0.021 * front + 0.021 * (4. * a - 0.7).sin() + 0.026 * (seed - 0.5)
         + 0.013 * (7. * a + 5. * t + seed).sin();
     let band = (t * 4.3).min(1.);
     let shape = Vec3::splat(root.length()).lerp(vec3(1.092, 1.099, 1.134), band * band * (3. - 2. * band));
@@ -495,18 +496,23 @@ fn gathered(cut: &mut Cut, tess: &Tessellation, salt: u32, recessed: bool) {
         let a = (0.5 - u) * TAU;
         let frontal = ((0.94 - a.abs()) / 0.31).clamp(0., 1.);
         let blend = (1. - 3.6 * t).max(0.);
-        let retreat = if recessed {
+        let advance = if recessed {
             // Follow the forehead's shallow peak, then cut back on
             // each side and stagger the overlapping leading rows.
             let center = (-(a * 5.).powi(2)).exp();
             let recess = (-((a.abs() - 0.49) * 4.1).powi(2)).exp();
-            0.021 - 0.054 * center + 0.062 * recess + 0.035 * (seed - 0.5) + 0.011 * (9. * a).sin()
+            0.028 + 0.014 * center - 0.021 * recess - 0.018 * (seed - 0.5) - 0.007 * (9. * a).sin()
         } else {
-            0.017 + 0.041 * seed + 0.012 * (13. * a).sin()
+            0.024 - 0.021 * seed - 0.007 * (13. * a).sin()
         };
-        let retreat = retreat * blend * blend;
+        let advance = advance * blend * blend;
+        // Spend more rows on the first bend. The coarsest actor mesh
+        // retains just the middle row between the forehead and the tie.
+        let front = ((1.42 - a.abs()) / 0.53).clamp(0., 1.);
+        let rest = 1. - t;
+        let t = t * (1. - 0.56 * front * rest * (1. - rest.powi(6)));
         let sweep = (0.096 * (4. * a + 0.5).sin() + 0.021 * (9. * a).cos()) * (PI * t).sin();
-        gather(u + frontal * sweep / TAU, t + frontal * retreat, seed)
+        gather(u + frontal * sweep / TAU, t - frontal * advance, seed)
     });
 }
 
@@ -825,7 +831,7 @@ fn style_salt(index: usize) -> u32 {
 // follicles as the actor on the full mesh, outside the reduced lock grids.
 pub(crate) fn build_resident(style: PortraitHair, index: usize) -> Cut {
     let mut cut = build(style, index, 0, false);
-    if style == PortraitHair::Bun {
+    if matches!(style, PortraitHair::Bun | PortraitHair::Ponytail) {
         tied_edge(&mut cut, style_salt(index) + 8000, 64, 3);
     }
     cut
@@ -1009,6 +1015,31 @@ mod tests {
                                 && (0.12..=0.9).contains(&uv.y)
                         });
                         assert!(hit, "dense={dense} index={index} projected point={point}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tied_styles_keep_the_comb_above_the_forehead_at_distance() {
+        for style in [PortraitHair::Bun, PortraitHair::Ponytail] {
+            for index in [0, 1, 4, 7, 13] {
+                let cut = build_resident(style, index);
+                assert!(cut.edge.is_some());
+                // With only two segments left, the middle row has to
+                // keep the leading chord clear of the forehead.
+                for &(start, [width, length]) in &cut.sheets[..Tessellation::new(0, false).count] {
+                    let first = start as usize;
+                    let middle = first + (width + 1) * length.div_ceil(2);
+                    for i in [0, width] {
+                        let root = cut.vertices[first + i].p;
+                        if root.z < 0.77 || root.x.abs() > 0.48 {
+                            continue;
+                        }
+                        let crown = cut.vertices[middle + i].p;
+                        let above = root.lerp(crown, (0.67 - root.y) / (crown.y - root.y));
+                        assert!(above.length() > 1.02, "{style:?} index={index} {above:?}");
                     }
                 }
             }
