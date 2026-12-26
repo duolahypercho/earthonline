@@ -696,7 +696,7 @@ pub fn detect(doc: &gltf::Document, blob: &[u8], workshop: Option<&str>) -> Resu
                     tell("VehicleHeadliner", Evidence::Geometry, "just under the roof, inside")
                 } else if c.at.z > glass_hi.z - 0.3 * (glass_hi.z - glass_lo.z) {
                     tell("VehicleInterior", Evidence::Geometry, "at the front of the cabin (dash)")
-                } else if f.roughness > 0.6 {
+                } else if f.roughness > 0.75 {
                     tell("VehicleSeatFabric", Evidence::Geometry, "inside the cabin, rough (seats)")
                 } else {
                     tell("VehicleInterior", Evidence::Geometry, "enclosed by the panes")
@@ -759,7 +759,8 @@ fn finish_of(role: Option<&'static str>, asked: &str, evidence: Evidence, f: &Fa
 
 /// Trim and cabin parts, whose colour a car's maker picks.
 fn trim(role: &str) -> bool {
-    role.contains("Trim") || matches!(role, "VehicleInterior" | "VehicleInteriorTrim" | "VehicleLeather" | "VehicleSeatFabric" | "VehicleSeatInsert" | "VehicleFloor" | "VehicleHeadliner" | "VehicleRubberSeal")
+    // (a roof lining is light on purpose)
+    role.contains("Trim") || matches!(role, "VehicleInterior" | "VehicleInteriorTrim" | "VehicleLeather" | "VehicleSeatFabric" | "VehicleSeatInsert" | "VehicleFloor" | "VehicleRubberSeal")
 }
 
 fn issues(report: &mut Report, cover: &BTreeMap<Option<usize>, Cover>, wheels: &[Wheel], panes: bool, several: usize, doc: &gltf::Document) {
@@ -908,7 +909,7 @@ mod tests {
             ("carpaint", "VehiclePaint"), ("Body_Paint.001", "VehiclePaint"), ("glass_front", "VehicleWindshield"), ("WindScreen", "VehicleWindshield"),
             ("tire", "VehicleTyre"), ("Tires_Rubber", "VehicleTyre"), ("rim", "VehicleAlloy"), ("Chrome-2", "VehicleChrome"), ("interior_leather", "VehicleLeather"),
             ("DashBoard", "VehicleInterior"), ("plastic_black", "VehicleTrimBlack"), ("headlight_lens", "VehicleHeadlampLens"), ("Tail_Lights", "VehicleTaillamp"),
-            ("SteeringWheel", "VehicleLeather"), ("wheelarch_plastic", "VehicleUnderbody"), ("M_Seats_Fabric", "VehicleSeatFabric"), ("brake_disc", "VehicleBrakeDisc"),
+            ("SteeringWheel", "VehicleLeather"), ("markerlamp", "VehicleDRL"), ("cabglass", "VehicleGlass"), ("seatframe", "VehicleMetalDark"), ("wheelarch_plastic", "VehicleUnderbody"), ("M_Seats_Fabric", "VehicleSeatFabric"), ("brake_disc", "VehicleBrakeDisc"),
         ] {
             assert_eq!(by_words(rules, name, false).map(|r| r.0), Some(role), "{name}");
         }
