@@ -163,7 +163,7 @@ pub struct TrafficDensity {
     /// The hour the density is taken at (the drawn hour; the crowd keeps its own).
     pub hour: f64,
     pub radius_m: f64,
-    /// (eo-app `--street-life`; false as before) a crooked scenic block holds
+    /// (eo-app `--busy-streets`; false as before) a crooked scenic block holds
     /// a queue of cars through the day (`is_crooked`).
     pub scenic: bool,
 }
@@ -200,7 +200,7 @@ impl TrafficDensity {
     }
 }
 
-/// (`--street-life`) Cars a kilometre on a crooked scenic block at midday: a
+/// (`--busy-streets`) Cars a kilometre on a crooked scenic block at midday: a
 /// slow queue, one car every 14 m. A model value.
 pub const SCENIC_QUEUE_PER_KM: f64 = 70.0;
 
@@ -230,27 +230,59 @@ pub fn is_crooked(highway: &str, pts: &[[f64; 2]]) -> bool {
     (40.0..600.0).contains(&length) && length > 1.15 * chord && turned > 3.5
 }
 
-/// (`--street-life`) Sightseers an hour past a walk beside a crooked block at
+/// (`--busy-streets`) Sightseers an hour past a walk beside a crooked block at
 /// midday, on top of its own people (the stairs and pavements there are full
 /// of visitors by day). A model value.
 pub const SCENIC_VISITOR_PPH: f64 = 700.0;
 /// How near a crooked block's line a walk runs to be beside it, metres.
 const BESIDE_SCENIC_M: f64 = 18.0;
 
-/// The points of the crooked blocks (`is_crooked`) about `focus`.
-pub fn scenic_points(net: &Network, focus: [f64; 2], radius_m: f64) -> Vec<[f64; 2]> {
-    net.tiles_near(focus[0], focus[1], radius_m)
+/// A place walkers come to see: round `at` (plan metres), `radius_m`, the walks
+/// carry `visitors_ph` more an hour at the midday footfall.
+#[derive(Clone, Copy, Debug)]
+pub struct Sight {
+    pub at: [f64; 2],
+    pub radius_m: f64,
+    pub visitors_ph: f64,
+}
+
+/// The listed sights (data/sf-sights.json) on the ground plan.
+pub fn listed_sights() -> &'static [Sight] {
+    static SIGHTS: std::sync::OnceLock<Vec<Sight>> = std::sync::OnceLock::new();
+    SIGHTS.get_or_init(|| {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../data/sf-sights.json")).expect("data/sf-sights.json");
+        v["sights"]
+            .as_array()
+            .expect("sights")
+            .iter()
+            .map(|s| {
+                let n = |k: &str| s[k].as_f64().unwrap_or_else(|| panic!("sf-sights.json: {k}"));
+                // the city's projection (centre 37.778 N, 122.4194 W).
+                let x = (n("lon") + 122.4194) * 87_986.247_476_540_65;
+                let z = (37.778 - n("lat")) * 110_574.0;
+                Sight { at: eo_data::groundscale::plan([x, z]), radius_m: n("radius_m"), visitors_ph: n("visitors_ph") }
+            })
+            .collect()
+    })
+}
+
+/// The zones of visitors about `focus`: every crooked block's line
+/// (`is_crooked`) and every listed sight within reach.
+pub fn visitor_zones(net: &Network, focus: [f64; 2], radius_m: f64) -> Vec<Sight> {
+    let crooked = net
+        .tiles_near(focus[0], focus[1], radius_m)
         .flat_map(|t| t.lanes.iter())
         .map(|&l| &net.lanes[l as usize])
         .filter(|l| l.alive && is_crooked(&l.highway, &l.pts))
-        .flat_map(|l| l.pts.iter().copied())
-        .collect()
+        .flat_map(|l| l.pts.iter().map(|&at| Sight { at, radius_m: BESIDE_SCENIC_M, visitors_ph: SCENIC_VISITOR_PPH }));
+    let near = listed_sights().iter().copied().filter(|s| (s.at[0] - focus[0]).hypot(s.at[1] - focus[1]) < radius_m + s.radius_m);
+    crooked.chain(near).collect()
 }
 
-/// The share of the walk `pts`'s length that runs within `BESIDE_SCENIC_M` of
-/// any of `scenic` (asked every 4 m).
-fn beside(pts: &[[f64; 2]], scenic: &[[f64; 2]]) -> f64 {
-    let (mut near, mut all) = (0u32, 0u32);
+/// The visitors an hour the walk `pts` carries at midday, its length's mean
+/// (asked every 4 m; where zones overlap, the busiest).
+fn visitors(pts: &[[f64; 2]], zones: &[Sight]) -> f64 {
+    let (mut sum, mut all) = (0.0, 0u32);
     for w in pts.windows(2) {
         let (dx, dz) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
         let n = (dx.hypot(dz) / 4.0).ceil().max(1.0) as u32;
@@ -258,22 +290,24 @@ fn beside(pts: &[[f64; 2]], scenic: &[[f64; 2]]) -> f64 {
             let t = (f64::from(i) + 0.5) / f64::from(n);
             let q = [w[0][0] + dx * t, w[0][1] + dz * t];
             all += 1;
-            near += u32::from(scenic.iter().any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) < BESIDE_SCENIC_M));
+            sum += zones.iter().filter(|z| (z.at[0] - q[0]).hypot(z.at[1] - q[1]) < z.radius_m).fold(0.0, |a: f64, z| a.max(z.visitors_ph));
         }
     }
-    f64::from(near) / f64::from(all.max(1))
+    sum / f64::from(all.max(1))
 }
 
-/// The walkers `inside` metres of the walk `fw` hold at `hour`.
-fn walk_people(fw: &crate::network::Footway, hour: f64, d: CrowdDensity, inside: f64, scenic: &[[f64; 2]]) -> f64 {
-    let mut a_metre = footway_density_with(fw.weight, fw.activity, hour, d.evening);
+/// The walkers `inside` metres of the walk `fw` hold at `hour`: as before,
+/// and, with `busy`, what the shop street and the visitors add (never fewer).
+fn walk_people(fw: &crate::network::Footway, hour: f64, d: CrowdDensity, inside: f64, zones: &[Sight]) -> (f64, f64) {
+    let plain = footway_density_with(fw.weight, fw.activity, hour, d.evening);
+    let mut a_metre = plain;
     if d.busy {
         a_metre *= busy_gain(fw.activity, hour);
-        if !scenic.is_empty() {
-            a_metre += beside(&fw.pts, scenic) * SCENIC_VISITOR_PPH * hour_footfall(hour) / (3600.0 * PED_CRUISE_MODE);
+        if !zones.is_empty() {
+            a_metre += visitors(&fw.pts, zones) * hour_footfall(hour) / (3600.0 * PED_CRUISE_MODE);
         }
     }
-    a_metre * d.scale * inside
+    (a_metre * d.scale * inside, plain * d.scale * inside)
 }
 
 /// The game camera of the JS harnesses: 52 degrees vertical at 16:9.
@@ -896,6 +930,23 @@ impl Region {
             for c in &self.fleet.cars {
                 *on_lane.entry(c.lane).or_insert(0.0) += 1.0;
             }
+            let mut extra = Mulberry32::new(self.cfg.seed_int.wrapping_add(77).wrapping_add(self.id.wrapping_mul(0x9e37_79b9)) ^ DENSE_EXTRA_SEED);
+            // (`--busy-streets`) a crooked block's queue is put down first, on
+            // top of the pool: the shared extras would leave it a car or two.
+            let mut queued = 0;
+            if t.scenic {
+                for &l in &lanes {
+                    let lane = &net.lanes[l as usize];
+                    if !is_crooked(&lane.highway, &lane.pts) {
+                        continue;
+                    }
+                    let want = (t.lane_cars(lane, focus) - on_lane.get(&l).copied().unwrap_or(0.0)).round().max(0.0) as usize;
+                    for _ in 0..want {
+                        queued += usize::from(self.fleet.spawn_near(net, &[l], &mut extra, self.cfg.seed_int, near));
+                    }
+                    on_lane.insert(l, f64::INFINITY);
+                }
+            }
             let mut weighted = vec![];
             let mut short = 0.0;
             for &l in &lanes {
@@ -907,8 +958,7 @@ impl Region {
                     }
                 }
             }
-            let count = (self.fleet.len() + short.round() as usize).min(self.cfg.vehicle_pool);
-            let mut extra = Mulberry32::new(self.cfg.seed_int.wrapping_add(77).wrapping_add(self.id.wrapping_mul(0x9e37_79b9)) ^ DENSE_EXTRA_SEED);
+            let count = (self.fleet.len() + short.round() as usize).min(self.cfg.vehicle_pool + queued);
             for _ in self.fleet.len()..count {
                 let _ = self.fleet.spawn_near(net, &weighted, &mut extra, self.cfg.seed_int, near);
             }
@@ -1432,7 +1482,7 @@ impl Region {
     pub fn crowd_census(&self, net: &Network, d: CrowdDensity, hour: f64) -> CrowdCensus {
         let focus = [self.focus.x, self.focus.z];
         let mut c = CrowdCensus::default();
-        let scenic = if d.busy { scenic_points(net, focus, d.radius_m) } else { Vec::new() };
+        let scenic = if d.busy { visitor_zones(net, focus, d.radius_m) } else { Vec::new() };
         let mut seen = std::collections::HashSet::new();
         for t in net.tiles_near(focus[0], focus[1], d.radius_m) {
             for &f in &t.footways {
@@ -1450,7 +1500,7 @@ impl Region {
                 c.night += fw.activity.night as f64 * inside;
                 c.storeys += fw.activity.storeys as f64 * inside;
                 c.class_weight += fw.weight * inside;
-                c.people += walk_people(fw, hour, d, inside, &scenic);
+                c.people += walk_people(fw, hour, d, inside, &scenic).0;
             }
         }
         if c.length_m > 0.0 {
@@ -1496,9 +1546,11 @@ impl Region {
         }
         self.scan_timer = 0.0;
         // Candidate footways inside the disc, each weighted by the people it holds there.
-        let scenic = if d.busy { scenic_points(net, focus, d.radius_m) } else { Vec::new() };
+        let scenic = if d.busy { visitor_zones(net, focus, d.radius_m) } else { Vec::new() };
         self.foot_scratch.clear();
         let mut running = 0.0;
+        // what the walks would hold without `busy`.
+        let mut unbusy = 0.0;
         for t in net.tiles_near(focus[0], focus[1], d.radius_m) {
             for &f in &t.footways {
                 let fw = &net.footways[f as usize];
@@ -1509,7 +1561,8 @@ impl Region {
                 if inside <= 0.0 {
                     continue;
                 }
-                let people = walk_people(fw, hour, d, inside, &scenic);
+                let (people, plain) = walk_people(fw, hour, d, inside, &scenic);
+                unbusy += plain;
                 if people <= 0.0 {
                     continue;
                 }
@@ -1517,7 +1570,10 @@ impl Region {
                 self.foot_scratch.push((f, running));
             }
         }
-        let target = (crate::standards::js_round(running) as usize).min(d.max_bodies);
+        // (`busy`) the budget grows as the demand did, so that no walk gets
+        // fewer than before because another got more.
+        let grown = if unbusy > 0.0 { (running / unbusy).clamp(1.0, 2.5) } else { 1.0 };
+        let target = (crate::standards::js_round(running) as usize).min((d.max_bodies as f64 * grown) as usize);
         let deficit = target.saturating_sub(self.crowd.walkers.len());
         if deficit == 0 || self.foot_scratch.is_empty() {
             self.cold_seed = false;
