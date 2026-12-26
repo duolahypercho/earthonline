@@ -170,7 +170,7 @@ struct State {
     profiles: Arc<Profiles>,
     revision: u64,
     checked: Option<Instant>,
-    stamp: Vec<(String, SystemTime, u64)>,
+    stamp: Stamp,
 }
 
 fn state() -> &'static Mutex<State> {
@@ -190,42 +190,64 @@ fn dir() -> PathBuf {
     crate::native_dir().join(DIR)
 }
 
-/// The files of the folder and when they were written.
-fn stamp(dir: &std::path::Path) -> Vec<(String, SystemTime, u64)> {
-    let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| {
-        let e = e.ok()?;
-        let name = e.file_name().into_string().ok()?;
-        let body = name.strip_suffix(".json")?.to_owned();
-        let m = e.metadata().ok()?;
-        Some((body, m.modified().ok()?, m.len()))
-    }).collect();
-    all.sort();
-    all
-}
+/// The files of the folders and when they were written.
+type Stamp = Vec<(PathBuf, SystemTime, u64)>;
 
-/// The folder read over `last`: a file that cannot be read or parsed keeps the profile it had.
-fn read(dir: &std::path::Path, stamp: &[(String, SystemTime, u64)], last: &Profiles) -> Profiles {
-    stamp.iter().filter_map(|(body, ..)| {
-        let file = dir.join(format!("{body}.json"));
-        let p = std::fs::read_to_string(&file).with_context(|| file.display().to_string()).and_then(|t| Profile::parse(body, &t));
-        match p {
-            Ok(p) => Some((body.clone(), Arc::new(p))),
-            Err(e) => {
-                eprintln!("data: {e:#}; the profile it had stands");
-                last.get(body).map(|p| (body.clone(), p.clone()))
-            }
-        }
+fn stamp(dirs: &[PathBuf]) -> Stamp {
+    dirs.iter().flat_map(|dir| {
+        let mut files: Stamp = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| {
+            let e = e.ok()?;
+            let file = e.path();
+            file.extension().filter(|x| *x == "json")?;
+            let m = e.metadata().ok()?;
+            Some((file, m.modified().ok()?, m.len()))
+        }).collect();
+        files.sort();
+        files
     }).collect()
 }
 
+/// The files read over `base` (a later folder's car stands over an earlier one of its name): one
+/// that cannot be read or parsed keeps the profile `last` had.
+fn read(stamp: &Stamp, base: Profiles, last: &Profiles) -> Profiles {
+    stamp.iter().fold(base, |mut all, (file, ..)| {
+        let body = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
+        let p = std::fs::read_to_string(file).with_context(|| file.display().to_string()).and_then(|t| Profile::parse(&body, &t));
+        match p {
+            Ok(p) => {
+                all.insert(body, Arc::new(p));
+            }
+            Err(e) => {
+                eprintln!("data: {e:#}; the profile it had stands");
+                if let Some(p) = last.get(&body) {
+                    all.insert(body, p.clone());
+                }
+            }
+        }
+        all
+    })
+}
+
+/// Folders of profiles beside the game's own.
+static EXTRA: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Read the profiles of `dir` too: a car added by its file alone, without a build.
+pub fn add_dir(dir: PathBuf) {
+    EXTRA.lock().unwrap_or_else(|e| e.into_inner()).push(dir);
+    state().lock().unwrap_or_else(|e| e.into_inner()).checked = None;
+}
+
 fn refreshed() -> (Arc<Profiles>, u64) {
+    let extra = EXTRA.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let live = crate::tables::live_here();
     let mut s = state().lock().unwrap_or_else(|e| e.into_inner());
-    if crate::tables::live_here() && s.checked.is_none_or(|at| at.elapsed() >= RECHECK) {
+    if (live || !extra.is_empty()) && s.checked.is_none_or(|at| at.elapsed() >= RECHECK) {
         s.checked = Some(Instant::now());
-        let dir = dir();
-        let now = stamp(&dir);
+        let dirs: Vec<PathBuf> = live.then(dir).into_iter().chain(extra).collect();
+        let now = stamp(&dirs);
         if !now.is_empty() && now != s.stamp {
-            let profiles = read(&dir, &now, &s.profiles);
+            let base = if live { Profiles::new() } else { built_in() };
+            let profiles = read(&now, base, &s.profiles);
             if profiles != *s.profiles {
                 s.profiles = Arc::new(profiles);
                 s.revision += 1;
@@ -287,9 +309,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let good = r#"{"schema": "eo-vehicle-profile/1", "body": "x", "type": "van", "driving": {"record": "vehicle/van"}}"#;
         std::fs::write(dir.join("x.json"), good).unwrap();
-        let first = read(&dir, &stamp(&dir), &Profiles::new());
+        let dirs = [dir.clone()];
+        let first = read(&stamp(&dirs), Profiles::new(), &Profiles::new());
         std::fs::write(dir.join("x.json"), "{").unwrap();
-        let second = read(&dir, &stamp(&dir), &first);
+        let second = read(&stamp(&dirs), Profiles::new(), &first);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(first, second);
         assert_eq!(second["x"].kind, Kind::Van);

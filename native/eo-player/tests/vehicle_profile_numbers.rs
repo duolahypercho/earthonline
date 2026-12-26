@@ -80,3 +80,59 @@ fn a_new_car_is_a_file_and_no_code() {
     let e = profiled::spec_of(&Profile::parse("madeUp", &bad).unwrap(), VehicleConfig::default()).unwrap_err();
     assert!(format!("{e:#}").contains("sprung"), "{e:#}");
 }
+
+/// The owner's cars: each is put down, boarded with the car key, driven 20 m, stopped and left.
+#[test]
+fn every_car_of_the_list_is_placed_boarded_driven_and_left() {
+    use eo_player::vehicle::{Vehicle, profiled};
+    use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Mode, Player, StepInput};
+    use glam::DVec3;
+    use std::sync::Arc;
+
+    struct Level;
+    impl GroundProvider for Level {
+        fn ground_y(&self, _: f64, _: f64) -> f64 {
+            0.0
+        }
+    }
+    for body in ["sedan", "deliveryVan", "wagon", "sedanLuxe", "sedanSport", "patrolSedan", "cityBus"] {
+        let spec = profiled::player_spec(body).unwrap_or_else(|e| panic!("{body}: {e:#}"));
+        let mut world = CollisionWorld::new(Arc::new(Level), Arc::new(BuildingSet::empty()), 1);
+        let at = DVec3::new(8.0, 0.0, 0.0);
+        world.load_blocking(at, 260.0);
+        // on foot at the driver's side (+x), by the front door
+        let mut player = Player::new(at + DVec3::new(spec.width / 2.0 + 0.6, 0.0, 0.3), 0.0);
+        player.vehicles.push(Vehicle::spawn(&mut world, spec, at, 0.0));
+        let i = player.vehicles.len() - 1;
+        let step = |player: &mut Player, world: &mut CollisionWorld, input: StepInput| player.fixed_step(world, &input);
+        for _ in 0..60 {
+            step(&mut player, &mut world, StepInput::default());
+        }
+        step(&mut player, &mut world, StepInput { vehicle_toggle: true, ..Default::default() });
+        assert_eq!(player.mode, Mode::Driving(i), "{body}: boarded");
+        let from = player.vehicles[i].pose(&world).0;
+        let mut far = 0.0;
+        for _ in 0..60 * 20 {
+            step(&mut player, &mut world, StepInput { throttle: 1.0, ..Default::default() });
+            far = player.vehicles[i].pose(&world).0.distance(from);
+            if far >= 20.0 {
+                break;
+            }
+        }
+        assert!(far >= 20.0, "{body}: drove {far:.1} m");
+        for _ in 0..60 * 20 {
+            if player.vehicles[i].forward_speed(&world).abs() < 0.2 {
+                break;
+            }
+            step(&mut player, &mut world, StepInput { brake: 1.0, ..Default::default() });
+        }
+        for _ in 0..60 {
+            step(&mut player, &mut world, StepInput { handbrake: true, ..Default::default() });
+        }
+        step(&mut player, &mut world, StepInput { vehicle_toggle: true, handbrake: true, ..Default::default() });
+        for _ in 0..30 {
+            step(&mut player, &mut world, StepInput::default());
+        }
+        assert_eq!(player.mode, Mode::OnFoot, "{body}: left");
+    }
+}

@@ -5,7 +5,7 @@
   "note": "sf city bus",
   "abilities": {
     "interior": true,
-    "enter": false,
+    "enter": true,
     "carjack": false,
     "seats": 40
   },

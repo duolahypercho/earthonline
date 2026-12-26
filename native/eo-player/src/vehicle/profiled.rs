@@ -4,7 +4,7 @@
 
 use super::fleet::Body;
 use super::settings::{self, CARS};
-use super::{VehicleConfig, VehicleSpec};
+use super::{VehicleConfig, VehicleModel, VehicleSpec};
 use anyhow::{Context, Result};
 use eo_data::vehicle_profile::{self, Profile};
 use std::collections::BTreeSet;
@@ -35,6 +35,23 @@ pub fn spec_of(profile: &Profile, config: VehicleConfig) -> Result<VehicleSpec> 
         clearance_m: d.clearance_m.unwrap_or(fallback.clearance_m),
     };
     Ok(VehicleSpec::from_settings(set, &body, config))
+}
+
+/// The car the player drives as `body`: the closed player models as they were, any other body
+/// by its profile. An error says why it cannot be the player's.
+pub fn player_spec(body: &str) -> Result<VehicleSpec> {
+    use VehicleModel::{DeliveryVan, EmeraldLuxe, Hatchback, MetroSport, Sedan};
+    if let Some(model) = [Sedan, EmeraldLuxe, DeliveryVan, Hatchback, MetroSport].into_iter().find(|m| m.body() == body) {
+        return Ok(VehicleConfig { model, ..Default::default() }.spec());
+    }
+    let profile = vehicle_profile::get(body).with_context(|| format!("{body} has no profile"))?;
+    anyhow::ensure!(profile.abilities.enter, "{body} is not a car to be entered");
+    // the class of its cabin and load, for what still asks the closed list
+    let model = match profile.kind {
+        vehicle_profile::Kind::Van | vehicle_profile::Kind::Pickup | vehicle_profile::Kind::Bus => DeliveryVan,
+        _ => Sedan,
+    };
+    spec_of(&profile, VehicleConfig { model, ..Default::default() })
 }
 
 /// [`spec_of`] for the car `body`'s own file.
