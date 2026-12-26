@@ -2,5 +2,5 @@ Pin and provenance of the baked wear masks (eo-agents automotive/masks.rs; Docs/
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: 7e4c5b4e74de47e6eeb712fdf016ef2148af5a1c40a7cbcb6196079dc1590b22 (vehicle-masks.json)
-Output sha256: 6d28aec641bd588a7b641949db7cbbb328e782d91b57c6064d457371ef9d8b19 (vehicle-masks.provenance.json)
+Output sha256: 0afdd7e137d0dae6c13d1d941be1933a0dd46ad56066f7601a9429808e3ac40b (vehicle-masks.json)
+Output sha256: 658c5957ccff3c675039003f6f83fe2d8481469e5c8d81a8dc107dbfca0312c8 (vehicle-masks.provenance.json)

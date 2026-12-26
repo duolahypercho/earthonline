@@ -1,0 +1,24 @@
+{
+ "asset": "fleet-v3 wagon",
+ "made": "2026-12-25",
+ "generator": "Tripo H3.5 (AI generated body shape), rebuilt by script in Blender 4.5.3 LTS",
+ "aiGenerated": true,
+ "useConditions": {
+  "aiTraining": "not permitted to train AI that competes with Tripo (Tripo terms section 3.2)",
+  "label": "keep the AI-generated label in asset.generator"
+ },
+ "files": {
+  "/assets/vehicles/fleet-v3/wagon-lod0.glb": {
+   "sha256": "d898bdd5d1e6102bd1f86d834e1856c287d43f7ceed99959414ee14bc246e4b3",
+   "bytes": 6589460
+  },
+  "/assets/vehicles/fleet-v3/wagon-lod1.glb": {
+   "sha256": "a33237bbc8c2b7ad1ae6abaf5282177514a6e3e715eb9a67857368935aa6d395",
+   "bytes": 1554856
+  },
+  "/assets/vehicles/fleet-v3/wagon-lod2.glb": {
+   "sha256": "e48a8a067e9345273f8fdabba9df8e3ae559241c816b53f5aad6c491aaf44c29",
+   "bytes": 578548
+  }
+ }
+}
