@@ -3112,7 +3112,7 @@
   "/assets/vehicles/fleet-v3/wagon-lod0.glb": {
    "set": "fleet-v3",
    "body": "wagon",
-   "glb_sha256": "069ad436a98f61b04ae70d4658599d7b09fb3774cca6fef4d46c24bd45677088",
+   "glb_sha256": "d898bdd5d1e6102bd1f86d834e1856c287d43f7ceed99959414ee14bc246e4b3",
    "type": "passenger",
    "brake": "car/brake/midsize",
    "tread": "ribbed",
@@ -3121,7 +3121,7 @@
    "lods": [
     {
      "url": "/assets/vehicles/fleet-v3/wagon-lod0.glb",
-     "sha256": "069ad436a98f61b04ae70d4658599d7b09fb3774cca6fef4d46c24bd45677088",
+     "sha256": "d898bdd5d1e6102bd1f86d834e1856c287d43f7ceed99959414ee14bc246e4b3",
      "wheels": {
       "FL": [
        {
@@ -3187,7 +3187,7 @@
     },
     {
      "url": "/assets/vehicles/fleet-v3/wagon-lod1.glb",
-     "sha256": "15edc6f808066b96cf7b3ec1442c41961e6def56926c09dc02622f1e5bdc2496",
+     "sha256": "a33237bbc8c2b7ad1ae6abaf5282177514a6e3e715eb9a67857368935aa6d395",
      "wheels": {
       "FL": [
        {
