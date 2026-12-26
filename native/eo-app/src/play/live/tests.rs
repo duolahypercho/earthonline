@@ -1178,6 +1178,30 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!(hair["choices"], json!(["source", "bun", "side-part", "crop", "ponytail", "waves", "lob", "varied", "all"]));
     assert_eq!(hair["default"], "source");
     assert_eq!(hair["apply"], "restart");
+    for (field, unit, min, max, default) in [
+        ("height_m", "m", 1.48, 2.05, 1.64),
+        ("frame", "ratio", -1., 1., 0.83),
+        ("chest", "ratio", -1., 1., 0.),
+        ("waist", "ratio", -1., 1., 0.),
+        ("hips", "ratio", -1., 1., 0.),
+        ("seat", "ratio", -1., 1., 0.),
+        ("shoe", "ratio", -1., 1., 0.),
+        ("fat", "share", 0., 1., 0.30),
+        ("muscle", "share", 0., 1., 0.32),
+        ("definition", "share", 0., 1., 0.),
+    ] {
+        let key = format!("npc/portrait.actor_{field}");
+        let row = f["list"].as_array().unwrap().iter().find(|v| v["name"] == key).unwrap();
+        assert_eq!(row["apply"], "restart");
+        assert_eq!(row["unit"], unit);
+        assert_eq!(row["default"], default);
+        assert_eq!(row["range"], json!([min, max]));
+        assert_eq!(row["scopes"], json!(["city", "world"]));
+        assert!(edit(&mut s, &set("at.city/sf", json!({(key.clone()):max + 0.1}))).is_err());
+        edit(&mut s, &set("at.city/sf", json!({(key.clone()):max}))).unwrap();
+        assert!(settings::features()["waiting_restart"].as_array().unwrap().contains(&json!(format!("{key} at city/sf"))));
+        edit(&mut s, &set("at.city/sf", json!({(key):null}))).unwrap();
+    }
     for (key, min, default) in [
         ("npc/portrait.actor_contour", 0., 1.),
         ("npc/portrait.actor_brow_width", 0.5, 0.60),
