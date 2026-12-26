@@ -241,6 +241,10 @@ struct Job {
     place_agents: bool,
     /// The simulation runs while a view is timed; every run starts from the seed.
     moving: bool,
+    /// (`picture`) each capture is one picture of the new side, not three to compare: a photograph.
+    picture: bool,
+    /// (`settle_s`) the longest wait for a view to load, s, under the game's own limit.
+    settle_s: Option<f64>,
 }
 
 impl Job {
@@ -331,6 +335,8 @@ impl Job {
             hour: job_hour(v)?,
             place_agents: v.get("place_agents").and_then(Value::as_bool).unwrap_or(false) || v.get("hour").is_some(),
             moving: v.get("moving").and_then(Value::as_bool).unwrap_or(false),
+            picture: v.get("picture").and_then(Value::as_bool).unwrap_or(false),
+            settle_s: v.get("settle_s").and_then(Value::as_f64).map(|s| s.clamp(0.5, SETTLE_S.0)),
             weather: v.get("weather").map(|w| crate::ui::parse_weather_mode(w.as_str().context("weather is a name")?)).transpose()?,
         })
     }
@@ -418,6 +424,8 @@ struct Lab {
     deadline: Option<Instant>,
     /// (this job) the traffic was rebuilt from its seed: the live game gets its own back after.
     placed: bool,
+    /// (this job) the longest wait for a view to load, s, when it named one.
+    settle_s: Option<f64>,
     // An isolated shot can move the shared sun clock independently of the renderer.
     shot_calendar: Option<f64>,
     /// loads changed Rust code between two frames (eo-hot)
@@ -538,6 +546,7 @@ impl Lab {
             dropped_lists: Default::default(),
             deadline: None,
             placed: false,
+            settle_s: None,
             shot_calendar: None,
             #[cfg(feature = "engine")]
             swaps: None,
@@ -1528,7 +1537,7 @@ fn note_kit_room(io: &Io, lab: &mut Lab, view: String) {
 fn capture_side(io: &mut Io, lab: &mut Lab, side: &Side, cam: &Camera, frames: usize, png: &Path, place: Option<[f64; 3]>) -> Result<(Vec<u8>, Option<eo_render::scene_light::SceneLight>, f64)> {
     apply_side(io, lab, side, false)?;
     let ctx = io.ctx;
-    let limit = io.settle_s();
+    let limit = lab.settle_s.map_or(io.settle_s(), |s| s.min(io.settle_s()));
     if super::settle_p(ctx, io.renderer, io.world, io.models, Some(&mut *io.props), cam, limit)? >= limit * 1e3 {
         lab.loading.insert(png.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     }
@@ -1833,6 +1842,13 @@ fn capture(io: &mut Io, lab: &mut Lab, job: &Job, ci: usize, c: &Cap, out: &Path
     if let Some(r) = &job.response {
         return response_capture(io, lab, job, r, &cam, place, &stem, out);
     }
+    if job.picture {
+        // drawn twice for the same reason as below, kept once
+        let png = out.join(format!("{stem}-new.png"));
+        capture_side(io, lab, &job.new, &cam, job.capture_frames, &png, place)?;
+        capture_side(io, lab, &job.new, &cam, job.capture_frames, &png, place)?;
+        return Ok(json!({ "stem": stem, "picture": png, "camera": { "eye": cam.eye.to_array(), "forward": cam.forward().to_array(), "fov_y_deg": cam.fov_y_deg }, "placed": placed }));
+    }
     // the first picture of a view is the odd one out (streaming and caches still filling): drawn twice, kept once.
     let first = out.join(format!("{stem}-base.png"));
     capture_side(io, lab, &job.base, &cam, job.capture_frames, &first, place)?;
@@ -1930,6 +1946,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
     let t = Instant::now();
     let segs = io.segs;
     lab.loading.clear();
+    lab.settle_s = job.settle_s;
     lab.kit_room.clear();
     lab.dropped.clear();
     lab.dropped_lists.clear();
@@ -2193,7 +2210,7 @@ mod tests {
                 frames: 32, warmup: 10, rounds: 4, captures: vec![], capture_frames: 48,
                 exit_after: false, allow_ignored: false, in_flight: 2, held: vec![],
                 timing: false, clip: None, shots: Some("city.shots.json".into()), keep_new: false,
-                hour: None, weather: None, place_agents: false, moving: false,
+                hour: None, weather: None, place_agents: false, moving: false, picture: false, settle_s: None,
             }
         }
         let mut j = job();
