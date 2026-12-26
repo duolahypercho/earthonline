@@ -23,6 +23,10 @@
 //! warm-up). Without `weather` the clip is clear, as before. The eye and the target run
 //! through the keys on a Catmull-Rom spline (uniform in key index, timed by
 //! `t`), so the camera's speed is continuous through each key.
+//! `hour_end` (with `time_of_day` as the start) moves the hour through the clip, eased at both
+//! ends, so dusk falls and the lamps come on in one move; past 24 wraps to the next morning.
+//! `"player_car"`, `"mount"` and `"track"` film the player's own car under the game's physics
+//! (clip_drive.rs); `"hud": true` draws the game's HUD on the written frames (clip_hud.rs).
 //! `near` is the near plane (m), for a camera indoors. With `"walker": true`
 //! the eye is a person's on foot (or the eye's height in metres, 1.7 without one): walk-in houses open round them and the front
 //! door swings as they reach it, as in play. `"moves": [{"at_s": 40.8, "part":
@@ -33,6 +37,7 @@
 //! looking toward its nose (+Z), +Y up. Cars count from the front at zero.
 
 use super::shots::{self, Io, WATER_CLOCK_S};
+use super::{clip_drive, clip_hud};
 use super::{read_color, write_png};
 use anyhow::{Context, Result, anyhow, bail};
 use eo_render::camera::Camera;
@@ -62,6 +67,12 @@ struct Clip {
     seconds: f64,
     fps: f64,
     hour: f64,
+    /// (`hour_end`) The hour the clip ends at, eased from `hour`.
+    hour_end: Option<f64>,
+    /// (`player_car`, `mount`, `track`) The player's own car (clip_drive.rs).
+    drive: Option<clip_drive::Spec>,
+    /// (`hud`) The game's HUD over the written frames.
+    hud: bool,
     fov: f64,
     /// The day of the year the sun is placed on (`day_of_year`).
     day: Option<f64>,
@@ -410,7 +421,19 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
         if train_car.is_some() && (ride.is_some() || anchor.is_some() || track_creature.is_some()) {
             bail!("clip {name}: train_car cannot be combined with ride, anchor or track_creature");
         }
-        out.push(Clip { name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
+        let hour_end = match c.get("hour_end") {
+            None | Some(Value::Null) => None,
+            Some(t) => Some(t.as_f64().filter(|t| (0.0..=48.0).contains(t)).ok_or_else(|| anyhow!("clip {name}: hour_end is not 0 to 48"))?),
+        };
+        let drive = clip_drive::parse(&c).with_context(|| format!("clip {name}"))?;
+        if drive.is_some() && (ride.is_some() || anchor.is_some() || train_car.is_some() || walker.is_some() || track_creature.is_some()) {
+            bail!("clip {name}: player_car cannot be combined with ride, anchor, train_car, walker or track_creature");
+        }
+        let hud = match c.get("hud") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| anyhow!("clip {name}: hud is true or false"))?,
+        };
+        out.push(Clip { hour_end, drive, hud, name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -488,6 +511,17 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         (eye, at)
     });
     let rail_at = |i: usize| c.rail_time.unwrap_or_default() + i as f64 / 60.0;
+    // (`player_car`) the game's own world and car, settled before the first frame
+    let mut drive = c.drive.clone().map(|spec| clip_drive::Drive::start(world, io.args, spec)).transpose().with_context(|| format!("clip {}", c.name))?;
+    // the camera where the car puts it (`mount`, `track`), else where the keys do
+    let held = |cam: Camera, drive: &Option<clip_drive::Drive>| -> Camera {
+        let Some(d) = drive else { return cam };
+        let (eye, at) = d.camera(cam.eye.as_dvec3(), cam.eye.as_dvec3() + cam.forward().as_dvec3() * 10.0);
+        let dir = (at - eye).normalize_or(DVec3::NEG_Z);
+        let mut out = shots::camera(eye, dir.x.atan2(-dir.z), dir.y.clamp(-0.999, 0.999).asin(), c.fov, far, aspect);
+        out.near = cam.near;
+        out
+    };
     let cam_at = |i: usize, trains: Option<&crate::trains::Network>| -> Result<Camera> {
         let mut cam = match ride_at(i) {
             Some((l, r)) => {
@@ -525,7 +559,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         crate::ocean_habitat::dive_lens(world, &mut cam);
         Ok(cam)
     };
-    let cam0 = cam_at(0, io.agents.trains.as_ref())?;
+    let cam0 = held(cam_at(0, io.agents.trains.as_ref())?, &drive);
     let seq = dir.join(&c.name);
     std::fs::create_dir_all(&seq)?;
     eprintln!("clip: {}: {frames} frames at 60 Hz, writing every {every}", c.name);
@@ -541,6 +575,10 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     // Set the requested pose before temporal history is warmed. Frame
     // indices then drive the same display-time override as still cameras.
     io.agents.rail_view_time = c.rail_time;
+    if let Some(d) = &mut drive {
+        d.draw(&mut io.agents);
+        io.agents.hide_near = d.clear.clone();
+    }
     let agents = io.place_agents(focus, &cam0);
     io.agents.set_fauna_player(None);
     let settle = io.settle(&cam0, timeout)?;
@@ -571,6 +609,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             })
         })
         .collect();
+    let mut hud = if c.hud { Some(clip_hud::Hud::start(io.ctx, world, io.args, w, h)?) } else { None };
     io.renderer.look.sky.set_clock(base, 1.0 / 60.0);
     // under a schedule the sea is re-planned as the weather moves: the water
     // as play runs it then (a new plan eased in, no foam rebuilt from nothing;
@@ -608,8 +647,18 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if i >= 2 {
             io.ctx.device.poll(eo_render::wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None }).map_err(|e| anyhow!("{e}"))?;
         }
-        let mut cam = cam_at(i, io.agents.trains.as_ref())?;
         let clip_t = i as f64 / 60.0;
+        if let Some(d) = &mut drive {
+            if i > 0 {
+                d.step(clip_t);
+            }
+            d.draw(&mut io.agents);
+            io.agents.hide_near = d.clear.clone();
+        }
+        if let Some(end) = c.hour_end {
+            io.renderer.look.set_time_of_day_smooth(eo_render::smooth_time::eased_hour(c.hour, end, clip_t, c.seconds));
+        }
+        let mut cam = held(cam_at(i, io.agents.trains.as_ref())?, &drive);
         if c.rail_time.is_some() {
             io.agents.rail_view_time = Some(rail_at(i));
             crate::subway_life::sync_capture_faregates(
@@ -771,12 +820,29 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if i % every == 0 {
             let n = i / every;
             let rgba = read_color(io.ctx, io.color)?;
+            let rgba = match &mut hud {
+                Some(hud) => {
+                    let car = drive.as_ref().map(|d| d.state());
+                    let (at, heading, kmh) = match car {
+                        Some((at, heading, kmh)) => (at, heading, Some(kmh)),
+                        None => ([f64::from(cam.eye.x), f64::from(cam.eye.z)], f64::from(cam.yaw), None),
+                    };
+                    hud.over(io.ctx, &rgba, at, heading, io.renderer.look.time_of_day(), kmh)?
+                }
+                None => rgba,
+            };
             tx.send((seq.join(format!("{n:04}.png")), rgba)).map_err(|_| anyhow!("the PNG writers stopped"))?;
             let mut record = json!({
                 "frame": n, "file": format!("{}/{n:04}.png", c.name), "sim_frame": i, "t_s": i as f64 / 60.0,
                 "eye": cam.eye.to_array(), "yaw_rad": cam.yaw, "pitch_rad": cam.pitch,
                 "uploads_pending": io.models.uploads.pending(), "streaming_settled": io.models.settled(), "bytes_uploaded": pf.bytes, "late_ms": late,
             });
+            if c.hour_end.is_some() {
+                record["time_of_day"] = json!(io.renderer.look.time_of_day());
+            }
+            if let Some((at, heading, kmh)) = drive.as_ref().map(|d| d.state()) {
+                record["player_car"] = json!({ "at": at, "heading_deg": heading.to_degrees().rem_euclid(360.0), "kmh": kmh });
+            }
             if let Some(tr) = &drs_hitch {
                 let st = io.renderer.drs_stats();
                 let act = io.renderer.drs_active_size();
@@ -819,6 +885,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     eo_render::motion_blur::set_drawn_per_written(1);
     io.agents.set_fauna_player(None);
     io.agents.rail_view_time = None;
+    if drive.is_some() {
+        io.agents.hide_near.clear();
+    }
     if c.rail_time.is_some() {
         crate::subway_life::sync_capture_faregates(
             &io.ctx.queue, io.renderer, &world.hero_faregate_leaves, &world.hero_faregate_beacons, None,
@@ -880,6 +949,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     const KEYS: &str = r#""keys": [{"t": 0, "eye": [0, 2, 0], "look_at": [0, 2, -1]}, {"t": 1, "eye": [0, 2, 0], "look_at": [1, 2, -1]}]"#;
