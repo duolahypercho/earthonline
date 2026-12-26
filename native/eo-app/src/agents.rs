@@ -733,6 +733,7 @@ fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, playe
         cam_pos,
         cam_planes: camera.filter(|_| collection || live_pose_limit.is_some()).map(|(vp, ..)| eo_render::camera::frustum_planes(vp)),
         live_pose_limit,
+        local_cast: None,
         ev100: 4.0 + 9.5 * sun,
         cold_fog: (w.profile.marine / eo_sky::weather::MARINE_FOG_SIGMA).clamp(0.0, 1.0) as f32,
         rain_wetness: w.wetness.clamp(0.0, 1.0) as f32,
@@ -3174,6 +3175,9 @@ pub struct AgentRuntime {
     traffic_observations: Option<Vec<eo_sim::vehicles::TrafficObservation>>,
     model_footprints: Arc<FootprintSlot>,
     pub(crate) walker_selection: Option<WalkerSelection>,
+    /// Explicit portrait shots use the camera-driven gallery.
+    portrait_gallery: bool,
+    local_cast: Option<Arc<[u64]>>,
     walker_slots: Vec<eo_agents::feed::WalkerSlot>,
     dog_slots: Vec<eo_agents::feed::DogSlot>,
     /// (`--npc-life` dogs) the dogs the feed drew last, with their clips (audio.rs plays their sounds).
@@ -4238,6 +4242,8 @@ impl AgentRuntime {
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
             walker_selection: None,
+            portrait_gallery: false,
+            local_cast: None,
             walker_slots: Vec::new(),
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
@@ -4565,7 +4571,10 @@ impl AgentRuntime {
         if let Some(hero) = renderer.agents.get().and_then(|g| g.hero()) {
             hero.set_selection_camera(cam);
         }
-        let feed_ctx = needs_context.then(|| hero_feed_context(renderer, focus, self.last_hour, self.player_hero_input.clone(), collection, live_pose_limit, view));
+        let feed_ctx = needs_context.then(|| eo_agents::feed::FeedContext {
+            local_cast: self.local_cast.clone(),
+            ..hero_feed_context(renderer, focus, self.last_hour, self.player_hero_input.clone(), collection, live_pose_limit, view)
+        });
         if let Some(feed) = &self.feed {
             let mut post_fr = fr;
             deflect_frame_around_subway_openings(&mut post_fr, &self.ground, self.open_arcades.as_deref());
@@ -4848,14 +4857,17 @@ impl AgentRuntime {
 
     /// (Re)build the simulation around `focus` at a population density.
     pub fn restart_sim(&mut self, world: &World, focus: [f64; 3], density: u32) {
-        self.restart_with_walker_pool(world, focus, density, None);
+        self.restart_with_walker_pool(world, focus, density, None, false);
     }
 
     /// A fixed-step capture may need more pedestrians than the gameplay
     /// preset, without multiplying traffic or changing the next camera.
     pub(crate) fn restart_with_walker_pool(
         &mut self, world: &World, focus: [f64; 3], density: u32, walker_pool: Option<usize>,
+        portrait_gallery: bool,
     ) {
+        self.portrait_gallery = portrait_gallery;
+        self.local_cast = None;
         retire_sim(self.sim.take());
         self.feed = None;
         self.feed_failed = false;
@@ -5161,6 +5173,23 @@ impl AgentRuntime {
         } else {
             bodies.sync(cw, regional.chain(corridors).map(|t| t.pose));
         }
+    }
+
+    fn start_local_sim(&mut self, world: SimWorld, src: Arc<eo_sim::native::NativeSource>) -> AsyncSim {
+        self.local_cast = if self.opts.npc.human_recipes && !self.portrait_gallery
+            && self.recipe.as_ref().is_some_and(|recipe| recipe.metahuman_actor.is_some())
+            && let Some(region) = world.regions.first()
+        {
+            // The population has already warmed up. Blocked births leave gaps,
+            // and the first delivered frame can omit some of these walkers.
+            let mut ids: Vec<_> = region.crowd.walkers.iter().map(|w| u64::from(w.key)).collect();
+            ids.sort_unstable();
+            ids.truncate(eo_agents::library::metahuman::MAX_NAMED_ACTORS);
+            Some(ids.into())
+        } else {
+            None
+        };
+        start_async(world, src, self.life_shared.clone(), self.opts.npc.vehicles)
     }
 
     pub(super) fn make_feeder(&self, lib: Arc<Library>) -> anyhow::Result<Feeder> {
@@ -5675,7 +5704,7 @@ impl AgentRuntime {
                             if self.opts.crowd {
                                 self.source = Some(src.clone()); // `--crowd`: a cut builds from it
                             }
-                            self.sim = Some(start_async(w, src, self.life_shared.clone(), self.opts.npc.vehicles));
+                            self.sim = Some(self.start_local_sim(w, src));
                             self.sim_ready_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
                         }
                         Err(e) => {
@@ -5755,7 +5784,11 @@ impl AgentRuntime {
         let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
         let mut struck: Vec<u64> = self.struck.poses.keys().copied().collect();
         struck.sort_unstable();
-        let feed_ctx = || needs_context.then(|| eo_agents::feed::FeedContext { struck: struck.clone(), ..hero_feed_context(renderer, focus, last_hour, player.clone(), collection, live_pose_limit, view) });
+        let local_cast = self.local_cast.clone();
+        let feed_ctx = || needs_context.then(|| eo_agents::feed::FeedContext {
+            struck: struck.clone(), local_cast: local_cast.clone(),
+            ..hero_feed_context(renderer, focus, last_hour, player.clone(), collection, live_pose_limit, view)
+        });
         if let Some(sim) = &mut self.sim {
             if let Some(obs) = self.traffic_observations.take() {
                 sim.set_traffic_observations(obs);
@@ -6324,7 +6357,8 @@ impl AgentRuntime {
                     if !stale {
                         if let Some(src) = self.source.clone() {
                             self.fauna = w.fauna.as_ref().map(|p| p.handle());
-                            retire_sim(self.sim.replace(start_async(w, src, self.life_shared.clone(), self.opts.npc.vehicles)));
+                            let sim = self.start_local_sim(w, src);
+                            retire_sim(self.sim.replace(sim));
                             self.retire_publication();
                             self.cut_post = Some(0); // the next post is the cut's first frame
                             self.cuts += 1;
@@ -9346,6 +9380,8 @@ mod tests {
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
             walker_selection: None,
+            portrait_gallery: false,
+            local_cast: None,
             walker_slots: Vec::new(),
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),

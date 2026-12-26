@@ -1158,6 +1158,15 @@ pub struct Io<'a> {
     pub targets: &'a Targets,
 }
 
+/// A moving crowd also waits for each published tick. Only a portrait
+/// explicitly asks the camera to pick who plays the named roles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Subject {
+    Street,
+    Portrait,
+    MovingCrowd,
+}
+
 impl Io<'_> {
     pub fn aspect(&self) -> f32 {
         self.color.width() as f32 / self.color.height() as f32
@@ -1184,11 +1193,11 @@ impl Io<'_> {
     /// seeded warm-up (nothing posted while it loads), stepped `AGENT_STEPS`
     /// frames, then held until the instance list stops changing.
     pub fn place_agents(&mut self, focus: [f64; 3], cam: &Camera) -> Value {
-        self.place_agents_after(focus, cam, AGENT_STEPS, None, false, None)
+        self.place_agents_after(focus, cam, AGENT_STEPS, None, Subject::Street, None)
     }
 
     pub(super) fn place_agents_after(
-        &mut self, focus: [f64; 3], cam: &Camera, steps: usize, deadline: Option<Instant>, portrait: bool,
+        &mut self, focus: [f64; 3], cam: &Camera, steps: usize, deadline: Option<Instant>, subject: Subject,
         walker_pool: Option<usize>,
     ) -> Value {
         if !self.agents.opts.on {
@@ -1201,7 +1210,7 @@ impl Io<'_> {
             self.agents.set_life_rain(rain);
         }
         self.agents.set_start_hour(self.renderer.look.time_of_day());
-        self.agents.restart_with_walker_pool(self.world, focus, self.agents.opts.density, walker_pool);
+        self.agents.restart_with_walker_pool(self.world, focus, self.agents.opts.density, walker_pool, subject == Subject::Portrait);
         while !self.agents.ready() && t.elapsed().as_secs_f64() < 300.0 {
             if deadline.is_some_and(|d| self.agents.startup_failed() || Instant::now() >= d) {
                 break;
@@ -1213,7 +1222,7 @@ impl Io<'_> {
             return json!({ "on": true, "ready": false, "errors": self.agents.errors });
         }
         // (an A/B job's two sides start from one traffic: every step waited for)
-        let sync = crate::last_switch("sync-capture").unwrap_or_else(|| portrait || super::lab::Host::requested());
+        let sync = crate::last_switch("sync-capture").unwrap_or_else(|| subject != Subject::Street || super::lab::Host::requested());
         if let Some(sim) = &mut self.agents.sim {
             sim.set_sync_capture(sync);
         }
@@ -1222,7 +1231,7 @@ impl Io<'_> {
         // motion `walk_step`), so steps it skipped on a busy machine left another gait pose.
         // A coalesced feed can first see the actor on the held frame, leaving a
         // spawn fade frozen there. Wait for the feed without flushing city packs.
-        let lock = portrait || capture_lock();
+        let lock = subject != Subject::Street || capture_lock();
         let mut feed_late = 0;
         for _ in 0..steps {
             if deadline.is_some_and(|d| Instant::now() >= d || feed_late != 0) {
@@ -3002,7 +3011,8 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     let portrait = frame.is_some_and(|spec| spec["npc"] == "portrait" ||
         (spec["npc"] == "face" && spec.get("walker_id").is_some()));
     let pool = shot.info.get("input").and_then(|i| i["walker_pool"].as_u64()).map(|n| n as usize);
-    let mut agents = io.place_agents_after(shot.focus, &cam, steps, deadline, portrait, pool);
+    let subject = if portrait { Subject::Portrait } else { Subject::Street };
+    let mut agents = io.place_agents_after(shot.focus, &cam, steps, deadline, subject, pool);
     if let Some(end) = deadline {
         anyhow::ensure!(agents["ready"] == true && Instant::now() < end,
             "shot_agents: failed to place agents in time: {agents}");
@@ -3067,7 +3077,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         w.stand(io, &cam, open, timeout_s.min(120.0))?;
         // (`--walk-in-shops`) the residents were placed before the shop round this eye was planned
         if io.agents.shops_open() > shops {
-            agents = io.place_agents_after(shot.focus, &cam, steps, deadline, portrait, pool);
+            agents = io.place_agents_after(shot.focus, &cam, steps, deadline, subject, pool);
         }
         settle_p(io.ctx, io.renderer, io.world, io.models, Some(&mut *io.props), &cam, timeout_s)?;
     }

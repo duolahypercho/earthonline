@@ -576,7 +576,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     // indices then drive the same display-time override as still cameras.
     io.agents.rail_view_time = c.rail_time;
     let agents = if let Some((_, pool)) = c.population {
-        let report = io.place_agents_after(focus, &cam0, shots::AGENT_STEPS, None, true, pool);
+        let report = io.place_agents_after(focus, &cam0, shots::AGENT_STEPS, None, shots::Subject::MovingCrowd, pool);
         anyhow::ensure!(report["ready"] == true && report["sync_capture"] == true && report["feed_late_steps"] == 0,
             "clip {}: walker_cap needs synchronized agents: {report}", c.name);
         report

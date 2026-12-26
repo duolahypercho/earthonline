@@ -108,6 +108,9 @@ pub struct FeedContext {
     pub cam_planes: Option<[glam::Vec4; 6]>,
     /// Optional camera budget. The rest of the population keeps its baked animation.
     pub live_pose_limit: Option<usize>,
+    /// Sorted spawn IDs for named roles in the local population.
+    /// Explicit portrait shots leave this unset for camera selection.
+    pub local_cast: Option<Arc<[u64]>>,
     pub ev100: f32,
     pub cold_fog: f32,
     pub rain_wetness: f32,
@@ -128,7 +131,7 @@ pub const GROUND_EYE_M: f64 = 1.65;
 
 impl Default for FeedContext {
     fn default() -> Self {
-        Self { cam_pos: [0.0; 3], cam_planes: None, live_pose_limit: None, ev100: 13.0, cold_fog: 0.0, rain_wetness: 0.0, wind_world: [0.0; 3], player: None, cam_on_ground: false, struck: Vec::new() }
+        Self { cam_pos: [0.0; 3], cam_planes: None, live_pose_limit: None, local_cast: None, ev100: 13.0, cold_fog: 0.0, rain_wetness: 0.0, wind_world: [0.0; 3], player: None, cam_on_ground: false, struck: Vec::new() }
     }
 }
 
@@ -3489,16 +3492,20 @@ impl Feeder {
                         let mut named = false;
                         if cast.is_some() {
                             let index = self.walker_slots.len() - 1;
-                            if let Some(identity) = remote {
-                                if identity.cast_page
-                                    && let Some(role) = self.portraits.get_mut(usize::from(identity.birth as u16))
-                                {
+                            if remote.is_none() && self.context.local_cast.is_none() {
+                                self.portrait_slots.push(index);
+                            } else {
+                                let ordinal = if let Some(identity) = remote {
+                                    identity.cast_page.then_some(usize::from(identity.birth as u16))
+                                } else {
+                                    let id = self.walker_slots[index].id;
+                                    self.context.local_cast.as_deref().and_then(|ids| ids.binary_search(&id).ok())
+                                };
+                                if let Some(role) = ordinal.and_then(|i| self.portraits.get_mut(i)) {
                                     role.walker_id = Some(self.walker_slots[index].id);
                                     self.portrait_slots.push(index);
                                     named = true;
                                 }
-                            } else {
-                                self.portrait_slots.push(index);
                             }
                         }
                         if !named && self.background.enabled() {
@@ -5049,6 +5056,44 @@ mod generated_people_tests {
         assert_eq!(both.portraits[0].walker_id, Some(6));
         assert_eq!(both.portraits[1].walker_id, Some(7));
         assert_eq!(combined[&8].color, first[&8].color);
+    }
+
+    #[test]
+    fn local_recipe_cast_keeps_sparse_births_across_camera_changes_and_restarts() {
+        let mut lib = library();
+        lib.meta.metahuman_actor = Some(crate::library::metahuman::Installed::test_portraits([5, 6]));
+        for _ in 0..2 {
+            lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        }
+        let lib = Arc::new(lib);
+        let draw = |feed: &mut Feeder, ids: &[u32], eye: f32, t: f64| {
+            feed.context.cam_pos = [0., 1.65, eye];
+            feed.context.cam_planes = Some([glam::Vec4::new(0., 0., -1., 0.); 6]);
+            feed.context.local_cast = Some(Arc::from([3, 8]));
+            let region = AgentBuffer {
+                walkers: ids.iter().map(|&id| AgentInstance {
+                    id, kind: KIND_WALKER_BASE, pos: [0., 0., -(id as f32)], ..Default::default()
+                }).collect(),
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            feed.build(&Frame { time: t, regions: vec![region], ..Default::default() }, &mut out);
+            feed.walker_slots.iter().map(|slot| {
+                let a = out[slot.index];
+                (slot.id, (a.model, a.color, a.scale.to_bits()))
+            }).collect::<HashMap<_, _>>()
+        };
+        let mut feed = Feeder::new(lib.clone(), Ground::Flat, None, 42).unwrap();
+        let first = draw(&mut feed, &[9, 8, 3], 0., 0.);
+        assert_eq!((first[&3].0, first[&8].0), (5, 6));
+        assert!(first[&9].0 < 5);
+        let absent = draw(&mut feed, &[9, 8], 0., 1.);
+        assert_eq!(absent[&9], first[&9]);
+        assert!(feed.portraits[0].agent_index.is_none());
+        assert_eq!(draw(&mut feed, &[3, 8, 9], -7., 2.), first);
+        let mut restart = Feeder::new(lib, Ground::Flat, None, 42).unwrap();
+        assert_eq!(draw(&mut restart, &[8, 9], -7., 0.), absent);
+        assert_eq!(draw(&mut restart, &[8, 9, 3], -7., 1.), first);
     }
 
     #[test]

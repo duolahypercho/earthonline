@@ -29,6 +29,9 @@ mod proportions;
 mod root_shadow;
 mod scalp;
 
+/// Maximum number of named roles in a local cast manifest.
+pub const MAX_NAMED_ACTORS: usize = 8;
+
 /// Rest adjustments for compatible close portraits. A haircut by itself
 /// retains every authored facial landmark and the full brow diameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1365,7 +1368,7 @@ impl Library {
         let cast: Cast = serde_json::from_slice(&manifest).context("MetaHuman cast.json")?;
         let targets = cast.actors.len();
         ensure!(
-            cast.version == 1 && (1..=8).contains(&targets),
+            cast.version == 1 && (1..=MAX_NAMED_ACTORS).contains(&targets),
             "invalid cast version or actor count"
         );
         let portraits = matches!(mode, LocalCast::Single | LocalCast::Styled);
