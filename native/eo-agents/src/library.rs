@@ -486,6 +486,7 @@ pub mod local_coupe;
 /// The dent weights of a car's three cooked levels, one set a vertex (`dent_stream`).
 type LevelWords = [Vec<[u32; 4]>; 3];
 pub mod metahuman;
+mod people_lod;
 
 impl Builder {
     /// Append a vehicle's levels as one model. With `cages` (`--car-damage`: the body's cage per level of detail) each
@@ -1003,6 +1004,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         }
         if let Some(seed) = opts.recipe_seed {
             h.update(b"cast-recipes");
+            h.update(include_bytes!("library/people_lod.rs"));
             h.update(seed.to_le_bytes());
         }
         h.update(include_bytes!("humans/tops.rs"));
@@ -2586,6 +2588,9 @@ fn cook_original(b: &mut Builder, opts: CookOptions, root: &Path, motions: &Moti
             // The generated shader reads the face in its own rest frame.
             model.wheel[0] = [refit.head.x, refit.head.y, refit.head.z, 0.0];
             height = hi.y - lo.y.min(0.0);
+        }
+        if cast.is_some() && i != 0 && opts.human_body.closeup() {
+            people_lod::reduce_cast(&mut tiers)?;
         }
         model.meshes = std::array::from_fn(|k| b.tier(&tiers[k], mat, model.skeleton, 55));
         let index = b.lib.models.len() as u32;

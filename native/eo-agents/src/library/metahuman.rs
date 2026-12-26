@@ -7,7 +7,8 @@ use super::{
 use crate::morphs::{CookedMorphs, finalize_morphs, pack_morph_delta};
 use crate::{M_ATLAS, M_HERO_HEAD, rocketbox};
 use anyhow::{Context, Result, ensure};
-use glam::{DVec2, Vec3};
+use super::people_lod::{self, Surface, valid_chart};
+use glam::Vec3;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -903,13 +904,6 @@ fn uv(s: &[u8]) -> Result<[u16; 2]> {
     Ok(v.map(|x| (x * 65535.0).round() as u16))
 }
 
-// Do the determinant in packed texel units. f64 represents all u16
-// coordinate differences and their products exactly, including tiny charts.
-fn valid_chart(triangle: [[u16; 2]; 3]) -> bool {
-    let [a, b, c] = triangle.map(|uv| DVec2::from(uv.map(f64::from)));
-    (b - a).perp_dot(c - a) != 0.0
-}
-
 // Both versions are little-endian. Fixed-width fields keep them independent of the ABI
 // and exclude executable plugins, external image URIs and foreign skeletons.
 fn decode(bytes: &[u8]) -> Result<Mesh> {
@@ -1109,7 +1103,7 @@ fn reduce(
     tolerance: f32,
     extra: &[HeroVertexExtra],
     fitted: Option<(&fit::Fit, usize)>,
-    mut sources: Option<&mut Vec<u32>>,
+    sources: Option<&mut Vec<u32>>,
     portrait: Option<(&Hero, Vec3)>,
 ) -> Result<CookedTier> {
     ensure!(
@@ -1162,19 +1156,6 @@ fn reduce(
             continue;
         }
         indices.extend_from_slice(tri);
-    }
-    let vertices = meshopt::VertexDataAdapter::new(
-        bytemuck::cast_slice(&src.vertices),
-        std::mem::size_of::<AgentVertex>(),
-        0,
-    )
-    .map_err(|e| anyhow::anyhow!("MetaHuman LOD: {e}"))?;
-    // Include surface direction and the packed chart so that collapses
-    // on the jacket preserve the shoulder line and its dye boundaries.
-    let mut attrs = Vec::with_capacity(src.vertices.len() * 5);
-    for v in &src.vertices {
-        attrs.extend(v.normal[..3].iter().map(|&a| f32::from(a) / 127.0));
-        attrs.extend(v.uv.map(|a| f32::from(a) / 65535.0));
     }
     // The face chart extends below the neckline. Preserve the neck near
     // cloth at LOD1, then retain its first triangle ring and both fitted
@@ -1235,68 +1216,7 @@ fn reduce(
                 || (ex.attrs[3] == 0x11 && face.is_some_and(|f| f.contact(vertex.pos)));
         }
     }
-    let reduced = meshopt::simplify_with_attributes_and_locks(
-        &indices,
-        &vertices,
-        &attrs,
-        &[0.002, 0.002, 0.002, 0.02, 0.02],
-        5 * std::mem::size_of::<f32>(),
-        &locked,
-        (budget * 3).min(indices.len()),
-        tolerance,
-        meshopt::SimplifyOptions::empty(),
-        None,
-    );
-    ensure!(!reduced.is_empty(), "empty LOD");
-    let mut remap = vec![u32::MAX; src.vertices.len()];
-    let mut out = CookedTier {
-        min: src.min,
-        max: src.max,
-        ..Default::default()
-    };
-    for index in reduced {
-        let new = &mut remap[index as usize];
-        if *new == u32::MAX {
-            *new = out.vertices.len() as u32;
-            out.vertices.push(src.vertices[index as usize]);
-            if let Some(sources) = sources.as_deref_mut() {
-                sources.push(index);
-            }
-        }
-        out.indices.push(*new);
-    }
-    // A collapse can leave three samples on one atlas line. Split only
-    // those corners and adjust one packed unit (1/256 of a texel). XOR
-    // preserves the chart quadrant, including at texture edges.
-    for tri in out.indices.chunks_exact_mut(3) {
-        let mut uv = [tri[0], tri[1], tri[2]].map(|i| out.vertices[i as usize].uv);
-        if valid_chart(uv) {
-            continue;
-        }
-        if uv[0] == uv[1] {
-            uv[1][0] ^= 1;
-            let mut v = out.vertices[tri[1] as usize];
-            v.uv = uv[1];
-            if let Some(sources) = sources.as_deref_mut() {
-                sources.push(sources[tri[1] as usize]);
-            }
-            tri[1] = out.vertices.len() as u32;
-            out.vertices.push(v);
-        }
-        if !valid_chart(uv) {
-            let axis = usize::from(uv[0][0] != uv[1][0]);
-            uv[2][axis] ^= 1;
-            let mut v = out.vertices[tri[2] as usize];
-            v.uv = uv[2];
-            if let Some(sources) = sources.as_deref_mut() {
-                sources.push(sources[tri[2] as usize]);
-            }
-            tri[2] = out.vertices.len() as u32;
-            out.vertices.push(v);
-        }
-        ensure!(valid_chart(uv), "degenerate simplified UV");
-    }
-    Ok(out)
+    people_lod::simplify(src, &indices, &locked, (budget, tolerance), Surface::Atlas(sources))
 }
 
 // Builder installs sparse ranges consecutively. Only look back into the
@@ -1786,8 +1706,7 @@ impl Library {
                         ensure!(next.morphs.deltas.is_empty(), "only LOD0 supports morphs");
                         next.tier
                     } else {
-                        let (budget, tolerance) =
-                            [(14000, 0.004), (3600, 0.012), (900, 0.03)][level - 1];
+                        let (budget, tolerance) = people_lod::TARGETS[level - 1];
                         let budget = locks.as_ref().map_or(budget, |b| b.body_budget(level, budget));
                         let extra = if level == 1 {
                             &mesh.extra[..body_vertices]
