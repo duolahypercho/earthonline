@@ -97,6 +97,16 @@ mod tests {
             let near = look::with_shader_features(features, look::city_shader_source);
             assert!(near.contains(WL_OFF) && near.contains("fn lm_authored4("));
             let near_ruled = all(&near);
+            // the class pipelines compose their own sources: each must hold the switches' code.
+            let classes: Vec<String> = look::with_shader_features(features, || {
+                [look::CITY_GENERAL, look::CITY_STREET, look::CITY_LANDMARK, look::CITY_SPECIAL, look::CITY_GLASS].map(|c| all(&look::city_shader_source_class(c))).to_vec()
+            });
+            for (i, src) in classes.iter().enumerate() {
+                let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label} class {i}: {}", e.emit_to_string(src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&m)
+                    .unwrap_or_else(|e| panic!("{label} class {i}: {}", e.emit_to_string(src)));
+            }
             for (side, src) in [("off", &off), ("on", &on), ("window rule, far", &ruled), ("window rule, near", &near_ruled)] {
                 let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label} {side}: {}", e.emit_to_string(src)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

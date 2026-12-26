@@ -4812,7 +4812,13 @@ fn lm_shopfront(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
     // through the pane: Schlick's Fresnel at the view's incidence, the glass's transmittance
     let f = LM_SHOP_F0 + (1.0 - LM_SHOP_F0) * pow(1.0 - dz, 5.0);
     let through = LM_SHOP_TV * (1.0 - f) / (1.0 - LM_SHOP_F0);
-    rm_emit = rm_emit + lum * lm_shop_units() * through;
+    var shop_light = lum * lm_shop_units() * through;
+    if (SI_ON && look.rooms_env.x > 0.0) {
+        // (`--shop-interiors`, rooms.wgsl `si_shade`) the same pools, shade and cap as the city's shop rooms
+        let group = bitcast<u32>(m.params.z) ^ (bitcast<u32>(m.params.w) * 2654435761u);
+        shop_light = si_shade(shop_light, group, n, world, clamp((world.y - floor_y) / max(ceil_y - floor_y, 0.5), 0.0, 1.0));
+    }
+    rm_emit = rm_emit + shop_light;
     (*s).albedo = vec3<f32>(0.0);
     (*s).metal = 0.0;
     (*s).rough = 0.02;
@@ -5350,7 +5356,13 @@ fn lm_ferry_interior_warm(s: ptr<function, Surface>, m: Material, world: vec3<f3
         let in_shop_bay = lm_ss(4.4, 5.8, abs(p_uv.y)) * (1.0 - lm_ss(3.8, 5.0, h_rel));
         let soffit_boost = select(1.0, 1.38, n.y < -0.35);
         let warm_str = (arch_1f * 0.74 + in_shop_bay * 0.42 + gallery_2f * 0.18 + vault_hi * 0.42) * bay_mod * soffit_boost;
-        rm_emit = rm_emit + (*s).albedo * vec3<f32>(1.42, 0.72, 0.23) * (warm_str * lamps);
+        var spill = (*s).albedo * vec3<f32>(1.42, 0.72, 0.23) * (warm_str * lamps);
+        if (SI_ON && in_shop_bay > 0.0) {
+            // (`--shop-interiors`) the open shop alcoves take the same shade and cap
+            let alcove = si_shade(spill, 0x46455252u, n, world, clamp(h_rel / 4.4, 0.0, 1.0));
+            spill = mix(spill, alcove, in_shop_bay);
+        }
+        rm_emit = rm_emit + spill;
     }
 }
 
