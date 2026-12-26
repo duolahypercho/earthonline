@@ -257,13 +257,15 @@ pub fn kelvin_gains(kelvin: f64) -> [f64; 3] {
 }
 
 /// `Sky::extra2`: the preset's gains and its share at this sun altitude: all of
-/// it from 3 to 30 degrees up, none under 2 degrees down or above 50.
+/// it from 3 to 7 degrees up (a low sun's light is warm), 0.3 of it at 12, none
+/// from 22 (the light is daylight and the camera already balances for it: at
+/// full strength all day every shaded face turned blue) or 2 degrees down.
 pub fn surface_balance(sun_alt_deg: f64, strength: f64, kelvin: f64) -> [f32; 4] {
     let s = |e0: f64, e1: f64| {
         let t = ((sun_alt_deg - e0) / (e1 - e0)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    let w = strength * s(-2.0, 3.0) * (1.0 - s(30.0, 50.0));
+    let w = strength * s(-2.0, 3.0) * (1.0 - 0.7 * s(7.0, 12.0)) * (1.0 - s(14.0, 22.0));
     if !(w > 0.0) {
         return [1.0, 1.0, 1.0, 0.0];
     }
@@ -559,7 +561,7 @@ mod tests {
         assert_eq!(surface_balance(-6.0, 1.0, 5200.0), off);
         assert_eq!(surface_balance(60.0, 1.0, 5200.0), off);
         assert_eq!(surface_balance(10.0, 0.0, 5200.0), off);
-        let g = surface_balance(10.0, 1.0, 5200.0);
+        let g = surface_balance(6.0, 1.0, 5200.0);
         assert!(g[3] == 1.0 && g[2] > g[1] && g[1] > g[0], "{g:?}");
         // a warm light is cooled, D65 about left alone
         let d65 = kelvin_gains(6500.0);
@@ -600,5 +602,16 @@ mod tests {
         let last = (0..800).map(|i| -(i as f64) * 0.01).find(|&a| lamp_share(a, 1.0, false) >= 1.0).unwrap();
         assert!(first - last > 3.0 && first - last < 5.0, "{first} {last}");
         assert!(lamp_share(-2.0, 1.0, true) > lamp_share(-2.0, 1.0, false));
+    }
+}
+
+#[cfg(test)]
+mod balance_by_sun_tests {
+    #[test]
+    fn natural_sky_balance_is_whole_at_sunrise_and_gone_by_day() {
+        let w = |alt: f64| super::surface_balance(alt, 1.0, 5200.0)[3];
+        assert_eq!(w(7.0), 1.0);
+        assert!((w(13.7) - 0.3).abs() < 1e-6);
+        assert_eq!(w(29.5), 0.0);
     }
 }
