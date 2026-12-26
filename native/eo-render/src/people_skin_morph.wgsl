@@ -285,6 +285,7 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     var thickness = 0.72;
     var root_to_tip = 0.5;
     var hinge_radius = 0.0;
+    var has_lock_tip = false;
     var strand_id_u8 = 230u; // defaults to high cavity AO (~0.90) on non-hair when no hero_extra
     var cavity_ao = 1.0;
     var role = (v.tag >> 24u) & 15u;
@@ -309,6 +310,8 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
             tan_sign = select(-1.0, 1.0, t_pack.w >= 0.0);
         }
         let attrs = sm_unpack_u8x4(ex.attrs_u8);
+        has_lock_tip = (job.pad & HERO_JOB_LOCK_CLEARANCE) != 0u
+            && lock_tip(attrs, v.joints_u8 & 255u, job.head_origin.w, job.head_origin.y - bind_pos.y);
         if (attrs.w == 9u && attrs.x == 149u && (job.pad & HERO_JOB_PORTRAIT) != 0u) {
             let shoe = sm_unpack_unorm16x2(ex.hd_uv_unorm16);
             material_pos.x = (shoe.x - 0.5) * 0.16;
@@ -450,6 +453,12 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (hinge_radius > 0.0) {
         let stretch = length(sn);
         sp += sn * (hinge_radius * clamp(1.0 - stretch, 0.0, 0.18) / max(stretch, 0.5));
+    }
+
+    if (has_lock_tip) {
+        // J_SPINE2 describes the upper torso in both the baked and live pose.
+        let torso = sm_joint_rows(inst.rig_info.x, 3u, job, use_live);
+        sp = lock_clearance(bind_pos, sp, job.head_origin, torso);
     }
 
     // 3. Transform into world space and Gram-Schmidt orthonormalize the tangent.

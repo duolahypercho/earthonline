@@ -210,12 +210,15 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
     var thickness = 0.72;
     var root_to_tip = 0.5;
     var hinge_radius = 0.0;
+    var has_lock_tip = false;
     var role = (v.tag >> 24u) & 15u;
     var morph_vi = HERO_NO_INDEX;
 
     if (src_vi < vel_params.counts.w && src_vi < arrayLength(&hero_extra)) {
         let ex = hero_extra[src_vi];
         let attrs = hv_unpack_u8x4(ex.attrs_u8);
+        has_lock_tip = (job.pad & HERO_JOB_LOCK_CLEARANCE) != 0u
+            && lock_tip(attrs, v.joints_u8 & 255u, job.head_origin.w, job.head_origin.y - bind_pos.y);
         thickness = f32(attrs.x) / 255.0;
         root_to_tip = f32(attrs.y) / 255.0;
         if (attrs.w == 0x52u && attrs.x == 150u && (job.pad & HERO_JOB_PORTRAIT) != 0u) {
@@ -315,6 +318,12 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
     if (hinge_radius > 0.0) {
         let stretch = length(sn);
         sp += sn * (hinge_radius * clamp(1.0 - stretch, 0.0, 0.18) / max(stretch, 0.5));
+    }
+
+    if (has_lock_tip) {
+        // J_SPINE2 describes the upper torso in both the baked and live pose.
+        let torso = hv_prev_joint_rows(prev_live_slot, 3u, job, use_live);
+        sp = lock_clearance(bind_pos, sp, job.head_origin, torso);
     }
 
     // 3. Transform into previous-frame world space.

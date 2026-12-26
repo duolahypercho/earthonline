@@ -34,6 +34,8 @@ use wgpu::util::DeviceExt;
 mod inset;
 mod portrait;
 mod wardrobe;
+#[cfg(test)]
+mod lock_clearance;
 mod skin_sample;
 mod field_receivers;
 pub use skin_sample::PortraitSkinSample;
@@ -117,6 +119,9 @@ pub const HERO_IFLAG_SWEAT_MASK: u32 = 0xf << HERO_IFLAG_SWEAT_SHIFT;
 pub const HERO_IFLAG_SHELTERED: u32 = 1 << 22;
 /// (`--npc-realism`) `hair_dynamics[3]` carries authoritative per-person rain wetness `[0..1]`.
 pub const HERO_IFLAG_EXPLICIT_WETNESS: u32 = 1 << 23;
+// Job.pad only. Bit zero is the clothing flag. Bits 8..12 select a head.
+const HERO_JOB_LOCK_CLEARANCE: u32 = 1 << 1;
+
 // The shared 32-bit physiology field is full. These bits belong only
 // to the renderer's compact job and to the GPU copy of the joint count.
 // The simulation, diagnostics and pose history retain the original count.
@@ -886,6 +891,7 @@ fn identity_hero_prev_instances(cur: &[HeroInstanceData], prev_time_sec: f32) ->
 /// Pre-split index ranges in `hero_ibuf` for one person mesh (relative to mesh base_vertex = 0).
 #[derive(Clone, Copy, Debug, Default)]
 struct MeshSplit {
+    long_locks: bool,
     generated_wardrobe: bool,
     resident_wardrobe: bool,
     lid_fit: [f32; 4],
@@ -1311,7 +1317,7 @@ pub fn hero_shader_sources(features: HeroPeopleFeatures, debug_ids: bool) -> Her
     let ssss_raw = crate::wgsl!("people_hero_ssss.wgsl");
     HeroShaderSources {
         light_field_receivers: field_header.is_some(),
-        morph: format!("{}\n{}", wardrobe::lids(), crate::wgsl!("people_skin_morph.wgsl")),
+        morph: format!("{}\n{}", hero_skin_deformation(), crate::wgsl!("people_skin_morph.wgsl")),
         ground_bounce: format!("{}\n{}", crate::look::look_common_source(), crate::wgsl!("people_hero_ground_bounce.wgsl")),
         skin: bounce_light::apply(format!("{skin_header}{inset}\n{cloth}\n{generated}\n{}\n{}", crate::wgsl!("people_hero_skin.wgsl"), ids_wrap(&[("hero_skin_fs", "hero_skin_eval")]))),
         eye: bounce_light::apply(format!("{receiver_header}{inset}\nconst HEYE_SOURCE_CHART: bool = {};\n{}\n{}", features.eye_chart, crate::wgsl!("people_hero_eye.wgsl"), ids_wrap(&[("hero_eye_fs", "hero_eye_eval")]))),
@@ -1327,9 +1333,13 @@ pub fn hero_shader_sources(features: HeroPeopleFeatures, debug_ids: bool) -> Her
     }
 }
 
+fn hero_skin_deformation() -> String {
+    format!("{}\n{}", wardrobe::lids(), crate::wgsl!("people_hero/lock_clearance.wgsl"))
+}
+
 /// Composed WGSL source for `people_hero_velocity.wgsl` (shared by runtime pipeline & tests).
 pub fn hero_velocity_shader_source() -> String {
-    format!("{}\n{}\n{}", crate::look::look_common_source(), wardrobe::lids(), crate::wgsl!("people_hero_velocity.wgsl"))
+    format!("{}\n{}\n{}", crate::look::look_common_source(), hero_skin_deformation(), crate::wgsl!("people_hero_velocity.wgsl"))
 }
 
 /// The city's ambient volume (ambient.wgsl, its plane and both levels), multi-volume interior
@@ -2422,6 +2432,10 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
                 base,
                 MeshSplit {
                     wardrobe_origin: [m.wheel[0][0], m.wheel[0][1], m.wheel[0][2]],
+                    long_locks: matches!(
+                        collection.and_then(|cast| cast.portrait_hair_for(model_idx as u32)),
+                        Some(eo_agents::PortraitHair::Lob | eo_agents::PortraitHair::Waves)
+                    ),
                     generated_wardrobe: features.people_wardrobe && generated,
                     resident_wardrobe,
                     lid_fit,
@@ -3988,6 +4002,11 @@ impl PeopleHeroGpu {
             gpu.rig_info[1] = (inst.rig_info[1] & !(HERO_JOB_PORTRAIT | HERO_JOB_REDUCED | HERO_JOB_CLOSEUP)) | profile;
             instances.push(gpu);
             let outfit = wardrobe::outfit(&split, &raw, crowd);
+            let clearance = if profile & HERO_JOB_PORTRAIT != 0 && split.long_locks {
+                HERO_JOB_LOCK_CLEARANCE
+            } else {
+                0
+            };
             jobs.push(HeroJob {
                 hero_slot: slot,
                 src_base: split.base_vertex,
@@ -3998,7 +4017,7 @@ impl PeopleHeroGpu {
                 baked_frame: 0,
                 // Bits 8..12 identify a 1K resident tile plus one. Zero
                 // preserves full UV precision for ordinary layers.
-                pad: u32::from(split.generated_wardrobe && outfit != 0) | profile | (split.head_tile.map_or(0, |i| i + 1) << 8),
+                pad: u32::from(split.generated_wardrobe && outfit != 0) | clearance | profile | (split.head_tile.map_or(0, |i| i + 1) << 8),
                 head_origin: split.head_origin,
                 lid_fit: if self.features.morphs && self.features.eyes { split.lid_fit } else { [0.; 4] },
             });
