@@ -100,6 +100,16 @@
       }
     },
     {
+      "id": "car/nav",
+      "master": "setting",
+      "source": "derived: the driver's own mark on the map",
+      "note": "The place to drive to, city metres, for tools that cannot click the map (--car-hud; eo-app ui.rs).",
+      "params": {
+        "dest_x": {"value": null, "kind": "number", "bounds": [-30000, 30000], "unit": "m", "scopes": ["world"], "note": "East; unset: the map's click."},
+        "dest_z": {"value": null, "kind": "number", "bounds": [-30000, 30000], "unit": "m", "scopes": ["world"], "note": "South; unset: the map's click."}
+      }
+    },
+    {
       "id": "car/hands",
       "master": "setting",
       "source": "the usual 9 and 3 o'clock grip; the rim is measured from each body's own cooked wheel",

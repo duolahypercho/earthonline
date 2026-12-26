@@ -1606,6 +1606,7 @@ pub(crate) fn drive_hud(
     let body = drawn.unwrap_or(v.spec.config.model.body());
     let t = v.telemetry(cw);
     let dials = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body)).is_some_and(|rig| rig.points.dials.contains_key("speed"));
+    mark_from_settings();
     // the gauges run on while the car is driven
     fluids(i, body, v.forward_speed(cw) as f32, t.engine_rpm as f32);
     let lamps = eo_player::car_lights::on().then(|| {
@@ -1638,6 +1639,27 @@ pub(crate) fn drive_hud(
         rpm: ((t.engine_rpm / 50.0).round() * 50.0) as f32,
         redline_rpm: eo_agents::cockpit::redline_rpm(body),
     })
+}
+
+/// The live rows `car/nav` (city metres): a place to drive to, for tools that cannot click the
+/// map. Unset rows do nothing; a changed pair marks it.
+fn mark_from_settings() {
+    static LAST: std::sync::Mutex<(u64, Option<[f32; 2]>)> = std::sync::Mutex::new((u64::MAX, None));
+    let revision = eo_assets::material_live::scoped_revision();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 == revision {
+        return;
+    }
+    last.0 = revision;
+    let Ok(mut store) = crate::scoped_settings::store() else { return };
+    store.set_drawn("car/nav");
+    let here = eo_data::scoped::Here { ..crate::scoped_settings::in_city(&store) };
+    let read = |name: &str| store.resolve_number(&format!("car/nav.{name}"), &here, 1e9).ok().filter(|v| v.abs() < 1e8);
+    let now = read("dest_x").zip(read("dest_z")).map(|(x, z)| [x as f32, z as f32]);
+    if now != last.1 {
+        last.1 = now;
+        eo_ui::car_mark_request(now);
+    }
 }
 
 /// The fuel and temperature gauges of the car `i`, moved on to now.

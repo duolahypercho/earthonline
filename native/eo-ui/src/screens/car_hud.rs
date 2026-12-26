@@ -34,12 +34,12 @@ pub(super) fn parts(full: bool, first_person: bool, dials: bool) -> Parts {
     Parts { speed_and_gear: true, revs: full, map: full, clock: full, street_stays: full }
 }
 
-/// The gear as shown: R, P at a standstill (as the car's own display says it), else 1, 2, ...
-pub(super) fn gear_label(d: &DriveHud, speed_kph: f32) -> &'static str {
+/// The gear as shown: R, P while the speed reads 0, else 1, 2, ...
+pub(super) fn gear_label(d: &DriveHud, shown: i32) -> &'static str {
     const N: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
     if d.reverse {
         "R"
-    } else if speed_kph < 1.1 {
+    } else if shown == 0 {
         "P"
     } else {
         N[(d.gear as usize).min(N.len() - 1)]
@@ -57,12 +57,24 @@ pub(super) fn cardinal(heading: f32) -> &'static str {
     C[((heading.to_degrees().rem_euclid(360.0) + 22.5) / 45.0) as usize % 8]
 }
 
+/// The instrument plate's width, and its height for one with or without the rev bar.
+fn plate_w(c: &Ctx) -> f32 {
+    c.len(Len::Clamp(theme::px(260.0), theme::vw(17.0), theme::px(460.0)))
+}
+fn plate_h(w: f32, revs: bool) -> f32 {
+    w * if revs { 0.44 } else { 0.36 }
+}
+
+/// A street is announced once its name has held this long (the nearest road flickers between
+/// two names at a junction).
+const SETTLE_S: f64 = 1.2;
 const HOLD_S: f64 = 4.0;
 const OVER_S: f64 = 0.8;
 
 pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, street: &str) {
     let pl = &c.settings.player;
-    let full = pl.hud_visibility != "minimal";
+    // "minimal" set by `--play-hud` for walking is not the driver's choice
+    let full = pl.hud_visibility != "minimal" || !c.hud_picked;
     let (compass, minimap, mph) = (pl.show_compass, pl.show_minimap, pl.speed_mph);
     let show = parts(full, d.first_person, d.dials);
     let (ex, ey) = edges(c.vp);
@@ -77,11 +89,27 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
         c.mem.car.cluster = key;
         c.mem.car.cluster_at = now;
     }
-    if fresh || c.mem.car.street != street {
+    // the street's name alone: a district's edge is no news to a driver
+    let name = street.split(" \u{b7} ").next().unwrap_or(street);
+    if fresh {
         c.mem.car.street.clear();
-        c.mem.car.street.push_str(street);
+        c.mem.car.street.push_str(name);
         c.mem.car.street_at = now;
+        c.mem.car.next_street.clear();
+    } else if c.mem.car.street == name {
+        c.mem.car.next_street.clear();
+    } else if c.mem.car.next_street != name {
+        c.mem.car.next_street.clear();
+        c.mem.car.next_street.push_str(name);
+        c.mem.car.next_street_at = now;
+    } else if now - c.mem.car.next_street_at >= SETTLE_S {
+        c.mem.car.street.clear();
+        c.mem.car.street.push_str(name);
+        c.mem.car.street_at = now;
+        c.mem.car.next_street.clear();
     }
+    let shown_street = c.mem.car.street.clone();
+    let district = street.split(" \u{b7} ").nth(1);
     let cluster_age = now - c.mem.car.cluster_at;
     let street_age = now - c.mem.car.street_at;
     let clock_age = now - c.mem.clock_at;
@@ -92,10 +120,12 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
 
     // Street line, top centre.
     let street_a = fade(street_age, HOLD_S, OVER_S, if show.street_stays { 0.55 } else { 0.0 });
+    let street = if d.first_person { shown_street } else { district.map_or(shown_street.clone(), |d| format!("{shown_street} \u{b7} {d}")) };
+    let street = street.as_str();
     if compass && street_a > 0.0 && !street.is_empty() {
         c.mem.readout.frames_with_street_line += 1;
         p.opacity = street_a;
-        let size = c.len(Len::Clamp(theme::px(13.0), theme::vw(0.95), theme::px(19.0)));
+        let size = c.len(Len::Clamp(theme::px(16.0), theme::vw(1.15), theme::px(26.0)));
         let s = st(Stack::HudDisplay, 600, size).tracking(0.08).upper();
         let line = if d.first_person { street.to_string() } else { format!("{} \u{b7} {street}", cardinal(c.hud.heading)) };
         let w = p.text_width(&line, s);
@@ -185,20 +215,20 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     let cluster_a = fade(cluster_age, HOLD_S, OVER_S, 0.45);
     if show.speed_and_gear {
         p.opacity = cluster_a;
-        cluster(p, c, &d, speed, speed_kph, mph, show.revs, ex, ey);
+        cluster(p, c, &d, speed, mph, show.revs, ex, ey);
         p.opacity = 1.0;
     }
 
     // A fade under way needs frames though nothing else changes.
     let fading = |age: f64, hold: f64, over: f64| age < hold + over;
-    if fading(lamp_age, 3.0, OVER_S) || fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
+    if !c.mem.car.next_street.is_empty() || fading(lamp_age, 3.0, OVER_S) || fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
         c.animating = true;
     }
     hud_prompts(p, c, ey);
 }
 
 fn next_turn(p: &mut Painter, c: &mut Ctx, turn: Turn, metres: f32, into: &str, mph: bool, ey: f32) {
-    let size = c.len(Len::Clamp(theme::px(15.0), theme::vw(1.05), theme::px(22.0)));
+    let size = c.len(Len::Clamp(theme::px(18.0), theme::vw(1.25), theme::px(28.0)));
     let s = st(Stack::HudDisplay, 600, size).tracking(0.06).upper();
     let (value, unit) = say(metres, mph);
     let text = match turn {
@@ -230,8 +260,8 @@ fn lamp_signs(p: &mut Painter, c: &mut Ctx, lamps: u8, ex: f32, ey: f32) {
         return;
     }
     let size = c.len(Len::Clamp(theme::px(13.0), theme::vw(0.92), theme::px(19.0)));
-    let w = c.len(Len::Clamp(theme::px(210.0), theme::vw(14.0), theme::px(380.0)));
-    let (mut x, y) = (c.vp.w - ex - w, c.vp.h - ey - w * 0.44 - size * 1.4);
+    let w = plate_w(c);
+    let (mut x, y) = (c.vp.w - ex - w, c.vp.h - ey - plate_h(w, true) - size * 1.4);
     let green = theme::hex(0x46e07a);
     let r = Rect::new(x, y - size * 0.3, w, size * 1.6);
     p.rrect(r, size * 0.4, rgba(13, 17, 24, 0.64));
@@ -259,9 +289,9 @@ fn lamp_signs(p: &mut Painter, c: &mut Ctx, lamps: u8, ex: f32, ey: f32) {
 
 /// Our own instrument: a low plate with the gear, a large speed and a straight rev bar.
 #[allow(clippy::too_many_arguments)]
-fn cluster(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, speed_kph: f32, mph: bool, revs: bool, ex: f32, ey: f32) {
-    let w = c.len(Len::Clamp(theme::px(210.0), theme::vw(14.0), theme::px(380.0)));
-    let h = w * if revs { 0.44 } else { 0.36 };
+fn cluster(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: bool, revs: bool, ex: f32, ey: f32) {
+    let w = plate_w(c);
+    let h = plate_h(w, revs);
     let plate = Rect::new(c.vp.w - ex - w, c.vp.h - ey - h, w, h);
     let pad = w * 0.06;
     p.shadow(plate, h * 0.18, 6.0, 18.0, rgba(2, 5, 10, 0.40));
@@ -292,8 +322,8 @@ fn cluster(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, speed_kph: f3
         top += ch + pad * 0.3;
     }
 
-    let big = st(Stack::HudDisplay, 600, w * 0.215);
-    let small = st(Stack::HudSans, 600, w * 0.052).tracking(0.12).upper();
+    let big = st(Stack::HudDisplay, 600, w * 0.245);
+    let small = st(Stack::HudSans, 600, w * 0.070).tracking(0.10).upper();
     let base = plate.bottom() - pad * 0.9;
     c.fmt.clear();
     let _ = write!(c.fmt, "{speed}");
@@ -307,7 +337,7 @@ fn cluster(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, speed_kph: f3
     *c.fmt = value;
 
     // The gear in its own box at the left.
-    let gear = gear_label(d, speed_kph);
+    let gear = gear_label(d, speed);
     let side = (base - top).max(w * 0.16).min(w * 0.19);
     let g = Rect::new(plate.x + pad, plate.bottom() - pad * 0.6 - side, side, side);
     p.rrect(g, side * 0.2, rgba(255, 255, 255, 0.08));
@@ -342,9 +372,9 @@ mod tests {
     #[test]
     fn the_gear_is_the_cars_own_and_the_revs_end_above_its_red_line() {
         let d = DriveHud { gear: 2, ..Default::default() };
-        assert_eq!(gear_label(&d, 0.0), "P");
-        assert_eq!(gear_label(&d, 50.0), "3");
-        assert_eq!(gear_label(&DriveHud { reverse: true, ..d }, 8.0), "R");
+        assert_eq!(gear_label(&d, 0), "P");
+        assert_eq!(gear_label(&d, 31), "3");
+        assert_eq!(gear_label(&DriveHud { reverse: true, ..d }, 5), "R");
         assert_eq!(rev_full(6000.0), 7000.0);
         assert_eq!(rev_full(5500.0), 7000.0);
         assert_eq!(rev_full(4000.0), 5000.0);

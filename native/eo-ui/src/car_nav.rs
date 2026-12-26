@@ -11,6 +11,14 @@ const AGAIN_S: f64 = 2.0;
 /// This near the marked place the trip is over.
 const THERE_M: f32 = 25.0;
 
+/// A destination asked for from outside (a tool, the live rows `car/nav`), taken on the next frame.
+static ASKED: std::sync::Mutex<Option<Option<[f32; 2]>>> = std::sync::Mutex::new(None);
+
+/// Mark the place to drive to, or take the mark away (`None`).
+pub fn car_mark_request(dest: Option<[f32; 2]>) {
+    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(dest);
+}
+
 pub(crate) struct CarNav {
     pub streets: NavIndex,
     graph: RoadGraph,
@@ -32,6 +40,9 @@ impl CarNav {
 
     /// Once a frame with the car's (or the walker's) place.
     pub fn tick(&mut self, at: [f32; 2], heading: f32, now: f64) {
+        if let Some(asked) = ASKED.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.mark(asked);
+        }
         let Some(dest) = self.dest else { return };
         if (at[0] - dest[0]).hypot(at[1] - dest[1]) < THERE_M {
             self.mark(None);

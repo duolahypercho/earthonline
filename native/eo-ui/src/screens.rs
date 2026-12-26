@@ -61,6 +61,7 @@ pub(crate) struct Ctx<'a> {
     pub map_pin: Option<[f32; 2]>,
     /// (`--car-hud`) The place to drive to and the way there.
     pub destination: Option<[f32; 2]>,
+    pub hud_picked: bool,
     pub route: Option<&'a crate::route::Route>,
     /// The places the map pins (`MapPois::places`, `crate::pins`; empty: the map
     /// as before), the one the map pin marks, and where this frame put them

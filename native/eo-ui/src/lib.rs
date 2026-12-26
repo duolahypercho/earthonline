@@ -25,6 +25,7 @@ pub mod map;
 pub mod map_palette; // the map marks' palettes, from the design system's tokens (`MapPois::palette`)
 pub mod nav; // (`--car-hud`) a car's centre screen: the streets round it
 mod car_nav;
+pub use car_nav::car_mark_request;
 pub mod route; // (`--car-hud`) the way to a marked place on the city's roads
 pub mod photo; // the photo mode panel
 pub mod pins; // the pause map's place pins: `map::MapPois::places`, drawn and clicked (`Ui::set_map_places`)
@@ -415,6 +416,9 @@ pub(crate) struct CarHudMemory {
     pub street_at: f64,
     /// Whether the car HUD was drawn on the last HUD frame.
     pub seen: bool,
+    /// A street name not yet held long enough to announce, and since when.
+    pub next_street: String,
+    pub next_street_at: f64,
     pub lamps: u8,
     pub lamps_at: f64,
 }
@@ -489,6 +493,9 @@ pub struct Ui {
     pub text_halo: bool,
     pub(crate) hud_mem: HudMemory,
     car: Option<car_nav::CarNav>,
+    /// The player chose a HUD of their own (a saved setting, or the menu's row): the car's HUD
+    /// keeps "minimal" only then, not when `--play-hud` set it for walking.
+    hud_picked: bool,
     pub(crate) hits: Vec<Hit>,
     pub(crate) focus: Option<usize>,
     pub(crate) hover: Option<usize>,
@@ -558,6 +565,7 @@ impl Ui {
     /// settings persist (None: in memory only, as with blocked storage).
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, repo_root: Option<&Path>, settings_path: Option<PathBuf>, map: Option<MapInputs<'_>>) -> Ui {
         let settings = settings_path.as_deref().map(Settings::load).unwrap_or_default();
+        let hud_picked = !settings.player.is_default_except_hdr();
         // (`--car-hud`) the streets and the road graph, built only with the switch on
         let car = map.as_ref().filter(|_| eo_data::drive_next::on("car-hud")).map(|m| car_nav::CarNav::new(m.city));
         let mut gpu = UiGpu::new(device, queue);
@@ -615,6 +623,7 @@ impl Ui {
             text_halo: false,
             hud_mem: HudMemory::default(),
             car,
+            hud_picked,
             hits: Vec::with_capacity(64),
             focus: Some(0),
             hover: None,
@@ -1314,6 +1323,7 @@ impl Ui {
             pause_view: self.pause_view,
             map_teleport: self.map_teleport,
             map_pin: self.map_pin.filter(|_| self.map_teleport),
+            hud_picked: self.hud_picked,
             destination: self.car.as_ref().and_then(|c| c.dest),
             route: self.car.as_ref().and_then(|c| c.route.as_ref()),
             map_places: self.map.as_ref().and_then(|m| m.pois.as_ref()).map_or(&[][..], |p| p.places.as_slice()),
@@ -1728,7 +1738,10 @@ impl Ui {
                     self.settings.features.preset = Some("custom".into());
                 }
             }
-            "hudVisibility" => cycle_str(&mut self.settings.player.hud_visibility, settings::HUD_VISIBILITY_MODES),
+            "hudVisibility" => {
+                self.hud_picked = true;
+                cycle_str(&mut self.settings.player.hud_visibility, settings::HUD_VISIBILITY_MODES)
+            }
             "perfReadout" => {
                 cycle_str(&mut self.settings.player.perf_readout, settings::PERF_READOUT_MODES);
                 self.settings.performance.show_fps = self.settings.player.perf_readout != "off";
