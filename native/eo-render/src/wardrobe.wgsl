@@ -87,6 +87,13 @@ struct ComplexionTile {
     lod: f32,
 }
 
+fn generated_lips(uv: vec2f) -> bool {
+    return uv.x > 0.25 && uv.x < 0.5 && uv.y > 0.75;
+}
+
+fn generated_face(uv: vec2f) -> bool {
+    return uv.x > 0.5 && uv.x < 0.75 && uv.y > 0.75;
+}
 // The close-up head owns the last quarter of the bottom swatch row.
 // Its top-down UVs stay continuous across tiles, even during expressions.
 fn generated_atlas(uv: vec2f) -> bool {
@@ -149,6 +156,30 @@ fn fitted_lids(u: f32, side: f32, height_scale: f32) -> vec4f {
               + dot(exp(-b*b), vec2f(0.32,-0.12));
     return vec4f(corner, corner+opening*upper, corner+opening*lower,
                  pow(max(0.0, 1.0-u*u), 0.77));
+}
+
+fn generated_lid_delta(pos: vec3f, part: u32, fit: vec4f, close: f32) -> vec3f {
+    if (close <= 0.0) { return vec3f(0.0); }
+    let u = clamp((abs(pos.x)-fit.x)/fit.y,-1.0,1.0);
+    let lid = fitted_lids(u, sign(pos.x), fit.w);
+    // The near mesh uses the crowd's three-part eye. Collapse the
+    // exposed white and iris behind the lids without adding baked gaze.
+    if (part == 2u) {
+        let rim = 1.0 - smoothstep(0.006, 0.013, abs(pos.y - lid.x));
+        return vec3f(0.0, lid.x - pos.y, 0.001) * (close * rim);
+    }
+    if (part == 1u || part == 3u) {
+        return vec3f(0.0, lid.x - pos.y, -0.009) * close;
+    }
+    if (part != 7u && part != 8u) { return vec3f(0.0); }
+    let top = part == 7u;
+    let margin = select(lid.z, lid.y, top);
+    let d = abs(pos.y-margin);
+    let follow = 1.0-smoothstep(0.0012,select(0.0073,0.0067,top),d);
+    let contact = smoothstep(0.0,0.055+150.0*max(0.0,d-0.0006),1.0-u*u);
+    let travel = close * follow * contact;
+    let seam = lid.x - select(0.00081,0.00109,top)*lid.w;
+    return vec3f(0.0, travel*(seam-margin), travel*lid.w*select(0.00225,0.00290,top));
 }
 
 fn complexion(p: vec3<f32>, base: vec3<f32>, start: i32, footprint: f32, fitted: bool, bare: f32) -> vec3<f32> {

@@ -52,6 +52,21 @@ pub(super) fn report(draws: &[ActiveHeroDraw], instances: &[HeroInstanceData]) -
     json!({"accepted":draws.len(),"generated":assignments})
 }
 
+/// Reuse the same lid fit in the baked, live and previous-pose shaders.
+pub(super) fn lids() -> &'static str {
+    let source = crate::wgsl!("../wardrobe.wgsl");
+    &source[source.find("fn fitted_lids(").unwrap()..source.find("fn complexion(p:").unwrap()]
+}
+
+/// Original heads use the shared pigment and relief tiles, bound here to
+/// the live pass's equivalent texture arrays.
+pub(super) fn generated_skin() -> String {
+    let source = crate::wgsl!("../wardrobe.wgsl");
+    source[source.find("fn skin_grain(").unwrap()..source.find("fn skin_diffusion(").unwrap()]
+        .replace("kit_sampler", "h_samp_clamp")
+        .replace("kit_", "h_atlas_")
+}
+
 /// Only the atlas-independent colour functions are shared with the crowd.
 /// Preserve the live pass's own cloth roughness, weave, AO and shell shape.
 pub(super) fn source(on: bool) -> String {

@@ -47,6 +47,7 @@ const HERO_IFLAG_SHELTERED: u32 = 4194304u;
 const HERO_IFLAG_EXPLICIT_WETNESS: u32 = 8388608u;
 // Renderer-only bits of rig_info.y alongside the joint count.
 const HERO_JOB_REDUCED: u32 = 1u << 31u;
+const HERO_JOB_CLOSEUP: u32 = 1u << 29u;
 const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
 
 fn hero_is_portrait(flags: u32) -> bool {

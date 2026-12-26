@@ -236,6 +236,81 @@ fn agent_colour_pipeline_draws_a_sedan_on_the_ground() {
 }
 
 #[test]
+fn generated_closeup_crowd_respects_the_lens_and_keeps_its_caster() {
+    use eo_agents::{AgentMaterial, AgentVertex, GpuMesh, GpuModel};
+    use eo_render::look::{LookOptions, ShaderFeatures, with_shader_features};
+    use eo_render::people_hero::{HeroPeopleFeatures, with_hero_features};
+    let ctx = ctx();
+    let mut lib = Library::default();
+    lib.generator = Some(eo_agents::wardrobe::Generator::new(42));
+    lib.meta.people_source = "original".into();
+    lib.meta.people_models = vec![0];
+    lib.meta.atlas_res = 4;
+    let mut atlas = eo_agents::people::Atlas { res: 4, ..Default::default() };
+    atlas.maps = std::array::from_fn(|_| [200, 160, 140, 255].repeat(16));
+    lib.atlases.push(atlas);
+    lib.materials.push(AgentMaterial {
+        flags: eo_agents::M_ATLAS, base: [0.034, 0.014, 0.026, 1.0],
+        params: [0.01, 0., 0., 1.], ..Default::default()
+    });
+    lib.meta.clip_frames = [1; 4];
+    lib.bones = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]].repeat(55);
+    // The two levels cover the same garment. The close one has a centre vertex.
+    for pos in [[-0.4, 0., 0.], [0.4, 0., 0.], [0., 1.8, 0.], [0., 0.6, 0.]] {
+        lib.vertices.push(AgentVertex {
+            pos, uv: [41000, 11000], normal: [0, 0, 127, 0], weights: [255, 0, 0, 0],
+            tag: eo_agents::tag_with_role(0, 0, eo_agents::M_ROLE_CLOTH), ..Default::default()
+        });
+    }
+    lib.indices.extend([0, 1, 3, 1, 2, 3, 2, 0, 3, 0, 1, 2]);
+    let near = GpuMesh { first_index: 9, index_count: 3, pad: [0, 55, 0], ..Default::default() };
+    lib.meshes = vec![GpuMesh { first_index: 0, index_count: 9, ..near }, near, near, near];
+    lib.models.push(GpuModel {
+        class: eo_agents::CLASS_PERSON, meshes: [0, 1, 2, 3], joints: 55,
+        center: [0., 0.9, 0.], radius: 1.2, ..Default::default()
+    });
+    let shaders = ShaderFeatures { npc_hero: true, ..ShaderFeatures::of(&LookOptions::default(), false, false, false) };
+    with_shader_features(shaders, || {
+        for enabled in [false, true] {
+            let features = HeroPeopleFeatures {
+                live_pose: true, people_portrait: enabled, ..HeroPeopleFeatures::NONE
+            };
+            with_hero_features(features, || {
+                let r = renderer(&ctx, &lib);
+                r.look.set_time_of_day(12.0);
+                let agents = r.agents.get().unwrap();
+                let mut cam = Camera::new(Vec3::Y * 1.6, 0., 0., W as f32 / H as f32);
+                let mut draw = |fov, z: f32, flags, scale| {
+                    cam.fov_y_deg = fov;
+                    let a = GpuAgent {
+                        flags, scale, pos: [0., 0., -z], rot: Quat::IDENTITY.to_array(),
+                        color: lib.generator.unwrap().walker(0, 1), clip: CLIP_IDLE, ..Default::default()
+                    };
+                    agents.upload(&ctx.queue, &[a]);
+                    let image = render(&ctx, &r, &cam, 1);
+                    let cmds = agents.commands_readback(&ctx).unwrap();
+                    assert_eq!(cmds[0][1] + cmds[1][1], 1);
+                    (cmds[1][1], image, cmds)
+                };
+                let (near, image, cmds) = draw(50., 4.8, 0, 1.);
+                assert_eq!(near, u32::from(enabled));
+                let n = agents.mesh_count as usize;
+                let c0 = &cmds[2 * n..3 * n];
+                assert_eq!((c0[0][1], c0[1][1], c0[2][1]), (0, 0, 1));
+                assert_eq!(draw(50., 3., 0, 1.).0, 0);
+                assert_eq!(draw(17., 4.8, 0, 1.).0, 0);
+                assert_eq!(draw(50., 4.8, 0, 1.25).0, 0);
+                assert_eq!(draw(50., 4.8, eo_agents::AGENT_PLAYER, 1.).0, 0);
+                agents.upload(&ctx.queue, &[]);
+                cam.fov_y_deg = 50.;
+                let empty = render(&ctx, &r, &cam, 1);
+                assert!(image.iter().zip(&empty).any(|(a, b)| (a - b).abs() > 0.01));
+            });
+        }
+    });
+}
+
+#[test]
 fn gpu_cull_draws_the_frustum_and_caps_the_near_tier() {
     let ctx = ctx();
     let lib = library();

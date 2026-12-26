@@ -329,6 +329,25 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
             lod = max(lod, by_distance);
+            // sf:NPC_HERO+
+            // Only unclaimed street residents reach this branch. The uploaded
+            // model opts in when LOD1 has the same surface and baked rig.
+            // A standing head at the edge of the view uses camera depth, not
+            // radial distance. Shadow assignments keep their own tiers.
+            if (lod < 3u && cls == AG_PERSON && a.clip <= 3u && m.wheel[0].w > 0.0) {
+                let head = a.pos + ag_rotate(a.rot, (m.wheel[0].xyz + vec3f(0., 1.6, 0.)) * a.scale);
+                let depth = (ag.view_proj * vec4f(head, 1.)).w;
+                let focal = length(vec3f(ag.view_proj[0].y, ag.view_proj[1].y, ag.view_proj[2].y));
+                if (focal > 0.0) {
+                    // The head occupies 0.24 m. At 1080p, 45 and 16 pixels
+                    // are enough for the last two tiers. Never promote above
+                    // the existing distance and per-tier population limits.
+                    let extent = focal * max(a.scale, 0.25);
+                    if (depth > extent * m.wheel[0].w) { lod = max(lod, 1u); }
+                    if (depth > extent * (0.12 * 1080.0 / 45.0)) { lod = max(lod, 2u); }
+                    if (depth > extent * (0.12 * 1080.0 / 16.0)) { lod = 3u; }
+                }
+            }            // sf:end
             // a corridor vehicle past the box tier keeps its box (the frustum's far plane ends it).
             if (lod >= 4u && cls == 0u && (a.flags & AG_CORRIDOR) != 0u && (ag.misc.w & 1u) != 0u) {
                 lod = 3u;

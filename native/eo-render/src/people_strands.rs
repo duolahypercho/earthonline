@@ -551,7 +551,7 @@ impl PeopleStrandsGpu {
         portrait_only: bool,
     ) -> Self {
         // Mixed catalogs reserve all of the shared pool for the cast.
-        // A single verified scalp can only submit the chosen prefix once.
+        // A cast of measured scalps submits the nearest prefix once.
         let capacity = if features.people_portrait && portrait_only {
             PORTRAIT_KNOTS
         } else { STRAND_SIM_VERT_CAP };

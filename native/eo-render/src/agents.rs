@@ -880,17 +880,7 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
                 } else if (face_part == 7u || face_part == 8u) {
                     if (close > 0.0) {
                         let fit = materials[tag & 0xffffu].base;
-                        let u = clamp((abs(pos.x)-fit.x)/fit.y,-1.0,1.0);
-                        let lid = fitted_lids(u, sign(pos.x), fit.w);
-                        let top = face_part == 7u;
-                        let margin = select(lid.z, lid.y, top);
-                        let d = abs(pos.y-margin);
-                        let follow = 1.0-smoothstep(0.0012,select(0.0073,0.0067,top),d);
-                        let contact = smoothstep(0.0,0.055+150.0*max(0.0,d-0.0006),1.0-u*u);
-                        let travel = close * follow * contact;
-                        let seam = lid.x - select(0.00081,0.00109,top)*lid.w;
-                        bind_pos.y += travel*(seam-margin);
-                        bind_pos.z += travel*lid.w*select(0.00225,0.00290,top);
+                        bind_pos += generated_lid_delta(pos, face_part, fit, close);
                     }
                 } else if (face_part <= 3u) {
                     let seam = 1.6568 + 0.05 * (abs(pos.x) - 0.034);
@@ -942,15 +932,6 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
         src = src.replace("// GENERATED_ATLAS_END", "}");
         // The bottom-row swatches and the head atlas have regional roughness.
         // Their oil and moisture must not switch them to another material.
-        src.push_str(r#"
-fn generated_lips(uv: vec2f) -> bool {
-    return uv.x > 0.25 && uv.x < 0.5 && uv.y > 0.75;
-}
-
-fn generated_face(uv: vec2f) -> bool {
-    return uv.x > 0.5 && uv.x < 0.75 && uv.y > 0.75;
-}
-"#);
         // Cooked characters use the explicit AgentMaterial role. Keep the
         // procedural atlas regions only for the original generated bodies.
         src.push_str(&format!("\nfn person_material_role(flags: u32) -> u32 {{ return (flags >> {}u) & 15u; }}\n",eo_agents::M_PERSON_ROLE_SHIFT));
@@ -2095,6 +2076,9 @@ fn glass_draw_end(meshes: &[eo_agents::GpuMesh]) -> u32 {
 /// These describe registration. Which mesh was uploaded is a per-frame decision.
 pub struct PortraitRegistration {
     pub name: String,
+    pub hair: Option<eo_agents::PortraitHair>,
+    pub speech_rig: bool,
+    pub near_mesh: Option<u32>,
     pub manifest_sha256: String,
     pub fit_sha256: Option<String>,
     pub stature_m: Option<f32>,
@@ -2232,7 +2216,8 @@ pub struct AgentsGpu {
     dented_rays: Option<crate::agents_dents_rays::DentedRays>,
     /// (`--rt-reflect`, `--rt-gi`, `--rt-shadows`, `--glass-rt`) cooked vehicle body models for `RtScene::set_agent_library` (None when RT off).
     compact_pipeline: Option<&'static str>,
-    portrait: Option<Box<PortraitRegistration>>,
+    portraits: Box<[PortraitRegistration]>,
+    residents: Box<[PortraitRegistration]>,
     has_rail: bool,
     /// (`--wheel-blur`) the wheels that turn, for the motion blur.
     pub(crate) turning: Option<crate::wheel_blur::Turning>,
@@ -2367,6 +2352,50 @@ impl AgentPipes {
             cache: None,
         })
     }
+}
+
+// The near head has 68 sides and 67 rows. At 1080p, a sixteenth of
+// the frame is 67.5 pixels. The live and baked paths use the same scale.
+pub(crate) const GENERATED_HEAD_M: f32 = 0.24;
+pub(crate) const GENERATED_NEAR_HEAD_FRACTION: f32 = 1.0 / 16.0;
+
+/// For a model identified by Wardrobe::original, return the smaller baked
+/// mesh only when it can keep the same skin, clothes and joint palette.
+pub(crate) fn generated_closeup_near(lib: &Library, model: u32) -> Option<u32> {
+    let body = lib.models.get(model as usize)?;
+    let [close_id, near_id, ..] = body.meshes;
+    let close = lib.meshes.get(close_id as usize)?;
+    let near = lib.meshes.get(near_id as usize)?;
+    if body.class != eo_agents::CLASS_PERSON || body.joints != 55
+        || close.pad != [body.skeleton, body.joints, 0] || near.pad != close.pad
+        || near.index_count >= close.index_count
+    {
+        return None;
+    }
+    let mut material = None;
+    for mesh in [close, near] {
+        if mesh.glass_count != 0 || mesh.index_count == 0 || mesh.index_count % 3 != 0 {
+            return None;
+        }
+        let end = mesh.first_index.checked_add(mesh.index_count)?;
+        let indices = lib.indices.get(mesh.first_index as usize..end as usize)?;
+        let vertices = lib.vertices.get(usize::try_from(mesh.base_vertex).ok()?..)?;
+        for &index in indices {
+            let v = vertices.get(index as usize)?;
+            let id = (v.tag & 0xffff) as usize;
+            // Only LOD0 carries optional authored head charts (generated_atlas).
+            if *material.get_or_insert(id) != id || v.uv.iter().all(|&u| u > 49152) {
+                return None;
+            }
+        }
+    }
+    let mat = lib.materials.get(material?)?;
+    if mat.flags & eo_agents::M_ATLAS == 0 || mat.params[3] <= 0.0
+        || !mat.base[..2].iter().all(|v| (0.0..0.1).contains(v) && *v > 0.0)
+    {
+        return None;
+    }
+    Some(near_id)
 }
 
 /// (`--car-finish`) The first person (or creature) mesh, where every
@@ -3103,7 +3132,7 @@ impl AgentsGpu {
         // Assembled appearances reuse target textures, but each mesh has
         // its own vertices and morph ranges. Check whole-buffer bindings
         // against this device before allocating the upload buffers.
-        if lib.meta.metahuman_actor.is_some() {
+        if lib.meta.metahuman_actor.is_some() || lib.meta.metahuman_crowd.is_some() {
             let limits = d.limits();
             let cap = limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size));
             for (name, bytes) in [
@@ -3183,11 +3212,31 @@ impl AgentsGpu {
             } else {
                 std::borrow::Cow::Borrowed(lib.models.as_slice())
             };
-            if let Some(cast) = &lib.meta.metahuman_actor {
+            let features = crate::people_hero::hero_features();
+            let portraits = features.people_portrait && features.live_pose && lib.generator.is_some();
+            for cast in lib.meta.metahuman_actor.iter().chain(&lib.meta.metahuman_crowd) {
                 // Only the uploaded model uses this marker. Person contact anchors use pad.xy.
                 let models = data.to_mut();
                 for &id in &cast.models {
                     models[id as usize].pad[3] = u32::from_le_bytes(*b"EOH1");
+                    // LOD0 also holds the full facial controls. A bystander
+                    // outside the live slots only needs it above 1/8 screen.
+                    if portraits && models[id as usize].meshes[1..].iter().all(|&i| {
+                        lib.meshes.get(i as usize).is_some_and(|m| m.index_count > 0)
+                    }) {
+                        models[id as usize].wheel[0][3] = GENERATED_HEAD_M / (2.0 / 8.0);
+                    }
+                }
+            }
+            if portraits {
+                let wardrobe = rt_wardrobe::Wardrobe::original(lib);
+                for &id in &lib.meta.people_models {
+                    if wardrobe.contains(id) && generated_closeup_near(lib, id).is_some() {
+                        // Store the projected-size test beside the head's rest offset,
+                        // only in the uploaded copy. Zero keeps the distance tiers.
+                        data.to_mut()[id as usize].wheel[0][3] =
+                            GENERATED_HEAD_M / (2.0 * GENERATED_NEAR_HEAD_FRACTION);
+                    }
                 }
             }
             init("agent-models", bytemuck::cast_slice(data.as_ref()), U::STORAGE)
@@ -4111,6 +4160,25 @@ impl AgentsGpu {
             let skins = page_cull::Skins { models: &lib.models, meshes: &lib.meshes, indices: &lib.indices, vertices: &lib.vertices, bones: &lib.bones, clip_base: lib.meta.clip_base, clip_frames: lib.meta.clip_frames };
             page_cull::PeopleCull::new(d, &skins, &agents, &cmds, &visible, look.shadow_view_buffer(), mesh_count, (n * VIEWS) as u32)
         });
+        let register = |cast: &eo_agents::library::metahuman::Installed| -> Box<[PortraitRegistration]> {
+            cast.models.iter().zip(&cast.names).filter_map(|(&model, name)| {
+                let mesh = lib.meta.hero_models.iter().find(|h| h.model == model)?;
+                Some(PortraitRegistration {
+                    name: name.clone(),
+                    hair: cast.portrait_hair_for(model),
+                    speech_rig: cast.speech_rig_for(model),
+                    near_mesh: cast.portrait_mesh_for(model),
+                    manifest_sha256: cast.manifest_sha256.clone(),
+                    fit_sha256: cast.fit_sha256.clone(),
+                    stature_m: cast.stature_for(model),
+                    model,
+                    base_vertex: mesh.base_vertex,
+                    vertices: mesh.vertex_count,
+                    trace_skin_vertices: [0, 1].map(|lod| rt_skin_src.as_ref()
+                        .and_then(|s| s.keys.get(&(model, lod))).map(|k| k.vcount)),
+                })
+            }).collect()
+        };
         Ok(Self {
             page_cull,
             enabled: AtomicBool::new(true),
@@ -4211,21 +4279,8 @@ impl AgentsGpu {
             dents,
             dented_rays,
             compact_pipeline,
-            portrait: lib.meta.metahuman_actor.as_ref().and_then(|cast| {
-                let &model = cast.models.first()?;
-                let mesh = lib.meta.hero_models.iter().find(|h| h.model == model)?;
-                Some(Box::new(PortraitRegistration {
-                    name: cast.names.first()?.clone(),
-                    manifest_sha256: cast.manifest_sha256.clone(),
-                    fit_sha256: cast.fit_sha256.clone(),
-                    stature_m: cast.stature_m,
-                    model,
-                    base_vertex: mesh.base_vertex,
-                    vertices: mesh.vertex_count,
-                    trace_skin_vertices: [0, 1].map(|lod| rt_skin_src.as_ref()
-                        .and_then(|s| s.keys.get(&(model, lod))).map(|k| k.vcount)),
-                }))
-            }),
+            portraits: lib.meta.metahuman_actor.as_ref().map(register).unwrap_or_default(),
+            residents: lib.meta.metahuman_crowd.as_ref().map(register).unwrap_or_default(),
             has_rail,
             turning: crate::wheel_blur::enabled().then(|| crate::wheel_blur::Turning::new(lib)),
             rt_lib,
@@ -4387,7 +4442,19 @@ impl AgentsGpu {
     }
 
     pub fn portrait(&self) -> Option<&PortraitRegistration> {
-        self.portrait.as_deref()
+        self.portraits.first()
+    }
+
+    pub fn portraits(&self) -> &[PortraitRegistration] {
+        &self.portraits
+    }
+
+    pub fn residents(&self) -> &[PortraitRegistration] {
+        &self.residents
+    }
+
+    fn portrait_model(&self, model: u32) -> Option<u32> {
+        self.portraits.iter().chain(&self.residents).any(|p| p.model == model).then_some(model)
     }
 
     /// Whether the full rail reflection shader was compiled for this library.
@@ -4711,7 +4778,7 @@ impl AgentsGpu {
                         scale: a.scale,
                         model: a.model,
                         pose,
-                        color_flags: self.rt_wardrobe.color_flags(a.color, a.model, self.portrait.as_ref().map(|p| p.model)),
+                        color_flags: self.rt_wardrobe.color_flags(a.color, a.model, self.portrait_model(a.model)),
                         flags: a.flags,
                         agent: agent_i as u32,
                     });
@@ -4727,7 +4794,7 @@ impl AgentsGpu {
             cands.clear();
             for (agent_i, a) in agents[..n].iter().enumerate() {
                 if a.scale > 0.0 && (src.keys.contains_key(&(a.model, 0)) || src.keys.contains_key(&(a.model, 1))) {
-                    let color_flags = self.rt_wardrobe.color_flags(a.color, a.model, self.portrait.as_ref().map(|p| p.model));
+                    let color_flags = self.rt_wardrobe.color_flags(a.color, a.model, self.portrait_model(a.model));
                     let player_center = src.player.and_then(|p| p.camera_center(a));
                     cands.push(crate::rt_match::SkinCand { player_center, agent: agent_i as u32, model: a.model, pos: a.pos, scale: a.scale, color_flags });
                 }
@@ -5963,6 +6030,42 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn generated_closeup_near_keeps_the_original_surface_and_baked_rig() {
+        use eo_agents::{AgentMaterial, AgentVertex, GpuMesh, GpuModel};
+        let mut lib = super::Library::default();
+        lib.models.push(GpuModel {
+            class: eo_agents::CLASS_PERSON, meshes: [0, 1, 1, 1], joints: 55,
+            ..Default::default()
+        });
+        lib.materials.push(AgentMaterial {
+            flags: eo_agents::M_ATLAS, base: [0.034, 0.014, 0.026, 1.0],
+            params: [0.01, 0., 0., 1.], ..Default::default()
+        });
+        lib.vertices.resize(7, AgentVertex::default());
+        lib.indices.extend([0, 1, 2, 0, 2, 3, 0, 1, 2]);
+        lib.meshes.push(GpuMesh { index_count: 6, pad: [0, 55, 0], ..Default::default() });
+        lib.meshes.push(GpuMesh { first_index: 6, index_count: 3, base_vertex: 4, ..lib.meshes[0] });
+        let eligible = |lib: &super::Library| super::generated_closeup_near(lib, 0);
+        assert_eq!(eligible(&lib), Some(1));
+
+        lib.vertices[3].uv = [49153, 49153];
+        assert_eq!(eligible(&lib), None, "authored head tiles are only on the close mesh");
+        lib.vertices[3].uv = [49153, 32768];
+        assert_eq!(eligible(&lib), Some(1), "ordinary clothing swatch");
+        lib.vertices[6].tag = 1;
+        assert_eq!(eligible(&lib), None, "different material");
+        lib.vertices[6].tag = 0;
+        lib.meshes[1].pad[0] = 1;
+        assert_eq!(eligible(&lib), None, "different skeleton");
+        lib.meshes[1].pad[0] = 0;
+        lib.materials[0].base = [1.; 4];
+        assert_eq!(eligible(&lib), None, "legacy generated resident");
+        lib.materials[0].base = [0.034, 0.014, 0.026, 1.0];
+        lib.meshes[1].index_count = 0;
+        assert_eq!(eligible(&lib), None, "missing near mesh");
     }
 
     #[test]

@@ -63,7 +63,7 @@ struct HeroMorphDelta {
     dnz_pad: u32,      // lo16 = f16 dnz, hi16 = optional f16 compression
 };
 
-// Matches people_hero.rs::HeroJob (48 bytes).
+// Matches people_hero.rs::HeroJob (64 bytes).
 struct HeroJob {
     hero_slot: u32,
     src_base: u32,
@@ -74,6 +74,7 @@ struct HeroJob {
     baked_frame: u32,
     pad: u32,
     head_origin: vec4<f32>,
+    lid_fit: vec4<f32>,
 };
 
 // Matches people_hero.rs::HeroPrevInstance (64 bytes, 16-byte aligned).
@@ -257,6 +258,15 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
         let n_m = nrm + dn;
         if (dot(n_m, n_m) > 1e-6) {
             nrm = normalize(n_m);
+        }
+    }
+
+    if (job.lid_fit.y > 0.0) {
+        let part = (v.tag >> 16u) & 255u;
+        if ((part >= 1u && part <= 3u) || part == 7u || part == 8u) {
+            let local = bind_pos - job.head_origin.xyz + vec3f(0.0, 1.60, 0.04);
+            let blink = hv_prev_morph_weight_raw(prev_morph_slot, select(24u, 23u, local.x > 0.0));
+            pos += generated_lid_delta(local, part, job.lid_fit, blink);
         }
     }
 

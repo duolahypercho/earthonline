@@ -123,6 +123,7 @@ struct HeroJob {
     pad: u32,
     // Fallback bind-space head center (from HeroModelMeta) when instance head_origin.w == 0
     head_origin: vec4<f32>,
+    lid_fit: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> dispatch_info: HeroMorphDispatch;
@@ -136,6 +137,17 @@ struct HeroJob {
 @group(0) @binding(8) var<storage, read> baked_bones: array<vec4<f32>>;
 @group(0) @binding(9) var<storage, read> hero_jobs: array<HeroJob>;
 @group(0) @binding(10) var<storage, read_write> hero_out: array<HeroSkinnedVertex>;
+
+// Match hero_oct_encode. Rigid globe vertices share a constant basis, so
+// the interpolation cannot cross an octahedral seam within a triangle.
+fn sm_globe_axis(n: vec3<f32>) -> vec2<f32> {
+    let p = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
+    if (n.z >= 0.0) {
+        return p;
+    }
+    let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    return (vec2<f32>(1.0) - abs(p.yx)) * s;
+}
 
 fn sm_rotate_q(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
@@ -344,6 +356,15 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         let use_hd_uv = ((vflags & HERO_VFLAG_HD_UV) != 0u && select(has_hd_head, has_hd_body, is_hd_body)) || is_micro_groom;
         if (use_hd_uv) {
             uv = sm_unpack_unorm16x2(ex.hd_uv_unorm16);
+            // Keep the authored chart in full precision until skinning.
+            // The one-based tile is set only for the shared 4K head page.
+            let tile = (job.pad >> 8u) & 31u;
+            if (tile != 0u && !is_micro_groom && !is_hd_body) {
+                let n = tile - 1u;
+                let origin = vec2<f32>(f32(n & 3u), f32(n >> 2u));
+                let inset = vec2<f32>(0.5 / 1024.0);
+                uv = (origin + clamp(uv, inset, vec2<f32>(1.0) - inset)) * 0.25;
+            }
         } else {
             vflags = vflags & (~(HERO_VFLAG_HD_UV | HERO_VFLAG_HD_BODY));
         }
@@ -382,6 +403,15 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         let n_m = nrm + dn;
         if (dot(n_m, n_m) > 1e-6) {
             nrm = normalize(n_m);
+        }
+    }
+
+    if (job.lid_fit.y > 0.0) {
+        let part = (v.tag >> 16u) & 255u;
+        if ((part >= 1u && part <= 3u) || part == 7u || part == 8u) {
+            let local = bind_pos - job.head_origin.xyz + vec3f(0.0, 1.60, 0.04);
+            let blink = sm_morph_weight_raw(job.hero_slot, select(24u, 23u, local.x > 0.0));
+            pos += generated_lid_delta(local, part, job.lid_fit, blink);
         }
     }
 
@@ -488,6 +518,18 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     let authored = (job.pad & (1u | HERO_JOB_PORTRAIT)) != 0u;
     let use_bind = role == HERO_ROLE_CLOTH && (inst.mesh_slice.w != 0u || authored);
     o.head_local_ao = vec4<f32>(select(head_local, material_pos, use_bind), cavity_ao);
+    // HeroPeopleFeatures::eye_chart is bit 14. Chart 156 reads its iris
+    // from UV, leaving the former iris coordinates free. Preserve the side
+    // in head_local.x and the original tangent for the sclera normal map.
+    if (use_live && (job.pad & HERO_JOB_PORTRAIT) != 0u && (dispatch_info.baked.w & (1u << 14u)) != 0u
+        && (role == 4u || role == 5u) && (vflags & 0xf0u) == 0x50u && u32(round(thickness * 255.0)) == 156u) {
+        let r = sm_joint_rows(inst.rig_info.x, joints.x, job, true);
+        let forward = sm_rotate_q(inst.rot, vec3<f32>(r[0].z, r[1].z, r[2].z));
+        let right = sm_rotate_q(inst.rot, vec3<f32>(r[0].x, r[1].x, r[2].x));
+        let horizontal = sm_globe_axis(right);
+        o.head_local_ao = vec4<f32>(head_local.x, sm_globe_axis(forward), horizontal.y);
+        o.normal_root.w = horizontal.x;
+    }
     o.uv = uv;
     o.packed_tag = packed_tag;
     o.hero_aux = hero_aux;
