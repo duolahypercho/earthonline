@@ -333,6 +333,45 @@ pub fn more2() -> [f32; 4] {
 /// How many times the light of a dim person below ground `--station-rider-light` raises.
 pub const STATION_PEOPLE_GAIN: f64 = 4.0;
 
+/// The billows' own marine top stands lower in the morning, metres: at the preset's
+/// height the Golden Gate's towers (227 m) stood inside the bank and the camera at
+/// 228 m looked through its upper edge, where morning photographs show the tower
+/// tops clear.
+pub const FOG_TOP_DROP_M: f64 = 60.0;
+
+/// The morning's weight by the hour: 1 to 10 h, 0 from 14 h on (the evening bank
+/// stays as it was).
+pub fn morning_weight(hour: f64) -> f32 {
+    let t = ((hour.rem_euclid(24.0) - 10.0) / 4.0).clamp(0.0, 1.0);
+    (1.0 - t * t * (3.0 - 2.0 * t)) as f32
+}
+
+/// `Sky::fog2`: x the fog top's drop (m; lab toggle `fog_top_drop_m`), y the
+/// morning's share of the bank's changes (billow shade, fogged cables; lab toggle
+/// `fog_morning`, per cent). Both 0 in the evening.
+pub fn fog2(hour: f64) -> [f32; 4] {
+    let morning = morning_weight(hour);
+    let billows = strength("fog_billows", billows_on()) > 0.0;
+    let dflt = if billows { (FOG_TOP_DROP_M as f32 * morning) as u32 } else { 0 };
+    let drop = crate::lab::toggle_u32("fog_top_drop_m", dflt).min(200) as f32;
+    let share = crate::lab::toggle_u32("fog_morning", (morning * 100.0) as u32).min(100) as f32 / 100.0;
+    [drop, share, 0.0, 0.0]
+}
+
+/// The share of the street haze's clear-day part left past the lit fog's froxels
+/// under `--natural-twilight` (lab toggle `far_haze_clear_pct`; 100 as before).
+/// The atmosphere's aerosol is already there; with the whole street layer on top
+/// of it the bay, the far shore and the hills beyond were one flat sheet, where
+/// a clear evening (30-60 km visual range) shows them as separate layers.
+pub const FAR_HAZE_CLEAR_PCT: u32 = 20;
+
+/// lumen_haze.wgsl `parts.w`: the clear street haze's share taken off the far part.
+pub fn far_haze_cut() -> f32 {
+    let on = strength("natural_twilight", twilight_on()) > 0.0;
+    let pct = crate::lab::toggle_u32("far_haze_clear_pct", if on { FAR_HAZE_CLEAR_PCT } else { 100 }).min(100);
+    1.0 - pct as f32 / 100.0
+}
+
 /// `--station-rider-light` on the command line (off).
 pub fn rider_light_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -503,5 +542,22 @@ mod tests {
         assert_eq!(lamp_level(LAMP_CAP_X), LAMP_CAP_X);
         let (near, far) = (lamp_level(3000.0), lamp_level(30.0));
         assert!(far > LAMP_CAP_X && near > far && near < 20.0, "{near} {far}");
+    }
+
+    #[test]
+    fn natural_sky_wire_shader_validates_with_the_fogged_cables() {
+        let src = format!(
+            "{}\nconst LM_WIRE_JOINTS: bool = false;\nconst LM_WIRE_ROUND: bool = true;\nconst LM_WIRE_AERIAL_VERTEX: bool = false;\n{}",
+            crate::look::city_shader_source_wire(),
+            crate::wgsl!("landmarks_wire.wgsl")
+        );
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
+    }
+
+    #[test]
+    fn natural_sky_leaves_the_evening_bank_alone() {
+        assert_eq!(morning_weight(7.6), 1.0);
+        assert_eq!(morning_weight(18.84258), 0.0);
     }
 }

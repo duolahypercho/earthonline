@@ -110,6 +110,8 @@ struct Sky {
     more2: vec4<f32>,
     // natural_sky.rs `lamps`: x `--lamp-optics`, y the twilight's aerosol share
     lamps: vec4<f32>,
+    // natural_sky.rs `fog2`: x the fog top's drop with the billows (m), y the morning's share
+    fog2: vec4<f32>,
     // (`--sky-ground-light`) rgb the ground's albedo under the air (`at_ms_main`), w bit 1 on;
     // w bit 2 (`--sky-fit`) the clear sky held inside the CIE clear skies (`at_fit_on`)
     atmo_g: vec4<f32>,
@@ -210,6 +212,11 @@ fn sky_on(bits: u32, flag: u32) -> bool {
 /// haze thins with height (scale height 400 m, a 20 m dead band), so a ray
 /// climbing or falling |dh| metres crosses (1 - e^-u) / u of the range fog's
 /// view depth, u = (|dh| - 20) / 400.
+// The aerosol left above a marine inversion, as a share of the layer's under it: about 0.01
+// against 0.068 /km (photo.rs `SF_AEROSOL_EXT_PER_KM`) at 550 nm; an assumed round figure for
+// free-tropospheric air, not a measurement over this coast.
+const SKY_ABOVE_BANK_SHARE: f32 = 0.15;
+
 fn sky_path_density(dh: f32) -> f32 {
     let u = max(abs(dh) - 20.0, 0.0) / 400.0;
     return select(1.0, (1.0 - exp(-u)) / u, u > 1e-2);
