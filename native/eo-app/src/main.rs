@@ -280,6 +280,8 @@ pub struct Args {
     pub vehicle_entry: bool,
     /// the Rocketbox people walk the streets when the people folder (external/people, or EO_PEOPLE_ROOT) holds a copy; `--no-rocketbox` draws no people.
     pub rocketbox: bool,
+    /// Apply the motion switch when launching. Registry probes also use the parser.
+    pub rocketbox_motions: bool,
     /// (`--fleet-v4`; off in plain runs, on in the play look) the bodies public/assets/vehicles/fleet-v4
     /// holds draw from its files instead of fleet-v3's (eo-agents
     /// `CookOptions::fleet_v4`); `--no-fleet-v4`: fleet-v3's, as before.
@@ -792,6 +794,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        rocketbox_motions: true,
         sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
@@ -1666,7 +1669,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)),
             "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge",
-            "--no-rocketbox-motions" => eo_agents::motion::set_enabled(false), // no motion, so no people
+            "--no-rocketbox-motions" => a.rocketbox_motions = false,
             // (`--npc-interact`; off by default) interactive play's bumps and car theft (play.rs); nothing here.
             "--npc-interact" | "--no-npc-interact" | "--npc-daily" | "--no-npc-daily" => {}
             // (`--npc-life`; off by default) resident NPC life: routines, cars, stalls, social, props.
@@ -2272,6 +2275,14 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --npc-interact       In --play: bump and shove walkers (off in all presets)\n\
     --no-car-theft       In --play: disable taking parked and slow traffic cars with F (on by default)\n\
     --npc-hero           Near-field hero people: live poses (IK, car entry and exit, seated drivers with --npc-life), HD heads, facial morphs, subsurface skin, eyes, hair, street bounce probe (on in --play / --play-look; opt-in in quality tiers; --no-npc-hero or granular --no-people-* / --no-hero-probe kill switches)\n\
+    --npc-living         Opt-in bundle enabling --npc-behavior, --npc-live-motion, --npc-voice, --npc-realism and --npc-stories together (off in all presets; individual --no-npc-* overrides win; --npc-raw-dialogue stays explicit opt-in)\n\
+    --npc-llm-mind       Local Qwen3 suggestions for resident trips and dialogue, off by default (--no-npc-llm-mind)\n\
+    --npc-behavior       Opt-in predictive NPC memory, kinematic intent, Boltzmann tactical reactions, spoken dialogue director & micro-behavior cues (off in all presets)\n\
+    --npc-live-motion    Opt-in near-field live NPC animation, inertialization, eyes->head->shoulders anticipation, co-articulated lip-sync & conversational gestures (off in all presets)\n\
+    --npc-voice          Opt-in real-time spatialized neural NPC voice engine & 60 Hz viseme lip-sync pipeline (off in all presets)\n\
+    --npc-realism        Opt-in photorealistic character skin/flush/sweat/eye/wetness/cloth/grounding shaders (off in all presets)\n\
+    --npc-stories        Opt-in autonomous street stories, corner hangouts, humane unhoused routines, escalating shove-to-brawl, occupied carjacking, store robbery & witness 911 police dispatch (off in all presets; included in --npc-living)\n\
+    --npc-raw-dialogue   Opt-in gritty street dialogue register for heated confrontations (explicit opt-in only; off in all presets even under --npc-living)\n\
     --portrait-dof       With --npc-hero or --player-dna, under the camera model: depth of field focused on the nearest hero's eyes (off in all presets)\n\
     --human-closeup / --no-human-closeup  Refine eyes, hairline, skin and hands with --human-sculpt.\n\
     --human-sculpt / --no-human-sculpt      Use the revised anatomy on fitted or training figures.\n\
@@ -5699,6 +5710,9 @@ fn main() -> Result<()> {
     }
     // ---- end eo-ui ----
     let args = parse_args()?;
+    if !args.rocketbox_motions {
+        eo_agents::motion::set_enabled(false);
+    }
     args.lighting_launch.lumen.apply();
     // Validate optional tree assets at startup, after parsing, as in play::intercept.
     configure_survey_foliage(&args)?;
@@ -5721,6 +5735,15 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn npc_motion_probe_leaves_the_live_crowd_alone() {
+        let before = eo_agents::motion::enabled();
+        let off = super::parse_args_from(&["--no-rocketbox-motions".into()]).unwrap();
+        assert!(!off.rocketbox_motions);
+        assert!(super::parse_args_from(&[]).unwrap().rocketbox_motions);
+        assert_eq!(eo_agents::motion::enabled(), before);
+    }
+
     /// (`--inventory-trees`, on in play) the switch as parsed reaches the list loader (eo-props
     /// `inventory_trees`) through `load_world`'s `set_tree_list_switches`; without it, and with
     /// `--no-inventory-trees` even in `--play-look`, the list as exported. Under `WORLD_BUILD`, as a
