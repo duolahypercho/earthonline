@@ -1888,7 +1888,16 @@ fn bridges_wgsl(js: &eo_landmarks::LandmarksJs) -> String {
     s.push_str(&format!("const LM_GG_WHEELS: bool = {};\nconst LM_GG_ROAD_HALF: f32 = {half:.6};\nconst LM_GG_MEDIAN_EDGE: f32 = {median_edge:.6};\nconst LM_GG_LANE: f32 = {lane:.6};\n", eo_landmarks::golden_gate::wheel_wear()));
     s.push_str(&format!("const LM_GG_APPROACH: bool = {approach};\nconst LM_GG_MEDIAN_PITCH: f32 = {unit_length:.6};\nconst LM_GG_MEDIAN_HEIGHT: f32 = {unit_height:.6};\n"));
     // Landmark object kinds 9 and 10 use exact sRGB decoding in the vertex stage.
-    for (name, key) in [("PAVEMENT", "asphaltSrgb"), ("MEDIAN", "barrierSrgb"), ("STRIPE", "yellowSrgb")] {
+    // (`--deck-wear`) the lanes the wear follows: the cited median and lane count.
+    let (dw_edge, dw_lane) = if crate::bridge_wear::deck_wear() {
+        let paths = eo_data::DataPaths::discover().expect("bridge standards data path");
+        let standards = eo_data::CaStandards::load(&paths).expect("bridge standards");
+        let ca = eo_landmarks::suspension::DeckStandards::load(&standards).expect("bridge deck standards");
+        let edge = ca.median_edge();
+        (edge, (half - edge) / eo_landmarks::data::num(&g.dimensions, "lanesPerDirection"))
+    } else { (0.0, 1.0) };
+    s.push_str(&format!("const LM_DECK_WEAR: bool = {};\nconst LM_DW_EDGE: f32 = {dw_edge:.6};\nconst LM_DW_LANE: f32 = {dw_lane:.6};\nconst LM_STEEL_PLATES: bool = {};\n", crate::bridge_wear::deck_wear(), crate::bridge_wear::steel_plates()));
+    for (name, key) in [("PAVEMENT", "asphaltSrgb"), ("MEDIAN", "barrierSrgb"), ("STRIPE", "yellowSrgb"), ("WHITE", "whiteSrgb"), ("WALK", "sidewalkSrgb")] {
         let [r,g,b] = eo_landmarks::geometry::srgb_hex(eo_landmarks::data::hex(&g.dimensions, key));
         s.push_str(&format!("const LM_GG_{name}: vec3<f32> = vec3<f32>({r:.8}, {g:.8}, {b:.8});\n"));
     }

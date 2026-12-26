@@ -696,6 +696,118 @@ fn lm_gate_pavement(p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> StTap {
     return t;
 }
 
+// (`--deck-wear`, bridge_wear.rs) A bridge deck as a road in use. The strength
+// is here so the lab can overlay it (0: the deck as before). Every width is
+// filtered by the pixel's footprint across and along the deck.
+const LM_DW_K: f32 = 1.0;
+// Aged asphalt's linear albedo, weathered grey (a new course is about 0.05).
+const LM_DW_ASPHALT: vec3<f32> = vec3<f32>(0.128, 0.122, 0.114);
+
+// The share of a pixel `f` wide at `x` that a band `hw` either side of 0 covers.
+fn lm_dw_band(x: f32, f: f32, hw: f32) -> f32 {
+    let ff = max(f, 1e-4);
+    return clamp((min(x + 0.5 * ff, hw) - max(x - 0.5 * ff, -hw)) / ff, 0.0, 1.0);
+}
+
+// Tone that no two stretches share: a long wander, a short one and the grain.
+fn lm_dw_mottle(along: f32, across: f32, fa: f32, fl: f32) -> f32 {
+    let broad = lm_noise(vec3<f32>(along / 31.0, across / 2.6, 3.0));
+    let short = lm_noise(vec3<f32>(along / 3.7, across / 0.9, 11.0)) * lm_fade(max(fa, fl * 0.25), 0.9);
+    let grain = lm_noise(vec3<f32>(along / 0.11, across / 0.09, 27.0)) * lm_fade(max(fa, fl), 0.11);
+    return 1.0 + 0.16 * broad + 0.10 * short + 0.22 * grain;
+}
+
+// Sealed cracks, repair patches and their tar borders over `alb`; `id` a lane.
+fn lm_dw_repairs(alb: vec3<f32>, along: f32, across: f32, offset: f32, id: f32, fa: f32, fl: f32) -> vec3<f32> {
+    var c = alb;
+    let tar = vec3<f32>(0.032, 0.031, 0.030);
+    // a transverse crack, sealed, somewhere in most 9 m of a lane.
+    let k = floor(along / 9.0);
+    if (lm_cell_hash(vec3<f32>(k, id, 5.0)) < 0.6) {
+        let at = (k + 0.15 + 0.7 * lm_cell_hash(vec3<f32>(k, id, 9.0))) * 9.0 + 0.22 * lm_noise(vec3<f32>(across * 1.9, k, id));
+        c = mix(c, tar, 0.85 * lm_dw_band(along - at, fl, 0.028));
+    }
+    // a repair: a sharp-edged rectangle, fresher and darker or old and pale.
+    let pk = floor(along / 26.0);
+    if (lm_cell_hash(vec3<f32>(pk, id, 41.0)) < 0.22) {
+        let h = lm_cell_hash(vec3<f32>(pk, id, 43.0));
+        let len = 2.0 + 9.0 * lm_cell_hash(vec3<f32>(pk, id, 47.0));
+        let mid = pk * 26.0 + 6.0 + 12.0 * h;
+        let hw = 0.45 + 1.0 * lm_cell_hash(vec3<f32>(pk, id, 53.0));
+        let inside = lm_dw_band(along - mid, fl, 0.5 * len) * lm_dw_band(offset, fa, hw);
+        let core = lm_dw_band(along - mid, fl, 0.5 * len - 0.07) * lm_dw_band(offset, fa, hw - 0.07);
+        c = mix(c, c * select(1.28, 0.62, h < 0.6), inside);
+        c = mix(c, tar, 0.6 * clamp(inside - core, 0.0, 1.0));
+    }
+    return c;
+}
+
+// The deck under `world`: the roadway, its lane paint and its footway, told
+// apart by the colours the deck was built with.
+fn lm_deck_wear(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, colour: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> bool {
+    let road = distance(colour, LM_GG_PAVEMENT) < 0.0001;
+    let paint = distance(colour, LM_GG_WHITE) < 0.0001 || distance(colour, LM_GG_STRIPE) < 0.0001;
+    let walk = distance(colour, LM_GG_WALK) < 0.0001;
+    if (!(road || paint || walk)) {
+        return false;
+    }
+    let ax = LM_GG_AXIS;
+    let side = vec2<f32>(-ax.y, ax.x);
+    let rel = world.xz - LM_GG_ORIGIN;
+    let along = dot(rel, ax);
+    let across = dot(rel, side) - lm_gg_offset(along);
+    let fa = abs(dot(dpx.xz, side)) + abs(dot(dpy.xz, side));
+    let fl = abs(dot(dpx.xz, ax)) + abs(dot(dpy.xz, ax));
+    var alb = (*s).albedo;
+    var rough = (*s).rough;
+    if (road) {
+        let scan = bridge_asphalt_scan(world.xz, dpx.xz, dpy.xz);
+        let grain = clamp(scan.albedo / ST_ASPHALT_MEAN, vec3<f32>(0.6), vec3<f32>(1.5));
+        let inner = abs(across) - LM_DW_EDGE;
+        let lane = floor(inner / LM_DW_LANE);
+        let id = lane + select(8.0, 0.0, across < 0.0);
+        let offset = (fract(inner / LM_DW_LANE) - 0.5) * LM_DW_LANE + 0.14 * lm_noise(vec3<f32>(along / 19.0, id, 1.0));
+        alb = LM_DW_ASPHALT * grain * lm_dw_mottle(along, across, fa, fl);
+        // each lane was paved on its own day.
+        alb = alb * (0.90 + 0.20 * lm_cell_hash(vec3<f32>(floor((along + 37.0 * id) / 140.0), id, 2.0)));
+        rough = 0.86;
+        // the wheel paths: the stone polished bare, lighter, a little glossier.
+        let wheel = lm_dw_band(abs(offset) - 0.86, fa, 0.34) * (0.65 + 0.35 * lm_noise(vec3<f32>(along / 8.0, id, 4.0)));
+        alb = alb * (1.0 + 0.30 * wheel);
+        rough = rough - 0.22 * wheel;
+        // the drip line between them: oil and rubber, pooled where traffic waits.
+        let drip = lm_dw_band(offset, fa, 0.34) * clamp(0.6 + 0.7 * lm_noise(vec3<f32>(along / 7.0, id, 8.0)), 0.0, 1.0);
+        let spot = lm_ss(0.45, 0.8, lm_noise(vec3<f32>(along / 0.55, offset / 0.28, id))) * lm_fade(max(fa, fl), 0.4) * lm_dw_band(offset, fa, 0.55);
+        alb = alb * (1.0 - 0.36 * drip) * (1.0 - 0.45 * spot);
+        rough = rough - 0.20 * spot;
+        // the paving seam beside the lane line.
+        let seam = abs(offset) - 0.5 * LM_DW_LANE + 0.16 + 0.04 * lm_noise(vec3<f32>(along / 2.5, id, 6.0));
+        alb = mix(alb, vec3<f32>(0.035, 0.034, 0.033), 0.7 * lm_dw_band(seam, fa, 0.02));
+        alb = lm_dw_repairs(alb, along, across, offset, id, fa, fl);
+        (*s).n = normalize(n + vec3<f32>(scan.tn.x, 0.0, scan.tn.y) * ST_ASPHALT_NORMAL);
+        (*s).metal = 0.0;
+        (*s).env = ENV_ASPHALT;
+    } else if (paint) {
+        // paint worn off the high stones, most of it where tyres cross.
+        let fine = lm_ss(-0.2, 0.55, lm_noise(vec3<f32>(world.x / 0.14, world.z / 0.14, 9.0)));
+        let patchy = 0.5 + 0.5 * lm_noise(vec3<f32>(along / 6.0, across / 1.3, 13.0));
+        let gone = clamp(0.20 + 0.55 * patchy * mix(0.55, fine, lm_fade(max(fa, fl), 0.14)), 0.0, 0.85);
+        alb = mix((*s).albedo * 0.82, LM_DW_ASPHALT, gone);
+        rough = 0.72;
+    } else {
+        // the footway: scored every 3 m, blotched, dark along its edges.
+        alb = (*s).albedo * lm_dw_mottle(along, across, fa, fl);
+        let joint = lm_dw_band((fract(along / 3.05) - 0.5) * 3.05, fl, 0.012);
+        let stain = lm_ss(0.25, 0.8, lm_noise(vec3<f32>(along / 1.6, across / 0.7, 17.0)));
+        let gum = lm_ss(0.62, 0.78, lm_noise(vec3<f32>(world.x / 0.09, world.z / 0.09, 23.0))) * lm_fade(max(fa, fl), 0.09);
+        alb = alb * (1.0 - 0.55 * joint) * (1.0 - 0.28 * stain) * (1.0 - 0.55 * gum);
+        rough = 0.88;
+    }
+    (*s).albedo = clamp(mix((*s).albedo, alb, LM_DW_K), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp(mix((*s).rough, rough, LM_DW_K), 0.3, 0.98);
+    return road || paint;
+}
+
 // The continuous aggregate overlay on the elevated concrete roadways.
 fn bridge_polyester_concrete(s: ptr<function, Surface>, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, n: vec3<f32>) {
     let scan = st_tap(p / ST_CONCRETE_TILE, gx / ST_CONCRETE_TILE, gy / ST_CONCRETE_TILE, 1);
@@ -4462,6 +4574,11 @@ fn shade(in: VOut) -> vec4<f32> {
             lm_rim_vis = lm_bridge_rim();
             rm_emit += lm_bridge_bounce(in.world, n, s.albedo, s.ao);
         } else {
+            // (`--steel-plates`) one coat of one colour: the scan's blotches mostly
+            // gone, its grain kept (the plates give the tone instead).
+            if (LM_STEEL_PLATES && lm_kind(m.flags) == 1u && m.rough_flatten > 0.5) {
+                s.albedo = mix(s.albedo, in.color, LM_SP_FLAT * LM_SP_K);
+            }
             lm_surface(&s, m, in.world, n, dpx, dpy, in.color.r);
 // sf:LIFT_CAR+
             lift_surface(&s, m, in.world, in.color, in.aux, n, dpx, dpy); // a lift car's finishes, in its frame (lift_car.wgsl)
@@ -4491,6 +4608,9 @@ fn shade(in: VOut) -> vec4<f32> {
                 s.rough = mix(0.62, ST_PAINT_ROUGHNESS, stripe);
                 s.metal = 0.32 * (1.-stripe);
             }
+        }
+        if (LM_DECK_WEAR && n.y > 0.8 && lm_is_gg(in.world) && abs(in.world.y - lm_gg_deck_top(dot(in.world.xz - LM_GG_ORIGIN, LM_GG_AXIS))) < 1.5) {
+            lm_road_or_marking = lm_deck_wear(&s, in.world, n, in.color, dpx, dpy) || lm_road_or_marking;
         }
         // material:landmark end
     } else if ((m.flags & LM_F_WET_GROUND) != 0u && (objects[in.object].kind & 255u) == 1u) {
