@@ -2016,17 +2016,10 @@ impl LivePosePool {
             } else {
                 None
             };
-            let vert_count = hero_meta.map(|h| h.vertex_count).unwrap_or_else(|| {
-                // Fallback vertex count derived from mesh indices if meta lacks hero_models.
-                let base = mesh.base_vertex as usize;
-                let first = mesh.first_index as usize;
-                let count = mesh.index_count as usize;
-                lib.indices
-                    .get(first..first + count)
-                    .and_then(|ix| ix.iter().copied().max())
-                    .map(|mx| (mx + 1).min((lib.vertices.len().saturating_sub(base)) as u32))
-                    .unwrap_or(0)
-            });
+            let vert_count = hero_meta.map_or_else(
+                || lib.live_vertex_count(m.meshes[0], mesh),
+                |h| h.vertex_count,
+            );
             let hd_layer = resolved_dna
                 .map(|d| d.hd_head_layer)
                 .or_else(|| hero_meta.map(|h| h.hd_head_layer))

@@ -162,6 +162,9 @@ pub struct Meta {
     /// eyes, skin): empty, and absent from the cache, without them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hero_models: Vec<HeroModelMeta>,
+    /// Measured from this library's opaque indices, rebuilt after cooking or cache load.
+    #[serde(skip)]
+    pub live_mesh_spans: LiveMeshSpans,
     /// Local NPCs installed after cache load.
     #[serde(skip)]
     pub metahuman_actor: Option<metahuman::Installed>,
@@ -414,6 +417,11 @@ pub struct HeroLocomotionAssets {
     /// Bip01 bind positions for the player's proportion group.
     pub bind: Vec<[f32; 3]>,
 }
+
+/// LOD0 meshes without authored hero metadata. Each entry holds the mesh
+/// descriptor and one past its highest referenced vertex, relative to the base.
+#[derive(Clone, Debug, Default)]
+pub struct LiveMeshSpans(Vec<Option<(GpuMesh, u32)>>);
 
 #[derive(Clone, Debug, Default)]
 pub struct Library {
@@ -1179,6 +1187,46 @@ fn hum1_cache_key(base_key: &str, manifest_digest: &str, opts: CookOptions) -> S
 }
 
 impl Library {
+    fn prepare_live_mesh_spans(&mut self) {
+        let mut spans = Vec::new();
+        for &model in self.meta.people_models.iter().chain(&self.meta.child_models) {
+            let Some(person) = self.models.get(model as usize) else { continue };
+            if person.class != CLASS_PERSON || self.meta.hero_models.iter().any(|h| h.model == model) {
+                continue;
+            }
+            let id = person.meshes[0] as usize;
+            let Some(&mesh) = self.meshes.get(id) else { continue };
+            if spans.len() <= id {
+                spans.resize(id + 1, None);
+            }
+            spans[id] = Some((mesh, self.referenced_vertices(&mesh)));
+        }
+        self.meta.live_mesh_spans = LiveMeshSpans(spans);
+    }
+
+    fn opaque_indices(&self, mesh: &GpuMesh) -> Option<&[u32]> {
+        self.indices.get(mesh.first_index as usize..)?.get(..mesh.index_count as usize)
+    }
+
+    fn referenced_vertices(&self, mesh: &GpuMesh) -> u32 {
+        self.opaque_indices(mesh)
+            .and_then(|indices| indices.iter().copied().max())
+            .and_then(|last| last.checked_add(1))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn live_vertex_count(&self, id: u32, mesh: &GpuMesh) -> u32 {
+        if self.opaque_indices(mesh).is_none() {
+            return 0;
+        }
+        // Synthetic libraries and meshes replaced after preparation use their own range.
+        let count = self.meta.live_mesh_spans.0.get(id as usize)
+            .and_then(Option::as_ref)
+            .filter(|(source, _)| source == mesh)
+            .map_or_else(|| self.referenced_vertices(mesh), |(_, count)| *count);
+        count.min(self.vertices.len().saturating_sub(mesh.base_vertex as usize) as u32)
+    }
+
     /// Append the selected local player after loading the normal agent cache.
     /// The cache contains only the city library and the original player fallback.
     pub fn install_test_player(&mut self, selection: &crate::test_characters::Selection) -> Result<()> {
@@ -2308,6 +2356,7 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     if b.lib.indices.is_empty() {
         return Err(anyhow!("agent library is empty"));
     }
+    b.lib.prepare_live_mesh_spans();
     Ok(b.lib)
 }
 
@@ -3588,7 +3637,7 @@ pub fn read_cache(path: &Path) -> Result<Library> {
             break; // a section this build does not read
         }
     }
-    Ok(Library {
+    let mut lib = Library {
         vertices,
         indices,
         meshes,
@@ -3614,7 +3663,9 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         from_cache: true,
         load_ms: 0.0,
         cache_path: None,
-    })
+    };
+    lib.prepare_live_mesh_spans();
+    Ok(lib)
 }
 
 /// (`--player-dna`) Write the unified digital-human library into its own `HUM1` cache
@@ -3761,7 +3812,7 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
             break; // a section this build does not read
         }
     }
-    Ok(Library {
+    let mut lib = Library {
         vertices,
         indices,
         meshes,
@@ -3787,12 +3838,50 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         from_cache: true,
         load_ms: 0.0,
         cache_path: None,
-    })
+    };
+    lib.prepare_live_mesh_spans();
+    Ok(lib)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_live_span_respects_index_ranges_before_and_after_preparation() {
+        let mut lib = Library::default();
+        let mesh = GpuMesh {
+            first_index: 1, index_count: 3, base_vertex: 2, glass_first: 4, glass_count: 3,
+            ..Default::default()
+        };
+        lib.vertices.resize(14, AgentVertex::default());
+        lib.vertices[4].tag = 1;
+        lib.materials.resize(2, AgentMaterial::default());
+        let fit = [0.032, 0.015, 0.023, 1.0];
+        lib.materials[1].base = fit;
+        lib.materials[1].params[3] = 1.;
+        lib.indices = vec![11, 2, 7, 0, 11, 9, 3];
+        lib.meshes.push(mesh);
+        lib.models.push(GpuModel { class: CLASS_PERSON, ..Default::default() });
+        lib.meta.people_models.push(0);
+        for _ in 0..2 {
+            // The full referenced range matters. Transparent and adjacent
+            // draws do not participate in the opaque pose job.
+            assert_eq!(lib.live_vertex_count(0, &mesh), 8);
+            assert_eq!(lib.generated_lid_fit(&mesh), Some(fit));
+            lib.prepare_live_mesh_spans();
+        }
+        let other = GpuMesh { first_index: 4, ..mesh };
+        assert_eq!(lib.live_vertex_count(0, &other), 12);
+        assert_eq!(lib.generated_lid_fit(&other), None);
+        lib.vertices.truncate(8);
+        assert_eq!(lib.live_vertex_count(0, &mesh), 6);
+        lib.indices.truncate(2);
+        assert_eq!(lib.live_vertex_count(0, &mesh), 0);
+        let broken = GpuMesh { first_index: u32::MAX, ..mesh };
+        assert_eq!(lib.generated_lid_fit(&broken), None);
+        assert_eq!(lib.live_vertex_count(0, &broken), 0);
+    }
 
     /// `--sf-city-bus` as the play look cooks it: this checkout holds the new bus's files, and the
     /// library draws all three levels of it. In another checkout's folder (`EO_REPO_ROOT`) the
