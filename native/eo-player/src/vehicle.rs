@@ -782,9 +782,9 @@ impl Vehicle {
             const HIGHWAY_SPEED_SQ: f64 = KEYBOARD_HIGHWAY_SPEED_MPS * KEYBOARD_HIGHWAY_SPEED_MPS;
             let v = world.physics.bodies[self.body].linvel();
             let speed_sq = f64::from(v.x).powi(2) + f64::from(v.z).powi(2);
-            // (`own_drive`) a stick is speed-sensitive too: its whole travel maps onto what the
+            // (`drive_feel`) a stick is speed-sensitive too: its whole travel maps onto what the
             // tyres can use at this speed, so it stays proportional.
-            if !analog || set.own_drive {
+            if !analog || set.drive_feel {
                 let blend = ((speed_sq - CITY_SPEED_SQ) / (HIGHWAY_SPEED_SQ - CITY_SPEED_SQ)).clamp(0.0, 1.0);
                 let [city, highway] = set.steer_accel_mps2;
                 let lateral = city + (highway - city) * blend;

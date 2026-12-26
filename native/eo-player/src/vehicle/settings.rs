@@ -198,10 +198,13 @@ pub struct Settings {
     pub crash_bounce: Curve,
     /// `vehicle/all`: how unevenly fronts fold (crash_marks.rs `Uneven`).
     pub crash_uneven: [f64; 3],
-    /// `vehicle/all`, with `own_drive`: the speed (m/s) and the pull (m/s^2) of an automatic
+    /// `vehicle/all`: whether each car's `own_<name>` values are used, a stick is speed-sensitive,
+    /// an automatic creeps and grass grips less.
+    pub drive_feel: bool,
+    /// `vehicle/all`, with `drive_feel`: the speed (m/s) and the pull (m/s^2) of an automatic
     /// creeping with both pedals up.
     pub creep: [f64; 2],
-    /// `vehicle/all`, with `own_drive` and `tyre_slip`: `bare_ground` for grass and loose ground.
+    /// `vehicle/all`, with `drive_feel` and `tyre_slip`: `bare_ground` for grass and loose ground.
     pub loose_ground: [f64; 2],
 }
 
@@ -212,7 +215,7 @@ struct Reader<'a> {
     engine: &'a Record,
     edits: Fields,
     read: BTreeSet<&'static str>,
-    /// `own_drive`: a value the record declares as `own_<name>` stands in for `<name>`.
+    /// `drive_feel`: a value the record declares as `own_<name>` stands in for `<name>`.
     own: bool,
 }
 
@@ -282,17 +285,17 @@ struct Shared {
     crash_crumple: bool,
     crash_bounce: Curve,
     crash_uneven: [f64; 3],
+    drive_feel: bool,
     creep: [f64; 2],
     loose_ground: [f64; 2],
 }
 
 impl Shared {
-    fn read(record: &Record, own: Option<bool>) -> Result<Self> {
+    fn read(record: &Record) -> Result<Self> {
         let mut r = Reader::new(record);
-        let own_drive = r.switch("own_drive")?;
-        r.own = own.unwrap_or(own_drive);
         let s = Self {
-            own_drive: r.own,
+            own_drive: r.switch("own_drive")?,
+            drive_feel: r.switch("drive_feel")?,
             tyre_slip: r.switch("tyre_slip")?,
             air_density: r.number("air_density")?,
             bare_ground: r.some("bare_ground")?,
@@ -385,6 +388,7 @@ impl Settings {
             crash_crumple: shared.crash_crumple,
             crash_bounce: shared.crash_bounce,
             crash_uneven: shared.crash_uneven,
+            drive_feel: shared.drive_feel,
             creep: shared.creep,
             loose_ground: shared.loose_ground,
         };
@@ -412,20 +416,23 @@ impl Table {
 
     /// Whether the cars can be read with their own engines and with those of the cars they use.
     fn check(set: &RecordSet) -> Result<()> {
-        [false, true].into_iter().try_for_each(|own| Self::build(set, Some(own), |_| Fields::new()).map(|_| ()))
+        [(false, false), (false, true), (true, false), (true, true)].into_iter().try_for_each(|on| Self::build(set, Some(on), |_| Fields::new()).map(|_| ()))
     }
 
     /// `own` in place of the switch `own_drive`; `edits` are a record's live ones.
-    fn build(set: &RecordSet, own: Option<bool>, edits: impl Fn(&str) -> Fields) -> Result<Self> {
+    fn build(set: &RecordSet, force: Option<(bool, bool)>, edits: impl Fn(&str) -> Fields) -> Result<Self> {
         let get = |id: &str| set.get(id).with_context(|| format!("no record {id}"));
-        let shared = Shared::read(get(ALL)?, own)?;
+        let mut shared = Shared::read(get(ALL)?)?;
+        if let Some((own_drive, drive_feel)) = force {
+            (shared.own_drive, shared.drive_feel) = (own_drive, drive_feel);
+        }
         let read = |&(car, id): &(Car, &str)| {
             let record = get(id)?;
             let engine = match &record.uses {
                 Some(used) if !shared.own_drive => get(used)?,
                 _ => record,
             };
-            Settings::read(car, Reader { engine, edits: edits(id), own: shared.own_drive, ..Reader::new(record) }, shared)
+            Settings::read(car, Reader { engine, edits: edits(id), own: shared.drive_feel, ..Reader::new(record) }, shared)
         };
         let all = CARS.iter().map(read).collect::<Result<Vec<_>>>()?;
         let extra: Vec<_> = set.records.iter().map(|r| r.id.as_str()).filter(|id| *id != ALL && !CARS.iter().any(|(_, c)| c == id)).collect();
@@ -542,6 +549,11 @@ pub fn set_tyre_slip(on: bool) {
 /// (`--car-own-drive`) Whether every car has its own engine, gears, drag, speed limiter and wheels.
 pub fn set_own_drive(on: bool) {
     set_shared("own_drive", on);
+}
+
+/// (`--car-drive-feel`) Whether each car steers, brakes and leans as itself.
+pub fn set_drive_feel(on: bool) {
+    set_shared("drive_feel", on);
 }
 
 pub fn own_drive() -> bool {

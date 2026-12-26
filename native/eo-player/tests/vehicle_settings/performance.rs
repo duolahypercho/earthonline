@@ -106,8 +106,17 @@ fn turning_ft(model: TrafficModel, fps: f64) -> f64 {
     (across + p.vehicles[0].spec.car().map_or(0.2, |c| settings::of(c).front_tyre_width_m)) / 0.3048
 }
 
-fn table(own_drive: bool) {
+/// The launch line without the switches, the play look as the team runs it, and with `drive_feel`.
+const SETUPS: [(bool, bool); 3] = [(false, false), (true, false), (true, true)];
+
+fn set_up((own_drive, drive_feel): (bool, bool)) {
     settings::set_own_drive(own_drive);
+    settings::set_drive_feel(drive_feel);
+    println!("own_drive {} drive_feel {}", u8::from(own_drive), u8::from(drive_feel));
+}
+
+fn table(on: (bool, bool)) {
+    set_up(on);
     let jobs: Vec<_> = std::thread::scope(|s| {
         let jobs: Vec<_> = NEW_CARS
             .iter()
@@ -126,7 +135,6 @@ fn table(own_drive: bool) {
         jobs.into_iter().map(|j| j.join().unwrap()).collect()
     });
     while settings::undo().unwrap().is_some() {}
-    println!("own_drive {}", u8::from(own_drive));
     println!("{:<12} {:>4} {:>6} {:>5} {:>7} {:>9} {:>11} {:>9}", "car", "hp", "kg", "fps", "0-60 s", "top mph", "60-0 ft", "circle ft");
     for (name, hp, kg, rows) in jobs {
         for (fps, [sixty, top, stop, circle]) in [30, 60, 120].into_iter().zip(rows) {
@@ -192,9 +200,8 @@ fn character(model: TrafficModel) -> [f64; 6] {
 #[test]
 fn performance_cars_answer_differently() {
     let _lock = settings_lock();
-    for own in [false, true] {
-        settings::set_own_drive(own);
-        println!("own_drive {}", u8::from(own));
+    for on in SETUPS {
+        set_up(on);
         println!("{:<12} {:>7} {:>7} {:>7} {:>7} {:>9} {:>9}", "car", "dive", "roll", "side g", "rise s", "creep", "stick100");
         for (name, model) in NEW_CARS {
             let [dive, lean, side, rise, creep, stick] = character(model);
@@ -207,8 +214,7 @@ fn performance_cars_answer_differently() {
 #[test]
 fn performance_table_is_the_same_at_every_frame_rate() {
     let _lock = settings_lock();
-    table(false);
-    table(true);
+    SETUPS.into_iter().for_each(table);
 }
 
 /// The drawn car's deviation from an even path, frame to frame: the second difference of the

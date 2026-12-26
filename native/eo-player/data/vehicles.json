@@ -9,8 +9,9 @@
       "source": "derived: the switches of the driving model",
       "note": "every car on the road",
       "params": {
-        "creep": {"value": [1.8, 0.45], "bounds": [0, 6], "source": "estimate: the car's character, chosen for this game, not measured", "note": "with own_drive: an automatic's creeping speed (m/s) and pull (m/s2), pedals up"},
-        "loose_ground": {"value": [0.65, 3.0], "bounds": [0.1, 6], "source": "estimate: grass and loose ground against dry asphalt", "note": "with own_drive and tyre_slip: grip and rolling resistance on grass and loose ground"},
+        "drive_feel": {"value": 0, "bounds": [0, 1], "source": "derived: the switches of the driving model", "note": "each car's own_ brakes, springs, rack and engine losses, creep, a speed-sensitive stick and slippery grass"},
+        "creep": {"value": [1.8, 0.45], "bounds": [0, 6], "source": "estimate: the car's character, chosen for this game, not measured", "note": "with drive_feel: an automatic's creeping speed (m/s) and pull (m/s2), pedals up"},
+        "loose_ground": {"value": [0.65, 3.0], "bounds": [0.1, 6], "source": "estimate: grass and loose ground against dry asphalt", "note": "with drive_feel and tyre_slip: grip and rolling resistance on grass and loose ground"},
         "own_drive": {"value": 0, "bounds": [0, 1], "note": "1: every car has its own power, torque, gears, drag and speed limiter, and one the player takes stands on its own wheels (--car-own-drive). 0: a car that uses another's record has that car's, and no limiter works, but for what is edited live"},
         "tyre_slip": {"value": 0, "bounds": [0, 1], "note": "1: tyres lose grip as they slide and as they are loaded, brakes can lock a wheel and power can spin one (--car-tyre-slip)"},
         "air_density": {"value": 1.225, "bounds": [0, 2], "unit": "kg/m3", "source": "ISO 2533 standard atmosphere at sea level, 15 C"},
