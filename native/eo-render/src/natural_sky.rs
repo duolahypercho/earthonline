@@ -116,7 +116,7 @@ pub const SKY_LEVEL: [&str; 2] = ["--true-sky-level", "--no-true-sky-level"];
 /// See `TWILIGHT`.
 pub const LAMP_WHITE: [&str; 2] = ["--lamp-white-balance", "--no-lamp-white-balance"];
 /// The share of the 3000 K lamp's remaining tint the switch balances out.
-pub const LAMP_WHITE_SHARE: f64 = 0.8;
+pub const LAMP_WHITE_SHARE: f64 = 0.55;
 
 /// See `TWILIGHT`.
 pub const DUSK: [&str; 2] = ["--dusk-contrast", "--no-dusk-contrast"];
@@ -149,7 +149,10 @@ pub const REAL_LOW_BEAM_CD: f64 = 12_000.0;
 /// See `TWILIGHT`.
 pub const LAMP_OPTICS: [&str; 2] = ["--lamp-optics", "--no-lamp-optics"];
 /// A lamp's lens is compressed past this many times the bloom's threshold.
-pub const LAMP_CAP_X: f64 = 3.0;
+pub const LAMP_CAP_X: f64 = 1.2;
+/// (`--lamp-optics`) the far lamps' pools on the streets past the near lights, per cent of
+/// the lamp map's own light (lab toggle `far_pool_gain`): a stylised lift, not photometry.
+pub const FAR_POOL_GAIN_PCT: u32 = 250;
 /// The share of the weather's aerosol `--natural-twilight` keeps under a low sun.
 pub const TWILIGHT_AEROSOL: f64 = 0.43;
 /// See `TWILIGHT`.
@@ -309,7 +312,8 @@ pub fn lamps() -> [f32; 4] {
 pub fn more() -> [f32; 4] {
     let streaks = if crate::long_reflections::on() { strength("water_streaks", true) } else { 0.0 };
     let film = if crate::pbr_pipeline::standing_water() { crate::lab::toggle_u32("road_film", 60).min(100) as f32 / 100.0 } else { 0.0 };
-    [strength("fog_soft_shadow", strength("fog_billows", billows_on()) > 0.0).min(1.0), streaks, film, 0.0]
+    let pools = crate::lab::toggle_u32("far_pool_gain", if lamp_optics_on() { FAR_POOL_GAIN_PCT } else { 100 }).min(800) as f32 / 100.0;
+    [strength("fog_soft_shadow", strength("fog_billows", billows_on()) > 0.0).min(1.0), streaks, film, pools]
 }
 
 /// How many times the light of a dim person below ground `--station-rider-light` raises.
@@ -481,7 +485,7 @@ mod tests {
 
     #[test]
     fn natural_sky_lamp_level_keeps_nearer_lamps_brighter() {
-        assert_eq!(lamp_level(2.0), 2.0);
+        assert_eq!(lamp_level(1.0), 1.0);
         assert_eq!(lamp_level(LAMP_CAP_X), LAMP_CAP_X);
         let (near, far) = (lamp_level(3000.0), lamp_level(30.0));
         assert!(far > LAMP_CAP_X && near > far && near < 20.0, "{near} {far}");

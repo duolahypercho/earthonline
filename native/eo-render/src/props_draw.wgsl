@@ -3484,8 +3484,8 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // thresholds, brightest facing the eye and darker toward its rim
         if (skyu.lamps.x > 0.0) {
             let level = dot(glass, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(skyu.bloom.x, 1e-20);
-            if (level > 3.0) {
-                glass = glass * (3.0 * pow(level / 3.0, 0.2) / level);
+            if (level > 1.2) {
+                glass = glass * (1.2 * pow(level / 1.2, 0.2) / level);
             }
             let mu = abs(dot(normalize(s.n), normalize(look.cam_pos.xyz - in.world)));
             glass = mix(in.color, glass * (0.12 + 0.88 * mu * mu * mu), skyu.lamps.x);

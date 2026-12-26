@@ -166,8 +166,8 @@ fn sprite_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     let optics = skyu.lamps.x;
     if (optics > 0.0) {
         let level = lk_luma(l.color) * lens / max(skyu.bloom.x, 1e-20);
-        if (level > 3.0) {
-            lens = lens * mix(1.0, 3.0 * pow(level / 3.0, 0.2) / level, optics);
+        if (level > 1.2) {
+            lens = lens * mix(1.0, 1.2 * pow(level / 1.2, 0.2) / level, optics);
         }
     }
     out.color = vec4<f32>(l.color * lens, core);

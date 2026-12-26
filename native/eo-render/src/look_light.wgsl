@@ -244,7 +244,9 @@ fn lk_far_street_light(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
         lux = lk_nl_far_pools(world.xz);
     }
 // sf:end
-    let pool = skyu.spare.rgb * (lux * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
+    // (`far_pool_gain`, natural_sky.rs; 0 reads as 1) the far pools lifted against the dusk sky
+    let far_gain = select(1.0, skyu.more.w, skyu.more.w > 0.0);
+    let pool = skyu.spare.rgb * (far_gain * lux * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
 // sf:SOURCE_LIGHTING+
     // A lamp's diffuse return belongs with local light. Routing through
     // surface emission would apply the emissive gain a second time.
