@@ -74,6 +74,8 @@ struct PlanPart {
     exit: bool,
     building: u32,
     spec: PartSpec,
+    /// A loose chair receives its progress from the occupant's pose.
+    chair: Option<u64>,
     /// The building's record id, and the item the part belongs to (none: the house's own door).
     source: String,
     item: Option<Placement>,
@@ -115,7 +117,7 @@ fn item_frame(state: &State, of: &Placement, mirror: bool) -> Moved {
 
 impl PlanPart {
     fn goal(&self) -> f64 {
-        if self.open { self.share } else { 0.0 }
+        if self.open || self.chair.is_some() { self.share } else { 0.0 }
     }
 
     fn world(&self, p: [f64; 3]) -> DVec3 {
@@ -123,7 +125,7 @@ impl PlanPart {
     }
 
     fn moves(&self, frac: f64) -> Vec<Moved> {
-        self.spec.transforms(smoothstep(frac))
+        self.spec.transforms(if self.chair.is_some() { frac } else { smoothstep(frac) })
     }
 
     fn handle(&self) -> DVec3 {
@@ -139,31 +141,46 @@ impl PlanPart {
         let mut out = vec![];
         for (i, b) in self.bounds.iter().enumerate() {
             let (Some((lo, hi)), Some(m)) = (b, moves.get(i).or_else(|| moves.last())) else { continue };
-            let corner = |c: usize| {
-                let p = std::array::from_fn(|a| if c & (1 << a) == 0 { lo[a] } else { hi[a] });
-                self.world(m.apply(p))
-            };
-            let o = corner(0);
-            let (x, y, up) = (corner(1) - o, corner(2) - o, corner(4) - o);
-            out.push(if up.x.hypot(up.z) < 1e-6 {
-                BoxPose {
-                    centre: o + (x + y + up) * 0.5,
-                    half: DVec3::new(x.length(), up.length(), y.length()) * 0.5,
-                    yaw: (-x.z).atan2(x.x),
-                }
-            } else {
-                // tipped out of level: the upright box around it
-                let (lo, hi) = (1..8).map(corner).fold((o, o), |(a, b), p| (a.min(p), b.max(p)));
-                BoxPose { centre: (lo + hi) * 0.5, half: (hi - lo) * 0.5, yaw: 0.0 }
-            });
+            out.push(self.box_pose(*lo, *hi, m));
         }
         out
+    }
+
+    fn box_pose(&self, lo: [f64; 3], hi: [f64; 3], m: &Moved) -> BoxPose {
+        let corner = |c: usize| {
+            let p = std::array::from_fn(|a| if c & (1 << a) == 0 { lo[a] } else { hi[a] });
+            self.world(m.apply(p))
+        };
+        let o = corner(0);
+        let (x, y, up) = (corner(1) - o, corner(2) - o, corner(4) - o);
+        if up.x.hypot(up.z) < 1e-6 {
+            BoxPose {
+                centre: o + (x + y + up) * 0.5,
+                half: DVec3::new(x.length(), up.length(), y.length()) * 0.5,
+                yaw: (-x.z).atan2(x.x),
+            }
+        } else {
+            // tipped out of level: the upright box around it
+            let (lo, hi) = (1..8).map(corner).fold((o, o), |(a, b), p| (a.min(p), b.max(p)));
+            BoxPose { centre: (lo + hi) * 0.5, half: (hi - lo) * 0.5, yaw: 0.0 }
+        }
     }
 
     fn pick_box(&self) -> (DVec3, DVec3) {
         let h = self.handle();
         let start = (h - DVec3::splat(0.12), h + DVec3::splat(0.12));
         self.boxes(self.frac).iter().map(BoxPose::bounds).fold(start, |(a, b), (c, d)| (a.min(c), b.max(d)))
+    }
+
+    fn write_mesh(&mut self, renderer: &eo_render::Renderer, queue: &eo_render::wgpu::Queue) {
+        let moves = self.moves(self.frac);
+        for (i, spans) in self.meshes.iter().enumerate() {
+            let Some(&m) = moves.get(i).or_else(|| moves.last()) else { continue };
+            for span in spans {
+                renderer.write_vertices(queue, span.vertex_at, &self.moved_vertices(m, span));
+            }
+        }
+        self.dirty = false;
     }
 
     /// A node's vertices as they stand now, moved as `m` says.
@@ -252,6 +269,7 @@ pub struct HouseInteraction {
     colliders_spawned: bool,
     clock_s: f32,
     parts: Vec<PlanPart>,
+    chair_moves: Vec<(u64, f32)>,
     plan_lamps: Vec<PlanLampState>,
     effects: BTreeSet<(u32, String)>,
     /// The open houses whose plan has been read.
@@ -411,7 +429,8 @@ fn set_light_candela(mut l: GpuShopLight, candela: f32) -> GpuShopLight {
 /// plan parts may turn up in houses as they open.
 pub fn for_world(dyn_data: Option<StuccoHouseDynamic>) -> Option<HouseInteraction> {
     use eo_kit::house_plans::{all, asked_plan, fixed_in_play};
-    let plan_parts = || fixed_in_play(all(), asked_plan().as_deref()).iter().any(|p| !p.parts.is_empty());
+    let plan_parts = || (crate::shops::on() && crate::shops::life())
+        || fixed_in_play(all(), asked_plan().as_deref()).iter().any(|p| !p.parts.is_empty());
     dyn_data.or_else(|| plan_parts().then(StuccoHouseDynamic::default)).map(HouseInteraction::new)
 }
 
@@ -463,6 +482,7 @@ impl HouseInteraction {
             colliders_spawned: false,
             clock_s: 0.0,
             parts: vec![],
+            chair_moves: vec![],
             plan_lamps: vec![],
             effects: BTreeSet::new(),
             plan_houses: BTreeSet::new(),
@@ -485,31 +505,7 @@ impl HouseInteraction {
         }
         for spec in &plan.parts {
             let placement = spec.placement.as_ref().and_then(|id| plan.placements.iter().find(|p| p.id == *id));
-            let nodes = spec.transforms(0.0).len().max(spec.nodes.len()).max(1);
-            let open = resolve(&thing_name(source_id, &spec.id), Thing::Part).open;
-            self.parts.push(PlanPart {
-                exit: false,
-                building,
-                spec: spec.clone(),
-                source: source_id.to_string(),
-                item: placement.cloned(),
-                pose: pose.clone(),
-                level: placement.map_or(spec.level, |p| p.level),
-                placed: placement.map_or(Moved::REST, |p| item_frame(&resolve(&thing_name(source_id, &p.id), Thing::Item(p)), p, pose.mirror)),
-                open,
-                frac: if open { 1.0 } else { 0.0 },
-                share: 1.0,
-                edit_open: None,
-                plan_locked: spec.locked,
-                hidden: false,
-                latched: false,
-                near: false,
-                by_approach: false,
-                dirty: false,
-                meshes: vec![Vec::new(); nodes],
-                bounds: vec![None; nodes],
-                colliders: vec![],
-            });
+            self.add_part(building, source_id, pose, spec, placement, None, None);
         }
         for lamp in &plan.lamps {
             let driven = plan.parts.iter().any(|p| p.drives.contains(&lamp.id));
@@ -519,8 +515,128 @@ impl HouseInteraction {
         }
     }
 
+    fn add_part(
+        &mut self, building: u32, source_id: &str, pose: &PlanPose,
+        spec: &PartSpec, placement: Option<&Placement>, chair: Option<u64>,
+        bounds: Option<([f64; 3], [f64; 3])>,
+    ) {
+        let nodes = spec.transforms(0.0).len().max(spec.nodes.len()).max(1);
+        let open = chair.is_none() && resolve(&thing_name(source_id, &spec.id), Thing::Part).open;
+        self.parts.push(PlanPart {
+            exit: false,
+            building,
+            spec: spec.clone(),
+            chair,
+            source: source_id.to_string(),
+            item: placement.cloned(),
+            pose: pose.clone(),
+            level: placement.map_or(spec.level, |p| p.level),
+            placed: placement.map_or(Moved::REST, |p| item_frame(&resolve(&thing_name(source_id, &p.id), Thing::Item(p)), p, pose.mirror)),
+            open,
+            frac: if open { 1.0 } else { 0.0 },
+            share: if chair.is_some() { 0.0 } else { 1.0 },
+            edit_open: None,
+            plan_locked: spec.locked,
+            hidden: false,
+            latched: false,
+            near: false,
+            by_approach: false,
+            dirty: false,
+            meshes: vec![Vec::new(); nodes],
+            bounds: vec![bounds; nodes],
+            colliders: vec![],
+        });
+    }
+
+    fn add_chair(
+        &mut self, building: u32, source_id: &str, pose: &PlanPose,
+        placement: &Placement, bounds: ([f64; 3], [f64; 3]),
+    ) {
+        use eo_sim::interaction::CHAIR_TRAVEL_M;
+        let Some(ordinal) = crate::house_items::seat_ordinal(placement) else { return };
+        let key = crate::house_items::chair_key(source_id, ordinal);
+        // The mesh's front is -Y in its own Z-up frame. The same local
+        // translation feeds the mesh, including mirrored plans, and the box.
+        let spec = PartSpec {
+            id: placement.id.clone(),
+            placement: Some(placement.id.clone()),
+            motion: Motion::Slide { offset: [0., f64::from(CHAIR_TRAVEL_M), 0.] },
+            level: placement.level,
+            nodes: vec![],
+            handle: [0.; 3],
+            prompt: String::new(),
+            seconds: 1.,
+            collider: true,
+            drives: vec![],
+            opened_by: OpenedBy::Approach,
+            locked: true,
+        };
+        self.add_part(building, source_id, pose, &spec, Some(placement), Some(key), Some(bounds));
+    }
+
+    /// Freeze the whole slide if either end would enter the player. The pose
+    /// worker receives the last accepted travel, in metres, before solving.
+    pub(crate) fn chair_stops(&self, feet: DVec3) -> eo_agents::pose_pool::ChairStops {
+        let mut stops = eo_agents::pose_pool::ChairStops::default();
+        for part in &self.parts {
+            let Some(key) = part.chair else { continue };
+            let Motion::Slide { offset } = part.spec.motion else { continue };
+            let Some(Some((lo, hi))) = part.bounds.first() else { continue };
+            let rest = part.box_pose(*lo, *hi, &Moved::REST);
+            let delta = part.world(offset) - part.world([0.; 3]);
+            let at = |fraction: f64| BoxPose { centre: rest.centre + delta * fraction, ..rest };
+            let now = at(part.frac);
+            if part.hidden || at(0.).enters(&now, feet) || at(1.).enters(&now, feet) {
+                stops.record(key, part.frac as f32 * eo_sim::interaction::CHAIR_TRAVEL_M);
+            }
+        }
+        stops
+    }
+
+    /// The feed can publish a new pose between physics and rendering.
+    /// Update that placement alone, against the same swept player check.
+    pub(crate) fn sync_chairs(
+        &mut self, moves: &[(u64, f32)], feet: DVec3, cw: &mut CollisionWorld,
+        renderer: &eo_render::Renderer, queue: &eo_render::wgpu::Queue,
+    ) {
+        if self.chair_moves == moves {
+            return;
+        }
+        self.chair_moves.clear();
+        self.chair_moves.extend_from_slice(moves);
+        for part in self.parts.iter_mut().filter(|p| p.chair.is_some()) {
+            if Self::move_chair(part, moves, feet, cw) {
+                part.write_mesh(renderer, queue);
+            }
+        }
+    }
+
+    fn move_chair(part: &mut PlanPart, moves: &[(u64, f32)], feet: DVec3, cw: &mut CollisionWorld) -> bool {
+        let Some(key) = part.chair else { return false };
+        let offset = moves.iter().find(|m| m.0 == key).map_or(0., |m| m.1);
+        let target = f64::from((offset / eo_sim::interaction::CHAIR_TRAVEL_M).clamp(0., 1.));
+        part.share = target;
+        if part.frac == target || part.hidden {
+            return false;
+        }
+        let now = part.boxes(part.frac);
+        let moved = part.boxes(target);
+        if moved.iter().zip(&now).any(|(n, o)| n.enters(o, feet)) {
+            return false;
+        }
+        for (collider, b) in part.colliders.iter().zip(&moved) {
+            collider.move_to(cw, b.centre, b.yaw);
+        }
+        part.frac = target;
+        part.dirty = true;
+        true
+    }
+
     /// Drops the houses that closed and reads the fixed plans of those that opened.
-    fn sync_plan_houses(&mut self, open: &[std::sync::Arc<eo_render::enterable::KitEntry>], cw: &mut CollisionWorld) {
+    fn sync_plan_houses(
+        &mut self, open: &[std::sync::Arc<eo_render::enterable::KitEntry>],
+        cw: &mut CollisionWorld, items: Option<&crate::house_items::HouseItems>,
+    ) {
         let here: BTreeSet<u32> = open.iter().map(|e| e.building).collect();
         if self.plan_houses.iter().any(|b| !here.contains(b)) {
             for part in self.parts.iter_mut().filter(|p| !here.contains(&p.building)) {
@@ -541,6 +657,13 @@ impl HouseInteraction {
             let (Some(id), Some(pose)) = (e.interior.template, &e.interior.plan_pose) else { continue };
             if let Some(plan) = eo_kit::house_plans::all().iter().find(|p| p.id == id) {
                 self.add_plan_house(e.building, &e.id, plan, pose);
+                if let Some(items) = items {
+                    for p in &plan.placements {
+                        if let Some(bounds) = items.chair_bounds(p) {
+                            self.add_chair(e.building, &e.id, pose, p, bounds);
+                        }
+                    }
+                }
                 for x in &e.interior.exits {
                     self.set_exit_leaf(e.building, x);
                 }
@@ -597,7 +720,9 @@ impl HouseInteraction {
                     }
                     None if !part.meshes[node].is_empty() => {
                         part.meshes[node].clear();
-                        part.bounds[node] = None;
+                        if part.chair.is_none() {
+                            part.bounds[node] = None;
+                        }
                     }
                     _ => {}
                 }
@@ -607,7 +732,7 @@ impl HouseInteraction {
 
     /// Whether a part drawn from building `building`'s items is in motion, or about to be written.
     pub fn items_moving(&self, building: u32) -> bool {
-        let moving = |p: &PlanPart| p.dirty || p.frac != p.goal();
+        let moving = |p: &PlanPart| p.dirty || p.frac != p.goal() || p.chair.is_some() && p.frac != 0.;
         self.parts.iter().any(|p| p.building == building && p.spec.placement.is_some() && p.meshes.iter().any(|m| !m.is_empty()) && moving(p))
     }
 
@@ -618,15 +743,16 @@ impl HouseInteraction {
         if node >= part.meshes.len() {
             return;
         }
-        let points = spans.iter().flat_map(|s| &s.rest).map(|v| {
-            let q = [f64::from(v.pos[0]), f64::from(v.pos[1]), f64::from(v.pos[2])];
-            part.placed.undo(part.pose.to_plan(part.level, q))
-        });
-        let bounds = points.fold(None, |b: Option<([f64; 3], [f64; 3])>, p| {
-            let (lo, hi) = b.unwrap_or((p, p));
-            Some((std::array::from_fn(|i| lo[i].min(p[i])), std::array::from_fn(|i| hi[i].max(p[i]))))
-        });
-        part.bounds[node] = bounds;
+        if part.chair.is_none() {
+            let points = spans.iter().flat_map(|s| &s.rest).map(|v| {
+                let q = [f64::from(v.pos[0]), f64::from(v.pos[1]), f64::from(v.pos[2])];
+                part.placed.undo(part.pose.to_plan(part.level, q))
+            });
+            part.bounds[node] = points.fold(None, |b: Option<([f64; 3], [f64; 3])>, p| {
+                let (lo, hi) = b.unwrap_or((p, p));
+                Some((std::array::from_fn(|i| lo[i].min(p[i])), std::array::from_fn(|i| hi[i].max(p[i]))))
+            });
+        }
         part.meshes[node] = spans;
         part.dirty = true;
     }
@@ -708,7 +834,7 @@ impl HouseInteraction {
             }
             let part = &mut self.parts[i];
             part.spec.locked = locked;
-            if want == part.edit_open || matches!(part.spec.motion, Motion::Press { .. }) {
+            if part.chair.is_some() || want == part.edit_open || matches!(part.spec.motion, Motion::Press { .. }) {
                 continue;
             }
             part.edit_open = want;
@@ -752,12 +878,15 @@ impl HouseInteraction {
             let by = dt / part.spec.seconds;
             let goal = part.goal();
             let next = if part.frac < goal { (part.frac + by).min(goal) } else { (part.frac - by).max(goal) };
-            if next != part.frac {
+            if part.chair.is_some() {
+                Self::move_chair(part, &self.chair_moves, feet, cw);
+            } else if next != part.frac {
                 let now = part.boxes(part.frac);
+                let moved = part.boxes(next);
                 let blocked = part
                     .spec
                     .collider
-                    .then(|| part.boxes(next).iter().zip(&now).find(|(n, o)| n.enters(o, feet)).map(|(_, o)| *o))
+                    .then(|| moved.iter().zip(&now).find(|(n, o)| n.enters(o, feet)).map(|(_, o)| *o))
                     .flatten();
                 if let Some(o) = blocked {
                     if part.open && !part.by_approach {
@@ -1309,7 +1438,7 @@ impl HouseInteraction {
     /// Opens or shuts the part `id` nearest `near` (a scripted walk's hand). False: no such part.
     pub fn ask(&mut self, near: DVec3, id: &str, open: bool) -> bool {
         let far = |i: &usize| self.parts[*i].handle().distance(near);
-        let Some(i) = (0..self.parts.len()).filter(|&i| self.parts[i].spec.id == id).min_by(|a, b| far(a).total_cmp(&far(b))) else { return false };
+        let Some(i) = (0..self.parts.len()).filter(|&i| self.parts[i].chair.is_none() && self.parts[i].spec.id == id).min_by(|a, b| far(a).total_cmp(&far(b))) else { return false };
         self.parts[i].by_approach = false;
         self.set_part_open(i, open, 0);
         true
@@ -1451,7 +1580,7 @@ impl HouseInteraction {
                     Some(FrontLeaf { building: e.building, lo: p.centre - r, hi: p.centre + r, handle, open })
                 })
                 .collect();
-            self.sync_plan_houses(&open, cw);
+            self.sync_plan_houses(&open, cw, kd.items.as_deref());
             self.ensure_colliders(cw, kd.is_house_open(self.dyn_data.building));
             if let Some((angle_rad, target_open, _)) = kd.front_door_state(self.dyn_data.building) {
                 self.front_door_open = target_open;
@@ -1893,14 +2022,7 @@ impl HouseInteraction {
                 self.no_mesh_logged = true;
                 eprintln!("plan parts: '{}' has no item mesh yet; parts without one are not drawn", part.spec.id);
             }
-            let moves = part.moves(part.frac);
-            for (i, spans) in part.meshes.iter().enumerate() {
-                let Some(&m) = moves.get(i).or_else(|| moves.last()) else { continue };
-                for span in spans {
-                    renderer.write_vertices(queue, span.vertex_at, &part.moved_vertices(m, span));
-                }
-            }
-            part.dirty = false;
+            part.write_mesh(renderer, queue);
         }
 
         // 7. Live GPU shop lights patch (re-applies cleanly whenever shop_lights rebuilds too!)
@@ -2326,6 +2448,83 @@ mod tests {
         hi.step_parts(1.0, FAR, &mut cw);
         // the pivot is at x 5.2; the leaf still swings into the deeper side
         close_to(hi.parts[0].handle(), [5.2, 1.0, -5.0]);
+    }
+
+    #[test]
+    fn blocked_chair_reports_its_accepted_travel_before_pose_solving() {
+        let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "cafe-01").unwrap();
+        let chair = plan.placements.iter().find(|p| p.id == "seat-0").unwrap();
+        let bounds = ([-0.205, -0.214, 0.], [0.205, 0.254, 0.925]);
+        let key = crate::house_items::chair_key("shop-a", 0);
+        for mirror in [false, true] {
+            let mut hi = HouseInteraction::new(StuccoHouseDynamic::default());
+            let mut cw = plan_world();
+            let basis = eo_kit::frame::Basis { origin: [0., 0.], u: [0.6, 0.8], n: [-0.8, 0.6] };
+            let pose = PlanPose { basis, shift: 0.2, mirror, width: plan.front_width_m, floors: vec![0.] };
+            hi.add_chair(3, "shop-a", &pose, chair, bounds);
+            hi.chair_moves = vec![(key, 0.03)];
+            hi.step_parts(1. / 60., FAR, &mut cw);
+            let now = hi.parts[0].boxes(hi.parts[0].frac)[0];
+            let end = hi.parts[0].boxes(1.)[0];
+            let direction = (end.centre - now.centre).normalize();
+            let feet = now.centre + direction * (now.half.z + BODY_M + 0.01);
+            assert!(end.enters(&now, feet));
+            let stops = hi.chair_stops(feet);
+            let held = stops.offset(key).unwrap();
+            assert!((held - 0.03).abs() < 1e-6);
+            assert_eq!(stops.offset(key ^ 1), None);
+            hi.chair_moves = vec![(key, eo_sim::interaction::CHAIR_TRAVEL_M)];
+            hi.step_parts(1. / 60., feet, &mut cw);
+            assert_eq!(hi.parts[0].boxes(hi.parts[0].frac)[0].centre, now.centre);
+            assert_eq!(hi.chair_stops(FAR).offset(key), None);
+            hi.step_parts(1. / 60., FAR, &mut cw);
+            assert_eq!(hi.parts[0].boxes(hi.parts[0].frac)[0].centre, end.centre);
+        }
+    }
+
+    #[test]
+    fn occupied_chair_moves_its_own_mesh_and_collision_box_together() {
+        let plan = eo_kit::house_plans::all().iter().find(|p| p.id == "cafe-01").unwrap();
+        let chair = plan.placements.iter().find(|p| p.id == "seat-0").unwrap();
+        let other = plan.placements.iter().find(|p| p.id == "seat-1").unwrap();
+        let bounds = ([-0.205, -0.214, 0.], [0.205, 0.254, 0.925]);
+        for mirror in [false, true] {
+            let mut hi = HouseInteraction::new(StuccoHouseDynamic::default());
+            let mut cw = plan_world();
+            let basis = eo_kit::frame::Basis { origin: [0., 0.], u: [0.6, 0.8], n: [-0.8, 0.6] };
+            let pose = PlanPose { basis, shift: 0.2, mirror, width: plan.front_width_m, floors: vec![0.] };
+            hi.add_chair(3, "shop-a", &pose, chair, bounds);
+            hi.add_chair(3, "shop-a", &pose, other, bounds);
+            let state = resolve(&thing_name("shop-a", &chair.id), Thing::Item(chair));
+            let (turn, at) = crate::house_items::item_transform(&state, chair, &pose);
+            let vertex = Vertex { pos: at.to_array(), normal: eo_assets::glb::pack_normal(Vec3::Y), color: 0 };
+            let span = DynamicVertSpan { vertex_at: 0, rest: vec![vertex] };
+            hi.set_part_mesh(3, &chair.id, 0, vec![span.clone()]);
+            hi.step_parts(1. / 60., FAR, &mut cw);
+            let stationary = hi.parts[1].boxes(0.)[0].centre;
+            let origin = hi.parts[0].boxes(0.)[0].centre;
+            let key = crate::house_items::chair_key("shop-a", 0);
+            for offset in [0.045, 0.08, 0.04, 0.] {
+                hi.chair_moves = vec![(key, offset)];
+                hi.step_parts(1. / 60., FAR, &mut cw);
+                let part = &hi.parts[0];
+                let shift = -(turn * Vec3::Z) * offset;
+                let mesh = part.moved_vertices(part.moves(part.frac)[0], &span);
+                assert!(Vec3::from_array(mesh[0].pos).distance(at + shift) < 0.00001);
+                let expected = origin + shift.as_dvec3();
+                close_to(part.boxes(part.frac)[0].centre, expected.to_array());
+                assert!(cw.physics.colliders.iter().any(|(_, c)| {
+                    let at = c.position().translation;
+                    c.shape().as_cuboid().is_some()
+                        && DVec3::new(at.x as f64, at.y as f64, at.z as f64).distance(expected) < 0.00001
+                }));
+                assert_eq!(hi.parts[1].boxes(hi.parts[1].frac)[0].centre, stationary);
+            }
+            // Stream the render vertices out. Player collision stays in place.
+            hi.sync_item_meshes(&[]);
+            assert_eq!(hi.parts[0].boxes(0.)[0].centre, origin);
+            assert!(!hi.ask(FAR, &chair.id, true));
+        }
     }
 
     #[test]

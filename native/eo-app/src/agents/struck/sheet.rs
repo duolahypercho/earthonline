@@ -188,7 +188,7 @@ fn the_crowds_cast_falls_as_the_physics_has_it() {
             let bodies: HashMap<_, _> = world.walking_bodies.poses(&world.physics).collect();
             struck.poses = world.walking_bodies.jointed(&world.physics).collect();
             let mut agents = fed.to_vec();
-            apply_walker_poses(&mut agents, &feed.walker_slots, &bodies, Some(&lib));
+            apply_walker_poses(&mut agents, &feed.walker_slots, &feed.bag_slots, &bodies, Some(&lib));
             let posed = struck.pose(&hero, &mut agents, &fed, &feed.walker_slots, &bodies, &lib);
             let hero = patch_hero_with_physical_walkers(&posed, &agents);
             let slot = feed.walker_slots[0];

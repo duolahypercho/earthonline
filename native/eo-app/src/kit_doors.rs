@@ -54,6 +54,9 @@ struct OpenHouse {
     /// (`--walk-in-shops`) a shop closed for the day, and the player outside it: only from inside
     /// does its door still open
     locked: bool,
+    /// Admission policy for each resident, independent of where the player is.
+    shop_shut: bool,
+    resident: Option<eo_sim::interaction::DoorRequest>,
     /// the kit's door generation the leaf was last written for (None: never)
     written: Option<u64>,
     dirty: bool,
@@ -84,6 +87,25 @@ pub struct KitDoors {
     pub walkers: Vec<DVec3>,
     /// The plans' items, solid while their house is open.
     pub items: Option<Arc<crate::house_items::HouseItems>>,
+}
+
+/// Whether the closer wants the leaf open. Physical sweep obstruction is
+/// checked separately before advancing the actual angle or collision box.
+fn shop_target(
+    manual: Option<bool>,
+    shut: bool,
+    player_touch: bool,
+    resident: Option<eo_sim::interaction::DoorRequest>,
+    near: bool,
+    already_open: bool,
+) -> bool {
+    if let Some(open) = manual {
+        return open;
+    }
+    if player_touch || (already_open && near) {
+        return true;
+    }
+    resident.map_or(!shut && near, |r| r.open && (!shut || r.staff || r.egress))
 }
 
 fn angle(fraction: f64) -> f64 {
@@ -196,6 +218,9 @@ impl KitDoors {
             return false;
         };
         h.held_open = open;
+        if open {
+            h.held_shut = false;
+        }
         if h.opening == open {
             return false;
         }
@@ -245,51 +270,70 @@ impl KitDoors {
 
     /// The houses near `feet`: open the near ones' shells, close the far ones,
     /// swing a leaf the player walks up to and advance the ones swinging.
+    /// Resolve the same planned entry used for walking and collision. An observer
+    /// can load its interior without making a nearby pedestrian open the door.
+    pub(crate) fn observer_entry(&mut self, kit:&KitRuntime, building:u32)->Option<Arc<KitEntry>> {
+        if let Some(e)=self.entries.get(&building){return e.clone()}
+        let kc=kit.kit_city()?;
+        let sw=kit.set.streets.as_ref()?;
+        let e=self.items.as_ref().and_then(|i|i.entry(building))
+            .unwrap_or_else(||eo_render::enterable::kit_entry(&kc,sw,building).map(Arc::new));
+        self.new_shops.extend(e.iter().filter(|e|crate::shops::is_shop(e)).cloned());
+        self.entries.insert(building,e.clone());
+        e
+    }
+
     pub fn update(&mut self, dt: f64, feet: DVec3, cw: &mut CollisionWorld, kit: &KitRuntime) {
+        self.update_observed(dt,feet,cw,kit,None);
+    }
+
+    pub(crate) fn update_observed(&mut self, dt:f64, feet:DVec3, cw:&mut CollisionWorld, kit:&KitRuntime, observer:Option<DVec3>) {
         self.started = false;
         let (Some(kc), Some(sw)) = (kit.kit_city(), kit.set.streets.clone()) else { return };
         // the houses round the player (kit tiles of 128 m), their entries planned once
-        let (tx, tz) = ((feet.x / eo_render::kit::KIT_TILE_M).floor() as i32, (feet.z / eo_render::kit::KIT_TILE_M).floor() as i32);
         let mut near: Vec<Arc<KitEntry>> = vec![];
         // at most one house's entry planned a frame (a template's fit is ~1.5 ms; a block coming
         // into range would plan a dozen in one frame): the rest wait for the frames after
         let mut planned_now = 0;
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let Some(&t) = kit.set.tile_of_key.get(&(tx + dx, tz + dz)) else { continue };
-                for &b in &kit.set.tiles[t as usize].buildings {
-                    let poly = &kc.records[b as usize].polygon;
-                    if poly.is_empty() {
-                        continue;
-                    }
-                    let n = poly.len() as f64;
-                    let (cx, cz) = poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.x / n, a.1 + p.z / n));
-                    // a deep building's middle can be far from the door the player stands at
-                    let by_wall = || poly.iter().zip(poly.iter().cycle().skip(1)).any(|(a, b)| off_edge([a.x, a.z], [b.x, b.z], feet) <= OPEN_M);
-                    if (cx - feet.x).hypot(cz - feet.z) > LOOK_M && !by_wall() {
-                        continue;
-                    }
-                    if let Some(e) = self.items.as_ref().filter(|_| !self.entries.contains_key(&b)).and_then(|i| i.entry(b)) {
-                        self.new_shops.extend(e.iter().filter(|e| crate::shops::is_shop(e)).cloned());
-                        self.entries.insert(b, e);
-                    }
-                    if !self.entries.contains_key(&b) {
-                        if planned_now >= ENTRIES_PER_FRAME {
+        for feet in std::iter::once(feet).chain(observer) {
+            let (tx, tz) = ((feet.x / eo_render::kit::KIT_TILE_M).floor() as i32, (feet.z / eo_render::kit::KIT_TILE_M).floor() as i32);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let Some(&t) = kit.set.tile_of_key.get(&(tx + dx, tz + dz)) else { continue };
+                    for &b in &kit.set.tiles[t as usize].buildings {
+                        let poly = &kc.records[b as usize].polygon;
+                        if poly.is_empty() {
                             continue;
                         }
-                        planned_now += 1;
-                        let e = eo_render::enterable::kit_entry(&kc, &sw, b).map(Arc::new);
-                        self.new_shops.extend(e.iter().filter(|e| crate::shops::is_shop(e)).cloned());
-                        self.entries.insert(b, e);
-                    }
-                    if let Some(Some(e)) = self.entries.get(&b) {
-                        near.push(e.clone());
+                        let n = poly.len() as f64;
+                        let (cx, cz) = poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.x / n, a.1 + p.z / n));
+                        // a deep building's middle can be far from the door the player stands at
+                        let by_wall = || poly.iter().zip(poly.iter().cycle().skip(1)).any(|(a, b)| off_edge([a.x, a.z], [b.x, b.z], feet) <= OPEN_M);
+                        if (cx - feet.x).hypot(cz - feet.z) > LOOK_M && !by_wall() {
+                            continue;
+                        }
+                        if let Some(e) = self.items.as_ref().filter(|_| !self.entries.contains_key(&b)).and_then(|i| i.entry(b)) {
+                            self.new_shops.extend(e.iter().filter(|e| crate::shops::is_shop(e)).cloned());
+                            self.entries.insert(b, e);
+                        }
+                        if !self.entries.contains_key(&b) {
+                            if planned_now >= ENTRIES_PER_FRAME {
+                                continue;
+                            }
+                            planned_now += 1;
+                            let e = eo_render::enterable::kit_entry(&kc, &sw, b).map(Arc::new);
+                            self.new_shops.extend(e.iter().filter(|e| crate::shops::is_shop(e)).cloned());
+                            self.entries.insert(b, e);
+                        }
+                        if let Some(Some(e)) = self.entries.get(&b) {
+                            near.push(e.clone());
+                        }
                     }
                 }
             }
         }
         for e in near {
-            let d = door_distance(&e, feet);
+            let d = door_distance(&e, feet).min(observer.map_or(f64::INFINITY, |p| door_distance(&e,p)));
             if d <= OPEN_M && !self.open.contains_key(&e.building) {
                 let mut barrier = e.barrier.clone();
                 if let Some(extra) = self.extra_barriers.get(&e.building) {
@@ -299,18 +343,19 @@ impl KitDoors {
                     && eo_render::enterable::furnished_building() != Some(e.building)
                     && let Some(plan) = items.plan(id)
                 {
-                    barrier.extend(box_tris(&items.colliders(plan, &e.id, pose)));
+                    barrier.extend(box_tris(&items.walking_colliders(plan, &e.id, pose)));
                 }
                 cw.open_building(e.building, &e.ring, &e.walk, &barrier);
                 let leaf = MovableBox::new(cw, DVec3::from_array(e.leaf_half), DVec3::from_array(e.leaf_centre), e.leaf_yaw);
-                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false, held_open: false, locked: false, written: None, dirty: false });
+                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false, held_open: false, locked: false, shop_shut: false, resident: None, written: None, dirty: false });
             }
         }
         // close the houses left behind (the player outside them)
         let far: Vec<u32> = self
             .open
             .iter()
-            .filter(|(_, h)| door_distance(&h.entry, feet) > CLOSE_M && !inside(&h.entry.ring, feet.x, feet.z))
+            .filter(|(_, h)| door_distance(&h.entry, feet) > CLOSE_M && !inside(&h.entry.ring, feet.x, feet.z)
+                && observer.is_none_or(|p|door_distance(&h.entry,p)>CLOSE_M && !inside(&h.entry.ring,p.x,p.z)))
             .map(|(&b, _)| b)
             .collect();
         for b in far {
@@ -335,7 +380,9 @@ impl KitDoors {
         for h in self.open.values_mut() {
             let e = &h.entry;
             h.held_shut &= (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < AWAY_M;
-            h.locked = crate::shops::is_shop(e) && depth_inside(e, feet) <= 0.0 && crate::shops::shut(&e.id);
+            let shop = crate::shops::is_shop(e);
+            h.shop_shut = shop && crate::shops::shut(&e.id);
+            h.locked = h.shop_shut && depth_inside(e, feet) <= 0.0;
             if !h.opening && !h.held_shut && !h.locked && !self.only_by_name && !self.manual_only.contains(&e.building) {
                 let reach = if depth_inside(e, feet) > 0.0 { TOUCH_INSIDE_M } else { TOUCH_M };
                 let touch = (e.leaf_mid[0] - feet.x).hypot(e.leaf_mid[1] - feet.z) < reach && (feet.y - e.sill).abs() < TOUCH_RISE_M;
@@ -344,10 +391,18 @@ impl KitDoors {
                     started = true;
                 }
             }
-            if crate::shops::is_shop(e) {
+            if shop {
                 // a shop's door has a closer: open while somebody is at it, then shut
                 let at = |p: &DVec3| (e.leaf_mid[0] - p.x).hypot(e.leaf_mid[1] - p.z) < TOUCH_M && (p.y - e.sill).abs() < TOUCH_RISE_M;
-                h.opening = h.held_open || (!h.held_shut && !h.locked && (at(&feet) || self.walkers.iter().any(at)));
+                // A resident must take the latch before a stationary door can
+                // move. Once started, keep the leaf clear of the entire group.
+                let near = self.walkers.iter().any(|p| {
+                    at(p) && (!h.shop_shut || depth_inside(e, *p) > 0.0)
+                });
+                let manual = if h.held_shut { Some(false) } else { h.held_open.then_some(true) };
+                h.opening = shop_target(
+                    manual, h.shop_shut, !h.locked && at(&feet), h.resident, near, h.fraction > 0.0,
+                );
             }
             let by = if h.opening { dt } else { -dt } / SWING_S;
             let next = (h.fraction + by).clamp(0.0, 1.0);
@@ -357,7 +412,8 @@ impl KitDoors {
                 let centre = hinge + DQuat::from_rotation_y(a) * (DVec3::from_array(e.leaf_centre) - hinge);
                 BoxPose { centre, half: DVec3::from_array(e.leaf_half), yaw: e.leaf_yaw + a }
             };
-            h.blocked = next != h.fraction && pose(next).enters(&pose(h.fraction), feet);
+            h.blocked = next != h.fraction && (pose(next).enters(&pose(h.fraction), feet)
+                || h.resident.is_some() && self.walkers.iter().any(|&p| pose(next).enters(&pose(h.fraction), p)));
             if h.blocked && h.opening {
                 self.give_way = Some(pose(h.fraction).away(feet));
             }
@@ -374,6 +430,25 @@ impl KitDoors {
     }
 
     /// (`--walk-in-shops`) The shops planned since this was last asked.
+    pub(crate) fn exchange_shop_doors(&mut self, mut update: impl FnMut(&str, eo_sim::interaction::DoorLeaf)
+        -> Option<eo_sim::interaction::DoorRequest>) {
+        for h in self.open.values_mut() {
+            let e=&h.entry;
+            if !crate::shops::is_shop(e) { continue; }
+            let (leaf, point) = Self::leaf_pose(e, h.fraction);
+            let (_, rest) = Self::leaf_pose(e, 0.);
+            let normal = DQuat::from_rotation_y(leaf.yaw) * DVec3::Z;
+            let (_, swung) = Self::leaf_pose(e, 1.);
+            let out=e.door.basis.n;
+            let pulls_out=(swung.x-rest.x)*out[0]+(swung.z-rest.z)*out[1]>0.;
+            let clearance = 2. * leaf.half.x * (1. - angle(h.fraction).cos()) - leaf.half.z;
+            h.resident = update(&e.id, eo_sim::interaction::DoorLeaf {
+                latch:point.to_array(), closed_latch:rest.to_array(), normal:normal.to_array(),
+                pulls_out, clearance:clearance.max(0.), locked:h.shop_shut || h.held_shut, blocked:h.blocked,
+            });
+        }
+    }
+
     pub fn take_shops(&mut self) -> Vec<Arc<KitEntry>> {
         std::mem::take(&mut self.new_shops)
     }
@@ -410,14 +485,18 @@ impl KitDoors {
     /// An open house's front leaf where it now stands, its handle, and whether it is open or opening.
     pub fn front_leaf(&self, building: u32) -> Option<(BoxPose, DVec3, bool)> {
         let h = self.open.get(&building)?;
-        let e = &h.entry;
+        let (pose, point) = Self::leaf_pose(&h.entry, h.fraction);
+        Some((pose, point, h.opening))
+    }
+
+    fn leaf_pose(e: &KitEntry, fraction: f64) -> (BoxPose, DVec3) {
         let hinge = DVec3::from_array(e.hinge);
-        let turn = DQuat::from_rotation_y(angle(h.fraction) * e.swing);
+        let turn = DQuat::from_rotation_y(angle(fraction) * e.swing);
         let arm = turn * (DVec3::from_array(e.leaf_centre) - hinge);
-        let pose = BoxPose { centre: hinge + arm, half: DVec3::from_array(e.leaf_half), yaw: e.leaf_yaw + angle(h.fraction) * e.swing };
+        let pose = BoxPose { centre: hinge + arm, half: DVec3::from_array(e.leaf_half), yaw: e.leaf_yaw + angle(fraction) * e.swing };
         // by the free edge, a metre up
         let free = hinge + DVec3::new(arm.x, 0.0, arm.z) * 1.85;
-        Some((pose, DVec3::new(free.x, e.sill + 1.0, free.z), h.opening))
+        (pose, DVec3::new(free.x, e.sill + 1.0, free.z))
     }
 
     /// The buildings whose front door stands open.
@@ -1272,6 +1351,27 @@ mod tests {
     use eo_player::{Player, StepInput};
     use glam::DVec3;
     use std::sync::Arc;
+
+    #[test]
+    fn shop_egress_is_independent_of_player_side_and_respects_a_held_leaf() {
+        use eo_sim::interaction::DoorRequest;
+        let entry = DoorRequest { actor: Some(7), open: true, ..Default::default() };
+        let exit = DoorRequest { egress: true, ..entry };
+        let staff = DoorRequest { staff: true, ..entry };
+        for player_touch in [false, true] {
+            assert!(super::shop_target(None, true, player_touch, Some(exit), false, false));
+            assert!(!super::shop_target(Some(false), true, player_touch, Some(exit), true, true));
+            assert!(!super::shop_target(Some(false), true, player_touch, Some(staff), true, true));
+        }
+        // An exterior passer-by or a stale request cannot force a closed door.
+        assert!(!super::shop_target(None, true, false, Some(entry), true, false));
+        assert!(!super::shop_target(None, true, false, None, true, false));
+        assert!(!super::shop_target(None, true, false, Some(DoorRequest { open: false, ..exit }), true, false));
+        assert!(super::shop_target(None, true, false, Some(staff), false, false));
+        assert!(super::shop_target(None, true, false, None, true, true));
+        assert!(super::shop_target(None, false, false, Some(entry), false, false));
+        assert!(super::shop_target(None, false, false, None, true, false));
+    }
 
     /// A body walks from the walk in front of a stucco row on 37th Avenue
     /// (Outer Sunset) up its stair porch and through its open front door, and

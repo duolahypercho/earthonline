@@ -444,6 +444,7 @@ impl Session {
         self.offscreen
             && self.enabled
             && !self.paused()
+            && !self.following_resident()
             && self.resume.is_none()
             && !self.recording.has_pending()
             && self.drawer.page(&self.scene).is_none()

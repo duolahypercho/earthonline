@@ -335,6 +335,15 @@ impl Job {
         })
     }
 
+    // A timed path builds its agents for place_agents (including hour)
+    // or moving. Pictures can independently request placement or aim_car.
+    // Whole clips and ordinary shots build their own traffic on each side.
+    fn reseeds_agents(&self) -> bool {
+        (self.timing && !self.segments.is_empty() && (self.place_agents || self.moving))
+            || self.captures.iter().any(|c| c.place_agents)
+            || self.clip.is_some() || self.shots.is_some()
+    }
+
     fn isolated_agents(&self, offscreen_paused: bool) -> Result<bool> {
         if !paired_shot_agents(&self.base, &self.new)? {
             return Ok(false);
@@ -1054,7 +1063,22 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path, offscreen_paused: bool) -> Res
             let gpu_clock = io.renderer.props.get().map(|p| p.phase());
             lab.shot_calendar = loan.then(eo_look::sun::calendar_clock);
             let own_look = set_job_look(io, &job);
-            let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(io, lab, &job, &out, loan)))
+            let replay = !loan && io.here.is_some() && job.reseeds_agents()
+                && io.agents.can_replay_live_residents();
+            let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if !replay {
+                    return run_job(io, lab, &job, &out, loan);
+                }
+                io.agents.with_reseeded_agents(io.world, io.args, |agents| {
+                    let mut replay_io = Io {
+                        ctx: io.ctx, renderer: &mut *io.renderer, world: io.world,
+                        models: &mut *io.models, props: &mut *io.props, agents, args: io.args,
+                        color: io.color, attach: io.attach, resolve: io.resolve, targets: io.targets,
+                        segs: io.segs, here: io.here, world_s: io.world_s,
+                    };
+                    run_job(&mut replay_io, lab, &job, &out, false)
+                })
+            }))
                 .unwrap_or_else(|p| Err(anyhow!("panic: {}", p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())));
             // The side's toggles are still installed, including on errors and
             // unwinds. Retire its camera ballot before the held view resumes.
@@ -1075,7 +1099,12 @@ fn serve(io: &mut Io, lab: &mut Lab, file: &Path, offscreen_paused: bool) -> Res
                 io.renderer.look.sky.set_rain_started_s(began);
                 io.renderer.look.sky.snap_adaptation();
             }
-            if loan {
+            if replay {
+                // The loan has returned even on failure. The host must
+                // not rebuild the live world after placing the replay.
+                lab.placed = false;
+            }
+            if loan || replay {
                 io.props.reset_shot_parking(io.agents.occupied_stalls());
             }
             io.props.set_clock(host_clock);
@@ -2181,6 +2210,35 @@ mod tests {
         for bad in [json!({"hour": -1}), json!({"hour": 24.5}), json!({"hour": "night"}), json!({"hour": null})] {
             assert!(job_hour(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn live_reseed_tracks_actual_agent_placements() {
+        let mut job = Job {
+            response: None, name: "replay".into(), track: String::new(),
+            base: Side::default(), new: Side::default(), segments: vec![0],
+            frames: 32, warmup: 10, rounds: 4, captures: vec![], capture_frames: 48,
+            exit_after: false, allow_ignored: false, in_flight: 2, held: vec![],
+            timing: true, clip: None, shots: None, keep_new: false,
+            hour: None, weather: None, place_agents: false, moving: false,
+        };
+        assert!(!job.reseeds_agents());
+        job.place_agents = true;
+        assert!(job.reseeds_agents());
+        job.place_agents = false;
+        job.moving = true;
+        assert!(job.reseeds_agents());
+        job.timing = false;
+        assert!(!job.reseeds_agents());
+        job.captures.push(Cap { seg: 0, frame: 0, eye: None, target: None, fov: None,
+            place_agents: true, aim_car: None, label: None });
+        assert!(job.reseeds_agents());
+        job.captures.clear();
+        job.clip = Some(json!({}));
+        assert!(job.reseeds_agents());
+        job.clip = None;
+        job.shots = Some("city.shots.json".into());
+        assert!(job.reseeds_agents());
     }
 
     #[test]

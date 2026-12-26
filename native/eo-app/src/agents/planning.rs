@@ -21,19 +21,31 @@ fn limits() -> Option<(usize, f64)> {
 }
 
 pub(super) fn start(life: &mut LifeSim) {
+    if start_worker(life) {
+        house_settings::drawn(RECORD);
+        follow(life, &mut None);
+    }
+}
+
+pub(super) fn start_replay(life: &mut LifeSim) {
+    if start_worker(life) {
+        apply_limits(life, &mut None);
+    }
+}
+
+fn start_worker(life: &mut LifeSim) -> bool {
     let config = eo_sim::world_mind::WorldMindConfig {
         seed: life.seed,
         ..Default::default()
     };
     if let Err(error) = life.enable_planner(config) {
         eprintln!("NPCs continuing with daily routines, local planner unavailable: {error}");
-        return;
+        return false;
     }
-    house_settings::drawn(RECORD);
-    follow(life, &mut None);
+    true
 }
 
-pub(super) fn follow(life: &mut LifeSim, seen: &mut Option<u64>) {
+pub(super) fn apply_limits(life: &mut LifeSim, seen: &mut Option<u64>) {
     let revision = house_settings::revision();
     if *seen != Some(revision) {
         if let Some((limit, interval)) = limits() {
@@ -41,8 +53,18 @@ pub(super) fn follow(life: &mut LifeSim, seen: &mut Option<u64>) {
         }
         *seen = Some(revision);
     }
+}
+
+pub(super) fn follow(life: &mut LifeSim, seen: &mut Option<u64>) {
+    apply_limits(life, seen);
     if let Ok(mut last) = LAST.try_lock() {
         *last = life.planner_stats();
+    }
+}
+
+pub(super) fn clear() {
+    if let Ok(mut last) = LAST.lock() {
+        *last = None;
     }
 }
 

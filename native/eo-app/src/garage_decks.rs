@@ -23,19 +23,33 @@ use eo_player::world::DeckPart;
 const WALK_NORMAL_Y: f32 = 0.7;
 
 /// Each registry garage's collision (its building id, and the part), for the street world `street`.
-pub fn collision_parts(street: &Arc<eo_street::StreetWorld>) -> Vec<(String, DeckPart)> {
+pub fn collision_parts(
+    street: &Arc<eo_street::StreetWorld>,
+    shared: Option<&eo_kit::city::KitCity>,
+    city: &eo_data::City,
+    root: &std::path::Path,
+) -> Vec<(String, DeckPart)> {
     let mut out = vec![];
     if !eo_kit::garages::enabled() {
         return out;
     }
     let Some(reg) = eo_kit::garages::registry() else { return out };
     let t0 = std::time::Instant::now();
-    let kc = match eo_kit::repo_root().ok_or_else(|| "no repo root".to_string()).and_then(|root| eo_kit::city::KitCity::load(&root).map_err(|e| format!("{e:#}"))) {
-        Ok((_, kc)) => kc,
-        Err(e) => {
-            eprintln!("garage decks: no kit city ({e}); the garages stay solid");
-            return out;
-        }
+    // Rendering and collision must plan the same structures. A world without
+    // a published kit still has its source city in memory at this point.
+    let built;
+    let kc = if let Some(kc) = shared {
+        kc
+    } else {
+        let tenancy = match eo_kit::tenancy::Tenancy::load(root) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("garage decks: no kit city ({e}); the garages stay solid");
+                return out;
+            }
+        };
+        built = eo_kit::city::KitCity::build(city, &tenancy, &eo_kit::city::load_exclusions());
+        &built
     };
     let (mut walk_n, mut barrier_n) = (0usize, 0usize);
     for b in 0..kc.records.len() {
@@ -43,8 +57,8 @@ pub fn collision_parts(street: &Arc<eo_street::StreetWorld>) -> Vec<(String, Dec
         if !reg.garages.contains_key(&rec.key) || kc.excluded.contains(&b) || rec.polygon.len() < 3 {
             continue;
         }
-        let (floor, _, _) = eo_render::kit::kit_floor(&kc, street, b as u32);
-        let Some(planned) = eo_render::kit::plan_kit_building(&kc, Some(street), b as u32, floor.y) else { continue };
+        let (floor, _, _) = eo_render::kit::kit_floor(kc, street, b as u32);
+        let Some(planned) = eo_render::kit::plan_kit_building(kc, Some(street), b as u32, floor.y) else { continue };
         if planned.classified.archetype != eo_kit::classify::PARKING_STRUCTURE {
             continue;
         }
@@ -144,15 +158,14 @@ pub(crate) mod tests {
         eo_kit::garages::pin(true);
         let paths = eo_data::DataPaths::discover().unwrap();
         let street = eo_props::load_street_world(&paths).unwrap();
-        let parts = collision_parts(&street);
+        let root = &paths.repo_root;
+        let (city, kc) = eo_kit::city::KitCity::load(root).unwrap();
+        let parts = collision_parts(&street, Some(&kc), &city, root);
         let (_, part) = parts.iter().find(|(k, _)| k == key).expect("the garage is drivable");
         assert!(!part.walk.is_empty() && !part.barrier.is_empty(), "floors {} walls {}", part.walk.len(), part.barrier.len());
-        let root = eo_kit::repo_root().unwrap();
-        let (_, kc) = eo_kit::city::KitCity::load(&root).unwrap();
         let b = kc.records.iter().position(|r| r.key == key).unwrap();
         let (floor, _, _) = eo_render::kit::kit_floor(&kc, &street, b as u32);
         let planned = eo_render::kit::plan_kit_building(&kc, Some(&street), b as u32, floor.y).unwrap();
-        let city = eo_data::City::load(&paths).unwrap();
         let lift = eo_assets::placement::PlacementConstants::load().unwrap().construction_lift_m;
         let mut buildings = BuildingSet::from_city(&city, lift);
         let index = city.buildings.iter().position(|b| b.id == key).unwrap();

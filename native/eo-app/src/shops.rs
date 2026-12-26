@@ -163,7 +163,7 @@ fn edited(building: &str, own: &Arc<CafeRecord>) -> Arc<CafeRecord> {
 }
 
 /// Where the record stands: its frame starts at the middle of the glass, on the inside of the front wall.
-fn placing(plan: &HousePlan, pose: &PlanPose) -> Placing {
+pub(crate) fn placing(plan: &HousePlan, pose: &PlanPose) -> Placing {
     let origin = pose.to_world(0, [plan.front_width_m / 2.0, plan.exterior_wall_m, 0.0]);
     let into = pose.world_dir([0.0, 1.0, 0.0]);
     Placing { origin, into: [into[0], into[2]], mirrored: pose.mirror }

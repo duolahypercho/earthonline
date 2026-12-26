@@ -441,6 +441,11 @@ pub struct AudioRuntime {
     cues: Option<CueFeed>,
     /// (`--npc-voice`) feeds `AgentBuffer::npc_dialogue` into `Director::npc_voice` and returns 60 Hz visemes.
     npc_voice_feed: Option<NpcVoiceFeed>,
+    /// Retain the launch choice and script location even if speech starts off.
+    launch_voice: Option<eo_audio::npc_voice::NpcVoiceConfig>,
+    voice_script: std::path::PathBuf,
+    clear_voice_visemes: bool,
+    recording_speech: bool,
     /// (`--npc-life` dogs, `--pigeons`; `--no-animal-sounds` off) the animals'
     /// sounds from their clips; None with no animal drawn.
     animals: Option<AnimalSounds>,
@@ -572,14 +577,19 @@ fn speech_surprise_with_terror(base_surprise: f32, fear_terror: f32) -> f32 {
 
 /// (`--npc-voice`) Tracks submitted `DialogueEvent`s and reuses per-frame speaker pose scratch storage.
 struct NpcVoiceFeed {
-    last_utterance_id: u64,
+    // Region-local watermarks keep an unrelated event from swallowing a cut.
+    submitted: std::collections::HashMap<(usize, u32), (u64, f64)>,
+    last_time: f64,
     poses: Vec<eo_audio::npc_voice::SpeakerPose>,
-    emotions: Vec<(u32, f32, f32, f32)>,
+    emotions: Vec<(usize, u32, f32, f32, f32)>,
 }
 
 impl NpcVoiceFeed {
     fn new() -> Self {
-        Self { last_utterance_id: 0, poses: Vec::new(), emotions: Vec::new() }
+        Self {
+            submitted: Default::default(), last_time: 0.0,
+            poses: Vec::new(), emotions: Vec::new(),
+        }
     }
 
     fn step(
@@ -590,27 +600,48 @@ impl NpcVoiceFeed {
         street_density: f32,
         engine: &mut Engine,
         nv: &mut eo_audio::npc_voice::NpcVoiceRuntime,
-    ) -> std::collections::HashMap<u32, eo_agents::morphs::SpeechVisemeInput> {
+    ) -> std::collections::HashMap<crate::agents::SpeechKey, eo_agents::morphs::SpeechVisemeInput> {
         use eo_audio::npc_voice::{SpeakerPose, VoiceRequest, VoiceSpec};
         use eo_sim::output::ID_NONE;
         nv.set_street_density(street_density);
-        // Reset monotonic tracker if the simulation was rebuilt/restarted (utterance IDs restart at 1).
-        let max_seen_in_frame = fr
-            .regions
-            .iter()
-            .flat_map(|b| b.npc_dialogue.iter().map(|e| e.utterance_id))
-            .max()
-            .unwrap_or(0);
-        if max_seen_in_frame > 0 && max_seen_in_frame < self.last_utterance_id {
-            self.last_utterance_id = 0;
+        if fr.time < self.last_time {
+            self.submitted.clear();
+            nv.stop_all(engine, eo_audio::npc_voice::VOICE_FADE_S);
         }
-        let mut max_submitted = self.last_utterance_id;
-        for b in &fr.regions {
-            for ev in &b.npc_dialogue {
-                if ev.utterance_id <= self.last_utterance_id {
+        self.last_time = fr.time;
+        self.submitted.retain(|_, (_, seen)| fr.time - *seen <= 8.0);
+        for (ri, b) in fr.regions.iter().enumerate() {
+            for (index, ev) in b.npc_dialogue.iter().enumerate() {
+                if !ev.lookahead_prebuffer && ev.started_at_s > fr.time {
                     continue;
                 }
-                max_submitted = max_submitted.max(ev.utterance_id);
+                let key = (ri, ev.speaker_id);
+                if self.submitted.get(&key).is_some_and(|(id, _)| *id >= ev.utterance_id) {
+                    continue;
+                }
+                // A possible player wave is background work. Let committed
+                // dialogue and service lookahead take the worker first.
+                if ev.lookahead_prebuffer && ev.listener_id.is_none()
+                    && ev.topic == eo_sim::dialogue::DialogueTopic::FriendlyGreeting
+                    && (nv.stats().pending_jobs != 0 || nv.active_speaker_count() != 0)
+                {
+                    continue;
+                }
+                self.submitted.insert(key, (ev.utterance_id, fr.time));
+                if ev.interrupt_speaker && !ev.lookahead_prebuffer {
+                    nv.interrupt_citizen(engine, ev.speaker_id, eo_audio::npc_voice::VOICE_FADE_S);
+                }
+                if ev.text.is_empty() || fr.time >= ev.started_at_s + f64::from(ev.est_duration_s) {
+                    continue;
+                }
+                // A single snapshot can contain both sides of a replacement
+                // or a cut. Only the newest live delivery may reach playback.
+                if b.npc_dialogue[index + 1..].iter().any(|next| {
+                    next.speaker_id == ev.speaker_id && !next.lookahead_prebuffer
+                        && next.started_at_s <= fr.time
+                }) {
+                    continue;
+                }
                 let x = ev.world_pos[0];
                 let z = ev.world_pos[2];
                 let y = if ev.world_pos[1].is_finite() && ev.world_pos[1].abs() > 0.05 {
@@ -649,16 +680,19 @@ impl NpcVoiceFeed {
                     slm_context_json: (!ev.pre_authored_by_llm && !ev.slm_context_json.is_empty())
                         .then(|| ev.slm_context_json.clone()),
                 };
-                let _ = nv.submit(req, listener.pos);
+                if ev.exchange {
+                    let _ = nv.submit_exchange(req, listener.pos, ev.started_at_s + f64::from(ev.est_duration_s));
+                } else {
+                    let _ = nv.submit_dialogue(req, listener.pos, ev.started_at_s + f64::from(ev.est_duration_s));
+                }
             }
         }
-        self.last_utterance_id = max_submitted;
 
         self.poses.clear();
         self.emotions.clear();
         let eye = listener.pos;
         const POSE_RADIUS2: f32 = 40.0 * 40.0;
-        for b in &fr.regions {
+        for (ri, b) in fr.regions.iter().enumerate() {
             for r in &b.npc_rich {
                 if r.citizen_id == ID_NONE || r.walker_id == ID_NONE {
                     continue;
@@ -682,6 +716,7 @@ impl NpcVoiceFeed {
                     yaw: w.heading,
                 });
                 self.emotions.push((
+                    ri,
                     r.citizen_id,
                     r.anger,
                     r.valence,
@@ -693,10 +728,10 @@ impl NpcVoiceFeed {
 
         let mut visemes = std::collections::HashMap::new();
         if nv.active_speaker_count() > 0 {
-            for &(cid, anger, valence, surprise) in &self.emotions {
+            for &(ri, cid, anger, valence, surprise) in &self.emotions {
                 if let Some(vf) = nv.active_viseme_frame(cid, fr.time) {
                     visemes.insert(
-                        cid,
+                        (ri, cid, vf.utterance_id),
                         eo_agents::morphs::SpeechVisemeInput {
                             visemes: vf.visemes,
                             jaw_open: vf.jaw_open,
@@ -792,6 +827,57 @@ pub fn sim_cues(regions: &[eo_sim::output::AgentBuffer], elevation: &eo_data::El
     }
 }
 
+/// Live activation uses only locally installed models. A muted host only
+/// runs a speech worker after an explicit resident voice opt-in.
+fn launch_voice_config(
+    default: Output,
+    output: Output,
+    on: bool,
+    script: &std::path::Path,
+    autonomous: bool,
+) -> eo_audio::npc_voice::NpcVoiceConfig {
+    use eo_audio::npc_voice::{NpcVoiceConfig, VoiceBackendKind};
+    // A live planner supplies the wording. Prepare local speech while
+    // residents approach one another. Benchmarks retain their CPU backend.
+    #[cfg(unix)]
+    if autonomous && on && output == Output::Device && default != Output::Null {
+        return live_voice_config(output, on, script.to_owned(), false);
+    }
+    #[cfg(not(unix))]
+    let _ = autonomous;
+    let mut cfg = NpcVoiceConfig {
+        enabled: true,
+        deadline_fallback: output == Output::Device && on,
+        worker_script: script.is_file().then(|| script.to_owned()),
+        ..Default::default()
+    };
+    if default == Output::Null && VoiceBackendKind::from_env().is_none() {
+        cfg.backend = VoiceBackendKind::PureRustFallback;
+    }
+    cfg
+}
+
+#[cfg(unix)]
+fn live_voice_config(
+    output: Output,
+    on: bool,
+    script: std::path::PathBuf,
+    explicit: bool,
+) -> eo_audio::npc_voice::NpcVoiceConfig {
+    use eo_audio::npc_voice::{NpcVoiceConfig, VoiceBackendKind};
+    let muted = !on || output == Output::Off;
+    let warm = (!muted && output == Output::Device) || (output == Output::Off && explicit);
+    let fallback = (muted && !warm) || (output == Output::Null && VoiceBackendKind::from_env().is_none());
+    NpcVoiceConfig {
+        worker_script: Some(script),
+        local_only: true,
+        prewarm_local: warm,
+        deadline_fallback: warm,
+        backend: if fallback { VoiceBackendKind::PureRustFallback } else { VoiceBackendKind::Auto },
+        ..Default::default()
+    }
+}
+
 impl AudioRuntime {
     /// `default`: `Output::Device` for the windowed game, `Output::Null` for benches
     /// (`--no-audio` and `--audio-null` on the command line override it; a bench is
@@ -855,20 +941,13 @@ impl AudioRuntime {
         // (`--npc-voice`) real-time spatialized neural NPC voice engine & 60 Hz viseme feedback.
         // On offscreen `--bench` (`Output::Null`), default to Tier C pure-Rust synthesis unless
         // `EO_NPC_TTS_BACKEND` explicitly requests another tier so neural MLX never contends with GPU bench timestamps.
-        let npc_voice_feed = (args.npc.voice && output != Output::Off).then(|| {
-            let mut cfg = eo_audio::npc_voice::NpcVoiceConfig {
-                enabled: true,
-                worker_script: {
-                    let p = world.paths.repo_root.join("native/tools/npc_voice_worker.py");
-                    p.is_file().then_some(p)
-                },
-                ..Default::default()
-            };
-            if default == Output::Null && eo_audio::npc_voice::VoiceBackendKind::from_env().is_none() {
-                cfg.backend = eo_audio::npc_voice::VoiceBackendKind::PureRustFallback;
-            }
+        let voice_script = world.paths.repo_root.join("native/tools/npc_voice_worker.py");
+        let launch_voice = args.npc.voice.then(|| launch_voice_config(
+            default, output, engine.on(), &voice_script, args.npc.llm_mind || crate::shops::life(),
+        ));
+        let npc_voice_feed = launch_voice.as_ref().filter(|_| output != Output::Off).map(|cfg| {
             let backend_name = cfg.effective_backend().name();
-            director.enable_npc_voice(cfg);
+            director.enable_npc_voice(cfg.clone());
             eprintln!("audio: spatial NPC voice engine on (--npc-voice, backend={backend_name})");
             NpcVoiceFeed::new()
         });
@@ -889,6 +968,10 @@ impl AudioRuntime {
             commands: vec![],
             cues,
             npc_voice_feed,
+            launch_voice,
+            voice_script,
+            clear_voice_visemes: false,
+            recording_speech: false,
             animals: animals_on.then(|| AnimalSounds::new(0xa71_5ead)),
             animal_list: vec![],
             crashes: (eo_player::impacts::crash_sound() && output != Output::Off).then(|| {
@@ -946,6 +1029,98 @@ impl AudioRuntime {
         [self.volume, self.music_volume]
     }
 
+    /// A muted live host can animate and record speech without advancing
+    /// ambient sound, constructing a mixer or opening an audio device.
+    pub fn play_frame(&mut self, mut f: FrameIn) {
+        if !self.engine.on() && let Some(agents) = f.agents.as_deref_mut() {
+            if let (Some(feed), Some(nv), Some(sim)) = (
+                &mut self.npc_voice_feed, self.director.npc_voice.as_deref_mut(), agents.sim.as_mut(),
+            ) {
+                let listener = Listener { pos: f.eye, forward: f.forward, up: [0.0, 1.0, 0.0], vel: [0.0; 3] };
+                let density = self.place.as_ref().map_or(0.6, |g| g.at(f.eye[0], f.eye[2]).density);
+                let visemes = feed.step(sim.latest(), f.elevation, &listener, density, &mut self.engine, nv);
+                agents.set_audio_visemes(visemes, self.recording_speech);
+                self.clear_voice_visemes = false;
+            } else if std::mem::take(&mut self.clear_voice_visemes) {
+                agents.set_audio_visemes(Default::default(), false);
+            }
+        }
+        self.frame(f);
+    }
+
+    /// Called on the live render thread. An explicit voice opt-in owns the
+    /// silent host's worker and cache, independently of clip boundaries.
+    #[cfg(unix)]
+    pub(crate) fn set_resident_voice(&mut self, enabled: Option<bool>) {
+        // Explicit live voice can drive the face with the game's existing
+        // simulation time even where the host deliberately has no output.
+        let wanted = enabled.unwrap_or(self.launch_voice.is_some() && self.engine.on());
+        if wanted {
+            let local = enabled == Some(true) || self.launch_voice.as_ref().is_some_and(|cfg| cfg.local_only);
+            if self.director.npc_voice.as_ref().is_none_or(|v| v.config().local_only != local) {
+                let cfg = if enabled == Some(true) {
+                    live_voice_config(self.engine.output, self.engine.on(), self.voice_script.clone(), true)
+                } else {
+                    let Some(cfg) = self.launch_voice.clone() else { return };
+                    cfg
+                };
+                if let Some(voice) = self.director.npc_voice.as_deref_mut() {
+                    voice.set_resident_mode(cfg);
+                } else {
+                    self.director.enable_npc_voice(cfg);
+                }
+            }
+            self.npc_voice_feed.get_or_insert_with(NpcVoiceFeed::new);
+        } else if self.npc_voice_feed.is_none() {
+            return;
+        } else {
+            if let Some(voice) = self.director.npc_voice.as_deref_mut() {
+                voice.stop_all(&mut self.engine, eo_audio::npc_voice::VOICE_FADE_S);
+            }
+            if !self.engine.on() {
+                // The worker owns the child and exits off-thread. No device or mixer is created.
+                self.director.npc_voice = None;
+            }
+            self.npc_voice_feed = None;
+            self.recording_speech = false;
+            self.clear_voice_visemes = true;
+        }
+    }
+
+    /// The observer explicitly requests speech for this frame. The audio
+    /// device and the game's mute state stay untouched. Only the worker
+    /// receives the shared clips, and no voice is synthesized here.
+    #[cfg(unix)]
+    pub(crate) fn record_residents(&mut self, enabled: bool) -> Option<eo_audio::npc_voice::SpeechFrame> {
+        let wanted = enabled && self.npc_voice_feed.is_some() && self.director.npc_voice.is_some();
+        self.recording_speech = wanted;
+        if !wanted {
+            return None;
+        }
+        self.director.npc_voice.as_deref().map(|voice| voice.speech_frame())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn resident_voice_status(&self) -> serde_json::Value {
+        let runtime = self.director.npc_voice.as_deref();
+        serde_json::json!({
+            "output": self.engine.output.name(),
+            "available": true,
+            "visemes_only": !self.engine.on() && !self.recording_speech,
+            "recording_speech": self.recording_speech,
+            "recording_active_voices": if self.recording_speech {
+                runtime.map_or(0, |voice| voice.active_speaker_count())
+            } else { 0 },
+            "launch_enabled": self.launch_voice.is_some(),
+            "enabled": self.npc_voice_feed.is_some(),
+            "configured_backend": runtime.map(|v| v.config().effective_backend().name()),
+            "local_only": runtime.is_some_and(|v| v.config().local_only),
+            "prewarm_local": runtime.is_some_and(|v| v.config().prewarm_local),
+            "warm_state": runtime.map_or("off", |v| v.warm_state()),
+            "stats": runtime.map(|v| v.stats()),
+        })
+    }
+
     pub fn radio_label(&self) -> Option<&str> {
         self.radio.as_ref().map(|radio| radio.label(&self.engine))
     }
@@ -973,7 +1148,8 @@ impl AudioRuntime {
                 if want_animals {
                     dog_animals(&a.dog_sounds, &mut self.animal_list); // (`--npc-life` dogs)
                 }
-                let mut voice_visemes = None;
+                let mut voice_visemes = std::mem::take(&mut self.clear_voice_visemes)
+                    .then(std::collections::HashMap::new);
                 let w = match a.sim.as_mut() {
                     Some(sim) => {
                         let fr = sim.latest();
@@ -983,7 +1159,7 @@ impl AudioRuntime {
                         if let (Some(feed), Some(c)) = (&mut self.cues, self.director.cues.as_deref_mut()) {
                             feed.step(fr, f.elevation, c); // (`--audio-cues`)
                         }
-                        if let (Some(vfeed), Some(nv)) = (&mut self.npc_voice_feed, self.director.npc_voice.as_deref_mut()) {
+                        if self.engine.on() && let (Some(vfeed), Some(nv)) = (&mut self.npc_voice_feed, self.director.npc_voice.as_deref_mut()) {
                             voice_visemes = Some(vfeed.step(fr, f.elevation, &listener, place.density, &mut self.engine, nv));
                         }
                         cars_near(fr.regions.iter(), f.eye, f.elevation, Some(&a.physical_traffic), &mut self.cars)
@@ -994,7 +1170,7 @@ impl AudioRuntime {
                     }
                 };
                 if let Some(visemes) = voice_visemes {
-                    a.set_audio_visemes(visemes);
+                    a.set_audio_visemes(visemes, self.npc_voice_feed.is_some());
                 }
                 w
             }
@@ -1318,6 +1494,80 @@ mod timing_tests {
         assert_eq!(super::speech_surprise_with_terror(0.25, 0.0), 0.25);
         assert!((super::speech_surprise_with_terror(0.10, 1.0) - 0.85).abs() < 1e-6);
         assert!((super::speech_surprise_with_terror(0.92, 0.5) - 0.92).abs() < 1e-6);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn npc_living_voice_capture_requires_opt_in_and_never_unmutes_the_host() {
+        let mut runtime = super::AudioRuntime {
+            engine: eo_audio::Engine::start(eo_audio::Output::Off, None),
+            director: eo_audio::city::Director::new(42),
+            house: Default::default(), place: None, place_rx: None, probe: None,
+            cars: Vec::new(), volume: 1., music_volume: 1., radio: None, time: 0.,
+            cost_ms: Vec::new(), cpu_ms: Vec::new(), commands: Vec::new(), cues: None,
+            npc_voice_feed: None, launch_voice: None, voice_script: Default::default(),
+            clear_voice_visemes: false, recording_speech: false, animals: None,
+            animal_list: Vec::new(), crashes: None,
+        };
+        assert!(runtime.record_residents(true).is_none());
+        assert!(!runtime.resident_voice_status()["recording_speech"].as_bool().unwrap());
+        runtime.set_resident_voice(None);
+        assert!(runtime.director.npc_voice.is_none());
+        // Exercise the warm policy with an in-process worker, without launching a model.
+        runtime.director.enable_npc_voice(eo_audio::npc_voice::NpcVoiceConfig {
+            local_only: true, prewarm_local: true,
+            backend: eo_audio::npc_voice::VoiceBackendKind::PureRustFallback,
+            ..Default::default()
+        });
+        runtime.set_resident_voice(Some(true));
+        assert!(runtime.record_residents(false).is_none());
+        assert!(runtime.resident_voice_status()["visemes_only"].as_bool().unwrap());
+        assert!(runtime.resident_voice_status()["prewarm_local"].as_bool().unwrap());
+        let worker = runtime.director.npc_voice.as_deref().unwrap() as *const _;
+        assert!(runtime.record_residents(true).is_some());
+        assert!(runtime.resident_voice_status()["recording_speech"].as_bool().unwrap());
+        assert!(runtime.record_residents(false).is_none());
+        assert!(runtime.director.npc_voice.as_ref().unwrap().config().prewarm_local);
+        assert!(runtime.record_residents(true).is_some());
+        assert_eq!(worker, runtime.director.npc_voice.as_deref().unwrap() as *const _);
+        runtime.set_resident_voice(Some(false));
+        assert!(runtime.director.npc_voice.is_none());
+        assert!(runtime.record_residents(true).is_none());
+        assert!(!runtime.engine.on());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn npc_living_voice_launch_and_live_control_share_audible_local_policy() {
+        use eo_audio::Output::{Device, Null};
+        let script = std::path::Path::new("tools/npc_voice_worker.py");
+        let planner = super::launch_voice_config(Device, Device, true, script, true);
+        let live = super::live_voice_config(Device, true, script.to_owned(), true);
+        assert!(planner.local_only && planner.prewarm_local && planner.deadline_fallback);
+        assert_eq!(planner.effective_backend(), live.effective_backend());
+        assert_eq!(planner.worker_script, live.worker_script);
+        let legacy = super::launch_voice_config(Device, Device, true, script, false);
+        assert!(!legacy.local_only && !legacy.prewarm_local);
+        let bench = super::launch_voice_config(Null, Null, true, script, true);
+        assert!(!bench.prewarm_local && !bench.deadline_fallback);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn npc_living_voice_warms_only_an_audible_or_explicitly_enabled_local_backend() {
+        use eo_audio::npc_voice::VoiceBackendKind;
+        for (output, on) in [(eo_audio::Output::Off, false), (eo_audio::Output::Device, false)] {
+            let cfg = super::live_voice_config(output, on, Default::default(), false);
+            assert!(cfg.local_only && !cfg.prewarm_local && !cfg.deadline_fallback);
+            assert_eq!(cfg.effective_backend(), VoiceBackendKind::PureRustFallback);
+        }
+        let muted = super::live_voice_config(eo_audio::Output::Off, false, Default::default(), true);
+        assert!(muted.local_only && muted.prewarm_local && muted.deadline_fallback);
+        assert_eq!(muted.backend, VoiceBackendKind::Auto);
+        let null = super::live_voice_config(eo_audio::Output::Null, true, Default::default(), false);
+        assert!(!null.prewarm_local && !null.deadline_fallback);
+        let audible = super::live_voice_config(eo_audio::Output::Device, true, Default::default(), false);
+        assert!(audible.local_only && audible.prewarm_local && audible.deadline_fallback);
     }
 
     #[test]

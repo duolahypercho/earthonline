@@ -1,11 +1,23 @@
 //! One bounded readback pool and one encoder per running game. Waiting
 //! sessions pin immutable versions, never another camera or simulation.
 mod encode;
+mod speech;
+/// The comparison host owns these files. Observe its existing public
+/// spool at recording boundaries without changing or claiming a job.
+pub(super) fn comparison_waiting(home: &std::path::Path) -> bool {
+    ["queue", "running"].iter().any(|stage| {
+        std::fs::read_dir(home.join("ab").join(stage)).is_ok_and(|mut files| {
+            files.any(|file| file.is_ok_and(|f| f.path().extension().is_some_and(|e| e == "json")))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests;
 
 use super::*;
 use encode::{Encoder, Packet};
+use eo_audio::npc_voice::SpeechFrame;
 use eo_render::reload::{Output, Version};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,6 +25,10 @@ use std::time::Duration;
 
 const FPS: u32 = 60;
 const LIMIT: usize = 48;
+const CLIP_SECONDS: u32 = 30;
+pub(super) const OBSERVE_SECONDS: u32 = 600;
+pub(super) const FOLLOW_SECONDS: u32 = 3600;
+const OBSERVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Deserialize, Copy, Clone, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +53,10 @@ pub(super) enum Mode {
     #[default]
     Live,
     Step,
+    /// A single, continuous wall-time window observation. Never queued
+    /// behind another capture and never allowed to delay an ordinary clip
+    /// by more than the normal capture quantum.
+    Observe,
 }
 
 struct Ticket {
@@ -44,17 +64,26 @@ struct Ticket {
     path: PathBuf,
     private: Option<(Arc<Version>, u64, String)>,
     mode: Mode,
+    speech: bool,
+    resident: Option<u32>,
     limit: u32,
 }
 
 impl Ticket {
     fn info(&self, state: &str) -> Value {
-        json!({"state":state,"id":self.path.file_stem().and_then(|s|s.to_str()),
+        let mut data = json!({"state":state,"id":self.path.file_stem().and_then(|s|s.to_str()),
             "source":if self.private.is_some() {"preview"} else {"window"},
             "generation":self.private.as_ref().map(|v|v.1),
             "source_sha256":self.private.as_ref().map(|v| &v.2),
-            "mode":if self.mode==Mode::Step {"step"} else {"live"},
-            "fps":FPS,"requested_frames":self.limit})
+            "mode":match self.mode {Mode::Step => "step", Mode::Live => "live", Mode::Observe => "observe"},
+            "fps":FPS,"requested_frames":self.limit});
+        if self.mode == Mode::Observe {
+            data["speech"] = json!(self.speech);
+            if let Some(id) = self.resident {
+                data["resident"] = json!(id);
+            }
+        }
+        data
     }
 }
 
@@ -71,9 +100,15 @@ struct Capture {
     stall: Option<Instant>,
     end: Option<Instant>,
     slot: Option<u32>,
+    speech_frame: Option<SpeechFrame>,
+    /// A waiting recording gets the encoder at the next 30-second boundary.
+    yield_at: Option<u32>,
+    checked_interval: u32,
     frames: u32,
     copied: u32,
     skipped: u32,
+    camera_hold_updates: u32,
+    stop_reason: Option<&'static str>,
     error: Option<String>,
 }
 
@@ -104,15 +139,42 @@ impl Capture {
             stall: None,
             end: None,
             slot: None,
+            speech_frame: None,
+            yield_at: None,
+            checked_interval: 0,
             frames: 0,
             copied: 0,
             skipped: 0,
+            camera_hold_updates: 0,
+            stop_reason: None,
             error: None,
+        }
+    }
+
+    fn limit(&self) -> u32 {
+        self.yield_at.unwrap_or(self.ticket.limit)
+    }
+
+    fn yield_for_waiter(&mut self) {
+        if self.ticket.mode != Mode::Observe || self.end.is_some() || self.yield_at.is_some() {
+            return;
+        }
+        let quantum = CLIP_SECONDS * FPS;
+        let boundary = (self.frames / quantum + 1) * quantum;
+        if boundary < self.ticket.limit {
+            self.yield_at = Some(boundary);
         }
     }
 
     fn info(&self, state: &str) -> Value {
         let mut data = self.ticket.info(state);
+        if self.ticket.mode == Mode::Observe {
+            data["yield_at_frame"] = json!(self.yield_at);
+            data["max_bytes"] = json!(OBSERVE_BYTES);
+            if let Some(speech) = self.encoder.as_ref().and_then(|e| e.speech.as_ref()) {
+                data["audio"] = speech.status();
+            }
+        }
         data["frames"] = json!(self.frames);
         data["captured_frames"] = json!(self.copied);
         data["repeated_frames"] = json!(self.frames.saturating_sub(self.copied));
@@ -128,6 +190,12 @@ impl Capture {
             self.size
                 .map(|(w, h, _)| [w.next_multiple_of(2), h.next_multiple_of(2)])
         );
+        if self.ticket.resident.is_some() {
+            data["camera_hold_updates"] = json!(self.camera_hold_updates);
+            if let Some(reason) = self.stop_reason {
+                data["stop_reason"] = json!(reason);
+            }
+        }
         if let Some(e) = &self.error {
             data["error"] = json!(e);
         }
@@ -198,10 +266,10 @@ impl Capture {
             return Some(dt);
         }
         let elapsed = self.started.map(|t| t.elapsed()).unwrap_or_default();
-        let Some(n) = due(self.ticket.mode, self.frames, elapsed, self.ticket.limit) else {
+        let Some(n) = due(self.ticket.mode, self.frames, elapsed, self.limit()) else {
             return Some(dt);
         };
-        if n == self.ticket.limit {
+        if n == self.limit() {
             self.finish(n);
             return Some(dt);
         }
@@ -215,7 +283,7 @@ impl Capture {
             }
         }
         if self.in_flight == self.capacity {
-            if self.ticket.mode == Mode::Live {
+            if self.ticket.mode != Mode::Step {
                 self.skipped += 1;
                 return Some(dt);
             }
@@ -283,18 +351,20 @@ impl Capture {
                 tex.width(),
                 tex.height(),
                 tex.format().remove_srgb_suffix() == wgpu::TextureFormat::Bgra8Unorm,
+                (self.ticket.mode == Mode::Observe).then_some(OBSERVE_BYTES),
+                self.ticket.speech,
             )?);
         }
         self.encoder
             .as_ref()
             .unwrap()
             .input
-            .send(Packet::Frame(n, frame))
+            .send(Packet::Frame(n, frame, self.speech_frame.take()))
             .map_err(|_| anyhow::anyhow!("recording encoder stopped"))?;
         self.in_flight += 1;
         self.copied += 1;
         self.frames = n + 1;
-        if self.frames == self.ticket.limit {
+        if self.frames == self.limit() {
             self.finish(self.frames);
         }
         Ok(())
@@ -361,6 +431,48 @@ impl Recorder {
         if self.active.is_none() {
             self.active = self.queue.pop_front().map(Capture::new);
         }
+        if !self.queue.is_empty()
+            && let Some(capture) = &mut self.active
+        {
+            capture.yield_for_waiter();
+        }
+    }
+
+    /// A long take is tied to the current subject, never another user's
+    /// camera. Keep the same pool, byte cap and recorder queue as a short take.
+    pub(super) fn keep_subject(&mut self, current: Option<u32>, state: &'static str) {
+        let Some(c) = self.active.as_mut().filter(|c| c.end.is_none()) else { return };
+        let Some(id) = c.ticket.resident else { return };
+        if current == Some(id) {
+            match state {
+                "engaged" => return,
+                "pending" | "obstructed" => {
+                    c.camera_hold_updates += 1;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        c.stop_reason = Some(if state == "engaged" { "resident_changed" } else { state });
+        c.finish(c.frames);
+    }
+
+    /// Check for another live job at most once per recording interval.
+    /// Logging or checking the job directory on every frame costs too much.
+    pub(super) fn yield_long_take(&mut self, waiting: impl FnOnce() -> bool) {
+        let Some(c) = self.active.as_mut() else {
+            return;
+        };
+        if c.ticket.limit <= FPS * OBSERVE_SECONDS || c.end.is_some() || c.yield_at.is_some() {
+            return;
+        }
+        let interval = c.frames / (CLIP_SECONDS * FPS);
+        if interval > c.checked_interval {
+            c.checked_interval = interval;
+            if waiting() {
+                c.yield_for_waiter();
+            }
+        }
     }
 
     pub(super) fn command(
@@ -371,8 +483,25 @@ impl Recorder {
         mode: Option<Mode>,
         seconds: Option<u32>,
         generation: Option<u64>,
+        speech: bool,
+        resident: Option<u32>,
         previews: Option<&hot::Previews>,
     ) -> Result<Value> {
+        ensure!(
+            !speech
+                || op == Operation::Start
+                    && mode == Some(Mode::Observe)
+                    && source == Some(Source::Window),
+            "speech requires observe mode and an explicit window source"
+        );
+        ensure!(
+            resident.is_none()
+                || (op == Operation::Start
+                    && mode == Some(Mode::Observe)
+                    && source == Some(Source::Window)
+                    && resident != Some(u32::MAX)),
+            "resident requires an observed window and a valid subject"
+        );
         let queued = self.queue.iter().position(|t| t.actor == actor);
         let active = self.active.as_mut().filter(|c| c.ticket.actor == actor);
         if op == Operation::Start {
@@ -385,8 +514,28 @@ impl Recorder {
                 "recording queue full"
             );
             let seconds = seconds.unwrap_or(5);
-            ensure!((1..=30).contains(&seconds), "record 1 to 30 seconds");
             let mode = mode.unwrap_or_default();
+            if mode == Mode::Observe {
+                let max_seconds = if resident.is_some() {
+                    FOLLOW_SECONDS
+                } else {
+                    OBSERVE_SECONDS
+                };
+                ensure!(
+                    source == Some(Source::Window) && generation.is_none(),
+                    "observe needs an explicit window source without a generation"
+                );
+                ensure!(
+                    (1..=max_seconds).contains(&seconds),
+                    "observe 1 to {max_seconds} seconds"
+                );
+                ensure!(!self.has_pending(), "observe requires an idle recorder");
+            } else {
+                ensure!(
+                    (1..=CLIP_SECONDS).contains(&seconds),
+                    "record 1 to 30 seconds"
+                );
+            }
             ensure!(
                 mode != Mode::Step || self.allow_step,
                 "step mode requires a host launched with --allow-record-step before --play"
@@ -415,6 +564,8 @@ impl Recorder {
                 path,
                 private,
                 mode,
+                speech,
+                resident,
                 limit: seconds * FPS,
             });
             return self.status(actor);
@@ -470,6 +621,22 @@ impl Recorder {
         match &mut self.active {
             Some(c) => c.prepare(d, dt, frozen),
             None => Some(dt),
+        }
+    }
+
+    pub(super) fn speech_requested(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|c| c.ticket.speech && c.end.is_none())
+    }
+
+    /// The scene and the speech snapshot are taken during the same presented frame.
+    pub(super) fn speech_frame(&mut self, snapshot: Option<SpeechFrame>) {
+        if let Some(c) = &mut self.active
+            && c.ticket.speech
+            && c.slot.is_some()
+        {
+            c.speech_frame = snapshot;
         }
     }
 

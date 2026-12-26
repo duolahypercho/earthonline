@@ -2746,7 +2746,12 @@ fn collision_world_in_region(
     }
     if let Some(s) = world.street.as_ref().filter(|_| eo_kit::garages::enabled()) {
         // (`--garage-structures`) each garage's decks, ramps, walls and columns in place of its footprint's box
-        for (key, part) in crate::garage_decks::collision_parts(&s.world) {
+        for (key, part) in crate::garage_decks::collision_parts(
+            &s.world,
+            world.kit_city_shared.get().map(Arc::as_ref),
+            &world.city,
+            &world.paths.repo_root,
+        ) {
             if let Some(index) = world.city.buildings.iter().position(|b| b.id == key) {
                 for ids in buildings.by_tile.values_mut() { ids.retain(|&id| id as usize != index); }
             }
@@ -5614,8 +5619,9 @@ mod window {
                             }
                             KeyCode::Digit1 => {
                                 g.visual.set_emote(Emote::Wave);
-                                if self.npc_interact {
-                                    g.agents.wave_at(self.player.position(&self.cw),self.player.yaw);
+                                let indoor = crate::agents::residents::enabled() && self.player.mode == eo_player::Mode::OnFoot;
+                                if self.npc_interact || indoor {
+                                    g.agents.wave_at(self.player.position(&self.cw),self.player.yaw,indoor.then_some(&self.cw));
                                 }
                                 return;
                             }
@@ -5720,15 +5726,18 @@ mod window {
                     // Live realistic clock & weather controls in play mode:
                     // `[` / `]` scrub time by 30 minutes, `\` syncs to current San Francisco time,
                     // `K` cycles weather presets and dynamic weather schedule.
-                    if !photo_on && let Some(g) = &self.gfx {
+                    if !photo_on && let Some(g) = &mut self.gfx {
                         if code == KeyCode::BracketLeft || code == KeyCode::BracketRight {
                             let step = if code == KeyCode::BracketRight { 0.5 } else { -0.5 };
                             let next = (g.renderer.look.time_of_day() + step).rem_euclid(24.0);
                             g.renderer.look.set_time_of_day(next);
+                            g.agents.edit_resident_hour(next);
                             return;
                         }
                         if code == KeyCode::Backslash && !repeat {
-                            g.renderer.look.set_time_of_day(sf_clock_hour_now());
+                            let hour = sf_clock_hour_now();
+                            g.renderer.look.set_time_of_day(hour);
+                            g.agents.edit_resident_hour(hour);
                             return;
                         }
                         if code == KeyCode::KeyK && !repeat {
@@ -5978,6 +5987,7 @@ mod window {
             self.last = now;
             #[cfg(unix)]
             let dt = if let (Some(s), Some(g)) = (&mut self.live, &self.gfx) {
+                s.yield_long_take(g.ab.is_some());
                 let Some(step) = s.recording_dt(&g.ctx.device, dt, photo_on || self.paused) else { return; };
                 step
             } else { dt };
@@ -6096,12 +6106,26 @@ mod window {
                 {
                     if self.player.mode == Mode::OnFoot {
                         let feet = self.player.position(&self.cw);
+                        #[cfg(unix)]
+                        let observer = self.live.as_mut().and_then(|live|live.resident_stream(doors,kit));
+                        #[cfg(not(unix))]
+                        let observer = None;
                         if crate::shops::on() {
                             doors.walkers = g.agents.nearby_npc_positions(feet, 40.0);
+                            if let Some(point) = observer.filter(|p|p.distance_squared(feet)>40.0*40.0) {
+                                doors.walkers.extend(g.agents.nearby_npc_positions(point,40.0));
+                            }
                         }
-                        doors.update(dt, feet, &mut self.cw, kit);
+                        if observer.is_some() {
+                            doors.update_observed(dt,feet,&mut self.cw,kit,observer);
+                        } else {
+                            doors.update(dt,feet,&mut self.cw,kit);
+                        }
+                        if crate::shops::on() {
+                            g.agents.update_handles(doors);
+                        }
                         for e in doors.take_shops() {
-                            g.agents.open_shop(&e);
+                            g.agents.open_shop(&e, doors.items.as_deref());
                         }
                         if doors.started {
                             g.visual.set_emote(eo_net::presence::Emote::OpenDoor);
@@ -6602,11 +6626,18 @@ mod window {
                 // if their GPU pipelines failed to attach.
                 let available = g.renderer.agents.get().and(g.agents.lib.as_deref());
                 let temporary_view = fly_on || self.ride.active || self.car_access.boarding.is_some();
+                let before = g.renderer.look.time_of_day();
                 live.begin(&mut g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
                     photo_on || self.paused, self.first_person, temporary_view,
                     city_controls_idle(&self.raw) && !self.car_access.is_active()
                         && !self.clipper_kiosk_open && !g.visual.paint.active(),
                     self.planet.as_ref().zip(self.fly.as_ref()));
+                // The live editor applies explicit edits inside begin(). Smooth
+                // clock advancement happens later in the agents pump.
+                let hour = g.renderer.look.time_of_day();
+                if !photo_on && hour != before {
+                    g.agents.edit_resident_hour(hour);
+                }
                 live.transfer(&mut self.player, &mut self.cw, &mut g.visual, &mut self.first_person);
                 live.upload(&g.renderer, &g.ctx.queue);
                 live.sync_plants(&mut g.props, &self.cw);
@@ -6639,7 +6670,15 @@ mod window {
             g.models.set_camera(cam.eye);
             let feet = self.player.position(&self.cw);
             let on_foot = self.player.mode == Mode::OnFoot;
-            crate::house_items::before_pump(g.models.items.as_mut(), self.house_interact.as_ref(), feet, cam.forward(), on_foot);
+            // Furnish the observed room even when the orbit extends outside it.
+            // Keep player movement, collision and interactions at the real feet.
+            #[cfg(unix)]
+            let subject = self.live.as_ref().and_then(live::Session::resident_feet);
+            #[cfg(not(unix))]
+            let subject: Option<glam::DVec3> = None;
+            let following_resident = subject.is_some();
+            crate::house_items::before_pump(g.models.items.as_mut(), self.house_interact.as_ref(),
+                subject.unwrap_or(feet), cam.forward(), on_foot || following_resident);
             g.models.set_open_doors(self.house_interact.as_ref(), self.kit_doors.as_ref());
             if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, &cam) {
                 eprintln!("model streaming: {e:#}");
@@ -6672,15 +6711,20 @@ mod window {
             }
             #[cfg(unix)]
             if let Some(live) = &self.live { live.append(&mut g.agents.extras, g.agents.sim_time); }
-            g.agents.set_traffic_obstacle(&self.player, &self.cw);
             // The simulation follows the framed position. A live transfer can
             // already have moved the player's contact with the water.
+            #[cfg(unix)]
+            let clean_resident_view = self.live.as_ref().is_some_and(live::Session::clean_resident_view);
+            #[cfg(not(unix))]
+            let clean_resident_view = false;
+            g.agents.set_traffic_obstacle_with_listener(&self.player, &self.cw,
+                following_resident.then(|| cam.eye.as_dvec3().to_array()));
             let mut input = water::WaterInput {
                 state: self.water_state,
                 player_xz: [pos.x, pos.z],
                 eye: cam.eye.to_array(),
                 forward: cam.forward().to_array(),
-                detached: fly_on,
+                detached: fly_on || following_resident,
                 enabled: self.args.look.liquid_physics,
                 dt: wdt,
                 ..Default::default()
@@ -6715,6 +6759,8 @@ mod window {
                 };
                 g.agents.set_extra_people(extra);
             }
+            g.agents.chair_stops = self.house_interact.as_ref()
+                .map_or_else(Default::default, |hi| hi.chair_stops(self.player.position(&self.cw)));
             detail!("agents_pump");
             #[cfg(unix)]
             let starter_upload_tick = self.player.ticks;
@@ -6730,6 +6776,9 @@ mod window {
                     usize::try_from(self.counters.presented_frames).ok()
                 } else { None }
             };
+            #[cfg(unix)]
+            let clock_before = (self.live.is_some() && g.renderer.look.options.lighting.smooth_time)
+                .then(|| (g.renderer.look.time_of_day(), g.agents.sim_time));
             eo_render::hitch::timed(eo_render::hitch::Phase::Agents, || {
                 // The scene upload belongs to SF. On return from a regional cut
                 // the last submitted view is still in its own tangent frame.
@@ -6740,6 +6789,18 @@ mod window {
                 };
                 g.agents.pump_for_scene(&g.ctx, &g.renderer, focus, wdt, agent_view);
             });
+            #[cfg(unix)]
+            if let Some((before, time)) = clock_before
+                && let Some(live) = &mut self.live
+            {
+                let after = g.renderer.look.time_of_day();
+                if before != after {
+                    live.advance_hour(before, after, g.agents.sim_time - time);
+                }
+            }
+            if let Some(hi) = &mut self.house_interact {
+                hi.sync_chairs(g.agents.chair_moves(), self.player.position(&self.cw), &mut self.cw, &g.renderer, &g.ctx.queue);
+            }
             detail!("post_agents_and_water");
             g.agents.fit_player_vehicles(&mut g.visual, &mut self.player, &mut self.cw);
             if let Some(ocean) = g.renderer.ocean_life.get() {
@@ -6968,6 +7029,7 @@ mod window {
                             invert_y: ui.settings.input.invert_y,
                         };
                         if self.settings_apply {
+                            let before = g.renderer.look.time_of_day();
                             crate::ui::apply_live_settings(
                                 &self.cli_raw,
                                 &self.args,
@@ -6978,6 +7040,10 @@ mod window {
                                 &mut self.last_time_pref,
                                 &mut self.last_weather_pref,
                             );
+                            let hour = g.renderer.look.time_of_day();
+                            if hour != before {
+                                g.agents.edit_resident_hour(hour);
+                            }
                             g.perf.set_drs_active(g.renderer.look.drs_active());
                         }
                     }
@@ -7029,7 +7095,7 @@ mod window {
                 let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                 ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
                 ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
-            } else if !fly_on && (self.play_hud || hud_prompt.is_some() || self.subway_life.is_some()) {
+            } else if !clean_resident_view && !fly_on && (self.play_hud || hud_prompt.is_some() || self.subway_life.is_some()) {
                 // (`--play-hud`) on every frame of play, not only with a prompt
                 // Live gameplay HUD with unmistakable on-screen contextual prompts (elevator, faregates, TVMs, agent booths, benches)
                 // and underground Clipper balance pill.
@@ -7063,7 +7129,7 @@ mod window {
                     let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                     ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
                 }
-            } else if crate::devlog::hud_visible() {
+            } else if !clean_resident_view && crate::devlog::hud_visible() {
                 // Live DevLogs HUD drawer over gameplay (no other HUD chrome).
                 if let Some(ui) = g.ui.as_mut() {
                     ui.set_screen(eo_ui::Screen::Hud);
@@ -7083,7 +7149,7 @@ mod window {
                 }
             }
             // (fly mode) the city heard from the flying camera, as in the fly-through.
-            let mut audio_in = if fly_on {
+            let mut audio_in = if fly_on || following_resident {
                 crate::audio::FrameIn::camera(&cam, dt, &mut g.agents, &g.renderer, &self.world.elevation)
             } else {
                 crate::audio::FrameIn::player(&view, dt, &self.player, &self.cw, &mut g.agents, &g.renderer, &self.world.elevation)
@@ -7095,7 +7161,7 @@ mod window {
                 audio_in.ui = ui_cues;
             }
             audio_in.radio_audible = !frozen && !self.car_access.is_active() && matches!(self.player.mode, Mode::Driving(_));
-            g.audio.frame(audio_in); // audio
+            g.audio.play_frame(audio_in); // audio
             #[cfg(unix)]
             if let Some(live) = &mut self.live { live.capture(&g.ctx.device, &mut enc, frame_texture); }
             #[cfg(unix)]
