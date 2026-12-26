@@ -412,3 +412,68 @@ fn performance_sedan_at_the_track() {
     println!("full lock circle {:.2} m across", turning_ft(model, 60.0) * 0.3048);
     while settings::undo().unwrap().is_some() {}
 }
+
+/// Ground that rises toward +z.
+struct Hill(f64);
+impl eo_player::GroundProvider for Hill {
+    fn ground_y(&self, _: f64, z: f64) -> f64 {
+        z * self.0
+    }
+}
+
+/// A pad's brake trigger held at rest reverses, as in other games; the triggers then change
+/// places; the other one held at rest goes forward again. On the level and on a 10 % slope
+/// facing up and down it.
+#[test]
+fn performance_a_pad_brake_held_at_rest_reverses_and_back() {
+    let _lock = settings_lock();
+    let _play = crate::boxed::Play::on();
+    for slope in [0.0, 0.1, -0.1] {
+        let mut world = CollisionWorld::new(Arc::new(Hill(slope)), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 200.0);
+        let mut p = Player::new(DVec3::ZERO, 0.0);
+        p.vehicles.push(Vehicle::spawn(&mut world, TrafficModel::Road(VehicleModel::Sedan).reference(), DVec3::ZERO, 0.0));
+        p.enter_vehicle(0);
+        let mut run = |p: &mut Player, throttle: f64, brake: f64, seconds: f64| {
+            for _ in 0..(seconds * 60.0) as usize {
+                p.fixed_step(&mut world, &StepInput { throttle, brake, ..Default::default() });
+            }
+            (p.vehicles[0].forward_speed(&world), p.vehicles[0].reverse_selected())
+        };
+        run(&mut p, 0.0, 1.0, 0.2);
+        let (_, r) = run(&mut p, 1.0, 0.0, 3.0);
+        assert!(!r, "{slope}: the throttle trigger drives forward");
+        // braking from speed: stops, waits a moment, then backs
+        let (v, r) = run(&mut p, 0.0, 1.0, 7.0);
+        assert!(r && v < -1.0, "{slope}: the brake held at rest reverses: {v} m/s, reverse {r}");
+        // the other trigger now brakes: stops it, and held at rest drives forward again
+        let (v, r) = run(&mut p, 1.0, 0.0, 7.0);
+        assert!(!r && v > 1.0, "{slope}: and back: {v} m/s, reverse {r}");
+        println!("pad on a {slope} slope: reverses and comes forward again");
+    }
+}
+
+/// The sedan's nose: up under full throttle from rest, down under full brake (a real saloon: about
+/// 1 to 1.5 and 1.5 to 2.5 degrees). Printed, so that what the chase camera hides is known.
+#[test]
+fn performance_sedan_squats_and_dives() {
+    let _lock = settings_lock();
+    let _play = crate::boxed::Play::on();
+    let (mut w, mut p) = settled(TrafficModel::Road(VehicleModel::Sedan));
+    let pitch = |w: &CollisionWorld, p: &Player| (p.vehicles[0].pose(w).1 * DVec3::Z).y.asin().to_degrees();
+    let level = pitch(&w, &p);
+    let mut squat = 0.0_f64;
+    for _ in 0..90 {
+        p.fixed_step(&mut w, &StepInput { throttle: 1.0, ..Default::default() });
+        squat = squat.max(pitch(&w, &p) - level);
+    }
+    w.physics.bodies[p.vehicles[0].body].set_linvel([0.0, 0.0, 100.0 / 3.6].into(), true);
+    let mut dive = 0.0_f64;
+    for _ in 0..180 {
+        p.fixed_step(&mut w, &StepInput { brake: 1.0, ..Default::default() });
+        dive = dive.max(level - pitch(&w, &p));
+        wrap(&mut w, &mut p);
+    }
+    println!("sedan squat {squat:.2} deg, dive {dive:.2} deg");
+    assert!(squat > 0.0 && dive > 0.0, "{squat} {dive}");
+}

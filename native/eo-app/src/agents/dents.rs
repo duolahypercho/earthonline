@@ -751,6 +751,103 @@ mod tests {
         assert!(missing.is_empty(), "no cage for {missing:?}: scripts/assets/enhance-vehicles/build_kit.py --glb <its lod0> --parts cage");
     }
 
+    /// (measure only) What shows through a struck side or rear, by material: the van's side and
+    /// the sedan's rear corner as deep as a 50 km/h hit leaves them, looked at straight and from
+    /// 40 degrees either side.
+    #[test]
+    fn what_shows_through_a_struck_car() {
+        use eo_agents::automotive::masks::kit;
+        use eo_agents::catalog::AgentsJs;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let cages = Cages::compiled().unwrap();
+        let Some(r) = root(&repo) else {
+            eprintln!("vehicle cages are not fetched; skipped");
+            return;
+        };
+        let mut js = AgentsJs::load_fleet(true).unwrap();
+        js.apply_studio_cars().unwrap();
+        js.apply_fleet_v5().unwrap();
+        let lamps = eo_agents::vehicles::LampColours::from_js(&js);
+        for (id, zone) in [("deliveryVan", 1), ("sedan", 2)] {
+            let l = &js.vehicles[id].lods[0];
+            let cage = match cages.bodies.get(&l.url) {
+                Some(c) => Cage::parse(&c.lods[0].read(&r).unwrap()).unwrap(),
+                None => kit::of(&l.sha256).unwrap().and_then(|k| k.read_cage().unwrap()).expect("a cage"),
+            };
+            let glb = eo_agents::catalog::read_verified(&repo, &l.asset()).unwrap();
+            let mut cooked = eo_agents::vehicles::cook_body_with(&glb, &lamps, true).unwrap();
+            eo_agents::vehicles::mend_normals(&mut cooked);
+            let hidden = eo_agents::vehicles::hide_inner_paint(&mut cooked);
+            let mut four = body_words(&cage, &cooked.prims).unwrap();
+            let own = four.len().min(cooked.vertices.len());
+            four.extend(cooked.vertices[own..].iter().map(|v| eo_agents::automotive::dent_stream::point_words(&cage.points, Vec3::from(v.pos))));
+            split_long(&mut cooked, &mut four, &cage.points, SPLIT_M);
+            let span = |f: fn(f64, f64) -> f64, from: f64| DVec3::from_array(std::array::from_fn(|k| cage.points.iter().map(|p| f64::from(p[k])).fold(from, f)));
+            let (lo, hi) = (span(f64::min, f64::MAX), span(f64::max, f64::MIN));
+            let (name, point, inward, width_m) = zones(lo, hi)[zone];
+            let model = TrafficModel::from_body(id);
+            let v = 50.0 / 3.6;
+            let mut marks = CrashMarks::new(Crush::for_model(model));
+            marks.contact(&Contact { time_s: 0.0, point, inward, energy_j: 0.3 * model.reference().mass_kg * v * v, width_m: width_m.max(1.2) });
+            marks.settle(SETTLE_S);
+            let wheels = wheel_solids(&cooked.vertices);
+            let mut cage_moved = car_offsets(&cage.points, marks.dents());
+            clamp_to_wheels(&cage.points, &mut cage_moved, &wheels, WHEEL_MARGIN_M, STEER_MARGIN_M);
+            let moved: Vec<Vec3> = word_offsets(&four, &cage_moved).into_iter().map(Vec3::from).collect();
+            let pos: Vec<Vec3> = cooked.vertices.iter().map(|v| Vec3::from(v.pos)).collect();
+            let tris: Vec<u32> = cooked.opaque.iter().chain(&cooked.glass).copied().collect();
+            let deepest = moved.iter().map(|m| m.length()).fold(0.0, f32::max);
+            for turn in [0.0f32, 40.0, -40.0] {
+                let n = glam::Quat::from_rotation_y(turn.to_radians()) * inward.as_vec3();
+                let (u, w) = n.any_orthonormal_pair();
+                const STEP: f32 = 0.01;
+                // per ray: (depth now, depth at rest, triangle) of the frontmost, and the
+                // frontmost depth at rest
+                let mut rays: HashMap<(i32, i32), (f32, f32, usize, f32, bool)> = HashMap::new();
+                for (ti, t) in tris.chunks(3).enumerate() {
+                    let k = [t[0] as usize, t[1] as usize, t[2] as usize];
+                    let q = k.map(|i| glam::Vec2::new(pos[i].dot(u), pos[i].dot(w)));
+                    let area = (q[1] - q[0]).perp_dot(q[2] - q[0]);
+                    if area.abs() < 1e-9 {
+                        continue;
+                    }
+                    let (tlo, thi) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]));
+                    let hit = k.iter().any(|&i| moved[i].length() > 0.01);
+                    for gx in (tlo.x / STEP).ceil() as i32..=(thi.x / STEP).floor() as i32 {
+                        for gy in (tlo.y / STEP).ceil() as i32..=(thi.y / STEP).floor() as i32 {
+                            let g = glam::Vec2::new(gx as f32 * STEP, gy as f32 * STEP);
+                            let w1 = (g - q[0]).perp_dot(q[2] - q[0]) / area;
+                            let w2 = (q[1] - q[0]).perp_dot(g - q[0]) / area;
+                            if 1.0 - w1 - w2 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                                continue;
+                            }
+                            let at = |d: [f32; 3]| (1.0 - w1 - w2) * d[0] + w1 * d[1] + w2 * d[2];
+                            let rest = at(k.map(|i| pos[i].dot(n)));
+                            let now = at(k.map(|i| (pos[i] + moved[i]).dot(n)));
+                            let e = rays.entry((gx, gy)).or_insert((now, rest, ti, rest, hit));
+                            e.3 = e.3.min(rest);
+                            e.4 |= hit;
+                            if now < e.0 {
+                                (e.0, e.1, e.2) = (now, rest, ti);
+                            }
+                        }
+                    }
+                }
+                let mut by: std::collections::BTreeMap<String, usize> = Default::default();
+                let (mut all, mut through) = (0usize, 0usize);
+                for e in rays.values().filter(|e| e.4) {
+                    all += 1;
+                    if e.1 - e.3 >= 0.01 {
+                        through += 1;
+                        let m = (cooked.vertices[tris[3 * e.2] as usize].tag & 0xffff) as usize;
+                        *by.entry(cooked.material_names.get(m).cloned().unwrap_or_default()).or_default() += 1;
+                    }
+                }
+                println!("through {id} {name} {turn:+} deg: {through} of {all} rays ({:.4}), dent {deepest:.2} m, {hidden} inner sheets hidden: {by:?}", through as f64 / all.max(1) as f64);
+            }
+        }
+    }
+
     #[test]
     fn retired_ambient_dents_cannot_match_reused_ids() {
         use eo_player::damage::PLAYER_KEY;

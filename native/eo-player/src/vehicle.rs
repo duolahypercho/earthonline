@@ -422,6 +422,10 @@ pub struct Vehicle {
     stalled: u16,
     /// (`drive_feel`) The engine speed a driver hears and reads, following [`Self::engine_rpm`].
     revs: f64,
+    /// (`drive_feel`) A pad's brake trigger, held at rest, has chosen reverse: the triggers have
+    /// changed places; and how long the one that now brakes has been held there, s.
+    pad_reverse: bool,
+    pad_hold: f64,
 }
 
 /// One wheel after a step.
@@ -453,6 +457,9 @@ pub struct Telemetry {
 
 /// The engine's flywheel: how long its speed takes to follow (a change of gear is heard over it).
 const REVS_S: f64 = 0.1;
+/// A pad's brake held this long below this speed changes between drive and reverse.
+const PAD_CHANGE_S: f64 = 0.3;
+const PAD_PACE_MPS: f64 = 1.5;
 /// The fastest it moves, rpm/s: an automatic's change takes about a quarter of a second.
 const REVS_PER_S: f64 = 9000.0;
 /// A converter's stall speed above idle, over the car's `idle_rpm` lift.
@@ -606,7 +613,7 @@ impl Vehicle {
             let (axle_tuning, rest) = spec.wheel(z == spec.front_axle_z);
             controller.add_wheel(Vector::new(x as f32, y, z as f32), Vector::new(0.0, -1.0, 0.0), Vector::new(-1.0, 0.0, 0.0), rest as f32, spec.wheel_radius as f32, &axle_tuning);
         }
-        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, tuned_at: settings::revision(), spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default(), wheels: Default::default(), crash: Default::default(), stalled: 0, revs: 0.0 }
+        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, tuned_at: settings::revision(), spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default(), wheels: Default::default(), crash: Default::default(), stalled: 0, revs: 0.0, pad_reverse: false, pad_hold: 0.0 }
     }
 
     /// Drive by the car's settings as they are now, if they were edited since the last step.
@@ -723,6 +730,7 @@ impl Vehicle {
     /// A held keyboard key commands travel in one direction. Brake while
     /// switching range or when gravity has rolled the car the other way.
     pub(crate) fn keyboard_pedals(&mut self, world: &CollisionWorld, reverse: bool) -> (f64, f64) {
+        self.pad_reverse = false;
         if self.reverse_selected() != reverse {
             self.toggle_drive_direction(world);
         }
@@ -734,6 +742,28 @@ impl Vehicle {
         } else {
             (1.0, 0.0)
         }
+    }
+
+    /// (`drive_feel`) A pad's two triggers as (throttle, brake): the brake held at rest selects
+    /// reverse and is then the throttle backwards, the other one the brake; and back the same way.
+    /// Without the switch, as they are.
+    pub(crate) fn pad_pedals(&mut self, world: &CollisionWorld, throttle: f64, brake: f64) -> (f64, f64) {
+        if !self.spec.settings.as_ref().is_some_and(|s| s.drive_feel) {
+            return (throttle, brake);
+        }
+        self.pad_reverse &= self.reverse_selected();
+        let (braking, going) = if self.pad_reverse { (throttle, brake) } else { (brake, throttle) };
+        if braking > 0.5 && going < 0.1 && self.reverse_selected() == self.pad_reverse && self.forward_speed(world).abs() < PAD_PACE_MPS {
+            self.pad_hold += crate::tuning::FIXED_STEP_S;
+            if self.pad_hold >= PAD_CHANGE_S {
+                self.pad_hold = 0.0;
+                self.toggle_drive_direction(world);
+                self.pad_reverse = self.reverse_selected();
+            }
+        } else {
+            self.pad_hold = 0.0;
+        }
+        if self.pad_reverse { (brake, throttle) } else { (throttle, brake) }
     }
 
     pub fn is_flooded(&self) -> bool {

@@ -1055,7 +1055,7 @@ impl Player {
                                 if input.shift_direction && !input.vehicle_toggle {
                                     v.toggle_drive_direction(world);
                                 }
-                                (input.throttle, input.brake)
+                                v.pad_pedals(world, input.throttle, input.brake)
                             }
                             _ if input.brake > 0.0 => (0.0, input.brake),
                             _ => v.keyboard_pedals(world, input.keyboard_reverse),
@@ -2048,6 +2048,7 @@ impl Player {
                 self.drive_feel.reset();
                 self.drive_feel_body = Some(body);
             }
+            self.drive_feel.breathe = true;
             drawn.pose_feel(&mut self.drive_feel, vehicle.datum, yaw, speed, Some(&vehicle), aspect, frame_dt)
         } else {
             drawn.pose(vehicle.datum, yaw, speed, Some(&vehicle), aspect)
