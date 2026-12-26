@@ -528,7 +528,11 @@ fn a_cabin_seen_from_its_seat_is_tinted_once() {
     assert!(!text.contains("* AG_CF_CABIN"), "every use by the eye's place");
     // the model's own cabin colours: a dial's white marks, a pale headlining
     let cabin = &text[at_role(text)..];
-    assert!(!cabin[..cabin.find("k.fx.y = 1.0;").unwrap()].contains("s.albedo ="), "no colour of ours over the model's");
+    let cabin = &cabin[..cabin.find("k.fx.y = 1.0;").unwrap()];
+    // (a drawn dial's face and the live screen are pictures of their own, not a colour of ours)
+    let drawn = ["vec3f(0.006), vec3f(0.72), marks.x", "s.albedo = vec3f(0.01);"];
+    let over: Vec<_> = cabin.lines().filter(|l| (l.contains("s.albedo =") || l.contains("s.albedo *=")) && !drawn.iter().any(|d| l.contains(d))).collect();
+    assert!(over.is_empty(), "no colour of ours over the model's: {over:?}");
 }
 
 /// A ray that meets a rear lens sees the lamp the eye sees: its day and night values, its red and
