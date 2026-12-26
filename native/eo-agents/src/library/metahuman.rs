@@ -1543,6 +1543,7 @@ impl Library {
                     && let (Some(hero), Some(key)) = (&actor.hero, &installed.faces[target])
                     && !actor.sha256.contains_key("mesh1.eom")
                 {
+                    garment::fit_build(&mut mesh, &cast.pivots, key, seed);
                     proportions::fit(&mut mesh, hero, key, seed);
                 }
                 detail_source.as_ref()

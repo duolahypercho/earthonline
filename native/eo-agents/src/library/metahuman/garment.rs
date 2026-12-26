@@ -7,6 +7,7 @@ use super::{
 };
 use crate::pose_pool::{
     J_L_CLAV, J_L_FARM, J_L_HAND, J_L_UARM, J_NECK, J_PELVIS, J_R_CLAV, J_R_HAND, J_SPINE, J_SPINE2,
+    J_L_THIGH, J_L_CALF, J_L_FOOT, J_SPINE1, J_R_FARM, J_R_THIGH, J_R_CALF,
 };
 use glam::Vec3;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -521,10 +522,214 @@ pub(super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) {
     mesh.tier.max = hi.to_array();
 }
 
+// The collection exposes hands as skin and dresses the torso and legs
+// directly. Vary the fitted silhouette in bind space, where every panel
+// sharing a point sees the same map, before the common LOD reduction.
+struct Build {
+    hip: Vec3,
+    knee: Vec3,
+    ankle: Vec3,
+    waist: f32,
+    shoulder: Vec3,
+    fore: Axis,
+    girth: f32,
+    frame: f32,
+    ease: f32,
+    leg: f32,
+}
+
+impl Build {
+    fn new(bind: &[[f32; 3]], key: &super::FaceKey, seed: u64) -> Self {
+        use crate::human_dna::splitmix64;
+        let mut state = splitmix64(seed ^ splitmix64(key.identity) ^ key.seed.rotate_left(24));
+        // A separate stream lets the build vary independently of the face.
+        let mut signed = || {
+            state = splitmix64(state);
+            (state >> 40) as f32 * (2. / 16_777_215.) - 1.
+        };
+        let pivot = |j: usize| Vec3::from(bind[j]);
+        Self {
+            hip: pivot(J_L_THIGH),
+            knee: pivot(J_L_CALF),
+            ankle: pivot(J_L_FOOT),
+            waist: pivot(J_SPINE1).y,
+            shoulder: pivot(J_L_UARM),
+            fore: Axis::new(pivot(J_L_FARM), pivot(J_L_HAND)),
+            girth: signed(),
+            frame: signed(),
+            ease: signed(),
+            leg: signed(),
+        }
+    }
+
+    fn position(&self, p: Vec3) -> Vec3 {
+        let Vec3 { x, y, z } = p;
+        let u = x.abs();
+        let side = x.signum();
+        let hip = self.hip.y;
+        let knee = self.knee.y;
+        let ankle = self.ankle.y;
+        let shoulder = self.shoulder;
+        let blend = |start: f32, end: f32| ease((y - start) / (end - start));
+
+        // Give the upper thigh and calf separate amounts of room. Keep
+        // the inside of the leg near the crotch and the shoe opening fixed.
+        let rise = blend(ankle + 0.08, knee);
+        let thigh = blend(knee - 0.07, knee + 0.17);
+        let seat = blend(hip - 0.29, hip - 0.155);
+        let centre = self.ankle.lerp(self.knee, rise).lerp(self.hip, thigh);
+        let calf = 0.08 * self.girth + 0.27 * self.leg;
+        let trouser = 0.11 * self.girth + 0.12 * self.leg;
+        let room = (calf + thigh * (trouser - calf)) * rise;
+        let outside = ease((u - 0.07) / 0.064);
+        let inside = 1. - blend(knee, knee + 0.13);
+        let across = u - centre.x;
+        let leg = Vec3::new(side * across, 0., z - centre.z) * (room * inside.max(outside));
+
+        // Let a loose knit hang clear at the waist. The yoke and the
+        // hem must keep their fit against the neckband and waistband.
+        let waist = blend(hip + 0.160, self.waist - 0.075)
+            * (1. - blend(self.waist - 0.075, self.waist - 0.004));
+        let width = -0.094 + 0.046 * self.girth - 0.024 * self.frame + 0.031 * self.ease;
+        let depth = 0.12 * self.girth + 0.06 * self.ease;
+        let panel = ease((shoulder.x + 0.025 - u) / 0.053);
+        let torso = Vec3::new(x * width, 0., z * depth * ease((0.155 - u) / 0.055)) * (panel * waist);
+
+        // Change the sleeve taper around the moving arm, keeping the
+        // armhole and the wrist opening themselves at the source fit.
+        let mirrored = Vec3::new(u, y, z);
+        let (t, lower) = self.fore.project(mirrored);
+        let sleeve = ease((u - self.fore.origin.x - 0.057) / 0.030)
+            * ease((t - 0.040) / 0.044) * ease((0.14 - t) / 0.042);
+        let taper = -0.09 + 0.04 * self.girth + 0.03 * self.frame + 0.02 * self.ease;
+        let arm = lower * (sleeve * taper);
+        p + leg * (1. - seat) + torso + Vec3::new(side * arm.x, arm.y, arm.z)
+    }
+}
+
+pub(super) fn fit_build(mesh: &mut Mesh, bind: &[[f32; 3]], key: &super::FaceKey, seed: u64) {
+    if bind.len() <= J_L_FOOT {
+        return;
+    }
+    let build = Build::new(bind, key, seed);
+    let mut lo = Vec3::from(mesh.tier.min);
+    let mut hi = Vec3::from(mesh.tier.max);
+    for (v, e) in mesh.tier.vertices.iter_mut().zip(&mut mesh.extra) {
+        // Some sleeves use the same atlas tile as footwear. The bind
+        // distinguishes garment panels from caps, shoes and the hands.
+        if crate::vertex_role(v.tag) != crate::M_ROLE_CLOTH
+            || e.morph_vertex != u32::MAX
+            || !v.joints.iter().zip(v.weights).any(|(&j, w)| {
+                w != 0 && matches!(j as usize, J_PELVIS..=J_NECK | J_L_CLAV..=J_L_FARM
+                    | J_R_CLAV..=J_R_FARM | J_L_THIGH..=J_L_CALF | J_R_THIGH..=J_R_CALF)
+            })
+        {
+            continue;
+        }
+        let p = Vec3::from(v.pos);
+        let q = build.position(p);
+        if q == p {
+            continue;
+        }
+        v.pos = q.to_array();
+        lo = lo.min(q);
+        hi = hi.max(q);
+        let gradient = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
+            let d = axis * 0.001;
+            (build.position(p + d) - build.position(p - d)) / 0.002
+        });
+        super::envelope::transport(v, e, gradient);
+    }
+    mesh.tier.min = lo.to_array();
+    mesh.tier.max = hi.to_array();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{HeroVertexExtra, vehicles::pack_normal};
+
+    #[test]
+    fn resident_build_varies_fit_preserving_contact_and_panel_seams() {
+        use crate::{people::CookedTier, pose_pool::J_HEAD};
+
+        let mut bind = [[0.; 3]; 55];
+        bind[J_L_THIGH] = [0.092, 0.91, 0.];
+        bind[J_L_CALF] = [0.109, 0.51, 0.02];
+        bind[J_L_FOOT] = [0.116, 0.095, 0.];
+        bind[J_SPINE1] = [0., 1.197, 0.];
+        bind[J_L_UARM] = [0.185, 1.435, 0.];
+        bind[J_L_FARM] = [0.412, 1.25, -0.014];
+        bind[J_L_HAND] = [0.603, 1.061, 0.028];
+        let key = super::super::FaceKey {
+            generator: "recipe".into(),
+            seed: 42,
+            identity: 1,
+        };
+        let waist = [0.155, 1.12, 0.064];
+        let samples = [
+            (waist, J_SPINE1, crate::M_ROLE_CLOTH),
+            (waist, J_SPINE, crate::M_ROLE_CLOTH),
+            ([0.173, 0.36, 0.], J_L_CALF, crate::M_ROLE_CLOTH),
+            ([0.500, 1.205, 0.], J_L_FARM, crate::M_ROLE_CLOTH),
+            ([0.106, 1.47, 0.], J_NECK, crate::M_ROLE_CLOTH),
+            ([0.174, 0.96, 0.], J_PELVIS, crate::M_ROLE_CLOTH),
+            ([0.195, 1.42, 0.05], J_L_UARM, crate::M_ROLE_CLOTH),
+            ([0.536, 1.079, 0.], J_L_FARM, crate::M_ROLE_CLOTH),
+            ([0.13, 0.12, 0.], J_L_CALF, crate::M_ROLE_CLOTH),
+            ([0.13, 0.07, 0.], J_L_FOOT, crate::M_ROLE_CLOTH),
+            ([0.1, 1.57, 0.], J_HEAD, crate::M_ROLE_CLOTH),
+            ([0.500, 1.205, 0.], J_L_FARM, crate::M_ROLE_BODY_SKIN),
+        ];
+        let source = Mesh {
+            tier: CookedTier {
+                vertices: samples
+                    .map(|(pos, joint, role)| AgentVertex {
+                        pos,
+                        normal: [127, 0, 0, 0],
+                        joints: [joint as u8, 0, 0, 0],
+                        weights: [255, 0, 0, 0],
+                        tag: crate::tag_with_role(0, 0, role),
+                        ..Default::default()
+                    })
+                    .to_vec(),
+                ..Default::default()
+            },
+            extra: vec![
+                HeroVertexExtra {
+                    tangent: [0, 0, 127, 127],
+                    morph_vertex: u32::MAX,
+                    ..Default::default()
+                };
+                samples.len()
+            ],
+            morphs: Default::default(),
+        };
+        let fitted = |seed| {
+            let mut mesh = Mesh {
+                tier: source.tier.clone(),
+                extra: source.extra.clone(),
+                morphs: Default::default(),
+            };
+            fit_build(&mut mesh, &bind, &key, seed);
+            assert_eq!(mesh.tier.vertices[4..], source.tier.vertices[4..]);
+            assert_eq!(mesh.extra[4..], source.extra[4..]);
+            assert_eq!(mesh.tier.vertices[0].pos, mesh.tier.vertices[1].pos);
+            for (before, after) in source.tier.vertices.iter().zip(&mesh.tier.vertices) {
+                assert_eq!(before.weights, after.weights);
+                assert_eq!(before.joints, after.joints);
+                assert_eq!(before.uv, after.uv);
+                assert_eq!(before.tag, after.tag);
+            }
+            mesh.tier.vertices
+        };
+        let first = fitted(42);
+        assert_eq!(first, fitted(42));
+        let other = fitted(17);
+        for i in 0..4 {
+            assert_ne!(first[i].pos, other[i].pos);
+        }
+    }
 
     #[test]
     fn folded_band_keeps_the_join_and_rounds_the_edge() {
