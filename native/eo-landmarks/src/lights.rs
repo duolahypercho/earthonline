@@ -777,15 +777,18 @@ pub fn all_landmark_interior_probes() -> Vec<InteriorProbeSpec> {
 pub struct Eave {
     pub a: [f64; 3],
     pub b: [f64; 3],
-    pub ground_y: f64,
 }
 
 /// Lamps' spacing along an eave, candela and reach (INFERRED from night
 /// photographs of the city's tiled gates and pavilions: a warm lamp every
 /// bracket bay, lighting the brackets, the roof's edge and the posts below).
 const EAVE_SPACING_M: f64 = 1.5;
-const EAVE_CD: f64 = 45.0;
+const EAVE_CD: f64 = 28.0;
 const EAVE_RANGE_M: f64 = 6.5;
+/// A lamp hung hidden under what it is mounted on says so by its `base`: the
+/// mount above it, not the ground below. No lens or halo is drawn for it
+/// (eo-render `sky_lamps`); only its light on the surfaces is seen.
+const EAVE_MOUNT_M: f64 = 0.3;
 
 /// `--eave-lamps` (off by default): landmarks with eaves carry lamps under
 /// them, lit after dusk with every other landmark light (`sky_lamps`).
@@ -805,7 +808,7 @@ pub(crate) fn eave_lamps(eaves: &[Eave]) -> Vec<LandmarkLight> {
         for i in 0..n {
             let t = (i as f64 + 0.5) / n as f64;
             let p = [0, 1, 2].map(|k| e.a[k] + (e.b[k] - e.a[k]) * t);
-            out.push(light(p, [p[0], e.ground_y, p[2]], colour, EAVE_CD, EAVE_RANGE_M, PI, 0.0));
+            out.push(light(p, [p[0], p[1] + EAVE_MOUNT_M, p[2]], colour, EAVE_CD, EAVE_RANGE_M, PI, 0.0));
         }
     }
     out

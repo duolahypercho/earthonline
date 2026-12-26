@@ -92,7 +92,7 @@ fn sprite_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     // a point light (kind 2: the bridges' aviation and necklace
     // lights) shows its source too, with no pool decal.
-    if ((l.kind != 0u && l.kind != 2u && l.kind != 3u) || !sky_on(skyu.flags.x, SKY_SPRITES)) {
+    if ((l.kind != 0u && l.kind != 2u && l.kind != 3u) || !sky_on(skyu.flags.x, SKY_SPRITES) || (l.kind == 2u && l.dir.y > 0.5)) {
         return out;
     }
     let lum = fx_luminaire(l);

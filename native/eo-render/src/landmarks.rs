@@ -2138,7 +2138,9 @@ pub fn sky_lamps(lights: &[eo_landmarks::LandmarkLight]) -> Vec<eo_sky::lights::
                 candela: l.intensity as f64 / eo_sky::night::lamp_units_per_lux(),
                 color: l.colour_linear.map(|c| c as f64),
                 range: l.range_m as f64,
-                dir: [0.0, -1.0, 0.0],
+                // a point light hung under its mount (`base` above it) is marked by an upward axis,
+                // which a point light's cone never reads: sky_fx.wgsl draws no lens or halo for it.
+                dir: [0.0, if angle >= std::f64::consts::PI - 1e-6 && l.base[1] > l.pos[1] { 1.0 } else { -1.0 }, 0.0],
                 cos_outer: angle.cos(),
                 cos_inner: (angle * (1.0 - l.penumbra as f64)).cos(),
                 kind: if angle >= std::f64::consts::FRAC_PI_2 - 1e-6 { LampKind::Point } else { LampKind::Street },

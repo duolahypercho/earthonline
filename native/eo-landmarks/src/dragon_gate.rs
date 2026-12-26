@@ -86,11 +86,10 @@ impl Site {
             .into_iter()
             .flat_map(|(x, y, r, depth): (f64, f64, f64, f64)| {
                 [-1.0, 1.0].map(|dir| {
-                    let z = dir * (depth - 0.2);
+                    let z = dir * (depth - 0.35);
                     crate::lights::Eave {
                         a: self.world([x - (r - 0.3), y - 0.34, z]),
                         b: self.world([x + (r - 0.3), y - 0.34, z]),
-                        ground_y: self.y,
                     }
                 })
             })
@@ -588,7 +587,7 @@ mod tests {
         let site = Site::new(&|_, _| 8.0);
         let lamps = crate::lights::eave_lamps(&site.eaves());
         assert!((12..=30).contains(&lamps.len()), "{}", lamps.len());
-        assert!(lamps.iter().all(|l| l.pos[1] > 8.0 + 3.0 && l.pos[1] < 8.0 + 6.0 && l.intensity > 0.0));
+        assert!(lamps.iter().all(|l| l.pos[1] > 8.0 + 3.0 && l.pos[1] < 8.0 + 6.0 && l.intensity > 0.0 && l.base[1] > l.pos[1]), "hidden under the eave");
     }
 
     #[test]
