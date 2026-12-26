@@ -2032,14 +2032,18 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.s.ao = gp_er.ao;
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
 // sf:ORGANIC_WARP_ALL+
-        let gp_ow = geom_organic_warp(
-            g.s.n, g.s.albedo, g.s.rough, g.s.ao, sh_ng, in.world,
-            gp_ag_fw, gp_dist, gp_glass, false, false, gp_seed,
-        );
-        g.s.n = gp_ow.n;
-        g.s.albedo = gp_ow.albedo;
-        g.s.rough = gp_ow.rough;
-        g.s.ao = gp_ow.ao;
+        // Trowel and stud bow of walls, not pressed car panels: on a 12 m side it bent
+        // the reflected facades into S waves.
+        if (!ag_is_car) {
+            let gp_ow = geom_organic_warp(
+                g.s.n, g.s.albedo, g.s.rough, g.s.ao, sh_ng, in.world,
+                gp_ag_fw, gp_dist, gp_glass, false, false, gp_seed,
+            );
+            g.s.n = gp_ow.n;
+            g.s.albedo = gp_ow.albedo;
+            g.s.rough = gp_ow.rough;
+            g.s.ao = gp_ow.ao;
+        }
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     }
 // sf:end
