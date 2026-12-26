@@ -255,6 +255,8 @@ pub struct Player {
     pub drive_cam: DriveCamera,
     pub vehicles: Vec<Vehicle>,
     pub bicycles: Vec<crate::bicycle::Bicycle>,
+    /// (`--walk-in-vehicles`, walk_in.rs) the vehicle walked in, and its doors.
+    pub walk_in: crate::walk_in::WalkIn,
     pub(crate) bicycle_transfer: Option<crate::bicycle::Transfer>,
     pub spawn_config: VehicleConfig,
     pub mode: Mode,
@@ -360,6 +362,7 @@ impl Player {
             drive_cam: DriveCamera::default(),
             vehicles: vec![],
             bicycles: vec![],
+            walk_in: Default::default(),
             bicycle_transfer: None,
             spawn_config: VehicleConfig::default(),
             mode: Mode::OnFoot,
@@ -1000,7 +1003,9 @@ impl Player {
         }
         match self.mode {
             Mode::OnFoot => {
-                if self.is_swimming(world) {
+                if self.riding() {
+                    // (`--walk-in-vehicles`) walked in the vehicle's frame, after the physics
+                } else if self.is_swimming(world) {
                     self.swim_step(world, input, dt);
                 } else {
                     floor = self.walk_step(world, input, dt);
@@ -1048,6 +1053,7 @@ impl Player {
         world.step_physics();
         for bike in &mut self.bicycles { bike.sync(world); }
         if let Some(floor) = floor { floor.finish(&mut self.character, world); }
+        self.walk_in_step(world, input, dt);
         match self.mode {
             Mode::Driving(i) => {
                 // The body rides in the seat.

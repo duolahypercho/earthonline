@@ -316,6 +316,9 @@ pub struct CookOptions {
     /// `--sf-city-bus`: the city bus from its own files (`catalog::CITY_BUS`). Off: no file of
     /// it is read, and the library and its cache key are as before.
     pub sf_city_bus: bool,
+    /// `--walk-in-vehicles`: the door leaves of walked vehicles turn (`walk_doors`). Off: the
+    /// library and its cache key are as before.
+    pub walk_doors: bool,
     /// `--npc-life`: the residents' clips (`motion::RICH_ROLES`) and walk
     /// (`motion::RICH_STYLES`) baked after the others, the child avatars cooked,
     /// and room kept for the props. Off: the bake and the cache key are as before.
@@ -966,6 +969,10 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     }
     if opts.sf_city_bus {
         h.update(crate::catalog::CITY_BUS.as_bytes());
+    }
+    if opts.walk_doors {
+        h.update(b"walk-doors-v1");
+        h.update(crate::walk_doors::RECORD.as_bytes());
     }
     if opts.sf_patrol_sedan {
         h.update(crate::catalog::PATROL_SEDAN.as_bytes());
@@ -2188,6 +2195,13 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
         let dents = kitted.as_ref().and_then(|k| k.dents.as_ref());
         let cages = dents.map(|d| std::slice::from_ref(&d.0)).or(caged.as_deref());
         b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", cages, dents.map(|d| &d.1));
+        // (`--walk-in-vehicles`) the door leaves' poses, in the palette
+        let doors = if opts.walk_doors { crate::walk_doors::rows(id) } else { vec![] };
+        if !doors.is_empty() {
+            let skeleton = (b.lib.bones.len() / 3) as u32;
+            b.lib.bones.extend(doors);
+            b.lib.models.last_mut().expect("the body just added").skeleton = skeleton;
+        }
         if let Some(opaque) = kitted.and_then(|k| k.opaque) {
             let model = b.lib.models.len() as u32 - 1;
             b.lib.meta.vehicle_masks.insert(id.clone(), VehicleMasks { lod0_url: body.lods[0].url.clone(), model, opaque });

@@ -33,6 +33,7 @@ pub mod people_contact;
 pub mod people_joints; // a person whom a car knocks down, as parts on joints (`--struck-joints`)
 pub mod tuning;
 pub mod vehicle;
+pub mod walk_in; // the player walks into vehicles that carry walk shapes (`--walk-in-vehicles`)
 pub mod weather;
 pub mod world;
 pub mod world_ground;
