@@ -1094,7 +1094,7 @@ impl StreetOptions {
             (self.real_switchbacks && !self.streetscape, "real-switchbacks-v1"),
             (self.urban_curb_edges, "urban-curb-edges-v1"),
             (!self.fillmore_geary_detail, "no-fillmore-geary-detail-v1"),
-            (self.ground_banks, "ground-banks-v1"),
+            (self.ground_banks, "ground-banks-v2"),
         ] {
             if on {
                 tag.push_str(if tag.is_empty() { "street:" } else { ":" });
