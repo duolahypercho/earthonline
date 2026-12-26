@@ -297,6 +297,7 @@ pub mod lift_car; // (`--subway`) the running escalators' steps along their belt
 pub mod skyline_field; // citywide 2.5D skyline heightfield + horizon sky-vis / bent normal / distant sun shadows
 mod sky_reflect; // (`--screen-reflect`) the histories' mip chain (the reflect track)
 pub mod smooth_time; // the drawn hour following the clock (`--smooth-time`)
+pub mod still_water; // (`--still-water`) ponds and lagoons reflect as still water
 pub mod street;
 pub mod street_render; // the street render fixes' kill switches (`--no-rt-near-streets`, `--no-street-asphalt-4k`, ...)
 pub mod structures; // grade-separated roads (`--structures`)

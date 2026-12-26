@@ -4031,6 +4031,7 @@ impl ShaderFeatures {
                 ("SF_OPTICS_PBR", crate::optics_pbr::enabled()),
                 ("SF_WET_OPTICS", crate::pbr_pipeline::wet_optics()),
                 ("SF_STANDING_WATER", crate::pbr_pipeline::standing_water()),
+                ("SF_STILL_WATER", crate::still_water::on()),
                 ("SF_PUDDLE_SHORE", crate::pbr_pipeline::puddle_shore()),
                 ("SF_CLEAN_PUDDLES", crate::pbr_pipeline::clean_puddles()),
                 ("SF_ONE_BRDF", crate::pbr_pipeline::one_brdf()),
