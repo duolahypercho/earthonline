@@ -6007,6 +6007,8 @@ mod tests {
             .chain(eo_render::natural_sky::SKY_LEVEL.iter().chain(&eo_render::natural_sky::LAMP_WHITE))
             .chain(&eo_render::natural_sky::DUSK)
             .chain(&eo_render::natural_sky::LOW_BALANCE)
+            .chain(eo_render::natural_sky::RIDER_LIGHT.iter().chain(&eo_render::natural_sky::POOL_GAPS))
+            .chain(&eo_render::natural_sky::LOW_BEAM)
             .chain(&eo_render::far_wear::SWITCHES)
             .chain(&eo_render::glass_runs::SWITCHES)
             .chain(&eo_render::city_bins::old_light::SWITCHES)

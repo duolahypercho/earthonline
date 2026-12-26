@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1647,
-  "names": 2815,
+  "features": 1649,
+  "names": 2819,
   "kill_only": 320,
   "opt_in_only": 159,
-  "both_forms": 1168,
+  "both_forms": 1170,
   "play_look_on": 279,
   "refused": 31,
   "other_program": 24,
@@ -18,7 +18,7 @@
  },
  "by_stream": {
   "AU": 9,
-  "BU": 196,
+  "BU": 197,
   "CA": 73,
   "CH": 64,
   "DA": 2,
@@ -30,7 +30,7 @@
   "PF": 66,
   "PH": 2,
   "PR": 1,
-  "SK": 62,
+  "SK": 63,
   "ST": 69,
   "SU": 24,
   "TE": 56,
@@ -45614,6 +45614,45 @@
    "status": []
   },
   {
+   "feature": "shop-interiors",
+   "on": "--shop-interiors",
+   "off": "--no-shop-interiors",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-render/src/far_wear.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "6889d98b",
+   "parser": {
+    "--shop-interiors": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-shop-interiors": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "shop-light",
    "on": "--shop-light",
    "off": "--no-shop-light",
@@ -56128,6 +56167,45 @@
      "ui": "accepted"
     },
     "--no-wall-palette-v2": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "wall-weather",
+   "on": "--wall-weather",
+   "off": "--no-wall-weather",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-render/src/far_wear.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "6889d98b",
+   "parser": {
+    "--wall-weather": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-wall-weather": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",

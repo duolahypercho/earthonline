@@ -1015,6 +1015,8 @@ pub struct SkyUniform {
     natural: [f32; 4],
     // natural_sky.rs: rgb the `--lamp-white-balance` gains, w their share (1, 1, 1, 0 off)
     lamp_wb: [f32; 4],
+    // natural_sky.rs `extra`: x `--station-rider-light`, y `--lamp-pool-gaps`
+    extra: [f32; 4],
     // (`--sky-ground-light`) rgb the ground's albedo under the air (sky_atmo_luts.wgsl
     // `at_ms_main`'s ground term), w on (1/0)
     atmo_g: [f32; 4],
@@ -4479,6 +4481,7 @@ impl SkyGpu {
             atmo_o: [atmo_o[0], atmo_o[1], atmo_o[2], if haze_day > 0.0 { (600.0 + (atm.aerosol_h_km * 1000.0 - 600.0) * haze_day as f64) as f32 } else { 0.0 }],
             natural,
             lamp_wb: crate::natural_sky::lamp_gains(),
+            extra: crate::natural_sky::extra(),
             atmo_g,
             cirrus: {
                 let c = decks.cirrus();
@@ -4605,7 +4608,7 @@ impl SkyGpu {
             // (z: `--lamp-streaks`, the cars' rear lamps' units per candela; under `--photoreal`
             // also active in daytime rain/drizzle via calibrated `day_k` so wet asphalt reflects
             // moving traffic's crimson brake/tail lamps)
-            scale: [(lamp_k * lamps_on) as f32, (veh_k * eo_sky::photometry::LOW_BEAM_PEAK_CD * veh) as f32, tail_streak_k, 45.0],
+            scale: [(lamp_k * lamps_on) as f32, (veh_k * crate::natural_sky::low_beam_cd(eo_sky::photometry::LOW_BEAM_PEAK_CD) * veh) as f32, tail_streak_k, 45.0],
             props: [(props_k * lamps_on) as f32, props_flags as f32, (eo_sky::photometry::LAMP_POOL_PEAK_LUX * lamp_k * lamps_on) as f32, tunnel_pool as f32],
             // (`--look cinematic`, stage L2) w the lamp palette's cell (0: none or the look off),
             // the waterside's z, w its columns and rows (both unread by the gather without the look).
