@@ -3863,8 +3863,16 @@ pub(crate) fn cap_walkers(frame: &mut eo_sim::world::Frame, eye: glam::Vec3, cap
         ranked.push((dx.hypot(dz), id));
     };
     for (i, region) in frame.regions.iter().enumerate() {
+        // Companions travel in walker records but the feed assigns them
+        // creature geometry. They cannot fill a pedestrian slot.
+        let companions: std::collections::HashSet<_> = region.npc_rich.iter()
+            .filter(|p| p.body_kind == eo_sim::output::NpcBodyKind::CompanionDog)
+            .map(|p| p.walker_id)
+            .collect();
         for w in &region.walkers {
-            rank((i as u64) << 32 | u64::from(w.id), w.pos, region.origin);
+            if !companions.contains(&w.id) {
+                rank((i as u64) << 32 | u64::from(w.id), w.pos, region.origin);
+            }
         }
     }
     for w in &frame.corridor {
@@ -3877,9 +3885,9 @@ pub(crate) fn cap_walkers(frame: &mut eo_sim::world::Frame, eye: glam::Vec3, cap
     let keep: std::collections::HashSet<_> =
         ranked.into_iter().take(cap).map(|(_, id)| id).collect();
     for (i, region) in frame.regions.iter_mut().enumerate() {
-        region
-            .walkers
-            .retain(|w| keep.contains(&((i as u64) << 32 | u64::from(w.id))));
+        let selected = |id| keep.contains(&((i as u64) << 32 | u64::from(id)));
+        region.walkers.retain(|w| selected(w.id));
+        region.walker_looks.retain(|look| selected(look.id));
     }
     frame
         .corridor

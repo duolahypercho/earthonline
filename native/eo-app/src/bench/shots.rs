@@ -2844,7 +2844,10 @@ pub(super) fn crowd_receipt(io: &Io, cam: &Camera, cap: usize, available: usize)
                 .get(a.model as usize)
                 .is_some_and(|m| m.class == eo_agents::CLASS_PERSON)
         {
-            active.push(json!({"id":slot.id, "model":a.model, "distance_m":cam.eye.distance(Vec3::from(a.pos))}));
+            active.push(json!({
+                "id":slot.id, "model":a.model, "distance_m":cam.eye.distance(Vec3::from(a.pos)),
+                "position_m":a.pos, "scale":a.scale, "color":a.color, "clip":a.clip, "phase":a.anim,
+            }));
         }
     }
     let tiers = gpu.tiers();
@@ -4165,6 +4168,29 @@ mod tests {
             input[0]["walker_pool"] = n;
             assert!(parse_specs(&input).is_err());
         }
+    }
+
+    #[test]
+    fn shot_walker_cap_reserves_human_slots_and_keeps_their_birth_keys() {
+        use eo_sim::output::{AgentBuffer, AgentInstance, NpcBodyKind, NpcRichState, WalkerLook};
+        let mut frame = eo_sim::world::Frame::default();
+        frame.regions.push(AgentBuffer {
+            walkers: [9, 5, 7].map(|id| AgentInstance {
+                id, pos: [id as f32, 0., 0.], ..Default::default()
+            }).to_vec(),
+            walker_looks: [9, 5, 7].map(|id| WalkerLook {
+                id, birth: id + 40, cast_page: true,
+            }).to_vec(),
+            npc_rich: vec![NpcRichState {
+                walker_id: 5, body_kind: NpcBodyKind::CompanionDog, ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(cap_walkers(&mut frame, Vec3::ZERO, 1), 2);
+        let row = &frame.regions[0];
+        assert_eq!(row.walkers.len(), 1);
+        assert_eq!(row.walkers[0].id, 7);
+        assert_eq!(row.walker_looks, [WalkerLook { id: 7, birth: 47, cast_page: true }]);
     }
 
     #[test]
