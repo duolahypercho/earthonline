@@ -1763,7 +1763,10 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
         if (abs(det) > 1e-14) {
             g = vec2<f32>(cc0_daux.x * ry.z - cc0_daux.y * rx.z, cc0_daux.y * rx.x - cc0_daux.x * ry.x) / det * 6.35;
         }
-        pv_wear(&s, in.world, in.rel, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0), g, dpx, dpy);
+        // A footway plaza (its pavers' style, or a surveyed slab record).
+        let pv_plaza = cls == SC_FOOTWAY && (cc0_p_plaza.w > 0.5 || slab_plaza);
+        let pv_axis = select(vec2<f32>(1.0, 0.0), PLAZA_SLAB_ALONG_0, slab_plaza);
+        pv_wear(&s, in.world, in.rel, select(in.aux.y * 6.35, -1.0, in.aux.y < 0.0), g, dpx, dpy, pv_plaza, pv_axis);
     }
     if (ROAD_AGE && n_geom.y > 0.62 && (cls == SC_ASPHALT || cls == SC_PAD)) {
         // (`--road-age`) the carriageway in use; `g` the kerb coordinate's gradient as above.
