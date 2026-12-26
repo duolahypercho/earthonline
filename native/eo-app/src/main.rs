@@ -25,7 +25,9 @@ mod scoped_settings; // `--settings-layer`: settings for one thing, material, pl
 #[cfg(test)]
 mod reuse_proof; // a copied profile is a new car to every shared system
 mod drive_switches; // `--drive-next` and the DRIVE switches
+mod car_strike; // hits loosen doors and lids, fallen parts are solid
 mod car_full; // `--car-full`: the car look switches together
+mod tyre_fx; // `--car-tyre-fx`: tyre marks, smoke and dust to the renderer
 mod bicycle;
 mod boarding;
 mod house;

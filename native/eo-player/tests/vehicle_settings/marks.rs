@@ -42,3 +42,21 @@ fn marks_come_from_sliding_tyres_by_surface() {
     assert!(grass.marks().is_empty() && kinds(&grass, PuffKind::Dust) > 0, "dust and no rubber off the road");
     assert!(slide.marks().len() <= MARKS && slide.puffs().len() <= PUFFS);
 }
+
+/// A part lying in the road is solid while it is named, and gone when it is not.
+#[test]
+fn marks_loose_boxes_are_solid_while_named() {
+    let _lock = settings_lock();
+    let mut world = CollisionWorld::new(Arc::new(Paved), Arc::new(BuildingSet::empty()), 1);
+    world.load_blocking(DVec3::ZERO, 60.0);
+    let mut boxes = eo_player::loose_boxes::LooseBoxes::default();
+    let hit = |w: &CollisionWorld| w.raycast(DVec3::new(0.0, 2.0, 5.0), DVec3::NEG_Y, 4.0, eo_player::world::layer::WORLD, None).is_some_and(|h| h.point.y > 0.05);
+    world.step_physics();
+    assert!(!hit(&world));
+    boxes.sync(&mut world, [(1, DVec3::new(0.0, 0.05, 5.0), glam::DQuat::IDENTITY, DVec3::new(0.5, 0.05, 0.7))]);
+    world.step_physics();
+    assert!(hit(&world) && boxes.len() == 1);
+    boxes.sync(&mut world, []);
+    world.step_physics();
+    assert!(!hit(&world) && boxes.is_empty());
+}

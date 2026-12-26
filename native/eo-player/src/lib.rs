@@ -21,6 +21,7 @@ pub mod harbour; // moored boats floating on the drawn sea
 pub mod impacts; // what the cars struck this frame, for a sound (`--crash-sound`)
 pub mod input;
 pub mod lift;
+pub mod loose_boxes; // parts off a car, lying solid
 pub mod momentum;
 pub mod moving_solids; // trains and cyclists a car can hit (`--solid-traffic`)
 pub mod player;

@@ -34,6 +34,8 @@ pub struct Mark {
     pub width_m: f32,
     /// 0..1.
     pub dark: f32,
+    /// [`TyreMarks::clock_s`] when it was laid.
+    pub born_s: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,6 +55,7 @@ pub struct TyreMarks {
     next_puff: usize,
     /// Each wheel's last marking place, by car and wheel.
     last: Vec<[Option<DVec3>; 4]>,
+    clock_s: f64,
 }
 
 fn put<T>(ring: &mut Vec<T>, next: &mut usize, cap: usize, item: T) {
@@ -73,7 +76,21 @@ impl TyreMarks {
         &self.puffs
     }
 
-    /// After a fixed step: age the puffs and add what car `index`'s wheels did in it. `wet`
+    /// The seconds stepped or settled so far.
+    pub fn clock_s(&self) -> f64 {
+        self.clock_s
+    }
+
+    /// Time passes with no car driven: the puffs thin, the marks age.
+    pub fn settle(&mut self, dt: f64) {
+        self.clock_s += dt;
+        self.last.clear();
+        for p in &mut self.puffs {
+            p.age_s = (p.age_s + dt as f32).min(PUFF_S);
+        }
+    }
+
+    /// After a step of `dt`: age the puffs and add what driven car `index`'s wheels did. `wet`
     /// (0..1) takes the rubber and the dust away and leaves spray to the weather.
     pub fn step(&mut self, world: &CollisionWorld, index: usize, car: &Vehicle, wet: f64, dt: f64) {
         if self.last.len() <= index {
@@ -103,7 +120,7 @@ impl TyreMarks {
                 if let Some(from) = self.last[index][i].filter(|f| f.distance(at) > 0.05 && f.distance(at) < 3.0) {
                     let n = hit.contact_normal_ws;
                     let dark = (((power - from_w) / (to_w - from_w)).clamp(0.0, 1.0) * dry) as f32;
-                    put(&mut self.marks, &mut self.next_mark, MARKS, Mark { from, to: at, normal: DVec3::new(n.x.into(), n.y.into(), n.z.into()), width_m: width as f32, dark });
+                    put(&mut self.marks, &mut self.next_mark, MARKS, Mark { from, to: at, normal: DVec3::new(n.x.into(), n.y.into(), n.z.into()), width_m: width as f32, dark, born_s: self.clock_s });
                     self.last[index][i] = Some(at);
                 } else if self.last[index][i].is_none_or(|f| f.distance(at) >= 3.0) {
                     self.last[index][i] = Some(at);
@@ -122,10 +139,9 @@ impl TyreMarks {
                 put(&mut self.puffs, &mut self.next_puff, PUFFS, Puff { at, kind, strength: strength as f32, age_s: 0.0 });
             }
         }
-        if index == 0 {
-            for p in &mut self.puffs {
-                p.age_s = (p.age_s + dt as f32).min(PUFF_S);
-            }
+        self.clock_s += dt;
+        for p in &mut self.puffs {
+            p.age_s = (p.age_s + dt as f32).min(PUFF_S);
         }
     }
 }

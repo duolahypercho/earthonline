@@ -6771,6 +6771,8 @@ mod window {
                 g.props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, Some(g.agents.sim_time), wdt);
                 g.props.follow_breakaway(&g.ctx, &g.renderer, &g.models.uploads, &self.cw.breakaway, self.player.step_alpha());
             });
+            crate::tyre_fx::frame(&g.ctx, &g.renderer, &self.player, &self.cw, self.player.weather.wetness, wdt as f32);
+            crate::car_strike::frame(&self.player, &mut self.cw);
             detail!("agents_prepare");
             g.props.set_occupied_stalls(g.agents.occupied_stalls()); // (`--npc-life`; empty without it)
             g.agents.parked = eo_render::hitch::timed(eo_render::hitch::Phase::ParkedAgents, || {
