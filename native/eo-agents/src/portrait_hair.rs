@@ -73,6 +73,7 @@ pub(crate) struct Cut {
     pub sheets: Vec<(u32, [usize; 2])>,
     // Fringe fibres share the fitted edge but are omitted from reduced tiers.
     pub edge: Option<(usize, usize)>,
+    pub tied: bool,
 }
 
 // C1 through the comb line, temple, ear and tips, including both ends.
@@ -412,7 +413,12 @@ fn gather(u: f32, t: f32, seed: f32) -> Vec3 {
     };
     // Lower the comb line to the top of the ear, then trace the hollow
     // behind it. A second rise here reverses the direction of the locks.
-    let rim = hairline(a, 0.5 + 0.21 * (seed - 0.5));
+    let mut rim = hairline(a, 0.5 + 0.21 * (seed - 0.5));
+    // The forehead rises in two shallow recesses. The guide roots
+    // overlap at different depths, so no one row defines the outline.
+    let hollow = (-((b - 0.52) * 4.4).powi(2)).exp();
+    let rise = 0.043 * hollow + 0.043 * (seed - 0.5);
+    rim.y += rise * (1. - ease((b - 0.66) / 0.22));
     let edge = 0.31 - 0.262 * ease((b - 0.75) / 0.65)
         - 0.133 * ease((b - 1.53) / 0.34)
         - 0.583 * ease((b - 1.73) / 0.48)
@@ -618,16 +624,16 @@ fn loose_locks(cut: &mut Cut, tess: &Tessellation, key: u32) {
         for j in 0..3 {
             let outer = j as f32;
             let k = key + 920 + 31 * j + if side > 0. { 210 } else { 0 };
-            let angle = side * (0.7 + 0.095 * outer);
+            let angle = side * (0.73 + 0.086 * outer + 0.043 * (noise(k) - 0.5));
             let mirror = vec3(side, 1., 1.);
-            let root = hairline(angle, 0.5) * mirror;
-            let temple = vec3(0.86 + 0.025 * outer, 0.11 - 0.059 * outer, 0.828 - 0.06 * outer);
+            let root = gather(0.5 - angle / TAU, 0., 0.5) * mirror;
+            let temple = vec3(0.878 + 0.032 * outer, 0.11 - 0.059 * outer, 0.812 - 0.046 * outer);
             let p = [
                 root,
-                root.lerp(temple, 0.47) + Vec3::Z * 0.035,
+                root.lerp(temple, 0.47) + vec3(0.044, 0., 0.055),
                 temple,
-                vec3(0.942, -0.155, 0.825 - 0.059 * outer),
-                vec3(0.914, -0.402, 0.801 - 0.059 * outer),
+                vec3(0.964, -0.155, 0.825 - 0.047 * outer),
+                vec3(0.934, -0.402, 0.801 - 0.047 * outer),
                 vec3(0.954, -0.657, 0.767 - 0.056 * outer),
                 vec3(0.894, -0.91, 0.782 - 0.06 * outer),
             ];
@@ -635,17 +641,18 @@ fn loose_locks(cut: &mut Cut, tess: &Tessellation, key: u32) {
                 let id = k + 5 * i as u32;
                 let seed = noise(id);
                 let wisp = i >= lanes;
-                let length = 0.94 - 0.065 * side - 0.19 * outer - 0.15 * seed;
-                let width = if wisp { 0.0045 } else { 0.011 - 0.002 * outer };
+                let length = 0.88 - 0.063 * side - 0.19 * outer - 0.22 * seed;
+                let width = if wisp { 0.0042 } else { 0.009 - 0.0015 * outer };
                 let phase = 0.53 * outer + 0.46 * side + 1.26 * noise(id + 1);
-                let drift = (noise(id + 2) - 0.5) * 0.128;
+                let drift = (noise(id + 2) - 0.5) * 0.14;
                 let span = vec3(0.73, 0., -side * 0.66);
                 let grid = [if wisp { 1 } else { tess.across }, tess.along];
                 cut.sheet(grid, (seed * 255.) as u8, 0.88 - 0.17 * outer, wisp, |u, t| {
                     let v = t * length;
                     let wave = (2.18 * PI * v + phase).sin() * v;
                     let point = spline(&p, v)
-                        + vec3(0.045 * wave + 0.045 * outer * v + drift * t, 0., -0.032 * wave);
+                        + vec3(0.053 * wave + 0.037 * outer * v + drift * t, 0., -0.032 * wave)
+                        + vec3(0.082, 0., 0.074) * (PI * t).sin() * (1. - t).powi(2);
                     let taper = (1. - t * t * 0.91) * (0.75 + 0.5 * seed);
                     point * mirror + span * (u - 0.5) * width * taper
                 });
@@ -703,6 +710,36 @@ fn baby_hairs(cut: &mut Cut, key: u32, count: u32, steps: usize) {
     }
 }
 
+// Break up the last few millimetres of the tied hairline. Short hairs
+// crowd the comb, while the more isolated ones fan across the temple.
+fn tied_edge(cut: &mut Cut, key: u32, count: u32) {
+    let steps = 5;
+    cut.edge = Some((cut.vertices.len(), steps));
+    cut.tied = true;
+    for i in 0..count {
+        let k = key + i * 7;
+        let a = 2.12 * ((i as f32 + noise(k)) / count as f32 - 0.5);
+        let rim = gather(0.5 - a / TAU, 0., 0.5);
+        let outward = rim.normalize_or(Vec3::Z);
+        let across = (hairline(a + 0.005, 0.5) - hairline(a - 0.005, 0.5)).normalize_or(Vec3::X);
+        let down = across.cross(outward).normalize_or(-Vec3::Y);
+        let side = outward.cross(down);
+        let length = 0.074 + 0.137 * noise(k + 1).powi(2);
+        let entry = 0.092 * (noise(k + 2) - 0.79);
+        let sweep = 0.5 * a + 0.89 * (noise(k + 3) - 0.5);
+        let bend = 0.54 * (noise(k + 4) - 0.5);
+        let shaft = 0.0038 + 0.0038 * noise(k + 5);
+        let lift = (0.005 + 0.021 * noise(k + 6)).min(length * 0.13);
+        cut.sheet([1, steps], (noise(k + 1) * 255.) as u8, 0.04, true, |u, t| {
+            let span = length * t;
+            let curl = span * (sweep + t * bend);
+            let taper = shaft * (1. - t * t * 0.76);
+            let p = rim + down * (span + entry) + side * (curl + (u - 0.5) * taper);
+            p.normalize_or(outward) * (1.006 + lift * (PI * t).sin())
+        });
+    }
+}
+
 pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool) -> Cut {
     let mut cut = Cut::default();
     let salt = ((index % 4096) as u32 + 1) * 17033;
@@ -715,7 +752,7 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
             rolls(&mut cut, &tess, salt + 5120);
             loose_locks(&mut cut, &tess, salt + 6400);
             if tess.wisps > 0 {
-                baby_hairs(&mut cut, salt + 8000, 300, 5);
+                tied_edge(&mut cut, salt + 8000, 300);
             }
         }
         PortraitHair::SidePart => {

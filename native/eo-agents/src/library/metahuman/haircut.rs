@@ -54,58 +54,80 @@ impl Scalp {
     // temples by several millimetres even when the forehead depth matches.
     fn fit_edge(self, mesh: &Mesh, cut: &mut crate::portrait_hair::Cut) {
         let skin = &mesh.tier.vertices;
-        let surface: Vec<_> = mesh
-            .tier
-            .indices
-            .chunks_exact(3)
-            .filter_map(|tri| {
-                let [a, b, c] = [0, 1, 2].map(|i| skin[tri[i] as usize]);
-                if [a, b, c]
-                    .iter()
-                    .any(|v| crate::vertex_role(v.tag) != crate::M_ROLE_FACE_SKIN)
-                {
-                    return None;
-                }
-                let [a, b, c] = [a, b, c].map(|v| (Vec3::from(v.pos) - self.center) / self.radii);
-                if a.z.min(b.z).min(c.z) < 0.15 || a.y.max(b.y).max(c.y) < -0.4 {
-                    return None;
-                }
-                // A ray from the origin lies inside the triangle when all
-                // three directed edge planes have the same sign.
-                let sides = [a.cross(b), b.cross(c), c.cross(a)];
-                Some((sides, a.dot(sides[1])))
-            })
-            .collect();
-        let offset = |p: Vec3| {
+        // A direction projected onto the front plane lies inside the
+        // triangle's X/Z interval. Bin the planes once so the short
+        // fibres can sample every row without scanning the entire face.
+        const COLUMNS: usize = 32;
+        let column = |p: Vec3| {
+            let x = p.x / (p.x.abs() + p.z);
+            ((0.5 + 0.5 * x) * COLUMNS as f32) as usize
+        };
+        let mut surface: [Vec<_>; COLUMNS] = std::array::from_fn(|_| Vec::new());
+        for tri in mesh.tier.indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| skin[tri[i] as usize]);
+            if [a, b, c]
+                .iter()
+                .any(|v| crate::vertex_role(v.tag) != crate::M_ROLE_FACE_SKIN)
+            {
+                continue;
+            }
+            let [a, b, c] = [a, b, c].map(|v| (Vec3::from(v.pos) - self.center) / self.radii);
+            if a.z.min(b.z).min(c.z) < 0.15 || a.y.max(b.y).max(c.y) < -0.4 {
+                continue;
+            }
+            // A ray from the origin lies inside the triangle when all
+            // three directed edge planes have the same sign.
+            let sides = [a.cross(b), b.cross(c), c.cross(a)];
+            let [i, j, k] = [a, b, c].map(column);
+            for bin in &mut surface[i.min(j).min(k)..=i.max(j).max(k)] {
+                bin.push((sides, a.dot(sides[1])));
+            }
+        }
+        let offset = |p: Vec3, limit: f32| {
             let mut hit = 0_f32;
-            for &(sides, volume) in &surface {
+            for &(sides, volume) in &surface[column(p)] {
                 let [a, b, c] = sides.map(|plane| plane.dot(p));
                 if a * b >= 0. && a * c >= 0. && b * c >= 0. && a + b + c != 0. {
                     hit = hit.max(volume / (a + b + c));
                 }
             }
-            if (0.80..1.13).contains(&hit) {
+            if (0.80..limit).contains(&hit) {
                 p * (hit - 1.) + p.normalize_or(Vec3::Z) * 0.006
             } else {
                 Vec3::ZERO
             }
         };
         let end = cut.vertices.len();
+        let tied = cut.tied;
         let mut pin = |start: usize, across: usize, along: usize, fringe: bool| {
             let width = across + 1;
             let rows = &mut cut.vertices[start..start + width * (along + 1)];
             let mut moved = false;
-            for i in 0..width {
-                let p = rows[i].p;
-                if p.z < 0.28 || !(-0.35..0.69).contains(&p.y) {
-                    continue;
+            if fringe && tied {
+                // A shared radial displacement preserves the cross-section of
+                // each narrow shaft as it follows the curve of the forehead.
+                for pair in rows.chunks_exact_mut(2) {
+                    let ray = (pair[0].p + pair[1].p).normalize_or(Vec3::Z);
+                    // The ray is unit length, so the forehead can exceed
+                    // the relative limit used for the pre-scaled guides.
+                    let shift = offset(ray, 1.32) - ray * 0.006;
+                    pair[0].p += shift;
+                    pair[1].p += shift;
                 }
-                let shift = offset(p);
-                moved |= shift != Vec3::ZERO;
-                for j in 0..=along {
-                    let row = &mut rows[j * width + i];
-                    let weight = if fringe { 1. } else { (1. - 5. * row.uv.y).max(0.) };
-                    row.p += shift * weight;
+                moved = true;
+            } else {
+                for i in 0..width {
+                    let p = rows[i].p;
+                    if p.z < 0.28 || !(-0.35..0.69).contains(&p.y) {
+                        continue;
+                    }
+                    let shift = offset(p, if tied { 1.32 } else { 1.13 });
+                    moved |= shift != Vec3::ZERO;
+                    for j in 0..=along {
+                        let row = &mut rows[j * width + i];
+                        let weight = if fringe { 1. } else { (1. - 5. * row.uv.y).max(0.) };
+                        row.p += shift * weight;
+                    }
                 }
             }
             if !moved {
