@@ -3693,7 +3693,7 @@ fn rm_blender_pane(
     rm_soft_frame = false;
     wl_near = -1.0;
     if (wl_take) {
-        out.night = mix(wl_near_night(out.night, wl), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, distance * work.y));
+        out.night = mix(max(wl_near_night(out.night, wl), wl_plain(wl, env.x) * WL_NEAR_FLOOR), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, distance * work.y));
     }
     if (SI_ON && env.x > 0.0 && is_shop) {
         out.night = si_shade(out.night, group, n, pos, clamp(local.y / max(size.y, 0.3), 0.0, 1.0));
@@ -3929,7 +3929,7 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     rm_shop_override = vec4<f32>(0.0);
     wl_near = -1.0;
     if (wl_take) {
-        r.night = mix(wl_near_night(r.night, wl), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, pix));
+        r.night = mix(max(wl_near_night(r.night, wl), wl_plain(wl, env.x) * WL_NEAR_FLOOR), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, pix));
     }
     if (SI_ON && env.x > 0.0 && (kind == 2u || shop > 0.5)) {
         r.night = si_shade(r.night, group, n, pos, clamp(local.y / max(size.y, 0.3), 0.0, 1.0));
@@ -4702,7 +4702,17 @@ fn wd_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, np: vec3<f32>, v: vec
 // and dusk photographs of the city.
 const WL_ON: bool = false;
 // The one overall level of the rule's lit windows (LIGHT's to set).
-const WL_LEVEL: f32 = 1.0;
+const WL_LEVEL: f32 = 2.2;
+// The share of windows lit soon after sunset on a working day, counted by eye on two photographs
+// (Highsmith's dusk view of the Financial District, about 40 % with most storeys partly lit; the
+// Twin Peaks telephoto of 1 December 2023 at 18:26, office towers about 55-70 %, apartment
+// towers 30-40 %). INFERRED from them.
+const WL_OFFICE_LIT: f32 = 1.0; // scales the offices' floor states (their mean is about 0.57 at 1)
+const WL_HOME_LIT: f32 = 0.33;
+// a near window the rule lights shows at least this share of the plain diffuser, however dim its room draws.
+const WL_NEAR_FLOOR: f32 = 0.55;
+// a kit pane's light passes its glass (draw.wgsl) where a far cell's does not: made up here.
+const WL_PANE_LOSS: f32 = 1.3;
 const WL_STOREY_M: f32 = 3.6;
 const WL_BAY_M: f32 = 3.6;
 const WL_BLIND_SHARE: f32 = 0.45;
@@ -4739,13 +4749,18 @@ fn wl_along(pos: vec3<f32>, n: vec3<f32>) -> f32 {
 // a storey's share of rooms lit: an office floor is full, part or dark.
 fn wl_floor_share(group: u32, fl: i32, office: bool, env: vec4<f32>, work: vec4<f32>) -> f32 {
     let hb = wl_h(group, 0, 301u);
+    // the drives fade both shares with the dusk: the hour's own part, against the early evening's
+    let dusk = max(env.x, 0.2);
     if (!office) {
-        return clamp(env.y * (0.35 + 1.1 * hb), 0.0, 0.7);
+        let hour = clamp(env.y / dusk / 0.55, 0.0, 1.4);
+        return clamp(WL_HOME_LIT * hour * (0.55 + 0.9 * hb), 0.0, 0.7);
     }
-    let s = clamp(work.x / 0.7, 0.0, 1.0);
-    let full = clamp(s * (0.3 + 1.2 * hb), 0.03, 0.55);
+    // a working day: most floors are lit soon after sunset and go out through the evening
+    let hour = clamp(work.x / dusk / 0.45, 0.0, 1.25) * WL_OFFICE_LIT;
+    let full = clamp(0.48 * hour * (0.55 + 0.9 * hb), 0.03, 0.85);
+    let part = clamp(full + 0.30 * min(hour, 1.0), 0.0, 0.93);
     let h = wl_h(group, fl, 302u);
-    return select(select(0.02, 0.28, h < full + 0.28), 0.82, h < full);
+    return select(select(0.04, 0.50, h < part), 0.95, h < full);
 }
 
 fn wl_tint(h: f32, office: bool) -> vec3<f32> {
@@ -4829,7 +4844,7 @@ const WL_ROOM_GONE: vec2<f32> = vec2<f32>(0.06, 0.20);
 
 // the rule's lit window as a plain diffuser: the far layer's unit (25 lux, hlod_draw.wgsl).
 fn wl_plain(w: WlWin, dusk: f32) -> vec3<f32> {
-    return w.light * (w.on * skyu.bloom_w2.z * 25.0 / LK_PI * dusk);
+    return w.light * (w.on * skyu.bloom_w2.z * 25.0 / LK_PI * dusk * WL_PANE_LOSS);
 }
 
 // a near room's night radiance under the rule: the rule's lamp colour over the room's own picture.
@@ -4887,7 +4902,7 @@ fn ww_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, top_y: f32, fx: f32) -> vec
 // Interiors run 300 to 750 lux (IES practice by trade), which on goods and
 // walls is a mean near 50 cd/m2 and a peak near `SI_CAP_CD`.
 const SI_ON: bool = false;
-const SI_LEVEL: f32 = 0.5; // LIGHT's knob: the shop rooms' level
+const SI_LEVEL: f32 = 0.4; // LIGHT's knob: the shop rooms' level
 const SI_CAP_CD: f32 = 110.0;
 
 fn si_shade(night: vec3<f32>, group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32) -> vec3<f32> {
@@ -4899,7 +4914,7 @@ fn si_shade(night: vec3<f32>, group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32)
     let c = i32(floor(along / 0.7)) * 613 + i32(floor(pos.y / 0.6));
     let patch_k = 0.75 + 0.5 * wl_h(group, c, 403u);
     let height = mix(0.55, 1.05, smoothstep(0.0, 0.75, up)) * (1.0 - 0.25 * smoothstep(0.85, 1.0, up));
-    let tint = mix(vec3<f32>(1.08, 0.94, 0.76), vec3<f32>(0.96, 1.0, 1.02), step(0.65, wl_h(group, shop, 404u)));
+    let tint = mix(vec3<f32>(1.14, 0.93, 0.68), vec3<f32>(1.04, 0.98, 0.88), step(0.7, wl_h(group, shop, 404u)));
     let lit = night * tint * (SI_LEVEL * own * pool * patch_k * height);
     let cap = max(skyu.bloom_w2.z * SI_CAP_CD * lk_practical_gain(), 1e-6);
     let peak = max(max(lit.x, lit.y), lit.z);
