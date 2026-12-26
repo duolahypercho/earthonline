@@ -2972,6 +2972,8 @@ pub struct AgentRuntime {
     /// the grade-separated roads beside the ground (`--structures`), handed to the feed.
     structures: Option<Arc<eo_structures::StructureWorld>>,
     pub(crate) physical_traffic: eo_agents::feed::TrafficPoses,
+    /// (`--walk-in-vehicles`) the vehicle with open doors, and each doorway's opening.
+    pub(crate) walk_doors: Option<(u64, [f32; 4])>,
     /// (`--crash-drive`) The cars a crash stopped in the road: their hazards flash.
     wrecks: Vec<u64>,
     vehicle_slots: Vec<eo_agents::feed::VehicleSlot>,
@@ -3565,6 +3567,19 @@ fn apply_vehicle_poses(
     }
 }
 
+/// (`--walk-in-vehicles`) The open doors on their vehicle's instance (eo-agents `walk_doors`).
+fn apply_walk_doors(agents: &mut [GpuAgent], slots: &[eo_agents::feed::VehicleSlot], doors: Option<(u64, [f32; 4])>) {
+    let Some((id, open)) = doors else { return };
+    for slot in slots.iter().filter(|s| s.id == id) {
+        if let Some(a) = agents.get_mut(slot.index) {
+            a.clip_phase = open[0];
+            for (byte, &o) in open[1..].iter().enumerate().filter(|(_, o)| **o > 0.0) {
+                a.clip = (a.clip & !(0xff << (8 * byte))) | ((o * 255.0).round() as u32) << (8 * byte);
+            }
+        }
+    }
+}
+
 fn surface_level(
     ground: &Ground,
     structures: Option<&eo_structures::StructureWorld>,
@@ -3884,6 +3899,7 @@ impl AgentRuntime {
             ground,
             structures: world.structures.clone(),
             physical_traffic: Default::default(),
+            walk_doors: None,
             wrecks: vec![],
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
@@ -4051,6 +4067,7 @@ impl AgentRuntime {
             studio_cars: args.studio_cars,
             fleet_v5: args.fleet_v5,
             sf_city_bus: args.sf_city_bus,
+            walk_doors: args.walk_in_vehicles && args.sf_city_bus,
             realistic_gait: eo_agents::motion::realistic_gait(),
             npc_hero_gait: eo_agents::npc_gait::enabled(),
             lounge_motions: args.lounge_motions,
@@ -4913,7 +4930,8 @@ impl AgentRuntime {
             f.set_player(feet);
         }
         self.on_foot_player = None;
-        if player.mode == eo_player::Mode::OnFoot && player.character.grounded {
+        // (`--walk-in-vehicles`) a rider is not in the road: the vehicle must not brake for them
+        if player.mode == eo_player::Mode::OnFoot && player.character.grounded && !player.riding() {
             let p = player.character.feet();
             if (p.y - self.ground.y(p.x,p.z)).abs() < 0.85 {
                 let diameter = 2.0 * eo_player::tuning::capsule::RADIUS_M;
@@ -5285,6 +5303,7 @@ impl AgentRuntime {
                     }
                     if !self.physical_traffic.is_empty() {
                         apply_vehicle_poses(&mut self.posed_agents, &self.vehicle_slots, &self.physical_traffic);
+                        apply_walk_doors(&mut self.posed_agents, &self.vehicle_slots, self.walk_doors);
                         let hazards = hazard_flags(self.sim_time);
                         for slot in self.vehicle_slots.iter().filter(|s| self.wrecks.contains(&s.id)) {
                             if let Some(a) = self.posed_agents.get_mut(slot.index) { a.flags |= hazards }
@@ -8209,6 +8228,7 @@ mod tests {
             ground: Ground::Flat,
             structures: None,
             physical_traffic: Default::default(),
+            walk_doors: None,
             wrecks: vec![],
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),

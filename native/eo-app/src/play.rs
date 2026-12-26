@@ -736,6 +736,7 @@ fn base_args() -> Args {
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
         fleet_v5: false,
+        walk_in_vehicles: false,
         sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
@@ -1314,6 +1315,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
             "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (on in the play look)
+            "--walk-in-vehicles" | "--no-walk-in-vehicles" => a.walk_in_vehicles = s == "--walk-in-vehicles", // walk into the city bus (on in the play look)
             "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (on in the play look)
             "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
             "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
@@ -2347,6 +2349,8 @@ fn play_look_defaults_with(
     // the new city bus and patrol sedan, on the owner's word of 2026-12-25; their kill switches
     // draw the fleet's own
     a.sf_city_bus = query("--sf-city-bus", "--no-sf-city-bus", Some(("--studio-cars", "--no-studio-cars")));
+    // (`--walk-in-vehicles`) the doors are the new bus's; local play only
+    a.walk_in_vehicles = query("--walk-in-vehicles", "--no-walk-in-vehicles", Some(("--sf-city-bus", "--no-sf-city-bus")));
     a.sf_patrol_sedan = query("--sf-patrol-sedan", "--no-sf-patrol-sedan", Some(("--studio-cars", "--no-studio-cars")));
     g.car_panels = Some(query("--car-panels", "--no-car-panels", Some(("--car-finish", "--no-car-finish"))));
     g.car_density = Some(query("--car-density", "--no-car-density", Some(("--car-finish", "--no-car-finish"))));
@@ -2881,6 +2885,10 @@ pub(crate) fn compute_hud_prompt(
     if photo_on || fly_on || player.mode != Mode::OnFoot {
         return None;
     }
+    // (`--walk-in-vehicles`)
+    if let Some(p) = player.walk_in_prompt(cw) {
+        return Some(("F".into(), p.into()));
+    }
     if let Some(hud) = player.lift_hud(cw) {
         return Some(format_lift_hud_prompt(&hud));
     }
@@ -2934,7 +2942,8 @@ fn player_view_ext(
     // unless the user toggles first-person (F5).
     let forced_eye = world.park.as_ref().is_some_and(|p| p.contains(feet.x, feet.z))
         || (eye_camera && (world.house.as_ref().is_some_and(|h| h.contains_feet(feet)) || player.aboard_boat(cw).is_some()))
-        || kit_room;
+        || kit_room
+        || player.riding(); // (`--walk-in-vehicles`) no room for a trailing camera in a cabin
     if swimming && (forced_eye || first_person) {
         return eo_player::swim::view(player);
     }
@@ -6033,6 +6042,13 @@ mod window {
                     self.swim_feed.attach_rocks(&g.renderer, &self.world);
                     self.swim_feed.feed(&mut self.player, &g.renderer, g.props.boat_sea());
                 }
+                // (`--walk-in-vehicles`) a standing bus's door, or a rider's ask, takes F first
+                self.player.walk_in.on = self.args.walk_in_vehicles && self.args.sf_city_bus;
+                if input.vehicle_toggle && !bench_step.controls_locked && !self.clipper_kiosk_open && !self.car_access.is_active()
+                    && self.player.walk_in_toggle(&self.cw)
+                {
+                    input.vehicle_toggle = false;
+                }
                 if let Some(g) = &mut self.gfx {
                     g.agents.fit_player_vehicles(&mut g.visual, &mut self.player, &mut self.cw);
                     g.agents.sync_local_bodies(&mut self.traffic_bodies, &mut self.people_bodies, &self.player, &mut self.cw, self.contact_physics, self.pedestrian_physics, self.dog_physics, Some(&g.props));
@@ -6095,6 +6111,7 @@ mod window {
             }
             if let Some(g) = &mut self.gfx {
                 g.agents.publish_physical_poses(&self.cw, self.player.step_alpha());
+                g.agents.walk_doors = self.player.walk_doors();
                 g.agents.publish_cyclists(&self.moving_solids, &self.cw);
                 if self.cw.damage.measuring() {
                     g.agents.publish_damage(&self.cw.damage.book); // (`--car-damage`) the record beside the cars

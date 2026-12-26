@@ -500,7 +500,9 @@ pub(crate) fn cook_fleet(
     } else {
         VehicleMaps::Disabled
     };
-    let mut body = cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission, &[], maps, opts.vehicle_materials.is_some())?;
+    // (`--walk-in-vehicles`) a walked vehicle's door leaves as parts that turn
+    let parts = if opts.walk_doors { crate::walk_doors::node_parts(bytes) } else { vec![] };
+    let mut body = cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission, &parts, maps, opts.vehicle_materials.is_some())?;
     if !opts.gltf_materials { body.extensions.clear(); }
     if opts.cabin_windows { cabin_windows(&mut body); }
     if opts.high_stop { crate::automotive::high_stop::add(&mut body); }

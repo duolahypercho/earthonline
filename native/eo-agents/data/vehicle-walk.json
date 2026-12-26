@@ -1,0 +1,261 @@
+{
+ "schema": "vehicle-walk-1",
+ "note": "Where a person can walk in a vehicle, by body name, in the body's own metres (+y up from the road, +z nose, the doors at -x). Boxes from the model's nodes (not tested by walking). door_seconds and post_radius_m are estimates: no published figure was measured.",
+ "vehicles": {
+  "cityBus": {
+   "source": "cityBus-lod0.glb, tmp/city-bus/walk-shapes.json (2026-12-25)",
+   "door_seconds": 2.5,
+   "post_radius_m": 0.017,
+   "openings": [
+    {
+     "name": "front",
+     "x": -1.25,
+     "z": [4.76, 5.74],
+     "sill_y": 0.4,
+     "closed": {
+      "min": [-1.273, 0.371, 4.76],
+      "max": [-1.2, 2.362, 5.74]
+     },
+     "leaves": [
+      {
+       "node": "Door_F1",
+       "pivot": [-1.078, 0.0, 5.48],
+       "hinge_axis": [0.0, 1.0, 0.0],
+       "open_sign": 1.0,
+       "open_limit_rad": 1.48353
+      },
+      {
+       "node": "Door_F2",
+       "pivot": [-1.06, 0.0, 5.002],
+       "hinge_axis": [0.0, 1.0, 0.0],
+       "open_sign": -1.0,
+       "open_limit_rad": 1.48353
+      }
+     ]
+    },
+    {
+     "name": "rear",
+     "x": -1.25,
+     "z": [-1.57, -0.34],
+     "sill_y": 0.4,
+     "closed": {
+      "min": [-1.273, 0.371, -1.57],
+      "max": [-1.2, 2.362, -0.34]
+     },
+     "leaves": [
+      {
+       "node": "Door_R1",
+       "pivot": [-1.013, 0.0, -0.662],
+       "hinge_axis": [0.0, 1.0, 0.0],
+       "open_sign": 1.0,
+       "open_limit_rad": 1.48353
+      },
+      {
+       "node": "Door_R2",
+       "pivot": [-1.013, 0.0, -1.253],
+       "hinge_axis": [0.0, 1.0, 0.0],
+       "open_sign": -1.0,
+       "open_limit_rad": 1.48353
+      }
+     ]
+    }
+   ],
+   "floors": [
+    {
+     "name": "cabin_floor low",
+     "min": [-1.25, 0.36, -1.95],
+     "max": [1.235, 0.4, 5.76]
+    },
+    {
+     "name": "cabin_step",
+     "min": [-0.365, 0.4, -1.948],
+     "max": [0.353, 0.63, -1.152]
+    },
+    {
+     "name": "cabin_floor rear",
+     "min": [-1.235, 0.4, -5.55],
+     "max": [1.235, 0.86, -1.95]
+    }
+   ],
+   "solids": [
+    {
+     "name": "cabin_bench_1",
+     "min": [-1.155, 1.327, -5.521],
+     "max": [-0.757, 1.881, -4.939]
+    },
+    {
+     "name": "cabin_bench_2",
+     "min": [-0.677, 1.327, -5.521],
+     "max": [-0.279, 1.881, -4.939]
+    },
+    {
+     "name": "cabin_bench_3",
+     "min": [-0.199, 1.327, -5.521],
+     "max": [0.199, 1.881, -4.939]
+    },
+    {
+     "name": "cabin_bench_4",
+     "min": [0.279, 1.327, -5.521],
+     "max": [0.677, 1.881, -4.939]
+    },
+    {
+     "name": "cabin_bench_5",
+     "min": [0.757, 1.327, -5.521],
+     "max": [1.155, 1.881, -4.939]
+    },
+    {
+     "name": "cabin_seat_curb_low_1",
+     "min": [-1.222, 0.595, 0.831],
+     "max": [-0.362, 1.474, 1.446]
+    },
+    {
+     "name": "cabin_seat_curb_low_2",
+     "min": [-1.222, 0.595, 0.111],
+     "max": [-0.362, 1.473, 0.726]
+    },
+    {
+     "name": "cabin_seat_curb_rear_1",
+     "min": [-1.222, 1.055, -2.539],
+     "max": [-0.362, 1.933, -1.924]
+    },
+    {
+     "name": "cabin_seat_curb_rear_2",
+     "min": [-1.222, 1.055, -3.299],
+     "max": [-0.362, 1.934, -2.684]
+    },
+    {
+     "name": "cabin_seat_curb_rear_3",
+     "min": [-1.222, 1.055, -4.059],
+     "max": [-0.362, 1.934, -3.444]
+    },
+    {
+     "name": "cabin_seat_street_low_1",
+     "min": [0.362, 0.595, 0.581],
+     "max": [1.222, 1.473, 1.196]
+    },
+    {
+     "name": "cabin_seat_street_low_2",
+     "min": [0.362, 0.595, -0.139],
+     "max": [1.222, 1.473, 0.476]
+    },
+    {
+     "name": "cabin_seat_street_low_3",
+     "min": [0.362, 0.595, -0.859],
+     "max": [1.222, 1.473, -0.244]
+    },
+    {
+     "name": "cabin_seat_street_rear_1",
+     "min": [0.362, 1.055, -2.539],
+     "max": [1.222, 1.933, -1.924]
+    },
+    {
+     "name": "cabin_seat_street_rear_2",
+     "min": [0.362, 1.055, -3.299],
+     "max": [1.222, 1.933, -2.684]
+    },
+    {
+     "name": "cabin_seat_street_rear_3",
+     "min": [0.362, 1.055, -4.059],
+     "max": [1.222, 1.933, -3.444]
+    },
+    {
+     "name": "cabin_side_row_curb",
+     "min": [-1.216, 0.402, 1.85],
+     "max": [-0.972, 1.419, 3.17]
+    },
+    {
+     "name": "cabin_side_row_street",
+     "min": [0.972, 0.402, 1.5],
+     "max": [1.216, 1.419, 3.26]
+    },
+    {
+     "name": "cabin_barrier_curb",
+     "min": [-1.165, 0.403, 1.714],
+     "max": [-0.346, 1.825, 1.848]
+    },
+    {
+     "name": "cabin_barrier_street",
+     "min": [0.346, 0.403, 1.364],
+     "max": [1.13, 1.825, 1.498]
+    },
+    {
+     "name": "cabin_equipment_case",
+     "min": [0.793, 1.052, 3.52],
+     "max": [1.226, 1.215, 4.535]
+    },
+    {
+     "name": "Cockpit booth glazing",
+     "min": [0.176, 1.132, 4.565],
+     "max": [1.204, 2.584, 5.19]
+    },
+    {
+     "name": "Cockpit booth panel",
+     "min": [0.137, 0.405, 4.551],
+     "max": [1.232, 2.618, 5.209]
+    },
+    {
+     "name": "Cockpit card reader",
+     "min": [0.006, 0.404, 5.138],
+     "max": [0.176, 1.407, 5.307]
+    },
+    {
+     "name": "Cockpit fare box",
+     "min": [-0.281, 0.404, 5.32],
+     "max": [-0.025, 1.483, 5.56]
+    },
+    {
+     "name": "Cockpit centre stack",
+     "min": [0.043, 0.404, 5.373],
+     "max": [0.45, 1.317, 5.8]
+    },
+    {
+     "name": "Cockpit dash",
+     "min": [-1.243, 0.401, 5.701],
+     "max": [1.243, 1.335, 6.059]
+    },
+    {
+     "name": "Cockpit platform",
+     "min": [-0.247, 0.401, 4.556],
+     "max": [1.233, 0.808, 5.8]
+    },
+    {
+     "name": "cabin_wall_curb rear",
+     "min": [-1.259, 0.4, -5.55],
+     "max": [-1.198, 2.395, -1.57]
+    },
+    {
+     "name": "cabin_wall_curb middle",
+     "min": [-1.259, 0.4, -0.34],
+     "max": [-1.198, 2.395, 4.76]
+    },
+    {
+     "name": "cabin_wall_curb front",
+     "min": [-1.259, 0.4, 5.74],
+     "max": [-1.198, 2.395, 6.06]
+    },
+    {
+     "name": "cabin_wall_street",
+     "min": [1.198, 0.4, -5.55],
+     "max": [1.239, 2.395, 6.06]
+    },
+    {
+     "name": "rear end",
+     "min": [-1.259, 0.86, -5.61],
+     "max": [1.239, 2.395, -5.55]
+    },
+    {
+     "name": "front end",
+     "min": [-1.259, 0.4, 6.059],
+     "max": [1.239, 2.42, 6.12]
+    }
+   ],
+   "posts": [
+    [-0.748, 3.41],
+    [-0.743, 4.42],
+    [0.748, -4.494],
+    [0.748, 3.41],
+    [0.743, 4.42]
+   ]
+  }
+ }
+}

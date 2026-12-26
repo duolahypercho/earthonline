@@ -1698,3 +1698,13 @@ fn local_coupe_is_offline_only_and_can_be_disabled() {
     let (_, other, _) = parse_full(&raw(&["--play", "--vehicle", "van", "--no-local-coupe"])).unwrap();
     assert_eq!(other.vehicle.model, VehicleModel::DeliveryVan);
 }
+
+/// `--walk-in-vehicles` is on in the play look, off in plain runs, and follows the city bus.
+#[test]
+fn walk_in_vehicles_is_on_in_the_play_look_and_off_in_plain_runs() {
+    assert!(!main_parse(&[]).walk_in_vehicles);
+    assert!(main_parse(&["--play-look"]).walk_in_vehicles);
+    assert!(play(&[]).0.walk_in_vehicles);
+    assert!(!play(&["--no-walk-in-vehicles"]).0.walk_in_vehicles);
+    assert!(!play(&["--no-sf-city-bus"]).0.walk_in_vehicles);
+}

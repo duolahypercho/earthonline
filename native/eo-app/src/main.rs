@@ -289,6 +289,8 @@ pub struct Args {
     pub studio_cars: bool,
     /// (`--fleet-v5`; off in plain runs, on in the play look) the next road cars from their own files (eo-agents `catalog::FLEET_V5`).
     pub fleet_v5: bool,
+    /// (`--walk-in-vehicles`; off in plain runs, on in the play look) F at a standing city bus opens its door; the player walks in and rides. Local play only.
+    pub walk_in_vehicles: bool,
     /// `--sf-city-bus`: the city bus from its own files (eo-agents `catalog::CITY_BUS`).
     pub sf_city_bus: bool,
     /// (`--lounge` / `--no-lounge`; on by default) baked ground-lounging loops (`eo-agents`
@@ -796,6 +798,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
         fleet_v5: false,
+        walk_in_vehicles: false,
         sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
@@ -1659,6 +1662,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4",
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
             "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (off in plain runs, on in the play look)
+            "--walk-in-vehicles" | "--no-walk-in-vehicles" => a.walk_in_vehicles = s == "--walk-in-vehicles", // walk into the city bus (off in plain runs, on in the play look)
             // (`--sf-city-bus`; off by default, in every tier and the play look) the new city bus
             "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = sf_city_bus(s)?,
             // (`--bus-livery`; off by default, in every tier and the play look) the new city bus's
@@ -2376,6 +2380,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --bus-sign           The city bus's front destination sign as a 16 x 160 LED matrix showing the photographed bus's route (49) from the Muni feed (opt-in; off: the model's own lettering, as before)\n\
     --bus-sign-route R   --bus-sign with the feed route whose route_short_name is R\n\
     --muni-livery        The city bus in the Muni livery measured on a real Muni bus: silver with red bands (opt-in; off: the bus's own paint, as before)\n\
+    --walk-in-vehicles   F at a standing city bus opens its door: walk in, ride, get off when it stands (local play; with --sf-city-bus; off in plain runs, on in the play look; --no-walk-in-vehicles: as before)\n\
     --sf-city-bus        The city bus as the new 40 ft body built from photographs, in its true size (opt-in; refuses until its files are pinned; --no-sf-city-bus: the fleet's bus, as before)\n\
     --bus-livery NAME    The new city bus in one of its paint schemes, or 'mixed': each bus its own, by how many wear each (eo-agents/data/bus-liveries.json; opt-in; with --sf-city-bus; turns --car-materials on; the live settings car/bus change it as the game runs; --no-bus-livery: as before)\n\
     --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\

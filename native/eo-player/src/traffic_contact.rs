@@ -409,6 +409,8 @@ pub struct ContactTraffic {
     /// (`--parked-knock`, eo-app) A parked car is a body when something struck comes at it, not
     /// only when the player does, and one its driver takes on again leaves where it was pushed.
     parked_knock: bool,
+    /// (`--walk-in-vehicles`) This body brakes and stands: its doors are open (walk_in.rs).
+    pub held: Option<u64>,
 }
 
 /// A physical pose for the existing traffic instance, absolute game metres.
@@ -537,7 +539,12 @@ impl ContactTraffic {
             } else {
                 driver.quiet_ticks = driver.quiet_ticks.saturating_add(1);
             }
-            driver.drive(world, &self.weather);
+            if self.held == Some(*id) {
+                let speed = driver.car.forward_speed(world);
+                driver.car.pre_step_with_weather(world, 0.0, 0.0, if speed > 0.4 { 1.0 } else { 0.0 }, speed.abs() < 0.5, true, &self.weather);
+            } else {
+                driver.drive(world, &self.weather);
+            }
         }
     }
 

@@ -1481,6 +1481,7 @@ fn default_args() -> Args {
         studio_cars: false,
         fleet_v5: false,
         sf_city_bus: false,
+        walk_in_vehicles: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true, // props
