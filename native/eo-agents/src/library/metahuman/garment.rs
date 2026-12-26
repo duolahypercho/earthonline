@@ -398,7 +398,7 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
         && rings[1].iter().any(|&i| {
             (Vec3::from(vertices[i].pos) - center).with_y(0.).length() < 0.097
         });
-    let hood = mid && vertices.iter().zip(&mesh.extra).any(|(v, extra)| {
+    let hooded = (scoop || mid) && vertices.iter().zip(&mesh.extra).any(|(v, extra)| {
         // On hooded tops the second neck strip is carried by the chest.
         // Leave room for its motion relative to the neck in a stride.
         let p = Vec3::from(v.pos) - center;
@@ -410,7 +410,27 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
             && p.x.abs() < 0.110
             && (0.040..0.120).contains(&p.z)
     });
+    let hood = mid && hooded;
     let crew = mid && !hood;
+    // The yoke ends on the lower edge of the face chart. A low lip can
+    // expose the irregular cut at the throat. Raise the front of the fold
+    // over that join, keeping the opening clear of the moving neck.
+    // A chest-bound hood crosses underneath the fold and needs its own fit.
+    let throat = if (crew || scoop) && !hooded {
+        vertices
+            .iter()
+            .filter_map(|v| {
+                let p = Vec3::from(v.pos) - center;
+                (crate::vertex_role(v.tag) == crate::M_ROLE_FACE_SKIN
+                    && p.z > 0.035
+                    && p.x.abs() < 0.018
+                    && p.y.abs() < 0.04)
+                    .then_some(p.y)
+            })
+            .reduce(f32::min)
+    } else {
+        None
+    };
     let mut positions = Vec::with_capacity(n);
     let mut cavities = Vec::with_capacity(n);
     for j in 0..n {
@@ -444,6 +464,12 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
             )
         };
         let outer_height = top;
+        let top = if let Some(seam) = throat {
+            let (dip, margin) = if crew { (0.015, 0.012) } else { (0.006, 0.010) };
+            top + (seam + margin - dip).max(0.) * front.powi(3)
+        } else {
+            top
+        };
         // Raise the front lip above the moving hood. Keep the lower fold
         // in place where the chest and neck pull the two strips apart.
         let (top, opening) = if hood {
@@ -1130,6 +1156,23 @@ mod tests {
             assert_eq!(after[row * start].pos, after[row * start + count].pos);
             assert_eq!(after[row * start].normal, after[row * start + count].normal);
         }
+
+        // An exposed head join should sit below the crest. The lower
+        // fold, inner radius, and face boundary stay at the source fit.
+        let previous = [front(2).pos, front(6).pos];
+        mesh.tier.vertices = base.clone();
+        let mut throat = base[0];
+        throat.pos = (center + Vec3::Z * 0.065 + Vec3::Y * 0.018).to_array();
+        throat.tag = crate::tag_with_role(0, 0, crate::M_ROLE_FACE_SKIN);
+        mesh.tier.vertices.push(throat);
+        mesh.extra.push(mesh.extra[0]);
+        roll_band(&mut mesh, neck);
+        let after = &mesh.tier.vertices;
+        assert_eq!(after.last(), Some(&throat));
+        assert!(after[4 * start + count / 4].pos[1] > throat.pos[1]);
+        assert_eq!(after[6 * start + count / 4].pos[2], previous[1][2]);
+        assert_eq!(after[2 * start + count / 4].pos, previous[0]);
+        mesh.extra.pop();
 
         // A second chest-rigid strip occupies the front of a hooded top.
         // Lift the lip away from it without moving its anchor.
