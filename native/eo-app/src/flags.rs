@@ -341,6 +341,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--headland-scrub".into(), "--no-headland-scrub".into()));
     registered.insert(("--bed-variety".into(), "--no-bed-variety".into()));
     registered.insert(("--far-car-lights".into(), "--no-far-car-lights".into()));
+    registered.insert(("--plate-blur".into(), "--no-plate-blur".into()));
+    registered.insert(("--street-life".into(), "--no-street-life".into()));
+    registered.insert(("--people-variety".into(), "--no-people-variety".into()));
     registered.insert(("--platform-riders".into(), "--no-platform-riders".into()));
     registered.insert(("--car-light-trails".into(), "--no-car-light-trails".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));

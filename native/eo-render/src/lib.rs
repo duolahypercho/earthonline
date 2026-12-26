@@ -121,6 +121,7 @@ pub mod hlod; // hlod
 pub mod hlod_bake; // hlod
 pub mod hlod_district; // hlod
 pub mod hlod_lights; // hlod
+pub mod plate_blur; // (`--plate-blur`) no plate reads
 pub mod far_cars; // (`--far-car-lights`) the far city's moving car lamps
 mod cove_canopy;
 pub mod impostor_bake; // (`--tree-impostors`) the distant trees' octahedral impostors' bake

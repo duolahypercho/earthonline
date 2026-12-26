@@ -1450,3 +1450,25 @@ fn a_loose_crowd_is_not_in_rows() {
     assert!(on.2 > 0.4, "no two partners in one place: {:.2} m", on.2);
     assert!(on.3 > off.3 + 0.08 && on.3 < 0.6, "some stopped, most walking");
 }
+
+/// (`--street-life`) The crooked block of Lombard Street is found on the real
+/// network and holds a queue; a straight street does not; shop streets thicken
+/// in shop hours only.
+#[test]
+fn street_life_knows_the_crooked_block_and_the_shop_streets() {
+    use eo_sim::region::is_crooked;
+    let at = [60.0, -2676.0];
+    let source = native::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+    let mut net = Network::new(source.timing.clone());
+    net.add(source.build(&native::tiles_around(at[0], at[1], 250.0)));
+    let near: Vec<_> = net.lanes.iter().filter(|l| l.alive && l.pts.iter().any(|p| (p[0] - at[0]).hypot(p[1] - at[1]) < 80.0)).collect();
+    let crooked = near.iter().filter(|l| is_crooked(&l.highway, &l.pts)).count();
+    println!("{} lanes by the crooked block, {crooked} crooked", near.len());
+    assert!(crooked >= 1 && crooked < near.len());
+    let straight = [[0.0, 0.0], [30.0, 0.0], [60.0, 0.0], [90.0, 0.0]];
+    assert!(!is_crooked("residential", &straight));
+    let shops = FootActivity { shops: 0.9, ..FootActivity::default() };
+    let homes = FootActivity { shops: 0.1, ..FootActivity::default() };
+    assert!(consts::busy_gain(shops, 18.0) > 2.0 && consts::busy_gain(shops, 4.0) < 1.3);
+    assert_eq!(consts::busy_gain(homes, 18.0), 1.0);
+}

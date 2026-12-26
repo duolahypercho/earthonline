@@ -23,6 +23,26 @@ const CLOSET_SHOE = array<vec3<f32>, 8>(
     vec3(0.062, 0.075, 0.099), vec3(0.131, 0.136, 0.141)
 );
 
+// (`--people-variety`) a city's clothes: mostly black, grey, navy, blue and
+// white, a few muted colours.
+const CLOSET_CITY: bool = false;
+const CLOSET_CITY_TOP = array<vec3<f32>, 16>(
+    vec3(0.018, 0.018, 0.019), vec3(0.022, 0.021, 0.022), // black
+    vec3(0.048, 0.047, 0.046), vec3(0.075, 0.076, 0.078), // charcoal
+    vec3(0.022, 0.032, 0.066), vec3(0.036, 0.054, 0.105), // navy
+    vec3(0.200, 0.210, 0.218), vec3(0.360, 0.362, 0.365), // grey
+    vec3(0.640, 0.640, 0.630), vec3(0.560, 0.550, 0.520), // white, off-white
+    vec3(0.155, 0.255, 0.390), vec3(0.070, 0.130, 0.245), // chambray, blue
+    vec3(0.104, 0.120, 0.080), vec3(0.420, 0.370, 0.290), // olive, oatmeal
+    vec3(0.200, 0.040, 0.050), vec3(0.020, 0.020, 0.024)  // wine, black
+);
+const CLOSET_CITY_BOTTOM = array<vec3<f32>, 8>(
+    vec3(0.016, 0.016, 0.018), vec3(0.040, 0.040, 0.043),
+    vec3(0.033, 0.055, 0.100), vec3(0.090, 0.140, 0.215),
+    vec3(0.020, 0.026, 0.050), vec3(0.270, 0.215, 0.140),
+    vec3(0.150, 0.150, 0.152), vec3(0.018, 0.018, 0.020)
+);
+
 fn cloth_line(x: f32, width: f32, aa: f32) -> f32 {
     return 1.0 - smoothstep(width - aa, width + aa, abs(fract(x + 0.5) - 0.5));
 }
@@ -37,11 +57,21 @@ fn dress_cloth(base: vec3<f32>, code: u32, uv: vec2<f32>, p: vec3<f32>, dist: f3
         return mix(base, shoe * value, 0.78);
     }
     if (uv.x >= 0.5) {
-        let lower = CLOSET_BOTTOM[(code >> 8u) & 7u] * (0.62 + 0.056 * f32((code >> 11u) & 15u));
+        var lower = CLOSET_BOTTOM[(code >> 8u) & 7u] * (0.62 + 0.056 * f32((code >> 11u) & 15u));
+        if (CLOSET_CITY) {
+            lower = CLOSET_CITY_BOTTOM[(code >> 8u) & 7u] * (0.82 + 0.024 * f32((code >> 11u) & 15u));
+        }
         return mix(base, lower * value, 0.87);
     }
-    let kind = code >> 20u;
+    var kind = code >> 20u;
     var dye = CLOSET_TOP[code & 15u] * (0.64 + 0.05 * f32((code >> 4u) & 15u));
+    if (CLOSET_CITY) {
+        dye = CLOSET_CITY_TOP[code & 15u] * (0.82 + 0.024 * f32((code >> 4u) & 15u));
+        // most tops plain: stripes, checks and blocks on about one in five.
+        if (kind >= 7u && kind < 13u) {
+            kind = kind - 7u;
+        }
+    }
     if (kind < 7u) {
         // Plain fabrics range from a cool wash to a warm, sun-faded finish.
         let warmth = f32(kind) - 3.0;
@@ -178,6 +208,21 @@ fn face_tone(p: vec3<f32>, footprint: f32, code: u32, mapped: bool, relief: bool
     let tint = (vec3(1.0) - socket*vec3(0.24,0.30,0.27) + flush*vec3(0.018,-0.052,-0.055))
         * (vec3(1.0) - beard*vec3(0.24,0.18,0.13));
     return mix(vec3(1.0),tint,front) * (1.0+grain*(0.12+0.29*beard));
+}
+
+// (`--people-variety`) a person's own hair colour, linear, by a mixed city's
+// shares: black 34 %, dark brown 30, brown 14, light brown 7, blond 7,
+// grey 5, white 2, red 1.
+fn closet_hair(code: u32) -> vec3<f32> {
+    let u = ((code * 2654435761u) >> 16u) % 100u;
+    if (u < 34u) { return vec3(0.013, 0.011, 0.010); }
+    if (u < 64u) { return vec3(0.032, 0.021, 0.014); }
+    if (u < 78u) { return vec3(0.070, 0.043, 0.025); }
+    if (u < 85u) { return vec3(0.135, 0.090, 0.050); }
+    if (u < 92u) { return vec3(0.320, 0.230, 0.115); }
+    if (u < 97u) { return vec3(0.210, 0.205, 0.200); }
+    if (u < 99u) { return vec3(0.480, 0.470, 0.450); }
+    return vec3(0.160, 0.055, 0.022);
 }
 
 fn hair_fibres(p: vec3<f32>, footprint: f32) -> f32 {

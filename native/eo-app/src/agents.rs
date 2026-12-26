@@ -132,12 +132,17 @@ pub static PEOPLE_EVENING: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// `RegionConfig::loose`).
 pub static PEOPLE_LOOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// (`--street-life`) More people on shop streets in their hours and a queue on
+/// a crooked scenic block.
+pub static STREET_LIFE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The street-life look switches that every mode's parser takes the same way:
 /// `--people-loose` and `--car-street-mix` (eo-agents car_mix.rs), both off by
 /// default in every tier and the play look. Sets what it reads.
 pub fn life_switch(arg: &str) -> bool {
     match arg {
         "--people-loose" | "--no-people-loose" => PEOPLE_LOOSE.store(arg == "--people-loose", std::sync::atomic::Ordering::Relaxed),
+        "--street-life" | "--no-street-life" => STREET_LIFE.store(arg == "--street-life", std::sync::atomic::Ordering::Relaxed),
         "--car-street-mix" | "--no-car-street-mix" => eo_agents::car_mix::set_street_mix(arg == "--car-street-mix"),
         "--platform-riders" | "--no-platform-riders" => {} // read by trains.rs `platform_riders`
         _ => return false,
@@ -3365,7 +3370,7 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
     if let Some(hour) = traffic {
         // (`--car-density`) the traffic by street class at the hour
         cfg.vehicle_pool = eo_sim::consts::DENSE_VEHICLE_POOL;
-        cfg.traffic = Some(eo_sim::region::TrafficDensity::standard(hour.rem_euclid(24.0)));
+        cfg.traffic = Some(eo_sim::region::TrafficDensity { scenic: STREET_LIFE.load(std::sync::atomic::Ordering::Relaxed), ..eo_sim::region::TrafficDensity::standard(hour.rem_euclid(24.0)) });
     }
     cfg.vehicle_pool *= n;
     if let People::Bubble(b) = &mut cfg.people {
@@ -3374,6 +3379,12 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
     if let Some(hour) = crowd {
         cfg.hour = hour.rem_euclid(24.0);
         cfg.crowd = Some(eo_sim::consts::CrowdDensity { evening: PEOPLE_EVENING.load(std::sync::atomic::Ordering::Relaxed), ..eo_sim::consts::CrowdDensity::standard(n as f64) }); // (`--people-evening`)
+        if STREET_LIFE.load(std::sync::atomic::Ordering::Relaxed)
+            && let Some(c) = cfg.crowd.as_mut()
+        {
+            // (`--street-life`) thicker shop streets, and room for them.
+            (c.busy, c.max_bodies) = (true, c.max_bodies * 3 / 2);
+        }
         cfg.groups = people_groups(); // (`--people-groups`) the groups keep together
         cfg.windows = PEOPLE_WINDOWS.load(std::sync::atomic::Ordering::Relaxed); // (`--people-windows`) browsing at shop windows only
         cfg.stagger = PEOPLE_STAGGER.load(std::sync::atomic::Ordering::Relaxed); // (`--people-stagger`) the groups' lines turned

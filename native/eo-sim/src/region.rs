@@ -163,11 +163,14 @@ pub struct TrafficDensity {
     /// The hour the density is taken at (the drawn hour; the crowd keeps its own).
     pub hour: f64,
     pub radius_m: f64,
+    /// (eo-app `--street-life`; false as before) a crooked scenic block holds
+    /// a queue of cars through the day (`is_crooked`).
+    pub scenic: bool,
 }
 
 impl TrafficDensity {
     pub fn standard(hour: f64) -> Self {
-        TrafficDensity { hour, radius_m: DENSE_RADIUS_M }
+        TrafficDensity { hour, radius_m: DENSE_RADIUS_M, scenic: false }
     }
 
     /// A point's weight at distance `d` from the focus (1 near, a quarter at the radius, 0 past it).
@@ -182,7 +185,10 @@ impl TrafficDensity {
     /// The cars a lane carries round `focus` (its segments by their midpoints'
     /// distance, each at its street class's density at the hour).
     pub fn lane_cars(&self, lane: &crate::network::Lane, focus: [f64; 2]) -> f64 {
-        let k = lane_density_per_km(lane.highway.as_str()) * hour_footfall(self.hour) / 1000.0;
+        let mut k = lane_density_per_km(lane.highway.as_str()) * hour_footfall(self.hour) / 1000.0;
+        if self.scenic && is_crooked(&lane.highway, &lane.pts) {
+            k = k.max(SCENIC_QUEUE_PER_KM * hour_footfall(self.hour) / 1000.0);
+        }
         let mut n = 0.0;
         for w in lane.pts.windows(2) {
             let (a, b) = (w[0], w[1]);
@@ -192,6 +198,36 @@ impl TrafficDensity {
         }
         n
     }
+}
+
+/// (`--street-life`) Cars a kilometre on a crooked scenic block at midday: a
+/// slow queue, one car every 14 m. A model value.
+pub const SCENIC_QUEUE_PER_KM: f64 = 70.0;
+
+/// A crooked street: a small residential lane that winds (its way at least
+/// 1.15 times the straight line) and turns back and forth by more than 200
+/// degrees in all, as the crooked blocks of Lombard and Vermont Streets do.
+pub fn is_crooked(highway: &str, pts: &[[f64; 2]]) -> bool {
+    if !matches!(highway, "residential" | "unclassified" | "living_street") || pts.len() < 4 {
+        return false;
+    }
+    let (mut length, mut turned, mut last) = (0.0, 0.0, None::<f64>);
+    for w in pts.windows(2) {
+        let (dx, dz) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+        let step = dx.hypot(dz);
+        if step < 1e-3 {
+            continue;
+        }
+        length += step;
+        let heading = dz.atan2(dx);
+        if let Some(h) = last {
+            turned += geom::normalize_angle(heading - h).abs();
+        }
+        last = Some(heading);
+    }
+    let (a, b) = (pts[0], pts[pts.len() - 1]);
+    let chord = (b[0] - a[0]).hypot(b[1] - a[1]);
+    (40.0..600.0).contains(&length) && length > 1.15 * chord && turned > 3.5
 }
 
 /// The game camera of the JS harnesses: 52 degrees vertical at 16:9.
@@ -1367,7 +1403,7 @@ impl Region {
                 c.night += fw.activity.night as f64 * inside;
                 c.storeys += fw.activity.storeys as f64 * inside;
                 c.class_weight += fw.weight * inside;
-                c.people += footway_density_with(fw.weight, fw.activity, hour, d.evening) * d.scale * inside;
+                c.people += footway_density_with(fw.weight, fw.activity, hour, d.evening) * d.scale * inside * if d.busy { busy_gain(fw.activity, hour) } else { 1.0 };
             }
         }
         if c.length_m > 0.0 {
@@ -1425,7 +1461,7 @@ impl Region {
                 if inside <= 0.0 {
                     continue;
                 }
-                let people = footway_density_with(fw.weight, fw.activity, hour, d.evening) * d.scale * inside;
+                let people = footway_density_with(fw.weight, fw.activity, hour, d.evening) * d.scale * inside * if d.busy { busy_gain(fw.activity, hour) } else { 1.0 };
                 if people <= 0.0 {
                     continue;
                 }

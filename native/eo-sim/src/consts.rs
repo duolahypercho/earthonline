@@ -575,6 +575,16 @@ pub fn footway_density_with(class_weight: f64, a: FootActivity, hour: f64, eveni
     flow / (3600.0 * PED_CRUISE_MODE)
 }
 
+/// (`--street-life`) How many times the walkers a walk carries: up to 2.5 for
+/// one fronted by shops along most of its length, in the shops' hours (a busy
+/// city street such as Grant Avenue or Market Street carries 1,500-2,000
+/// walkers an hour, the crowd's model about 700). 1 where under half the front
+/// is shops. A model value.
+pub fn busy_gain(a: FootActivity, hour: f64) -> f64 {
+    let shops = ((f64::from(a.shops) - 0.4) / 0.4).clamp(0.0, 1.0);
+    1.0 + 1.5 * shops * shop_footfall(hour)
+}
+
 /// (`--people-evening`) A neighbourhood commercial street's footfall (0..1)
 /// through the day. San Francisco Planning's public life study of 9th Avenue
 /// and Irving and of Upper Market and Castro (2008: ten-minute counts in each
@@ -614,6 +624,9 @@ pub struct CrowdDensity {
     /// (eo-app `--people-evening`; false as before) the walk-in shops' flow
     /// by a commercial street's day (`shop_footfall`).
     pub evening: bool,
+    /// (eo-app `--street-life`; false as before) the shop streets' crowds
+    /// thicker in their busy hours (`busy_gain`).
+    pub busy: bool,
 }
 
 impl CrowdDensity {
@@ -626,6 +639,7 @@ impl CrowdDensity {
             max_bodies: CROWD_MAX_BODIES,
             scale,
             evening: false,
+            busy: false,
         }
     }
 }

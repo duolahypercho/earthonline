@@ -3380,6 +3380,24 @@ fn ag_car_box(p: vec2<f32>, c: vec2<f32>, h: vec2<f32>, f: vec2<f32>) -> f32 {
     return clamp(min(q.x, q.y) + 0.5, 0.0, 1.0);
 }
 
+// (`--plate-blur`, plate_blur.rs) no plate reads at any distance.
+const AG_PLATE_BLUR: bool = false;
+
+// (`--plate-blur`) the ink of a character's place: two characters on top of
+// each other (glyphs a and b), each smeared by four taps more than a stroke
+// apart, the paint unevenly worn. A dark mark of a character's size and tone
+// that is no character.
+fn ag_car_plate_smear(a: u32, b: u32, gp: vec2<f32>, f: vec2<f32>, seed: f32) -> f32 {
+    let wide = max(f, vec2<f32>(0.2, 0.14));
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let at = gp + vec2<f32>(select(-0.17, 0.17, (i & 1) == 1), select(-0.11, 0.11, (i & 2) == 2));
+        sum += ag_car_font_ink(ag_car_font(a), at, wide) + ag_car_font_ink(ag_car_font(b), at, wide);
+    }
+    let worn = 0.75 + 0.25 * st_hash(floor(gp * vec2<f32>(4.0, 6.0)) + vec2<f32>(seed * 41.0, 7.0));
+    return smoothstep(0.05, 0.8, sum / 8.0) * worn * 0.85;
+}
+
 // A California plate at its own coordinates `uv` (0..1 across as read, 0..1
 // up): rgb albedo, a its roughness. `h` the car's hash, `dirt` its grime.
 fn ag_car_plate(uv: vec2<f32>, duv: vec2<f32>, h: f32, dirt: f32, rear: bool) -> vec4<f32> {
@@ -3395,7 +3413,11 @@ fn ag_car_plate(uv: vec2<f32>, duv: vec2<f32>, h: f32, dirt: f32, rear: bool) ->
         let f = vec2<f32>(duv.x / (cw * 0.76), duv.y / 0.44);
         let hk = st_hash(vec2<f32>(h * 97.0 + k * 13.1, k + 5.3));
         let letter = k >= 1.0 && k <= 3.0;
-        ink = ag_car_font_ink(ag_car_font(select(u32(hk * 9.99), 10u + u32(hk * 22.99), letter)), gp, f);
+        let glyph = select(u32(hk * 9.99), 10u + u32(hk * 22.99), letter);
+        ink = ag_car_font_ink(ag_car_font(glyph), gp, f);
+        if (AG_PLATE_BLUR) {
+            ink = ag_car_plate_smear(glyph, u32(fract(hk * 57.0) * 32.99), gp, f, hk);
+        }
         // under a few pixels a character: its mean ink (no shimmer, the same tone).
         let keep = 1.0 - smoothstep(0.12, 0.35, max(f.x, f.y) * 0.5);
         ink = mix(0.3, ink, keep);

@@ -98,7 +98,7 @@ pub(crate) fn loads() -> bool {
 /// the markers filled and car_wear.wgsl appended. Unchanged without it. (Every place the
 /// agents' draw text is made comes through here: `--car-decals`' code too, car_decals.rs.)
 pub(crate) fn source(src: String) -> String {
-    let src = crate::car_decals::source(src);
+    let src = crate::plate_blur::source(crate::car_decals::source(src));
     if !active() {
         return src;
     }
