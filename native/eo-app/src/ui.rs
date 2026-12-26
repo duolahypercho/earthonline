@@ -1145,6 +1145,7 @@ impl Flags {
                 s if eo_render::leaf_size::accepts(s) => {} // read by eo-render (leaf_size.rs)
                 s if eo_render::leaf_glow::accepts(s) => {} // read by eo-render (leaf_glow.rs)
                 s if eo_render::lawn_patches::accepts(s) => {} // read by eo-render (lawn_patches.rs)
+                s if eo_render::lamp_leaves::accepts(s) => {} // read by eo-render (lamp_leaves.rs)
                 s if eo_render::park_soil_tone::accepts(s) => {} // read by eo-render (park_soil_tone.rs)
                 s if crate::props::tree_stature_accepts(s) => {} // read by eo-app (props/surveyed.rs)
                 s if eo_render::scattered_undersides::accepts(s) => {} // read by eo-render (scattered_undersides.rs)

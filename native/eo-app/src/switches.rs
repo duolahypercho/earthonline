@@ -555,6 +555,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--lawn-patches", "--no-lawn-patches", C::CommandLine, L::Crate, false, false, "eo-render lawn_patches (one_lawn.wgsl; with --one-lawn)", "mown stripes, clover, dry patches and worn paths in the lawn's own colour, near and far (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::lawn_patches::accepts(a)).is_some_and(|a| a == "--lawn-patches")))
         .calls(&["lawn_patches::accepts("]),
+    row("--lamp-leaves", "--no-lamp-leaves", C::CommandLine, L::Crate, false, false, "eo-render lamp_leaves (props_leaf_lit.wgsl; with --leaf-light)", "a lamp's light on a crown thinned by its own leaves, at a real leaf's spectrum (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::lamp_leaves::accepts(a)).is_some_and(|a| a == "--lamp-leaves")))
+        .calls(&["lamp_leaves::accepts("]),
     row("--park-soil-tone", "--no-park-soil-tone", C::CommandLine, L::Crate, false, false, "eo-render park_soil_tone (draw.wgsl)", "a park's earth grey-brown with green patches, never brick red (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::park_soil_tone::accepts(a)).is_some_and(|a| a == "--park-soil-tone")))
         .calls(&["park_soil_tone::accepts("]),
