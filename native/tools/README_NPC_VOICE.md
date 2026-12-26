@@ -45,25 +45,36 @@ It is **OFF by default** (`NpcVoiceConfig::default().enabled == false`). When di
 | `carjack_panic` | `-14.0` | Urgent loud frantic shouting, high-adrenaline fear, clear forceful projection |
 | `whispered_911` | `-23.0` | Hushed covert stealth whisper close to phone mic (never shouts even at high arousal) |
 
-## Zero-GPU-Contention CPU-Only SLM Setup (`llama-server -ngl 0`)
+## Local Qwen3 server
 
-To enable optional live contextual dialogue rewriting (`slm_context_json`) **without stealing a single millisecond of Metal/wgpu GPU frame budget** from Earth Online's renderer or MLX neural TTS, launch `llama-server` strictly on CPU cores (`-ngl 0 --device none`, `0/29` GPU layers, **0.00% GPU impact**) using the bundled zero-dependency launcher `native/tools/run_npc_llm.sh`:
+The same local server can supply dialogue rewrites and optional resident planning.
+The launcher uses `-ngl 0 --device none` for CPU inference. CPU use, memory
+bandwidth and neural speech synthesis can still affect frame times.
+
+Run from the repository root. Skip the download if the model is already cached.
 
 ```sh
-# 1. Cache an Apache-2.0 quantized Qwen3 GGUF strictly OUTSIDE the repository:
+# Cache the quantized Qwen3 model outside the repository.
 mkdir -p "$HOME/.cache/earth-online/llm"
 curl -fL -o "$HOME/.cache/earth-online/llm/Qwen3-1.7B-Q4_K_M.gguf" \
   "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf"
 
-# 2. Start CPU-only llama-server (0 GPU layers, thinking disabled, default 127.0.0.1:8088):
-./native/tools/run_npc_llm.sh
-
-# 3. Point Earth Online / npc_voice_worker.py at the local OpenAI-compatible endpoint:
-export EO_NPC_LLM_URL="http://127.0.0.1:8088/v1/chat/completions"
-export EO_NPC_LLM_MODEL="local"
+# Launch in the first terminal. The context is shared across four slots.
+./native/tools/run_npc_llm.sh --parallel 4 --ctx 16384
 ```
 
-- **Strict CPU isolation (`-ngl 0 --device none`):** Verified in `llama-server` startup logs (`offloaded 0/29 layers to GPU`, `CPU_REPACK` weights `1049.96 MiB`, `CPU KV` `224.00 MiB`, `CPU compute` `57.02 MiB`), keeping GPU queues at **0.00%** utilization during live gameplay and GPU frame benches.
+Run the game from `native/` in a second terminal.
+
+```sh
+export EO_NPC_LLM_URL="http://127.0.0.1:8088/v1/chat/completions"
+EO_NPC_TTS_USE_UV=1 ./target/release/eo-app --play --npc-voice --npc-llm-mind
+```
+
+Omit `--npc-llm-mind` for voice alone. The [resident planner](../README.md#optional-local-npc-planning)
+never asks the voice worker to rewrite a line it already generated. The voice
+worker uses the previous line, occupation, location, weather and memory from
+the resident's dialogue context for ordinary lines.
+
 - **Deterministic spoken-dialogue & neural TTS hardening:** `npc_voice_worker.py` sends both `chat_template_kwargs: {"enable_thinking": false}` and `/no_think` with strictly zero scene-specific few-shot examples (preventing cross-scene leakage), supports per-turn `avoid_openers`, `avoid_phrases`, and a 4-word contiguous n-gram anti-echo guard (`_shares_contiguous_ngram`) across adjacent turns plus `must_reply` turn-to-turn Q&A grounding, and deterministically strips any `<think>...</think>` blocks, quotes, speaker labels, stage directions (`*laughs*`, `(whispers)`), markdown, third-person narration, archaic/corrupt openers, and mid-clause truncations on dangling function words into complete 4–16 word modern spoken sentences. It normalizes em-dashes/en-dashes to natural commas/periods and `911` → `Nine-one-one` **both before and after** LLM rewriting. On the MLX TTS side, it locks per-`(citizen_id, emotion_family)` VoiceDesign conditioning (`_citizen_instruct_cache`) + deterministic per-citizen RNG seeding + stabilized sampling (`temperature=0.62`, `top_p=0.90`, `top_k=35`) for multi-turn vocal continuity (never mutating `instruct` on retries), reserves generous `max_tokens` headroom (`max(120, min(260, words * 12 + 48))`) paired with active end-clip cutoff detection (`is_end_clipped`), choppy-pause/sluggish-pacing detection (`has_choppy_pauses`), and a 1-retry guard, protects soft unstressed opening syllables (`trim_leading_silence_and_sigh` with `-46 dBFS` floor, `60 ms` pre-onset safety pad, strict `>10 dB` quieter isolated-sigh threshold, and `soft_tame_peaks` transient control), and trims isolated trailing post-silence breath/gasp bursts (`trim_isolated_tail_burst`) with smooth 15 ms cosine fades.
 - **Hard telemetry & fail-safe offline parity:** Every JSON-lines response includes `llm_used`, `llm_ms`, `llm_model`, `llm_text`, `llm_tok_s`, `tts_synth_ms`, `synth_ms`, `total_ms`, and `rtf`. When `EO_NPC_LLM_URL` is unset, unreachable, or times out (`--llm-timeout`, default `4.0 s`), `npc_voice_worker.py` immediately falls back to the built-in line with `llm_used: false`.
 
@@ -118,7 +129,7 @@ python3 native/tools/npc_voice_worker.py --self-test --allow-download --out-dir 
 Live end-to-end CPU Qwen3 LLM → MLX neural stereo showcase (`L1–L5`, writes `L1_live.wav..L5_live.wav` + `live_llm_report.json`):
 
 ```sh
-# Terminal 1: start CPU-only llama-server (-ngl 0, 0.00% GPU usage)
+# Start llama-server on the CPU in the first terminal
 ./native/tools/run_npc_llm.sh
 
 # Terminal 2: run live LLM -> neural VoiceDesign spatial stereo showcase
@@ -168,7 +179,7 @@ Measured across all 5 interactive showcase scenes (`L1–L5`, 20 live turns tota
 
 | Metric | Measured Value | Notes |
 | --- | --- | --- |
-| **GPU Impact (LLM)** | **0.00% (`0/29` layers offloaded to GPU)** | Verified via `llama-server` (`CPU_REPACK` + `CPU KV` + `CPU compute`, zero Metal buffers) |
+| **GPU layers (LLM)** | 0 of 29 | The server reported CPU weights, KV cache and compute buffers. |
 | **LLM Latency / Line (CPU-only)** | **505.6 ms** mean (**283.2 ms** min, **896.2 ms** max) | Includes prompt eval + decode over HTTP loopback (`0` fallbacks, `20/20` complete sentences) |
 | **LLM Decode Throughput (CPU-only)** | **115.0 tok/s** mean (up to **132.4 tok/s**) | 8 CPU threads (`CPU_REPACK` ARM64 kernels) |
 | **LLM RAM Footprint (`llama-server`)** | **2.41–2.85 GiB RSS** (`2464–2920 MiB`) | `1050 MiB` repacked weights + `224 MiB` KV (2 slots × 1024 ctx) + `57 MiB` compute + mapped buffers |

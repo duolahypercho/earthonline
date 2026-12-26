@@ -3353,6 +3353,40 @@ The station example lives in `eo-app/src/subway_life/destinations.rs`.
 For seats on moving vehicles, supply the current transform under the same
 seat key each frame, as in [riders.rs](eo-app/src/trains/riders.rs).
 
+### Optional local NPC planning
+
+Start a local [Qwen3 server](tools/README_NPC_VOICE.md) with the cached model.
+Run these commands in separate terminals from `native/`.
+
+```sh
+bash tools/run_npc_llm.sh --ctx 16384 --parallel 4
+```
+
+```sh
+./target/release/eo-app --play --npc-llm-mind
+```
+
+Use `EO_NPC_LLM_URL` to select another loopback chat endpoint. The default
+is `http://127.0.0.1:8088/v1/chat/completions`. Add `--npc-voice` for
+speech and set `EO_NPC_TTS_USE_UV=1` to use the optional MLX worker via uv.
+The voice worker rewrites ordinary lines only when `EO_NPC_LLM_URL` is set.
+A line written by the planner goes straight to speech.
+
+Planning is off by default, including with `--npc-living`. The switch enables
+`--npc-behavior`. Use `--no-npc-llm-mind` to turn planning off at launch.
+`--no-npc-behavior` also disables planning. Residents keep moving while
+the model replies. The simulation checks the trip, listener, open doors
+and footpaths before applying a suggestion. Work and school trips stay on
+schedule. An unavailable model leaves the regular routines in control.
+
+After launch, use `earth_features` and `earth_apply` at city or world scope.
+`npc/planning.residents` limits concurrent requests to 0–4 (default 4).
+Set it to zero to cancel pending suggestions and pause planning.
+`npc/planning.interval_s` sets the minimum wait between a reply and that
+resident's next request to 5–120 seconds (default 10). The `npc_planning`
+status reports requests, replies, errors, rejected decisions, detours,
+spoken lines and the latest request time in milliseconds.
+
 ## Generated people
 
 From `native/`, run `./target/release/eo-app --play --human-generator`.
