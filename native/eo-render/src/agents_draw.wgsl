@@ -1795,6 +1795,7 @@ fn pp_lobes(g: AgSurf, cls: u32, l: vec3<f32>, nl: f32, key: vec3<f32>) -> vec3<
             out = out + key * nl * lk_ggx(n, v, l, vec3<f32>(0.022), 0.22) * (pp_real_wet * 0.28);
         }
     } else {
+        // GENERATED_HAIR_LOBES
         let down = vec3<f32>(0.0, -1.0, 0.0);
         let t0 = down - n * dot(n, down);
         let t_len = length(t0);
@@ -2186,9 +2187,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let aaa_dn_x = dpdx(g.n);
     let aaa_dn_y = dpdy(g.n);
     let aaa_dn = dot(aaa_dn_x, aaa_dn_x) + dot(aaa_dn_y, aaa_dn_y);
+    let ag_dx = dpdx(in.world);
+    let ag_dy = dpdy(in.world);
     var ag_npc_fw = 0.0;
     if (SF_NPC_REALISM) {
-        ag_npc_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
+        ag_npc_fw = max(length(ag_dx), length(ag_dy));
     }
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     let gp_ag_fw = max(length(dpdx(in.world)), length(dpdy(in.world)));
@@ -2364,6 +2367,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     let person = (SF_PEOPLE_SHADING || SF_NPC_REALISM) && is_person;
     // GENERATED_SKIN_VISIBILITY
+    // GENERATED_FITTED_SURFACE
     if (person && person_class == PP_SKIN && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         lk_vis_wrap = PP_SKIN_WRAP_REACH; // the key's visibility past the terminator, for the band's tail
     }

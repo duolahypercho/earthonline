@@ -70,7 +70,9 @@ pub(super) fn lids() -> &'static str {
 /// the live pass's equivalent texture arrays.
 pub(super) fn generated_skin() -> String {
     let source = crate::wgsl!("../wardrobe.wgsl");
-    source[source.find("fn skin_grain(").unwrap()..source.find("fn skin_diffusion(").unwrap()]
+    // The shared pigment functions end after face_tone. Everything from
+    // hair_fibres on belongs to the crowd pass and can depend on Surface.
+    source[source.find("fn skin_grain(").unwrap()..source.find("fn hair_fibres(").unwrap()]
         .replace("kit_sampler", "h_samp_clamp")
         .replace("kit_", "h_atlas_")
 }

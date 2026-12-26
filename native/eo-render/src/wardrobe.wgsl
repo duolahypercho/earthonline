@@ -246,6 +246,70 @@ fn skin_diffusion(lit: vec3<f32>, s: Surface, visibility: f32) -> vec3<f32> {
     return lit + max(-0.24*lit, 0.83*redistributed);
 }
 
+// The ordinary fitted atlas has no separate lid, tooth or cavity masks.
+// The material roles come from eo-agents' LocalCast::material_flags.
+fn ag_fitted_surface(s: ptr<function, Surface>, role: u32, n: vec3f, view_dir: vec3f,
+                     dx: vec3f, dy: vec3f, nx: vec3f, ny: vec3f) {
+    if (role >= 1u && role <= 3u) {
+        // The low tier uses a single dielectric lobe. Keep the mapped oil
+        // variation and spread its peak over the unresolved skin relief.
+        let r = (*s).rough;
+        let dry = select(0.45 + 0.36 * r, 0.33 + 0.34 * r, role == 3u);
+        (*s).rough = mix(dry, r, pp_real_sweat);
+        if (role == 1u) {
+            // Negative normal divergence indicates a recess. Estimate its
+            // opening over 12 mm, fading away below pixel resolution.
+            let area = dot(dx, dx) + dot(dy, dy);
+            let bend = -(dot(dx, nx) + dot(dy, ny)) * 0.012 / max(area, 1e-9);
+            let recess = smoothstep(0.10, 1.10, bend) * (1.0 - smoothstep(1e-6, 2.5e-5, area));
+            (*s).ao *= 1.0 - 0.32 * recess;
+            (*s).rough += 0.08 * recess;
+        }
+    } else if (role == 4u || role == 5u) {
+        // A sphere tilted into the upper lid sees less sky. The corners
+        // return light from the surrounding skin, including in shade.
+        let lid = smoothstep(-0.12, 0.56, n.y);
+        let corner = smoothstep(0.42, 0.86, abs(cross(n, view_dir).y));
+        let opening = 1.0 - 0.42 * lid - 0.22 * corner;
+        (*s).ao *= 0.77 * opening;
+        (*s).albedo *= 1.0 - 0.44 * lid - 0.17 * corner;
+        // Filter the water film over the pixel. The sclera has a broad
+        // conjunctival lobe, while the cornea retains a small catchlight.
+        let curve = dot(nx, nx) + dot(ny, ny);
+        let film = select(0.38, 0.19, role == 5u) + 0.13 * lid;
+        (*s).rough = sqrt(min(film * film + 0.16 * curve, 0.32));
+    }
+}
+
+// The fitted crowd atlas contains a single hair swatch. Its ribbon U is
+// across the lock and V is along it. Keep the pigment in that swatch and
+// filter the fine bands out before they are narrower than two pixels.
+fn fitted_fibres(uv: vec2f, dx: vec2f, dy: vec2f) -> vec2f {
+    let width = abs(dx.x) + abs(dy.x);
+    let across = 1.37 * (uv.x - 0.26);
+    let along = 9.52 * (uv.y - 0.885);
+    let flow = across + 0.014 * sin(7.0 * along + 8.0 * across);
+    let lock = sin(64.0 * flow) * (1.0 - smoothstep(0.014, 0.030, width));
+    let fibre = sin(205.0 * flow + 1.7 * lock) * (1.0 - smoothstep(0.004, 0.009, width));
+    let grain = 0.48 * lock + 0.52 * fibre;
+    return vec2f(1.0 + 0.34 * grain, 0.14 * grain);
+}
+
+fn fitted_hair_axis(dx: vec2f, dy: vec2f, px: vec3f, py: vec3f, n: vec3f) -> vec3f {
+    let along = py * dx.x - px * dy.x;
+    let tangent = along - n * dot(along, n);
+    return tangent * inverseSqrt(max(dot(tangent, tangent), 1e-20));
+}
+
+fn fitted_hair_light(axis: vec3f, v: vec3f, l: vec3f, nl: f32, key: vec3f, pigment: vec3f) -> vec3f {
+    let half_vector = l + v;
+    let h = half_vector * inverseSqrt(max(dot(half_vector, half_vector), 1e-8));
+    let t = dot(axis, h);
+    let band = max(0.0, 1.0 - 8.0 * (t * t));
+    let spec = (vec3f(0.006) + pigment * 0.026) * (band * band);
+    return key * spec * clamp(nl * 4.0, 0.0, 1.0) * dot(axis, axis);
+}
+
 // Seeded resident cloth uses the fitted garment atlas. Its separate
 // sleeve panel shares the top dye. The footwear and trim share swatches,
 // so leave both authored. Apply only the plain colours, without a second

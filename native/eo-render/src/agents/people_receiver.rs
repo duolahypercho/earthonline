@@ -121,6 +121,8 @@ fn source(people: &str, generated: bool) -> anyhow::Result<String> {
         inject(haze, &format!("{haze}\n        fog = mix(fog, 1.0, clamp(iv_h, 0.0, 0.72));"))?;
     }
     if generated {
+        let groom = "c = vec4f(mix(look.fog_color.xyz * lk_fog_out, c.rgb, keep), c.a);";
+        inject(groom, &format!("ag_receiver_keep(vec3f(keep));\n        {groom}"))?;
         inject("return lit + max(-0.24*lit, 0.83*redistributed);", r#"let change = 0.83 * redistributed;
     ag_receiver_keep(select(vec3f(1.), vec3f(0.76), change < -0.24 * lit));
     return lit + max(-0.24 * lit, change);"#)?;

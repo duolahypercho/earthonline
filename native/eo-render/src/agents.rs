@@ -953,6 +953,21 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
             // An authored atlas has no procedural portrait swatches or dye zones.
             s.albedo = alb.rgb;
             // RESIDENT_CLOTH_DYE
+            if (AG_PORTRAIT_PIGMENT && (m.flags & AG_FITTED_HEAD) != 0u && (role == 6u || role == 7u)) {
+                if (role == 7u) {
+                    // The thin brow and lash ribbons share the scalp swatch.
+                    // A skin-facing root has no exposed sky-facing sheen.
+                    s.rough = 1.0;
+                    s.ao *= 0.64;
+                    s.albedo *= 0.78;
+                } else {
+                    let bands = fitted_fibres(in.uv, duvx, duvy);
+                    s.albedo *= bands.x;
+                    s.rough = clamp(0.88 - bands.y, 0.73, 1.0);
+                    s.ao *= 0.87;
+                    fitted_axis = fitted_hair_axis(duvx, duvy, dpx, dpy, s.n);
+                }
+            }
         } else if (code != 0u && in.uv.x > 0.5 && in.uv.y < 0.5 &&
                    (in.uv.x < 0.75 || in.uv.y < 0.25)) {
             // The tile beside the shoe is reserved for root-to-tip hair charts.
@@ -1080,8 +1095,27 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
         // Filter the specular lobe over the projected corneal curvature.
         g.s.rough = clamp(sqrt(0.013 + 0.14 * aaa_dn), 0.115, 0.35);
     }"#);
+        src = src.replace("// GENERATED_HAIR_LOBES", r#"
+        if (AG_PORTRAIT_PIGMENT && (g.m.flags & AG_FITTED_HEAD) != 0u) {
+            let role = person_material_role(g.m.flags);
+            if (role == 7u) { return vec3f(0.0); }
+            if (role == 6u) {
+                return fitted_hair_light(fitted_axis, v, l, nl, key, g.s.albedo);
+            }
+        }"#);
         src = src.replace("// GENERATED_SKIN_LIGHT", r#"
-    if (soft_skin && lk_key_vis > 0.0) {
+    if (is_person && AG_PORTRAIT_PIGMENT && (g.m.flags & AG_FITTED_HEAD) != 0u
+        && (person_role == 6u || person_role == 7u)) {
+        // The opaque ribbon is an aggregate of partially occluded fibres.
+        // Attenuate its broad reflection and preserve the city's fog.
+        let keep = select(0.66, 0.52, person_role == 7u);
+        c = vec4f(mix(look.fog_color.xyz * lk_fog_out, c.rgb, keep), c.a);
+        if (!person && person_role == 6u && lk_key_vis > 0.0) {
+            let l = look.key_dir.xyz;
+            let key = look.key.xyz * (lk_key_vis * (1.0 - lk_fog_out));
+            c = vec4f(c.rgb + fitted_hair_light(fitted_axis, g.v, l, dot(g.s.n, l), key, g.s.albedo), c.a);
+        }
+    } else if (soft_skin && lk_key_vis > 0.0) {
         c = vec4(skin_diffusion(c.rgb, g.s, lk_key_vis * (1.0 - lk_fog_out)), c.a);
     } else if (cornea) {
         // The tear film reflects the current environment. Direct highlights
@@ -1101,6 +1135,12 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
         }
         src.push_str(&format!("\nconst AG_PORTRAIT_PIGMENT: bool = {};\n",
             crate::people_hero::hero_features().people_portrait));
+        src.push_str(&format!("\nconst AG_FITTED_HEAD: u32 = {}u;\nvar<private> fitted_axis: vec3f;\n",
+            eo_agents::M_HERO_HEAD));
+        src = src.replace("// GENERATED_FITTED_SURFACE", r#"
+    if (AG_PORTRAIT_PIGMENT && is_person && (g.m.flags & AG_FITTED_HEAD) != 0u) {
+        ag_fitted_surface(&g.s, person_material_role(g.m.flags), g.n, g.v, ag_dx, ag_dy, aaa_dn_x, aaa_dn_y);
+    }"#);
         src.push_str(crate::wgsl!("wardrobe.wgsl"));
     }
     src
