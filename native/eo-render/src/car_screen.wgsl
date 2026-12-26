@@ -79,7 +79,7 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
     let aspect = max(head.w, 0.2);
     // in half widths: x right, y up; the car below the middle so more road shows ahead
     let p = vec2f(uv.x, uv.y * aspect);
-    let car = vec2f(0., -0.3 * aspect);
+    let car = vec2f(0.15, -0.12 * aspect);
     let at = (p - car) * AG_NAV_RANGE;
     let px = max(f * AG_NAV_RANGE, 0.5);
     let majors = AG_NAV_HEADER + u32(head.y);
@@ -107,10 +107,10 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
     let minor = 1. - smoothstep(3.6, 3.6 + px, near.y);
     let case_ = 1. - smoothstep(7.6, 7.6 + px, near.x);
     let major = 1. - smoothstep(6.0, 6.0 + px, near.x);
-    var col = vec3f(0.006, 0.009, 0.015);
-    col = mix(col, vec3f(0.085, 0.105, 0.14), minor);
+    var col = vec3f(0.010, 0.015, 0.026);
+    col = mix(col, vec3f(0.22, 0.27, 0.35), minor);
     col = mix(col, vec3f(0.004, 0.006, 0.01), case_);
-    col = mix(col, vec3f(0.30, 0.34, 0.40), major);
+    col = mix(col, vec3f(0.62, 0.66, 0.72), major);
     col = mix(col, vec3f(0.10, 0.45, 0.95), 1. - smoothstep(4.5, 4.5 + px, route));
     // the car: an arrow with a soft ring
     let q = (p - car) * 10.;
@@ -148,7 +148,7 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
     }
     if (p.y < -aspect + 0.18) {
         col = vec3f(0.012, 0.016, 0.026);
-        col = mix(col, vec3f(0.62, 0.68, 0.76), ag_nav_word(p, vec2f(-0.3, foot), vec2f(0.022, 0.045), 5u, f));
+        col = mix(col, vec3f(0.62, 0.68, 0.76), ag_nav_word(p, vec2f(0.12, foot), vec2f(0.022, 0.045), 5u, f));
         let hour = ag_nav_row(1u).x;
         let h = (u32(hour) + 11u) % 12u + 1u;
         let m = u32(fract(hour) * 60.);
@@ -164,7 +164,7 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
         ink += 1. - smoothstep(0.006, 0.006 + f, max(dots.x, dots.y));
         col = mix(col, vec3f(0.95), min(ink, 1.));
     }
-    return col * mix(0.45, 1.0, light);
+    return col * mix(0.7, 1.0, light);
 }
 
 // The next turn's distance from `c`: up to three digits, one decimal for miles and kilometres,

@@ -45,9 +45,31 @@ pub fn glyph(c: char) -> f32 {
     PLATE.find(c.to_ascii_uppercase()).map_or(BLANK, |i| i as f32)
 }
 
+/// A name as a street sign shortens it, so that it fits: "Moraga Street" is "Moraga St".
+pub fn short(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let Some((last, first)) = words.split_last().filter(|(_, first)| !first.is_empty()) else { return name.to_string() };
+    let last = match *last {
+        "Street" => "St",
+        "Avenue" => "Ave",
+        "Boulevard" => "Blvd",
+        "Drive" => "Dr",
+        "Road" => "Rd",
+        "Court" => "Ct",
+        "Place" => "Pl",
+        "Lane" => "Ln",
+        "Terrace" => "Ter",
+        "Highway" => "Hwy",
+        "Freeway" => "Fwy",
+        "Parkway" => "Pkwy",
+        other => other,
+    };
+    format!("{} {last}", first.join(" "))
+}
+
 fn letters(name: &str) -> [f32; NAME_LEN] {
     let mut out = [BLANK; NAME_LEN];
-    for (o, c) in out.iter_mut().zip(name.chars()) {
+    for (o, c) in out.iter_mut().zip(short(name).chars()) {
         *o = glyph(c);
     }
     out
@@ -232,6 +254,13 @@ mod tests {
         let east = town.rows([0.0, 0.0], std::f32::consts::FRAC_PI_2, 0.0, 0.46, None);
         let market = east[HEADER_ROWS];
         assert!(market[0] > 90.0 && market[2] < -190.0 && market[1].abs() < 1e-3, "{market:?}");
+    }
+
+    #[test]
+    fn a_long_name_is_shortened_as_on_a_sign() {
+        assert_eq!(short("Moraga Street"), "Moraga St");
+        assert_eq!(short("Sunset Boulevard"), "Sunset Blvd");
+        assert_eq!((short("Broadway"), short("Street")), ("Broadway".to_string(), "Street".to_string()));
     }
 
     #[test]
