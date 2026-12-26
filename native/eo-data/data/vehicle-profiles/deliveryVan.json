@@ -28,6 +28,12 @@
     ],
     "clearance_m": 0.24
   },
+  "openings": {
+    "FR": { "handle": [-0.959, 1.217, 0.646] },
+    "Slide": { "handle": [-0.945, 1.205, 0.360] },
+    "RearL": { "handle": [0.040, 1.202, -2.660] },
+    "RearR": { "handle": [-0.119, 1.202, -2.662] }
+  },
   "looks": {
     "wear": "fleet",
     "livery": "parcel"
