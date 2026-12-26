@@ -10,6 +10,7 @@ mod clip_car;
 mod citywide_approach_drives;
 mod collision;
 mod crest;
+mod film_drives;
 mod fleet_dynamics;
 mod freeway_grades;
 mod harbour;

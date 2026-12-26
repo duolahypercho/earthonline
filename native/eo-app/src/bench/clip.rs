@@ -27,6 +27,9 @@
 //! ends, so dusk falls and the lamps come on in one move; past 24 wraps to the next morning.
 //! `"player_car"`, `"mount"` and `"track"` film the player's own car under the game's physics
 //! (clip_drive.rs); `"hud": true` draws the game's HUD on the written frames (clip_hud.rs).
+//! A key may carry `f_number`, with `focus_m` (m) or without (the camera's aim, or the car): the
+//! clip's own lens under the camera model, pulled between the keys (cine_post `lens_at`).
+//! `house_door_at_s` opens the furnished house's front door (`--beaver-house`) that many seconds in.
 //! `near` is the near plane (m), for a camera indoors. With `"walker": true`
 //! the eye is a person's on foot (or the eye's height in metres, 1.7 without one): walk-in houses open round them and the front
 //! door swings as they reach it, as in play. `"moves": [{"at_s": 40.8, "part":
@@ -53,6 +56,9 @@ struct Key {
     t: f64,
     eye: DVec3,
     at: DVec3,
+    /// (`focus_m`, `f_number`) the lens at this key; without any, the camera's own focus.
+    focus: Option<f64>,
+    stop: Option<f64>,
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -73,6 +79,8 @@ struct Clip {
     drive: Option<clip_drive::Spec>,
     /// (`hud`) The game's HUD over the written frames.
     hud: bool,
+    /// (`house_door_at_s`) When the furnished house's front door starts to open.
+    house_door: Option<f64>,
     fov: f64,
     /// The day of the year the sun is placed on (`day_of_year`).
     day: Option<f64>,
@@ -339,11 +347,19 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
         };
         let mut keys = vec![];
         for k in c.get("keys").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
-            keys.push(Key { t: k.get("t").and_then(Value::as_f64).ok_or_else(|| anyhow!("clip {name}: a key has no t"))?, eye: v3(k, "eye")?, at: v3(k, "look_at")? });
+            let lens = |key: &str, lo: f64, hi: f64| match k.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => v.as_f64().filter(|v| (lo..=hi).contains(v)).map(Some).ok_or_else(|| anyhow!("clip {name}: {key} is not {lo} to {hi}")),
+            };
+            let (focus, stop) = (lens("focus_m", 0.25, 1.0e5)?, lens("f_number", 1.0, 32.0)?);
+            if focus.is_some() && stop.is_none() {
+                bail!("clip {name}: a key with focus_m needs an f_number");
+            }
+            keys.push(Key { t: k.get("t").and_then(Value::as_f64).ok_or_else(|| anyhow!("clip {name}: a key has no t"))?, eye: v3(k, "eye")?, at: v3(k, "look_at")?, focus, stop });
         }
         if ride.is_some() && keys.is_empty() {
             // the ride's camera: placeholder keys (the frames are the rider's)
-            keys = vec![Key { t: 0.0, eye: DVec3::ZERO, at: DVec3::NEG_Z }, Key { t: 1.0, eye: DVec3::ZERO, at: DVec3::NEG_Z }];
+            keys = [0.0, 1.0].map(|t| Key { t, eye: DVec3::ZERO, at: DVec3::NEG_Z, focus: None, stop: None }).into();
         }
         if keys.len() < 2 || keys.windows(2).any(|w| w[1].t <= w[0].t) {
             bail!("clip {name}: give two or more keys in increasing t");
@@ -433,7 +449,11 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             None | Some(Value::Null) => false,
             Some(v) => v.as_bool().ok_or_else(|| anyhow!("clip {name}: hud is true or false"))?,
         };
-        out.push(Clip { hour_end, drive, hud, name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
+        let house_door = match c.get("house_door_at_s") {
+            None | Some(Value::Null) => None,
+            Some(t) => Some(t.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| anyhow!("clip {name}: house_door_at_s is not 0 or more"))?),
+        };
+        out.push(Clip { house_door, hour_end, drive, hud, name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -561,6 +581,17 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     };
     let cam0 = held(cam_at(0, io.agents.trains.as_ref())?, &drive);
     io.renderer.look.sky.car_fx.set(&io.ctx.device, glam::Mat4::IDENTITY, &[]); // none left from a clip that failed
+    // (`focus_m`, `f_number`) the clip's lens; a key without a distance focuses the car, or the aim
+    let marks: Vec<(f64, Option<f64>, f64)> = c.keys.iter().filter_map(|k| k.stop.map(|f| (k.t, k.focus, f))).collect();
+    let lens_at = |t: f64, cam: &Camera, drive: &Option<clip_drive::Drive>| {
+        let aim = match drive {
+            Some(d) => d.distance(cam.eye.as_dvec3()),
+            None => sample(&c.keys, t, |k| k.at).distance(cam.eye.as_dvec3()),
+        };
+        eo_render::cine_post::lens_at(&marks, t, aim)
+    };
+    let narrow = |l: Option<(f64, f64)>| l.map(|(m, f)| (m as f32, f as f32));
+    io.renderer.look.set_clip_lens(narrow(lens_at(t0k, &cam0, &drive)));
     let seq = dir.join(&c.name);
     std::fs::create_dir_all(&seq)?;
     eprintln!("clip: {}: {frames} frames at 60 Hz, writing every {every}", c.name);
@@ -634,6 +665,16 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         p
     });
     let mut walker = c.walker.map(|eye_m| Walker::new(world, cam0.eye.as_dvec3(), eye_m));
+    // (`house_door_at_s`) the furnished house's front door, swung with nobody's collision near it
+    let mut house_door = match c.house_door {
+        Some(at) => {
+            let house = world.house.as_ref().filter(|_| !world.house_door_rest.is_empty()).with_context(|| format!("clip {}: house_door_at_s needs --beaver-house", c.name))?;
+            let mut cw = eo_player::CollisionWorld::new(std::sync::Arc::new(eo_player::ElevationGround(std::sync::Arc::new(world.elevation.clone()))), std::sync::Arc::new(eo_player::BuildingSet::empty()), 1);
+            let door = crate::house::Door::from_rest(house, world.house_door_rest.clone(), &mut cw);
+            Some((at, door, cw))
+        }
+        None => None,
+    };
     // who the camera path walks into or right up to is left out for the whole clip
     let path = (0..=frames).map(|i| cam_at(i, io.agents.trains.as_ref()).map(|cam| (cam.eye, cam.forward()))).collect::<Result<Vec<_>>>()?;
     io.agents.shot_crowd = Some(eo_agents::attached::ShotCrowd::new(path));
@@ -741,6 +782,14 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         {
             io.renderer.write_vertices(&io.ctx.queue, at, &v);
         }
+        let lens = lens_at(t0k + clip_t, &cam, &drive);
+        io.renderer.look.set_clip_lens(narrow(lens));
+        if let Some((at, door, cw)) = &mut house_door {
+            door.swing(clip_t >= *at);
+            if door.advance(1.0 / 60.0, DVec3::splat(1.0e7), cw) {
+                door.upload(io.renderer, &io.ctx.queue);
+            }
+        }
         io.renderer.observe_view(&cam, Some(view_t0 + i as f64 / 60.0));
         if let Some(d) = &drive {
             d.draw_effects(io.ctx, io.renderer, &cam);
@@ -756,6 +805,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if io.props.on {
             io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 1.0 / 60.0);
             io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();
+            if let Some(d) = &drive {
+                d.unpark(&mut io.agents.parked);
+            }
         }
         io.agents.pump_for_view(io.ctx, io.renderer, crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), 1.0 / 60.0, Some(&cam));
         if let Some(wt) = io.renderer.water.get() {
@@ -841,6 +893,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 "eye": cam.eye.to_array(), "yaw_rad": cam.yaw, "pitch_rad": cam.pitch,
                 "uploads_pending": io.models.uploads.pending(), "streaming_settled": io.models.settled(), "bytes_uploaded": pf.bytes, "late_ms": late,
             });
+            if let Some((focus_m, f_number)) = lens {
+                record["lens"] = json!({ "focus_m": focus_m, "f_number": f_number });
+            }
             if c.hour_end.is_some() {
                 record["time_of_day"] = json!(io.renderer.look.time_of_day());
             }
@@ -892,6 +947,14 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     if drive.is_some() {
         io.agents.hide_near.clear();
         io.renderer.look.sky.car_fx.set(&io.ctx.device, glam::Mat4::IDENTITY, &[]);
+    }
+    io.renderer.look.set_clip_lens(None);
+    // shut again for the next clip or still
+    if let Some((_, door, cw)) = &mut house_door {
+        door.swing(false);
+        if door.advance(10.0, DVec3::splat(1.0e7), cw) {
+            door.upload(io.renderer, &io.ctx.queue);
+        }
     }
     if c.rail_time.is_some() {
         crate::subway_life::sync_capture_faregates(

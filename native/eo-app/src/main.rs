@@ -3390,6 +3390,8 @@ pub struct World {
     /// `scene.vertices` and `scene.indices` were freed after the renderer took them
     /// (`release_scene_geometry`); the objects and the stats stay.
     pub scene_released: bool,
+    /// The house door's leaf as built, kept when the scene's vertices are freed (a clip swings it).
+    pub(crate) house_door_rest: Vec<(usize, Vec<eo_render::scene::Vertex>)>,
     /// (`--npc-life`) The semantic place index (homes, workplaces, shops, cafes,
     /// parks, landmarks) the residents' routines read, loaded beside the world
     /// only with the switch (None without it).
@@ -3428,6 +3430,12 @@ impl World {
     /// its own leaf, the vegetation and the ocean floor read `terrain_grid`, and the
     /// objects (which later code filters by kind) stay.
     pub fn release_scene_geometry(&mut self) {
+        if let Some(house) = self.house.as_ref().filter(|_| !self.scene_released) {
+            match crate::house::Door::rest(house, &self.scene, self.house_vertex_base) {
+                Ok(rest) => self.house_door_rest = rest,
+                Err(e) => eprintln!("house door: {e:#}"),
+            }
+        }
         self.scene.vertices = Vec::new();
         self.scene.indices = Vec::new();
         self.scene_released = true;
@@ -5395,7 +5403,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
     let house_items = house_items.map(Arc::new);
-    let mut world = World { fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), corridor_palms: Arc::new(corridor_palms), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, house_door_rest: Vec::new(), marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), corridor_palms: Arc::new(corridor_palms), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {
@@ -5996,7 +6004,8 @@ mod tests {
     #[test]
     fn the_street_render_switches_parse_in_every_mode() {
         // (eo-render `street_render::SWITCHES`, read by that crate) the shots, `--play` and `--connect`
-        for form in eo_render::street_render::SWITCHES.iter().chain(eo_render::street_render::ASPHALT_DETAIL_SWITCHES)
+        // (in two halves: one chain of them all is a type too deep for the compiler)
+        let first: Vec<_> = eo_render::street_render::SWITCHES.iter().chain(eo_render::street_render::ASPHALT_DETAIL_SWITCHES)
             .chain(eo_render::street_render::PAVING_FEEDBACK_SWITCHES)
             .chain(eo_render::virtual_texture::visible::SWITCHES.iter().chain(&eo_render::virtual_texture::resolved::SWITCHES))
             .chain(eo_render::rt_scene::local::SWITCHES.iter().chain(&eo_render::early_tests::SWITCHES))
@@ -6032,7 +6041,8 @@ mod tests {
             .chain(&eo_render::natural_sky::LAMP_OPTICS)
             .chain(&eo_render::far_wear::SWITCHES)
             .chain(&eo_render::glass_runs::SWITCHES)
-            .chain(&eo_render::city_bins::old_light::SWITCHES)
+            .chain(&eo_render::city_bins::old_light::SWITCHES).collect();
+        for form in first.into_iter()
             .chain(&eo_render::city_bins::surfaces::SWITCHES)
             .chain(&eo_render::hex_skip::SWITCHES)
             .chain(&eo_render::one_joint::SWITCHES)
