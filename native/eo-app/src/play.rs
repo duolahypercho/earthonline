@@ -1416,6 +1416,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::surface_wear::accepts(s) => {} // read by eo-render (surface_wear.rs)
             s if crate::agents::life_switch(s) => {} // `--people-loose`, `--car-street-mix` (agents.rs)
+            s if eo_render::far_cars::accepts(s) => {} // read by eo-render (far_cars.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::lens_detail::accepts(s) => {} // read by eo-render (lens_detail.rs)
             s if eo_render::still_water::accepts(s) || eo_render::lit_rain::accepts(s) => {} // read by eo-render (still_water.rs, lit_rain.rs)

@@ -64,6 +64,7 @@ mod ocean_habitat;
 mod fauna; // the rock pigeons' habitat grid (`--pigeons`, wired by the integration branch)
 mod cove_bed;
 mod cc0_runtime; // the CC0 scanned sets at run time
+mod far_traffic; // (`--far-car-lights`) the far city's lanes
 mod farshore; // the far terrain's load and attach
 mod ground_tone; // the terrain's vertex tone and the far land (the scene build's closures)
 mod hill_outcrops; // the hills' scanned rock placed again on the drawn ground (`--no-outcrop-cache`)
@@ -1413,6 +1414,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::surface_wear::accepts(s) => {} // read by eo-render (surface_wear.rs)
+            s if eo_render::far_cars::accepts(s) => {} // read by eo-render (far_cars.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::lens_detail::accepts(s) => {} // read by eo-render (lens_detail.rs)
             s if eo_render::still_water::accepts(s) || eo_render::lit_rain::accepts(s) => {} // read by eo-render (still_water.rs, lit_rain.rs)
@@ -5990,6 +5992,7 @@ mod tests {
             .chain(&eo_render::city_counts::SWITCHES)
             .chain(&eo_render::city_clusters::SWITCHES)
             .chain(&eo_render::model_lods::SWITCHES)
+            .chain(&eo_render::far_cars::SWITCHES)
             .chain(&eo_render::still_water::SWITCHES)
             .chain(&eo_render::lit_rain::SWITCHES)
             .chain(&eo_render::surface_wear::SWITCHES)

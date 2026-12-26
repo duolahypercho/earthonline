@@ -139,6 +139,7 @@ pub fn life_switch(arg: &str) -> bool {
     match arg {
         "--people-loose" | "--no-people-loose" => PEOPLE_LOOSE.store(arg == "--people-loose", std::sync::atomic::Ordering::Relaxed),
         "--car-street-mix" | "--no-car-street-mix" => eo_agents::car_mix::set_street_mix(arg == "--car-street-mix"),
+        "--platform-riders" | "--no-platform-riders" => {} // read by trains.rs `platform_riders`
         _ => return false,
     }
     true
@@ -4616,6 +4617,7 @@ impl AgentRuntime {
     /// The drawn hour the next build starts at: the corridor and fauna layers, and with `--crowd`
     /// the simulation's own clock, which kept the launch's hour (a cafe drawn at 20:30 ran as at 10:32).
     pub fn set_start_hour(&mut self, hour: f64) {
+        crate::trains::set_hour(hour); // (`--platform-riders`)
         self.last_hour = hour;
         self.start_hour = hour;
     }

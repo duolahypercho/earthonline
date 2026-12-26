@@ -838,7 +838,11 @@ impl Frame<'_> {
     }
 
     pub(super) fn platforms(&self, out: &mut Vec<GpuAgent>) {
-        for &spot in self.roster.nearby.iter().chain(&self.roster.embarcadero) {
+        // (`--platform-riders`) the station's places are the peak hour's: each
+        // is taken when the hour's footfall reaches its own draw.
+        let filled = super::platform_riders().then(|| eo_sim::consts::hour_footfall(super::hour()));
+        let waits = |p: &&Place| filled.is_none_or(|q| f64::from(mix(p.key ^ 0x51a7)) / f64::from(u32::MAX) < q);
+        for &spot in self.roster.nearby.iter().chain(self.roster.embarcadero.iter().filter(waits)) {
             let mut place = spot;
             if !self.near(place.pos, RANGE) {
                 continue;
