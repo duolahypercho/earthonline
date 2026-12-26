@@ -844,7 +844,7 @@ fn draw_source_of(generated: bool, vehicles: bool) -> String {
     let raw = || crate::look::sf_select(crate::shader_src::live_wgsl!("agents_draw.wgsl"));
     let mut src = depth_first::position(if vehicles {
         // (`--car-wear`) the masks' code with the switch alone (car_wear.rs)
-        crate::car_wear::source(crate::car_records::apply(raw()))
+        crate::car_windscreen::splice(crate::car_wear::source(crate::car_records::apply(raw())))
     } else {
         crate::car_lamp_master::with_car_lamp_master(false, || crate::car_records::apply_records(raw()))
     });

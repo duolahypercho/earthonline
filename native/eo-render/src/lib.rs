@@ -165,6 +165,7 @@ mod own_switch; // (tests) a switch a test sets for its own thread
 pub mod car_wheel_master; // (CM7, `--car-wheel-master`) the wheels from their records and the tyres' maps
 pub mod car_decals; // (`--car-decals`, CM9) the cars' stickers and liveries in the car shader
 pub mod car_surfaces; // (`--car-surfaces`) the interior's and trim's grain, one texture array
+pub mod car_windscreen; // (`--car-windscreen`) dust, glare, the dash's reflection, rain and wipers
 #[cfg(test)]
 mod shade_tone_tests;
 #[cfg(test)]
