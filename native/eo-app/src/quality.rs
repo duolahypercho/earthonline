@@ -211,6 +211,8 @@ pub struct NpcLifeOptions {
     /// (`--npc-behavior`) Opt-in predictive NPC memory, kinematic intent,
     /// Boltzmann tactical reactions, spoken dialogue director & micro-behavior cues (off by default).
     pub behavior: bool,
+    /// Local planning is explicitly enabled, even with the living bundle.
+    pub llm_mind: bool,
     /// (`--npc-live-motion`) Opt-in near-field live NPC animation, inertialization,
     /// eyes->head->shoulders anticipation, co-articulated lip-sync & conversational gestures (off by default).
     pub live_motion: bool,
@@ -282,6 +284,7 @@ impl NpcLifeOptions {
             carry_grip: false,
             no_dogs: false,
             behavior: false,
+            llm_mind: false,
             live_motion: false,
             voice: false,
             realism: false,
@@ -383,6 +386,7 @@ impl NpcLifeOptions {
         let mut o = Self::life(on);
         o.no_dogs = self.no_dogs;
         o.behavior = self.behavior;
+        o.llm_mind = self.llm_mind;
         o.live_motion = self.live_motion;
         o.voice = self.voice;
         o.realism = self.realism;
@@ -810,6 +814,7 @@ pub struct Switches {
     // no quality tier sets them; `--play` / `--play-look` enables `--npc-hero` via `play::play_tier`).
     npc_hero: Option<bool>,
     npc_behavior: Option<bool>,
+    npc_llm_mind: bool,
     npc_live_motion: Option<bool>,
     npc_voice: Option<bool>,
     npc_realism: Option<bool>,
@@ -1741,6 +1746,10 @@ impl Switches {
                 self.npc_stories = Some(on);
                 0
             }
+            "--npc-llm-mind" | "--no-npc-llm-mind" => {
+                self.npc_llm_mind = flag == "--npc-llm-mind";
+                0
+            }
             "--npc-behavior" | "--no-npc-behavior" => {
                 self.npc_behavior = Some(flag == "--npc-behavior");
                 0
@@ -2245,7 +2254,8 @@ impl Switches {
         a.npc = NpcLifeOptions::from_mask((a.npc.mask() & !NPC_HERO_ALL) | hero);
         a.npc.daily = daily;
         a.npc.no_dogs = no_dogs;
-        a.npc.behavior = self.npc_behavior.unwrap_or(false);
+        a.npc.behavior = self.npc_behavior.unwrap_or(self.npc_llm_mind);
+        a.npc.llm_mind = self.npc_llm_mind && a.npc.behavior;
         a.npc.live_motion = self.npc_live_motion.unwrap_or(false);
         a.npc.voice = self.npc_voice.unwrap_or(false);
         a.npc.realism = self.npc_realism.unwrap_or(false);
@@ -2373,6 +2383,7 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("motion_vectors".into(), args.look.sky.motion_vectors.into());
         m.insert("photoreal".into(), args.look.photoreal.into());
         m.insert("npc_behavior".into(), args.npc.behavior.into());
+        m.insert("npc_llm_mind".into(), args.npc.llm_mind.into());
         m.insert("npc_live_motion".into(), args.npc.live_motion.into());
         m.insert("npc_voice".into(), args.npc.voice.into());
         m.insert("npc_realism".into(), args.npc.realism.into());

@@ -2269,6 +2269,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-car-theft       In --play: disable taking parked and slow traffic cars with F (on by default)\n\
     --npc-hero           Near-field hero people: live poses (IK, car entry and exit, seated drivers with --npc-life), HD heads, facial morphs, subsurface skin, eyes, hair, street bounce probe (on in --play / --play-look; opt-in in quality tiers; --no-npc-hero or granular --no-people-* / --no-hero-probe kill switches)\n\
     --npc-living         Opt-in bundle enabling --npc-behavior, --npc-live-motion, --npc-voice, --npc-realism and --npc-stories together (off in all presets; individual --no-npc-* overrides win; --npc-raw-dialogue stays explicit opt-in)\n\
+    --npc-llm-mind       Local Qwen3 suggestions for resident trips and dialogue, off by default (--no-npc-llm-mind)\n\
     --npc-behavior       Opt-in predictive NPC memory, kinematic intent, Boltzmann tactical reactions, spoken dialogue director & micro-behavior cues (off in all presets)\n\
     --npc-live-motion    Opt-in near-field live NPC animation, inertialization, eyes->head->shoulders anticipation, co-articulated lip-sync & conversational gestures (off in all presets)\n\
     --npc-voice          Opt-in real-time spatialized neural NPC voice engine & 60 Hz viseme lip-sync pipeline (off in all presets)\n\

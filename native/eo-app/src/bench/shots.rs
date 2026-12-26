@@ -1861,6 +1861,7 @@ pub fn switches_json(args: &Args) -> Value {
         "play_look": args.play_globals.is_some(),
         "look_digest": look_digest(args),
         "npc_behavior": args.npc.behavior,
+        "npc_llm_mind": args.npc.llm_mind,
         "npc_live_motion": args.npc.live_motion,
         "npc_voice": args.npc.voice,
         "npc_realism": args.npc.realism,

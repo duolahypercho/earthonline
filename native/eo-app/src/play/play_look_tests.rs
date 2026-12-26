@@ -1790,3 +1790,22 @@ fn npc_living_switches_are_opt_in_and_honor_kill_switches() {
     let specs = crate::bench::shots::load_specs(&repo.join("native/tools/critic/cards/npc-realism-cards.shots.json")).expect("parse npc-realism-cards.shots.json");
     assert_eq!(specs.len(), 6);
 }
+
+#[test]
+fn npc_planner_requires_explicit_local_opt_in() {
+    let (default, _) = play(&[]);
+    assert!(!default.npc.llm_mind);
+    let (bundle, _) = play(&["--npc-living"]);
+    assert!(!bundle.npc.llm_mind);
+    let mut launch = raw(&["--play", "--npc-llm-mind"]);
+    apply_population_default(&mut launch);
+    let (on, _, _) = parse_full(&launch).unwrap();
+    assert!(on.npc.daily && on.npc.routines && on.npc.any_sim());
+    assert!(on.npc.llm_mind && on.npc.behavior);
+    let (off, _) = play(&["--npc-llm-mind", "--no-npc-llm-mind"]);
+    assert_eq!(default.npc, off.npc);
+    let (blocked, _) = play(&["--npc-llm-mind", "--no-npc-behavior"]);
+    assert!(!blocked.npc.llm_mind);
+    let capture = main_parse(&["--play-look", "--npc-llm-mind"]);
+    assert!(capture.npc.llm_mind && capture.npc.behavior);
+}

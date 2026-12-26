@@ -129,6 +129,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "people_receiver_ready": agents.people_receiver_ready(),
         "people_receiver_slots": agents.people_receiver_slots(),
         "npc_realism": eo_render::agents::npc_realism(),
+        "npc_planning": crate::agents::planning::status(),
         "npc_live_motion": eo_agents::npc_live_motion::enabled(),
         "receivers_by_kind": agents.receivers_by_kind(),
         "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
@@ -290,6 +291,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
     registered.insert(("--npc-living".into(), "--no-npc-living".into()));
     registered.insert(("--npc-behavior".into(), "--no-npc-behavior".into()));
+    registered.insert(("--npc-llm-mind".into(), "--no-npc-llm-mind".into()));
     registered.insert(("--npc-live-motion".into(), "--no-npc-live-motion".into()));
     registered.insert(("--npc-voice".into(), "--no-npc-voice".into()));
     registered.insert(("--npc-realism".into(), "--no-npc-realism".into()));

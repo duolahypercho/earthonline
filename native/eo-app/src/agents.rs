@@ -7067,6 +7067,9 @@ fn build_sim_with(source: &eo_sim::native::NativeSource, focus: [f64; 3], densit
         }
         let resident_count = (48 * density.max(1) as usize).min(128);
         r.enable_life(&w.net, places, stalls, life_venues(life), resident_count);
+        if life.npc.llm_mind && let Some(sim) = r.life.as_mut() {
+            planning::start(sim);
+        }
         if life.rain_intensity > 0.0 {
             r.set_rain_intensity(life.rain_intensity);
         }
@@ -7116,6 +7119,7 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
         .first()
         .filter(|r| r.life.as_ref().is_some_and(|l| l.stalls.has_ingested_stalls()))
         .map_or([f64::NAN; 2], |r| [r.focus.x, r.focus.z]);
+    let mut planner_revision = None;
     let mut shop_edits = 0; // the revision of the live settings the shops last read (0: none)
     AsyncSim::start_with(w, move |w| {
         let f = w.regions.first().map(|r| [r.focus.x, r.focus.z]).unwrap_or([0.0; 2]);
@@ -7140,6 +7144,9 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
                 if let Some((pos, vel, yaw)) = player_kinematics {
                     r.set_player_kinematics(pos, vel, yaw);
                 }
+            }
+            if let Some(life) = r.life.as_mut() && life.planner_stats().is_some() {
+                planning::follow(life, &mut planner_revision);
             }
             if let (Some(life), Ok(shops)) = (r.life.as_mut(), life_shared.shops.lock()) {
                 for s in shops.iter().filter(|s| !life.venues.all().iter().any(|v| v.building_id == s.building_id)).cloned().collect::<Vec<_>>() {
@@ -11163,3 +11170,5 @@ mod tests {
         assert!(nearest_commercial_place_within(&places, Vec3::ZERO, 3.0, false).is_none());
     }
 }
+
+pub(crate) mod planning;
