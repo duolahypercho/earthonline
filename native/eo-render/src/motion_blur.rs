@@ -21,7 +21,10 @@ use std::sync::Mutex;
 /// The blur gathers from -v to +v, so v is half the way moved while open, a quarter of the
 /// frame's way (McGuire et al. 2012, "A reconstruction filter for plausible motion blur",
 /// eq. 1). It was 0.5 here, which smeared over the whole frame: a 360 degree shutter.
-pub const DEFAULT_SHUTTER_SCALE: f32 = 0.25;
+pub const DEFAULT_SHUTTER_SCALE: f32 = 0.5 * SHUTTER_OPEN_SHARE;
+/// The camera's shutter itself, the share of a frame it is open (180 degrees): what a sensor's
+/// light and noise go by (the night grain's ISO), which the blur's half reach above is not.
+pub const SHUTTER_OPEN_SHARE: f32 = 0.5;
 /// Default maximum blur radius in pixels at 1080p.
 pub const DEFAULT_MAX_BLUR_PX: f32 = 20.0;
 /// Tap count for `high` quality tier.
