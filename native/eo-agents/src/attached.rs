@@ -88,6 +88,41 @@ pub fn clear_camera(piece: impl Fn(u32) -> Piece, eye: glam::Vec3, forward: glam
     hidden
 }
 
+/// Who a moving shot leaves out, decided once for each person against the whole
+/// camera path, so no one blinks out as the camera gets there or comes back
+/// behind it: anyone the path's lens would hold, and anyone standing who would
+/// be within `CLOSE_UP_M` ahead of it. A person is known by body and outfit.
+#[derive(Debug, Default)]
+pub struct ShotCrowd {
+    path: Vec<(glam::Vec3, glam::Vec3)>,
+    chosen: std::collections::HashMap<(u32, u32), bool>,
+}
+
+impl ShotCrowd {
+    /// `path` is (eye, forward) for every frame of the shot.
+    pub fn new(path: Vec<(glam::Vec3, glam::Vec3)>) -> Self {
+        Self { path, chosen: Default::default() }
+    }
+
+    /// `clear_camera` over the whole path, film view. Returns how many.
+    pub fn clear(&mut self, piece: impl Fn(u32) -> Piece, out: &mut [GpuAgent]) -> usize {
+        let mut hidden = 0;
+        for a in out {
+            if piece(a.model) != Piece::Person || a.flags & crate::AGENT_PLAYER != 0 || a.scale <= 0.0 {
+                continue;
+            }
+            let hide = *self.chosen.entry((a.model, a.color)).or_insert_with(|| {
+                self.path.iter().any(|&(eye, forward)| clear_camera(|_| Piece::Person, eye, forward, true, &mut [*a]) > 0)
+            });
+            if hide {
+                a.scale = 0.0;
+                hidden += 1;
+            }
+        }
+        hidden
+    }
+}
+
 /// Hide every stray among `out`; returns how many.
 pub fn hide_strays(piece: impl Fn(u32) -> Piece, out: &mut [GpuAgent]) -> usize {
     let places = |what| -> Vec<[f32; 3]> { out.iter().filter(|a| piece(a.model) == what && finite(a) && a.scale > 0.0).map(|a| a.pos).collect() };
@@ -131,6 +166,23 @@ mod tests {
             self.pos[2] = z;
             self
         }
+    }
+
+    #[test]
+    fn a_clip_leaves_out_the_same_people_from_first_frame_to_last() {
+        // the camera walks 20 m along +x at head height; one stands on the path's
+        // far end, one well off it, one walks and starts clear of the path.
+        let path: Vec<_> = (0..=200).map(|i| (glam::Vec3::new(i as f32 * 0.1, 1.6, 0.0), glam::Vec3::X)).collect();
+        let person = |color: u32, x: f32, z: f32, speed: f32| GpuAgent { pos: [x, 0.0, z], color, speed, scale: 1.0, ..Default::default() };
+        let mut shot = ShotCrowd::new(path);
+        let mut sets = Vec::new();
+        for frame in 0..10 {
+            let mut out = [person(1, 18.0, 0.0, 0.0), person(2, 5.0, 8.0, 0.0), person(3, 30.0, 6.0 - frame as f32 * 0.7, 1.4)];
+            shot.clear(|_| Piece::Person, &mut out);
+            sets.push(out.iter().filter(|a| a.scale == 0.0).map(|a| a.color).collect::<Vec<_>>());
+        }
+        assert_eq!(sets[0], vec![1]);
+        assert!(sets.iter().all(|s| *s == sets[0]), "{sets:?}");
     }
 
     fn at(model: u32, x: f32, y: f32, scale: f32, steer: f32) -> GpuAgent {
