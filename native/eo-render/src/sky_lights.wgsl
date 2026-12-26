@@ -1125,6 +1125,13 @@ fn lt_rank_less(a: vec4<u32>, am: vec2<u32>, ai: u32, b: vec4<u32>, bm: vec2<u32
     return ai < bi;
 }
 
+// sf:CAR_BEAMS+
+// eo-player car_lights' flag bits
+const LT_CAR_DRIVEN: u32 = 1048576u;
+const LT_CAR_LOW: u32 = 2097152u;
+const LT_CAR_HIGH: u32 = 4194304u;
+const LT_CAR_SIDE: u32 = 8388608u;
+// sf:end
 // sf:CLUSTER_FIT+
 // (`--cluster-fit`, with `--source-lighting`) A light enters a cell only where
 // its field can reach it. Three tests, each exact about where a light is zero
@@ -1140,13 +1147,6 @@ fn lt_rank_less(a: vec4<u32>, am: vec2<u32>, ai: u32, b: vec4<u32>, bm: vec2<u32
 // cells only the beam's 0.3-3 % stray reaches, and the lights a cell kept
 // changed from one cell to the next.
 const LT_FIT_HEAD_WIDEN: f32 = 1.5;
-// sf:CAR_BEAMS+
-// eo-player car_lights' flag bits
-const LT_CAR_DRIVEN: u32 = 1048576u;
-const LT_CAR_LOW: u32 = 2097152u;
-const LT_CAR_HIGH: u32 = 4194304u;
-const LT_CAR_SIDE: u32 = 8388608u;
-// sf:end
 // The low beam over its cut-off (sky_light.wgsl `sky_head_glare`, SKY_HEAD_STRAY):
 // x..y deg over the horizontal the fall's ends, z the stray share, w the glare's.
 const LT_FIT_HEAD_STRAY: vec4<f32> = vec4<f32>(4.0, 10.0, 0.0031, 0.031);
@@ -1235,12 +1235,11 @@ fn lt_fit_share(l: SkyLight, d2: f32, lo: vec3<f32>, hi: vec3<f32>) -> f32 {
     } else if (dep.x > 2.5) {
         vert = (2.5 / dep.x) * (2.5 / dep.x);
     }
-// sf:CAR_BEAMS+
-    // a high beam has no cut-off: over the lamp it keeps its peak
+    // (`--car-lights`) a high beam (size 1; 0 without the switch) has no cut-off: over the
+    // lamp it keeps its peak. No section marker here: they do not nest.
     if (l.size > 0.5) {
         vert = 1.0;
     }
-// sf:end
     return vert * near;
 }
 // sf:end
