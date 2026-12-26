@@ -204,6 +204,7 @@ struct HeroHairSample {
     albedo: vec3<f32>,
     alpha: f32,
     t_world: vec3<f32>,
+    axis_moment: vec2<f32>,
     n_world: vec3<f32>,
     root_to_tip: f32,
     strand_id: f32,
@@ -257,6 +258,7 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
     var out: HeroHairSample;
     out.n_world = ng;
     out.t_world = t_vec;
+    out.axis_moment = vec2<f32>(1.0, 0.0);
     out.albedo = mat.base.rgb;
     out.alpha = mat.base.a;
     out.root_to_tip = clamp(in.normal_root.w, 0.0, 1.0);
@@ -308,11 +310,12 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             hd_layer < textureNumLayers(h_hd_hair_aux) && textureDimensions(h_hd_hair_aux).x > 1u) {
             let flow = textureSampleGrad(h_hd_hair_aux, h_samp_clamp, in.uv, i32(hd_layer), duvx, duvy);
             let doubled = flow.xy * 2.0 - 1.0;
-            let alignment = saturate(length(doubled));
-            let x = clamp(doubled.x / max(alignment, 0.0001), -1.0, 1.0);
-            let axis = sqrt(0.5 * vec2<f32>(1.0 + x, 1.0 - x)) *
-                vec2<f32>(1.0, select(-1.0, 1.0, doubled.y >= 0.0));
-            out.t_world = normalize(t_vec * axis.x + b_vec * axis.y);
+            // The chart stores the mean of (cos 2θ, sin 2θ). Keep its
+            // magnitude, including the isotropic limit of crossing fibres.
+            // Clamp compression overshoot to keep the second moment positive.
+            let alignment = length(doubled);
+            let handedness = select(-1.0, 1.0, in.tangent_sign.w >= 0.0);
+            out.axis_moment = doubled * vec2<f32>(1.0, handedness) / max(1.0, alignment);
             // The shell stores follicle coverage in the cavity channel.
             // Undo its skin AO floor before filtering the edge against the
             // measured density. A bare vertex must stay transparent.
@@ -321,9 +324,8 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             // The outer layer sees the light. Deeper fibres lose light to
             // the other layers rather than changing their pigment.
             out.albedo *= mix(1.0, 0.66, wet) * (0.58 + 0.48 * flow.a);
-            out.beta_r = mix(0.52, 0.29, alignment) * (1.0 - 0.23 * wet);
+            out.beta_r = mix(0.52, 0.29, saturate(alignment)) * (1.0 - 0.23 * wet);
             out.depth_ao = 0.42 + 0.58 * flow.a - 0.19 * flow.z * (1.0 - flow.a);
-            out.shift_jitter = (flow.a - 0.56) * 0.21;
             out.collection = true;
         }
         return out;
@@ -706,12 +708,43 @@ fn hhair_bundle(s: HeroHairSample, v: vec3<f32>, l: vec3<f32>, exposure: f32) ->
     let t = s.t_world;
     let tl = dot(t, l);
     let tv = dot(t, v);
-    let projected = sqrt(saturate(1.0 - tl * tl));
     let lv = dot(l, v);
-    let radial = (lv - tl * tv) * inverseSqrt(max(0.0001, (1.0 - tv * tv) * (1.0 - tl * tl)));
+    var ll = tl * tl;
+    var vv = tv * tv;
+    var vl = tl * tv;
+    let shell = s.groom_kind == 0u;
+    if (shell) {
+        // E[axis axisᵀ] in the tangent plane. For a coherent bundle
+        // this is the original rank-one projection. At zero alignment
+        // every in-plane direction contributes equally.
+        let bitangent = cross(s.n_world, t);
+        let light_xy = vec2<f32>(tl, dot(l, bitangent));
+        let view_xy = vec2<f32>(tv, dot(v, bitangent));
+        let m = s.axis_moment;
+        let moment = 0.5 * mat2x2<f32>(
+            vec2<f32>(1.0 + m.x, m.y),
+            vec2<f32>(m.y, 1.0 - m.x),
+        );
+        let light_axis = moment * light_xy;
+        ll = dot(light_xy, light_axis);
+        vv = dot(view_xy, moment * view_xy);
+        vl = dot(view_xy, light_axis);
+    }
+    let projected = sqrt(saturate(1.0 - ll));
+    let radial = (lv - vl) * inverseSqrt(max(0.0001, (1.0 - vv) * (1.0 - ll)));
     let half_phi = sqrt(saturate(0.5 + 0.5 * radial));
     let incidence = sqrt(saturate(0.5 + 0.5 * lv));
-    let reflected = hhair_gaussian(tl + tv + 0.139 * half_phi + s.shift_jitter, s.beta_r);
+    let cuticle = 0.139 * half_phi;
+    var reflected: f32;
+    if (shell) {
+        // The chart cannot distinguish root from tip. Match the variance
+        // of the two opposite cuticle shifts with one normalized Gaussian.
+        let axial_sq = max(0.0, ll + vv + 2.0 * vl);
+        let inv_width = inverseSqrt(s.beta_r * s.beta_r + cuticle * cuticle);
+        reflected = exp(-0.5 * axial_sq * inv_width * inv_width) * (inv_width / 2.5066283);
+    } else {
+        reflected = hhair_gaussian(tl + tv + cuticle + s.shift_jitter, s.beta_r);
+    }
     let sheen = half_phi * hhair_fresnel(incidence) * reflected * exposure;
     let wrap = saturate(dot(s.n_world, l) * 0.5 + 0.5);
     let scatter = s.albedo * (0.18 + 0.68 * wrap + 0.44 * (1.0 - half_phi)) / HERO_PI;

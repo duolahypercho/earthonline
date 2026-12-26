@@ -880,6 +880,8 @@ struct MeshSplit {
     head_origin: [f32; 4],
     skin_first: u32,
     skin_count: u32,
+    /// Half-open ranges within the same skin indices, in original order.
+    sss_spans: [[u32; 2]; 2],
     eye_opaque_first: u32,
     eye_opaque_count: u32,
     eye_cornea_first: u32,
@@ -2127,6 +2129,70 @@ fn build_hd_arrays(device: &wgpu::Device, queue: &wgpu::Queue, layers: &[HeroHdH
     ([views[0].clone(), views[1].clone(), views[2].clone(), views[3].clone(), body_alb, body_nrm, dna_aux, dna_wrk], bytes + 16)
 }
 
+/// Match the packed role in people_skin_morph.wgsl before any shader
+/// fallback. Unknown roles can become skin through the atlas or HD head.
+fn may_scatter(
+    vertex: &eo_agents::AgentVertex,
+    extra: Option<&HeroVertexExtra>,
+    materials: &[eo_agents::AgentMaterial],
+) -> bool {
+    let flags = extra.map_or(0, |ex| ex.attrs[3]);
+    let role = match u32::from(flags & 15) {
+        HERO_ROLE_UNKNOWN => eo_agents::vertex_role(vertex.tag),
+        role => role,
+    };
+    if matches!(role, HERO_ROLE_UNKNOWN | HERO_ROLE_FACE_SKIN | HERO_ROLE_BODY_SKIN | HERO_ROLE_LIPS) {
+        return true;
+    }
+    if matches!(role, HERO_ROLE_TEETH | HERO_ROLE_GEAR) || flags & HERO_VFLAG_HD_BODY == 0 {
+        return false;
+    }
+    // The generic HD body path can promote cloth to skin by texture alpha.
+    // A collection page bypasses that path. If morphing clears the HD flags
+    // (missing page or optical fallback), the explicit role still wins.
+    let collection_page = flags & HERO_VFLAG_HD_UV != 0
+        && materials.get((vertex.tag & 0xffff) as usize).is_some_and(|mat| {
+            mat.flags & eo_agents::M_ATLAS != 0 && mat.flags & eo_agents::M_PERSON_ROLE_MASK != 0
+        });
+    !collection_page
+}
+
+/// Trim the ends and skip the largest interior run of certain discards.
+/// This keeps face and body in order with at most two draws and no new
+/// index storage, even if the reduced mesh interleaves surface types.
+fn portrait_sss_spans(
+    lib: &Library,
+    extra: &[HeroVertexExtra],
+    base: u32,
+    first: u32,
+    skin: &[u32],
+) -> [[u32; 2]; 2] {
+    let mut start = None;
+    let mut end = first;
+    let mut gap = first..first;
+    for (i, tri) in skin.chunks_exact(3).enumerate() {
+        // Keep mixed triangles regardless of which vertex supplies the flat tag.
+        if !tri.iter().any(|&local| {
+            let index = base as usize + local as usize;
+            lib.vertices.get(index).is_none_or(|v| may_scatter(v, extra.get(index), &lib.materials))
+        }) {
+            continue;
+        }
+        let offset = first + 3 * i as u32;
+        if start.is_some() && offset - end > gap.end - gap.start {
+            gap = end..offset;
+        }
+        start.get_or_insert(offset);
+        end = offset + 3;
+    }
+    let start = start.unwrap_or(first);
+    if gap.is_empty() {
+        [[start, end], [0, 0]]
+    } else {
+        [[start, gap.start], [gap.end, end]]
+    }
+}
+
 /// Build pre-split `(skin, eye_opaque, eye_cornea, hair)` index buffer for all person meshes.
 fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeopleFeatures) -> (Vec<u32>, HashMap<u32, MeshSplit>) {
     let mut out_idx: Vec<u32> = Vec::new();
@@ -2279,6 +2345,14 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
             }
             let skin_first = out_idx.len() as u32;
             out_idx.extend_from_slice(&skin);
+            let sss_spans = if features.sss && features.people_portrait
+                && (lod == 0 || near == Some(mesh_id))
+                && collection.is_some_and(|cast| cast.models.len() == 1 && cast.fit_sha256.is_some())
+            {
+                portrait_sss_spans(lib, extra, base, skin_first, &skin)
+            } else {
+                [[skin_first, out_idx.len() as u32], [0, 0]]
+            };
             let eye_opaque_first = out_idx.len() as u32;
             out_idx.extend_from_slice(&eye_op);
             let eye_cornea_first = out_idx.len() as u32;
@@ -2310,6 +2384,7 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
                     head_origin,
                     skin_first,
                     skin_count: skin.len() as u32,
+                    sss_spans,
                     eye_opaque_first,
                     eye_opaque_count: eye_op.len() as u32,
                     eye_cornea_first,
@@ -2376,8 +2451,8 @@ impl PeopleHeroGpu {
             })
         };
         let init = |label: &str, bytes: &[u8], usage: U| {
-            let contents = if bytes.is_empty() { vec![0u8; 16] } else { bytes.to_vec() };
-            d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &contents, usage })
+            let contents = if bytes.is_empty() { &[0u8; 16][..] } else { bytes };
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
         };
 
         // Pre-split person meshes into (skin, eye_opaque, eye_cornea, hair) sub-ranges using
@@ -3471,8 +3546,8 @@ impl PeopleHeroGpu {
         use wgpu::BufferUsages as U;
         let d = &self.device;
         let init = |label: &str, bytes: &[u8]| {
-            let contents = if bytes.is_empty() { vec![0u8; 16] } else { bytes.to_vec() };
-            d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &contents, usage: U::STORAGE })
+            let contents = if bytes.is_empty() { &[0u8; 16][..] } else { bytes };
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage: U::STORAGE })
         };
 
         let extra_b = init("hero-extra", bytemuck::cast_slice(data.hero_extra));
@@ -3594,6 +3669,7 @@ impl PeopleHeroGpu {
     const MORPH: u32 = 2;
     const OPAQUE: u32 = 4;
     const SCALP: u32 = 8;
+    const SKIN_MASK: u32 = 16;
 
     /// One row per accepted portrait, including repeated instances of a
     /// single model. Frustum tests are conservative and encoded passes
@@ -3623,6 +3699,11 @@ impl PeopleHeroGpu {
             let scheduled: u32 = jobs.iter().filter(|(id, _)| *id == slot).map(|(_, n)| *n).sum();
             let opaque = passes & Self::OPAQUE != 0;
             let inset = inset_base == Some(d.dst_base);
+            let mask_indices = if passes & Self::SKIN_MASK != 0 && Self::diffuses_skin(d, eye) {
+                d.split.sss_spans.iter().map(|[start, end]| end - start).sum::<u32>()
+            } else {
+                0
+            };
             let pose = self.velocity.as_ref().filter(|_| d.complete_pose)
                 .and_then(|v| v.state.lock().unwrap().portrait_pose(slot as usize, &inst));
             let pose_status = if !d.complete_pose { "incomplete_pose" }
@@ -3642,6 +3723,7 @@ impl PeopleHeroGpu {
                 "encoded": {
                     "morph_skin": passes & Self::MORPH != 0,
                     "skin_cloth_indices": if opaque { d.split.skin_count } else { 0 },
+                    "sss_mask_indices": mask_indices,
                     "opaque_eye_indices": if opaque && self.pipes.eye_opaque_pipe.is_some() { d.split.eye_opaque_count } else { 0 },
                     "inset_shadow": inset && passes & Self::MORPH != 0,
                     "measured_scalp": measured == Some(slot) && passes & Self::SCALP != 0,
@@ -4651,11 +4733,17 @@ impl PeopleHeroGpu {
                 for (slot, d) in draws.iter().enumerate() {
                     if Self::diffuses_skin(d, cam_eye) {
                         let measured = sample.as_ref().is_some_and(|s| s.begin(slot, &mut pass));
-                        pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
+                        for [start, end] in d.split.sss_spans {
+                            if start < end {
+                                pass.draw_indexed(start..end, d.dst_base, 0..1);
+                            }
+                        }
                         if measured { pass.end_occlusion_query(); }
                     }
                 }
             }
+
+            self.portrait_passes.fetch_or(Self::SKIN_MASK, Ordering::Relaxed);
 
             // Pass 1: Tile-culled Horizontal Bilateral SSSS Compute (`hdr` -> `sss_temp`), bounded to hero screen rect.
             {
@@ -4900,6 +4988,51 @@ mod portrait_tests {
         assert!(HeroPeopleFeatures { hero_cast: true, ..pose }.can_claim(&actor));
         assert!(HeroPeopleFeatures { hair_hq: true, ..pose }.can_claim(&actor));
         assert!(!HeroPeopleFeatures { live_pose: false, ..HeroPeopleFeatures::ALL }.can_claim(&actor));
+    }
+
+    #[test]
+    fn portrait_sss_spans_keep_mixed_surfaces_and_ambiguous_body_pages() {
+        let mut lib = Library::default();
+        lib.materials.push(eo_agents::AgentMaterial {
+            flags: eo_agents::M_ATLAS | (HERO_ROLE_CLOTH << HERO_M_ROLE_SHIFT),
+            ..Default::default()
+        });
+        // A nonzero vertex base and index offset mimic a compacted slot.
+        lib.vertices.push(Default::default());
+        lib.hero_extra.push(Default::default());
+        for (role, attrs) in [
+            (HERO_ROLE_TEETH, 0x58),
+            (HERO_ROLE_CLOTH, 0x11),
+            (HERO_ROLE_FACE_SKIN, 0x58),
+            (HERO_ROLE_GEAR, 0),
+            (HERO_ROLE_BODY_SKIN, 0x52),
+            (HERO_ROLE_CLOTH, 0x59),
+            (HERO_ROLE_CLOTH, 0x09),
+        ] {
+            for _ in 0..3 {
+                lib.vertices.push(eo_agents::AgentVertex {
+                    tag: eo_agents::tag_with_role(0, 0, role),
+                    ..Default::default()
+                });
+                lib.hero_extra.push(HeroVertexExtra { attrs: [0, 0, 0, attrs], ..Default::default() });
+            }
+        }
+        let skin: Vec<u32> = (0..21).collect();
+        let spans = |lib: &Library| portrait_sss_spans(lib, &lib.hero_extra, 1, 9, &skin);
+        assert_eq!(spans(&lib), [[12, 15], [21, 24]]);
+        // Without a collection material the body alpha can promote cloth.
+        lib.materials[0].flags = eo_agents::M_ATLAS;
+        assert_eq!(spans(&lib), [[12, 15], [21, 27]]);
+        // The last corner of a shoe can still carry a lip or unknown tag.
+        lib.hero_extra[21].attrs[3] = 0x13;
+        assert_eq!(spans(&lib), [[12, 15], [21, 30]]);
+        lib.hero_extra[21].attrs[3] = 0;
+        lib.vertices[21].tag = 0;
+        assert_eq!(spans(&lib), [[12, 15], [21, 30]]);
+        // A missing extension still uses the vertex tag. An all-teeth
+        // range and an unclassified range must have opposite outcomes.
+        assert_eq!(portrait_sss_spans(&lib, &[], 1, 9, &skin[..3]), [[9, 9], [0, 0]]);
+        assert_eq!(portrait_sss_spans(&lib, &[], 1, 9, &skin[18..]), [[9, 12], [0, 0]]);
     }
 
     #[test]
