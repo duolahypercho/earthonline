@@ -3223,7 +3223,7 @@ impl AgentsGpu {
             }
             init("agent-models", bytemuck::cast_slice(data.as_ref()), U::STORAGE)
         };
-        let palette = eo_agents::occupants::openings::reserve(eo_agents::cockpit::bones_with_table(lib));
+        let palette = eo_agents::occupants::openings::reserve(eo_agents::wheel_grip::with_lock(eo_agents::cockpit::bones_with_table(lib)));
         let bones = init("agent-bones", bytemuck::cast_slice(&palette), U::STORAGE | U::COPY_DST);
         let (live_materials, material_bytes, writable) = crate::materials_live::LiveMaterials::new(lib);
         let materials = init("agent-materials", &material_bytes, if writable { U::STORAGE | U::COPY_DST } else { U::STORAGE });

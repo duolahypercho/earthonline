@@ -42,7 +42,7 @@ fn both_hands_hold_every_wheel_over_the_whole_steering_range() {
         bodies += 1;
         let cabin = &lib.meta.driver_cabins[&model];
         let seat = Vec3::from(cabin.seat);
-        for steer in [-0.34_f32, -0.17, 0.0, 0.17, 0.34] {
+        for steer in [-0.34_f32, -0.255, -0.17, -0.085, 0.0, 0.085, 0.17, 0.255, 0.34] {
             let car = GpuAgent { model, rot: glam::Quat::IDENTITY.to_array(), scale: 1.0, steer, ..Default::default() };
             let mut person = eo_agents::occupants::seated(&lib, &car, lib.meta.player_model, 1.0).unwrap();
             let mut rows = Vec::new();
@@ -65,6 +65,16 @@ fn both_hands_hold_every_wheel_over_the_whole_steering_range() {
                 let gaps: Vec<f32> = mesh.iter().filter(|v| (base..base + 16).contains(&v.1))
                     .map(|v| local.from_rim(side, v.0) - tube).collect();
                 let near = gaps.iter().copied().fold(f32::MAX, f32::min);
+                // each part of the hand's own nearest skin: the palm, then thumb and four fingers
+                let part: Vec<f32> = std::iter::once(base..base + 1).chain((0..5).map(|f| base + 1 + 3 * f..base + 4 + 3 * f))
+                    .map(|r| mesh.iter().filter(|v| r.contains(&v.1)).map(|v| local.from_rim(side, v.0) - tube).fold(f32::MAX, f32::min))
+                    .collect();
+                if car.steer == 0.0 || std::env::var_os("EO_GRIP_ALL").is_some() {
+                    eprintln!("{name} {steer:+.2} {s} palm/thumb/index..little mm: {:?}", part.iter().map(|g| (g * 1000.0).round() as i32).collect::<Vec<_>>());
+                }
+                for (k, g) in part.iter().enumerate() {
+                    if g.abs() > 0.004 { faults.push(format!("{name} {steer} {s} part {k}: {:.1} mm", g * 1000.0)); }
+                }
                 let touching = gaps.iter().filter(|&&g| g < 0.008).count();
                 let (shoulder, elbow, wrist) = (at(&format!("Bip01 {s} UpperArm")), at(&format!("Bip01 {s} Forearm")), at(&format!("Bip01 {s} Hand")));
                 let knuckle = at(&format!("Bip01 {s} Finger2"));

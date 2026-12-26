@@ -10,12 +10,18 @@ use glam::{Quat, Vec3};
 /// The wheel's turn at full road-wheel lock, as `agents_common.wgsl` draws it (rad).
 pub const WHEEL_LOCK_RAD: f32 = 1.16;
 pub const ROAD_LOCK_RAD: f32 = 0.34;
+/// The wheel's turn at full lock with `--hand-over-hand`: past both hands' first re-grip, so
+/// neither is left in the air with the wheel held there.
+pub const LONG_LOCK_RAD: f32 = 3.75;
 /// The hands sit this far above 9 and 3 o'clock (rad): the usual "9 and 3" grip rides a little high.
 const GRIP_ABOVE_RAD: f32 = 0.2;
 /// The palm's joints to its skin, and a finger joint to its skin (m), as the player body's mesh
 /// measures them against the rim (tests/wheel_grip.rs).
 pub const PALM_HALF_M: f32 = 0.025;
 const FINGER_HALF_M: f32 = 0.012;
+/// Each finger's own (index to little) over that: the index and middle are thicker, the little
+/// one thinner (tests/wheel_grip.rs: each finger's skin within 4 mm of the rim).
+const FINGER_OVER_M: [f32; 4] = [0.0035, 0.0035, 0.0, -0.003];
 /// Where the rim lies along wrist to middle knuckle.
 const PALM_ALONG: f32 = 0.75;
 /// A hand follows a rim of this radius (m) all the way round; on a larger wheel it slides and
@@ -26,7 +32,24 @@ const REACH_SHARE: f32 = 0.95;
 
 /// The turn of the drawn wheel about its axis for a road wheel angle (rad).
 pub fn wheel_turn(steer: f32) -> f32 {
-    -(steer / ROAD_LOCK_RAD).clamp(-1.0, 1.0) * WHEEL_LOCK_RAD
+    -(steer / ROAD_LOCK_RAD).clamp(-1.0, 1.0) * lock_rad()
+}
+
+/// The drawn wheel's turn at full lock now.
+pub fn lock_rad() -> f32 {
+    if eo_data::drive_next::on("hand-over-hand") { LONG_LOCK_RAD } else { WHEEL_LOCK_RAD }
+}
+
+/// The joint rows with the drawn lock in each body's wheel axis (cockpit.rs `bones_with_table`,
+/// agents_common.wgsl reads it). Unchanged at the usual lock, which the shader has itself.
+pub fn with_lock(mut rows: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
+    let lock = lock_rad();
+    if lock != WHEEL_LOCK_RAD && let Some(&[first, models, magic, _]) = rows.last() && magic == crate::cockpit::MAGIC {
+        for model in 0..models as usize {
+            rows[first as usize + 8 * model + 1][3] = lock;
+        }
+    }
+    rows
 }
 
 /// The rim where one hand holds it: its radius to the tube's centre, the tube centre's
@@ -161,13 +184,13 @@ pub struct Hand {
 }
 
 /// Turn each joint of a finger toward the rim until the next joint touches it.
-fn close_finger(pose: &mut BipPose, wheel: &Wheel, side: usize, base: usize, limits: [f32; 3]) {
-    let touch = wheel.grips[side].tube + FINGER_HALF_M;
+fn close_finger(pose: &mut BipPose, wheel: &Wheel, side: usize, base: usize, limits: [f32; 3], over: f32) {
+    let touch = wheel.grips[side].tube + FINGER_HALF_M + over;
     for (i, max) in limits.into_iter().enumerate() {
         let joint = base + i;
-        let step = 3.0_f32.to_radians();
+        let step = 1.0_f32.to_radians();
         let mut opening = None;
-        for _ in 0..(max / 3.0) as usize {
+        for _ in 0..max as usize {
             let at = pose.pos[joint];
             let next = if i < 2 { pose.pos[joint + 1] } else { at + (at - pose.pos[joint - 1]) * 0.9 };
             let near = wheel.nearest(side, next);
@@ -185,9 +208,113 @@ fn close_finger(pose: &mut BipPose, wheel: &Wheel, side: usize, base: usize, lim
     }
 }
 
+/// The seated driver from frame to frame: which hand has re-gripped the wheel how often, the
+/// right hand's trip to the shifter, and the body's give.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Motion {
+    /// The half turns each hand (left, right) has let go and caught up with.
+    regrips: [i32; 2],
+    /// Where its last re-grip started from, and how far it is (1: on the rim).
+    from: [i32; 2],
+    moved: [f32; 2],
+    /// Seconds into a shift; none while the hand stays on the wheel.
+    shift: Option<f32>,
+    reversing: bool,
+    speed: f32,
+    /// Smoothed: side and forward acceleration (m/s^2) and the road wheel angle (rad).
+    lateral: f32,
+    braking: f32,
+    steer: f32,
+}
+
+/// A hand's own range of the wheel it follows, counter-clockwise as the driver sees it, before it
+/// lets go (left, right): the one going down the rim first, the one pushing over the top after.
+const HOLDS_DEG: [(f32, f32); 2] = [(-150.0, 90.0), (-90.0, 150.0)];
+/// One re-grip, and one trip to the shifter and back (s).
+const REGRIP_S: f32 = 0.26;
+const SHIFT_S: f32 = 1.1;
+/// A car's wheelbase for the side pull the body gives to (m).
+const WHEELBASE_M: f32 = 2.8;
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Motion {
+    /// The driver just seated: the right hand selects drive.
+    pub fn boarded() -> Self {
+        Self { moved: [1.0; 2], shift: Some(0.0), ..Self::default() }
+    }
+
+    /// `dt` seconds on, with the car's signed forward `speed` (m/s) and road wheel angle `steer`.
+    pub fn step(&mut self, speed: f32, steer: f32, dt: f32) {
+        let dt = dt.clamp(1e-4, 0.1);
+        let ease = 1.0 - (-dt / 0.18).exp();
+        let side = (speed * speed * steer.tan() / WHEELBASE_M).clamp(-6.0, 6.0);
+        let decel = (-(speed.abs() - self.speed.abs()) / dt).clamp(-8.0, 8.0);
+        self.speed = speed;
+        self.lateral += (side - self.lateral) * ease;
+        self.braking += (decel - self.braking) * ease;
+        self.steer += (steer - self.steer) * ease;
+        let reversing = if speed < -0.25 { true } else if speed > 0.25 { false } else { self.reversing };
+        if reversing != self.reversing {
+            self.reversing = reversing;
+            self.shift.get_or_insert(0.0);
+        }
+        self.shift = self.shift.map(|t| t + dt).filter(|&t| t < SHIFT_S);
+        // counter-clockwise as seen from the seat
+        self.regrip(-wheel_turn(steer), dt);
+    }
+
+    /// The hands' re-grips with the wheel turned `turned` (rad, counter-clockwise from the seat),
+    /// `dt` seconds on.
+    fn regrip(&mut self, turned: f32, dt: f32) {
+        for m in &mut self.moved {
+            *m = (*m + dt / REGRIP_S).min(1.0);
+        }
+        for side in 0..2 {
+            // one hand in the air at a time, and none while the other is at the shifter
+            if self.moved[0] < 1.0 || self.moved[1] < 1.0 || self.shift.is_some() && side == 0 {
+                continue;
+            }
+            let held = (turned - std::f32::consts::PI * self.regrips[side] as f32).to_degrees();
+            let (lo, hi) = HOLDS_DEG[side];
+            let step = if held > hi + 0.5 { 1 } else if held < lo - 0.5 { -1 } else { 0 };
+            if step != 0 {
+                self.from[side] = self.regrips[side];
+                self.regrips[side] += step;
+                self.moved[side] = 0.0;
+            }
+        }
+    }
+
+    /// Hand `side`'s turn from its rest place (as `wheel_turn` signs it) with the wheel at `turn`,
+    /// and how far off the rim it is (0 on it, 1 at the top of a re-grip).
+    fn hand(&self, side: usize, turn: f32) -> (f32, f32) {
+        let m = self.moved[side];
+        let half = self.from[side] as f32 + (self.regrips[side] - self.from[side]) as f32 * smooth(m);
+        (turn + std::f32::consts::PI * half, 4.0 * m * (1.0 - m))
+    }
+
+    /// How much of the right hand is at the shifter, and its push (m forward).
+    fn shifting(&self) -> (f32, f32) {
+        let Some(t) = self.shift else { return (0.0, 0.0) };
+        let p = t / SHIFT_S;
+        let there = smooth(p / 0.35) * smooth((1.0 - p) / 0.35);
+        let push = smooth((p - 0.4) / 0.2) * if self.reversing { 0.03 } else { -0.03 };
+        (there, push)
+    }
+}
+
 /// Put both hands of the seated `pose` on the wheel turned by `turn`. `wheel` is in the pose's
 /// space, `bind` the pose's own skeleton at rest.
 pub fn grip(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f32) -> [Hand; 2] {
+    grip_moving(pose, bind, wheel, turn, &Motion { moved: [1.0; 2], ..Motion::default() }, None)
+}
+
+/// [`grip`] with the driver's own motion; `shifter` is the selector's knob in the pose's space.
+pub fn grip_moving(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f32, motion: &Motion, shifter: Option<Vec3>) -> [Hand; 2] {
     let arms = [
         (pp::J_L_UARM, pp::J_L_FARM, pp::J_L_HAND, pp::J_L_FINGER2, pp::J_L_FINGER0, 1.0_f32),
         (pp::J_R_UARM, pp::J_R_FARM, pp::J_R_HAND, pp::J_R_FINGER2, pp::J_R_FINGER0, -1.0),
@@ -205,7 +332,14 @@ pub fn grip(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f32) -> 
         let wrist = centre - palm * (wheel.grips[side].tube + PALM_HALF_M) - fingers * (length * PALM_ALONG);
         (fingers, palm, wrist, length)
     };
-    let frames = [0, 1].map(|side| place(side, turn));
+    // the body gives to the car: out of a bend, forward on the brakes, the head into the turn
+    let roll = (motion.lateral * 0.5).clamp(-3.0, 3.0).to_radians();
+    let pitch = (motion.braking * 0.4).clamp(-2.0, 3.0).to_radians();
+    let yaw = (motion.steer / ROAD_LOCK_RAD * 10.0).clamp(-10.0, 10.0).to_radians();
+    pose.rotate_subtree(pp::J_SPINE, Quat::from_rotation_z(roll) * Quat::from_rotation_x(pitch));
+    pose.rotate_subtree(pp::J_NECK, Quat::from_rotation_y(yaw) * Quat::from_rotation_z(-0.6 * roll));
+    let turns = [0, 1].map(|side| motion.hand(side, turn));
+    let frames = [0, 1].map(|side| place(side, turns[side].0));
     // lean the back to the wheel only as far as the farther hand needs
     let short = |pose: &BipPose| arms.iter().zip(&frames).any(|(arm, f)| {
         let reach = pose.pos[arm.0].distance(pose.pos[arm.1]) + pose.pos[arm.1].distance(pose.pos[arm.2]);
@@ -230,22 +364,50 @@ pub fn grip(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f32) -> 
     let frames = [0, 1].map(|side| {
         let (upper, fore, hand) = (arms[side].0, arms[side].1, arms[side].2);
         let reach = pose.pos[upper].distance(pose.pos[fore]) + pose.pos[fore].distance(pose.pos[hand]);
-        (0..=8).map(|k| place(side, turn * (1.0 - k as f32 * 0.1)))
+        let (turn, lift) = turns[side];
+        let mut f = (0..=8).map(|k| place(side, turn * (1.0 - k as f32 * 0.1)))
             .find(|f| pose.pos[upper].distance(f.2) > reach * 0.32)
-            .unwrap_or_else(|| place(side, 0.0))
+            .unwrap_or_else(|| place(side, 0.0));
+        // a re-grip lifts over the rim, toward the driver
+        f.2 += (wheel.grip_at(side, turn).1 - wheel.axis) * (0.035 * lift);
+        f
     });
+    let (at_shifter, push) = shifter.map_or((0.0, 0.0), |_| motion.shifting());
     let mut out = [Hand { wrist: Vec3::ZERO, palm: Vec3::ZERO }; 2];
     for side in 0..2 {
         let (upper, fore, hand, middle, thumb, sign) = arms[side];
-        let (fingers, palm, wrist, length) = frames[side];
+        let (mut fingers, mut palm, mut wrist, length) = frames[side];
+        let away = if side == 1 { at_shifter } else { 0.0 };
+        if let Some(knob) = shifter && away > 0.0 {
+            // the palm over the knob, fingers forward and down, the elbow back
+            let (ahead, down) = (Vec3::new(0.0, -0.35, 0.94), Vec3::new(0.0, -0.94, -0.35));
+            let over = knob + Vec3::new(0.0, PALM_HALF_M + 0.015, push) - ahead * (length * PALM_ALONG);
+            wrist = wrist.lerp(over, away) + Vec3::Y * (0.05 * 4.0 * away * (1.0 - away));
+            fingers = fingers.lerp(ahead, away).normalize_or(ahead);
+            palm = palm.lerp(down, away).normalize_or(down);
+        }
         // elbows down and out, clear of the lap
         pp::solve_two_bone_ik(pose, upper, fore, hand, wrist, Vec3::new(sign * 0.45, -0.85, -0.25));
         pp::reset_fingers_to_bind(pose, Some(bind), side == 1);
         pp::orient_hand_frame(pose, side == 1, fingers, palm);
-        for finger in 0..4 {
-            close_finger(pose, wheel, side, middle - 3 + finger * 3, [75.0, 90.0, 65.0]);
+        // off the rim the fingers open; at the shifter they lie loose over the knob
+        let lift = turns[side].1;
+        if away < 0.5 {
+            let mut around = *wheel;
+            around.grips[side].tube += 0.03 * lift + 0.06 * away;
+            for finger in 0..4 {
+                close_finger(pose, &around, side, middle - 3 + finger * 3, [75.0, 90.0, 65.0], FINGER_OVER_M[finger]);
+            }
+            close_finger(pose, &around, side, thumb, [45.0, 60.0, 60.0], 0.0);
+        } else {
+            for finger in 0..4 {
+                for (i, bend) in [22.0_f32, 30.0, 18.0].into_iter().enumerate() {
+                    let joint = middle - 3 + finger * 3 + i;
+                    let axis = (pose.pos[middle] - pose.pos[hand]).cross(palm).normalize_or_zero();
+                    pose.rotate_subtree(joint, Quat::from_axis_angle(axis, bend.to_radians() * away));
+                }
+            }
         }
-        close_finger(pose, wheel, side, thumb, [45.0, 60.0, 60.0]);
         let at = pose.pos[hand];
         let along = (pose.pos[middle] - at).normalize_or(fingers);
         let face = (palm - along * palm.dot(along)).normalize_or(palm);
@@ -254,10 +416,51 @@ pub fn grip(pose: &mut BipPose, bind: &[[f32; 3]], wheel: &Wheel, turn: f32) -> 
     out
 }
 
+/// Takes hand `right` of `pose` to `target`, the palm's middle, fingers along `fingers` and the
+/// palm facing `palm` (all in the pose's space), leaning from the waist by up to 40 degrees where
+/// the arm alone falls short: the one reach for handles, sills, clothes and door edges. The share
+/// of the way not reached is returned in metres (0: the palm is on the point).
+pub fn reach(pose: &mut BipPose, right: bool, target: Vec3, fingers: Vec3, palm: Vec3) -> f32 {
+    let (upper, fore, hand, middle) = if right { (pp::J_R_UARM, pp::J_R_FARM, pp::J_R_HAND, pp::J_R_FINGER2) } else { (pp::J_L_UARM, pp::J_L_FARM, pp::J_L_HAND, pp::J_L_FINGER2) };
+    let (fingers, palm) = (fingers.normalize_or(Vec3::Z), palm.normalize_or(Vec3::NEG_Y));
+    let length = pose.pos[hand].distance(pose.pos[middle]);
+    let wrist = target - fingers * (length * PALM_ALONG) - palm * PALM_HALF_M;
+    let arm = pose.pos[upper].distance(pose.pos[fore]) + pose.pos[fore].distance(pose.pos[hand]);
+    for _ in 0..20 {
+        let to = wrist - pose.pos[upper];
+        if to.length() <= arm * REACH_SHARE {
+            break;
+        }
+        // about the axis that brings the shoulder toward the target
+        let from_waist = pose.pos[upper] - pose.pos[pp::J_SPINE];
+        let axis = from_waist.cross(wrist - pose.pos[pp::J_SPINE]).normalize_or_zero();
+        if axis == Vec3::ZERO {
+            break;
+        }
+        pose.rotate_subtree(pp::J_SPINE, Quat::from_axis_angle(axis, 2.0_f32.to_radians()));
+    }
+    pp::solve_two_bone_ik(pose, upper, fore, hand, wrist, Vec3::new(if right { -0.45 } else { 0.45 }, -0.85, -0.25));
+    pp::orient_hand_frame(pose, right, fingers, palm);
+    pose.pos[hand].distance(wrist)
+}
+
 /// The player's own seated body over `car`, posed live: rows for the live palette, and `person`
 /// turned into the live rig's model. False (and `person` untouched) when this car or body has
 /// nothing to hold or no live palette.
 pub fn hold(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &mut Vec<[f32; 4]>) -> bool {
+    hold_moving(lib, car, person, rows, &Motion { moved: [1.0; 2], ..Motion::default() })
+}
+
+/// The body's own measured points (vehicle_rig.rs): the hands' places on the rim and the
+/// selector's knob, body space.
+fn measured(lib: &Library, model: u32) -> (Option<[Vec3; 2]>, Option<Vec3>, Option<Vec3>) {
+    let body = lib.meta.vehicle_models.iter().find(|&(_, &m)| m == model).map(|(body, _)| body);
+    let Some(rig) = body.and_then(|body| crate::vehicle_rig::of(lib, body)) else { return (None, None, None) };
+    (rig.points.grips, rig.points.wheel.map(|w| w.center), rig.points.shifter)
+}
+
+/// [`hold`] with the driver's own motion.
+pub fn hold_moving(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &mut Vec<[f32; 4]>, motion: &Motion) -> bool {
     let Some((model, joints, bind)) = lib.hero_locomotion.as_ref().map(|h| (h.model, h.joints as usize, &h.bind))
         .or_else(|| lib.player_live_rig.as_ref().map(|r| (r.model, r.joints as usize, &r.bind))) else { return false };
     // the live palette is the player body's skeleton alone; a car with its door open is being left
@@ -271,8 +474,19 @@ pub fn hold(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &mut Vec
     let Some(seated) = crate::occupants::seated(lib, &straight, person.model, person.scale) else { return false };
     let Some(mesh) = lib.models.get(person.model as usize).and_then(|m| lib.meshes.get(m.meshes[0] as usize)) else { return false };
     let mut pose = pp::sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, seated.clip as usize, seated.clip_phase, bind);
-    let wheel = wheel.in_space(Vec3::from(cabin.seat), car.scale / person.scale);
-    grip(&mut pose, bind, &wheel, wheel_turn(car.steer));
+    let (mut wheel, seat, scale) = (wheel, Vec3::from(cabin.seat), car.scale / person.scale);
+    let (grips, hub, shifter) = measured(lib, car.model);
+    // the profile's clock places on the rim, right hand then left
+    if let (Some(grips), Some(hub)) = (grips, hub) {
+        let (left, up) = frame(wheel.axis);
+        for (side, at) in [(0, grips[1]), (1, grips[0])] {
+            let d = at - hub;
+            wheel.grips[side].at = d.dot(up).atan2(d.dot(left).abs());
+        }
+    }
+    let wheel = wheel.in_space(seat, scale);
+    let shifter = shifter.map(|p| (p - seat) * scale);
+    grip_moving(&mut pose, bind, &wheel, wheel_turn(car.steer), motion, shifter);
     rows.clear();
     crate::hero_locomotion::write_skin_rows_exact(&pose, bind, joints, rows);
     person.model = model;
@@ -296,6 +510,48 @@ mod tests {
         }).collect()
     }
 
+    /// Steering to lock and back: each hand stays within its own range of the rim, never both in
+    /// the air, and both are home with the wheel straight.
+    #[test]
+    fn past_a_quarter_turn_the_hands_take_the_wheel_over_one_another_and_come_home() {
+        let mut m = Motion { moved: [1.0; 2], ..Motion::default() };
+        let mut most = 0.0_f32;
+        let lock = LONG_LOCK_RAD;
+        for to in [1.0_f32, 0.0, -1.0, 0.0] {
+            let from = match to as i32 { 0 => most.signum(), _ => 0.0 };
+            for k in 0..=240 {
+                let turned = lock * (from + (to - from) * (k as f32 / 180.0).min(1.0));
+                m.regrip(turned, 1.0 / 120.0);
+                assert!(m.moved[0] >= 1.0 || m.moved[1] >= 1.0, "both in the air at {turned}");
+                for side in 0..2 {
+                    let (held, _) = m.hand(side, -turned);
+                    assert!((-held).to_degrees().abs() < 185.0, "hand {side} at {held} with the wheel at {turned}");
+                }
+            }
+            most = to;
+            if to != 0.0 {
+                assert!(m.regrips != [0, 0], "no re-grip on the way to {to}");
+                assert!(m.moved == [1.0; 2], "a hand left in the air at lock");
+            } else {
+                assert_eq!(m.regrips, [0, 0], "home again");
+            }
+        }
+    }
+
+    #[test]
+    fn the_right_hand_goes_to_the_shifter_for_reverse_and_drive_and_comes_back() {
+        let mut m = Motion { moved: [1.0; 2], ..Motion::default() };
+        for (speed, shifts) in [(3.0_f32, false), (-2.0, true), (3.0, true)] {
+            let mut most = 0.0_f32;
+            for _ in 0..180 {
+                m.step(speed, 0.0, 1.0 / 120.0);
+                most = most.max(m.shifting().0);
+            }
+            assert_eq!(m.shifting().0, 0.0, "back on the wheel");
+            assert_eq!(most > 0.99, shifts, "{speed}: {most}");
+        }
+    }
+
     #[test]
     fn the_rim_is_measured_and_turns_as_the_shader_turns_it() {
         let (hub, axis) = (Vec3::new(0.37, 0.84, 0.4), Quat::from_rotation_x(0.45) * Vec3::Z);
@@ -309,6 +565,6 @@ mod tests {
         // steering left (positive road angle) lifts the right hand
         assert!(w.grip_at(1, wheel_turn(0.34)).0.y > right.y + 0.1);
         let shader = include_str!("../../eo-render/src/agents_common.wgsl");
-        assert!(shader.contains("-clamp(a.steer / 0.34, -1.0, 1.0) * 1.16"));
+        assert!(shader.contains("-clamp(a.steer / 0.34, -1.0, 1.0) * select(1.16, ag_bones[row + 1u].w"));
     }
 }

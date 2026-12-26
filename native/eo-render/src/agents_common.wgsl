@@ -255,7 +255,8 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
                 let axis = ag_bones[row + 1u].xyz;
                 // the wheel by the seated hands' own turn (eo-agents occupants.rs STEERING);
                 // needles from empty over 264 degrees (local coupe's SWEEP) to 120 mph, 8000 rpm
-                var angle = -clamp(a.steer / 0.34, -1.0, 1.0) * 1.16;
+                // (`--hand-over-hand`) a longer lock rides in the axis row (wheel_grip.rs `with_lock`)
+                var angle = -clamp(a.steer / 0.34, -1.0, 1.0) * select(1.16, ag_bones[row + 1u].w, ag_bones[row + 1u].w > 0.0);
                 if (part == 28u) { angle = clamp(abs(a.speed) / 53.6448, 0.0, 1.0) * 4.60767; }
                 if (part == 29u) { angle = f32(a.clip & 0xfffu) / 4095.0 * 4.60767; }
                 if (dot(axis, axis) > 0.5) {
