@@ -212,6 +212,11 @@ fn sky_on(bits: u32, flag: u32) -> bool {
 /// haze thins with height (scale height 400 m, a 20 m dead band), so a ray
 /// climbing or falling |dh| metres crosses (1 - e^-u) / u of the range fog's
 /// view depth, u = (|dh| - 20) / 400.
+// The aerosol left above a marine inversion, as a share of the layer's under it: about 0.01
+// against 0.068 /km (photo.rs `SF_AEROSOL_EXT_PER_KM`) at 550 nm; an assumed round figure for
+// free-tropospheric air, not a measurement over this coast.
+const SKY_ABOVE_BANK_SHARE: f32 = 0.15;
+
 fn sky_path_density(dh: f32) -> f32 {
     let u = max(abs(dh) - 20.0, 0.0) / 400.0;
     return select(1.0, (1.0 - exp(-u)) / u, u > 1e-2);

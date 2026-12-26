@@ -970,6 +970,15 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
             aer = aer * mix(0.60, 0.92, smoothstep(800.0, 5200.0, dist));
         }
     }
+    // (`thin_fog`, a marine bank) the city's aerosol is held under the inversion: above the bank
+    // the path keeps only `SKY_ABOVE_BANK_SHARE` of it, and the far hills stand clear
+    if (skyu.lamps.w > 0.0 && skyu.cloud3.x > 0.0002) {
+        let lid = skyu.cloud3.y - skyu.fog2.x + 25.0;
+        let lo = min(eye_y, eye_y + dh);
+        let hi = max(eye_y, eye_y + dh);
+        let under = select(clamp((lid - lo) / max(hi - lo, 1e-3), 0.0, 1.0), 1.0, hi <= lid);
+        dens = dens * mix(1.0, mix(SKY_ABOVE_BANK_SHARE, 1.0, under), min(skyu.lamps.w, 1.0));
+    }
     let ray = AT_RAY * 0.001 * exp(-max(eye_y + 0.5 * dh, 0.0) / 8000.0);
     // (`--spectral-air`) the aerosol by its Angstrom law in each channel (`atmo_s`, 1 at 550 nm)
     let spec_air = vol_spectral_air_on();
@@ -1839,6 +1848,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let dt = tn - tprev;
                 tprev = tn;
                 let p = eye + dir * t;
+                // (mornings, `fog2.y`) a bank kilometres off lies flat at its top: its rolls and
+                // the sheet's swing stood above the horizon as soft blobs, under steps longer
+                // than the rolls
+                let far_b = smoothstep(2500.0, 9000.0, t) * skyu.fog2.y * min(billows, 1.0);
                 var sig = 0.0;
                 var top = skyu.cloud3.y;
                 var roll = 0.0;
@@ -1863,11 +1876,12 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         // (under the lowest trough the fog is whole, over the highest crest there is none)
                         let mid = top - skyu.fog2.x * billows;
                         if (p.y > mid - 80.0 * billows && p.y < mid + 60.0 * billows) {
-                            crest = vol_billow(p.xz, vol_footprint(t));
+                            crest = vol_billow(p.xz, max(vol_footprint(t), 0.5 * dt * skyu.fog2.y));
                         }
                         top = top + (crest * 110.0 - 55.0 - skyu.fog2.x) * billows;
                         roll = mix(roll_m, 22.0, min(billows, 1.0));
                     }
+                    top = mix(top, skyu.cloud3.y - skyu.fog2.x, 0.9 * far_b);
                     let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_mar_on);
                     if (transport_fast() && top_f == 0.0) { continue; }
                     let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
@@ -1891,11 +1905,12 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         // (under the lowest trough the fog is whole, over the highest crest there is none)
                         let mid = top - skyu.fog2.x * billows;
                         if (p.y > mid - 80.0 * billows && p.y < mid + 60.0 * billows) {
-                            crest = vol_billow(p.xz, vol_footprint(t));
+                            crest = vol_billow(p.xz, max(vol_footprint(t), 0.5 * dt * skyu.fog2.y));
                         }
                         top = top + (crest * 110.0 - 55.0 - skyu.fog2.x) * billows;
                         roll = mix(mp.z, 22.0, min(billows, 1.0));
                     }
+                    top = mix(top, skyu.cloud3.y - skyu.fog2.x, 0.9 * far_b);
                     let top_f = select(smoothstep(top, top - roll, p.y), 1.0 - smoothstep(top - roll, top, p.y), cs_mar_on);
                     if (transport_fast() && top_f == 0.0) { continue; }
                     let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
@@ -1917,6 +1932,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let other = vol_billow(p.xz + toward, max(vol_footprint(t), 40.0));
                     let other_top = base_top + (other * 110.0 - 55.0 - skyu.fog2.x) * billows;
                     bsun = 1.0 - 0.85 * min(billows, 1.0) * clamp((other_top - p.y - 10.0) / 50.0, 0.0, 1.0);
+                    bsun = mix(bsun, 1.0, far_b);
                 }
                 if (cs_storm > 0.001) {
                     sig = sig * mix(1.0, 0.18, cs_storm);
