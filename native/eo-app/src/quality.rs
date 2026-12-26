@@ -285,6 +285,8 @@ pub struct NpcLifeOptions {
     /// the crowd's own skeletons, moved by the crowd's clips. No simulation or
     /// network bit.
     pub human_skeleton: bool,
+    /// Bake optional motion packs on the generator bind, keeping fitted actors compatible.
+    pub human_motions: bool,
     pub no_human_cache: bool,
     /// Source when unset, varied when requested. A negative switch closes both style overrides.
     pub portrait_hair: Option<bool>,
@@ -292,6 +294,8 @@ pub struct NpcLifeOptions {
     pub portrait_sculpt: bool,
     pub portrait_tint: bool,
     pub human_recipes: bool,
+    /// Fit adult body profiles once on the generator's existing binds.
+    pub human_proportions: bool,
     /// (`--player-dna`) the digital humans' strand hair.
     pub strand_hair: bool,
     /// (`--npc-hero`) the hero's street reflection and bounce probe.
@@ -341,12 +345,14 @@ impl NpcLifeOptions {
             human_generator: None,
             human_body: eo_agents::humans::BodyStyle::Original,
             human_skeleton: false,
+            human_motions: false,
             no_human_cache: false,
             portrait_hair: None,
             portrait_hair_all: None,
             portrait_sculpt: false,
             portrait_tint: false,
             human_recipes: false,
+            human_proportions: false,
             strand_hair: mask & NPC_STRAND_HAIR != 0,
             hero_probe: mask & NPC_HERO_PROBE != 0,
             portrait_dof: mask & NPC_PORTRAIT_DOF != 0,
@@ -879,12 +885,14 @@ pub struct Switches {
     human_sculpt: bool,
     human_closeup: bool,
     human_skeleton: bool,
+    human_motions: bool,
     no_human_cache: bool,
     portrait_hair: Option<bool>,
     portrait_hair_all: Option<bool>,
     portrait_sculpt: bool,
     portrait_tint: bool,
     human_recipes: bool,
+    human_proportions: bool,
     // (`--photoreal` / `--no-photoreal`; opt-in everywhere, no tier or play-look sets it)
     photoreal: Option<bool>,
     // the critic-gated lighting switches the line named (eo-ui light_switches: `--sky-transport`,
@@ -1785,8 +1793,16 @@ impl Switches {
                 self.human_sculpt = flag == "--human-sculpt";
                 0
             }
+            "--human-motions" | "--no-human-motions" => {
+                self.human_motions = flag == "--human-motions";
+                0
+            }
             "--shared-skeleton" | "--no-shared-skeleton" => {
                 self.human_skeleton = flag == "--shared-skeleton";
+                0
+            }
+            "--human-proportions" | "--no-human-proportions" => {
+                self.human_proportions = flag == "--human-proportions";
                 0
             }
             "--human-recipes" | "--no-human-recipes" => {
@@ -2354,7 +2370,10 @@ impl Switches {
         if self.human_generator.is_some() {
             a.npc.human_body = self.human_body.with_sculpt(self.human_sculpt).with_closeup(self.human_closeup);
             a.npc.human_skeleton = self.human_skeleton;
+            a.npc.human_motions = self.human_motions && !self.human_skeleton;
             a.npc.human_recipes = self.human_recipes;
+            a.npc.human_proportions = self.human_proportions
+                && a.npc.human_body != eo_agents::humans::BodyStyle::Original;
         }
         a.npc.no_human_cache = self.no_human_cache;
         a.npc.portrait_hair = self.portrait_hair;
@@ -3414,6 +3433,31 @@ mod tests {
         assert!(parse(&[]).animal_sounds && parse(&["--quality", "low"]).animal_sounds);
         assert!(!parse(&["--pigeons", "--no-animal-sounds"]).animal_sounds);
         assert!(parse(&["--no-animal-sounds", "--animal-sounds"]).animal_sounds);
+    }
+
+    #[test]
+    fn human_motions_use_the_original_bind_and_preserve_simulation_switches() {
+        let original = parse(&["--human-generator", "37"]);
+        let cast = parse(&["--human-generator", "37", "--human-motions"]);
+        assert!(!original.npc.human_motions);
+        assert!(cast.npc.human_motions && !cast.npc.human_skeleton);
+        assert_eq!(cast.npc.mask(), original.npc.mask());
+        assert!(!parse(&["--human-motions", "--no-human-generator"]).npc.human_motions);
+        assert!(!parse(&["--human-generator", "--human-motions", "--no-human-motions"]).npc.human_motions);
+        let shared = parse(&["--human-generator", "--shared-skeleton", "--human-motions"]);
+        assert!(shared.npc.human_skeleton && !shared.npc.human_motions);
+    }
+
+    #[test]
+    fn human_proportions_require_a_fitted_generator_and_respect_the_last_switch() {
+        let cast = ["--human-generator", "37", "--human-body"];
+        assert!(!parse(&cast).npc.human_proportions);
+        assert!(!parse(&["--human-proportions"]).npc.human_proportions);
+        assert!(!parse(&["--human-generator", "37", "--no-human-body", "--human-proportions"]).npc.human_proportions);
+        let on = parse(&[&cast[..], &["--human-proportions"]].concat());
+        assert!(on.npc.human_proportions);
+        assert_eq!(parse(&cast).npc.mask(), on.npc.mask());
+        assert!(!parse(&[&cast[..], &["--human-proportions", "--no-human-proportions"]].concat()).npc.human_proportions);
     }
 
     #[test]

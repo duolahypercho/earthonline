@@ -3936,13 +3936,41 @@ pub(crate) fn portrait_options(
     s: &mut eo_assets::material_live::LiveRecords,
     npc: crate::quality::NpcLifeOptions,
     actor_installed: bool,
-) -> Result<(PortraitHair, eo_agents::library::metahuman::PortraitStyle)> {
+) -> Result<(PortraitHair, eo_agents::library::metahuman::PortraitStyle, Option<eo_agents::humans::Build>)> {
     if npc.people_portrait {
         s.set_drawn("npc/portrait");
     }
     let (hair, actor) = portrait_hair(s, npc.portrait_hair, npc.portrait_hair_all)?;
     let sculpt = npc.people_portrait && npc.portrait_sculpt && actor_installed;
-    Ok((hair, portrait_style(s, actor, sculpt)?))
+    let profile = (npc.people_portrait && npc.human_proportions && actor_installed)
+        .then(|| portrait_build(s)).transpose()?;
+    Ok((hair, portrait_style(s, actor, sculpt)?, profile))
+}
+
+/// Resolve actor overrides before cooking. A previous settings table still
+/// gives a complete starting profile during a rolling engine update.
+fn portrait_build(s: &mut eo_assets::material_live::LiveRecords) -> Result<eo_agents::humans::Build> {
+    use eo_agents::humans::Build;
+    let base = Build::starting(true);
+    let here = crate::scoped_settings::in_city(s);
+    let read = |key, value: f32| -> Result<f32> {
+        if s.setting(key).is_none() {
+            return Ok(value);
+        }
+        Ok(s.resolve_number(key, &here, f64::from(value))? as f32)
+    };
+    Build {
+        height_m: read("npc/portrait.actor_height_m", base.height_m)?,
+        frame: read("npc/portrait.actor_frame", base.frame)?,
+        chest: read("npc/portrait.actor_chest", base.chest)?,
+        waist: read("npc/portrait.actor_waist", base.waist)?,
+        hips: read("npc/portrait.actor_hips", base.hips)?,
+        seat: read("npc/portrait.actor_seat", base.seat)?,
+        shoe: read("npc/portrait.actor_shoe", base.shoe)?,
+        fat: read("npc/portrait.actor_fat", base.fat)?,
+        muscle: read("npc/portrait.actor_muscle", base.muscle)?,
+        definition: read("npc/portrait.actor_definition", base.definition)?,
+    }.checked()
 }
 
 /// Read once before the cook so library reloads keep the same cast and walker.
@@ -4015,6 +4043,7 @@ pub(crate) struct LibraryRecipe {
     metahuman_fit: Option<crate::quality::ActorSource>,
     metahuman_crowd: Option<crate::quality::ActorSource>,
     actor_style: eo_agents::library::metahuman::PortraitStyle,
+    actor_build: Option<eo_agents::humans::Build>,
     test_character: Option<eo_agents::test_characters::Selection>,
     coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
     rail_ground: Ground,
@@ -4054,10 +4083,10 @@ impl LibraryRecipe {
                 let root = source.checked_root(&self.repo)?;
                 lib = if let Some(profile) = &self.metahuman_fit {
                     let dir = profile.fit_root(&self.repo)?;
-                    lib.with_styled_portrait(&root, Some(&dir), self.opts.npc.people_portrait, self.actor_style)
+                    lib.with_portrait_build(&root, Some(&dir), self.opts.npc.people_portrait, self.actor_style, self.actor_build)
                         .map_err(|err| anyhow::anyhow!("--metahuman-fit {} for {}: {err:#}", dir.display(), root.display()))?
                 } else {
-                    lib.with_styled_portrait(&root, None, self.opts.npc.people_portrait, self.actor_style)
+                    lib.with_portrait_build(&root, None, self.opts.npc.people_portrait, self.actor_style, self.actor_build)
                         .map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?
                 };
             }
@@ -4419,19 +4448,20 @@ impl AgentRuntime {
         // (`--fleet-v4`) the bodies fleet-v4 holds, cooked from its files instead of fleet-v3's.
         let car_materials = args.look.car_materials > 0 || args.look.car_contact > 0;
         // (`--npc-life`) the residents' clips and walk, the child avatars, the handheld props and the dog.
-        let (portrait_hair, actor_style) = if opts.npc.human_generator.is_some() {
+        let (portrait_hair, actor_style, actor_build) = if opts.npc.human_generator.is_some() {
             crate::scoped_settings::store()
                 .and_then(|mut s| portrait_options(&mut s, opts.npc, args.metahuman_actor.is_some()))
                 .unwrap_or_else(|err| {
                     eprintln!("agents: using source face and hair: {err:#}");
-                    (PortraitHair::Source, PortraitHair::Source.into())
+                    (PortraitHair::Source, PortraitHair::Source.into(), None)
                 })
         } else {
-            (PortraitHair::Source, PortraitHair::Source.into())
+            (PortraitHair::Source, PortraitHair::Source.into(), None)
         };
         let cook = eo_agents::library::CookOptions {
             portrait_hair,
             recipe_seed: opts.npc.human_generator.filter(|_| opts.npc.human_recipes),
+            build_seed: opts.npc.human_generator.filter(|_| opts.npc.human_proportions),
             gltf_materials: args.look.pbr.materials(),
             gltf_factors_only: !args.look.pbr.maps(),
             gltf_transmission: args.look.pbr.has(eo_render::brdf::PbrFeatures::TRANSMISSION),
@@ -4457,6 +4487,7 @@ impl AgentRuntime {
             generate_outfits: opts.npc.human_generator.is_some(),
             human_body: opts.npc.human_body,
             shared_skeleton: opts.npc.human_skeleton,
+            generated_motions: opts.npc.human_motions,
             sf_patrol_sedan: args.sf_patrol_sedan,
             fleet_v4: args.fleet_v4,
             studio_cars: args.studio_cars,
@@ -4478,7 +4509,7 @@ impl AgentRuntime {
             metahuman_actor: args.metahuman_actor.clone(),
             metahuman_fit: args.metahuman_fit.clone(),
             metahuman_crowd: args.metahuman_crowd.clone(),
-            actor_style, test_character, coupe, rail_ground: rt.ground.clone(),
+            actor_style, actor_build, test_character, coupe, rail_ground: rt.ground.clone(),
         };
         rt.recipe = Some(recipe.clone());
         let footprints_slot = rt.model_footprints.clone();
@@ -8496,6 +8527,34 @@ mod tests {
     }
 
     #[test]
+    fn portrait_build_follows_the_city_layer_only_on_the_installed_actor() {
+        use eo_assets::material_live::LiveRecords;
+        use eo_data::scoped::Layer;
+        use eo_agents::humans::Build;
+        let raw = ["--human-generator", "37", "--human-body", "--human-proportions",
+            "--npc-hero", "--people-portrait"].map(String::from);
+        let mut npc = crate::parse_args_from(&raw).unwrap().npc;
+        let mut s = LiveRecords::default();
+        let profile = |s: &mut LiveRecords, npc, installed| portrait_options(s, npc, installed).unwrap().2;
+        assert_eq!(profile(&mut s, npc, true), Some(Build::starting(true)));
+        s.add_settings().unwrap();
+        assert_eq!(profile(&mut s, npc, true), Some(Build::starting(true)));
+        let layer = |at: &str| Layer { at: serde_json::from_str(at).unwrap(), ..Layer::default() };
+        s.set_layer(layer(r#"{
+            "world":{"npc/portrait.actor_frame":-0.65,"npc/portrait.actor_height_m":1.89,
+                     "npc/portrait.actor_muscle":0.76,"npc/portrait.actor_shoe":0.1},
+            "city/sf":{"npc/portrait.actor_height_m":1.81,"npc/portrait.actor_hips":-0.22}
+        }"#)).unwrap();
+        let expected = Build { height_m: 1.81, frame: -0.65, muscle: 0.76,
+            hips: -0.22, shoe: 0.1, ..Build::starting(true) };
+        assert_eq!(profile(&mut s, npc, true), Some(expected));
+        assert!(profile(&mut s, npc, false).is_none());
+        npc.human_proportions = false;
+        assert!(profile(&mut s, npc, true).is_none());
+        assert!(s.set_layer(layer(r#"{"world":{"npc/portrait.actor_fat":1.15}}"#)).is_err());
+    }
+
+    #[test]
     fn portrait_sculpt_preserves_the_cut_and_respects_the_launch_switch() {
         use eo_assets::material_live::LiveRecords;
         use eo_data::scoped::Layer;
@@ -8613,6 +8672,7 @@ mod tests {
             metahuman_fit: args.metahuman_fit,
             metahuman_crowd: args.metahuman_crowd,
             actor_style: PortraitHair::Source.into(),
+            actor_build: None,
             test_character: None,
             coupe: None,
             rail_ground: Ground::Flat,

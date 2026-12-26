@@ -313,7 +313,9 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--portrait-hair-all".into(), "--no-portrait-hair-all".into()));
     registered.insert(("--portrait-sculpt".into(), "--no-portrait-sculpt".into()));
     registered.insert(("--portrait-tint".into(), "--no-portrait-tint".into()));
+    registered.insert(("--human-motions".into(), "--no-human-motions".into()));
     registered.insert(("--human-recipes".into(), "--no-human-recipes".into()));
+    registered.insert(("--human-proportions".into(), "--no-human-proportions".into()));
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
     registered.insert(("--npc-living".into(), "--no-npc-living".into()));
     registered.insert(("--npc-behavior".into(), "--no-npc-behavior".into()));
@@ -518,6 +520,18 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     portrait["restart_required"] = json!(true);
     portrait["unit"] = json!("boolean");
     portrait["range"] = json!([false, true]);
+    let size = &mut status["launch_switches"]["human-proportions"];
+    size["requires"] = json!("Human generator and fitted bodies. Fits adult profiles to the shared bind. With an installed portrait actor, the npc/portrait.actor_* dimensions override its starting profile.");
+    size["default"] = json!(false);
+    size["restart_required"] = json!(true);
+    size["unit"] = json!("boolean");
+    size["range"] = json!([false, true]);
+    let retarget = &mut status["launch_switches"]["human-motions"];
+    retarget["requires"] = json!("Human generator with the original bind. Uses the optional motion packs or falls back to generated loops. The shared-skeleton switch takes precedence.");
+    retarget["default"] = json!(false);
+    retarget["restart_required"] = json!(true);
+    retarget["unit"] = json!("boolean");
+    retarget["range"] = json!([false, true]);
     let recipes = &mut status["launch_switches"]["human-recipes"];
     recipes["requires"] = json!("Human generator. Each seed pairs faces, compatible bodies and garments when the library loads. Slot zero keeps the authored player.");
     recipes["default"] = json!(false);
@@ -1198,7 +1212,7 @@ mod tests {
     #[test]
     fn portrait_has_a_reversible_launch_control_in_the_play_registry() {
         let pairs = crate::switch_census::play_switch_pairs();
-        for name in ["people-portrait", "portrait-hair", "portrait-sculpt", "portrait-tint", "portrait-hair-all", "human-recipes"] {
+        for name in ["people-portrait", "portrait-hair", "portrait-sculpt", "portrait-tint", "portrait-hair-all", "human-recipes", "human-proportions", "human-motions"] {
             let pair = (format!("--{name}"), format!("--no-{name}"));
             assert!(pairs.contains(&pair));
             assert!(!is_live(name));

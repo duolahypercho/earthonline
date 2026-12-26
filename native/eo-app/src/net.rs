@@ -892,8 +892,13 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         human_generator: a.npc.human_generator,
         human_body: a.npc.human_body,
         human_skeleton: a.npc.human_skeleton,
+        human_motions: a.npc.human_motions,
         no_human_cache: a.npc.no_human_cache,
         portrait_hair: a.npc.portrait_hair,
+        portrait_hair_all: a.npc.portrait_hair_all,
+        portrait_sculpt: a.npc.portrait_sculpt,
+        portrait_tint: a.npc.portrait_tint,
+        human_proportions: a.npc.human_proportions,
         human_recipes: a.npc.human_recipes,
         live_motion: detail && a.npc.live_motion,
         realism: detail && a.npc.realism,
@@ -3697,6 +3702,11 @@ mod tests {
         let npc = configured(&[]);
         assert_eq!(npc.human_generator, Some(17));
         assert!(npc.human_recipes && npc.people_portrait && npc.people_wardrobe);
+        assert!(!npc.human_proportions);
+        let cast = configured(&["--human-motions", "--human-proportions", "--portrait-sculpt", "--portrait-tint", "--portrait-hair-all"]);
+        assert!(cast.human_motions && cast.human_proportions && cast.portrait_tint && cast.portrait_sculpt);
+        assert_eq!(cast.portrait_hair_all, Some(true));
+        assert!(!cast.any_sim());
         assert!(npc.live_pose && npc.hd_head && npc.morphs && npc.eyes && npc.sss && npc.eye_chart);
         assert!(npc.strand_hair && npc.hair_hq && npc.portrait_hair == Some(true));
         assert!(!npc.any_sim() && !npc.human_dna && !npc.hero_cast);
