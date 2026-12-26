@@ -111,7 +111,7 @@ const STUMBLE: f32 = 2.15;
 /// The player starts in while the driver is still finding their feet.
 const ENTER: f32 = 2.35;
 /// Seated, the door shut.
-const SIT: f32 = 4.5;
+const SIT: f32 = 4.6;
 /// The driver has their balance back this long after `STUMBLE`.
 const RECOVER_S: f32 = 1.0;
 /// The entry ladder's phase the player holds while pulling: leaning to the
@@ -482,7 +482,11 @@ impl PullOut {
             (ENTER, v(0.0, 0.67, 0.0)),
         ]) + v(0.12 * struggle, 0.0, 0.0);
         if entering {
-            pelvis = way_in + v(0.0, 0.92 * (1.0 - sit) + occupants::CAR_HIP_M * sit, 0.0);
+            // Ducking under a low roof dips the hips; a seat above the standing
+            // hip (a van) is climbed to, and dipping would pass through it.
+            let low = ((0.92 - seat.y) / 0.4).clamp(0.0, 1.0);
+            let up = 0.92 * (1.0 - sit) + (seat.y + occupants::CAR_HIP_M) * sit;
+            pelvis = v(way_in.x, up - 0.075 * 4.0 * sit * (1.0 - sit) * low, way_in.z);
             let duck = smooth(0.32, 0.45, player_entry) * (1.0 - smooth(0.68, 0.86, player_entry));
             spine = v(0.0, 0.67 - 0.07 * sit, 0.0).lerp(v(0.14, 0.40, 0.10), duck);
         }
