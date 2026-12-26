@@ -452,7 +452,8 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             out.depth_ao = mix(0.48, 1.0, smoothstep(0.0, 0.52, v_along)) * mix(0.78, 1.0, cyl_z);
         } else if (out.groom_kind == HERO_GROOM_EYELASH) {
             // 3D Graduated Curved Eyelashes (`kind == 3`): rich dark glossy keratin tapering to fine tips!
-            let lash_w = mix(0.95, 0.20, pow(v_along, 1.35));
+            let lash_w = mix(0.95, 0.20, pow(v_along, 1.35)) *
+                select(1.0, mix(0.42, 0.83, fract(157.6 * out.strand_id)), out.integrated && hero_is_portrait(inst.rig_info.y));
             var across_c = 1.0 - smoothstep(lash_w * 0.44, lash_w, edge_d);
             if (out.integrated) {
                 across_c = hhair_box(u_across, width_px, lash_w);
@@ -468,7 +469,10 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             out.depth_ao = mix(0.72, 1.0, v_along) * mix(0.80, 1.0, cyl_z);
         } else if (out.groom_kind == HERO_GROOM_EYEBROW) {
             // 3D Chevron Directional Eyebrow Hairs (`kind == 2`): soft layered feathered keratin (`<= 0.54`)!
-            let brow_base = select(0.84, 0.985, hero_is_portrait(inst.rig_info.y) && out.integrated);
+            // De-correlate the sequential fibre IDs without changing the
+            // tapered silhouette or the conservative raster footprint.
+            let diameter = mix(0.44, 0.79, fract(157.6 * out.strand_id));
+            let brow_base = select(0.84, diameter, hero_is_portrait(inst.rig_info.y) && out.integrated);
             let brow_w = mix(brow_base, 0.20, pow(v_along, 1.25));
             var across_c = 1.0 - smoothstep(brow_w * 0.40, brow_w, edge_d);
             if (out.integrated) {
@@ -838,7 +842,16 @@ fn hhair_shade(in: HeroVertOut, s: HeroHairSample) -> vec3<f32> {
         * (env_spec_w * (0.45 + 0.55 * s.root_to_tip) * mix(0.14, 1.0, day_w) * out_w)
         * mix(vec3<f32>(1.0), hair_hue_t, 0.45);
 
-    acc = (acc + ind_diff + sky_ibl_spec + ind_spec) * s.depth_ao;
+    // Close to the lid and brow the fibres occlude each other. The direct
+    // response above models an isolated cylinder, including its white
+    // Fresnel flash. Fade its exposed solid angle toward the root while
+    // retaining diffuse bounce from the skin below the hairs.
+    var lit = acc + ind_diff + sky_ibl_spec + ind_spec;
+    if (is_facial_hair && s.integrated && hero_is_portrait(inst.rig_info.y)) {
+        let exposed = mix(0.24, 0.63, smoothstep(0.16, 0.98, s.root_to_tip));
+        lit = (acc + sky_ibl_spec + ind_spec) * exposed + ind_diff;
+    }
+    acc = lit * s.depth_ao;
 
     let hl = lk_luma(acc);
     let knee = max(skyu.bloom.x * 0.85, 1.4);

@@ -979,6 +979,13 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             // The mouth and orbital folds already have local shadowing.
             // Allow shallow dermal diffusion into the baked cavity.
             out.ao = mix(out.ao, sqrt(out.ao), 0.91);
+            // The local groom bake contributes a short-range shadow to the
+            // brow ridge. Keep the eye socket's own visibility independent.
+            let groom_band = smoothstep(0.022, 0.053, hy) * (1.0 - smoothstep(0.105, 0.159, hy))
+                * smoothstep(0.01, 0.054, ax) * (1.0 - smoothstep(0.22, 0.31, ax));
+            let shelter = saturate(0.99 - in.head_local_ao.w) * groom_band * front;
+            out.albedo *= 1.0 - shelter * 0.73;
+            out.pore_cav *= 1.0 - shelter;
             // The fitted face uses a continuous skin material through
             // the vermilion. Account for the opposite lip occluding the
             // sky on the inward-facing part of this surface as well.

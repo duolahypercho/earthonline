@@ -424,7 +424,15 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
     if (is_cornea_shell && chart == 155u && (mat.flags & HERO_M_ATLAS) != 0u) {
         if (!lid_pass) { return vec4<f32>(0.0); }
         // Premultiplied absorption over the lit eye, before the m7 wet edge.
-        return vec4<f32>(0.0, 0.0, 0.0, heye_lid_opacity(in.uv));
+        var opacity = heye_lid_opacity(in.uv);
+        if (hero_is_portrait(inst.rig_info.y)) {
+            // The soft lid shell shares its animation with the lids. Carry a
+            // denser contact shadow at the upper lashes and a lighter seal below.
+            let h = in.uv.y;
+            let seal = (1.0 - smoothstep(0.03, 0.38, h)) * 0.45 + smoothstep(0.80, 1.0, h) * 0.24;
+            opacity += (1.0 - opacity) * seal;
+        }
+        return vec4<f32>(0.0, 0.0, 0.0, opacity);
     }
     let is_hero_cast = (vflags & HERO_VF_HERO_CAST) != 0u;
     let is_human_dna = HF_HUMAN_DNA && (inst.rig_info.w & HERO_IFLAG_HUMAN_DNA) != 0u;
@@ -564,6 +572,20 @@ fn hero_eye_eval(in: HeroVertOut, is_front: bool) -> vec4<f32> {
             let pad = 0.5 / f32(textureDimensions(h_hd_body_albedo).x);
             let uv = vec2<f32>(0.5, 0.0) + clamp(in.uv * 0.5, vec2<f32>(pad), vec2<f32>(0.5 - pad));
             let coverage = textureSampleGrad(h_hd_body_albedo, h_samp_clamp, uv, i32(hd_layer), duvx * 0.5, duvy * 0.5).a;
+            if (hero_is_portrait(inst.rig_info.y)) {
+                // The tear margin is narrower than a pixel at conversational
+                // distance. Integrate the sun lobe over its normal footprint.
+                // The sky reflection sees the same enclosure as the cornea.
+                let cos_incidence = max(0.0, dot(ng, look.key_dir.xyz));
+                let spread = pow(clamp(variance * 1.75, 0.0028, 0.028), 0.25);
+                let highlight = hero_ggx(ng, v, look.key_dir.xyz, vec3<f32>(0.022), spread);
+                let reflected = reflect(-v, ng);
+                let skyward = smoothstep(-0.18, 0.68, reflected.y);
+                let incident = max(look.hemi_sky.xyz, hero_sh(reflected) * lk_phys());
+                let sky = (1.0 - sm_enc_c) * skyward * incident * (fresnel / HERO_PI);
+                let gloss = look.key.xyz * vis_c * cos_incidence * highlight;
+                cornea_spec = max(cornea_spec, sky) + min(gloss, look.key.xyz * 0.12);
+            }
             let alpha = fresnel * coverage;
             let fog = hero_fog_factor_iv(world, iv_c);
             let air = hero_apply_fog_iv(world, vec3<f32>(0.0), iv_c);
