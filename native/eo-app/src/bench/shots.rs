@@ -1952,6 +1952,10 @@ pub fn common_json(io: &Io, mode: &str) -> Map<String, Value> {
         "clean_puddles": eo_render::pbr_pipeline::clean_puddles(),
         "puddle_shore": eo_render::pbr_pipeline::puddle_shore(),
         "wet_optics": eo_render::pbr_pipeline::wet_optics(),
+        "still_water": eo_render::still_water::on(),
+        "lit_rain": eo_render::lit_rain::on(),
+        "long_reflections": eo_render::long_reflections::on(),
+        "rain_beads": eo_render::rain_beads::on(),
     }));
     // (`--camera-colour`) whether the camera's colour rendering drew this run, and its values.
     m.insert("camera_colour".into(), eo_render::camera_colour::record());

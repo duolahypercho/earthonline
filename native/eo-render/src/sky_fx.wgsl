@@ -584,7 +584,8 @@ fn fx_rain_light(p: vec3<f32>) -> vec3<f32> {
         let window = (1.0 - q * q) * (1.0 - q * q);
         sum += l.color * (l.intensity * cone * window * phase / d2);
     }
-    return min(sum * skyu.bloom_w2.z * (FX_RAIN_GAIN / 3.14159), vec3<f32>(24.0 * skyu.bloom_w2.z));
+    // the frame lights' intensity already carries the lamps' scale (sky_lights.wgsl `lt.scale`)
+    return min(sum * (FX_RAIN_GAIN / 3.14159), vec3<f32>(120.0 * skyu.bloom_w2.z));
 }
 
 const FX_NEAR_N: u32 = 6000u;
@@ -750,15 +751,24 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         + select(0.0, select(0.0, 0.38, h2 < 0.10 && near && skyu.night.x > 0.25), cs_rain);
     let flash_tint = vec3<f32>(1.0) + vec3<f32>(2.4, 3.0, 4.4) * skyu.wind.w;
     var drop_light = lamp_lit;
+    var glint = 0.0;
     if (SF_LIT_RAIN) {
         // a quarter of the constant tint stays for the lights past the nearest
-        drop_light = lamp_lit * 0.25 + fx_rain_light(0.5 * (a + b));
+        let lit = fx_rain_light(0.5 * (a + b));
+        drop_light = lamp_lit * 0.25 + lit;
+        // how far this drop stands out of a lamp-lit road (10 lux)
+        glint = clamp(lk_luma(lit) / max(30.0 * skyu.bloom_w2.z, 1e-6), 0.0, 1.0);
     }
     let base_tint = (look.fog_color.xyz * select(1.1, mix(0.98, 1.14, heavy_r), vc_on) + drop_light + sun_lit);
     let tint = base_tint * select(vec3<f32>(1.0 + 3.0 * skyu.wind.w), flash_tint, vc_on) * (1.0 + 0.35 * (h1 - 0.5) + select(0.0, 0.28, h2 < 0.12) + glint_drop);
     let cov_floor = select(0.18, select(select(mix(0.11, 0.20, heavy_r), mix(0.20, 0.30, heavy_r), cs_rain), select(mix(0.09, 0.16, heavy_r), mix(0.16, 0.26, heavy_r), cs_rain), near), vc_on);
     let alpha_cap = select(1.0, select(select(0.28, 0.32, cs_rain), select(0.20, 0.25, cs_rain), near), vc_on);
-    out.color = vec4<f32>(tint, min(strength * fade * max(cover, cov_floor), alpha_cap));
+    var alpha = min(strength * fade * max(cover, cov_floor), alpha_cap);
+    if (SF_LIT_RAIN) {
+        // a drop that catches a lamp shows as a streak though it covers a small part of its pixels
+        alpha = max(alpha, 0.55 * glint * fade * min(skyu.rain.w * 3.0, 1.0));
+    }
+    out.color = vec4<f32>(tint, alpha);
     out.extra = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return out;
 }
