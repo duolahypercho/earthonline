@@ -16,6 +16,10 @@ const REJOIN_ANGLE_COS: f64 = 0.999;
 const RELEASE_HYSTERESIS_M: f64 = 8.0;
 /// Room a chassis may share with another and not be thrown: touching paint.
 const TOUCH_M: f64 = 0.05;
+/// Faster than this, what reaches into a car is hitting it, not standing there (m/s).
+const HITTING_MPS: f32 = 1.0;
+/// How far a driving car's nose may be into a standing one and still be given a body, m.
+const SHALLOW_M: f64 = 0.6;
 /// Slower than this a body has come to rest (m/s).
 const SETTLED_MPS: f32 = 0.15;
 const OFF_ROUTE_RECOVERY_DISTANCE_M: f64 = 25.0;
@@ -164,17 +168,32 @@ impl TrafficTarget {
         car
     }
 
-    /// Whether a body made at `datum` would stand clear of every car that already has one.
-    /// Made inside another, the solver throws it out, onto its side (a bus or a van most).
+    /// Whether a body may be made at `datum`: not deep inside a car that stands there, or the
+    /// solver throws it out, onto its side (a bus or a van most). What a moving car reaches into
+    /// gets its body however far in it is: without one it is driven through. A woken car that
+    /// drives gets one while only its nose is in (`SHALLOW_M`); further in it glides on, as it
+    /// did, until it is clear.
     fn has_room(&self, world: &CollisionWorld, datum: DVec3) -> bool {
         let spec = self.spec();
         let (datum, rot) = self.supported_pose(world, &spec, datum).unwrap_or_else(|| (datum, self.rotation()));
         let (offset, half) = self.pose.chassis.road_box(&spec);
-        let half = (half - DVec3::splat(TOUCH_M)).max(DVec3::splat(TOUCH_M)).as_vec3();
-        let pose = Pose::from_parts(Vector::from_array((datum + rot * offset).as_vec3().to_array()), Rotation::from_array(rot.as_quat().to_array()));
-        // moving bodies only: the route's own boxes, this car's among them, are not in the way
-        let filter = QueryFilter::only_dynamic().groups(InteractionGroups::new(Group::ALL, layer::VEHICLE, InteractionTestMode::And));
-        world.physics.intersect_shape(pose, &Cuboid::new(Vector::new(half.x, half.y, half.z)), filter).next().is_none()
+        let half = (half - DVec3::splat(TOUCH_M)).max(DVec3::splat(TOUCH_M));
+        // what reaches into its box with `nose` m taken off the front: (anything, anything moving)
+        let reaching = |nose: f64| {
+            let centre = datum + rot * (offset - DVec3::Z * (0.5 * nose));
+            let pose = Pose::from_parts(Vector::from_array(centre.as_vec3().to_array()), Rotation::from_array(rot.as_quat().to_array()));
+            let shape = Cuboid::new(Vector::new(half.x as f32, half.y as f32, (half.z - 0.5 * nose).max(TOUCH_M) as f32));
+            // moving bodies only: the route's own boxes, this car's among them, are not in the way
+            let filter = QueryFilter::only_dynamic().groups(InteractionGroups::new(Group::ALL, layer::VEHICLE, InteractionTestMode::And));
+            let (mut inside, mut hit) = (false, false);
+            for (_, other) in world.physics.intersect_shape(pose, &shape, filter) {
+                inside = true;
+                hit |= other.parent().and_then(|h| world.physics.bodies.get(h)).is_some_and(|b| b.linvel().length() >= HITTING_MPS);
+            }
+            (inside, hit)
+        };
+        let (inside, hit) = reaching(0.0);
+        !inside || hit || self.speed >= HITTING_MPS && !reaching(SHALLOW_M).0
     }
 
     /// Initialise a promoted traffic body on the same support its wheel rays
