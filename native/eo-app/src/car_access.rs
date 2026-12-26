@@ -51,6 +51,25 @@ pub struct CarAccess {
     /// (`--car-openings`) The body each car in the store was read from, and the tick it last moved.
     bodies: std::collections::BTreeMap<usize, String>,
     stepped: u64,
+    /// Each tracked car's velocity at that tick, for the sway of what hangs loose.
+    speeds: std::collections::BTreeMap<usize, DVec3>,
+}
+
+/// Above this the doors of a car that moves off swing shut, m/s.
+const DRIVE_OFF_MPS: f64 = 2.0;
+
+/// The store's parts for vehicle `i`, read afresh when another body stands there. Its rig.
+fn track(bodies: &mut std::collections::BTreeMap<usize, String>, store: &mut openings::Store, library: &Library,
+    visual: &crate::agents::PlayerVisual, i: usize, car: &Vehicle) -> Option<std::sync::Arc<vehicle_rig::Rig>> {
+    let body = visual.override_body(i).unwrap_or(car.spec.config.model.body());
+    let rig = vehicle_rig::of(library, body)?;
+    let key = format!("{body}/{:?}", car.body);
+    if bodies.get(&i) != Some(&key) {
+        bodies.insert(i, key);
+        store.forget(i);
+        store.cars.insert(i, openings::Car::of(&rig));
+    }
+    Some(rig)
 }
 
 /// (`--car-openings`) The open parts of the drawn cars (`drawn`: vehicle index, instance): each
@@ -96,19 +115,45 @@ impl CarAccess {
         self.stepped = player.ticks;
         // one guard, borrowed by field: the prompt and a car's part at once
         let store = &mut *openings::live();
+        // another car in a gone car's place starts with its doors shut
+        let stale: Vec<usize> = self.bodies.iter().filter(|(i, key)| player.vehicles.get(**i).is_none_or(|car| {
+            !key.ends_with(&format!("{:?}", car.body))
+        })).map(|(i, _)| *i).collect();
+        for i in stale {
+            self.bodies.remove(&i);
+            self.speeds.remove(&i);
+            store.forget(i);
+        }
+        // the car the player drives is tracked, so that a crash finds its parts
+        if let Mode::Driving(i) = player.mode && let Some(car) = player.vehicles.get(i) {
+            track(&mut self.bodies, store, library, visual, i, car);
+        }
+        let scale = eo_data::groundscale::vehicles();
+        for (&i, cabin) in &mut store.cars {
+            let Some(car) = player.vehicles.get(i) else { continue };
+            if car.forward_speed(world).abs() > DRIVE_OFF_MPS {
+                cabin.drive_off();
+            }
+            let turn = car.pose(world).1;
+            let v = turn * DVec3::Z * car.forward_speed(world);
+            let was = self.speeds.insert(i, v).unwrap_or(v);
+            if dt > 0.0 {
+                cabin.sway((turn.inverse() * ((v - was) / f64::from(dt))).as_vec3());
+            }
+        }
         store.step(dt);
+        store.fall(f64::from(dt), scale, |i| player.vehicles.get(i).map(|car| {
+            let turn = car.pose(world).1;
+            (car.datum(world), turn, turn * DVec3::Z * car.forward_speed(world))
+        }));
         store.said = (store.said - dt).max(0.0);
         if store.said == 0.0 {
             store.prompt = None;
         }
         // the far door of a get-in or get-out across the seats
         if let Some((i, slot, t)) = self.boarding.as_ref().and_then(|b| b.scripted(player)) {
-            if !store.cars.contains_key(&i) && let Some(car) = player.vehicles.get(i) {
-                let body = visual.override_body(i).unwrap_or(car.spec.config.model.body());
-                if let Some(rig) = vehicle_rig::of(library, body) {
-                    self.bodies.insert(i, body.to_owned());
-                    store.cars.insert(i, openings::Car::of(&rig));
-                }
+            if let Some(car) = player.vehicles.get(i) {
+                track(&mut self.bodies, store, library, visual, i, car);
             }
             store.set(i, slot, t);
         }
@@ -123,12 +168,7 @@ impl CarAccess {
             if feet.distance(datum) > 6.0 || car.forward_speed(world).abs() > STATIONARY_MPS {
                 continue;
             }
-            let body = visual.override_body(i).unwrap_or(car.spec.config.model.body());
-            let Some(rig) = vehicle_rig::of(library, body) else { continue };
-            if self.bodies.get(&i).is_none_or(|b| b != body) {
-                self.bodies.insert(i, body.to_owned());
-                store.cars.insert(i, openings::Car::of(&rig));
-            }
+            let Some(rig) = track(&mut self.bodies, store, library, visual, i, car) else { continue };
             let rotation = car.pose(world).1;
             let local = ((rotation.inverse() * (feet - datum)) / scale).as_vec3();
             let Some(parts) = store.cars.get(&i) else { continue };
@@ -145,14 +185,22 @@ impl CarAccess {
         }
         let mark = if state.t > 0.5 { openings::Car::outside(part, part.hand_at(state.t)) }
             else { part.hand + part.out * openings::STAND_M };
-        let at = datum + rotation * (mark.as_dvec3() * scale);
         let side = if mark.x < 0.0 { -1.0 } else { 1.0 };
-        let Some((walk, seconds)) = crate::boarding::Transfer::hand(player, world, i, at, rotation * -part.out.as_dvec3(), side,
-            lo.as_dvec3() * scale, hi.as_dvec3() * scale, part) else { return };
-        state.command(open, seconds as f32 + openings::HAND_S);
-        self.boarding = Some(walk);
+        // a post or a hydrant at the mark: nearer the car, or a step along it
+        let beside = part.out.cross(glam::Vec3::Y);
+        let back = [0.0, -0.12, -0.2].into_iter().flat_map(|near| [0.0, 0.35, -0.35].into_iter().map(move |along| (near, along)));
+        let walk = back.map(|(near, along)| datum + rotation * ((mark + part.out * near + beside * along).as_dvec3() * scale))
+            .find_map(|at| crate::boarding::Transfer::hand(player, world, i, at, rotation * -part.out.as_dvec3(), side,
+                lo.as_dvec3() * scale, hi.as_dvec3() * scale, part));
         input.vehicle_toggle = false;
         player.clear_vehicle_toggle();
+        let Some((walk, seconds)) = walk else {
+            store.prompt = Some("No room to open it here");
+            store.said = 2.0;
+            return;
+        };
+        state.command(open, seconds as f32 + openings::HAND_S);
+        self.boarding = Some(walk);
     }
 
     pub fn advance_all(&mut self, player: &mut Player, world: &mut CollisionWorld, library: Option<&Library>, visual: &crate::agents::PlayerVisual, mut input: StepInput, dt: f64) -> usize {
@@ -189,6 +237,10 @@ impl CarAccess {
                 input.vehicle_toggle = false;
                 player.clear_vehicle_toggle();
             }
+        }
+        // a move key gives a pull up
+        if (input.move_x != 0.0 || input.move_y != 0.0) && let Some(transfer) = &mut self.boarding {
+            transfer.cancel(player);
         }
         let Some(transfer) = &self.boarding else { return player.advance(world, &input, dt) };
         player.clear_pending_taps();

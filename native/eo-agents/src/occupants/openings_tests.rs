@@ -166,3 +166,42 @@ fn a_struck_door_shuts_or_is_thrown_to_its_stop() {
     run(&mut car.parts[0].1, Motion::Swing { mass_kg: 25.0 }, 1.5);
     assert_eq!(car.parts[0].1.t, 1.0);
 }
+
+#[test]
+fn a_hard_hit_takes_a_door_off_and_it_comes_to_lie_on_the_road() {
+    let mut store = Store::default();
+    let mut car = Car { parts: vec![(Part::new(&door("Door_FR", -0.88, 0.96), SIZE).unwrap(), State::default())] };
+    let at = Vec3::new(-0.9, 0.8, 0.2);
+    assert_eq!(car.strike(at, 0.3, 10_000.0), None);
+    assert_eq!(car.strike(at, 0.3, 30_000.0), Some((1, Damage::Loose)));
+    car.parts[0].1.command(false, 0.0);
+    run(&mut car.parts[0].1, Motion::Swing { mass_kg: 25.0 }, 1.0);
+    assert_ne!(car.parts[0].1.phase, Phase::Latched, "a loose door does not latch");
+    assert_eq!(car.strike(at, 0.3, 120_000.0), Some((1, Damage::Off)));
+    store.cars.insert(0, car);
+    for _ in 0..600 {
+        store.fall(1.0 / 60.0, 1.0, |_| Some((DVec3::ZERO, DQuat::IDENTITY, DVec3::Z * 4.0)));
+    }
+    let f = store.fallen[0];
+    assert!(f.resting && f.at.y < 0.15 && f.at.x < -1.0, "{f:?}");
+    assert!(store.boxes(0).is_empty());
+    assert!(!store.rows(&[(0, 0)], None).1.is_empty(), "still drawn");
+}
+
+#[test]
+fn doors_shut_themselves_when_the_car_drives_off() {
+    let mut car = Car { parts: vec![(Part::new(&door("Door_RL", 0.88, -0.2), SIZE).unwrap(), State::default())] };
+    car.set(2, 1.0);
+    car.drive_off();
+    run(&mut car.parts[0].1, Motion::Swing { mass_kg: 25.0 }, 2.0);
+    assert_eq!(car.parts[0].1.phase, Phase::Latched);
+}
+
+#[test]
+fn an_open_door_is_shut_from_where_it_was_opened() {
+    let mut car = Car { parts: vec![(Part::new(&door("Door_RL", 0.88, -0.2), SIZE).unwrap(), State::default())] };
+    let mark = car.parts[0].0.hand + Vec3::X * STAND_M;
+    assert_eq!(car.pick(mark), Some((0, true)));
+    car.set(2, 1.0);
+    assert_eq!(car.pick(mark), Some((0, false)));
+}

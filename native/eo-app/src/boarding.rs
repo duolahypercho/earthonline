@@ -67,6 +67,8 @@ enum Target {
         by_driver: Option<(DVec3, Vec<DVec3>)> },
     Boat { index: usize, action: BoardingTarget, start_on_deck: bool, start: DVec3, climb: Option<Climb>, travel_time: f64, jet: bool },
     /// (`--car-openings`) Walk to a part's mark, reach for it and work it (`occupants::openings`).
+    /// (`--car-pull-out`) A try at the door of a car that is not to be had: locked, or leaving.
+    Try { route: Vec<DVec3>, length: f64, turn: f64 },
     Part { index: usize, part: Box<openings::Part>, route: Vec<DVec3>, length: f64, face: f64 },
 }
 
@@ -110,6 +112,8 @@ pub struct Transfer {
     driver: Option<Removal>,
     /// (`--car-pull-out`) The scripted pull of the driver, when the takeover gave one.
     pull: Option<PullOut>,
+    /// The pull was given up: nothing is entered at the end.
+    cancelled: bool,
     target: Target,
     started: u64,
     duration: f64,
@@ -261,7 +265,7 @@ impl Transfer {
             let pace = if leaving { 1.0 } else { 0.85 };
             let duration = (underway + if jet { 0.9 } else { 0.3 }) * pace;
             let travel_time = if taking_helm { underway * pace } else { duration };
-            return Some(Self { driver: None, pull: None, target: Target::Boat { index, action, start_on_deck, start, climb, travel_time, jet }, started, duration, yaw });
+            return Some(Self { driver: None, pull: None, cancelled: false, target: Target::Boat { index, action, start_on_deck, start, climb, travel_time, jet }, started, duration, yaw });
         }
         let (index, entering) = match player.mode {
             Mode::OnFoot if player.lift.is_none() && player.aboard_boat(world).is_none() => (player.nearby_vehicle(world)?, true),
@@ -327,7 +331,7 @@ impl Transfer {
         if across { action_time += SLIDE_SECONDS; }
         if !entering && rig.is_some() { action_time += PARK_SECONDS; }
         let target = Target::Car { index, entering, seat, seat_height: cabin.seat[1], station, side, route, length, across, cabin: cabin_parts, by_driver };
-        Some(Self { driver: None, pull: None, target, started, duration: length / WALK_MPS + action_time, yaw })
+        Some(Self { driver: None, pull: None, cancelled: false, target, started, duration: length / WALK_MPS + action_time, yaw })
     }
 
     /// (`--car-openings`) The walk to `station` on car `index` and the hand's work there, facing
@@ -342,7 +346,37 @@ impl Transfer {
         let walk = length / WALK_MPS;
         let target = Target::Part { index, part: Box::new(part.clone()), route, length, face: yaw_of(look, player.facing_yaw) };
         let duration = walk + f64::from(openings::HAND_S) + PULL_SECONDS + RELEASE_SECONDS;
-        Some((Self { driver: None, pull: None, target, started: player.ticks, duration, yaw: player.facing_yaw }, walk))
+        Some((Self { driver: None, pull: None, cancelled: false, target, started: player.ticks, duration, yaw: player.facing_yaw }, walk))
+    }
+
+    /// (`--car-pull-out`) Walk to `station`, face `look` and play the player's side of `take` at a
+    /// door that is nobody's to open: no vehicle is taken and nothing is entered.
+    pub fn try_door(player: &Player, world: &CollisionWorld, station: DVec3, look: DVec3, take: PullOut) -> Option<Self> {
+        let from = player.character.feet();
+        if !clear_walk(world, from, station) {
+            return None;
+        }
+        let length = from.distance(station);
+        // the car's own turn, from where the script's walker faces at its start
+        let turn = yaw_of(look, player.facing_yaw) - f64::from(take.at(0.0).player.yaw);
+        let duration = length / WALK_MPS + f64::from(take.end_s());
+        Some(Self { driver: None, pull: Some(take), cancelled: false, target: Target::Try { route: vec![from, station], length, turn },
+            started: player.ticks, duration, yaw: player.facing_yaw })
+    }
+
+    /// (`--car-pull-out`) The player lets go: before the driver is past saving the pull runs back
+    /// and nothing is entered. False when there is nothing to give up.
+    pub fn cancel(&mut self, player: &Player) -> bool {
+        let length = match &self.target {
+            Target::Car { length, entering: true, .. } | Target::Try { length, .. } => *length,
+            _ => return false,
+        };
+        let t = (self.elapsed(player) - length / WALK_MPS) as f32;
+        let Some(take) = self.pull.as_mut().filter(|take| !self.cancelled && t > 0.0 && t < take.commit_s()) else { return false };
+        take.cancel(t);
+        self.duration = length / WALK_MPS + f64::from(take.end_s());
+        self.cancelled = true;
+        true
     }
 
     /// Check both standing positions before the car changes hands. The player
@@ -402,6 +436,23 @@ impl Transfer {
         let mut frame = Frame { driver: None, position: DVec3::ZERO, orientation: DQuat::from_rotation_y(self.yaw),
             posture: None, walk_metres: 0.0, walk_speed: WALK_MPS, door: None, live: Live::default() };
         match &self.target {
+            Target::Try { route, length, turn } => {
+                let walk_time = length / WALK_MPS;
+                let take = self.pull.as_ref()?;
+                if time < walk_time {
+                    frame.walk_metres = time * WALK_MPS;
+                    let (position, direction) = point_on_path(route, frame.walk_metres);
+                    frame.position = position;
+                    frame.orientation = DQuat::from_rotation_y(yaw_of(direction, self.yaw));
+                } else {
+                    let (first, scene) = (take.at(0.0), take.at((time - walk_time) as f32));
+                    let moved = take.roots(&scene)[0] - take.roots(&first)[0];
+                    frame.position = *route.last()? + DQuat::from_rotation_y(*turn) * moved.as_dvec3();
+                    frame.orientation = DQuat::from_rotation_y(turn + f64::from(scene.player.yaw));
+                    frame.posture = Some(Posture::car_entry(scene.player_entry, 0.46));
+                    frame.walk_speed = 0.0;
+                }
+            }
             Target::Part { index, part, route, length, face } => {
                 let walk_time = length / WALK_MPS;
                 let facing = DQuat::from_rotation_y(*face);
@@ -576,7 +627,16 @@ impl Transfer {
     }
 
     pub fn finish(&self, player: &mut Player, world: &mut CollisionWorld) {
+        // given up, or never to be had: the walker stays where the body is
+        if self.cancelled || matches!(self.target, Target::Try { .. }) {
+            if let Some(last) = self.frame(player, world) {
+                player.character.teleport_feet(last.position.with_y(player.character.feet().y));
+                player.facing_yaw = yaw_of(last.orientation * DVec3::Z, self.yaw);
+            }
+            return;
+        }
         match self.target {
+            Target::Try { .. } => {}
             Target::Part { ref route, face, .. } => {
                 // the body is drawn at the mark: leave the walker there
                 if let Some(at) = route.last() { player.character.teleport_feet(*at); }

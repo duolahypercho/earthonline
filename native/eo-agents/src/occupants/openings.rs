@@ -8,7 +8,7 @@
 
 use crate::vehicle_rig::{Opening, Rig, Side};
 use eo_data::vehicle_profile::OpeningKind;
-use glam::{Mat4, Vec3};
+use glam::{DQuat, DVec3, Mat4, Vec3};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -110,8 +110,33 @@ impl Motion {
     }
 }
 
+/// How far a crash has taken a part, by the energy of the hit beside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Damage {
+    #[default]
+    Sound,
+    /// Will not latch: it swings with the car.
+    Loose,
+    /// A hinge gone: it droops from the other.
+    Hanging,
+    /// Off the car: it lies where it fell.
+    Off,
+}
+
+/// The energies of a hit that loosen a part, break a hinge and take it off, J (FEEL's crash record).
+pub const LOOSE_J: f32 = 25_000.0;
+pub const HANGING_J: f32 = 55_000.0;
+pub const OFF_J: f32 = 90_000.0;
+/// The droop of a part on one hinge, rad.
+const DROOP_RAD: f32 = 0.14;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct State {
+    pub damage: Damage,
+    /// The push of the car's own motion on a loose part, travel a second squared.
+    push: f32,
+    /// A part that is off: its place in the car's body frame now.
+    pub lying: Option<Mat4>,
     /// 0 shut, 1 at the stop.
     pub t: f32,
     /// Travel a second.
@@ -140,6 +165,24 @@ impl State {
 
     pub fn step(&mut self, motion: Motion, dt: f32, events: &mut Vec<Event>) {
         let mut left = dt.clamp(0.0, 0.25);
+        if self.damage >= Damage::Hanging {
+            return;
+        }
+        while self.damage == Damage::Loose && left > 1e-6 {
+            // nothing holds it: it swings between its seal and its stop
+            let h = left.min(STEP_S);
+            left -= h;
+            self.v += (self.push - 1.2 * self.v) * h;
+            self.t += self.v * h;
+            if !(0.0..=1.0).contains(&self.t) {
+                self.t = self.t.clamp(0.0, 1.0);
+                if self.v.abs() > 0.3 {
+                    events.push(Event::Stopped(self.v.abs()));
+                }
+                self.v *= -0.3;
+            }
+            self.phase = Phase::Open;
+        }
         while left > 1e-6 {
             let h = left.min(STEP_S);
             left -= h;
@@ -276,13 +319,37 @@ impl Part {
         Some(Self { slot, motion: Motion::of(opening.kind, area), opening: opening.clone(), hand, out, shut })
     }
 
-    /// The box round the leaf at `t`, body space.
-    pub fn open_box(&self, t: f32) -> (Vec3, Vec3) {
-        let m = self.opening.transform(t);
+    /// Where the leaf's vertices are, body space, as `state` has it.
+    pub fn matrix(&self, state: &State) -> Mat4 {
+        if let Some(lying) = state.lying {
+            return lying;
+        }
+        let m = self.opening.transform(state.t);
+        if state.damage != Damage::Hanging {
+            return m;
+        }
+        // one hinge holds: the free edge drops, about the car's length (a lid: its width)
+        let axis = if matches!(self.opening.kind, OpeningKind::Trunk | OpeningKind::Bonnet) { Vec3::Z } else { Vec3::X };
+        let pivot = self.opening.pivot;
+        let way = if axis == Vec3::X { (self.hand.z - pivot.z).signum() } else { 1.0 };
+        Mat4::from_translation(pivot) * Mat4::from_quat(glam::Quat::from_axis_angle(axis, way * DROOP_RAD)) * Mat4::from_translation(-pivot) * m
+    }
+
+    /// The box round the leaf as `state` has it, body space.
+    pub fn box_of(&self, state: &State) -> (Vec3, Vec3) {
+        self.box_under(self.matrix(state))
+    }
+
+    fn box_under(&self, m: Mat4) -> (Vec3, Vec3) {
         let (lo, hi) = self.shut;
         (0..8)
             .map(|i| m.transform_point3(Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z })))
             .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), p| (a.min(p), b.max(p)))
+    }
+
+    /// The box round the leaf at `t`, body space.
+    pub fn open_box(&self, t: f32) -> (Vec3, Vec3) {
+        self.box_under(self.opening.transform(t))
     }
 
     /// The hand's point at `t`.
@@ -346,9 +413,45 @@ impl Car {
         true
     }
 
+    /// A crash's hit of `energy_j` centred at `at` (body space) within `radius`: the nearest part
+    /// there is loosened, hung or taken off; never made better. Its slot and what it is now.
+    pub fn strike(&mut self, at: Vec3, radius: f32, energy_j: f32) -> Option<(usize, Damage)> {
+        let to = if energy_j >= OFF_J { Damage::Off } else if energy_j >= HANGING_J { Damage::Hanging } else if energy_j >= LOOSE_J { Damage::Loose } else { return None };
+        let near = |p: &Part, s: &State| {
+            let (lo, hi) = p.box_of(s);
+            at.clamp(lo, hi).distance(at)
+        };
+        let (d, part, state) = self.parts.iter_mut().map(|(p, s)| (near(p, s), p, s)).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        if d > radius || to <= state.damage {
+            return None;
+        }
+        state.damage = to;
+        // sprung off its catch
+        state.t = state.t.max(if to == Damage::Loose { 0.08 } else { 0.25 });
+        state.phase = Phase::Open;
+        Some((part.slot, to))
+    }
+
+    /// The car moves off: whoever drives, its doors swing shut. Lids stay as left.
+    pub fn drive_off(&mut self) {
+        for (p, s) in &mut self.parts {
+            if s.t > 0.0 && s.damage == Damage::Sound && matches!(p.opening.kind, OpeningKind::Door | OpeningKind::Slide) && s.phase != Phase::Closing {
+                s.command(false, 0.0);
+            }
+        }
+    }
+
+    /// The car's own acceleration (body space, m/s²) on what hangs loose.
+    pub fn sway(&mut self, accel: Vec3) {
+        for (p, s) in self.parts.iter_mut().filter(|(_, s)| s.damage == Damage::Loose) {
+            let way = (p.hand_at((s.t + 0.02).min(1.0)) - p.hand_at((s.t - 0.02).max(0.0))).normalize_or_zero();
+            s.push = (-accel.dot(way) * 1.2).clamp(-12.0, 12.0);
+        }
+    }
+
     /// Something is off its seal or on its way.
     pub fn open(&self) -> bool {
-        self.parts.iter().any(|(_, s)| s.t > 0.0 || matches!(s.phase, Phase::Opening | Phase::Closing))
+        self.parts.iter().any(|(_, s)| s.t > 0.0 || s.damage != Damage::Sound || matches!(s.phase, Phase::Opening | Phase::Closing))
     }
 
     /// The part F works for feet at `feet` (body space), and whether it opens. The driver's door
@@ -362,9 +465,12 @@ impl Car {
                 let open = !s.opened();
                 // an open leaf is taken where it now is
                 let at = p.hand_at(s.t);
-                let stand = if s.t > 0.5 { Self::outside(p, at) } else { p.hand + p.out * STAND_M };
                 let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
-                let d = flat(feet - stand).length();
+                // the mark it was opened from shuts it too, not only the one by the open leaf
+                let mut d = flat(feet - (p.hand + p.out * STAND_M)).length();
+                if s.t > 0.5 {
+                    d = d.min(flat(feet - Self::outside(p, at)).length());
+                }
                 (d < REACH_M && flat(feet - p.hand).dot(p.out) > 0.1).then_some((i, open, d))
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))
@@ -389,11 +495,98 @@ pub struct Store {
     pub prompt: Option<&'static str>,
     /// Time left on a line that outlasts the frame it was said in, s.
     pub said: f32,
+    /// Parts that are off their cars, in the world.
+    pub fallen: Vec<Fallen>,
     /// Latches, stops and unlatchings since SOUND last took them: vehicle, slot, event.
     events: Vec<(usize, usize, Event)>,
 }
 
+/// A part that is off: its box's middle in the world, how it moves and how it lies.
+#[derive(Clone, Copy, Debug)]
+pub struct Fallen {
+    pub index: usize,
+    pub slot: usize,
+    pub at: DVec3,
+    pub vel: DVec3,
+    pub turn: DQuat,
+    /// rad/s
+    pub spin: DVec3,
+    /// Half its box, world metres.
+    pub half: DVec3,
+    /// The box's middle in the body, unscaled.
+    pub middle: Vec3,
+    pub ground: f64,
+    pub resting: bool,
+}
+
+impl Fallen {
+    pub fn step(&mut self, dt: f64) {
+        let mut left = dt.clamp(0.0, 0.25);
+        while !self.resting && left > 1e-6 {
+            let h = left.min(1.0 / 120.0);
+            left -= h;
+            self.vel.y -= 9.81 * h;
+            self.at += self.vel * h;
+            self.turn = (DQuat::from_scaled_axis(self.spin * h) * self.turn).normalize();
+            // the thinnest side ends up down
+            let thin = if self.half.x <= self.half.y && self.half.x <= self.half.z { DVec3::X } else if self.half.y <= self.half.z { DVec3::Y } else { DVec3::Z };
+            let floor = self.ground + self.half.min_element();
+            if self.at.y <= floor {
+                self.at.y = floor;
+                self.vel = DVec3::new(self.vel.x * 0.9, -0.2 * self.vel.y, self.vel.z * 0.9);
+                self.spin *= 0.7;
+                let normal = self.turn * thin;
+                let up = if normal.y < 0.0 { -DVec3::Y } else { DVec3::Y };
+                self.turn = (DQuat::IDENTITY.slerp(DQuat::from_rotation_arc(normal.normalize(), up), (8.0 * h).min(1.0)) * self.turn).normalize();
+                if self.vel.length() < 0.25 && (self.turn * thin).y.abs() > 0.995 {
+                    self.resting = true;
+                    self.vel = DVec3::ZERO;
+                }
+            }
+        }
+    }
+
+    /// The leaf's vertices in the body frame of a car now at `datum`, turned `car`.
+    pub fn in_body(&self, datum: DVec3, car: DQuat, scale: f64) -> Mat4 {
+        let back = car.inverse();
+        let at = (back * (self.at - datum)) / scale;
+        Mat4::from_translation(at.as_vec3()) * Mat4::from_quat((back * self.turn).as_quat()) * Mat4::from_translation(-self.middle)
+    }
+}
+
 impl Store {
+    /// Parts newly off leave their cars, and all that are off move and are placed against their
+    /// car's frame now. `car`: a vehicle's datum, turn and velocity in the world.
+    pub fn fall(&mut self, dt: f64, scale: f64, car: impl Fn(usize) -> Option<(DVec3, DQuat, DVec3)>) {
+        for (&index, c) in &mut self.cars {
+            let Some((datum, turn, vel)) = car(index) else { continue };
+            for (p, s) in c.parts.iter_mut().filter(|(_, s)| s.damage == Damage::Off) {
+                if !self.fallen.iter().any(|f| f.index == index && f.slot == p.slot) {
+                    // the leaf's own box and turn: it lies down on its broad side
+                    let (lo, hi) = p.shut;
+                    let middle = (lo + hi) * 0.5;
+                    let posed = p.opening.transform(s.t);
+                    let leaf = posed.to_scale_rotation_translation().1.as_dquat();
+                    self.fallen.push(Fallen {
+                        index, slot: p.slot, at: datum + turn * (posed.transform_point3(middle).as_dvec3() * scale), vel: vel + turn * p.out.as_dvec3() * 1.6 + DVec3::Y * 1.5,
+                        turn: (turn * leaf).normalize(), spin: turn * DVec3::new(p.out.z as f64 * 2.5, 0.8, -p.out.x as f64 * 2.5),
+                        half: (hi - lo).as_dvec3() * 0.5 * scale, middle, ground: datum.y, resting: false,
+                    });
+                }
+                if let Some(f) = self.fallen.iter_mut().find(|f| f.index == index && f.slot == p.slot) {
+                    f.step(dt);
+                    s.lying = Some(f.in_body(datum, turn, scale));
+                }
+            }
+        }
+    }
+
+    /// A vehicle that is gone, or another one in its place.
+    pub fn forget(&mut self, index: usize) {
+        self.cars.remove(&index);
+        self.fallen.retain(|f| f.index != index);
+    }
+
     pub fn step(&mut self, dt: f32) {
         let mut happened = Vec::new();
         for (&index, car) in &mut self.cars {
@@ -420,7 +613,7 @@ impl Store {
 
     /// The open leaves of vehicle `index` as boxes in its body frame (unscaled), for solids.
     pub fn boxes(&self, index: usize) -> Vec<(Vec3, Vec3)> {
-        self.cars.get(&index).map_or_else(Vec::new, |c| c.parts.iter().filter(|(_, s)| s.t > 0.02).map(|(p, s)| p.open_box(s.t)).collect())
+        self.cars.get(&index).map_or_else(Vec::new, |c| c.parts.iter().filter(|(_, s)| s.damage != Damage::Off && s.t > 0.02).map(|(p, s)| p.box_of(s)).collect())
     }
 
     /// The palette's rows for the open cars among `drawn` (vehicle index, instance), and each
@@ -437,7 +630,7 @@ impl Store {
             let base = places.len() * SLOTS * 3;
             for slot in 0..SLOTS {
                 let t = car.parts.iter().find(|(p, _)| p.slot == slot);
-                let mut m = t.map_or(Mat4::IDENTITY, |(p, s)| p.opening.transform(s.t));
+                let mut m = t.map_or(Mat4::IDENTITY, |(p, s)| p.matrix(s));
                 if slot == 0
                     && let Some((_, open)) = driver_door.filter(|d| d.0 == index)
                     && let Some((p, _)) = t
@@ -456,7 +649,7 @@ impl Store {
 
 /// The running game's store.
 pub fn live() -> MutexGuard<'static, Store> {
-    static LIVE: Mutex<Store> = Mutex::new(Store { cars: BTreeMap::new(), prompt: None, said: 0.0, events: Vec::new() });
+    static LIVE: Mutex<Store> = Mutex::new(Store { cars: BTreeMap::new(), prompt: None, said: 0.0, fallen: Vec::new(), events: Vec::new() });
     LIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
