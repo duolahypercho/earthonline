@@ -1158,11 +1158,24 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!(lip["range"], json!([0.0, 1.0]));
     assert_eq!(lip["default"], 1.);
     assert_eq!(lip["apply"], "live");
-    assert!(edit(&mut s, &set("at.world", json!({(tint):1.1}))).is_err());
+    let mut npc = crate::quality::NpcLifeOptions::OFF;
+    npc.human_generator = Some(42);
+    npc.portrait_hair = Some(false);
+    crate::agents::portrait_options(&mut crate::scoped_settings::store().unwrap(), npc, true).unwrap();
+    let error = edit(&mut s, &set("at.city/sf", json!({(tint):0.5}))).unwrap_err();
+    assert!(format!("{error:#}").contains("nothing in this run reads npc/portrait"));
+    npc.people_portrait = true;
+    npc.portrait_tint = true;
+    crate::agents::portrait_options(&mut crate::scoped_settings::store().unwrap(), npc, true).unwrap();
+    let refused = edit(&mut s, &set("at.world", json!({(tint):1.1}))).unwrap_err();
+    assert!(format!("{refused:#}").contains("outside its bounds"));
     edit(&mut s, &set("at.city/sf", json!({(tint):0.5}))).unwrap();
+    let tint_value = || settings::page(&format!("setting.{tint}@city/sf"), 0).unwrap()["value"].clone();
+    assert_eq!(tint_value(), json!(0.5));
     edit(&mut s, &set("at.city/sf", json!({(tint):null}))).unwrap();
+    assert_eq!(tint_value(), json!(1.0));
     let hair = f["list"].as_array().unwrap().iter().find(|v| v["name"] == "npc/portrait.hair").unwrap();
-    assert_eq!(hair["choices"], json!(["source", "bun", "side-part", "crop", "ponytail", "waves", "lob", "varied"]));
+    assert_eq!(hair["choices"], json!(["source", "bun", "side-part", "crop", "ponytail", "waves", "lob", "varied", "all"]));
     assert_eq!(hair["default"], "source");
     assert_eq!(hair["apply"], "restart");
     for (key, min, default) in [

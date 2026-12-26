@@ -3930,6 +3930,21 @@ impl PortraitBudget {
     }
 }
 
+/// A launch can retain the source groom while the live pose and pigment
+/// settings are still in use. Hair and contour themselves apply at restart.
+pub(crate) fn portrait_options(
+    s: &mut eo_assets::material_live::LiveRecords,
+    npc: crate::quality::NpcLifeOptions,
+    actor_installed: bool,
+) -> Result<(PortraitHair, eo_agents::library::metahuman::PortraitStyle)> {
+    if npc.people_portrait {
+        s.set_drawn("npc/portrait");
+    }
+    let (hair, actor) = portrait_hair(s, npc.portrait_hair, npc.portrait_hair_all)?;
+    let sculpt = npc.people_portrait && npc.portrait_sculpt && actor_installed;
+    Ok((hair, portrait_style(s, actor, sculpt)?))
+}
+
 /// Read once before the cook so library reloads keep the same cast and walker.
 fn portrait_hair(
     s: &mut eo_assets::material_live::LiveRecords,
@@ -3963,7 +3978,6 @@ fn portrait_hair(
         let cut = name.parse::<PortraitHair>()?;
         Ok(if cut == All && all == Some(false) { Varied } else { cut })
     };
-    s.set_drawn("npc/portrait");
     Ok((style(hair.value)?, style(actor)?))
 }
 
@@ -3983,7 +3997,6 @@ fn portrait_style(
         };
         style.contour = read("npc/portrait.actor_contour", 1.)? as f32;
         style.brow_width = read("npc/portrait.actor_brow_width", 0.60)? as f32;
-        s.set_drawn("npc/portrait");
     }
     Ok(style)
 }
@@ -4408,11 +4421,7 @@ impl AgentRuntime {
         // (`--npc-life`) the residents' clips and walk, the child avatars, the handheld props and the dog.
         let (portrait_hair, actor_style) = if opts.npc.human_generator.is_some() {
             crate::scoped_settings::store()
-                .and_then(|mut s| {
-                    let (hair, actor) = portrait_hair(&mut s, opts.npc.portrait_hair, opts.npc.portrait_hair_all)?;
-                    let sculpt = opts.npc.people_portrait && opts.npc.portrait_sculpt && args.metahuman_actor.is_some();
-                    Ok((hair, portrait_style(&mut s, actor, sculpt)?))
-                })
+                .and_then(|mut s| portrait_options(&mut s, opts.npc, args.metahuman_actor.is_some()))
                 .unwrap_or_else(|err| {
                     eprintln!("agents: using source face and hair: {err:#}");
                     (PortraitHair::Source, PortraitHair::Source.into())
