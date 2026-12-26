@@ -102,6 +102,16 @@ fn far_lamp_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
     let trans = 1.0 - lk_smooth(look.fog.x, look.fog.y, vd);
     let area = 3.14159265 * r_m * r_m * 0.317;
     out.rad = ls_led(l.color) * lu_tint(seed, units) * (intensity / max(area, 1e-4)) * trans * fade; // (lighting, `--light-shadows`: SF's LED lamps; as given otherwise)
+    // (`--lamp-optics`, natural_sky.rs `lamp_level`) compressed past 1.2 bloom thresholds so the
+    // far lamp keeps its colour; a brighter one draws a little larger
+    if (skyu.lamps.x > 0.0) {
+        let level = dot(out.rad, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(skyu.bloom.x, 1e-20);
+        if (level > 1.2) {
+            out.rad = out.rad * mix(1.0, 1.2 * pow(level / 1.2, 0.2) / level, skyu.lamps.x);
+        }
+        let size = mix(1.0, clamp(0.75 + 0.1 * log2(max(level, 1e-3) / 1.2), 0.7, 1.6), skyu.lamps.x);
+        out.clip = frame.view_proj * vec4<f32>(l.pos + (right * c.x + up * c.y) * r_m * size, 1.0);
+    }
     return out;
 }
 
