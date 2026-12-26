@@ -264,14 +264,14 @@ fn ag_dial_face(p: vec2f, par: vec4f, f: f32) -> vec2f {
     // the numeral of the nearest major tick: 0 to 120 by 20, or 0 to 8 (times 1000)
     let m = clamp(round(t * majors), 0., majors);
     let c = ag_dial_at(zero - m / majors * AG_DIAL_SWEEP, 0.64);
-    let h = vec2f(0.04, 0.062);
+    let h = vec2f(0.052, 0.08);
     if (kind == 0u) {
         let v = u32(m) * 20u;
         if (v >= 100u) {
-            ink += ag_screen_char(p, c - vec2f(0.095, 0.), h, 1u, f) + ag_screen_char(p, c, h, (v / 10u) % 10u, f)
-                + ag_screen_char(p, c + vec2f(0.095, 0.), h, 0u, f);
+            ink += ag_screen_char(p, c - vec2f(0.123, 0.), h, 1u, f) + ag_screen_char(p, c, h, (v / 10u) % 10u, f)
+                + ag_screen_char(p, c + vec2f(0.123, 0.), h, 0u, f);
         } else if (v > 0u) {
-            ink += ag_screen_char(p, c - vec2f(0.048, 0.), h, v / 10u, f) + ag_screen_char(p, c + vec2f(0.048, 0.), h, 0u, f);
+            ink += ag_screen_char(p, c - vec2f(0.062, 0.), h, v / 10u, f) + ag_screen_char(p, c + vec2f(0.062, 0.), h, 0u, f);
         } else {
             ink += ag_screen_char(p, c, h, 0u, f);
         }
@@ -3777,7 +3777,6 @@ fn ag_vehicle_scan(s: ptr<function, Surface>, a: AgAgent, p: vec3f, n: vec3f, la
 @group(2) @binding(27) var ag_sf_tiles: texture_2d_array<f32>;
 @group(2) @binding(28) var ag_sf_sampler: sampler;
 var<private> ag_sf_layer: u32; // this fragment's material's, from 1; 0 none
-const AG_SF_DARKEST: f32 = 0.022;
 var<private> ag_rest_dx: vec3f;
 var<private> ag_rest_dy: vec3f;
 var<private> ag_world_dx: vec3f;
@@ -3787,10 +3786,14 @@ var<private> ag_world_dy: vec3f;
 // no tangents are needed and a moved part needs no rotation. Gone where a pixel
 // covers 6 mm.
 fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
-    // no dyed hide, moulding or pile reflects under 2 %: a file's darker black (down to 0.4 %)
-    // draws as a hole with no shape or grain
+    // (x how much the scan's slopes are raised, y its creases, z the least the material
+    // reflects, w the roughness its dark stock is held under: black hide has a sheen)
+    let lift = ag_sf_relief(ag_sf_layer);
     if (ag_sf_layer != 0u) {
-        (*g).s.albedo = max((*g).s.albedo, vec3f(AG_SF_DARKEST));
+        (*g).s.albedo = max((*g).s.albedo, vec3f(lift.z));
+        if (lift.w > 0. && dot((*g).s.albedo, vec3f(0.2126, 0.7152, 0.0722)) < 0.06) {
+            (*g).s.rough = min((*g).s.rough, lift.w);
+        }
     }
     let fade = 1. - smoothstep(0.002, 0.006, px);
     if (ag_sf_layer == 0u || fade <= 0.) { return; }
@@ -3806,9 +3809,8 @@ fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
     let ax = vec2f(dot(dx, tu), -dot(dx, tv));
     let ay = vec2f(dot(dy, tu), -dot(dy, tv));
     let t = textureSampleGrad(ag_sf_tiles, ag_sf_sampler, at * s, i32(ag_sf_layer) - 1, ax * s, ay * s);
-    // (x how much the scan's slopes are raised, y its creases: hide folds in wrinkles some
-    // six grains wide, which still read at a seat's distance where the grain is a pixel)
-    let lift = ag_sf_relief(ag_sf_layer);
+    // (hide folds in wrinkles some six grains wide, which still read at a seat's distance
+    // where the grain is a pixel)
     var xy = (t.xy * 2. - 1.) * lift.x;
     var fold = 1.;
     if (lift.y > 0.) {
