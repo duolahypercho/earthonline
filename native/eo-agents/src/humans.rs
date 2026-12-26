@@ -1075,11 +1075,14 @@ fn export_mesh(s: &Shape, path: &std::path::Path) -> anyhow::Result<()> {
             )
         })
         .collect();
-    serde_json::to_writer(
-        std::io::BufWriter::new(std::fs::File::create(path)?),
-        &(vertices, &indices),
-    )?;
-    if s.closeup || s.build.is_some() {
+    use std::io::Write;
+    let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    serde_json::to_writer(&mut file, &(vertices, &indices))?;
+    file.flush()?;
+    // A plain re-export over a profiled character must retire the previous
+    // dimensions. Keep the sidecar optional on a new plain export.
+    let palette = path.with_extension("appearance.json");
+    if s.closeup || s.build.is_some() || palette.is_file() {
         // Keep the two-array mesh format consumable by older tools. The
         // optional palette must belong to these exact positions and weights.
         use sha2::{Digest, Sha256};
@@ -1135,10 +1138,7 @@ fn export_mesh(s: &Shape, path: &std::path::Path) -> anyhow::Result<()> {
             }
             appearance["hair_sheets"] = serde_json::json!(sheets);
         }
-        std::fs::write(
-            path.with_extension("appearance.json"),
-            serde_json::to_vec(&appearance)?,
-        )?;
+        std::fs::write(palette, serde_json::to_vec(&appearance)?)?;
     }
     Ok(())
 }
@@ -1509,6 +1509,35 @@ mod tests {
         }
         assert_eq!(edges.len(), 2 * sides);
         assert!(edges.values().all(|&uses| uses == 2));
+    }
+
+    #[test]
+    fn profile_reexport_retains_only_the_current_dimensions() {
+        use sha2::{Digest, Sha256};
+        let dir = std::env::temp_dir().join(format!("eo-profile-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.json");
+        let palette = source.with_extension("appearance.json");
+        let recipe = CharacterRecipe::same(1, crate::PortraitHair::Source);
+        let build = Build { height_m: 1.59, ..Build::starting(true) };
+        recipe.export_profile(&source, BodyStyle::Fitted, build).unwrap();
+        let read = || -> serde_json::Value {
+            let values: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&palette).unwrap()).unwrap();
+            let digest = Sha256::digest(std::fs::read(&source).unwrap())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            assert_eq!(values["source_sha256"], digest);
+            values
+        };
+        assert_eq!(serde_json::from_value::<Build>(read()["build"].clone()).unwrap(), build);
+        recipe.export(&source, BodyStyle::Fitted).unwrap();
+        let plain = read();
+        assert!(plain.get("build").is_none() && plain.get("object_scale").is_none());
+        std::fs::remove_file(palette).unwrap();
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
