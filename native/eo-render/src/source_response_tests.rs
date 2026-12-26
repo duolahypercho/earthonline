@@ -821,7 +821,8 @@ const LK_LAMP_MAP_TEXEL_M = 8.;
 const LK_LAMP_MAP_SIZE = 3072.;
 const EO_LIGHT_ENV_ACTIVE = false;
 const EO_LIGHT_LOCAL_GAIN = 1.;
-struct Sky { flags: vec4u, eye: vec4f, cam_fwd: vec4f, cluster: vec4f, spare: vec4f }
+// (zero, a private's default, is neutral: `more.w` 0 reads as a gain of 1, no deck lamps)
+struct Sky { flags: vec4u, eye: vec4f, cam_fwd: vec4f, cluster: vec4f, spare: vec4f, more: vec4f, lamps: vec4f, cloud3: vec4f, fog2: vec4f }
 struct Frame { copy_step: vec4f }
 struct Material { albedo: vec3f }
 struct ReceiverLight { kind: u32, pad: f32 }
