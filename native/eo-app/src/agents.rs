@@ -3141,6 +3141,9 @@ pub struct AgentRuntime {
     rail_anchors: Arc<Vec<eo_sim::activities::Attachment>>,
     traffic_obstacle: Option<TrafficObstacle>,
     on_foot_player: Option<TrafficObstacle>,
+    /// The player's other cars (left or placed): traffic sees one player obstacle, so these go
+    /// with the observed chassis.
+    left_cars: Vec<eo_sim::vehicles::TrafficObservation>,
     pub lib: Option<Arc<Library>>,
     /// What `lib` was loaded from (None until the load starts; remote and test runtimes too).
     pub(crate) recipe: Option<LibraryRecipe>,
@@ -4151,6 +4154,7 @@ impl AgentRuntime {
             drivers: Default::default(),
             driver_eye: None,
             traffic_obstacle: None,
+            left_cars: vec![],
             on_foot_player: None,
             lib: None,
             traffic_models: None,
@@ -5386,11 +5390,12 @@ impl AgentRuntime {
         self.physical_traffic.extend(cw.contact_traffic.poses_at(cw, alpha).map(|(id, p, r, v)| (id, (p, r, v))));
         self.wrecks.clear();
         self.wrecks.extend(cw.contact_traffic.wrecks());
-        let observations = map_traffic_observations(
+        let mut observations = map_traffic_observations(
             cw.contact_traffic.active_observations(cw),
             &self.ground,
             self.structures.as_deref(),
         );
+        observations.extend_from_slice(&self.left_cars);
         if let Some(sim) = &self.sim {
             sim.set_traffic_observations(observations);
             self.traffic_observations = None;
@@ -5481,6 +5486,15 @@ impl AgentRuntime {
             let level = surface_level(&self.ground, self.structures.as_deref(), p.x, p.y, p.z);
             TrafficObstacle { pos: [p.x, p.z], yaw: car.yaw(cw), length: car.spec.length, width: car.spec.width, level }
         });
+        self.left_cars = player.vehicles.iter().enumerate().filter(|&(k, _)| k != i).map(|(_, car)| {
+            let p = car.datum(cw);
+            let level = surface_level(&self.ground, self.structures.as_deref(), p.x, p.y, p.z);
+            eo_sim::vehicles::TrafficObservation {
+                fleet_id: None,
+                obstacle: TrafficObstacle { pos: [p.x, p.z], yaw: car.yaw(cw), length: car.spec.length, width: car.spec.width, level },
+                surface_y: p.y,
+            }
+        }).collect();
     }
 
     /// (`AGENT_INTERP`) Whether the feed's builds are drawn at the display time this frame.
@@ -6547,6 +6561,8 @@ impl AgentRuntime {
                     if let Some(mut person) = eo_agents::feed::player_body_with_dna(lib, visual.dna.as_ref(), frame.position.to_array(), 0.0, frame.walk_speed, phase, visual.time) {
                         person.rot = frame.orientation.as_quat().to_array();
                         if let Some(posture) = frame.posture { posture.apply(lib, &mut person); }
+                        // (`--car-openings`) the hand on the part, and the passenger's side mirrored
+                        crate::boarding::pose_body(lib, frame, &mut person, &mut self.hero_rows);
                         // (`--car-pull-out`) the pulling hands hold; nothing unless a take placed this frame
                         eo_agents::npc_live_motion::pull_out::hands(lib, &mut person, boarding.and_then(|b| b.driver).map(|d| (d.body, d.posture)), &mut self.hero_rows);
                         self.extras.push(person);
@@ -9074,6 +9090,7 @@ mod tests {
             drivers: Default::default(),
             driver_eye: None,
             traffic_obstacle: None,
+            left_cars: vec![],
             on_foot_player: None,
             lib: None,
             traffic_models: None,
