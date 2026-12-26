@@ -603,8 +603,8 @@ const FX_RAIN_GAIN: f32 = 2.5;
 // rain's fog tint (against a dark wall a drop is all but unseen).
 const FX_RAIN_LEN: f32 = 0.45;
 const FX_RAIN_WIDTH: f32 = 0.65;
-const FX_RAIN_COVER: vec2<f32> = vec2<f32>(0.035, 0.16);
-const FX_RAIN_DARK_TINT: f32 = 0.3;
+const FX_RAIN_COVER: vec2<f32> = vec2<f32>(0.003, 0.18);
+const FX_RAIN_DARK_TINT: f32 = 0.08;
 
 /// The nearest lamps' and headlamps' light a drop at `p` sends to the eye. A
 /// drop refracts most of it onward, so a lamp behind the rain lights it far
@@ -811,7 +811,8 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         drop_light = lit;
         fog_tint *= FX_RAIN_DARK_TINT;
         // how far this drop stands out of a lamp-lit road (10 lux)
-        glint = clamp(lk_luma(lit) / max(30.0 * skyu.bloom_w2.z, 1e-6), 0.0, 1.0);
+        // only a drop well inside a lamp's or headlamp's light shows
+        glint = smoothstep(0.15, 1.0, lk_luma(lit) / max(30.0 * skyu.bloom_w2.z, 1e-6));
     }
     let base_tint = (fog_tint * select(1.1, mix(0.98, 1.14, heavy_r), vc_on) + drop_light + sun_lit);
     var tint = base_tint * select(vec3<f32>(1.0 + 3.0 * skyu.wind.w), flash_tint, vc_on) * (1.0 + 0.35 * (h1 - 0.5) + select(0.0, 0.28, h2 < 0.12) + glint_drop);

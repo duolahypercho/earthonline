@@ -4464,6 +4464,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
     sky_rain_spark = 0.0;
 // sf:end
+    // (lab `wet_debug`) wet ground by class: red asphalt, green sidewalk, blue
+    // wet film, yellow other; the bands step with each triangle's own tilt
+    if (SF_STANDING_WATER && skyu.more.w < 0.0 && ng.y > 0.9) {
+        var tag = vec3<f32>(1.0, 0.9, 0.0);
+        if (s.env == ENV_ASPHALT) { tag = vec3<f32>(1.0, 0.0, 0.0); }
+        if (s.env == ENV_SIDEWALK) { tag = vec3<f32>(0.0, 1.0, 0.0); }
+        if (s.env == ENV_WET_FILM) { tag = vec3<f32>(0.0, 0.2, 1.0); }
+        lit = tag * (0.25 + 0.75 * fract((ng.x + 2.0 * ng.z) * 40.0)) * (0.4 / max(look.key.w, 0.05));
+    }
     // the house's fitted finishes and waxed oak: their clear coats over the lit base
     if (SF_HOUSE && (objects[object].kind & FITTED_ROOM_BIT) != 0u && m.thin_absorption>0. && measured_room) {
         if (any(fitted_pendant_horizontal>vec3<f32>(0.))) {

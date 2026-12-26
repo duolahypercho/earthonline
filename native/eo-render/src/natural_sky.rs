@@ -309,7 +309,17 @@ pub fn lamps() -> [f32; 4] {
 pub fn more() -> [f32; 4] {
     let streaks = if crate::long_reflections::on() { strength("water_streaks", true) } else { 0.0 };
     let film = if crate::pbr_pipeline::standing_water() { crate::lab::toggle_u32("road_film", 60).min(100) as f32 / 100.0 } else { 0.0 };
-    [strength("fog_soft_shadow", strength("fog_billows", billows_on()) > 0.0).min(1.0), streaks, film, 0.0]
+    // w (`--standing-water`): the lamps' trails on the wet road (lab toggle
+    // `wet_streaks`, per cent), or -1 with `wet_debug`, which paints each wet
+    // ground surface by its class and tilt
+    let wet = if !crate::pbr_pipeline::standing_water() {
+        0.0
+    } else if crate::lab::toggle_u32("wet_debug", 0) == 1 {
+        -1.0
+    } else {
+        crate::lab::toggle_u32("wet_streaks", 160).min(400) as f32 / 100.0
+    };
+    [strength("fog_soft_shadow", strength("fog_billows", billows_on()) > 0.0).min(1.0), streaks, film, wet]
 }
 
 /// How many times the light of a dim person below ground `--station-rider-light` raises.

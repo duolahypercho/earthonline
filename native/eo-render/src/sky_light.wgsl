@@ -627,7 +627,9 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     // Suppress grazing streak fireflies along sharply bent curb arrises & tilted curb-ramp flares
     // (`n.y < 0.90`) while keeping 100% full headlight/streetlamp streaks on wet streets & puddles.
     let streak_up = smoothstep(0.78, 0.96, n.y);
-    return out * (sky_streak_w * streak_up);
+    // (`--standing-water`) the trails' strength, `skyu.more.w`
+    let wet_gain = select(1.0, skyu.more.w, skyu.more.w > 0.0);
+    return out * (sky_streak_w * streak_up * wet_gain);
 }
 
 /// The clustered city lights at a surface.
@@ -2791,7 +2793,10 @@ fn sky_w2_puddle(p: vec2<f32>, kerb: f32, fill: f32, fp: f32) -> vec3<f32> {
     }
     let depth = sky_w2_hollow(p, kerb, fp) - (SKY_W2_LEVEL.x - SKY_W2_LEVEL.y * pow(fill, SKY_W2_LEVEL.z));
     // the shore: soft capillary meniscus widened to the pixel footprint
-    let shore = select(max(0.018, 0.62 * fp), 0.085 + 0.95 * fp, SF_WET_OPTICS);
+    var shore = select(max(0.018, 0.62 * fp), 0.085 + 0.95 * fp, SF_WET_OPTICS);
+    if (SF_STANDING_WATER) {
+        shore = 0.012 + 0.6 * fp; // the pond's edge as the eye sees it: sharp
+    }
     let pud = smoothstep(-0.5 * shore, 0.5 * shore, depth);
     let halo = smoothstep(-SKY_W2_HALO, 0.0, depth) * (1.0 - pud) * clamp(fill * 2.5, 0.0, 1.0);
     return vec3f(pud, select(halo, 0.0, SF_WET_OPTICS), depth * SP_POND_DRAIN_M);
@@ -2974,10 +2979,15 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
     // never slice nighttime headlights or daytime puddle reflections cleanly in half.
     let detail_n = (*s).n - n_geom;
     let flat_film = smoothstep(0.955, 0.992, n_geom.y);
-    let film_up = select(0.45, 0.95, asphalt) * flat_film * soak;
+    let film_up = select(0.45, 0.95, asphalt || SF_STANDING_WATER) * flat_film * soak;
     let film_base = normalize(mix(n_geom, vec3<f32>(0.0, 1.0, 0.0), film_up));
     let flat_k = select(select(0.70, 0.75, asphalt), select(0.18, 0.22, asphalt), SF_PHOTOREAL);
     var n = normalize(film_base + detail_n * (1.0 - clamp(soak * flat_k, 0.0, 1.0)));
+    // (`--standing-water`) soaked paving sends back about half what it did dry
+    // (with the darkening above), and a pond's bed all but disappears
+    if (SF_STANDING_WATER) {
+        (*s).albedo *= mix(1.0, 0.75, soak) * mix(1.0, 0.6, pud);
+    }
     // (`road_share`) the film's patches polish the surface toward water's
     if (road_share > 0.0) {
         (*s).rough = mix((*s).rough, min((*s).rough, select(0.2, 0.1, asphalt)), road_share);
@@ -2994,6 +3004,10 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
             (*s).rough = sqrt(mix(film_r * film_r, pud_r * pud_r, pud));
         } else {
             (*s).rough = mix((*s).rough, pud_r, pud);
+        }
+        if (SF_STANDING_WATER) {
+            // still water over the hollow: a mirror, whatever lies under it
+            (*s).rough = mix((*s).rough, 0.035, smoothstep(0.5, 0.95, pud));
         }
         let wn_fx = sky_w2_water_normal_fx(world, n_geom, fp, gain);
         let cover = smoothstep(0.0, 1.0, pud);
