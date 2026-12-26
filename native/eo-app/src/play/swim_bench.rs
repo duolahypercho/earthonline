@@ -317,7 +317,7 @@ struct SwimTimer {
 impl SwimTimer {
     const COUNT: u32 = eo_render::QUERIES_PER_FRAME;
     // The shared resolve stride and reader use the busiest timestamp set.
-    const CHUNK: usize = crate::bench::TS_FRAMES;
+    const CHUNK: usize = crate::bench::shots::TIMESTAMP_BATCH_FRAMES;
 
     fn new(ctx: &eo_render::GpuContext, frames: usize) -> Option<Self> {
         use eo_render::wgpu;

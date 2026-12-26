@@ -542,7 +542,7 @@ const fn timestamp_frames(frame: u32, lighting: u32, props: u32) -> usize {
     (wgpu::QUERY_SET_MAX_QUERIES / busiest) as usize
 }
 
-pub(crate) const TS_FRAMES: usize = timestamp_frames(
+const TS_FRAMES: usize = timestamp_frames(
     QUERIES_PER_FRAME,
     eo_render::lighting::QUERIES_PER_FRAME,
     eo_render::props::QUERIES_PER_FRAME,

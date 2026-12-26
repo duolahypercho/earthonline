@@ -2655,12 +2655,13 @@ pub(super) fn walker_limits(
 
 pub(super) use crate::agents::cap_walkers;
 
-/// The camera's opaque indirect counts, before depth tests. A shared mesh
-/// does not uniquely identify a tier, so count it once in a separate bucket.
+/// Frame rows in one resolved timestamp set, shared with the swim capture.
+pub(crate) const TIMESTAMP_BATCH_FRAMES: usize = super::TS_FRAMES;
+
 // Compare the same 32 settled frames in every held population shot.
 // Do not run extra frames, step simulation, or change the convergence rule.
 const CROWD_SAMPLES: usize = 32;
-const _: () = assert!(CROWD_SAMPLES <= super::TS_FRAMES && CROWD_SAMPLES < TAA_MIN_FRAMES);
+const _: () = assert!(CROWD_SAMPLES <= TIMESTAMP_BATCH_FRAMES && CROWD_SAMPLES < TAA_MIN_FRAMES);
 
 pub(super) struct CrowdSamples {
     set: wgpu::QuerySet,
@@ -2684,7 +2685,7 @@ impl CrowdSamples {
     pub(super) fn live_target(ctx: &GpuContext) -> wgpu::Buffer {
         ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("moving walker timestamps"),
-            size: super::TS_FRAMES as u64 * Self::ROW_BYTES,
+            size: TIMESTAMP_BATCH_FRAMES as u64 * Self::ROW_BYTES,
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         })
