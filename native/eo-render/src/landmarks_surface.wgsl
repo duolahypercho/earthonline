@@ -6004,8 +6004,9 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
     let view = normalize(frame.cam_pos.xyz - world);
     let nh = normalize(n.xz + vec2<f32>(1e-5, 0.0));
     let vn = max(dot(view.xz, nh), 0.08);
-    let gx = max(r0.z - r2.w * abs(dot(view.xz, t)) / vn / module_m, 0.0);
-    let gy = max(r0.w - r2.w * abs(view.y) / vn / storey_m, 0.0);
+    let open_g = tg_opening(r0.zw);
+    let gx = max(open_g.x - r2.w * abs(dot(view.xz, t)) / vn / module_m, 0.0);
+    let gy = max(open_g.y - r2.w * abs(view.y) / vn / storey_m, 0.0);
     let pu = mix(lm_pulse(u, fu, gx), gx, lm_ss(0.5, 1.0, fu));
     let pv = mix(lm_pulse(v, fv, gy), gy, lm_ss(0.5, 1.0, fv));
     let glass = pu * pv * vertical;
@@ -6038,7 +6039,7 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             let gl_hue = mix(vec3<f32>(1.0), clamp(r1.xyz / gl_l, vec3<f32>(0.70), vec3<f32>(1.26)), 0.55);
             let gl_var = 1.0 + (st_hash(cell * vec2<f32>(3.1, 1.7) + seed) - 0.5) * 0.14 * (1.0 - gl_far);
             let gl_f0 = clamp(max(mix(vec3<f32>(0.04), r1.xyz, r3.x) * mix(1.0, 1.2, cw), mix(0.18, 0.26, cw) * gl_hue) * gl_var, vec3<f32>(0.16), vec3<f32>(0.36));
-            (*s).albedo = mix((*s).albedo, gl_f0, glass);
+            (*s).albedo = mix((*s).albedo, select(gl_f0, mix(TG_PLAIN, TG_COATED, cw) * gl_hue, TG_ON), glass);
             (*s).metal = mix((*s).metal, 0.90, glass);
             (*s).rough = mix((*s).rough, clamp(mix(0.022, 0.050, gl_far), 0.018, 0.055), glass);
         }
@@ -6083,6 +6084,14 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         aaa_glass_f0 = pane_f0;
         aaa_glass_n = gn;
         aaa_glass_room = room_c3;
+        if (TG_ON) {
+            // `--true-glass`: the pane's own reflectance, and each tower its own floors, plant
+            // floors and tone (keyed by its storey origin and style)
+            aaa_glass_f0 = mix(TG_PLAIN, TG_COATED, curtain_w) * g_hue;
+            let own = u32(abs(m.thin_absorption) * 37.0) ^ (i * 2654435u);
+            (*s).albedo = (*s).albedo * wv_wall(own, n, world, m.thin_absorption, m.thin_absorption + 300.0, curtain_w, fu * module_m, fv * storey_m);
+            aaa_glass_room = aaa_glass_room * wv_glass(own, n, world, fu * module_m, fv * storey_m);
+        }
         if (SF_GLASS_RT) {
             lm_glaze = max(glass, polish * vertical);
         }
@@ -6331,8 +6340,9 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
     let nh = normalize(n.xz + vec2<f32>(1e-5, 0.0));
     let vn = max(dot(view.xz, nh), 0.08);
     let depth = r2.w;
-    let gx_raw = r0.z - depth * abs(dot(view.xz, t)) / vn / module_m;
-    let gy_raw = r0.w - depth * abs(view.y) / vn / storey_m;
+    let open_g = tg_opening(r0.zw);
+    let gx_raw = open_g.x - depth * abs(dot(view.xz, t)) / vn / module_m;
+    let gy_raw = open_g.y - depth * abs(view.y) / vn / storey_m;
     let gx = max(gx_raw, 0.0);
     let gy = max(gy_raw, 0.0);
     let pu = mix(lm_pulse(u, fu, gx), gx, lm_ss(0.5, 1.0, fu));
@@ -6385,7 +6395,7 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             let gl_hue = mix(vec3<f32>(1.0), clamp(r1.xyz / gl_l, vec3<f32>(0.70), vec3<f32>(1.26)), 0.55);
             let gl_var = 1.0 + (st_hash(cell * vec2<f32>(3.1, 1.7) + seed) - 0.5) * 0.14 * (1.0 - gl_far);
             let gl_f0 = clamp(max(mix(vec3<f32>(0.04), r1.xyz, r3.x) * mix(1.0, 1.2, cw), mix(0.18, 0.26, cw) * gl_hue) * gl_var, vec3<f32>(0.16), vec3<f32>(0.36));
-            (*s).albedo = mix((*s).albedo, gl_f0, glass);
+            (*s).albedo = mix((*s).albedo, select(gl_f0, mix(TG_PLAIN, TG_COATED, cw) * gl_hue, TG_ON), glass);
             (*s).metal = mix((*s).metal, 0.90, glass);
             (*s).rough = mix((*s).rough, clamp(mix(0.022, 0.050, gl_far), 0.018, 0.055), glass);
         }
@@ -6505,6 +6515,14 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         aaa_glass_f0 = clamp(pane_f0 * (1.0 + (st_hash(cell * vec2<f32>(3.1, 1.7) + seed) - 0.5) * 0.16 * near_k + mac_batch + (suite_v - 0.5) * 0.10), vec3<f32>(select(0.050, 0.18, SF_GLASS_RT)), vec3<f32>(select(0.26, 0.40, SF_GLASS_RT)));
         aaa_glass_n = gn;
         aaa_glass_room = pane_room;
+        if (TG_ON) {
+            // `--true-glass`: the pane's own reflectance, and each tower its own floors, plant
+            // floors and tone (keyed by its storey origin and style)
+            aaa_glass_f0 = mix(TG_PLAIN, TG_COATED, curtain_w) * g_hue;
+            let own = u32(abs(m.thin_absorption) * 37.0) ^ (i * 2654435u);
+            (*s).albedo = (*s).albedo * wv_wall(own, n, world, m.thin_absorption, m.thin_absorption + 300.0, curtain_w, fu * module_m, fv * storey_m);
+            aaa_glass_room = aaa_glass_room * wv_glass(own, n, world, fu * module_m, fv * storey_m);
+        }
         if (SF_GLASS_RT) {
             lm_glaze = max(eff_glass, polish * vertical);
         }

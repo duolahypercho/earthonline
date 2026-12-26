@@ -725,6 +725,9 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
             op_rough = min(op_rough, 0.24);
             aaa_metal = max(aaa_metal, 0.72);
             aaa_f0 = clamp(max(aaa_f0 * 1.75, vec3<f32>(0.26, 0.30, 0.34)), vec3<f32>(0.14), vec3<f32>(0.44));
+            if (TG_ON) {
+                aaa_f0 = min(aaa_f0, vec3<f32>(TG_COATED));
+            }
         } else if (wall_top > 12.0) {
             let plinth_fb = 1.0 - smoothstep(4.0, 9.0, y);
             op_rough = mix(op_rough, 0.34, plinth_fb * 0.65);
