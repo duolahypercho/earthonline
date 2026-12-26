@@ -33,3 +33,50 @@ fn every_profile_drives_by_a_record_there_is_and_the_one_its_body_had() {
         assert_eq!(vehicle_profile::get(body).unwrap().driving.record, car.record(), "{body}");
     }
 }
+
+/// A made-up car from a file's text alone drives: no entry in `Car`, no record of its own.
+#[test]
+fn a_new_car_is_a_file_and_no_code() {
+    use eo_data::vehicle_profile::Profile;
+    use eo_player::vehicle::{Vehicle, profiled};
+    use eo_player::{BuildingSet, CollisionWorld, GroundProvider};
+    use glam::DVec3;
+    use std::sync::Arc;
+
+    struct Level;
+    impl GroundProvider for Level {
+        fn ground_y(&self, _: f64, _: f64) -> f64 {
+            0.0
+        }
+    }
+    let text = r#"{"schema": "eo-vehicle-profile/1", "body": "madeUp", "type": "sedan",
+        "driving": {"record": "vehicle/sedan", "size_m": [4.4, 1.8, 1.4], "wheels_m": [0.32, 1.3, -1.3, 1.56, 1.55], "clearance_m": 0.15,
+                    "params": {"curb_lb": 2900, "power_hp": 310, "torque_lb_ft": 300, "brake_mps2": 10.5, "spring": 28,
+                               "gears": [4.1, 2.6, 1.8, 1.3, 1.0, 0.8]}}}"#;
+    let profile = Profile::parse("madeUp", text).unwrap();
+    let new = profiled::spec_of(&profile, VehicleConfig::default()).unwrap();
+    assert_eq!([new.length, new.width, new.height], [4.4, 1.8, 1.4]);
+    assert_eq!(new.wheelbase, 2.6);
+    assert!((new.engine_power_w / 745.699872 - 310.0).abs() < 1e-9);
+    assert!((new.curb_mass_kg - 2900.0 * 0.453_592_37).abs() < 1e-9);
+    assert_eq!(new.service_brake_decel_mps2, 10.5);
+    let sedan = VehicleSpec::of(Car::Sedan, VehicleConfig::default());
+    // ten seconds of full throttle on the flat: it goes, and goes harder than the sedan
+    let run = |spec: VehicleSpec| {
+        let mut world = CollisionWorld::new(Arc::new(Level), Arc::new(BuildingSet::empty()), 1);
+        let start = DVec3::new(8.0, 0.0, 0.0);
+        world.load_blocking(start, 260.0);
+        let mut car = Vehicle::spawn(&mut world, spec, start, 0.0);
+        for tick in 0..400 {
+            car.pre_step(&mut world, 0.0, if tick < 90 { 0.0 } else { 1.0 }, 0.0, false, true);
+            world.step_physics();
+        }
+        car.forward_speed(&world)
+    };
+    let (fast, plain) = (run(new), run(sedan));
+    assert!(fast > 15.0 && fast > plain + 1.0, "{fast} {plain}");
+
+    let bad = text.replace("\"spring\"", "\"sprung\"");
+    let e = profiled::spec_of(&Profile::parse("madeUp", &bad).unwrap(), VehicleConfig::default()).unwrap_err();
+    assert!(format!("{e:#}").contains("sprung"), "{e:#}");
+}

@@ -34,6 +34,24 @@ bytes, length, wheel radius) like the other cars (eo-agents data/fleet-v5.json).
 eo-player/data/vehicles.json) and `looks`. Add `points` or `openings` only for
 what the model cannot say. A change shows in the running game within a second.
 
+A car with numbers of its own puts them inline; `record` supplies every number
+you leave out, and `size_m`, `wheels_m` (radius, front and rear axle z, front and
+rear track) and `clearance_m` give its body:
+
+    "driving": {"record": "vehicle/sedan",
+      "size_m": [4.4, 1.8, 1.4], "wheels_m": [0.32, 1.3, -1.3, 1.56, 1.55], "clearance_m": 0.15,
+      "params": {"curb_lb": 2900, "power_hp": 310, "torque_lb_ft": 300,
+                 "gears": [4.1, 2.6, 1.8, 1.3, 1.0, 0.8], "brake_mps2": 10.5, "spring": 28}}
+
+The names and limits are those of the records in vehicles.json.
+`eo_player::vehicle::profiled::spec(body, config)` builds the car.
+
+## Dents
+A car dents if it has a cage. Make one from its finest GLB:
+`scripts/assets/enhance-vehicles/build_kit.py --glb <lod0> --parts cage`
+(kits go to external/vehicle-kits, so they must be in the build that runs).
+The check command says "no dent cage" without one.
+
 ## 4. Check it
 From `native/`:
 
@@ -47,5 +65,6 @@ Board it in the running game and look from the driver's seat, then open every
 door, the boot and the bonnet. A car is done when seen working there.
 
 ## Today's limits
-A new driving record also needs its entry in `Car` (eo-player
-vehicle/settings.rs); until then name the closest existing record.
+The game takes over a car by its catalogue body through a closed model list
+(eo-app agents/takeover.rs); until it asks `profiled::spec` for a body with
+inline numbers, a new car is driven as the class it looks like.

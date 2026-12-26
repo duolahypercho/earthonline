@@ -103,12 +103,12 @@ impl VehicleModel {
 }
 
 /// Reference dimensions, for a car whose drawn body has not been measured.
-struct Body {
+pub(super) struct Body {
     /// Length, width, height.
-    size_m: [f64; 3],
+    pub(super) size_m: [f64; 3],
     /// Tyre radius, front and rear axle z, front and rear track.
-    wheels_m: [f64; 5],
-    clearance_m: f64,
+    pub(super) wheels_m: [f64; 5],
+    pub(super) clearance_m: f64,
 }
 
 /// The Luxe rig shares the sedan's axle centres, tracks and tyre radius.
@@ -119,7 +119,7 @@ const VAN: Body = Body { size_m: [5.53, 2.06, 2.55], wheels_m: [0.375, 1.765, -1
 const WORKSHOP_COUPE: Body = Body { size_m: [4.5, 1.86, 1.435], wheels_m: [0.3650, 1.2573, -1.30005, 1.593, 1.6155], clearance_m: 0.17 };
 
 impl Car {
-    fn body(self) -> &'static Body {
+    pub(super) fn body(self) -> &'static Body {
         match self {
             Self::Hatchback | Self::HatchbackSport => &HATCH,
             Self::Van | Self::Pickup | Self::FullSizeSuv | Self::BoxTruck | Self::CityBus => &VAN,
@@ -132,9 +132,12 @@ impl Car {
 impl VehicleSpec {
     /// `car` as its settings are now, carrying `config`'s load, on its reference body.
     pub fn of(car: Car, config: VehicleConfig) -> Self {
-        let set = super::settings::of(car);
+        Self::from_settings(super::settings::of(car), car.body(), config)
+    }
+
+    /// A car of the settings `set` on `body`: an old fleet car's, or a profile's (profiled.rs).
+    pub(super) fn from_settings(set: Settings, body: &Body, config: VehicleConfig) -> Self {
         let r = &set;
-        let body = car.body();
         let mut s = VehicleSpec::sedan();
         s.config = config;
         [s.length, s.width, s.height] = body.size_m;
@@ -203,7 +206,12 @@ impl VehicleSpec {
     /// The same car on the same drawn body, by its settings as they are now.
     pub(super) fn retuned(&self) -> Self {
         let Some(set) = &self.settings else { return *self };
-        let mut s = Self::of(set.car, self.config);
+        let mut s = match set.profile.map(|name| super::profiled::spec(name, self.config)) {
+            // a profile that has gone or no longer reads: the car stays as it is
+            Some(Err(_)) => return *self,
+            Some(Ok(s)) => s,
+            None => Self::of(set.car, self.config),
+        };
         s.take_body(self);
         s
     }

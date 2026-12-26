@@ -6,6 +6,7 @@
 mod body;
 mod fleet;
 mod instruments;
+pub mod profiled; // a car from its profile alone
 pub mod settings;
 pub use instruments::Instruments;
 pub use wreck::{Crash, wreck_crush_m};
