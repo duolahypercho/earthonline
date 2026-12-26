@@ -1204,6 +1204,56 @@ fn fit_collar(m: &mut Mesh, body: &Bodice<'_>, cut: Cut, start: usize, count: us
     }
 }
 
+// The hood hangs from the collar as one continuous sheet. Follow the
+// yoke over the shoulder and let more fabric drop down the back.
+fn hood(m: &mut Mesh, body: &Bodice<'_>, collar_start: usize, count: usize) {
+    let detail = body.s.detail;
+    let n = [32, 20, 12, 8][detail];
+    let rows = [9, 7, 6, 4][detail];
+    let stride = n + 1;
+    let first = m.points.len() as u32;
+    for row in 0..rows {
+        let t = row as f32 / (rows - 1) as f32;
+        for j in 0..=n {
+            let u = j as f32 / n as f32;
+            let angle = 0.26 + (2. * PI - 0.52) * u;
+            let (sn, cs) = angle.sin_cos();
+            let rear = (-cs).max(0.);
+            let side = sn.powi(4);
+            let drop = 0.035 * side + (0.098 + 0.23 * rear * rear) * (1. - side);
+            let h = 1.059 - drop * t;
+            let roll = (PI * t).sin();
+            let lift = 0.010 + 0.012 * t * (1. - side)
+                + (0.029 + 0.035 * rear) * roll * (1. - 0.76 * side);
+            let mut p = body.at(h, angle, lift);
+            p.y += (0.030 + 0.019 * rear) * roll + 0.035 * side * t;
+            if row == 0 {
+                let index = angle * count as f32 / (2. * PI);
+                let start = collar_start + count + index as usize;
+                let end = collar_start + count + (index as usize + 1) % count;
+                // Follow the neckline chord, with room for the folded knit.
+                let seam = m.points[start].p.lerp(m.points[end].p, index.fract());
+                p = p.lerp(seam, 0.20);
+            }
+            m.weight = body.weight(h);
+            m.point(p, Paint::Top(0.89 + 0.06 * roll));
+            if row > 0 && j < n {
+                let v = first + (row - 1) * stride + j;
+                m.indices.extend([v, v + stride, v + 1, v + 1, v + stride, v + stride + 1]);
+            }
+        }
+    }
+    if detail < 2 {
+        // A cord starts at each front edge, following the same chest joint.
+        for (j, sign) in [(0, 1.), (n, -1.)] {
+            let edge = first + (rows - 1) * stride + j;
+            let p = m.points[edge as usize].p;
+            let q = body.at(0.796, sign * 0.26, 0.006);
+            m.tube(p, q, 0.0025, 0.0025, LINEN);
+        }
+    }
+}
+
 pub(super) fn build(m: &mut Mesh, s: &Shape) {
     let cuts = [
         Cut::Flight,
@@ -1370,7 +1420,9 @@ pub(super) fn build(m: &mut Mesh, s: &Shape) {
     if s.detail == 0 {
         ribbing(m, collar_start, 192, s.shoulder, Vec3::Y);
     }
-    if cut == Cut::Hood {
+    if cut == Cut::Hood && s.closeup {
+        hood(m, &body, collar_start, count as usize);
+    } else if cut == Cut::Hood {
         m.oval(
             s.shoulder + Vec3::new(0., -0.028, -0.103),
             Vec3::new(0.15, 0.109, 0.081),
@@ -1396,6 +1448,54 @@ pub(super) fn build(m: &mut Mesh, s: &Shape) {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn hood_drops_below_the_neckline_and_faces_outward() {
+        use crate::humans::{BodyStyle, CharacterRecipe};
+        for detail in 0..4 {
+            for body in [0, 1, 6, 13, 20, 23] {
+                let recipe = CharacterRecipe::new(body, body, 6, crate::PortraitHair::Source).unwrap();
+                let shape = recipe.shape(BodyStyle::Closeup, detail);
+                let bodice = Bodice::new(&shape, Cut::Hood);
+                let mut m = Mesh { detail, ..Default::default() };
+                m.part("coat");
+                let count = [192, 24, 14, 8][detail];
+                let start = m.points.len();
+                m.joint(shape.spine[2]);
+                for _ in 0..count * 8 {
+                    m.point(Vec3::ZERO, Paint::Top(0.61));
+                }
+                fit_collar(&mut m, &bodice, Cut::Hood, start, count);
+                let first = m.points.len();
+                hood(&mut m, &bodice, start, count);
+                let panel = &m.points[first..];
+                let mut front = f32::MAX;
+                let mut back = f32::MAX;
+                for v in panel {
+                    if matches!(v.paint, Paint::Top(_)) {
+                        if v.p.z > 0. {
+                            front = front.min(v.p.y);
+                        } else {
+                            back = back.min(v.p.y);
+                        }
+                    }
+                }
+                assert!(back + 0.06 < front);
+                assert!(panel.iter().all(|v| v.p.is_finite()));
+                let mut rear = (f32::MAX, Vec3::ZERO);
+                for tri in m.indices.chunks_exact(3) {
+                    let [a, b, c] = [0, 1, 2].map(|j| &m.points[tri[j] as usize]);
+                    let normal = (b.p - a.p).cross(c.p - a.p);
+                    assert!(normal.length_squared() > 0.);
+                    let depth = (a.p.z + b.p.z + c.p.z) / 3.;
+                    if depth < rear.0 {
+                        rear = (depth, normal);
+                    }
+                }
+                assert!(rear.1.z < 0.);
+            }
+        }
+    }
 
     #[test]
     fn sculpt_preserves_upper_body_bindings_and_seams() {

@@ -392,6 +392,25 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
     // Use one decision around the ring, including both copies of the seam.
     let scoop = rings[4].iter().all(|&i| vertices[i].pos[1] - neck.y < 0.027);
     let center = neck + Vec3::NEG_Z * 0.014;
+    // A narrow medium-rise band has enough slack to roll a wider crew
+    // opening. Keep taller or wider bands on the standing collar profile.
+    let mid = !scoop && rings[4].iter().all(|&i| vertices[i].pos[1] - neck.y < 0.040)
+        && rings[1].iter().any(|&i| {
+            (Vec3::from(vertices[i].pos) - center).with_y(0.).length() < 0.097
+        });
+    let hood = mid && vertices.iter().zip(&mesh.extra).any(|(v, extra)| {
+        // On hooded tops the second neck strip is carried by the chest.
+        // Leave room for its motion relative to the neck in a stride.
+        let p = Vec3::from(v.pos) - center;
+        extra.attrs[0] == 150
+            && extra.morph_vertex == u32::MAX
+            && v.joints[0] as usize == J_SPINE2
+            && v.weights[0] == 255
+            && p.y > -0.060
+            && p.x.abs() < 0.110
+            && (0.040..0.120).contains(&p.z)
+    });
+    let crew = mid && !hood;
     let mut positions = Vec::with_capacity(n);
     let mut cavities = Vec::with_capacity(n);
     for j in 0..n {
@@ -405,7 +424,12 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
         let front = outward.z.max(0.);
         let back = (-outward.z).max(0.);
         let height = (lip.y - neck.y - 0.023).clamp(0., 0.035);
-        let (top, opening) = if scoop {
+        let (top, opening) = if crew {
+            (
+                neck.y + 0.036 - 0.021 * front.powi(3) + 0.009 * back,
+                0.072 + 0.004 * front - 0.003 * back,
+            )
+        } else if scoop {
             (
                 neck.y + 0.039 - 0.033 * front.powi(3) + 0.004 * back,
                 0.070 + 0.003 * front - 0.003 * back,
@@ -418,6 +442,15 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
                 (inside - center).with_y(0.).length() + 0.003 + 0.007 * front - 0.002 * back
                     + height * (0.18 * front - 0.25 * back),
             )
+        };
+        let outer_height = top;
+        // Raise the front lip above the moving hood. Keep the lower fold
+        // in place where the chest and neck pull the two strips apart.
+        let (top, opening) = if hood {
+            let flare = ease((front - 0.6) / 0.4);
+            (top + 0.010 * flare, opening + 0.006 * flare)
+        } else {
+            (top, opening)
         };
         let radius = (lower - center).with_y(0.).length();
         let width = radius - opening;
@@ -437,7 +470,9 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
         let phase = std::f32::consts::TAU * (j % (n - 1)) as f32 * ribs as f32 / (n - 1) as f32;
         let groove = (36. * (1. - phase.cos())) as u8;
         cavities.push([210, 184, 245 - groove, 255 - groove, 255 - groove / 2, 222, 172]);
-        let (rise, turn, depth, tuck) = if scoop {
+        let (rise, turn, depth, tuck) = if crew {
+            (0.54, 0.65, 0.005, 0.008)
+        } else if scoop {
             (0.58, 0.62, 0.004, 0.007)
         } else {
             (0.50, 0.72, 0.008, 0.011)
@@ -447,7 +482,7 @@ fn roll_band(mesh: &mut Mesh, neck: Vec3) {
             lower,
             point(
                 radius + fold + 0.04 * height,
-                lower.y + rise * (top - lower.y),
+                lower.y + rise * (outer_height - lower.y),
             ),
             point(opening + turn * width, top - depth),
             point(opening + 0.45 * width, top),
@@ -1034,7 +1069,7 @@ mod tests {
         // Its buried edge, chart seam and neck corrective stay attached.
         let raised = front(4).pos[1];
         mesh.tier.vertices = before.clone();
-        mesh.extra = extras;
+        mesh.extra = extras.clone();
         for row in 2..7 {
             let start = row * (count + 1);
             for v in &mut mesh.tier.vertices[start..start + count + 1] {
@@ -1055,5 +1090,46 @@ mod tests {
                 assert_eq!(after[start].pos, before[start].pos);
             }
         }
+
+        // The same rise on a narrower base leaves room for a crew cut.
+        // Its throat falls between the standing and scoop necklines.
+        let scoop = front(4).pos[1];
+        mesh.tier.vertices = before;
+        mesh.extra = extras;
+        let start = count + 1;
+        let center = neck + Vec3::NEG_Z * 0.014;
+        for v in &mut mesh.tier.vertices[start..2 * start] {
+            let p = Vec3::from(v.pos);
+            v.pos = (center + (p - center).with_y(0.) * 0.92).with_y(p.y).to_array();
+        }
+        let base = mesh.tier.vertices.clone();
+        roll_band(&mut mesh, neck);
+        let after = &mesh.tier.vertices;
+        let front = |row: usize| after[row * start + count / 4];
+        assert!(front(4).pos[1] > scoop && front(4).pos[1] < raised);
+        assert!(front(4).pos[1] > front(3).pos[1] && front(4).pos[1] > front(5).pos[1]);
+        assert!(front(6).pos[2] > base[6 * start + count / 4].pos[2]);
+        for i in 0..2 * start {
+            assert_eq!(after[i].pos, base[i].pos);
+        }
+        assert_eq!(after.last(), base.last());
+        for row in 0..7 {
+            assert_eq!(after[row * start].pos, after[row * start + count].pos);
+            assert_eq!(after[row * start].normal, after[row * start + count].normal);
+        }
+
+        // A second chest-rigid strip occupies the front of a hooded top.
+        // Lift the lip away from it without moving its anchor.
+        mesh.tier.vertices = base;
+        let mut hood = mesh.tier.vertices[0];
+        hood.pos = (center + Vec3::Z * 0.090).to_array();
+        hood.joints[0] = J_SPINE2 as u8;
+        mesh.tier.vertices.push(hood);
+        mesh.extra.push(mesh.extra[0]);
+        roll_band(&mut mesh, neck);
+        let after = &mesh.tier.vertices;
+        assert_eq!(after.last(), Some(&hood));
+        assert!(after[4 * start + count / 4].pos[1] > raised);
+        assert_eq!(after[2 * start].pos, after[2 * start + count].pos);
     }
 }
