@@ -139,12 +139,18 @@ pub static BUSY_STREETS: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 
 /// The street-life look switches that every mode's parser takes the same way:
 /// `--people-loose` and `--car-street-mix` (eo-agents car_mix.rs), both off by
+/// (`--bridge-flow`; off as before) the Golden Gate Bridge carries its counted
+/// traffic where structures connect its deck into the local streets (there the
+/// road layer keeps only its walkers, and the local pool's few cars drive it).
+static BRIDGE_FLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// default in every tier and the play look. Sets what it reads.
 pub fn life_switch(arg: &str) -> bool {
     match arg {
         "--people-loose" | "--no-people-loose" => PEOPLE_LOOSE.store(arg == "--people-loose", std::sync::atomic::Ordering::Relaxed),
         "--busy-streets" | "--no-busy-streets" => BUSY_STREETS.store(arg == "--busy-streets", std::sync::atomic::Ordering::Relaxed),
         "--car-street-mix" | "--no-car-street-mix" => eo_agents::car_mix::set_street_mix(arg == "--car-street-mix"),
+        "--bridge-flow" | "--no-bridge-flow" => BRIDGE_FLOW.store(arg == "--bridge-flow", std::sync::atomic::Ordering::Relaxed),
         "--platform-riders" | "--no-platform-riders" => {} // read by trains.rs `platform_riders`
         _ => return false,
     }
@@ -4794,6 +4800,8 @@ impl AgentRuntime {
                     };
                     if corridors.is_some() && !connected_decks {
                         source.without_roads(|r| corridor::EXCLUSIVE.contains(&r.name.as_str()));
+                    } else if corridors.is_some() && deck_drawn && BRIDGE_FLOW.load(Ordering::Relaxed) {
+                        source.without_roads(|r| r.name == "Golden Gate Bridge");
                     }
                     if let Some(lot) = gas_station_lot {
                         // (`--gas-station`) Drop lot-internal OSM service driveways & wash-bay ways
@@ -7043,7 +7051,11 @@ fn build_corridors(paths: &eo_data::DataPaths, source: &eo_sim::native::NativeSo
     let carpet = |x: f64, z: f64| ground.y(x, z);
     let surfaces = corridor::Surfaces { deck: deck_drawn.then_some(&deck), street: matches!(ground, Ground::Street(_)), paved: &paved, ground: &carpet };
     let ways = if connected_decks {
-        if walkers { corridor::walk_ways(&deck) } else { Vec::new() }
+        let mut ways = if walkers { corridor::walk_ways(&deck) } else { Vec::new() };
+        if BRIDGE_FLOW.load(Ordering::Relaxed) && deck_drawn {
+            ways.extend(corridor::bridge_ways(source, &surfaces));
+        }
+        ways
     } else {
         corridor::ways(source, &surfaces, walkers)
     };

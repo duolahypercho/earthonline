@@ -1279,6 +1279,8 @@ impl Io<'_> {
         let class = |a: &GpuAgent| lib.as_ref().and_then(|l| l.models.get(a.model as usize)).map(|m| m.class);
         let people = snap.iter().filter(|a| class(a) == Some(eo_agents::CLASS_PERSON)).count();
         let vehicles = snap.iter().filter(|a| class(a) == Some(eo_agents::CLASS_VEHICLE)).count();
+        // (record only) of those, the long roads' layer's (`--bridge-flow`).
+        let corridor_vehicles = snap.iter().filter(|a| class(a) == Some(eo_agents::CLASS_VEHICLE) && a.flags & eo_agents::AGENT_CORRIDOR != 0).count();
         // (`--people-depth-contact`) the people the depth contact can reach: within the capsules'
         // reach (people_capsules.wgsl `PK_REACH_M`, 90 m) of the focus (x, z), every one drawn.
         let depth_reach = snap
@@ -1293,7 +1295,7 @@ impl Io<'_> {
             "on": true, "ready": true, "density": self.agents.opts.density,
             "people_near_eye": near_eye,
             "focus": focus, "steps": steps, "sim_time_s": self.agents.sim_time, "sync_capture": sync,
-            "instances": snap.len(), "vehicles": vehicles, "people": people,
+            "instances": snap.len(), "vehicles": vehicles, "corridor_vehicles": corridor_vehicles, "people": people,
             "people_drawable": self.people_drawable(),
             "people_source": lib.as_ref().map(|l| l.meta.people_source.clone()),
             "people_fallback": lib.as_ref().and_then(|l| l.meta.people_fallback.clone()),
