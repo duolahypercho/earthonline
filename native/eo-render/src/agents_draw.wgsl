@@ -95,6 +95,10 @@ struct AgOut {
     @location(8) @interpolate(flat) glass_pane: u32,
 // sf:end
     // NPC_REALISM_OUT
+// sf:CAR_SURFACES+
+    // (`--car-surfaces`) the point on the part as built, so a door's or a seat's grain stays on it
+    @location(11) sf_rest: vec3f,
+// sf:end
 };
 
 fn ag_person_vrole(in: AgOut) -> u32 { return 0u; }
@@ -118,7 +122,7 @@ fn ag_holes(mi: u32, a: AgAgent) -> bool {
             return true;
         }
         let code = a.clip >> 24u;
-        let slot = u32(abs(m.rough_flatten)) >> 11u;
+        let slot = (u32(abs(m.rough_flatten)) >> 11u) & 63u;
         if (m.params.w < 0. && code >= 8u && slot > 0u && slot < 64u
             && ag_models[a.model].model_class == AG_VEHICLE) {
             let start = arrayLength(&materials) - (code - 7u) * 64u;
@@ -216,6 +220,9 @@ fn agent_vs(
     }
 // sf:end
     out.local = pose.local;
+// sf:CAR_SURFACES+
+    out.sf_rest = pos;
+// sf:end
 // sf:CAR_WHEEL_MASTER+
     out.wheel_lod = ag_visible[inst] >> 28u;
 // sf:end
@@ -1032,7 +1039,7 @@ fn ag_vehicle_instance(src: Material, a: AgAgent) -> Material {
     ag_controls.params = vec4f(1.,1.,0.65,0.12);
     ag_controls.thin_absorption = 0.38;
     ag_controls.rough_flatten = 1.;
-    let slot = u32(abs(m.rough_flatten)) >> 11u;
+    let slot = (u32(abs(m.rough_flatten)) >> 11u) & 63u;
     if (code >= 8u && slot > 0u && slot < 64u) {
         let start = arrayLength(&materials) - (code-7u)*64u;
         let controls = materials[start];
@@ -1061,6 +1068,9 @@ fn ag_vehicle_instance(src: Material, a: AgAgent) -> Material {
     }
     let packed_finish = u32(abs(m.rough_flatten));
     ag_treatment = (packed_finish >> 7u) & 15u;
+// sf:CAR_SURFACES+
+    ag_sf_layer = packed_finish >> 17u;
+// sf:end
     m.rough_flatten = sign(m.rough_flatten) * f32(packed_finish & 127u) * 0.01;
     return m;
 }
@@ -1100,6 +1110,13 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     let rail_dy = dpdy(in.local);
     ag_body_dx = rail_dx;
     ag_body_dy = rail_dy;
+// sf:CAR_SURFACES+
+    // (`--car-surfaces`) the change across the pixel on the part as built, and in the world
+    ag_rest_dx = dpdx(in.sf_rest);
+    ag_rest_dy = dpdy(in.sf_rest);
+    ag_world_dx = dpx;
+    ag_world_dy = dpy;
+// sf:end
     // (SF_TUNNELS false: no bore, no agent in one, and the test compiled out; look.rs `ShaderFeatures`)
     if (SF_TUNNELS && ((a.flags & AG_IN_BORE) != 0u) != bore) {
         ag_hole = true;
@@ -3491,6 +3508,53 @@ fn ag_vehicle_scan(s: ptr<function, Surface>, a: AgAgent, p: vec3f, n: vec3f, la
     (*s).n = normalize((*s).n + ag_rotate(a.rot,relief-n*dot(n,relief))*strength);
 }
 
+// sf:CAR_SURFACES+
+// (`--car-surfaces`) The surface library (eo-agents automotive/surfaces.rs): one
+// layer a surface, RG the tangent normal (y up), B the height, A the roughness
+// factor minus 0.5. `ag_sf_per_m` (tiles a metre, by layer) is generated.
+@group(2) @binding(27) var ag_sf_tiles: texture_2d_array<f32>;
+@group(2) @binding(28) var ag_sf_sampler: sampler;
+var<private> ag_sf_layer: u32; // this fragment's material's, from 1; 0 none
+var<private> ag_rest_dx: vec3f;
+var<private> ag_rest_dy: vec3f;
+var<private> ag_world_dx: vec3f;
+var<private> ag_world_dy: vec3f;
+// How much a groove's floor is darkened (an estimate).
+const AG_SF_GROOVE: f32 = 0.3;
+
+// One sample on the plane of the part's own axis the face lies most in, true to
+// scale; the slope bends the normal by the surface gradient (Mikkelsen 2010), so
+// no tangents are needed and a moved part needs no rotation. Gone where a pixel
+// covers 6 mm.
+fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
+    let fade = 1. - smoothstep(0.002, 0.006, px);
+    if (ag_sf_layer == 0u || fade <= 0.) { return; }
+    let dx = ag_rest_dx;
+    let dy = ag_rest_dy;
+    let face = abs(cross(dx, dy));
+    let along_x = face.x > face.y && face.x > face.z;
+    let flat_y = !along_x && face.y > face.z;
+    let tu = select(vec3f(1., 0., 0.), vec3f(0., 0., 1.), along_x);
+    let tv = select(vec3f(0., 1., 0.), vec3f(0., 0., 1.), flat_y);
+    let s = ag_sf_per_m(ag_sf_layer);
+    let t = textureSampleGrad(ag_sf_tiles, ag_sf_sampler, vec2f(dot(p, tu), -dot(p, tv)) * s, i32(ag_sf_layer) - 1,
+        vec2f(dot(dx, tu), -dot(dx, tv)) * s, vec2f(dot(dy, tu), -dot(dy, tv)) * s);
+    let xy = t.xy * 2. - 1.;
+    let grad = (xy.x * tu + xy.y * tv) * (-fade / sqrt(max(1. - dot(xy, xy), 0.1)));
+    let n = (*g).s.n;
+    let r1 = cross(ag_world_dy, n);
+    let r2 = cross(n, ag_world_dx);
+    let det = dot(ag_world_dx, r1);
+    let bent = abs(det) * n - sign(det) * (dot(grad, dx) * r1 + dot(grad, dy) * r2);
+    if (dot(bent, bent) > 0.) {
+        (*g).s.n = normalize(bent);
+        (*g).n = (*g).s.n;
+    }
+    (*g).s.rough = clamp((*g).s.rough * (1. + (t.a - 0.5) * fade), 0.04, 1.);
+    (*g).s.albedo *= 1. - AG_SF_GROOVE * (1. - t.b) * fade;
+}
+// sf:end
+
 // Highlights on leather, pile, carbon and tool marks stay attached to the
 // piece. Fade detail into its mean before repeated features become subpixel.
 fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: vec2f, uv: vec2f, px: f32, family: f32) {
@@ -3498,16 +3562,29 @@ fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: v
     let grazing = 1.-saturate(dot((*g).s.n,(*g).v));
     let close = 1.-smoothstep(0.001,0.008,px);
     let fabric = family == 6.;
+// sf:CAR_SURFACES+
+    if (fabric) {
+        // (`--car-surfaces`) cloth's sheen at grazing angles: the Charlie sheen (Estevez and Kulla 2017,
+        // `pp_charlie`) lit from the eye's side, the fabric's own colour as the people's cloth has it
+        (*g).s.albedo += sqrt(max((*g).s.albedo, vec3f(0.))) * (LK_PI * PP_CLOTH_SHEEN * pp_charlie((*g).s.n, (*g).v, (*g).v, PP_CLOTH_SHEEN_ROUGH));
+    }
+// sf:CAR_SURFACES-
     if (fabric) {
         let pile = select(0.14,0.42,kind==4u);
         (*g).s.albedo *= 1.-0.22*pile + pile*grazing*grazing;
     }
+// sf:end
     if (close <= 0.) { return; }
+// sf:CAR_SURFACES-
     if (fabric || kind == 7u || kind == 6u) {
+// sf:CAR_SURFACES+
+    if (ag_sf_layer == 0u && (fabric || kind == 7u || kind == 6u)) {
+// sf:end
         let layer = select(select(VEHICLE_BRUSHED,RAIL_RUBBER004,kind==7u),CC0_L_FABRIC030,fabric);
         ag_vehicle_scan(&(*g).s,a,p,n,layer,close*select(0.34,0.55,fabric));
     }
     if (kind >= 1u && kind <= 3u) {
+// sf:CAR_SURFACES-
         let cell = q/0.0035;
         let creases = abs(st_noise(cell)*2.-1.);
         let wrinkle = smoothstep(0.03,0.19,creases);
@@ -3519,6 +3596,7 @@ fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: v
             (*g).s.ao *= 1.-0.8*cut*close;
             (*g).s.albedo *= 1.-0.66*cut*close;
         }
+// sf:end
         if (kind == 2u && any(uv > vec2f(0.))) {
             let edge = min(uv.x,1.-uv.x);
             let line = 1.-smoothstep(0.001,0.004+px,abs(edge-0.036));
@@ -4332,6 +4410,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         && dot(local-piv,local-piv) < 1.21*r*r) {
         return ag_wheel_finish(g,a,local,piv,r,wi < 2u,role,d);
     }
+// sf:CAR_SURFACES+
+    ag_car_surface(g, in.sf_rest, d.px);
+// sf:end
     if (family == 4.) {
         let radius = length(local.yz - piv.yz);
         let visible = 1. - smoothstep(0.0006, 0.0024, d.px);
@@ -4357,6 +4438,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             let cell = fract(surface_uv / 0.014) - 0.5;
             if (dot(cell, cell) < amount * 0.31831 && d.px < 0.007) { ag_hole = true; }
             (*g).s.albedo *= mix(1., 1. - amount, smoothstep(0.005, 0.009, d.px));
+// sf:CAR_SURFACES-
         } else if (family != 9. && visible > 0.) {
             if (family == 6.) {
                 let weave = cos(surface_uv * 3141.593);
@@ -4367,6 +4449,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             grain *= visible * amount;
             (*g).s.albedo *= 1. + 0.13 * grain;
             (*g).s.rough = clamp((*g).s.rough + 0.055 * grain, 0.04, 1.);
+// sf:end
         }
     }
     switch role {

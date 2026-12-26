@@ -730,7 +730,7 @@
       "id": "car/finish/abs-black",
       "master": "opaque",
       "source": "estimate, measured in CM4",
-      "params": {"color": "#2E3032", "roughness": 0.55, "metalness": 0.0, "grain": 0.06}
+      "params": {"color": "#2E3032", "roughness": 0.55, "metalness": 0.0, "grain": 0.06, "surface": {"value": "plastic-trim-coarse", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/piano-black",
@@ -742,37 +742,37 @@
       "id": "car/finish/satin-trim",
       "master": "opaque",
       "source": "estimate, measured in CM4",
-      "params": {"color": "#4B4D50", "roughness": 0.45, "metalness": 0.0, "grain": 0.06}
+      "params": {"color": "#4B4D50", "roughness": 0.45, "metalness": 0.0, "grain": 0.06, "surface": {"value": "plastic-hard-grain", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/dash",
       "master": "opaque",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#33363B", "roughness": 0.68, "metalness": 0.0, "grain": 0.18}
+      "params": {"color": "#33363B", "roughness": 0.68, "metalness": 0.0, "grain": 0.18, "surface": {"value": "plastic-soft-grain", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/console",
       "master": "opaque",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#454649", "roughness": 0.52, "metalness": 0.0, "grain": 0.08}
+      "params": {"color": "#454649", "roughness": 0.52, "metalness": 0.0, "grain": 0.08, "surface": {"value": "plastic-soft-grain", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/leather",
       "master": "opaque",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#393332", "roughness": 0.58, "metalness": 0.0, "grain": 0.21}
+      "params": {"color": "#393332", "roughness": 0.58, "metalness": 0.0, "grain": 0.21, "surface": {"value": "leather-fine", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/tan-leather",
       "master": "opaque",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#AC7953", "roughness": 0.54, "metalness": 0.0, "grain": 0.22}
+      "params": {"color": "#AC7953", "roughness": 0.54, "metalness": 0.0, "grain": 0.22, "surface": {"value": "leather-fine", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/ivory-leather",
       "master": "opaque",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#D0C3AF", "roughness": 0.52, "metalness": 0.0, "grain": 0.16}
+      "params": {"color": "#D0C3AF", "roughness": 0.52, "metalness": 0.0, "grain": 0.16, "surface": {"value": "leather-fine", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/chrome",
@@ -854,7 +854,9 @@
     {
       "id": "car/finish/rubber-seal",
       "master": "opaque",
-      "uses": "rubber/epdm"
+      "uses": "rubber/epdm",
+      "source": "the surface library's name (vehicle-surfaces.json)",
+      "params": {"surface": {"value": "rubber-ribbed", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/silver-trim",
@@ -866,7 +868,7 @@
       "id": "car/finish/walnut",
       "master": "opaque",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#75462E", "roughness": 0.39, "metalness": 0.0, "grain": 0.13}
+      "params": {"color": "#75462E", "roughness": 0.39, "metalness": 0.0, "grain": 0.13, "surface": {"value": "wood-open-pore", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/white-enamel",
@@ -877,13 +879,13 @@
       "id": "car/finish/grey-plastic",
       "master": "opaque",
       "source": "estimate, measured in CM4",
-      "params": {"color": "#727479", "roughness": 0.58, "metalness": 0.0, "grain": 0.11}
+      "params": {"color": "#727479", "roughness": 0.58, "metalness": 0.0, "grain": 0.11, "surface": {"value": "plastic-hard-grain", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/graphite-abs",
       "master": "opaque",
       "source": "estimate, measured in CM4",
-      "params": {"color": "#4A4C51", "roughness": 0.61, "metalness": 0.0, "grain": 0.11}
+      "params": {"color": "#4A4C51", "roughness": 0.61, "metalness": 0.0, "grain": 0.11, "surface": {"value": "plastic-hard-grain", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/ceramic",
@@ -895,97 +897,97 @@
       "id": "car/finish/seat-charcoal",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#37383D", "roughness": 0.84, "metalness": 0.0, "weave": 0.58}
+      "params": {"color": "#37383D", "roughness": 0.84, "metalness": 0.0, "weave": 0.58, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/seat-grey",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#67696E", "roughness": 0.82, "metalness": 0.0, "weave": 0.55}
+      "params": {"color": "#67696E", "roughness": 0.82, "metalness": 0.0, "weave": 0.55, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/seat-ash",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#979995", "roughness": 0.78, "metalness": 0.0, "weave": 0.52}
+      "params": {"color": "#979995", "roughness": 0.78, "metalness": 0.0, "weave": 0.52, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/seat-sand",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#AF9A79", "roughness": 0.82, "metalness": 0.0, "weave": 0.41}
+      "params": {"color": "#AF9A79", "roughness": 0.82, "metalness": 0.0, "weave": 0.41, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/seat-navy",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#2A3449", "roughness": 0.84, "metalness": 0.0, "weave": 0.56}
+      "params": {"color": "#2A3449", "roughness": 0.84, "metalness": 0.0, "weave": 0.56, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/seat-wine",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#652D3B", "roughness": 0.81, "metalness": 0.0, "weave": 0.45}
+      "params": {"color": "#652D3B", "roughness": 0.81, "metalness": 0.0, "weave": 0.45, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/seat-olive",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#585D47", "roughness": 0.83, "metalness": 0.0, "weave": 0.62}
+      "params": {"color": "#585D47", "roughness": 0.83, "metalness": 0.0, "weave": 0.62, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/suede",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#56483F", "roughness": 0.91, "metalness": 0.0, "weave": 0.22}
+      "params": {"color": "#56483F", "roughness": 0.91, "metalness": 0.0, "weave": 0.22, "surface": {"value": "suede", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/suede-black",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#2C2D30", "roughness": 0.9, "metalness": 0.0, "weave": 0.21}
+      "params": {"color": "#2C2D30", "roughness": 0.9, "metalness": 0.0, "weave": 0.21, "surface": {"value": "suede", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/suede-camel",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#9C7255", "roughness": 0.89, "metalness": 0.0, "weave": 0.27}
+      "params": {"color": "#9C7255", "roughness": 0.89, "metalness": 0.0, "weave": 0.27, "surface": {"value": "suede", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/carpet",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#323237", "roughness": 0.95, "metalness": 0.0, "weave": 0.92}
+      "params": {"color": "#323237", "roughness": 0.95, "metalness": 0.0, "weave": 0.92, "surface": {"value": "carpet-loop", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/headliner",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#B7B6AE", "roughness": 0.86, "metalness": 0.0, "weave": 0.46}
+      "params": {"color": "#B7B6AE", "roughness": 0.86, "metalness": 0.0, "weave": 0.46, "surface": {"value": "headliner-knit", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/belt",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#2C2E31", "roughness": 0.75, "metalness": 0.0, "weave": 0.68}
+      "params": {"color": "#2C2E31", "roughness": 0.75, "metalness": 0.0, "weave": 0.68, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/belt-red",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#AE3432", "roughness": 0.74, "metalness": 0.0, "weave": 0.67}
+      "params": {"color": "#AE3432", "roughness": 0.74, "metalness": 0.0, "weave": 0.67, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/canvas",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#998D78", "roughness": 0.85, "metalness": 0.0, "weave": 0.86}
+      "params": {"color": "#998D78", "roughness": 0.85, "metalness": 0.0, "weave": 0.86, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/tweed",
       "master": "textile",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#625951", "roughness": 0.88, "metalness": 0.0, "weave": 0.94}
+      "params": {"color": "#625951", "roughness": 0.88, "metalness": 0.0, "weave": 0.94, "surface": {"value": "fabric-woven", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish/led-white",
@@ -1232,24 +1234,26 @@
       "id": "car/finish-extra/carbon-twill",
       "master": "opaque",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#36383B", "roughness": 0.36, "metalness": 0.0, "grain": 0.78}
+      "params": {"color": "#36383B", "roughness": 0.36, "metalness": 0.0, "grain": 0.78, "surface": {"value": "carbon-twill", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish-extra/brushed-aluminium",
       "master": "opaque",
-      "uses": "metal/brushed-aluminium"
+      "uses": "metal/brushed-aluminium",
+      "source": "the surface library's name (vehicle-surfaces.json)",
+      "params": {"surface": {"value": "aluminium-brushed", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish-extra/perforated-hide",
       "master": "opaque",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#473933", "roughness": 0.54, "metalness": 0.0, "grain": 0.52}
+      "params": {"color": "#473933", "roughness": 0.54, "metalness": 0.0, "grain": 0.52, "surface": {"value": "leather-perforated", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish-extra/stitched-hide",
       "master": "opaque",
       "source": "estimate, measured in CM5",
-      "params": {"color": "#69422E", "roughness": 0.53, "metalness": 0.0, "grain": 0.46}
+      "params": {"color": "#69422E", "roughness": 0.53, "metalness": 0.0, "grain": 0.46, "surface": {"value": "leather-fine", "kind": "name", "scopes": ["material"]}}
     },
     {
       "id": "car/finish-extra/reflex-red",

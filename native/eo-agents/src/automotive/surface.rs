@@ -66,7 +66,8 @@ pub fn blender_slot(raw: &str) -> (&str, Option<&str>) {
 }
 
 // The signed detail lane carries 7 bits of strength, 4 bits of surface
-// treatment and a one-based slot. A negative value still marks body vinyl.
+// treatment, a one-based slot (6 bits) and the surface library's layer from 1 (0:
+// none, from bit 17). A negative value still marks body vinyl.
 pub(super) fn surface_code(slot: usize, p: &Instance) -> f32 {
     let kind = match SLOTS[slot].0 {
         "VehicleWindshield" => 8,
@@ -85,14 +86,15 @@ pub(super) fn surface_code(slot: usize, p: &Instance) -> f32 {
             _ => 0,
         },
     };
-    (((slot + 1) << 11) | (kind << 7) | usize::from(p.detail)) as f32
+    let layer = super::surfaces::layer_of(p.surface);
+    ((layer << 17) | ((slot + 1) << 11) | (kind << 7) | usize::from(p.detail)) as f32
 }
 
 pub fn slot_of(m: &AgentMaterial) -> Option<usize> {
     if !(-10. ..=-1.).contains(&m.params[3]) {
         return None;
     }
-    let index = ((m.rough_flatten.abs() as usize) >> 11).checked_sub(1)?;
+    let index = (((m.rough_flatten.abs() as usize) >> 11) & 63).checked_sub(1)?;
     (index < SLOTS.len()).then_some(index)
 }
 
