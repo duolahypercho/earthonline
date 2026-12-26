@@ -20,6 +20,7 @@ pub(crate) mod ground_plants; // (`--basin-plants` .. `--wall-ivy`) the street's
 pub(crate) mod lidar_trees; // (`--no-lidar-trees`) the hill parks' trees from the USGS 3DEP lidar (eo-hills trees)
 pub(crate) mod grove_trees; // (`--grove-trees`) the Mount Sutro and Pioneer Park groves as the coastal tree models
 mod surveyed;
+pub(crate) use surveyed::tree_stature_accepts;
 mod grown_palms; // (`--grown-palms`) which grown palm stands for each palm the city draws
 pub(crate) mod placed; // plants and planters placed by hand (the live editor), in the same instance arena
 mod fig;

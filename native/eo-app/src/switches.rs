@@ -543,6 +543,15 @@ pub const SWITCHES: &[Switch] = &[
     row("--scattered-undersides", "--no-scattered-undersides", C::CommandLine, L::Crate, false, false, "eo-render scattered_undersides (props_leaf_pbr.wgsl; with --leaf-pbr)", "a rusty leaf underside shows here and there, not over whole cards (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::scattered_undersides::accepts(a)).is_some_and(|a| a == "--scattered-undersides")))
         .calls(&["scattered_undersides::accepts("]),
+    row("--crown-rim", "--no-crown-rim", C::CommandLine, L::Crate, false, false, "eo-render crown_rim (props_lib2 vegetation_models.rs)", "park and hill trees' crowns open at the rim and between masses (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_rim::accepts(a)).is_some_and(|a| a == "--crown-rim")))
+        .calls(&["crown_rim::accepts("]),
+    row("--park-soil-tone", "--no-park-soil-tone", C::CommandLine, L::Crate, false, false, "eo-render park_soil_tone (draw.wgsl)", "a park's earth grey-brown with green patches, never brick red (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::park_soil_tone::accepts(a)).is_some_and(|a| a == "--park-soil-tone")))
+        .calls(&["park_soil_tone::accepts("]),
+    row("--tree-stature", "--no-tree-stature", C::CommandLine, L::Crate, false, false, "eo-app props/surveyed.rs stature", "street trees of one trunk diameter stand at different heights and widths (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| crate::props::tree_stature_accepts(a)).is_some_and(|a| a == "--tree-stature")))
+        .calls(&["tree_stature_accepts("]),
     row("--crown-form", "--no-crown-form", C::CommandLine, L::Crate, false, false, "eo-render crown_form (props_leaf_lit.wgsl; with --leaf-light)", "a crown's lit and shaded leaf masses: shading normals out from the trunk, clumps of their own tilt and age (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_form::accepts(a)).is_some_and(|a| a == "--crown-form")))
         .calls(&["crown_form::accepts("]),

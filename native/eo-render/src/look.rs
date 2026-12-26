@@ -4823,7 +4823,8 @@ pub fn draw_wgsl_with(house: bool, streetscape: bool) -> String {
              fn vo_set_streetscape(out: ptr<function, VOut>, kind: u32, vidx: u32) {}\n",
         )
     };
-    let src = crate::shader_src::live_wgsl!("draw.wgsl");
+    let toned = crate::park_soil_tone::source(crate::shader_src::live_wgsl!("draw.wgsl"));
+    let src = toned.as_str();
     debug_assert_eq!(src.matches(HOUSE_VARYINGS_MARK).count(), 1);
     debug_assert_eq!(src.matches(STREETSCAPE_VARYINGS_MARK).count(), 1);
     // `taau_grad_scale()` moved to `look_common.wgsl` under `// sf:MIP_BIAS+`; strip the legacy
