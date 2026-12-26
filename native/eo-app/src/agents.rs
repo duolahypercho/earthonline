@@ -4091,10 +4091,12 @@ impl LibraryRecipe {
                 };
             }
             if let Some(root) = crowd {
-                lib = lib.with_local_crowd(
-                    &root, self.cook.portrait_hair, self.opts.npc.people_portrait, self.cook.recipe_seed,
-                )
-                    .map_err(|err| anyhow::anyhow!("--metahuman-crowd {}: {err:#}", root.display()))?;
+                let hair = self.cook.portrait_hair;
+                lib = match self.cook.recipe_seed {
+                    Some(seed) if self.opts.npc.resident_variants => lib.with_resident_profiles(&root, hair, seed),
+                    seed => lib.with_local_crowd(&root, hair, self.opts.npc.people_portrait, seed),
+                }
+                .map_err(|err| anyhow::anyhow!("--metahuman-crowd {}: {err:#}", root.display()))?;
             }
             let traffic_models = TrafficModels::load(&lib)?;
             let report = match scale_report_from_library(&lib, &traffic_models.catalog) {

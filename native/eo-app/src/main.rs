@@ -2289,6 +2289,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --shared-skeleton / --no-shared-skeleton  Put the --human-generator cast on the crowd's own skeletons and move it with the crowd's clips and walks (needs external/people, people-motions and people-styles). Off by default.\n\
     --people-portrait / --no-people-portrait  Select detail by projected head size and enable live eye and speech controls where available (off by default).\n\
     --human-proportions / --no-human-proportions  Fit varied adult faces, builds, clothing and heights with --human-generator --human-body. Off by default.\n\
+    --resident-variants / --no-resident-variants  Cook a second look per fitted head when available. Needs portrait rendering, recipes, proportions and the resident pack. Off by default.\n\
     --human-motions / --no-human-motions  Bake installed movement and idle clips on the generated skeleton. Off by default. Missing packs use generated loops. --shared-skeleton takes precedence.\n\
     --human-recipes / --no-human-recipes  Pair generated faces with other compatible bodies and outfits using the generator seed. Off by default.\n\
     --portrait-sculpt / --no-portrait-sculpt  Use scoped cheek and jaw contours and brow diameter on compatible --people-portrait actors. Off by default.\n\

@@ -893,6 +893,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         human_body: a.npc.human_body,
         human_skeleton: a.npc.human_skeleton,
         human_motions: a.npc.human_motions,
+        resident_variants: a.npc.resident_variants,
         no_human_cache: a.npc.no_human_cache,
         portrait_hair: a.npc.portrait_hair,
         portrait_hair_all: a.npc.portrait_hair_all,
@@ -3706,6 +3707,7 @@ mod tests {
         let cast = configured(&["--human-motions", "--human-proportions", "--portrait-sculpt", "--portrait-tint", "--portrait-hair-all"]);
         assert!(cast.human_motions && cast.human_proportions && cast.portrait_tint && cast.portrait_sculpt);
         assert_eq!(cast.portrait_hair_all, Some(true));
+        assert!(configured(&["--human-proportions", "--metahuman-crowd", "local", "--resident-variants"]).resident_variants);
         assert!(!cast.any_sim());
         assert!(npc.live_pose && npc.hd_head && npc.morphs && npc.eyes && npc.sss && npc.eye_chart);
         assert!(npc.strand_hair && npc.hair_hq && npc.portrait_hair == Some(true));

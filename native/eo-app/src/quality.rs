@@ -287,6 +287,8 @@ pub struct NpcLifeOptions {
     pub human_skeleton: bool,
     /// Bake optional motion packs on the generator bind, keeping fitted actors compatible.
     pub human_motions: bool,
+    /// Cook a complementary outfit and frame for each fitted resident, when available.
+    pub resident_variants: bool,
     pub no_human_cache: bool,
     /// Source when unset, varied when requested. A negative switch closes both style overrides.
     pub portrait_hair: Option<bool>,
@@ -346,6 +348,7 @@ impl NpcLifeOptions {
             human_body: eo_agents::humans::BodyStyle::Original,
             human_skeleton: false,
             human_motions: false,
+            resident_variants: false,
             no_human_cache: false,
             portrait_hair: None,
             portrait_hair_all: None,
@@ -886,6 +889,7 @@ pub struct Switches {
     human_closeup: bool,
     human_skeleton: bool,
     human_motions: bool,
+    resident_variants: bool,
     no_human_cache: bool,
     portrait_hair: Option<bool>,
     portrait_hair_all: Option<bool>,
@@ -1793,6 +1797,10 @@ impl Switches {
                 self.human_sculpt = flag == "--human-sculpt";
                 0
             }
+            "--resident-variants" | "--no-resident-variants" => {
+                self.resident_variants = flag == "--resident-variants";
+                0
+            }
             "--human-motions" | "--no-human-motions" => {
                 self.human_motions = flag == "--human-motions";
                 0
@@ -2374,6 +2382,8 @@ impl Switches {
             a.npc.human_recipes = self.human_recipes;
             a.npc.human_proportions = self.human_proportions
                 && a.npc.human_body != eo_agents::humans::BodyStyle::Original;
+            a.npc.resident_variants = self.resident_variants && a.npc.human_recipes
+                && a.npc.human_proportions && a.npc.people_portrait && a.metahuman_crowd.is_some();
         }
         a.npc.no_human_cache = self.no_human_cache;
         a.npc.portrait_hair = self.portrait_hair;
@@ -3549,6 +3559,23 @@ mod tests {
             assert_eq!(a.metahuman_actor.is_some(), off == "--no-metahuman-fit");
         }
         assert!(crate::parse_args_from(&["--metahuman-fit".into(), " ".into()]).is_err());
+    }
+
+    #[test]
+    fn resident_variants_require_a_fitted_population() {
+        let cast = ["--human-generator", "17", "--human-body", "--npc-hero", "--people-portrait",
+            "--human-recipes", "--human-proportions", "--metahuman-crowd", "local"];
+        let configured = |off: &str| parse(&[&cast[..], &["--resident-variants", off]].concat()).npc;
+        let baseline = parse(&cast).npc;
+        assert!(!baseline.resident_variants);
+        let mut fitted = configured("--people-portrait");
+        assert!(fitted.resident_variants);
+        fitted.resident_variants = false;
+        assert_eq!(fitted, baseline);
+        for flag in ["--no-resident-variants", "--no-human-recipes", "--no-human-proportions",
+                     "--no-people-portrait", "--no-metahuman-crowd"] {
+            assert!(!configured(flag).resident_variants, "{flag}");
+        }
     }
 
     #[test]

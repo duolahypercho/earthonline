@@ -314,6 +314,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--portrait-sculpt".into(), "--no-portrait-sculpt".into()));
     registered.insert(("--portrait-tint".into(), "--no-portrait-tint".into()));
     registered.insert(("--human-motions".into(), "--no-human-motions".into()));
+    registered.insert(("--resident-variants".into(), "--no-resident-variants".into()));
     registered.insert(("--human-recipes".into(), "--no-human-recipes".into()));
     registered.insert(("--human-proportions".into(), "--no-human-proportions".into()));
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
@@ -526,6 +527,12 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     size["restart_required"] = json!(true);
     size["unit"] = json!("boolean");
     size["range"] = json!([false, true]);
+    let variants = &mut status["launch_switches"]["resident-variants"];
+    variants["requires"] = json!("Fitted crowd pack, portrait rendering, human generator with fitted bodies, recipes and proportions. Cooks up to two silhouettes per head. Clients need matching packs, settings and seed.");
+    variants["default"] = json!(false);
+    variants["restart_required"] = json!(true);
+    variants["unit"] = json!("boolean");
+    variants["range"] = json!([false, true]);
     let retarget = &mut status["launch_switches"]["human-motions"];
     retarget["requires"] = json!("Human generator with the original bind. Uses the optional motion packs or falls back to generated loops. The shared-skeleton switch takes precedence.");
     retarget["default"] = json!(false);
@@ -1212,7 +1219,7 @@ mod tests {
     #[test]
     fn portrait_has_a_reversible_launch_control_in_the_play_registry() {
         let pairs = crate::switch_census::play_switch_pairs();
-        for name in ["people-portrait", "portrait-hair", "portrait-sculpt", "portrait-tint", "portrait-hair-all", "human-recipes", "human-proportions", "human-motions"] {
+        for name in ["people-portrait", "portrait-hair", "portrait-sculpt", "portrait-tint", "portrait-hair-all", "human-recipes", "human-proportions", "human-motions", "resident-variants"] {
             let pair = (format!("--{name}"), format!("--no-{name}"));
             assert!(pairs.contains(&pair));
             assert!(!is_live(name));
