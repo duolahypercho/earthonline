@@ -4,7 +4,7 @@
 
 use eo_agents::{library::Library, occupants::{self, Posture}};
 use eo_assets::material_live::scoped_revision;
-use eo_data::scoped::Here;
+use eo_data::{scoped::Here, vehicle_profile::OpeningKind};
 use eo_player::{CameraView, Mode, Player, camera::{DriveCamera, drive, head::{self, HeadPose}}, world::{CollisionWorld, layer}};
 use glam::{DQuat, DVec3};
 
@@ -256,6 +256,8 @@ pub(super) struct DriveEye {
     /// view: its share of the picture and its last lens.
     lift: f64,
     door: (f64, Option<(DVec3, DVec3)>),
+    /// The car whose door the side view holds on, and the seconds since the transfer ended.
+    held: Option<(usize, f64)>,
     /// How much of the player's own body is drawn: 1 whole, 0 none (the lens at it).
     body_share: Option<f64>,
 }
@@ -319,16 +321,32 @@ impl DriveEye {
             let datum = player.drawn_vehicle_datum(i, cw);
             let side = if (turn.inverse() * (frame.position - datum)).x < 0.0 { -1.0 } else { 1.0 };
             let (eye, aim) = door_view(side);
-            self.door.1 = Some((datum + turn * eye, datum + turn * aim));
+            // the walking body whole, the door's handle and the seat
+            let points = [frame.position, frame.position + DVec3::Y * 1.85, datum + turn * DVec3::new(0.9 * side, 0.9, 0.1), datum + turn * DVec3::new(0.37 * side, 1.1, -0.15)];
+            let points = if frame.posture.is_none() { &points[..] } else { &points[2..] };
+            self.door.1 = Some(fit(points, datum + turn * eye, datum + turn * aim, view.fov_deg, 16.0 / 9.0));
+            self.held = Some((i, 0.0));
         }
-        self.door.0 += (f64::from(u8::from(car.is_some())) - self.door.0) * ease(5.0);
+        // the transfer over, the view waits for the hand to shut the door
+        let holding = car.is_some() || self.held.is_some_and(|(i, held)| {
+            player.vehicles.get(i).is_some_and(|v| holds(door_open(i), v.forward_speed(cw), held))
+        });
+        match (&mut self.held, car.is_some(), holding) {
+            (Some((_, held)), false, true) => *held += dt,
+            (_, false, false) => self.held = None,
+            _ => {}
+        }
+        // a steady half second there and back, eased at both ends
+        let step = dt / DOOR_BLEND_S;
+        self.door.0 = (self.door.0 + if holding { step } else { -step }).clamp(0.0, 1.0);
+        let weight = self.door.0 * self.door.0 * (3.0 - 2.0 * self.door.0);
         let mut aim = view.eye + view.forward.normalize_or(DVec3::Z) * 5.0;
         let mut eye = view.eye;
         let mut changed = false;
         match self.door.1 {
-            Some((from, to)) if self.door.0 > 0.005 => {
-                eye = eye.lerp(from, self.door.0);
-                aim = aim.lerp(to, self.door.0);
+            Some((from, to)) if weight > 0.001 => {
+                eye = eye.lerp(from, weight);
+                aim = aim.lerp(to, weight);
                 changed = true;
             }
             _ => self.door.1 = None,
@@ -556,6 +574,45 @@ fn body_share(distance: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// The seconds the outside view takes to the door's side and back again.
+const DOOR_BLEND_S: f64 = 0.5;
+/// The longest the view waits, after the transfer, for a door left open.
+const DOOR_HOLD_S: f64 = 4.0;
+
+/// Whether the view stays on the door after the transfer: it is still open (`open`, 0 shut),
+/// the car stands (`speed` m/s), and it has not waited too long.
+fn holds(open: f32, speed: f64, held_s: f64) -> bool {
+    open > 0.02 && speed.abs() < 1.0 && held_s < DOOR_HOLD_S
+}
+
+/// The lens that has all of `points` in its frame, looking the way `eye` looked at `aim`: at
+/// their middle, from no nearer than that, and as far back as the widest of them asks with a
+/// margin. `fov` is up and down, degrees.
+fn fit(points: &[DVec3], eye: DVec3, aim: DVec3, fov: f64, aspect: f64) -> (DVec3, DVec3) {
+    let back = (eye - aim).normalize_or(DVec3::Z);
+    let (lo, hi) = points.iter().fold((DVec3::MAX, DVec3::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let middle = (lo + hi) * 0.5;
+    let right = DVec3::Y.cross(back).normalize_or(DVec3::X);
+    let up = back.cross(right);
+    let tall = (fov.to_radians() * 0.5).tan() * 0.85;
+    let wide = tall * aspect;
+    // each point must be inside the cone at its own depth
+    let distance = points.iter().fold((eye - aim).length(), |d, p| {
+        let q = *p - middle;
+        d.max(q.dot(back) + (q.dot(right).abs() / wide).max(q.dot(up).abs() / tall))
+    });
+    (middle + back * distance.min(12.0), middle)
+}
+
+/// How far the door of car `i` that is open the most stands open.
+fn door_open(i: usize) -> f32 {
+    occupants::openings::live().cars.get(&i).map_or(0.0, |car| {
+        car.parts.iter()
+            .filter(|(part, state)| state.lying.is_none() && !matches!(part.opening.kind, OpeningKind::Trunk | OpeningKind::Bonnet))
+            .fold(0.0, |most, (_, state)| most.max(state.t))
+    })
+}
+
 /// The view of a door while someone gets in or out by it, in the car's frame (`side` 1 the
 /// left): the lens and what it looks at. Behind the leaf's sweep and well off the flank, so
 /// the hand on the handle and the seat are both in the picture.
@@ -709,6 +766,31 @@ mod tests {
         // across the picture at 16:9
         let across = 2.0 * ((SEAT_FOV_DEG.to_radians() / 2.0).tan() * 16.0 / 9.0).atan().to_degrees();
         assert!((70.0..=75.0).contains(&across), "{across}");
+    }
+
+    #[test]
+    fn the_walk_to_the_door_is_whole_in_the_picture() {
+        let car = DVec3::new(0.0, 0.0, 0.0);
+        let (eye, aim) = door_view(1.0);
+        for start in [DVec3::new(4.5, 0.0, -3.0), DVec3::new(3.0, 0.0, 4.0), DVec3::new(1.4, 0.0, 0.1), DVec3::new(-3.0, 0.0, -5.0)] {
+            let points = [start, start + DVec3::Y * 1.85, car + DVec3::new(0.9, 0.9, 0.1), car + DVec3::new(0.37, 1.1, -0.15)];
+            let (from, to) = fit(&points, eye, aim, 50.0, 16.0 / 9.0);
+            let forward = (to - from).normalize();
+            let right = forward.cross(DVec3::Y).normalize();
+            let up = right.cross(forward);
+            let tall = 25.0_f64.to_radians().tan();
+            for p in points {
+                let q = p - from;
+                let depth = q.dot(forward);
+                assert!(depth > 0.5 && (q.dot(up) / depth).abs() < tall && (q.dot(right) / depth).abs() < tall * 16.0 / 9.0, "{start} {p} {from}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_view_stays_out_until_the_door_is_shut() {
+        assert!(holds(0.8, 0.0, 0.5) && holds(0.05, 0.2, 3.9));
+        assert!(!holds(0.0, 0.0, 0.0) && !holds(0.8, 3.0, 0.0) && !holds(0.8, 0.0, DOOR_HOLD_S));
     }
 
     #[test]
