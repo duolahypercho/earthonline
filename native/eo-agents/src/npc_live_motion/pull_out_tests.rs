@@ -208,7 +208,7 @@ fn pull_out_runs_every_stage_in_order_and_cancels_cleanly() {
     late.cancel(2.6);
     let end = late.at(late.end_s());
     assert_eq!(end.stage, Done);
-    assert_eq!(end.driver_entry, 0.0);
+    assert!(end.driver_entry.abs() < 1e-5, "{}", end.driver_entry);
     assert!(end.player.pelvis.x > car.half_width && end.door > 0.9);
     // The whole run: player seated behind a shut door, driver on the road.
     let take = PullOut::new(car, Resist::GiveUp);
@@ -226,7 +226,7 @@ fn pull_out_hands_really_take_hold() {
             // From the first haul until the driver is past saving, both hands.
             let start = frames(&take).into_iter().find(|(_, s)| s.stage == Stage::Pull).unwrap().0;
             for (t, s) in frames(&take) {
-                if t >= start && t <= start + 0.30 {
+                if t >= start && t <= start + 0.24 {
                     assert!(s.player.holds.iter().all(Option::is_some), "car {i} {resist:?}: a hand is off the driver at {t:.2}: {:?}", s.player.holds);
                 }
             }
@@ -301,5 +301,18 @@ fn pull_out_picks_a_clear_landing_and_keeps_its_rules_there() {
             assert!(gap > 2.0 * BODY_RADIUS_M - 0.02, "spot {skip} at {}: {gap}", w[1].0);
         }
         assert!(take.at(take.end_s()).driver.pelvis.with_y(0.0).distance(spot) < 0.05);
+    }
+}
+
+/// The knee stays down until the player steps in: seen in the game as a leg
+/// held in the air through the whole pull.
+#[test]
+fn pull_out_the_player_stands_on_both_feet_while_pulling() {
+    for resist in [Resist::GiveUp, Resist::HoldOn] {
+        for (t, s) in frames(&PullOut::new(cars()[0], resist)) {
+            if s.stage != Stage::Enter && s.stage != Stage::Done {
+                assert!(s.player_entry <= 0.2, "{resist:?} at {t}: {}", s.player_entry);
+            }
+        }
     }
 }

@@ -103,11 +103,20 @@ pub struct Scene {
 
 /// The fixed timetable, seconds. A struggle pushes everything after `PULL` back.
 const OPEN: f32 = 0.0;
-const GRAB: f32 = 0.95;
-const PULL: f32 = 1.45;
-const STUMBLE: f32 = 2.55;
-const ENTER: f32 = 3.45;
-const SIT: f32 = 5.25;
+const GRAB: f32 = 0.75;
+/// Hands on, a short brace, then the weight goes back.
+const PULL: f32 = 1.25;
+/// The driver is past the door, off balance.
+const STUMBLE: f32 = 2.15;
+/// The player starts in while the driver is still finding their feet.
+const ENTER: f32 = 2.35;
+/// Seated, the door shut.
+const SIT: f32 = 4.5;
+/// The driver has their balance back this long after `STUMBLE`.
+const RECOVER_S: f32 = 1.0;
+/// The entry ladder's phase the player holds while pulling: leaning to the
+/// latch with both feet down (the right knee starts up past 0.21).
+const STANDING: f32 = 0.15;
 const SHOULDER_UP: f32 = 0.82;
 const SHOULDER_OUT: f32 = 0.18;
 pub const ARM_M: f32 = 0.74;
@@ -167,7 +176,7 @@ fn foot(t: f32, start: Vec3, steps: &[(f32, f32, Vec3, f32)]) -> Vec3 {
                 // Up first, across, then down: a shoe never drags.
                 let u = (t - t0) / (t1 - t0);
                 let flat = at.lerp(to, smooth(0.12, 0.88, u));
-                return flat + Vec3::Y * ((PI * u).sin().max(0.0).sqrt() * lift);
+                return flat + Vec3::Y * ((PI * u).sin().max(0.0).powf(0.8) * lift);
             }
             break;
         }
@@ -269,7 +278,11 @@ impl PullOut {
     /// The second the driver's first foot is on the road: from here they are
     /// out whatever the player does.
     pub fn commit_s(&self) -> f32 {
-        PULL + self.struggle_s() + 0.60
+        PULL + self.struggle_s() + 0.55
+    }
+    /// The second the driver is on their own feet again and theirs to react.
+    pub fn driver_free_s(&self) -> f32 {
+        STUMBLE + self.struggle_s() + RECOVER_S
     }
     pub fn length_s(&self) -> f32 {
         match self.resist {
@@ -292,7 +305,7 @@ impl PullOut {
     /// back the way it came; after it the driver still gets out and the
     /// player stays on foot.
     pub fn cancel(&mut self, t: f32) {
-        if self.cancel.is_none() && t < ENTER + self.struggle_s() {
+        if self.cancel.is_none() && t < ENTER + 0.45 + self.struggle_s() {
             self.cancel = Some(t);
         }
     }
@@ -300,7 +313,7 @@ impl PullOut {
     pub fn end_s(&self) -> f32 {
         match self.cancel {
             Some(c) if c < self.commit_s() => 2.0 * c,
-            Some(_) => ENTER + self.struggle_s(),
+            Some(c) => c.max(self.driver_free_s()),
             None => self.length_s(),
         }
     }
@@ -316,9 +329,9 @@ impl PullOut {
                 scene
             }
             Some(c) if c >= commit => {
-                let enter = ENTER + self.struggle_s();
-                let mut scene = self.play(t.min(enter));
-                if t >= enter {
+                // The driver finishes coming out; the player stays back.
+                let mut scene = self.play_as(t.min(self.end_s()), true);
+                if t >= self.end_s() {
                     scene.stage = Stage::Done;
                 }
                 scene
@@ -328,6 +341,11 @@ impl PullOut {
     }
 
     fn play(&self, t: f32) -> Scene {
+        self.play_as(t, false)
+    }
+
+    /// `back`: the player gave up after the driver was past saving.
+    fn play_as(&self, t: f32, back: bool) -> Scene {
         let d = &self.door;
         let extra = self.struggle_s();
         let locked = self.resist == Resist::Locked;
@@ -350,7 +368,7 @@ impl PullOut {
             0.0
         } else {
             let close = 1.0 - smooth(SIT - 0.62, SIT - 0.12, u);
-            smooth(0.30, 1.0, u) * close
+            smooth(0.25, 0.85, u) * close
         };
 
         // ---- the driver ----
@@ -360,40 +378,44 @@ impl PullOut {
         let landing = self.base(self.landing());
         let mut driver_pelvis = path(u, &[
             (PULL, pelvis_in),
-            (PULL + 0.45, v(seat.x + 0.34, seat.y + 0.17, seat.z + 0.02)),
-            (PULL + 0.80, v(out - 0.12, (seat.y + 0.22).max(0.66), seat.z + 0.02)),
-            (STUMBLE, v(out + 0.04, 0.84, seat.z - 0.08)),
-            (STUMBLE + 0.45, v(out + 0.06, 0.80, seat.z - 0.70) + self.shift * 0.4),
-            (ENTER + 0.35, v(landing.x, 0.93, landing.z)),
+            (PULL + 0.25, v(seat.x + 0.22, seat.y + 0.13, seat.z + 0.02)),
+            (PULL + 0.60, v(out - 0.12, (seat.y + 0.22).max(0.66), seat.z + 0.02)),
+            (STUMBLE, v(out + 0.04, 0.80, seat.z - 0.15)),
+            (STUMBLE + 0.35, v(out + 0.06, 0.70, seat.z - 0.70) + self.shift * 0.4),
+            (STUMBLE + 0.90, v(landing.x, 0.93, landing.z)),
         ]);
         driver_pelvis += v(0.07 * struggle, 0.0, 0.0);
         let spine = path(u, &[
             (PULL, v(0.0, 0.60, -0.05)),
-            (PULL + 0.45, v(0.10, 0.56, 0.0)),
-            (PULL + 0.80, v(0.28, 0.50, 0.0)),
-            (STUMBLE, v(0.14, 0.62, -0.12)),
-            (STUMBLE + 0.45, v(0.0, 0.55, -0.36)),
-            (ENTER + 0.35, v(0.0, 0.67, 0.0)),
+            (PULL + 0.25, v(0.20, 0.55, 0.0)),
+            (PULL + 0.60, v(0.30, 0.48, 0.0)),
+            (STUMBLE, v(0.12, 0.48, -0.35)),
+            (STUMBLE + 0.35, v(0.0, 0.40, -0.45)),
+            (STUMBLE + 0.95, v(0.0, 0.67, 0.0)),
         ]) + v(0.05 * struggle, 0.0, 0.0);
-        // Drawn with the car entry's ladder, so facing as it does: ahead when
-        // seated, at the car when stood outside, then toward the nose.
-        let driver_entry = 1.0 - smooth(PULL, STUMBLE, u);
-        let back = smooth(STUMBLE, STUMBLE + 0.7, u);
-        let driver_yaw = -FRAC_PI_2 * (1.0 - settling(driver_entry)) * (1.0 - back);
+        // Drawn with the car entry's ladder: out as far as its bent reach for
+        // the latch, held there while off balance, then upright.
+        let driver_entry = 0.78 * (1.0 - smooth(PULL, PULL + 0.75, u)) + 0.22 * (1.0 - smooth(STUMBLE + 0.45, STUMBLE + 0.95, u));
+        // As the ladder faces (ahead seated, the car when out), flung toward
+        // the rear, then round to whoever did it.
+        let ladder = -FRAC_PI_2 * (1.0 - settling(driver_entry));
+        let rear = smooth(PULL + 0.55, STUMBLE + 0.1, u);
+        let face_back = smooth(STUMBLE + 0.45, STUMBLE + 1.1, u);
+        let driver_yaw = (ladder - FRAC_PI_2 * rear) * (1.0 - face_back);
         let seated_feet = [v(seat.x + 0.12, floor, seat.z + 0.52), v(seat.x - 0.12, floor, seat.z + 0.52)];
         let sill_z = seat.z + 0.05;
         // A high floor is already above the sill; a low one needs the knee up.
         let kick = (0.50 - floor * 0.45).max(0.14);
         let driver_feet = [
             foot(u, seated_feet[LEFT], &[
-                (PULL, PULL + 0.64, v(out + 0.14, 0.0, sill_z + 0.14), kick),
-                (STUMBLE + 0.10, STUMBLE + 0.40, v(out + 0.16, 0.0, sill_z - 0.52) + self.shift * 0.2, 0.07),
-                (STUMBLE + 0.75, ENTER + 0.35, v(landing.x + 0.16, 0.0, landing.z), 0.06),
+                (PULL, PULL + 0.55, v(out + 0.14, 0.0, sill_z + 0.14), kick),
+                (PULL + 0.70, STUMBLE + 0.05, v(out + 0.16, 0.0, sill_z - 0.52) + self.shift * 0.2, 0.07),
+                (STUMBLE + 0.40, STUMBLE + 0.90, v(landing.x + 0.16, 0.0, landing.z), 0.06),
             ]),
             foot(u, seated_feet[RIGHT], &[
-                (PULL + 0.40, PULL + 1.14, v(out + 0.02, 0.0, sill_z - 0.18), kick + 0.04),
-                (STUMBLE + 0.38, STUMBLE + 0.74, v(out - 0.02, 0.0, sill_z - 0.95) + self.shift * 0.25, 0.07),
-                (ENTER + 0.36, ENTER + 0.80, v(landing.x - 0.14, 0.0, landing.z), 0.05),
+                (PULL + 0.30, PULL + 0.85, v(out + 0.02, 0.0, sill_z - 0.18), kick + 0.04),
+                (STUMBLE + 0.10, STUMBLE + 0.45, v(out - 0.02, 0.0, sill_z - 0.95) + self.shift * 0.25, 0.07),
+                (STUMBLE + 0.55, STUMBLE + 1.00, v(landing.x - 0.14, 0.0, landing.z), 0.05),
             ]),
         ];
         let mut driver = Body {
@@ -416,7 +438,7 @@ impl PullOut {
                 driver.holds[hand] = Some(wheel[hand]);
             }
             // Out of the seat: arms thrown out to catch balance.
-            let flail = smooth(STUMBLE, STUMBLE + 0.25, u) * (1.0 - smooth(STUMBLE + 0.6, ENTER + 0.2, u));
+            let flail = smooth(STUMBLE - 0.3, STUMBLE, u) * (1.0 - smooth(STUMBLE + 0.6, STUMBLE + 0.95, u));
             let side = if hand == LEFT { 1.0 } else { -1.0 };
             driver.hands[hand] += (left(driver.yaw) * (side * 0.30) + v(0.0, 0.22, 0.0)) * flail;
         }
@@ -427,33 +449,33 @@ impl PullOut {
         let grab_at = v(handle.x + 0.26 - close_in, 0.0, seat.z + 0.04);
         // Out of the driver's way while they pass to the rear.
         let aside = v(handle.x + 0.86, 0.0, seat.z + 0.02);
-        let entry_t = smooth(0.0, 1.0, ((u - ENTER - 0.35) / (SIT - ENTER - 0.35)).clamp(0.0, 1.0));
-        let player_entry = 0.32 + 0.68 * entry_t;
-        let entering = u > ENTER + 0.35 && !stays;
+        // A giving-up player stays where the pull left them.
+        let p = if back { u.min(ENTER) } else { u };
+        let step_in = ENTER + 0.45;
+        let entry_t = smooth(0.0, 1.0, ((p - step_in) / (SIT - step_in)).clamp(0.0, 1.0));
+        let player_entry = STANDING + (1.0 - STANDING) * entry_t;
+        let entering = p > step_in && !stays;
         let sit = settling(player_entry);
         let player_yaw = -FRAC_PI_2 * (1.0 - if entering { sit } else { 0.0 });
         let stand = |p: Vec3| p + v(0.0, 0.92, 0.0);
         let station_pelvis = stand(station);
-        let mut pelvis = path(u, &[
+        let mut pelvis = path(p, &[
             (OPEN, station_pelvis),
             (GRAB - 0.10, station_pelvis),
             (PULL - 0.08, v(grab_at.x, 0.84, grab_at.z)),
-            (PULL, v(grab_at.x, 0.84, grab_at.z)),
-            (PULL + 0.45, v(grab_at.x + 0.26, 0.86, grab_at.z)),
-            (STUMBLE - 0.15, v(aside.x, 0.90, aside.z)),
-            (STUMBLE + 0.55, v(aside.x, 0.92, aside.z)),
-            (ENTER + 0.35, station_pelvis),
+            (PULL + 0.08, v(grab_at.x, 0.84, grab_at.z)),
+            (PULL + 0.65, v(aside.x, 0.86, aside.z)),
+            (ENTER, v(aside.x, 0.90, aside.z)),
+            (step_in, station_pelvis),
         ]) + v(0.06 * struggle, -0.04 * struggle, 0.0);
-        let mut spine = path(u, &[
+        let mut spine = path(p, &[
             (OPEN, v(0.0, 0.67, 0.0)),
             (0.25, v(-0.12, 0.58, 0.10)),
             (0.55, v(-0.05, 0.62, 0.08)),
-            (GRAB - 0.10, v(0.0, 0.67, 0.0)),
             (PULL - 0.08, v(-0.40, 0.48, 0.0)),
-            (PULL, v(-0.40, 0.48, 0.0)),
-            (PULL + 0.45, v(-0.30, 0.56, 0.0)),
-            (STUMBLE - 0.15, v(-0.10, 0.66, 0.0)),
-            (ENTER + 0.35, v(0.0, 0.67, 0.0)),
+            (PULL + 0.08, v(-0.40, 0.48, 0.0)),
+            (PULL + 0.55, v(0.12, 0.62, 0.0)),
+            (ENTER, v(0.0, 0.67, 0.0)),
         ]) + v(0.12 * struggle, 0.0, 0.0);
         if entering {
             let from = station_pelvis;
@@ -467,15 +489,15 @@ impl PullOut {
         let st = |p: Vec3, z: f32| v(p.x, 0.0, p.z + z);
         let player_start = [st(station, 0.13), st(station, -0.13)];
         let mut player_feet = [
-            foot(u, player_start[LEFT], &[
+            foot(p, player_start[LEFT], &[
                 (GRAB - 0.05, PULL - 0.20, st(grab_at, 0.22), 0.07),
-                (PULL + 0.20, PULL + 0.55, st(aside, 0.16), 0.08),
-                (STUMBLE + 0.55, STUMBLE + 0.85, st(station, 0.13), 0.08),
+                (PULL + 0.12, PULL + 0.50, st(aside, 0.16), 0.08),
+                (ENTER, ENTER + 0.32, st(station, 0.13), 0.08),
             ]),
-            foot(u, player_start[RIGHT], &[
-                (GRAB + 0.10, PULL - 0.08, st(grab_at, -0.22), 0.07),
-                (PULL + 0.55, PULL + 0.90, st(aside, -0.20), 0.08),
-                (STUMBLE + 0.82, ENTER + 0.30, st(station, -0.13), 0.08),
+            foot(p, player_start[RIGHT], &[
+                (GRAB + 0.05, PULL - 0.08, st(grab_at, -0.22), 0.07),
+                (PULL + 0.30, PULL + 0.65, st(aside, -0.20), 0.08),
+                (ENTER + 0.13, step_in, st(station, -0.13), 0.08),
             ]),
         ];
         if entering {
@@ -523,7 +545,7 @@ impl PullOut {
         } else {
             let grip = door_base(handle_base, door);
             // A car about to pull away is let go of before it moves.
-            let times = if self.resist == Resist::DrivesOff { [0.02, 0.30, 0.45, 0.68] } else { [0.02, 0.30, 0.55, 0.85] };
+            let times = if self.resist == Resist::DrivesOff { [0.02, 0.30, 0.45, 0.68] } else { [0.02, 0.30, 0.50, GRAB - 0.01] };
             player.reach(LEFT, t, times, grip, Aim::Point(grip));
         }
         if !stays {
@@ -531,7 +553,7 @@ impl PullOut {
             let collar = driver.pelvis.lerp(driver.head, 0.72) + forward(driver.yaw) * 0.10;
             // Let go once their weight is past the sill; further out the drawn
             // arms can no longer meet them.
-            let release = PULL + 0.34 + extra;
+            let release = PULL + 0.28 + extra;
             player.reach(LEFT, t, [GRAB, PULL - 0.04, release, release + 0.3], arm, Aim::Arm);
             player.reach(RIGHT, t, [GRAB + 0.1, PULL, release, release + 0.3], collar, Aim::Collar);
             if self.resist == Resist::FightBack {
@@ -563,7 +585,7 @@ impl PullOut {
             Stage::Struggle
         } else if u < STUMBLE {
             Stage::Pull
-        } else if u < ENTER {
+        } else if p < ENTER || back {
             Stage::Stumble
         } else {
             Stage::Enter
@@ -574,7 +596,7 @@ impl PullOut {
             driver,
             door,
             driver_entry: if stays { 1.0 } else { driver_entry },
-            player_entry: if entering { player_entry } else { 0.32 * smooth(0.0, 0.5, t) },
+            player_entry: if entering { player_entry } else { STANDING * smooth(0.0, 0.5, t) },
         };
         for body in [&mut scene.player, &mut scene.driver] {
             self.mirror(body);
