@@ -1565,6 +1565,57 @@ fn yaw_of(dir: Vec3) -> f32 {
     dir.x.atan2(-dir.z)
 }
 
+/// (`--car-hud`) The driven car for its own HUD set (`HudState::drive`); `None` off the switch
+/// or on foot, and then the HUD is as before. `drawn` is the body the car is drawn as when that
+/// is not its own (`Visual::override_body`).
+pub(crate) fn drive_hud(
+    on: bool,
+    player: &eo_player::Player,
+    cw: &eo_player::world::CollisionWorld,
+    lib: Option<&eo_agents::library::Library>,
+    drawn: Option<&str>,
+    first_person: bool,
+) -> Option<eo_ui::DriveHud> {
+    let eo_player::Mode::Driving(i) = player.mode else { return None };
+    let v = player.vehicles.get(i).filter(|_| on)?;
+    let body = drawn.unwrap_or(v.spec.config.model.body());
+    let t = v.telemetry(cw);
+    let dials = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body)).is_some_and(|rig| rig.points.dials.contains_key("speed"));
+    Some(eo_ui::DriveHud {
+        first_person,
+        dials,
+        gear: t.gear,
+        reverse: t.reverse,
+        // in steps: the bar has 36 cells, so a steady engine redraws nothing
+        rpm: ((t.engine_rpm / 50.0).round() * 50.0) as f32,
+        redline_rpm: eo_agents::cockpit::redline_rpm(body),
+    })
+}
+
+/// (`--car-hud`) The driven car's centre screen for this frame (`eo_ui::nav`), for the
+/// renderer's spare agent slots; blank rows (the screen as before) off the switch, on foot or
+/// without a map. `hour` is the city's clock.
+pub(crate) fn car_screen_rows(
+    on: bool,
+    ui: Option<&eo_ui::Ui>,
+    player: &eo_player::Player,
+    cw: &eo_player::world::CollisionWorld,
+    lib: Option<&eo_agents::library::Library>,
+    drawn: Option<&str>,
+    hour: f32,
+) -> Vec<[f32; 4]> {
+    let rows = || {
+        let eo_player::Mode::Driving(i) = player.mode else { return None };
+        let v = player.vehicles.get(i).filter(|_| on)?;
+        let body = drawn.unwrap_or(v.spec.config.model.body());
+        let (at, _) = v.pose(cw);
+        let half = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body)).and_then(|rig| rig.points.screen).map_or([1.0, 0.46], |s| s.1);
+        let heading = (std::f64::consts::PI - v.yaw(cw)) as f32;
+        Some(ui?.car_screen_rows([at.x as f32, at.z as f32], heading, hour, half[1] / half[0].max(1e-3)))
+    };
+    rows().filter(|r| !r.is_empty()).unwrap_or_else(|| vec![[0.0; 4]; eo_ui::nav::ROWS])
+}
+
 /// The HUD the captures and the bench show: on foot at the spawn, pistol
 /// drawn, a cash change and the objective on screen (both are transient in
 /// the JS: shown when they change).
@@ -1583,6 +1634,7 @@ fn demo_hud(player: [f32; 2], heading: f32) -> HudState {
         prompt: None,
         clipper_badge: None,
         sky: eo_ui::theme::hud::SKY,
+        drive: None,
     }
 }
 

@@ -23,6 +23,7 @@ pub mod icons;
 pub mod light_switches; // the critic-gated lighting switches: the one table of the tiers that turn each on
 pub mod map;
 pub mod map_palette; // the map marks' palettes, from the design system's tokens (`MapPois::palette`)
+pub mod nav; // (`--car-hud`) a car's centre screen: the streets round it
 pub mod photo; // the photo mode panel
 pub mod pins; // the pause map's place pins: `map::MapPois::places`, drawn and clicked (`Ui::set_map_places`)
 mod screens;
@@ -184,6 +185,23 @@ pub struct HudState {
     pub clipper_badge: Option<String>,
     /// `--hud-sky-r/g/b`.
     pub sky: theme::Color,
+    /// (`--car-hud`) The driven car, for its own HUD set. `None`: the HUD as before.
+    pub drive: Option<DriveHud>,
+}
+
+/// What the car's HUD reads of the driven car, besides the speed in [`HudMode::Drive`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DriveHud {
+    /// The lens is at the driver's eye: the car's own dials do the work.
+    pub first_person: bool,
+    /// The car draws a speedometer of its own the driver reads.
+    pub dials: bool,
+    /// Forward gear from 0 (the car's telemetry), unless `reverse`.
+    pub gear: u8,
+    pub reverse: bool,
+    pub rpm: f32,
+    /// Where the engine's red band starts (the car's driving record).
+    pub redline_rpm: f32,
 }
 
 impl Default for HudState {
@@ -202,6 +220,7 @@ impl Default for HudState {
             prompt: None,
             clipper_badge: None,
             sky: theme::hud::SKY,
+            drive: None,
         }
     }
 }
@@ -342,6 +361,8 @@ pub struct UiStats {
 pub(crate) struct MapState {
     gpu: MapGpu,
     streets: StreetIndex,
+    /// (`--car-hud`) The streets a car's centre screen draws.
+    nav: nav::NavIndex,
     geo: eo_data::geo::GeoFrame,
     hud: MapTarget,
     hud_image: ImageId,
@@ -370,6 +391,19 @@ pub(crate) struct HudMemory {
     pub street: String,
     pub street_at: [f32; 2],
     pub readout: HudReadout,
+    pub car: CarHudMemory,
+}
+
+/// When each part of the car's HUD last changed, for its fade.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CarHudMemory {
+    /// Shown speed (rounded, the set unit), gear and view.
+    pub cluster: (i32, u8, bool, bool),
+    pub cluster_at: f64,
+    pub street: String,
+    pub street_at: f64,
+    /// Whether the car HUD was drawn on the last HUD frame.
+    pub seen: bool,
 }
 
 /// What the HUD drew (`Ui::hud_readout`): counted by eo-app's play window (`play-counters.json`)
@@ -522,6 +556,7 @@ impl Ui {
             MapState {
                 gpu: mg,
                 streets: StreetIndex::build(m.city),
+                nav: nav::NavIndex::build(m.city),
                 geo: eo_data::geo::GeoFrame::of_city(&m.city.meta),
                 hud,
                 hud_image,
@@ -728,6 +763,12 @@ impl Ui {
 
     /// The motion clock, seconds (the host passes its frame time).
     /// What the HUD drew so far (`HudReadout`).
+    /// (`--car-hud`) The rows of a car's centre screen (`nav::NavIndex::rows`); empty
+    /// without a map.
+    pub fn car_screen_rows(&self, at: [f32; 2], heading: f32, hour: f32, aspect: f32) -> Vec<[f32; 4]> {
+        self.map.as_ref().map_or_else(Vec::new, |m| m.nav.rows(at, heading, hour, aspect))
+    }
+
     pub fn hud_readout(&self) -> &HudReadout {
         &self.hud_mem.readout
     }

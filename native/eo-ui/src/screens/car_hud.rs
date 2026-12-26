@@ -1,0 +1,269 @@
+//! (`--car-hud`) The HUD while driving. Behind the wheel the car's own dials do the work, so only
+//! what they cannot show stays: the street's name when it changes, prompts, wanted stars and a
+//! low health bar. From outside: speed, gear, revs, the minimap, the street and the clock.
+//! "Minimal" keeps speed, gear and prompts; "off" draws nothing (handled by the caller). A part
+//! that has not changed fades back, and returns on the frame it changes.
+
+use super::*;
+use crate::DriveHud;
+
+/// A part stays at full for `hold` seconds after it changed, then goes to `floor` over `over`.
+pub(super) fn fade(since: f64, hold: f64, over: f64, floor: f32) -> f32 {
+    let k = ((since - hold) / over).clamp(0.0, 1.0) as f32;
+    1.0 - k * (1.0 - floor)
+}
+
+/// Which parts a view draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Parts {
+    pub speed_and_gear: bool,
+    pub revs: bool,
+    pub map: bool,
+    pub clock: bool,
+    /// The street line: when true it stays dim after a change, else it goes away.
+    pub street_stays: bool,
+}
+
+/// `full` is the HUD visibility "full" (else "minimal").
+pub(super) fn parts(full: bool, first_person: bool, dials: bool) -> Parts {
+    if first_person {
+        // a car with no speedometer of its own still tells its speed
+        return Parts { speed_and_gear: !dials, ..Parts::default() };
+    }
+    Parts { speed_and_gear: true, revs: full, map: full, clock: full, street_stays: full }
+}
+
+/// The gear as shown: R, P at a standstill (as the car's own display says it), else 1, 2, ...
+pub(super) fn gear_label(d: &DriveHud, speed_kph: f32) -> &'static str {
+    const N: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+    if d.reverse {
+        "R"
+    } else if speed_kph < 1.1 {
+        "P"
+    } else {
+        N[(d.gear as usize).min(N.len() - 1)]
+    }
+}
+
+/// The rev bar's full scale: a whole thousand above the red line.
+pub(super) fn rev_full(redline_rpm: f32) -> f32 {
+    (redline_rpm * 1.12 / 1000.0).ceil().max(1.0) * 1000.0
+}
+
+/// The compass point of a heading (0 north, positive east).
+pub(super) fn cardinal(heading: f32) -> &'static str {
+    const C: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    C[((heading.to_degrees().rem_euclid(360.0) + 22.5) / 45.0) as usize % 8]
+}
+
+const HOLD_S: f64 = 4.0;
+const OVER_S: f64 = 0.8;
+
+pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, street: &str) {
+    let pl = &c.settings.player;
+    let full = pl.hud_visibility != "minimal";
+    let (compass, minimap, mph) = (pl.show_compass, pl.show_minimap, pl.speed_mph);
+    let show = parts(full, d.first_person, d.dials);
+    let (ex, ey) = edges(c.vp);
+    let now = c.now;
+    let speed = (speed_kph * if mph { 0.621371 } else { 1.0 }).max(0.0).round() as i32;
+
+    // What changed since the last frame. Getting in counts as a change of everything.
+    let key = (speed, d.gear, d.reverse, d.first_person);
+    let fresh = !c.mem.car.seen;
+    c.mem.car.seen = true;
+    if fresh || c.mem.car.cluster != key {
+        c.mem.car.cluster = key;
+        c.mem.car.cluster_at = now;
+    }
+    if fresh || c.mem.car.street != street {
+        c.mem.car.street.clear();
+        c.mem.car.street.push_str(street);
+        c.mem.car.street_at = now;
+    }
+    let cluster_age = now - c.mem.car.cluster_at;
+    let street_age = now - c.mem.car.street_at;
+    let clock_age = now - c.mem.clock_at;
+
+    let r = &mut c.mem.readout;
+    r.frames_with_radar += u64::from(show.map && minimap);
+    r.compass = compass;
+
+    // Street line, top centre.
+    let street_a = fade(street_age, HOLD_S, OVER_S, if show.street_stays { 0.55 } else { 0.0 });
+    if compass && street_a > 0.0 && !street.is_empty() {
+        c.mem.readout.frames_with_street_line += 1;
+        p.opacity = street_a;
+        let size = c.len(Len::Clamp(theme::px(13.0), theme::vw(0.95), theme::px(19.0)));
+        let s = st(Stack::HudDisplay, 600, size).tracking(0.08).upper();
+        let line = if d.first_person { street.to_string() } else { format!("{} \u{b7} {street}", cardinal(c.hud.heading)) };
+        let w = p.text_width(&line, s);
+        let x = c.vp.w * 0.5 - w * 0.5;
+        if c.text_halo {
+            PLAY_TEXT_HALO.draw(p, Rect::new(x, ey, w, size * 1.15), theme::hex(0xf8f6f1), c.hdr);
+        } else {
+            p.shadow(Rect::new(x - 14.0, ey, w + 28.0, size + 4.0), size * 0.6, 1.0, 12.0, rgba(4, 8, 14, 0.62));
+        }
+        let b = p.text.baseline(s, ey, 1.15);
+        p.text_shadowed(x, b, &line, s, theme::hex(0xf8f6f1), 0.92);
+        p.opacity = 1.0;
+    }
+
+    // Wanted stars and, from outside, the clock, top right.
+    let right = c.vp.w - ex;
+    let mut ty = ey + 6.0;
+    let wanted = c.hud.wanted;
+    if wanted > 0 {
+        let star_h = c.len(hud::STAR);
+        let unit = star_h * 6.4 / 100.0;
+        for i in 0..hud::WANTED_STARS {
+            let cx = right - star_h * 6.4 + (10.0 + i as f32 * 20.0) * unit;
+            star(p, cx, ty + star_h * 0.5 + 1.0, 6.4 * unit, 2.7 * unit, rgba(4, 6, 10, 0.65));
+            star(p, cx, ty + star_h * 0.5, 6.2 * unit, 2.6 * unit, if i < wanted { ds::ACCENT_BRIGHT } else { rgba(244, 242, 237, 0.24) });
+        }
+        ty += star_h + 8.0;
+    }
+    let clock_a = fade(clock_age, HOLD_S, OVER_S, 0.55);
+    if show.clock {
+        p.opacity = clock_a;
+        let q = (c.hud.hour * 4.0).floor() as i32;
+        let (h, m) = (q / 4, (q % 4) * 15);
+        let text = format!("{}:{m:02} {}", (h + 11) % 12 + 1, if h >= 12 { "PM" } else { "AM" });
+        let s = st(Stack::HudDisplay, 400, c.len(Len::Clamp(theme::px(15.0), theme::vw(1.15), theme::px(21.0))));
+        let w = p.text_width(&text, s);
+        let b = p.text.baseline(s, ty, 1.1);
+        if c.text_halo {
+            PLAY_TEXT_HALO.draw(p, Rect::new(right - w, ty, w, s.size * 1.1), CLOCK_INK, c.hdr);
+            c.mem.readout.frames_with_clock_halo += 1;
+        }
+        c.mem.readout.clock_box = [right - w, ty, w, s.size * 1.1];
+        p.text_shadowed(right - w, b, &text, s, CLOCK_INK, 0.78);
+        c.mem.readout.clock = text;
+        p.opacity = 1.0;
+    }
+
+    // Minimap bottom left; a low health bar stands alone when the map is not drawn.
+    let map_a = fade(cluster_age, 8.0, 1.5, 0.6);
+    if show.map && minimap {
+        p.opacity = map_a;
+        hud_minimap(p, c, ex, ey);
+        p.opacity = 1.0;
+    } else if c.hud.health < 0.999 {
+        let (mw, _) = hud_map_size(c.vp);
+        let r = Rect::new(ex, c.vp.h - ey - 6.5, mw * 0.6, 6.5);
+        p.rrect(r, 3.25, rgba(10, 14, 21, 0.58));
+        let col = if c.hud.health < 0.25 { ds::CAUTION } else { theme::hex(0x63d6aa) };
+        p.rrect(Rect::new(r.x, r.y, r.w * c.hud.health.clamp(0.0, 1.0), r.h), 3.25, col);
+    }
+
+    // Speed, gear and revs bottom right.
+    let cluster_a = fade(cluster_age, HOLD_S, OVER_S, 0.45);
+    if show.speed_and_gear {
+        p.opacity = cluster_a;
+        cluster(p, c, &d, speed, speed_kph, mph, show.revs, ex, ey);
+        p.opacity = 1.0;
+    }
+
+    // A fade under way needs frames though nothing else changes.
+    let fading = |age: f64, hold: f64, over: f64| age < hold + over;
+    if fading(cluster_age, 8.0, 1.5) || fading(street_age, HOLD_S, OVER_S) || (show.clock && fading(clock_age, HOLD_S, OVER_S)) {
+        c.animating = true;
+    }
+    hud_prompts(p, c, ey);
+}
+
+/// Our own instrument: a low plate with the gear, a large speed and a straight rev bar.
+#[allow(clippy::too_many_arguments)]
+fn cluster(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, speed_kph: f32, mph: bool, revs: bool, ex: f32, ey: f32) {
+    let w = c.len(Len::Clamp(theme::px(210.0), theme::vw(14.0), theme::px(380.0)));
+    let h = w * if revs { 0.44 } else { 0.36 };
+    let plate = Rect::new(c.vp.w - ex - w, c.vp.h - ey - h, w, h);
+    let pad = w * 0.06;
+    p.shadow(plate, h * 0.18, 6.0, 18.0, rgba(2, 5, 10, 0.40));
+    p.rrect(plate, h * 0.18, rgba(13, 17, 24, 0.64));
+    p.rrect_stroke(plate, h * 0.18, 1.0, rgba(255, 255, 255, 0.14));
+
+    let mut top = plate.y + pad * 0.8;
+    if revs && d.redline_rpm > 0.0 {
+        const CELLS: usize = 36;
+        let full = rev_full(d.redline_rpm);
+        let near = d.rpm >= d.redline_rpm * 0.93;
+        let gap = w * 0.006;
+        let cw = (w - 2.0 * pad - gap * (CELLS - 1) as f32) / CELLS as f32;
+        let ch = w * 0.028;
+        for i in 0..CELLS {
+            let from = full * i as f32 / CELLS as f32;
+            let lit = d.rpm > from;
+            let red = from >= d.redline_rpm;
+            let col = match (red, lit) {
+                (true, true) => ds::CAUTION,
+                (true, false) => ds::CAUTION.alpha(0.30),
+                (false, true) if near => ds::ACCENT_BRIGHT,
+                (false, true) => theme::hex(0xf6f4ef),
+                (false, false) => rgba(226, 232, 240, 0.18),
+            };
+            p.rect(Rect::new(plate.x + pad + i as f32 * (cw + gap), top, cw, ch), col);
+        }
+        top += ch + pad * 0.3;
+    }
+
+    let big = st(Stack::HudDisplay, 600, w * 0.215);
+    let small = st(Stack::HudSans, 600, w * 0.052).tracking(0.12).upper();
+    let base = plate.bottom() - pad * 0.9;
+    c.fmt.clear();
+    let _ = write!(c.fmt, "{speed}");
+    let value = std::mem::take(c.fmt);
+    let unit = if mph { "MPH" } else { "KM/H" };
+    let uw = p.text_width(unit, small);
+    let ux = plate.right() - pad - uw;
+    p.text(ux, base, unit, small, rgba(212, 222, 234, 0.90));
+    let vw = p.text_width(&value, big);
+    p.text_shadowed(ux - pad * 0.6 - vw, base, &value, big, theme::hex(0xf8f6f2), 0.72);
+    *c.fmt = value;
+
+    // The gear in its own box at the left.
+    let gear = gear_label(d, speed_kph);
+    let side = (base - top).max(w * 0.16).min(w * 0.19);
+    let g = Rect::new(plate.x + pad, plate.bottom() - pad * 0.6 - side, side, side);
+    p.rrect(g, side * 0.2, rgba(255, 255, 255, 0.08));
+    p.rrect_stroke(g, side * 0.2, 1.0, rgba(255, 255, 255, 0.20));
+    let gs = st(Stack::HudDisplay, 600, side * 0.62);
+    let gw = p.text_width(gear, gs);
+    let gb = p.text.baseline(gs, g.y + (side - gs.size * 1.1) * 0.5, 1.1);
+    p.text(g.x + (side - gw) * 0.5, gb, gear, gs, if d.reverse { ds::ACCENT_BRIGHT } else { theme::hex(0xf6f4ef) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_holds_then_fades_and_a_change_brings_it_back_at_once() {
+        assert_eq!(fade(0.0, 4.0, 1.0, 0.4), 1.0);
+        assert_eq!(fade(4.0, 4.0, 1.0, 0.4), 1.0);
+        assert!((fade(4.5, 4.0, 1.0, 0.4) - 0.7).abs() < 1e-6);
+        assert_eq!(fade(60.0, 4.0, 1.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn behind_the_wheel_only_what_the_dials_cannot_show_stays() {
+        assert_eq!(parts(true, true, true), Parts::default());
+        assert_eq!(parts(false, true, true), Parts::default());
+        assert_eq!(parts(true, true, false), Parts { speed_and_gear: true, ..Parts::default() });
+        assert_eq!(parts(true, false, true), Parts { speed_and_gear: true, revs: true, map: true, clock: true, street_stays: true });
+        assert_eq!(parts(false, false, true), Parts { speed_and_gear: true, ..Parts::default() });
+    }
+
+    #[test]
+    fn the_gear_is_the_cars_own_and_the_revs_end_above_its_red_line() {
+        let d = DriveHud { gear: 2, ..Default::default() };
+        assert_eq!(gear_label(&d, 0.0), "P");
+        assert_eq!(gear_label(&d, 50.0), "3");
+        assert_eq!(gear_label(&DriveHud { reverse: true, ..d }, 8.0), "R");
+        assert_eq!(rev_full(6000.0), 7000.0);
+        assert_eq!(rev_full(5500.0), 7000.0);
+        assert_eq!(rev_full(4000.0), 5000.0);
+        assert_eq!(cardinal(0.0), "N");
+        assert_eq!(cardinal(-std::f32::consts::FRAC_PI_2), "W");
+    }
+}

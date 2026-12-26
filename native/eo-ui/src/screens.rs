@@ -11,6 +11,8 @@ use crate::{Action, DevLogLevel, DevLogsHud, Hit, HudMemory, HudMode, HudState, 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt::Write as _;
 
+mod car_hud;
+
 pub(crate) struct MapRefs<'a> {
     pub hud_image: ImageId,
     pub pause_image: ImageId,
@@ -3026,6 +3028,13 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         r.street_district.clone_from(&street_district);
     }
 
+    // (`--car-hud`) driving: the car's own set, different behind the wheel and from outside.
+    if let (HudMode::Drive { speed_kph }, Some(drive)) = (hs.mode, hs.drive) {
+        car_hud::draw(p, c, drive, speed_kph, &street_district);
+        return;
+    }
+    c.mem.car.seen = false;
+
     // 1. Top-Center: Floating Translucent Pill Compass + Street/District Whisper (`ref_hud_driving_v2` 1:1).
     if pl.show_compass {
         hud_compass_pill(p, c, ey, &street_district);
@@ -3072,55 +3081,9 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     }
     *c.fmt = clock;
 
-    // 3. Bottom-Left: Sculpted Rounded Tilted Minimap + Razor-Thin Segmented Seafoam Health Bar (`ref_hud_driving_v2` 1:1).
+    // 3. Bottom-Left: the minimap and the health bar.
     if pl.show_minimap && !minimal {
-        let (mw, mh) = hud_map_size(vp);
-        let bar_h = 6.5f32;
-        let bottom = vp.h - ey;
-        let bar_y = bottom - bar_h;
-        let map_y = bar_y - 9.0 - mh;
-        let x0 = ex;
-
-        let outer = Rect::new(x0, map_y, mw, mh);
-        p.shadow(outer, 16.0, 8.0, 18.0, rgba(2, 4, 8, 0.56));
-        p.rrect(outer, 16.0, rgba(16, 22, 32, 0.86));
-        let inner = outer.inset(3.0, 3.0, 3.0, 3.0);
-        p.rrect(inner, 13.0, hud::MAP_GROUND);
-        if let Some(m) = c.map.as_ref() {
-            p.radar(inner, 13.0, m.hud_image);
-        }
-        p.rrect_stroke(outer, 16.0, 1.2, rgba(255, 255, 255, 0.22));
-
-        // Player luminous ivory chevron + soft copper forward glow inside minimap.
-        let f = hud::FOCAL_RATIO * mh;
-        let pitch = hud::CAM_PITCH_DEG.to_radians();
-        let below = (hud::CAM_HEIGHT_M / hud::CAM_BACK_M).atan() - pitch;
-        let marker_y = outer.y + outer.h * 0.5 + f * below.tan();
-        let mx = outer.x + outer.w * 0.5;
-        p.radial(mx, marker_y, 20.0, 20.0, &[(0.0, ds::ACCENT.alpha(0.32)), (1.0, ds::ACCENT.with_a(0.0))]);
-        arrow(p, mx, marker_y, 0.0, 9.5, theme::hex(0xfffdf8), rgba(6, 10, 16, 0.86));
-
-        // Razor-thin segmented seafoam-green health bar (+ blue armor split if armour > 0) flush underneath.
-        let has_armour = hs.armour > 0.0;
-        let bw = if has_armour { (mw - 6.0) * 0.5 } else { mw };
-        for (i, (frac, col)) in [(hs.health, theme::hex(0x63d6aa)), (hs.armour, ds::ARMOUR)].into_iter().enumerate() {
-            if i == 1 && !has_armour {
-                continue;
-            }
-            let r = Rect::new(x0 + i as f32 * (bw + 6.0), bar_y, bw, bar_h);
-            p.rrect(r, bar_h * 0.5, rgba(10, 14, 21, 0.58));
-            let fw = bw * frac.clamp(0.0, 1.0);
-            if fw > 1.0 {
-                let low = i == 0 && frac < 0.25;
-                p.rrect(Rect::new(r.x, r.y, fw, bar_h), bar_h * 0.5, if low { ds::CAUTION } else { col });
-            }
-            // Crisp segment notches matching `ref_hud_driving_v2`.
-            let segs = if has_armour { 2 } else { 4 };
-            for seg in 1..segs {
-                let sx = r.x + bw * (seg as f32 / segs as f32);
-                p.rect(Rect::new(sx - 1.0, r.y - 0.5, 2.0, bar_h + 1.0), rgba(10, 14, 21, 0.82));
-            }
-        }
+        hud_minimap(p, c, ex, ey);
     }
 
     // 4. Bottom-Right: Circular Speedometer (Driving) or Minimal Shadowed Weapon Whisper (On-Foot).
@@ -3177,6 +3140,68 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         }
     }
 
+    // 5. The Clipper balance pill and the interaction prompt.
+    hud_prompts(p, c, ey);
+}
+
+/// The minimap plate bottom left, with the health (and armour) bar under it.
+fn hud_minimap(p: &mut Painter, c: &mut Ctx, ex: f32, ey: f32) {
+    let vp = c.vp;
+    let hs = c.hud;
+    let (mw, mh) = hud_map_size(vp);
+    let bar_h = 6.5f32;
+    let bottom = vp.h - ey;
+    let bar_y = bottom - bar_h;
+    let map_y = bar_y - 9.0 - mh;
+    let x0 = ex;
+
+    let outer = Rect::new(x0, map_y, mw, mh);
+    p.shadow(outer, 16.0, 8.0, 18.0, rgba(2, 4, 8, 0.56));
+    p.rrect(outer, 16.0, rgba(16, 22, 32, 0.86));
+    let inner = outer.inset(3.0, 3.0, 3.0, 3.0);
+    p.rrect(inner, 13.0, hud::MAP_GROUND);
+    if let Some(m) = c.map.as_ref() {
+        p.radar(inner, 13.0, m.hud_image);
+    }
+    p.rrect_stroke(outer, 16.0, 1.2, rgba(255, 255, 255, 0.22));
+
+    // Player luminous ivory chevron + soft copper forward glow inside minimap.
+    let f = hud::FOCAL_RATIO * mh;
+    let pitch = hud::CAM_PITCH_DEG.to_radians();
+    let below = (hud::CAM_HEIGHT_M / hud::CAM_BACK_M).atan() - pitch;
+    let marker_y = outer.y + outer.h * 0.5 + f * below.tan();
+    let mx = outer.x + outer.w * 0.5;
+    p.radial(mx, marker_y, 20.0, 20.0, &[(0.0, ds::ACCENT.alpha(0.32)), (1.0, ds::ACCENT.with_a(0.0))]);
+    arrow(p, mx, marker_y, 0.0, 9.5, theme::hex(0xfffdf8), rgba(6, 10, 16, 0.86));
+
+    // Razor-thin segmented seafoam-green health bar (+ blue armor split if armour > 0) flush underneath.
+    let has_armour = hs.armour > 0.0;
+    let bw = if has_armour { (mw - 6.0) * 0.5 } else { mw };
+    for (i, (frac, col)) in [(hs.health, theme::hex(0x63d6aa)), (hs.armour, ds::ARMOUR)].into_iter().enumerate() {
+        if i == 1 && !has_armour {
+            continue;
+        }
+        let r = Rect::new(x0 + i as f32 * (bw + 6.0), bar_y, bw, bar_h);
+        p.rrect(r, bar_h * 0.5, rgba(10, 14, 21, 0.58));
+        let fw = bw * frac.clamp(0.0, 1.0);
+        if fw > 1.0 {
+            let low = i == 0 && frac < 0.25;
+            p.rrect(Rect::new(r.x, r.y, fw, bar_h), bar_h * 0.5, if low { ds::CAUTION } else { col });
+        }
+        // Crisp segment notches matching `ref_hud_driving_v2`.
+        let segs = if has_armour { 2 } else { 4 };
+        for seg in 1..segs {
+            let sx = r.x + bw * (seg as f32 / segs as f32);
+            p.rect(Rect::new(sx - 1.0, r.y - 0.5, 2.0, bar_h + 1.0), rgba(10, 14, 21, 0.82));
+        }
+    }
+}
+
+/// The Clipper balance pill and the interaction prompt over the bottom edge.
+fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
+    let vp = c.vp;
+    let hs = c.hud;
+    let pl = &c.settings.player;
     // 5. Center-Bottom Station Clipper Balance Pill (optional) & Contextual Interaction Prompt (`[E] ENTER VEHICLE`).
     let prompt_visible = pl.show_prompts && hs.prompt.is_some();
     if let Some(badge) = hs.clipper_badge.as_deref() {

@@ -210,19 +210,36 @@ pub struct Face {
     pub rest: f32,
 }
 
-/// The engine speed a body's red band starts at: its record's `rated_rpm` (eo-player
-/// data/vehicles.json), else the sedan's.
+/// The engine speed a body's red band starts at: the `rated_rpm` of the driving record its
+/// vehicle profile names (`driving.record`, eo-player data/vehicles.json), following the record's
+/// `uses` to the one that states it. A body with no profile keeps the record of its own name;
+/// with none, the sedan's.
 pub fn redline_rpm(body: &str) -> f32 {
-    let mut record = String::from("vehicle/");
-    for c in body.chars() {
-        if c.is_ascii_uppercase() {
-            record.push('_');
+    let record = eo_data::vehicle_profile::get(body).map(|p| p.driving.record.clone()).filter(|r| !r.is_empty()).unwrap_or_else(|| {
+        let mut record = String::from("vehicle/");
+        for c in body.chars() {
+            if c.is_ascii_uppercase() {
+                record.push('_');
+            }
+            record.push(c.to_ascii_lowercase());
         }
-        record.push(c.to_ascii_lowercase());
-    }
+        record
+    });
     let table: serde_json::Value = serde_json::from_str(include_str!("../../eo-player/data/vehicles.json")).unwrap_or_default();
-    let rated = |id: &str| table["records"].as_array()?.iter().find(|r| r["id"] == id)?["params"]["rated_rpm"]["value"].as_f64();
-    rated(&record).or_else(|| rated("vehicle/sedan")).unwrap_or(6000.0) as f32
+    rated_of(&table, &record).or_else(|| rated_of(&table, "vehicle/sedan")).unwrap_or(6000.0) as f32
+}
+
+/// A record's `rated_rpm`, its own or that of the record it `uses`.
+fn rated_of(table: &serde_json::Value, id: &str) -> Option<f64> {
+    let mut id = id.to_owned();
+    for _ in 0..8 {
+        let r = table["records"].as_array()?.iter().find(|r| r["id"] == id.as_str())?;
+        if let Some(v) = r["params"]["rated_rpm"]["value"].as_f64() {
+            return Some(v);
+        }
+        id = r["uses"].as_str()?.to_owned();
+    }
+    None
 }
 
 /// Puts a disc behind every needle of a body whose file prints no faces, each with a material of
@@ -358,13 +375,19 @@ mod tests {
         // the needle's sweep and the shader's, one number
         assert!(include_str!("../../eo-render/src/agents_common.wgsl").contains("4.60767"));
         assert!(include_str!("../../eo-render/src/agents_draw.wgsl").contains("const AG_DIAL_SWEEP: f32 = 4.60767;"));
+        // and the needles' speed and engine scales are the dials' own
+        let common = include_str!("../../eo-render/src/agents_common.wgsl");
+        assert!(common.contains(&format!("abs(a.speed) / {SPEED_FULL_MPS}")), "{SPEED_FULL_MPS}");
+        assert!(common.contains("f32(a.clip & 0xfffu) / 4095.0 * 4.60767"));
         let rows = rig.rows().unwrap();
         for f in &faces {
             let (pivot, corners) = &rig.needles[f.kind];
             let (pivot, tip) = (pivot.unwrap(), corners[1]);
             let axis = Vec3::from_slice(&rows[3 + 2 * f.kind]);
             // 0, 60 mph and the red line, as shares of the dial; each is a tick of its own dial
-            let shares: &[(f32, f32)] = if f.kind == 0 { &[(0.0, 24.0), (60.0 / 120.0, 24.0)] } else { &[(0.0, 16.0), (6000.0 / 8000.0, 16.0), (5500.0 / 8000.0, 16.0)] };
+            // (the speed dial's numerals are every 20 mph; its ticks every 5)
+            let speeds: Vec<(f32, f32)> = [0.0, 5.0, 20.0, 40.0, 60.0, 80.0, 100.0, 120.0].iter().map(|mph| (mph / 120.0, 24.0)).collect();
+            let shares: &[(f32, f32)] = if f.kind == 0 { &speeds } else { &[(0.0, 16.0), (6000.0 / 8000.0, 16.0), (5500.0 / 8000.0, 16.0)] };
             for &(share, ticks) in shares {
                 assert!(((share * ticks).round() - share * ticks).abs() < 1e-4, "no tick at {share}");
                 let turned = glam::Quat::from_axis_angle(axis, share * sweep) * (tip - pivot);
@@ -387,7 +410,14 @@ mod tests {
 
     #[test]
     fn each_body_has_its_records_red_line() {
-        assert_eq!([redline_rpm("sedan"), redline_rpm("patrolSedan"), redline_rpm("sedanSport")], [6000.0, 5500.0, 6000.0]);
+        // the profile's record, not the body's name: the van drives on `vehicle/van`
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../eo-player/data/vehicles.json")).unwrap();
+        for body in ["sedan", "sedanLuxe", "wagon", "deliveryVan", "sedanSport", "patrolSedan"] {
+            let record = eo_data::vehicle_profile::get(body).unwrap().driving.record.clone();
+            assert_eq!(redline_rpm(body), rated_of(&table, &record).unwrap() as f32, "{body} by {record}");
+        }
+        // (the sport sedan has no record of its own yet: its profile drives it on the luxury sedan's)
+        assert_eq!([redline_rpm("sedan"), redline_rpm("patrolSedan"), redline_rpm("sedanSport")], [6000.0, 5500.0, 5550.0]);
     }
 
     #[test]
