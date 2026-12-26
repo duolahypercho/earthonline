@@ -540,6 +540,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--bed-variety", "--no-bed-variety", C::CommandLine, L::Crate, false, false, "eo-props bed_variety (eo-app props.rs; props_draw.wgsl spent heads)", "planted beds uneven: gaps, sizes, green among bloom, colour patches, spent heads (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_props::bed_variety::accepts(a)).is_some_and(|a| a == "--bed-variety")))
         .calls(&["bed_variety::accepts("]),
+    row("--scattered-undersides", "--no-scattered-undersides", C::CommandLine, L::Crate, false, false, "eo-render scattered_undersides (props_leaf_pbr.wgsl; with --leaf-pbr)", "a rusty leaf underside shows here and there, not over whole cards (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::scattered_undersides::accepts(a)).is_some_and(|a| a == "--scattered-undersides")))
+        .calls(&["scattered_undersides::accepts("]),
     row("--crown-form", "--no-crown-form", C::CommandLine, L::Crate, false, false, "eo-render crown_form (props_leaf_lit.wgsl; with --leaf-light)", "a crown's lit and shaded leaf masses: shading normals out from the trunk, clumps of their own tilt and age (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_form::accepts(a)).is_some_and(|a| a == "--crown-form")))
         .calls(&["crown_form::accepts("]),

@@ -320,6 +320,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--lens-detail".into(), "--no-lens-detail".into()));
     registered.insert(("--crown-gaps".into(), "--no-crown-gaps".into()));
     registered.insert(("--crown-form".into(), "--no-crown-form".into()));
+    registered.insert(("--scattered-undersides".into(), "--no-scattered-undersides".into()));
     registered.insert(("--still-water".into(), "--no-still-water".into()));
     registered.insert(("--lit-rain".into(), "--no-lit-rain".into()));
     registered.insert(("--long-reflections".into(), "--no-long-reflections".into()));

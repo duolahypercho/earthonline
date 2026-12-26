@@ -428,8 +428,8 @@ fn sw_shade(in: SwOut, front: bool) -> vec4<f32> {
         // Weather-aware chlorophyll gradient: rich natural green in overcast & cast shade, lush sunlit tips.
         let graz = 1.0 - clamp(dot(n_terr, v), 0.2, 1.0);
         let ov_cool = mix(vec3<f32>(0.96, 1.05, 0.88), vec3<f32>(0.93, 1.06, 0.84), graz);
-        let sh_cool = mix(vec3<f32>(0.95, 0.96, 0.78), vec3<f32>(0.84, 1.12, 1.02), smoothstep(0.08, 0.48, t));
-        let su_grad = mix(vec3<f32>(0.92, 0.96, 0.74), vec3<f32>(1.08, 1.22, 0.74), smoothstep(0.12, 0.78, t));
+        let sh_cool = mix(vec3<f32>(0.96, 0.97, 0.94), vec3<f32>(0.92, 1.05, 1.02), smoothstep(0.08, 0.48, t));
+        let su_grad = mix(vec3<f32>(0.95, 0.97, 0.94), vec3<f32>(1.04, 1.08, 0.94), smoothstep(0.12, 0.78, t));
         let tint_pr = mix(ov_cool, mix(sh_cool, su_grad, s_vis), sun_contrast);
         s.albedo = leaf * mix(tint_pr, vec3<f32>(1.0), fade_far);
 
@@ -438,7 +438,7 @@ fn sw_shade(in: SwOut, front: bool) -> vec4<f32> {
             let back_sss = pow(clamp(dot(-v, l), 0.0, 1.0), 3.2);
             let wrap_sun = max((dot(nb, l) + 0.38) / 1.38, 0.0);
             let tip_sss = smoothstep(0.24, 0.88, t);
-            let sss_tint = select(vec3<f32>(1.04, 1.28, 0.24), vec3<f32>(1.14, 0.94, 0.34), kind_id == 1u);
+            let sss_tint = select(vec3<f32>(0.96, 1.08, 0.62), vec3<f32>(1.08, 0.96, 0.62), kind_id == 1u);
             let sss_k = select(1.0, select(0.42, 0.10, kind_id == 2u), is_dry);
             trans = look.key.xyz * (s_vis * tip_sss * sss_k * (0.36 * wrap_sun + 1.24 * back_sss) * c.sun / LK_PI) * (leaf * sss_tint);
             let half_v = normalize(l + v);
