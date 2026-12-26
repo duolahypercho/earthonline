@@ -4,17 +4,17 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1649,
-  "names": 2819,
+  "features": 1658,
+  "names": 2837,
   "kill_only": 320,
   "opt_in_only": 159,
-  "both_forms": 1170,
+  "both_forms": 1179,
   "play_look_on": 279,
-  "refused": 31,
+  "refused": 40,
   "other_program": 24,
   "accepted_unread": 28,
   "read_by_index": 0,
-  "documented_refused": 24
+  "documented_refused": 38
  },
  "by_stream": {
   "AU": 9,
@@ -23,18 +23,18 @@
   "CH": 64,
   "DA": 2,
   "EN": 6,
-  "GA": 466,
+  "GA": 468,
   "LF": 20,
-  "LI": 228,
+  "LI": 231,
   "ON": 8,
   "PF": 66,
   "PH": 2,
   "PR": 1,
   "SK": 63,
-  "ST": 69,
+  "ST": 71,
   "SU": 24,
   "TE": 56,
-  "VG": 139,
+  "VG": 141,
   "VH": 75,
   "WA": 81
  },
@@ -45,6 +45,8 @@
    "bay-linear-lenses",
    "bay-lower-lighting",
    "bay-upper-lamp-alignment",
+   "busy-streets",
+   "crown-form",
    "distant-road-surfaces",
    "east-span-optics",
    "east-span-shoulders",
@@ -63,14 +65,21 @@
    "golden-gate-toll-lanes",
    "highway-rock-clearance",
    "joined-road-decks",
+   "lamp-lens-spill",
+   "lamp-pool-gaps",
    "pane-transmittance",
+   "real-crowns",
+   "real-low-beam",
+   "road-age",
    "room-blind-runs",
    "room-dim",
    "room-frames",
    "room-lit-runs",
    "shared-ramp-joints",
    "stacked-portal-cover",
-   "structure-edge-lines"
+   "station-rider-light",
+   "structure-edge-lines",
+   "victorian-detail"
   ],
   "accepted_unread": [
    "aged-aggregate",
@@ -110,6 +119,8 @@
    "--frontage",
    "--glb",
    "--install",
+   "--lamp-lens-spill",
+   "--lamp-pool-gaps",
    "--lawn-blades",
    "--measured-aerosol",
    "--no-frontage-datum",
@@ -118,16 +129,28 @@
    "--no-frontage-plinth",
    "--no-frontage-stoops",
    "--no-frontage-walls",
+   "--no-lamp-lens-spill",
+   "--no-lamp-pool-gaps",
    "--no-overlap",
+   "--no-real-crowns",
+   "--no-real-low-beam",
+   "--no-station-rider-light",
    "--no-victorian-clad-basement",
+   "--no-victorian-detail",
    "--no-victorian-post-fix",
    "--offline",
+   "--real-crowns",
+   "--real-low-beam",
    "--rear",
    "--record",
    "--reference-key",
+   "--road-age",
    "--root",
    "--runtime",
-   "--tyre-type"
+   "--station-rider-light",
+   "--tower-crowns",
+   "--tyre-type",
+   "--victorian-detail"
   ]
  },
  "switches": [
@@ -4276,6 +4299,45 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "busy-streets",
+   "on": "--busy-streets",
+   "off": "--no-busy-streets",
+   "form": "both",
+   "stream": "ST",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/agents.rs",
+    "native/eo-app/src/flags.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "f5ba9bf8",
+   "parser": {
+    "--busy-streets": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-busy-streets": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "cable-detail",
@@ -9896,6 +9958,47 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "crown-form",
+   "on": "--crown-form",
+   "off": "--no-crown-form",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-render/src/crown_form.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "e1ba9e99",
+   "parser": {
+    "--crown-form": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-crown-form": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "crown-gaps",
@@ -23445,6 +23548,46 @@
    "status": []
   },
   {
+   "feature": "lamp-lens-spill",
+   "on": "--lamp-lens-spill",
+   "off": "--no-lamp-lens-spill",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/natural_sky.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "10a57174",
+   "parser": {
+    "--lamp-lens-spill": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-lamp-lens-spill": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
+  },
+  {
    "feature": "lamp-ownership",
    "on": "--lamp-ownership",
    "off": "--no-lamp-ownership",
@@ -23550,6 +23693,46 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "lamp-pool-gaps",
+   "on": "--lamp-pool-gaps",
+   "off": "--no-lamp-pool-gaps",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/natural_sky.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "b4bcf889",
+   "parser": {
+    "--lamp-pool-gaps": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-lamp-pool-gaps": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "lamp-shadow-history",
@@ -40202,6 +40385,47 @@
    "status": []
   },
   {
+   "feature": "real-crowns",
+   "on": "--real-crowns",
+   "off": "--no-real-crowns",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-render/src/far_wear.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "1940038d",
+   "parser": {
+    "--real-crowns": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-real-crowns": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
+  },
+  {
    "feature": "real-doors",
    "on": "--real-doors",
    "off": "--no-real-doors",
@@ -40236,6 +40460,46 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "real-low-beam",
+   "on": "--real-low-beam",
+   "off": "--no-real-low-beam",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/natural_sky.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "b4bcf889",
+   "parser": {
+    "--real-low-beam": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-real-low-beam": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "real-paving",
@@ -41680,6 +41944,46 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "road-age",
+   "on": "--road-age",
+   "off": "--no-road-age",
+   "form": "both",
+   "stream": "ST",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/surface_wear.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "345f593e",
+   "parser": {
+    "--road-age": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-road-age": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
   },
   {
    "feature": "road-wear",
@@ -47998,6 +48302,46 @@
    "status": []
   },
   {
+   "feature": "station-rider-light",
+   "on": "--station-rider-light",
+   "off": "--no-station-rider-light",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-render/src/natural_sky.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "b4bcf889",
+   "parser": {
+    "--station-rider-light": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-station-rider-light": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
+  },
+  {
    "feature": "station-textures",
    "on": null,
    "off": "--no-station-textures",
@@ -48864,8 +49208,6 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/agents.rs",
-    "native/eo-app/src/flags.rs",
     "native/eo-app/src/quality.rs"
    ],
    "read": true,
@@ -55032,6 +55374,45 @@
    "status": []
   },
   {
+   "feature": "victorian-detail",
+   "on": "--victorian-detail",
+   "off": "--no-victorian-detail",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "202a63cf",
+   "parser": {
+    "--victorian-detail": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-victorian-detail": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "refused"
+   ]
+  },
+  {
    "feature": "view-detail",
    "on": null,
    "off": "--no-view-detail",
@@ -60165,6 +60546,19 @@
     "play": "accepted",
     "net": "unknown",
     "ui": "accepted"
+   }
+  },
+  {
+   "name": "--tower-crowns",
+   "docs": [
+    "native/README.md"
+   ],
+   "parser": {
+    "main": "unknown",
+    "main_play_look": "unknown",
+    "play": "unknown",
+    "net": "unknown",
+    "ui": "unknown"
    }
   },
   {
