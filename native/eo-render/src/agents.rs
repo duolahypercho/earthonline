@@ -4026,6 +4026,7 @@ impl AgentsGpu {
             base.extend(decals.views().iter().zip(12..).map(|(v, b)| (b, Res::View(v.clone())))); // (`--car-decals`)
             base.extend(lamp_areas.iter().map(|v| (17, Res::View(v.clone())))); // (`--car-lamp-master`) with `--car-materials`
             base.extend(age.views().iter().zip(25..).map(|(v, b)| (b, Res::View(v.clone())))); // (`--car-wear`, CM3)
+            base.extend(surfaces.iter().flat_map(|s| s.wear_base())); // (`--car-surfaces`) with `--car-materials`
             let mut targets = vec![Target { layout: data_bgl.clone(), base: base.clone(), label: "agent-data-bg-wear" }];
             if let Some((layout, m)) = car_rt_init.as_ref().and_then(|i| Some((i.layouts[2].clone(), i.maps.as_ref()?))) {
                 base.extend([(6, &m.probes.slots_view), (7, &m.probes.hi_view), (8, &m.probes.lo_view)].map(|(b, v)| (b, Res::View(v.clone()))));

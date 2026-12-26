@@ -196,6 +196,12 @@ impl SurfaceGpu {
         ]
     }
 
+    /// The same two for the group that is made again when the wear masks are ready (car_wear.rs).
+    pub(crate) fn wear_base(&self) -> [(u32, crate::car_wear::Res); 2] {
+        use crate::car_wear::Res;
+        [(27, Res::View(self.view.clone())), (28, Res::Sampler(self.sampler.clone()))]
+    }
+
     pub fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
         [
             wgpu::BindGroupEntry { binding: 27, resource: wgpu::BindingResource::TextureView(&self.view) },

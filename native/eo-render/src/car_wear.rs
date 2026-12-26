@@ -192,6 +192,7 @@ pub(crate) fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
 pub(crate) enum Res {
     Buffer(wgpu::Buffer),
     View(wgpu::TextureView),
+    Sampler(wgpu::Sampler),
 }
 
 /// A layout of group 2 the agents draw with (the agents' own; `--car-rt-maps`' cars'),
@@ -517,6 +518,7 @@ fn group(d: &wgpu::Device, t: &Target, views: &[wgpu::TextureView; 2]) -> wgpu::
             resource: match r {
                 Res::Buffer(b) => b.as_entire_binding(),
                 Res::View(v) => wgpu::BindingResource::TextureView(v),
+                Res::Sampler(s) => wgpu::BindingResource::Sampler(s),
             },
         })
         .collect();
