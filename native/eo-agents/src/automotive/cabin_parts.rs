@@ -117,7 +117,7 @@ pub(crate) fn split(id: &str, body: &mut CookedBody) {
     let leather = trim.leather.iter().any(|b| b == id);
     // A shell that is floor, walls and roof in one piece: its flat triangles at the floor and
     // under the roof are carpet and lining. A pickup's bed, behind the cab, is not.
-    let back = if id == "pickup" { seat_z - 1.3 } else { f32::MIN };
+    let back = eo_data::vehicle_profile::get(id).and_then(|p| p.looks.bed_behind_cab_m).map_or(f32::MIN, |behind| seat_z - behind);
     let shell = |t: &[u32; 3], body: &CookedBody| {
         let [a, b, c] = t.map(|i| Vec3::from(body.vertices[i as usize].pos));
         let (n, m) = ((b - a).cross(c - a), (a + b + c) / 3.0);

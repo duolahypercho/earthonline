@@ -58,6 +58,8 @@ pub struct Driving {
     pub sound_set: Option<String>,
     pub crash_class: Option<String>,
     pub payload_kg: Option<u16>,
+    /// Fuel tank, litres (HUD's gauge; unset: its default for the kind).
+    pub tank_l: Option<f32>,
     /// Length, width, height.
     pub size_m: Option<[f64; 3]>,
     /// Tyre radius, front and rear axle z, front and rear track.
@@ -258,6 +260,17 @@ mod tests {
         assert!(!BUILTIN.is_empty());
         for (file, text) in BUILTIN {
             Profile::parse(file.trim_end_matches(".json"), text).unwrap();
+        }
+    }
+
+    /// The numbers moved here from code keep their values.
+    #[test]
+    fn the_pickups_bed_and_the_fleets_washing_are_in_the_files() {
+        let all = built_in();
+        for (body, p) in &all {
+            assert_eq!(p.looks.bed_behind_cab_m, (body == "pickup").then_some(1.3), "{body}");
+            let fleet = body.starts_with("patrol") || body == "deliveryVan" || body == "cityBus";
+            assert_eq!(p.looks.wear.as_deref() == Some("fleet"), fleet, "{body}");
         }
     }
 
