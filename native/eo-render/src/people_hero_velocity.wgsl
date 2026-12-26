@@ -206,8 +206,6 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
     let prev_flags = pi.prev_rig.z;
     var pos = vec3<f32>(v.px, v.py, v.pz);
     let bind_pos = pos;
-    let n_raw = hv_unpack_snorm8x4(v.normal_snorm8).xyz;
-    var nrm = select(vec3<f32>(0.0, 1.0, 0.0), normalize(n_raw), dot(n_raw, n_raw) > 1e-8);
 
     var thickness = 0.72;
     var root_to_tip = 0.5;
@@ -230,6 +228,16 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
         morph_vi = ex.morph_vertex;
     }
 
+    // Only hinge expansion and cloth contact need a previous normal.
+    // The other vertices need just the morphed, skinned position.
+    let cloth_sway = role == HERO_ROLE_CLOTH && (prev_flags & HERO_IFLAG_HUMAN_DNA) != 0u && root_to_tip > 0.01;
+    let needs_normal = hinge_radius > 0.0 || cloth_sway;
+    var nrm = vec3<f32>(0.0);
+    if (needs_normal) {
+        let n_raw = hv_unpack_snorm8x4(v.normal_snorm8).xyz;
+        nrm = select(vec3<f32>(0.0, 1.0, 0.0), normalize(n_raw), dot(n_raw, n_raw) > 1e-8);
+    }
+
     // 1. Previous-frame sparse fp16 ARKit + Viseme morph evaluation (1:1 with people_skin_morph.wgsl).
     let prev_morph_slot = pi.prev_rig.y;
     if ((prev_flags & HERO_IFLAG_MORPHS) != 0u
@@ -248,16 +256,20 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
             if (abs(w) > 1e-4) {
                 let dx = unpack2x16float(d.shape_and_dx).y;
                 let dyz = unpack2x16float(d.dy_dz);
-                let dnxy = unpack2x16float(d.dnx_dny);
-                let dnz = unpack2x16float(d.dnz_pad).x;
                 dp = dp + w * vec3<f32>(dx, dyz.x, dyz.y);
-                dn = dn + w * vec3<f32>(dnxy.x, dnxy.y, dnz);
+                if (needs_normal) {
+                    let dnxy = unpack2x16float(d.dnx_dny);
+                    let dnz = unpack2x16float(d.dnz_pad).x;
+                    dn = dn + w * vec3<f32>(dnxy.x, dnxy.y, dnz);
+                }
             }
         }
         pos = pos + dp;
-        let n_m = nrm + dn;
-        if (dot(n_m, n_m) > 1e-6) {
-            nrm = normalize(n_m);
+        if (needs_normal) {
+            let n_m = nrm + dn;
+            if (dot(n_m, n_m) > 1e-6) {
+                nrm = normalize(n_m);
+            }
         }
     }
 
@@ -290,7 +302,9 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
             if (wk > 0.0) {
                 let r = hv_prev_joint_rows(prev_live_slot, joints[k], job, use_live);
                 sp = sp + wk * vec3<f32>(dot(r[0], p4), dot(r[1], p4), dot(r[2], p4));
-                sn = sn + wk * vec3<f32>(dot(r[0], n4), dot(r[1], n4), dot(r[2], n4));
+                if (needs_normal) {
+                    sn = sn + wk * vec3<f32>(dot(r[0], n4), dot(r[1], n4), dot(r[2], n4));
+                }
             }
         }
     }
@@ -308,7 +322,7 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
     var pw = pi.pos_scale.xyz + hv_rotate_q(pi.rot, sp * scale);
 
     // 3b. Unified DNA secondary cloth sway at previous-frame wind/time & inertia (1:1 with people_skin_morph.wgsl).
-    if (role == HERO_ROLE_CLOTH && (prev_flags & HERO_IFLAG_HUMAN_DNA) != 0u && root_to_tip > 0.01) {
+    if (cloth_sway) {
         var wn = hv_rotate_q(pi.rot, sn);
         wn = select(vec3<f32>(0.0, 1.0, 0.0), normalize(wn), dot(wn, wn) > 1e-8);
         let cloth_flex = clamp(root_to_tip, 0.0, 1.0);
