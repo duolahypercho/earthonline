@@ -759,9 +759,9 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
                     |u, t, s| {
                         let u = if side > 0. { u } else { 1. - u };
                         // With two wide sheets the first edge extends past
-                        // the comb line. Stop it before the wave turns back
-                        // across the face at eye level.
-                        let u = if level >= 2 { u.max(0.) } else { u };
+                        // the comb line. Compress that overlap to keep a
+                        // lateral tangent without folding across the face.
+                        let u = if level >= 2 && u < 0. { u * 0.1 } else { u };
                         let p = wave(side, u, t * 0.78, 0.47 + s * 0.04);
                         // Overlap at the part and tuck the short ends behind the cheek locks.
                         let part = (1. - u * 3.).clamp(0., 1.) * (1. - t * 1.6).max(0.);
