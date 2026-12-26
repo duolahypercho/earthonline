@@ -57,7 +57,7 @@ mod gi_visibility {
         });
         let mut src = String::from(r#"
 struct Camera {
-    ao_params: vec4f, ao_vp: mat4x4f, ao_cam: vec4f, ao_fwd: vec4f,
+    ao_params: vec4f, ao_vp: mat4x4f, ao_cam: vec4f, ao_fwd: vec4f, cam_pos: vec4f,
     lx: array<vec4f, 24>,
 }
 var<private> look: Camera;
@@ -69,11 +69,17 @@ const SF_REF_LOOKDEV = false;
 @group(0) @binding(4) var gi_hist: texture_2d<f32>;
 @group(0) @binding(5) var gi_hist_z: texture_2d<f32>;
 @group(0) @binding(6) var gi_samp: sampler;
+// Nothing moves here: the movers' reprojection and short history are not under test.
+var<private> ao_travel: vec3f;
+var<private> gi_uv_now: vec2f;
+fn gi_vel_at(uv: vec2f) -> vec2f { return vec2f(0.0); }
+fn gi_is_drawn(v: vec2f) -> bool { return false; }
+fn gi_ground_by_mover(world: vec3f) -> bool { return false; }
 "#);
         src += &format!("fn transport_enabled(bit: u32) -> bool {{ return {stable} && bit == 1024u; }}\n");
         src += &format!("fn transport_fast() -> bool {{ return {fast}; }}\n");
         src += "fn gi_history_size() -> vec2f { return vec2f(4.0); }\n";
-        for pre in ["const GI_HISTORY_WEIGHT:", "const GI_FILTER_PLANE_M:", "const GI_FILTER_PLANE_REL:"] {
+        for pre in ["const GI_HISTORY_WEIGHT:", "const GI_MOVER_WEIGHT:", "const GI_FILTER_PLANE_M:", "const GI_FILTER_PLANE_REL:"] {
             src += gi.lines().find(|s| s.starts_with(pre)).unwrap();
             src += "\n";
         }

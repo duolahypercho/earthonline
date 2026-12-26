@@ -256,7 +256,11 @@ fn mb_blur(@builtin(global_invocation_id) gid: vec3<u32>) {
     let z_x = mb_view_depth(p);
 
     let total_taps = clamp(i32(mb.cfg.x + 0.5), 5, 17);
-    let half_taps = max(total_taps / 2, 2);
+    // Fast pixels take up to 8 a side, so samples stay about 2.5 px apart over the longest way (20 px at
+    // 1080p). At 4 a side they stood 5 px apart and the jitter drew a checker along a shadow's edge on the
+    // road under a followed car.
+    let fastest = max(length(tile_v), center_speed);
+    let half_taps = max(max(total_taps / 2, 2), min(i32(ceil(fastest / 2.5)), 8));
 
     var center_rgb = max(src_px.rgb, vec3<f32>(0.0));
     if (any(center_rgb != center_rgb)) {

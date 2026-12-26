@@ -44,6 +44,11 @@ pub const M_OWN_PAINT: u32 = 1 << 19;
 pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::CookedBody>; 3]) -> std::borrow::Cow<'a, [Option<crate::vehicles::CookedBody>; 3]> {
     let kind = crate::car_paint::records().get("car/paint/commercial").and_then(|r| r.param(id).ok()?.value.components().ok()?.first().copied()).unwrap_or(0.0);
     let mut lods = std::borrow::Cow::Borrowed(lods);
+    if lods.iter().flatten().any(cabin_parts::one_material) {
+        for body in lods.to_mut().iter_mut().flatten() {
+            cabin_parts::split(id, body);
+        }
+    }
     if kind < 1.0 {
         return lods;
     }
@@ -68,6 +73,7 @@ pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::
 /// The paints come first in the records (`car/finish/`), then the other finishes.
 pub const PAINT_COUNT: usize = 48;
 
+pub(crate) mod cabin_parts; // one-material cabins split into seats, carpet, headliner
 pub mod cages;
 pub mod choose; // a part's finish chosen by hand (live editor, side panel)
 pub mod decals;
@@ -656,6 +662,7 @@ mod tests {
     /// Moved on purpose: the light bar's modules are dark unlit, and a tail lamp part with the
     /// marker's finish binds as an amber marker; finishes that name a surface carry its layer in
     /// `rough_flatten` from bit 17 (2419 rows of 6977, nothing else in them).
+    /// And the city bus got its own finishes (car/finish-extra/bus-*).
     pub(crate) fn bind_table() -> Vec<AgentMaterial> {
         let mut rows = vec![];
         for (slot, _) in SLOTS.iter() {
@@ -694,7 +701,7 @@ mod tests {
         let rows = bind_table();
         let digest: String = Sha256::digest(bytemuck::cast_slice::<_, u8>(&rows)).iter().map(|b| format!("{b:02x}")).collect();
         println!("bind table: {} rows, sha256 {digest}", rows.len());
-        assert_eq!(digest, "fdd980650308b1d6b97925dfc9ecec2c6b6c4bab941868c4355344fab67e8efb", "the bound rows changed");
+        assert_eq!(digest, "865c461fad84b064b945d35a04bb3cab7c70b241008d7b5c4857cf9a58d45f90", "the bound rows changed");
     }
 
     #[test]

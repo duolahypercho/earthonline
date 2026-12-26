@@ -57,6 +57,7 @@ mod trace;
 pub(crate) mod resident;
 mod walk_lens;
 mod drive_eye; // (F5 in a car) the driver's view
+pub(crate) mod drive_hands; // the driver's hands on the wheel
 #[cfg(unix)]
 mod live;
 mod train_view; // (--ride-train) on board, follow and nearest platform

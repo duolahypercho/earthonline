@@ -38,7 +38,8 @@ pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
-pub const COOK_VERSION: u32 = 11; // -> 11 (no car triangle keeps corner normals on both sides of its face)
+pub const COOK_VERSION: u32 = 12; // -> 12 (the cockpit table carries the screens, whole cabins are split into parts)
+// -> 11 (no car triangle keeps corner normals on both sides of its face)
 const MAGIC: &[u8; 4] = b"EOAL";
 /// People tiers in LOD slot order.
 pub const PERSON_TIERS: [&str; LODS] = ["hero", "near", "mid", "far"];
@@ -928,6 +929,8 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     h.update(include_bytes!("automotive.rs"));
     h.update(crate::car_paint::text()); // the commercial bodies
     h.update(include_bytes!("automotive/surface.rs"));
+    h.update(include_bytes!("automotive/cabin_parts.rs"));
+    h.update(include_bytes!("../data/car-trim.json"));
     h.update(include_bytes!("automotive/records.rs"));
     h.update(include_bytes!("automotive/rebind.rs"));
     // (CM2) the finishes the roles bind, as this run reads them (eo-agents/data/car-finishes.json):

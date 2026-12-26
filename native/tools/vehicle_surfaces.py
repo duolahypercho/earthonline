@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and check the 16 seamless surface tiles for car interiors and trims.
+"""Build and check the 18 seamless surface tiles for car interiors and trims.
 
     python3 native/tools/vehicle_surfaces.py build [name ...]
     python3 native/tools/vehicle_surfaces.py check
@@ -365,6 +365,46 @@ def wood():
     rough = 1.0 + 1.2 * pore - 0.1 + (highpass(rough, 7))
     return from_mm(h_mm, tile, np.clip(rough, 0.5, 1.5))
 
+def speckled_vinyl():
+    # Slip-resistant sheet floor of a bus or light rail car. Source: a picture generated with the codex CLI
+    # (codex-cli 0.172.0, its image generation tool), SRC/codex-floor/floor.png, about 250 mm across.
+    # The maps are computed here: the picture gives only where the flecks are.
+    tile = 250.0
+    im = Image.open(SRC / "codex-floor/floor.png").convert("RGB").resize((N, N), Image.LANCZOS)
+    c = np.asarray(im, dtype=np.float64) / 255
+    lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4) @ (0.2126, 0.7152, 0.0722)
+    lin = lin / blur(lin, N / 8)  # the lighting gradient out
+    # tile: a band at the edges cross fades into the half-shifted picture, which runs on across the wrap
+    ramp = np.clip(np.minimum(np.arange(N), N - 1 - np.arange(N)) / 48.0, 0, 1)
+    for axis in (0, 1):
+        w = ramp.reshape((-1, 1) if axis == 0 else (1, -1))
+        lin = w * lin + (1 - w) * np.roll(lin, N // 2, axis)
+    r = lin / np.median(lin)
+    light = np.clip((r - 1) / (np.percentile(r, 99.5) - 1), 0, 1)
+    fleck = blur(np.clip(np.abs(r - 1) / 0.6, 0, 1), 0.8)
+    # grit particles stand 0.15 mm proud of a 0.03 mm emboss (chosen, no published profile found)
+    h_mm = 0.15 * fleck + 0.03 * noise(81, 1.5 / px(tile))
+    nx, ny = normals(h_mm / px(tile))
+    # B carries the fleck's lightness (black 0, the base 0.4, white 1): the shader darkens by it
+    b = np.where(r < 1, 0.4 * np.clip(r, 0, 1), 0.4 + 0.6 * light)
+    return nx, ny, b, 1.0 + 0.2 * fleck
+
+
+def perforated_panel():
+    # ceiling panel: 3/32 in holes on 3/16 in staggered centres (a stock perforated metal pattern)
+    tile, rows = 96.0, 22
+    y, x = np.mgrid[0:N, 0:N] * px(tile) + px(tile) / 2
+    pitch, row_mm, radius = tile / 20, tile / rows, 1.19
+    row = np.floor(y / row_mm)
+    cx = (x - (row % 2) * pitch / 2) % pitch - pitch / 2
+    cy = y % row_mm - row_mm / 2
+    d = np.hypot(cx, cy) - radius  # mm from the hole edge
+    t = np.clip((d + 0.1) / 0.3, 0, 1)
+    lip = t * t * (3 - 2 * t)
+    nx, ny = normals(0.25 * (lip - 1) / px(tile))  # the punch's visible depth
+    return nx, ny, lip, np.where(d < 0, 1.4, 1.0)
+
+
 # ---------------------------------------------------------------- the list
 
 def ph(aid):
@@ -396,9 +436,18 @@ SCANS = {
 
 ORDER = ["leather-fine", "leather-nappa", "leather-perforated", "fabric-woven", "fabric-sport", "suede",
          "headliner-knit", "carpet-loop", "plastic-soft-grain", "plastic-hard-grain", "plastic-trim-coarse",
-         "rubber-ribbed", "carbon-twill", "wood-open-pore", "aluminium-brushed", "paint-orange-peel"]
+         "rubber-ribbed", "carbon-twill", "wood-open-pore", "aluminium-brushed", "paint-orange-peel", "vinyl-floor-speckle", "panel-perforated"]
+
+# How much of the colour a tile's B channel takes away (default 0.3, a groove's floor). Above that the B
+# channel is the surface's own colour (flecks, holes) and the shader keeps the finish's mean colour.
+TONE = {"vinyl-floor-speckle": 0.95, "panel-perforated": 0.85}
 
 MADE = {
+    "vinyl-floor-speckle": (speckled_vinyl, 250.0, "AI generated picture (codex-cli 0.172.0 image generation) "
+                            "+ computed maps", "AI generated; see THIRD_PARTY_NOTICES.md",
+                            "slip resistant sheet floor, 1 to 3 mm flecks, grit 0.15 mm proud (chosen)"),
+    "panel-perforated": (perforated_panel, 96.0, "procedural", OWN,
+                         "ceiling panel, 2.4 mm holes on 4.8 mm staggered centres"),
     "leather-perforated": (perforated, 72.0, ph("leather_white") + " + computed holes", CC0,
                            "1 mm holes at 4.5 mm pitch, staggered rows, on the nappa grain"),
     "plastic-soft-grain": (plastic_soft, 60.0, "procedural", OWN,
@@ -448,14 +497,20 @@ def write_index():
         if not path.is_file():
             continue
         tile, src, lic, note = entry(name)
-        layers.append({"name": name, "file": f"external/vehicle-surfaces/{name}.png", "sha256": sha(path),
-                       "tile_mm": tile, "source": src, "licence": lic, "note": note})
+        layer = {"name": name, "file": f"external/vehicle-surfaces/{name}.png", "sha256": sha(path),
+                 "tile_mm": tile, "source": src, "licence": lic, "note": note}
+        if name in TONE:
+            layer["tone"] = TONE[name]
+            layer["mean_b"] = round(float(load(name)[..., 2].mean()), 4)
+        layers.append(layer)
     INDEX.write_text(json.dumps({"schema": "vehicle-surfaces-1", "layers": layers}, indent=2) + "\n")
 
 
 def build(names):
     OUT.mkdir(parents=True, exist_ok=True)
     for name in names or ORDER:
+        if (OUT / f"{name}.png").is_file() and not names:
+            continue  # the library is shared: a picture is never overwritten unless named
         pack(*make(name)).save(OUT / f"{name}.png", optimize=True)
         write_index()
         print("built", name, flush=True)

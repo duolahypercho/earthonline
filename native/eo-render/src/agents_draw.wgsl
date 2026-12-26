@@ -169,6 +169,83 @@ fn ag_rail_normal(p: vec3f, rest: vec2u) -> vec3f {
     return vec3f(v, sign(q.z) * sqrt(max(1.0 - dot(v, v), 0.0)));
 }
 
+// A car's screen (finish kind 12, VehicleScreen): the corner's place on its glass, -1..1
+// across as the driver reads it and up, from the body's screen row (eo-agents cockpit.rs); the
+// cluster's carries +4 across. Every other corner keeps `uv`.
+fn ag_screen_uv(uv: vec2f, pos: vec3f, mi: u32, agent: u32) -> vec2f {
+    let m = materials[mi];
+    let model = ag_agents[agent].model;
+    if (m.params.w >= 0. || ((u32(abs(m.rough_flatten)) >> 7u) & 15u) != 12u || ag_models[model].model_class != AG_VEHICLE) {
+        return uv;
+    }
+    let head = ag_bones[arrayLength(&ag_bones) - 1u];
+    if (head.z != 27041.0 || f32(model) >= head.y) {
+        return uv;
+    }
+    // (CLUSTER_X_M, cockpit.rs)
+    let cluster = pos.x > 0.22;
+    let r = ag_bones[u32(head.x) + model * 8u + select(7u, 6u, cluster)];
+    if (r.z <= 0.) {
+        return uv;
+    }
+    return vec2f((r.x - pos.x) / r.z, (pos.y - r.y) / r.w) + vec2f(select(0., 4., cluster), 0.);
+}
+
+// One lit character of the plates' font in the box of half size `h` round `c`.
+fn ag_screen_char(p: vec2f, c: vec2f, h: vec2f, k: u32, f: f32) -> f32 {
+    let q = (p - c) / (2. * h) + 0.5;
+    if (any(q < vec2f(0.)) || any(q > vec2f(1.))) {
+        return 0.;
+    }
+    return ag_car_font_ink(ag_car_font(k), q, vec2f(f) / (2. * h));
+}
+
+// Our own pictures for a car's screens, at `uv` (`ag_screen_uv`), `f` a pixel's footprint in
+// those units: the cluster's speed in miles an hour and its gear (P, D, R), the centre's map,
+// north up, that moves with the car. Shares of the screen's own glow.
+fn ag_cockpit_screen(uv: vec2f, a: AgAgent, f: f32) -> vec3f {
+    if (uv.x > 2.) {
+        let p = uv - vec2f(4., 0.);
+        let mph = u32(min(round(abs(a.speed) * 2.23694), 199.));
+        var ink = ag_screen_char(p, vec2f(0., 0.12), vec2f(0.17, 0.62), mph % 10u, f);
+        if (mph >= 10u) {
+            ink += ag_screen_char(p, vec2f(-0.4, 0.12), vec2f(0.17, 0.62), (mph / 10u) % 10u, f);
+        }
+        if (mph >= 100u) {
+            ink += ag_screen_char(p, vec2f(-0.8, 0.12), vec2f(0.17, 0.62), 1u, f);
+        }
+        // "MPH" under the speed (M 21, P 23, H 17 in the font)
+        ink += 0.6 * (ag_screen_char(p, vec2f(-0.16, -0.75), vec2f(0.06, 0.18), 21u, f)
+            + ag_screen_char(p, vec2f(0., -0.75), vec2f(0.06, 0.18), 23u, f)
+            + ag_screen_char(p, vec2f(0.16, -0.75), vec2f(0.06, 0.18), 17u, f));
+        let gear = select(select(13u, 23u, abs(a.speed) < 0.3), 24u, (a.flags & AG_FLAG_REVERSE) != 0u);
+        let g = ag_screen_char(p, vec2f(0.66, 0.05), vec2f(0.11, 0.42), gear, f);
+        return vec3f(0.012, 0.016, 0.024) + vec3f(0.95) * ink + vec3f(0.25, 0.85, 0.55) * g;
+    }
+    // the map: 2.5 screens' half width is 150 m of ground; streets every 90 m and 180 m
+    let at = a.pos.xz + vec2f(uv.x, -uv.y * 0.4) * 150.;
+    let px = max(f * 150., 1.);
+    let street = abs(fract(at / vec2f(90., 180.)) - 0.5) * vec2f(90., 180.);
+    let road = 1. - smoothstep(4., 4. + px, min(street.x, street.y));
+    var col = mix(vec3f(0.035, 0.055, 0.085), vec3f(0.22, 0.26, 0.32), road);
+    // the car, an arrow along its heading
+    let fwd = ag_rotate(a.rot, vec3f(0., 0., 1.));
+    let h = normalize(vec2f(fwd.x, -fwd.z) + vec2f(1e-5, 0.));
+    let q = vec2f(uv.x, uv.y * 0.4);
+    let along = dot(q, h);
+    let side = abs(q.x * h.y - q.y * h.x);
+    col = mix(col, vec3f(0.3, 0.75, 1.), step(-0.07, along) * step(along, 0.1) * step(side, (0.1 - along) * 0.45));
+    // a bar along the foot: the audio's track and how far into it
+    if (uv.y < -0.68) {
+        let done = fract(abs(a.pos.x + a.pos.z) / 900.);
+        col = vec3f(0.02, 0.026, 0.04);
+        if (abs(uv.y + 0.84) < 0.035 && abs(uv.x) < 0.85) {
+            col = select(vec3f(0.14), vec3f(0.95, 0.6, 0.25), uv.x < done * 1.7 - 0.85);
+        }
+    }
+    return col;
+}
+
 @vertex
 fn agent_vs(
     @location(0) pos: vec3<f32>,
@@ -231,6 +308,7 @@ fn agent_vs(
 // sf:end
     // WARDROBE_VERTEX
     out.material = tag & 0xffffu;
+    out.uv = ag_screen_uv(out.uv, pos, tag & 0xffffu, pose.agent);
     out.agent = pose.agent;
 // sf:CAR_GLASS+
     out.glass_pane = (tag >> 24u) & 15u;
@@ -1248,8 +1326,21 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         if (pbr_record != 0u && !pbr_core(pbr_record, &s, &m)) { ag_hole = true; }
 // sf:end
         let local_n = ag_rotate(vec4f(-a.rot.xyz,a.rot.w),n);
+// sf:CAR_SURFACES+
+        // the textured car's own row, read before the finish replaces it; a turning wheel takes none
+        let sf_row = u32(max(m.params.w - 100., 0.));
+        let sf_named = moving && m.params.w >= 100. && m.params.z != 7.;
+// sf:end
         ag_rail_finish(&s,&m,a,select(in.world,in.local,moving),in.uv,
                        select(dpx,rail_dx,moving),select(dpy,rail_dy,moving),select(n,local_n,moving));
+// sf:CAR_SURFACES+
+        if (sf_named) {
+            ag_sf_layer = ag_sf_rail(sf_row);
+            var grain = AgSurf(s,m,v,s.n,ng);
+            ag_car_surface(&grain, in.sf_rest, max(length(dpx),length(dpy)));
+            s = grain.s;
+        }
+// sf:end
         s.rough = clamp(s.rough,0.035,1.0);
         return AgSurf(s,m,v,s.n,ng);
     }
@@ -2211,6 +2302,10 @@ fn ag_shade(in: AgOut) -> vec4<f32> {
 }
 
 fn ag_shade_all(in: AgOut) -> vec4<f32> {
+    // (`ao_fetch`) read last frame's occlusion where this car was then, its travel as the velocity pass's.
+    let ta = ag_agents[in.agent];
+    let still = ag_models[ta.model].skeleton == AG_RAIL && (ta.clip & 255u) != 1u;
+    ao_travel = ag_rotate(ta.rot, vec3<f32>(0.0, 0.0, 1.0)) * select(ta.speed, 0.0, still) * skyu.taa.w;
     if (LK_SUN_PRE) {
         ag_sun_pre(in); // (`--soft-shadows`) the penumbra first, where little else is live (look_light.wgsl `lk_sun_pre`)
     }
@@ -2705,7 +2800,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let seat_lit = c.rgb - cabin_fog;
     c = select(c, vec4<f32>(cabin_fog + seat_lit * seat.x + ag_dg_direct(g, seat_lit, vec3<f32>(1.0 - lk_fog_out)) * seat.y, c.a), in_cabin);
     // the light that bounces about inside (`ag_dg_bounce`), once, for the car's parts or the one seated
-    let bounce_in = select(cg_in * AG_CG_OPEN_SHARE / ag_dg_vis, seat.x * AG_CG_OPEN_SHARE / AG_CG_SEAT_OPEN, in_cabin);
+    let bounce_in = select(cg_in * select(1.0, AG_CG_OPEN_SHARE / max(ag_dg_vis, 1e-3), ag_dg_vis > 0.0), seat.x * AG_CG_OPEN_SHARE / AG_CG_SEAT_OPEN, in_cabin);
     let bounce_kept = select((1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0), vec3<f32>(1.0 - lk_fog_out), in_cabin);
     if (bounce_in > 0.0) {
         // (car-glass/cabin/light seat_fill) seen from a seat in it, as an eye used to the cabin sees it:
@@ -3550,9 +3645,6 @@ var<private> ag_rest_dx: vec3f;
 var<private> ag_rest_dy: vec3f;
 var<private> ag_world_dx: vec3f;
 var<private> ag_world_dy: vec3f;
-// How much a groove's floor is darkened (an estimate).
-const AG_SF_GROOVE: f32 = 0.3;
-
 // One sample on the plane of the part's own axis the face lies most in, true to
 // scale; the slope bends the normal by the surface gradient (Mikkelsen 2010), so
 // no tangents are needed and a moved part needs no rotation. Gone where a pixel
@@ -3582,7 +3674,8 @@ fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
         (*g).n = (*g).s.n;
     }
     (*g).s.rough = clamp((*g).s.rough * (1. + (t.a - 0.5) * fade), 0.04, 1.);
-    (*g).s.albedo *= 1. - AG_SF_GROOVE * (1. - t.b) * fade;
+    let tone = ag_sf_tone(ag_sf_layer);
+    (*g).s.albedo *= mix(1., (1. - tone.x * (1. - t.b)) * tone.y, fade);
 }
 // sf:end
 
@@ -4739,6 +4832,13 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.ao = (*g).s.ao * AG_CAR_CABIN_AO;
 // sf:end
             (*g).m.emissive = (*g).m.emissive * select(0.35, 0.0, parked);
+            // a screen's picture in the glow its finish would have had
+            if (ag_treatment == 12u && !parked) {
+                let glow = dot((*g).m.emissive.rgb, vec3f(0.2126, 0.7152, 0.0722));
+                let f = d.px / 0.1;
+                (*g).s.albedo = vec3f(0.01);
+                (*g).m.emissive = vec4f(ag_cockpit_screen(in.uv, a, f) * glow * 2.5, 0.);
+            }
             if (ag_car_finish_on()) {
                 // (`--car-finish`) matte plastics and cloth in the model's own colours (no
                 // sun-lit sheen of a metallic trim), seen through the glass (`ag_car_finish`)
@@ -5712,7 +5812,8 @@ fn ag_dg_bounce(g: AgSurf, agent: u32, mine: f32) -> vec3<f32> {
 var<private> ag_dg_sun: f32 = 0.0;
 // This cabin surface's own open share (`ag_dg_windows`), and a driver's hands' and chest's, under
 // the windscreen (the same windows at a sedan's wheel).
-var<private> ag_dg_vis: f32 = AG_CG_OPEN_SHARE;
+// (0: none was measured for this pixel, the record's share holds; a live record cannot start a variable)
+var<private> ag_dg_vis: f32 = 0.0;
 const AG_CG_SEAT_OPEN: f32 = 0.3;
 // How many times its bounced light a cabin shows to one seated in it (car-glass/cabin/light seat_fill).
 const AG_CG_SEAT_FILL: f32 = 16.0;
