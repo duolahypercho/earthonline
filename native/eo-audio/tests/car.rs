@@ -2,7 +2,7 @@
 //! `EO_SOUND_OUT=<folder>` keeps the WAVs; without it they are not written.
 
 use eo_audio::bank::Bank;
-use eo_audio::car::{self, CarAudio, CarInput, CarState, DoorEvent, Wheel};
+use eo_audio::car::{self, CarAudio, CarInput, CarState, DoorEvent, Leaf, Wheel};
 use eo_audio::city::Surface;
 use eo_audio::{Cmd, Engine, Listener, Offline};
 use std::sync::Arc;
@@ -208,8 +208,8 @@ fn tyres_wind_cabin_and_horn() {
     assert!(rms(&shut) < 0.75 * rms(&fast) && highs(&shut) < 0.7 * highs(&fast), "a shut cabin muffles");
     assert!(rms(&open) > 1.2 * rms(&shut), "an open window lets it in");
     assert!(highs(&gravel) > 1.5 * highs(&roll), "gravel is brighter than asphalt");
-    assert!(tone(&squeal, 800.0, 1_000.0) > 8.0 * tone(&roll, 800.0, 1_000.0), "a sliding tyre squeals");
-    assert!(tone(&locked, 500.0, 620.0) > tone(&locked, 820.0, 940.0), "a locked wheel is lower");
+    assert!(tone(&squeal, 1_040.0, 1_220.0) > 8.0 * tone(&roll, 1_040.0, 1_220.0), "a sliding tyre squeals");
+    assert!(tone(&locked, 690.0, 810.0) > tone(&locked, 1_050.0, 1_210.0), "a locked wheel is lower");
     assert!(rms(&wet) < 0.8 * rms(&squeal), "water quiets the squeal");
     let [a, b] = car::sound_set(Some("i4")).horn_hz;
     for hz in [a, b] {
@@ -223,9 +223,9 @@ fn doors_bumps_shots_and_rumble() {
     let mut r = Rig::new("i4");
     // on foot beside the car: a door's catch lets go, then it shuts gently and hard
     let at = [-0.9, 1.0, 0.0];
-    let play = |r: &mut Rig, lid: bool, event: DoorEvent| {
+    let play = |r: &mut Rig, leaf: Leaf, event: DoorEvent| {
         let a = r.out.len() / 2;
-        r.car.door(&mut r.e, lid, event, at);
+        r.car.door(&mut r.e, leaf, event, at);
         for _ in 0..60 {
             r.car.frame(&mut r.e, None, 1.0 / 60.0);
             r.off.render(&mut r.out, FRAME);
@@ -233,9 +233,9 @@ fn doors_bumps_shots_and_rumble() {
         let x = r.mono();
         (rms(&x[a..a + 4_800]), x[a..].iter().fold(0.0f32, |m, v| m.max(v.abs())))
     };
-    let (open_a, _) = play(&mut r, false, DoorEvent::Unlatched);
-    let (_, soft) = play(&mut r, false, DoorEvent::Latched(0.5));
-    let (_, hard) = play(&mut r, false, DoorEvent::Latched(3.5));
+    let (open_a, _) = play(&mut r, Leaf::Door, DoorEvent::Unlatched);
+    let (_, soft) = play(&mut r, Leaf::Door, DoorEvent::Latched(0.5));
+    let (_, hard) = play(&mut r, Leaf::Door, DoorEvent::Latched(3.5));
     println!("latch rms {open_a:.4}, slam peak gentle {soft:.4}, hard {hard:.4}");
     assert!(open_a > 0.001 && soft > 0.01);
     assert!(hard > 1.5 * soft, "a harder slam is louder");
@@ -246,11 +246,15 @@ fn doors_bumps_shots_and_rumble() {
     let shots = r.car.shots;
     r.car.door_unreported(&mut r.e, at);
     assert_eq!(r.car.shots, shots + 2, "long after the last latch, getting in still sounds");
-    let (lid, _) = play(&mut r, true, DoorEvent::Unlatched);
+    let (lid, _) = play(&mut r, Leaf::Trunk, DoorEvent::Unlatched);
     assert!(lid > 0.001);
     // a bump under the front wheels while driving
     let mut s = CarState { rpm: 0.0, speed_mps: 8.0, ..state() };
     r.hold(s, 0.5);
+    let shots = r.car.shots;
+    car::lock();
+    r.frame(s);
+    assert_eq!(r.car.shots, shots + 1, "the locks clack once");
     let before = r.hold(s, 0.2);
     let shots = r.car.shots;
     s.wheels[0].spring_m = 0.12;
@@ -274,4 +278,69 @@ fn doors_bumps_shots_and_rumble() {
     assert!(big > 2.0 * small && big > 0.6);
     r.keep("doors-bumps");
     assert!(r.out.iter().all(|v| v.is_finite() && v.abs() < 0.89));
+}
+
+/// The conditions the reference recordings were made in, one WAV each, for the comparison table
+/// (`refs/sound`); only with `EO_SOUND_OUT`.
+#[test]
+fn renders_for_the_reference_table() {
+    if std::env::var_os("EO_SOUND_OUT").is_none() {
+        return;
+    }
+    const EYE: [f32; 3] = [0.4, 1.2, 0.0];
+    const BESIDE: [f32; 3] = [4.0, 1.5, 0.0];
+    for (car, set, redline) in [("sedan", "i4", 6000.0), ("van", "diesel-v6", 4500.0)] {
+        let take = |name: &str, inside: f32, seconds: f32, f: &dyn Fn(&mut Rig, f32)| {
+            let mut r = Rig::new(set);
+            let pos = if inside > 0.5 { EYE } else { BESIDE };
+            r.e.send(Cmd::Listener(Listener { pos, forward: if inside > 0.5 { [0.0, 0.0, 1.0] } else { [-1.0, 0.0, 0.0] }, up: [0.0, 1.0, 0.0], vel: [0.0; 3] }));
+            for i in 0..(seconds * 60.0) as usize {
+                f(&mut r, i as f32 / 60.0);
+            }
+            r.keep(&format!("{car}-{name}"));
+        };
+        for (side, inside) in [("in", 1.0), ("out", 0.0)] {
+            let base = CarState { redline_rpm: redline, inside, ..state() };
+            take(&format!("idle_{side}"), inside, 8.0, &|r, _| r.frame(base));
+            for (speed, mps, rpm) in [("30", 13.4, 1500.0), ("60", 26.8, 2000.0)] {
+                take(&format!("c{speed}_{side}"), inside, 8.0, &|r, _| r.frame(CarState { rpm, speed_mps: mps, throttle: 0.2, gear: 4, ..base }));
+            }
+            take(&format!("pull_{side}"), inside, 9.0, &|r, t| {
+                // three gears, each from two fifths to nearly the limit
+                let (gear, u) = ((t / 3.0) as u8, (t % 3.0) / 3.0);
+                let rpm = redline * (0.4 + 0.55 * u);
+                r.frame(CarState { rpm, gear, throttle: 1.0, shifting: gear > 0 && u < 0.1, speed_mps: 5.0 + 3.0 * t, ..base });
+            });
+            take(&format!("slam_{side}"), inside, 6.0, &|r, t| {
+                let at = [-0.9, 1.0, 0.0];
+                let i = (t * 60.0).round() as usize;
+                if i % 120 == 30 {
+                    r.car.door(&mut r.e, Leaf::Door, DoorEvent::Latched(2.0), at);
+                }
+                r.car.frame(&mut r.e, None, 1.0 / 60.0);
+                r.off.render(&mut r.out, FRAME);
+            });
+        }
+        let base = CarState { redline_rpm: redline, rpm: 0.0, inside: 0.0, ..state() };
+        take("trunk_out", 0.0, 6.0, &|r, t| {
+            let at = [0.0, 1.0, -2.0];
+            match (t * 60.0).round() as usize {
+                30 => r.car.door(&mut r.e, Leaf::Trunk, DoorEvent::Unlatched, at),
+                100 => r.car.door(&mut r.e, Leaf::Trunk, DoorEvent::Stopped(1.0), at),
+                240 => r.car.door(&mut r.e, Leaf::Trunk, DoorEvent::Latched(2.0), at),
+                _ => {}
+            }
+            r.car.frame(&mut r.e, None, 1.0 / 60.0);
+            r.off.render(&mut r.out, FRAME);
+        });
+        take("indicator_in", 1.0, 6.0, &|r, t| {
+            r.car.indicator(&mut r.e, (t / 0.35) as u32 % 2 == 0);
+            r.frame(CarState { inside: 1.0, ..base });
+        });
+        take("squeal_out", 0.0, 4.0, &|r, _| {
+            let mut s = CarState { speed_mps: 14.0, ..base };
+            s.wheels.iter_mut().for_each(|w| w.slip_angle_rad = 0.35);
+            r.frame(s);
+        });
+    }
 }

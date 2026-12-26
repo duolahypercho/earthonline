@@ -328,3 +328,16 @@ fn what_it_costs() {
     println!("a 1,333 us block takes {none:.1} us with no crash, {one:.1} with one, {eight:.1} with eight");
     assert!(eight < 1_333.0);
 }
+
+/// (`--car-sound`) What was struck changes the sound, not only the force.
+#[test]
+fn each_material_has_its_own_blow() {
+    let of = |struck| one(Hit { struck, ..blow(6.0, 5.0) });
+    let (wall, post, loose, kerb) = (of(Struck::Hard), of(Struck::Pole), of(Struck::Prop), of(Struck::Kerb));
+    // what is still sounding a third of a second on, over the first tenth
+    let tail = |v: &[f32]| rms(&v[2 * (RATE as usize * 3 / 10)..2 * (RATE as usize / 2)]) / rms(&v[..2 * (RATE as usize / 10)]);
+    println!("tail: wall {:.3}, post {:.3}; brightness: wall {:.0}, loose {:.0}, kerb {:.0} Hz", tail(&wall), tail(&post), brightness(&wall), brightness(&loose), brightness(&kerb));
+    assert!(tail(&post) > 1.5 * tail(&wall), "a post rings on");
+    assert!(brightness(&kerb) < 0.7 * brightness(&wall), "a kerb is a thump");
+    assert!(rms(&loose) < rms(&wall), "a loose thing gives way");
+}

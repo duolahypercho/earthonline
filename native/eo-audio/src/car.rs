@@ -36,6 +36,11 @@ pub fn car_sound() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+/// The octaves of the engine's noise, 125 Hz to 8 kHz.
+pub const MECH: usize = 7;
+/// Half orders of the crank drawn beside the firing orders.
+const ORDERS: usize = 24;
+
 /// The sets' table.
 pub const DATA: &str = include_str!("../data/car-sounds.json");
 /// The set of a car whose profile names none or an unknown one.
@@ -54,6 +59,8 @@ pub struct SoundSet {
     pub turbo: f32,
     pub pops: f32,
     pub exhaust_hz: f32,
+    /// See the table: octaves from 125 Hz to 8 kHz.
+    pub mech_db: [f32; MECH],
     pub horn_hz: [f32; 2],
 }
 
@@ -138,20 +145,33 @@ impl CarState {
     }
 }
 
+/// What opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaf {
+    Door,
+    Slide,
+    Trunk,
+    Bonnet,
+}
+
 /// One thing that happens once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shot {
     /// A door's handle pulled.
     Handle,
-    /// Its latch letting go or catching.
+    /// Its latch letting go.
     Latch,
-    /// A door shutting, 0..1 by its closing speed.
-    Slam(f32),
+    /// The catch catching, 0..1 by the closing speed.
+    Slam(Leaf, f32),
     /// A trunk's or bonnet's gas strut.
     Strut,
+    /// A sliding door's rollers along the rail.
+    Rail,
+    /// The central locking's actuators.
+    Lock,
     /// A wheel over something, 0..1.
     Bump { strength: f32, rear: bool },
-    /// The gearbox taking the next gear.
+    /// The gearbox taking the next gear; a door at its check strap.
     Clunk,
     Tick(bool),
 }
@@ -161,11 +181,12 @@ impl Shot {
         match self {
             Shot::Handle => 0.1,
             Shot::Latch => 0.09,
-            Shot::Slam(_) => 0.55,
-            Shot::Strut => 0.9,
+            Shot::Slam(..) => 0.55,
+            Shot::Strut | Shot::Rail => 0.9,
+            Shot::Lock => 0.2,
             Shot::Bump { .. } => 0.35,
             Shot::Clunk => 0.12,
-            Shot::Tick(_) => 0.02,
+            Shot::Tick(_) => 0.03,
         }
     }
 }
@@ -187,6 +208,7 @@ struct ShotVoice {
     t: u32,
     end: u32,
     lp: f32,
+    band: Svf,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -248,6 +270,13 @@ pub(crate) struct Synth {
     buffet_ph: f32,
     limit_ph: f32,
     turbo_ph: f32,
+    /// Each half order's share, fixed for the set: how unlike the cylinders are.
+    uneven: [(f32, f32); ORDERS],
+    /// This firing's strength, and the one it moves toward.
+    jitter: [f32; 2],
+    since_fire: f32,
+    mech: [Svf; MECH],
+    roll_hp: f32,
     shots: [ShotVoice; SHOTS],
     rng: u32,
 }
@@ -291,6 +320,14 @@ impl Default for Synth {
             buffet_ph: 0.0,
             limit_ph: 0.0,
             turbo_ph: 0.0,
+            uneven: std::array::from_fn(|i| {
+                let h = crate::city::hash32(i as u32 + 11);
+                (0.3 + 0.7 * (h & 0xffff) as f32 / 65_535.0, (h >> 16) as f32 / 65_535.0)
+            }),
+            jitter: [1.0; 2],
+            since_fire: 0.0,
+            mech: [Svf::default(); MECH],
+            roll_hp: 0.0,
             shots: [ShotVoice::default(); SHOTS],
             rng: 0x9e37_79b9,
         }
@@ -323,7 +360,7 @@ impl Synth {
     pub(crate) fn shot(&mut self, shot: Shot, rate: f32) {
         // a free voice, else the one nearest its end
         let v = self.shots.iter_mut().max_by_key(|v| if v.shot.is_none() { u32::MAX } else { u32::MAX - 1 - (v.end - v.t) }).expect("voices");
-        *v = ShotVoice { shot: Some(shot), t: 0, end: (shot.lasts_s() * rate) as u32, lp: 0.0 };
+        *v = ShotVoice { shot: Some(shot), t: 0, end: (shot.lasts_s() * rate) as u32, ..ShotVoice::default() };
     }
 
     pub(crate) fn render(&mut self, part: Part, out: &mut [f32], rate: f32) {
@@ -345,10 +382,22 @@ impl Synth {
         let intake = svf_coeffs(700.0 + 1500.0 * set.rasp + 900.0 * frac, 1.2, rate);
         let knock = svf_coeffs(2_300.0, 2.5, rate);
         let muffle = self.inside * (1.0 - self.open);
-        let cut = 9_000.0 + (1_500.0 + 2_600.0 * self.load - 9_000.0) * muffle;
+        let cut = 9_000.0 + (350.0 + 1_000.0 * self.load - 9_000.0) * muffle;
         let in_a = one_pole_coeff(cut, rate);
         let boom_a = one_pole_coeff(180.0, rate);
         let a_cabin = ease(0.12, rate);
+        let a_jitter = ease(0.004, rate);
+        // the firing tone at idle, which the noise's octaves are set under
+        let idle_frac = (s.idle_rpm / redline).clamp(0.0, 1.0);
+        let idle_tone = set.level * 0.34 * (0.55 + 0.45 * idle_frac) * 0.14;
+        // each octave's band of noise, scaled so that bursts of it come to its level
+        let bands: [((f32, f32, f32, f32), f32); MECH] = std::array::from_fn(|i| {
+            let hz = 125.0 * (1 << i) as f32;
+            let q = 1.4;
+            // uniform noise through a band of width hz / q, its bursts' mean square 0.2
+            let rms = (0.2 / 3.0 * std::f32::consts::PI * hz / q / rate).sqrt();
+            (svf_coeffs(hz, q, rate), idle_tone * std::f32::consts::FRAC_1_SQRT_2 * 10f32.powf(set.mech_db[i] / 20.0) / rms)
+        });
         for x in out.iter_mut() {
             self.rpm += (s.rpm - self.rpm) * a_rpm;
             self.load += (target_load - self.load) * a_load;
@@ -366,10 +415,18 @@ impl Synth {
             let p = self.phase;
             let bright = 0.6 * self.load + 0.4 * frac;
             let mut tone = sin1(cyl * p)
-                + (0.22 + 0.24 * bright) * sin1((2.0 * cyl * p).fract() + 0.17)
+                + (0.55 - 0.1 * bright) * sin1((2.0 * cyl * p).fract() + 0.17)
                 + (0.08 + 0.24 * bright * set.rasp) * sin1((3.0 * cyl * p).fract() + 0.37)
                 + 0.24 * bright * set.rasp * sin1((4.0 * cyl * p).fract() + 0.06);
             tone += set.burble * (0.34 * sin1((0.5 * cyl * p).fract()) + 0.2 * (sin1(((cyl - 1.0) * p).fract() + 0.3) + sin1(((cyl + 1.0) * p).fract() + 0.7)));
+            // the other half orders: no two cylinders breathe alike
+            let count = (4 * usize::from(set.cylinders.max(1))).min(ORDERS);
+            for k in 1..count {
+                if k % usize::from(set.cylinders.max(1)) != 0 {
+                    let (weight, at) = self.uneven[k];
+                    tone += (0.05 + 0.3 * set.burble) * weight * (cyl / (cyl + k as f32)) * sin1((k as f32 * p + at).fract());
+                }
+            }
             let noise = xorshift_f32(&mut self.rng);
             let pulse = 0.5 + 0.5 * (TAU * (cyl * p).fract()).cos();
             let roar = self.intake.band(noise, intake) * pulse * pulse * set.noise * (0.15 + 0.85 * self.load) * 0.9;
@@ -377,7 +434,19 @@ impl Synth {
             let fire = (cyl * p).fract();
             if fire < self.fire {
                 self.clatter = 0.75 + 0.25 * noise.abs();
+                // no two firings are equal, least of all at idle
+                self.jitter[1] = 1.0 + (0.2 - 0.12 * self.load) * xorshift_f32(&mut self.rng);
+                self.since_fire = 0.0;
             }
+            self.jitter[0] += (self.jitter[1] - self.jitter[0]) * a_jitter;
+            let burst = (1.0 - self.since_fire).max(0.0);
+            self.since_fire += self.rpm / 120.0 * cyl / rate / 0.6;
+            let white = xorshift_f32(&mut self.rng);
+            let mut mech = 0.0;
+            for (band, (co, amp)) in self.mech.iter_mut().zip(&bands) {
+                mech += amp * band.band(white * burst, *co);
+            }
+            mech *= (1.0 + 0.8 * frac.min(1.0) + 0.3 * self.load) * self.dip;
             self.fire = fire;
             self.clatter *= 1.0 - ease(0.0016, rate);
             let clatter = self.knock.band(noise, knock) * self.clatter * set.diesel * (1.3 - 0.8 * frac.min(1.0));
@@ -388,7 +457,7 @@ impl Synth {
                 self.limit_ph = (self.limit_ph + 14.0 / rate).fract();
                 gain *= 0.78 + 0.22 * sin1(self.limit_ph);
             }
-            let mut y = gain * (0.13 * (tone + 0.5 * pipe) + 0.10 * roar) + set.level * 0.16 * clatter;
+            let mut y = gain * self.jitter[0] * (0.13 * (tone + 0.5 * pipe) + 0.10 * roar) + set.level * 0.05 * clatter + mech;
             // the turbo spools with load and revs, and blows off when the throttle shuts
             self.spool += (self.load * frac.min(1.0) - self.spool) * a_spool;
             if set.turbo > 0.0 {
@@ -412,7 +481,8 @@ impl Synth {
             self.in_lp[1] += in_a * (self.in_lp[0] - self.in_lp[1]);
             self.boom += boom_a * (y - self.boom);
             let heard = y + (self.in_lp[1] - y) * muffle + 0.3 * muffle * self.boom;
-            *x = heard * (1.0 - 0.2 * muffle);
+            // the bulkhead and the glass take some 8 dB
+            *x = heard * (1.0 - 0.6 * muffle);
         }
     }
 
@@ -433,14 +503,19 @@ impl Synth {
             Surface::Wood => (500.0, 1.1),
             Surface::Tile => (1_200.0 + 20.0 * v, 1.0),
         };
+        // through the floor the road is a drone between 100 and 400 Hz
+        let shut = self.inside * (1.0 - self.open);
+        let cut = cut + (230.0 + 5.0 * v - cut) * shut;
         let roll_a = one_pole_coeff(cut, rate);
         let wet_a = one_pole_coeff(3_500.0, rate);
         let muffle = self.inside * (1.0 - self.open);
-        let wind_cut = (260.0 + 30.0 * v) * (1.0 - 0.45 * muffle);
+        let wind_cut = (260.0 + 30.0 * v) * (1.0 - 0.7 * muffle);
+        let hp_a = one_pole_coeff(110.0, rate);
         let wind_a = one_pole_coeff(wind_cut, rate);
         let grain_rate = if s.surface == Surface::Gravel { v * 45.0 } else { 0.0 };
-        let pitch = if locked { 560.0 } else { 880.0 + 110.0 * self.wobble };
-        let tone = [svf_coeffs(pitch, 22.0, rate), svf_coeffs(pitch * 2.04, 28.0, rate)];
+        // recorded squeals sing near 1.1 and 2 kHz
+        let pitch = if locked { 750.0 } else { 1_130.0 + 90.0 * self.wobble };
+        let tone = [svf_coeffs(pitch, 24.0, rate), svf_coeffs(pitch * 1.8, 30.0, rate)];
         let rain_band = svf_coeffs(2_100.0, 2.0, rate);
         let horn_a = one_pole_coeff(2_800.0 - 1_900.0 * muffle, rate);
         for x in out.iter_mut() {
@@ -455,7 +530,9 @@ impl Synth {
             self.roll_lp[0] += roll_a * (noise - self.roll_lp[0]);
             self.roll_lp[1] += roll_a * (self.roll_lp[0] - self.roll_lp[1]);
             let roll = level * (v / 30.0).min(1.4).powf(1.2) * grounded;
-            let mut y = 0.22 * roll * self.roll_lp[1] * (1.0 - 0.45 * muffle);
+            self.roll_hp += hp_a * (self.roll_lp[1] - self.roll_hp);
+            let floor = self.roll_lp[1] - self.roll_hp * muffle;
+            let mut y = 0.22 * roll * floor * (1.0 + 0.2 * muffle);
             // stones against the arches
             if (other * 0.5 + 0.5) < grain_rate / rate {
                 self.grain = noise.abs();
@@ -474,18 +551,18 @@ impl Synth {
                 y += 0.16 * self.squeal * self.roll_lp[0] * (1.0 - 0.5 * muffle);
             } else if self.squeal > 1e-4 {
                 self.squeal_ph = (self.squeal_ph + pitch * (1.0 + 0.012 * noise) / rate).fract();
-                let q = self.tone[0].band(noise, tone[0]) * 2.6 + self.tone[1].band(noise, tone[1]) * 1.4;
+                let q = self.tone[0].band(noise, tone[0]) * 4.0 + self.tone[1].band(noise, tone[1]) * 1.6;
                 let sing = if locked { 0.25 } else { 0.55 } * sin1(self.squeal_ph);
-                y += 0.13 * self.squeal * (q + sing) * (1.0 - 0.65 * s.wetness) * (1.0 - 0.5 * muffle);
+                y += 0.2 * self.squeal * (q + sing) * (1.0 - 0.65 * s.wetness) * (1.0 - 0.5 * muffle);
                 // the scrub of the rubber under it
-                y += 0.06 * self.squeal * (noise - self.wet_lp) * if locked { 1.6 } else { 0.6 } * (1.0 - 0.6 * muffle);
+                y += 0.06 * self.squeal * (noise - self.wet_lp) * if locked { 0.8 } else { 0.2 } * (1.0 - 0.6 * muffle);
             }
             // wind, gusting; an open window beats
             self.wind_lp[0] += wind_a * (other - self.wind_lp[0]);
             self.wind_lp[1] += wind_a * (self.wind_lp[0] - self.wind_lp[1]);
             self.gust += 0.00004 * (noise * 40.0 - self.gust);
             let mut wind = 0.55 * (v / 40.0).min(1.6).powf(2.2) + 0.04 * smooth(4.0, 15.0, s.wind_mps);
-            wind *= (1.0 + 0.25 * self.gust.clamp(-1.0, 1.0)) * (1.0 - 0.5 * muffle);
+            wind *= (1.0 + 0.25 * self.gust.clamp(-1.0, 1.0)) * (1.0 - 0.65 * muffle);
             let buffet = self.inside * self.open * smooth(5.0, 20.0, v);
             if buffet > 0.001 {
                 self.buffet_ph = (self.buffet_ph + 15.0 / rate).fract();
@@ -523,7 +600,7 @@ impl Synth {
                 let n = xorshift_f32(&mut self.rng);
                 // a soft start and a soft end: no step
                 let shape = (t / 0.0012).min(1.0) * ((v.end - v.t) as f32 / (0.008 * rate)).min(1.0);
-                *x += shape * shot_sample(shot, t, n, &mut v.lp, rate);
+                *x += shape * shot_sample(shot, t, n, &mut v, self.inside * (1.0 - self.open), rate);
                 v.t += 1;
             }
             if v.t >= v.end {
@@ -534,10 +611,11 @@ impl Synth {
     }
 }
 
-/// One shot at `t` s with noise `n`.
-fn shot_sample(shot: Shot, t: f32, n: f32, lp: &mut f32, rate: f32) -> f32 {
+/// One shot at `t` s with noise `n`, heard through a shut cabin by `muffle`.
+fn shot_sample(shot: Shot, t: f32, n: f32, v: &mut ShotVoice, muffle: f32, rate: f32) -> f32 {
     let hit = |at: f32, tau: f32| if t >= at { ((t - at) / 0.001).min(1.0) * (-(t - at) / tau).exp() } else { 0.0 };
     let tone = |hz: f32| (TAU * hz * t).sin();
+    let lp = &mut v.lp;
     let mut low = |cut: f32| {
         *lp += one_pole_coeff(cut, rate) * (n - *lp);
         *lp
@@ -545,16 +623,36 @@ fn shot_sample(shot: Shot, t: f32, n: f32, lp: &mut f32, rate: f32) -> f32 {
     match shot {
         Shot::Handle => 0.10 * hit(0.0, 0.004) * (tone(1_400.0) + 0.5 * n) + 0.08 * hit(0.045, 0.006) * (tone(760.0) + 0.3 * n),
         Shot::Latch => 0.17 * hit(0.0, 0.005) * (0.6 * tone(1_850.0) + 0.5 * n) + 0.14 * hit(0.028, 0.009) * (tone(880.0) + 0.3 * n),
-        Shot::Slam(k) => {
-            let body = hit(0.0, 0.085) * (tone(68.0) + 0.5 * tone(126.0));
+        Shot::Slam(leaf, k) => {
+            // the leaf's own notes: a door, a slider, a trunk lid, a bonnet's thin sheet
+            let (boom, low_note, high_note, ring_s) = match leaf {
+                Leaf::Door => (105.0, 370.0, 640.0, 0.03),
+                Leaf::Slide => (95.0, 520.0, 1_150.0, 0.035),
+                Leaf::Trunk => (78.0, 430.0, 820.0, 0.04),
+                Leaf::Bonnet => (90.0, 520.0, 1_100.0, 0.05),
+            };
+            // the leaf arrives over some milliseconds as the seal takes it
+            let arrive = (t / 0.009).min(1.0);
+            let body = hit(0.0, 0.065) * (tone(boom) + 0.4 * tone(boom * 0.6));
+            let panel = hit(0.0, ring_s) * (tone(low_note) + 0.7 * tone(high_note)) + 1.6 * hit(0.0, ring_s) * v.band.band(n, svf_coeffs(high_note, 1.5, rate));
             let air = hit(0.0, 0.035) * low(650.0);
-            let latch = hit(0.006, 0.006) * (0.5 * tone(1_150.0) + 0.5 * n);
-            let rattle = hit(0.02, 0.05) * n * tone(2_900.0);
-            k * (0.34 * body + 0.6 * air) + (0.3 + 0.7 * k) * 0.14 * latch + k * k * 0.04 * rattle
+            let latch = hit(0.012, 0.006) * (0.5 * tone(1_250.0) + 0.5 * n);
+            // inside the car the shell keeps only the thump
+            let mids = 1.0 - 0.85 * muffle;
+            arrive * k * ((0.16 - 0.09 * mids) * body + 0.16 * mids * panel + 0.3 * air) + (0.3 + 0.7 * k) * 0.08 * mids * latch
         }
         Shot::Strut => {
             let env = (t / 0.06).min(1.0) * if t > 0.7 { (1.0 - (t - 0.7) / 0.2).max(0.0) } else { 1.0 };
             env * (0.035 * (n - low(2_400.0)) + 0.012 * tone(215.0 - 30.0 * t))
+        }
+        Shot::Rail => {
+            let env = (t / 0.08).min(1.0) * ((0.9 - t) / 0.15).clamp(0.0, 1.0);
+            let wheels = 0.6 + 0.4 * tone(23.0);
+            env * wheels * (0.18 * low(420.0) + 0.02 * v.band.band(n, svf_coeffs(900.0, 2.0, rate)))
+        }
+        Shot::Lock => {
+            let clack = |at: f32| hit(at, 0.012) * (0.5 * tone(520.0) + 0.3 * tone(1_700.0) + 0.6 * n);
+            0.09 * (clack(0.0) + 0.7 * clack(0.045))
         }
         Shot::Bump { strength, rear } => {
             let body = hit(0.0, 0.06) * tone(if rear { 57.0 } else { 74.0 });
@@ -564,8 +662,17 @@ fn shot_sample(shot: Shot, t: f32, n: f32, lp: &mut f32, rate: f32) -> f32 {
         }
         // a dull knock through the floor, eased in: nothing sharp
         Shot::Clunk => (t / 0.004).min(1.0) * (0.06 * hit(0.0, 0.022) * tone(96.0) + 0.035 * hit(0.0, 0.012) * low(350.0)),
-        Shot::Tick(on) => 0.09 * hit(0.0, 0.0028) * (tone(if on { 2_600.0 } else { 1_850.0 }) + 0.25 * n),
+        // a relay: a small ringing strip near 650 Hz
+        Shot::Tick(on) => 0.09 * hit(0.0, 0.0045) * (tone(if on { 680.0 } else { 560.0 }) + 0.2 * n),
     }
+}
+
+/// Set by [`lock`], heard by the player's car at its next frame.
+static LOCKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A driver locked (or unlocked) the car by the player: its actuators clack once.
+pub fn lock() {
+    LOCKS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The controller's two motors, 0..1: the heavy one and the light one.
@@ -618,6 +725,7 @@ pub struct CarAudio {
     open: f32,
     /// Seconds since which a latch caught is still recent.
     slammed: f32,
+    locks: u32,
     at: [f32; 3],
     /// Seconds the chassis voice stays after the car was left or a door moved.
     linger: f32,
@@ -645,16 +753,18 @@ impl CarAudio {
         }
     }
 
-    /// A door (`lid`: the trunk or bonnet, on gas struts) of a car at `at` did `event`.
-    pub fn door(&mut self, e: &mut Engine, lid: bool, event: DoorEvent, at: [f32; 3]) {
+    /// A door, trunk or bonnet of a car at `at` did `event`.
+    pub fn door(&mut self, e: &mut Engine, leaf: Leaf, event: DoorEvent, at: [f32; 3]) {
         self.at = at;
         self.voice(e, at, [0.0; 3]);
         match event {
             DoorEvent::Unlatched => {
                 self.shoot(e, Shot::Handle);
                 self.shoot(e, Shot::Latch);
-                if lid {
-                    self.shoot(e, Shot::Strut);
+                match leaf {
+                    Leaf::Trunk | Leaf::Bonnet => self.shoot(e, Shot::Strut),
+                    Leaf::Slide => self.shoot(e, Shot::Rail),
+                    Leaf::Door => {}
                 }
             }
             // the check strap or the strut taking the end of the travel
@@ -666,7 +776,7 @@ impl CarAudio {
             // a door swung shut in half a second moves 2 a second
             DoorEvent::Latched(speed) => {
                 self.slammed = 2.0;
-                self.shoot(e, Shot::Slam(0.25 + 0.75 * smooth(0.4, 3.5, speed.abs())));
+                self.shoot(e, Shot::Slam(leaf, 0.25 + 0.75 * smooth(0.4, 3.5, speed.abs())));
             }
         }
     }
@@ -694,7 +804,7 @@ impl CarAudio {
         self.at = at;
         self.voice(e, at, [0.0; 3]);
         self.shoot(e, Shot::Latch);
-        self.shoot(e, Shot::Slam(0.55));
+        self.shoot(e, Shot::Slam(Leaf::Door, 0.55));
     }
 
     /// The car was struck with `impulse_ns` closing at `closing_mps`: the controller's share.
@@ -738,6 +848,10 @@ impl CarAudio {
         let dt = dt.clamp(0.0, 0.1);
         self.shook *= (-dt / 0.16).exp();
         self.slammed = (self.slammed - dt).max(0.0);
+        let locks = LOCKS.load(Ordering::Relaxed);
+        if std::mem::replace(&mut self.locks, locks) != locks && input.is_some() {
+            self.shoot(e, Shot::Lock);
+        }
         self.cooldown.iter_mut().for_each(|c| *c = (*c - dt).max(0.0));
         let Some(inp) = input else {
             self.rumble = Rumble::default();

@@ -130,6 +130,12 @@ pub enum Struck {
     Hard,
     /// Someone: soft, so the panels are barely struck.
     Soft,
+    /// A steel post: it rings on after the blow.
+    Pole,
+    /// Something loose and light: plastic, wood.
+    Prop,
+    /// A kerb under the sills: a thump of the wheel and the floor, hardly a panel.
+    Kerb,
 }
 
 /// A strike as the game measured it.
@@ -162,7 +168,8 @@ impl Hit {
     }
 
     fn level(&self, s: &Settings) -> f32 {
-        (self.energy_j() / s.full_energy_j).sqrt().min(MOST) * s.level
+        // loudness grows slower than the blow: a walking-pace knock already outdoes a slammed door
+        (self.energy_j() / s.full_energy_j).powf(0.3).min(MOST) * s.level * smooth(0.1, 0.8, self.closing_mps)
     }
 }
 
@@ -352,7 +359,7 @@ pub struct Blow {
 
 impl Blow {
     fn breaks_glass(&self, tone: &Tone) -> bool {
-        self.closing_mps > tone.glass_mps && self.struck != Struck::Soft
+        self.closing_mps > tone.glass_mps && !matches!(self.struck, Struck::Soft | Struck::Kerb)
     }
 
     fn lasts_s(&self, tone: &Tone) -> f32 {
@@ -440,9 +447,14 @@ impl Voice {
             Struck::Car => 1.25,
             Struck::Hard => 1.0,
             Struck::Soft => 0.2,
+            Struck::Pole => 1.1,
+            Struck::Prop => 0.45,
+            Struck::Kerb => 0.08,
         };
         let shell = tone.shell_hz.map(|hz| Mode::driven(near(hz), tone.shell_loss, 1.0, rate));
-        let panels = tone.panel_hz.map(|hz| Mode::driven(near(hz), tone.panel_loss, metal * reach(hz), rate));
+        // a post's own modes die far more slowly than a lined panel's
+        let loss = if blow.struck == Struck::Pole { tone.panel_loss * 0.25 } else { tone.panel_loss };
+        let panels = tone.panel_hz.map(|hz| Mode::driven(near(hz), loss, metal * reach(hz), rate));
         // thick and short: a shard rings for some milliseconds
         let glass = tone.glass_hz.map(|hz| Mode::new(near(hz), 0.01, 1.0, rate));
         // all of it from 11 m/s over the speed it breaks at (estimate)

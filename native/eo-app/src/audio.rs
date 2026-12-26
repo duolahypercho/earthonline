@@ -415,7 +415,9 @@ fn hit_of(i: &eo_player::impacts::Impact) -> crash::Hit {
         closing_mps: i.closing_mps as f32,
         struck: match i.struck {
             Struck::Car => crash::Struck::Car,
-            Struck::Building | Struck::Pole | Struck::Prop => crash::Struck::Hard,
+            Struck::Building => crash::Struck::Hard,
+            Struck::Pole => crash::Struck::Pole,
+            Struck::Prop => crash::Struck::Prop,
             Struck::Person => crash::Struck::Soft,
         },
     }
@@ -980,7 +982,15 @@ impl AudioRuntime {
     /// `Impacts::advance`; nothing without the switch.
     pub fn note_impacts(&mut self, impacts: &eo_player::impacts::Impacts) {
         if let Some(c) = &mut self.crashes {
-            impacts.hits().iter().for_each(|i| c.hit(hit_of(i)));
+            // (`--car-sound`) a blow under the player's sills on the fixed world is a kerb
+            let under = self.car.as_ref().map(|car| glam::Vec3::from(car.at()));
+            impacts.hits().iter().for_each(|i| {
+                let mut hit = hit_of(i);
+                if under.is_some_and(|at| hit.struck == crash::Struck::Hard && i.pos.as_vec3().distance(at) < 4.0 && i.pos.y as f32 <= at.y - 0.45) {
+                    hit.struck = crash::Struck::Kerb;
+                }
+                c.hit(hit);
+            });
             impacts.scrapes().iter().for_each(|s| c.rub(rub_of(s)));
         }
         // (`--car-sound`) a blow within a car's length of the player's shakes the controller
@@ -1065,8 +1075,13 @@ impl AudioRuntime {
                 openings::Event::Stopped(speed) => car::DoorEvent::Stopped(speed),
                 openings::Event::Latched(speed) => car::DoorEvent::Latched(speed),
             };
-            let lid = matches!(openings::NODES.get(slot), Some(&("Trunk" | "Hood")));
-            car.door(&mut self.engine, lid, event, v.pose(cw).0.as_vec3().to_array());
+            let leaf = match openings::NODES.get(slot) {
+                Some(&"Door_Slide") => car::Leaf::Slide,
+                Some(&"Trunk") => car::Leaf::Trunk,
+                Some(&"Hood") => car::Leaf::Bonnet,
+                _ => car::Leaf::Door,
+            };
+            car.door(&mut self.engine, leaf, event, v.pose(cw).0.as_vec3().to_array());
         }
         for tick in eo_player::car_lights::take_ticks() {
             if driven == Some(tick.car) {

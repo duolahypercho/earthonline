@@ -1,12 +1,12 @@
 {
-  "about": "What each sound_set of a vehicle profile sounds like (eo-audio car.rs). Estimates chosen for character; none is measured from a car or tuned by ear yet. level: 0..1. rasp: upper harmonics. burble: half orders and uneven firing. noise: intake roar under load. diesel: injector clatter. turbo: whistle and blow-off. pops: crackle on a closed throttle at speed. exhaust_hz: the pipe's resonance. horn_hz: the two horn notes.",
+  "about": "What each sound_set of a vehicle profile sounds like (eo-audio car.rs). Estimates chosen for character; none is measured from a car or tuned by ear yet. level: 0..1. rasp: upper harmonics. burble: half orders and uneven firing. noise: intake roar under load. diesel: injector clatter. turbo: whistle and blow-off. pops: crackle on a closed throttle at speed. exhaust_hz: the pipe's resonance. mech_db: the noise of combustion, injectors and valves in octaves at 125 Hz to 8 kHz, dB under the idle's firing tone (set against recordings of a petrol and a diesel idling, refs/sound, by third-octave level). horn_hz: the two horn notes.",
   "sets": {
-    "i4":         { "cylinders": 4, "level": 0.85, "rasp": 0.50, "burble": 0.20, "noise": 0.45, "diesel": 0.0, "turbo": 0.0, "pops": 0.0, "exhaust_hz": 110, "horn_hz": [415, 520] },
-    "i4-turbo":   { "cylinders": 4, "level": 0.80, "rasp": 0.35, "burble": 0.15, "noise": 0.35, "diesel": 0.0, "turbo": 0.8, "pops": 0.1, "exhaust_hz": 125, "horn_hz": [400, 505] },
-    "v6":         { "cylinders": 6, "level": 0.82, "rasp": 0.25, "burble": 0.12, "noise": 0.30, "diesel": 0.0, "turbo": 0.0, "pops": 0.0, "exhaust_hz": 95,  "horn_hz": [392, 494] },
-    "v6-sport":   { "cylinders": 6, "level": 0.92, "rasp": 0.75, "burble": 0.20, "noise": 0.45, "diesel": 0.0, "turbo": 0.3, "pops": 0.8, "exhaust_hz": 120, "horn_hz": [415, 523] },
-    "v8":         { "cylinders": 8, "level": 0.95, "rasp": 0.40, "burble": 0.75, "noise": 0.40, "diesel": 0.0, "turbo": 0.0, "pops": 0.3, "exhaust_hz": 80,  "horn_hz": [370, 466] },
-    "diesel-v6":  { "cylinders": 6, "level": 0.90, "rasp": 0.20, "burble": 0.25, "noise": 0.35, "diesel": 1.0, "turbo": 0.4, "pops": 0.0, "exhaust_hz": 70,  "horn_hz": [330, 415] },
-    "diesel-bus": { "cylinders": 6, "level": 1.0,  "rasp": 0.15, "burble": 0.35, "noise": 0.40, "diesel": 0.8, "turbo": 0.6, "pops": 0.0, "exhaust_hz": 55,  "horn_hz": [277, 349] }
+    "i4":         { "cylinders": 4, "level": 0.85, "rasp": 0.50, "burble": 0.20, "noise": 0.45, "diesel": 0.0, "turbo": 0.0, "pops": 0.0, "exhaust_hz": 110, "mech_db": [-7, -8, -12, -16, -24, -23, -30], "horn_hz": [415, 520] },
+    "i4-turbo":   { "cylinders": 4, "level": 0.80, "rasp": 0.35, "burble": 0.15, "noise": 0.35, "diesel": 0.0, "turbo": 0.8, "pops": 0.1, "exhaust_hz": 125, "mech_db": [-9, -10, -13, -17, -25, -24, -31], "horn_hz": [400, 505] },
+    "v6":         { "cylinders": 6, "level": 0.82, "rasp": 0.25, "burble": 0.12, "noise": 0.30, "diesel": 0.0, "turbo": 0.0, "pops": 0.0, "exhaust_hz": 95, "mech_db": [-10, -11, -15, -19, -26, -26, -32],  "horn_hz": [392, 494] },
+    "v6-sport":   { "cylinders": 6, "level": 0.92, "rasp": 0.75, "burble": 0.20, "noise": 0.45, "diesel": 0.0, "turbo": 0.3, "pops": 0.8, "exhaust_hz": 120, "mech_db": [-9, -9, -12, -16, -23, -24, -30], "horn_hz": [415, 523] },
+    "v8":         { "cylinders": 8, "level": 0.95, "rasp": 0.40, "burble": 0.75, "noise": 0.40, "diesel": 0.0, "turbo": 0.0, "pops": 0.3, "exhaust_hz": 80, "mech_db": [-9, -11, -15, -19, -26, -27, -33],  "horn_hz": [370, 466] },
+    "diesel-v6":  { "cylinders": 6, "level": 0.90, "rasp": 0.20, "burble": 0.25, "noise": 0.35, "diesel": 1.0, "turbo": 0.4, "pops": 0.0, "exhaust_hz": 70, "mech_db": [-20, -13, -13, -15, -16, -30, -37],  "horn_hz": [330, 415] },
+    "diesel-bus": { "cylinders": 6, "level": 1.0,  "rasp": 0.15, "burble": 0.35, "noise": 0.40, "diesel": 0.8, "turbo": 0.6, "pops": 0.0, "exhaust_hz": 55, "mech_db": [-16, -12, -13, -15, -19, -32, -39],  "horn_hz": [277, 349] }
   }
 }
