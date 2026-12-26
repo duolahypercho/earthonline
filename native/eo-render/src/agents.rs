@@ -3270,11 +3270,15 @@ impl AgentsGpu {
             };
             let features = crate::people_hero::hero_features();
             let portraits = features.people_portrait && features.live_pose && lib.generator.is_some();
+            let mut solid = depth_first::wanted().then(depth_first::FittedLayers::default);
             for cast in lib.meta.metahuman_actor.iter().chain(&lib.meta.metahuman_crowd) {
                 // Only the uploaded model uses this marker. Person contact anchors use pad.xy.
                 let models = data.to_mut();
                 for &id in &cast.models {
-                    models[id as usize].pad[3] = u32::from_le_bytes(*b"EOH1");
+                    let model = &mut models[id as usize];
+                    model.pad[3] = u32::from_le_bytes(*b"EOH1");
+                    model.pad[2] = solid.as_mut().and_then(|layers| layers.layer(lib, model.meshes[0]))
+                        .map_or(0, |layer| layer + 1);
                     // LOD0 also holds the full facial controls. A bystander
                     // outside the live slots only needs it above 1/8 screen.
                     if portraits && models[id as usize].meshes[1..].iter().all(|&i| {
@@ -5519,7 +5523,7 @@ impl AgentsGpu {
     pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, people: bool) -> bool {
         let Some(pipe) = &self.receiver else { return false };
         if !self.active.load(Ordering::Relaxed) { return false; }
-        let first = depth_first::whose();
+        let first = depth_first::whose(!self.residents.is_empty());
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
         let wear = self.wear.group(0); // (`--car-wear`) with the masks once a body's are ready
@@ -5627,7 +5631,7 @@ impl AgentsGpu {
                     taps[1].fetch_add(n, Ordering::Relaxed);
                 }
             } else if vehicles {
-                if let Some(depth) = self.solid_depth.as_ref().filter(|_| rt.is_none() && depth_first::whose() != 0) {
+                if let Some(depth) = self.solid_depth.as_ref().filter(|_| rt.is_none() && depth_first::whose(false) != 0) {
                     pass.set_pipeline(depth);
                     pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
                     pass.set_pipeline(set_opaque);

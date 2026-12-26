@@ -108,7 +108,16 @@ fn ag_holes(mi: u32, a: AgAgent) -> bool {
         return true; // the dithered fade
     }
     if (ag_pipe_people() && (m.flags & AG_M_ATLAS) != 0u) {
-        return true; // the atlas' cut-outs
+        // A fitted model's pad.z is zero or one plus a verified opaque
+        // albedo layer. Another layer or an alpha mask still needs cut-outs.
+        let model = ag_models[a.model];
+        let role = (m.flags >> 27u) & 15u;
+        let fitted = model.model_class == AG_PERSON && model.pad.w == 0x31484f45u
+            && m.layer >= 0 && model.pad.z == u32(m.layer) + 1u
+            && (m.flags & 0x02000000u) != 0u && role >= 1u && role <= 9u
+            && (m.flags & (F_BLEND | F_GLASS | F_THIN_GLASS)) == 0u
+            && m.params.w == 0.0 && m.emissive.w >= 0.0;
+        if (!fitted) { return true; }
     }
     if (ag_pipe_cars() && m.layer != -2) {
         // the perforated trim (family 9), the material's own or the player's finish over it (`ag_vehicle_instance`)
