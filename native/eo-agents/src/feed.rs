@@ -628,6 +628,27 @@ impl PavilionWall {
 
 #[cfg(test)]
 #[test]
+fn crowd_relaxation_preserves_party_order_and_floor_contacts() {
+    let ground = HeightSpan { bottom: 0., top: 1.7 };
+    let deck = HeightSpan { bottom: 3., top: 4.7 };
+    let contacts = CrowdContacts {
+        heights: &[ground, ground, ground, deck, ground],
+        anchored: &[true, false, false, false, false],
+    };
+    let mut pos = [[0., 0.], [0.2, 0.], [0.3, 0.], [0.2, 0.], [0.46, 0.]];
+    space_walkers(&mut pos, &[7, 7, 0, 0, 0], &contacts);
+    separate_bodies(&mut pos, &[], &contacts, |_, _| true);
+    assert_eq!(pos[0], [0., 0.]);
+    assert_eq!(pos[3], [0.2, 0.]);
+    // The first stranger gets displaced again by the next one in the
+    // same cell. Reversing visits swaps the two walkers' final positions.
+    assert!((0.63..0.68).contains(&pos[1][0]));
+    assert!(pos[4][0] > 1.45);
+    assert!(pos[2][0] - pos[4][0] > 0.89);
+}
+
+#[cfg(test)]
+#[test]
 fn crowd_walls_validate_both_windings_and_guard_the_center() {
     let mut ring = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]];
     for _ in 0..2 {
@@ -815,24 +836,45 @@ pub fn keep_personal_space_with(pos: &mut [[f64; 2]], party: &[u64]) {
     space_walkers(pos, party, &CrowdContacts::default());
 }
 
+/// Keep a single link per walker. Reverse insertion preserves the old
+/// ascending order within each cell, including coincident bodies. Reuse both
+/// allocations across passes while their positions change.
+struct WalkerGrid {
+    first: HashMap<(i32, i32), usize>,
+    next: Vec<Option<usize>>,
+}
+
+impl WalkerGrid {
+    fn new(n: usize) -> Self {
+        Self { first: HashMap::with_capacity(n), next: vec![None; n] }
+    }
+
+    fn fill(&mut self, pos: &[[f64; 2]], cell: impl Fn([f64; 2]) -> (i32, i32)) {
+        self.first.clear();
+        for (i, &p) in pos.iter().enumerate().rev() {
+            self.next[i] = self.first.insert(cell(p), i);
+        }
+    }
+
+    fn occupants(&self, cell: (i32, i32)) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.first.get(&cell).copied(), |&i| self.next[i])
+    }
+}
+
 fn space_walkers(pos: &mut [[f64; 2]], party: &[u64], contacts: &CrowdContacts) {
     let n = pos.len();
     let same = |i: usize, j: usize| party.len() == n && party[i] != 0 && party[i] == party[j];
     let r2 = 2.0 * PERSONAL_RADIUS_M;
     let cell = |p: [f64; 2]| ((p[0] / r2).floor() as i32, (p[1] / r2).floor() as i32);
+    let mut grid = WalkerGrid::new(n);
     for _ in 0..PERSONAL_ITERATIONS {
-        let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        for (i, p) in pos.iter().enumerate() {
-            grid.entry(cell(*p)).or_default().push(i as u32);
-        }
+        grid.fill(pos, cell);
         let mut any = false;
         for i in 0..n {
             let (cx, cz) = cell(pos[i]);
             for gx in cx - 1..=cx + 1 {
                 for gz in cz - 1..=cz + 1 {
-                    let Some(list) = grid.get(&(gx, gz)) else { continue };
-                    for &j in list {
-                        let j = j as usize;
+                    for j in grid.occupants((gx, gz)) {
                         if j <= i {
                             continue;
                         }
@@ -896,20 +938,16 @@ fn separate_bodies(pos: &mut [[f64; 2]], cars: &[VehicleFootprint], contacts: &C
     let r2 = 2.0 * BODY_RADIUS_M;
     let cell = |p: [f64; 2]| ((p[0] / r2).floor() as i32, (p[1] / r2).floor() as i32);
     let mut push = vec![[0.0f64; 2]; n];
+    let mut grid = WalkerGrid::new(n);
     for _ in 0..SEPARATE_ITERATIONS {
-        let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        for (i, p) in pos.iter().enumerate() {
-            grid.entry(cell(*p)).or_default().push(i as u32);
-        }
+        grid.fill(pos, cell);
         push.iter_mut().for_each(|d| *d = [0.0; 2]);
         let mut any = false;
         for i in 0..n {
             let (cx, cz) = cell(pos[i]);
             for gx in cx - 1..=cx + 1 {
                 for gz in cz - 1..=cz + 1 {
-                    let Some(list) = grid.get(&(gx, gz)) else { continue };
-                    for &j in list {
-                        let j = j as usize;
+                    for j in grid.occupants((gx, gz)) {
                         if j <= i {
                             continue;
                         }
