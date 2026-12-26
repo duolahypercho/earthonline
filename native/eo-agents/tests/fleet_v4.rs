@@ -1,4 +1,4 @@
-//! fleet-v4 (`--fleet-v4`): ten fleet-v3 bodies rebuilt with photoreal detail
+//! fleet-v4 (`--fleet-v4`): nine fleet-v3 bodies rebuilt with photoreal detail
 //! (public/assets/vehicles/fleet-v4, scripts/assets/enhance-vehicles). Off,
 //! the catalogue and the library are exactly as before and no fleet-v4 file
 //! is read; on, each fleet-v4 body draws from its own files and nothing else
@@ -16,7 +16,7 @@ use eo_agents::vehicles::{CookedBody, LampColours, cook_body_opts, rear_lamp};
 /// The tiers' triangle caps (scripts/assets/export-skill-vehicle-lods.py `CAPS`).
 const CAPS: [u32; 3] = [147_000, 22_000, 6_000];
 
-const BODIES: [&str; 10] = ["coupe", "compactSuv", "patrolSuv", "deliveryVan", "sedan", "sedanSport", "sedanLuxe", "compactHatch", "compactHatchCross", "compactHatchSport"];
+const BODIES: [&str; 9] = ["coupe", "compactSuv", "patrolSuv", "deliveryVan", "sedan", "sedanLuxe", "compactHatch", "compactHatchCross", "compactHatchSport"];
 
 fn root() -> std::path::PathBuf {
     eo_data::DataPaths::discover().expect("repository root").repo_root

@@ -3,7 +3,7 @@
   "copyrightOwner": "Earth Online contributors",
   "sourcePixels": "none",
   "recipeSha256": {
-    "scripts/assets/studio-cars/build.py": "bb6bb8957eda02ec38ee413a135ef9a1765cafee96975e61fea262302a37d0e7",
+    "scripts/assets/studio-cars/build.py": "44059a3a39ca1a81e3b47653a1759e7246db17842c1ffcd15763a7d21a8e423c",
     "scripts/assets/studio-cars/extract.py": "603c3a46b1185bd0a06b391b452e4dcbafa6d2354c62512c3089f228808cf054",
     "scripts/assets/studio-cars/model.py": "1783d7e2d0fecd839040139fb8900f466390cdce236115bf02afa02598ddc77f",
     "scripts/assets/studio-cars/metro.py": "cc487a27e3902561ad30a22a2da38a030ada87f178fcf561a2123676eca5a2a4",
@@ -18,12 +18,6 @@
   },
   "blender": "5.3.0",
   "bodies": {
-    "sedanSport": {
-      "master": "Garnet Sport - Studio 02/Garnet Sport.blend",
-      "masterSha256": "f8efd6efae5771efb19a5b033ccf2c4c86d84757374ae71cb31bdb532f8ab334",
-      "palette": "public/assets/vehicles/fleet-v4/sedanSport-lod0.glb",
-      "paletteSha256": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566"
-    },
     "coupe": {
       "master": "Blue Coupe - Studio 07/Blue Coupe.blend",
       "masterSha256": "6090480615ec94df8619f90405d59fe74649eb8ae0c8c91a501a5c2907137efa",
@@ -68,21 +62,6 @@
     }
   },
   "outputs": {
-    "/assets/vehicles/studio-cars/sedanSport-lod0.glb": {
-      "triangles": 146875,
-      "sha256": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
-      "bytes": 3193608
-    },
-    "/assets/vehicles/studio-cars/sedanSport-lod1.glb": {
-      "triangles": 21649,
-      "sha256": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37",
-      "bytes": 574916
-    },
-    "/assets/vehicles/studio-cars/sedanSport-lod2.glb": {
-      "triangles": 5718,
-      "sha256": "e0e0af87dd234a9eb872662acc0e0a1863b8532f6bc1edff927c242f6a55fdb8",
-      "bytes": 198572
-    },
     "/assets/vehicles/studio-cars/coupe-lod0.glb": {
       "triangles": 143648,
       "sha256": "50820f2f38f2d7da0eb2717c9dcc626361103d69431b358c1641a4a8b56ad848",
