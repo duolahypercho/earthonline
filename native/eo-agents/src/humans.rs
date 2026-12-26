@@ -1,6 +1,7 @@
 //! Original clothed figures in metres. The same rings, bone weights and paint
 //! slots feed the real-time models and the editable character export.
 mod animate;
+pub(crate) use animate::step_path;
 pub(crate) mod atlas;
 mod body;
 mod hands;

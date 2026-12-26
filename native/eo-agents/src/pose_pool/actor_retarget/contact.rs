@@ -17,6 +17,138 @@ pub(super) struct Shoe {
     max: Vec3,
 }
 
+// Keep the last supporting point on the outsole. At push-off the ankle
+// is already in swing while the ball of the shoe still bears weight.
+#[derive(Clone, Copy, Debug)]
+struct Tread {
+    heading: f32,
+    point: Vec3,
+    toe_weight: f32,
+    origin: Vec3,
+    offset: Vec3,
+    clearance: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::pose_pool) struct Footing {
+    feet: [Option<Tread>; 2],
+    turn: Option<(usize, f32)>,
+    last_phase: Option<f32>,
+    phase_bias: f32,
+    length: f32,
+    turn_per_cycle: f32,
+    step: [Option<(f32, f32)>; 2],
+}
+
+fn yaw_delta(a: f32, b: f32) -> f32 {
+    let d = a - b;
+    d.sin().atan2(d.cos())
+}
+
+impl Footing {
+    // Turning without a walking clip needs a step. Replant the foot
+    // furthest from the new heading while the other carries the weight.
+    pub(in crate::pose_pool) fn turn(&mut self, yaw: f32, dt: f32, standing: bool) {
+        self.step = [None; 2];
+        if !standing {
+            self.turn = None;
+            return;
+        }
+        if let Some((_, phase)) = &mut self.turn {
+            *phase += dt / 0.28;
+            if *phase >= 1. {
+                self.turn = None;
+            }
+        } else if let [Some(a), Some(b)] = self.feet {
+            let left = yaw_delta(yaw, a.heading);
+            let right = yaw_delta(yaw, b.heading);
+            if left.abs().max(right.abs()) > 0.18 {
+                let lead_right = right.abs() > left.abs() || (right.abs() == left.abs() && left < 0.);
+                self.turn = Some((usize::from(lead_right), 0.));
+            }
+        }
+    }
+
+    // Retarget the generated step to the distance travelled in this
+    // walker's cycle. On a bend the planted foot describes an arc in
+    // character space. Use the heading at mid-stance as the step axis.
+    pub(in crate::pose_pool) fn stride(
+        &mut self, pose: &mut BipPose, agent: &crate::GpuAgent, yaw: f32, last: f32, travel: Vec3, dt: f32,
+    ) {
+        let speed = agent.speed;
+        let weight = crate::gait::walk_weight(f64::from(speed)) as f32;
+        // The standing blend shortens a slow step, but the simulation still
+        // covers the whole distance. A shuffling foot must also clear the
+        // previous plant before landing again.
+        if speed < 0.05 {
+            self.last_phase = None;
+            self.phase_bias = 0.;
+            self.turn_per_cycle = 0.;
+            return;
+        }
+        let shuffle = super::super::smoothstep(0.04, 0.15, speed);
+        // A walker slows the phase in a queue. The distance per step
+        // stays the same, even as the time per step changes.
+        let scale = agent.scale.max(0.1);
+        let phase = agent.anim.rem_euclid(1.);
+        let stride = crate::gait::stride(f64::from(speed), crate::gait::REFERENCE_HEIGHT_M) as f32 / scale;
+        let advance = self.last_phase.replace(phase).map(|p| (phase - p).rem_euclid(1.));
+        if let Some(step) = advance.filter(|f| (0.0005..0.20).contains(f)) {
+            // A queue can almost stop the walk cycle during a fast turn.
+            // Take an extra step before the legs would cross. Ease back to
+            // the simulation's phase once there is room to straighten up.
+            let angle = yaw_delta(yaw, last);
+            let correction = (-self.phase_bias).clamp(-0.24 * step, 0.24 * step);
+            let walked = travel.x.hypot(travel.z) / scale;
+            // A slow shuffle cannot cover a full street stride before
+            // lifting its heel. Limit reach even while advancing in a line.
+            let by_distance = walked / (1.2 * stride).max(0.24);
+            let adjusted = (step + correction).max(angle.abs() / 2.5).max(by_distance);
+            self.phase_bias = (self.phase_bias + (adjusted - step) + 0.5).rem_euclid(1.) - 0.5;
+            let weight = 1. - (-dt / 0.08).exp();
+            let length = walked / adjusted;
+            let curve = angle / adjusted;
+            self.length += weight * (length.clamp(0., 2.05) - self.length);
+            self.turn_per_cycle += weight * (curve - self.turn_per_cycle);
+        } else if advance.is_none() {
+            self.length = stride;
+        }
+        for (i, foot) in ANKLES.into_iter().enumerate() {
+            let phase = (agent.anim + 0.5 * i as f32).rem_euclid(1.);
+            let (distance, baked, _) = crate::humans::step_path(phase);
+            let (path, _, clearance) = crate::humans::step_path((phase + self.phase_bias).rem_euclid(1.));
+            let time = 0.30 + path;
+            let theta = (time * self.turn_per_cycle).clamp(-0.94, 0.94);
+            let (sin, cos) = theta.sin_cos();
+            let axis = Quat::from_rotation_y(theta);
+            let centre = if theta.abs() < 0.0005 {
+                Vec3::Z
+            } else {
+                Vec3::new(1. - cos, 0., sin) / theta
+            };
+            let delta = centre * (time * self.length);
+            for j in [foot, foot + 1] {
+                pose.pos[j] = axis * (pose.pos[j] - Vec3::Z * ((0.30 + distance) * baked * weight)) + delta;
+                pose.dq[j] = axis * pose.dq[j];
+            }
+            self.step[i] = Some((clearance.max(0.) * weight.max(0.55 * shuffle), theta));
+        }
+    }
+
+    fn lift(&self, i: usize) -> f32 {
+        self.turn.filter(|(leg, _)| *leg == i).map_or(0., |(_, t)| {
+            0.034 * (std::f32::consts::PI * t).sin().powi(2)
+        })
+    }
+}
+
+impl Tread {
+    fn local(&self, pose: &BipPose, bind: &[[f32; 3]], foot: usize) -> Vec3 {
+        let sample = |j: usize| pose.pos[j] + pose.dq[j] * (self.point - Vec3::from(bind[j]));
+        sample(foot).lerp(sample(foot + 1), self.toe_weight)
+    }
+}
+
 impl Shoe {
     pub(super) fn measured(mesh: &[AgentVertex], ankle: usize, bind: Vec3) -> Result<Self> {
         let mut shoe = Self {
@@ -50,14 +182,15 @@ impl Shoe {
 
     // Project the actual skin onto local up. A toe flexes around the ball,
     // and a blend can lower the sole below either of its bracketing frames.
-    fn lowest(&self, pose: &BipPose, bind: &[[f32; 3]], ankle: usize) -> f32 {
+    fn lowest(&self, pose: &BipPose, bind: &[[f32; 3]], ankle: usize) -> (f32, usize) {
         let [foot, toe] = [ankle, ankle + 1].map(|j| {
             let up = pose.dq[j].inverse() * Vec3::Y;
             let offset = pose.pos[j].y - up.dot(Vec3::from(bind[j]));
             move |p| up.dot(p) + offset
         });
-        self.points.iter().fold(f32::INFINITY, |low, &(p, w)| {
-            low.min(foot(p) * (1. - w) + toe(p) * w)
+        self.points.iter().enumerate().fold((f32::INFINITY, 0), |low, (i, &(p, w))| {
+            let height = foot(p) * (1. - w) + toe(p) * w;
+            if height < low.0 { (height, i) } else { low }
         })
     }
 
@@ -116,13 +249,19 @@ impl ActorRest {
         rotation: Quat,
         scale: f32,
         ground: impl Fn(f64, f64) -> f64,
+        tracks: Option<&mut Footing>,
     ) -> Result<BipPose> {
-        let low: [f32; 2] = std::array::from_fn(|i| {
+        let support: [_; 2] = std::array::from_fn(|i| {
             self.shoes[i].lowest(pose, &self.bind, ANKLES[i])
         });
         // These are walking and standing clips. Keep the swing lift and
         // remove only the penetration or common gap introduced by blending.
+        let low = support.map(|p| p.0);
         let gap = low[0].min(low[1]).max(0.);
+        let forward = rotation * Vec3::Z;
+        let yaw = forward.x.atan2(forward.z);
+        let mut heading = [yaw; 2];
+        let mut lifts = [0.; 2];
         let inv = rotation.inverse();
         let mut targets = [Vec3::ZERO; 2];
         let mut tilt = [Quat::IDENTITY; 2];
@@ -130,17 +269,47 @@ impl ActorRest {
         for (i, foot) in ANKLES.into_iter().enumerate() {
             let ankle = pose.pos[foot];
             let world = rotation * ankle;
-            let (floor, normal) = self.shoes[i].surface(
-                origin, world, rotation * pose.dq[foot], scale, &ground,
-            );
-            tilt[i] = Quat::from_rotation_arc(Vec3::Y, inv * normal);
+            let prev = tracks.as_ref().and_then(|t| t.feet[i]);
+            let gait = tracks.as_ref().and_then(|t| t.step[i]);
+            let lift = gait.map(|s| s.0).unwrap_or_else(|| (low[i] - gap).max(tracks.as_ref().map_or(0., |t| t.lift(i))));
+            lifts[i] = lift;
+            let release = crate::pose_pool::smoothstep(0.00025, 0.024, lift.max(prev.map_or(0., |t| t.clearance)));
+            let planned = yaw + gait.map_or(0., |s| s.1);
+            let turn = prev.map_or(0., |t| yaw_delta(t.heading, planned) * (1. - release));
+            heading[i] = planned + turn;
+            let pivot = Quat::from_rotation_y(turn);
+            let orientation = rotation * pivot * pose.dq[foot];
+            let (floor, normal) = self.shoes[i].surface(origin, world, orientation, scale, &ground);
+            tilt[i] = Quat::from_rotation_arc(Vec3::Y, inv * normal) * pivot;
             // After the tilt, the old vertical distances are distances
             // along the surface normal. Move vertically to avoid skating.
-            let height = ankle.y - low[i].min(gap);
+            let height = if tracks.is_some() { ankle.y - low[i] + lift } else { ankle.y - low[i].min(gap) };
             let shift = floor + height / normal.y - world.y;
             targets[i] = ankle + (inv * Vec3::Y) * shift;
+            if let Some(prev) = prev {
+                let shoe = &self.shoes[i];
+                let offset = prev.local(pose, &self.bind, foot) - ankle;
+                let predicted = rotation * (targets[i] + tilt[i] * offset);
+                let delta = ((prev.origin - origin) + prev.offset) / scale - predicted;
+                // Preserve roll by moving the target in the support plane.
+                // A curb or a different plane gets a fresh touchdown.
+                let tangent = (delta - normal * normal.dot(delta)) * (1. - release);
+                let length = shoe.max.z - shoe.min.z;
+                let travel = tangent.length();
+                if travel > 1.0e-6 {
+                    let slide = tangent.clamp_length_max(0.50 * length);
+                    let (next, up) = shoe.surface(origin, world + slide, orientation, scale, &ground);
+                    if (next - floor - slide.y).abs() < 0.001 && normal.dot(up) > 0.99999 {
+                        targets[i] += inv * slide;
+                    }
+                }
+            }
             let hip = foot - 2;
-            drop = drop.min(self.vertical_limit(hip, pose.pos[hip] - targets[i])?);
+            let limit = self.vertical_limit(hip, pose.pos[hip] - targets[i])?;
+            // A straight leg amplifies a tiny change in reach into a jump at the knee.
+            // Round the transition between supporting legs, without stretching either.
+            let blend = if gait.is_some() { (0.032 - (drop - limit).abs()).max(0.) } else { 0. };
+            drop = drop.min(limit) - blend * blend / (4. * 0.032);
         }
         let mut result = pose.clone();
         for p in &mut result.pos {
@@ -148,12 +317,27 @@ impl ActorRest {
         }
         for (i, foot) in ANKLES.into_iter().enumerate() {
             let hip = foot - 2;
-            let pole = Self::knee_pole(pose, hip)?;
+            let pole = if tracks.as_ref().is_some_and(|t| t.step[i].is_some()) {
+                pose.dq[foot] * Vec3::X * if i == 0 { 0.11 } else { -0.11 } + Vec3::Z
+            } else {
+                Self::knee_pole(pose, hip)?
+            };
             self.solve(&mut result, hip, targets[i], pole)?;
             let toe = foot + 1;
             result.pos[toe] = targets[i] + tilt[i] * (pose.pos[toe] - pose.pos[foot]);
             for joint in [foot, toe] {
                 result.dq[joint] = (tilt[i] * pose.dq[joint]).normalize();
+            }
+        }
+        if let Some(tracks) = tracks {
+            for (i, foot) in ANKLES.into_iter().enumerate() {
+                let lift = lifts[i];
+                tracks.feet[i] = (lift < 0.024).then(|| {
+                    let (point, toe_weight) = self.shoes[i].points[support[i].1];
+                    let mut step = Tread { heading: heading[i], point, toe_weight, origin, offset: Vec3::ZERO, clearance: lift };
+                    step.offset = rotation * step.local(&result, &self.bind, foot) * scale;
+                    step
+                });
             }
         }
         Ok(result)
@@ -163,6 +347,85 @@ impl ActorRest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn step_fixture() -> (ActorRest, BipPose) {
+        let mut library = crate::library::Library::default();
+        crate::humans::bake(&mut library, false, true);
+        let bind: [[f32; 3]; 55] = library.meta.motion.group_bind[0].as_slice().try_into().unwrap();
+        let mut rest = ActorRest::from_metres(bind, bind).unwrap();
+        let pose = BipPose::bind(&bind);
+        for (shoe, foot) in rest.shoes.iter_mut().zip(ANKLES) {
+            shoe.min = Vec3::new(-0.06, -bind[foot][1], -0.09);
+            shoe.max = Vec3::new(0.06, 0.02, 0.18);
+            shoe.points = vec![(Vec3::new(bind[foot][0], 0., 0.15), 0.90)];
+        }
+        (rest, pose)
+    }
+
+    #[test]
+    fn portrait_turn_in_place_steps_across_wrap_without_sliding_either_sole() {
+        let (rest, pose) = step_fixture();
+        let bind = rest.bind;
+        for hz in [30., 120.] {
+            let mut track = Footing::default();
+            let mut lifted = [false; 2];
+            let mut last = [None; 2];
+            for frame in 0..(3. * hz) as usize {
+                let t = frame as f32 / hz;
+                let rot = Quat::from_rotation_y(2.7 + 1.8 * t.min(2.));
+                let fwd = rot * Vec3::Z;
+                track.turn(fwd.x.atan2(fwd.z), 1. / hz, true);
+                let solved = rest.grounded(&pose, Vec3::ZERO, rot, 1., |_, _| 0., Some(&mut track)).unwrap();
+                for (i, foot) in ANKLES.into_iter().enumerate() {
+                    let (point, toe_weight) = rest.shoes[i].points[0];
+                    let p = |j: usize| solved.pos[j] + solved.dq[j] * (point - Vec3::from(bind[j]));
+                    let at = rot * p(foot).lerp(p(foot + 1), toe_weight);
+                    assert!(at.y >= -1.0e-5);
+                    lifted[i] |= at.y > 0.02;
+                    if at.y <= 1.0e-5 {
+                        if let Some(prev) = last[i] { assert!(at.distance(prev) < 0.0001); }
+                        last[i] = Some(at);
+                    } else {
+                        last[i] = None;
+                    }
+                }
+                assert!(last.iter().any(Option::is_some));
+            }
+            assert_eq!(lifted, [true, true]);
+            assert!(last.iter().all(Option::is_some));
+        }
+    }
+
+    #[test]
+    fn portrait_tread_follows_the_bank_and_releases_in_swing_or_at_a_step() {
+        let (rest, pose) = step_fixture();
+        let bind = rest.bind;
+        let mut feet = Footing::default();
+        let slope = |x: f64, _: f64| x * 0.15;
+        let first = rest.grounded(&pose, Vec3::ZERO, Quat::IDENTITY, 1., slope, Some(&mut feet)).unwrap();
+        let prev = feet.feet[0].unwrap();
+        let foot = J_L_FOOT;
+        let mut roll = pose.clone();
+        roll.rotate_subtree(foot, Quat::from_rotation_x(0.12));
+        let origin = Vec3::new(0.012, 0.0018, 0.025);
+        let next = rest.grounded(&roll, origin, Quat::IDENTITY, 1., slope, Some(&mut feet)).unwrap();
+        let point = |pose: &BipPose| prev.local(pose, &bind, foot);
+        assert!(point(&first).distance(point(&next) + origin) < 0.0001);
+        assert!(first.dq[foot].angle_between(next.dq[foot]) > 0.1);
+        let mut swing = pose.clone();
+        for j in [foot, foot + 1] { swing.pos[j].y += 0.065; }
+        let mut planted = feet;
+        let raised = rest.grounded(&swing, origin, Quat::IDENTITY, 1., slope, Some(&mut feet)).unwrap();
+        assert!(feet.feet[0].is_none());
+        assert!((raised.pos[foot].z - swing.pos[foot].z).abs() < 1e-5);
+        // The unpinned front corners move onto the step. The old contact
+        // would move them off it, so the measured step must take priority.
+        let edge = f64::from(pose.pos[foot].z + rest.shoes[0].max.z + 0.012);
+        let curb = |_: f64,z:f64| if z > edge {0.14} else {0.};
+        let step = rest.grounded(&pose, origin, Quat::IDENTITY, 1., curb, Some(&mut planted)).unwrap();
+        assert!((step.pos[foot].z - pose.pos[foot].z).abs() < 1e-5);
+        assert!(point(&step).y + origin.y > 0.13);
+    }
 
     #[test]
     fn metahuman_fit_keeps_both_soles_on_a_bank_without_moving_the_swing_foot_sideways() {
@@ -194,7 +457,7 @@ mod tests {
             for joint in [J_R_FOOT, J_R_FOOT + 1] {
                 pose.pos[joint].y = bind[joint][1] + swing;
             }
-            let result = rest.grounded(&pose, origin, rot, scale, surface).unwrap();
+            let result = rest.grounded(&pose, origin, rot, scale, surface, None).unwrap();
             let up = Vec3::new(-0.17, 1., 0.09).normalize();
             for foot in ANKLES {
                 let shift = rot * (result.pos[foot] - pose.pos[foot]);
@@ -208,7 +471,7 @@ mod tests {
         }
         let stepped = rest.grounded(&pose, Vec3::ZERO, Quat::IDENTITY, 1., |_, z| {
             if z > 0.1 { 0.16 } else { 0. }
-        }).unwrap();
+        }, None).unwrap();
         let left = J_L_FOOT;
         assert!((stepped.pos[left].y - bind[left][1] - 0.16).abs() < 1.0e-5);
         assert!((stepped.dq[left] * Vec3::Y).distance(Vec3::Y) < 1.0e-5);

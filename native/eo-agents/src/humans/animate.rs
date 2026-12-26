@@ -34,6 +34,13 @@ fn stride() -> f32 {
     ) as f32
 }
 
+/// Progress relative to the start of a step, reference stride
+/// in metres and sole clearance. Shared by the bake and moving feet.
+pub(crate) fn step_path(phase: f32) -> (f32, f32, f32) {
+    let progress = ramp(0.60, 1., phase);
+    (progress - phase, stride(), 0.053 * (PI * progress).sin())
+}
+
 // At street pace the planted shoe travels backwards by exactly the
 // distance the body advances. Rock about the heel on landing, transfer
 // pressure to the ball at push-off, then let the toe follow in swing.
@@ -44,9 +51,8 @@ fn shoe(ankle: Vec3, k: f32, phase: f32, walking: bool, ball_z: f32) -> [Mat4; 2
             * pivot(ground, Quat::from_rotation_y(k * 0.12 - 0.03));
         return [flat; 2];
     }
-    let progress = ramp(0.60, 1., phase);
-    let advance = 0.325 + stride() * (progress - phase);
-    let clearance = 0.053 * (PI * progress).sin();
+    let (distance, stride, clearance) = step_path(phase);
+    let advance = 0.325 + stride * distance;
     let heel = 0.245 * (1. - ramp(0., 0.105, phase) + ramp(0.85, 1., phase));
     let push = 0.83 * ramp(0.38, 0.62, phase) * (1. - ramp(0.62, 0.84, phase));
     let ball = ground + Vec3::Z * ball_z;

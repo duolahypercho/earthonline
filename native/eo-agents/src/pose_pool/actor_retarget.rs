@@ -5,6 +5,7 @@
 //! Do not pass the actor bind to a sampler reading the generator's rows.
 
 mod contact;
+pub(super) use contact::Footing;
 mod handover;
 mod hands;
 
