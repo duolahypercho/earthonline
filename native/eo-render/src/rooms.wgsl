@@ -2524,7 +2524,10 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
         let floor_lit_a = rm_ss(floor_phase_a - 0.05, floor_phase_a + 0.05, floor_share_a);
         let zone_m_a = mix(7.2, 21.6, rm_h(fract(face + storey * 0.173), 61.0));
         let zi_a = floor((zone_a + rm_h(face, 62.0) * 30.0) / zone_m_a);
-        let on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
+        var on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
+        if (WL_ON && wl_near >= 0.0) {
+            on_a = max(wl_near, OF_EGRESS * 1.4);
+        }
         let level_a = mix(0.65, 1.05, rm_h(fract(face * 3.71 + storey * 0.6180339 + zi_a * 0.4142136), 65.0));
         let is_lobby_a = rm_pane_h < 4.5 && size.y >= 2.4;
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
@@ -2559,7 +2562,10 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
         let floor_lit_a = rm_ss(floor_phase_a - 0.05, floor_phase_a + 0.05, floor_share_a);
         let zone_m_a = mix(7.2, 21.6, rm_h(fract(face + storey * 0.173), 61.0));
         let zi_a = floor((zone_a + rm_h(face, 62.0) * 30.0) / zone_m_a);
-        let on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
+        var on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
+        if (WL_ON && wl_near >= 0.0) {
+            on_a = max(wl_near, OF_EGRESS * 1.4);
+        }
         let level_a = mix(0.65, 1.05, rm_h(fract(face * 3.71 + storey * 0.6180339 + zi_a * 0.4142136), 65.0));
         let is_lobby_a = rm_pane_h < 4.5 && size.y >= 2.4;
         var ao = rm_atlas_room(vec2<f32>(cell_x, max(y0 - sill, 0.0)), vec2<f32>(cell_w, max(ceil_h - sill, 1.5)), dir, cseed, 0.0, 1.0, is_lobby_a, distance, on_a, level_a, env, work, -1.0, vec3<f32>(0.0));
@@ -2617,7 +2623,10 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
     let zq = (p.x + rm_h(face, 62.0) * 30.0) / zone_m;
     let zi = floor(zq);
     let zf = zq - zi;
-    let on = rm_of_zone(face, storey, zi, floor_lit);
+    var on = rm_of_zone(face, storey, zi, floor_lit);
+    if (WL_ON && wl_near >= 0.0) {
+        on = wl_near; // (`--window-rule`)
+    }
     let spill = max(rm_of_zone(face, storey, zi - 1.0, floor_lit) * exp(-zf * zone_m / OF_SPILL_M), rm_of_zone(face, storey, zi + 1.0, floor_lit) * exp(-(1.0 - zf) * zone_m / OF_SPILL_M)) * 0.4;
     let light = max(max(on, spill), OF_EGRESS);
     let zs = fract(face * 3.71 + storey * 0.6180339 + zi * 0.4142136);
@@ -3693,7 +3702,10 @@ fn rm_blender_pane(
     rm_soft_frame = false;
     wl_near = -1.0;
     if (wl_take) {
-        out.night = mix(max(wl_near_night(out.night, wl), wl_plain(wl, env.x) * WL_NEAR_FLOOR), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, distance * work.y));
+        out.night = mix(wl_near_night(out.night, wl), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, distance * work.y));
+        if (h_above < 4.5) {
+            out.night = out.night * WL_LOBBY;
+        }
     }
     if (SI_ON && env.x > 0.0 && is_shop) {
         out.night = si_shade(out.night, group, n, pos, clamp(local.y / max(size.y, 0.3), 0.0, 1.0));
@@ -3929,7 +3941,10 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     rm_shop_override = vec4<f32>(0.0);
     wl_near = -1.0;
     if (wl_take) {
-        r.night = mix(max(wl_near_night(r.night, wl), wl_plain(wl, env.x) * WL_NEAR_FLOOR), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, pix));
+        r.night = mix(wl_near_night(r.night, wl), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, pix));
+        if (rm_pane_h < 4.5) {
+            r.night = r.night * WL_LOBBY;
+        }
     }
     if (SI_ON && env.x > 0.0 && (kind == 2u || shop > 0.5)) {
         r.night = si_shade(r.night, group, n, pos, clamp(local.y / max(size.y, 0.3), 0.0, 1.0));
@@ -4709,8 +4724,8 @@ const WL_LEVEL: f32 = 2.2;
 // towers 30-40 %). INFERRED from them.
 const WL_OFFICE_LIT: f32 = 1.0; // scales the offices' floor states (their mean is about 0.57 at 1)
 const WL_HOME_LIT: f32 = 0.33;
-// a near window the rule lights shows at least this share of the plain diffuser, however dim its room draws.
-const WL_NEAR_FLOOR: f32 = 0.55;
+// a ground floor's lobby light against an upper floor's (its own lamps are set bright).
+const WL_LOBBY: f32 = 0.45;
 // a kit pane's light passes its glass (draw.wgsl) where a far cell's does not: made up here.
 const WL_PANE_LOSS: f32 = 1.3;
 const WL_STOREY_M: f32 = 3.6;
@@ -4756,11 +4771,13 @@ fn wl_floor_share(group: u32, fl: i32, office: bool, env: vec4<f32>, work: vec4<
         return clamp(WL_HOME_LIT * hour * (0.55 + 0.9 * hb), 0.0, 0.7);
     }
     // a working day: most floors are lit soon after sunset and go out through the evening
-    let hour = clamp(work.x / dusk / 0.45, 0.0, 1.25) * WL_OFFICE_LIT;
+    let hour = clamp(work.x / dusk / 0.25, 0.0, 1.0) * WL_OFFICE_LIT;
     let full = clamp(0.48 * hour * (0.55 + 0.9 * hb), 0.03, 0.85);
     let part = clamp(full + 0.30 * min(hour, 1.0), 0.0, 0.93);
-    let h = wl_h(group, fl, 302u);
-    return select(select(0.04, 0.50, h < part), 0.95, h < full);
+    // a tenant takes a floor or two: the state goes by pairs of floors, a quarter of them by the floor
+    let own = wl_h(group, fl, 312u) < 0.25;
+    let h = wl_h(group, select((fl + i32(hb * 2.0)) >> 1u, fl + 4096, own), 302u);
+    return select(select(0.04, 0.50, h < part), 1.0, h < full);
 }
 
 fn wl_tint(h: f32, office: bool) -> vec3<f32> {
@@ -4788,7 +4805,7 @@ fn wl_window(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool, en
     // an office's tenant lights a run of bays together; a home, one room.
     let run = select(key, fl * 613 + (bay >> 2u), office);
     var on = step(wl_h(gf, run, 303u), share);
-    if (office && on > 0.5) {
+    if (office && on > 0.5 && share < 0.99) {
         on = step(wl_h(gf, key, 304u), 0.88);
     }
     var level = exp2(mix(-2.2, 0.35, wl_h(gf, key, 305u)));
@@ -4840,7 +4857,7 @@ fn wl_far_light(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32,
 // past this pixel footprint on the pane (metres) its room cannot be seen: the window is the
 // rule's own light, as the far layer draws it, so a kit pane a kilometre off (`--lens-detail`)
 // is as bright and as often lit as the far cell it stands in for.
-const WL_ROOM_GONE: vec2<f32> = vec2<f32>(0.06, 0.20);
+const WL_ROOM_GONE: vec2<f32> = vec2<f32>(0.35, 0.90);
 
 // the rule's lit window as a plain diffuser: the far layer's unit (25 lux, hlod_draw.wgsl).
 fn wl_plain(w: WlWin, dusk: f32) -> vec3<f32> {
