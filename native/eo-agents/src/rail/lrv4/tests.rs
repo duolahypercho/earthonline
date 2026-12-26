@@ -576,3 +576,14 @@ fn lrv4_installed_file_meets_the_contract() {
         assert!(low.y > -0.02 && high.y < 4.4 && high.x.max(-low.x) < 1.5 && high.z.max(-low.z) < 12., "{low} to {high}");
     }
 }
+
+/// (`--car-surfaces`) Each grained part of the light rail car names a part of the car and a
+/// surface of the library.
+#[test]
+fn car_surface_names_parts_of_the_light_rail_car() {
+    for (part, surface) in super::SURFACES {
+        assert!(super::LOOKS.contains(&part), "{part}: no such part");
+        assert!(crate::automotive::surfaces::layer_of(surface) != 0, "{part}: {surface} is not in the index");
+    }
+}
+

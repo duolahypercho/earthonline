@@ -1266,6 +1266,60 @@
       "master": "opaque",
       "source": "estimate: unlit amber lamp cells behind a clear cover, not yet measured from a photograph",
       "params": {"color": "#D06A08", "roughness": 0.18, "metalness": 0.99, "grain": 0.0}
+    },
+    {
+      "id": "car/finish-extra/bus-floor",
+      "master": "opaque",
+      "source": "the city bus model's own colour and roughness (cityBus-lod0.glb)",
+      "params": {"color": "#424445", "roughness": 0.75, "metalness": 0.0, "grain": 0.04, "surface": {"value": "vinyl-floor-speckle", "kind": "name", "scopes": ["material"]}}
+    },
+    {
+      "id": "car/finish-extra/bus-floor-ramp",
+      "master": "opaque",
+      "source": "the city bus model's own colour and roughness (cityBus-lod0.glb)",
+      "params": {"color": "#4D5155", "roughness": 0.85, "metalness": 0.0, "grain": 0.04, "surface": {"value": "rubber-ribbed", "kind": "name", "scopes": ["material"]}}
+    },
+    {
+      "id": "car/finish-extra/bus-seat-vinyl",
+      "master": "opaque",
+      "source": "the city bus model's own colour and roughness (cityBus-lod0.glb)",
+      "params": {"color": "#30363F", "roughness": 0.46, "metalness": 0.0, "grain": 0.04, "surface": {"value": "leather-fine", "kind": "name", "scopes": ["material"]}}
+    },
+    {
+      "id": "car/finish-extra/bus-ceiling",
+      "master": "opaque",
+      "source": "the city bus model's own colour and roughness (cityBus-lod0.glb)",
+      "params": {"color": "#CECDC7", "roughness": 0.8, "metalness": 0.0, "grain": 0.04, "surface": {"value": "panel-perforated", "kind": "name", "scopes": ["material"]}}
+    },
+    {
+      "id": "car/finish-extra/bus-cove",
+      "master": "opaque",
+      "source": "the city bus model's own colour and roughness (cityBus-lod0.glb)",
+      "params": {"color": "#74716C", "roughness": 0.62, "metalness": 0.0, "grain": 0.04, "surface": {"value": "plastic-hard-grain", "kind": "name", "scopes": ["material"]}}
+    },
+    {
+      "id": "car/finish-extra/bus-soffit",
+      "master": "opaque",
+      "source": "the city bus model's own colour and roughness (cityBus-lod0.glb)",
+      "params": {"color": "#93908B", "roughness": 0.6, "metalness": 0.0, "grain": 0.04, "surface": {"value": "plastic-hard-grain", "kind": "name", "scopes": ["material"]}}
+    },
+    {
+      "id": "car/finish-extra/bus-rail-stainless",
+      "master": "opaque",
+      "source": "the city bus model's own colour and roughness (cityBus-lod0.glb)",
+      "params": {"color": "#C5C4C0", "roughness": 0.3, "metalness": 1.0, "grain": 0.04, "surface": {"value": "aluminium-brushed", "kind": "name", "scopes": ["material"]}}
+    },
+    {
+      "id": "car/finish-extra/bus-grab-yellow",
+      "master": "decal",
+      "source": "the city bus model's own colour and roughness (cityBus-lod0.glb)",
+      "params": {"color": "#E7B61D", "roughness": 0.36, "metalness": 0.0, "coverage": 0.96, "surface": {"value": "paint-orange-peel", "kind": "name", "scopes": ["material"]}}
+    },
+    {
+      "id": "car/finish-extra/bus-step-yellow",
+      "master": "decal",
+      "source": "the city bus model's own colour and roughness (cityBus-lod0.glb)",
+      "params": {"color": "#E5BF21", "roughness": 0.55, "metalness": 0.0, "coverage": 0.96, "surface": {"value": "rubber-ribbed", "kind": "name", "scopes": ["material"]}}
     }
   ]
 }

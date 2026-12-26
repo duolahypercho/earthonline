@@ -8,14 +8,14 @@ use anyhow::{Result, ensure};
 use std::sync::OnceLock;
 
 /// The names a finish may give. One the index does not list draws flat.
-pub const NAMES: [&str; 16] = [
+pub const NAMES: [&str; 18] = [
     "leather-fine", "leather-nappa", "leather-perforated", "fabric-woven", "fabric-sport", "suede", "headliner-knit",
     "carpet-loop", "plastic-soft-grain", "plastic-hard-grain", "plastic-trim-coarse", "rubber-ribbed", "carbon-twill",
-    "wood-open-pore", "aluminium-brushed", "paint-orange-peel",
+    "wood-open-pore", "aluminium-brushed", "paint-orange-peel", "vinyl-floor-speckle", "panel-perforated",
 ];
 
 /// The most layers the texture holds.
-pub const MAX_LAYERS: usize = 16;
+pub const MAX_LAYERS: usize = 18;
 
 /// The index, under `native/`.
 pub const INDEX: &str = "eo-agents/data/vehicle-surfaces.json";
@@ -28,6 +28,22 @@ pub struct Layer {
     pub sha256: String,
     /// The picture's side on the part, mm.
     pub tile_mm: f64,
+    /// How much of the colour the height channel takes where it is 0.
+    #[serde(default = "groove")]
+    pub tone: f64,
+    /// The height channel's mean, for a tile whose height is its colour (flecks,
+    /// holes): the finish's colour is then kept on average, near and far. 1: a groove.
+    #[serde(default = "one")]
+    pub mean_b: f64,
+}
+
+/// How much a groove's floor is darkened (an estimate).
+fn groove() -> f64 {
+    0.3
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 #[derive(serde::Deserialize)]
@@ -107,5 +123,38 @@ mod fleet_tests {
             }
         }
         assert!(without.is_empty(), "no surface on {without:?}");
+    }
+}
+
+#[cfg(test)]
+mod bus_tests {
+    /// Every part of the city bus binds a role and a finish by its name, and every part that
+    /// has a grain (inside the cabin, its trim, seals, rails and steps) draws a surface.
+    #[test]
+    fn car_surface_reaches_every_bus_part() {
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        for level in 0..3 {
+            let bytes = std::fs::read(root.join(format!("public/assets/vehicles/city-bus/cityBus-lod{level}.glb"))).unwrap();
+            let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let doc: serde_json::Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+            for m in doc["materials"].as_array().unwrap() {
+                let name = m["name"].as_str().unwrap();
+                let mut row = crate::AgentMaterial::default();
+                let bound = crate::automotive::Bindings::default().bind_named(name, &mut row, None);
+                assert!(bound.is_some(), "lod{level} {name}: no role");
+                let role = name.split(['|', '@']).next().unwrap().trim();
+                let grained = matches!(
+                    role,
+                    "VehicleFloor" | "VehicleHeadliner" | "VehicleSeatInsert" | "VehicleSeatFabric" | "VehicleInterior"
+                        | "VehicleInteriorTrim" | "VehicleLeather" | "VehicleRubberSeal" | "VehicleTrimBlack" | "VehicleTrimSatin"
+                ) || name.contains("@bus-");
+                let layer = (row.rough_flatten.abs() as u32) >> 17;
+                assert!(!grained || layer != 0, "lod{level} {name}: no surface");
+                if let Some((_, finish)) = name.split_once("@bus-") {
+                    let p = crate::automotive::find(&format!("bus-{finish}")).unwrap_or_else(|| panic!("{name}: no finish"));
+                    assert_eq!(layer as usize, super::layer_of(p.surface), "{name}: not its finish");
+                }
+            }
+        }
     }
 }
