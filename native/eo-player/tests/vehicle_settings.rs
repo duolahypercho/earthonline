@@ -15,6 +15,8 @@ mod boxed;
 mod contact;
 #[path = "vehicle_settings/marks.rs"]
 mod marks;
+#[path = "vehicle_settings/stuck.rs"]
+mod stuck;
 #[path = "vehicle_settings/performance.rs"]
 mod performance;
 

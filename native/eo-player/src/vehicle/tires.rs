@@ -9,6 +9,10 @@ use rapier3d::prelude::*;
 /// Minimum cosine between contact normal and chassis up before Rapier's
 /// `1 / cos` slope projection is treated as a grazing lip/kerb face.
 const GRAZING_MIN_COS: f32 = 0.60;
+/// A torque converter's multiplication at stall (passenger cars: about 1.8 to 2.2).
+const STALL_TORQUE: f64 = 1.9;
+/// The most a traction-controlled car's tread runs ahead of the road while it is held, m/s.
+const STALL_SLIP_MPS: f64 = 4.0;
 
 #[derive(Clone, Copy)]
 struct BrakePatch {
@@ -202,6 +206,21 @@ impl Vehicle {
             wheel_force = wheel_force.min(s.mass_kg * (drive.reverse_accel_mps2 + uphill)) * taper;
         }
         let mut force = throttle * wheel_force * power;
+        // (`drive_feel`) held at full throttle against something for half a second, the car gives
+        // what a stalled torque converter does and lets the driven wheels spin: it shoves or
+        // smokes, it never just sits. A launch is past this speed long before.
+        let held = drive.drive_feel && throttle.abs() > 0.9 && speed.abs() < 0.5;
+        self.stalled = if held { self.stalled.saturating_add(1) } else { 0 };
+        let mut tyres = *drive;
+        if self.stalled > 30 {
+            if drive.automatic {
+                force *= STALL_TORQUE;
+            }
+            tyres.traction_control = false;
+            // what is light enough to push, it pushes (breakaway.rs)
+            let way = *p.bodies[self.body].rotation() * Vector::Z * throttle.signum() as f32;
+            world.breakaway.shove(self.body, way, force.abs().min(0.6 * s.mass_kg * tuning::GRAVITY_MPS2));
+        }
         // (`drive_feel`) an automatic in gear with both pedals up creeps, and holds on a gentle slope.
         if drive.drive_feel && drive.automatic && c.throttle == 0.0 && c.brake == 0.0 && !c.handbrake && power > 0.0 {
             let [creep_mps, creep_mps2] = drive.creep;
@@ -478,9 +497,13 @@ impl Vehicle {
                     turning_kg: drive.turning_kg(s.wheel_radius, self.transmission, share) as f32,
                 };
                 let mut over = now.slip_mps as f32;
-                let answer = slip::step(&mut over, &demand, drive);
+                let answer = slip::step(&mut over, &demand, &tyres);
                 now.slip_mps = over.into();
                 (drive_j, brake_imp, side_cap, grip) = (answer.drive, answer.brake, answer.side, answer.grip);
+                // a car with traction control still breaks its wheels loose here, but not away
+                if self.stalled > 30 && drive.traction_control {
+                    now.slip_mps = now.slip_mps.clamp(-STALL_SLIP_MPS, STALL_SLIP_MPS);
+                }
             }
             w.brake = brake_imp;
             patches[i] = Some(BrakePatch {

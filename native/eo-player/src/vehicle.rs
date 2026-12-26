@@ -418,6 +418,8 @@ pub struct Vehicle {
     /// The last step's wheels, in [`DRIVEN`]'s order. Their slip carries into the next.
     wheels: [WheelTelemetry; 4],
     crash: wreck::Read,
+    /// Steps at full throttle without getting anywhere (tires.rs, `drive_feel`).
+    stalled: u16,
 }
 
 /// One wheel after a step.
@@ -595,7 +597,7 @@ impl Vehicle {
             let (axle_tuning, rest) = spec.wheel(z == spec.front_axle_z);
             controller.add_wheel(Vector::new(x as f32, y, z as f32), Vector::new(0.0, -1.0, 0.0), Vector::new(-1.0, 0.0, 0.0), rest as f32, spec.wheel_radius as f32, &axle_tuning);
         }
-        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, tuned_at: settings::revision(), spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default(), wheels: Default::default(), crash: Default::default() }
+        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, tuned_at: settings::revision(), spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default(), wheels: Default::default(), crash: Default::default(), stalled: 0 }
     }
 
     /// Drive by the car's settings as they are now, if they were edited since the last step.
