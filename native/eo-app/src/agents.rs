@@ -139,6 +139,22 @@ pub static BUSY_STREETS: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 
 /// The street-life look switches that every mode's parser takes the same way:
 /// `--people-loose` and `--car-street-mix` (eo-agents car_mix.rs), both off by
+/// (`--wheel-travel`, off by default) the driven cars' wheels move on their springs.
+static WHEEL_TRAVEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How far each of `v`'s wheels stands over its resting place: the spring's
+/// resting length under the body is the design gap, so a shorter one is a wheel
+/// pressed up into its arch and a longer one a wheel hanging.
+fn wheel_travel(v: &eo_player::vehicle::Vehicle) -> u32 {
+    let mut travel = [0f32; 4];
+    for w in v.controller.wheels() {
+        let at = w.chassis_connection_point_cs;
+        let corner = if at.z > 0.0 { 0 } else { 2 } + if at.x > 0.0 { 0 } else { 1 };
+        travel[corner] = v.spec.design_gap() as f32 - w.raycast_info().suspension_length;
+    }
+    eo_agents::feed::pack_wheel_travel(travel)
+}
+
 /// The car effects' quads for this frame, seen from `cam` and lit by the
 /// drawn sun and sky (eo-player car_fx.rs, eo-render car_fx.rs). A replay calls
 /// `CarFx::frame` for its car and then this.
@@ -165,6 +181,7 @@ pub fn life_switch(arg: &str) -> bool {
         "--people-loose" | "--no-people-loose" => PEOPLE_LOOSE.store(arg == "--people-loose", std::sync::atomic::Ordering::Relaxed),
         "--busy-streets" | "--no-busy-streets" => BUSY_STREETS.store(arg == "--busy-streets", std::sync::atomic::Ordering::Relaxed),
         "--car-street-mix" | "--no-car-street-mix" => eo_agents::car_mix::set_street_mix(arg == "--car-street-mix"),
+        "--wheel-travel" | "--no-wheel-travel" => WHEEL_TRAVEL.store(arg == "--wheel-travel", std::sync::atomic::Ordering::Relaxed),
         "--bridge-flow" | "--no-bridge-flow" => BRIDGE_FLOW.store(arg == "--bridge-flow", std::sync::atomic::Ordering::Relaxed),
         "--platform-riders" | "--no-platform-riders" => {} // read by trains.rs `platform_riders`
         _ => return eo_player::car_fx::switch(arg),
@@ -8043,6 +8060,10 @@ impl PlayerVisual {
                     c.color = eo_agents::bus_livery::encode(c.color, self.paint.livery(k).unwrap_or(n));
                 }
                 if v.wrecked() { c.flags |= hazard_flags(self.time) }
+                // (`--wheel-travel`) the springs' own travel; the coupe's `clip` is its panels'.
+                if WHEEL_TRAVEL.load(std::sync::atomic::Ordering::Relaxed) && body != "localCoupe" {
+                    c.clip |= wheel_travel(v);
+                }
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
                 }
