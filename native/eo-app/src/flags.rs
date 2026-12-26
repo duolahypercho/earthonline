@@ -369,6 +369,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--tower-heights".into(), "--no-tower-heights".into()));
     registered.insert(("--open-crown".into(), "--no-open-crown".into()));
     registered.insert(("--wall-variance".into(), "--no-wall-variance".into()));
+    registered.insert(("--true-glass".into(), "--no-true-glass".into()));
     registered.insert(("--tower-roofs".into(), "--no-tower-roofs".into()));
     registered.insert(("--victorian-detail".into(), "--no-victorian-detail".into()));
     registered.insert(("--people-loose".into(), "--no-people-loose".into()));

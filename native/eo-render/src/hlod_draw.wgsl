@@ -2288,6 +2288,12 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
             }
         }
 
+        if (TG_ON) {
+            // (`--true-glass`, rooms.wgsl) coated office glass, or nearly clear glass in masonry
+            let coated = (mat_cls >= 1u && mat_cls <= 3u) || (mat_cls == 0u && is_tower);
+            let g_l = max(dot(glass_f0, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-3);
+            glass_f0 = glass_f0 / g_l * select(TG_PLAIN, TG_COATED, coated);
+        }
         if (FL_WALL_LIFE) {
             if (mat_cls >= 4u) {
                 glass_f0 = vec3<f32>(CW_STONE_F0); // windows that differ from the wall round them
@@ -2362,7 +2368,7 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 let a2_hl = r0_hl * r0_hl * r0_hl * r0_hl + (HL_PANE_JIT.x * HL_PANE_JIT.x + HL_PANE_JIT.y * HL_PANE_JIT.y) / 12.0 * (1.0 - near_p * near_p);
                 aaa_glass_rough = sqrt(sqrt(a2_hl));
 // sf:AAA_BUILDINGS+
-                aaa_glass_f0 = clamp(glass_f0 * (1.0 + batch_h), vec3<f32>(select(0.09, 0.045, FL_WALL_LIFE)), vec3<f32>(0.46));
+                aaa_glass_f0 = clamp(glass_f0 * (1.0 + batch_h), vec3<f32>(select(0.09, 0.045, FL_WALL_LIFE || TG_ON)), vec3<f32>(select(0.46, 0.2, TG_ON)));
                 aaa_glass_n = gn_hl;
                 aaa_glass_room = room_albedo * select(0.75, 0.28, is_tower && glass_cov > 0.36) * slab_hl;
                 if (FL_WALL_LIFE) {

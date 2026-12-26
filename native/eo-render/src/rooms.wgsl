@@ -5023,3 +5023,22 @@ fn wv_lintel(n: vec3<f32>, sun: vec3<f32>, up: f32, storey: f32, wh: f32, fy: f3
     let share = min(drop / storey, wh * 0.6);
     return 1.0 - 0.75 * wv_pulse(up - (wh - share), share, fy / storey);
 }
+
+// ---- (`--true-glass`, far_wear.rs) a far pane mirrors as glass does ----
+// Uncoated glass reflects 4-8 % face on, coated office glass 15-25 %. The
+// landmark and far shaders drew 16-36 %, so a dark window matched its wall and
+// a front washed out to the wall's tone. With the switch: punched windows
+// in stone and precast F0 `TG_PLAIN`, curtain walls `TG_COATED`; the opening of
+// a landmark's punched grid is its glass and the shadowed reveal round it.
+const TG_ON: bool = false;
+const TG_PLAIN: f32 = 0.05;
+const TG_COATED: f32 = 0.15;
+const TG_REVEAL: vec2<f32> = vec2<f32>(1.15, 1.2);
+
+// the share of a landmark grid's module and storey that reads dark
+fn tg_opening(glaze: vec2<f32>) -> vec2<f32> {
+    if (!TG_ON || glaze.x * glaze.y >= 0.5) {
+        return glaze;
+    }
+    return min(glaze * TG_REVEAL, vec2<f32>(0.85));
+}

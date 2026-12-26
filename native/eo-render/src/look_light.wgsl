@@ -1857,7 +1857,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if ((SF_WINDOW_SUNLIGHT || SF_GLASS_RT) && glass && lk_win_f0 > 0.0) {
         // (`--wavy-glass`, rooms.wgsl) a clean uncoated pane: F0 0.043 a face, about 8 % for the two
         // at normal incidence; coated office glass (0.2 and up) keeps its own
-        f0 = vec3<f32>(select(lk_win_f0, min(lk_win_f0, GW_F0), GW_ON && lk_win_f0 < 0.2));
+        f0 = vec3<f32>(select(lk_win_f0, min(lk_win_f0, GW_F0), (GW_ON || TG_ON) && lk_win_f0 < 0.2));
     }
 // sf:end
 // sf:INTERIOR_PBR+
@@ -3919,7 +3919,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             let gr = clamp(aaa_glass_rough, 0.015, 0.22);
             let gnv = max(dot(gn, v), 1e-3);
             let g_dfg = lk_dfg(gnv, gr);
-            let g_fres = aaa_glass_f0 + (vec3<f32>(1.0) - aaa_glass_f0) * pow(1.0 - gnv, 3.6);
+            let g_fres = aaa_glass_f0 + (vec3<f32>(1.0) - aaa_glass_f0) * pow(1.0 - gnv, select(3.6, 5.0, TG_ON));
             let g_fss = max(aaa_glass_f0 * g_dfg.x + vec3<f32>(g_dfg.y), g_fres * 0.98);
             let gr_vec = reflect(-v, gn);
             let g_rt_cov = SF_GLASS_RT && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && lk_rt_near && gcov > 0.35 && abs(ng.y) < 0.72;

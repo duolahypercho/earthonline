@@ -4,6 +4,7 @@ mod pcg_neighborhood;
 mod determinism;
 mod facade_orders;
 mod sheds_roofs;
+mod tower_front_share;
 mod tower_outlines;
 mod tower_records;
 mod front_doors;
