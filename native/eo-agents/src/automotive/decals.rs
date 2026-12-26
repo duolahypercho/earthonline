@@ -1,5 +1,5 @@
 //! The stickers and marks an SF car carries (Docs/CAR-MATERIALS-PLAN.md, step CM9; decision
-//! 5: drawn, generic, no real numbers, behind `--car-decals`, off until the owner keeps them).
+//! 5: drawn, generic, no real numbers, behind `--car-decals`, on in the play look since 2026-12-25).
 //!
 //! Three tracked files, read here:
 //! - `data/car-decals.json`: the records (`eo_assets::material_record`, CM2's shape): each
