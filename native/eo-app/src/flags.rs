@@ -322,6 +322,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--crown-form".into(), "--no-crown-form".into()));
     registered.insert(("--crown-rim".into(), "--no-crown-rim".into()));
     registered.insert(("--leaf-size".into(), "--no-leaf-size".into()));
+    registered.insert(("--leaf-glow".into(), "--no-leaf-glow".into()));
+    registered.insert(("--lawn-patches".into(), "--no-lawn-patches".into()));
     registered.insert(("--park-soil-tone".into(), "--no-park-soil-tone".into()));
     registered.insert(("--tree-stature".into(), "--no-tree-stature".into()));
     registered.insert(("--scattered-undersides".into(), "--no-scattered-undersides".into()));

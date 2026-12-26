@@ -179,7 +179,7 @@ pub fn wgsl() -> String {
         crate::lawn_blades::sward::light::LAI_PER_M as f32,
         crate::lawn_blades::sward::light::constants(),
         crate::wgsl!("lawn_blades_sward_light.wgsl"),
-        crate::wgsl!("one_lawn.wgsl"),
+        crate::lawn_patches::source(crate::wgsl!("one_lawn.wgsl")),
     )
 }
 
