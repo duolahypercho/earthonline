@@ -4990,6 +4990,75 @@ fn ga_marks(s: ptr<function, Surface>, world: vec3<f32>, g: vec2<f32>, dpx: vec3
     (*s).rough = clamp((*s).rough - 0.2 * oil - 0.06 * streak, 0.3, 1.0);
 }
 
+// (`--kerb-marks`) A colour zone's paint (CVC 21458's five, as SF paints
+// them): chalky in places, chipped most along the top's outer edge.
+fn km_paint(world: vec3<f32>, along: f32, half_len: f32, seed: f32, fw: f32, top: bool, across: f32) -> vec4<f32> {
+    let code = u32(floor(seed));
+    var col = vec3<f32>(0.30, 0.035, 0.028);
+    if (code == 1u) {
+        col = vec3<f32>(0.62, 0.61, 0.56);
+    } else if (code == 2u) {
+        col = vec3<f32>(0.035, 0.22, 0.075);
+    } else if (code == 3u) {
+        col = vec3<f32>(0.62, 0.40, 0.025);
+    } else if (code == 4u) {
+        col = vec3<f32>(0.030, 0.11, 0.36);
+    }
+    let rnd = fract(seed);
+    let chalk = clamp(0.15 + 0.5 * rnd + (st_noise(world.xz / 1.7 + rnd * 9.0) - 0.5) * 0.6, 0.0, 0.7);
+    col = mix(col, vec3<f32>(dot(col, CC0_LUMA) * 1.25 + 0.04), chalk * 0.6);
+    col = col * (0.82 + 0.36 * st_noise(world.xz / 0.14 + world.y * 7.0));
+    // chips: down to concrete, more where tyres and shoes catch the edge.
+    let edge = select(0.0, 1.0 - smoothstep(0.02, 0.09, abs(across) - 0.01), top);
+    let chips = st_noise(world.xz / 0.035 + world.y * 23.0 + rnd * 3.0) * 0.6 + st_noise(world.xz / 0.16 + rnd) * 0.4;
+    let lo = 0.68 - 0.20 * edge;
+    let bare = mix(0.18 + 0.2 * edge, smoothstep(lo, lo + 0.07, chips), 1.0 - smoothstep(0.015, 0.08, fw));
+    let ends = 1.0 - smoothstep(half_len - 0.04, half_len, abs(along));
+    return vec4<f32>(col, (1.0 - bare) * 0.94 * ends);
+}
+
+// A house number stencilled black on a white patch: four seven-segment digits.
+fn km_number(along: f32, across: f32, half_len: f32, seed: f32, fw: f32) -> vec4<f32> {
+    let patch_cover = (1.0 - smoothstep(half_len - 0.01, half_len, abs(along))) * (1.0 - smoothstep(0.062, 0.070, abs(across)));
+    var col = vec3<f32>(0.55, 0.54, 0.50);
+    let x = (along + half_len - 0.02) / 0.10;
+    let k = floor(x);
+    if (k >= 0.0 && k < 4.0 && fw < 0.03) {
+        let digit = u32(st_hash(vec2<f32>(k, floor(seed * 997.0))) * 10.0) % 10u;
+        var lit = array<u32, 10>(0x3fu, 0x06u, 0x5bu, 0x4fu, 0x66u, 0x6du, 0x7du, 0x07u, 0x7fu, 0x6fu);
+        let bits = lit[digit];
+        let p = vec2<f32>((fract(x) - 0.4) * 0.10, across);
+        var ink = 0.0;
+        // segments a..g: top, upper right, lower right, bottom, lower left, upper left, middle.
+        var seg = array<vec4<f32>, 7>(
+            vec4<f32>(0.0, 0.045, 0.022, 0.007), vec4<f32>(0.022, 0.0225, 0.007, 0.0225),
+            vec4<f32>(0.022, -0.0225, 0.007, 0.0225), vec4<f32>(0.0, -0.045, 0.022, 0.007),
+            vec4<f32>(-0.022, -0.0225, 0.007, 0.0225), vec4<f32>(-0.022, 0.0225, 0.007, 0.0225),
+            vec4<f32>(0.0, 0.0, 0.022, 0.007));
+        for (var i = 0u; i < 7u; i = i + 1u) {
+            if ((bits & (1u << i)) != 0u) {
+                let d = abs(p - seg[i].xy) - seg[i].zw;
+                ink = max(ink, 1.0 - smoothstep(-0.5 * fw, 0.5 * fw + 0.001, max(d.x, d.y)));
+            }
+        }
+        col = mix(col, vec3<f32>(0.025), ink);
+    }
+    let worn = 0.75 + 0.25 * smoothstep(0.3, 0.6, st_noise(vec2<f32>(along, across) / 0.02 + seed * 11.0));
+    return vec4<f32>(col, patch_cover * worn);
+}
+
+// A side sewer's vent lid: a round or square iron cap, about 13 cm.
+fn km_vent(along: f32, across: f32, seed: f32, fw: f32) -> vec4<f32> {
+    let p = vec2<f32>(along, across);
+    let r = 0.062 + 0.012 * fract(seed * 13.0);
+    let d = select(length(p), max(abs(p.x), abs(p.y)), fract(seed * 7.0) < 0.4) - r;
+    let cover = 1.0 - smoothstep(-0.5 * fw, 0.5 * fw + 0.002, d);
+    let ring = 1.0 - smoothstep(0.004, 0.006 + fw, abs(d + 0.012));
+    let holes = (1.0 - smoothstep(0.004, 0.007, length(abs(p) - vec2<f32>(0.022)))) * (1.0 - smoothstep(0.004, 0.02, fw));
+    let col = vec3<f32>(0.075, 0.062, 0.050) * (1.0 + 0.8 * ring) * (1.0 - 0.8 * holes);
+    return vec4<f32>(col, cover);
+}
+
 // Dry street brick, linear (sRGB about 120, 85, 70).
 const PV_BRICK: vec3<f32> = vec3<f32>(0.170, 0.087, 0.060);
 
@@ -6523,6 +6592,23 @@ fn cc0_street_decals(f: ptr<function, StTap>, world: vec3<f32>, cls: u32, dpx: v
                     let pc = wx_kerb_paint(world, along, d1.x, seed, length(gxa) + length(gya));
                     cc0_p_alb = vec4<f32>(mix(cc0_p_alb.rgb, pc.rgb, pc.w), max(cc0_p_alb.w, pc.w));
                     cc0_p_rough = vec2<f32>(0.7, max(cc0_p_rough.y, pc.w));
+                }
+            } else if (kind == CC0_DK_KERB_ZONE || kind == CC0_DK_KERB_NUMBER || kind == CC0_DK_VENT) {
+                // (`--kerb-marks`) read at arm's length only: gone by 60 m.
+                let near = 1.0 - smoothstep(45.0, 60.0, length(frame.cam_pos.xyz - world));
+                let fw_k = length(gxa) + length(gya);
+                if (near > 0.0) {
+                    var km = vec4<f32>(0.0);
+                    if (kind == CC0_DK_KERB_ZONE && (cls == SC_KERB_FACE || cls == SC_KERB_TOP)) {
+                        km = km_paint(world, along, d1.x, seed, fw_k, cls == SC_KERB_TOP, across);
+                    } else if (kind == CC0_DK_KERB_NUMBER && cls == SC_KERB_TOP) {
+                        km = km_number(along, across, d1.x, seed, fw_k);
+                    } else if (kind == CC0_DK_VENT && walk) {
+                        km = km_vent(along, across, seed, fw_k);
+                    }
+                    let a = km.w * near;
+                    cc0_p_alb = vec4<f32>(mix(cc0_p_alb.rgb, km.rgb, a), max(cc0_p_alb.w, a));
+                    cc0_p_rough = vec2<f32>(0.66, max(cc0_p_rough.y, a));
                 }
             } else if (kind == CC0_DK_WALK_EDGE) {
                 // weathering (`--grime`; placed only with it): dirt along the building line, ragged.

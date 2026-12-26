@@ -25,9 +25,11 @@
 //!   Gate's movable median as separate hinged units.
 //! - `--garage-aprons` (eo-street street_dress.rs, which reads it): a kerb cut
 //!   and a marked apron at every house's garage door.
+//! - `--kerb-marks` (cc0_decals.rs `kerb_marks`): painted kerb zones, house
+//!   numbers on the kerb and sewer vent lids, near the camera.
 
 /// The switches, for the parsers and the switch list.
-pub const SWITCHES: [&str; 18] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier", "--garage-aprons", "--no-garage-aprons"];
+pub const SWITCHES: [&str; 20] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier", "--garage-aprons", "--no-garage-aprons", "--kerb-marks", "--no-kerb-marks"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -82,6 +84,11 @@ pub fn road_age() -> bool {
     *ON.get_or_init(|| from_command_line("--road-age", "--no-road-age"))
 }
 
+pub fn kerb_marks() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| from_command_line("--kerb-marks", "--no-kerb-marks"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +105,13 @@ mod tests {
         assert!(!reads_as_water(false, true, high), "a city block with no return is land");
         assert!(reads_as_water(false, true, eo_water::SEA_LEVEL_Y - 3.0), "the bay stays water");
         assert!(!reads_as_water(true, false, high));
+        use crate::cc0_decals::{KERB_BLUE, KERB_GREEN, KERB_WHITE, KERB_YELLOW, kerb_colour_for};
+        assert_eq!(kerb_colour_for("theatre", "yes"), Some(KERB_WHITE));
+        assert_eq!(kerb_colour_for("", "hotel"), Some(KERB_WHITE));
+        assert_eq!(kerb_colour_for("cafe", "yes"), Some(KERB_GREEN));
+        assert_eq!(kerb_colour_for("", "retail"), Some(KERB_YELLOW));
+        assert_eq!(kerb_colour_for("library", "yes"), Some(KERB_BLUE));
+        assert_eq!(kerb_colour_for("", "house"), None);
         assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--deck"));
     }
 }

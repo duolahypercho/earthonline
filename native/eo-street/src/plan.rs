@@ -529,6 +529,11 @@ impl Entry {
             .find(|sp| s >= sp[0] - 1e-3 && s <= sp[1] + 1e-3)
             .map(|sp| sp[2])
     }
+    /// The lowered driveway windows of a side (0 the +n walk), each as its
+    /// (flare start, flare end) along the run.
+    pub fn driveway_spans(&self, side: usize) -> Vec<(f64, f64)> {
+        self.driveway_cuts[side].iter().map(|w| (w.flare_lo, w.flare_hi)).collect()
+    }
     pub(crate) fn bus_zone_width(&self, side: usize, s: f64) -> Option<f64> {
         self.bus_zone_spans[side]
             .iter()
