@@ -165,6 +165,91 @@ fn upper_ribbons(mesh: &Mesh) -> Option<Vec<Vec<[usize; 2]>>> {
     Some(ribbons)
 }
 
+// The measured ribbons share the lid's translation. Preserve their
+// anchors and fan, lifting the shafts on opening and returning to the
+// authored sweep on closure. Paired heads have their own fitted strips.
+pub(super) fn lift_upper(mesh: &mut Mesh, hero: &Hero) {
+    let Some(ribbons) = upper_ribbons(mesh) else {
+        return;
+    };
+    let mut owners = vec![0usize; mesh.morphs.headers.len()];
+    for &header in &mesh.morphs.vertex_header {
+        if let Some(n) = owners.get_mut(header as usize) {
+            *n += 1;
+        }
+    }
+    for rows in ribbons {
+        let center = |[a, b]: [usize; 2]| {
+            (Vec3::from(mesh.tier.vertices[a].pos) + Vec3::from(mesh.tier.vertices[b].pos)) * 0.5
+        };
+        let root = center(rows[0]);
+        let eye = hero.eyes[usize::from(root.x < 0.0)];
+        let local = root - Vec3::from_slice(&eye);
+        if eye[3] <= 0.0 || local.y < -0.13 * eye[3] || local.z < 0.3 * eye[3] {
+            continue;
+        }
+        let blink = if root.x > 0.0 { AK_EYE_BLINK_L } else { AK_EYE_BLINK_R };
+        let shaft = center(rows[rows.len() - 1]) - root;
+        if shaft.z <= 0.0 {
+            continue;
+        }
+        // The inner and outer ends of the fan turn out towards the
+        // canthi. Use the source's own curvature and preserve its length.
+        let lateral = (local.x / eye[3]).abs().min(1.0);
+        let angle = (0.30 - shaft.y.atan2(shaft.z)).clamp(0.0, 0.56)
+            * (1.0 - lateral * lateral);
+        if angle <= 0.0 {
+            continue;
+        }
+        let extra = &mesh.extra;
+        let headers = &mesh.morphs.headers;
+        let header = |i: usize| extra[i].morph_vertex as usize;
+        let range = |i: usize| {
+            let h = headers[header(i)];
+            let start = h.delta_offset as usize;
+            start..start + h.delta_count as usize
+        };
+        if rows.iter().flatten().any(|&i| {
+            owners.get(header(i)) != Some(&1)
+                || !mesh.morphs.deltas[range(i)].iter().any(|d| {
+                    let (key, p, _) = crate::morphs::unpack_morph_delta(*d);
+                    key as usize == blink && p.y < -0.16 * eye[3]
+                })
+        }) {
+            continue;
+        }
+        let [a, b] = rows[0];
+        let span = Vec3::from(mesh.tier.vertices[b].pos) - Vec3::from(mesh.tier.vertices[a].pos);
+        let axis = span.normalize_or_zero();
+        if axis.x.abs() < 0.50 {
+            continue;
+        }
+        let rotation = glam::Quat::from_axis_angle(axis, -angle.copysign(axis.x));
+        for &i in rows.iter().flatten() {
+            let h = mesh.morphs.headers[mesh.extra[i].morph_vertex as usize];
+            let start = h.delta_offset as usize;
+            let span = start..start + h.delta_count as usize;
+            let vertex = &mut mesh.tier.vertices[i];
+            let origin = Vec3::from(vertex.pos);
+            let normal = envelope::normal(vertex);
+            let point = root + rotation * (origin - root);
+            let rotated = rotation * normal;
+            vertex.pos = point.to_array();
+            vertex.normal = pack_normal(rotated);
+            let tangent = &mut mesh.extra[i].tangent;
+            let [x, y, z, sign] = *tangent;
+            *tangent = pack_normal(rotation * Vec3::new(x as f32, y as f32, z as f32));
+            tangent[3] = sign;
+            for d in &mut mesh.morphs.deltas[span] {
+                let (key, dp, dn) = crate::morphs::unpack_morph_delta(*d);
+                if key as usize == blink {
+                    *d = crate::morphs::pack_morph_delta(key, dp + origin - point, dn + normal - rotated);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn upper(mesh: &mut Mesh, hero: &Hero) {
     let eyes = hero.eyes;
     if eyes.iter().any(|v| v[3] <= 0.0) {

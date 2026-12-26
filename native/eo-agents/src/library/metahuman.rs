@@ -1625,6 +1625,8 @@ impl Library {
                 portrait.speech_rig = actions::add_actions(&mut mesh, hero, offset);
                 if paired {
                     lashes::upper(&mut mesh, hero);
+                } else if eye_overlay {
+                    lashes::lift_upper(&mut mesh, hero);
                 }
                 root_shadow::bake(&mut mesh, style.brow_width);
                 envelope::hinges(&mut mesh, fit.as_ref().map(|f| f.rest.bind.as_slice()));
