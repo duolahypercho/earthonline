@@ -10,7 +10,7 @@
 use crate::Built;
 use crate::Collider;
 use crate::data::{GoldenGate, LandmarksJs, hex, num, pair};
-use crate::geometry::{ALL, GroundGrid, MeshArrays, NO_BOTTOM, NO_TOP, Rgb, shade, srgb_hex};
+use crate::geometry::{ALL, GroundGrid, MeshArrays, NO_BOTTOM, NO_TOP, Rgb, V3, shade, srgb_hex};
 use crate::suspension::{self, CableSpec, DeckColours, DeckSpec, DeckStandards, Frame, Run, SuspenderSpec, TrussSpec, stations};
 use serde_json::json;
 
@@ -574,6 +574,41 @@ const HAUNCH_RATIO: f64 = 0.15;
 const HAUNCH_STEPS: usize = 5;
 const CASING_LIP_M: [f64; 2] = [0.6, 0.3];
 
+/// (`--bridge-chamfers`, off unless asked; the last form wins) The openings'
+/// corner brackets as one clean chamfer in place of the five boxes, which read
+/// as a staircase of pixels at 4K (photographs of the towers from the deck and
+/// from the headlands show clipped corners).
+pub fn chamfers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::args().fold(false, |v, a| match a.as_str() {
+            "--bridge-chamfers" => true,
+            "--no-bridge-chamfers" => false,
+            _ => v,
+        })
+    })
+}
+
+/// A triangular prism: the triangle `t` extruded by `by`, every face turned
+/// outwards whichever way round `t` runs.
+fn wedge(mesh: &mut MeshArrays, t: [V3; 3], by: V3, color: Rgb) {
+    let u: [V3; 3] = t.map(|p| [p[0] + by[0], p[1] + by[1], p[2] + by[2]]);
+    let mid: V3 = std::array::from_fn(|k| (t[0][k] + t[1][k] + t[2][k] + u[0][k] + u[1][k] + u[2][k]) / 6.0);
+    let outward = |a: V3, b: V3, c: V3| {
+        let (e, f): (V3, V3) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+        let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+        (0..3).map(|k| n[k] * (a[k] - mid[k])).sum::<f64>() > 0.0
+    };
+    for [a, b, c] in [t, u] {
+        if outward(a, b, c) { mesh.tri(a, b, c, color) } else { mesh.tri(a, c, b, color) }
+    }
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        let [a, b, c, d] = [t[i], t[j], u[j], u[i]];
+        if outward(a, b, c) { mesh.quad(a, b, c, d, color) } else { mesh.quad(a, d, c, b, color) }
+    }
+}
+
 /// The leg stage (h0, h1, across, along; heights over the water) at a height over the water.
 fn stage_at(g: &GoldenGate, y: f64) -> [f64; 4] {
     let st = &g.leg_stages;
@@ -1076,6 +1111,19 @@ impl Ctx<'_> {
             let r = HAUNCH_RATIO * 2.0 * inner;
             let n = HAUNCH_STEPS;
             for sgn in [-1.0, 1.0] {
+                if chamfers() {
+                    let half = p.along / 2.0 - recess;
+                    let at = |dc: f64, s: f64, y: f64| {
+                        let [x, z] = self.site.axis_point(c + dc, sgn * s);
+                        [x, y, z]
+                    };
+                    let tri = [at(-half, inner, y_face), at(-half, inner - r, y_face), at(-half, inner, y_face + dir * r)];
+                    let far_face = at(half, inner, y_face);
+                    let by = std::array::from_fn(|k| far_face[k] - tri[0][k]);
+                    wedge(orange, tri, by, k.orange);
+                    wedge(far, tri, by, k.orange);
+                    continue;
+                }
                 for i in 0..n {
                     let reach = r * (n - i) as f64 / n as f64;
                     let (ya, yb) = (y_face + dir * r * i as f64 / n as f64, y_face + dir * r * (i + 1) as f64 / n as f64);
@@ -2232,5 +2280,30 @@ pub(crate) fn build_at(js: &LandmarksJs, ground: &GroundGrid, ca: &DeckStandards
             "suspenderPairsPerCable": suspenders,
             "bents": bents,
         }),
+    }
+}
+
+#[cfg(test)]
+mod chamfer_tests {
+    use super::*;
+
+    #[test]
+    fn the_chamfer_wedge_faces_outwards_whichever_way_its_triangle_runs() {
+        let t = [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [0.0, -3.0, 0.0]];
+        for tri in [t, [t[0], t[2], t[1]]] {
+            let mut m = MeshArrays::new("w");
+            wedge(&mut m, tri, [0.0, 0.0, 2.0], [1.0, 0.0, 0.0]);
+            assert_eq!(m.indices.len(), 3 * 8, "two ends and three quads");
+            // a closed solid wound outwards has its true volume, positive: 3 x 3 / 2 x 2.
+            let p = |i: u32| {
+                let v = 3 * i as usize;
+                [m.positions[v] as f64, m.positions[v + 1] as f64, m.positions[v + 2] as f64]
+            };
+            let volume: f64 = m.indices.chunks_exact(3).map(|f| {
+                let (a, b, c) = (p(f[0]), p(f[1]), p(f[2]));
+                (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
+            }).sum();
+            assert!((volume - 9.0).abs() < 1e-6, "{volume}");
+        }
     }
 }
