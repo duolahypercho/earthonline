@@ -550,7 +550,7 @@ fn summarise(rec: &LoadedRecord, c: &Classified, spec: &J) -> FarFacade {
     if let Some(t) = roof_tint {
         roof = mul(roof, hex_linear(t));
     }
-    if let Some(m) = rc::table().and_then(|t| t.get(&rec.key)) {
+    if let Some(m) = crate::roof_measured::measure_of(&rec.key) {
         let w = crate::roof_measured::weight(m.confidence);
         if w > 0.0 {
             let target = crate::roof_measured::target(&m, Some(wall));

@@ -6873,6 +6873,7 @@ pub fn street_constants_wgsl() -> String {
     c_("ST_ASPHALT_BASE", "vec3<f32>", v3(base));
     // x the aged-concrete fold (see `concrete_aged_fold`).
     c_("ST_CONCRETE_BASE", "f32", f(m.concrete_base_mean_linear * concrete_aged_fold()));
+    c_("TRUE_ROOFS", "bool", eo_kit::roof_measured::true_roofs().to_string()); // (`--true-roofs`, cc0.wgsl's flat-roof detail)
     // (`--garage-aprons`) the apron's own pour, by its colour (eo-street `GARAGE_APRON_RGB`).
     c_("GARAGE_APRONS", "bool", eo_street::street_dress::garage_aprons().to_string());
     let apron = eo_street::street_dress::GARAGE_APRON_RGB.map(|v| eo_look::math::srgb_to_linear(v as f64 / 255.0));

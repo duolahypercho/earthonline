@@ -945,6 +945,10 @@ pub fn pitched_roof_color(roof_rgb: [f32; 3], group: u32, form: i32) -> [f32; 3]
 }
 
 pub fn pitched_roof_color_measured(roof_rgb: [f32; 3], group: u32, form: i32, has_measured: bool) -> [f32; 3] {
+    // (`--true-roofs`) a measured slope draws its own colour, not a finish's.
+    if has_measured && eo_kit::roof_measured::true_roofs() {
+        return roof_rgb;
+    }
     let h = massing_hash(group, 109);
     let finish = if form == 6 {
         // Classic SF Edwardian/Victorian mansard finishes: dark slate, weathered terracotta, charcoal shingle, sage-slate.
@@ -1932,8 +1936,7 @@ struct RoofCap {
 
 /// the measured roof of building `b` and the share of it to take (none: no table, too unsure).
 fn roof_measure(ctx: &BakeContext, b: u32) -> Option<(eo_data::roof_colours::RoofMeasure, f32)> {
-    let t = eo_data::roof_colours::table()?;
-    let m = t.get(&ctx.city.buildings.get(b as usize)?.id)?;
+    let m = eo_kit::roof_measured::measure_of(&ctx.city.buildings.get(b as usize)?.id)?;
     let w = eo_kit::roof_measured::weight(m.confidence);
     (w > 0.0).then_some((m, w))
 }

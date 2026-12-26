@@ -991,7 +991,7 @@ pub fn drawn_materials(planned: &Planned, rung: u32) -> DrawnMaterials {
     }
     // the roof colour measured from aerial imagery, when a table is installed (none: as before).
     if !fg_authored {
-        if let Some(m) = eo_data::roof_colours::table().and_then(|t| t.get(plan.id.strip_prefix("sf-building-").unwrap_or(&plan.id))) {
+        if let Some(m) = crate::roof_measured::measure_of(plan.id.strip_prefix("sf-building-").unwrap_or(&plan.id)) {
             crate::roof_measured::apply(&mut materials, &mut tints, &m, !skip && finish.is_some());
         }
     }
