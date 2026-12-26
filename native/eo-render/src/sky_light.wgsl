@@ -614,7 +614,15 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
 // sf:SOURCE_LIGHTING+
         e *= incident;
 // sf:end
-        out = out + li.color * e * min(f, d2 / (LK_PI * src * src));
+        var hue_gain = 1.0;
+        if (SF_STANDING_WATER) {
+            // (`--standing-water`) signals, signs and lanterns: their coloured
+            // trails were lost under the white lamps'
+            let top = max(li.color.r, max(li.color.g, li.color.b));
+            let sat = (top - min(li.color.r, min(li.color.g, li.color.b))) / max(top, 1e-4);
+            hue_gain = 1.0 + 2.5 * smoothstep(0.3, 0.85, sat);
+        }
+        out = out + li.color * (e * hue_gain) * min(f, d2 / (LK_PI * src * src));
     }
     // Suppress grazing streak fireflies along sharply bent curb arrises & tilted curb-ramp flares
     // (`n.y < 0.90`) while keeping 100% full headlight/streetlamp streaks on wet streets & puddles.
@@ -2902,10 +2910,11 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
     // thin film that mirrors in patches: the water fills the asphalt's voids
     // and the stone tops stand out of it. `road_share` is the mirroring part.
     var road_share = 0.0;
-    if (SF_STANDING_WATER && asphalt && n_geom.y > 0.95 && skyu.more.z > 0.0) {
+    // Concrete is closer grained and drains better: a thinner, duller film.
+    if (SF_STANDING_WATER && n_geom.y > 0.95 && skyu.more.z > 0.0) {
         let patch_n = st_noise(world.xz * 0.45 + vec2<f32>(3.1, 7.7)) * 0.65 + st_noise(world.xz * 2.3) * 0.35;
-        road_share = skyu.more.z * soak * (1.0 - pud) * smoothstep(0.2, 0.75, patch_n);
-        sky_streak_pud = max(sky_streak_pud, 0.6 * road_share);
+        road_share = skyu.more.z * soak * (1.0 - pud) * smoothstep(0.2, 0.75, patch_n) * select(0.7, 1.0, asphalt);
+        sky_streak_pud = max(sky_streak_pud, select(0.35, 0.6, asphalt) * road_share);
     }
     sky_w2_water = max(soak, pud);
     if (held) {
@@ -2965,7 +2974,10 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
     var n = normalize(film_base + detail_n * (1.0 - clamp(soak * flat_k, 0.0, 1.0)));
     // (`road_share`) the film's patches polish the surface toward water's
     if (road_share > 0.0) {
-        (*s).rough = mix((*s).rough, min((*s).rough, 0.1), road_share);
+        (*s).rough = mix((*s).rough, min((*s).rough, select(0.2, 0.1, asphalt)), road_share);
+        if (!asphalt) {
+            (*s).albedo *= 1.0 - 0.18 * road_share; // wet concrete darkens
+        }
     }
     var w2_spark = 0.0;
     if (pud > 0.01) {

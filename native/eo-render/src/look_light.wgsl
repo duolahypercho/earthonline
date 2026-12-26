@@ -3707,6 +3707,13 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     var lk_rt_fss = fss * spec_occ;
     var lk_rt_n = ng;
+    // (`--standing-water`) Water levels over the road's triangles: traced with
+    // the mesh's own normal, two facets of a crowned road mirrored different
+    // things and met in a clean edge.
+    if (SF_STANDING_WATER && !is_water && !glass && ng.y > 0.95 && sky_w2_water > 0.05 &&
+        dot(n, v) > 0.0 && dot(reflect(-v, n), ng) > 0.0) {
+        lk_rt_n = n;
+    }
 // sf:SURFACE_LIGHTING+
     // A normal map on exposed metal must steer the traced lobe too. Reject
     // overturned normals and reflected rays below the geometric horizon.
@@ -4448,7 +4455,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // kept understated so impacts read as delicate water droplets rather than painted dots.
         let sp_light = (irr / LK_PI) * 0.42 + look.hemi_sky.xyz * 0.08 + key * 0.35 + local_lit * 0.85;
         // (`--lit-rain`) a splash crown by a lamp reads in a night photograph
-        lit = lit + sp_light * min(sky_rain_spark, 0.45) * select(1.0, 4.0, SF_LIT_RAIN);
+        // (walls show no glint under it: a drop on a wall is not seen from metres away)
+        let splash = select(1.0, 4.0 * smoothstep(0.85, 0.95, ng.y), SF_LIT_RAIN);
+        lit = lit + sp_light * min(sky_rain_spark, 0.45) * splash;
 // sf:WEATHER_FX_FLOOR&RT_SHADOWS+
         lk_sun_u = lk_sun_u + lk_key_unsh * (0.35 * min(sky_rain_spark, 0.45));
 // sf:WEATHER_FX_FLOOR+

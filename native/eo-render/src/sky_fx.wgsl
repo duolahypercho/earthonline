@@ -398,7 +398,11 @@ const FX_GLITTER_MSS: f32 = SKY_SEA_MSS * 4.0;
 // lamp's is up to 30), and the share a full-cutoff street lantern still spills
 // level with itself.
 const FX_STREAK_CROSS: f32 = 0.05;
-const FX_HIGH_LAMP_FAR: f32 = 3.0;
+const FX_HIGH_LAMP_FAR: f32 = 1.5;
+// a red beacon (a small flashing globe) beside a lamp of the same candela, and
+// the widest half angle of a column (rad; about 3 px of a 536 row frame).
+const FX_BEACON_SHARE: f32 = 0.1;
+const FX_STREAK_MAX_ANGLE: f32 = 0.0035;
 const FX_LANTERN_SPILL: f32 = 0.04;
 
 /// The in-plane facet tilt (rad) the reflection of a lamp `hl` m over the sea
@@ -496,6 +500,9 @@ fn glitter_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
             let cos_nadir = (he + hl) / length(vec2<f32>(dist, he + hl));
             toward = max(smoothstep(0.03, 0.34, cos_nadir), FX_LANTERN_SPILL);
         }
+        if (l.kind == 2u && l.color.r > 3.0 * max(l.color.g, l.color.b)) {
+            toward = FX_BEACON_SHARE;
+        }
         // a narrow column needs no broad-patch fade
         ci = l.color * lum.w * toward * 3.0 * skyu.more.y;
         far_gain = clamp(dist * dist / 22500.0, 1.0, mix(30.0, FX_HIGH_LAMP_FAR, high));
@@ -567,8 +574,17 @@ fn glitter_fs(in: FxOut) -> @location(0) vec4<f32> {
         let hl = max(lp.y - SKY_SEA_Y, 0.5);
         let dl = max(length(lp.xz - ex), 1.0);
         let x = clamp(along, 0.0, dl);
-        let wc = FX_STREAK_CROSS * (he * (dl - x) + hl * x) / dl + 0.15;
+        let wc = min(FX_STREAK_CROSS * (he * (dl - x) + hl * x) / dl + 0.15, FX_STREAK_MAX_ANGLE * along + 0.1);
         lum *= exp(-0.5 * across * across / (wc * wc));
+        // the ripples cut it into short level dashes, a couple of rows each, and
+        // no two lamps' columns are alike in strength
+        let seed = fract(sin(dot(floor(lp.xz), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+        let row = in.clip.y * 0.45 + seed * 61.0 + skyu.wet.w * 1.3;
+        let k = floor(row);
+        let h0 = fract(sin(k * 91.7 + seed * 17.0) * 43758.5453);
+        let h1 = fract(sin((k + 1.0) * 91.7 + seed * 17.0) * 43758.5453);
+        let dash = smoothstep(0.35, 0.75, mix(h0, h1, smoothstep(0.0, 1.0, fract(row))));
+        lum *= (0.15 + 1.9 * dash) * mix(0.35, 1.35, seed);
     }
     // The range fog on the way to the eye, as the water draws its own.
     let vd = dot(s - skyu.eye.xyz, skyu.cam_fwd.xyz) * sky_path_density(s.y - skyu.eye.y);
