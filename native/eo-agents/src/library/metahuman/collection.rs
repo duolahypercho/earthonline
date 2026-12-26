@@ -309,6 +309,24 @@ impl Registry {
             .collect();
     }
 
+    // Place the first look for each fitted target first. If that
+    // target also has a second cut of clothing, pair it with a different
+    // frame and groom. A sparse pack need not supply every combination.
+    pub(super) fn paired_outfits(&mut self, seed: u64) {
+        let all = self.entries.clone();
+        self.one_per_head(Some(seed));
+        for main in 0..self.targets {
+            let primary = &self.entries[main];
+            let top = |e: &Representation| e.parts[3].min(e.parts[4]);
+            if let Some(other) = all.iter()
+                .filter(|e| e.target == primary.target && top(e) != top(primary))
+                .max_by_key(|e| e.parts[2] != primary.parts[2])
+            {
+                self.entries.push(other.clone());
+            }
+        }
+    }
+
     pub(super) fn decode(
         &self,
         slot: usize,
@@ -395,6 +413,32 @@ mod tests {
             looks_per_target: None,
             instances,
         }
+    }
+
+    #[test]
+    fn resident_variants_keep_the_primary_look_and_use_complementary_parts() {
+        for seed in [0, 37, 42, u64::MAX] {
+            let mut single = collection().register().unwrap();
+            single.one_per_head(Some(seed));
+            let mut pairs = collection().register().unwrap();
+            pairs.paired_outfits(seed);
+            assert_eq!(pairs.len(), 2 * single.len());
+            for i in 0..single.len() {
+                let a = &pairs.entries[i];
+                let b = &pairs.entries[i + single.len()];
+                assert_eq!(a.parts, single.entries[i].parts);
+                assert_eq!(a.target, b.target);
+                assert_ne!(a.parts[2], b.parts[2]);
+                assert_ne!(a.parts[3], b.parts[3]);
+                assert_eq!(a.parts[4], b.parts[4]);
+            }
+        }
+        let mut sparse = collection();
+        sparse.instances.retain(|v| v.head == "face2" || v.outfits[0] == "jacket");
+        let mut pairs = sparse.register().unwrap();
+        pairs.paired_outfits(42);
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(pairs.target(2), 1);
     }
 
     #[test]

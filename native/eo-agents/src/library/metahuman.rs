@@ -264,6 +264,7 @@ enum LocalCast {
     Single,
     Styled,
     Residents(Option<u64>),
+    Profiles(u64),
     #[cfg(test)]
     Crowd,
 }
@@ -274,7 +275,7 @@ impl LocalCast {
         if hero {
             flags |= M_HERO_HEAD;
         }
-        if matches!(self, Self::Residents(Some(_))) && role == crate::M_ROLE_CLOTH {
+        if matches!(self, Self::Residents(Some(_)) | Self::Profiles(_)) && role == crate::M_ROLE_CLOTH {
             flags |= crate::M_RESIDENT_DYE;
         }
         flags
@@ -1388,6 +1389,17 @@ impl Library {
         self.assemble_local(root, LocalCast::Residents(seed), None, detail, hair.into(), None)
     }
 
+    /// Assemble complementary garments, fits and grooms while sharing
+    /// the verified source maps and the existing motion palette.
+    pub fn with_resident_profiles(
+        self,
+        root: &Path,
+        hair: crate::PortraitHair,
+        seed: u64,
+    ) -> Result<Self> {
+        self.assemble_local(root, LocalCast::Profiles(seed), None, true, hair.into(), None)
+    }
+
     #[cfg(test)]
     fn with_metahuman_crowd(self, root: &Path) -> Result<Self> {
         self.assemble_local(root, LocalCast::Crowd, None, false, crate::PortraitHair::Source.into(), None)
@@ -1415,20 +1427,31 @@ impl Library {
         );
         let portraits = matches!(mode, LocalCast::Single | LocalCast::Styled);
         validate_layers(&cast.actors, cast.collection.is_some())?;
-        let residents = matches!(mode, LocalCast::Residents(_));
+        let paired_outfits = matches!(mode, LocalCast::Profiles(_));
+        let wardrobe = match mode {
+            LocalCast::Residents(seed) => Some(seed),
+            LocalCast::Profiles(seed) => Some(Some(seed)),
+            _ => None,
+        };
+        let residents = wardrobe.is_some();
         let mut assembly = cast
             .collection
             .as_ref()
             .map(|c| c.build(&cast.actors))
             .transpose()?;
-        if let LocalCast::Residents(seed) = mode {
+        if let Some(seed) = wardrobe {
             ensure!(
                 cast.actors.iter().all(|a| {
                     a.hero.as_ref().is_some_and(|h| h.res == 1024 && h.body_res == 0)
                 }),
                 "a local crowd requires 1K fitted heads with the shared body atlas"
             );
-            assembly.as_mut().context("missing local crowd collection")?.one_per_head(seed);
+            let registry = assembly.as_mut().context("missing local crowd collection")?;
+            if let LocalCast::Profiles(key) = mode {
+                registry.paired_outfits(key);
+            } else {
+                registry.one_per_head(seed);
+            }
         }
         let count = assembly.as_ref().map_or(targets, |r| r.len());
         if portraits {
@@ -1593,6 +1616,7 @@ impl Library {
                 decode(&actor.read(&root, name, 128 << 20)?)
                     .with_context(|| format!("{} {name}", actor.name))
             };
+            let alternate = paired_outfits && slot >= targets;
             // Key profiles by the verified face identity. Reordering outfits
             // or installing further looks must not change anyone already cast.
             let build = if !detail || actor.sha256.contains_key("mesh1.eom") {
@@ -1600,7 +1624,8 @@ impl Library {
             } else if residents {
                 installed.faces[target].as_ref().and_then(|key| {
                     let count = (crate::humans::CAST_SIZE - 1) as u64;
-                    let index = 1 + (key.identity.saturating_sub(1) % count) as usize;
+                    let canonical = key.identity.saturating_sub(1) % count;
+                    let index = 1 + ((canonical + if alternate { 9 } else { 0 }) % count) as usize;
                     builder.lib.meta.builds.get(index).copied().flatten()
                 })
             } else if slot == 0 && fit.is_some() && eye_overlay {
@@ -1609,7 +1634,7 @@ impl Library {
                 None
             };
             let cut = match (residents, build, installed.faces[target].as_ref()) {
-                (true, Some(profile), Some(key)) => profile_cut(hair, key.identity, profile),
+                (true, Some(profile), Some(key)) => profile_cut(hair, key.identity.wrapping_add(if alternate { 5 } else { 0 }), profile),
                 _ => portrait_cut(hair, target),
             };
             let replace_hair = residents && cut != crate::PortraitHair::Source;
@@ -1627,11 +1652,12 @@ impl Library {
             let mut brow_width = style.brow_width;
             let hd_head_layer = if residents {
                 garment::fit(&mut mesh, &cast.pivots);
-                if let LocalCast::Residents(Some(seed)) = mode
+                if let Some(Some(seed)) = wardrobe
                     && let (Some(hero), Some(key)) = (&actor.hero, &installed.faces[target])
                     && !actor.sha256.contains_key("mesh1.eom")
                 {
                     shoulder = Some(Vec3::from(cast.pivots[crate::pose_pool::J_L_UARM]));
+                    let seed = if alternate { crate::human_dna::splitmix64(seed ^ 0x1319_8a2e_0370_7344) } else { seed };
                     garment::fit_build(&mut mesh, &cast.pivots, key, seed);
                     brow_width = proportions::fit(&mut mesh, hero, key, seed);
                 }
