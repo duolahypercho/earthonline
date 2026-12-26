@@ -195,6 +195,8 @@
       "source": "estimate: chosen so the car's timed runs match the road tests in Docs/VEHICLE-PHYSICS.md",
       "note": "Transit cargo, regular wheelbase, medium roof, 3.5 L, rear drive",
       "params": {
+        "own_curb_lb": {"value": 6000, "bounds": [500, 90000], "unit": "lb", "source": "2013 Mercedes-Benz Sprinter 2500 V6 diesel track test, 6,008 lb as tested, 0 to 60 mph in 11.8 s, https://www.edmunds.com/car-reviews/track-tests/2013-mercedes-benz-sprinter-2500-track-tested.html", "note": "the mass it was tested at, some load aboard"},
+        "own_driveline_efficiency": {"value": 0.82, "bounds": [0.3, 1], "source": "chosen so 0 to 60 mph is near the tested 11.8 s", "note": "share of the engine's torque at the wheels"},
         "own_power_hp": {"value": 188, "bounds": [1, 3000], "unit": "hp", "source": "Mercedes-Benz Sprinter 3.0 L V6 diesel, MY22 quick reference, https://media.mbusa.com/releases/release-810cca7f8b39ed386268171d7e1d6729-my22-sprinter-quick-reference-guide"},
         "own_torque_lb_ft": {"value": 325, "bounds": [1, 5000], "unit": "lb-ft", "source": "Mercedes-Benz Sprinter 3.0 L V6 diesel, MY22 quick reference, https://media.mbusa.com/releases/release-810cca7f8b39ed386268171d7e1d6729-my22-sprinter-quick-reference-guide"},
         "own_torque_rpm": {"value": 1600, "bounds": [500, 20000], "unit": "rpm", "source": "Mercedes-Benz Sprinter 3.0 L V6 diesel, MY22 quick reference, https://media.mbusa.com/releases/release-810cca7f8b39ed386268171d7e1d6729-my22-sprinter-quick-reference-guide"},
