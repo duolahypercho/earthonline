@@ -40,6 +40,8 @@ pub(in crate::pose_pool) struct Footing {
     turn: Option<(usize, f32)>,
     last_phase: Option<f32>,
     phase_bias: f32,
+    cadence: Option<(f32, f32)>,
+    stride_limit: Option<f32>,
     length: f32,
     turn_per_cycle: f32,
     step: [Option<(f32, f32)>; 2],
@@ -156,7 +158,7 @@ impl Footing {
             self.length += weight * (length.clamp(0., 2.05) - self.length);
             self.turn_per_cycle += weight * (curve - self.turn_per_cycle);
         } else if advance.is_none() {
-            self.length = stride;
+            self.length = stride.min(self.stride_limit.unwrap_or(f32::INFINITY));
             if self.feet.iter().any(Option::is_some) {
                 let next = if phase < 0.35 || phase >= 0.85 {
                     0.105
@@ -187,6 +189,42 @@ impl Footing {
                 pose.dq[j] = axis * pose.dq[j];
             }
             self.step[i] = Some((clearance.max(0.) * weight.max(0.55 * shuffle), theta));
+        }
+    }
+
+    // A short walker cannot follow an arbitrarily long stride. Use the
+    // same distance at a quicker cadence, with both arms and feet sampled
+    // from that phase. One leg length per step keeps the ankle within reach.
+    pub(in crate::pose_pool) fn cadence(
+        &mut self, agent: &crate::GpuAgent, bind: &[[f32; 3]], travel: Vec3,
+    ) -> f32 {
+        let leg = |j| Vec3::from(bind[j]).distance(Vec3::from(bind[j - 1]));
+        let limit = 2. * (leg(J_L_FOOT) + leg(J_L_FOOT - 1));
+        self.stride_limit = Some(limit);
+        let phase = agent.anim.rem_euclid(1.);
+        let mut result = phase;
+        if let Some((previous, adjusted)) = self.cadence {
+            let step = (phase - previous).rem_euclid(1.);
+            if step < 0.20 {
+                let distance = travel.x.hypot(travel.z) / agent.scale.max(0.5);
+                let correction = (previous - adjusted + 0.5).rem_euclid(1.) - 0.5;
+                let sync = step + correction.clamp(-0.18 * step, 0.18 * step);
+                result = (adjusted + sync.max(distance / limit)).rem_euclid(1.);
+            }
+        }
+        self.cadence = Some((phase, result));
+        result
+    }
+
+    // An ankle and a toe can rotate around different points in the baked
+    // rows. Keep the bend direction while restoring their fixed separation.
+    pub(in crate::pose_pool) fn preserve_levers(pose: &mut BipPose, bind: &[[f32; 3]]) {
+        for foot in ANKLES {
+            let toe = foot + 1;
+            let length = Vec3::from(bind[foot]).distance(Vec3::from(bind[toe]));
+            let lever = pose.pos[toe] - pose.pos[foot];
+            let fallback = pose.dq[foot] * (Vec3::from(bind[toe]) - Vec3::from(bind[foot]));
+            pose.pos[toe] = pose.pos[foot] + lever.normalize_or(fallback.normalize_or_zero()) * length;
         }
     }
 
@@ -521,8 +559,7 @@ mod tests {
             .collect();
         assert!(outsole.iter().any(|v| crate::vertex_role(v.tag) == crate::M_ROLE_GEAR));
         let scale = 0.94;
-        let speed = 1.32;
-        for grade in [0., 0.13] {
+        for (speed, grade) in [(1.32, 0.), (1.32, 0.13), (1.95, 0.)] {
             let floor = |_: f64, z: f64| grade * z;
             let mut track = Footing::default();
             let mut motion = LiveMotionState::new(42);
@@ -532,11 +569,12 @@ mod tests {
             for frame in 0..120 {
                 let time = frame as f32 / 60.;
                 let origin = Vec3::new(0., speed * time * grade as f32, speed * time);
-                let agent = crate::GpuAgent {
+                let mut agent = crate::GpuAgent {
                     rot: Quat::IDENTITY.to_array(), scale, speed, clip: crate::CLIP_IDLE,
                     anim: (time * crate::gait::cadence(speed.into(), 1.75) as f32 * 0.5).fract(),
                     ..Default::default()
                 };
+                agent.anim = track.cadence(&agent, bind, origin - previous);
                 let base = sample_agent_base_pose(&lib, &agent, bind).unwrap();
                 let input = LiveMotionInput {
                     citizen_key: 42, speed, scale, time: time.into(), world_pos: origin, gait_phase: agent.anim,
@@ -552,11 +590,14 @@ mod tests {
                 track.turn(0., input.dt, false);
                 track.stride(&mut pose, &agent, 0., 0., origin - previous, input.dt);
                 previous = origin;
+                Footing::preserve_levers(&mut pose, bind);
                 let solved = rest.grounded(&pose, origin, Quat::IDENTITY, scale, floor, Some(&mut track)).unwrap();
+                assert!(crate::npc_live_motion::max_bone_length_drift_mm(&solved, bind) < 1.);
                 motion.finish_tread(&solved, bind, track.planted(bind, scale), floor, frame == 0);
                 let telemetry = motion.last_telemetry();
                 assert!(telemetry.l_contact || telemetry.r_contact);
                 assert!(telemetry.ground_err_cm < 0.1);
+                assert!(telemetry.max_joint_vel_deg_s < crate::npc_live_motion::MAX_JOINT_VEL_DEG_S_GATE);
                 let mut rows = Vec::new();
                 solved.write_skin_rows(bind, &mut rows);
                 let mut gaps = [f32::INFINITY; 2];
@@ -583,7 +624,8 @@ mod tests {
             }
             assert!(lifted[0] && lifted[1]);
             if grade == 0. {
-                assert!(eye.1 - eye.0 < 0.06);
+                let limit = if speed == 1.32 { 0.06 } else { 0.08 };
+                assert!(eye.1 - eye.0 < limit);
             }
         }
     }

@@ -1358,84 +1358,7 @@ impl LivePosePool {
                 && occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None;
             let relaxed = free && matches!(req.agent.clip, crate::CLIP_IDLE | crate::CLIP_TALK)
                 && req.agent.speed < 0.15;
-            let mut baked = None;
-            let mut pose = if let Some(ov) = req.pose_override {
-                ov.clone()
-            } else if is_seated {
-                build_seated_driver_pose(bind, req.seated_steer_rad, wheel_local)
-            } else {
-                let mut base = sample_agent_base_pose(lib, req.agent, bind).unwrap_or_else(|| BipPose::bind(bind));
-                if carry.is_some() {
-                    baked = Some(carry::Arm::read(&base));
-                }
-                if let Some((entering, prog)) = car_transfer {
-                    base = build_car_transfer_pose(&base, bind, entering, prog, wheel_local);
-                } else {
-                    // Upper-body / arm layering when carrying a prop or pushing a cart.
-                    let held = carry.unwrap_or_else(|| req.rich.map_or(HeldPropKind::None, |r| r.held_prop));
-                    if held != HeldPropKind::None && carry.is_none() {
-                        // Layer baked prop standing clip if available, then refine hand grip with IK.
-                        if req.agent.speed > 0.15 {
-                            let stand_prop = sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, req.agent.clip as usize, req.agent.clip_phase, bind);
-                            let mask = match held {
-                                HeldPropKind::ShoppingCart => mask_upper_body(),
-                                HeldPropKind::ShoppingBasket => mask_left_arm(),
-                                _ => mask_right_arm(),
-                            };
-                            let toes = [base.pos[J_L_TOE], base.pos[J_R_TOE]];
-                            base.blend_masked(&stand_prop, bind, &mask, 0.0);
-                            if rest.is_some() {
-                                [base.pos[J_L_TOE], base.pos[J_R_TOE]] = toes;
-                            }
-                        }
-                        // When `--npc-live-motion` is enabled, `step_npc_pose` owns staged umbrella deploy
-                        // and outward-cleared pendulum carry for grocery bags & briefcases.
-                        let lm_owns_prop = live_motion_on
-                            && matches!(held, HeldPropKind::Umbrella | HeldPropKind::GroceryBag | HeldPropKind::Briefcase);
-                        if !lm_owns_prop {
-                            apply_prop_upper_body_layer_with_bind(&mut base, Some(bind), held, req.agent.speed);
-                        }
-                    }
-                    // Normalize every free hand (both hands when `HeldPropKind::None`, or the free hand
-                    // opposite a single-handed prop) so Rocketbox clips never splay fingers like claws
-                    // or twist hanging wrists backward.
-                    // A retargeted hand carries its own measured finger axes
-                    // and free-arm clearance through the clip.
-                    match held {
-                        _ if rest.is_some() => {}
-                        HeldPropKind::None => {
-                            normalize_relaxed_hand(&mut base, bind, false);
-                            normalize_relaxed_hand(&mut base, bind, true);
-                        }
-                        HeldPropKind::ShoppingBasket => {
-                            normalize_relaxed_hand(&mut base, bind, true);
-                        }
-                        HeldPropKind::ShoppingCart => {}
-                        _ => {
-                            normalize_relaxed_hand(&mut base, bind, false);
-                        }
-                    }
-                    // Foot-locking 2-bone IK on SF slopes & curbs (skip inside flat interiors with explicit interior_y).
-                    // When `--npc-live-motion` is enabled, `npc_live_motion::step_npc_pose` owns world-space foot-locking.
-                    let flat_interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
-                    if rest.is_none() && !flat_interior && !live_motion_on {
-                        apply_foot_slope_ik(&mut base, bind, world_pos, world_rot, scale, &ground_fn);
-                    }
-                }
-                base
-            };
-
-            let shift = relaxed.then(|| posture::support(time, req.citizen_key));
-            if let Some(shift) = shift {
-                posture::upper(&mut pose, shift);
-                if !live_motion_on {
-                    posture::relax_hands(&mut pose, shift, [0.; 2]);
-                }
-            } else if free && req.agent.speed > 0.15 {
-                let weight = smoothstep(0.15, 0.60, req.agent.speed);
-                posture::swing(&mut pose, weight);
-            }
-            // 2. Smooth clip/activity crossfading per persistent citizen key.
+            // Resolve the slot and its step before sampling the clip.
             let state_key = {
                 let social = req.rich.map_or(0u64, |r| r.social_state as u64);
                 let act = req.rich.map_or(0u64, |r| r.activity_hint as u64);
@@ -1456,8 +1379,8 @@ impl LivePosePool {
                 tread: None,
                 standing: f32::from(relaxed),
                 carry: None,
-                last_pose: pose.clone(),
-                blend_from: pose.clone(),
+                last_pose: BipPose::default(),
+                blend_from: BipPose::default(),
                 blend_elapsed: 1.0,
                 blend_duration: 0.24,
                 last_state_key: state_key,
@@ -1539,6 +1462,100 @@ impl LivePosePool {
                 None
             };
             let track_tread = walk && (free || shoes.is_some());
+            // An action or discontinuity starts with a fresh contact.
+            if slot_state.tread.is_some() && (!track_tread || !(0.0..=0.1).contains(&elapsed)
+                || world_pos.distance_squared(slot_state.prev_world_pos) > (0.3 * scale).powi(2)
+                || (yaw - slot_state.prev_yaw).cos() < 0.35f32.cos())
+            {
+                slot_state.tread = None;
+            }
+            let mut gait = *req.agent;
+            if live_motion_on && track_tread && lib.generator.is_some() && !lib.meta.motion.styled() {
+                let track = slot_state.tread.get_or_insert_with(Default::default);
+                gait.anim = track.cadence(req.agent, bind, world_pos - slot_state.prev_world_pos);
+            }
+            let mut baked = None;
+            let mut pose = if let Some(ov) = req.pose_override {
+                ov.clone()
+            } else if is_seated {
+                build_seated_driver_pose(bind, req.seated_steer_rad, wheel_local)
+            } else {
+                let mut base = sample_agent_base_pose(lib, &gait, bind).unwrap_or_else(|| BipPose::bind(bind));
+                if carry.is_some() {
+                    baked = Some(carry::Arm::read(&base));
+                }
+                if let Some((entering, prog)) = car_transfer {
+                    base = build_car_transfer_pose(&base, bind, entering, prog, wheel_local);
+                } else {
+                    // Upper-body / arm layering when carrying a prop or pushing a cart.
+                    let held = carry.unwrap_or_else(|| req.rich.map_or(HeldPropKind::None, |r| r.held_prop));
+                    if held != HeldPropKind::None && carry.is_none() {
+                        // Layer baked prop standing clip if available, then refine hand grip with IK.
+                        if req.agent.speed > 0.15 {
+                            let stand_prop = sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, req.agent.clip as usize, req.agent.clip_phase, bind);
+                            let mask = match held {
+                                HeldPropKind::ShoppingCart => mask_upper_body(),
+                                HeldPropKind::ShoppingBasket => mask_left_arm(),
+                                _ => mask_right_arm(),
+                            };
+                            let toes = [base.pos[J_L_TOE], base.pos[J_R_TOE]];
+                            base.blend_masked(&stand_prop, bind, &mask, 0.0);
+                            if rest.is_some() {
+                                [base.pos[J_L_TOE], base.pos[J_R_TOE]] = toes;
+                            }
+                        }
+                        // When `--npc-live-motion` is enabled, `step_npc_pose` owns staged umbrella deploy
+                        // and outward-cleared pendulum carry for grocery bags & briefcases.
+                        let lm_owns_prop = live_motion_on
+                            && matches!(held, HeldPropKind::Umbrella | HeldPropKind::GroceryBag | HeldPropKind::Briefcase);
+                        if !lm_owns_prop {
+                            apply_prop_upper_body_layer_with_bind(&mut base, Some(bind), held, req.agent.speed);
+                        }
+                    }
+                    // Normalize every free hand (both hands when `HeldPropKind::None`, or the free hand
+                    // opposite a single-handed prop) so Rocketbox clips never splay fingers like claws
+                    // or twist hanging wrists backward.
+                    // A retargeted hand carries its own measured finger axes
+                    // and free-arm clearance through the clip.
+                    match held {
+                        _ if rest.is_some() => {}
+                        HeldPropKind::None => {
+                            normalize_relaxed_hand(&mut base, bind, false);
+                            normalize_relaxed_hand(&mut base, bind, true);
+                        }
+                        HeldPropKind::ShoppingBasket => {
+                            normalize_relaxed_hand(&mut base, bind, true);
+                        }
+                        HeldPropKind::ShoppingCart => {}
+                        _ => {
+                            normalize_relaxed_hand(&mut base, bind, false);
+                        }
+                    }
+                    // Foot-locking 2-bone IK on SF slopes & curbs (skip inside flat interiors with explicit interior_y).
+                    // When `--npc-live-motion` is enabled, `npc_live_motion::step_npc_pose` owns world-space foot-locking.
+                    let flat_interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
+                    if rest.is_none() && !flat_interior && !live_motion_on {
+                        apply_foot_slope_ik(&mut base, bind, world_pos, world_rot, scale, &ground_fn);
+                    }
+                }
+                base
+            };
+
+            let shift = relaxed.then(|| posture::support(time, req.citizen_key));
+            if let Some(shift) = shift {
+                posture::upper(&mut pose, shift);
+                if !live_motion_on {
+                    posture::relax_hands(&mut pose, shift, [0.; 2]);
+                }
+            } else if free && req.agent.speed > 0.15 {
+                let weight = smoothstep(0.15, 0.60, req.agent.speed);
+                posture::swing(&mut pose, weight);
+            }
+            if is_new_slot {
+                slot_state.last_pose = pose.clone();
+                slot_state.blend_from = pose.clone();
+            }
+            // 2. Smooth clip/activity crossfading per persistent citizen key.
             let mut live_telemetry: Option<crate::npc_live_motion::NpcPoseTelemetry> = None;
             let mut live_target = None;
             let mut action_facial = crate::npc_live_motion::ActionFacialDrives::default();
@@ -1576,7 +1593,7 @@ impl LivePosePool {
                     world_rot,
                     scale,
                     speed: req.agent.speed,
-                    gait_phase: req.agent.anim,
+                    gait_phase: gait.anim,
                     time,
                     dt: lm_dt,
                     region_origin: req.region_origin,
@@ -1656,18 +1673,14 @@ impl LivePosePool {
                 slot_state.standing += (goal - slot_state.standing).clamp(-step, step);
             }
 
-            // An action or discontinuity starts with a fresh contact.
-            if slot_state.tread.is_some() && (!track_tread || !(0.0..=0.1).contains(&elapsed)
-                || world_pos.distance_squared(slot_state.prev_world_pos) > (0.3 * scale).powi(2)
-                || (yaw - slot_state.prev_yaw).cos() < 0.35f32.cos())
-            {
-                slot_state.tread = None;
-            }
             let tracks = track_tread.then(|| {
                 let track = slot_state.tread.get_or_insert_with(Default::default);
                 track.turn(yaw, dt, relaxed && req.agent.speed < 0.05);
                 if lib.generator.is_some() && !lib.meta.motion.styled() {
-                    track.stride(&mut pose, req.agent, yaw, slot_state.prev_yaw, world_pos - slot_state.prev_world_pos, dt);
+                    track.stride(&mut pose, &gait, yaw, slot_state.prev_yaw, world_pos - slot_state.prev_world_pos, dt);
+                }
+                if live_motion_on {
+                    actor_retarget::Footing::preserve_levers(&mut pose, bind);
                 }
                 track.as_mut()
             });
