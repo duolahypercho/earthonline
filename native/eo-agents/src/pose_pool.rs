@@ -43,8 +43,9 @@ pub fn hero_view_distance(eye: Vec3, planes: Option<&[Vec4; 6]>, feet: Vec3, sca
     let s = scale.max(0.25);
     let c = Vec3::new(feet.x, feet.y + TORSO_M * s, feet.z);
     let d = c.distance(eye);
-    let seen = planes.is_none_or(|pl| pl.iter().all(|q| q.truncate().dot(c) + q.w >= -HERO_VIEW_SPHERE_M * s));
-    (d <= radius && seen).then_some(d)
+    (d <= radius && planes.is_none_or(|pl| pl.iter().all(|q| {
+        q.truncate().dot(c) + q.w >= -HERO_VIEW_SPHERE_M * s
+    }))).then_some(d)
 }
 
 /// A talking hero's lip motion is whole within `LIPS_NEAR_M` of the eye and gone past `LIPS_FAR_M`.

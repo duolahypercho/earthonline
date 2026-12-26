@@ -1812,29 +1812,60 @@ fn consider_driver(nearest: &mut Vec<DriverCandidate>, id: u64, eye: glam::Vec3,
     nearest.insert(at, DriverCandidate { id, distance, car, person, hero });
 }
 
+// Most walkers never reach a live slot. Borrow their simulation records
+// through view selection. Only generated or adjusted records need storage.
+enum PendingRich<'a> {
+    Borrowed(&'a NpcRichState),
+    Owned(Box<NpcRichState>),
+}
+
+impl PendingRich<'_> {
+    fn as_ref(&self) -> &NpcRichState {
+        match self {
+            Self::Borrowed(nr) => nr,
+            Self::Owned(nr) => nr,
+        }
+    }
+}
+
 /// (`--npc-hero`) One person the live poses may take this frame.
-struct PendingPerson {
+struct PendingPerson<'a> {
     citizen_key: u64,
     // A generated outfit seeds the motion state. Speech comes from the
     // simulation's regional walker or the seated driver's citizen ID.
     speaker: Option<u64>,
     agent_index: usize,
-    rich: Option<NpcRichState>,
+    rich: Option<PendingRich<'a>>,
     region_origin: [f64; 2],
     /// A seated driver's steering wheel in its body frame.
     seated_wheel_local: Option<Vec3>,
     seated_steer_rad: f32,
-    /// (`--player-dna`) its identity, when it is set.
-    dna: Option<CitizenDna>,
+    /// The player has a resolved identity. Walkers resolve their override
+    /// only after their settled feet pass the live view test.
+    player_dna: Option<Box<CitizenDna>>,
     /// (`--hero-locomotion`) optional pre-evaluated 6-layer locomotion pose.
     pose_override: Option<Arc<crate::pose_pool::BipPose>>,
 }
 
-impl PendingPerson {
+impl PendingPerson<'_> {
+    fn rich(&self) -> Option<&NpcRichState> {
+        self.rich.as_ref().map(PendingRich::as_ref)
+    }
+
+    fn dna(&self, lib: &Library) -> Option<CitizenDna> {
+        if self.speaker.is_some() && self.seated_wheel_local.is_none()
+            && let Some(nr) = self.rich()
+            && nr.avatar_override != AVATAR_DEFAULT
+        {
+            return lib.human_dna.as_ref()?.resolve_archetype(nr.avatar_override as usize);
+        }
+        self.player_dna.as_deref().copied()
+    }
+
     fn speech(&self, cues: &HashMap<u64, LiveCitizenSpeechCue>) -> Option<LiveCitizenSpeechCue> {
         let speaker = self.speaker?;
         cues.get(&speaker).or_else(|| {
-            let rich = self.rich.as_ref()?;
+            let rich = self.rich()?;
             // An ambient social record repeats the local walker ID. Its
             // unqualified alias may name a speaker in another region.
             if rich.citizen_id == ID_NONE || rich.citizen_id == rich.walker_id {
@@ -1990,11 +2021,11 @@ impl Feeder {
             citizen_key: if lib.generator.is_some() { u64::from(driver.outfit & 0xffffff) } else { (1u64 << 62) | u64::from(cid) },
             speaker: (cid != ID_NONE).then_some(u64::from(cid)),
             agent_index,
-            rich: Some(nr),
+            rich: Some(PendingRich::Owned(Box::new(nr))),
             region_origin: origin,
             seated_wheel_local: Some((wheel - seat) * (veh_scale / p_scale.max(0.2))),
             seated_steer_rad: steer,
-            dna: None,
+            player_dna: None,
             pose_override: None,
         });
     }
@@ -2019,7 +2050,12 @@ impl Feeder {
             nr
         });
         let citizen_key = lib.generator.map_or_else(|| dna.map_or(p.dna_seed, |d| d.seed), |g| u64::from(g.player() & 0xffffff));
-        pending.push(PendingPerson { citizen_key, speaker: None, agent_index, rich, region_origin: [0.0, 0.0], seated_wheel_local: None, seated_steer_rad: 0.0, dna, pose_override: p.pose_override });
+        pending.push(PendingPerson {
+            citizen_key, speaker: None, agent_index,
+            rich: rich.map(|nr| PendingRich::Owned(Box::new(nr))),
+            region_origin: [0.0, 0.0], seated_wheel_local: None, seated_steer_rad: 0.0,
+            player_dna: dna.map(Box::new), pose_override: p.pose_override,
+        });
     }
 
     /// (`--npc-hero`) Pose the people within the live radius (seated drivers a little
@@ -2056,11 +2092,11 @@ impl Feeder {
                 } else {
                     (Vec3::from(a.pos) - cam).length()
                 };
-                (d <= radius || p.seated_wheel_local.is_some() && d <= radius * 1.4 || first(p, d)).then_some(LiveHeroRequest {
+                (d <= radius || p.seated_wheel_local.is_some() && d <= radius * 1.4 || first(p, d)).then(|| LiveHeroRequest {
                     citizen_key: p.citizen_key,
                     agent_index: p.agent_index as u32,
                     agent: a,
-                    rich: p.rich.as_ref(),
+                    rich: p.rich(),
                     region_origin: p.region_origin,
                     dist_to_cam: d,
                     seated_wheel_local: p.seated_wheel_local,
@@ -2069,7 +2105,7 @@ impl Feeder {
                     cold_fog: self.context.cold_fog,
                     rain_wetness: self.context.rain_wetness,
                     wind_world: wind,
-                    dna: p.dna,
+                    dna: p.dna(lib),
                     emit_strands,
                     pose_override: p.pose_override.as_deref(),
                 })
@@ -2784,7 +2820,10 @@ impl Feeder {
         if live {
             self.hero_output = HeroFrameOutput::default();
         }
-        let mut pending: Vec<PendingPerson> = vec![];
+        let mut pending = Vec::new();
+        if live {
+            pending.reserve(frame.regions.iter().map(|r| r.walkers.len()).sum());
+        }
         let cast = lib.meta.metahuman_actor.as_ref();
         self.portrait_slots.clear();
         self.background.candidates.clear();
@@ -3045,7 +3084,8 @@ impl Feeder {
                         }
                     }
                 }
-                if self.walkers.get(&key).is_none_or(|w| look.is_some() && rich.is_none() && w.outfit != outfit_for_walk()) {
+                // The rich path already selected or refreshed this walker.
+                if rich.is_none() && self.walkers.get(&key).is_none_or(|w| look.is_some() && w.outfit != outfit_for_walk()) {
                     let k = format!("ambient-{appearance}");
                     let fams = &lib.meta.people_models;
                     let pick = |salt: &str| ((eo_sim::rng::keyed_random(&k, salt) * fams.len() as f64) as usize).min(fams.len() - 1);
@@ -3493,8 +3533,11 @@ impl Feeder {
                     } else {
                         rich.filter(|nr| nr.citizen_id != ID_NONE).map(|nr| u64::from(nr.citizen_id)).unwrap_or(walker_id)
                     };
-                    let dna = rich.filter(|nr| nr.avatar_override != AVATAR_DEFAULT).and_then(|nr| lib.human_dna.as_ref()?.resolve_archetype(nr.avatar_override as usize));
-                    pending.push(PendingPerson { citizen_key, speaker: Some(walker_id), agent_index, rich: rich.copied(), region_origin: r.origin, seated_wheel_local: None, seated_steer_rad: 0.0, dna, pose_override: None });
+                    pending.push(PendingPerson {
+                        citizen_key, speaker: Some(walker_id), agent_index,
+                        rich: rich.map(PendingRich::Borrowed), region_origin: r.origin,
+                        seated_wheel_local: None, seated_steer_rad: 0.0, player_dna: None, pose_override: None,
+                    });
                 }
                 out.push(GpuAgent {
                     pos: [x as f32, y as f32, z as f32],
@@ -3618,12 +3661,15 @@ impl Feeder {
                 // targets. Convert a fitted actor's copy once, after separation.
                 if self.walk_map.as_ref().is_some_and(|m| m.elevation.is_some())
                     && cast.actor_bind(model).is_some()
-                    && let Some(rich) = pending.iter_mut().find(|p| p.agent_index == index).and_then(|p| p.rich.as_mut())
+                    && let Some(person) = pending.iter_mut().find(|p| p.agent_index == index)
+                    && let Some(rich) = person.rich()
                     && rich.walker_id == rich.citizen_id && rich.walker_id != ID_NONE
                     && rich.car_access == CarAccessPhase::None && rich.activity_hint != NpcActivityHint::SeatedDriver
                     && !rich.interior_y.is_finite() && rich.look_at[1].is_finite()
                 {
-                    rich.look_at[1] -= out[index].pos[1];
+                    let mut adjusted = *rich;
+                    adjusted.look_at[1] -= out[index].pos[1];
+                    person.rich = Some(PendingRich::Owned(Box::new(adjusted)));
                 }
             }
         }
@@ -3693,12 +3739,22 @@ impl Feeder {
                 }
             }
         }
-        // Forget agents not seen for a while (ids are recycled).
-        if self.cars.len() > 8 * out.len().max(64) {
-            let t = frame.time;
+        // Generated walkers can churn even in a pedestrian-only world. Use
+        // their own high-water mark and sweep at most once per simulation
+        // second. Recent arrivals retain their motion through brief absences.
+        let t = frame.time;
+        let trim_cars = self.cars.len() > 8 * out.len().max(64);
+        if trim_cars {
             self.cars.retain(|_, c| t - c.time < 5.0);
+        }
+        if lib.generator.is_some() {
+            if self.walkers.len() > 8 * self.walker_slots.len().max(64)
+                && self.last_build_time.is_some_and(|last| last.floor() != t.floor())
+            {
+                self.walkers.retain(|_, w| (0.0..5.0).contains(&(t - w.seen)));
+            }
+        } else if trim_cars {
             if self.separate || lib.meta.motion.realistic_gait || lib.meta.motion.npc_hero_gait {
-                // (`--crowd`, `--people-gait`) keep active walkers so models and eased locomotion state persist.
                 self.walkers.retain(|_, w| t - w.seen < 5.0);
             } else {
                 self.walkers.clear();
@@ -4676,11 +4732,11 @@ mod generated_people_tests {
             citizen_key: u64::from(generator.walker(region, id) & 0xffffff),
             speaker: Some(((region as u64) << 32) | u64::from(id)),
             agent_index: 0,
-            rich: Some(NpcRichState { walker_id: id, citizen_id, ..Default::default() }),
+            rich: Some(PendingRich::Owned(Box::new(NpcRichState { walker_id: id, citizen_id, ..Default::default() }))),
             region_origin: [0.; 2],
             seated_wheel_local: None,
             seated_steer_rad: 0.,
-            dna: None,
+            player_dna: None,
             pose_override: None,
         };
         let a = walker(0, 94, 94);
@@ -5019,6 +5075,39 @@ mod generated_people_tests {
         assert_eq!(original, returned);
         let restarted = draw(&mut client(-128.), (1..=96).rev().collect(), 0.);
         assert_eq!(original, restarted);
+    }
+
+    #[test]
+    fn generated_walkers_return_with_the_same_look_after_leaving_a_car_free_region() {
+        let mut feed = Feeder::new(Arc::new(library()), Ground::Flat, None, 7).unwrap();
+        let mut out = Vec::new();
+        let draw = |feed: &mut Feeder, out: &mut Vec<GpuAgent>, start: u32, time: f64| {
+            let frame = Frame {
+                time,
+                regions: vec![AgentBuffer {
+                    walkers: (start..start + 96).map(|id| AgentInstance {
+                        id, kind: KIND_WALKER_BASE, pos: [id as f32, 0., 0.], ..Default::default()
+                    }).collect(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            out.clear();
+            feed.build(&frame, out);
+            assert_eq!(feed.walker_slots.len(), 96);
+            feed.walker_slots.iter().map(|s| {
+                let a = out[s.index];
+                (s.id, a.model, a.scale.to_bits(), a.color)
+            }).collect::<Vec<_>>()
+        };
+        let first = draw(&mut feed, &mut out, 1, 0.);
+        for i in 1..=24 {
+            draw(&mut feed, &mut out, 1 + i * 96, f64::from(i));
+        }
+        assert!(!feed.walkers.contains_key(&(0, 1)));
+        assert!(feed.walkers.contains_key(&(0, 1 + 23 * 96)));
+        assert!(feed.walkers.len() < 12 * 96);
+        assert_eq!(first, draw(&mut feed, &mut out, 1, 25.));
     }
 
     #[test]
