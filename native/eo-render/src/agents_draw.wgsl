@@ -412,7 +412,7 @@ fn agent_vs(
     // (the driver's view) the seated player's own head round the lens is not drawn: its
     // vertices gather in the neck below. The shadow and the other people are as before.
     let own = ag_agents[pose.agent];
-    if ((own.flags & AG_PLAYER) != 0u && ag_models[own.model].model_class == AG_PERSON) {
+    if ((own.flags & AG_PLAYER) != 0u && own.clip == 3u && ag_models[own.model].model_class == AG_PERSON) {
         let off = pose.world - frame.cam_pos.xyz;
         if (dot(off.xz, off.xz) < 0.09 && off.y > -0.17) {
             out.world = frame.cam_pos.xyz - vec3f(0., 0.32, 0.);
@@ -734,23 +734,6 @@ fn ag_lamp(flags: u32, mflags: u32, local_x: f32) -> f32 {
     if ((mflags & AG_M_REVERSE) != 0u) {
         i = max(i, ag.lamp_misc.w);
     }
-// sf:CAR_BEAMS+
-    // (`--car-lights`, eo-player car_lights) flags 20 driven, 21 low, 22 high, 23 side: the driver says what is lit
-    if ((flags & 0x100000u) != 0u) {
-        let head_on = (flags & 0x600000u) != 0u;
-        let side_on = (flags & 0x800000u) != 0u;
-        var d = 0.0;
-        if ((mflags & AG_M_HEAD) != 0u && head_on) { d = ag.lamp_head.y; }
-        if ((mflags & AG_M_DRL) != 0u && side_on) { d = max(d, ag.lamp_misc.y); }
-        if ((mflags & (AG_M_TAIL | AG_M_MARKER)) != 0u && side_on) { d = max(d, mix(ag.lamp_tail.x, ag.lamp_tail.y, night)); }
-        if (braking && (mflags & (AG_M_TAIL | AG_M_BRAKE)) != 0u) { d = max(d, brake); }
-        if ((mflags & AG_M_INDICATOR) != 0u && (flags & AG_BLINK_ON) != 0u) {
-            if ((local_x > 0.0 && (flags & AG_FLAG_TURN_LEFT) != 0u) || (local_x <= 0.0 && (flags & AG_FLAG_TURN_RIGHT) != 0u)) { d = max(d, ind); }
-        }
-        if ((mflags & AG_M_REVERSE) != 0u && (flags & AG_FLAG_REVERSE) != 0u) { d = max(d, mix(ag.lamp_tail.z, ag.lamp_tail.w, night)); }
-        return d;
-    }
-// sf:end
     return i;
 }
 // sf:CAR_SIGNALS+
@@ -3767,7 +3750,6 @@ fn ag_vehicle_scan(s: ptr<function, Surface>, a: AgAgent, p: vec3f, n: vec3f, la
 @group(2) @binding(27) var ag_sf_tiles: texture_2d_array<f32>;
 @group(2) @binding(28) var ag_sf_sampler: sampler;
 var<private> ag_sf_layer: u32; // this fragment's material's, from 1; 0 none
-const AG_SF_DARKEST: f32 = 0.022;
 var<private> ag_rest_dx: vec3f;
 var<private> ag_rest_dy: vec3f;
 var<private> ag_world_dx: vec3f;
@@ -3777,11 +3759,6 @@ var<private> ag_world_dy: vec3f;
 // no tangents are needed and a moved part needs no rotation. Gone where a pixel
 // covers 6 mm.
 fn ag_car_surface(g: ptr<function,AgSurf>, p: vec3f, px: f32) {
-    // no dyed hide, moulding or pile reflects under 2 %: a file's darker black (down to 0.4 %)
-    // draws as a hole with no shape or grain
-    if (ag_sf_layer != 0u) {
-        (*g).s.albedo = max((*g).s.albedo, vec3f(AG_SF_DARKEST));
-    }
     let fade = 1. - smoothstep(0.002, 0.006, px);
     if (ag_sf_layer == 0u || fade <= 0.) { return; }
     let dx = ag_rest_dx;
