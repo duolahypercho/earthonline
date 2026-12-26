@@ -1,0 +1,5 @@
+sf-lit-crowns.json
+
+Facts about which San Francisco towers carry a lit top, each row naming its published
+source (Wikipedia articles, CC BY-SA 4.0, retrieved 2026-12-26). Positions from
+public/data/sf/sf-city.json (see its own NOTICE). Colour values are INFERRED.

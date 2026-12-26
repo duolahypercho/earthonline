@@ -338,6 +338,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--eave-lamps".into(), "--no-eave-lamps".into()));
     registered.insert(("--wall-weather".into(), "--no-wall-weather".into()));
     registered.insert(("--shop-interiors".into(), "--no-shop-interiors".into()));
+    registered.insert(("--real-crowns".into(), "--no-real-crowns".into()));
     registered.insert(("--house-paints".into(), "--no-house-paints".into()));
     registered.insert(("--people-loose".into(), "--no-people-loose".into()));
     registered.insert(("--car-street-mix".into(), "--no-car-street-mix".into()));

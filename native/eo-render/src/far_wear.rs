@@ -11,7 +11,7 @@
 //!   windows are darker than the wall, lit windows differ in level and lamp,
 //!   and the walls carry the rain's streaks.
 
-pub const SWITCHES: [&str; 12] = ["--wall-weather", "--no-wall-weather", "--shop-interiors", "--no-shop-interiors", "--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
+pub const SWITCHES: [&str; 14] = ["--real-crowns", "--no-real-crowns", "--wall-weather", "--no-wall-weather", "--shop-interiors", "--no-shop-interiors", "--eave-lamps", "--no-eave-lamps", "--far-roofs", "--no-far-roofs", "--far-walls", "--no-far-walls", "--window-rule", "--no-window-rule"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -64,6 +64,43 @@ pub const SI_ONWARD: &str = "const SI_ON: bool = true;";
 pub const WL_OFF: &str = "const WL_ON: bool = false;";
 pub const WL_ONWARD: &str = "const WL_ON: bool = true;";
 
+/// The sourced lit tops (native/assets/sf-lit-crowns.json, its NOTICE beside it).
+const CROWNS_JSON: &str = include_str!("../../assets/sf-lit-crowns.json");
+
+/// The table's rows the far layer draws (those with a place): x, z, radius, the lit height
+/// under the roof (metres) and the colour (linear).
+pub fn crown_rows() -> Vec<([f32; 4], [f32; 3])> {
+    let table: serde_json::Value = serde_json::from_str(CROWNS_JSON).expect("sf-lit-crowns.json");
+    let lin = |v: &serde_json::Value| (v.as_f64().unwrap_or(0.0) as f32 / 255.0).powf(2.2);
+    table["towers"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| {
+                    let at = [r["x"].as_f64()?, r["z"].as_f64()?, r["radius_m"].as_f64()?, r["top_m"].as_f64()?];
+                    let c = r["colour_srgb"].as_array()?;
+                    Some((at.map(|v| v as f32), [lin(&c[0]), lin(&c[1]), lin(&c[2])]))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The far shader's part of `--real-crowns`: the switch and the table as constants.
+pub fn crowns_wgsl() -> String {
+    let rows = crown_rows();
+    let n = rows.len().max(1);
+    let get = |i: usize| rows.get(i).copied().unwrap_or(([0.0; 4], [0.0; 3]));
+    let at: Vec<String> = (0..n).map(|i| get(i).0).map(|a| format!("vec4<f32>({:?}, {:?}, {:?}, {:?})", a[0], a[1], a[2], a[3])).collect();
+    let rgb: Vec<String> = (0..n).map(|i| get(i).1).map(|c| format!("vec3<f32>({:?}, {:?}, {:?})", c[0], c[1], c[2])).collect();
+    format!(
+        "const CROWN_REAL: bool = {};\nconst CROWN_N: u32 = {n}u;\nconst CROWN_AT = array<vec4<f32>, {n}>({});\nconst CROWN_RGB = array<vec3<f32>, {n}>({});\n",
+        from_env("--real-crowns", "--no-real-crowns"),
+        at.join(", "),
+        rgb.join(", ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +117,15 @@ mod tests {
     }
 
     #[test]
+    fn every_lit_crown_names_its_source_and_the_far_rows_are_placed() {
+        let table: serde_json::Value = serde_json::from_str(CROWNS_JSON).unwrap();
+        for r in table["towers"].as_array().unwrap() {
+            assert!(r["source"].as_str().is_some_and(|s| s.starts_with("https://")), "{r}");
+        }
+        assert!(!crown_rows().is_empty() && crown_rows().iter().all(|(a, _)| a[2] > 0.0 && a[3] > 0.0));
+    }
+
+    #[test]
     fn the_far_shader_validates_with_the_switches_off_and_on() {
         use crate::look::{self, ShaderFeatures};
         use wgpu::naga;
@@ -92,7 +138,7 @@ mod tests {
             let on = off.replace("const FL_ROOF_TOPS: bool = false;", "const FL_ROOF_TOPS: bool = true;").replace("const FL_WALL_LIFE: bool = false;", "const FL_WALL_LIFE: bool = true;");
             assert!(off.contains(WL_OFF), "{label}: the far shader holds rooms.wgsl");
             assert!(off.contains(WW_OFF) && off.contains(SI_OFF));
-            let all = |s: &str| s.replace(WL_OFF, WL_ONWARD).replace(WW_OFF, WW_ONWARD).replace(SI_OFF, SI_ONWARD);
+            let all = |s: &str| s.replace(WL_OFF, WL_ONWARD).replace(WW_OFF, WW_ONWARD).replace(SI_OFF, SI_ONWARD).replace("const CROWN_REAL: bool = false;", "const CROWN_REAL: bool = true;");
             let ruled = all(&off);
             let near = look::with_shader_features(features, look::city_shader_source);
             assert!(near.contains(WL_OFF) && near.contains("fn lm_authored4("));

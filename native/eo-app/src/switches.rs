@@ -847,6 +847,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-wall-weather", "as --wall-weather"),
     ("--shop-interiors", "lit shop rooms with pools and shade, at a shop's own luminance (eo-render rooms.wgsl si_shade): buildings by night"),
     ("--no-shop-interiors", "as --shop-interiors"),
+    ("--real-crowns", "the far layer lights only the tower tops a source names (assets/sf-lit-crowns.json): buildings by night"),
+    ("--no-real-crowns", "as --real-crowns"),
     ("--no-tower-crowns", "a tall tower's crown floodlit at night (eo-render hlod.rs tower_crowns): buildings"),
     ("--front-yards", "the front yard paved to the facade at the walk's level (eo-street grounding, main.rs kit_look_switch): street and kit ground"),
     ("--no-front-yards", "as --front-yards"),
