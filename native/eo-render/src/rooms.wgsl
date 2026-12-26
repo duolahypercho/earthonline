@@ -4101,7 +4101,16 @@ fn rm_pane_normal(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
     // stands in, most glass in the city is not new)
     wg_dirt = wg_film(dot(pos, tangent), pos.y, q * 0.5 + 0.5, cs, h1, 0.35 + 0.5 * h5, fp) * RW_FILM;
 // sf:end
-    return normalize(n + tangent * d.x + vec3<f32>(0.0, d.y, 0.0));
+    var slope = d;
+    if (GW_ON) {
+        // (`--wavy-glass`) drawn glass is not optically flat: each pane tilted a little on its own and
+        // bent over its height and width, so a house opposite breaks from pane to pane (0.1 to 0.4
+        // degrees over a pane; INFERRED within that from old sash windows).
+        let tilt = (vec2<f32>(h1, h2) - 0.5) * (2.0 * GW_TILT);
+        let bend = vec2<f32>(sin(q.y * 2.3 + h3 * 6.28), sin(q.x * 1.9 + h4 * 6.28)) * GW_BEND;
+        slope = d + (tilt + bend + q * ((h5 - 0.3) * GW_BEND)) * keep;
+    }
+    return normalize(n + tangent * slope.x + vec3<f32>(0.0, slope.y, 0.0));
 }
 
 // (`--facade-glass`) architectural glazing on Blender-built buildings (kind 4):
@@ -4937,3 +4946,9 @@ fn si_shade(night: vec3<f32>, group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32)
     let peak = max(max(lit.x, lit.y), lit.z);
     return lit / (1.0 + peak / cap);
 }
+
+// ---- (`--wavy-glass`, far_wear.rs) old glass's shape ----
+const GW_ON: bool = false;
+const GW_F0: f32 = 0.043; // one face of uncoated glass
+const GW_TILT: f32 = 0.0035; // radians either way, pane to pane
+const GW_BEND: f32 = 0.0028; // radians, over the pane

@@ -1839,7 +1839,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
 // sf:WINDOW_SUNLIGHT+
     if ((SF_WINDOW_SUNLIGHT || SF_GLASS_RT) && glass && lk_win_f0 > 0.0) {
-        f0 = vec3<f32>(lk_win_f0);
+        // (`--wavy-glass`, rooms.wgsl) a clean uncoated pane: F0 0.043 a face, about 8 % for the two
+        // at normal incidence; coated office glass (0.2 and up) keeps its own
+        f0 = vec3<f32>(select(lk_win_f0, min(lk_win_f0, GW_F0), GW_ON && lk_win_f0 < 0.2));
     }
 // sf:end
 // sf:INTERIOR_PBR+
