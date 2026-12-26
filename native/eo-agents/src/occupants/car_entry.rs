@@ -9,15 +9,15 @@ pub fn sill_offset(sit: f32) -> Vec3 {
     Vec3::new(0.0, -0.075 * crossing, -0.105 * crossing)
 }
 
-/// The low car and high van references come from the sedan and deliveryVan GLB
-/// handles, door hinges and cushions. The live root follows the marks of the actual car.
+/// The low car and high van references come from the handles, door hinges and front seats of the
+/// sedan and deliveryVan the game draws (vehicle_rig.rs reads the same nodes). The live root follows the marks of the actual car.
 pub(super) fn pose(sk: &BipSkeleton, standing: &Pose, seated: &Pose, high: bool, t: f32) -> Pose {
     if t <= 0.0 { return standing.clone(); }
     if t >= 1.0 { return seated.clone(); }
-    let (handle, hinge, seat) = if high {
-        (Vec3::new(1.00, 1.205, 0.804), Vec3::new(1.006, 0.979, 1.624), Vec3::new(0.46, 0.98, 0.517))
+    let (handle, hinge, seat, swing) = if high {
+        (Vec3::new(0.959, 1.217, 0.646), Vec3::new(0.990, 0.979, 1.555), Vec3::new(0.46, 0.98, 0.64), 1.204)
     } else {
-        (Vec3::new(0.918, 0.888, 0.060), Vec3::new(0.920, 0.843, 0.988), Vec3::new(0.37, 0.46, 0.04))
+        (Vec3::new(0.880, 0.863, 0.041), Vec3::new(0.879, 0.843, 0.962), Vec3::new(0.37, 0.49, -0.10), 1.134)
     };
     let station = (handle + Vec3::new(super::HANDLE_STANDOFF, 0.0, -super::HANDLE_SETBACK)).with_y(0.0);
     let sit = settling(t);
@@ -51,7 +51,7 @@ pub(super) fn pose(sk: &BipSkeleton, standing: &Pose, seated: &Pose, high: bool,
         }
     }
 
-    let leaf = Quat::from_rotation_y(-1.10 * door_fraction(t));
+    let leaf = Quat::from_rotation_y(-swing * door_fraction(t));
     let open = smooth(0.0, 0.075, t) * (1.0 - smooth(0.20, 0.34, t));
     let arm = Side::Left;
     let wrist = arm.j("Hand");

@@ -12,7 +12,12 @@ fn library() -> Option<Arc<Library>> {
         if matches!(source, PeopleSource::Off) { return None; }
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = Library::load_opts(&repo, Some(&repo.join("native/cache")), &source,
-            CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
+            // the cars the game draws: the default cook loads the old bodies
+            CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }).unwrap();
+        for (body, folder) in [("sedan", "fleet-v5/"), ("deliveryVan", "studio-cars/")] {
+            let url = &lib.meta.vehicle_lods[body][0].url;
+            assert!(url.contains(folder), "{body} is {url}, not from {folder}");
+        }
         assert!(lib.meta.vehicle_poses && !lib.meta.people_models.is_empty(), "{:?}", lib.meta.people_fallback);
         Some(Arc::new(lib))
     }).clone()
@@ -68,7 +73,8 @@ fn the_same_resident_walks_reaches_and_sits_in_the_authored_seat() {
     assert_eq!(out.len(), 1, "an empty resident car only draws the body");
     for name in ["sedan", "compactHatch", "deliveryVan", "cityBus"] {
         let m = lib.model(name).unwrap();
-        assert!(lib.meta.driver_cabins[&m].seat[1] > 0.2 && lib.models[m as usize].driver_door[3] != 0.0, "{name}");
+        // a bus has no hinged door beside its driver: its leaves are walked (vehicle-walk.json)
+        assert!(lib.meta.driver_cabins[&m].seat[1] > 0.2 && (name == "cityBus" || lib.models[m as usize].driver_door[3] != 0.0), "{name}");
     }
     let mut body = walking;
     assert!((Posture::Helm { fishing: false }).apply(&lib, &mut body));
@@ -80,11 +86,30 @@ fn the_same_resident_walks_reaches_and_sits_in_the_authored_seat() {
 fn every_driver_fits_below_the_sedan_roof_and_above_the_floor() {
     let Some(lib) = library() else { return };
     let car = GpuAgent { model: lib.model("sedan").unwrap(), rot: glam::Quat::IDENTITY.to_array(), scale: 1., ..Default::default() };
+    // the roof lining of this very car, straight above each head
+    let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+    let file = repo.join("public").join(lib.meta.vehicle_lods["sedan"][0].url.trim_start_matches('/'));
+    let shape = eo_agents::vehicle_rig::Model::read(&std::fs::read(file).unwrap()).unwrap();
+    let above = |from: Vec3| shape.prims.iter().flat_map(|p| p.indices.chunks_exact(3).map(move |t| [0, 1, 2].map(|i| p.positions[t[i] as usize])))
+        .filter_map(|[a, b, c]| {
+            // where the upright line through `from` meets the triangle
+            let (u, v) = (b - a, c - a);
+            let det = u.x * v.z - u.z * v.x;
+            if det.abs() < 1e-9 { return None; }
+            let (dx, dz) = (from.x - a.x, from.z - a.z);
+            let (s, t) = ((dx * v.z - dz * v.x) / det, (u.x * dz - u.z * dx) / det);
+            (s >= 0.0 && t >= 0.0 && s + t <= 1.0).then(|| a.y + s * u.y + t * v.y).filter(|&y| y > from.y)
+        })
+        .fold(f32::INFINITY, f32::min);
     for &model in &lib.meta.people_models {
         let body = eo_agents::occupants::seated(&lib, &car, model, 1.04).unwrap();
-        let crown = rig::head(&lib, &body).unwrap().crown.y;
+        let head = rig::head(&lib, &body).unwrap().crown;
+        // from inside the head, so that nothing of the seat or wheel below it counts
+        let lining = above(Vec3::new(head.x, head.y - 0.08, head.z));
         let ankle = rig::joint_at(&lib, &body, joint("Bip01 R Foot")).unwrap();
-        assert!(crown <= 1.424 && ankle.y >= 0.25 && ankle.z >= 0.42, "model {model}, crown {crown:.3}, right ankle {ankle:?}");
+        eprintln!("model {model}: crown {head:?}, lining {lining:.3}, ankle {ankle:?}");
+        // under the lining, not through it (the tallest body clears the new sedan's by 9 mm)
+        assert!(head.y < lining && ankle.y >= 0.25 && ankle.z >= 0.42, "model {model}, crown {:.3}, lining {lining:.3}, right ankle {ankle:?}", head.y);
     }
 }
 
