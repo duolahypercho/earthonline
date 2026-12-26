@@ -62,7 +62,7 @@ const GABLE_MAX_FRONT_M: f64 = 11.0;
 /// The row at 710-720 Steiner Street (the "Postcard Row" Painted Ladies,
 /// Queen Anne houses built 1892-1896 by Matthew Kavanaugh; Wikipedia,
 /// Painted ladies): drawn gabled whatever their variant.
-const STEINER_ROW: [&str; 7] = ["261412887", "261412899", "261412879", "261412894", "261412900", "261412895", "261412896"];
+pub(crate) const STEINER_ROW: [&str; 7] = ["261412887", "261412899", "261412879", "261412894", "261412900", "261412895", "261412896"];
 
 const WALL_FINISHES: [&str; 6] = ["wood-siding", "wood-siding", "wood-siding", "wood-siding", "painted-stucco", "wood-siding"];
 const TRIM_FINISHES: [&str; 5] = ["painted-white", "painted-white", "cast-stone-trim", "painted-white", "signal-red"];
