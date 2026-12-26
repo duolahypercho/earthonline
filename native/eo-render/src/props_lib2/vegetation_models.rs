@@ -1934,7 +1934,7 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
                         let opened = (model < V_SHRUB && crate::crown_rim::on()).then(|| crate::crown_rim::open(m, id));
                         let opened = opened.as_ref().unwrap_or(m);
                         // (`--leaf-size`) a tree's near cards at a leaf's size
-                        let small = (k == 0 && model < V_SHRUB && crate::leaf_size::on()).then(|| crate::leaf_size::split(opened));
+                        let small = (k == 0 && model < V_SHRUB && (crate::twig_groups::on() || crate::leaf_size::on())).then(|| if crate::twig_groups::on() { crate::twig_groups::group(opened) } else { crate::leaf_size::split(opened) });
                         lit_tree_mesh(&mut out.b, small.as_ref().unwrap_or(opened), m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[k] = out.finish();
                     }
@@ -1960,7 +1960,7 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
                 match crate::park_tree_mesh::forked(species, tier) {
                     Ok(tree) => {
                         let tree = if crate::crown_rim::on() { crate::crown_rim::open(&tree, species) } else { tree };
-                        let tree = if lod == 0 && crate::leaf_size::on() { crate::leaf_size::split(&tree) } else { tree };
+                        let tree = match lod { 0 if crate::twig_groups::on() => crate::twig_groups::group(&tree), 0 if crate::leaf_size::on() => crate::leaf_size::split(&tree), _ => tree };
                         lit_tree_mesh(&mut out.b, &tree, m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[lod] = out.finish();
                     }

@@ -1301,6 +1301,11 @@ impl PropLibrary {
             h.update(b"leaf-size-v1");
             h.update(include_bytes!("leaf_size.rs"));
         }
+        // (`--twig-groups`) the near cards on twigs (off: the key as before).
+        if crate::twig_groups::on() {
+            h.update(b"twig-groups-v1");
+            h.update(include_bytes!("twig_groups.rs"));
+        }
         // the Dolores stout fan palms' skirts follow `--no-dolores-palm-records` (vegetation_models.rs; off: the key as before).
         if eo_landmarks::vegetation::dolores_palm_records() {
             h.update(b"dolores-palm-records-v1");
