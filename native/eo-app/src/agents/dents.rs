@@ -730,6 +730,10 @@ mod tests {
                     // past its class's deepest measured crush a body folds no further (van, wagon and the
                     // sedans reach it at 25 or 45 mph): grows up to 25 mph, never less after
                     assert!(if mph < 30.0 { depth > record } else { depth >= record }, "{why}: the record's dent does not grow: {depth} m after {record} m");
+                    // and visibly deeper into a front or a rear at 45 mph than at 25
+                    if mph > 30.0 && matches!(zone, "front" | "rear") && id != "cityBus" {
+                        assert!(most > drawn_m + 0.01, "{why}: drawn no deeper than at 25 mph: {most} m after {drawn_m} m");
+                    }
                     assert!(most >= drawn_m - 0.005, "{why}: drawn shallower than a slower hit: {most} m after {drawn_m} m");
                     assert!(o.iter().all(|m| m.is_finite()), "{why}");
                     if most > 0.02 {

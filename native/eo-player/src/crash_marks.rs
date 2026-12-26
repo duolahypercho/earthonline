@@ -271,6 +271,12 @@ pub const DRAWN_CRUSH_FRACTION: f64 = 0.55;
 /// The same from the side: the zone is a frontal test's, and a door is thinner than a front.
 pub const DRAWN_SIDE_FRACTION: f64 = 0.35;
 
+/// Past its share of the zone a dent still deepens with the energy the body took, by up to this
+/// share of it, evenly between these energies (J): so a 45 mph hit looks worse than a 25 mph one
+/// though both reach the share. An estimate, kept under what lets the inside show.
+pub const DRAWN_ENERGY_SHARE: f64 = 0.15;
+pub const DRAWN_ENERGY_J: [f64; 2] = [200_000.0, 450_000.0];
+
 /// The share of the zone behind the face that goes back whole, drawn: the skin and what sits
 /// close behind it (the bumper's beam, the lamps' housings), which an even squeeze would press
 /// through each other. The rest of the zone takes the squeeze.
@@ -286,7 +292,15 @@ fn drawn_fraction(d: &Dent) -> f64 {
 /// (`DRAWN_CRUSH_FRACTION` along the car, `DRAWN_SIDE_FRACTION` across it).
 pub fn drawn_depth(d: &Dent) -> f64 {
     let zone = if d.zone_m.is_finite() && d.zone_m > 0.0 { d.zone_m * drawn_fraction(d) } else { 0.0 };
-    d.depth_m.min(DRAWN_DEPTH_M).min(zone)
+    let cap = DRAWN_DEPTH_M.min(zone);
+    if d.depth_m <= cap || cap <= 0.0 {
+        return d.depth_m.min(cap);
+    }
+    let [from, to] = DRAWN_ENERGY_J;
+    let hard = ((d.energy_j - from) / (to - from)).clamp(0.0, 1.0);
+    // eased in over the depth just past the cap, so no dent jumps
+    let past = ((d.depth_m - cap) / (0.2 * cap)).clamp(0.0, 1.0);
+    (cap * (1.0 + DRAWN_ENERGY_SHARE * hard * past)).min(d.depth_m).min(DRAWN_DEPTH_M)
 }
 
 #[derive(Clone, Copy, Debug)]
