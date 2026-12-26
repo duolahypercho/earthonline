@@ -3,7 +3,7 @@
 //! patch of skin shares the garment deformation. The exposed neck and arms
 //! keep the original rig, as do outfits without a matching top.
 use super::{AgentVertex, Mesh, envelope::normal};
-use crate::pose_pool::{J_L_UARM, J_R_UARM};
+use crate::pose_pool::{J_L_UARM, J_NECK, J_R_UARM};
 use glam::{IVec3, Vec3};
 use std::collections::HashMap;
 
@@ -119,7 +119,15 @@ pub(super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) {
         if p.cmplt(low - PROBE).any() || p.cmpgt(high + PROBE).any() {
             continue;
         }
-        let blend = super::envelope::ease((p.x.abs() / width - 0.18) / 0.18);
+        // The face chart continues under the jersey at the base of the neck.
+        // Its central vertices can carry more neck rotation than the panel
+        // above them. Use the ray hit to distinguish covered skin from the
+        // opening here. Keep the lateral falloff on the rest of the body.
+        let blend = if e.attrs[3] == 0x11 && p.y < bind[J_NECK][1] {
+            1.
+        } else {
+            super::envelope::ease((p.x.abs() / width - 0.18) / 0.18)
+        };
         if blend <= 0. {
             continue;
         }
@@ -177,14 +185,22 @@ fn portrait_collar_moves_with_its_panel_and_leaves_the_open_neck_free() {
                 skin,
                 other,
                 open,
+                vertex([-0.01, 1.43, 0.], 3),
+                vertex([0.01, 1.43, 0.], 3),
+                vertex([0., 1.47, 0.], 3),
+                vertex([0., 1.45, -0.002], 4),
+                vertex([0., 1.48, -0.002], 4),
             ],
-            indices: vec![0, 1, 2],
+            indices: vec![0, 1, 2, 6, 7, 8],
             ..Default::default()
         },
-        extra: vec![top, top, top, covered, covered, covered],
+        extra: vec![
+            top, top, top, covered, covered, covered, top, top, top, covered, covered,
+        ],
         morphs: Default::default(),
     };
     let mut bind = [[0.; 3]; 55];
+    bind[J_NECK][1] = 1.51;
     bind[J_L_UARM][0] = 0.15;
     bind[J_R_UARM][0] = -0.15;
     fit(&mut mesh, &bind);
@@ -196,6 +212,11 @@ fn portrait_collar_moves_with_its_panel_and_leaves_the_open_neck_free() {
     assert_eq!(v[4].uv[0], 123);
     assert_eq!(v[5].pos, open.pos);
     assert_eq!(v[5].joints, open.joints);
+    assert_eq!(v[9].joints, v[6].joints);
+    assert_eq!(v[9].weights, v[6].weights);
+    assert!((v[9].pos[2] + CLEARANCE).abs() < 1e-6);
+    assert_eq!(v[10].joints[0], 4);
+    assert_eq!(v[10].pos, [0., 1.48, -0.002]);
     let moved = |joint| if joint == 10 { 0.014 } else { 0. };
     let delta: f32 = v[3]
         .joints
