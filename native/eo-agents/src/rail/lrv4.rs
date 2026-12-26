@@ -508,7 +508,7 @@ pub fn install(lib: &mut Library, root: &Path, cache: Option<&Path>, rebuild: bo
         if warm { "warm" } else { "cold" },
         start.elapsed().as_secs_f64() * 1e3,
         lib.gltf_maps.images.len(),
-        model.meshes.map(|m| lib.meta.mesh_triangles[m as usize]),
+        model.meshes.map(|m| lib.triangles(m)),
     );
     Ok(id)
 }

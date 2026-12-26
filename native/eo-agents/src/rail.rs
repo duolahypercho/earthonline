@@ -485,6 +485,9 @@ fn place(lib: &mut Library, mut set: Library, car: impl Fn(u32) -> bool) -> Resu
     lib.indices.append(&mut set.indices);
     lib.models.append(&mut set.models);
     lib.materials.append(&mut set.materials);
+    // Some loaders add a mesh without its triangle count (`people.rs`). The set's
+    // own counts must still stand at the numbers its meshes get.
+    lib.meta.mesh_triangles.resize(lib.meshes.len(), 0);
     lib.meshes.append(&mut set.meshes);
     lib.meta.mesh_triangles.append(&mut set.meta.mesh_triangles);
     lib.meta.model_names.extend(
@@ -604,6 +607,19 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// People and hero loaders leave meshes without a count. A car placed after
+    /// them must keep its own counts, and its start line must not read past them.
+    #[test]
+    fn rail_a_placed_set_keeps_its_triangle_counts_behind_a_host_that_misses_some() {
+        let mesh = |n: u32| crate::GpuMesh { index_count: n * 3, ..Default::default() };
+        let mut host = Library { meshes: vec![mesh(5), mesh(6), mesh(7)], ..Default::default() };
+        host.meta.mesh_triangles = vec![5];
+        let mut set = Library { meshes: vec![mesh(8), mesh(9)], ..Default::default() };
+        set.meta.mesh_triangles = vec![8, 9];
+        place(&mut host, set, |_| true).unwrap();
+        assert_eq!([0, 3, 4, 5].map(|m| host.triangles(m)), [5, 8, 9, 0]);
+    }
 
     #[test]
     fn rail_shelter_windscreens_and_roof_use_only_the_glass_pass() {
