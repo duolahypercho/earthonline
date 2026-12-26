@@ -212,7 +212,7 @@ impl<'a> Bodice<'a> {
         };
         let (sn, cs) = angle.sin_cos();
         let lift = if self.s.detail == 0 {
-            lift + drape(h, sn, cs, self.s.index) * if self.s.training { 0.48 } else { 1.0 }
+            lift + drape(h, sn, cs, self.s.outfit) * if self.s.training { 0.48 } else { 1.0 }
         } else {
             lift
         };
@@ -1037,7 +1037,7 @@ fn arms(m: &mut Mesh, s: &Shape, cut: Cut, openings: [Vec<u32>; 2]) {
                 [1.13, end * 1.04],
                 [1.26, end * 1.06],
             ]);
-            let sleeves = if cut == Cut::Flight && s.index % 3 == 0 && s.index != 0 {
+            let sleeves = if cut == Cut::Flight && s.outfit % 3 == 0 && s.outfit != 0 {
                 LINEN
             } else {
                 Paint::Top(0.97)
@@ -1131,7 +1131,7 @@ pub(super) fn build(m: &mut Mesh, s: &Shape) {
     let cut = if s.training {
         Cut::Crew
     } else {
-        cuts[(s.index + s.index / cuts.len()) % cuts.len()]
+        cuts[(s.outfit + s.outfit / cuts.len()) % cuts.len()]
     };
     let body = Bodice::new(s, cut);
     let sides = [48, 22, 14, 8][s.detail];

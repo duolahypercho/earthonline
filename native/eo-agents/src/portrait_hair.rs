@@ -1,0 +1,747 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Reusable cuts in scalp coordinates. One profile is lofted into broad locks
+//! for a crowd cook, then split into overlapping sheets and loose strands for
+//! close inspection. Local +Y is up and +Z points out of the face.
+use glam::{Vec2, Vec3, vec3};
+use std::f32::consts::{PI, TAU};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PortraitHair {
+    #[default]
+    Source,
+    Bun,
+    SidePart,
+    Varied,
+}
+
+impl PortraitHair {
+    /// Style name used by scoped settings and the engine's asset inventory.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Bun => "bun",
+            Self::SidePart => "side-part",
+            Self::Varied => "varied",
+        }
+    }
+
+    pub(crate) fn resolve(self, index: usize) -> Self {
+        if self != Self::Varied {
+            return self;
+        }
+        // Use the head, not the simulation slot or camera distance. Keep
+        // existing cuts in the mix, including on both even and odd heads.
+        match index % 8 {
+            0 | 2 | 5 | 7 => Self::Source,
+            1 | 4 => Self::Bun,
+            _ => Self::SidePart,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Sample {
+    pub p: Vec3,
+    pub normal: Vec3,
+    pub along: Vec3,
+    pub uv: Vec2,
+    pub seed: u8,
+    pub free: f32,
+    pub wisp: bool,
+}
+#[derive(Default)]
+pub(crate) struct Cut {
+    pub vertices: Vec<Sample>,
+    pub triangles: Vec<[u32; 3]>,
+    // Start and two grid dimensions of each structural strip.
+    pub sheets: Vec<(u32, [usize; 2])>,
+    // Fringe fibres share the fitted edge but are omitted from reduced tiers.
+    pub edge: Option<(usize, usize)>,
+}
+
+// C1 through the comb line, temple, ear and tips, including both ends.
+fn spline(p: &[Vec3], t: f32) -> Vec3 {
+    let u = t.clamp(0., 1.) * (p.len() - 1) as f32;
+    let i = (u as usize).min(p.len() - 2);
+    let a = u - i as f32;
+    let b = 1. - a;
+    let m = (p[i + 1] - p[i.saturating_sub(1)]) * 0.5;
+    let n = (p[(i + 2).min(p.len() - 1)] - p[i]) * 0.5;
+    p[i].lerp(p[i + 1], a * a * (3. - 2. * a)) + a * b * (b * m - a * n)
+}
+
+fn noise(mut h: u32) -> f32 {
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846c_a68b);
+    ((h ^ (h >> 16)) >> 8) as f32 / 16777216.
+}
+
+struct Tessellation {
+    across: usize,
+    along: usize,
+    count: usize,
+    wisps: usize,
+}
+impl Tessellation {
+    fn new(level: usize, dense: bool) -> Self {
+        let (across, along, count, wisps) = match level {
+            0 if dense => (3, 23, 40, 2),
+            0 => (3, 15, 21, 0),
+            1 => (2, 9, 12, 0),
+            2 => (1, 6, 6, 0),
+            _ => (1, 4, 5, 0),
+        };
+        Self {
+            across,
+            along,
+            count,
+            wisps,
+        }
+    }
+}
+
+impl Cut {
+    fn sheet(&mut self, grid: [usize; 2], seed: u8, free: f32, wisp: bool, point: impl Fn(f32, f32) -> Vec3) {
+        let [across, along] = grid;
+        let base = self.vertices.len() as u32;
+        if !wisp {
+            self.sheets.push((base, grid));
+        }
+        for j in 0..=along {
+            let t = j as f32 / along as f32;
+            for i in 0..=across {
+                let u = i as f32 / across as f32;
+                let p = point(u, t);
+                let tangent =
+                    (point(u, (t + 0.003).min(1.)) - point(u, (t - 0.003).max(0.))).normalize_or(Vec3::Y);
+                let side = point((u + 0.003).min(1.), t) - point((u - 0.003).max(0.), t);
+                let normal = tangent.cross(side).normalize_or(Vec3::Z);
+                self.vertices.push(Sample {
+                    p,
+                    normal,
+                    along: tangent,
+                    uv: Vec2::new(u, t),
+                    seed,
+                    free: t * free,
+                    wisp,
+                });
+                if i > 0 && j > 0 {
+                    let a = base + ((j - 1) * (across + 1) + i - 1) as u32;
+                    let b = a + across as u32 + 1;
+                    self.triangles.extend([[a, b, a + 1], [a + 1, b, b + 1]]);
+                }
+            }
+        }
+    }
+
+    // Adjacent guide ribbons overlap. Fine escaping fibres are lifted off
+    // their own sheet and have the same flow and bend weighting at the root.
+    fn layer(&mut self, tess: &Tessellation, salt: u32, free: f32, surface: impl Fn(f32, f32, f32) -> Vec3) {
+        let n = tess.count as f32;
+        for i in 0..tess.count {
+            let key = salt + i as u32 * 41;
+            let phase = noise(key);
+            let seed = (phase * 255.) as u8;
+            let u0 = (i as f32 + 0.5 + 0.13 * (noise(key + 1) - 0.5)) / n;
+            let width = (1.83 + 0.32 * noise(key + 2)) / n;
+            let strip = |u: f32, t: f32| {
+                let s = (t - 0.74).max(0.) / 0.26;
+                let taper = if free > 0.5 { 1. - 0.876 * s * s } else { 1. };
+                let frac = u0 + (u - 0.5) * width * taper;
+                let p = surface(frac, t, phase);
+                let lateral = surface(frac + 0.002, t, phase) - surface(frac - 0.002, t, phase);
+                let along =
+                    surface(frac, (t + 0.003).min(1.), phase) - surface(frac, (t - 0.003).max(0.), phase);
+                let normal = along.cross(lateral).normalize_or(Vec3::ZERO);
+                let ridge = (0.006 + phase * 0.010)
+                    * (1. - (u * 2. - 1.).powi(2))
+                    * (0.69 + 0.31 * (t * TAU * 2.1 + 8. * phase).cos());
+                p + normal * ridge
+            };
+            self.sheet([tess.across, tess.along], seed, free, false, strip);
+            for k in 0..tess.wisps {
+                let f = key + 4 + k as u32 * 5;
+                let offset = noise(f);
+                let lift = 0.018 + 0.094 * noise(f + 1).powi(2);
+                let bend = 0.078 + 0.86 * noise(f + 2);
+                let phi = noise(f + 3) * TAU;
+                let end = 0.66 + 0.34 * noise(f + 4);
+                self.sheet([1, tess.along], (offset * 255.) as u8, free, true, |u, t| {
+                    let s = t * end;
+                    let a = offset + bend * ((TAU * s + phi).sin() - phi.sin());
+                    let p = strip(a, s);
+                    let lateral = (strip(a + 0.03, s) - strip(a - 0.03, s)).normalize_or(Vec3::X);
+                    let tangent =
+                        (strip(a, (s + 0.006).min(1.)) - strip(a, (s - 0.006).max(0.))).normalize_or(Vec3::Y);
+                    let normal = tangent.cross(lateral).normalize_or(Vec3::Y);
+                    p + normal * lift * (PI * t).sin() + lateral * (u - 0.5) * 0.0030
+                });
+            }
+        }
+    }
+}
+
+// Follow the skull from a single part. As it approaches the crown the part
+// bends back towards the centre so both sides can comb over the occiput.
+fn wave(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
+    let heavy = 0.5 + 0.5 * side;
+    let front = (1. - u * 2.36).max(0.).powi(2);
+    let body = seed - 0.5;
+    let edge = (TAU * u * 1.61 + 0.75 * side).sin();
+    // Overlap at the part, but don't extrapolate the first row down
+    // into the forehead when a ribbon extends past the start of the guide.
+    let z = 0.805 - 1.464 * u.max(0.);
+    let x = -0.236 + 0.203 * u - 0.012 * side;
+    let root = vec3(x, (1. - x * x - z * z).max(0.20).sqrt(), z).normalize_or(Vec3::Y);
+    let a = 0.763 + 2.416 * u;
+    let outer = vec3(side * a.sin(), 0., a.cos());
+    let curl = (u * TAU * 1.83 + side * 0.82 + body * 0.38).sin();
+    let bend = (u * TAU * 1.14 + side * 0.35 + body * 0.42).sin();
+    let fall = |r: f32, h: f32, z: f32| outer * (r + 0.045 * body) + vec3(0., h, z);
+    // Follow the dome out to the ear in a circular arc. Offset the part
+    // rather than mirroring the head, then comb the two sides independently.
+    let dome = |s: f32| {
+        let lift = (PI * s).sin();
+        let side_dir = Vec3::X * side;
+        let dir = root.lerp(outer, s)
+            + side_dir * (lift * 0.134)
+            + Vec3::Y * (lift * (0.083 + 0.167 * front + 0.037 * heavy) + 0.042 * s);
+        let r = 0.998 + 0.169 * (3.72 * s).min(1.).sqrt() + (0.039 + 0.08 * body + 0.025 * edge) * lift;
+        let mut p = dir.normalize_or(Vec3::Y) * r;
+        p.y *= 0.935 + 0.033 * body;
+        p.z += 0.087 * (1. - s) + 0.038 * front;
+        p
+    };
+    let p = [
+        dome(0.),
+        dome(0.086),
+        dome(0.312),
+        dome(0.58),
+        dome(0.814),
+        dome(1.),
+        fall(
+            1.233 + 0.065 * front + 0.042 * bend,
+            -0.222,
+            0.018 * front + 0.048 * curl,
+        ),
+        fall(
+            1.252 + 0.063 * front - 0.039 * curl,
+            -0.581 + 0.052 * edge,
+            0.063 * bend,
+        ),
+        fall(
+            1.224 + 0.113 * front + 0.064 * curl,
+            -0.939 + 0.102 * body,
+            0.064 * curl,
+        ),
+        fall(
+            1.207 + 0.154 * front + 0.087 * bend,
+            -1.317 + 0.154 * front + 0.203 * body,
+            0.081 * bend,
+        ),
+        fall(
+            1.078 + 0.173 * front + 0.068 * bend,
+            -1.598 + 0.189 * front + 0.366 * body + 0.139 * edge,
+            0.129 * curl,
+        ),
+    ];
+    let sway = (t * PI * 4.36 + 1.2 * bend + 0.5 * side).sin();
+    let drift = (t * PI * 3.1 + 0.8 * curl + body).cos();
+    spline(&p, t) + (outer * (0.057 * sway + 0.065 * body) + Vec3::Z * (0.078 * drift + 0.032 * body)) * t
+}
+
+// Sweep out of the part in a shallow arc before dropping in front of the
+// ears. The inner locks lift and tuck back, the outer ones frame the face.
+fn fringe(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
+    let body = seed - 0.5;
+    let heavy = 0.5 + 0.5 * side;
+    let angle = -0.252 + side * ((0.67 + 0.24 * side) * u);
+    let root = hairline(angle, seed) - vec3(0.021, 0.010, 0.013) * (1. - u).max(0.);
+    let arch = 0.08 * (1. - u) + 0.03 * heavy + 0.025 * body;
+    let temple = vec3(
+        side * (0.67 + 0.12 * u),
+        0.28 + arch + 0.065 * (1. - u),
+        0.99 - 0.12 * u,
+    );
+    let p = [
+        root,
+        // Follow the hairline until the lock can sweep past the temple.
+        // The chord across the forehead would cut through the skin.
+        hairline(angle + (side * 0.79 - angle) * 0.47, seed)
+            + vec3(0., 0.041 + 0.068 * (1. - u), 0.033 + 0.048 * (1. - u)),
+        temple,
+        vec3(side * (0.86 + 0.085 * u), 0.115 + arch, 0.855 - 0.13 * u),
+        vec3(side * (0.94 + 0.09 * u), -0.19 + arch, 0.805 - 0.15 * u),
+        vec3(side * (0.86 + 0.132 * u), -0.49, 0.854 - 0.17 * u),
+        vec3(side * (0.87 + 0.19 * u), -0.828, 0.824 - 0.15 * u),
+        vec3(side * (0.945 + 0.158 * u), -1.19, 0.737 - 0.14 * u),
+    ];
+    let turn = (t * 2.67 * PI + 1.4 * u + side * 0.6).sin();
+    let bend = vec3(
+        side * (0.06 * turn + 0.08 * body),
+        0.26 * body + 0.19 * (1. - u),
+        0.086 * body,
+    );
+    spline(&p, t) + bend * t * t
+}
+
+// The side part stops behind the crown. Neighbouring locks sweep across
+// its end and fall down the back, covering the change in direction there.
+fn nape(u: f32, t: f32, seed: f32) -> Vec3 {
+    let s = u - 0.5;
+    let curl = (6.6 * u + 0.37 * seed).cos();
+    let weight = seed - 0.5;
+    let knots = [
+        vec3(-0.134 + 0.38 * s, 0.883, -0.195 + 0.103 * s),
+        vec3(-0.124 + 0.54 * s, 1.009 - 0.181 * s * s, -0.348 + 0.114 * s),
+        vec3(-0.006 + 0.833 * s, 0.933 - 0.204 * s * s, -0.732 + 0.193 * s * s),
+        vec3(0.059 + 1.06 * s, 0.663 - 0.332 * s * s, -1.005 + 0.318 * s * s),
+        vec3(0.013 + 1.255 * s, 0.153, -1.197 + 0.422 * s * s),
+        vec3(-0.063 + 1.486 * s, -0.336, -1.257 + 0.619 * s * s),
+        vec3(-0.043 + 1.47 * s, -0.865, -1.226 + 0.609 * s * s),
+        vec3(0.025 + 1.53 * s, -1.362, -1.183 + 0.728 * s * s),
+        vec3(
+            0.011 + 1.633 * s,
+            -1.676 + 0.127 * curl + 0.279 * weight,
+            -1.046 + 0.587 * s * s,
+        ),
+    ];
+    let wind = 0.057 * weight + 0.037 * (t * PI * 3.93 + 3. * u).cos();
+    spline(&knots, t) + vec3(wind * t, 0.022 * weight, wind - 0.048 * curl * t)
+}
+
+// Angular position on the frontal scalp. The sideburn turns back above the
+// ear. Keep the steep temple turn out of the broad forehead's interpolation.
+fn hairline(a: f32, seed: f32) -> Vec3 {
+    let b = a.abs();
+    let ease = |x: f32| {
+        let v = x.clamp(0., 1.);
+        v * v * (3. - 2. * v)
+    };
+    let edge = 0.552
+        - 0.032 * (-(a * 7.).powi(2)).exp()
+        - 0.047 * ease((b - 0.16) / 0.50)
+        - 0.301 * ease((b - 0.66) / 0.25)
+        - 0.469 * ease((b - 0.91) / 0.23)
+        + 0.214 * ease((b - 1.16) / 0.39)
+        - 0.74 * ease((b - 1.61) / 0.81)
+        + 0.007 * (7. * a + 0.2).sin()
+        + 0.006 * (23. * a).cos()
+        + 0.048 * (seed - 0.5);
+    let reach = (1. - edge * edge).sqrt();
+    let radial = 1.026 - 0.071 * ease((b - 0.38) / 0.76);
+    vec3(a.sin() * reach * radial, edge, a.cos() * reach * radial + 0.128)
+}
+
+fn gather(u: f32, t: f32, seed: f32) -> Vec3 {
+    let a = (0.5 - u) * TAU;
+    let root = hairline(a, seed);
+    let lift = (PI * t).sin();
+    let sweep = a + lift * (-0.259 + 0.107 * (a * 2. + 0.67).sin() + 0.032 * (6. * a - 7. * t).sin());
+    let (sin, cos) = (sweep - a).sin_cos();
+    let arc_root = vec3(root.x * cos + root.z * sin, root.y, root.z * cos - root.x * sin);
+    let aim = vec3(-0.04, 0.82, -0.61);
+    let arc = arc_root.lerp(aim, 0.91 * t).normalize_or(aim);
+    let fullness = 0.082 + 0.042 * (4. * a - 0.7).sin() + 0.043 * (seed - 0.5);
+    let band = (t * 4.3).min(1.);
+    let shape = Vec3::splat(root.length()).lerp(vec3(1.092, 1.099, 1.134), band * band * (3. - 2. * band));
+    arc * (shape + Vec3::splat(fullness * lift)) + Vec3::X * (0.031 * (seed - 0.5) * lift)
+}
+
+const TIE: Vec3 = vec3(-0.045, 0.782, -0.668);
+fn knot_axes() -> (Vec3, Vec3, Vec3) {
+    let axis = vec3(0.07, 0.85, -0.52).normalize();
+    let back = axis.cross(Vec3::X).normalize();
+    (axis, back.cross(axis), back)
+}
+
+// A compact inner roll fills the space between the folded outer sections.
+fn knot(u: f32, t: f32, seed: f32) -> Vec3 {
+    let (axis, right, back) = knot_axes();
+    let a = TAU * (0.5 - u) - 3.65 * t;
+    let dir = right * a.cos() + back * a.sin();
+    let radius = (0.062 + 0.462 * (PI * t).sin()) * (0.96 + 0.08 * seed);
+    TIE + axis * (0.329 - 0.404 * (PI * t).cos()) + dir * radius
+}
+
+// The guide returns its centre and half-width. Overlapping locks share
+// the guide while the finer hairs break away and return to its surface.
+fn lock(
+    cut: &mut Cut,
+    tess: &Tessellation,
+    key: u32,
+    lanes: usize,
+    free: f32,
+    guide: impl Fn(f32) -> (Vec3, Vec3),
+) {
+    let frame = |t: f32| {
+        let (p, side) = guide(t);
+        let along = guide((t + 0.005).min(1.)).0 - guide((t - 0.005).max(0.)).0;
+        let normal = along.cross(side).normalize_or(Vec3::Y);
+        (p, side, normal)
+    };
+    let n = lanes as f32;
+    for i in 0..lanes {
+        let seed = noise(key + i as u32);
+        let center = (2. * i as f32 + 1.) / n - 1.;
+        cut.sheet(
+            [tess.across, tess.along],
+            (seed * 255.) as u8,
+            free,
+            false,
+            |u, t| {
+                let (p, side, normal) = frame(t);
+                let across = 2. * u - 1.;
+                let s = center + across * (1.23 + 0.11 * seed) / n;
+                let ridge = 0.21 * (1. - s * s) + 0.11 * (1. - across * across);
+                p + side * s + normal * side.length() * ridge
+            },
+        );
+    }
+    for i in 0..tess.wisps {
+        let k = key + 8 + 4 * i as u32;
+        let seed = noise(k);
+        let offset = 1.8 * noise(k + 1) - 0.9;
+        let phase = TAU * noise(k + 2);
+        let lift = 0.024 + 0.085 * noise(k + 3).powi(2);
+        cut.sheet([1, tess.along], (seed * 255.) as u8, free, true, |u, t| {
+            let (p, side, normal) = frame(t);
+            let bend = (PI * t).sin();
+            let s = offset + bend * (0.32 * (phase + TAU * t).sin() + 0.24 * phase.cos());
+            p + side * s
+                + normal * (side.length() * 0.24 * (1. - s * s) + lift * bend)
+                + side.normalize_or(Vec3::X) * ((u - 0.5) * 0.007)
+        });
+    }
+}
+
+// Four offset folds spiral out of the tie, cross over the crown and tuck
+// into the centre. Alternating lift and turn keep the crests out of phase.
+fn rolls(cut: &mut Cut, tess: &Tessellation, key: u32) {
+    let (axis, right, back) = knot_axes();
+    let grid = Tessellation {
+        across: tess.across,
+        along: if tess.wisps > 0 { 32 } else { tess.along + 6 },
+        count: tess.count,
+        wisps: tess.wisps * 2,
+    };
+    let lanes = if tess.across > 2 {
+        4
+    } else if tess.across == 2 {
+        2
+    } else {
+        1
+    };
+    for (i, (start, turn, volume)) in [
+        (0.17, 1.17, 1.02),
+        (1.94, 1.04, 0.91),
+        (3.62, 1.21, 1.11),
+        (4.89, 1.10, 0.97),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        lock(cut, &grid, key + i as u32 * 97, lanes, 0.12, |t| {
+            let a = start - TAU * turn * t;
+            let dir = right * a.cos() + back * a.sin();
+            let v = spline(
+                &[
+                    vec3(0.13, 0.02, -0.62),
+                    vec3(0.39, 0.15, -0.32),
+                    vec3(0.49, 0.34, 0.03),
+                    vec3(0.48, 0.51, 0.55),
+                    vec3(0.36, 0.66, 0.98),
+                    vec3(0.21, 0.70, 1.37),
+                    vec3(0.12, 0.58, 1.64),
+                    vec3(0.07, 0.34, 1.86),
+                ],
+                t,
+            );
+            let bend = (PI * t).sin();
+            let wave = (3. * a + start + 0.8).sin() * bend;
+            let radius = v.x * volume + 0.043 * wave;
+            let height = v.y + 0.037 * (2. * a - start).sin() * bend;
+            let width = (0.035 + 0.128 * bend) * volume;
+            let side = dir * v.z.sin() - axis * v.z.cos();
+            (TIE + dir * radius + axis * height, side * width)
+        });
+    }
+    // A section folded across the spiral covers the last turn at the crown.
+    lock(cut, &grid, key + 450, lanes, 0.13, |t| {
+        let p = spline(
+            &[
+                vec3(0.21, 0.13, 0.06),
+                vec3(0.51, 0.32, 0.15),
+                vec3(0.43, 0.56, 0.28),
+                vec3(0.19, 0.72, 0.23),
+                vec3(-0.12, 0.74, 0.09),
+                vec3(-0.39, 0.59, -0.16),
+                vec3(-0.44, 0.47, -0.21),
+                vec3(-0.21, 0.36, -0.12),
+            ],
+            t,
+        );
+        let span = -back + axis * (0.3 * (TAU * t).sin());
+        (
+            TIE + right * p.x + axis * p.y + back * p.z,
+            span * (0.033 + 0.108 * (PI * t).sin()),
+        )
+    });
+}
+
+fn loose_locks(cut: &mut Cut, tess: &Tessellation, key: u32) {
+    let dense = tess.wisps > 0;
+    let lanes = if dense { 2 } else { 1 };
+    for (i, a) in [-1.82, -1.19, -0.23, 0.49, 1.53, 2.26]
+        .into_iter()
+        .enumerate()
+    {
+        lock(cut, tess, key + 97 * i as u32, lanes, 0.11, |t| {
+            let lift = (PI * t).sin();
+            let u = 0.5 - a / TAU + 0.013 * lift * (4. * t + a * 2.).sin();
+            let p = gather(u, t, 0.69);
+            let side = (gather(u + 0.005, t, 0.69) - gather(u - 0.005, t, 0.69)).normalize_or(Vec3::X);
+            (
+                p + p.normalize_or(Vec3::Y) * lift * (0.010 + 0.019 * a.sin()),
+                side * (0.045 - 0.039 * t),
+            )
+        });
+    }
+    for side in [-1., 1.] {
+        // Each group leaves the gathered surface at a different temple
+        // angle. Stagger the tips so the shortest ends above the ear.
+        for j in 0..3 {
+            let outer = j as f32;
+            let length = 0.95 - 0.065 * side - 0.21 * outer;
+            let width = 0.029 - 0.009 * outer;
+            let k = key + 920 + 31 * j + if side > 0. { 210 } else { 0 };
+            let angle = side * (0.73 + 0.13 * outer);
+            let root = gather(0.5 - angle / TAU, 0.15, 0.50);
+            let rim = hairline(angle, 0.50);
+            lock(cut, tess, k, lanes, 0.46, |t| {
+                let v = t * length;
+                let path = spline(
+                    &[
+                        root * vec3(side, 1., 1.),
+                        (rim + rim.normalize_or(Vec3::Z) * 0.063) * vec3(side, 1., 1.),
+                        vec3(0.891, 0.16, 0.809),
+                        vec3(0.962, -0.14, 0.785),
+                        vec3(0.878, -0.41, 0.803),
+                        vec3(0.951, -0.665, 0.757),
+                        vec3(0.835, -0.91, 0.787),
+                    ],
+                    v,
+                );
+                let wave = (2.8 * PI * v + outer * 1.2 + side * 0.46).sin() * v;
+                let p = path
+                    + vec3(
+                        0.063 * wave + 0.084 * outer * v,
+                        0.,
+                        -0.057 * wave - 0.151 * outer * v,
+                    );
+                let span = vec3(0.73 + 0.18 * wave, 0., -side * (0.66 - 0.14 * wave));
+                (p * vec3(side, 1., 1.), span * width * (1. - 0.92 * t * t))
+            });
+        }
+        lock(
+            cut,
+            tess,
+            key + 1400 + if side > 0. { 80 } else { 0 },
+            1,
+            0.33,
+            |t| {
+                let p = spline(
+                    &[
+                        vec3(0.44, -0.53, -0.58),
+                        vec3(0.54, -0.69, -0.71),
+                        vec3(0.48, -0.86, -0.64),
+                        vec3(0.53, -1.04, -0.63),
+                        vec3(0.43, -1.23, -0.59),
+                    ],
+                    t * (0.83 + 0.14 * side),
+                );
+                (
+                    p * vec3(side, 1., 1.),
+                    vec3(-1., 0., -0.37 * side) * 0.023 * (1. - 0.79 * t),
+                )
+            },
+        );
+    }
+}
+
+// Split the edge into short, staggered lengths. Each fine ribbon starts
+// inside the combed section, follows the curvature and narrows at its tip.
+fn baby_hairs(cut: &mut Cut, key: u32, count: u32, steps: usize) {
+    cut.edge = Some((cut.vertices.len(), steps));
+    for i in 0..count {
+        let k = key + i * 5;
+        let a = -1.18 + 2.36 * (i as f32 + noise(k)) / count as f32;
+        let rim = hairline(a, 0.5);
+        let outward = rim.normalize_or(Vec3::Z);
+        let across = (hairline(a + 0.005, 0.5) - hairline(a - 0.005, 0.5)).normalize_or(Vec3::X);
+        let down = across.cross(outward).normalize_or(-Vec3::Y);
+        let length = 0.043 + 0.088 * noise(k + 1).powi(2);
+        let curl = 0.069 * (noise(k + 2) - 0.5) + 0.085 * a;
+        let lift = 0.008 + 0.020 * noise(k + 3);
+        cut.sheet([1, steps], (noise(k + 4) * 255.) as u8, 0.04, true, |s, t| {
+            let spread = curl * t * t + (s - 0.5) * 0.006 * (1. - 0.75 * t);
+            rim + down * (length * t - 0.042)
+                + across * spread
+                + outward * (lift * (PI * t).sin() + 0.009 - 0.006 * t)
+        });
+    }
+}
+
+pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool) -> Cut {
+    let mut cut = Cut::default();
+    let salt = ((index % 4096) as u32 + 1) * 17033;
+    let tess = Tessellation::new(level, dense);
+    match style.resolve(index) {
+        PortraitHair::Bun => {
+            cut.layer(&tess, salt, 0.08, gather);
+            let core = Tessellation { wisps: 0, ..tess };
+            cut.layer(&core, salt + 4096, 0.09, knot);
+            rolls(&mut cut, &tess, salt + 5120);
+            loose_locks(&mut cut, &tess, salt + 6400);
+            if tess.wisps > 0 {
+                baby_hairs(&mut cut, salt + 8000, 300, 5);
+            }
+        }
+        PortraitHair::SidePart => {
+            let framing = Tessellation {
+                count: if dense && level == 0 {
+                    15
+                } else {
+                    (tess.count / 4).max(1)
+                },
+                wisps: tess.wisps.min(3),
+                ..tess
+            };
+            // A continuous comb beneath the part covers gaps between lifted locks.
+            // Stop just below the ears, clear of the ragged lower outline.
+            let lining = Tessellation {
+                count: (tess.count / 2).max(3),
+                wisps: 0,
+                across: tess.across.min(3),
+                along: tess.along.min(if tess.wisps > 0 { 9 } else { 15 }),
+            };
+            for side in [-1., 1.] {
+                cut.layer(
+                    &lining,
+                    salt + 16384 + if side > 0. { 2048 } else { 0 },
+                    0.42,
+                    |u, t, s| {
+                        let p = wave(
+                            side,
+                            if side > 0. { u } else { 1. - u },
+                            t * 0.71,
+                            0.47 + s * 0.04,
+                        );
+                        p * (0.989 - 0.049 * t) + Vec3::Z * (0.019 * (1. - t))
+                    },
+                );
+            }
+            cut.layer(&tess, salt, 0.95, |u, t, s| wave(1., u, t, s));
+            cut.layer(&tess, salt + 4096, 0.95, |u, t, s| wave(-1., 1. - u, t, s));
+            cut.layer(
+                &Tessellation {
+                    count: (tess.count * 2 / 5).max(3),
+                    wisps: tess.wisps.min(1),
+                    ..tess
+                },
+                salt + 20480,
+                0.86,
+                nape,
+            );
+            cut.layer(&framing, salt + 8192, 0.8, |u, t, s| fringe(1., 1. - u, t, s));
+            cut.layer(&framing, salt + 12288, 0.8, |u, t, s| fringe(-1., u, t, s));
+            if tess.wisps > 0 {
+                baby_hairs(&mut cut, salt + 24576, 120, 3);
+            }
+        }
+        _ => {}
+    }
+    cut
+}
+
+// The cuts share a fitting domain. Only the sampling density may change with
+// the distance tier. No hair on a new identity depends on the order it spawns.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portrait_hair_keeps_the_part_close_to_the_forehead() {
+        for side in [-1., 1.] {
+            // The first sheet overlaps the part even at the coarsest tier.
+            // Its extension must stay beside the other side of the part.
+            for u in [-0.12, -0.04, 0.] {
+                for seed in [0., 0.5, 1.] {
+                    let p = wave(side, u, 0., seed);
+                    assert!((0.46..0.58).contains(&p.y) && (0.90..0.98).contains(&p.z));
+                    assert!(p.distance(fringe(side, 0., 0., seed)) < 0.08);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_hair_stays_within_the_original_mesh_budgets() {
+        for (style, vertices, triangles) in [
+            (PortraitHair::Bun, 22980, 28010),
+            (PortraitHair::SidePart, 25984, 31844),
+        ] {
+            let hero = build(style, 0, 0, true);
+            assert!(hero.vertices.len() <= vertices && hero.triangles.len() <= triangles);
+            let crowd = build(style, 0, 0, false);
+            assert!(crowd.sheets.len() <= 105);
+        }
+    }
+
+    #[test]
+    fn portrait_hair_has_finite_charts_and_a_stable_silhouette() {
+        for style in [PortraitHair::Bun, PortraitHair::SidePart] {
+            for index in [0, 3, 13] {
+                let mut ends = Vec::new();
+                for (dense, tier) in [(true, 0), (false, 0), (false, 1), (false, 2), (false, 3)] {
+                    let cut = build(style, index, tier, dense);
+                    assert!(!cut.vertices.is_empty());
+                    let mut low = Vec3::splat(f32::MAX);
+                    let mut high = -low;
+                    for v in &cut.vertices {
+                        assert!(v.p.is_finite() && v.p.abs().max_element() < 2.5);
+                        assert!(v.along.is_normalized() && v.normal.is_normalized());
+                        assert!(v.normal.dot(v.along).abs() < 0.005);
+                        assert!((0.0..=1.0).contains(&v.free));
+                        if !v.wisp {
+                            low = low.min(v.p);
+                            high = high.max(v.p);
+                        }
+                    }
+                    for tri in &cut.triangles {
+                        let [a, b, c] = tri.map(|i| cut.vertices[i as usize]);
+                        assert!((b.p - a.p).cross(c.p - a.p).length_squared() > 1e-20);
+                        assert!((b.uv - a.uv).perp_dot(c.uv - a.uv).abs() > 1e-7);
+                    }
+                    let crown = high.y.max(0.);
+                    let ends_at = if style == PortraitHair::Bun { crown } else { -low.y };
+                    ends.push(ends_at);
+                }
+                let near = ends[0];
+                assert!(near > 1.22, "{style:?} {ends:?}");
+                assert!(
+                    ends.iter().all(|&e| (near - e).abs() < 0.33),
+                    "{style:?} {ends:?}"
+                );
+            }
+        }
+        let people = (0..24)
+            .map(|i| PortraitHair::Varied.resolve(i))
+            .collect::<Vec<_>>();
+        for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Source] {
+            assert!(people.iter().filter(|&&s| s == style).count() >= 2);
+        }
+    }
+}

@@ -1483,7 +1483,9 @@ impl FacialController {
         // so eyes look calm and human rather than startled/wide-eyed; fades smoothly to 0.0 on
         // upward gaze, surprise, intense anger, or explicit `stare_lock`.
         let surprise_f = eff_surprise_in.clamp(0.0, 1.0);
-        let rest_lid_base = if inp.stare_lock || eff_anger_in > 0.72 {
+        // The fitted head already carries its relaxed lid contour. A partial
+        // blink on top of that pose also moves the lashes and wet edge.
+        let rest_lid_base = if portrait || inp.stare_lock || eff_anger_in > 0.72 {
             0.0
         } else {
             let calm = (1.0 - surprise_f * 1.4).clamp(0.0, 1.0)

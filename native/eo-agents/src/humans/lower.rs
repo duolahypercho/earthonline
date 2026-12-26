@@ -97,7 +97,7 @@ fn sections(s: &Shape, hip: f32, waist: f32, cuff: f32) -> [[f32; 5]; 23] {
             [1066., 0., waist - 5., 101., 101.],
         ];
     }
-    let cut: f32 = [0., -4., 9., 4., 13., -2., 6.][s.index % 7];
+    let cut: f32 = [0., -4., 9., 4., 13., -2., 6.][s.outfit % 7];
     let calf = b.athletic * 5. + b.mass * 4. + cut * 0.72;
     let knee = b.mass * 4. + cut * 0.81;
     let thigh = b.athletic * 6. + b.mass * 8. + cut * 0.56;
@@ -504,7 +504,7 @@ pub(super) fn trousers(m: &mut Mesh, s: &Shape, hip: f32, waist: f32, cuff: f32)
                         shade = 1.17;
                     }
                 } else if s.detail <= 1 {
-                    let phase = sign * (0.7 + 0.14 * (s.index % 4) as f32);
+                    let phase = sign * (0.7 + 0.14 * (s.outfit % 4) as f32);
                     let amplitude = if s.sculpt { 0.82 } else { 1. };
                     let fold = amplitude * drape(y, cs, -sn, phase, cuff * 1000.) * ease(x / 34.);
                     x += cs * fold;
@@ -591,7 +591,7 @@ fn check_knee_flexion(s: Shape) {
     let mut m = Mesh::default();
     let cuff = if s.training {
         0.095
-    } else if s.index % 3 == 2 {
+    } else if s.outfit % 3 == 2 {
         0.158
     } else {
         0.125

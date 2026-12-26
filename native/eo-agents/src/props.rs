@@ -652,26 +652,8 @@ pub(crate) fn emit_with_grip_receipt(
         }
     };
     let baked_right = || -> Option<HandSocketWorld> {
-        if let Some((w, f, n, l)) = crate::rig::right_hand(lib, npc) {
-            return Some(HandSocketWorld { wrist: w, fingers: f, palm_normal: n, lateral: l });
-        }
-        // A single unfitted actor shares generator zero's verified bind,
-        // but is deliberately outside the general population pool.
-        // The fallback body still needs a socket when the measured grip
-        // was refused, including when both GLBs are absent.
-        if !lib.meta.carry_grip_requested
-            || !matches!(kind, HeldPropKind::GroceryBag | HeldPropKind::CoffeeCup)
-            || !lib.meta.metahuman_actor.as_ref()?.models.contains(&npc.model)
-        {
-            return None;
-        }
-        let bind = lib.meta.motion.group_bind.get(*lib.meta.motion.person_group.first()? as usize)?;
-        let joint = |i: usize| crate::rig::point(lib, npc, i, Vec3::from(*bind.get(i)?));
-        use crate::pose_pool::{J_R_HAND, J_R_FINGER1, J_R_FINGER2, J_R_FINGER4};
-        let wrist = joint(J_R_HAND)?;
-        let fingers = (joint(J_R_FINGER2)? - wrist).try_normalize()?;
-        let palm_normal = (joint(J_R_FINGER1)? - joint(J_R_FINGER4)?).cross(fingers).try_normalize()?;
-        Some(HandSocketWorld { wrist, fingers, palm_normal, lateral: fingers.cross(palm_normal) })
+        let (w, f, n, l) = crate::rig::right_hand(lib, npc)?;
+        Some(HandSocketWorld { wrist: w, fingers: f, palm_normal: n, lateral: l })
     };
     let right_socket = || live.map(|h| h.right).or_else(baked_right);
 

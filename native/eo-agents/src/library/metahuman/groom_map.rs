@@ -175,16 +175,28 @@ pub(super) fn bake(mesh: &mut Mesh, groom: &HeroStrandGroom, side: usize) -> Opt
 /// the live stream before deriving any LOD, contact, or ray mappings. Merely
 /// skipping triangle draws would still skin the missing vertices each frame.
 pub(super) fn compact(mesh: &mut Mesh, attached: u32) {
+    retain_flyaways(mesh, attached, true);
+}
+
+pub(super) fn strip_flyaways(mesh: &mut Mesh, attached: u32) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        retain_flyaways(mesh, attached, false),
+        "hair cannot be separated from the bound face"
+    );
+    Ok(())
+}
+
+fn retain_flyaways(mesh: &mut Mesh, attached: u32, keep_even: bool) -> bool {
     let n = mesh.extra.len();
     if n != mesh.morphs.vertex_header.len() || n != mesh.tier.vertices.len() {
-        return;
+        return false;
     }
     let mut remap = Vec::with_capacity(n);
     let mut next = 0;
     let mut retained = 0;
     for e in &mesh.extra {
         if let [crate::HERO_GROOM_FLYAWAY, _, id, 0x86] = e.attrs {
-            if id % 2 != 0 {
+            if !keep_even || id % 2 != 0 {
                 remap.push(u32::MAX);
                 continue;
             }
@@ -193,8 +205,8 @@ pub(super) fn compact(mesh: &mut Mesh, attached: u32) {
         remap.push(next);
         next += 1;
     }
-    if retained == 0 || next as usize == n {
-        return;
+    if next as usize == n || (keep_even && retained == 0) {
+        return next as usize == n;
     }
     // An unfamiliar mixed ribbon or a change to an attachment corner
     // must leave the original topology intact.
@@ -204,7 +216,7 @@ pub(super) fn compact(mesh: &mut Mesh, attached: u32) {
         if (removed != 0 && removed != 3)
             || (face < attached as usize && tri.iter().any(|&i| remap[i as usize] != i))
         {
-            return;
+            return false;
         }
     }
     indices.retain_mut(|i| {
@@ -222,6 +234,7 @@ pub(super) fn compact(mesh: &mut Mesh, attached: u32) {
     mesh.tier.vertices.truncate(next as usize);
     mesh.extra.truncate(next as usize);
     mesh.morphs.vertex_header.truncate(next as usize);
+    true
 }
 
 #[cfg(test)]

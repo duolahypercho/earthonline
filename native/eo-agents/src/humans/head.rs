@@ -3190,19 +3190,73 @@ fn hairline(m: &mut Mesh, f: &Face, border: impl Fn(f32) -> f32) {
     m.part("hair");
 }
 
+// Guide coordinates are in scalp radii about the centre of the ordinary
+// cap. Face::pt applies the character's width before the shared sculpt pass.
+fn portrait_hair(m: &mut Mesh, s: &Shape, f: &Face, style: crate::PortraitHair) {
+    m.part("hair.portrait");
+    let center = Vec3::new(0., 131., -9.);
+    let radii = Vec3::new(99., 137., 127.);
+    let cut = crate::portrait_hair::build(style, s.index, s.detail, false);
+    let first = m.points.len() as u32;
+    for sample in cut.vertices {
+        let p = center + radii * sample.p;
+        let bank = sample.seed >> 6;
+        let uv = [bank & 1, bank >> 1];
+        let [u, v] = sample.uv.to_array();
+        // Four padded 32px islands in the unused tile beside the shoe.
+        // V always points from root to tip, even in the coarsest tier.
+        let coord = |base: u16, island: u8, t: f32| {
+            (base + 32 * u16::from(island) + 3) * 256 + (t * (26. * 256.)).round() as u16
+        };
+        let chart = [coord(192, uv[0], u), coord(64, uv[1], v)];
+        m.point(f.pt(p.x, p.y, p.z), Paint::Lock(chart));
+    }
+    for triangle in cut.triangles {
+        m.indices.extend(triangle.map(|i| first + i));
+    }
+}
+
+/// Reuse the existing per-person atlas. Distant passes get the same pigment,
+/// root gradient and broad lock breakup without a separate texture array.
+pub(super) fn hair_tiles(atlas: &mut super::Atlas, s: &Shape) {
+    for y in 0..64 {
+        for x in 0..64 {
+            let group = (x / 32) + 2 * (y / 32);
+            let u = ((x % 32) as f32 - 2.5).clamp(0., 26.) / 26.;
+            let v = ((y % 32) as f32 - 2.5).clamp(0., 26.) / 26.;
+            let phase = 1.91 * group as f32;
+            let flow = u + 0.048 * (7. * v + phase).sin() * v;
+            let streak = (51. * flow + phase).cos() + 0.46 * (29. * flow - phase).cos();
+            let tint = [0.86, 0.92, 1., 1.07][group];
+            let shade = tint * (0.86 + 0.17 * v + streak * 0.075);
+            let [r, g, b] = (s.hair * shade).to_array().map(|c| (255. * c).round() as u8);
+            let at = 4 * ((64 + y) * 256 + 192 + x);
+            for (map, pixel) in atlas.maps.iter_mut().zip([
+                [r, g, b, 255],
+                [(128. + streak * 7.).round() as u8, 128, 255, 255],
+                [255, (164. - 9. * streak).round() as u8, 0, 255],
+            ]) {
+                map[at..at + 4].copy_from_slice(&pixel);
+            }
+        }
+    }
+}
+
 fn hairstyle(m: &mut Mesh, s: &Shape, f: &Face, variant: usize) {
     m.part("hair");
-    if s.index == 0 && s.body.is_some() {
+    let style = s.portrait_hair.resolve(s.index);
+    let cut = if style != crate::PortraitHair::Source {
+        None
+    } else if s.index == 0 && s.body.is_some() {
         return swept_cut(m, s, f);
-    }
-    // Sweep, cropped curls, part, close fade, high knot, layered bob.
-    let style = if s.female {
-        [5, 4, 2, 1, 0, 5][variant % 6]
+    } else if s.female {
+        Some([5, 4, 2, 1, 0, 5][variant % 6])
     } else {
-        variant % 6
+        Some(variant % 6)
     };
-    let short = style == 3;
-    let big = style == 1;
+    // Sweep, cropped curls, part, close fade, high knot, layered bob.
+    let short = cut == Some(3);
+    let big = cut == Some(1);
     let height = if short {
         129.
     } else if big {
@@ -3230,7 +3284,7 @@ fn hairstyle(m: &mut Mesh, s: &Shape, f: &Face, variant: usize) {
         let border = if t == 0.0 { 0.89 } else { 1.0 };
         let x = width * ry * sn * border;
         let z = -9. + ry * cs * (if short { 121. } else { 127. }) * border;
-        let fade = if short || style == 0 {
+        let fade = if short || cut == Some(0) {
             0.69 + (t * 2.4).min(1.) * 0.31
         } else {
             1.0
@@ -3247,9 +3301,20 @@ fn hairstyle(m: &mut Mesh, s: &Shape, f: &Face, variant: usize) {
         };
         (f.pt(x, y, z), Paint::Hair(fade))
     });
+    if cut.is_none() {
+        portrait_hair(m, s, f, style);
+    }
     if s.detail == 3 {
         return;
     }
+    if let Some(style) = cut {
+        source_cut(m, s, f, variant, style);
+    }
+    beard(m, s, f, variant, n);
+}
+
+fn source_cut(m: &mut Mesh, s: &Shape, f: &Face, variant: usize, style: usize) {
+    let big = style == 1;
     if style == 0 || style == 2 {
         // Broad, overlapping waves parted above one temple.
         let sign = if variant % 2 == 0 { 1.0 } else { -1.0 };
@@ -3420,6 +3485,9 @@ fn hairstyle(m: &mut Mesh, s: &Shape, f: &Face, variant: usize) {
             );
         }
     }
+}
+
+fn beard(m: &mut Mesh, s: &Shape, f: &Face, variant: usize, n: u32) {
     // The close-up groom is rooted directly on the weighted skin. The
     // old shell crosses the corner of the mouth and floats off the jaw.
     if !s.closeup && !s.female && matches!(variant % 4, 1 | 3) {
@@ -3485,6 +3553,70 @@ fn closeup_hair_lights_follow_the_crown() {
         }
         if shape.closeup {
             assert!(reversed > 0, "expected inward-facing ribbon samples");
+        }
+    }
+}
+
+#[test]
+fn portrait_locks_follow_each_head_at_all_distances() {
+    use super::BodyStyle;
+    use crate::PortraitHair;
+
+    for (body, index) in [(BodyStyle::Original, 3), (BodyStyle::CloseupTraining, 0)] {
+        for cut in [PortraitHair::Bun, PortraitHair::SidePart] {
+            let mut previous = usize::MAX;
+            for detail in 0..4 {
+                let mut s = body.shape(index, detail);
+                s.portrait_hair = cut;
+                let mesh = Mesh::build(&s);
+                let mut count = 0;
+                for tri in mesh.indices.chunks_exact(3) {
+                    let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| &mesh.points[i as usize]);
+                    if a.part != "hair.portrait" {
+                        continue;
+                    }
+                    count += 1;
+                    for p in [a, b, c] {
+                        assert!(p.p.is_finite());
+                        assert_eq!(p.w, (s.head, s.head, 0.));
+                        let Paint::Lock([u, v]) = p.paint else { panic!("missing hair chart"); };
+                        assert_eq!(p.paint.slot().0, "Hair");
+                        assert!((192..256).contains(&(u >> 8)) && (64..128).contains(&(v >> 8)));
+                    }
+                    assert!((b.p - a.p).cross(c.p - a.p).length_squared() > 0.);
+                }
+                assert!(count > 0 && count <= previous, "{cut:?} tier {detail}");
+                previous = count;
+                assert!(!mesh.points.iter().any(|p| p.part == "hair.swept"));
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_the_cut_preserves_authored_skin_triangles() {
+    use super::BodyStyle;
+    use crate::PortraitHair;
+
+    // The head chart binds by face index. Hands are added after the hair
+    // and have no such binding, but they must retain position and weights.
+    let corners = |m: &Mesh| {
+        m.indices.iter().enumerate().filter_map(|(i, &id)| {
+            let v = &m.points[id as usize];
+            let part = v.part.split('.').next().unwrap();
+            let face = matches!(part, "head" | "neck" | "nose" | "ear" | "nostril" | "eyelid" | "brow" | "lip");
+            (matches!(v.paint, Paint::Skin(_)) || part == "lip").then_some((face.then_some(i), v.p, v.w))
+        }).collect::<Vec<_>>()
+    };
+    let mut s = BodyStyle::CloseupTraining.shape(0, 0);
+    let original = corners(&Mesh::build(&s));
+    assert!(original.iter().any(|(face, _, _)| face.is_some()));
+    for cut in [PortraitHair::Bun, PortraitHair::SidePart] {
+        s.portrait_hair = cut;
+        let changed = corners(&Mesh::build(&s));
+        assert_eq!(original.len(), changed.len());
+        for (before, after) in original.iter().zip(&changed) {
+            assert_eq!(before, after, "{cut:?}");
         }
     }
 }

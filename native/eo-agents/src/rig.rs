@@ -57,12 +57,20 @@ pub fn joint_rows(lib: &Library, a: &GpuAgent, j: usize) -> Option<[Vec4; 3]> {
     Some(out)
 }
 
+// Imported portraits use the first generator's verified skeleton without
+// joining the population pool. An explicit fit has its own bind.
+pub(crate) fn adult_pool(lib: &Library, model: u32) -> Option<usize> {
+    lib.meta.people_models.iter().position(|&m| m == model)
+        .or_else(|| lib.meta.metahuman_actor.as_ref()?.models.contains(&model).then_some(0))
+        .or_else(|| lib.meta.metahuman_crowd.as_ref()?.models.contains(&model).then_some(0))
+}
+
 /// The bind positions of `a`'s skeleton (`MotionMeta::group_bind`).
 fn bind_of<'a>(lib: &'a Library, a: &GpuAgent) -> Option<&'a [[f32; 3]]> {
     if let Some(bind) = lib.meta.metahuman_actor.as_ref().and_then(|c| c.actor_bind(a.model)) {
         return Some(bind);
     }
-    let person = lib.meta.people_models.iter().position(|&m| m == a.model)?;
+    let person = adult_pool(lib, a.model)?;
     let g = *lib.meta.motion.person_group.get(person)? as usize;
     lib.meta.motion.group_bind.get(g).map(|v| v.as_slice())
 }
@@ -100,7 +108,8 @@ pub fn head(lib: &Library, a: &GpuAgent) -> Option<Head> {
     let eyes = (Vec3::from(*bind.get(joint("Bip01 LEye"))?) + Vec3::from(*bind.get(joint("Bip01 REye"))?)) * 0.5;
     let height = lib.meta.people_models.iter().position(|&m| m == a.model)
         .and_then(|i| lib.meta.family_heights.get(i).copied())
-        .or_else(|| lib.meta.metahuman_actor.as_ref().filter(|c| c.actor_bind(a.model).is_some())?.crown_y)
+        .or_else(|| lib.meta.metahuman_actor.as_ref()?.crown_for(a.model))
+        .or_else(|| lib.meta.metahuman_crowd.as_ref()?.crown_for(a.model))
         .unwrap_or(h.y + 0.2).max(h.y + 0.12);
     Some(Head {
         centre: point(lib, a, hj, Vec3::new(eyes.x, eyes.y + 0.015, eyes.z - 0.075))?,

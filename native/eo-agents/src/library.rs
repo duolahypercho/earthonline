@@ -165,6 +165,10 @@ pub struct Meta {
     /// Local NPCs installed after cache load.
     #[serde(skip)]
     pub metahuman_actor: Option<metahuman::Installed>,
+    /// Optional local appearances for generated walkers. These never change the
+    /// generator's stable body, motion group or player model indices.
+    #[serde(skip)]
+    pub metahuman_crowd: Option<metahuman::Installed>,
     /// (`--npc-hero`) The close-up cast's person models; empty without it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hero_cast_models: Vec<u32>,
@@ -366,6 +370,10 @@ pub struct CookOptions {
     pub generate_outfits: bool,
     /// Fit the original cast to separate muscle, mass and pelvic profiles.
     pub human_body: crate::humans::BodyStyle,
+    /// Stable cut selection, consumed once while cooking the generated population.
+    pub portrait_hair: crate::PortraitHair,
+    /// Permute the body and clothing racks once, without changing actor slots.
+    pub recipe_seed: Option<u64>,
     /// (`--shared-skeleton`) the original cast refitted onto the crowd's own
     /// adult Bip01 binds (`humans::refit`) and moved by the crowd's clips and
     /// walks. Off: the generated rig and its own four loops, and the library
@@ -971,6 +979,14 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(include_bytes!("humans/strands.rs"));
         h.update(include_bytes!("humans/atlas.rs"));
         crate::humans::atlas::fingerprint(&mut h, opts.human_body);
+        if opts.portrait_hair != crate::PortraitHair::Source {
+            h.update(include_bytes!("portrait_hair.rs"));
+            h.update([opts.portrait_hair as u8]);
+        }
+        if let Some(seed) = opts.recipe_seed {
+            h.update(b"cast-recipes");
+            h.update(seed.to_le_bytes());
+        }
         h.update(include_bytes!("humans/tops.rs"));
         if opts.human_body != crate::humans::BodyStyle::Original {
             h.update([u8::from(opts.human_body.training()), u8::from(opts.human_body.sculpt())]);
@@ -2454,20 +2470,27 @@ fn cook_original(b: &mut Builder, opts: CookOptions, root: &Path, motions: &Moti
     }
     let complexion = (b.lib.atlases.len() + count) as f32;
     let mut head_tiles = Vec::new();
+    use crate::humans::CharacterRecipe;
+    let cast = opts.recipe_seed.map(|seed| CharacterRecipe::cast(seed, opts.portrait_hair));
     for i in 0..count {
-        let (atlas, mut tiers) = crate::humans::build(i, opts.human_body);
+        let recipe = cast.as_ref().map_or_else(|| CharacterRecipe::same(i, opts.portrait_hair), |all| all[i]);
+        let (atlas, mut tiers) = recipe.build(opts.human_body);
         // All portraits share the small relief tile set. Only explicitly
         // authored identities allocate a full set of skin charts.
         let portrait_offset = head_tiles.len() as f32;
-        let tiles = crate::humans::atlas::attach(&mut tiers[0], opts.human_body, i)?;
+        let tiles = if recipe.has_source_topology() {
+            crate::humans::atlas::attach(&mut tiers[0], opts.human_body, recipe.face())?
+        } else {
+            Vec::new()
+        };
         let offset = if tiles.is_empty() { 0.0 } else { portrait_offset };
         head_tiles.extend(tiles);
         let layer = b.lib.atlases.len() as i32;
         b.lib.atlases.push(atlas);
         let mat = b.material(&crate::humans::portrait_material(
-            i, opts.human_body, layer, complexion, offset,
+            recipe.face(), opts.human_body, layer, complexion, offset,
         ));
-        let female = i % 2 == 1;
+        let female = recipe.body() % 2 == 1;
         let mut model = GpuModel {
             center: [0., 0.92, 0.], radius: 1.23, class: CLASS_PERSON, skeleton, joints: 55,
             ..GpuModel::default()

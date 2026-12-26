@@ -289,7 +289,34 @@ impl Registry {
         }
     }
 
-    pub(super) fn decode(&self, slot: usize, actor: &Actor, root: &Path, fit: Option<&super::fit::Fit>) -> Result<Mesh> {
+    /// A head is used by at most one resident at a time. Keep one look per
+    /// head so alternatives never duplicate the entire skinned body on GPU.
+    /// `decode` still verifies the discarded garment and groom files.
+    pub(super) fn one_per_head(&mut self, seed: Option<u64>) {
+        self.entries = (0..self.targets)
+            .map(|target| {
+                let mut looks = self.entries.iter().filter(|look| look.target == target);
+                let count = looks.clone().count();
+                // The registry validates that every target has an appearance.
+                // Cycle the uncorrelated garment and groom choices across heads.
+                let phase = seed.map_or(0, |key| {
+                    let roll = crate::human_dna::splitmix64(key ^ target as u64);
+                    (roll % count as u64) as usize
+                });
+                let pick = ((target ^ (target >> 1)) + phase) % count;
+                looks.nth(pick).unwrap().clone()
+            })
+            .collect();
+    }
+
+    pub(super) fn decode(
+        &self,
+        slot: usize,
+        actor: &Actor,
+        root: &Path,
+        fit: Option<&super::fit::Fit>,
+        replace_hair: bool,
+    ) -> Result<Mesh> {
         let entry = self.entries.get(slot).context("unregistered appearance")?;
         // Verify even an unequipped alternative once when installing a subset.
         if !self.entries[..slot]
@@ -318,6 +345,9 @@ impl Registry {
                 .checked_sub(bytes.len())
                 .context("assembled mesh too large")?;
             geometry::check_slot(part, &bytes).with_context(|| format!("{} {file}", entry.name))?;
+            if replace_hair && matches!(part, 2 | 3) {
+                continue;
+            }
             if let Some(fit) = fit {
                 fit.apply(part, &mut bytes).with_context(|| format!("source rest for {file}"))?;
             }

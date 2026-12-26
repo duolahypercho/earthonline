@@ -168,6 +168,18 @@ fn drape(p: Vec3, upper: f32) -> Vec3 {
         + ripple * Vec3::new(x, 0., z).normalize_or_zero()
 }
 
+/// Transform the authored normal with the cofactor matrix and the tangent
+/// with the forward mapping. Chart duplicates keep the same orientation.
+pub(super) fn transport(v: &mut AgentVertex, e: &mut super::HeroVertexExtra, [dx, dy, dz]: [Vec3; 3]) {
+    let n = normal(v);
+    let bent = (n.x * dy.cross(dz) + n.y * dz.cross(dx) + n.z * dx.cross(dy)).normalize_or(n);
+    v.normal = pack_normal(bent);
+    let [x, y, z, sign] = e.tangent;
+    let tangent = x as f32 * dx + y as f32 * dy + z as f32 * dz;
+    e.tangent = pack_normal(tangent - bent * tangent.dot(bent));
+    e.tangent[3] = sign;
+}
+
 pub(super) fn garment(mesh: &mut Mesh) {
     use crate::pose_pool::{J_L_UARM, J_R_UARM};
 
@@ -216,13 +228,7 @@ pub(super) fn garment(mesh: &mut Mesh) {
             axis + (drape(p + 0.002 * axis, upper) - drape(p - 0.002 * axis, upper)) / 0.004
         };
         let [dx, dy, dz] = [Vec3::X, Vec3::Y, Vec3::Z].map(slope);
-        let n = normal(v);
-        let bent = (n.x * dy.cross(dz) + n.y * dz.cross(dx) + n.z * dx.cross(dy)).normalize_or(n);
-        v.normal = pack_normal(bent);
-        let [x, y, z, sign] = e.tangent;
-        let tangent = x as f32 * dx + y as f32 * dy + z as f32 * dz;
-        e.tangent = pack_normal(tangent - bent * tangent.dot(bent));
-        e.tangent[3] = sign;
+        transport(v, e, [dx, dy, dz]);
     }
     mesh.tier.min = lo.to_array();
     mesh.tier.max = hi.to_array();

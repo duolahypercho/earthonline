@@ -28,6 +28,63 @@ fn optional() -> Option<(PathBuf,PathBuf)> {
 }
 
 #[test]
+fn metahuman_crowd_fits_one_look_per_head_and_keeps_the_player() {
+    use crate::PortraitHair;
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD").map(PathBuf::from) else {
+        eprintln!("skipping optional resident pack");
+        return;
+    };
+    let actor = optional();
+    for mixed in [false, true] {
+        let mut lib = base(true);
+        let original = lib.meta.people_models.clone();
+        let player = lib.meta.player_model;
+        if mixed {
+            let Some((root, fit)) = &actor else { continue };
+            lib = lib.with_styled_portrait(root, Some(fit), true, PortraitHair::Bun).unwrap();
+        }
+        let old_layers = lib.hd_heads.len();
+        let lib = lib.with_local_crowd(&crowd, PortraitHair::Varied, mixed, mixed.then_some(42)).unwrap();
+        let cast = lib.meta.metahuman_crowd.as_ref().unwrap();
+        let heads = cast.target_count();
+        assert_eq!(cast.models.len(), heads);
+        assert_eq!(lib.meta.player_model, player);
+        assert_eq!(lib.meta.people_models, original);
+        assert_eq!(lib.hd_heads.len(), old_layers + if mixed { 1 } else { heads });
+        assert_eq!(lib.meta.metahuman_actor.is_some(), mixed);
+        for (slot, &model) in cast.models.iter().enumerate() {
+            assert_eq!(cast.target_index(slot), Some(slot));
+            let live = cast.portrait_mesh_for(model);
+            assert_eq!(live.is_some(), mixed);
+            assert_eq!(crate::pose_pool::portrait_speech_rig(&lib, model), mixed);
+            if let Some(id) = live {
+                let reduced = lib.meshes[id as usize];
+                assert!((1..=24_000).contains(&(reduced.index_count / 3)));
+                assert!(reduced.index_count < lib.meshes[lib.models[model as usize].meshes[0] as usize].index_count);
+            }
+            assert_eq!(cast.head_tile(model), mixed.then_some(slot as u32));
+            assert_eq!(crate::rig::adult_pool(&lib, model), Some(0));
+            let meshes = lib.models[model as usize].meshes;
+            let triangles = meshes.map(|m| lib.meshes[m as usize].index_count / 3);
+            for (n, budget) in triangles[1..].iter().zip([14000, 3600, 900]) {
+                assert!((1..=budget).contains(n), "resident {slot} triangles {triangles:?}");
+            }
+            let source = lib.meta.hero_models.iter().find(|h| h.model == model).unwrap();
+            let (skin, body) = crate::human_dna::unpack_hd_layer(source.hd_head_layer);
+            assert_eq!(skin as usize, if mixed { old_layers } else { slot });
+            let maps = &lib.hd_heads[skin as usize];
+            assert_eq!(maps.res, if mixed { 4096 } else { 1024 });
+            assert!(maps.body_albedo_bc3.is_empty());
+            if body != skin {
+                assert!(mixed && body < skin);
+                assert!(!lib.hd_heads[body as usize].body_albedo_bc3.is_empty());
+            }
+            assert_eq!(cast.portrait_hair_for(model), Some(super::super::portrait_cut(PortraitHair::Varied, slot)));
+        }
+    }
+}
+
+#[test]
 fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
     let Some((root,dir)) = optional() else {return};
     for vehicles in [false,true] {
@@ -1045,5 +1102,77 @@ fn metahuman_fit_daily_gaze_preserves_target_height_on_hills() {
             assert!((actual - level).abs() < 0.001, "gaze {actual} vs {level} on floor {y}");
         }
         assert!(gaze(y, true, 7, false, 0.55) > level + 0.15, "lost uphill gaze");
+    }
+}
+
+// Check the installed pack when present. Synthetic guide tests above cannot
+// establish that the cooked face and the groom still agree on root indices.
+#[test]
+fn portrait_hair_changes_the_silhouette_without_moving_the_face_or_body() {
+    use crate::{HERO_GROOM_LOCK, M_ROLE_HAIR, PortraitHair};
+    let Some((root, profile)) = optional() else { return };
+    let make = |style| {
+        base(false)
+            .with_styled_portrait(&root, Some(&profile), true, style)
+            .unwrap()
+    };
+    let reference = make(PortraitHair::Source);
+    let original = &reference.strand_grooms[0];
+    let cast = reference.meta.metahuman_actor.as_ref().unwrap();
+    let model = cast.models[0] as usize;
+    let rest = reference.meshes[reference.models[model].meshes[0] as usize];
+    let count = 3 * original.attach_tri_count as usize;
+    let face = &reference.indices[rest.first_index as usize..][..count];
+    for style in [PortraitHair::Bun, PortraitHair::SidePart] {
+        let lib = make(style);
+        let installed = lib.meta.metahuman_actor.as_ref().unwrap();
+        assert_eq!(installed.stature_m, cast.stature_m);
+        assert_eq!(installed.fit_sha256, cast.fit_sha256);
+        let groom = &lib.strand_grooms[0];
+        assert_eq!(groom.attach_tri_count, original.attach_tri_count);
+        assert_eq!(groom.strands.len(), original.strands.len());
+        for (root, old) in groom.strands.iter().zip(&original.strands) {
+            assert_eq!(
+                (root.tri_idx, root.bary_u, root.bary_v),
+                (old.tri_idx, old.bary_u, old.bary_v)
+            );
+        }
+        let meshes = lib.models[model].meshes;
+        let full = lib.meshes[meshes[0] as usize];
+        assert_eq!(&lib.indices[full.first_index as usize..][..count], face);
+        for &i in face {
+            let current = lib.vertices[full.base_vertex as usize + i as usize];
+            let before = reference.vertices[rest.base_vertex as usize + i as usize];
+            assert_eq!(current.pos, before.pos);
+            assert_eq!(current.normal, before.normal);
+        }
+        for m in meshes.into_iter().chain(installed.portrait_mesh) {
+            let mesh = lib.meshes[m as usize];
+            let corners = &lib.indices[mesh.first_index as usize..][..mesh.index_count as usize];
+            let mut ext = f32::NEG_INFINITY;
+            let mut locks = 0;
+            for &i in corners {
+                let k = mesh.base_vertex as usize + i as usize;
+                let v = lib.vertices[k];
+                if crate::vertex_role(v.tag) != M_ROLE_HAIR {
+                    continue;
+                }
+                if matches!(lib.hero_extra[k].attrs, [HERO_GROOM_LOCK, _, _, 0x86]) {
+                    locks += 1;
+                }
+                ext = ext.max(if style == PortraitHair::Bun {
+                    v.pos[1] - installed.crown_y.unwrap()
+                } else {
+                    -v.pos[1] + installed.crown_y.unwrap()
+                });
+            }
+            assert!(
+                ext > if style == PortraitHair::Bun { 0.016 } else { 0.24 },
+                "lost {style:?} on mesh {m}: {ext}"
+            );
+            if m == meshes[0] || Some(m) == installed.portrait_mesh {
+                assert!(locks > 0);
+            }
+        }
     }
 }

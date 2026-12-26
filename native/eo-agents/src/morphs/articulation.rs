@@ -64,6 +64,16 @@ pub fn articulate_portrait(w: &mut [f32]) {
     let round = (w[AK_MOUTH_FUNNEL] + w[AK_MOUTH_PUCKER]).max(1.);
     w[AK_MOUTH_FUNNEL] /= round;
     w[AK_MOUTH_PUCKER] /= round;
+    // The speech envelope raises both shapes for a rounded vowel. Keep its
+    // total drive, but let the phone mix distinguish an open O from a tight U.
+    let vowels = (w[VI_O] + w[VI_U]).clamp(0., 1.);
+    let authored = funnel + pucker;
+    if vowels > 0. && authored > 0. {
+        let total = w[AK_MOUTH_FUNNEL] + w[AK_MOUTH_PUCKER];
+        let shift = vowels * (total * (funnel / authored) - w[AK_MOUTH_FUNNEL]);
+        w[AK_MOUTH_FUNNEL] += shift;
+        w[AK_MOUTH_PUCKER] -= shift;
+    }
     for i in 0..2 {
         w[AK_MOUTH_STRETCH_L + i] = w[AK_MOUTH_STRETCH_L + i].max(spread);
         w[AK_MOUTH_PRESS_L + i] = w[AK_MOUTH_PRESS_L + i].max(seal);
@@ -81,13 +91,17 @@ pub fn couple_expression(w: &mut [f32]) {
     }
     for i in 0..2 {
         let smile = w[AK_MOUTH_SMILE_L + i].clamp(0., 1.);
-        let strength = smile * (1. - w[AK_EYE_WIDE_L + i].clamp(0., 1.));
+        let wide = w[AK_EYE_WIDE_L + i].clamp(0., 1.);
+        let strength = smile * (1. - wide);
         let open = w[AK_JAW_OPEN].clamp(0., 1.);
         let laugh = strength * (2.6 * open).min(1.);
         let lid = 1. - w[AK_EYE_BLINK_L + i].clamp(0., 1.);
         let contraction = ((1.09 * strength + 0.27 * laugh) * lid).min(1.);
         w[AK_CHEEK_SQUINT_L + i] = w[AK_CHEEK_SQUINT_L + i].max(contraction);
-        w[AK_EYE_SQUINT_L + i] = w[AK_EYE_SQUINT_L + i].max((0.40 * strength + 0.13 * laugh) * lid);
+        // Keep the authored blink in charge of contact. The lower lid and
+        // upper lid must reach the same edge even on a smiling or surprised face.
+        w[AK_EYE_WIDE_L + i] = wide * lid;
+        w[AK_EYE_SQUINT_L + i] = w[AK_EYE_SQUINT_L + i].max(0.40 * strength + 0.13 * laugh) * lid;
         w[AK_MOUTH_DIMPLE_L + i] = w[AK_MOUTH_DIMPLE_L + i].max(0.065 * strength + 0.048 * laugh);
         w[AK_NOSE_SNEER_L + i] = w[AK_NOSE_SNEER_L + i].max(0.069 * strength + 0.125 * laugh);
         w[AK_MOUTH_UPPER_UP_L + i] = w[AK_MOUTH_UPPER_UP_L + i].max(0.13 * laugh);
@@ -97,6 +111,41 @@ pub fn couple_expression(w: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portrait_rest_uses_the_fitted_lids_and_downward_gaze_still_closes_them() {
+        let mut input = FacialInput {
+            citizen_id: 202,
+            time: 0.05,
+            dt: 0.016,
+            look_target_local: Some(Vec3::new(0.4, 0., 1.)),
+            ..Default::default()
+        };
+        let rest = FacialController::default().step_portrait(&input);
+        let ordinary = FacialController::default().step(&input);
+        input.look_target_local = Some(Vec3::new(0., -0.45, 1.));
+        let down = FacialController::default().step_portrait(&input);
+        for key in [AK_EYE_BLINK_L, AK_EYE_BLINK_R] {
+            assert!(rest.weights[key] < ordinary.weights[key]);
+            assert!(down.weights[key] > rest.weights[key]);
+        }
+    }
+
+    #[test]
+    fn portrait_blink_releases_opposing_lid_actions_on_that_side_only() {
+        let mut w = [0.; HERO_MORPH_WEIGHTS];
+        w[AK_EYE_BLINK_L] = 1.;
+        w[AK_EYE_WIDE_L] = 0.6;
+        w[AK_EYE_SQUINT_L] = 0.4;
+        w[AK_EYE_WIDE_R] = 0.6;
+        w[AK_MOUTH_SMILE_L] = 0.7;
+        couple_expression(&mut w);
+        assert_eq!(w[AK_EYE_BLINK_L], 1.);
+        assert_eq!(w[AK_EYE_WIDE_L], 0.);
+        assert_eq!(w[AK_EYE_SQUINT_L], 0.);
+        assert_eq!(w[AK_EYE_WIDE_R], 0.6);
+        assert_eq!(w[AK_MOUTH_SMILE_L], 0.7);
+    }
 
     #[test]
     fn portrait_laugh_recovers_smoothly_and_both_lids_can_meet() {
@@ -157,6 +206,41 @@ mod tests {
             assert!(!outputs.contains(&pose));
             outputs.push(pose);
         }
+    }
+
+    #[test]
+    fn portrait_rounded_vowels_keep_their_shape_under_the_live_envelope() {
+        let speech = |o: f32, u: f32| {
+            let mut frame = SpeechVisemeInput {
+                is_speaking: true,
+                vocal_energy: 1.,
+                lip_round: 0.96,
+                ..Default::default()
+            };
+            frame.visemes[VI_SIL] = 0.;
+            frame.visemes[VI_O] = o;
+            frame.visemes[VI_U] = u;
+            let input = FacialInput {
+                speech_viseme: Some(frame),
+                smile: 0.4,
+                ..Default::default()
+            };
+            let mut weights = FacialController::default().step_portrait(&input).weights;
+            let total = (weights[AK_MOUTH_FUNNEL] + weights[AK_MOUTH_PUCKER]).min(1.);
+            articulate_portrait(&mut weights);
+            couple_expression(&mut weights);
+            let funnel = weights[AK_MOUTH_FUNNEL];
+            let pucker = weights[AK_MOUTH_PUCKER];
+            assert!((funnel + pucker - total).abs() < 1e-5);
+            assert!(weights[AK_MOUTH_SMILE_L] > 0.);
+            (funnel, pucker)
+        };
+        let o = speech(1., 0.);
+        let mixed = speech(0.5, 0.5);
+        let u = speech(0., 1.);
+        assert!(o.0 > 0.8 && u.1 > 0.7);
+        assert!(o.0 > mixed.0 && mixed.0 > u.0);
+        assert!(o.1 < mixed.1 && mixed.1 < u.1);
     }
 
     #[test]

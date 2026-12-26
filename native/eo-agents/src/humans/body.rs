@@ -26,7 +26,7 @@ impl Shape {
             [-0.63, 0.23, -0.33],
             [0.05, 0.46, 0.22],
             [0.32, -0.23, 0.72],
-        ][(self.index / 2 + 4 * usize::from(self.female)) % 12];
+        ][(self.body_index / 2 + 4 * usize::from(self.female)) % 12];
         self.body = Some(Body {
             athletic,
             mass,

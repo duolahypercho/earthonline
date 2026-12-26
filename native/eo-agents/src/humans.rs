@@ -26,6 +26,7 @@ enum Paint {
     Solid(Vec3),
     Skin(f32),
     Hair(f32),
+    Lock([u16; 2]),
     Top(f32),
     Bottom(f32),
     Shoes(f32),
@@ -36,6 +37,7 @@ impl Paint {
             Self::Solid(_) => ("Solid", 1.0),
             Self::Skin(v) => ("Skin", v),
             Self::Hair(v) => ("Hair", v),
+            Self::Lock(_) => ("Hair", 1.),
             Self::Top(v) => ("Top", v),
             Self::Bottom(v) => ("Bottom", v),
             Self::Shoes(v) => ("Shoes", v),
@@ -45,7 +47,7 @@ impl Paint {
         let c = match self {
             Self::Solid(c) => c,
             Self::Skin(_) => s.skin,
-            Self::Hair(_) => s.hair,
+            Self::Hair(_) | Self::Lock(_) => s.hair,
             _ => Vec3::splat(0.445),
         };
         (c * self.slot().1).clamp(Vec3::ZERO, Vec3::ONE)
@@ -101,19 +103,143 @@ impl BodyStyle {
     }
 
     fn shape(self, index: usize, detail: usize) -> Shape {
-        let shape = Shape::new(index, detail);
-        if self == Self::Original {
+        CharacterRecipe::same(index, crate::PortraitHair::Source).shape(self, detail)
+    }
+}
+
+/// A selection from the original cast. The face supplies skin and hair pigment,
+/// the body supplies proportions, and the outfit supplies the top, trousers
+/// and shoes. Training styles override the outfit with the training uniform.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CharacterRecipe {
+    face: usize,
+    body: usize,
+    outfit: usize,
+    hair: crate::PortraitHair,
+}
+
+impl CharacterRecipe {
+    /// Cast indices are zero-based. Face and body must use the same bind group.
+    pub fn new(
+        face: usize,
+        body: usize,
+        outfit: usize,
+        hair: crate::PortraitHair,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            face < CAST_SIZE && body < CAST_SIZE && outfit < CAST_SIZE,
+            "character indices must be in 0..{CAST_SIZE}"
+        );
+        anyhow::ensure!(
+            face % 2 == body % 2,
+            "face and body use different bind groups"
+        );
+        Ok(Self {
+            face,
+            body,
+            outfit,
+            hair,
+        })
+    }
+
+    pub(crate) fn same(index: usize, hair: crate::PortraitHair) -> Self {
+        Self {
+            face: index,
+            body: index,
+            outfit: index,
+            hair,
+        }
+    }
+
+    /// Recombine the fixed cast once per world seed. Keep the authored player
+    /// slot and all bind groups. Each body and garment is used exactly once.
+    pub fn cast(seed: u64, hair: crate::PortraitHair) -> [Self; CAST_SIZE] {
+        let mut recipes = std::array::from_fn(|i| Self::same(i, hair));
+        let mut state = seed;
+        // Cycle each bind group and the garment rack independently. Picking
+        // a strictly earlier slot keeps a resident out of its old pairing.
+        for i in (2..CAST_SIZE).rev() {
+            state = crate::human_dna::splitmix64(state);
+            let j = 1 + (state % (i - 1) as u64) as usize;
+            let tmp = recipes[i].outfit;
+            recipes[i].outfit = recipes[j].outfit;
+            recipes[j].outfit = tmp;
+        }
+        for i in (3..CAST_SIZE).rev() {
+            state = crate::human_dna::splitmix64(state);
+            let j = i - 2 * (1 + (state % ((i - 1) / 2) as u64) as usize);
+            let tmp = recipes[i].body;
+            recipes[i].body = recipes[j].body;
+            recipes[j].body = tmp;
+        }
+        recipes
+    }
+
+    /// Authored charts store precise positions and triangle numbers for
+    /// the original cut of the clothes and the original body.
+    pub(crate) fn has_source_topology(self) -> bool {
+        self.face == self.body && self.face == self.outfit
+    }
+
+    pub fn outfit(self) -> usize {
+        self.outfit
+    }
+
+    pub fn hair(self) -> crate::PortraitHair {
+        self.hair.resolve(self.face)
+    }
+
+    pub fn face(self) -> usize {
+        self.face
+    }
+
+    pub fn body(self) -> usize {
+        self.body
+    }
+
+    fn shape(self, style: BodyStyle, detail: usize) -> Shape {
+        let shape = Shape::from_recipe(self, detail);
+        if style == BodyStyle::Original {
             return shape;
         }
         let mut shape = shape.fitted();
-        shape.training = self.training();
-        shape.sculpt = self.sculpt();
-        shape.closeup = self.closeup();
+        shape.training = style.training();
+        shape.sculpt = style.sculpt();
+        shape.closeup = style.closeup();
         shape
+    }
+
+    /// Cook the shared swatch atlas and the four tiers, nearest first.
+    pub fn build(self, style: BodyStyle) -> (Atlas, [CookedTier; 4]) {
+        let mut atlas = Atlas {
+            res: 256,
+            maps: std::array::from_fn(|_| vec![0; 256 * 256 * 4]),
+            ..Atlas::default()
+        };
+        let portrait = self.shape(style, 0);
+        if style.closeup() {
+            head::iris_tiles(&mut atlas, &portrait);
+        }
+        if self.hair.resolve(self.face) != crate::PortraitHair::Source {
+            head::hair_tiles(&mut atlas, &portrait);
+        }
+        let mut palette = Swatches::new();
+        let tiers = std::array::from_fn(|detail| {
+            tier(&self.shape(style, detail), &mut atlas, &mut palette)
+        });
+        (atlas, tiers)
+    }
+
+    /// Write the detailed authoring mesh and, for closeups, its appearance.
+    pub fn export(self, path: &std::path::Path, style: BodyStyle) -> anyhow::Result<()> {
+        let mut shape = self.shape(style, 0);
+        shape.film = style.closeup();
+        export_mesh(&shape, path)
     }
 }
 
 struct Shape {
+    portrait_hair: crate::PortraitHair,
     closeup: bool,
     // The clear tear line needs a blended material. Only the authoring
     // export carries it. The opaque game tiers leave it out.
@@ -121,6 +247,8 @@ struct Shape {
     sculpt: bool,
     training: bool,
     body: Option<Body>,
+    body_index: usize,
+    outfit: usize,
     index: usize,
     female: bool,
     detail: usize,
@@ -142,7 +270,15 @@ impl Shape {
     }
 
     fn new(index: usize, detail: usize) -> Self {
-        let female = index % 2 == 1;
+        Self::from_recipe(
+            CharacterRecipe::same(index, crate::PortraitHair::Source),
+            detail,
+        )
+    }
+
+    fn from_recipe(recipe: CharacterRecipe, detail: usize) -> Self {
+        let index = recipe.face;
+        let female = recipe.body % 2 == 1;
         let skin = [
             [0.757, 0.537, 0.424],
             [0.495, 0.285, 0.195],
@@ -161,13 +297,16 @@ impl Shape {
             [0.356, 0.227, 0.174],
             [0.479, 0.456, 0.438],
         ];
-        let size = [0.0, -0.012, 0.026, -0.018, 0.011][index % 5];
+        let size = [0.0, -0.012, 0.026, -0.018, 0.011][recipe.body % 5];
         Self {
+            portrait_hair: recipe.hair,
             training: false,
             closeup: false,
             film: false,
             sculpt: false,
             body: None,
+            body_index: recipe.body,
+            outfit: recipe.outfit,
             index,
             female,
             detail,
@@ -421,7 +560,7 @@ impl Mesh {
     fn trousers(&mut self, s: &Shape, hip: f32, waist: f32, cuff: f32) {
         let n = [40, 24, 14, 8][s.detail];
         let fit = s.waist - 0.155;
-        let width = if s.index % 4 == 1 { 0.058 } else { 0.062 } + fit * 0.20;
+        let width = if s.outfit % 4 == 1 { 0.058 } else { 0.062 } + fit * 0.20;
         let thigh = (hip * 0.48).min(0.096);
         let mut rows = vec![
             (cuff, 0.116, width.max(0.061), 0.071, 0.001),
@@ -591,7 +730,7 @@ impl Mesh {
         let hip = s.hip_width();
         self.part("trousers");
         self.joint(0);
-        let boot = s.index % 3 == 2;
+        let boot = s.outfit % 3 == 2;
         let cuff = if s.training {
             0.095
         } else if boot {
@@ -865,9 +1004,11 @@ impl Mesh {
 /// Geometry and skinning groups, before the game's vertex packing. This export
 /// is the sole geometric input to the Blender authoring script.
 pub fn export(index: usize, path: &std::path::Path, style: BodyStyle) -> anyhow::Result<()> {
-    let mut s = style.shape(index, 0);
-    s.film = style.closeup();
-    let m = Mesh::build(&s);
+    CharacterRecipe::same(index, crate::PortraitHair::Source).export(path, style)
+}
+
+fn export_mesh(s: &Shape, path: &std::path::Path) -> anyhow::Result<()> {
+    let m = Mesh::build(s);
     // The clear tear line exists only in this export. Keep its triangles
     // last. Every other triangle then has the same number as in the game
     // mesh, so an authored skin map still binds.
@@ -890,7 +1031,7 @@ pub fn export(index: usize, path: &std::path::Path, style: BodyStyle) -> anyhow:
                 &v.part,
                 slot,
                 gain,
-                v.paint.rgb(&s).to_array(),
+                v.paint.rgb(s).to_array(),
             )
         })
         .collect();
@@ -898,16 +1039,16 @@ pub fn export(index: usize, path: &std::path::Path, style: BodyStyle) -> anyhow:
         std::io::BufWriter::new(std::fs::File::create(path)?),
         &(vertices, &indices),
     )?;
-    if style.closeup() {
+    if s.closeup {
         // Keep the two-array mesh format consumable by older tools. The
         // optional palette must belong to these exact positions and weights.
         use sha2::{Digest, Sha256};
         let appearance = serde_json::json!({
             "source_sha256": Sha256::digest(std::fs::read(path)?).iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            "index": index,
+            "index": s.index,
             "skin": s.skin.to_array(),
             "hair": s.hair.to_array(),
-            "iris": head::iris_color(&s).to_array(),
+            "iris": head::iris_color(s).to_array(),
             "stubble": s.stubble(),
         });
         std::fs::write(
@@ -918,7 +1059,7 @@ pub fn export(index: usize, path: &std::path::Path, style: BodyStyle) -> anyhow:
     Ok(())
 }
 
-pub(crate) const CAST_SIZE: usize = 24;
+pub const CAST_SIZE: usize = 24;
 
 /// The generated atlas replaces base colour, alpha, metal and roughness.
 /// Reuse those material channels for the fitted orbital and oral dimensions
@@ -1080,7 +1221,7 @@ fn tier(s: &Shape, atlas: &mut Atlas, palette: &mut Swatches) -> CookedTier {
                     // vacate this tile, where the shader uses ORM directly.
                     (64, 128, crate::M_ROLE_HAIR, rough)
                 }
-                Paint::Hair(_) => (64, 0, crate::M_ROLE_HAIR, 172),
+                Paint::Hair(_) | Paint::Lock(_) => (64, 0, crate::M_ROLE_HAIR, 172),
                 _ if s.closeup
                     && (v.part.starts_with("iris.")
                         || v.part.starts_with("eyelid.B.wet.")
@@ -1161,7 +1302,9 @@ fn tier(s: &Shape, atlas: &mut Atlas, palette: &mut Swatches) -> CookedTier {
             }
             let rgb = color.to_array().map(|x| (x * 255.).round() as u8);
             let slot = palette.len();
-            let uv = if let Some(&uv) = iris_samples.get(&groups[i]) {
+            let uv = if let Paint::Lock(uv) = v.paint {
+                uv
+            } else if let Some(&uv) = iris_samples.get(&groups[i]) {
                 uv
             } else {
                 *palette.entry((x, y, rgb, rough)).or_insert_with(|| {
@@ -1247,20 +1390,15 @@ fn tier(s: &Shape, atlas: &mut Atlas, palette: &mut Swatches) -> CookedTier {
 }
 
 pub(crate) fn build(index: usize, style: BodyStyle) -> (Atlas, [CookedTier; 4]) {
-    let mut atlas = Atlas {
-        res: 256,
-        maps: std::array::from_fn(|_| vec![0; 256 * 256 * 4]),
-        ..Atlas::default()
-    };
-    if style.closeup() {
-        head::iris_tiles(&mut atlas, &style.shape(index, 0));
-    }
-    let mut palette = Swatches::new();
-    let tiers = std::array::from_fn(|detail| {
-        let s = style.shape(index, detail);
-        tier(&s, &mut atlas, &mut palette)
-    });
-    (atlas, tiers)
+    build_with_hair(index, style, crate::PortraitHair::Source)
+}
+
+pub(crate) fn build_with_hair(
+    index: usize,
+    style: BodyStyle,
+    hair: crate::PortraitHair,
+) -> (Atlas, [CookedTier; 4]) {
+    CharacterRecipe::same(index, hair).build(style)
 }
 pub(crate) use animate::bake;
 pub use animate::export_motion;
@@ -1268,6 +1406,154 @@ pub use animate::export_motion;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_throat_ring(mesh: &Mesh, sides: usize) {
+        let mut edges = std::collections::HashMap::new();
+        for tri in mesh.indices.chunks_exact(3) {
+            for i in 0..3 {
+                let a = tri[i] as usize;
+                let b = tri[(i + 1) % 3] as usize;
+                let (u, v) = (&mesh.points[a], &mesh.points[b]);
+                if (u.part == "neck" && v.part == "head") || (u.part == "head" && v.part == "neck")
+                {
+                    assert!(u.p.distance(v.p) < 0.1);
+                    *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+                }
+            }
+        }
+        assert_eq!(edges.len(), 2 * sides);
+        assert!(edges.values().all(|&uses| uses == 2));
+    }
+
+    #[test]
+    fn recipe_cast_keeps_all_bodies_and_garments_and_the_same_player() {
+        use crate::PortraitHair::{Source, Varied};
+        let make = |seed| CharacterRecipe::cast(seed, Varied);
+        for seed in [0, 1, 42, u64::MAX] {
+            let cast = make(seed);
+            assert_eq!(cast, make(seed));
+            assert_ne!(cast, make(seed.wrapping_add(1)));
+            let mut bodies = cast.map(CharacterRecipe::body);
+            let mut outfits = cast.map(CharacterRecipe::outfit);
+            bodies.sort_unstable();
+            outfits.sort_unstable();
+            assert_eq!(bodies, std::array::from_fn(|i| i));
+            assert_eq!(outfits, bodies);
+            assert_eq!(cast[0].hair(), Source);
+            for (i, person) in cast.into_iter().enumerate() {
+                assert_eq!(person.face(), i);
+                assert_eq!(person.body() % 2, i % 2);
+                assert_eq!(person.body() == i, i == 0);
+                assert_eq!(person.outfit() == i, i == 0);
+                assert_eq!(person.has_source_topology(), i == 0);
+                assert_eq!(person.hair(), Varied.resolve(i));
+            }
+        }
+    }
+
+    #[test]
+    fn recipe_rejects_invalid_cast_indices_and_incompatible_binds() {
+        for (face, body, outfit) in [(24, 0, 0), (0, 24, 0), (0, 0, 24), (0, 1, 0)] {
+            assert!(CharacterRecipe::new(face, body, outfit, crate::PortraitHair::Source).is_err());
+        }
+    }
+
+    #[test]
+    fn five_recipes_keep_their_parts_across_all_four_tiers() {
+        use crate::PortraitHair::{Bun, SidePart, Source};
+
+        let style = BodyStyle::Closeup;
+        let looks = [
+            (0, 6, 7, SidePart), // quilt
+            (1, 5, 2, Bun),      // field
+            (4, 10, 3, Source),  // polo
+            (7, 15, 6, Source),  // hood
+            (10, 2, 0, Source),  // flight
+        ];
+        let mut silhouettes = Vec::new();
+        for (face, body, outfit, hair) in looks {
+            let recipe = CharacterRecipe::new(face, body, outfit, hair).unwrap();
+            let (atlas, tiers) = recipe.build(style);
+            let (again, repeated) = recipe.build(style);
+            assert_eq!(atlas.maps, again.maps);
+            assert!(tiers[0].indices.len() > tiers[3].indices.len());
+            for (detail, sides) in [156, 68, 28, 12].into_iter().enumerate() {
+                let shape = recipe.shape(style, detail);
+                let portrait = style.shape(face, detail);
+                assert_eq!(shape.skin, portrait.skin);
+                assert_eq!(shape.hair, portrait.hair);
+                assert_eq!(head::eye_metrics(&shape), head::eye_metrics(&portrait));
+                let mesh = Mesh::build(&shape);
+                assert_throat_ring(&mesh, sides);
+
+                // A new face and haircut leave the fitted clothes untouched.
+                let mut dressed = style.shape(body, detail);
+                dressed.outfit = outfit;
+                let reference = Mesh::build(&dressed);
+                let clothing = |m: &Mesh| {
+                    m.points
+                        .iter()
+                        .filter(|p| matches!(p.part.as_str(), "coat" | "trousers" | "shoes"))
+                        .map(|p| (p.p, p.w))
+                        .collect::<Vec<_>>()
+                };
+                let garments = clothing(&mesh);
+                assert!(!garments.is_empty());
+                assert_eq!(garments, clothing(&reference));
+                if detail == 0 {
+                    assert!(!silhouettes.contains(&garments));
+                    silhouettes.push(garments);
+                }
+
+                let tier = &tiers[detail];
+                assert_eq!(tier.indices, repeated[detail].indices);
+                assert_eq!(tier.vertices, repeated[detail].vertices);
+                for v in &tier.vertices {
+                    assert!(v.pos.iter().all(|x| x.is_finite()));
+                    assert!(v.joints.iter().all(|&j| j < 55));
+                    assert_eq!(v.weights.map(u16::from).iter().sum::<u16>(), 255);
+                    let [u, v] = v.uv.map(|x| usize::from(x >> 8));
+                    assert_eq!(atlas.maps[0][(v * 256 + u) * 4 + 3], 255);
+                }
+                let locks = mesh
+                    .points
+                    .iter()
+                    .any(|p| matches!(p.paint, Paint::Lock(_)));
+                assert_eq!(locks, hair != Source);
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_hair_atlas_keeps_a_finite_uv_basis_and_pigment_on_each_tier() {
+        for style in [crate::PortraitHair::Bun, crate::PortraitHair::SidePart] {
+            let (atlas, tiers) = build_with_hair(3, BodyStyle::Closeup, style);
+            for mesh in tiers {
+                let mut samples = 0;
+                for tri in mesh.indices.chunks_exact(3) {
+                    let vertex = |i: usize| mesh.vertices[tri[i] as usize];
+                    let lock = |v: AgentVertex| crate::vertex_role(v.tag) == crate::M_ROLE_HAIR
+                        && v.uv[0] >> 8 >= 192 && (64..128).contains(&(v.uv[1] >> 8));
+                    let t = [0, 1, 2].map(vertex);
+                    if !lock(t[0]) {
+                        continue;
+                    }
+                    let [a, b, c] = t.map(|v| {
+                        assert!(lock(v));
+                        let [x, y] = v.uv.map(|x| (x >> 8) as usize);
+                        let at = ((y * 256) + x) * 4;
+                        assert!(atlas.maps[0][at..at + 3].iter().any(|c| *c > 0));
+                        assert_eq!(atlas.maps[0][at + 3], 255);
+                        glam::Vec2::from(v.uv.map(f32::from))
+                    });
+                    assert!((b - a).perp_dot(c - a).abs() > 1.);
+                    samples += 1;
+                }
+                assert!(samples > 0);
+            }
+        }
+    }
+
     #[test]
     fn generated_meshes_are_skinned_and_each_triangle_has_one_valid_swatch() {
         for i in 0..24 {
@@ -1306,22 +1592,7 @@ mod tests {
                 for index in [0, 1, 4, 17] {
                     let s = style.shape(index, detail);
                     let mesh = Mesh::build(&s);
-                    let mut edges = std::collections::HashMap::new();
-                    for tri in mesh.indices.chunks_exact(3) {
-                        for i in 0..3 {
-                            let a = tri[i] as usize;
-                            let b = tri[(i + 1) % 3] as usize;
-                            let (u, v) = (&mesh.points[a], &mesh.points[b]);
-                            if (u.part == "neck" && v.part == "head")
-                                || (u.part == "head" && v.part == "neck")
-                            {
-                                assert!(u.p.distance(v.p) < 0.1);
-                                *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
-                            }
-                        }
-                    }
-                    assert_eq!(edges.len(), 2 * sides);
-                    assert!(edges.values().all(|&uses| uses == 2));
+                    assert_throat_ring(&mesh, sides);
                 }
             }
         }

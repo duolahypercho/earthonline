@@ -10,27 +10,41 @@ use anyhow::{Context, Result, ensure};
 use glam::{DVec2, Vec3};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 mod actions;
 mod collection;
 mod envelope;
 mod fit;
+mod garment;
 mod groom_map;
+mod haircut;
+mod head_page;
 mod lining;
 mod laces;
+mod proportions;
 mod root_shadow;
 mod scalp;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, Default)]
+struct Portrait {
+    hair: crate::PortraitHair,
+    mesh: Option<u32>,
+    speech_rig: bool,
+    stature_m: Option<f32>,
+    crown_y: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Installed {
     /// Fingerprint of the exact local cast, including the hashes of its components.
     pub manifest_sha256: String,
     pub fit_sha256: Option<String>,
-    /// This local head uses the compact speech rig, not an authored viseme bank.
+    /// First actor's values for the single-actor status and capture APIs.
+    /// Rendering and poses use the model-specific lookups below.
     pub speech_rig: bool,
-    /// Additional live mesh. The four ordinary crowd meshes keep their IDs.
+    /// First actor's additional live mesh. The four ordinary crowd meshes keep their IDs.
     pub portrait_mesh: Option<u32>,
     pub stature_m: Option<f32>,
     /// Mesh-space crown height. The fitted outsole may sit below the bind origin.
@@ -42,6 +56,11 @@ pub struct Installed {
     pub names: Vec<String>,
     pub first_pool: usize,
     pub(crate) appearances: Option<collection::Registry>,
+    portraits: BTreeMap<u32, Portrait>,
+    // Resident heads share a layer only when a 4K portrait is also loaded.
+    tiled_heads: bool,
+    // Content digests may differ across exports of exactly the same face.
+    faces: Vec<Option<FaceKey>>,
     // Local indices into the same vertex/morph streams, keyed by mesh ID.
     // These authored translucent surfaces have no opaque crowd material.
     pub(crate) eye_overlays: BTreeMap<u32, Vec<u32>>,
@@ -69,6 +88,65 @@ fn trace_sources(sources: &mut Vec<u32>, ray: &[u32], full_count: usize) -> Resu
 }
 
 impl Installed {
+    fn register_portrait(&mut self, model: u32, portrait: Portrait) {
+        if self.portraits.is_empty() {
+            self.portrait_mesh = portrait.mesh;
+            self.speech_rig = portrait.speech_rig;
+            self.stature_m = portrait.stature_m;
+            self.crown_y = portrait.crown_y;
+        }
+        self.portraits.insert(model, portrait);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_portraits(models: [u32; 2]) -> Self {
+        let mut cast = Self {
+            models: models.to_vec(),
+            names: vec!["A".into(), "B".into()],
+            ..Default::default()
+        };
+        cast.register_portrait(models[0], Portrait {
+            hair: crate::PortraitHair::Bun,
+            mesh: Some(17),
+            speech_rig: true,
+            stature_m: Some(1.72),
+            crown_y: Some(1.71),
+        });
+        cast.register_portrait(models[1], Portrait {
+            hair: crate::PortraitHair::SidePart,
+            mesh: Some(31),
+            speech_rig: false,
+            stature_m: Some(1.88),
+            crown_y: Some(1.87),
+        });
+        cast
+    }
+
+    /// Optional reduced live mesh for this model. Never borrow another head's topology.
+    pub fn portrait_mesh_for(&self, model: u32) -> Option<u32> {
+        self.portraits.get(&model)?.mesh
+    }
+
+    /// Actual cut after the per-target selection and scalp binding.
+    pub fn portrait_hair_for(&self, model: u32) -> Option<crate::PortraitHair> {
+        self.portraits.get(&model).map(|p| p.hair)
+    }
+
+    /// True only for a head with the compact speech controls installed.
+    pub fn speech_rig_for(&self, model: u32) -> bool {
+        self.portraits.get(&model).is_some_and(|p| p.speech_rig)
+    }
+
+    /// Distance in metres from the sole to the crown, excluding the hair.
+    pub fn stature_for(&self, model: u32) -> Option<f32> {
+        self.portraits.get(&model)?.stature_m
+    }
+
+    /// Height of this head's crown in the original mesh frame.
+    pub fn crown_for(&self, model: u32) -> Option<f32> {
+        self.portraits.get(&model)?.crown_y
+    }
+
     pub(crate) fn rest(&self, model: u32) -> Option<&crate::pose_pool::actor_retarget::ActorRest> {
         self.rest.as_deref().filter(|_| self.models.first() == Some(&model))
     }
@@ -104,6 +182,25 @@ impl Installed {
     }
 
     /// The fitted source underlying a registered appearance.
+    /// A resident can share the source identity of a higher detail actor.
+    /// Keep its index stable, but never cast that person a second time.
+    pub fn shares_face(&self, slot: usize, portraits: &Self) -> bool {
+        self.target_index(slot)
+            .and_then(|i| self.faces.get(i))
+            .and_then(Option::as_ref)
+            .is_some_and(|face| portraits.faces.iter().flatten().any(|p| p == face))
+    }
+
+    /// Zero-based row-major tile in a 4 × 4 page, if this
+    /// collection shares its head texture array with full-size portraits.
+    pub fn head_tile(&self, model: u32) -> Option<u32> {
+        if !self.tiled_heads {
+            return None;
+        }
+        let slot = self.models.iter().position(|&id| id == model)?;
+        self.target_index(slot).map(|i| i as u32)
+    }
+
     pub fn target_index(&self, slot: usize) -> Option<usize> {
         self.models.get(slot)?;
         Some(self.appearances.as_ref().map_or(slot, |r| r.target(slot)))
@@ -124,6 +221,91 @@ struct Cast {
     actors: Vec<Actor>,
     #[serde(default)]
     collection: Option<collection::Collection>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LocalCast {
+    Single,
+    Styled,
+    Residents(Option<u64>),
+    #[cfg(test)]
+    Crowd,
+}
+
+impl Cast {
+    fn validate_portraits(
+        &self,
+        assembly: Option<&collection::Registry>,
+        mode: LocalCast,
+        has_profile: bool,
+    ) -> Result<()> {
+        let registry = assembly.context("portraits require a fitted collection")?;
+        let targets = self.actors.len();
+        ensure!(targets == 1 || mode == LocalCast::Styled, "expected one actor");
+        ensure!(targets == 1 || !has_profile, "fit requires one actor");
+        // The registry already requires every target to be referenced. Equal
+        // counts therefore imply exactly one assembled look for each head.
+        ensure!(registry.len() == targets, "one assembled look per actor is required");
+        let mut heads = BTreeSet::new();
+        for actor in &self.actors {
+            ensure!(
+                actor.hero.as_ref().is_some_and(|h| h.res == 4096 && h.body_res == 2048)
+                    && actor.sha256.contains_key(scalp::FILE),
+                "{} requires a fitted 4K head, 2K body and measured scalp",
+                actor.name
+            );
+            let head = actor.sha256.get("head.eom").context("missing fitted head")?;
+            ensure!(valid_sha256(head) && heads.insert(head), "invalid or duplicate fitted head");
+        }
+        Ok(())
+    }
+}
+
+// A shared neutral DNA source can produce distinct fitted faces. Prefer the
+// identity output when present, and reject a malformed record rather than
+// treating it as an older pack without identity outputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FaceKey {
+    generator: String,
+    seed: u64,
+    identity: u64,
+}
+
+impl FaceKey {
+    fn read(proof: &serde_json::Value) -> Option<Self> {
+        let id = &proof["inputs"]["identity"];
+        Some(Self {
+            generator: id["generator_sha256"].as_str().filter(|s| valid_sha256(s))?.to_owned(),
+            seed: id["seed"].as_u64()?,
+            identity: id["identity"].as_u64()?,
+        })
+    }
+}
+
+fn verify_portrait_identity(
+    proof: &serde_json::Value,
+    used: &mut BTreeSet<String>,
+) -> Result<()> {
+    let inputs = &proof["inputs"];
+    let value = if inputs.get("identity").is_some() {
+        &inputs["identity"]["outputs"][0]["sha256"]
+    } else {
+        &inputs["face"]["sha256"]
+    };
+    let digest = value.as_str().filter(|s| valid_sha256(s)).context("invalid portrait identity")?;
+    ensure!(used.insert(digest.to_owned()), "duplicate portrait identity");
+    Ok(())
+}
+
+fn portrait_cut(hair: crate::PortraitHair, target: usize) -> crate::PortraitHair {
+    // The first two heads show both new cuts. Keep the same mix as the
+    // ordinary cast and use target order even when looks are listed out of order.
+    let index = match target {
+        1 => 3,
+        2 => 2,
+        _ => target + 1,
+    };
+    hair.resolve(index)
 }
 
 #[derive(Deserialize)]
@@ -1181,16 +1363,47 @@ impl Library {
     /// Apply the optional expression extension after checking the pinned source.
     /// Without a compatible rig, use the original channels unchanged.
     pub fn with_local_portrait(self, root: &Path, profile: Option<&Path>, detail: bool) -> Result<Self> {
-        self.assemble_local(root, true, profile, detail)
+        self.assemble_local(root, LocalCast::Single, profile, detail, crate::PortraitHair::Source)
+    }
+
+    /// Install one verified look per head. A measured rest profile belongs to
+    /// exactly one actor. Apply each cut before generating any reduced tiers.
+    pub fn with_styled_portrait(
+        self,
+        root: &Path,
+        profile: Option<&Path>,
+        detail: bool,
+        hair: crate::PortraitHair,
+    ) -> Result<Self> {
+        self.assemble_local(root, LocalCast::Styled, profile, detail, hair)
+    }
+
+    /// Install the optional 1K wardrobe alongside a measured portrait. No
+    /// resident can be selected as a player or take a fitted portrait slot.
+    pub fn with_local_crowd(
+        self,
+        root: &Path,
+        hair: crate::PortraitHair,
+        detail: bool,
+        seed: Option<u64>,
+    ) -> Result<Self> {
+        self.assemble_local(root, LocalCast::Residents(seed), None, detail, hair)
     }
 
     #[cfg(test)]
     fn with_metahuman_crowd(self, root: &Path) -> Result<Self> {
-        self.assemble_local(root, false, None, false)
+        self.assemble_local(root, LocalCast::Crowd, None, false, crate::PortraitHair::Source)
     }
 
     /// Install after cache load. Consuming self prevents observing a partial cast.
-    fn assemble_local(self, root: &Path, single: bool, profile: Option<&Path>, detail: bool) -> Result<Self> {
+    fn assemble_local(
+        self,
+        root: &Path,
+        mode: LocalCast,
+        profile: Option<&Path>,
+        detail: bool,
+        hair: crate::PortraitHair,
+    ) -> Result<Self> {
         let manifest = read_limited(&root.join("cast.json"), 256 << 10)?;
         let cast: Cast = serde_json::from_slice(&manifest).context("MetaHuman cast.json")?;
         let targets = cast.actors.len();
@@ -1198,20 +1411,27 @@ impl Library {
             cast.version == 1 && (1..=8).contains(&targets),
             "invalid cast version or actor count"
         );
-        if single {
-            ensure!(targets == 1 && cast.collection.is_some()
-                && cast.actors[0].hero.as_ref().is_some_and(|h| h.res == 4096 && h.body_res == 2048)
-                && cast.actors[0].sha256.contains_key("scalp.eohair"),
-                "expected one fitted 4K head, 2K body and measured scalp");
-        }
+        let portraits = matches!(mode, LocalCast::Single | LocalCast::Styled);
         validate_layers(&cast.actors, cast.collection.is_some())?;
-        let assembly = cast
+        let residents = matches!(mode, LocalCast::Residents(_));
+        let mut assembly = cast
             .collection
             .as_ref()
             .map(|c| c.build(&cast.actors))
             .transpose()?;
+        if let LocalCast::Residents(seed) = mode {
+            ensure!(
+                cast.actors.iter().all(|a| {
+                    a.hero.as_ref().is_some_and(|h| h.res == 1024 && h.body_res == 0)
+                }),
+                "a local crowd requires 1K fitted heads with the shared body atlas"
+            );
+            assembly.as_mut().context("missing local crowd collection")?.one_per_head(seed);
+        }
         let count = assembly.as_ref().map_or(targets, |r| r.len());
-        ensure!(!single || count == 1, "one assembled look is required for the actor");
+        if portraits {
+            cast.validate_portraits(assembly.as_ref(), mode, profile.is_some())?;
+        }
         ensure!(
             (1..=32).contains(&count),
             "expected 1..=32 assembled instances"
@@ -1222,10 +1442,11 @@ impl Library {
         );
         ensure!(
             self.generator.is_some()
-                && self.meta.metahuman_actor.is_none()
+                && (residents || self.meta.metahuman_actor.is_none())
+                && self.meta.metahuman_crowd.is_none()
                 && self.human_dna.is_none()
-                && self.hd_heads.is_empty(),
-            "expected the unmodified generator library"
+                && (self.hd_heads.is_empty() || (residents && self.meta.metahuman_actor.is_some())),
+            "expected a generator without a conflicting local library"
         );
         let first_pool = self.meta.people_models.len();
         ensure!(
@@ -1238,6 +1459,13 @@ impl Library {
             self.meshes.len() + count * 4 <= super::MAX_MESHES,
             "insufficient agent mesh slots for {count} actors"
         );
+        // Reserve all four crowd tiers first. Keep the singleton's fallback
+        // when there is no spare live mesh, uniformly across a larger cast.
+        let live_slots = self.meshes.len() + count * 5 <= super::MAX_MESHES;
+        if detail && !live_slots {
+            eprintln!("Portrait detail disabled: insufficient live mesh slots for {count} actors");
+        }
+        let detail = detail && (portraits || residents) && live_slots;
         let old = self.models[self.meta.people_models[0] as usize];
         ensure!(
             old.joints == 55 && old.class == crate::CLASS_PERSON,
@@ -1258,24 +1486,21 @@ impl Library {
         };
         let mut installed = Installed {
             manifest_sha256: hex_digest(&manifest),
-            fit_sha256: None,
-            speech_rig: false,
-            portrait_mesh: None,
-            stature_m: None,
-            crown_y: None,
-            rest: None,
-            lod1_sources: None,
-            reduced_trace: None,
             first_pool,
-            models: Vec::new(),
-            names: Vec::new(),
-            appearances: None,
-            eye_overlays: BTreeMap::new(),
+            ..Default::default()
         };
         // Load each target once. Every assembled variant references the same
         // atlas, material table, and HD layer, including across distant LODs.
+        installed.tiled_heads = residents && builder.lib.meta.metahuman_actor.is_some();
+        let page = installed.tiled_heads.then(|| {
+            let index = builder.lib.hd_heads.len();
+            builder.lib.hd_heads.push(HdHeadLayer::default());
+            index
+        });
+        let detail_source = page.and_then(|_| head_page::DetailSource::read(&builder.lib));
         let mut shared = Vec::with_capacity(targets);
         let mut fit = None;
+        let mut identities = BTreeSet::new();
         for (slot, actor) in cast.actors.iter().enumerate() {
             ensure!(
                 !cast.actors[..slot].iter().any(|a| a.name == actor.name),
@@ -1294,8 +1519,18 @@ impl Library {
                 collection.verify_fit(slot, &provenance["styles"])?;
             }
             verify_licenses(cast_root, &provenance)?;
+            let face = FaceKey::read(&provenance);
+            if (portraits || residents) && targets > 1 {
+                ensure!(
+                    face.is_none() || !installed.faces.contains(&face),
+                    "duplicate fitted face in the same collection"
+                );
+                verify_portrait_identity(&provenance, &mut identities)
+                    .with_context(|| format!("checking {}", actor.name))?;
+            }
+            installed.faces.push(face);
             if let Some(dir) = profile {
-                ensure!(single && count == 1 && slot == 0, "fit requires one actor");
+                ensure!(portraits && count == 1 && slot == 0, "fit requires one actor");
                 fit = Some(fit::Fit::read(dir, &installed.manifest_sha256, &cast.pivots, &provenance)?);
             }
             let groom = if assembly.is_some() {
@@ -1309,11 +1544,18 @@ impl Library {
             };
             let (atlas, head) = actor.textures(&root)?;
             let layer = builder.lib.atlases.len() as i32;
-            let hd_head_layer = builder.lib.hd_heads.len() as u32;
             builder.lib.atlases.push(atlas);
-            if let Some(head) = head {
+            let hd_head_layer = if let Some(index) = page {
+                let head = head.context("missing resident face maps")?;
+                head_page::insert(&mut builder.lib.hd_heads[index], &head, slot)?;
+                index as u32
+            } else if let Some(head) = head {
+                let index = builder.lib.hd_heads.len() as u32;
                 builder.lib.hd_heads.push(head);
-            }
+                index
+            } else {
+                u32::MAX
+            };
             let hero = actor.hero.is_some();
             // Share the atlas but expose the existing material role to the crowd
             // pass, so imported UVs never pick up another mesh's lip or eye mask.
@@ -1351,8 +1593,10 @@ impl Library {
                 decode(&actor.read(&root, name, 128 << 20)?)
                     .with_context(|| format!("{} {name}", actor.name))
             };
+            let cut = portrait_cut(hair, target);
+            let replace_hair = residents && cut != crate::PortraitHair::Source;
             let mut mesh = if let Some(registry) = &assembly {
-                registry.decode(slot, actor, &root, fit.as_ref())?
+                registry.decode(slot, actor, &root, fit.as_ref(), replace_hair)?
             } else {
                 read_mesh("mesh.eom")?
             };
@@ -1361,6 +1605,20 @@ impl Library {
                 eye_overlay,
                 assembly.is_some() && actor.hero.as_ref().is_some_and(|hero| hero.body_res > 0),
             )?;
+            let hd_head_layer = if residents {
+                garment::fit(&mut mesh, &cast.pivots);
+                if let LocalCast::Residents(Some(seed)) = mode
+                    && let (Some(hero), Some(key)) = (&actor.hero, &installed.faces[target])
+                    && !actor.sha256.contains_key("mesh1.eom")
+                {
+                    proportions::fit(&mut mesh, hero, key, seed);
+                }
+                detail_source.as_ref()
+                    .and_then(|d| d.apply(&mut mesh.extra, hd_head_layer))
+                    .unwrap_or(hd_head_layer)
+            } else {
+                hd_head_layer
+            };
             if let Some(id) = groom {
                 if let Some(fit) = &fit {
                     let g = &mut builder.lib.strand_grooms[id];
@@ -1377,14 +1635,29 @@ impl Library {
                 .count();
             ensure!(n == 0 || n == 3, "supply all three additional LODs or none");
             let hero = actor.hero.is_some();
+            let locks = if cut != crate::PortraitHair::Source {
+                ensure!(n == 0, "authored hair tiers require matching cuts");
+                if residents {
+                    ensure!(groom.is_none(), "unexpected measured scalp in background collection");
+                    let hero = actor.hero.as_ref().context("missing resident head")?;
+                    Some(haircut::bind_crowd(&mut mesh, hero, cut, target)?)
+                } else {
+                    let id = groom.context("missing scalp for the selected cut")?;
+                    Some(haircut::bind(&mut mesh, &mut builder.lib.strand_grooms[id], cut, target)?)
+                }
+            } else {
+                None
+            };
             // A partial portrait (for example extra shapes on authored
             // tiers with a different vertex lineage) would pop at a cut.
-            let detail = detail && single && eye_overlay && hero && n == 0
-                && builder.lib.meshes.len() + 4 < super::MAX_MESHES;
+            // A resident uses the globe chart instead of a separate wet shell.
+            // Its native jaw actions and pose can still share the portrait rig.
+            let detail = detail && (eye_overlay || residents) && hero && n == 0;
+            let mut portrait = Portrait { hair: cut, ..Default::default() };
             if detail && let Some(hero) = &actor.hero {
                 let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
                 root_shadow::bake(&mut mesh);
-                installed.speech_rig = actions::add_actions(&mut mesh, hero, offset);
+                portrait.speech_rig = actions::add_actions(&mut mesh, hero, offset);
                 envelope::hinges(&mut mesh, fit.as_ref().map(|f| f.rest.bind.as_slice()));
                 if let Some(fitted) = &fit {
                     envelope::footwear(&mut mesh);
@@ -1393,7 +1666,9 @@ impl Library {
                     lining::fit(&mut mesh, &fitted.rest.bind);
                 }
                 if let Some(id) = groom {
-                    envelope::curls(&mut mesh);
+                    if cut == crate::PortraitHair::Source {
+                        envelope::curls(&mut mesh);
+                    }
                     let existing = builder.lib.hd_heads.iter().find_map(|h| {
                         if h.hair_aux_bc3.is_empty() { return None }
                         (8..=11).map(|n| 1usize << n)
@@ -1404,7 +1679,9 @@ impl Library {
                         && let Some(baked) = groom_map::bake(&mut mesh, &builder.lib.strand_grooms[id], existing.unwrap_or(1024))
                     {
                         layer.hair_aux_bc3 = baked;
-                    groom_map::compact(&mut mesh, builder.lib.strand_grooms[id].attach_tri_count);
+                        if cut == crate::PortraitHair::Source {
+                            groom_map::compact(&mut mesh, builder.lib.strand_grooms[id].attach_tri_count);
+                        }
                     }
                 }
             }
@@ -1412,15 +1689,28 @@ impl Library {
             let near = if detail && let Some(hero) = &actor.hero {
                 let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
                 let mut sources = Vec::new();
-                let mut tier = reduce(&mesh.tier, 40_000, 0.0012, &mesh.extra,
+                let target = if residents { 24_000 } else { 40_000 };
+                let budget = locks.as_ref().map_or(target, |b| b.body_budget(0, target));
+                let mut tier = reduce(&mesh.tier, budget, 0.0012, &mesh.extra,
                     fit.as_ref().map(|f| (f, 1)), Some(&mut sources), Some((hero, offset)))?;
                 let extra: Vec<_> = sources.iter().map(|&i| mesh.extra[i as usize]).collect();
                 let shell = take_eye_overlay(&mut tier, &extra, 0)?;
+                if let Some(locks) = &locks {
+                    locks.reduced(&mut tier, 0, Some(&mut sources));
+                }
                 Some((tier, sources, shell))
             } else { None };
+            let body_vertices = mesh.tier.vertices.len();
+            if let Some(locks) = &locks {
+                locks.full(&mut mesh);
+            }
             let mut lod = mesh.tier;
             let attachment = groom.map_or(0, |id| builder.lib.strand_grooms[id].attach_tri_count);
             let overlay = take_eye_overlay(&mut lod, &mesh.extra, attachment)?;
+            let mut body_len = (
+                body_vertices,
+                lod.indices.len() - locks.as_ref().map_or(0, haircut::Bound::index_count)
+            );
             let vertex_count = lod.vertices.len() as u32;
             let lo = Vec3::from(lod.min);
             let hi = Vec3::from(lod.max);
@@ -1447,17 +1737,13 @@ impl Library {
                     sole.abs() < 0.12 && (1.2..2.5).contains(&(crown - sole)),
                     "invalid fitted target stature"
                 );
-                if single {
-                    installed.crown_y = Some(crown);
-                }
+                portrait.crown_y = Some(crown);
                 crown - sole
             } else {
                 hi.y - lo.y.min(0.0)
             };
             let mut gpu = old;
-            if single {
-                installed.stature_m = Some(stature);
-            }
+            portrait.stature_m = Some(stature);
             if let Some(fit) = &mut fit {
                 ensure!(n == 0, "authored LODs require matched rest surfaces");
                 gpu.skeleton = fit.rest.bake(&mut builder.lib, old.skeleton, &cast.pivots, &lod.vertices)?;
@@ -1465,6 +1751,10 @@ impl Library {
             let skeleton = gpu.skeleton;
             for (level, dst) in gpu.meshes.iter_mut().enumerate() {
                 if level > 0 {
+                    // Always simplify the body on its own. The open locks
+                    // follow their original guide grids at the new density.
+                    lod.vertices.truncate(body_len.0);
+                    lod.indices.truncate(body_len.1);
                     lod = if n == 3 {
                         let next = read_mesh(authored[level - 1])?;
                         ensure!(next.morphs.deltas.is_empty(), "only LOD0 supports morphs");
@@ -1472,8 +1762,9 @@ impl Library {
                     } else {
                         let (budget, tolerance) =
                             [(14000, 0.004), (3600, 0.012), (900, 0.03)][level - 1];
+                        let budget = locks.as_ref().map_or(budget, |b| b.body_budget(level, budget));
                         let extra = if level == 1 {
-                            mesh.extra.as_slice()
+                            &mesh.extra[..body_vertices]
                         } else {
                             &[]
                         };
@@ -1491,6 +1782,13 @@ impl Library {
                             sources,
                         )?
                     };
+                }
+                if level > 0 {
+                    body_len = (lod.vertices.len(), lod.indices.len());
+                    if let Some(locks) = &locks {
+                        let sources = if level == 1 { installed.lod1_sources.as_mut() } else { None };
+                        locks.reduced(&mut lod, level, sources);
+                    }
                 }
                 ensure!(
                     (1.2..2.5).contains(&(lod.max[1] - lod.min[1])) && lod.min[1].abs() < 0.12,
@@ -1548,7 +1846,11 @@ impl Library {
                 }
             }
             if let Some((mut tier, mut sources, shell)) = near {
-                ensure!(!shell.is_empty(), "reduced live head lost its eye overlay");
+                if residents && !eye_overlay {
+                    ensure!(shell.is_empty(), "unexpected resident eye overlay");
+                } else {
+                    ensure!(!shell.is_empty(), "reduced live head lost its eye overlay");
+                }
                 let base_vertex = builder.lib.meshes[gpu.meshes[0] as usize].base_vertex as usize;
                 if let Some(ray) = installed.lod1_sources.as_deref() {
                     let count = sources.len();
@@ -1570,10 +1872,19 @@ impl Library {
                     *v = source[base_vertex + i as usize];
                 }
                 installed.eye_overlays.insert(id, shell);
-                installed.portrait_mesh = Some(id);
+                portrait.mesh = Some(id);
             }
             let lib = &mut builder.lib;
             let model = lib.models.len() as u32;
+            if portraits {
+                ensure!(
+                    !overlay.is_empty() && groom.is_some_and(|id| lib.strand_grooms[id].flags & 2 != 0),
+                    "missing optical overlays or measured scalp for {name}"
+                );
+            }
+            if portraits || residents {
+                installed.register_portrait(model, portrait);
+            }
             if !overlay.is_empty() {
                 installed.eye_overlays.insert(gpu.meshes[0], overlay);
             }
@@ -1582,7 +1893,7 @@ impl Library {
             lib.models.push(gpu);
             installed.models.push(model);
             installed.names.push(name.to_owned());
-            if !single {
+            if !portraits && !residents {
                 lib.meta.people_models.push(model);
                 lib.meta.motion.person_group.push(group);
                 lib.meta.family_heights.push(stature);
@@ -1593,7 +1904,8 @@ impl Library {
                 .male
                 .unwrap_or_else(|| actor.hero.as_ref().is_some_and(|h| h.male));
             let sex = if male { "male-" } else { "female-" };
-            lib.meta.model_names.push(format!("metahuman-{sex}{name}"));
+            let prefix = if residents { "metahuman-resident" } else { "metahuman" };
+            lib.meta.model_names.push(format!("{prefix}-{sex}{name}"));
             if animated {
                 let main = lib.meshes[gpu.meshes[0] as usize];
                 let mut meta = HeroModelMeta {
@@ -1642,11 +1954,13 @@ impl Library {
                 source_deltas
             );
         }
-        if single {
-            ensure!(installed.eye_overlays.len() == 1 + usize::from(installed.portrait_mesh.is_some())
-                && installed.eye_overlays.contains_key(&builder.lib.models[installed.models[0] as usize].meshes[0])
-                && builder.lib.strand_grooms.iter().any(|g| g.flags & 2 != 0),
-                "missing optical overlays or measured scalp");
+        if portraits {
+            let eye_count = count + installed.portraits.values().filter(|p| p.mesh.is_some()).count();
+            ensure!(installed.eye_overlays.len() == eye_count && installed.models.iter().all(|id| {
+                let mesh = builder.lib.models[*id as usize].meshes[0];
+                !installed.eye_overlay(mesh).is_empty()
+                    && installed.portrait_mesh_for(*id).is_none_or(|m| !installed.eye_overlay(m).is_empty())
+            }), "missing optical overlays or measured scalp");
             eprintln!("MetaHuman actor manifest {}", installed.manifest_sha256);
         }
         if let Some(fit) = fit {
@@ -1655,13 +1969,133 @@ impl Library {
             installed.rest = Some(Box::new(fit.rest));
         }
         installed.appearances = assembly;
-        builder.lib.meta.metahuman_actor = Some(installed);
+        if residents {
+            builder.lib.meta.metahuman_crowd = Some(installed);
+        } else {
+            builder.lib.meta.metahuman_actor = Some(installed);
+        }
         Ok(builder.lib)
     }
 }
 #[cfg(test)]
 mod validation_tests {
     use super::*;
+
+    #[test]
+    fn portrait_models_do_not_share_live_meshes_or_speech_controls() {
+        let cast = Installed::test_portraits([73, 81]);
+        assert_eq!(cast.portrait_mesh_for(73), Some(17));
+        assert_eq!(cast.portrait_mesh_for(81), Some(31));
+        assert_eq!(cast.portrait_mesh_for(99), None);
+        assert_eq!(cast.portrait_hair_for(73).unwrap().as_str(), "bun");
+        assert_eq!(cast.portrait_hair_for(81).unwrap().as_str(), "side-part");
+        assert_eq!(cast.portrait_hair_for(99), None);
+        assert!(cast.speech_rig_for(73));
+        assert!(!cast.speech_rig_for(81) && !cast.speech_rig_for(99));
+        assert_eq!(cast.stature_for(81), Some(1.88));
+        assert_eq!(cast.crown_for(81), Some(1.87));
+        assert_eq!(cast.stature_for(99), None);
+        assert_eq!(cast.crown_for(99), None);
+        assert_eq!(cast.portrait_mesh, cast.portrait_mesh_for(73));
+        assert_eq!(cast.speech_rig, cast.speech_rig_for(73));
+        assert_eq!(cast.stature_m, cast.stature_for(73));
+        assert_eq!(cast.crown_y, cast.crown_for(73));
+    }
+
+    #[test]
+    fn portrait_styles_follow_heads_across_look_order_and_cast_growth() {
+        use crate::PortraitHair::{Bun, SidePart, Source, Varied};
+        assert_eq!([0, 1, 2].map(|head| portrait_cut(Varied, head)), [Bun, SidePart, Source]);
+        assert_eq!([1, 0].map(|head| portrait_cut(Varied, head)), [SidePart, Bun]);
+        for cut in [Bun, SidePart, Source] {
+            for head in 0..8 {
+                assert_eq!(portrait_cut(cut, head), cut);
+            }
+        }
+    }
+
+    #[test]
+    fn resident_identity_compares_seed_and_person_across_exports() {
+        use serde_json::json;
+        let read = |seed: u64, id: u64, digest: &str| FaceKey::read(&json!({
+            "inputs":{"identity":{"generator_sha256":"ac".repeat(32), "seed":seed,
+                "identity":id,"outputs":[{"sha256":digest.repeat(32)}]}}
+        }));
+        let actor = Installed { models: vec![9], faces: vec![read(42, 2, "ef")], ..Default::default() };
+        let residents = Installed {
+            models: vec![1, 2, 3, 4],
+            faces: vec![read(42, 1, "bc"), read(42, 2, "ff"), read(43, 2, "bc"), None],
+            ..Default::default()
+        };
+        assert_eq!([0, 1, 2, 3].map(|s| residents.shares_face(s, &actor)), [false, true, false, false]);
+    }
+
+    #[test]
+    fn portrait_identity_distinguishes_fitted_heads_from_shared_source_dna() {
+        use serde_json::json;
+        let mut proof = json!({"inputs":{"face":{"sha256":"ab".repeat(32)}}});
+        let mut used = BTreeSet::new();
+        verify_portrait_identity(&proof, &mut used).unwrap();
+        assert!(verify_portrait_identity(&proof, &mut used).is_err());
+        proof["inputs"]["identity"] = json!({"outputs":[{"sha256":"cd".repeat(32)}]});
+        verify_portrait_identity(&proof, &mut used).unwrap();
+        assert!(verify_portrait_identity(&proof, &mut used).is_err());
+        proof["inputs"]["identity"]["outputs"][0]["sha256"] = json!("broken");
+        assert!(verify_portrait_identity(&proof, &mut used).is_err());
+    }
+
+    #[test]
+    fn portrait_pack_requires_exactly_one_verified_look_per_distinct_head() {
+        use serde_json::json;
+        let actor = |name: &str| {
+            let mut digests = BTreeMap::new();
+            let maps = ["head.bc3", "head.bc5", "skin.bc3", "body.bc3", "body.bc5", "crowd.rgba"];
+            for file in collection::PARTS.into_iter().chain(maps).chain([scalp::FILE, "provenance.json"]) {
+                digests.insert(file, hex_digest(format!("{name}/{file}").as_bytes()));
+            }
+            json!({
+                "name": name, "source": "fixture", "license": "test", "sha256": digests,
+                "hero": {"male": false, "head_center": [0,1.6,0,0.23],
+                    "eyes": [[-0.03,1.62,0.08,0.012],[0.03,1.62,0.08,0.012]],
+                    "hair_rgb": [0.1,0.1,0.1], "iris": 1, "melanin": 5,
+                    "res": 4096, "body_res": 2048}
+            })
+        };
+        let target = |id: usize| json!({
+            "head": format!("head-{id}"), "body": format!("body-{id}"),
+            "grooms": ["hair-0", "hair-1"], "garments": ["outfit-0", "outfit-1"],
+            "footwear": "shoes-0"
+        });
+        let raw = json!({
+            "version": 1, "pivots": [], "actors": [actor("A"), actor("B")],
+            "collection": {"version": 1, "targets": [target(1), target(2)], "looks_per_target": 1}
+        });
+        let validate = |value, mode, has_profile| -> Result<()> {
+            let cast: Cast = serde_json::from_value(value)?;
+            validate_layers(&cast.actors, true)?;
+            let registry = cast.collection.as_ref().unwrap().build(&cast.actors)?;
+            cast.validate_portraits(Some(&registry), mode, has_profile)
+        };
+        validate(raw.clone(), LocalCast::Styled, false).unwrap();
+        assert!(validate(raw.clone(), LocalCast::Single, false).is_err());
+        assert!(validate(raw.clone(), LocalCast::Styled, true).is_err());
+        let mut bad = raw.clone();
+        bad["collection"]["looks_per_target"] = json!(2);
+        assert!(validate(bad, LocalCast::Styled, false).is_err());
+        let mut bad = raw.clone();
+        bad["actors"][1]["sha256"]["head.eom"] = raw["actors"][0]["sha256"]["head.eom"].clone();
+        assert!(validate(bad, LocalCast::Styled, false).is_err());
+        let mut bad = raw.clone();
+        bad["actors"][1]["sha256"].as_object_mut().unwrap().remove(scalp::FILE);
+        assert!(validate(bad, LocalCast::Styled, false).is_err());
+        let mut bad = raw.clone();
+        bad["actors"][1]["hero"]["res"] = json!(2048);
+        assert!(validate(bad, LocalCast::Styled, false).is_err());
+        let mut single = raw;
+        single["actors"].as_array_mut().unwrap().pop();
+        single["collection"]["targets"].as_array_mut().unwrap().pop();
+        validate(single, LocalCast::Single, true).unwrap();
+    }
 
     #[test]
     fn metahuman_sharing_preserves_all_packed_expression_rows() {

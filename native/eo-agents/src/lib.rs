@@ -32,6 +32,8 @@ pub mod hero_locomotion; // (`--hero-locomotion`) 6-layer motion matching, inert
 pub mod interp; // (eo-app `--no-agent-interp`) the movers drawn at the display time between the feed's builds
 pub mod wardrobe;
 pub mod humans;
+mod portrait_hair;
+pub use portrait_hair::PortraitHair;
 pub mod human_dna; // (`--npc-hero`, `--player-dna`) the unified digital-human pack: identities, skins, wardrobe, strand grooms
 pub mod library;
 pub mod morphs; // (`--npc-hero`) the 67 facial blendshapes (ARKit + visemes) and the facial controller
@@ -355,6 +357,8 @@ pub const HERO_GROOM_SCALP_CARD: u8 = 5;
 pub const HERO_GROOM_TEAR_MENISCUS: u8 = 6;
 /// Baked hair-card fallback on Unified DNA LOD0 (`M_ROLE_HAIR`); hidden `< 15.5 m` when GPU 3D strands are active.
 pub const HERO_GROOM_DNA_CARD_LOD: u8 = 7;
+/// A scalp-bound lock covering the same hair volume through all detail levels.
+pub const HERO_GROOM_LOCK: u8 = 8;
 
 /// `HeroInstanceData::rig_info[3]` bit flags.
 pub const HERO_FLAG_MORPHS: u32 = 1 << 0;

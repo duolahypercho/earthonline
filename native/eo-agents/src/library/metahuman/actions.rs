@@ -25,7 +25,7 @@ fn displacement(row: &[HeroMorphDelta], shape: usize) -> Vec3 {
 #[derive(Clone, Copy)]
 pub(super) struct FaceFrame {
     origin: Vec3,
-    scale: f32,
+    pub(super) scale: f32,
 }
 
 impl FaceFrame {
@@ -38,7 +38,7 @@ impl FaceFrame {
         })
     }
 
-    fn mm(&self, p: [f32; 3]) -> Vec3 {
+    pub(super) fn mm(&self, p: [f32; 3]) -> Vec3 {
         (Vec3::from(p) - self.origin) * (1000. / self.scale)
     }
 
