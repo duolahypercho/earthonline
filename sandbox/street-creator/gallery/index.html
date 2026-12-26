@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>San Francisco street walks · Earth Online</title>
+  <link rel="stylesheet" href="walks.css">
+  <link rel="stylesheet" href="plan.css">
+  <script defer src="plans/compact.js"></script>
+  <script defer src="compact.js"></script>
+  <script defer src="plan.js"></script>
+  <script defer src="streets.js"></script>
+  <script defer src="walks.js"></script>
+  <script defer src="passage.js"></script>
+  <script defer src="station.js"></script>
+  <script defer src="fit.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap mast">
+      <div class="mark"><svg aria-hidden="true" viewBox="0 0 44 34"><path d="M0 0h44v34H0z" fill="currentColor"/><path d="m-1 33 21-28h5l-12 28zm22 0L29 5h4l2 28z" fill="#f7f6f1"/><circle cx="10" cy="9" r="4.5" fill="#ff6c39"/></svg>Earth Online</div>
+      <span class="divider"></span><span class="section-name">Street sandbox</span>
+      <nav><a href="#scale">Vehicle tests</a><a href="#compare">Street details</a><a href="#native">Native player</a><a href="review.html">Review queue</a></nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="heading">
+      <div><p class="eyebrow"><i></i>San Francisco, CA</p><h1>Street walks</h1></div>
+      <p class="format">Six one-minute walks<span>1080p &nbsp;·&nbsp; 30 fps &nbsp;·&nbsp; Silent</span></p>
+    </div>
+    <div class="screen">
+      <section aria-label="Selected walkthrough">
+        <div class="player">
+          <video id="movie" controls playsinline muted preload="metadata" aria-label="Street walkthrough"></video>
+          <button id="start" aria-label="Play this walk"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 4v24l20-12z" fill="currentColor"/></svg></button>
+          <p id="unavailable" hidden>Open this walk from the media folder to play it in a video app.</p>
+        </div>
+        <div class="selected">
+          <span class="badge" id="number"></span>
+          <div aria-live="polite"><h2 id="title"></h2><p id="cross-street"></p></div>
+          <div class="actions"><button class="arrow" id="see-fit" aria-haspopup="dialog">Vehicle fit <span aria-hidden="true">↗</span></button>
+          <a class="arrow" id="file" target="_blank" rel="noopener">Open MP4 <span aria-hidden="true">↗</span></a></div>
+        </div>
+      </section>
+      <aside aria-label="Choose a street">
+        <div class="list-title"><h2>All walks</h2><button id="all" aria-pressed="false">Play all <span aria-hidden="true">▶</span></button></div>
+        <div id="choices"></div>
+      </aside>
+    </div>
+
+    <section class="route" aria-labelledby="route-title">
+      <div class="map">
+        <svg id="drawing" role="img" aria-label="Route through the street geometry, north up" preserveAspectRatio="xMidYMid slice"></svg>
+        <span class="north" aria-hidden="true">N<br>↑</span>
+        <button class="map-open" id="see-plan" aria-haspopup="dialog">Explore street <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14 14 2M4 2h10v10" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
+      </div>
+      <div class="route-context">
+        <div class="eyebrow">Walking route</div>
+        <h2 id="route-title"></h2>
+        <p id="route-text"></p>
+        <div id="measurements"></div>
+      </div>
+      <div class="steps" aria-label="Seek in the selected walk">
+        <button data-time="0"><span>Approach</span><time>0:00</time></button>
+        <button data-time="entry"><span>Crossing</span><time></time></button>
+        <button data-time="exit"><span>Far sidewalk</span><time></time></button>
+      </div>
+    </section>
+
+    <details class="dimensions" id="dimensions" hidden>
+      <summary>Inspect this walk</summary>
+      <div class="specs">
+        <button id="inspect-walk" type="button">Narrowest sidewalk <b></b><span>Show frame ↗</span></button>
+        <button id="inspect-ramp" type="button">Ramp to crossing <b></b><span>Show frame ↗</span></button>
+        <div>Paths at doors <b id="entry-count"></b><span id="to-curb"></span></div>
+        <div>Signs in this patch <b id="face-count"></b><span id="post-count"></span></div>
+        <div>Native patch <b id="patch-size"></b><span>Before shared assets</span></div>
+      </div>
+      <p>Widths measure the narrowest continuous surface across the walking route. At a slanted curb, the ramp measurement includes the adjoining crossing. The curb count follows connected pavement using a 1.219 m wide clearance test. A route across private land still needs access evidence. Some entry paths and sign supports are inferred.</p>
+    </details>
+
+    <section id="scale" aria-labelledby="fit-title">
+      <div class="heading">
+        <div><p class="eyebrow"><i></i>Earth Online &nbsp; / &nbsp; San Francisco</p><h2 id="fit-title">Vehicle clearance</h2></div>
+        <p class="hint">The sedan is 2.185 m wide across the mirrors.<br>The station bus is 12.70 m long and 3.01 m wide.</p>
+      </div>
+      <div class="stills" id="inspections"></div>
+    </section>
+    <section class="vehicle" id="pass" aria-labelledby="passing-title">
+      <div class="demo">
+        <video id="car-film" controls loop muted playsinline preload="none" poster="media/passing.jpg"
+          src="media/passing.mp4" aria-label="Two full-size sedans taking the one-way bend in parallel"></video>
+      </div>
+      <div class="clearance">
+        <p class="eyebrow"><i></i>Fulton Street</p>
+        <h2 id="passing-title">Two cars through the bend</h2>
+        <p>Chain of Lakes Drive West runs one way into the park. Both sedans travel south. Each measures 4.88 m long and 218.5 cm across the mirrors.</p>
+        <dl>
+          <div><dt>Narrowest curb opening</dt><dd id="dim-curb">6.86 m</dd></div>
+          <div><dt>Smallest gap in the film</dt><dd id="dim-gap">82.3 cm</dd></div>
+          <div><dt>Swept path to road edge</dt><dd id="dim-edge">52.1 cm</dd></div>
+        </dl>
+        <p class="measure-note">OpenStreetMap shows one-way travel with no marked lanes. This test measures the space available for two cars. The test adds 2 cm to each outline, including the mirrors. The shaded paths stay <span id="dim-sweep">44.1 cm</span> apart even when the cars pass each point at different times.</p>
+        <div id="passage-view">
+          <div class="plan-top"><strong>Overhead view</strong><span>Gap now <output id="car-gap"></output></span></div>
+          <svg role="img" id="passage-map" aria-label="Two cars passing through the measured opening. The shaded bands show the complete paths of both cars."></svg>
+          <input type="range" id="passage-seek" aria-label="Seek the car test by frame" min="0" step="1" value="0">
+          <div class="plan-times">
+            <button type="button" data-pose="opening">Curb opening</button>
+            <button type="button" data-pose="closest">Closest cars</button>
+            <button type="button" data-pose="edge">Closest curb</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="vehicle" id="bus" aria-labelledby="bus-title">
+      <div class="demo">
+        <video id="bus-film" controls loop muted playsinline preload="none" poster="media/bus.jpg"
+          src="media/bus.mp4" aria-label="A full-size bus turning at Forest Hill Station"></video>
+      </div>
+      <div class="clearance">
+        <p class="eyebrow"><i></i>Forest Hill Station</p>
+        <h2 id="bus-title">A bus at the island</h2>
+        <p>Watch the rear wheels take a tighter line around the island as the nose swings out.</p>
+        <dl>
+          <div><dt>Length and overall width</dt><dd>12.70 × 3.01 m</dd></div>
+          <div><dt>Distance between axles</dt><dd>7.21 m</dd></div>
+          <div><dt>Path through the station</dt><dd id="bus-length">89.80 m</dd></div>
+          <div><dt>Tire path to pavement edge</dt><dd id="bus-tire">5.9 cm</dd></div>
+        </dl>
+        <p class="measure-note">The lower body comes within <span id="bus-edge">2.3 cm</span> of the pavement edge. Raised parts can extend over the curb. The dots trace the front and rear axles.</p>
+        <div id="station-view">
+          <div class="plan-top"><strong>Axle paths</strong><span>Steering <output id="bus-steer"></output></span></div>
+          <svg id="station-map" role="img" aria-label="Overhead bus on the Forest Hill turn with front and rear axle paths"></svg>
+          <input id="station-seek" aria-label="Seek the bus test by frame" type="range" min="0" step="1" value="0">
+          <div class="plan-times">
+            <button type="button" data-bus="0">Approach</button>
+            <button type="button" data-bus="steepest">Tightest turn</button>
+            <button type="button" data-bus="449">Exit</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="compare">
+      <div class="heading">
+        <div><p class="eyebrow"><i></i>Matching viewpoints</p><h2>At street level</h2></div>
+        <p class="hint">Drag the line to compare both versions.</p>
+      </div>
+      <div class="compare">
+        <div>
+          <div class="pair" id="pair" style="--cut:42%">
+            <img id="after" alt="Revised scene">
+            <img id="before" alt="Earlier scene">
+            <span class="before label">Before</span><span class="after label">After</span>
+            <span class="handle" aria-hidden="true"><b>‹ ›</b></span>
+            <input aria-label="Show more of the earlier image" type="range" id="slider" min="0" max="100" value="42">
+          </div>
+          <div class="images"><a id="left-image" target="_blank">Full before ↗</a><button id="show-cars" type="button" aria-pressed="false">Show both cars</button><button type="button" id="stand" aria-pressed="false" hidden>Eye level</button><a id="right-image" target="_blank">Full after ↗</a></div>
+        </div>
+        <div class="notes">
+          <div id="topics" aria-label="Select a comparison"></div>
+          <div aria-live="polite"><h3 id="issue"></h3><p id="solution"></p></div>
+        </div>
+      </div>
+      <div class="stills" id="details" aria-label="Detail views"></div>
+    </section>
+    <dialog id="street-plan" aria-labelledby="plan-title">
+      <section class="plan-bar">
+        <div><span class="eyebrow" id="plan-cross"></span><h2 id="plan-title">Street plan</h2></div>
+        <div class="modes" aria-label="Inspect" role="group">
+          <button data-layer="roads" aria-pressed="true">Lanes</button>
+          <button data-layer="signs" aria-pressed="false">Signs</button>
+          <button data-layer="entries" aria-pressed="false">Entrances</button>
+          <button data-layer="compact" aria-pressed="false" hidden>U-turns</button>
+        </div>
+        <button id="plan-close" aria-label="Close street plan">×</button>
+      </section>
+      <div class="plan-space">
+        <section class="plan-sheet">
+          <svg id="plan-map" role="group" aria-label="Street geometry, north up"></svg>
+          <span class="compass" aria-hidden="true">N <b>↑</b></span>
+          <span class="plan-scale" id="plan-scale"></span>
+          <div class="zoom-in" aria-label="Map controls" role="group">
+            <button id="plan-plus" aria-label="Zoom in">+</button>
+            <button id="plan-minus" aria-label="Zoom out">−</button>
+            <button id="plan-reset">Fit street</button>
+          </div>
+        </section>
+        <aside class="plan-notes">
+          <div class="plan-key" id="plan-key"></div>
+          <div class="readout" id="plan-info" aria-live="polite"></div>
+          <div class="plan-foot"><span id="plan-origin"></span><span id="plan-guide"><i></i> Walkthrough</span></div>
+        </aside>
+      </div>
+    </dialog>
+    <dialog id="zoom"><button aria-label="Close photograph" id="dismiss">×</button><img alt="" id="large"><p id="caption"></p></dialog>
+
+    <section id="native">
+      <div>
+        <p class="eyebrow"><i></i>Local playback</p>
+        <h2>Explore a single block</h2>
+      </div>
+      <div class="instructions">
+        <p>Open <strong>Play.command</strong> in this folder on the Mac. Choose a street to follow the film route. Press WASD to step off the route and inspect the sidewalks. Use Q in the street picker to switch between lightweight textures and 4K scans.</p>
+        <p>Choose <strong>M1</strong> to follow the sedans or <strong>M3</strong> for the bus turn. Choose <strong>V1</strong> through <strong>V6</strong> to inspect the vehicle fit on any street.</p>
+        <div class="keys"><span><kbd>WASD</kbd> Walk</span><span><kbd>Drag</kbd> Look</span><span><kbd>R</kbd> Return to guide</span><span><kbd>Space</kbd> Pause</span><span><kbd>←</kbd> <kbd>→</kbd> 5 seconds</span><span><kbd>Home</kbd> Start</span><span><kbd>Esc</kbd> Close</span></div>
+        <p class="sub">The native player uses Earth Online’s renderer and local assets. Use <code>--near-only</code> to skip the distant skyline. The player waits if the shared GPU is busy. The films use offline Cycles lighting and more detailed surroundings.</p>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <details>
+      <summary>Data, methods and credits</summary>
+  <p><a href="choices.html">Design choices and alternatives</a> · <a href="review.html">Open street review</a></p>
+      <p>The diagrams use the exported road surfaces and sampled camera positions. Distances are measured on these models. The map data include OpenStreetMap, DataSF, SFMTA, USGS, Overture Maps, Microsoft building outlines and local street standards. The background uses ESA WorldCover and canopy estimates from Meta and WRI. Direction, width and material records vary in coverage. Building fronts, some entry paths, sign artwork, vegetation and furnishings include reconstruction. The adult in the entrance and trail photographs stands 1.70 m tall. The footage shows the reconstructed scenes. These six walks include a covered service passage. No bridge is mapped on the routes. Rail tunnels stay separate from the surface. Their depths are unverified.</p>
+      <p>Where records shared one map point, the placement uses the street side, measured offsets and city address records when available. A street address only identifies the approximate location. Some regulatory sign faces were drawn from inventory descriptions. Geary’s inventory record 23776 is marked provisional and has a neutral face. Three ALL WAY records have an inferred STOP sign. Eight displayed STOP signs fall at signalized intersections, including those three. The signals control traffic in these cases. The inventory does not resolve which traffic stream sign 53162 serves. Two locations for sign 205925 at Guerrero disagree by 56 m. Its current pole is provisional. Two signs at Fulton lack a confirmed approach direction. The side of one Sloat sign is inferred.</p>
+      <p>The Geary passage serves vehicles. No bridge is mapped in these six patches. Underground rail is kept separate from the surface tracks. The city data lack vertical profiles for eight underground rail ways and two lower-level footways near Powell. Their clearances are unverified.</p>
+      <p>© OpenStreetMap contributors, ODbL 1.0 · <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · <a href="credits/THIRD_PARTY_NOTICES.md">Asset attributions</a> · <a href="credits/records/sources.json">Source records</a> · <a href="credits/records/sfmta/">Municipal notices</a> · <a href="https://data.sfgov.org/d/3mea-di5p">City address records</a> · <a href="credits/records/sfmta/type-p.NOTICE.txt">Marker drawings</a> · <a href="credits/records/outer-context.NOTICE.txt">Buildings and trees</a> · <a href="credits/public/data/sf/sf-land-cover.NOTICE.txt">WorldCover</a></p>
+    </details>
+    <span>Earth Online &nbsp;/&nbsp; San Francisco</span>
+  </footer>
+</body>
+</html>
