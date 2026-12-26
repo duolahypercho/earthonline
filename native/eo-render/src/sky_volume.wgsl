@@ -1888,11 +1888,18 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let shade = mix(1.0, skyu.cloud1.w, clamp((skyu.cloud0.z - 0.75) / 0.2, 0.0, 1.0));
                     var shadow_v = 1.0;
                     if (marine_on && look.key_dir.w > 0.0 && skyu.sun_rad.w < 0.5) {
+                        // (`fog_soft_shadow`, natural_sky.rs) the shadow read from a spread of
+                        // places (the history blurs them), most of it filled again by the drops'
+                        // own scattering, and gone before the maps' reach ends
+                        let soft = skyu.more.x;
+                        let spread = vec3<f32>(fract(jit * 7.31 + f32(i) * 0.618) - 0.5, 0.0, fract(jit * 3.17 + f32(i) * 0.755) - 0.5);
+                        let sp = p + spread * (180.0 * soft);
                         if (t < look.cascade_split.z) {
-                            shadow_v = vol_sun_visibility(p);
+                            shadow_v = vol_sun_visibility(sp);
                         } else if (t < 3500.0) {
-                            shadow_v = vol_far_visibility(p);
+                            shadow_v = vol_far_visibility(sp);
                         }
+                        shadow_v = mix(shadow_v, 1.0, soft * max(0.65, smoothstep(2000.0, 3500.0, t)));
                     }
                     var sun: vec3f;
                     if (scatter) {

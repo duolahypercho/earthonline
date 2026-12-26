@@ -98,8 +98,13 @@ struct Sky {
     natural: vec4<f32>,
     // natural_sky.rs: rgb the `--lamp-white-balance` gains, w their share (1, 1, 1, 0 off)
     lamp_wb: vec4<f32>,
-    // natural_sky.rs `extra`: x `--station-rider-light`, y `--lamp-pool-gaps`
+    // natural_sky.rs `extra`: x `--station-rider-light`, y `--lamp-pool-gaps`, z the share off
+    // each headlamp (`--real-low-beam`), w `--lamp-lens-spill`
     extra: vec4<f32>,
+    // natural_sky.rs `extra2`: rgb the low sun's preset gains, w their share
+    extra2: vec4<f32>,
+    // natural_sky.rs `more`: x the fog's softened sun shadow
+    more: vec4<f32>,
     // (`--sky-ground-light`) rgb the ground's albedo under the air (`at_ms_main`), w bit 1 on;
     // w bit 2 (`--sky-fit`) the clear sky held inside the CIE clear skies (`at_fit_on`)
     atmo_g: vec4<f32>,

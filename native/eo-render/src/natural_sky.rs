@@ -42,16 +42,24 @@
 //! clipped only through that lift. The switch holds the rig's fill to the
 //! twilight's fall (`fill_factor`) and the meter's lift to `DUSK_LIFT_EV`.
 //!
-//! `--low-sun-balance`: under a low sun everything read yellow. Measured on the
-//! film's linear frames (`.scene.pfm`): the white house front of 05-ladies
-//! reads green over red 0.70, blue over red 0.39 before the grade and 0.80,
-//! 0.45 on screen, where the white house fronts of an evening photograph read
-//! 0.85 - 0.93 and 0.62 - 0.79. The sun's colour at 16 degrees up (about
-//! 4400 K) is in the usual range for direct sunlight (from memory, no table
-//! checked); the camera's white balance took only 0.15 of a
-//! warm cast out by day, and the tone curve then raises what is left (the
-//! mid-tone paving of 08-embarcadero: 0.38 in the scene, 0.23 on screen). The
-//! switch takes `LOW_SUN_WARM_DEGREE` of the cast under a low sun.
+//! `--low-sun-balance`: under a low sun everything read yellow. The play look
+//! multiplies the scene by the hour's grade-key preset before the tone curve
+//! (`cine_post::wb_preset_with`: about blue over red 0.88 at golden hour), and
+//! its white balance took only a little of the sunlit cast (r1: sunlit paving of
+//! 08-embarcadero still (184, 141, 90), blue over red 0.21 linear, where the
+//! photograph's paving reads 0.84). With the sun low the switch puts a camera's
+//! fixed preset (`LOW_SUN_KELVIN`) in place of the warm one on every surface;
+//! the sky's pixels keep theirs. Lab toggles `low_sun_balance` (percent) and
+//! `low_sun_kelvin`.
+//!
+//! `--lamp-lens-spill`: a flashing turn lamp's light was a point that shone all
+//! round from inside the car's tail (160 - 240 cd), so it filled the cabin and
+//! the road under the car with orange. With the switch it shines back and
+//! down from just behind the lens.
+//!
+//! `--fog-billows` also softens the sun's shadow in the bank (`fog_soft_shadow`):
+//! the shadow maps drew straight-edged wedges and the terrain's triangles on
+//! the fog, where drops scatter light into a shadow many times over.
 //!
 //! `--station-rider-light`: the riders waiting in a station drew near-black.
 //! They took the carriage riders' fixed key, scaled by `ag_rail_exposure`
@@ -96,16 +104,20 @@ pub const DUSK: [&str; 2] = ["--dusk-contrast", "--no-dusk-contrast"];
 pub const FILL_SUNSET: f64 = 0.31;
 /// The least the twilight's fall takes the fill down to: the city's own glow.
 pub const FILL_FLOOR: f64 = 0.035;
-/// The most the meter lifts the frame over the hour's exposure at dusk (EV).
-pub const DUSK_LIFT_EV: f64 = 0.25;
+/// The twilight's fall is taken to this power: photographs exposed for the
+/// city hold unlit walls at 0.02 - 0.09 of the sky's display luminance and
+/// asphalt at 0.03 - 0.06, which the full fall with a tight meter left black.
+pub const FILL_FALL_POWER: f64 = 0.6;
+/// The most the meter lifts the frame over the hour's exposure (EV): in early
+/// civil twilight, and from 6 degrees under. (The first value, 0.25, took about
+/// 1.8 EV off the film's dusk and left the streets black.)
+pub const DUSK_LIFT_EV: [f64; 2] = [1.4, 1.0];
 
 /// See `TWILIGHT`.
 pub const LOW_BALANCE: [&str; 2] = ["--low-sun-balance", "--no-low-sun-balance"];
-/// The share of a warm cast the camera balances out under a low sun, and the
-/// most it may move a channel then (log2, `cine_post::CAM_WB_LIMIT`'s axis).
-pub const LOW_SUN_WARM_DEGREE: f64 = 0.65;
-pub const LOW_SUN_WB_LIMIT: f64 = 0.7;
-
+/// The colour temperature the camera is set to under a low sun: its sunny
+/// preset (K).
+pub const LOW_SUN_KELVIN: u32 = 5200;
 /// See `TWILIGHT`.
 pub const RIDER_LIGHT: [&str; 2] = ["--station-rider-light", "--no-station-rider-light"];
 /// See `TWILIGHT`.
@@ -114,9 +126,11 @@ pub const POOL_GAPS: [&str; 2] = ["--lamp-pool-gaps", "--no-lamp-pool-gaps"];
 pub const LOW_BEAM: [&str; 2] = ["--real-low-beam", "--no-real-low-beam"];
 /// A headlamp's low-beam peak with `--real-low-beam` (cd).
 pub const REAL_LOW_BEAM_CD: f64 = 12_000.0;
+/// See `TWILIGHT`.
+pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
 pub fn accepts(arg: &str) -> bool {
-    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM].iter().any(|p| p.contains(&arg))
+    [TWILIGHT, BILLOWS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL].iter().any(|p| p.contains(&arg))
 }
 
 /// Whether the last form of `pair` in `args` is its on form.
@@ -176,7 +190,7 @@ pub fn fill_factor(sun_alt_deg: f64, fill: f64, strength: f64) -> f64 {
         return 1.0;
     }
     let fall = eo_sky::night::twilight_lux(sun_alt_deg.min(0.0)) / eo_sky::night::twilight_lux(0.0);
-    let target = (FILL_SUNSET * fall).max(FILL_FLOOR);
+    let target = (FILL_SUNSET * fall.powf(FILL_FALL_POWER)).max(FILL_FLOOR);
     1.0 - w * (1.0 - (target / fill).min(1.0))
 }
 
@@ -186,7 +200,10 @@ pub fn meter_lift(limit: f64, sun_alt_deg: f64, strength: f64) -> f64 {
     if w <= 0.0 {
         return limit;
     }
-    limit + (limit.min(DUSK_LIFT_EV) - limit) * w
+    let deep = ((-2.0 - sun_alt_deg) / 4.0).clamp(0.0, 1.0);
+    let most = DUSK_LIFT_EV[0] + (DUSK_LIFT_EV[1] - DUSK_LIFT_EV[0]) * deep;
+    let most = crate::lab::toggle_u32("dusk_lift_centi", (most * 100.0) as u32) as f64 / 100.0;
+    limit + (limit.min(most) - limit) * w
 }
 
 /// `--low-sun-balance` on the command line (off).
@@ -200,19 +217,46 @@ pub fn low_balance_strength() -> f64 {
     strength("low_sun_balance", low_balance_on()).min(1.0) as f64
 }
 
-/// The warm degree and limit of the white balance from `[degree, limit]`: all
-/// of the rule with the sun 3 to 30 degrees up, none under 2 degrees down
-/// (dusk keeps its own) or above 50 (`CAM_WB_HIGH_SUN_DEGREE`'s hours).
-pub fn warm_balance(now: [f64; 2], sun_alt_deg: f64, strength: f64) -> [f64; 2] {
+/// The channel gains of a camera set to `kelvin` (linear sRGB, unit
+/// luminance for a neutral).
+pub fn kelvin_gains(kelvin: f64) -> [f64; 3] {
+    let [x, y] = eo_sky::lights::planckian_xy(kelvin);
+    let c = eo_sky::lights::xyz_to_linear_srgb([x / y, 1.0, (1.0 - x - y) / y]);
+    let g = c.map(|v| 1.0 / v.max(1e-3));
+    let l = eo_look::math::luminance(g);
+    g.map(|v| v / l)
+}
+
+/// `Sky::extra2`: the preset's gains and its share at this sun altitude: all of
+/// it from 3 to 30 degrees up, none under 2 degrees down or above 50.
+pub fn surface_balance(sun_alt_deg: f64, strength: f64, kelvin: f64) -> [f32; 4] {
     let s = |e0: f64, e1: f64| {
         let t = ((sun_alt_deg - e0) / (e1 - e0)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
     let w = strength * s(-2.0, 3.0) * (1.0 - s(30.0, 50.0));
     if !(w > 0.0) {
-        return now;
+        return [1.0, 1.0, 1.0, 0.0];
     }
-    [now[0] + (now[0].max(LOW_SUN_WARM_DEGREE) - now[0]) * w, now[1] + (LOW_SUN_WB_LIMIT - now[1]) * w]
+    let g = kelvin_gains(kelvin);
+    [g[0] as f32, g[1] as f32, g[2] as f32, w as f32]
+}
+
+/// `Sky::extra2` for a frame, by the sine of the sun's altitude.
+pub fn extra2(sun_y: f64) -> [f32; 4] {
+    let kelvin = crate::lab::toggle_u32("low_sun_kelvin", LOW_SUN_KELVIN).clamp(2000, 12000) as f64;
+    surface_balance(sun_y.clamp(-1.0, 1.0).asin().to_degrees(), low_balance_strength(), kelvin)
+}
+
+/// `--lamp-lens-spill` on the command line (off).
+pub fn lens_spill_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), LENS_SPILL))
+}
+
+/// `Sky::more`: x how far the fog's sun shadow is softened (with the billows).
+pub fn more() -> [f32; 4] {
+    [strength("fog_soft_shadow", strength("fog_billows", billows_on()) > 0.0).min(1.0), 0.0, 0.0, 0.0]
 }
 
 /// `--station-rider-light` on the command line (off).
@@ -233,10 +277,13 @@ pub fn low_beam_on() -> bool {
     *ON.get_or_init(|| requested(std::env::args(), LOW_BEAM))
 }
 
-/// `Sky::extra` for a frame: x riders lit by their station, y the pool gaps.
+/// `Sky::extra` for a frame: x riders lit by their station, y the pool gaps, z
+/// the share taken off each headlamp, w the turn lamps' spill behind the lens.
 pub fn extra() -> [f32; 4] {
     let riders = strength("station_rider_light", rider_light_on()).min(1.0);
-    [riders, strength("lamp_pool_gaps", pool_gaps_on()).min(1.0), 0.0, 0.0]
+    let peak = eo_sky::photometry::LOW_BEAM_PEAK_CD;
+    let off = (1.0 - low_beam_cd(peak) / peak).clamp(0.0, 1.0) as f32;
+    [riders, strength("lamp_pool_gaps", pool_gaps_on()).min(1.0), off, strength("lamp_lens_spill", lens_spill_on()).min(1.0)]
 }
 
 /// A headlamp's low-beam peak this frame (cd), from the built-in `peak`.
@@ -313,7 +360,7 @@ mod tests {
         assert!(accepts("--no-fog-billows") && !accepts("--fog"));
         assert!(accepts("--true-sky-level") && accepts("--no-lamp-white-balance"));
         assert!(accepts("--dusk-contrast") && accepts("--no-low-sun-balance"));
-        assert!(accepts("--station-rider-light") && accepts("--lamp-pool-gaps") && accepts("--real-low-beam"));
+        assert!(accepts("--station-rider-light") && accepts("--lamp-pool-gaps") && accepts("--real-low-beam") && accepts("--lamp-lens-spill"));
     }
 
     #[test]
@@ -349,23 +396,27 @@ mod tests {
         assert_eq!(fill_factor(10.0, 0.4, 1.0), 1.0);
         assert_eq!(fill_factor(-15.0, 0.09, 1.0), 1.0);
         assert_eq!(fill_factor(-1.69, 0.18, 0.0), 1.0);
-        // the film's dusk: the fill 0.18 comes down to 0.31 x 112 / 490 lx
+        // the film's dusk: the fill 0.18 comes down to 0.31 x (112 / 490 lx)^0.6
         let k = fill_factor(-1.69, 0.18, 1.0);
-        assert!((0.3..0.5).contains(&k), "{k}");
+        assert!((0.55..0.85).contains(&k), "{k}");
         // never up
         assert_eq!(fill_factor(-4.0, 0.01, 1.0), 1.0);
         assert_eq!(meter_lift(3.0, 30.0, 1.0), 3.0);
-        assert_eq!(meter_lift(3.0, -1.69, 1.0), DUSK_LIFT_EV);
+        assert_eq!(meter_lift(3.0, -1.69, 1.0), DUSK_LIFT_EV[0]);
+        assert_eq!(meter_lift(3.0, -6.0, 1.0), DUSK_LIFT_EV[1]);
         assert_eq!(meter_lift(0.1, -1.69, 1.0), 0.1);
     }
 
     #[test]
     fn natural_sky_low_sun_balance_leaves_night_and_noon() {
-        let now = [0.15, 0.45];
-        assert_eq!(warm_balance(now, -6.0, 1.0), now);
-        assert_eq!(warm_balance(now, 60.0, 1.0), now);
-        assert_eq!(warm_balance(now, 10.0, 0.0), now);
-        assert_eq!(warm_balance(now, 10.0, 1.0), [LOW_SUN_WARM_DEGREE, LOW_SUN_WB_LIMIT]);
-        assert_eq!(warm_balance([0.8, 0.45], 10.0, 1.0)[0], 0.8);
+        let off = [1.0, 1.0, 1.0, 0.0];
+        assert_eq!(surface_balance(-6.0, 1.0, 5200.0), off);
+        assert_eq!(surface_balance(60.0, 1.0, 5200.0), off);
+        assert_eq!(surface_balance(10.0, 0.0, 5200.0), off);
+        let g = surface_balance(10.0, 1.0, 5200.0);
+        assert!(g[3] == 1.0 && g[2] > g[1] && g[1] > g[0], "{g:?}");
+        // a warm light is cooled, D65 about left alone
+        let d65 = kelvin_gains(6500.0);
+        assert!((d65[2] / d65[0] - 1.0).abs() < 0.06, "{d65:?}");
     }
 }

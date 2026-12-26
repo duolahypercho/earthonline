@@ -1015,8 +1015,13 @@ pub struct SkyUniform {
     natural: [f32; 4],
     // natural_sky.rs: rgb the `--lamp-white-balance` gains, w their share (1, 1, 1, 0 off)
     lamp_wb: [f32; 4],
-    // natural_sky.rs `extra`: x `--station-rider-light`, y `--lamp-pool-gaps`
+    // natural_sky.rs `extra`: x `--station-rider-light`, y `--lamp-pool-gaps`, z the share off
+    // each headlamp (`--real-low-beam`), w `--lamp-lens-spill`
     extra: [f32; 4],
+    // natural_sky.rs `extra2`: rgb the low sun's preset gains, w their share
+    extra2: [f32; 4],
+    // natural_sky.rs `more`: x the fog's softened sun shadow
+    more: [f32; 4],
     // (`--sky-ground-light`) rgb the ground's albedo under the air (sky_atmo_luts.wgsl
     // `at_ms_main`'s ground term), w on (1/0)
     atmo_g: [f32; 4],
@@ -4482,6 +4487,8 @@ impl SkyGpu {
             natural,
             lamp_wb: crate::natural_sky::lamp_gains(),
             extra: crate::natural_sky::extra(),
+            extra2: crate::natural_sky::extra2(m.sun.y as f64),
+            more: crate::natural_sky::more(),
             atmo_g,
             cirrus: {
                 let c = decks.cirrus();
@@ -4608,7 +4615,7 @@ impl SkyGpu {
             // (z: `--lamp-streaks`, the cars' rear lamps' units per candela; under `--photoreal`
             // also active in daytime rain/drizzle via calibrated `day_k` so wet asphalt reflects
             // moving traffic's crimson brake/tail lamps)
-            scale: [(lamp_k * lamps_on) as f32, (veh_k * crate::natural_sky::low_beam_cd(eo_sky::photometry::LOW_BEAM_PEAK_CD) * veh) as f32, tail_streak_k, 45.0],
+            scale: [(lamp_k * lamps_on) as f32, (veh_k * eo_sky::photometry::LOW_BEAM_PEAK_CD * veh) as f32, tail_streak_k, 45.0],
             props: [(props_k * lamps_on) as f32, props_flags as f32, (eo_sky::photometry::LAMP_POOL_PEAK_LUX * lamp_k * lamps_on) as f32, tunnel_pool as f32],
             // (`--look cinematic`, stage L2) w the lamp palette's cell (0: none or the look off),
             // the waterside's z, w its columns and rows (both unread by the gather without the look).

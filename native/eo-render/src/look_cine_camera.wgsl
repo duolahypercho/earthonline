@@ -1295,6 +1295,12 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         if (cine.cam7.w > 0.0) {
             wbg = wbg * clamp(cine.cam7.xyz, vec3<f32>(0.5), vec3<f32>(2.0));
         }
+        // (`--low-sun-balance`, natural_sky.rs) on surfaces (the sky's alpha is 65504) a
+        // camera's preset in place of the hour's warm one
+        if (skyu.extra2.w > 0.0 && centre.a < 60000.0) {
+            let hour = select(vec3<f32>(1.0), clamp(cine.cam7.xyz, vec3<f32>(0.5), vec3<f32>(2.0)), cine.cam7.w > 0.0);
+            wbg = wbg * mix(vec3<f32>(1.0), skyu.extra2.xyz / hour, skyu.extra2.w);
+        }
         c = c * wbg;
         // the hour's saturation as the camera's colour rendering (about the colour's luminance;
         // the display transform's gamut edge takes what passes it)
