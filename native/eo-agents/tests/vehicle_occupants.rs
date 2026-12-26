@@ -1,4 +1,4 @@
-use eo_agents::{GpuAgent, feed::{Feeder, Ground}, library::{CookOptions, Library, PeopleSource},
+use eo_agents::{GpuAgent, feed::{Feeder, Ground}, library::{CookOptions, Library},
     occupants::{CABIN_CLIP, MAX_NPC_DRIVERS, Posture}, pose_edit::joint, rig};
 use eo_sim::{output::{AVATAR_DEFAULT, AgentBuffer, AgentInstance, CarAccessPhase, FLAG_PARKED, ID_NONE,
     KIND_SEDAN, KIND_WALKER_BASE, NpcRichState, VehicleBodyHint, VehicleRichState}, world::Frame};
@@ -6,21 +6,11 @@ use glam::Vec3;
 use std::{sync::{Arc, OnceLock}, time::Instant};
 
 fn library() -> Option<Arc<Library>> {
-    static LIB: OnceLock<Option<Arc<Library>>> = OnceLock::new();
-    LIB.get_or_init(|| {
-        let source = PeopleSource::from_env();
-        if matches!(source, PeopleSource::Off) { return None; }
+    static LIBRARY: std::sync::OnceLock<Arc<Library>> = std::sync::OnceLock::new();
+    Some(LIBRARY.get_or_init(|| {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let lib = Library::load_opts(&repo, Some(&repo.join("native/cache")), &source,
-            // the cars the game draws: the default cook loads the old bodies
-            CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }).unwrap();
-        for (body, folder) in [("sedan", "fleet-v5/"), ("deliveryVan", "studio-cars/")] {
-            let url = &lib.meta.vehicle_lods[body][0].url;
-            assert!(url.contains(folder), "{body} is {url}, not from {folder}");
-        }
-        assert!(lib.meta.vehicle_poses && !lib.meta.people_models.is_empty(), "{:?}", lib.meta.people_fallback);
-        Some(Arc::new(lib))
-    }).clone()
+        Arc::new(eo_agents::game_people::library(&repo, CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }).unwrap())
+    }).clone())
 }
 
 fn person<'a>(lib: &Library, instances: &'a [GpuAgent]) -> &'a GpuAgent {
@@ -65,7 +55,7 @@ fn the_same_resident_walks_reaches_and_sits_in_the_authored_seat() {
     let hips = rig::joint_at(&lib, driver, joint("Bip01 Pelvis")).unwrap();
     let head = rig::joint_at(&lib, driver, joint("Bip01 Head")).unwrap();
     let hand = rig::joint_at(&lib, driver, joint("Bip01 R Hand")).unwrap();
-    assert!(hips.distance(seat + Vec3::Y * eo_agents::occupants::CAR_HIP_M * driver.scale) < 0.01, "{hips:?} {seat:?}");
+    assert!(hips.distance(seat + Vec3::Y * eo_agents::occupants::CAR_HIP_M * driver.scale + Vec3::from(lib.meta.seat_slides[&car.model]) * car.scale) < 0.01, "{hips:?} {seat:?}");
     assert!(head.y > hips.y + 0.45 && hand.z > hips.z + 0.28, "{head:?} {hand:?}");
     frame.regions[0].vehicle_rich[0].seated_driver_citizen_id = ID_NONE;
     out.clear();
@@ -90,6 +80,14 @@ fn every_driver_fits_below_the_sedan_roof_and_above_the_floor() {
     let repo = eo_data::DataPaths::discover().unwrap().repo_root;
     let file = repo.join("public").join(lib.meta.vehicle_lods["sedan"][0].url.trim_start_matches('/'));
     let shape = eo_agents::vehicle_rig::Model::read(&std::fs::read(file).unwrap()).unwrap();
+    // the driver's seat as the game draws it, drawn up to the wheel
+    let slide = eo_agents::seat_slide::of(&shape);
+    let mut shape = shape;
+    for i in 0..shape.prims.len() {
+        if eo_agents::seat_slide::of_seat(&shape, shape.prims[i].node) {
+            for p in &mut shape.prims[i].positions { *p += slide; }
+        }
+    }
     let above = |from: Vec3| shape.prims.iter().flat_map(|p| p.indices.chunks_exact(3).map(move |t| (p.node, [0, 1, 2].map(|i| p.positions[t[i] as usize]))))
         .filter_map(|(node, [a, b, c])| {
             // where the upright line through `from` meets the triangle

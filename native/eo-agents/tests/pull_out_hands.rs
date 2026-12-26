@@ -1,23 +1,18 @@
 //! (`--car-pull-out`) The pull-out on the drawn skeletons: the player's baked pose as the game
 //! draws it each frame, arms solved to the handle and to the drawn driver.
 
-use eo_agents::library::{CookOptions, Library, PeopleSource};
+use eo_agents::library::{CookOptions, Library};
 use eo_agents::npc_live_motion::pull_out::{self as po, DoorSpec, PullOut, Resist};
 use eo_agents::{GpuAgent, occupants::Posture};
 use glam::{Quat, Vec3};
 
 fn library() -> Option<Library> {
-    let source = PeopleSource::from_env();
-    if matches!(source, PeopleSource::Off) { return None; }
     let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-    let mut lib = Library::load_opts(&repo, Some(&repo.join("native/cache")), &source,
-        CookOptions { vehicle_poses: true, studio_cars: true, fleet_v4: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true,
-            ..Default::default() }).unwrap();
+    let lib = eo_agents::game_people::library(&repo, CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }).unwrap();
     // the newest sedan (fleet-v5, 430 k triangles), not the old one
     let sedan = lib.model("sedan").unwrap() as usize;
     let tris = lib.meshes[lib.models[sedan].meshes[0] as usize].index_count / 3;
     assert!(tris > 300_000, "sedan cooked from the old file: {tris} triangles");
-    assert!(lib.install_player_live_rig().unwrap());
     Some(lib)
 }
 

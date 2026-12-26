@@ -866,7 +866,7 @@ pub fn hold() -> StepInput { StepInput { throttle: 1.0, brake: 1.0, handbrake: t
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eo_agents::library::{CookOptions, PeopleSource};
+    use eo_agents::library::CookOptions;
     use eo_player::{BuildingSet, GroundProvider, vehicle::{VehicleConfig, VehicleModel}};
     use std::sync::Arc;
 
@@ -892,10 +892,7 @@ mod tests {
         let scale = eo_data::groundscale::people();
         let climb = Climb { edge, outward, brace: edge + outward * (f64::from(occupants::climb::BOARDING_GRIP_DEPTH) * scale) };
         let from = (gate + outward * 1.20).with_y(-0.40);
-        let source = PeopleSource::from_env();
-        if matches!(source, PeopleSource::Off) { return; }
-        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &source,
-            CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
+        let lib = eo_agents::game_people::library(&repo, CookOptions::default()).unwrap();
         let yaw = yaw_of(-outward, 0.0);
         let mut person = GpuAgent { model: lib.meta.player_model, rot: glam::Quat::from_rotation_y(yaw as f32).to_array(), scale: scale as f32, ..Default::default() };
         let mut lowest_crossing = (f64::INFINITY, 0, "");
@@ -942,12 +939,8 @@ mod tests {
     #[test]
     fn either_side_in_and_out_with_the_hand_on_the_handle() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let source = PeopleSource::from_env();
-        if matches!(source, PeopleSource::Off) { return; }
         let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
-        let mut lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &source,
-            new_cars()).unwrap();
-        assert!(lib.install_player_live_rig().unwrap());
+        let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         openings::set_on(true);
         assert_new(&lib, "sedan", "fleet-v5/");
         assert_new(&lib, "deliveryVan", "studio-cars/");
@@ -1009,12 +1002,8 @@ mod tests {
     #[test]
     fn contacts_and_timing_measured() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let source = PeopleSource::from_env();
-        if matches!(source, PeopleSource::Off) { return; }
         let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
-        let mut lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &source,
-            new_cars()).unwrap();
-        assert!(lib.install_player_live_rig().unwrap());
+        let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         openings::set_on(true);
         assert_new(&lib, "sedan", "fleet-v5/");
         assert_new(&lib, "deliveryVan", "studio-cars/");
@@ -1143,7 +1132,7 @@ mod tests {
     fn a_get_in_is_given_up_until_the_first_foot_is_in() {
         let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, new_cars()).unwrap();
+        let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         for (after, gives_up) in [(0.3, true), (0.7, false)] {
             let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
             world.load_blocking(DVec3::ZERO, 60.0);
@@ -1169,8 +1158,7 @@ mod tests {
     fn entry_from_the_passenger_side_walks_around_each_playable_car() {
         let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off,
-            new_cars()).unwrap();
+        let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         assert_new(&lib, "sedan", "fleet-v5/");
         assert_new(&lib, "deliveryVan", "studio-cars/");
         for model in [VehicleModel::Sedan, VehicleModel::Hatchback, VehicleModel::DeliveryVan] {

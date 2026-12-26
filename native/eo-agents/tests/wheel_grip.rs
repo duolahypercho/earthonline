@@ -1,21 +1,22 @@
 //! The driver's hands on every body's own wheel, over the whole steering range, measured on the
 //! player's skinned mesh.
 
-use eo_agents::library::{CookOptions, Library, PeopleSource};
+use eo_agents::library::{CookOptions, Library};
 use eo_agents::{GpuAgent, pose_edit::joint, wheel_grip as wg};
 use glam::{Vec3, Vec4};
 
 fn library() -> Option<Library> {
-    let source = PeopleSource::from_env();
-    if matches!(source, PeopleSource::Off) { return None; }
     let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-    let mut lib = Library::load_opts(&repo, Some(&repo.join("native/cache")), &source,
-        CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }).unwrap();
-    assert!(lib.install_player_live_rig().unwrap());
+    let lib = eo_agents::game_people::library(&repo, CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }).unwrap();
     // the cars the game draws, not the old fleet's: fleet-v5's sedan has over 300 000 triangles
     let mesh = &lib.meshes[lib.models[lib.meta.vehicle_models["sedan"] as usize].meshes[0] as usize];
     assert!(mesh.index_count > 900_000, "the old sedan: {} triangles", mesh.index_count / 3);
     Some(lib)
+}
+
+/// Where the driver of `model` sits: the seat's anchor and its slide to the wheel.
+fn origin(lib: &Library, model: u32) -> Vec3 {
+    Vec3::from(lib.meta.driver_cabins[&model].seat) + Vec3::from(lib.meta.seat_slides.get(&model).copied().unwrap_or_default())
 }
 
 /// The player's finest mesh skinned by `rows`: place and the joint that moves it most.
@@ -47,7 +48,7 @@ fn both_hands_hold_every_wheel_over_the_whole_steering_range() {
         let Some(wheel) = wg::Wheel::of(&lib, model) else { continue };
         bodies += 1;
         let cabin = &lib.meta.driver_cabins[&model];
-        let seat = Vec3::from(cabin.seat);
+        let seat = origin(&lib, model);
         for steer in [-0.34_f32, -0.255, -0.17, -0.085, 0.0, 0.085, 0.17, 0.255, 0.34] {
             let car = GpuAgent { model, rot: glam::Quat::IDENTITY.to_array(), scale: 1.0, steer, ..Default::default() };
             let mut person = eo_agents::occupants::seated(&lib, &car, lib.meta.player_model, 1.0).unwrap();
@@ -112,7 +113,7 @@ fn both_hands_hold_every_wheel_over_the_whole_steering_range() {
     eo_data::drive_next::set("hand-over-hand", true);
     for body in ["sedan", "sedanLuxe", "wagon", "deliveryVan"] {
         let model = lib.meta.vehicle_models[body];
-        let wheel = wg::Wheel::of(&lib, model).unwrap().in_space(Vec3::from(lib.meta.driver_cabins[&model].seat), 1.0);
+        let wheel = wg::Wheel::of(&lib, model).unwrap().in_space(origin(&lib, model), 1.0);
         let mut motion = wg::Motion::default();
         for steer in [0.17_f32, 0.34, 0.0, -0.17, -0.34, 0.0] {
             motion.settle(steer);
@@ -233,7 +234,7 @@ fn the_arms_sit_low_and_slim_in_the_drivers_view() {
     let mut faults = Vec::new();
     for body in ["sedan", "deliveryVan"] {
         let model = lib.meta.vehicle_models[body];
-        let seat = Vec3::from(lib.meta.driver_cabins[&model].seat);
+        let seat = origin(&lib, model);
         let hub = wg::Wheel::of(&lib, model).unwrap().hub - seat;
         let rig_points = eo_agents::vehicle_rig::of(&lib, body).unwrap();
         let dials: Vec<Vec3> = rig_points.points.dials.values().map(|&p| p - seat).collect();
@@ -296,7 +297,8 @@ fn the_arms_sit_low_and_slim_in_the_drivers_view() {
             }
             // the eye as it was (55 degrees), and the camera owner's: 46 degrees, 3 cm toward the middle
             for (fov, side) in [(55.0_f32, 0.0_f32), (46.0, -0.03)] {
-                let today = seen(&mesh, Vec3::new(side, 0.635, -0.12), fov, &dials);
+                let camera = Vec3::from(lib.meta.driver_cabins[&model].seat) - seat + Vec3::new(side, 0.635, -0.12);
+                let today = seen(&mesh, camera, fov, &dials);
                 line += &format!("  VIEW{fov:.0} hands {:.1}% arms {:.1}% torso {:.1}% (low {:.1}%) dials by hand/arm/torso {:.0}/{:.0}/{:.0}% in frame {:.0}%/{:.0}% dials hidden {:.0}%",
                     today.hands * 100.0, today.arms * 100.0, today.torso * 100.0, today.low * 100.0, today.by[0] * 100.0, today.by[1] * 100.0, today.by[2] * 100.0, today.in_frame[0] * 100.0, today.in_frame[1] * 100.0, today.dials * 100.0);
                 if fov != 46.0 {
@@ -328,7 +330,7 @@ fn the_chest_stays_out_from_behind_the_wheel() {
     let mut faults = Vec::new();
     for body in ["sedan", "deliveryVan"] {
         let model = lib.meta.vehicle_models[body];
-        let seat = Vec3::from(lib.meta.driver_cabins[&model].seat);
+        let seat = origin(&lib, model);
         let points = eo_agents::vehicle_rig::of(&lib, body).unwrap();
         let eye = points.points.eye.unwrap() - seat;
         let wheel = wg::Wheel::of(&lib, model).unwrap().in_space(seat, 1.0);
@@ -405,6 +407,71 @@ fn the_chest_stays_out_from_behind_the_wheel() {
         if behind > 0 {
             faults.push(format!("{body}: the chest covers {behind} pixels behind the wheel"));
         }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The driver's seat drawn up to the wheel (seat_slide.rs), checked round the posed driver: the back
+/// on the seat back, the legs clear of the wheel, the head before its restraint, and the knees
+/// clear of everything ahead of them.
+#[test]
+fn the_slid_seat_fits_the_driver_it_holds() {
+    let Some(lib) = library() else { return };
+    let rig = lib.player_live_rig.as_ref().unwrap();
+    let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+    let mut faults = Vec::new();
+    for body in ["sedan", "sedanLuxe", "wagon", "deliveryVan", "patrolSedan"] {
+        let model = lib.meta.vehicle_models[body];
+        let file = repo.join("public").join(lib.meta.vehicle_lods[body][0].url.trim_start_matches('/'));
+        let shape = eo_agents::vehicle_rig::Model::read(&std::fs::read(file).unwrap()).unwrap();
+        let slide = Vec3::from(lib.meta.seat_slides.get(&model).copied().unwrap_or_default());
+        if !shape.prims.iter().any(|p| eo_agents::seat_slide::of_seat(&shape, p.node)) {
+            eprintln!("{body}: the driver's seat is part of a bigger mesh; it is left where it is");
+            continue;
+        }
+        let anchor = Vec3::from(lib.meta.driver_cabins[&model].seat);
+        let origin = origin(&lib, model);
+        let wheel = wg::Wheel::of(&lib, model).unwrap().in_space(origin, 1.0);
+        let car = GpuAgent { model, rot: glam::Quat::IDENTITY.to_array(), scale: 1.0, ..Default::default() };
+        let mut person = eo_agents::occupants::seated(&lib, &car, lib.meta.player_model, 1.0).unwrap();
+        let mut rows = Vec::new();
+        assert!(wg::hold(&lib, &car, &mut person, &mut rows));
+        let mesh = skin(&lib, rig.model, &rows);
+        let joints = |names: &[&str]| -> Vec<Vec3> {
+            let set: Vec<usize> = names.iter().map(|n| joint(n)).collect();
+            mesh.iter().filter(|v| set.contains(&v.1)).map(|v| v.0 + origin).collect()
+        };
+        // the seat's own vertices and everything else, as drawn
+        let (mut seat, mut other) = (Vec::new(), Vec::new());
+        for p in &shape.prims {
+            if eo_agents::seat_slide::of_seat(&shape, p.node) {
+                seat.extend(p.positions.iter().map(|v| *v + slide));
+            } else {
+                other.extend(p.positions.iter().map(|&v| (v, shape.nodes[p.node].name.as_str())));
+            }
+        }
+        let near = |v: &Vec3| (v.x - anchor.x).abs() < 0.1;
+        let band = |v: &Vec3, lo: f32, hi: f32| (lo..hi).contains(&(v.y - origin.y));
+        let back_of_seat = seat.iter().filter(|v| near(v) && band(v, 0.28, 0.38) && v.z < origin.z).map(|v| v.z).fold(f32::MIN, f32::max);
+        let back_of_body = joints(&["Bip01 Spine1", "Bip01 Spine2", "Bip01 L Clavicle", "Bip01 R Clavicle"]).iter()
+            .filter(|v| near(v) && band(v, 0.28, 0.38)).map(|v| v.z).fold(f32::MAX, f32::min);
+        let gap = back_of_body - back_of_seat;
+        let legs = joints(&["Bip01 L Thigh", "Bip01 R Thigh", "Bip01 L Calf", "Bip01 R Calf"]);
+        let thigh = legs.iter().map(|v| {
+            let p = *v - origin;
+            wheel.from_rim(0, p) - wheel.grips[0].tube
+        }).fold(f32::MAX, f32::min);
+        let knees: Vec<Vec3> = legs.iter().copied().filter(|v| v.z - origin.z > 0.3 && v.y - origin.y > 0.0).collect();
+        let (dash, ahead) = knees.iter().flat_map(|k| other.iter().filter(|(v, _)| v.z > k.z - 0.02 && v.y > anchor.y - 0.05).map(|(v, n)| (v.distance(*k), *n)))
+            .fold((f32::MAX, ""), |a, b| if b.0 < a.0 { b } else { a });
+        let head = joints(&["Bip01 Head", "Bip01 Neck"]);
+        let restraint = seat.iter().filter(|v| near(v) && band(v, 0.55, 0.8)).map(|v| v.z).fold(f32::MIN, f32::max);
+        let skull = head.iter().filter(|v| band(v, 0.55, 0.8)).map(|v| v.z).fold(f32::MAX, f32::min);
+        eprintln!("{body}: seat slid {slide:.3} m, back to seat back {gap:.3}, legs from rim {thigh:.3}, knees from dash {dash:.3}, head before restraint {:.3}; nearest the knees: {ahead}, seat moved {slide:.3}", skull - restraint);
+        if !(-0.03..=0.03).contains(&gap) { faults.push(format!("{body}: {:.0} cm between back and seat back", gap * 100.0)); }
+        if thigh < 0.03 { faults.push(format!("{body}: a leg {:.1} cm from the rim", thigh * 100.0)); }
+        if dash < 0.03 { faults.push(format!("{body}: a knee {:.1} cm from the dash", dash * 100.0)); }
+        if skull - restraint < -0.005 { faults.push(format!("{body}: the head {:.1} cm into its restraint", (restraint - skull) * 100.0)); }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }

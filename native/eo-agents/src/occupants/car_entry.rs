@@ -33,7 +33,7 @@ pub(super) fn pose(sk: &BipSkeleton, standing: &Pose, seated: &Pose, high: bool,
     for p in &mut pose.0 { p.y -= 0.105 * duck; }
     let spine = pose_edit::joint("Bip01 Spine");
     // past the pillar: head and near shoulder lead, bent low and away from it, the hip first on the seat
-    let pillar = smooth(0.34, 0.44, t) * (1.0 - smooth(0.56, 0.66, t));
+    let pillar = smooth(0.34, 0.44, t) * (1.0 - smooth(0.62, 0.74, t));
     let lean = Quat::from_rotation_z(-0.17 * close + 0.25 * pillar) * Quat::from_rotation_x(0.50 * duck + 0.46 * latch_load + 0.35 * pillar);
     pose_edit::rotate(sk, &mut pose.0, &mut pose.1, spine, hip, lean);
 

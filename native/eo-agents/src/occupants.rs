@@ -70,17 +70,17 @@ pub fn settling(t: f32) -> f32 { smooth(0.32, 0.74, t) }
 /// +z its nose; `side`: +1 the left door; `unit`: their length of a metre. The body's root there,
 /// and its turn about up (0 faces the nose).
 pub fn entry_path(station: Vec3, seat: Vec3, side: f32, unit: f32, t: f32) -> (Vec3, f32) {
-    let doorway = Vec3::new(seat.x + side * 0.45 * unit, station.y, seat.z + 0.22 * unit);
-    // a step back with the pull, out of the sweeping door's way (+z is the nose)
-    let back = station + Vec3::new(side * 0.12, 0.0, -0.10) * unit * smooth(0.13, 0.24, t);
-    // round the open door's edge: forward first, outside the body and clear of the pillar, only then in
-    let ahead = Vec3::new(station.x - side * 0.08 * unit, station.y, doorway.z);
-    let way = back.lerp(ahead, smooth(0.20, 0.30, t)).lerp(doorway, smooth(0.29, 0.42, t)).lerp(seat, smooth(0.40, 0.74, t));
+    // in the V between the body and the open door: forward along it, then in (+z is the nose)
+    let doorway = Vec3::new(seat.x + side * 0.55 * unit, station.y, seat.z + 0.34 * unit);
+    let ahead = Vec3::new(station.x, station.y, doorway.z);
+    let way = station.lerp(ahead, smooth(0.21, 0.43, t)).lerp(doorway, smooth(0.29, 0.42, t)).lerp(seat, smooth(0.40, 0.74, t));
     let sit = settling(t);
     let at = Vec3::new(way.x, station.y + (seat.y - station.y) * sit, way.z) + sill_offset(sit) * unit;
     let quarter = side * std::f32::consts::FRAC_PI_2;
     // facing the door, round past the nose to the back to the seat, then to the wheel
-    let yaw = -quarter + 2.0 * quarter * smooth(0.18, 0.40, t) - quarter * smooth(0.55, 0.82, t);
+    let yaw = -quarter + 2.0 * quarter * smooth(0.18, 0.40, t) - quarter * smooth(0.55, 0.82, t)
+        // one shoulder first past the door, as people turn sideways in a narrow gap
+        + side * 0.96 * smooth(0.12, 0.22, t) * (1.0 - smooth(0.38, 0.52, t));
     (at, yaw)
 }
 
@@ -121,7 +121,8 @@ impl Posture {
 
 /// A frozen seated instance uses the driver's usual mesh, atlas and baked joint palette.
 pub fn seated(lib: &Library, car: &GpuAgent, model: u32, scale: f32) -> Option<GpuAgent> {
-    let seat = Vec3::from_array(lib.meta.driver_cabins.get(&car.model)?.seat);
+    // where the seat is drawn: its anchor and the slide to the wheel
+    let seat = Vec3::from_array(lib.meta.driver_cabins.get(&car.model)?.seat) + Vec3::from(lib.meta.seat_slides.get(&car.model).copied().unwrap_or_default());
     let at = Vec3::from_array(car.pos) + Quat::from_array(car.rot) * (seat * car.scale);
     let mut person = GpuAgent { pos: at.to_array(), model, rot: car.rot, scale, color: u32::MAX, ..Default::default() };
     let phase = 1.0 - 0.22 * car.clip_phase.clamp(0.0, 1.0);
@@ -169,7 +170,7 @@ fn helm(sk: &BipSkeleton, standing: &Pose, centre: Vec3, grip: Vec3) -> Pose {
 }
 
 /// A seated car driver's pelvis joint over the seat anchor, m.
-pub const CAR_HIP_M: f32 = 0.01;
+pub const CAR_HIP_M: f32 = 0.025;
 
 pub(crate) fn bake(sk: &BipSkeleton, mut standing: Pose, mut seated: Pose) -> Vec<Pose> {
     let feet_center = standing.0[0] * Vec3::new(1.0, 0.0, 1.0);

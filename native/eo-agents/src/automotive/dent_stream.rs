@@ -148,6 +148,76 @@ pub fn strongest(cage: &Cage, v: usize) -> [u32; DENT_WEIGHTS] {
     out
 }
 
+/// What lies under the skin moves this much further than the skin does, so that the inner sheets,
+/// trim and seals of a dented panel stay behind it and not show through as dark specks (their
+/// triangles are longer than the skin's, and chord the dent); and how deep under it counts, m.
+const SINK: f64 = 1.25;
+const UNDER_M: [f32; 2] = [0.004, 0.08];
+
+/// Weights that add to `SINK` for every vertex of `body` that paint or glass, facing out, covers
+/// (`UNDER_M`): the wheels are left alone. The vertices' count.
+pub fn sink_inner(body: &crate::vehicles::CookedBody, words: &mut [[u32; DENT_WEIGHTS]]) -> usize {
+    const CELL: f32 = 0.1;
+    let skin: Vec<bool> = body.material_names.iter().map(|n| n.starts_with("VehiclePaint") || n.starts_with("VehicleLivery") || n.starts_with("VehicleGlass")).collect();
+    let (min, max) = (Vec3::from(body.min), Vec3::from(body.max));
+    let height = min.y + 0.4 * (max.y - min.y);
+    let (rear, front) = (min.z + 1.0, (max.z - 1.0).max(min.z + 1.0));
+    // away from the body's long axis, at `p`
+    let out = |p: Vec3| (p - Vec3::new(0.0, height, p.z.clamp(rear, front))).normalize_or_zero();
+    let cell = |p: Vec3| (p / CELL).floor().as_ivec3();
+    let mut grid: HashMap<glam::IVec3, Vec<[Vec3; 3]>> = HashMap::new();
+    for t in body.opaque.chunks_exact(3).chain(body.glass.chunks_exact(3)) {
+        let v = [0, 1, 2].map(|k| body.vertices[t[k] as usize]);
+        if !skin.get((v[0].tag & 0xffff) as usize).copied().unwrap_or(false) {
+            continue;
+        }
+        let p = v.map(|v| Vec3::from(v.pos));
+        let n = v.iter().fold(Vec3::ZERO, |s, v| s + crate::vehicles::unpack_normal_fine(v.normal)).normalize_or_zero();
+        if n.dot(out((p[0] + p[1] + p[2]) / 3.0)) <= 0.25 {
+            continue;
+        }
+        let (a, b) = (cell(p[0].min(p[1]).min(p[2])), cell(p[0].max(p[1]).max(p[2])));
+        for x in a.x..=b.x {
+            for y in a.y..=b.y {
+                for z in a.z..=b.z {
+                    grid.entry(glam::IVec3::new(x, y, z)).or_default().push(p);
+                }
+            }
+        }
+    }
+    let covered = |p: Vec3| {
+        let way = out(p);
+        let (from, to) = (p + way * UNDER_M[0], p + way * UNDER_M[1]);
+        let (a, b) = (cell(from.min(to)), cell(from.max(to)));
+        (a.x..=b.x).any(|x| (a.y..=b.y).any(|y| (a.z..=b.z).any(|z| grid.get(&glam::IVec3::new(x, y, z)).is_some_and(|list| list.iter().any(|&t| crate::vehicles::segment_meets(from, to, t))))))
+    };
+    let mut sunk = 0;
+    for (v, w) in body.vertices.iter().zip(words.iter_mut()) {
+        if (1..=8).contains(&((v.tag >> 16) & 0xff)) || *w == [0; DENT_WEIGHTS] || !covered(Vec3::from(v.pos)) {
+            continue;
+        }
+        *w = heavier(*w, SINK);
+        sunk += 1;
+    }
+    sunk
+}
+
+/// `w` with every weight `by` times as much. A weight holds at most `FULL`: what the strongest
+/// has past it goes into the weakest's place, on the same cage point.
+fn heavier(w: [u32; DENT_WEIGHTS], by: f64) -> [u32; DENT_WEIGHTS] {
+    let mut out = w;
+    let mut over = 0;
+    for (k, word) in w.iter().enumerate() {
+        let q = (f64::from(word >> 16) * by).round() as u32;
+        out[k] = word & 0xffff | q.min(FULL) << 16;
+        over += q.saturating_sub(FULL);
+    }
+    if over > 0 {
+        out[DENT_WEIGHTS - 1] = w[0] & 0xffff | over.min(FULL) << 16;
+    }
+    out
+}
+
 /// The words of a vertex at `p` that no cage file holds: the file's own weights there
 /// (scripts/assets/enhance-vehicles/bake_cages.py: the eight nearest cage points, ties by
 /// index, `((R - d) / (R d))^4` with R the ninth's distance), the `DENT_WEIGHTS` strongest
@@ -740,6 +810,7 @@ mod tests {
             let (mut cooked, mut words) = (cooked.clone(), body_words(&cage_list[k], &cooked.prims).unwrap());
             if k < 2 {
                 split_long(&mut cooked, &mut words, &cage_list[0].points, SPLIT_M);
+                sink_inner(&cooked, &mut words);
             }
             let mut at: HashMap<[u32; 3], Vec<usize>> = HashMap::new();
             for (i, v) in cooked.vertices.iter().enumerate() {

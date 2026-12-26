@@ -83,6 +83,9 @@ pub struct Meta {
     pub bicycle: Option<crate::bicycle::Model>,
     /// Metre-space driver cushion anchors, keyed by the actual drawn body.
     pub driver_cabins: BTreeMap<u32, DriverCabin>,
+    /// How each body's driver's seat is drawn from its anchor (seat_slide.rs), m.
+    #[serde(default)]
+    pub seat_slides: BTreeMap<u32, [f32; 3]>,
     pub vehicle_poses: bool,
     pub clip_frames: [u32; CLIPS],
     pub clip_base: [u32; CLIPS],
@@ -522,6 +525,9 @@ impl Builder {
                     if k == 0 {
                         cuts = rows;
                     }
+                    if k < 2 {
+                        crate::automotive::dent_stream::sink_inner(&c, &mut w);
+                    }
                     bent[k] = Some((c, w));
                 }
                 Err(e) => {
@@ -579,6 +585,8 @@ impl Builder {
         if opts.vehicle_poses && let Some(seat) = lods.iter().flatten().find_map(|lod| lod.driver_seat) {
             let handle = lods.iter().flatten().find_map(|lod| lod.driver_handle);
             self.lib.meta.driver_cabins.insert(self.lib.models.len() as u32, DriverCabin { seat, handle, min, max });
+            let slide = lods.iter().flatten().next().map_or([0.0; 3], |c| c.seat_slide.to_array());
+            self.lib.meta.seat_slides.insert(self.lib.models.len() as u32, slide);
         }
         let driver_door = lods.iter().flatten().find_map(|lod| lod.driver_door).map_or([0.0; 4], |door| door.pivot_and_angle);
         // (`--npc-hero`) the cabin the live poses get in and out of and the seated drivers sit in.
@@ -945,6 +953,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     // (`--car-surfaces`) a finish's surface layer is in its row: the index's order.
     h.update(format!("{:?}", crate::automotive::surfaces::layers()).as_bytes());
     h.update(include_bytes!("vehicles.rs"));
+    h.update(include_bytes!("seat_slide.rs"));
     if let Some(set) = opts.vehicle_materials {
         h.update(b"vehicle-materials-v1");
         h.update(set.0);

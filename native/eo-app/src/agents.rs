@@ -5349,7 +5349,8 @@ impl AgentRuntime {
         });
         let parked = self.parked.iter().map(|a| (parked_id(a), *a));
         let Some(models) = &self.traffic_models else { return false };
-        let choices = takeover::nearby(models, feet, &self.physical_traffic, moving.chain(parked), access.is_some());
+        let mut choices = takeover::nearby(models, feet, &self.physical_traffic, moving.chain(parked), access.is_some());
+        takeover::by_handle(&mut choices, lib, player); // the door the player faces, not the nearest bodywork
         for mut choice in choices {
             let id = choice.id;
             if self.opts.npc.daily && self.opts.npc.any_sim() && access.is_some() {

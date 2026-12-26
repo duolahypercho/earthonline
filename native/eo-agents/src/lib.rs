@@ -60,6 +60,8 @@ pub mod wheel_grip; // the seated player's hands on that wheel, posed live
 pub mod car_paint; // (CM4, `--car-paint-master`) the layered paint's records and the fleet's colour shares
 pub mod car_lamps; // (CM6) the lamps' FMVSS 108 photometry, J578 colours and cover ageing, as records
 pub mod walk_doors; // the door leaves of vehicles a person walks into (`--walk-in-vehicles`)
+pub mod game_people; // the people the game draws, for tests that pose them
+pub mod seat_slide; // the driver's seat drawn up to the wheel, per car
 pub mod vehicle_rig; // a car's profile over its model's nodes: points, openings, lamps, the check
 pub mod vehicles;
 

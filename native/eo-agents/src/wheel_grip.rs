@@ -17,11 +17,11 @@ pub const LONG_LOCK_RAD: f32 = 3.75;
 const GRIP_ABOVE_RAD: f32 = 0.2;
 /// The palm's joints to its skin, and a finger joint to its skin (m), as the player body's mesh
 /// measures them against the rim (tests/wheel_grip.rs).
-pub const PALM_HALF_M: f32 = 0.025;
+pub const PALM_HALF_M: f32 = 0.016;
 const FINGER_HALF_M: f32 = 0.012;
 /// Each finger's own (index to little) over that: the index and middle are thicker, the little
 /// one thinner (tests/wheel_grip.rs: each finger's skin within 4 mm of the rim).
-const FINGER_OVER_M: [f32; 4] = [0.0035, 0.0035, 0.0, -0.003];
+const FINGER_OVER_M: [f32; 4] = [0.0035, 0.0035, 0.0025, 0.001];
 /// Where the rim lies along wrist to middle knuckle.
 const PALM_ALONG: f32 = 0.75;
 /// A hand follows a rim of this radius (m) all the way round; on a larger wheel it slides and
@@ -36,10 +36,10 @@ const ELBOW_POLE: [f32; 3] = [0.1, -1.0, 0.1];
 /// How far the neck draws back, and the head turns forward again (rad).
 const CHIN_BACK_RAD: f32 = 0.3;
 /// The hands lie this far under the profile's places on the rim (rad): at 9 and 3, not above.
-const RIDE_LOWER_RAD: f32 = 0.2;
-/// A flatter wheel (a van's) is held higher, toward 10 and 2: this much more (rad), coming in as
-/// the wheel's plane tilts from FLAT_FROM_RAD to FLAT_FULL_RAD off upright.
-const FLAT_HIGHER_RAD: f32 = 0.21;
+const RIDE_LOWER_RAD: f32 = -0.15;
+/// A flatter wheel (a van's) is not held as high, for its elbows stand out: turned by this (rad),
+/// coming in as the wheel's plane tilts from FLAT_FROM_RAD to FLAT_FULL_RAD off upright.
+const FLAT_TURN_RAD: f32 = -0.2;
 const FLAT_FROM_RAD: f32 = 0.48;
 const FLAT_FULL_RAD: f32 = 0.54;
 /// Upper arms and forearms, left then right: the bone and the joint it runs to.
@@ -620,10 +620,10 @@ pub fn hold(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &mut Vec
     hold_moving(lib, car, person, rows, &Motion { moved: [1.0; 2], ..Motion::default() })
 }
 
-/// How much higher the hands lie on a wheel whose axis is `axis`, for its tilt (rad).
-fn flat_higher(axis: Vec3) -> f32 {
+/// How the hands' place turns on a wheel whose axis is `axis`, for its tilt (rad).
+fn flat_turn(axis: Vec3) -> f32 {
     let tilt = axis.normalize_or_zero().y.abs().asin();
-    FLAT_HIGHER_RAD * smooth((tilt - FLAT_FROM_RAD) / (FLAT_FULL_RAD - FLAT_FROM_RAD))
+    FLAT_TURN_RAD * smooth((tilt - FLAT_FROM_RAD) / (FLAT_FULL_RAD - FLAT_FROM_RAD))
 }
 
 /// The body's own measured points (vehicle_rig.rs): the hands' places on the rim and the
@@ -649,14 +649,16 @@ pub fn hold_moving(lib: &Library, car: &GpuAgent, person: &mut GpuAgent, rows: &
     let Some(seated) = crate::occupants::seated(lib, &straight, person.model, person.scale) else { return false };
     let Some(mesh) = lib.models.get(person.model as usize).and_then(|m| lib.meshes.get(m.meshes[0] as usize)) else { return false };
     let mut pose = pp::sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize, seated.clip as usize, seated.clip_phase, bind);
-    let (mut wheel, seat, scale) = (wheel, Vec3::from(cabin.seat), car.scale / person.scale);
+    // the driver sits where the seat was drawn to (seat_slide.rs)
+    let slid = Vec3::from(lib.meta.seat_slides.get(&car.model).copied().unwrap_or_default());
+    let (mut wheel, seat, scale) = (wheel, Vec3::from(cabin.seat) + slid, car.scale / person.scale);
     let (grips, hub, shifter) = measured(lib, car.model);
     // the profile's clock places on the rim, right hand then left
     if let (Some(grips), Some(hub)) = (grips, hub) {
         let (left, up) = frame(wheel.axis);
         for (side, at) in [(0, grips[1]), (1, grips[0])] {
             let d = at - hub;
-            wheel.grips[side].at = d.dot(up).atan2(d.dot(left).abs()) - RIDE_LOWER_RAD + flat_higher(wheel.axis);
+            wheel.grips[side].at = d.dot(up).atan2(d.dot(left).abs()) - RIDE_LOWER_RAD + flat_turn(wheel.axis);
         }
     }
     let wheel = wheel.in_space(seat, scale);
@@ -740,10 +742,10 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_wheel_is_held_higher_and_an_upright_one_is_not() {
-        let tilted = |deg: f32| flat_higher(Vec3::new(0.0, -deg.to_radians().sin(), deg.to_radians().cos()));
+    fn a_flat_wheel_is_held_lower_than_an_upright_one() {
+        let tilted = |deg: f32| flat_turn(Vec3::new(0.0, -deg.to_radians().sin(), deg.to_radians().cos()));
         assert_eq!((tilted(16.0), tilted(22.0)), (0.0, 0.0));
-        assert!((tilted(32.0) - FLAT_HIGHER_RAD).abs() < 1e-6 && tilted(45.0) == FLAT_HIGHER_RAD);
+        assert!((tilted(32.0) - FLAT_TURN_RAD).abs() < 1e-6 && tilted(45.0) == FLAT_TURN_RAD);
     }
 
     #[test]

@@ -71,6 +71,9 @@ pub struct CookedBody {
     pub passenger_door: Option<DriverDoor>,
     /// Driver & front-passenger seat anchors from GLB `Seat_FL` / `Seat_FR`.
     pub driver_seat: Option<[f32; 3]>,
+    /// How far the seat is drawn forward to the wheel (seat_slide.rs), m; `driver_seat` stays the
+    /// file's place.
+    pub seat_slide: Vec3,
     pub driver_handle: Option<[f32; 3]>,
     pub passenger_seat: Option<[f32; 3]>,
     /// Steering wheel center in body space.
@@ -531,7 +534,7 @@ pub fn hide_inner_paint(body: &mut CookedBody) -> usize {
 }
 
 /// Whether the segment meets the triangle, from either side.
-fn segment_meets(from: Vec3, to: Vec3, t: [Vec3; 3]) -> bool {
+pub(crate) fn segment_meets(from: Vec3, to: Vec3, t: [Vec3; 3]) -> bool {
     let (d, e1, e2) = (to - from, t[1] - t[0], t[2] - t[0]);
     let h = d.cross(e2);
     let det = e1.dot(h);
@@ -708,11 +711,15 @@ fn cook_model(
     let mut steer_cnt = 0u32;
     // (`--car-panels`) each vertex's normal before its packing, for the panels' filter
     let mut normals_f: Vec<Vec3> = vec![];
+    // the driver's seat comes up to the wheel (seat_slide.rs); only its mesh, not its anchor
+    if parts.is_empty() && !bicycle && doc.nodes().any(|n| n.name() == Some("Seat_FL")) {
+        out.seat_slide = crate::seat_slide::of(&crate::vehicle_rig::Model::read(bytes)?);
+    }
     // (CM8) each primitive's first corner in the masks' order, and where its indices go
     let corner_bases = crate::automotive::masks::corner_bases(doc);
     let mut corner_runs = corner_bases.as_ref().map(|_| Vec::new());
     while let Some((node, parent, inherited)) = stack.pop() {
-        let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+        let mut world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
         let name = node.name().unwrap_or("");
         if name == "Seat_FL" || (name == "Handle_FL" && inherited == PART_DRIVER_DOOR) {
             // Most seats have a cushion-frame parent. The bus stores its cushion in body space.
@@ -798,6 +805,9 @@ fn cook_model(
                     _ => {}
                 }
             }
+        }
+        if name == "Seat_FL" {
+            world = Mat4::from_translation(out.seat_slide) * world;
         }
         for child in node.children() {
             stack.push((child, world, part));

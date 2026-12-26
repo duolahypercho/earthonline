@@ -220,7 +220,13 @@ impl DentCars {
             marks.truncate(eo_render::agents_dents::MAX_MARKS);
             let dm = dents.model(model);
             let block = match dm {
-                Some(dm) if !r.dents.is_empty() => draw_block(dm, &mut car_offsets(&dm.points, &r.dents), &marks).0,
+                Some(dm) if !r.dents.is_empty() => {
+                    let mut block = draw_block(dm, &mut car_offsets(&dm.points, &r.dents), &marks).0;
+                    // the two front wheels' bend, in the header's last word (agents_dents.wgsl)
+                    let bent = |i: usize| (eo_player::crash_marks::wheel_bend(&r.dents, glam::Vec3::from(dm.wheels[i].centre).as_dvec3()) * 65535.0) as u32;
+                    block[0][3] = bent(0) | bent(1) << 16;
+                    block
+                }
                 _ => marks_block(dm, &marks),
             };
             self.blocks.insert(key, (r.rev, model, paints, block));
@@ -782,6 +788,8 @@ mod tests {
             let own = four.len().min(cooked.vertices.len());
             four.extend(cooked.vertices[own..].iter().map(|v| eo_agents::automotive::dent_stream::point_words(&cage.points, Vec3::from(v.pos))));
             split_long(&mut cooked, &mut four, &cage.points, SPLIT_M);
+            let sunk = eo_agents::automotive::dent_stream::sink_inner(&cooked, &mut four);
+            println!("through {id}: {sunk} of {} vertices lie under the skin and move further", cooked.vertices.len());
             let span = |f: fn(f64, f64) -> f64, from: f64| DVec3::from_array(std::array::from_fn(|k| cage.points.iter().map(|p| f64::from(p[k])).fold(from, f)));
             let (lo, hi) = (span(f64::min, f64::MAX), span(f64::max, f64::MIN));
             let (name, point, inward, width_m) = zones(lo, hi)[zone];
