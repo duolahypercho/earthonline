@@ -79,6 +79,7 @@
       "source": "derived: the launch line",
       "note": "The DRIVE team's live switches (board/SWITCHES.md, eo-app drive_switches.rs).",
       "params": {
+        "car_tyre_fx": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
         "car_drive_feel": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
         "vehicle_check": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
         "car_hud": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
@@ -107,6 +108,15 @@
       "params": {
         "dest_x": {"value": null, "kind": "number", "bounds": [-30000, 30000], "unit": "m", "scopes": ["world"], "note": "East; unset: the map's click."},
         "dest_z": {"value": null, "kind": "number", "bounds": [-30000, 30000], "unit": "m", "scopes": ["world"], "note": "South; unset: the map's click."}
+      }
+    },
+    {
+      "id": "car/screen",
+      "master": "setting",
+      "source": "derived: the player's own menus",
+      "note": "Opens a menu screen by number, for tools that cannot press keys (eo-app ui.rs screen_asked).",
+      "params": {
+        "open": {"value": null, "kind": "number", "bounds": [0, 2], "unit": "share", "scopes": ["world"], "note": "0 close (back to play), 1 the pause map, 2 Settings; unset: the keys'."}
       }
     },
     {

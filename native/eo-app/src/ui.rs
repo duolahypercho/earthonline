@@ -1641,6 +1641,35 @@ pub(crate) fn drive_hud(
     })
 }
 
+/// The live row `car/screen.open`, when it changes: `Some(Some(tab))` asks for the pause screen
+/// on that tab (1 the map, 2 Settings), `Some(None)` for play again (0). The play window acts.
+pub(crate) fn screen_asked() -> Option<Option<eo_ui::PauseTab>> {
+    static LAST: std::sync::Mutex<(u64, f64)> = std::sync::Mutex::new((u64::MAX, -1.0));
+    let revision = eo_assets::material_live::scoped_revision();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 == revision {
+        return None;
+    }
+    last.0 = revision;
+    let mut store = crate::scoped_settings::store().ok()?;
+    store.set_drawn("car/screen");
+    let here = eo_data::scoped::Here { ..crate::scoped_settings::in_city(&store) };
+    let now = store.resolve_number("car/screen.open", &here, -1.0).ok()?.round();
+    if std::mem::replace(&mut last.1, now) == now {
+        return None;
+    }
+    screen_of(now)
+}
+
+fn screen_of(n: f64) -> Option<Option<eo_ui::PauseTab>> {
+    match n as i64 {
+        0 => Some(None),
+        1 => Some(Some(eo_ui::PauseTab::Map)),
+        2 => Some(Some(eo_ui::PauseTab::Settings)),
+        _ => None,
+    }
+}
+
 /// The live rows `car/nav` (city metres): a place to drive to, for tools that cannot click the
 /// map. Unset rows do nothing; a changed pair marks it.
 fn mark_from_settings() {
