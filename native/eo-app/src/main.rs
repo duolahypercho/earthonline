@@ -1417,6 +1417,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::far_cars::accepts(s) => {} // read by eo-render (far_cars.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
             s if eo_render::lens_detail::accepts(s) => {} // read by eo-render (lens_detail.rs)
+            s if eo_render::crown_gaps::accepts(s) => {} // read by eo-render (crown_gaps.rs)
             s if eo_render::still_water::accepts(s) || eo_render::lit_rain::accepts(s) => {} // read by eo-render (still_water.rs, lit_rain.rs)
             s if eo_render::motion_blur::accepts(s) => {} // read by eo-render (motion_blur.rs)
             s if eo_render::far_wear::accepts(s) => {} // read by eo-render (far_wear.rs)

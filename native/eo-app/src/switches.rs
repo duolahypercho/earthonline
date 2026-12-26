@@ -540,6 +540,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--bed-variety", "--no-bed-variety", C::CommandLine, L::Crate, false, false, "eo-props bed_variety (eo-app props.rs; props_draw.wgsl spent heads)", "planted beds uneven: gaps, sizes, green among bloom, colour patches, spent heads (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_props::bed_variety::accepts(a)).is_some_and(|a| a == "--bed-variety")))
         .calls(&["bed_variety::accepts("]),
+    row("--crown-gaps", "--no-crown-gaps", C::CommandLine, L::Crate, false, false, "eo-render crown_gaps (leaf_light.wgsl ll_passed; with --leaf-light)", "more sky reaches the leaves inside a crown of clumped leaves (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_gaps::accepts(a)).is_some_and(|a| a == "--crown-gaps")))
+        .calls(&["crown_gaps::accepts("]),
     row("--leaf-litter", "--no-leaf-litter", C::CommandLine, L::Crate, false, true, "eo-render cc0::set_a_from_args (SET_A_LEAF_LITTER)", "the ground under trees and scrub as the CC0 fallen-leaves scan")
         .probe(|_, r| Some(eo_render::cc0::set_a_from_args(r) & eo_render::cc0::SET_A_LEAF_LITTER != 0))
         .calls(&["set_a_from_args(", "SET_A_LEAF_LITTER"]),
