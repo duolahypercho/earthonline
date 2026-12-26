@@ -745,6 +745,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::lens_detail::accepts(s) => {} // read by eo-render (lens_detail.rs)
             s if eo_render::still_water::accepts(s) || eo_render::lit_rain::accepts(s) || eo_render::long_reflections::accepts(s) || eo_render::rain_beads::accepts(s) => {} // read by eo-render (the water's switches)
             s if eo_render::crown_gaps::accepts(s) => {} // read by eo-render (crown_gaps.rs)
+            s if eo_render::crown_form::accepts(s) => {} // read by eo-render (crown_form.rs)
             s if eo_render::motion_blur::accepts(s) => {} // read by eo-render (motion_blur.rs)
             s if eo_render::far_wear::accepts(s) => {} // read by eo-render (far_wear.rs)
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)

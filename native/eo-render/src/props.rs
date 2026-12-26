@@ -1016,6 +1016,8 @@ fn leaf_light_shader_validates_and_strips_out() {
     assert!(!on.contains("// ll:") && !off.contains("// ll:"), "no marker is left");
     let gone: Vec<&str> = off.lines().filter(|l| !on.contains(*l)).collect();
     assert_eq!(gone.len(), 2, "only two lines are replaced: {gone:?}");
+    // (`--crown-form`) the same module with the crown's shaping in it must build too
+    let shaped = crate::crown_form::formed_for_test(&on);
     let lit = crate::wgsl!("props_leaf_lit.wgsl");
     assert!(!lit.contains("discard") && !lit.contains("atomic") && !lit.contains("textureSample"));
     let types = pr_types_src();
@@ -1026,9 +1028,15 @@ fn leaf_light_shader_validates_and_strips_out() {
         let whole = marker_select(&marker_select(&marker_select(&whole, "yd", false), "cr", false), "cl", false);
         format!("{whole}\n{}", crate::props_yards::leaf_shapes_wgsl())
     };
-    for (label, features) in [("bare", ShaderFeatures::NONE), ("play look", play)] {
+    let shaped = {
+        let whole = crate::props_leaf_vein::select(&shaped);
+        let whole = marker_select(&marker_select(&marker_select(&whole, "yd", false), "cr", false), "cl", false);
+        format!("{whole}\n{}", crate::props_yards::leaf_shapes_wgsl())
+    };
+    assert_ne!(shaped, on);
+    for (label, features, on) in [("bare", ShaderFeatures::NONE, &on), ("play look", play, &on), ("crown form", play, &shaped)] {
         let src = crate::look::with_shader_features(features, || {
-            format!("{}\n{}\n{}", crate::look::props_city_base_source(), types, signal_light_select(&crate::look::sf_select(&on)))
+            format!("{}\n{}\n{}", crate::look::props_city_base_source(), types, signal_light_select(&crate::look::sf_select(on)))
         });
         assert!(src.contains("return pr_leaf_lit(in, s, m, n, v, leaf_through, dpx, dpy);"));
         // a drawn leaf has its own tilt; any other card's highlight is spread by its leaves' tilts
