@@ -89,6 +89,7 @@ const AG_WEAR_PEEL_ROUGH: f32 = 0.75;
 const AG_WEAR_CHIP_COLOUR: vec3<f32> = vec3<f32>(0.22, 0.22, 0.21);
 const AG_WEAR_SPOT_COLOUR: vec3<f32> = vec3<f32>(0.35, 0.33, 0.3);
 const AG_WEAR_SPOT_OPACITY: f32 = 0.45;
+const AG_WEAR_SPOT_COVER: f32 = 0.25;
 const AG_WEAR_SPOT_TOPS: vec2<f32> = vec2<f32>(0.5, 0.5);
 const AG_WEAR_PRINT_COLOUR: vec3<f32> = vec3<f32>(0.3, 0.3, 0.3);
 const AG_WEAR_PRINT_OPACITY: f32 = 0.12;
@@ -471,7 +472,11 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
     s.albedo = mix(s.albedo, AG_WEAR_DUST_COLOUR * mix(1.0, AG_WEAR_DUST_WET, wet), dust * AG_WEAR_DUST_OPACITY);
 
     // dried spots (gone while wet) and prints at the measured handles on steep faces
-    let spot = ag_age_mark(spots_v, st.lv0.w * (AG_WEAR_SPOT_TOPS.x + AG_WEAR_SPOT_TOPS.y * top) * (1.0 - wet) * ag_wear_role(AG_WEAR_ROLE_SPOTS_V, slot), 0.02) * fine;
+    let spot_c = st.lv0.w * (AG_WEAR_SPOT_TOPS.x + AG_WEAR_SPOT_TOPS.y * top) * (1.0 - wet) * ag_wear_role(AG_WEAR_ROLE_SPOTS_V, slot);
+    // a mipped mark map holds a mean, not ranks: thresholded, the spots covered 80 % of a
+    // panel at 5 m (their 25 % of it up close), so past their size they show their mean cover
+    let spot_px = max(length(ag_age_dx), length(ag_age_dy));
+    let spot = mix(ag_age_mark(spots_v, spot_c, 0.02), AG_WEAR_SPOT_COVER * spot_c, smoothstep(0.00025, 0.001, spot_px)) * fine;
     s.albedo = mix(s.albedo, AG_WEAR_SPOT_COLOUR, spot * AG_WEAR_SPOT_OPACITY);
     let hb = AG_WEAR_PRINTS_BAND_M;
     var print = 0.0;
