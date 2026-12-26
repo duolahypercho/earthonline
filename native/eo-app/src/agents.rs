@@ -139,6 +139,9 @@ pub static BUSY_STREETS: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 
 /// The street-life look switches that every mode's parser takes the same way:
 /// `--people-loose` and `--car-street-mix` (eo-agents car_mix.rs), both off by
+/// Metres between the points of a clip's path that walkers go round.
+const CAMERA_POINT_SPACING_M: f32 = 0.8;
+
 /// (`--bridge-flow`; off as before) the Golden Gate Bridge carries its counted
 /// traffic where structures connect its deck into the local streets (there the
 /// road layer keeps only its walkers, and the local pool's few cars drive it).
@@ -5620,11 +5623,17 @@ impl AgentRuntime {
             }
             // walkers go round a film or free camera near the ground.
             let film = self.on_foot_player.is_none() && self.traffic_obstacle.is_none();
-            sim.set_camera(incoming.filter(|c| film && (f64::from(c.eye.y) - self.ground.y(f64::from(c.eye.x), f64::from(c.eye.z))).abs() < 2.5).map(|c| {
-                // `following_gap` keeps centres a walker's width and this width apart, halved.
-                let wide = 2.0 * eo_agents::attached::CAMERA_ROOM_M - eo_sim::consts::WALKER_WIDTH_M;
-                eo_sim::vehicles::TrafficObstacle { pos: [f64::from(c.eye.x), f64::from(c.eye.z)], yaw: 0.0, level: 0, length: wide, width: wide }
-            }));
+            // a clip: round its whole path from the first frame, not only where
+            // the camera is now.
+            let eyes = match &self.shot_crowd {
+                Some(shot) => shot.path_eyes(CAMERA_POINT_SPACING_M),
+                None => incoming.map(|c| c.eye).into_iter().collect(),
+            };
+            // `following_gap` keeps centres a walker's width and this width apart, halved.
+            let wide = 2.0 * eo_agents::attached::CAMERA_ROOM_M - eo_sim::consts::WALKER_WIDTH_M;
+            sim.set_camera(eyes.into_iter().filter(|e| film && (f64::from(e.y) - self.ground.y(f64::from(e.x), f64::from(e.z))).abs() < 2.5).map(|e| {
+                eo_sim::vehicles::TrafficObstacle { pos: [f64::from(e.x), f64::from(e.z)], yaw: 0.0, level: 0, length: wide, width: wide }
+            }).collect());
             sim.post_local(dt, &[(0, Focus { x: focus[0], z: focus[1], yaw: focus[2] })], self.traffic_obstacle, self.on_foot_player);
             let fr = sim.latest();
             self.sim_time = fr.time;
