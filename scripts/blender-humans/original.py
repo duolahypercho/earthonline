@@ -31,18 +31,45 @@ if shared:
     refit, crowd_motion = original_refit.load(out)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
+
+def profile_scale(appearance, vertices, mesh=None):
+    # The source uses Y up. A refitted Blender mesh uses Z up.
+    def up(i):
+        return vertices[i][0][1] if mesh is None else mesh.vertices[i].co.z
+
+    crown = max(up(i) for i, v in enumerate(vertices) if v[2] == "head" and v[3] == "Skin")
+    sole = min(up(i) for i, v in enumerate(vertices) if v[2] == "shoes")
+    height = appearance["build"]["height_m"]
+    span = crown - sole
+    if not (1.48 <= height <= 2.05 and math.isfinite(span) and span > 0):
+        raise ValueError("Invalid character profile height")
+    if mesh is not None:
+        return height / span
+    scale = appearance["object_scale"]
+    if not (math.isclose(span, appearance["bind_height_m"], rel_tol=1e-6)
+            and math.isclose(scale * span, height, rel_tol=1e-6)):
+        raise ValueError("Appearance scale does not match the source mesh")
+    return scale
+
+
 source = out / "source.json"
-vertices, indices = json.loads(source.read_bytes())
+source_bytes = source.read_bytes()
+vertices, indices = json.loads(source_bytes)
+closeup = any(v[2].startswith("iris.limbus.") for v in vertices)
 palette = source.with_suffix(".appearance.json")
 appearance = {}
-if palette.is_file() and any(v[2].startswith("iris.limbus.") for v in vertices):
-    appearance = json.loads(palette.read_text())
-    if appearance["source_sha256"] != hashlib.sha256(source.read_bytes()).hexdigest():
-        raise ValueError("Appearance and source come from different character exports")
+if palette.is_file():
+    metadata = json.loads(palette.read_text())
+    if closeup or "build" in metadata:
+        if metadata["source_sha256"] != hashlib.sha256(source_bytes).hexdigest():
+            raise ValueError("Appearance and source come from different character exports")
+        appearance = metadata
+del source_bytes
+profile = appearance.get("build")
+object_scale = profile_scale(appearance, vertices) if "build" in appearance else 1.0
 cast_cut = bool(appearance.get("index"))
 hair_guides = original_hair.fit_cut(vertices, cast=cast_cut, sheets=appearance.get("hair_sheets"))
 sculpted_mouth = any(v[2] == "enamel" for v in vertices)
-closeup = any(v[2].startswith("iris.limbus.") for v in vertices)
 if closeup:
     original_eyes.fit_orbits(vertices)
     brow_rings = original_eyes.smooth_hairs(vertices, indices, "brow.")
@@ -939,6 +966,16 @@ if shared:
     print("SHARED", refit["crowd_bind"], "largest vertex move mm", round(moved * 1000, 1))
 
 
+if profile is not None:
+    # Apply the scale once, after fitting. The mesh and head-bone groom
+    # inherit it, while skin weights, shape keys and IK stay in bind units.
+    if shared:
+        object_scale = profile_scale(appearance, vertices, mesh)
+    rig.scale = (object_scale,) * 3
+    rig["Height (m)"] = profile["height_m"]
+    bpy.context.view_layer.update()
+
+
 def choose():
     bpy.ops.object.select_all(action="DESELECT")
     body.select_set(True)
@@ -1073,12 +1110,12 @@ scene.render.threads = 6
 
 def frame(full):
     if full:
-        camera.location = (1.33,-4.28,1.41)
-        aim(camera, (0.037,0,0.937))
+        camera.location = Vector((1.33,-4.28,1.41)) * object_scale
+        aim(camera, Vector((0.037,0,0.937)) * object_scale)
         scene.render.resolution_x, scene.render.resolution_y = 800,1152
     else:
-        camera.location = Vector((-0.26,-1.105,1.681)) + face
-        aim(camera, Vector((0.034,-0.012,1.603)) + face)
+        camera.location = (Vector((-0.26,-1.105,1.681)) + face) * object_scale
+        aim(camera, (Vector((0.034,-0.012,1.603)) + face) * object_scale)
         scene.render.resolution_x, scene.render.resolution_y = 960,1024
 
 
@@ -1139,10 +1176,16 @@ def snapshot(x, angle):
     copy = bpy.data.objects.new("Fitting",geom)
     scene.collection.objects.link(copy)
     copy.location.x = x - 0.03
+    if profile is not None:
+        copy.scale = (object_scale,) * 3
     copy.rotation_euler.z = math.radians(angle)
     copy.hide_render = True
     bpy.context.view_layer.update()
-    snapshots.extend([copy, original_hair.snapshot_hair(hair, copy)])
+    strand = original_hair.snapshot_hair(hair, copy)
+    if profile is not None:
+        # The groom's world matrix already includes the rig scale.
+        strand.matrix_world = copy.matrix_world @ body.matrix_world.inverted() @ hair.matrix_world
+    snapshots.extend([copy, strand])
 
 
 def group_portrait(name, location, target, size):
@@ -1151,6 +1194,9 @@ def group_portrait(name, location, target, size):
         obj.hide_render = False
     scene.render.resolution_x, scene.render.resolution_y = size
     camera.location = location
+    if profile is not None:
+        camera.location.z *= object_scale
+        target = Vector(target) * object_scale
     aim(camera, target)
     scene.render.filepath = str(out / (name + ".png"))
     bpy.ops.render.render(write_still=True)
