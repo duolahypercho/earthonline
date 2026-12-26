@@ -45,14 +45,30 @@ pub struct Found {
 pub type Detect = fn(&[u8]) -> Result<Vec<Found>>;
 
 /// The detector imports use.
-pub const DETECT: Detect = by_name;
+pub const DETECT: Detect = by_file;
 
 /// The part a material of the file is called.
 fn part_name(name: Option<&str>, index: usize) -> String {
     name.filter(|n| !n.trim().is_empty()).map_or_else(|| format!("material {index}"), str::to_owned)
 }
 
-/// The stand-in detector: the names the cook already binds (`blender_slot`).
+/// Our own names where the file has them, else what automotive/detect.rs reads from its words,
+/// factors and shape.
+pub fn by_file(glb: &[u8]) -> Result<Vec<Found>> {
+    let mut found = by_name(glb)?;
+    if found.iter().any(|f| f.confidence < 1.0) {
+        for p in crate::automotive::detect::detect_glb(glb)?.parts {
+            let (Some(role), Some(f)) = (p.role, p.material.and_then(|i| found.get_mut(i))) else { continue };
+            if f.confidence < 1.0 {
+                let finish = if p.own { crate::automotive::OWN_COLOUR.to_owned() } else { p.finish.unwrap_or_default() };
+                *f = Found { part: std::mem::take(&mut f.part), role: role.to_owned(), finish, confidence: p.confidence, reason: p.reason };
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The names the cook already binds (`blender_slot`).
 pub fn by_name(glb: &[u8]) -> Result<Vec<Found>> {
     let doc = eo_assets::material_extensions::parse_glb(glb).map_err(|e| anyhow!("glTF: {e}"))?.document;
     Ok(doc

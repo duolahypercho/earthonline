@@ -307,9 +307,7 @@ pub const OWN_COLOUR: &str = "own";
 
 /// The finish name that makes a `VehicleTaillamp` part a steady amber marker ([`M_MARKER`]).
 pub const MARKER_FINISH: &str = "marker-orange";
-/// A steady amber marker at the front of a truck (49 CFR 571.108, table I-a): lit with the
-/// headlamps and tail lamps, not brightened by the brake, and no rear lamp.
-pub const M_MARKER: u32 = 1 << 18;
+pub use crate::vehicles::M_MARKER;
 
 /// Finishes whose colour is the part's own pigment (not lacquer, glass, light or a mark on the paint).
 fn has_pigment(master: Master) -> bool {
