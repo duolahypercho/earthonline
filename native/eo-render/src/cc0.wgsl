@@ -2042,7 +2042,10 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             vec3<f32>(1.18, 1.19, 1.18),
             r_kind > 0.82,
         );
-        alb = alb * r_tint * (0.90 + 0.20 * fract(seed * 0.893));
+        // (`--true-roofs`) the measured colour is the roof's: no tint by seed. The
+        // wear below is divided by its own mean, so it varies and never darkens.
+        let tr_base = alb;
+        alb = alb * select(r_tint * (0.90 + 0.20 * fract(seed * 0.893)), vec3<f32>(1.0), TRUE_ROOFS);
 // sf:PLANET_ROOF_LAPS+
         if (cc0_planet_roof_allowed(kind, ob.lod_role, ob.far_first_index, code, chart.supplied, n.y)
             && cc0_planet_roof_metric(chart.uv, chart.dx, chart.dy, dpx, dpy)) {
@@ -2092,8 +2095,30 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let d_edge = max(min(edge_x, edge_z), 0.0);
         let flash = 1.0 - smoothstep(0.10, 0.95, d_edge);
         let gutter = 1.0 - smoothstep(0.0, 0.45, d_edge);
-        alb = alb * (1.0 - 0.24 * flash - 0.20 * gutter);
-        micro_ao = micro_ao * (1.0 - 0.42 * gutter);
+        if (TRUE_ROOFS) {
+            // the wear so far about its mean (seams, mastic, stains and gravel
+            // take 0.9 of the light between them, by their shares).
+            alb = alb / 0.90;
+            // coating patches: squares re-coated at another time.
+            let pc = floor(world.xz / 2.7 + seed * 7.0);
+            if (st_hash(pc + vec2<f32>(3.0, 17.0)) < 0.14) {
+                alb = alb * (1.0 + 0.30 * (st_hash(pc) - 0.5) * keep_mid);
+            }
+            // water stands round each drain and dries in rings of silt.
+            let dc = floor(world.xz / 9.0 + seed * 3.0);
+            let drain = (dc - seed * 3.0 + vec2<f32>(0.25) + 0.5 * vec2<f32>(st_hash(dc + vec2<f32>(1.0, 2.0)), st_hash(dc + vec2<f32>(5.0, 3.0)))) * 9.0;
+            let rr = length(world.xz - drain) + 0.45 * (st_noise(world.xz / 0.8) - 0.5);
+            let pond = (1.0 - smoothstep(0.5, 1.9, rr)) * step(st_hash(dc + vec2<f32>(8.0, 8.0)), 0.6);
+            let ring = (1.0 - smoothstep(0.06, 0.20 + fw, abs(rr - 1.5))) * step(st_hash(dc + vec2<f32>(8.0, 8.0)), 0.6);
+            alb = alb * (1.0 - 0.14 * pond - 0.18 * ring * keep_mid);
+            // the parapet's metal cap, paler, and the shaded gutter inside it.
+            let cap = 1.0 - smoothstep(0.22, 0.30 + fw, d_edge);
+            let inside = smoothstep(0.22, 0.32, d_edge) * (1.0 - smoothstep(0.45, 0.75 + fw, d_edge));
+            alb = mix(alb * (1.0 - 0.22 * inside), min(tr_base * 1.35 + 0.05, vec3<f32>(0.75)), cap);
+        } else {
+            alb = alb * (1.0 - 0.24 * flash - 0.20 * gutter);
+        }
+        micro_ao = micro_ao * (1.0 - 0.42 * gutter * select(1.0, 0.4, TRUE_ROOFS));
     }
     // (`--garage-patina`) Garage painted-concrete soffits (plywood-formwork panel tone & mineral damp
     // mottling) and floor markings (traffic-scuffed, lightly weathered yellow/white paint).

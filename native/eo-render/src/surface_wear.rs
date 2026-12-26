@@ -27,9 +27,11 @@
 //!   and a marked apron at every house's garage door.
 //! - `--kerb-marks` (cc0_decals.rs `kerb_marks`): painted kerb zones, house
 //!   numbers on the kerb and sewer vent lids, near the camera.
+//! - `--true-roofs` (eo-kit roof_measured.rs, which reads it): every roof its
+//!   own measured colour.
 
 /// The switches, for the parsers and the switch list.
-pub const SWITCHES: [&str; 20] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier", "--garage-aprons", "--no-garage-aprons", "--kerb-marks", "--no-kerb-marks"];
+pub const SWITCHES: [&str; 22] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear", "--pave-wear", "--no-pave-wear", "--dry-ground", "--no-dry-ground", "--bridge-chamfers", "--no-bridge-chamfers", "--road-age", "--no-road-age", "--zip-barrier", "--no-zip-barrier", "--garage-aprons", "--no-garage-aprons", "--kerb-marks", "--no-kerb-marks", "--true-roofs", "--no-true-roofs"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
