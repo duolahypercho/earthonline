@@ -93,10 +93,11 @@ pub fn enabled() -> bool {
 pub fn cache_tag() -> String {
     if enabled() {
         format!(
-            "wall-paint-v{VERSION}{}{}{}{}",
+            "wall-paint-v{VERSION}{}{}{}{}{}",
             if period_primer() { "-period-primer" } else { "" },
             if chroma_cap() { format!("-chroma{WALL_CHROMA_MAX}") } else { String::new() },
             if palette_v2() { "-palette-v2" } else { "" },
+            if house_paints() { "-house-paints-v1" } else { "" },
             crate::presidio::cache_tag()
         )
     } else {
@@ -283,6 +284,91 @@ const STUCCO_V2: [Entry; 13] = [
     ([222, 182, 186], 5.0, Tone::Pastel),  // pink
     ([176, 189, 158], 5.0, Tone::Pastel),  // sage
 ];
+
+static HOUSE_PAINTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--house-paints`: every timber row house (Victorian rows, Edwardian flats)
+/// its own body paint from `HOUSE_BODIES` and its own trim from `HOUSE_TRIMS`;
+/// the Postcard Row (710-722 Steiner) takes the paints its photographs show.
+/// Off by default; off, the period paint and trim as before.
+pub fn set_house_paints(on: bool) {
+    HOUSE_PAINTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--house-paints` is on.
+pub fn house_paints() -> bool {
+    HOUSE_PAINTS.load(std::sync::atomic::Ordering::Relaxed) && !crate::pcg::package::active()
+}
+
+/// Body paints of the city's timber row houses (sRGB, weight): whites and
+/// greys, the muted mid tones that keep their hue under a low sun (taupe,
+/// khaki, sage, blue), and a share of deep ones. INFERRED shares; the hues are
+/// read by eye from photographs of the city's Victorian and Edwardian rows.
+const HOUSE_BODIES: [([u8; 3], f32); 19] = [
+    ([218, 219, 216], 1.6), // aged white
+    ([216, 208, 186], 1.0), // warm white
+    ([184, 188, 190], 1.2), // pale grey
+    ([181, 168, 146], 1.2), // taupe
+    ([166, 148, 112], 1.0), // khaki
+    ([160, 166, 146], 1.2), // sage grey
+    ([108, 120, 96], 0.9),  // deep sage
+    ([134, 160, 186], 1.3), // dusty blue
+    ([172, 194, 212], 1.1), // pale blue
+    ([62, 80, 112], 1.1),   // navy
+    ([108, 118, 130], 1.0), // slate
+    ([78, 80, 84], 0.8),    // charcoal
+    ([220, 204, 150], 0.9), // butter
+    ([184, 146, 84], 0.6),  // mustard ochre
+    ([164, 102, 82], 0.8),  // terracotta
+    ([124, 72, 70], 0.6),   // oxblood
+    ([92, 132, 136], 0.7),  // teal
+    ([196, 158, 156], 0.6), // dusty rose
+    ([164, 158, 176], 0.5), // lavender grey
+];
+
+/// Trim paints (sRGB, weight); the last, dark, only on a light body.
+const HOUSE_TRIMS: [([u8; 3], f32); 4] = [
+    ([230, 229, 223], 6.0), // white
+    ([228, 217, 190], 2.0), // cream
+    ([196, 198, 196], 1.0), // pale grey
+    ([66, 66, 70], 1.0),    // near black
+];
+
+/// The Postcard Row, 722 to 710 Steiner (victorian_row.rs `STEINER_ROW`'s
+/// order, north to south): read by eye from Wikimedia Commons photographs of
+/// 2012 and 2013. Each wears white trim.
+const POSTCARD_PAINTS: [[u8; 3]; 7] = [
+    [122, 134, 102], // 722 olive sage
+    [180, 168, 144], // 720 taupe
+    [162, 168, 148], // 718 sage grey
+    [222, 204, 148], // 716 butter yellow
+    [208, 208, 216], // 714 lavender white
+    [170, 192, 210], // 712 pale blue
+    [168, 150, 114], // 710 khaki tan
+];
+
+fn draw(list: &[([u8; 3], f32)], roll: f32) -> [u8; 3] {
+    let mut at = roll * list.iter().map(|e| e.1).sum::<f32>();
+    for e in list {
+        at -= e.1;
+        if at < 0.0 {
+            return e.0;
+        }
+    }
+    list[list.len() - 1].0
+}
+
+/// A timber row house's body and trim colours (linear) under `--house-paints`.
+pub fn house_colours(seed: u32, record_id: &str) -> ([f32; 3], [f32; 3]) {
+    let key = record_id.strip_prefix("sf-building-").unwrap_or(record_id);
+    if let Some(i) = crate::archetypes::victorian_row::STEINER_ROW.iter().position(|id| *id == key) {
+        return (lin(POSTCARD_PAINTS[i]), lin(HOUSE_TRIMS[0].0));
+    }
+    let v = 0.88 + 0.12 * unit(seed, "value");
+    let body = lin(draw(&HOUSE_BODIES, unit(seed, "house"))).map(|x| x * v);
+    let trims = if luma(body) > 0.3 { &HOUSE_TRIMS[..] } else { &HOUSE_TRIMS[..3] };
+    (body, lin(draw(trims, unit(seed, "trim"))))
+}
 
 static PALETTE_V2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -507,6 +593,14 @@ pub fn apply(c: &Classified, materials: &BTreeMap<String, String>, own_tints: bo
         } else {
             palette
         };
+        // `--house-paints`: a timber row house's own body and trim.
+        let house = (house_paints() && palette.is_none()).then(|| house_colours(c.seed, &c.record_id));
+        if let (Some((_, trim_want)), Some(trim)) = (house, materials.get("trim").map(|t| base_material_name(t).to_string())) {
+            // Only a white-painted trim takes a paint (a cast stone trim is stone).
+            if let (true, Some(own)) = (trim == "painted-white", crate::roof_measured::material_colour(&trim)) {
+                out.insert(trim, linear_hex([0, 1, 2].map(|k| (trim_want[k] / own[k].max(1e-3)).clamp(0.0, 1.0))));
+            }
+        }
         let mut t = match detail_palette {
             Some(p) if !chinatown || accent_on_trim => on_primer(pick_with_bias(p, district_bias_for(district, detail_on), c.seed)),
             None if period_primer() => {
@@ -537,6 +631,9 @@ pub fn apply(c: &Classified, materials: &BTreeMap<String, String>, own_tints: bo
                 t = on_primer(lifted);
             }
         }
+        if let Some((body, _)) = house {
+            t = on_primer(body);
+        }
         out.insert(wall_base.clone(), capped_tint(t));
     }
     // Every other painted finish the building draws: its own paint (or none)
@@ -564,6 +661,20 @@ mod tests {
     fn oklab_chroma(c: [f32; 3]) -> f32 {
         let l = rc::oklab(c);
         (l[1] * l[1] + l[2] * l[2]).sqrt()
+    }
+
+    #[test]
+    fn house_paints_differ_by_house_and_the_postcard_row_takes_its_photographed_run() {
+        let (a, trim) = house_colours(1, "sf-building-261412895");
+        assert_eq!(a, lin(POSTCARD_PAINTS[5]), "712 Steiner is the pale blue one");
+        assert_eq!(trim, lin(HOUSE_TRIMS[0].0));
+        let bodies: std::collections::BTreeSet<u32> = (0..200u32).map(|s| linear_hex(house_colours(s, "x").0)).collect();
+        assert!(bodies.len() > 60, "{}", bodies.len());
+        // neutral whites are a minority, and no dark trim goes on a dark body.
+        let pale = (0..1000u32).filter(|&s| luma(house_colours(s, "x").0) > 0.55).count();
+        assert!(pale < 300, "{pale}");
+        assert!((0..1000u32).all(|s| { let (b, t) = house_colours(s, "x"); luma(b) > 0.3 || luma(t) > 0.3 }));
+        assert!(!house_paints(), "off until asked");
     }
 
     #[test]
