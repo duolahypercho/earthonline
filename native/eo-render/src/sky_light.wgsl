@@ -886,6 +886,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             if (skyu.extra.y > 0.0) {
                 shape *= pow(max(l.y, 1e-4), 1.5 * skyu.extra.y);
             }
+            shape *= sky_dusk_lamp_share(skyu.atmo.y, skyu.lamps.x);
 // sf:SOURCE_LIGHTING+
             if (fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }
 // sf:end
@@ -949,6 +950,9 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             // (`--lamp-pool-gaps`) the props slice's street lamps that stay spots, as the cobra heads
             if (skyu.extra.y > 0.0 && li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
                 shape *= pow(max(l.y, 1e-4), 1.5 * skyu.extra.y);
+            }
+            if (li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
+                shape *= sky_dusk_lamp_share(skyu.atmo.y, skyu.lamps.x);
             }
 // sf:SOURCE_LIGHTING+
 // sf:end

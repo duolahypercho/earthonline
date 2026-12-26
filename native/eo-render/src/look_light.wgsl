@@ -250,11 +250,9 @@ fn lk_far_street_light(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
     // (`far_pool_gain`, natural_sky.rs; 0 reads as 1) the far pools lifted against the dusk sky
     var far_gain = select(1.0, skyu.more.w, skyu.more.w > 0.0);
     if (skyu.lamps.x > 0.0) {
-        // (`lamp_optics`) the lamps stand in the night rig's units, hundreds of times the dusk
-        // sky's: at full strength the far streets were solid white bands where photographs show
-        // single lamps with dark road between. The pools stay low until the sky has gone dark
-        // (by eye, inferred: photometric pools would not show at all before deep twilight).
-        far_gain = mix(0.12, 1.0, smoothstep(-0.035, -0.14, look.sun.y));
+        // (`lamp_optics`) the same share as the near lamps' pools (sky_common.wgsl), so no
+        // line shows where the far map takes over; no lift past the night's own strength
+        far_gain = sky_dusk_lamp_share(look.sun.y, skyu.lamps.x);
     }
     let pool = skyu.spare.rgb * (far_gain * lux * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
 // sf:SOURCE_LIGHTING+
