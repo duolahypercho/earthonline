@@ -1,18 +1,21 @@
 {
  "step": "CM9 (Docs/CAR-MATERIALS-PLAN.md)",
- "date": "2026-12-17",
- "generator": "none: every texel is rasterised by build_atlas.py from the SVGs in scripts/assets/car-decals/art, which make_art.py draws from car-decals.json with glyphs.py's own stroke font; no image generator, font file, photograph or tracing",
+ "date": "2026-12-25",
+ "generator": "none: every texel is rasterised by build_atlas.py from the SVGs in scripts/assets/car-decals/art, which make_art.py and parcel_brands.py draw from car-decals.json with the stroke fonts in glyphs.py and parcel_letters.py; no image generator, font file, photograph or tracing",
  "licence": "Earth Online's own artwork, under the repository's licence",
  "tools": {
-  "python": "3.11.11",
-  "numpy": "1.26.4"
+  "python": "3.12.16",
+  "numpy": "2.5.5"
  },
  "inputs": {
-  "native/eo-agents/data/car-decals.json": "4a7f610970f6cf5756fcb5b6c1d24483430aa5da6e8602eec45bd4dc563a2c61",
-  "scripts/assets/car-decals/make_art.py": "dab22e0cc765d89c999f74830346c263ecc9b9bcee74dda8cdb54b06203d5767",
+  "native/eo-agents/data/car-decals.json": "2b2058a5607395b4f1399495ec7579cfe5fee9031b46b95de799fedd8ce567e3",
+  "scripts/assets/car-decals/make_art.py": "eb69c8cead8bf714cdd5f644de2a5b1207b8c79fc23258062565f9b037209d76",
   "scripts/assets/car-decals/glyphs.py": "ad532ede5ebb802a66e9d0bf084121cd526a6d41852bf77ef673efef5eb0d285",
-  "scripts/assets/car-decals/build_atlas.py": "0471f664fe563b70949e82ed7b25f50d2b456fd7aa44d769191b0fd652613cba",
-  "scripts/assets/car-decals/art/cells.json": "f02a3ee21985a3a5ea6e54330095f8ccf1953d5a3fc71e3bed97413f96b515f6",
+  "scripts/assets/car-decals/parcel_brands.py": "03e443b0c93e80dd1c59e9c990fe8d646c13addd120faaf05ef75793da35db12",
+  "scripts/assets/car-decals/parcel_letters.py": "10397a85e0bd46894c1ad4ef7af180f7131af4ed0bcf38db41636ad092c03017",
+  "scripts/assets/car-decals/parcel_geom.py": "f09308208d1b230b6bdbc9424af215d55cfc0d9d18e29099b8611dbe34999810",
+  "scripts/assets/car-decals/build_atlas.py": "bbc50e98a3bc8ec80cca19da3827e10f42eda89e1c80f52c5f29e5a18b0fe9db",
+  "scripts/assets/car-decals/art/cells.json": "accab121e1bdb888f51560b17c13b4ab83a0a0a0f58159316554d00467442f11",
   "scripts/assets/car-decals/art/bumper-coast-trail.svg": "adad283092bcb2851042bc995cb7fd0c5c1409f4722b6e625e8b9544ad5affe2",
   "scripts/assets/car-decals/art/bumper-fog-city.svg": "40c961bb0516c5b3db68efcf01ac0ecacd00ab7e589c8a3ddad81164e27f748f",
   "scripts/assets/car-decals/art/bumper-student-driver.svg": "fde779627262125a9837d244224077e6d12aa470c5903d4b29a86ddc62b11ba6",
@@ -23,6 +26,12 @@
   "scripts/assets/car-decals/art/clean-air-2025.svg": "0996cee306c65d773c3b112d6c9ee228681af54d77aa651a241ce233463ae720",
   "scripts/assets/car-decals/art/delivery-word.svg": "bc5313fe17d82ff0901314fa83af2c0bef5643eb6b171dff5cb36ddf10a4f326",
   "scripts/assets/car-decals/art/digits.svg": "1bde65b04e5cf6f5b482439f81763cb4969802e46a90172afae46285a71bd940",
+  "scripts/assets/car-decals/art/parcel-fedup-rear.svg": "d8266d8acb62c75907daf690d81ea3fed2ec9961c01ea64add9667d8a72a3e77",
+  "scripts/assets/car-decals/art/parcel-fedup-side.svg": "3b423b6d41e2ed6982cf16a19a21bd25980878b37c2c1a86eeecc14ab1693ccf",
+  "scripts/assets/car-decals/art/parcel-sloth-rear.svg": "2c10fb7bd173529b21da77c6c1359c9a5f0a0dceec69cb45ca83db738b32412f",
+  "scripts/assets/car-decals/art/parcel-sloth-side.svg": "9dddf50358dd951814b79ac7884907993be904f59a7e1a0d43df18cbf8ce3e83",
+  "scripts/assets/car-decals/art/parcel-whoops-rear.svg": "5ff9e7ddc9b4826dab980b280acb9fe4b83959438bc7a2f7b3e1b25f98bf6613",
+  "scripts/assets/car-decals/art/parcel-whoops-side.svg": "ead6daa8345a2a5d8ea60f81e1ab3a27012bc6d11a1ae1fce7a912e621b22389",
   "scripts/assets/car-decals/art/permit-a-2019.svg": "8226da8b9dff7a0f6d261ff1a94c4e6640e95070b568d4699126810fbc89f2bd",
   "scripts/assets/car-decals/art/permit-j-2020.svg": "bc576d4ff36bf7644f2c489a8aa92ca7a600d281b7377f65b67a99b26d03de79",
   "scripts/assets/car-decals/art/permit-n-2021.svg": "41658572a06fc03a9fa073b3a521d7fa06fdf6bb27b23418b7767be7ca14284f",
@@ -62,7 +71,7 @@
   "scripts/assets/car-decals/art/trade-plumbing.svg": "8d609d48038886b5cc936fa21b640bbcd181835cd4fb831f692b8103bef53241"
  },
  "outputs": {
-  "car-decals-albedo.png": "61c731eb2b5c28c91a84a5ef7eecaf25a76b1b95300a4cc55971c8286eaf7d86",
-  "car-decals-aux.png": "ad2b0f1226816cc10c06fd979a3dc7b9cec6d75c62957d3bcda62dae9b92b797"
+  "car-decals-albedo.png": "94080c3d2b0d617a1950ff46891ae879cc9492f6f1aee9e583a4497e997f5881",
+  "car-decals-aux.png": "34c348cc9e2b6f525e0d888cbfb61375b191dbd962d8cbba803b4affe861c092"
  }
 }

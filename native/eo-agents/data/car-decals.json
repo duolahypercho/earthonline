@@ -193,6 +193,19 @@
       }
     },
     {
+      "id": "car/livery/parcel-brands",
+      "master": "decal",
+      "source": "owner, 2026-12-25: vans of made-up parcel brands people recognise as a joke, beside plain white ones; nothing copied from a real carrier",
+      "note": "Three invented parcel companies, each with its own name, drawing and letter shapes: jungle sloth, Whoops and Fed Up. The body's paint picks the brand: a van in the blue or the brown of the commercial paint list is that company's, a share of the white ones are the third's, the other white vans stay bare or carry a trade.",
+      "params": {
+        "sloth_paint": {"value": "#2F4A68", "wgsl": "AG_CAR_DECAL_SLOTH_PAINT", "source": "derived: the commercial paint list's fleet-blue (data/agents-js.json)"},
+        "whoops_paint": {"value": "#5A4637", "wgsl": "AG_CAR_DECAL_WHOOPS_PAINT", "source": "derived: the commercial paint list's brown (data/agents-js.json)"},
+        "fedup_paint": {"value": "#E9EAE6", "wgsl": "AG_CAR_DECAL_FEDUP_PAINT", "source": "derived: the commercial paint list's fleet-white (data/agents-js.json)"},
+        "fedup_share": {"value": 0.22, "bounds": [0.0, 1.0], "wgsl": "AG_CAR_DECAL_FEDUP_SHARE", "source": "estimate: the share of fleet-white vans that are Fed Up's, about as many as the blue and the brown ones (weights 9 and 6 of 86 against white's 46)"},
+        "rewrap": {"value": 4.0, "unit": "year", "bounds": [1.0, 15.0], "wgsl": "AG_CAR_DECAL_REWRAP", "source": "estimate: a parcel fleet renews its lettering before the film's six year life ends, so no brand is older than this"}
+      }
+    },
+    {
       "id": "car/livery/carrier-marks",
       "master": "decal",
       "source": "49 CFR 390.21 (Cornell LII): a self-propelled commercial vehicle shows its carrier's name and 'USDOT' with its number on both sides, in sharply contrasting letters legible at 50 ft in daylight",

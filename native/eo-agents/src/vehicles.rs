@@ -664,11 +664,13 @@ fn cook_model(
                 Some(Source::Workshop(id)) => Source::Workshop(id).role(source),
                 _ => crate::automotive::blender_slot(source),
             };
-            let recognized = finishes && crate::automotive::SLOTS.iter().any(|s| s.0 == semantic);
+            let named = crate::automotive::SLOTS.iter().any(|s| s.0 == semantic);
+            let recognized = finishes && named;
             let front = recognized && (matches!(semantic, "VehicleWindshield" | "VehicleWindshieldInner")
                 || (semantic == "VehicleGlass" && matches!(crate::automotive::blender_slot(name).0, "VehicleWindshield")));
             let slot = if front && semantic != "VehicleWindshieldInner" { "VehicleWindshield" }
-                else if recognized { semantic } else { crate::automotive::without_words(source) };
+                // "Role@finish" is its role with the finishes off too: only the finish is left out
+                else if recognized || (named && source.contains('@')) { semantic } else { crate::automotive::without_words(source) };
             let badge = panels && slot == "VehicleChrome" && badge_disc(name, plo, phi);
             let local = match p.material().index() {
                 Some(i) if badge => *mat_index.entry(usize::MAX - 1 - i).or_insert_with(|| {
@@ -684,9 +686,9 @@ fn cook_model(
                     if recognized && matches!(slot, "VehicleGlass" | "VehicleGlassTint" | "VehicleWindshield" | "VehicleWindshieldInner" | "VehicleHeadlampLens" | "VehicleTaillampLens" | "VehicleIndicatorLens" | "VehicleReverseLens" | "VehicleInstrumentGlass") {
                         m.flags |= F_BLEND | F_GLASS | crate::F_THIN_GLASS;
                     }
-                    // A tail guide carries its optical ribbon in UV1, independent
-                    // of the packed paint atlas. Plain tail lamps keep the LED pattern.
-                    if m.flags & M_TAIL != 0 && reader.read_tex_coords(1).is_some() {
+                    // A tail or running light guide carries its optical ribbon in UV1, independent
+                    // of the packed paint atlas. Plain lamps keep the LED pattern.
+                    if m.flags & (M_TAIL | M_DRL) != 0 && reader.read_tex_coords(1).is_some() {
                         m.layer = LAMP_GUIDE_LAYER;
                     }
                     if car_materials {

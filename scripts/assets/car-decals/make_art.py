@@ -4,8 +4,8 @@
 Every sticker is drawn here, in millimetres at its real size, from the sizes and
 colours of native/eo-agents/data/car-decals.json, as an SVG in art/ (a small
 subset: rect, circle, polygon and round-capped stroked paths; glyphs.py's own
-stroke font for every letter). The art is generic: no state name, seal, agency
-mark, company name or real number. art/cells.json lists the cells the atlas
+stroke font for every letter; the parcel brands' own in parcel_letters.py). The art is
+generic: no state name, seal, agency mark, real company's name or real number. art/cells.json lists the cells the atlas
 packs (build_atlas.py) with each one's texel density and whether the shader tints
 it (white art on a clear ground, coloured per car).
 
@@ -22,6 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import glyphs  # noqa: E402
+import parcel_brands  # noqa: E402
 
 REPO = HERE.parents[2]
 RECORDS = REPO / "native/eo-agents/data/car-decals.json"
@@ -270,7 +271,8 @@ def cells(recs: dict) -> list[tuple[str, Svg, dict]]:
     x = wd + 12
     s.poly([(x, 4 + 0.3 * cap), (x + 0.45 * cap, 4 + 0.3 * cap), (x + 0.45 * cap, 4), (x + 0.85 * cap, 4 + 0.5 * cap), (x + 0.45 * cap, 4 + cap), (x + 0.45 * cap, 4 + 0.7 * cap), (x, 4 + 0.7 * cap)], WHITE)
     out.append(("delivery-word", s, {"record": dv["id"], "density": 1, "tint": True}))
-    return out
+    # --- the made-up parcel brands (their own colours)
+    return out + parcel_brands.cells(Svg)
 
 
 def main(argv: list[str] | None = None) -> int:

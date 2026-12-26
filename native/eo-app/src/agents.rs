@@ -3780,8 +3780,16 @@ impl AgentRuntime {
     }
 
     /// Start loading (library, simulation network) around `focus` = (x, z, yaw).
+    /// With `--vehicle-workshop` the active Blender export is in the library too, so a still
+    /// (`--shots`, body "localCoupe") can stand it on the street.
     pub fn start(world: &World, args: &Args, focus: [f64; 3]) -> Self {
-        Self::start_mode(world, args, focus, false, None, None)
+        let workshop = args.game.vehicle_workshop
+            .then(|| eo_agents::library::local_coupe::LocalCoupe::for_play(true)
+                .inspect_err(|e| eprintln!("agents: no workshop vehicle: {e:#}")).ok())
+            .flatten()
+            .map(|c| c.with_textures(!args.look.pbr.has(eo_render::brdf::PbrFeatures::SKIP_MAPS))
+                .with_instruments(args.game.workshop_instruments));
+        Self::start_mode(world, args, focus, false, workshop, None)
     }
 
     pub fn start_play(world: &World, args: &Args, focus: [f64; 3], model: eo_player::vehicle::VehicleModel, coupe_textures: bool, coupe_optics: bool) -> Result<Self> {

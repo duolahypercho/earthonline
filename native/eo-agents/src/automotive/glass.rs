@@ -1184,9 +1184,11 @@ mod tests {
         }
         // Glass that leans in sends the ray up, twice its lean over the eye's: a metre away it
         // meets a head, from two metres only the upright glass of vans, trucks and buses does.
+        // The delivery van is not one of them: its glass leans in 8 degrees, and the front view it
+        // was built from (tmp/delivery-van/refs/full/front.png) measures 11 at window height.
         let shows = |away: usize| found.values().filter(|(_, r)| r[away].iter().any(|s| *s > 0.005)).count();
         println!("a person shows in the side windows of {} / {} / {} of {} bodies", shows(0), shows(1), shows(2), found.len());
-        assert!(shows(0) >= 14 && shows(2) >= 4, "{found:?}");
+        assert!(shows(0) >= 14 && shows(2) >= 3, "{found:?}");
         let upright: Vec<_> = found.iter().filter(|(_, (lean, _))| lean.abs() < 8.0).collect();
         assert!(!upright.is_empty() && upright.iter().all(|(_, (_, r))| r.iter().flatten().all(|s| *s > 0.005)), "upright windows: {upright:?}");
     }
