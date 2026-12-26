@@ -6,6 +6,9 @@
 // city's own `look_light`.
 
 const AG_M_PAINT: u32 = 256u;
+// eo-agents automotive.rs: a working vehicle's paint, and one in its file's own colour
+const AG_M_COMMERCIAL: u32 = 262144u;
+const AG_M_OWN_PAINT: u32 = 524288u;
 const AG_M_TAIL: u32 = 512u;
 const AG_M_BRAKE: u32 = 1024u;
 const AG_M_INDICATOR: u32 = 2048u;
@@ -4051,7 +4054,10 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // byte belongs to player finishes. Traffic retains its own paint color.
     let family = -base.params.w;
     let body_vinyl = family == 8. && base.rough_flatten < 0. && (a.clip >> 24u) != 0u;
-    let custom_paint = (family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl;
+    // (car-paint.json car/paint/commercial) a working vehicle's single-stage enamel: its colour
+    // itself under an older, peeled gloss, no flakes, and no finish of its own
+    let works = (base.flags & AG_M_COMMERCIAL) != 0u;
+    let custom_paint = !works && ((family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl);
 // sf:CAR_FLEET_FINISH+
     // (`--car-fleet-finish`) traffic whose paint is bound to the master's records
     // (`--vehicle-materials`): the records' share of it keeps the flakes, the rest is a solid gloss
@@ -4173,6 +4179,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
 // sf:BUS_LIVERY+
     (*g).s.albedo = select((*g).s.albedo, lv.coat.rgb, lv.on & ((base.flags & AG_M_PAINT) != 0u));
 // sf:end
+    (*g).s.albedo = select((*g).s.albedo, base.base.rgb, (base.flags & AG_M_OWN_PAINT) != 0u); // the cargo box's white
     // Use only scalar variation from an authored atlas. Its original
     // pigment must not tint the instance, even at grazing angles.
     var painted_fraction = 1.;
@@ -4245,7 +4252,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         (*g).s.albedo *= mix(vec3f(0.40, 0.28, 0.30), vec3f(1.), face);
     } else if (!custom_paint && (base.flags & AG_M_PAINT) != 0u) {
         // (`--car-wear`: CM3's layer chalks failed clear coat instead, car_age.wgsl)
-        (*g).s.albedo = (*g).s.albedo * AG_CAR_BASE_COAT * mix(vec3<f32>(1.0), AG_CAR_CHALK, age /* CAR_WEAR_AGE */);
+        (*g).s.albedo = (*g).s.albedo * select(AG_CAR_BASE_COAT, 1.0, works) * mix(vec3<f32>(1.0), AG_CAR_CHALK, age /* CAR_WEAR_AGE */);
     }
     // Road grime (`--grime`) on the body, its trim and liveries (`--car-wear`: CM3's layer instead).
     let paint = (AG_FAM_PAINT && (base.flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
@@ -4309,6 +4316,11 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         if (muni) {
             flake = select(1.0, 0.0, muni_red); // (`--muni-livery`) a metallic silver, a solid red
         }
+        flake = select(flake, 0.0, works);
+        // a silver or grey metallic returns its own colour: the lacquer is the coat's lobe, so
+        // AG_CAR_BASE_COAT (car-finishes.json) took it out of the base a second time
+        let own = grey && pl > 0.08 && pl < 0.6 && flake > 0.0 && !custom_paint && !coupe_paint && !muni && (base.flags & AG_M_PAINT) != 0u;
+        (*g).s.albedo = (*g).s.albedo * select(1.0, 1.0 / AG_CAR_BASE_COAT, own);
 // sf:BUS_LIVERY+
         flake = select(flake, lv.coat.a, lv.on);
 // sf:end
@@ -4373,6 +4385,12 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.78, wet_car);
         }
 // sf:end
+        if (works) {
+            // an old lacquer's roughness (car-finishes.json coat_rough_old) and its orange peel;
+            // wet, the water's own gloss as above
+            sky_coat_rough = mix(ag_car_aa(AG_CAR_COAT_OLD + AG_CF_PEEL_ROUGH, d.dn), sky_coat_rough, smoothstep(0.08, 0.45, wet));
+            k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
+        }
         if (custom_paint && !muni) {
             let satin = finish == 4u;
             let gloss = select(0.085, 0.055, base.layer == -6 && (ag.misc.z & 1024u) != 0u);
@@ -4382,11 +4400,20 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             ag_topcoat(g,a,local,nb,d,flake);
             k.far_rough = ag_car_aa(sky_coat_rough, AG_CAR_FAR_AA * d.dn);
         }
+// sf:CAR_PAINT_DRAW-
+        // black paint under lacquer: the binder reflects nothing of its own (the indices match,
+        // car-paint.json car/paint/flake-layer), so its 4 % lobe goes and the pigment's colour
+        // is all the base returns; the lacquer keeps the sky's reflection. Black is linear
+        // luminance under 0.02 (the fleet's black is 0.009, its graphite 0.024)
+        if (dot((*g).s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) < 0.02) {
+            (*g).s.metal = 1.0;
+        }
+// sf:end
 // sf:CAR_PAINT_DRAW+
         // (`--car-paint-master`) the base coat as pigment and flakes, under the layers to come
         // (`ag_cp_settle` ends it after them; the fleet's metallic
         // share is AG_CAR_FLAKE_METAL x its flakes; a custom, coupe or livery finish's is its coverage)
-        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY), !custom_paint && !coupe_paint && (base.flags & AG_M_PAINT) != 0u);
+        ag_cp_paint(g, &k, a, local, nb, d, select((*g).s.metal / AG_CAR_FLAKE_METAL, (*g).s.metal, (custom_paint && !muni) || coupe_paint || role == AG_ROLE_LIVERY), !own && !works && !custom_paint && !coupe_paint && (base.flags & AG_M_PAINT) != 0u);
 // sf:end
         return k;
     }

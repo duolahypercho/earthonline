@@ -35,6 +35,36 @@ pub struct Instance {
     /// The surface library's picture this finish is grained with ([`surfaces::NAMES`]), "" for none.
     pub surface: &'static str,
 }
+/// A working vehicle's paint, and one in the colour its own file gives (agents_draw.wgsl).
+pub const M_COMMERCIAL: u32 = 1 << 18;
+pub const M_OWN_PAINT: u32 = 1 << 19;
+
+/// (car-paint.json `car/paint/commercial`) Body `id`'s levels with its paint and livery
+/// marked as a working vehicle's; at 2 its `VehiclePaint` takes its cargo box's white.
+pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::CookedBody>; 3]) -> std::borrow::Cow<'a, [Option<crate::vehicles::CookedBody>; 3]> {
+    let kind = crate::car_paint::records().get("car/paint/commercial").and_then(|r| r.param(id).ok()?.value.components().ok()?.first().copied()).unwrap_or(0.0);
+    let mut lods = std::borrow::Cow::Borrowed(lods);
+    if kind < 1.0 {
+        return lods;
+    }
+    for body in lods.to_mut().iter_mut().flatten() {
+        let white = body.material_names.iter().position(|n| n.starts_with("VehicleLiveryBodyWhite")).map(|i| body.materials[i].base);
+        for (m, name) in body.materials.iter_mut().zip(&body.material_names) {
+            if name.starts_with("VehiclePaint") || name.starts_with("VehicleLivery") {
+                m.flags |= M_COMMERCIAL;
+            }
+            if let Some(white) = white
+                && kind >= 2.0
+                && name.starts_with("VehiclePaint")
+            {
+                m.base = white;
+                m.flags |= M_OWN_PAINT;
+            }
+        }
+    }
+    lods
+}
+
 /// The paints come first in the records (`car/finish/`), then the other finishes.
 pub const PAINT_COUNT: usize = 48;
 
@@ -483,6 +513,23 @@ mod tests {
                 assert!(repaintable, "{id} LOD {lod} has no paintable body");
             }
         }
+    }
+
+    /// The box truck's cab is marked and takes its cargo box's white; a sedan is left alone.
+    #[test]
+    fn automotive_commercial_paint_by_body() {
+        let glb = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../public/assets/vehicles/studio-cars/boxTruck-lod0.glb")).unwrap();
+        let cooked = crate::vehicles::cook_body_with(&glb, &crate::vehicles::LampColours::from_js(&crate::catalog::AgentsJs::load().unwrap()), false).unwrap();
+        let lods = [Some(cooked), None, None];
+        assert!(matches!(commercial_paint("sedan", &lods), std::borrow::Cow::Borrowed(_)));
+        let out = commercial_paint("boxTruck", &lods);
+        let body = out[0].as_ref().unwrap();
+        let of = |start: &str| body.materials[body.material_names.iter().position(|n| n.starts_with(start)).unwrap()];
+        let (cab, cargo) = (of("VehiclePaint"), of("VehicleLiveryBodyWhite"));
+        assert_eq!(cab.base, cargo.base);
+        assert_eq!(cab.flags & (M_COMMERCIAL | M_OWN_PAINT), M_COMMERCIAL | M_OWN_PAINT);
+        assert_eq!(cargo.flags & (M_COMMERCIAL | M_OWN_PAINT), M_COMMERCIAL);
+        eprintln!("cargo box white {:?}", cargo.base);
     }
 
     #[test]
