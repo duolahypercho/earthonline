@@ -4,15 +4,37 @@ use super::{Cut, Tessellation, hairline, noise, spline};
 use glam::{Vec3, vec3};
 use std::f32::consts::PI;
 
+// Compress the side volume outside the temple, leaving room for the ear.
+fn contour(mut p: Vec3) -> Vec3 {
+    let x = p.x;
+    let depth = (p.z.abs() - 0.2).clamp(0., 0.5);
+    let side = (x.abs() - 1.01).max(0.);
+    let edge = (side / 0.18).min(1.);
+    let side = side * edge * (2. - edge);
+    let factor = 0.12 + depth * 0.48;
+    p.x -= x.signum() * factor * side;
+    // Tuck the light side behind the ear before the waves drop.
+    let tuck = ((-x - 0.66) * 1.65).clamp(0., 1.);
+    let lift = (1. - (p.y + 0.18).abs() * 1.25).clamp(0., 1.);
+    let tuck = tuck * lift * lift * (3. - 2. * lift);
+    p.z -= 0.31 * tuck;
+    p.x -= 0.08 * tuck * (0.5 + 0.5 * p.z.clamp(0., 1.));
+    p
+}
+
 // Keep the part and crown in the same place as the short cut. Beyond the
 // ear the wave crests drift across the head, then the ends turn outwards.
 fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
     // Overlapping ribbons may extend past the first section. Ease that
     // extension so their tips do not dip down in front of the part.
     let u = u - 0.58 * u.min(0.) * (1. - 3. * t).max(0.);
+    let u = u - 0.80 * (u - 1.).max(0.);
     let s = (2. * t - 1.).max(0.);
     let body = seed - 0.5;
-    let angle = 0.763 + 2.416 * u;
+    // At the nape, long guide spans can reverse the lining on the
+    // first turn. Ease the underlayer towards the outside of the bend.
+    let nape = (u - 0.66).max(0.);
+    let angle = 0.763 + 2.416 * u - if inner { 0.51 * nape } else { 0. };
     let radial = vec3(side * angle.sin(), 0., angle.cos());
     let along = vec3(side * angle.cos(), 0., -angle.sin());
     let crest = (5. * u + 0.84 * side + 0.45 * body).sin();
@@ -27,10 +49,11 @@ fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
     let overlap = if inner { 0.044 } else { 0.005 };
     let part = (1. - 2.5 * u).clamp(0., 1.);
     let x = -0.234 + 0.216 * u + (0.012 * body - side * overlap) * (1. - 3. * t).max(0.) * part;
-    let z = 0.825 - 1.495 * u;
+    let z = 0.825 - 1.495 * u + 0.43 * (u - 0.72).max(0.);
     let root = vec3(x, (1. - x * x - z * z).max(0.12).sqrt(), z).normalize();
     let h = (t * 2.).min(1.);
-    let dir = root.lerp(radial, h) + Vec3::Y * (0.28 * (PI * h).sin() + 0.045 * h);
+    let crown = 0.28 - if inner { 0. } else { 0.84 * nape.min(0.32) };
+    let dir = root.lerp(radial, h) + Vec3::Y * (crown * (PI * h).sin() + 0.045 * h);
     let lift_off = (h * 3.).min(1.);
     let radius = if inner { 1.045 - 0.048 * part } else { 1.045 };
     let r = radius + (1.218 - radius) * lift_off;
@@ -55,8 +78,13 @@ fn fall(side: f32, u: f32, t: f32, seed: f32, inner: bool) -> Vec3 {
         vec3(0.14 * bend, -0.23 * bend, 0.54 * bend)
     };
     let p = p + arc * temple * temple;
+    // Overlap the back of the two banks as they settle over the crown.
+    let p = p - Vec3::X * (side * 0.045 * (3. * (u - 0.7)).clamp(0., 1.) * lift * lift);
     let p = p + radial * (0.109 * angle.sin().powi(4) * h * (1. - 0.56 * s));
-    if inner { p - radial * (0.041 * lift) } else { p }
+    let p = if inner { p - radial * (0.041 * lift) } else { p };
+    let tip = ((t - 0.62).max(0.) / 0.38).powi(2);
+    let sway = (7.7 * u + side + 0.56 * body).sin();
+    contour(p + vec3(0.022 * side * sway, 0.096 * body + 0.032 * layer, 0.042 * sway) * tip)
 }
 
 // The inner edge travels close to the forehead. The outside edge lifts
@@ -77,20 +105,25 @@ fn sweep(u: f32, t: f32, seed: f32) -> Vec3 {
         vec3(0.943, -0.045, 0.956) + vec3(0.28, 0.23, -0.31) * u,
         vec3(1.044, -0.259, 0.817) + vec3(0.275, 0.17, -0.30) * u,
         vec3(1.093, -0.49, 0.755) + vec3(0.235, 0.14, -0.31) * u,
-        vec3(0.946, -0.71, 0.878) + vec3(0.205, 0.18, -0.32) * u,
-        vec3(0.982, -0.911, 0.857) + vec3(0.235, 0.18, -0.31) * u,
+        vec3(0.988, -0.71, 0.836) + vec3(0.205, 0.18, -0.32) * u,
+        vec3(0.979, -0.911, 0.831) + vec3(0.235, 0.18, -0.31) * u,
         vec3(1.127, -1.134, 0.718) + vec3(0.21, 0.18, -0.32) * u,
     ];
     let bend = (t * 4.1 * PI + 1.72 * u + 0.68 * body).sin();
     let drift = vec3(0.078 * bend, 0.2 * body, 0.071 * body - 0.053 * bend);
     let fringe = (1. - 4. * t).max(0.);
     let edge = Vec3::Y * (0.052 * body * (PI * (2.9 * t).min(1.)).sin());
-    spline(&path, t) + drift * (t * t) + arc * (fringe * fringe * (3. - 2. * fringe)) + edge
+    contour(spline(&path, t) + drift * (t * t) + arc * (fringe * fringe * (3. - 2. * fringe)) + edge)
 }
 
 pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bool) {
     let fall = if lob { super::lob::fall } else { fall };
-    let grid = Tessellation::new(level, dense);
+    let grid = Tessellation {
+        // Keep the loose fibres close to the guide on the tight bends
+        // above the ear and at the back of the part.
+        wisp_bend: if lob { 1. } else { 0.40 },
+        ..Tessellation::new(level, dense)
+    };
     let lining = Tessellation {
         count: (grid.count / 2).max(4),
         along: grid.along.min(12),
@@ -169,12 +202,13 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bo
 // shorter fibres on the same scalp, with a few curling back towards
 // the brow. They stay close to the head, even when the long ends sway.
 fn edge(cut: &mut Cut, salt: u32, lob: bool) {
-    let steps = 4;
+    let steps = 6;
     cut.edge = Some((cut.vertices.len(), steps));
     cut.fit_edge_rows = true;
     let part = if lob { -0.284 } else { -0.234 };
     let count = if lob { 208 } else { 180 };
-    for i in 0..236 {
+    let part_count = 80;
+    for i in 0..count + part_count {
         let key = salt + 5 * i;
         let side = if i % 2 == 0 { -1. } else { 1. };
         let (root, tangent, length, lift) = if i < count {
@@ -201,24 +235,32 @@ fn edge(cut: &mut Cut, salt: u32, lob: bool) {
         } else {
             // Stagger the roots along the split. The comb line curves
             // towards the crown and the shafts leave it at a shallow angle.
-            let h = (i as f32 - count as f32 + noise(key)) / (236 - count) as f32;
-            let z = 0.82 - 0.51 * h;
-            let x = part + 0.091 * h + 0.012 * (9. * h).sin() + 0.015 * (noise(key + 1) - 0.5);
+            let h = (i as f32 - count as f32 + noise(key)) / part_count as f32;
+            let z = 0.82 - 0.55 * h;
+            let x = part + 0.105 * h + 0.019 * (9. * h).sin() + 0.047 * (noise(key + 1) - 0.5);
             let root = vec3(x, (1. - x * x - z * z).sqrt(), z);
             let along = vec3(0., z, -root.y).normalize();
-            let tangent = along.cross(root) * side + along * (0.18 + 0.49 * noise(key + 2));
-            let length = 0.21 + 0.22 * noise(key + 3);
-            let lift = if lob { 0.021 } else { 0.114 };
+            let tangent = along.cross(root) * side + along * (0.16 + 0.33 * noise(key + 2));
+            let length = 0.40 + 0.36 * noise(key + 3);
+            let lift = if lob { 0.172 - 0.104 * h } else { 0.251 - 0.041 * h };
             (root, tangent.normalize(), length, lift)
         };
         let lateral = root.cross(tangent);
         let seed = noise(key + 4);
-        let width = if i < count { 0.004 + 0.003 * seed } else { 0.008 + 0.004 * seed };
-        let curl = 0.098 * (noise(key + 1) - 0.5);
+        let width = 0.004 + 0.003 * seed;
+        let curl = 0.103 * (noise(key + 1) - 0.5);
         cut.sheet([1, steps], (seed * 255.) as u8, 0.04, true, |u, t| {
             let drift = curl * t * t + (u - 0.5) * width * (1. - 0.54 * t * t);
             let direction = (root + tangent * (t * length) + lateral * drift).normalize();
-            let rise = 0.002 + 0.008 * t + lift * (PI * t).sin();
+            let rise = if i < count {
+                0.002 + 0.008 * t + lift * (PI * t).sin()
+            } else {
+                // Lift away from the split early and follow the crown.
+                // The trailing end sinks into the next lock.
+                let height = (t * 2.6).min(1.);
+                0.002 + (lift + 0.06 * (seed - 0.5)) * height * (2. - height)
+                    + 0.034 * (PI * t).sin() - 0.071 * t * t
+            };
             direction * (1. + rise)
         });
     }

@@ -132,6 +132,7 @@ struct Tessellation {
     along: usize,
     count: usize,
     wisps: usize,
+    wisp_bend: f32,
 }
 impl Tessellation {
     fn new(level: usize, dense: bool) -> Self {
@@ -147,6 +148,7 @@ impl Tessellation {
             along,
             count,
             wisps,
+            wisp_bend: 1.,
         }
     }
 }
@@ -240,7 +242,7 @@ impl Cut {
                 } else {
                     0.86
                 };
-                let bend = 0.078 + reach * noise(f + 2);
+                let bend = (0.078 + reach * noise(f + 2)) * tess.wisp_bend;
                 let phi = noise(f + 3) * TAU;
                 let end = 0.66 + 0.34 * noise(f + 4);
                 self.sheet([1, tess.along], (offset * 255.) as u8, free, true, |u, t| {
@@ -607,6 +609,7 @@ fn rolls(cut: &mut Cut, tess: &Tessellation, key: u32) {
         along: if tess.wisps > 0 { 32 } else { (tess.along + 6).max(12) },
         count: tess.count,
         wisps: tess.wisps * 2,
+        ..*tess
     };
     let lanes = if tess.across > 2 { 4 } else { tess.across };
     for (i, (start, turn, volume)) in [
@@ -860,6 +863,7 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
                 wisps: 0,
                 across: tess.across.min(3),
                 along: tess.along.min(if tess.wisps > 0 { 9 } else { 15 }),
+                ..tess
             };
             // Share the lining budget between the forehead and the crown.
             let facing = Tessellation {
