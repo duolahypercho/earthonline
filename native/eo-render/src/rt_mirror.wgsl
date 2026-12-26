@@ -267,7 +267,8 @@ fn rm_trace(@builtin(global_invocation_id) gid: vec3u) {
     var past = 0.0;
     // silvered glass (agents_draw.wgsl AG_MIRROR_ROUGH and AG_MIRROR_R): smoother and brighter than
     // any lacquer or chrome (look_light.wgsl keeps every roughness at 0.04 or more in play)
-    if (gc.a < 0.045 && min(gd.r, min(gd.g, gd.b)) > 0.4) {
+    let glass_mirror = gc.a < 0.045 && min(gd.r, min(gd.g, gd.b)) > 0.4;
+    if (glass_mirror) {
         let own = rm_cabin(o, n);
         if (own != 0u) { o += l * rm_leave_cabin(o, l, own); }
     }
@@ -277,7 +278,20 @@ fn rm_trace(@builtin(global_invocation_id) gid: vec3u) {
     var rad: vec3f;
     if (hit.hit) {
 // sf:DYNAMIC_LIGHTING+
-        rad = rr_bounced_hit(hit, o, l, true);
+        // a car met by a mirror's ray: its paint without the hit's open-sky coat (in a street
+        // the body mirrors the walls, and every car read blue), then the lacquer's own 4 % head
+        // on, rising at the edge, of what one more ray along it meets
+        let lacquered = glass_mirror && (hit.flags & RT_HF_CAR_PAINT) != 0u && (hit.flags & (RT_HF_HEADLIGHT | RT_HF_TAILLIGHT)) == 0u;
+        rad = rr_bounced_hit(hit, o, l, !lacquered);
+        if (lacquered) {
+            let at = o + l * hit.t + hit.n * 0.02;
+            let along = reflect(l, hit.n);
+            let fresnel = 0.04 + 0.96 * pow(1.0 - saturate(dot(hit.n, -l)), 5.0);
+            let second = rt_hit(at, along, 0.02, rr.fwd.w);
+            var seen: vec3f;
+            if (second.hit) { seen = rr_bounced_hit(second, at, along, false); } else { seen = rr_eval_miss(at, hit.n, at, along, 0.0, gd.a * 4.0).rgb; }
+            rad = mix(rad, max(seen, vec3f(0.0)), fresnel);
+        }
 // sf:!DYNAMIC_LIGHTING&!RT_REFINE+
         rad = rt_hit_light(hit, o, l, rr.params.z, 2.0 * rr.fwd.w);
 // sf:!DYNAMIC_LIGHTING&RT_REFINE+
