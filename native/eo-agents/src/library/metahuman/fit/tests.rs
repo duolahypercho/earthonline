@@ -1261,7 +1261,7 @@ fn portrait_hair_changes_the_silhouette_without_moving_the_face_or_body() {
     let rest = reference.meshes[reference.models[model].meshes[0] as usize];
     let count = 3 * original.attach_tri_count as usize;
     let face = &reference.indices[rest.first_index as usize..][..count];
-    for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail, PortraitHair::Waves] {
+    for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail, PortraitHair::Waves, PortraitHair::Lob] {
         let lib = make(style);
         let installed = lib.meta.metahuman_actor.as_ref().unwrap();
         assert_eq!(installed.stature_m, cast.stature_m);
@@ -1298,14 +1298,14 @@ fn portrait_hair_changes_the_silhouette_without_moving_the_face_or_body() {
                 if matches!(lib.hero_extra[k].attrs, [HERO_GROOM_LOCK, _, _, 0x86]) {
                     locks += 1;
                 }
-                ext = ext.max(if !matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail | PortraitHair::Waves) {
+                ext = ext.max(if !matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail | PortraitHair::Waves | PortraitHair::Lob) {
                     v.pos[1] - installed.crown_y.unwrap()
                 } else {
                     -v.pos[1] + installed.crown_y.unwrap()
                 });
             }
             assert!(
-                ext > if matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail | PortraitHair::Waves) { 0.24 } else { 0.016 },
+                ext > if matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail | PortraitHair::Waves | PortraitHair::Lob) { 0.24 } else { 0.016 },
                 "lost {style:?} on mesh {m}: {ext}"
             );
             if m == meshes[0] || Some(m) == installed.portrait_mesh {

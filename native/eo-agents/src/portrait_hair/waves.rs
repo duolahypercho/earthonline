@@ -72,7 +72,8 @@ fn sweep(u: f32, t: f32, seed: f32) -> Vec3 {
     spline(&path, t) + drift * (t * t)
 }
 
-pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
+pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool, lob: bool) {
+    let fall = if lob { super::lob::fall } else { fall };
     let grid = Tessellation::new(level, dense);
     let lining = Tessellation {
         count: (grid.count / 2).max(4),
@@ -80,7 +81,19 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
         wisps: 0,
         ..grid
     };
-    let trim = if dense { 0. } else { 0.12 };
+    let trim = if dense {
+        0.
+    } else if lob {
+        0.09
+    } else {
+        0.12
+    };
+    // The sparse lob needs wider tips where fine flyaways disappear.
+    let free = if dense { 0.64 } else { 0.49 };
+    let lining_free = if lob { 0.35 } else { 0.43 };
+    let lining_length = if lob { 0.82 } else { 0.83 };
+    let outer_free = if lob { free } else { 0.79 };
+    let fringe_free = if lob { free } else { 0.70 };
     let framing = Tessellation {
         count: (grid.count * 2 / 5).max(3),
         ..grid
@@ -90,10 +103,10 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
         let first = cut.sheets.len();
         let key = salt + if side < 0. { 4096 } else { 0 };
         let span = |u| if side < 0. { 1. - u } else { u };
-        cut.layer_profile(&lining, key + 8192, 0.43, true, |u, t, s| {
-            fall(side, span(u), t * 0.83, s, true)
+        cut.layer_profile(&lining, key + 8192, lining_free, true, |u, t, s| {
+            fall(side, span(u), t * lining_length, s, true)
         });
-        cut.layer_profile(&grid, key, 0.79, true, |u, t, s| {
+        cut.layer_profile(&grid, key, outer_free, true, |u, t, s| {
             fall(side, span(u), t, s, false) + Vec3::Y * (trim * t.powi(4))
         });
         // A two-segment reduction needs a sample on the crown before
@@ -122,11 +135,19 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
     };
     feather(&mut cut.vertices[first_side..], 1.75);
     let first_fringe = cut.vertices.len();
-    cut.layer_profile(&framing, salt + 16384, 0.70, true, |u, t, s| {
-        sweep(u, t, s) + Vec3::Y * (trim * t.powi(4))
+    cut.layer_profile(&framing, salt + 16384, fringe_free, true, |u, t, s| {
+        if lob {
+            let setback = trim * t * t;
+            super::lob::sweep(u, t - setback, s) + Vec3::Y * (trim * 0.25 * t.powi(4))
+        } else {
+            sweep(u, t, s) + Vec3::Y * (trim * t.powi(4))
+        }
     });
     feather(&mut cut.vertices[first_fringe..], 0.40);
     if grid.wisps > 0 {
         baby_hairs(cut, salt + 20480, 100, 4);
+        if lob {
+            super::lob::lift_temple_wisps(cut);
+        }
     }
 }

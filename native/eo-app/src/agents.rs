@@ -8503,6 +8503,9 @@ mod tests {
         assert!(matches!(read(&mut s, &[]), (Ponytail, Ponytail)));
         s.set_layer(layer(r#"{"world":{"npc/portrait.actor_hair":"waves"}}"#)).unwrap();
         assert!(matches!(read(&mut s, &[]), (Source, Waves)));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"waves","npc/portrait.actor_hair":"lob"}}"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Waves, Lob)));
+        assert!(matches!(read(&mut s, &["--no-portrait-hair"]), (Source, Source)));
         s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"varied","npc/portrait.actor_hair":"ponytail"}}"#)).unwrap();
         assert!(matches!(read(&mut s, &[]), (Varied, Ponytail)));
         assert!(s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"unknown"}}"#)).is_err());
