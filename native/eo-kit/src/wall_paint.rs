@@ -97,7 +97,7 @@ pub fn cache_tag() -> String {
             if period_primer() { "-period-primer" } else { "" },
             if chroma_cap() { format!("-chroma{WALL_CHROMA_MAX}") } else { String::new() },
             if palette_v2() { "-palette-v2" } else { "" },
-            if house_paints() { "-house-paints-v3" } else { "" },
+            if house_paints() { "-house-paints-v4" } else { "" },
             crate::presidio::cache_tag()
         )
     } else {
@@ -300,30 +300,30 @@ pub fn house_paints() -> bool {
     HOUSE_PAINTS.load(std::sync::atomic::Ordering::Relaxed) && !crate::pcg::package::active()
 }
 
-/// Body paints of the city's timber row houses (sRGB, weight): whites and
-/// greys, the muted mid tones that keep their hue under a low sun (taupe,
-/// khaki, sage, blue), and a share of deep ones. INFERRED shares; the hues are
-/// read by eye from photographs of the city's Victorian and Edwardian rows.
+/// Body paints of the city's timber row houses (sRGB, weight): off-whites,
+/// creams and pale pastels for most, muted mid tones for some, a few strong.
+/// INFERRED shares; the hues are read by eye from photographs of the city's
+/// Victorian and Edwardian rows.
 const HOUSE_BODIES: [([u8; 3], f32); 19] = [
-    ([218, 219, 216], 1.6), // aged white
-    ([216, 208, 186], 1.0), // warm white
-    ([184, 188, 190], 1.2), // pale grey
-    ([181, 168, 146], 1.2), // taupe
-    ([166, 148, 112], 1.0), // khaki
-    ([160, 166, 146], 1.2), // sage grey
-    ([108, 120, 96], 0.9),  // deep sage
-    ([134, 160, 186], 1.3), // dusty blue
-    ([172, 194, 212], 1.1), // pale blue
-    ([62, 80, 112], 1.1),   // navy
-    ([108, 118, 130], 1.0), // slate
-    ([78, 80, 84], 0.8),    // charcoal
-    ([220, 204, 150], 0.9), // butter
-    ([184, 146, 84], 0.6),  // mustard ochre
-    ([164, 102, 82], 0.8),  // terracotta
-    ([124, 72, 70], 0.6),   // oxblood
-    ([92, 132, 136], 0.7),  // teal
-    ([196, 158, 156], 0.6), // dusty rose
-    ([164, 158, 176], 0.5), // lavender grey
+    ([228, 228, 224], 2.4), // aged white
+    ([230, 222, 200], 2.0), // cream
+    ([204, 208, 210], 1.5), // pale grey
+    ([204, 190, 164], 1.4), // buff
+    ([190, 198, 180], 1.2), // pale sage
+    ([182, 194, 206], 1.2), // soft blue grey
+    ([196, 212, 226], 0.9), // pale blue
+    ([234, 222, 178], 1.0), // pale yellow
+    ([222, 200, 194], 0.5), // pale rose
+    ([168, 158, 144], 0.8), // taupe
+    ([176, 164, 134], 0.6), // khaki
+    ([140, 154, 132], 0.4), // sage
+    ([134, 156, 178], 0.4), // dusty blue
+    ([120, 126, 134], 0.4), // slate
+    ([84, 96, 116], 0.25),  // navy
+    ([92, 94, 98], 0.25),   // charcoal
+    ([168, 120, 100], 0.2), // terracotta
+    ([134, 94, 90], 0.15),  // oxblood
+    ([112, 138, 140], 0.2), // teal
 ];
 
 /// Trim paints (sRGB, weight); the last, dark, only on a light body.
@@ -335,18 +335,16 @@ const HOUSE_TRIMS: [([u8; 3], f32); 4] = [
 ];
 
 /// The Postcard Row, 722 to 710 Steiner (victorian_row.rs `STEINER_ROW`'s
-/// order, north to south): the hues of Wikimedia Commons photographs of 2012
-/// and 2013, set deeper and further apart than they read in an overcast
-/// picture, so neighbours stay apart under a warm low sun (which turns every
-/// pale paint cream): cool and warm, dark and light by turns, white trim.
+/// order, north to south): the pale paints of Wikimedia Commons photographs of
+/// 2012 and 2013, read by eye. Each wears white trim.
 const POSTCARD_PAINTS: [[u8; 3]; 7] = [
-    [92, 112, 88],   // 722 deep sage
-    [138, 130, 128], // 720 taupe grey
-    [106, 134, 128], // 718 grey green
-    [224, 190, 112], // 716 butter yellow
-    [212, 218, 238], // 714 lavender white
-    [104, 148, 196], // 712 blue
-    [142, 124, 106], // 710 brown tan (calmed: the photographs' house is a khaki, not a red)
+    [150, 162, 136], // 722 sage
+    [190, 182, 168], // 720 buff grey
+    [162, 178, 164], // 718 pale sage
+    [232, 218, 172], // 716 pale yellow
+    [224, 227, 234], // 714 white blue
+    [178, 196, 214], // 712 soft blue
+    [198, 180, 148], // 710 buff
 ];
 
 fn draw(list: &[([u8; 3], f32)], roll: f32) -> [u8; 3] {
@@ -674,13 +672,15 @@ mod tests {
         let row: Vec<[f32; 3]> = POSTCARD_PAINTS.iter().map(|&c| cielab(lin(c))).collect();
         for p in row.windows(2) {
             let d = (0..3).map(|k| (p[0][k] - p[1][k]).powi(2)).sum::<f32>().sqrt();
-            assert!(d > 12.0, "{d}");
+            assert!(d > 8.0, "{d}");
         }
         let bodies: std::collections::BTreeSet<u32> = (0..200u32).map(|s| linear_hex(house_colours(s, "x").0)).collect();
         assert!(bodies.len() > 60, "{}", bodies.len());
-        // neutral whites are a minority, and no dark trim goes on a dark body.
-        let pale = (0..1000u32).filter(|&s| luma(house_colours(s, "x").0) > 0.55).count();
-        assert!(pale < 300, "{pale}");
+        // most houses are pale, a few strong; no dark trim goes on a dark body.
+        let pale = (0..1000u32).filter(|&s| luma(house_colours(s, "x").0) > 0.3).count();
+        assert!(pale > 700, "{pale}");
+        let strong = (0..1000u32).filter(|&s| { let l = cielab(house_colours(s, "x").0); l[1].hypot(l[2]) > 22.0 }).count();
+        assert!(strong < 120, "{strong}");
         assert!((0..1000u32).all(|s| { let (b, t) = house_colours(s, "x"); luma(b) > 0.3 || luma(t) > 0.3 }));
         assert!(!house_paints(), "off until asked");
     }

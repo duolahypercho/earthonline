@@ -3,22 +3,23 @@
 //! openings, bays, stoop, brackets and gable. Every house gets it by its own
 //! proportions and its own draw (the plan's seed), never a named house:
 //!
-//! - a third paint, the accent, on the frieze between the cornice brackets, the
-//!   apron panels under the windows, a stripe under the belt courses and the
-//!   triangles of the gable beside its attic window, with a finial at the apex;
+//! - a third, muted paint on lines only: under the cornice and the belt courses,
+//!   along the gable's rakes and the porch's pediment, round the post tops;
+//!   never a whole panel (the city's houses are pale with thin dark trim);
 //! - a porch: a pedimented hood on an entablature over the door, capitals,
 //!   bases and curved brackets on the posts, a spindle frieze between them;
-//! - casings standing proud of the bay windows, so each sits in a reveal;
-//! - curtains: drawn drapes, a valance, a half curtain or one side tied, window
-//!   by window.
+//! - casings standing proud of the bay windows, so each sits in a reveal, and
+//!   framed aprons under the windows.
+//! What hangs behind a window is the room shader's (curtains, blinds): a board
+//! in front of the glass read as paint.
 //!
 //! References: the Postcard Row and the Westerfeld House photographs (Wikimedia
 //! Commons; HABS CA-2218-1) for the panel, porch and gable arrangement; sizes
 //! INFERRED from them against the kit's storeys.
 //!
 //! Kinds and their rungs (lod.rs): `vic-accent` and `vic-porch` carry colour and
-//! silhouette and stay through 470 m; `vic-casing` and `vic-curtain` to 170 m;
-//! `vic-fret` (spindles) to 65 m.
+//! silhouette and stay through 470 m; `vic-casing` to 170 m; `vic-fret` (spindles)
+//! to 65 m.
 
 use crate::elevation::{Part, PartArgs, Plan, Shape};
 use crate::frame::{Basis, Frame};
@@ -38,12 +39,12 @@ pub fn enabled() -> bool {
 
 /// The tag in the kit tile cache key (empty off).
 pub fn cache_tag() -> &'static str {
-    if enabled() { "victorian-detail-v1" } else { "" }
+    if enabled() { "victorian-detail-v2" } else { "" }
 }
 
-/// Accent paints (sRGB) and fabrics, one of each a house. INFERRED from photographs of painted rows.
-const ACCENTS: [u32; 7] = [0x8e3a32, 0x2f4568, 0x3d5c43, 0xc09342, 0x6a3f58, 0x2f6a6a, 0xa85a3a];
-const FABRICS: [u32; 5] = [0xe9e2d0, 0xd9d2c4, 0xc9b48e, 0xb9a0a0, 0x9fa8a0];
+/// Accent paints (sRGB), one a house, muted as they read on the street. INFERRED
+/// from photographs of painted rows.
+const ACCENTS: [u32; 7] = [0x7e4a40, 0x3c4a63, 0x4c6150, 0x9a8260, 0x66505e, 0x55646c, 0x76604e];
 /// Where the kit's punched windows' glass lies behind the face (victorian_row.rs `reveal`).
 const REVEAL_DETAIL_M: f64 = 0.27;
 const REVEAL_M: f64 = 0.22;
@@ -83,35 +84,6 @@ impl House<'_> {
     }
 }
 
-/// Hang one window's curtain in front of its glass (`face` just off it).
-fn curtain(h: &House, plan: &mut Plan, s: (f64, f64), y: (f64, f64), face: f64, key: u32) {
-    let (width, height) = (s.1 - s.0, y.1 - y.0);
-    if width < 0.4 || height < 0.7 {
-        return;
-    }
-    let w = (face, face + 0.004);
-    let drape = width * (0.14 + 0.10 * ((key >> 8) % 100) as f64 / 100.0);
-    let top = y.1 - 0.04;
-    match key % 100 {
-        0..=34 => {}
-        35..=59 => {
-            for (a, b) in [(s.0 + 0.02, s.0 + drape), (s.1 - drape, s.1 - 0.02)] {
-                h.add(plan, "vic-curtain", "fabric", (a, b), (y.0 + 0.04, top), w);
-            }
-        }
-        60..=74 => h.add(plan, "vic-curtain", "fabric", (s.0 + 0.02, s.1 - 0.02), (top - height * 0.16, top), w),
-        75..=84 => h.add(plan, "vic-curtain", "fabric", (s.0 + 0.02, s.1 - 0.02), (y.0 + 0.04, y.0 + height * 0.42), w),
-        _ => {
-            // one side drawn further and tied: a full drape at the head, narrower below the tie
-            let (a, b) = if key & 1 == 0 { (s.0 + 0.02, s.0 + drape * 1.5) } else { (s.1 - drape * 1.5, s.1 - 0.02) };
-            let tie = y.0 + height * 0.42;
-            let (c, d) = if key & 1 == 0 { (a, a + drape * 0.7) } else { (b - drape * 0.7, b) };
-            h.add(plan, "vic-curtain", "fabric", (a, b), (tie, top), w);
-            h.add(plan, "vic-curtain", "fabric", (c, d), (y.0 + 0.04, tie), w);
-        }
-    }
-}
-
 /// The ornament of one house, on its front (called at the end of `victorian_row::detail`).
 pub fn add(plan: &mut Plan, frame: &Frame, meta: &J) {
     let Some(front) = frame.edge_for_role("front") else { return };
@@ -127,70 +99,52 @@ pub fn add(plan: &mut Plan, frame: &Frame, meta: &J) {
     let cornice_bottom = plan.envelope.wall_top + base_y - meta.num("corniceHeight");
     let mut r = Rng::new(&format!("{}|victorian-ornament", plan.seed));
     let accent = ACCENTS[((r.next() * ACCENTS.len() as f64) as usize).min(ACCENTS.len() - 1)];
-    let fabric = FABRICS[((r.next() * FABRICS.len() as f64) as usize).min(FABRICS.len() - 1)];
+    let _ = r.next(); // (the draw the dropped curtains took: the later ones stay as they were)
     let (frieze, aprons, stripe, spindles) = (r.next() < 0.7, r.next() < 0.75, r.next() < 0.5, r.next() < 0.8);
     plan.materials.insert("accent".into(), format!("painted-white@{accent:06x}"));
-    plan.materials.insert("fabric".into(), format!("canvas-plain@{fabric:06x}"));
     let oriels: Vec<usize> = meta.arr("orielIndices").map(|a| a.iter().filter_map(|v| v.as_f64()).map(|v| v as usize).collect()).unwrap_or_default();
 
-    // -- the frieze: a panel between each pair of cornice brackets
+    // -- a moulding under the cornice, with its accent line
     if frieze {
-        let count = 2f64.max(js_round(len / super::victorian_row::BRACKET_PITCH_M));
-        let pitch = len / count;
-        for i in 0..count as usize {
-            let (a, b) = (i as f64 * pitch + 0.17, (i as f64 + 1.0) * pitch - 0.17);
-            // none across a window whose head reaches up into the frieze
-            let taken = plan.edges[rec].openings.iter().any(|o| o.type_ == "punched" && !oriels.contains(&o.bay) && o.y1 > cornice_bottom - 0.50 && o.s0 < b + 0.03 && o.s1 > a - 0.03);
-            if b - a > 0.15 && !taken {
-                h.add(plan, "vic-accent", "accent", (a, b), (cornice_bottom - 0.42, cornice_bottom - 0.09), (-0.01, 0.022));
-                h.add(plan, "vic-casing", "trim", (a - 0.03, b + 0.03), (cornice_bottom - 0.46, cornice_bottom - 0.42), (-0.01, 0.05));
-            }
-        }
+        let y = cornice_bottom - 0.44;
+        h.add(plan, "vic-casing", "trim", (0.34, len - 0.34), (y, y + 0.07), (-0.01, 0.05));
+        h.add(plan, "vic-accent", "accent", (0.34, len - 0.34), (y + 0.07, y + 0.11), (-0.01, 0.03));
     }
     // -- a stripe of the accent under each belt course
     if stripe {
         let courses: Vec<f64> = plan.storeys.iter().skip(1).map(|s| s.y0 + base_y).collect();
         for y in courses {
-            h.add(plan, "vic-accent", "accent", (0.34, len - 0.34), (y - 0.19, y - 0.11), (-0.01, 0.028));
+            h.add(plan, "vic-accent", "accent", (0.34, len - 0.34), (y - 0.14, y - 0.10), (-0.01, 0.028));
         }
     }
 
-    // -- the front's punched windows: apron panel and curtain
-    let windows: Vec<(f64, f64, f64, f64, usize)> = plan.edges[rec]
+    // -- the front's punched windows: a framed apron, in the trim
+    let windows: Vec<(f64, f64, f64, usize)> = plan.edges[rec]
         .openings
         .iter()
         .filter(|op| op.type_ == "punched" && !oriels.contains(&op.bay))
-        .map(|op| (op.s0, op.s1, op.y0, op.y1, op.storey))
+        .map(|op| (op.s0, op.s1, op.y0, op.storey))
         .collect();
-    let reveal = if detail_on { REVEAL_DETAIL_M } else { REVEAL_M };
-    for (i, &(s0, s1, y0, y1, storey)) in windows.iter().enumerate() {
+    for &(s0, s1, y0, storey) in &windows {
         let floor = plan.storeys.get(storey).map(|s| s.y0 + base_y).unwrap_or(y0);
         if aprons && y0 - floor > 0.55 {
             let (a, b) = ((y0 - 0.56).max(floor + 0.06), y0 - 0.17);
             if b - a > 0.14 {
-                h.add(plan, "vic-accent", "accent", (s0 + 0.04, s1 - 0.04), (a + 0.04, b - 0.04), (-0.01, 0.02));
                 h.add(plan, "vic-casing", "trim", (s0 - 0.02, s1 + 0.02), (a, a + 0.045), (-0.01, 0.045));
                 h.add(plan, "vic-casing", "trim", (s0 - 0.02, s1 + 0.02), (b - 0.045, b), (-0.01, 0.045));
             }
         }
-        let key = crate::rng::hash_seed(&format!("{}|curtain|{i}|{storey}", plan.seed));
-        curtain(&h, plan, (s0 + 0.06, s1 - 0.06), (y0 + 0.06, y1 - 0.06), -reveal + 0.016, key);
     }
 
-    // -- the bay windows: casings proud of the glass, an apron panel, a curtain
+    // -- the bay windows: casings proud of the glass
     let face_is_front = |p: &Part| {
         p.kind == "glass" && p.edge == Some(front.index) && matches!(p.shape, Shape::Box) && p.basis.origin == front.basis.origin && p.basis.u == front.basis.u && p.w0 > 0.1
     };
     let bays: Vec<(f64, f64, f64, f64, f64)> = plan.parts.iter().filter(|p| face_is_front(p) && p.meta.s("face") != Some("gable")).map(|p| (p.s0, p.s1, p.y0, p.y1, p.w1)).collect();
-    for (i, &(s0, s1, y0, y1, w)) in bays.iter().enumerate() {
+    for &(s0, s1, y0, y1, w) in &bays {
         for (a, b) in [(s0 - 0.13, s0 - 0.04), (s1 + 0.04, s1 + 0.13)] {
             h.add(plan, "vic-casing", "trim", (a, b), (y0 - 0.05, y1 + 0.05), (w - 0.02, w + 0.07));
         }
-        if aprons {
-            h.add(plan, "vic-accent", "accent", (s0, s1), (y0 - 0.50, y0 - 0.16), (w - 0.03, w + 0.012));
-        }
-        let key = crate::rng::hash_seed(&format!("{}|bay-curtain|{i}", plan.seed));
-        curtain(&h, plan, (s0 + 0.02, s1 - 0.02), (y0, y1), w + 0.010, key);
     }
 
     porch(&h, plan, meta, front, rec, base_y, spindles);
@@ -225,7 +179,10 @@ fn porch(h: &House, plan: &mut Plan, meta: &J, front: &crate::frame::Edge, rec: 
     let top = hood + 0.20;
     let peak = top + width * 0.30;
     h.plate(plan, "vic-porch", "trim", vec![[ss0 - 0.14, top], [ss1 + 0.14, top], [mid, peak]], (-0.01, out), false);
-    h.plate(plan, "vic-accent", "accent", vec![[ss0 + 0.14, top + 0.05], [ss1 - 0.14, top + 0.05], [mid, peak - 0.13]], (out, out + 0.015), false);
+    // the accent as a line along each rake of the pediment
+    for (a, b) in [(ss0 + 0.02, mid), (ss1 - 0.02, mid)] {
+        h.plate(plan, "vic-accent", "accent", vec![[a, top + 0.02], [b, peak - 0.09], [b, peak - 0.14], [a + (b - a).signum() * 0.09, top + 0.02]], (out, out + 0.012), false);
+    }
     // curved brackets against the wall, under the hood
     for (a, b) in [(ss0, ss0 + 0.09), (ss1 - 0.09, ss1)] {
         let reach = (out * 0.8).min(0.55);
@@ -261,14 +218,14 @@ fn gable(h: &House, plan: &mut Plan, meta: &J, len: f64, base_y: f64) {
     let half = len / 2.0;
     let window = 0.9f64.min(len * 0.18) / 2.0 + 0.24;
     let rake = |s: f64| y0 + rise * (1.0 - (s - half).abs() / half);
-    let foot = y0 + 0.36;
+    // a line of the accent under each rake, clear of the attic window
     let inner = half - window;
-    // the outer corner sits where the rake clears the frieze by a hand
-    let outer = half * (0.36 + 0.28) / rise + 0.12;
-    if inner - outer > 0.35 && rake(inner) - 0.42 - foot > 0.22 {
+    let outer = 0.30;
+    if inner - outer > 0.35 {
         for mirror in [false, true] {
             let at = |s: f64, y: f64| [if mirror { len - s } else { s }, y];
-            h.plate(plan, "vic-accent", "accent", vec![at(outer, foot), at(inner, foot), at(inner, rake(inner) - 0.42)], (0.12, 0.135), true);
+            let under = |s: f64| (rake(s) - 0.40).max(y0 + 0.30);
+            h.plate(plan, "vic-accent", "accent", vec![at(outer, under(outer)), at(inner, under(inner)), at(inner, under(inner) - 0.07), at(outer + 0.12, under(outer))], (0.12, 0.135), true);
         }
     }
     let apex = y0 + rise;
