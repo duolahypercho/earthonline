@@ -1076,7 +1076,11 @@ fn online_walker(s: &Shown, pos: [f32; 3]) -> AgentInstance {
 fn push_online_walker(buf: &mut AgentBuffer, s: &Shown, pos: [f32; 3], recipes: bool) {
     let walker = online_walker(s, pos);
     if recipes {
-        buf.walker_looks.push((walker.id, s.walker_look.unwrap_or(walker.id)));
+        buf.walker_looks.push(eo_sim::output::WalkerLook {
+            id: walker.id,
+            birth: s.walker_look.unwrap_or(walker.id),
+            cast_page: s.cast_page,
+        });
     }
     buf.walkers.push(walker);
 }

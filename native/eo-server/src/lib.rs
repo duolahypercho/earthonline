@@ -499,7 +499,10 @@ impl Server {
                 })?
         };
         let tiles = tiles::SharedTiles::start(game.ground.clone(), game.buildings.clone(), cfg.tile_threads);
-        let regions = Regions::new(source, cfg.seed, cfg.sim_threads.saturating_sub(1));
+        let mut regions = Regions::new(source, cfg.seed, cfg.sim_threads.saturating_sub(1));
+        if cfg.human_recipes {
+            regions.set_cast_home(cfg.default_spawn);
+        }
         let npc_contacts = cfg.traffic_contact.then(|| npc_contact::NpcContacts::new(&game, tiles.clone(), &cfg));
         let mut damage = eo_player::damage::DamageBook::default();
         damage.show_as_it_folds(cfg.folds());
@@ -1116,7 +1119,8 @@ impl Server {
                         kind: a.kind as u8,
                         flags: a.flags,
                         ..Default::default()
-                    }.with_walker_origin(if self.cfg.human_recipes { self.regions.walker_origin(a.id) } else { 0 }),
+                    }.with_walker_origin(if self.cfg.human_recipes { self.regions.walker_origin(a.id) } else { 0 })
+                        .with_cast_page(self.regions.is_cast_page(a.id)),
                 ));
             }
         }

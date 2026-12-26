@@ -2956,7 +2956,8 @@ impl Feeder {
                 let key = (ri, a.id);
                 // An online recipe survives transport ID remapping. Never
                 // use the appearance key for tracking, ground or collisions.
-                let look = r.walker_looks.get(walker_index).filter(|p| p.0 == a.id).map(|p| p.1);
+                let remote = r.walker_looks.get(walker_index).filter(|p| p.id == a.id);
+                let look = remote.map(|p| p.birth);
                 let appearance = look.unwrap_or(a.id);
                 let outfit_for_walk = || lib.generator.map_or(u32::MAX, |g| {
                     look.map_or_else(|| g.walker(ri, a.id), |id| g.network_walker(id))
@@ -3432,7 +3433,6 @@ impl Feeder {
                     (self.walk_map.is_some() && rich.is_some_and(|nr|nr.social_state==SocialState::Greeting && nr.social_partner==ID_NONE))
                         .then_some(eo_sim::activities::Performance{pose:eo_sim::activities::Pose::Wave,..Default::default()})
                 });
-                let mut network_actor = None;
                 if !in_car_access {
                     self.remember_walker(key, ((ri as u64) << 32) | u64::from(a.id), agent_index, [x as f32, y as f32, z as f32], a.speed, anim, active_slot);
                     self.walker_slots.last_mut().unwrap().action = action;
@@ -3444,18 +3444,26 @@ impl Feeder {
                             && p.activity_hint != NpcActivityHint::SeatedDriver)
                         && !r.former_drivers.iter().any(|&(id, _)| id == a.id)
                     {
-                        if let Some(cast) = cast {
-                            if let Some(birth) = look {
-                                // A network page starts with the named cast. The
-                                // low 16 bits count births within that page. A
-                                // client may see any subset in any order, so it
-                                // cannot fill missing roles from its own camera.
-                                network_actor = cast.models.get(usize::from(birth as u16)).copied();
+                        // A snapshot can omit any walkers. Only the named birth
+                        // page can bind roles, independent of client camera or
+                        // arrival order. Reuse the local slot for motion and
+                        // diagnostics, skipping the nearest-person search.
+                        let mut named = false;
+                        if cast.is_some() {
+                            let index = self.walker_slots.len() - 1;
+                            if let Some(identity) = remote {
+                                if identity.cast_page
+                                    && let Some(role) = self.portraits.get_mut(usize::from(identity.birth as u16))
+                                {
+                                    role.walker_id = Some(self.walker_slots[index].id);
+                                    self.portrait_slots.push(index);
+                                    named = true;
+                                }
                             } else {
-                                self.portrait_slots.push(self.walker_slots.len() - 1);
+                                self.portrait_slots.push(index);
                             }
                         }
-                        if network_actor.is_none() && self.background.enabled() {
+                        if !named && self.background.enabled() {
                             self.background.candidates.push((key, agent_index));
                         }
                     }
@@ -3550,9 +3558,9 @@ impl Feeder {
                 }
                 out.push(GpuAgent {
                     pos: [x as f32, y as f32, z as f32],
-                    model: network_actor.unwrap_or(w.model),
+                    model: w.model,
                     rot,
-                    color: if network_actor.is_some() { walker_color | 0x00ff_ffff } else { walker_color },
+                    color: walker_color,
                     // (the social group and elevated-deck level bits are the feed's, not the renderer's.)
                     flags: (a.flags & !(FLAG_PARTY | FLAG_PARTY_SLOT_MASK | FLAG_LEVEL_MASK)) as u32,
                     anim,
@@ -5013,27 +5021,36 @@ mod generated_people_tests {
             lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
         }
         let lib = Arc::new(lib);
-        let draw = |block: u32, order: &[u32], eye: f32| {
+        let draw = |block: u32, order: &[u32], eye: f32, cast_page: bool| {
             let mut feed = Feeder::new(lib.clone(), Ground::Flat, None, 42).unwrap();
             feed.context.cam_pos = [0., 1.62, eye];
             feed.context.cam_planes = Some([glam::Vec4::new(0., 0., -1., 0.); 6]);
             let mut region = AgentBuffer::default();
             for &i in order {
                 let id = (block << 16) | i;
-                region.walker_looks.push((id, (62781 << 16) | i));
+                region.walker_looks.push(eo_sim::output::WalkerLook { id, birth: (62781 << 16) | i, cast_page });
                 region.walkers.push(AgentInstance {
                     id, kind: KIND_WALKER_BASE, pos: [0., 0., -10. + i as f32], ..Default::default()
                 });
             }
             let mut out = Vec::new();
             feed.build(&Frame { regions: vec![region], ..Default::default() }, &mut out);
+            for (ordinal, role) in feed.portraits.iter().enumerate() {
+                let bound = cast_page && order.contains(&(ordinal as u32));
+                assert_eq!(role.walker_id.is_some(), bound);
+                assert_eq!(role.agent_index.is_some(), bound);
+            }
             feed.walker_slots.iter().map(|s| {
                 let a = out[s.index];
                 (s.id as u16, (a.model, a.color, a.scale.to_bits()))
             }).collect::<HashMap<_,_>>()
         };
-        let first = draw(2, &[0, 1, 2, 3], 0.);
-        let other = draw(6132, &[3, 2, 1], -9.);
+        let first = draw(2, &[0, 1, 2, 3], 0., true);
+        let other = draw(6132, &[3, 2, 1], -9., true);
+        // Same low ordinals and even the same origin are insufficient for a
+        // second copy of any named actor.
+        let neighbors = draw(3, &[0, 1, 2, 3], -9., false);
+        assert!(neighbors.values().all(|p| p.0 < 5));
         assert_eq!((first[&0].0, first[&1].0), (5, 6));
         assert_eq!(first[&1].1, u32::MAX);
         assert!(first[&3].0 < 5 && first[&2].0 < 5);

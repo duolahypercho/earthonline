@@ -87,6 +87,15 @@ impl QState {
         self
     }
 
+    /// Only the first page at the server's default arrival owns named
+    /// roles. This bit travels in the already present second tilt delta.
+    pub fn with_cast_page(mut self, named: bool) -> Self {
+        if named && self.tilt != 0 {
+            self.tilt |= 1 << 16;
+        }
+        self
+    }
+
     pub fn pos(&self) -> [f64; 3] {
         [self.x as f64 * POS_UNIT, self.y as f64 * POS_UNIT, self.z as f64 * POS_UNIT]
     }
@@ -695,6 +704,7 @@ pub struct Shown {
     /// A stable visual key separate from the transport and collision ID.
     /// None on older servers, other actor classes, or without recipes.
     pub walker_look: Option<u32>,
+    pub cast_page: bool,
     pub pos: [f64; 3],
     pub yaw: f64,
     pub pitch: f64,
@@ -723,7 +733,8 @@ pub fn show(id: u32, s: &QState) -> Shown {
     let (pitch, roll) = if walker { (0.0, 0.0) } else { s.pitch_roll() };
     let origin = s.tilt & 0xffff;
     let walker_look = (walker && origin != 0).then_some((origin << 16) | (id & 0xffff));
-    Shown { id, walker_look, pos: s.pos(), yaw: s.yaw_rad(), pitch, roll, speed: s.speed_mps(), anim: s.anim as f64 / 256.0, kind: s.kind, flags: s.flags, steer: s.steer as f64 / 127.0 * 0.6 }
+    let cast_page = walker_look.is_some() && s.tilt >> 16 == 1;
+    Shown { id, walker_look, cast_page, pos: s.pos(), yaw: s.yaw_rad(), pitch, roll, speed: s.speed_mps(), anim: s.anim as f64 / 256.0, kind: s.kind, flags: s.flags, steer: s.steer as f64 / 127.0 * 0.6 }
 }
 
 /// The world between two snapshots: `a` at tick `ta`, `b` at `tb`, at render
@@ -851,6 +862,14 @@ mod tests {
         assert_eq!(appearance.walker_look, Some((61114 << 16) | 51000));
         assert_eq!((appearance.pitch, appearance.roll), (0.0, 0.0));
         assert_eq!(appearance.id, walker);
+        assert!(!appearance.cast_page);
+        let tagged = pose.with_cast_page(true);
+        let lead = show(walker, &tagged);
+        assert!(lead.cast_page);
+        assert_eq!(lead.walker_look, appearance.walker_look);
+        assert!(!show(net_id(CLASS_CAR, 4), &tagged).cast_page);
+        assert!(!show(walker, &QState::default().with_cast_page(true)).cast_page);
+        assert_eq!(diff_mask(&tagged, &QState { x: 17, ..tagged }), F_XZ);
         assert_eq!(diff_mask(&pose, &QState { x: 17, ..pose }), F_XZ);
         let car = show(net_id(CLASS_CAR, 4), &pose);
         assert_eq!(car.walker_look, None);

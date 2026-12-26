@@ -756,6 +756,15 @@ pub enum SimCommand {
     },
 }
 
+/// Optional presentation data from a server. Transport IDs remain
+/// authoritative for tracking, collisions and handoffs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalkerLook {
+    pub id: u32,
+    pub birth: u32,
+    pub cast_page: bool,
+}
+
 /// One region's agents after a step.
 #[derive(Clone, Debug, Default)]
 pub struct AgentBuffer {
@@ -770,9 +779,9 @@ pub struct AgentBuffer {
     /// Empty whenever no living-city incidents are active (zero overhead on baseline).
     pub vehicle_incident_fx: Vec<u8>,
     pub walkers: Vec<AgentInstance>,
-    /// Optional online (walker id, appearance key) pairs parallel to walkers.
+    /// Optional online appearance keys parallel to walkers.
     /// Kept outside the packed simulation instances and empty for local frames.
-    pub walker_looks: Vec<(u32, u32)>,
+    pub walker_looks: Vec<WalkerLook>,
     /// (`--npc-life`) Rich per-NPC side-channel; empty when off.
     pub npc_rich: Vec<NpcRichState>,
     /// (`--npc-life`) Rich per-vehicle side-channel; empty when off.

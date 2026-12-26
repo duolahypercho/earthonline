@@ -119,6 +119,8 @@ pub struct Regions {
     // A block stays reserved while any of its walkers live, even after
     // handoff or unloading the region that spawned them.
     walker_origins: Vec<u16>,
+    cast_home: Option<RegionKey>,
+    cast_block: Option<u32>,
     req_tx: Sender<Vec<SimTile>>,
     build_rx: Receiver<(eo_sim::NetworkBuild, Vec<SimTile>, f64)>,
     requested: HashSet<SimTile>,
@@ -141,11 +143,23 @@ fn cell_seed(k: RegionKey) -> u32 {
 /// reserved for peers that don't send an appearance. Transport blocks
 /// still change freely and remain authoritative for simulation and hits.
 fn walker_origin(key: RegionKey, page: u32) -> u16 {
-    let n = u64::from(u16::MAX);
-    (1 + (u64::from(cell_seed(key)) + u64::from(page)) % n) as u16
+    // 255 columns by 257 rows exactly fill the nonzero 16-bit
+    // addresses. Nearby cells no longer alias by chance. The page
+    // increment is coprime to 65535 so all addresses are visited.
+    let index = i64::from(key.x) + 255 * i64::from(key.z)
+        + 4096 * i64::from(key.zone) + 64 * i64::from(page);
+    1 + index.rem_euclid(i64::from(u16::MAX)) as u16
 }
 
 impl Regions {
+    pub(crate) fn set_cast_home(&mut self, spawn: [f64; 3]) {
+        self.cast_home = Some(RegionKey::of(self.zone, spawn[0], spawn[1]));
+    }
+
+    pub(crate) fn is_cast_page(&self, id: u32) -> bool {
+        self.cast_block == Some(id / ID_BLOCK)
+    }
+
     pub(crate) fn walker_origin(&self, id: u32) -> u16 {
         self.walker_origins.get((id / ID_BLOCK) as usize).copied().unwrap_or_default()
     }
@@ -179,7 +193,7 @@ impl Regions {
                 }
             })
             .expect("spawn network builder");
-        Self { zone: 0, world, cells: vec![], source, seed, next_block: 1, walker_origins: vec![0; ID_BLOCKS as usize], req_tx, build_rx, requested: HashSet::new(), last_drop: Instant::now(), stats: RegionStats::default(), _builder: builder }
+        Self { zone: 0, world, cells: vec![], source, seed, next_block: 1, walker_origins: vec![0; ID_BLOCKS as usize], cast_home: None, cast_block: None, req_tx, build_rx, requested: HashSet::new(), last_drop: Instant::now(), stats: RegionStats::default(), _builder: builder }
     }
 
     pub fn active(&self) -> usize {
@@ -387,7 +401,10 @@ impl Regions {
                 cell.walker_block = b;
                 cell.walker_page = cell.walker_page.wrapping_add(1);
                 self.walker_origins[b as usize] = walker_origin(cell.key, cell.walker_page);
-                self.world.regions[i].crowd.next_key = b * ID_BLOCK;
+                if self.cast_block == Some(b) {
+                    self.cast_block = None;
+                }
+                self.world.regions[i].set_walker_key_range(b * ID_BLOCK..(b + 1) * ID_BLOCK);
             }
         }
     }
@@ -402,7 +419,15 @@ impl Regions {
         let focus = Focus { x: v.x, z: v.z, yaw: v.yaw };
         let mut r = Region::with_id_base(&self.world.net, cell_seed(key), cfg, focus, car_block * ID_BLOCK);
         self.walker_origins[walker_block as usize] = walker_origin(key, 0);
-        r.crowd.next_key = walker_block * ID_BLOCK;
+        // A handed-off actor keeps its role even if the home cell is
+        // unloaded. Never advertise a second block while that one lives.
+        if self.cast_block == Some(walker_block) {
+            self.cast_block = None;
+        }
+        if Some(key) == self.cast_home && self.cast_block.is_none_or(|b| !self.blocks_in_use().contains(&b)) {
+            self.cast_block = Some(walker_block);
+        }
+        r.set_walker_key_range(walker_block * ID_BLOCK..(walker_block + 1) * ID_BLOCK);
         r.claim = Some(key.claim());
         r.viewers = Some(vec![focus]);
         if warm {
@@ -500,7 +525,11 @@ mod recipe_tests {
         let spawn = Viewer { player: 3, x: -73., z: 97., yaw: 0.0 };
         let key = RegionKey::of(0, spawn.x, spawn.z);
         let mut first = Regions::new(source.clone(), 42, 0);
+        first.set_cast_home([spawn.x, spawn.z, spawn.yaw]);
         first.open(key, 1, 2, false, &spawn);
+        first.open(RegionKey { x: key.x + 1, ..key }, 3, 4, false, &spawn);
+        assert!(first.is_cast_page(2 * ID_BLOCK));
+        assert!(!first.is_cast_page(4 * ID_BLOCK));
         let id = 2 * ID_BLOCK + 17;
         let original = first.walker_origin(id);
         assert_ne!(original, 0);
@@ -509,8 +538,12 @@ mod recipe_tests {
         assert_eq!(first.walker_origin(id), original);
         let next = first.world.regions[0].crowd.next_key;
         assert_ne!(first.walker_origin(next), original);
+        assert!(!first.is_cast_page(next));
+        assert!(first.is_cast_page(id));
         let mut restart = Regions::new(source, 42, 0);
+        restart.set_cast_home([spawn.x, spawn.z, spawn.yaw]);
         restart.open(key, 6006, 6007, false, &spawn);
+        assert!(restart.is_cast_page(6007 * ID_BLOCK));
         assert_eq!(restart.walker_origin(6007 * ID_BLOCK + 17), original);
     }
 
@@ -521,8 +554,92 @@ mod recipe_tests {
         assert_eq!(walker_origin(a, 0), walker_origin(RegionKey::of(3, -101., 232.), 0));
         assert_ne!(walker_origin(a, 0), walker_origin(b, 0));
         assert_ne!(walker_origin(a, 0), walker_origin(RegionKey { zone: 4, ..a }, 0));
+        let columns = (-127..=127).flat_map(|x| (-128..=128)
+            .map(move |z| walker_origin(RegionKey { x, z, ..a }, 0))).collect::<HashSet<_>>();
+        assert_eq!(columns.len(), usize::from(u16::MAX));
+        assert!(!columns.contains(&0));
         let pages = (0..u32::from(u16::MAX)).map(|i| walker_origin(a, i)).collect::<HashSet<_>>();
         assert_eq!(pages.len(), usize::from(u16::MAX));
         assert!(!pages.contains(&0));
+    }
+
+    #[test]
+    fn walker_groups_stay_in_their_birth_block() {
+        use eo_data::sim_source::SimSource;
+        use eo_net::snapshot::{CLASS_WALKER, net_id};
+        use eo_sim::native::{NativeSource, PathWay, tiles_around};
+        use eo_sim::standards::{SignalTiming, Standards, StreetDims};
+
+        let stds = Standards::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+        let source = Arc::new(NativeSource::new(
+            SimSource { roads: vec![], signals: vec![] },
+            StreetDims::from_standards(&stds).unwrap(),
+            SignalTiming::from_standards(&stds).unwrap(),
+        ).with_paths(vec![
+            PathWay::standard("a".into(), "footway".into(), vec![[140., 95.], [140., 105.]]),
+            PathWay::standard("b".into(), "footway".into(), vec![[690., 95.], [690., 105.]]),
+        ]));
+        let viewers = [
+            Viewer { player: 1, x: 100., z: 100., yaw: 0. },
+            Viewer { player: 2, x: 650., z: 100., yaw: 0. },
+        ];
+        let keys = viewers.map(|v| RegionKey::of(0, v.x, v.z));
+        // Seed zero starts the first cell with a party of three. Leave room
+        // for that whole party, then two or one slots, including the last block.
+        for (ordinal, block, warm) in [
+            (ID_BLOCK - 3, 2, false),
+            (ID_BLOCK - 2, 2, true),
+            (ID_BLOCK - 1, ID_BLOCKS - 1, false),
+        ] {
+            let mut regions = Regions::new(source.clone(), 0, 0);
+            regions.world.net.add(source.build(&tiles_around(375., 100., 400.)));
+            regions.open(keys[0], 1, block, warm, &viewers[0]);
+            regions.open(keys[1], 4, 3, true, &viewers[1]);
+            let first = &mut regions.world.regions[0];
+            first.cfg.groups = true;
+            let People::Bubble(bubble) = &mut first.cfg.people else { unreachable!() };
+            bubble.max_bodies = 4;
+            first.crowd.next_key = block * ID_BLOCK + ordinal;
+            let end = (block + 1) * ID_BLOCK;
+            let origin = regions.walker_origin(end - 1);
+
+            // Run the same update and step order as a server tick. Inspect
+            // the emitted records before the next update can move the block.
+            for _ in 0..60 {
+                regions.update(&viewers);
+                regions.step();
+                if regions.world.regions[0].crowd.next_key >= end {
+                    break;
+                }
+            }
+            let first = &regions.world.regions[0];
+            let old_ids: Vec<_> = first.out.walkers.iter().map(|w| w.id).collect();
+            assert_eq!(first.crowd.next_key, end);
+            assert_eq!(old_ids.len(), if ordinal == ID_BLOCK - 3 { 3 } else { 0 });
+            assert_eq!(first.crowd.stats.spawned, old_ids.len() as u64);
+            assert!(old_ids.iter().all(|&id| id / ID_BLOCK == block));
+            assert!(regions.world.regions[1].out.walkers.iter().any(|w| w.id == 3 * ID_BLOCK));
+
+            regions.update(&viewers);
+            regions.step();
+            let next = regions.cells[0].walker_block;
+            assert_ne!(next, block);
+            assert_ne!(next, 3);
+            let first = &regions.world.regions[0];
+            assert!(first.out.walkers.len() >= 4);
+            assert!(first.out.walkers.iter().any(|w| w.id == next * ID_BLOCK));
+            for id in old_ids {
+                assert!(first.out.walkers.iter().any(|w| w.id == id));
+                assert_eq!(regions.walker_origin(id), origin);
+            }
+            let mut wire_ids = HashSet::new();
+            for r in &regions.world.regions {
+                for w in &r.out.walkers {
+                    assert!(w.id < 1 << 30);
+                    assert_ne!(regions.walker_origin(w.id), 0);
+                    assert!(wire_ids.insert(net_id(CLASS_WALKER, w.id)));
+                }
+            }
+        }
     }
 }
