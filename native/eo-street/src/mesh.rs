@@ -1645,6 +1645,13 @@ impl StreetWorld {
             let apron_at = |s: f64, dep: f64| {
                 (crate::street_dress::street_dress() || is_site_cut(s)) && dep <= 0.0
             };
+            // (`--garage-aprons`) a garage's cut, flares and all, is its own pour.
+            let garage_at = |s: f64| {
+                crate::street_dress::garage_aprons()
+                    && e.driveway_cuts[k].iter().any(|w| {
+                        w.node == crate::street_dress::GARAGE_NODE && s >= w.flare_lo - 1e-4 && s <= w.flare_hi + 1e-4
+                    })
+            };
             // (`seams`) a walk narrowed to a busier one alongside meets it at its edge;
             // (`--street-tapers`) the walk widens over a taper, its outer edge held at `half + walk`.
             let (wwa, wwb) = (g.walk_at(k, i, walk), g.walk_at(k, i + 1, walk));
@@ -1891,7 +1898,9 @@ impl StreetWorld {
                     }
                 }
                 let flare_col = |s: f64, p: f64, dep: f64| {
-                    let tgt = if apron_at(s, dep) {
+                    let tgt = if garage_at(s) {
+                        crate::street_dress::GARAGE_APRON_RGB
+                    } else if apron_at(s, dep) {
                         site_cut_win.map_or(walk_tint, |cw| commercial_driveway_tint(walk_tint, &cw, s, 0.10, true))
                     } else {
                         ramp_c
@@ -1958,7 +1967,7 @@ impl StreetWorld {
                         );
                     }
                 } else {
-                    let top_col = |s: f64, d: f64, dep: f64| if d > 0.0 { if apron_at(s, dep) { walk_tint } else { ramp_c } } else { curb_top_c };
+                    let top_col = |s: f64, d: f64, dep: f64| if d > 0.0 { if garage_at(s) { crate::street_dress::GARAGE_APRON_RGB } else if apron_at(s, dep) { walk_tint } else { ramp_c } } else { curb_top_c };
                     m.quad(
                         if pa > 0.0 || pb > 0.0 { Layer::Ramp } else { Layer::CurbTop },
                         [p3(a.at(side * ha), ka), p3(b.at(side * hb), kb), p3(b.at(side * (hb + rb)), wyb), p3(a.at(side * (ha + ra)), wya)],
