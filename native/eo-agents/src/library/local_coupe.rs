@@ -205,7 +205,10 @@ impl Kitted {
         let opaque = kit.mask_files().and_then(|_| mask_runs(body));
         let dents = || -> Result<_> {
             let Some(cage) = kit.read_cage()? else { return Ok(None) };
-            let finest = crate::automotive::dent_stream::body_words(&cage, &body.prims)?;
+            let mut finest = crate::automotive::dent_stream::body_words(&cage, &body.prims)?;
+            // (a vertex the cook added, `vehicles::mend_normals`, is in no cage file: the file's own weights at its place)
+            let own = finest.len().min(body.vertices.len());
+            finest.extend(body.vertices[own..].iter().map(|v| crate::automotive::dent_stream::point_words(&cage.points, v.pos.into())));
             let cache = eo_assets::default_cache_dir();
             let coarser = |k: usize| levels[k].as_ref().map_or_else(|| Ok(vec![]), |l| kit.level_words(&cache, &body.vertices, &finest, &l.vertices));
             let (near, far) = (coarser(1)?, coarser(2)?);

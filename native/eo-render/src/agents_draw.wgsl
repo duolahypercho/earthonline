@@ -2722,7 +2722,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let seat_lit = c.rgb - cabin_fog;
     c = select(c, vec4<f32>(cabin_fog + seat_lit * seat.x + ag_dg_direct(g, seat_lit, vec3<f32>(1.0 - lk_fog_out)) * seat.y, c.a), in_cabin);
     // the light that bounces about inside (`ag_dg_bounce`), once, for the car's parts or the one seated
-    let bounce_in = select(cg_in * AG_CG_OPEN_SHARE / ag_dg_vis, seat.x * AG_CG_OPEN_SHARE / AG_CG_SEAT_OPEN, in_cabin);
+    let bounce_in = select(cg_in * select(1.0, AG_CG_OPEN_SHARE / max(ag_dg_vis, 1e-3), ag_dg_vis > 0.0), seat.x * AG_CG_OPEN_SHARE / AG_CG_SEAT_OPEN, in_cabin);
     let bounce_kept = select((1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0), vec3<f32>(1.0 - lk_fog_out), in_cabin);
     if (bounce_in > 0.0) {
         c = vec4<f32>(c.rgb + ag_dg_bounce(g, in.agent, bounce_in) * bounce_kept, c.a);
@@ -5719,7 +5719,8 @@ fn ag_dg_bounce(g: AgSurf, agent: u32, mine: f32) -> vec3<f32> {
 var<private> ag_dg_sun: f32 = 0.0;
 // This cabin surface's own open share (`ag_dg_windows`), and a driver's hands' and chest's, under
 // the windscreen (the same windows at a sedan's wheel).
-var<private> ag_dg_vis: f32 = AG_CG_OPEN_SHARE;
+// (0: none was measured for this pixel, the record's share holds; a live record cannot start a variable)
+var<private> ag_dg_vis: f32 = 0.0;
 const AG_CG_SEAT_OPEN: f32 = 0.3;
 // How much of this surface is in a cabin (`ag_dg_cabin` z): there the traced passes change nothing.
 var<private> ag_dg_in: f32 = 0.0;
