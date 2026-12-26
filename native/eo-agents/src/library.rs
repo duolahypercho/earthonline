@@ -964,6 +964,9 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         }
     }
     if opts.generate_outfits {
+        if crate::people_variety::on() {
+            h.update(b"people-variety"); // the cast's hair styles differ
+        }
         h.update(include_bytes!("humans.rs"));
         h.update(include_bytes!("humans/head.rs"));
         h.update(include_bytes!("humans/topology.rs"));

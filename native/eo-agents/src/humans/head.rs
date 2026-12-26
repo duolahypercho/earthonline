@@ -3190,17 +3190,20 @@ fn hairline(m: &mut Mesh, f: &Face, border: impl Fn(f32) -> f32) {
     m.part("hair");
 }
 
+/// The cast's hair style. With `--people-variety` the curl style (1) is left
+/// out: its curls are separate balls that read as a bath cap past 3 m.
+fn hair_style(female: bool, variant: usize, variety: bool) -> usize {
+    let style = if female { [5, 4, 2, 1, 0, 5][variant % 6] } else { variant % 6 };
+    if variety && style == 1 { 0 } else { style }
+}
+
 fn hairstyle(m: &mut Mesh, s: &Shape, f: &Face, variant: usize) {
     m.part("hair");
     if s.index == 0 && s.body.is_some() {
         return swept_cut(m, s, f);
     }
     // Sweep, cropped curls, part, close fade, high knot, layered bob.
-    let style = if s.female {
-        [5, 4, 2, 1, 0, 5][variant % 6]
-    } else {
-        variant % 6
-    };
+    let style = hair_style(s.female, variant, crate::people_variety::on());
     let short = style == 3;
     let big = style == 1;
     let height = if short {
@@ -3485,6 +3488,17 @@ fn closeup_hair_lights_follow_the_crown() {
         }
         if shape.closeup {
             assert!(reversed > 0, "expected inward-facing ribbon samples");
+        }
+    }
+}
+
+#[cfg(test)]
+mod hair_tests {
+    #[test]
+    fn people_variety_leaves_out_the_ball_curls() {
+        for female in [false, true] {
+            assert!((0..6).all(|v| super::hair_style(female, v, true) != 1));
+            assert!((0..6).any(|v| super::hair_style(female, v, false) == 1), "off: as before");
         }
     }
 }
