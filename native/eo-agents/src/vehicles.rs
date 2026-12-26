@@ -536,6 +536,18 @@ fn cook_model(
         VehicleMaps::Embedded if !parts.is_empty() => Some(reader().extensions_only()),
         VehicleMaps::Embedded | VehicleMaps::Workshop(_) => Some(reader()),
     };
+    // A car file with names that are not ours gets roles and finishes for those parts
+    // (`automotive::detect`); a file named our way is not looked at.
+    let workshop_id = match registration {
+        Some(Source::Workshop(id)) => Some(id),
+        _ => None,
+    };
+    let detected = match registration {
+        Some(Source::Fleet | Source::Workshop(_)) if crate::automotive::detect::has_foreign_names(doc, workshop_id) => {
+            Some(crate::automotive::detect::detect(doc, blob.unwrap_or_default(), workshop_id)?)
+        }
+        _ => None,
+    };
     let mut mat_index: BTreeMap<usize, u32> = BTreeMap::new();
     let default_mat = AgentMaterial { base: [0.5, 0.5, 0.5, 1.0], params: [0.6, 0.0, 0.0, 0.0], layer: -1, ..Default::default() };
     let scene = doc.default_scene().or_else(|| doc.scenes().next()).ok_or_else(|| anyhow!("no scene"))?;
@@ -659,7 +671,11 @@ fn cook_model(
                 plo = plo.min(Vec3::from(*q));
                 phi = phi.max(Vec3::from(*q));
             }
-            let source = p.material().name().unwrap_or("");
+            let found = detected.as_ref()
+                .and_then(|r| r.part(p.material().index()))
+                .filter(|d| d.evidence != crate::automotive::detect::Evidence::Name)
+                .and_then(|d| d.bound_name());
+            let source = found.as_deref().unwrap_or_else(|| p.material().name().unwrap_or(""));
             let (semantic, preset) = match registration {
                 Some(Source::Workshop(id)) => Source::Workshop(id).role(source),
                 _ => crate::automotive::blender_slot(source),
@@ -678,7 +694,7 @@ fn cook_model(
                     m.flags |= ROLE_BADGE << M_ROLE_SHIFT;
                     out.extensions.push(eo_assets::material_extensions::MaterialExtensions::read(&p.material()));
                     out.materials.push(m);
-                    out.material_names.push(p.material().name().unwrap_or("").to_string());
+                    out.material_names.push(source.to_string());
                     out.materials.len() as u32 - 1
                 }),
                 Some(i) => *mat_index.entry(if front { i | (1 << (usize::BITS-2)) } else { i }).or_insert_with(|| {

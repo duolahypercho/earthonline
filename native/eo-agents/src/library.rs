@@ -853,6 +853,8 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     }
     // Registration also runs when material rendering is switched off.
     h.update(include_bytes!("automotive/registration.rs"));
+    h.update(include_bytes!("automotive/detect.rs"));
+    h.update(eo_data::tables::text(crate::automotive::detect::RULES).unwrap_or_default().as_bytes());
     // (CM8) a masked body's baked masks: the check, the list, the masks' folder, and each listed
     // file's presence, size and modification time there (a fetch or a bake changes the key).
     h.update(include_bytes!("automotive/masks.rs"));
