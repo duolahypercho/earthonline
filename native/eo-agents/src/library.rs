@@ -2130,7 +2130,8 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
                         .map(|(id, k, l)| (id.clone(), *k, read(l).and_then(|bytes| {
                             let path = l.asset().path(repo_root);
                             let mut pins = Vec::new();
-                            let body = crate::vehicles::cook_fleet(&bytes, lamps, opts, path.parent().context("missing vehicle directory")?, &mut pins)?;
+                            let mut body = crate::vehicles::cook_fleet(&bytes, lamps, opts, path.parent().context("missing vehicle directory")?, &mut pins)?;
+                            crate::vehicles::mend_normals(&mut body);
                             Ok((body, pins))
                         }).with_context(|| l.url.clone())))
                         .collect::<Vec<_>>()
