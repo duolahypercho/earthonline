@@ -253,6 +253,8 @@ pub struct Player {
     pub ground_speed: f64,
     pub on_foot_cam: OnFootCamera,
     pub drive_cam: DriveCamera,
+    /// (`--car-head-motion`) the driver's head on the car's motion.
+    pub driver_head: camera::head::DriverHead,
     pub vehicles: Vec<Vehicle>,
     pub bicycles: Vec<crate::bicycle::Bicycle>,
     /// (`--walk-in-vehicles`, walk_in.rs) the vehicle walked in, and its doors.
@@ -360,6 +362,7 @@ impl Player {
             ground_speed: 0.0,
             on_foot_cam: OnFootCamera::default(),
             drive_cam: DriveCamera::default(),
+            driver_head: Default::default(),
             vehicles: vec![],
             bicycles: vec![],
             walk_in: Default::default(),
@@ -492,6 +495,11 @@ impl Player {
             cam.update(self.accumulator.clamp(0.0, tuning::FIXED_STEP_S), cam.look_behind);
         }
         cam
+    }
+
+    /// The driver's head at the frame's time, as the car is drawn.
+    pub fn drawn_driver_head(&self) -> camera::head::HeadPose {
+        self.driver_head.drawn(self.step_alpha())
     }
 
     /// (`step_blend`) The part of a fixed step the accumulator holds past the newest step, 0..1:
@@ -1061,10 +1069,21 @@ impl Player {
                 self.character.teleport_feet(d);
                 self.momentum.reset();
                 self.drive_cam.update(dt, input.look_behind);
+                if camera::head::motion() {
+                    let b = &world.physics.bodies[self.vehicles[i].body];
+                    let (v, w) = (b.linvel(), b.angvel());
+                    let motion = camera::head::CarMotion {
+                        car: i,
+                        velocity: DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z)),
+                        rotation: self.vehicles[i].pose(world).1,
+                        spin: DVec3::new(f64::from(w.x), f64::from(w.y), f64::from(w.z)),
+                    };
+                    self.driver_head.step(&motion, &camera::head::tune(), dt);
+                }
             }
             Mode::Boating(_) => self.follow_boat(world, dt, input.look_behind),
             Mode::Cycling(i) => self.follow_bicycle(world, i, input.look_behind),
-            Mode::OnFoot => {}
+            Mode::OnFoot => self.driver_head.reset(),
         }
         self.ticks += 1;
     }

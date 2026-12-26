@@ -1102,7 +1102,9 @@ impl DriveCamera {
         self.look_behind = look_behind;
         let damp_r = |cur: f64, tgt: f64, resp: f64| cur + (tgt - cur) * (1.0 - (-resp * step).exp());
         if look_behind {
-            let s = if self.orbit_yaw == 0.0 { 1.0 } else { self.orbit_yaw.signum() };
+            // (from the seat, with `--car-head-motion`, over the cabin side shoulder)
+            let rest = if head::motion() && self.yaw_limit < std::f64::consts::PI { -1.0 } else { 1.0 };
+            let s = if self.orbit_yaw == 0.0 { rest } else { self.orbit_yaw.signum() };
             self.orbit_yaw = wrap_angle(damp_r(self.orbit_yaw, self.yaw_limit.min(std::f64::consts::PI) * s, drive::LOOK_BEHIND_RESPONSIVENESS));
             self.idle_sec = 0.0;
             return;
@@ -1570,6 +1572,251 @@ pub fn resolve_camera_collision(probe: &mut dyn CameraProbe, pivot: DVec3, desir
             ResolvedLens { position: pivot + dir * distance, blocked: true, distance }
         }
         _ => ResolvedLens { position: desired, blocked: false, distance: length },
+    }
+}
+
+/// The driver's head on the car's own motion (`--car-head-motion`; eo-app play/drive_eye.rs
+/// draws it). It runs on the physics' fixed steps and is drawn between the last two, as the
+/// car is, so the eye takes the same path at any frame rate.
+pub mod head {
+    use glam::{DQuat, DVec3};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static MOTION: AtomicBool = AtomicBool::new(false);
+    static FLOW: AtomicBool = AtomicBool::new(false);
+    static TUNE: std::sync::Mutex<Option<Tune>> = std::sync::Mutex::new(None);
+
+    /// The live numbers the steps run on (the app sets them from `car/cockpit`).
+    pub fn set_tune(tune: Tune) {
+        *TUNE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tune);
+    }
+    pub fn tune() -> Tune {
+        TUNE.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default()
+    }
+
+    /// (`--car-head-motion`) The head leans, nods, settles and looks into the turn.
+    pub fn set_motion(on: bool) {
+        MOTION.store(on, Ordering::Relaxed);
+    }
+    pub fn motion() -> bool {
+        MOTION.load(Ordering::Relaxed)
+    }
+    /// (`--car-eye-flow`) The first person view goes through the door into the seat and out.
+    pub fn set_flow(on: bool) {
+        FLOW.store(on, Ordering::Relaxed);
+    }
+    pub fn flow() -> bool {
+        FLOW.load(Ordering::Relaxed)
+    }
+
+    /// The live numbers (`car/cockpit`).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Tune {
+        /// The comfort setting: 0 is a steady head, 1 the shipped motion.
+        pub strength: f64,
+        /// Metres the head gives per m/s^2.
+        pub give_m_per_mps2: f64,
+        /// Degrees the eyes lead into a turn per rad/s of the car's turning.
+        pub look_deg_per_radps: f64,
+        /// Degrees of nod per g of braking.
+        pub nod_deg_per_g: f64,
+        /// Degrees of lean into a corner per g.
+        pub lean_deg_per_g: f64,
+    }
+
+    impl Default for Tune {
+        fn default() -> Self {
+            Self { strength: 1.0, give_m_per_mps2: 0.004, look_deg_per_radps: 12.0, nod_deg_per_g: 1.4, lean_deg_per_g: 1.8 }
+        }
+    }
+
+    /// The head's give from rest, in the body frame (x left, z ahead); angles in radians:
+    /// yaw to the left, pitch down, roll with the right side down.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct HeadPose {
+        pub offset: DVec3,
+        pub yaw: f64,
+        pub pitch: f64,
+        pub roll: f64,
+    }
+
+    impl HeadPose {
+        pub fn lerp(self, to: Self, a: f64) -> Self {
+            let mix = |x: f64, y: f64| x + (y - x) * a;
+            Self { offset: self.offset.lerp(to.offset, a), yaw: mix(self.yaw, to.yaw), pitch: mix(self.pitch, to.pitch), roll: mix(self.roll, to.roll) }
+        }
+    }
+
+    /// The car's motion after a step: world velocity of its body, its attitude, its turning.
+    #[derive(Clone, Copy, Debug)]
+    pub struct CarMotion {
+        pub car: usize,
+        pub velocity: DVec3,
+        pub rotation: DQuat,
+        pub spin: DVec3,
+    }
+
+    /// The most the head gives (m): flat and up.
+    pub const MAX_M: f64 = 0.035;
+    pub const MAX_UP_M: f64 = 0.022;
+    const LOOK_MAX_RAD: f64 = 0.14;
+    /// The most acceleration that reaches the head (m/s^2): a crash or a placed car must not throw it.
+    const MAX_MPS2: f64 = 15.0;
+    /// The contact solver's step-to-step noise is taken off the acceleration (s).
+    const ACCEL_TAU_S: f64 = 0.06;
+    /// The neck as a spring (rad/s): flat without overshoot, up and down a little under so it
+    /// settles over a bump.
+    const OMEGA: f64 = 9.4;
+    const UP_OMEGA: f64 = 14.0;
+    const UP_ZETA: f64 = 0.6;
+    const LOOK_OMEGA: f64 = 4.0;
+    const TILT_OMEGA: f64 = 7.0;
+
+    fn spring(x: &mut f64, v: &mut f64, target: f64, omega: f64, zeta: f64, dt: f64) {
+        for _ in 0..2 {
+            let h = dt * 0.5;
+            *v += (omega * omega * (target - *x) - 2.0 * zeta * omega * *v) * h;
+            *x += *v * h;
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct DriverHead {
+        last: Option<(usize, DVec3)>,
+        accel: DVec3,
+        at: DVec3,
+        speed: DVec3,
+        /// yaw, pitch, roll and their rates, at strength 1
+        angle: DVec3,
+        rate: DVec3,
+        before: HeadPose,
+        now: HeadPose,
+    }
+
+    impl DriverHead {
+        pub fn reset(&mut self) {
+            *self = Self::default();
+        }
+
+        /// One fixed step of `dt` seconds.
+        pub fn step(&mut self, m: &CarMotion, tune: &Tune, dt: f64) {
+            let Some((_, was)) = self.last.replace((m.car, m.velocity)).filter(|l| l.0 == m.car) else {
+                let last = self.last;
+                self.reset();
+                self.last = last;
+                return;
+            };
+            let back = m.rotation.inverse();
+            let accel = (back * ((m.velocity - was) / dt)).clamp(DVec3::splat(-MAX_MPS2), DVec3::splat(MAX_MPS2));
+            self.accel = self.accel.lerp(accel, 1.0 - (-dt / ACCEL_TAU_S).exp());
+            let give = tune.give_m_per_mps2;
+            let flat = DVec3::new(-self.accel.x, 0.0, -self.accel.z) * give;
+            let flat = flat.clamp_length_max(MAX_M);
+            let up = (-self.accel.y * give * 1.6).clamp(-MAX_UP_M, MAX_UP_M);
+            spring(&mut self.at.x, &mut self.speed.x, flat.x, OMEGA, 1.0, dt);
+            spring(&mut self.at.z, &mut self.speed.z, flat.z, OMEGA, 1.0, dt);
+            spring(&mut self.at.y, &mut self.speed.y, up, UP_OMEGA, UP_ZETA, dt);
+            // the eyes lead into a turn only while the car goes forward
+            let ahead = (back * m.velocity).z;
+            let going = ((ahead - 1.0) / 3.0).clamp(0.0, 1.0);
+            let turning = (back * m.spin).y;
+            let look = (turning * tune.look_deg_per_radps.to_radians()).clamp(-LOOK_MAX_RAD, LOOK_MAX_RAD) * going;
+            let g = (self.accel / 9.81).clamp(DVec3::splat(-1.2), DVec3::splat(1.2));
+            let nod = -g.z * tune.nod_deg_per_g.to_radians();
+            // turning left (+x) the head leans left: its left side down
+            let lean = -g.x * tune.lean_deg_per_g.to_radians();
+            spring(&mut self.angle.x, &mut self.rate.x, look, LOOK_OMEGA, 1.0, dt);
+            spring(&mut self.angle.y, &mut self.rate.y, nod, TILT_OMEGA, 1.0, dt);
+            spring(&mut self.angle.z, &mut self.rate.z, lean, TILT_OMEGA, 1.0, dt);
+            let s = tune.strength.clamp(0.0, 1.5);
+            self.before = self.now;
+            self.now = HeadPose { offset: self.at.clamp_length_max(MAX_M) * s, yaw: self.angle.x * s, pitch: self.angle.y * s, roll: self.angle.z * s };
+        }
+
+        /// The head `alpha` of the way from the step before to the newest (None: the newest).
+        pub fn drawn(&self, alpha: Option<f64>) -> HeadPose {
+            alpha.map_or(self.now, |a| self.before.lerp(self.now, a.clamp(0.0, 1.0)))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const STEP: f64 = 1.0 / 60.0;
+
+        /// A drive: pull away, a left bend, hard braking over a sharp bump, stop.
+        fn motion(tick: u64, state: &mut (f64, f64)) -> CarMotion {
+            let t = tick as f64 * STEP;
+            let accel = if t < 4.0 { 4.0 } else if t > 8.0 && state.0 > 0.0 { -8.0 } else { 0.0 };
+            let turn = if (4.5..7.5).contains(&t) { 0.4 } else { 0.0 };
+            state.0 = (state.0 + accel * STEP).max(0.0);
+            state.1 += turn * STEP;
+            let rotation = DQuat::from_rotation_y(state.1);
+            let bump = if (9.0..9.1).contains(&t) { 0.5 } else { 0.0 };
+            CarMotion { car: 0, velocity: rotation * DVec3::new(0.0, bump, state.0), rotation, spin: DVec3::new(0.0, turn, 0.0) }
+        }
+
+        /// The drawn head at every frame of `fps` over 12 s, the steps run as the game runs them.
+        fn path(fps: u64, tune: Tune) -> Vec<HeadPose> {
+            let (mut head, mut state, mut tick) = (DriverHead::default(), (0.0, 0.0), 0);
+            (0..12 * fps)
+                .map(|frame| {
+                    let due = (frame + 1) * 60 / fps;
+                    while tick < due {
+                        head.step(&motion(tick, &mut state), &tune, STEP);
+                        tick += 1;
+                    }
+                    let over = ((frame + 1) * 60 % fps) as f64 / fps as f64;
+                    head.drawn(Some(over))
+                })
+                .collect()
+        }
+
+        #[test]
+        fn the_eye_takes_the_same_path_at_30_60_and_120_frames_a_second() {
+            let tune = Tune::default();
+            let (a, b, c) = (path(30, tune), path(60, tune), path(120, tune));
+            for (k, at) in a.iter().enumerate() {
+                assert_eq!(*at, b[2 * k + 1], "30 and 60 at {k}");
+                assert_eq!(*at, c[4 * k + 3], "30 and 120 at {k}");
+            }
+        }
+
+        #[test]
+        fn no_frame_moves_the_eye_more_than_the_cars_motion_explains() {
+            for fps in [30u64, 60, 120] {
+                let p = path(fps, Tune::default());
+                let dt = 1.0 / fps as f64;
+                for w in p.windows(2) {
+                    // under 10 cm/s of head and 15 deg/s of look: nothing jumps
+                    assert!((w[1].offset - w[0].offset).length() < 0.16 * dt + 1e-9, "{fps}: {:?} {:?}", w[0], w[1]);
+                    for (x, y) in [(w[0].yaw, w[1].yaw), (w[0].pitch, w[1].pitch), (w[0].roll, w[1].roll)] {
+                        assert!((y - x).abs() < 0.3 * dt, "{fps}: {x} {y}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn braking_carries_the_head_forward_and_down_and_a_bend_leans_and_looks_into_it() {
+            let p = path(60, Tune::default());
+            let bend = p[6 * 60 + 30];
+            assert!(bend.yaw > 0.05 && bend.roll < -0.008 && bend.offset.x < -0.008, "{bend:?}");
+            let braking = p[8 * 60 + 40];
+            assert!(braking.offset.z > 0.02 && braking.pitch > 0.012, "{braking:?}");
+            let launch = p[2 * 60];
+            assert!(launch.offset.z < -0.012 && launch.pitch < -0.006, "{launch:?}");
+        }
+
+        #[test]
+        fn a_bump_settles_and_the_comfort_setting_at_nothing_holds_the_head_still() {
+            let p = path(60, Tune::default());
+            let ys: Vec<f64> = p[9 * 60..11 * 60].iter().map(|h| h.offset.y).collect();
+            assert!(ys.iter().any(|y| *y < -0.004) && ys.iter().any(|y| *y > 0.0005), "up and down once");
+            assert!(ys[ys.len() - 1].abs() < 5e-4);
+            assert!(path(60, Tune { strength: 0.0, ..Tune::default() }).iter().all(|h| *h == HeadPose::default()));
+        }
     }
 }
 
