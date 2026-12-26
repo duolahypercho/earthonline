@@ -23,7 +23,7 @@ const HERO_ROLE_CLOTH: u32 = 9u;
 // Matches people_hero.rs::HeroVelParams (96 bytes, 16-byte aligned).
 struct HeroVelParams {
     view_proj: mat4x4<f32>,
-    // x = active_heroes, y = active_verts, z = morph_headers_len, w = hero_extra_len
+    // x = active_heroes, y = active_verts, z = morph_headers_len, w = first vertex of hero_extra, or HERO_NO_INDEX
     counts: vec4<u32>,
     // xyz = prev SF world wind vector (m/s), w = prev elapsed time (s) for DNA cloth sway
     prev_wind_time: vec4<f32>,
@@ -214,8 +214,9 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
     var role = (v.tag >> 24u) & 15u;
     var morph_vi = HERO_NO_INDEX;
 
-    if (src_vi < vel_params.counts.w && src_vi < arrayLength(&hero_extra)) {
-        let ex = hero_extra[src_vi];
+    let extra_first = vel_params.counts.w;
+    if (src_vi >= extra_first && src_vi - extra_first < arrayLength(&hero_extra)) {
+        let ex = hero_extra[src_vi - extra_first];
         let attrs = hv_unpack_u8x4(ex.attrs_u8);
         has_lock_tip = (job.pad & HERO_JOB_LOCK_CLEARANCE) != 0u
             && lock_tip(attrs, v.joints_u8 & 255u, job.head_origin.w, job.head_origin.y - bind_pos.y);

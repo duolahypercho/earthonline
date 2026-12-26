@@ -686,7 +686,7 @@ impl HeroPrevInstance {
 struct HeroVelParams {
     /// Jittered camera view-projection matching `city_pass` depth.
     view_proj: [[f32; 4]; 4],
-    /// `[active_heroes, active_verts, morph_headers_len, hero_extra_len]`.
+    /// `[active_heroes, active_verts, morph_headers_len, extra_first]`.
     counts: [u32; 4],
     /// `[prev_wind_x, 0.0, prev_wind_z, prev_time_sec]` for DNA secondary cloth sway parity.
     prev_wind_time: [f32; 4],
@@ -1054,7 +1054,7 @@ pub struct PeopleHeroGpu {
     extra_buf: Mutex<wgpu::Buffer>,
     morph_headers_buf: Mutex<wgpu::Buffer>,
     morph_deltas_buf: Mutex<wgpu::Buffer>,
-    extra_len: AtomicU32,
+    extra_first: AtomicU32,
     morph_headers_len: AtomicU32,
     hd_layer_count: AtomicU32,
     hd_body_layer_count: AtomicU32,
@@ -2240,6 +2240,34 @@ fn portrait_sss_spans(
     }
 }
 
+// Hero attributes use library vertex indices. Vehicles before the first
+// person and models after the last person cannot occur in a skin job.
+// Keep a single borrowed span so shared meshes and gaps keep their indices.
+// The empty binding is a dummy vertex and must never be read as vertex 0.
+fn person_attributes<'a>(
+    extra: &'a [HeroVertexExtra],
+    splits: &HashMap<u32, MeshSplit>,
+    portrait: bool,
+) -> (u32, &'a [HeroVertexExtra]) {
+    if extra.is_empty() {
+        return (HERO_NO_INDEX, &[]);
+    }
+    if !portrait {
+        return (0, extra);
+    }
+    let mut first = extra.len();
+    let mut end = 0;
+    for s in splits.values().filter(|s| s.vert_count != 0) {
+        first = first.min(s.base_vertex as usize);
+        end = end.max(s.base_vertex.saturating_add(s.vert_count) as usize);
+    }
+    let end = end.min(extra.len());
+    if first >= end {
+        return (HERO_NO_INDEX, &[]);
+    }
+    (first as u32, &extra[first..end])
+}
+
 /// Build pre-split `(skin, eye_opaque, eye_cornea, hair)` index buffer for all person meshes.
 fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeopleFeatures) -> (Vec<u32>, HashMap<u32, MeshSplit>) {
     let mut out_idx: Vec<u32> = Vec::new();
@@ -2547,10 +2575,10 @@ impl PeopleHeroGpu {
         let hero_ibuf = init("hero-indices", bytemuck::cast_slice(&split_indices), U::INDEX);
 
         // Static hero buffers (automatically populated from `Library` when cooked; also upgradable via `attach_static_data`).
-        let extra_buf = init("hero-extra", bytemuck::cast_slice(&lib.hero_extra), U::STORAGE);
+        let (extra_first, attributes) = person_attributes(&lib.hero_extra, &splits_map, features.people_portrait);
+        let extra_buf = init("hero-extra", bytemuck::cast_slice(attributes), U::STORAGE);
         let morph_headers_buf = init("hero-morph-headers", bytemuck::cast_slice(&lib.morph_headers), U::STORAGE);
         let morph_deltas_buf = init("hero-morph-deltas", bytemuck::cast_slice(&lib.morph_deltas), U::STORAGE);
-        let initial_extra_len = lib.hero_extra.len() as u32;
         let initial_mh_len = lib.morph_headers.len() as u32;
 
         // Dynamic per-frame buffers.
@@ -3331,7 +3359,7 @@ impl PeopleHeroGpu {
             extra_buf: Mutex::new(extra_buf),
             morph_headers_buf: Mutex::new(morph_headers_buf),
             morph_deltas_buf: Mutex::new(morph_deltas_buf),
-            extra_len: AtomicU32::new(initial_extra_len),
+            extra_first: AtomicU32::new(extra_first),
             morph_headers_len: AtomicU32::new(initial_mh_len),
             hd_layer_count: AtomicU32::new(initial_hd_layers),
             hd_body_layer_count: AtomicU32::new(initial_hd_body_layers),
@@ -3641,13 +3669,14 @@ impl PeopleHeroGpu {
             d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage: U::STORAGE })
         };
 
-        let extra_b = init("hero-extra", bytemuck::cast_slice(data.hero_extra));
+        let (split_indices, splits_map) = build_mesh_splits(lib, data.hero_extra, self.features);
+        let (first, attributes) = person_attributes(data.hero_extra, &splits_map, self.features.people_portrait);
+        let extra_b = init("hero-extra", bytemuck::cast_slice(attributes));
         let mh_b = init("hero-morph-headers", bytemuck::cast_slice(data.morph_headers));
         let md_b = init("hero-morph-deltas", bytemuck::cast_slice(data.morph_deltas));
-        self.extra_len.store(data.hero_extra.len() as u32, Ordering::Relaxed);
+        self.extra_first.store(first, Ordering::Relaxed);
         self.morph_headers_len.store(data.morph_headers.len() as u32, Ordering::Relaxed);
 
-        let (split_indices, splits_map) = build_mesh_splits(lib, data.hero_extra, self.features);
         let new_ibuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("hero-indices"),
             contents: bytemuck::cast_slice(&split_indices),
@@ -4052,7 +4081,7 @@ impl PeopleHeroGpu {
 
         let n = instances.len();
         let mh_len = self.morph_headers_len.load(Ordering::Relaxed);
-        let ex_len = self.extra_len.load(Ordering::Relaxed);
+        let extra_first = self.extra_first.load(Ordering::Relaxed);
         if n > 0 {
             queue.write_buffer(&self.instances_buf, 0, bytemuck::cast_slice(&instances));
             if self.features.people_portrait || instances.iter().any(|i| i.rig_info[1] & HERO_JOB_CLOSEUP != 0) {
@@ -4075,7 +4104,7 @@ impl PeopleHeroGpu {
                 queue.write_buffer(&self.live_bones_buf, 0, bytemuck::cast_slice(&frame.live_bones[..blen]));
             }
             let disp = HeroMorphDispatch {
-                counts: [n as u32, cursor, mh_len, ex_len],
+                counts: [n as u32, cursor, mh_len, extra_first],
                 baked: [
                     self.hd_body_layer_count.load(Ordering::Relaxed),
                     self.hd_layer_count.load(Ordering::Relaxed),
@@ -4121,14 +4150,14 @@ impl PeopleHeroGpu {
                 state.cur_morph_weights = weights;
                 state.uploaded_this_frame = true;
                 state.prev_synced_to_cur = false;
-                let counts = [n as u32, cursor, mh_len, ex_len];
+                let counts = [n as u32, cursor, mh_len, extra_first];
                 queue.write_buffer(&vel.params_buf, 64, bytemuck::bytes_of(&counts));
                 queue.write_buffer(&vel.params_buf, 80, bytemuck::bytes_of(&state.prev_wind_time));
             } else {
                 state.cur_instances.clear();
                 state.uploaded_this_frame = true;
                 state.prev_synced_to_cur = true;
-                let counts = [0u32, 0, mh_len, ex_len];
+                let counts = [0u32, 0, mh_len, extra_first];
                 queue.write_buffer(&vel.params_buf, 64, bytemuck::bytes_of(&counts));
             }
         }
@@ -4242,7 +4271,7 @@ impl PeopleHeroGpu {
                     self.active_heroes.load(Ordering::Relaxed),
                     self.active_verts.load(Ordering::Relaxed),
                     self.morph_headers_len.load(Ordering::Relaxed),
-                    self.extra_len.load(Ordering::Relaxed),
+                    self.extra_first.load(Ordering::Relaxed),
                 ],
                 prev_wind_time: state.prev_wind_time,
             };
@@ -5100,6 +5129,35 @@ mod portrait_tests {
         assert!(HeroPeopleFeatures { hero_cast: true, ..pose }.can_claim(&actor));
         assert!(HeroPeopleFeatures { hair_hq: true, ..pose }.can_claim(&actor));
         assert!(!HeroPeopleFeatures { live_pose: false, ..HeroPeopleFeatures::ALL }.can_claim(&actor));
+    }
+
+    #[test]
+    fn portrait_attributes_keep_mesh_indices_when_trimming_unrelated_models() {
+        let extra: Vec<_> = (0..30)
+            .map(|i| HeroVertexExtra { attrs: [i, 0, 0, 0], ..Default::default() })
+            .collect();
+        let splits = [(5, 3), (12, 7), (15, 2), (25, 0)]
+            .map(|(base_vertex, vert_count)| {
+                (base_vertex, MeshSplit { base_vertex, vert_count, ..Default::default() })
+            })
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        let (first, body) = person_attributes(&extra, &splits, true);
+        assert_eq!((first, body.len()), (5, 14));
+        for len in [0, 3, 5, 7, 10, 16, 30] {
+            for enabled in [false, true] {
+                let src = &extra[..len];
+                let (base, packed) = person_attributes(src, &splits, enabled);
+                assert_eq!(base == HERO_NO_INDEX, packed.is_empty());
+                for split in splits.values() {
+                    for i in split.base_vertex..split.base_vertex + split.vert_count {
+                        let mapped = i.checked_sub(base).and_then(|j| packed.get(j as usize));
+                        assert_eq!(mapped.map(|v| v.attrs), src.get(i as usize).map(|v| v.attrs));
+                    }
+                }
+            }
+        }
+        assert_eq!(person_attributes(&extra, &HashMap::new(), true).0, HERO_NO_INDEX);
     }
 
     #[test]

@@ -36,7 +36,7 @@ const HERO_ROLE_CLOTH: u32 = 9u;
 
 struct HeroMorphDispatch {
     // x = active hero count (<= 64), y = total output vertices to evaluate,
-    // z = morph_headers length, w = hero_extra length
+    // z = morph_headers length, w = first vertex of hero_extra, or HERO_NO_INDEX
     counts: vec4<u32>,
     // x = hd_body_layers (0 if no 2K body array), y = hd_head_layers (0 if no 2K head array),
     // z = fallback joint stride, w = feature flags
@@ -302,8 +302,9 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     let body_hi = select(0u, (raw_hd >> 16u) & 0xffffu, raw_hd != HERO_NO_INDEX);
     let body_hd_layer = select(skin_hd_layer, body_hi - 1u, body_hi != 0u);
 
-    if (src_vi < dispatch_info.counts.w) {
-        let ex = hero_extra[src_vi];
+    let extra_first = dispatch_info.counts.w;
+    if (src_vi >= extra_first && src_vi - extra_first < arrayLength(&hero_extra)) {
+        let ex = hero_extra[src_vi - extra_first];
         let t_pack = sm_unpack_snorm8x4(ex.tangent_snorm8);
         if (dot(t_pack.xyz, t_pack.xyz) > 0.04) {
             tan_dir = normalize(t_pack.xyz);
