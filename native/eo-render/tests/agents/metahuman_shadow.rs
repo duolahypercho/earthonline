@@ -569,7 +569,10 @@ fn portrait_detail_preserves_pose_and_speech_across_a_lens_change() {
             let (a, mut frame, mut cam, _) = fitted_portrait_pose(&lib, &r, mesh);
             let mut first = None;
             let mut contact = None;
-            for (fov, cheaper) in [(14., false), (52., true), (14., false)] {
+            for (fov, cheaper, sweat) in [(14., false, 0.), (52., true, 1.), (14., false, 1. / 15.)] {
+                eo_render::people_hero::pack_hero_realism(
+                    &mut frame.instances[0], sweat, cheaper, Some(0.25),
+                );
                 cam.fov_y_deg = fov;
                 hero.set_selection_camera(&cam);
                 if first.is_some() {
@@ -580,7 +583,16 @@ fn portrait_detail_preserves_pose_and_speech_across_a_lens_change() {
                     frame.morph_weights[eo_agents::morphs::VI_AA] = w;
                     assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
                     assert!(!hero.selection_changed(&frame.instances));
-                    let _ = portrait(&ctx, &r, &cam);
+                    let (slot, active) = hero.uploaded_portrait(mesh.model, mesh.base_vertex).unwrap();
+                    assert_eq!(active.mesh_slice[0] != mesh.base_vertex, cheaper);
+                    assert_eq!(active.rig_info, frame.instances[0].rig_info);
+                    assert!(hero.uploaded_portrait(u32::MAX, mesh.base_vertex).is_none());
+                    let (_, query) = hero.sample_portrait_skin(mesh.model, mesh.base_vertex, || {
+                        portrait(&ctx, &r, &cam)
+                    });
+                    let receipt = query.unwrap().read(&ctx).unwrap();
+                    assert_eq!(receipt["slot"], slot);
+                    assert_eq!(receipt["skin_visible"], true);
                     let status = hero.portrait_draws();
                     let row = &status[0];
                     assert_eq!(row["model"], mesh.model);

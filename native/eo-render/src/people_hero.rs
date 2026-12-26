@@ -131,7 +131,7 @@ const _: () = assert!(HERO_CLOTH_KIND_SHIFT == eo_agents::HERO_CLOTH_KIND_SHIFT)
 const _: () = assert!(HERO_IFLAG_HAS_HD_BODY == eo_agents::HERO_FLAG_HAS_HD_BODY);
 const _: () = assert!(
     (HERO_IFLAG_SWEAT_MASK | HERO_IFLAG_SHELTERED | HERO_IFLAG_EXPLICIT_WETNESS)
-        & (HERO_IFLAG_HUMAN_DNA | (0xff << HERO_IFLAG_MELANIN_SHIFT) | 0x3_ffff)
+        & (HERO_IFLAG_HUMAN_DNA | eo_agents::HERO_FLAG_STRUCK | (0xff << HERO_IFLAG_MELANIN_SHIFT) | 0x3_ffff)
         == 0
 );
 
@@ -2269,6 +2269,14 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
                     eye_co.extend_from_slice(shell);
                 }
             }
+            // Ray-only source vertices follow the last raster vertex. Only
+            // dispatch those extra rows when the live ray gather is requested.
+            if near == Some(mesh_id) && crate::pbr_pipeline::metahuman_trace_pose()
+                && let Some((count, _)) = collection.and_then(|p| p.reduced_trace(model_idx as u32))
+                && base as usize + count as usize <= lib.vertices.len()
+            {
+                max_local = max_local.max(count.saturating_sub(1));
+            }
             let skin_first = out_idx.len() as u32;
             out_idx.extend_from_slice(&skin);
             let eye_opaque_first = out_idx.len() as u32;
@@ -3552,6 +3560,20 @@ impl PeopleHeroGpu {
             .map(|(slot, inst)| (slot as u32, inst))
     }
 
+    /// Diagnostics address the registered model. Resolve the live tier before
+    /// checking its actual compact slot, and keep exact-base lookup for GPU work.
+    pub fn uploaded_portrait(&self, model: u32, base: u32) -> Option<(u32, HeroInstanceData)> {
+        let source = *self.splits_by_base.lock().unwrap().get(&base)?;
+        if !source.portrait || source.model != model || source.lod != 0 { return None; }
+        let (slot, inst) = self.uploaded_mesh(base)
+            .or_else(|| self.uploaded_mesh(source.near_base?))?;
+        let draws = self.active_draws.lock().unwrap();
+        let d = draws.get(slot as usize)?;
+        (d.split.model == model && d.split.portrait && d.split.base_vertex == inst.mesh_slice[0]
+            && d.split.vert_count == inst.mesh_slice[1] && d.dst_base as u32 == inst.mesh_slice[2]
+            && (d.split.lod == 0 || d.split.reduced)).then_some((slot, inst))
+    }
+
     /// Only vertices actually written by this frame's skin dispatch. An
     /// upload alone can survive a held frame, a disabled pass or a cut.
     pub(crate) fn traced_portrait(&self, model: u32, base: u32) -> Option<HeroInstanceData> {
@@ -3561,7 +3583,7 @@ impl PeopleHeroGpu {
         let (slot, inst) = self.uploaded_mesh(base)?;
         let draws = self.active_draws.lock().unwrap();
         let d = draws.get(slot as usize)?;
-        (d.complete_pose && d.split.model == model && d.split.lod == 0
+        (d.complete_pose && d.split.model == model && (d.split.lod == 0 || d.split.reduced)
             && d.split.base_vertex == base && d.split.vert_count == inst.mesh_slice[1]
             && d.dst_base as u32 == inst.mesh_slice[2] && d.split.skin_count > 0
             && inst.mesh_slice[2].checked_add(inst.mesh_slice[1])? <= self.active_verts.load(Ordering::Relaxed))
@@ -3652,9 +3674,15 @@ impl PeopleHeroGpu {
         self.claimed_agents.lock().unwrap().clone()
     }
 
+    // Keep target allocation, scissor and mask in agreement. A far
+    // portrait must not enlarge the blur for somebody nearer the camera.
+    fn diffuses_skin(d: &ActiveHeroDraw, cam_eye: Vec3) -> bool {
+        let reach = if d.split.reduced { 2.2 } else { HERO_SSS_REACH_M };
+        d.split.skin_count > 0 && d.world_pos.distance_squared(cam_eye) <= reach * reach
+    }
+
     fn needs_ssss_blur_locked(&self, draws: &[ActiveHeroDraw], cam_eye: Vec3) -> bool {
-        let reach_sq = HERO_SSS_REACH_M * HERO_SSS_REACH_M;
-        self.features.sss && draws.iter().any(|d| d.split.skin_count > 0 && d.world_pos.distance_squared(cam_eye) <= if d.split.reduced { 2.2 * 2.2 } else { reach_sq })
+        self.features.sss && draws.iter().any(|d| Self::diffuses_skin(d, cam_eye))
     }
 
     /// Whether the SSSS mask pass needs the scene depth buffer retained after `city_pass`.
@@ -3738,11 +3766,11 @@ impl PeopleHeroGpu {
         let mut weights = Vec::with_capacity(shown.count_ones() as usize * HERO_MORPH_WEIGHTS);
         self.selection.store(shown, Ordering::Relaxed);
         let splits = self.splits_by_base.lock().unwrap();
-        let reduced = self.features.people_portrait && {
+        let reduced = if self.features.people_portrait {
             let mut view = self.portrait_view.lock().unwrap();
             view.reduced = view.choose(&splits, frame.instances, shown);
             view.reduced
-        };
+        } else { 0 };
         let mut instances: Vec<HeroInstanceData> = Vec::with_capacity(frame.instances.len().min(HERO_MAX_INSTANCES));
         let mut jobs: Vec<HeroJob> = Vec::with_capacity(frame.instances.len().min(HERO_MAX_INSTANCES));
         let mut draws: Vec<ActiveHeroDraw> = Vec::with_capacity(frame.instances.len().min(HERO_MAX_INSTANCES));
@@ -3764,7 +3792,7 @@ impl PeopleHeroGpu {
             if split.portrait && vcount != split.vert_count {
                 continue;
             }
-            let split = if reduced && let Some(&near) = split.near_base.and_then(|base| splits.get(&base)) {
+            let split = if reduced & (1u64 << i) != 0 && let Some(&near) = split.near_base.and_then(|base| splits.get(&base)) {
                 vcount = near.vert_count;
                 near
             } else { split };
@@ -3793,7 +3821,7 @@ impl PeopleHeroGpu {
             inst.mesh_slice[1] = vcount;
             inst.mesh_slice[2] = cursor;
             let mut gpu = inst;
-            gpu.rig_info[1] |= profile;
+            gpu.rig_info[1] = (inst.rig_info[1] & !(HERO_JOB_PORTRAIT | HERO_JOB_REDUCED)) | profile;
             instances.push(gpu);
             let outfit = wardrobe::outfit(&split, &raw, crowd);
             jobs.push(HeroJob {
@@ -4166,7 +4194,6 @@ impl PeopleHeroGpu {
         let Some(vp) = vp else {
             return Some((0, 0, aw, ah));
         };
-        let reach_sq = HERO_SSS_REACH_M * HERO_SSS_REACH_M;
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
@@ -4175,7 +4202,7 @@ impl PeopleHeroGpu {
         let fw = aw as f32;
         let fh = ah as f32;
         for d in draws.iter() {
-            if d.split.skin_count == 0 || d.world_pos.distance_squared(cam_eye) > reach_sq {
+            if !Self::diffuses_skin(d, cam_eye) {
                 continue;
             }
             any = true;
@@ -4530,7 +4557,6 @@ impl PeopleHeroGpu {
             return;
         }
 
-        let reach_sq = HERO_SSS_REACH_M * HERO_SSS_REACH_M;
         let cam_vp = look.current_camera().map(|(vp, ..)| vp);
         if let Some((rx0, ry0, rx1, ry1)) = Self::compute_ssss_screen_rect(&draws, cam_eye, cam_vp, aw, ah) {
             // Compute yaw/pitch-invariant projection focal length in pixels from active camera
@@ -4623,7 +4649,7 @@ impl PeopleHeroGpu {
                 pass.set_vertex_buffer(0, self.skinned_vb.slice(..));
                 pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 for (slot, d) in draws.iter().enumerate() {
-                    if d.split.skin_count > 0 && d.world_pos.distance_squared(cam_eye) <= if d.split.reduced { 2.2 * 2.2 } else { reach_sq } {
+                    if Self::diffuses_skin(d, cam_eye) {
                         let measured = sample.as_ref().is_some_and(|s| s.begin(slot, &mut pass));
                         pass.draw_indexed(d.split.skin_first..d.split.skin_first + d.split.skin_count, d.dst_base, 0..1);
                         if measured { pass.end_occlusion_query(); }

@@ -2822,6 +2822,13 @@ fn build_skin_sources(lib: &Library, wardrobe: &rt_wardrobe::Wardrobe) -> Option
         && let Some(mesh) = lib.meta.hero_models.iter().find(|m| m.model == model)
     {
         src.map_fitted_actor(model, mesh.base_vertex, mesh.vertex_count, local);
+        if let Some((count, map)) = cast.reduced_trace(model)
+            && let Some(near) = cast.portrait_mesh.and_then(|id| lib.meshes.get(id as usize))
+            && let Ok(base) = u32::try_from(near.base_vertex)
+            && (base as usize + count as usize) <= lib.vertices.len()
+        {
+            src.map_reduced_actor(model, base, count, map);
+        }
     }
     (!src.keys.is_empty()).then_some(src)
 }

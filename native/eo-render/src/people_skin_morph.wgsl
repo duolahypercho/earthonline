@@ -262,6 +262,7 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var pos = vec3<f32>(v.px, v.py, v.pz);
     let bind_pos = pos;
+    var material_pos = bind_pos;
     let n_raw = sm_unpack_snorm8x4(v.normal_snorm8).xyz;
     var nrm = select(vec3<f32>(0.0, 1.0, 0.0), normalize(n_raw), dot(n_raw, n_raw) > 1e-8);
 
@@ -296,6 +297,11 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
             tan_sign = select(-1.0, 1.0, t_pack.w >= 0.0);
         }
         let attrs = sm_unpack_u8x4(ex.attrs_u8);
+        if (attrs.w == 9u && attrs.x == 149u && (job.pad & HERO_JOB_PORTRAIT) != 0u) {
+            let shoe = sm_unpack_unorm16x2(ex.hd_uv_unorm16);
+            material_pos.x = (shoe.x - 0.5) * 0.16;
+            material_pos.z = shoe.y * 0.40 - 0.10;
+        }
         thickness = f32(attrs.x) / 255.0;
         root_to_tip = f32(attrs.y) / 255.0;
         if (attrs.w == 0x52u && attrs.x == 150u && (job.pad & HERO_JOB_PORTRAIT) != 0u) {
@@ -477,8 +483,11 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Keep patterns anchored to the same rest coordinates as the crowd.
     // Preserve the existing local coordinates for ordinary claims, including
     // the standalone sentinel. Job.pad opts in the first walker too.
-    let use_bind = role == HERO_ROLE_CLOTH && (inst.mesh_slice.w != 0u || job.pad != 0u);
-    o.head_local_ao = vec4<f32>(select(head_local, bind_pos, use_bind), cavity_ao);
+    // Both textile coordinates and fitted footwear are anchored to the
+    // rest pose even when the registered actor occupies crowd slot zero.
+    let authored = (job.pad & (1u | HERO_JOB_PORTRAIT)) != 0u;
+    let use_bind = role == HERO_ROLE_CLOTH && (inst.mesh_slice.w != 0u || authored);
+    o.head_local_ao = vec4<f32>(select(head_local, material_pos, use_bind), cavity_ao);
     o.uv = uv;
     o.packed_tag = packed_tag;
     o.hero_aux = hero_aux;

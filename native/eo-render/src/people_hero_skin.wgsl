@@ -1533,7 +1533,7 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
             }
         } else if (out.is_cloth) {
             let fitted_shoe = hero_is_portrait(inst.rig_info.y) && !cloth_page
-                && abs(in.world_thick.w * 255.0 - 150.0) < 0.5;
+                && abs(in.world_thick.w * 255.0 - 149.0) < 0.5;
             let is_shoe = !cloth_page && (local_h < 0.14 || fitted_shoe);
             if (cloth_page) {
                 comb_xy = nt.xy;
@@ -1544,15 +1544,38 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
                 // skin's pore grain lit them cream in every backlit view.
                 out.sheen_str = 0.0;
                 if (fitted_shoe) {
+                    // Ankle-relative metres. UV0 remains on the source
+                    // leather, piping or outsole swatch as the foot bends.
                     let p = in.head_local_ao.xyz;
-                    let sole = 1.0 - smoothstep(0.029, 0.037, p.y);
-                    let grain = hskin_vnoise2((p.xz + p.y * vec2<f32>(0.83, 0.58)) * 156.0);
-                    let edge = smoothstep(0.0015, 0.0040, abs(p.y - 0.023));
-                    let toe = smoothstep(0.118, 0.205, p.z);
-                    out.albedo *= mix(0.71 + 0.28 * grain + 0.12 * toe, 0.59 + 0.41 * edge, sole);
-                    out.rough_broad = mix(0.67 + 0.13 * grain, 0.62, sole);
-                    out.rough_sharp = 0.54;
-                    out.sharp_w = 0.03;
+                    let ax = abs(p.x);
+                    let details = 1.0 - smoothstep(0.0009, 0.0036, max(pixel_span.x, pixel_span.y));
+                    let sole = 1.0 - smoothstep(0.028, 0.034, p.y);
+                    let welt = 1.0 - smoothstep(0.0017, 0.0044, abs(p.y - 0.033));
+                    let toe = p.z + 7.2 * ax * ax - 0.179;
+                    let heel = 0.070 - p.z - 0.79 * p.y;
+                    let vamp = min(0.030 - ax + 0.042 * (0.136 - p.z), 0.174 - p.z);
+                    let trim = max(heel, max(toe, vamp));
+                    let face = smoothstep(0.040, 0.067, p.y);
+                    let lip = smoothstep(0.130, 0.143, p.y);
+                    let guard = smoothstep(-0.001, 0.001, trim) * face;
+                    let thread = sin(1056.0 * (p.z + p.x + 0.73 * p.y));
+                    let seam = 1.0 - smoothstep(0.0004, 0.0015, abs(trim - 0.0023));
+                    let stitch = seam * smoothstep(-0.51, -0.12, thread) * face * details;
+                    let grain = hskin_vnoise2((p.xz + p.y * vec2<f32>(0.75, 0.66)) * 218.0);
+                    let knit = cos((p.x + p.z + p.y * 0.76) * 2360.0) * cos((p.z - p.x) * 1750.0);
+                    let panel = 0.73 + 0.30 * grain + details * 0.22 * knit;
+                    let lace = in.uv.y > 0.75 && p.y > 0.052;
+                    let edge = 0.21 + 0.79 * smoothstep(0.0008, 0.0021, abs(p.y - 0.021));
+                    let rim = 0.42 + 0.58 * smoothstep(0.004, 0.014, p.y);
+                    let rubber = mix(sqrt(max(out.albedo, vec3<f32>(0.0))), vec3<f32>(0.52, 0.55, 0.53), 0.46);
+                    let upper = out.albedo * mix(panel, 0.59 + 0.25 * grain, guard) * (1.0 - 0.58 * lip);
+                    out.albedo = mix(upper + vec3<f32>(0.055) * stitch, rubber * edge * rim, sole) * (1.0 - 0.43 * welt);
+                    if (lace) {
+                        out.albedo = rubber * (0.61 + 0.24 * grain + 0.11 * knit * details);
+                    }
+                    out.rough_broad = mix(0.86 - 0.22 * guard, 0.72, sole);
+                    out.rough_sharp = 0.57;
+                    out.sharp_w = 0.02;
                 }
                 if (HF_NPC_REALISM && rain_wet > 0.02) {
                     let shoe_wet = rain_wet * mix(0.45, 1.0, up_expo);
