@@ -291,6 +291,10 @@ fn drawn_fraction(d: &Dent) -> f64 {
 /// One dent's drawn depth: at most `DRAWN_DEPTH_M` and its share of its crush zone
 /// (`DRAWN_CRUSH_FRACTION` along the car, `DRAWN_SIDE_FRACTION` across it).
 pub fn drawn_depth(d: &Dent) -> f64 {
+    // a skin of the moment (no energy) gives way as far as it was met
+    if d.energy_j == 0.0 {
+        return d.depth_m.min(DRAWN_DEPTH_M);
+    }
     let zone = if d.zone_m.is_finite() && d.zone_m > 0.0 { d.zone_m * drawn_fraction(d) } else { 0.0 };
     let cap = DRAWN_DEPTH_M.min(zone);
     if d.depth_m <= cap || cap <= 0.0 {
@@ -529,7 +533,9 @@ fn pressed(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven, stack: f64) -> Ve
         if n == DVec3::ZERO || !(d.depth_m > 0.0) || !(d.radius_m > 0.0) {
             continue;
         }
-        let folds = (*uneven != Uneven::default()).then(|| Folds::of(uneven, d));
+        // a skin is flat across what met it
+        let skin = d.energy_j == 0.0;
+        let folds = (!skin && *uneven != Uneven::default()).then(|| Folds::of(uneven, d));
         let level = DVec3::Y.cross(n).normalize_or(DVec3::X);
         let squeeze = if folds.is_some() && n.y.abs() < 0.7 { (d.radius_m / TALL_M).min(1.0) } else { 1.0 };
         // Each point's depth behind the dent's centre along its direction, and distance from its axis.
@@ -549,7 +555,7 @@ fn pressed(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven, stack: f64) -> Ve
         let whole = stack * zone;
         for ((m, (along, across)), p) in moved.iter_mut().zip(&geo).zip(&pts) {
             let behind = along - face;
-            let dish = falloff(across / d.radius_m);
+            let dish = if skin { falloff((across / d.radius_m - 0.8).max(0.0) / 0.2) } else { falloff(across / d.radius_m) };
             let share = folds.as_ref().map_or(dish, |f| f.at((*p - d.point).dot(level) / (0.5 * d.width_m), dish));
             let target = if behind < zone { d.depth_m * share * (1.0 - (behind - whole).max(0.0) / (zone - whole)) } else { 0.0 };
             let now = m.dot(n);

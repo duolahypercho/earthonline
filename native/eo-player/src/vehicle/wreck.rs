@@ -44,7 +44,7 @@ impl Crash {
     pub fn of(dents: &[Dent], model: TrafficModel, spec: &VehicleSpec) -> Option<Self> {
         let set = spec.settings.as_ref()?;
         let behind = matches!(set.car, Car::MidEngineCoupe | Car::CityBus);
-        let into_engine = |d: &&Dent| d.inward.z.abs() > d.inward.x.abs() && (d.inward.z > 0.0) == behind;
+        let into_engine = |d: &&Dent| d.energy_j > 0.0 && d.inward.z.abs() > d.inward.x.abs() && (d.inward.z > 0.0) == behind;
         let crush = dents.iter().filter(into_engine).map(|d| d.depth_m).fold(0.0, f64::max);
         let [from, to] = set.crash_power_crush.map(|share| share * wreck_crush_m(model));
         let power = 1.0 - ((crush - from) / (to - from)).clamp(0.0, 1.0);

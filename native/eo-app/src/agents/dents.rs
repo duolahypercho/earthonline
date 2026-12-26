@@ -59,7 +59,8 @@ pub(crate) fn record_marks(r: &DamageRecord, instance: u32, paint: impl Fn(Optio
         r.dents.iter().filter(|d| d.point.distance(at) < MERGE_RADIUS_M).map(|d| 0.5 * d.width_m as f32).fold(0.0, f32::max)
     };
     out.extend(r.hits.iter().map(|h| DamageMark { instance, kind: MARK_SCUFF, point: h.point, dir: h.dir, radius_m: half_width(h), energy_j: h.energy_j, slide: h.slide, paint: paint(h.other), ..Default::default() }));
-    out.extend(r.dents.iter().map(|d| DamageMark {
+    // (a skin of the moment bares no paint)
+    out.extend(r.dents.iter().filter(|d| d.energy_j > 0.0).map(|d| DamageMark {
         instance,
         kind: MARK_DENT,
         point: d.point.as_vec3().to_array(),

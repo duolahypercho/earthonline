@@ -401,6 +401,9 @@ pub struct DamageBook {
     pub(crate) as_it_folds: bool,
     /// How many of a car's newest dents are still folding.
     folding: BTreeMap<u64, usize>,
+    /// How many of a car's last dents are its skin of this step (`Crumple::skins`), after those
+    /// still folding, and how deep each was.
+    skinned: BTreeMap<u64, Vec<f64>>,
 }
 
 impl DamageBook {
@@ -510,7 +513,7 @@ impl DamageBook {
 
     /// The dents `key`'s front stands at: those still folding are the crash's own.
     pub fn settled(&self, key: u64) -> &[Dent] {
-        let folding = self.folding.get(&key).copied().unwrap_or(0);
+        let folding = self.folding.get(&key).copied().unwrap_or(0) + self.skinned.get(&key).map_or(0, Vec::len);
         self.get(key).map_or(&[], |r| &r.dents[..r.dents.len().saturating_sub(folding)])
     }
 
@@ -578,6 +581,46 @@ impl DamageBook {
                 energy_j: share,
                 width_m: step.width_m,
             });
+        }
+    }
+
+    /// Take the last step's skins off the records: before anything reads or adds a dent.
+    pub(crate) fn unskin(&mut self) -> BTreeMap<u64, Vec<f64>> {
+        let was = std::mem::take(&mut self.skinned);
+        for (key, depths) in &was {
+            if let Some(r) = self.cars.get_mut(key) {
+                r.dents.truncate(r.dents.len().saturating_sub(depths.len()));
+            }
+        }
+        was
+    }
+
+    /// Lay this step's skins on, each springing back no faster than `SKIN_BACK_M` a step.
+    pub(crate) fn skin(&mut self, was: BTreeMap<u64, Vec<f64>>, skins: BTreeMap<u64, Vec<Dent>>, tick: u32) {
+        for (&key, dents) in &skins {
+            let before = was.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+            let r = self.record(key, 0.0, tick);
+            let room = dents.len().min(MAX_DENTS_PER_CAR.saturating_sub(r.dents.len()));
+            let mut depths = vec![];
+            for (i, mut d) in dents.iter().copied().take(room).enumerate() {
+                d.depth_m = d.depth_m.max(before.get(i).map_or(0.0, |was| was - SKIN_BACK_M));
+                depths.push(d.depth_m);
+                r.dents.push(d);
+            }
+            let changed = depths.len() != before.len() || depths.iter().zip(before).any(|(a, b)| (a - b).abs() > 5e-4);
+            if changed {
+                r.rev = r.rev.wrapping_add(1);
+                r.touched = tick;
+            }
+            if !depths.is_empty() {
+                self.skinned.insert(key, depths);
+            }
+        }
+        // a skin that has sprung back shows: its car's record changes once more
+        for key in was.keys().filter(|k| !skins.contains_key(k)) {
+            if let Some(r) = self.cars.get_mut(key) {
+                r.rev = r.rev.wrapping_add(1);
+            }
         }
     }
 
@@ -778,6 +821,9 @@ impl Default for CarDamage {
     }
 }
 
+/// The fastest a skin springs back, m a step (a third of a metre in half a second).
+const SKIN_BACK_M: f64 = 0.012;
+
 impl CarDamage {
     pub fn mode(&self) -> DamageMode {
         self.mode
@@ -936,13 +982,23 @@ impl CarDamage {
                 }
             }
         }
+        let mut skins: BTreeMap<u64, Vec<Dent>> = BTreeMap::new();
+        if self.mode == DamageMode::Record {
+            for (collider, dent) in self.crumple.skins(physics) {
+                if let Some(&key) = self.by_collider.get(&collider) {
+                    skins.entry(key).or_default().push(dent);
+                }
+            }
+        }
         self.named.clear();
         self.by_collider.clear();
         if self.mode == DamageMode::Record {
+            let was = self.book.unskin();
             for s in std::mem::take(&mut self.steps) {
                 self.book.feed(self.clock, &s);
             }
             self.book.settle(self.clock);
+            self.book.skin(was, skins, self.clock);
         }
         self.clock = self.clock.wrapping_add(1);
     }

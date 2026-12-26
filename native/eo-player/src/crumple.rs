@@ -38,6 +38,9 @@ pub const BUMPER_M: [f64; 2] = [0.4064, 0.508];
 /// A car folded this deep keeps the direction it was hit from: past it Rapier's shortest way out
 /// can be the car's side.
 const HELD_M: f64 = 0.05;
+/// A skin gives way from this overlap, and by this much more than its share of it, m.
+const SKIN_FROM_M: f64 = 0.01;
+const SKIN_MARGIN_M: f64 = 0.008;
 /// How far a contact may turn in one step and still be the same one (the cosine of 45 degrees).
 const SAME_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
 /// Force over the deepest crush the class has shown, N/m: nothing more folds.
@@ -151,6 +154,9 @@ struct Crash {
     normal: DVec3,
     /// The last contacts, in each body's frame, with how deep they were.
     touches: Vec<([DVec3; 2], f64)>,
+    /// Where the two met in this step, for the skin ([`Crumple::skins`]): the step, the points on
+    /// each body, and on each the way in.
+    skin: (u32, Vec<[DVec3; 2]>, [DVec3; 2]),
     /// The deepest the first body's surface was pushed: a point of what pushed it and the way in,
     /// in the first body's frame, and how far across it reaches.
     folded: Option<(DVec3, DVec3, f64)>,
@@ -167,7 +173,7 @@ impl Crash {
     /// Not touched yet, before `step`.
     fn new(step: u32) -> Self {
         let never = step.wrapping_sub(2);
-        Self { seen: never, aimed: never, struck: None, normal: DVec3::ZERO, touches: vec![], folded: None, width_m: 0.0, now: (0.0, DVec3::ZERO, 1.0), back: None }
+        Self { seen: never, aimed: never, struck: None, normal: DVec3::ZERO, touches: vec![], folded: None, width_m: 0.0, now: (0.0, DVec3::ZERO, 1.0), back: None, skin: (never, vec![], [DVec3::ZERO; 2]) }
     }
 
     /// Note which way the two push each other in `step`, and where.
@@ -489,6 +495,49 @@ impl Crumple {
         crashes.get(&[a.into_raw_parts(), b.into_raw_parts()]).filter(|c| self.on() && c.seen == self.step).map(|c| (c.now.1, c.width_m))
     }
 
+    /// (After the step) how far each car's skin must give way where it met something, so that
+    /// nothing shows through nothing: the overlap the solver has left, shared by two cars, all of
+    /// it for one against the world. The depth is the metal's spring of the moment, not a crash's
+    /// lasting dent.
+    pub(crate) fn skins(&self, physics: &PhysicsWorld) -> Vec<(ColliderHandle, Dent)> {
+        let crashes = self.crashes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = vec![];
+        for (pair, crash) in crashes.iter().filter(|(_, c)| c.skin.0 == self.step) {
+            let handles = pair.map(|h| ColliderHandle::from_raw_parts(h.0, h.1));
+            let (Some(a), Some(b)) = (physics.colliders.get(handles[0]), physics.colliders.get(handles[1])) else { continue };
+            // the bodies' places now, after the step: a collider's own may still be where it began
+            let now = |c: &Collider| c.parent().and_then(|h| physics.bodies.get(h)).map_or(*c.position(), |body| c.position_wrt_parent().map_or(*body.position(), |of| *body.position() * *of));
+            let (poses, points, inward) = ([now(a), now(b)], &crash.skin.1, crash.skin.2);
+            let n = -turned(&poses[0], inward[0], false);
+            let deep = points.iter().map(|p| (out(&poses[0], p[0]) - out(&poses[1], p[1])).dot(n)).fold(0.0, f64::max);
+            if !(deep > SKIN_FROM_M) || points.is_empty() {
+                continue;
+            }
+            let cars = pair.map(|h| self.cars.get(&h));
+            let share = if cars.iter().all(Option::is_some) { 0.5 } else { 1.0 };
+            let across = n.cross(DVec3::Y).normalize_or_zero();
+            let spread = points.iter().map(|p| out(&poses[0], p[0]).dot(across)).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| (l.min(x), h.max(x)));
+            let width = crash.width_m.max(spread.1 - spread.0).max(0.5);
+            for (k, car) in cars.into_iter().enumerate() {
+                let Some(car) = car else { continue };
+                let centre = points.iter().map(|p| p[k]).sum::<DVec3>() / points.len() as f64;
+                let depth = deep * share + SKIN_MARGIN_M;
+                list.push((handles[k], Dent {
+                    time_s: 0.0,
+                    point: model_point(centre, car.half_height),
+                    inward: inward[k],
+                    // no energy: a skin, not a dent a crash leaves
+                    energy_j: 0.0,
+                    width_m: width,
+                    depth_m: depth,
+                    radius_m: width,
+                    zone_m: car.crush.max_crush_m.max(1.5 * depth),
+                }));
+            }
+        }
+        list
+    }
+
     /// Give back what sprang back, and forget what is over.
     pub(crate) fn end(&mut self, physics: &mut PhysicsWorld) {
         let (step, kept) = (self.step, SETTLE_STEPS + 2 + self.late);
@@ -562,6 +611,13 @@ impl PhysicsHooks for Crumple {
         let dt = FIXED_STEP_S;
         let u = two.closing(n, &touches);
         let crash = crashes.entry(pair).or_insert_with(|| Crash::new(self.step));
+        let [p1, p2] = &two.poses;
+        let points = touches.iter().map(|t| [into(p1, t.at[0]), into(p2, t.at[1])]);
+        if crash.skin.0 != self.step {
+            crash.skin = (self.step, points.collect(), [turned(p1, -n, true), turned(p2, n, true)]);
+        } else {
+            crash.skin.1.extend(points);
+        }
         if !again && let Err(was) = two.fold(crash, n, &touches, &u, dt, self.step, bounce) {
             // It moves in what gave way before, or does not reach it yet.
             for ((c, t), w) in rigid.solver_contacts.iter_mut().zip(&touches).zip(&was) {

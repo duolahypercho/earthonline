@@ -289,41 +289,97 @@ fn contact_a_side_hit_at_town_speed_does_not_roll_a_car_over() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// Two cars that crash do not end one inside the other: what they still overlap once the wreck
-/// stands, with the throttle held on into it, is no more than what their two dents show.
+/// Two cars that meet never show metal through metal: at every step after the first of a blow
+/// (one picture, up to 10 cm, printed) what they overlap is within 2 cm of what their two skins
+/// are drawn to give; a parking
+/// push the same, and no jitter while they lean; and the skin springs back, leaving only the
+/// dents of before. Front, side and rear, sedan and van.
 #[test]
-fn contact_crashed_cars_overlap_no_more_than_their_dents_show() {
+fn contact_crashed_cars_show_no_metal_through_metal() {
+    use eo_player::crash_marks::{Dent, drawn_depth};
     let _lock = settings_lock();
     let _play = boxed::Play::on();
     let mut failed = Vec::new();
     for (name, model) in CARS {
-        let length = TrafficModel::Road(model).reference().length;
-        for (what, yaw) in [("head on", std::f32::consts::PI), ("from behind", 0.0)] {
-            for kmh in [30.0, 50.0, 70.0] {
+        let car = TrafficModel::Road(model).reference();
+        let other_car = TrafficModel::Road(VehicleModel::Sedan).reference();
+        // the other car's yaw, and how far apart the two centres are when they just touch
+        let cases = [
+            ("front", std::f32::consts::PI, 0.5 * (car.length + 4.85)),
+            ("side", std::f32::consts::FRAC_PI_2, 0.5 * (car.length + other_car.width)),
+            ("rear", 0.0, 0.5 * (car.length + 4.85)),
+        ];
+        for (what, yaw, gap) in cases {
+            // 0 km/h: a parking push, leaned on at a third of the throttle
+            for kmh in [0.0, 10.0, 30.0, 50.0, 70.0] {
                 let mut r = Run::new(model, street());
-                let gap = 0.5 * (length + 4.85);
-                r.others = vec![parked(1, 0.0, (gap + 0.6) as f32, yaw)];
+                r.others = vec![parked(1, 0.0, (gap + if kmh == 0.0 { 0.05 } else { 0.6 }) as f32, yaw)];
                 for _ in 0..30 {
                     r.step(StepInput { handbrake: true, ..Default::default() });
                 }
                 r.set_velocity(kmh / 3.6, 0.0);
                 let other = |r: &Run| r.world.contact_traffic.bodies().next().map(|(_, c, _, _)| c.datum(&r.world));
-                let (mut most, mut end): (f64, f64) = (0.0, 0.0);
+                // each car's deepest: its lasting dents (before), and with its skin (after)
+                let deepest = |r: &Run, skins: bool| -> f64 {
+                    let of = |d: &&Dent| skins || d.energy_j > 0.0;
+                    r.world.damage.book.iter().map(|(_, d)| d.dents.iter().filter(of).map(drawn_depth).fold(0.0, f64::max)).sum()
+                };
+                let (mut most, mut before, mut after, mut jitter, mut last): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                let mut first = Vec::new();
+                let mut blow = 0.0_f64;
                 for tick in 0..480 {
-                    r.step(StepInput { throttle: if tick > 120 { 1.0 } else { 0.0 }, ..Default::default() });
-                    if let Some(o) = other(&r) {
-                        let across = (o.x - r.at().x).abs();
-                        end = if across < 1.0 { gap - (o.z - r.at().z).abs() } else { 0.0 };
-                        most = most.max(end);
+                    let throttle = if kmh == 0.0 { 0.35 } else if tick > 200 && tick < 360 { 0.35 } else { 0.0 };
+                    let brake = if tick >= 420 { 1.0 } else { 0.0 };
+                    r.step(StepInput { throttle, brake, ..Default::default() });
+                    let Some(o) = other(&r) else { continue };
+                    let overlap = if (o.x - r.at().x).abs() < 1.0 { gap - (o.z - r.at().z).abs() } else { 0.0 };
+                    most = most.max(overlap);
+                    before = before.max(overlap - deepest(&r, false));
+                    // the one step the two first meet may be drawn before it is measured
+                    if overlap > 0.005 && first.is_empty() {
+                        blow = overlap - deepest(&r, true);
+                    } else {
+                        after = after.max(overlap - deepest(&r, true));
                     }
+                    if overlap > 0.005 && first.len() < 3 {
+                        first.push(format!("{:.3}-{:.3}", overlap, deepest(&r, true)));
+                    }
+                    let now = deepest(&r, true) - deepest(&r, false);
+                    if (250..360).contains(&tick) {
+                        jitter = jitter.max((now - last).abs());
+                    }
+                    last = now;
                 }
-                let shown: f64 = r.world.damage.book.iter().map(|(_, d)| d.dents.iter().map(eo_player::crash_marks::drawn_depth).fold(0.0, f64::max)).sum();
-                println!("{name} {what} at {kmh} km/h: overlap {most:.2} m at most, {end:.2} m standing, the two dents show {shown:.2} m");
-                if end > shown + 0.12 || most > 1.3 {
-                    failed.push(format!("{name} {what} {kmh}: {most:.2} at most, {end:.2} standing, {shown:.2} shown"));
+                println!("{name} {what} at {kmh} km/h: overlap {most:.3} m at most; through the drawn metal {before:.3} m before, {after:.3} m after (the first step of the blow {blow:.3}); first steps (overlap-drawn) {first:?}; skin step while leaning {jitter:.4} m");
+                if after > 0.02 || blow > 0.10 || jitter > 0.01 {
+                    failed.push(format!("{name} {what} {kmh}: {after:.3} through, jitter {jitter:.4}"));
                 }
             }
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Full brake from 100 km/h takes the same road whatever the picture rate, a busy machine's
+/// among them, and as much of it as a tested sedan (60 to 0 mph in 37.5 to 40 m).
+#[test]
+fn contact_stopping_distance_is_the_same_at_any_picture_rate() {
+    let _lock = settings_lock();
+    let _play = boxed::Play::on();
+    let mut seen = Vec::new();
+    for fps in [12.0, 20.0, 30.0, 60.0, 144.0] {
+        let mut r = Run::new(VehicleModel::Sedan, street());
+        r.set_velocity(100.0 / 3.6, 0.0);
+        let from = r.at().z;
+        let mut frames = 0;
+        while r.velocity().length() > 0.1 && frames < 3000 {
+            r.player.advance(&mut r.world, &StepInput { brake: 1.0, ..Default::default() }, 1.0 / fps);
+            frames += 1;
+        }
+        let m = r.at().z - from;
+        println!("sedan 100 to 0 km/h at {fps} pictures a second: {m:.2} m ({:.1} m from 60 mph)", m * (96.56f64 / 100.0).powi(2));
+        seen.push(m);
+    }
+    let (low, high) = seen.iter().fold((f64::INFINITY, 0.0f64), |(l, h), &m| (l.min(m), h.max(m)));
+    assert!(high - low < 0.5 && low > 38.0 && high < 44.0, "{seen:?}");
 }
