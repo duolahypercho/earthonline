@@ -1093,16 +1093,6 @@ fn wp_inland_albedo(openness: f32, sediment: f32, depth: f32, ray_length: f32, b
     return mix(3.14159265 * profile.rrs, bottom, through);
 }
 // sf:end
-// Soft limit of a pond's surface slope by its openness (the basin-size proxy
-// in the vertex colour). A sheltered basin keeps its banks' reflections whole;
-// an open lake may carry wind waves.
-const STILL_SLOPE_SHELTERED: f32 = 0.015;
-const STILL_SLOPE_OPEN: f32 = 0.08;
-fn still_water_slope(slope: vec2<f32>, openness: f32) -> vec2<f32> {
-    let limit = mix(STILL_SLOPE_SHELTERED, STILL_SLOPE_OPEN, smoothstep(0.1, 0.8, openness));
-    return slope * (limit / sqrt(limit * limit + dot(slope, slope)));
-}
-
 fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, bank_fraction: f32) {
     let p = world.xz;
     let wind = skyu.wind.xy;
@@ -1116,7 +1106,8 @@ fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy:
 // sf:PALACE_LAGOON+
     // The enclosed Palace lagoon has little fetch. Keep the short wind
     // ripples but suppress long swells that break up the reflected columns.
-    let palace_lagoon = (*s).albedo.b > 0.5;
+    // (`--still-water`) The Palace lagoon is shaded as every other park lake.
+    let palace_lagoon = (*s).albedo.b > 0.5 && !SF_STILL_WATER;
     var amplitudes = select(vec4<f32>(0.094, 0.067, 0.040, 0.022),
                             vec4<f32>(0.031, 0.056, 0.050, 0.036), palace_lagoon);
     let dir2 = 0.82 * along + 0.57236 * side;
@@ -1204,16 +1195,10 @@ fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy:
 // sf:end
     let v_dir = normalize(frame.cam_pos.xyz - world);
 // sf:WATER_WAVES&WAVE_OPTICS+
-    let raw_slope = lake_visible_slope(wind_slope + lq_slope, v_dir);
+    let total_slope = lake_visible_slope(wind_slope + lq_slope, v_dir);
 // sf:WATER_WAVES&WAVE_OPTICS-
-    let raw_slope = wind_slope + lq_slope;
+    let total_slope = wind_slope + lq_slope;
 // sf:end
-    // (`--still-water`) Enclosed water holds only small slopes, and no surf foam.
-    var total_slope = raw_slope;
-    if (SF_STILL_WATER) {
-        total_slope = still_water_slope(raw_slope, clamp((*s).albedo.g, 0.0, 1.0));
-        lq_lacy = 0.0;
-    }
     (*s).n = normalize(vec3<f32>(-total_slope.x, 1.0, -total_slope.y));
 
 // sf:WATER_PROFILES&WATER_WAVES&WAVE_OPTICS+

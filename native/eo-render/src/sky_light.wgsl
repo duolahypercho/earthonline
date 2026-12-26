@@ -2971,7 +2971,7 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
             n = normalize(mix(n, wn_fx.xyz, cover));
         }
         w2_spark = wn_fx.w * select(pud, mix(0.35 * soak, 1.0, pud), SF_WET_OPTICS && !SF_STANDING_WATER);
-    } else if (!SF_STANDING_WATER && soak > 0.25 && n_geom.y > 0.95 && skyu.wet.z > 0.5) {
+    } else if ((!SF_STANDING_WATER || SF_LIT_RAIN) && soak > 0.25 && n_geom.y > 0.95 && skyu.wet.z > 0.5) {
         // Subtle rain impact dimples & splash glints on soaked asphalt film in steady/heavy rain.
         let film_fx = sky_rain_rings_multi(world, n_geom, fp);
         n = normalize(n + vec3<f32>(film_fx.x, 0.0, film_fx.y) * (0.24 * soak));

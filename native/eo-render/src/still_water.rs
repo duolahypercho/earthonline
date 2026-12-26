@@ -1,14 +1,7 @@
-//! `--still-water` (off by default): enclosed inland water reflects like a
-//! pond, not like a rippled sea. Read by the park lake shaders through
-//! `SF_STILL_WATER` (park_materials.wgsl `park_littoral`, look_light.wgsl
-//! `lk_lagoon_fresnel`):
-//!
-//! - the drawn surface slope (waves plus the live ripple solver) is soft
-//!   limited by the basin's openness, so no patch tilts its reflection into
-//!   unrelated sky;
-//! - no surf foam on a pond;
-//! - the Palace lagoon reflects water's own Fresnel share, without the wider
-//!   grazing lobe it had.
+//! `--still-water` (off by default): the Palace lagoon is shaded by the same
+//! path as every other park lake (park_materials.wgsl `park_littoral`, read
+//! through `SF_STILL_WATER`): the shared lake waves, water's own Fresnel and
+//! the lake's reflections, not the lagoon's private waves and grazing lobe.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
