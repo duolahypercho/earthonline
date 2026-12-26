@@ -1492,6 +1492,10 @@ fn busy_streets_know_the_crooked_block_and_the_shop_streets() {
     let (off, on) = (cars(false), cars(true));
     println!("cars on the crooked block: {off} without, {on} with --busy-streets");
     assert!(on >= off + 3, "{off} -> {on}");
+    // no truck or bus may drive the crooked block.
+    for l in near.iter().filter(|l| is_crooked(&l.highway, &l.pts)) {
+        assert!(l.allows_vehicle(0, 5.89, 2.03) && !l.allows_vehicle(2, 7.62, 2.44) && !l.allows_vehicle(3, 12.5, 2.59));
+    }
     assert!(crooked >= 1 && crooked < near.len());
     let straight = [[0.0, 0.0], [30.0, 0.0], [60.0, 0.0], [90.0, 0.0]];
     assert!(!is_crooked("residential", &straight));
@@ -1499,35 +1503,4 @@ fn busy_streets_know_the_crooked_block_and_the_shop_streets() {
     let homes = FootActivity { shops: 0.1, ..FootActivity::default() };
     assert!(consts::busy_gain(shops, 18.0) > 2.0 && consts::busy_gain(shops, 4.0) < 1.3);
     assert_eq!(consts::busy_gain(homes, 18.0), 1.0);
-}
-#[test]
-fn tmp_rain_count() {
-    use eo_sim::region::is_crooked;
-    let _ = is_crooked;
-    let source = native::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
-    let mut net = Network::new(source.timing.clone());
-    for (name, eye, look, hour) in [("dragon", [1216.25, -1385.55], [1209.04, -1444.285], 19.25), ("mission", [-200.961, 1792.626], [-204.089, 1772.875], 19.2), ("northbeach", [1096.0, -2178.0], [1091.857, -2197.489], 19.2)] {
-        let tiles = native::tiles_around(eye[0], eye[1], 260.0);
-        let mut net = Network::new(source.timing.clone());
-        net.add(source.build(&tiles));
-        let mut cfg = RegionConfig::game_default(1);
-        cfg.hour = hour;
-        for busy in [false, true] {
-            cfg.crowd = Some(CrowdDensity { evening: true, busy, ..CrowdDensity::standard(1.0) });
-            (cfg.groups, cfg.stagger) = (true, true);
-            let r0 = Region::new(&net, 0, cfg.clone(), Focus { x: eye[0], z: eye[1], yaw: 0.0 });
-            let census = r0.crowd_census(&net, cfg.crowd.unwrap(), hour);
-            let mut r = Region::new(&net, 0, cfg.clone(), Focus { x: eye[0], z: eye[1], yaw: 0.0 });
-            for s in 1..=600 { r.step(&net, s as f64 / 60.0, 1.0 / 60.0); }
-            let dir = [look[0] - eye[0], look[1] - eye[1]];
-            let l = (dir[0] as f64).hypot(dir[1]);
-            let seen = |d: f64| (0..r.crowd.walkers.len()).filter(|&i| {
-                let v = [r.crowd.x[i] - eye[0], r.crowd.z[i] - eye[1]];
-                let along = (v[0] * dir[0] + v[1] * dir[1]) / l;
-                along > 5.0 && along < d && ((v[0] * dir[1] - v[1] * dir[0]) / l).abs() < along * 0.6
-            }).count();
-            println!("COUNT {name} busy={busy} census {:.0} footway_m {:.0} shops {:.2} walkers {} in view <40m {} <80m {}", census.people, census.length_m, census.shops, r.crowd.walkers.len(), seen(40.0), seen(80.0));
-        }
-    }
-    let _ = &mut net;
 }

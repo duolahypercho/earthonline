@@ -594,6 +594,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         p
     });
     let mut walker = c.walker.map(|eye_m| Walker::new(world, cam0.eye.as_dvec3(), eye_m));
+    // who the camera path walks into or right up to is left out for the whole clip
+    let path = (0..=frames).map(|i| cam_at(i, io.agents.trains.as_ref()).map(|cam| (cam.eye, cam.forward()))).collect::<Result<Vec<_>>>()?;
+    io.agents.shot_crowd = Some(eo_agents::attached::ShotCrowd::new(path));
     for i in 0..=frames {
         let due = t0 + Duration::from_secs_f64(i as f64 / 60.0);
         let now = Instant::now();

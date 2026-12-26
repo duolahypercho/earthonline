@@ -204,6 +204,10 @@ impl TrafficDensity {
 /// slow queue, one car every 14 m. A model value.
 pub const SCENIC_QUEUE_PER_KM: f64 = 70.0;
 
+/// The longest vehicle let onto a crooked block, metres: cars and taxis, no
+/// trucks or buses (our own limit; the street data carries none).
+pub const CROOKED_MAX_VEHICLE_M: f64 = 6.0;
+
 /// A crooked street: a small residential lane that winds (its way at least
 /// 1.15 times the straight line) and turns back and forth by more than 200
 /// degrees in all, as the crooked blocks of Lombard and Vermont Streets do.

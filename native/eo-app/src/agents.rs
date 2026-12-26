@@ -3148,6 +3148,8 @@ impl RemoteVisits {
 }
 
 pub struct AgentRuntime {
+    /// (a clip) who the whole camera path leaves out; None for stills and play.
+    pub(crate) shot_crowd: Option<eo_agents::attached::ShotCrowd>,
     remote_visits: Option<RemoteVisits>,
     walk_map: Option<Arc<eo_sim::navigation::WalkMap>>,
     pub(crate) trains: Option<crate::trains::Network>,
@@ -4095,6 +4097,7 @@ impl AgentRuntime {
             driver_eye: None,
             traffic_obstacle: None,
             on_foot_player: None,
+            shot_crowd: None,
             lib: None,
             traffic_models: None,
             trains: None,
@@ -6013,7 +6016,11 @@ impl AgentRuntime {
                     if let (Some(lib), Some(cam)) = (self.lib.as_deref(), incoming) {
                         // no person in the lens, then nothing left without its person.
                         let film = self.on_foot_player.is_none() && self.traffic_obstacle.is_none();
-                        eo_agents::attached::clear_camera(|m| eo_agents::attached::piece_of(lib, m), cam.eye, cam.forward(), film, &mut self.scratch);
+                        let piece = |m| eo_agents::attached::piece_of(lib, m);
+                        match self.shot_crowd.as_mut() {
+                            Some(shot) => shot.clear(piece, &mut self.scratch),
+                            None => eo_agents::attached::clear_camera(piece, cam.eye, cam.forward(), film, &mut self.scratch),
+                        };
                     }
                     if let Some(lib) = self.lib.as_deref() {
                         eo_agents::attached::hide_strays(|m| eo_agents::attached::piece_of(lib, m), &mut self.scratch);
@@ -8997,6 +9004,7 @@ mod tests {
             driver_eye: None,
             traffic_obstacle: None,
             on_foot_player: None,
+            shot_crowd: None,
             lib: None,
             traffic_models: None,
             trains: None,

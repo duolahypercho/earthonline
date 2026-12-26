@@ -1228,6 +1228,7 @@ impl Io<'_> {
     /// seeded warm-up (nothing posted while it loads), stepped `AGENT_STEPS`
     /// frames, then held until the instance list stops changing.
     pub fn place_agents(&mut self, focus: [f64; 3], cam: &Camera) -> Value {
+        self.agents.shot_crowd = None; // a still: the path is the one camera
         self.place_agents_after(focus, cam, AGENT_STEPS, None)
     }
 
