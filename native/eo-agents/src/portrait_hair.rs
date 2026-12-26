@@ -307,16 +307,17 @@ fn fringe(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
 fn underpart(side: f32, u: f32, t: f32, seed: f32) -> Vec3 {
     let angle = fringe_angle(side, u);
     let root = hairline(angle, 0.42 + 0.16 * seed);
+    let sweep = (0.94 + 0.12 * seed) * side;
     let p = [
         root,
-        root + vec3(0.038 * side, 0.077, 0.069),
-        root + vec3(0.15 * side, 0.17, 0.083),
-        vec3(side * (0.42 + 0.44 * u), 0.71 - 0.10 * u, 0.98 - 0.29 * u),
+        root + vec3(0.038 * sweep, 0.077, 0.067),
+        root + vec3(0.15 * sweep, 0.17, 0.075),
+        vec3(side * (0.42 + 0.44 * u), 0.71 - 0.10 * u, 0.964 - 0.29 * u),
         vec3(side * (0.70 + 0.24 * u), 0.55 - 0.12 * u, 0.84 - 0.29 * u),
         vec3(side * (0.89 + 0.15 * u), 0.31 - 0.11 * u, 0.66 - 0.25 * u),
         vec3(side * (0.97 + 0.08 * u), 0.08 - 0.08 * u, 0.52 - 0.22 * u),
     ];
-    spline(&p, t) + Vec3::Z * (0.03 * (seed - 0.5) * (PI * t).sin())
+    spline(&p, t) + Vec3::Z * (0.014 * (seed - 0.5) * (PI * t).sin())
 }
 
 // The side part stops behind the crown. Neighbouring locks sweep across
@@ -369,14 +370,23 @@ fn hairline(a: f32, seed: f32) -> Vec3 {
 
 fn gather(u: f32, t: f32, seed: f32) -> Vec3 {
     let a = (0.5 - u) * TAU;
-    let root = hairline(a, seed);
+    // Shared roots follow the same contour. Let the locks separate only
+    // after leaving the scalp, where differences in lift are visible.
+    let mut root = hairline(a, 0.5 + 0.21 * (seed - 0.5));
+    // Tuck the pulled-back section over the ear before it falls to the nape.
+    let ear = (1. - ((a.abs() - 1.72) / 0.82).powi(2)).max(0.);
+    root.y += 0.57 * ear * ear;
+    root.x *= 1. - 0.058 * ear * ear;
+    // Follow the scalp closely for the first few rows before lifting.
+    let t = t * (1. - 0.36 * (1. - t).powi(4));
     let lift = (PI * t).sin();
-    let sweep = a + lift * (-0.259 + 0.107 * (a * 2. + 0.67).sin() + 0.032 * (6. * a - 7. * t).sin());
+    let sweep = a + lift * (-0.259 + 0.107 * (a * 2. + 0.67).sin() + 0.021 * (6. * a - 7. * t).sin());
     let (sin, cos) = (sweep - a).sin_cos();
     let arc_root = vec3(root.x * cos + root.z * sin, root.y, root.z * cos - root.x * sin);
     let aim = vec3(-0.04, 0.82, -0.61);
     let arc = arc_root.lerp(aim, 0.91 * t).normalize_or(aim);
-    let fullness = 0.082 + 0.042 * (4. * a - 0.7).sin() + 0.043 * (seed - 0.5);
+    let fullness = 0.082 + 0.042 * (4. * a - 0.7).sin() + 0.043 * (seed - 0.5)
+        + 0.016 * (7. * a + 5. * t + seed).sin();
     let band = (t * 4.3).min(1.);
     let shape = Vec3::splat(root.length()).lerp(vec3(1.092, 1.099, 1.134), band * band * (3. - 2. * band));
     arc * (shape + Vec3::splat(fullness * lift)) + Vec3::X * (0.031 * (seed - 0.5) * lift)
@@ -542,40 +552,44 @@ fn loose_locks(cut: &mut Cut, tess: &Tessellation, key: u32) {
         });
     }
     for side in [-1., 1.] {
-        // Each group leaves the gathered surface at a different temple
-        // angle. Stagger the tips so the shortest ends above the ear.
+        // Each temple lock breaks into independent lengths. A narrow
+        // ribbon carries the body of the curve and the finer strands
+        // part company as they fall forward of the ear.
         for j in 0..3 {
             let outer = j as f32;
-            let length = 0.95 - 0.065 * side - 0.21 * outer;
-            let width = 0.029 - 0.009 * outer;
             let k = key + 920 + 31 * j + if side > 0. { 210 } else { 0 };
-            let angle = side * (0.73 + 0.13 * outer);
-            let root = gather(0.5 - angle / TAU, 0.15, 0.50);
-            let rim = hairline(angle, 0.50);
-            lock(cut, tess, k, lanes, 0.46, |t| {
-                let v = t * length;
-                let path = spline(
-                    &[
-                        root * vec3(side, 1., 1.),
-                        (rim + rim.normalize_or(Vec3::Z) * 0.063) * vec3(side, 1., 1.),
-                        vec3(0.891, 0.16, 0.809),
-                        vec3(0.962, -0.14, 0.785),
-                        vec3(0.878, -0.41, 0.803),
-                        vec3(0.951, -0.665, 0.757),
-                        vec3(0.835, -0.91, 0.787),
-                    ],
-                    v,
-                );
-                let wave = (2.8 * PI * v + outer * 1.2 + side * 0.46).sin() * v;
-                let p = path
-                    + vec3(
-                        0.063 * wave + 0.084 * outer * v,
-                        0.,
-                        -0.057 * wave - 0.151 * outer * v,
-                    );
-                let span = vec3(0.73 + 0.18 * wave, 0., -side * (0.66 - 0.14 * wave));
-                (p * vec3(side, 1., 1.), span * width * (1. - 0.92 * t * t))
-            });
+            let angle = side * (0.7 + 0.095 * outer);
+            let mirror = vec3(side, 1., 1.);
+            let root = hairline(angle, 0.5) * mirror;
+            let temple = vec3(0.86 + 0.025 * outer, 0.11 - 0.059 * outer, 0.828 - 0.06 * outer);
+            let p = [
+                root,
+                root.lerp(temple, 0.47) + Vec3::Z * 0.035,
+                temple,
+                vec3(0.942, -0.155, 0.825 - 0.059 * outer),
+                vec3(0.914, -0.402, 0.801 - 0.059 * outer),
+                vec3(0.954, -0.657, 0.767 - 0.056 * outer),
+                vec3(0.894, -0.91, 0.782 - 0.06 * outer),
+            ];
+            for i in 0..lanes + tess.wisps {
+                let id = k + 5 * i as u32;
+                let seed = noise(id);
+                let wisp = i >= lanes;
+                let length = 0.94 - 0.065 * side - 0.19 * outer - 0.15 * seed;
+                let width = if wisp { 0.0045 } else { 0.011 - 0.002 * outer };
+                let phase = 0.53 * outer + 0.46 * side + 1.26 * noise(id + 1);
+                let drift = (noise(id + 2) - 0.5) * 0.128;
+                let span = vec3(0.73, 0., -side * 0.66);
+                let grid = [if wisp { 1 } else { tess.across }, tess.along];
+                cut.sheet(grid, (seed * 255.) as u8, 0.88 - 0.17 * outer, wisp, |u, t| {
+                    let v = t * length;
+                    let wave = (2.18 * PI * v + phase).sin() * v;
+                    let point = spline(&p, v)
+                        + vec3(0.045 * wave + 0.045 * outer * v + drift * t, 0., -0.032 * wave);
+                    let taper = (1. - t * t * 0.91) * (0.75 + 0.5 * seed);
+                    point * mirror + span * (u - 0.5) * width * taper
+                });
+            }
         }
         lock(
             cut,
@@ -609,17 +623,20 @@ fn baby_hairs(cut: &mut Cut, key: u32, count: u32, steps: usize) {
     cut.edge = Some((cut.vertices.len(), steps));
     for i in 0..count {
         let k = key + i * 5;
-        let a = -1.18 + 2.36 * (i as f32 + noise(k)) / count as f32;
+        // Stagger the roots along the arc before fanning out the tips.
+        let a = -1.11 + 2.22 * (i as f32 + noise(k)) / count as f32;
         let rim = hairline(a, 0.5);
         let outward = rim.normalize_or(Vec3::Z);
         let across = (hairline(a + 0.005, 0.5) - hairline(a - 0.005, 0.5)).normalize_or(Vec3::X);
         let down = across.cross(outward).normalize_or(-Vec3::Y);
-        let length = 0.043 + 0.088 * noise(k + 1).powi(2);
-        let curl = 0.069 * (noise(k + 2) - 0.5) + 0.085 * a;
-        let lift = 0.008 + 0.020 * noise(k + 3);
-        cut.sheet([1, steps], (noise(k + 4) * 255.) as u8, 0.04, true, |s, t| {
-            let spread = curl * t * t + (s - 0.5) * 0.006 * (1. - 0.75 * t);
-            rim + down * (length * t - 0.042)
+        let length = 0.076 + 0.118 * noise(k + 1).powi(2);
+        let curl = 0.164 * (noise(k + 2) - 0.5) + 0.083 * a;
+        let lift = 0.015 + 0.028 * noise(k + 3);
+        let seed = noise(k + 4);
+        let anchor = 0.016 + 0.054 * seed;
+        cut.sheet([1, steps], (seed * 255.) as u8, 0.04, true, |s, t| {
+            let spread = curl * t * (0.5 + 0.5 * t) + (s - 0.5) * 0.006 * (1. - 0.84 * t);
+            rim + down * (length * t - anchor)
                 + across * spread
                 + outward * (lift * (PI * t).sin() + 0.009 - 0.006 * t)
         });
