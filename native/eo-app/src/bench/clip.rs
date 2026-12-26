@@ -723,19 +723,18 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 1.0 / 60.0);
             io.agents.parked = io.props.parked_agents(io.agents.lib.as_deref(), cam.eye).to_vec();
         }
-        let at = crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward());
         if let Some((cap, _)) = c.population {
-            io.agents.pump_with_selection(
-                io.ctx, io.renderer, at, 1.0 / 60.0, crate::agents::AgentView::City(Some(&cam)),
-                Some(&mut |fr| available = Some(shots::cap_walkers(fr, cam.eye, cap))),
-            );
-            anyhow::ensure!(io.feed_step(at, &cam) && !io.agents.cut_pending(),
-                "clip {}: walker feed missed frame {i}", c.name);
-        } else {
-            io.agents.pump_for_view(io.ctx, io.renderer, at, 1.0 / 60.0, Some(&cam));
+            io.agents.walker_selection = Some(crate::agents::WalkerSelection { eye: cam.eye, cap, available });
         }
+        io.agents.pump_for_view(io.ctx, io.renderer, crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), 1.0 / 60.0, Some(&cam));
         if let Some(wt) = io.renderer.water.get() {
             wt.set_time(WATER_CLOCK_S + i as f64 / 60.0);
+        }
+        if c.population.is_some() {
+            let focus = crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward());
+            let caught_up = io.feed_step(focus, &cam) && !io.agents.cut_pending();
+            available = io.agents.walker_selection.take().and_then(|s| s.available);
+            anyhow::ensure!(caught_up && available.is_some(), "clip {}: walker feed missed frame {i}", c.name);
         }
         if io.renderer.look.options.liquid_physics {
             liquid_imps.clear();

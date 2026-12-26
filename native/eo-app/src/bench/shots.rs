@@ -2644,41 +2644,7 @@ pub(super) fn walker_limits(
     Ok(Some((cap as usize, pool)))
 }
 
-/// Limit the held feed copy before the normal pose, prop and hero selection.
-/// Rank in world metres on the ground plane. Preserve feed order for vehicle
-/// and walker slots. Corridor walkers have their own high-bit ID namespace.
-pub(super) fn cap_walkers(frame: &mut eo_sim::world::Frame, eye: Vec3, cap: usize) -> usize {
-    use eo_sim::output::KIND_WALKER_BASE;
-    let mut ranked = Vec::new();
-    let mut rank = |id, pos: [f32; 3], origin: [f64; 2]| {
-        let dx = origin[0] + f64::from(pos[0]) - f64::from(eye.x);
-        let dz = origin[1] + f64::from(pos[2]) - f64::from(eye.z);
-        ranked.push((dx.hypot(dz), id));
-    };
-    for (i, region) in frame.regions.iter().enumerate() {
-        for w in &region.walkers {
-            rank((i as u64) << 32 | u64::from(w.id), w.pos, region.origin);
-        }
-    }
-    for w in &frame.corridor {
-        if w.kind >= KIND_WALKER_BASE {
-            rank(1 << 63 | u64::from(w.id), w.pos, [0.; 2]);
-        }
-    }
-    let available = ranked.len();
-    ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let keep: std::collections::HashSet<_> =
-        ranked.into_iter().take(cap).map(|(_, id)| id).collect();
-    for (i, region) in frame.regions.iter_mut().enumerate() {
-        region
-            .walkers
-            .retain(|w| keep.contains(&((i as u64) << 32 | u64::from(w.id))));
-    }
-    frame
-        .corridor
-        .retain(|w| w.kind < KIND_WALKER_BASE || keep.contains(&(1 << 63 | u64::from(w.id))));
-    available
-}
+pub(super) use crate::agents::cap_walkers;
 
 /// The camera's opaque indirect counts, before depth tests. A shared mesh
 /// does not uniquely identify a tier, so count it once in a separate bucket.

@@ -3173,6 +3173,7 @@ pub struct AgentRuntime {
     pub dent_extras: Vec<(u64, usize, u32)>,
     traffic_observations: Option<Vec<eo_sim::vehicles::TrafficObservation>>,
     model_footprints: Arc<FootprintSlot>,
+    pub(crate) walker_selection: Option<WalkerSelection>,
     walker_slots: Vec<eo_agents::feed::WalkerSlot>,
     dog_slots: Vec<eo_agents::feed::DogSlot>,
     /// (`--npc-life` dogs) the dogs the feed drew last, with their clips (audio.rs plays their sounds).
@@ -3838,6 +3839,50 @@ fn greeting_target(slots: &[eo_agents::feed::WalkerSlot], feet: glam::DVec3, yaw
     }).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(id,_)|id)
 }
 
+/// The capture's selection through a simulation tick and its feed catch-up.
+/// It never changes which walkers the simulation or observers receive.
+pub(crate) struct WalkerSelection {
+    pub eye: glam::Vec3,
+    pub cap: usize,
+    pub available: Option<usize>,
+}
+
+/// Limit the held feed copy before the normal pose, prop and hero selection.
+/// Rank in world metres on the ground plane. Preserve feed order for vehicle
+/// and walker slots. Corridor walkers have their own high-bit ID namespace.
+pub(crate) fn cap_walkers(frame: &mut eo_sim::world::Frame, eye: glam::Vec3, cap: usize) -> usize {
+    use eo_sim::output::KIND_WALKER_BASE;
+    let mut ranked = Vec::new();
+    let mut rank = |id, pos: [f32; 3], origin: [f64; 2]| {
+        let dx = origin[0] + f64::from(pos[0]) - f64::from(eye.x);
+        let dz = origin[1] + f64::from(pos[2]) - f64::from(eye.z);
+        ranked.push((dx.hypot(dz), id));
+    };
+    for (i, region) in frame.regions.iter().enumerate() {
+        for w in &region.walkers {
+            rank((i as u64) << 32 | u64::from(w.id), w.pos, region.origin);
+        }
+    }
+    for w in &frame.corridor {
+        if w.kind >= KIND_WALKER_BASE {
+            rank(1 << 63 | u64::from(w.id), w.pos, [0.; 2]);
+        }
+    }
+    let available = ranked.len();
+    ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let keep: std::collections::HashSet<_> =
+        ranked.into_iter().take(cap).map(|(_, id)| id).collect();
+    for (i, region) in frame.regions.iter_mut().enumerate() {
+        region
+            .walkers
+            .retain(|w| keep.contains(&((i as u64) << 32 | u64::from(w.id))));
+    }
+    frame
+        .corridor
+        .retain(|w| w.kind < KIND_WALKER_BASE || keep.contains(&(1 << 63 | u64::from(w.id))));
+    available
+}
+
 type Loaded = (Library, TrafficModels, Option<String>, Option<crate::trains::Network>);
 
 /// Read scoped limits once per edit. The feed applies the active tier's
@@ -3885,15 +3930,7 @@ fn portrait_hair(s: &mut eo_assets::material_live::LiveRecords, request: Option<
     let actor = s.resolve("npc/portrait.actor_hair", &here, &hair.value)?.value;
     let style = |value: Value| {
         let Value::Text(name) = value else { anyhow::bail!("expected a portrait hair style") };
-        match name.as_str() {
-            "source" => Ok(Source),
-            "bun" => Ok(Bun),
-            "side-part" => Ok(SidePart),
-            "crop" => Ok(Crop),
-            "ponytail" => Ok(Ponytail),
-            "varied" => Ok(Varied),
-            _ => anyhow::bail!("unknown portrait hair style {name:?}"),
-        }
+        name.parse::<PortraitHair>()
     };
     s.set_drawn("npc/portrait");
     Ok((style(hair.value)?, style(actor)?))
@@ -4179,6 +4216,7 @@ impl AgentRuntime {
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
+            walker_selection: None,
             walker_slots: Vec::new(),
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
@@ -5533,15 +5571,6 @@ impl AgentRuntime {
     }
 
     pub(crate) fn pump_for_scene(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64, view: AgentView<'_>) -> AgentFrameStats {
-        self.pump_with_selection(ctx, renderer, focus, dt, view, None)
-    }
-
-    /// A capture can narrow the local copy sent to the renderer. The simulation,
-    /// its vehicles and its observers still receive the complete population.
-    pub(crate) fn pump_with_selection(
-        &mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64, view: AgentView<'_>,
-        select: Option<&mut dyn FnMut(&mut eo_sim::world::Frame)>,
-    ) -> AgentFrameStats {
         let t0 = Instant::now();
         let mut st = AgentFrameStats::default();
         let player_car_proof = self.player_car_proof.take();
@@ -5732,8 +5761,8 @@ impl AgentRuntime {
                     });
                 }
                 let mut post_fr_snap = fr.clone();
-                if let Some(select) = select {
-                    select(&mut post_fr_snap);
+                if let Some(selected) = &mut self.walker_selection {
+                    selected.available = Some(cap_walkers(&mut post_fr_snap, selected.eye, selected.cap));
                 }
                 self.refresh_npc_caches(&post_fr_snap);
                 let live_speech = self.opts.npc.live_motion.then(|| self.build_live_speech_cues(&post_fr_snap));
@@ -9262,6 +9291,7 @@ mod tests {
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
             remote_traffic: Default::default(),
+            walker_selection: None,
             walker_slots: Vec::new(),
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
