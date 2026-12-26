@@ -587,3 +587,17 @@ fn car_surface_names_parts_of_the_light_rail_car() {
     }
 }
 
+
+/// The game's fleet holds more meshes than its table of triangle counts: the car's own counts
+/// still stand at its own meshes, and nothing reads past the table's end.
+#[test]
+fn the_car_keeps_its_counts_behind_a_fleet_with_a_short_table() {
+    let root = eo_data::DataPaths::discover().unwrap().repo_root;
+    let mut lib = Library::default();
+    super::super::install(&mut lib, &root, None, true).unwrap();
+    lib.meta.mesh_triangles.truncate(1);
+    let id = install(&mut lib, &root, None, true).unwrap() as usize;
+    assert_eq!(lib.meta.mesh_triangles.len(), lib.meshes.len());
+    let mesh = lib.models[id].meshes[0];
+    assert_eq!(lib.triangles(mesh), (lib.meshes[mesh as usize].index_count + lib.meshes[mesh as usize].glass_count) / 3);
+}

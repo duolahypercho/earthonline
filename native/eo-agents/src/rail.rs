@@ -485,6 +485,8 @@ fn place(lib: &mut Library, mut set: Library, car: impl Fn(u32) -> bool) -> Resu
     lib.indices.append(&mut set.indices);
     lib.models.append(&mut set.models);
     lib.materials.append(&mut set.materials);
+    // the fleet keeps no count for some of its meshes: the train's still stand at their own mesh
+    lib.meta.mesh_triangles.resize(lib.meshes.len(), 0);
     lib.meshes.append(&mut set.meshes);
     lib.meta.mesh_triangles.append(&mut set.meta.mesh_triangles);
     lib.meta.model_names.extend(
