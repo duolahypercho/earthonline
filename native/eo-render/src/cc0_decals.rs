@@ -123,6 +123,10 @@ pub const DK_BRIDGE_RUST_STREAK: u32 = 24;
 /// Plaza & park patina: Ferry Building arcade wear / Dolores walkway & court scuffs (`alt=false`),
 /// or Conservatory damp brick moss/water rings (upward) & cornice rainwater drips (vertical) (`alt=true`).
 pub const DK_PLAZA_PATINA: u32 = 25;
+/// How far past a lid's or grate's own iron its record is listed for the
+/// shader's covers to see: their clearance (2.5 m, cc0.wgsl `CV_CLEAR_M`) plus a
+/// cover's own reach.
+pub const COVER_CLEAR_M: f32 = 3.2;
 /// (`--kerb-marks`) A painted kerb zone: `seed` is its colour (`KERB_*`) plus a
 /// hash below one.
 pub const DK_KERB_ZONE: u32 = 26;
@@ -700,6 +704,11 @@ impl Decal {
     // Include the inlet approach in the query grid, keeping the iron
     // footprint in the GPU record unchanged. See cc0_street_decals.
     fn query_half(&self) -> [f32; 2] {
+        // (`--road-age`, `--pave-wear`) the shader's own covers stand clear of these (cc0.wgsl `cv_free`), so
+        // every pixel such a cover could touch must find this record in its cell.
+        if matches!(self.kind, DK_MANHOLE | DK_VAULT | DK_GRATE) && (crate::surface_wear::road_age() || crate::surface_wear::pave_wear()) {
+            return [self.half[0] + COVER_CLEAR_M, self.half[1] + COVER_CLEAR_M];
+        }
         if self.kind == DK_GRATE && crate::pbr_pipeline::wet_optics() {
             [self.half[0] * 3.0, self.half[1] * 1.5]
         } else {
