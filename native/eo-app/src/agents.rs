@@ -5533,6 +5533,15 @@ impl AgentRuntime {
     }
 
     pub(crate) fn pump_for_scene(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64, view: AgentView<'_>) -> AgentFrameStats {
+        self.pump_with_selection(ctx, renderer, focus, dt, view, None)
+    }
+
+    /// A capture can narrow the local copy sent to the renderer. The simulation,
+    /// its vehicles and its observers still receive the complete population.
+    pub(crate) fn pump_with_selection(
+        &mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64, view: AgentView<'_>,
+        select: Option<&mut dyn FnMut(&mut eo_sim::world::Frame)>,
+    ) -> AgentFrameStats {
         let t0 = Instant::now();
         let mut st = AgentFrameStats::default();
         let player_car_proof = self.player_car_proof.take();
@@ -5722,7 +5731,10 @@ impl AgentRuntime {
                         }
                     });
                 }
-                let post_fr_snap = fr.clone();
+                let mut post_fr_snap = fr.clone();
+                if let Some(select) = select {
+                    select(&mut post_fr_snap);
+                }
                 self.refresh_npc_caches(&post_fr_snap);
                 let live_speech = self.opts.npc.live_motion.then(|| self.build_live_speech_cues(&post_fr_snap));
                 if let Some(feed) = &self.feed {

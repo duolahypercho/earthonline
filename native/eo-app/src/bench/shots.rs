@@ -98,7 +98,7 @@ use std::time::Instant;
 /// The water's clock for every still (as the sky and ocean cards).
 pub const WATER_CLOCK_S: f64 = 20.0;
 /// Frames of 1/60 s the rebuilt traffic is stepped before a still (it moves, its lights are on).
-const AGENT_STEPS: usize = 120;
+pub(super) const AGENT_STEPS: usize = 120;
 // At most ten seconds of extra simulation after the seeded warm-up.
 const MAX_AGENT_STEPS: u64 = 600;
 const FRAME_S: f64 = 1.0 / 60.0;
@@ -809,17 +809,7 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
                 .map(|n| n as usize)
                 .ok_or_else(|| anyhow!("shot {name}: agent_steps must be an integer from 1 to {MAX_AGENT_STEPS}"))
         }).transpose()?;
-        if let Some(pool) = o.get("walker_pool") {
-            let max = u64::from(eo_render::agents::AGENT_CAPACITY);
-            let cap = o.get("walker_cap").and_then(Value::as_u64)
-                .context("walker_pool requires walker_cap")?;
-            anyhow::ensure!(pool.as_u64().is_some_and(|n| (cap.max(1)..=max).contains(&n)),
-                "shot {name}: walker_pool must be a positive integer from walker_cap to {max}");
-        }
-        if let Some(cap) = o.get("walker_cap") {
-            let max = eo_render::agents::AGENT_CAPACITY;
-            anyhow::ensure!(cap.as_u64().is_some_and(|n| n <= u64::from(max)),
-                "shot {name}: walker_cap must be an integer from 0 to {max}");
+        if walker_limits(o, &format!("shot {name}"))?.is_some() {
             anyhow::ensure!(agent_steps.is_some(), "shot {name}: walker_cap requires agent_steps");
             for field in ["frame", "walker", "agent_sim_time_s", "subject", "person", "vehicles"] {
                 anyhow::ensure!(!o.contains_key(field), "shot {name}: walker_cap conflicts with {field}");
@@ -1197,7 +1187,7 @@ impl Io<'_> {
         self.place_agents_after(focus, cam, AGENT_STEPS, None, false, None)
     }
 
-    fn place_agents_after(
+    pub(super) fn place_agents_after(
         &mut self, focus: [f64; 3], cam: &Camera, steps: usize, deadline: Option<Instant>, portrait: bool,
         walker_pool: Option<usize>,
     ) -> Value {
@@ -1276,7 +1266,7 @@ impl Io<'_> {
 
     /// (`--capture-lock`) Pump with dt 0 until the feed has built the step just posted and its
     /// build is taken. False when it has not within `LOCK_FEED_WAIT_S`.
-    fn feed_step(&mut self, focus: [f64; 3], cam: &Camera) -> bool {
+    pub(super) fn feed_step(&mut self, focus: [f64; 3], cam: &Camera) -> bool {
         let t = Instant::now();
         while !self.agents.feed_caught_up() {
             if t.elapsed().as_secs_f64() > LOCK_FEED_WAIT_S {
@@ -2636,10 +2626,28 @@ fn frame_creature(io: &Io, spec: &Value, cam: &mut Camera) -> Value {
     json!({ "creature": which, "found": true, "drawn": count, "flock": flock, "near": near_list, "target": [target.x, target.y, target.z], "distance_m": ds, "height_m": height, "side_deg": sd.to_degrees(), "clear_view": clear, "tried": tried, "nearest_rank": rank, "candidates": near.len().min(CANDIDATES) })
 }
 
+/// Accept the same population limits for stills and moving cameras.
+pub(super) fn walker_limits(
+    fields: &serde_json::Map<String, Value>, label: &str,
+) -> Result<Option<(usize, Option<usize>)>> {
+    let max = u64::from(eo_render::agents::AGENT_CAPACITY);
+    let Some(value) = fields.get("walker_cap") else {
+        anyhow::ensure!(!fields.contains_key("walker_pool"), "{label}: walker_pool requires walker_cap");
+        return Ok(None);
+    };
+    let cap = value.as_u64().filter(|&n| n <= max)
+        .with_context(|| format!("{label}: walker_cap must be an integer from 0 to {max}"))?;
+    let pool = fields.get("walker_pool").map(|p| {
+        p.as_u64().filter(|&n| (cap.max(1)..=max).contains(&n)).map(|n| n as usize)
+            .with_context(|| format!("{label}: walker_pool must be a positive integer from walker_cap to {max}"))
+    }).transpose()?;
+    Ok(Some((cap as usize, pool)))
+}
+
 /// Limit the held feed copy before the normal pose, prop and hero selection.
 /// Rank in world metres on the ground plane. Preserve feed order for vehicle
 /// and walker slots. Corridor walkers have their own high-bit ID namespace.
-fn cap_walkers(frame: &mut eo_sim::world::Frame, eye: Vec3, cap: usize) -> usize {
+pub(super) fn cap_walkers(frame: &mut eo_sim::world::Frame, eye: Vec3, cap: usize) -> usize {
     use eo_sim::output::KIND_WALKER_BASE;
     let mut ranked = Vec::new();
     let mut rank = |id, pos: [f32; 3], origin: [f64; 2]| {
@@ -2679,13 +2687,13 @@ fn cap_walkers(frame: &mut eo_sim::world::Frame, eye: Vec3, cap: usize) -> usize
 const CROWD_SAMPLES: usize = 32;
 const _: () = assert!(CROWD_SAMPLES <= super::TS_FRAMES && CROWD_SAMPLES < TAA_MIN_FRAMES);
 
-struct CrowdSamples {
+pub(super) struct CrowdSamples {
     set: wgpu::QuerySet,
     cpu: [f64; CROWD_SAMPLES],
 }
 
 impl CrowdSamples {
-    fn new(ctx: &GpuContext) -> Self {
+    pub(super) fn new(ctx: &GpuContext) -> Self {
         let set = ctx.device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("held walker capture"),
             ty: wgpu::QueryType::Timestamp,
@@ -2694,9 +2702,21 @@ impl CrowdSamples {
         Self { set, cpu: [0.; CROWD_SAMPLES] }
     }
 
-    fn slot(frame: usize) -> Option<usize> {
+    pub(super) fn complete(count: usize) -> bool {
+        count >= TAA_MIN_FRAMES
+    }
+
+    pub(super) fn slot(frame: usize) -> Option<usize> {
         let warm = TAA_MIN_FRAMES - CROWD_SAMPLES;
         frame.checked_sub(warm).filter(|&i| i < CROWD_SAMPLES)
+    }
+
+    pub(super) fn mark(&self, index: usize) -> (&wgpu::QuerySet, u32) {
+        (&self.set, index as u32 * eo_render::QUERIES_PER_FRAME)
+    }
+
+    pub(super) fn submitted(&mut self, index: usize, start: Instant) {
+        self.cpu[index] = start.elapsed().as_secs_f64() * 1e3;
     }
 
     fn draw(&mut self, io: &Io, cam: &Camera, index: usize) {
@@ -2706,13 +2726,13 @@ impl CrowdSamples {
         io.renderer.update(&io.ctx.queue, cam);
         let mut enc = io.ctx.device.create_command_encoder(&Default::default());
         io.renderer.arm_split_finish();
-        let mark = (&self.set, index as u32 * eo_render::QUERIES_PER_FRAME);
+        let mark = self.mark(index);
         io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, Some(mark));
         eo_render::pace::submit(&io.ctx.queue, io.renderer.finish_frame(enc));
-        self.cpu[index] = start.elapsed().as_secs_f64() * 1e3;
+        self.submitted(index, start);
     }
 
-    fn read(self, ctx: &GpuContext) -> Result<Value> {
+    pub(super) fn read(self, ctx: &GpuContext) -> Result<Value> {
         let stride = super::ts_chunk_stride(eo_render::QUERIES_PER_FRAME);
         let target = ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("held walker timestamps"),
@@ -2755,7 +2775,7 @@ impl CrowdSamples {
     }
 }
 
-fn crowd_commands(io: &Io) -> Result<Value> {
+pub(super) fn crowd_commands(io: &Io) -> Result<Value> {
     let gpu = io.renderer.agents.get().context("missing agent renderer")?;
     let lib = io.agents.lib.as_ref().context("missing agent library")?;
     let stats = gpu.stats_readback(io.ctx)?;
@@ -2788,7 +2808,7 @@ fn crowd_commands(io: &Io) -> Result<Value> {
     }))
 }
 
-fn crowd_receipt(io: &Io, cam: &Camera, cap: usize, available: usize) -> Result<Value> {
+pub(super) fn crowd_receipt(io: &Io, cam: &Camera, cap: usize, available: usize) -> Result<Value> {
     let gpu = io
         .renderer
         .agents
