@@ -3399,9 +3399,13 @@ fn seat_locks(
     radii: Vec3,
 ) {
     let forehead = super::strands::skin_depth(mesh, 1.67, 1.75);
-    for &(start, [across, along]) in &cut.sheets {
-        let width = across + 1;
-        let rows = &mut cut.vertices[start as usize..][..width * (along + 1)];
+    // Each complete guide starts at zero and ends at one. The reduced
+    // strip list omits flyaways and can split a long guide mid-shaft.
+    for rows in cut.vertices.chunk_by_mut(|a, b| a.root_to_tip <= b.root_to_tip) {
+        let width = rows.iter().take_while(|v| v.root_to_tip == 0.).count();
+        // A short fringe follows the same shift all the way to the tip.
+        // Let longer locks recover their guide after the first fifth.
+        let fringe = rows[0].wisp && rows.last().is_some_and(|v| v.free <= 0.05);
         for i in 0..width {
             let root = rows[i].p;
             if root.z < 0.30 || !(0.14..0.72).contains(&root.y) {
@@ -3420,7 +3424,7 @@ fn seat_locks(
             let anchor = Vec3::new(x, y, (z - f.chin.z) * 1000.);
             let delta = (anchor - center) / radii - root;
             for row in rows[i..].iter_mut().step_by(width) {
-                row.p += delta * (1. - 5. * row.root_to_tip).max(0.);
+                row.p += delta * if fringe { 1. } else { (1. - 5. * row.root_to_tip).max(0.) };
             }
         }
     }
