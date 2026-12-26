@@ -60,6 +60,10 @@ pub const SHOW_M: f64 = 0.03;
 /// The drawn lattice stands at least this far under any street paving
 /// at a vertex or a step from it.
 pub const UNDER_PAVING_M: f64 = 0.05;
+/// (`--ground-banks`) An open edge this far above what is beside it is closed.
+const BANK_MIN_M: f64 = 0.35;
+/// (`--ground-banks`) How far past an open edge the paving that closes it is looked for.
+const BANK_PROBES_M: [f64; 5] = [0.3, 1.0, 2.0, 3.0, 4.0];
 /// Round a building the street ground eases from the 8 m carpet (at the
 /// footprint) to its own height over this distance, game metres (three
 /// lattice steps: a smooth bank, not a lattice-sized saw along a footprint
@@ -2300,9 +2304,148 @@ impl StreetWorld {
         for (q, out) in &g.island_faces {
             m.quad(Layer::CurbFace, *q, [crate::mesh::CURB_FACE(); 4], Some(*out));
         }
+        if self.o.ground_banks {
+            self.ground_banks(key, &g, &mut m);
+        }
         m.open_roadways(self.ground_openings.get_or_init(|| self.build_ground_openings()));
         m.open_site(&self.site_openings_vol());
         m
+    }
+
+    /// (`--ground-banks`) The overlay's open edges closed. A lattice edge with its triangle drawn
+    /// on one side only is looked past, outward: where the paving or the ground there is more than
+    /// [`BANK_MIN_M`] below the edge, a bank runs from the edge down to it. Each vertex has one
+    /// foot (from the mean outward direction of its open edges), so the bank has no cracks. Edges
+    /// on the tile's border are left to the neighbour, kerb faces already close their own.
+    fn ground_banks(&self, key: (i32, i32), g: &OverlayGrid, m: &mut TileMesh) {
+        let side = g.side;
+        let ncell = side - 1;
+        let tri_ix = |i: usize, j: usize, t: usize| -> [usize; 3] {
+            let c = if t == 0 { [(i, j), (i, j + 1), (i + 1, j + 1)] } else { [(i, j), (i + 1, j + 1), (i + 1, j)] };
+            c.map(|(a, b)| b * side + a)
+        };
+        let mut edges: Vec<(usize, usize)> = vec![];
+        let mut out = vec![[0.0f64; 2]; side * side];
+        for j in 0..side {
+            for i in 0..side {
+                // along x, along z, the diagonal: the triangles either side
+                let along_x = (j > 0 && j < ncell && i < ncell).then(|| (i + 1, j, [(i, j, 1usize), (i, j - 1, 0usize)]));
+                let along_z = (i > 0 && i < ncell && j < ncell).then(|| (i, j + 1, [(i, j, 0), (i - 1, j, 1)]));
+                let diagonal = (i < ncell && j < ncell).then(|| (i + 1, j + 1, [(i, j, 0), (i, j, 1)]));
+                for (a, b, adj) in [along_x, along_z, diagonal].into_iter().flatten() {
+                    let (u, v) = (j * side + i, b * side + a);
+                    if g.kerb[u].is_finite() && g.kerb[v].is_finite() {
+                        continue;
+                    }
+                    let mut on = adj.iter().filter(|&&(ci, cj, t)| g.drawn[cj * ncell + ci][t]);
+                    let (Some(&(ci, cj, t)), None) = (on.next(), on.next()) else { continue };
+                    let tp = tri_ix(ci, cj, t).map(|k| g.pos[k]);
+                    let (pu, pv) = (g.pos[u], g.pos[v]);
+                    // square to the edge, away from its drawn triangle
+                    let mut n = [pv[2] - pu[2], pu[0] - pv[0]];
+                    let l = n[0].hypot(n[1]);
+                    if l < 1e-6 {
+                        continue;
+                    }
+                    n = n.map(|c| c / l);
+                    let c = [(tp[0][0] + tp[1][0] + tp[2][0]) / 3.0, (tp[0][2] + tp[1][2] + tp[2][2]) / 3.0];
+                    if n[0] * (pu[0] - c[0]) + n[1] * (pu[2] - c[1]) < 0.0 {
+                        n = n.map(|c| -c);
+                    }
+                    for k in [u, v] {
+                        out[k] = [out[k][0] + n[0], out[k][1] + n[1]];
+                    }
+                    edges.push((u, v));
+                }
+            }
+        }
+        // the sheet itself at (x, z), from this tile's drawn triangles
+        let (i0, j0) = (g.i0, g.j0);
+        let sheet = |x: f64, z: f64| -> Option<f64> {
+            let (ci, cj) = ((x / FINE_STEP_M).floor() as i64 - i0, (z / FINE_STEP_M).floor() as i64 - j0);
+            let mut best: Option<f64> = None;
+            for dj in -1..=1i64 {
+                for di in -1..=1i64 {
+                    let (i, j) = (ci + di, cj + dj);
+                    if i < 0 || j < 0 || i >= ncell as i64 || j >= ncell as i64 {
+                        continue;
+                    }
+                    for t in 0..2 {
+                        if !g.drawn[j as usize * ncell + i as usize][t] {
+                            continue;
+                        }
+                        if let Some(y) = tri_height(&tri_ix(i as usize, j as usize, t).map(|k| g.pos[k]), x, z) {
+                            best = Some(best.map_or(y, |b| b.max(y)));
+                        }
+                    }
+                }
+            }
+            best
+        };
+        // where a vertex's bank lands, None where nothing is open beyond it
+        let foot = |k: usize| -> Option<[f64; 3]> {
+            let p = g.pos[k];
+            let l = out[k][0].hypot(out[k][1]);
+            if l < 1e-6 {
+                return None;
+            }
+            let n = [out[k][0] / l, out[k][1] / l];
+            for d in BANK_PROBES_M {
+                let (x, z) = (p[0] + n[0] * d, p[2] + n[1] * d);
+                if self.buildings.contains(x, z) || self.cut_floor(x, z).is_some() || self.shore_pressed(x, z) {
+                    return None;
+                }
+                if sheet(x, z).is_some_and(|y| y > p[1] - BANK_MIN_M) {
+                    return None;
+                }
+                // paving far above the edge is a wall's top, not what closes it
+                let paved = self.paved_layers(x, z).into_iter().map(|(y, _)| y).filter(|&y| y <= p[1] + BANK_MIN_M).fold(f64::NEG_INFINITY, f64::max);
+                if paved.is_finite() {
+                    return (p[1] - paved > BANK_MIN_M).then(|| [x, paved - UNDER_PAVING_M, z]);
+                }
+            }
+            // nothing paved near: down the first step to the terrain
+            let (x, z) = (p[0] + n[0] * BANK_PROBES_M[0], p[2] + n[1] * BANK_PROBES_M[0]);
+            let y = self.carpet_y(x, z);
+            (p[1] - y > BANK_MIN_M).then(|| [x, y - UNDER_PAVING_M, z])
+        };
+        let mut feet: std::collections::HashMap<usize, Option<[f64; 3]>> = std::collections::HashMap::new();
+        for (u, v) in edges {
+            let fu = *feet.entry(u).or_insert_with(|| foot(u));
+            let fv = *feet.entry(v).or_insert_with(|| foot(v));
+            if fu.is_none() && fv.is_none() {
+                continue;
+            }
+            let (pu, pv) = (g.pos[u], g.pos[v]);
+            let (qu, qv) = (fu.unwrap_or(pu), fv.unwrap_or(pv));
+            // the side the bank is seen from: out from the edge and up
+            let see = [out[u][0] + out[v][0], out[u][1] + out[v][1]];
+            for tri in [[pu, pv, qv], [pu, qv, qu]] {
+                let e = |a: [f64; 3], b: [f64; 3]| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let (a, b) = (e(tri[0], tri[1]), e(tri[0], tri[2]));
+                let mut n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+                let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                if l < 1e-6 {
+                    continue;
+                }
+                n = n.map(|c| c / l);
+                // wound as the lattice's own triangles (their cross points away from the seen side)
+                let turned = n[0] * see[0] + n[2] * see[1] + n[1] < 0.0;
+                if turned {
+                    n = n.map(|c| -c);
+                }
+                let order = if turned { [0, 1, 2] } else { [0, 2, 1] };
+                let base = m.positions.len() as u32;
+                for q in order {
+                    m.positions.push([tri[q][0] as f32, tri[q][1] as f32, tri[q][2] as f32]);
+                    m.normals.push([n[0] as f32, n[1] as f32, n[2] as f32]);
+                    m.colors.push(0);
+                    m.kerb.push(-1.0);
+                }
+                m.indices.extend_from_slice(&[base, base + 1, base + 2]);
+                m.layers.push(Layer::Ground);
+            }
+        }
     }
 
     /// The near street tile as drawn and collided with: the paving
