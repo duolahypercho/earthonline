@@ -83,12 +83,23 @@ impl Choice {
             return false;
         }
         let body = &lib.meta.model_names[self.car.model as usize];
+        // (`--vehicle-check`) a car that fails its profile's check stays in traffic
+        if !eo_agents::vehicle_rig::may_enter(lib, body) {
+            return false;
+        }
         let model = TrafficModel::from_body(body);
         let mut spec = match body.as_str() {
             "sedanLuxe" => VehicleConfig { model: VehicleModel::EmeraldLuxe, ..Default::default() }.spec(),
             "compactHatchSport" => VehicleConfig { model: VehicleModel::MetroSport, ..Default::default() }.spec(),
             _ => model.reference(),
         };
+        // a profile with numbers of its own is the car it describes
+        if let Some(own) = eo_data::vehicle_profile::get(body).filter(|p| !p.driving.params.is_empty()) {
+            match eo_player::vehicle::profiled::spec_of(&own, VehicleConfig::default()) {
+                Ok(s) => spec = s,
+                Err(e) => eprintln!("vehicle {body}: {e:#}"),
+            }
+        }
         // (`--car-own-drive`) Its own gears give their speeds only on its own wheels.
         if eo_player::vehicle::settings::own_drive() {
             spec = model.on_body(spec, self.chassis);

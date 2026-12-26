@@ -6422,6 +6422,15 @@ mod window {
                         g.visual.clear_emote();
                     }
                 }
+                // (`--vehicle-check`) a car that fails its profile's check is not entered
+                if input.vehicle_toggle && self.player.mode == Mode::OnFoot
+                    && let Some(g) = &self.gfx && let Some(lib) = g.agents.lib.as_deref()
+                    && let Some(i) = self.player.nearby_vehicle(&self.cw)
+                    && !eo_agents::vehicle_rig::may_enter(lib, g.visual.vehicle_body(i, &self.player.vehicles[i]))
+                {
+                    input.vehicle_toggle = false;
+                    self.location_notice = Some((Instant::now(), "That car is not ready to drive".into()));
+                }
                 self.player.step_blend = crate::agents::PLAYER_INTERP.load(std::sync::atomic::Ordering::Relaxed); // (`--no-player-interp`)
                 if self.start_boat.is_none() && !bench_step.controls_locked && !self.clipper_kiosk_open {
                     #[cfg(unix)]
