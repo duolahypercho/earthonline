@@ -258,7 +258,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
     // light cast stone (555 California's parapet and roof edge are the same
     // dark carnelian granite as its bays).
     let granite = system.as_ref().is_some_and(|t| t.system == "granite-bay");
-    let crown_finish = if granite { fam.wall } else if prewar { "cast-stone" } else { drawn_crown };
+    let crown_finish = if granite || crate::typology::records() { fam.wall } else if prewar { "cast-stone" } else { drawn_crown };
     let base_finish = if prewar { "limestone-ashlar" } else { drawn_base };
     let retail = c.has_retail_ground;
 

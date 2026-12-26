@@ -1,0 +1,5 @@
+sf-tower-records.json: facts about real San Francisco towers (facade system,
+wall colour, glass), compiled by tools/towers_table.py from a research list.
+Each row names a source page (Wikipedia and Wikimedia Commons pages among
+them) and its basis: "published", "photo" (read from a licensed photograph) or
+"inferred". The colours are estimates, not measurements. No image is included.

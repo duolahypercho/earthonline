@@ -139,6 +139,7 @@ pub fn wall_feet() -> bool {
 /// A tag for the kit tile cache key (empty when off).
 pub fn cache_tag() -> String {
     let feet = if wall_feet() { "+wall-feet-v2" } else { "" };
+    let feet = if records() { format!("{feet}+tower-records-v1") } else { feet.to_string() };
     if !enabled() {
         String::new()
     } else if detail_enabled() {
@@ -462,6 +463,83 @@ fn weighted<'a>(roll: f64, list: &[(&'a str, f64)]) -> &'a str {
     list[list.len() - 1].0
 }
 
+/// `--tower-records` (off by default; off, the draws and the cache key are as
+/// before): towers in `assets/sf-tower-records.json` take their sourced system,
+/// wall colour and glass, and every other tower draws from a mix by family in
+/// place of near-equal pale stones.
+static RECORDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_records(on: bool) {
+    RECORDS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn records() -> bool {
+    RECORDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+const SYSTEMS: [&str; 7] = ["curtain-flush", "curtain-mullion", "ribbon-band", "precast-punched", "precast-fin", "granite-bay", "masonry-pier"];
+
+struct Recorded {
+    key: String,
+    system: &'static str,
+    wall: &'static str,
+    glass: &'static str,
+}
+
+fn recorded(key: &str) -> Option<&'static Recorded> {
+    static TABLE: std::sync::OnceLock<Vec<Recorded>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let json: J = serde_json::from_str(include_str!("../../assets/sf-tower-records.json")).expect("sf-tower-records.json");
+        let rows = json.get("towers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        rows.iter()
+            .filter_map(|r| {
+                let text = |k: &str| r.get(k).and_then(|v| v.as_str());
+                let system = SYSTEMS.into_iter().find(|s| Some(*s) == text("system"))?;
+                let glass = CURTAIN_GLASS.iter().map(|g| g.0).find(|g| Some(*g) == text("glass"))?;
+                // (leaked once: a few dozen names)
+                let wall = &*format!("painted-white@{}", text("wall_srgb")?.trim_start_matches('#')).leak();
+                Some(Recorded { key: text("key")?.to_string(), system, wall, glass })
+            })
+            .collect()
+    });
+    table.iter().find(|r| r.key == key)
+}
+
+// The mix for a tower without a record: tones read by eye from licensed
+// photographs of downtown (INFERRED), about a third of them dark.
+const WHITE: [&str; 3] = ["painted-white@e4e2dc", "painted-white@d8d6cf", "painted-white@cfd0cd"];
+const BEIGE: [&str; 3] = ["painted-white@cbbfa8", "painted-white@b9a98e", "painted-white@d2c4a6"];
+const GREY: [&str; 2] = ["painted-white@a3a29d", "painted-white@85878a"];
+const DARK: [&str; 5] = ["painted-white@2e3033", "painted-white@3c4044", "painted-white@4a3a30", "painted-white@5e3f3a", "painted-white@54483c"];
+const BRICK: [&str; 3] = ["painted-white@8e5a46", "painted-white@a9745a", "painted-white@c3a586"];
+const TINTED: [(&str, &str); 3] = [("painted-white@6f827a", "glass-sky"), ("painted-white@76848f", "glass-sky"), ("painted-white@aeb6bc", "glass-reflective")];
+
+/// (wall, glass) for an unrecorded tower of `family`; `u`, `v` in 0..1.
+fn mix_of(family: &str, u: f64, v: f64) -> (&'static str, &'static str) {
+    let pick = |list: &[&'static str]| list[(v * list.len() as f64) as usize % list.len()];
+    // shares of white, beige, grey, dark, brick, tinted glass
+    let shares: [f64; 6] = match family {
+        "prewar-masonry" => [0.22, 0.40, 0.10, 0.06, 0.22, 0.0],
+        "curtain-wall" => [0.08, 0.04, 0.05, 0.43, 0.0, 0.40],
+        _ => [0.22, 0.24, 0.14, 0.30, 0.10, 0.0],
+    };
+    let mut at = u;
+    let mut class = 0;
+    while class < 5 && at >= shares[class] {
+        at -= shares[class];
+        class += 1;
+    }
+    let lit = if v < 0.5 { "glass-clear" } else { "glass-reflective" };
+    match class {
+        0 => (pick(&WHITE), lit),
+        1 => (pick(&BEIGE), if v < 0.6 { "glass-dark" } else { "glass-clear" }),
+        2 => (pick(&GREY), "glass-dark"),
+        3 => (pick(&DARK), "glass-dark"),
+        4 => (pick(&BRICK), "glass-clear"),
+        _ => TINTED[(v * 3.0) as usize % 3],
+    }
+}
+
 /// One tower's facade system (`family`: the family the port drew; `prewar`
 /// when the record is a prewar tower). None with the typology off.
 pub fn tower(c: &Classified, family: &'static str) -> Option<Tower> {
@@ -471,9 +549,10 @@ pub fn tower(c: &Classified, family: &'static str) -> Option<Tower> {
     let mut r = Rng::new(&format!("{}|tower-typology", c.seed));
     let u: Vec<f64> = (0..10).map(|_| r.next()).collect();
     let key = c.record_id.strip_prefix("sf-building-").unwrap_or(&c.record_id);
+    let row = if records() { recorded(key) } else { None };
     let known = TOWER_IDENTITY.iter().find(|(id, _, _)| *id == key);
-    let system: &'static str = match known {
-        Some((_, s, _)) => s,
+    let system: &'static str = match row.map(|r| r.system).or(known.map(|k| k.1)) {
+        Some(s) => s,
         None => match family {
             "prewar-masonry" => "masonry-pier",
             "curtain-wall" => {
@@ -532,7 +611,7 @@ pub fn tower(c: &Classified, family: &'static str) -> Option<Tower> {
     } else {
         glass
     };
-    let tw = match system {
+    let mut tw = match system {
         "curtain-flush" => Tower {
             system,
             family: "curtain-wall",
@@ -640,6 +719,14 @@ pub fn tower(c: &Classified, family: &'static str) -> Option<Tower> {
             stone_tint: Some(tone),
         },
     };
+    if records() {
+        // (`--tower-records`) the recorded tower's own colours, else the mix's
+        let (wall, glass) = match row {
+            Some(r) => (r.wall, r.glass),
+            None => mix_of(tw.family, u[1], u[2]),
+        };
+        (tw.wall, tw.spandrel, tw.trim, tw.glass, tw.stone_tint) = (wall, wall, wall, glass, None);
+    }
     Some(tw)
 }
 

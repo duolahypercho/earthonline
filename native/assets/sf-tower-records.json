@@ -1,0 +1,256 @@
+{
+ "towers": [
+  {
+   "key": "24222973",
+   "name": "Transamerica Pyramid",
+   "system": "precast-punched",
+   "wall_srgb": "#dcd5c5",
+   "glass": "glass-dark",
+   "basis": "published",
+   "source": "https://en.wikipedia.org/wiki/Transamerica_Pyramid"
+  },
+  {
+   "key": "32612484",
+   "name": "50 California Street",
+   "system": "precast-fin",
+   "wall_srgb": "#d9d6ce",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "32612608",
+   "name": "One Embarcadero Center",
+   "system": "precast-fin",
+   "wall_srgb": "#d6d0c2",
+   "glass": "glass-reflective",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "32946526",
+   "name": "425 Market Street",
+   "system": "curtain-mullion",
+   "wall_srgb": "#5a5a58",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "32946570",
+   "name": "First Market Tower",
+   "system": "precast-fin",
+   "wall_srgb": "#bdbab2",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "32946671",
+   "name": "McKesson Plaza",
+   "system": "ribbon-band",
+   "wall_srgb": "#a9a59c",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "32963344",
+   "name": "One Sansome Street",
+   "system": "precast-punched",
+   "wall_srgb": "#d2cabb",
+   "glass": "glass-reflective",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "32963370",
+   "name": "44 Montgomery Street",
+   "system": "curtain-mullion",
+   "wall_srgb": "#4f4a45",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "32963382",
+   "name": "575 Market Street",
+   "system": "precast-punched",
+   "wall_srgb": "#cfc8b9",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "72963089",
+   "name": "Millennium Tower",
+   "system": "curtain-flush",
+   "wall_srgb": "#8d9aa3",
+   "glass": "glass-sky",
+   "basis": "inferred",
+   "source": "https://www.openstreetmap.org/way/72963089"
+  },
+  {
+   "key": "80296761",
+   "name": "555 Mission Street",
+   "system": "curtain-flush",
+   "wall_srgb": "#7f918d",
+   "glass": "glass-sky",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "132125167",
+   "name": "333 Bush Street",
+   "system": "precast-punched",
+   "wall_srgb": "#9a6f62",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "132238424",
+   "name": "Spear Tower",
+   "system": "precast-punched",
+   "wall_srgb": "#b59f8c",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "148710877",
+   "name": "One Front Street",
+   "system": "precast-punched",
+   "wall_srgb": "#cdc9bf",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "148716020",
+   "name": "One Montgomery Tower",
+   "system": "precast-punched",
+   "wall_srgb": "#a89486",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "260291405",
+   "name": "Pacific Gas & Electric Building",
+   "system": "ribbon-band",
+   "wall_srgb": "#bcb4a6",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "260320982",
+   "name": "One Rincon Hill",
+   "system": "curtain-mullion",
+   "wall_srgb": "#b9bfc0",
+   "glass": "glass-sky",
+   "basis": "published",
+   "source": "https://en.wikipedia.org/wiki/One_Rincon_Hill"
+  },
+  {
+   "key": "288511106",
+   "name": "555 California Street",
+   "system": "granite-bay",
+   "wall_srgb": "#5e3f3a",
+   "glass": "glass-dark",
+   "basis": "published",
+   "source": "https://en.wikipedia.org/wiki/555_California_Street"
+  },
+  {
+   "key": "288716396",
+   "name": "Salesforce West",
+   "system": "curtain-mullion",
+   "wall_srgb": "#4a4c4e",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "431972186",
+   "name": "Salesforce Tower",
+   "system": "curtain-flush",
+   "wall_srgb": "#dfe2e4",
+   "glass": "glass-sky",
+   "basis": "published",
+   "source": "https://en.wikipedia.org/wiki/Salesforce_Tower"
+  },
+  {
+   "key": "445566153",
+   "name": "181 Fremont",
+   "system": "curtain-mullion",
+   "wall_srgb": "#aab1b4",
+   "glass": "glass-reflective",
+   "basis": "photo",
+   "source": "https://en.wikipedia.org/wiki/181_Fremont"
+  },
+  {
+   "key": "588355355",
+   "name": "345 California Center",
+   "system": "precast-punched",
+   "wall_srgb": "#b9aa9c",
+   "glass": "glass-reflective",
+   "basis": "published",
+   "source": "https://buildingsdb.com/CA/san-francisco/345-california-center/"
+  },
+  {
+   "key": "611390934",
+   "name": "Park Tower at Transbay",
+   "system": "ribbon-band",
+   "wall_srgb": "#c3c6c4",
+   "glass": "glass-sky",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/Park_Tower_at_Transbay"
+  },
+  {
+   "key": "616812910",
+   "name": "Four Embarcadero Center",
+   "system": "precast-fin",
+   "wall_srgb": "#d6d0c2",
+   "glass": "glass-reflective",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "693629257",
+   "name": "The Avery",
+   "system": "curtain-mullion",
+   "wall_srgb": "#b4b8b8",
+   "glass": "glass-reflective",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "693632325",
+   "name": "Four Seasons Private Residences at 706 Mission Street",
+   "system": "curtain-mullion",
+   "wall_srgb": "#b8bab8",
+   "glass": "glass-reflective",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "700791868",
+   "name": "Hilton San Francisco Union Square",
+   "system": "precast-punched",
+   "wall_srgb": "#c4b7a2",
+   "glass": "glass-dark",
+   "basis": "inferred",
+   "source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_San_Francisco"
+  },
+  {
+   "key": "1279505488",
+   "name": "101 California Street",
+   "system": "curtain-flush",
+   "wall_srgb": "#2e3033",
+   "glass": "glass-dark",
+   "basis": "photo",
+   "source": "https://commons.wikimedia.org/wiki/File:Aerial_view_of_downtown_San_Francisco_from_the_north_dllu.jpg"
+  }
+ ]
+}
