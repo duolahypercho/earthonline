@@ -4881,6 +4881,22 @@ fn cv_along(world: vec2<f32>, g: vec2<f32>) -> f32 {
 // and placed across it in the middle of a lane, never on a line's place.
 // INFERRED: a 66 cm lid in a sawn patch, one about every 19 m; a drain about
 // every 31 m; walk lids 60 by 45 cm.
+// The lids and grates the decal layer lays near this pixel (its records carry
+// real drains and the city's manholes): they win, and a cover of the shader's
+// own is left out within CV_CLEAR_M of one.
+const CV_CLEAR_M: f32 = 2.5;
+var<private> cv_taken: array<vec2<f32>, 4>;
+var<private> cv_taken_n: u32 = 0u;
+
+fn cv_free(centre: vec2<f32>) -> bool {
+    for (var i = 0u; i < cv_taken_n; i = i + 1u) {
+        if (distance(centre, cv_taken[i]) < CV_CLEAR_M) {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>, walk: bool) {
     if (across < 0.0 || across > 5.4 || length(g) < 0.3) {
         return;
@@ -4899,13 +4915,16 @@ fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f
         let k = floor(along / 19.0);
         let target_at = select(select(1.35, 4.1, st_hash(vec2<f32>(k, 3.0)) < 0.72), 3.45, st_hash(vec2<f32>(k, 8.0)) < 0.2);
         let q = vec2<f32>(along - (k + 0.2 + 0.6 * st_hash(vec2<f32>(k, 5.0))) * 19.0, across - target_at);
+        // (where this lid's middle lies on the ground)
+        let a = round(atan2(g.x, -g.y) * 28.6479) / 28.6479;
+        let free = cv_free(world.xz - vec2<f32>(cos(a), sin(a)) * q.x - normalize(g) * q.y);
         let r = length(q);
         // the patch sawn square round it.
         let d = max(abs(q.x), abs(q.y)) - 0.62;
-        let patched = (1.0 - smoothstep(-px, px, d)) * step(st_hash(vec2<f32>(k, 11.0)), 0.7);
+        let patched = select(0.0, (1.0 - smoothstep(-px, px, d)) * step(st_hash(vec2<f32>(k, 11.0)), 0.7), free);
         c = mix(c, c * 0.62, patched);
-        let lid = 1.0 - smoothstep(0.33 - px, 0.33 + px, r);
-        let frame_ring = 1.0 - smoothstep(0.012, 0.012 + px, abs(r - 0.37));
+        let lid = select(0.0, 1.0 - smoothstep(0.33 - px, 0.33 + px, r), free);
+        let frame_ring = select(0.0, 1.0 - smoothstep(0.012, 0.012 + px, abs(r - 0.37)), free);
         let ribs = 0.8 + 0.4 * step(0.5, fract(r / 0.055)) * near + 0.25 * step(0.5, fract(atan2(q.y, q.x) * 3.82)) * near;
         c = mix(c, iron * ribs, lid);
         c = mix(c, iron * 1.8, frame_ring);
@@ -4914,7 +4933,8 @@ fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f
         // a kerb drain: a barred grate in the gutter.
         let dk = floor(along / 31.0);
         let e = vec2<f32>(abs(along - (dk + 0.5) * 31.0) - 0.45, abs(across - 0.32) - 0.22);
-        let grate = 1.0 - smoothstep(-px, px, max(e.x, e.y));
+        // (with the decal layer, the drains are the city's surveyed ones only)
+        let grate = select(1.0 - smoothstep(-px, px, max(e.x, e.y)), 0.0, cc0_on(CC0_RUN_DECALS));
         let bars = mix(0.5, step(0.45, fract(along / 0.07)), near);
         c = mix(c, mix(vec3<f32>(0.008, 0.008, 0.008), iron * 1.5, bars), grate);
         metal = mix(metal, 0.5, grate * bars);
@@ -4926,8 +4946,10 @@ fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f
             let half_size = select(vec2<f32>(0.30, 0.225), vec2<f32>(0.14, 0.14), st_hash(vec2<f32>(k, 41.0)) < 0.45);
             let e = abs(q) - half_size;
             let d = max(e.x, e.y);
-            let lid = 1.0 - smoothstep(-px, px, d);
-            let rim = 1.0 - smoothstep(0.006, 0.006 + px, abs(d));
+            let a = round(atan2(g.x, -g.y) * 28.6479) / 28.6479;
+            let free = cv_free(world.xz - vec2<f32>(cos(a), sin(a)) * q.x - normalize(g) * q.y);
+            let lid = select(0.0, 1.0 - smoothstep(-px, px, d), free);
+            let rim = select(0.0, 1.0 - smoothstep(0.006, 0.006 + px, abs(d)), free);
             let tread = 0.85 + 0.3 * step(0.5, fract((q.x + q.y) / 0.045)) * step(0.5, fract((q.x - q.y) / 0.045)) * near;
             let body = select(iron * tread, vec3<f32>(0.23, 0.22, 0.20), st_hash(vec2<f32>(k, 43.0)) < 0.4);
             c = mix(c, body, lid);
@@ -6267,6 +6289,10 @@ fn cc0_street_decals(f: ptr<function, StTap>, world: vec3<f32>, cls: u32, dpx: v
         let along = dot(q, ax);
         let across = dot(q, px);
         let kind = u32(d1.z + 0.5);
+        if ((kind == CC0_DK_MANHOLE || kind == CC0_DK_VAULT || kind == CC0_DK_GRATE) && cv_taken_n < 4u) {
+            cv_taken[cv_taken_n] = d0.xy; // (the shader's own covers stand clear: `cv_free`)
+            cv_taken_n = cv_taken_n + 1u;
+        }
         if (SF_WET_OPTICS && kind == CC0_DK_GRATE && (asphalt || gutter) && skyu.wet.z > 0.0 && skyu.wet.x > 0.0) {
             // Flow travels along the gutter and falls into the upstream
             // lip. Keep a thin bypass along the road side at higher grades.

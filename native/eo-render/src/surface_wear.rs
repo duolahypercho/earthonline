@@ -112,6 +112,7 @@ mod tests {
         assert_eq!(kerb_colour_for("", "retail"), Some(KERB_YELLOW));
         assert_eq!(kerb_colour_for("library", "yes"), Some(KERB_BLUE));
         assert_eq!(kerb_colour_for("", "house"), None);
+        const { assert!(crate::cc0_decals::COVER_CLEAR_M >= 3.0) };
         assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--deck"));
     }
 }
