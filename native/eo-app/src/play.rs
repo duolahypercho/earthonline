@@ -760,6 +760,7 @@ fn base_args() -> Args {
         animal_sounds: true, // `--no-animal-sounds`
         metahuman_actor: None,
         metahuman_fit: None,
+        metahuman_crowd: None,
         player_dna: None, // `--player-dna`
         supermarket: false, // `--supermarket` (off; on in the play look)
         gas_station: false, // enabled by the play look

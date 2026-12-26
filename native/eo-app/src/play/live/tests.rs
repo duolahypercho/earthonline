@@ -76,6 +76,25 @@ fn a_restart_snapshot_gives_back_feet_and_yaw_and_rejects_bad_poses() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn restart_snapshot_restores_the_scoped_layer_before_cooking() {
+    let bytes = br#"{
+        "player":{"feet":[1,2,3],"yaw":0},
+        "values":{"paused":true,"at.world":{"npc/portrait.hair":"varied"},
+                  "at.city/sf":{"npc/portrait.actor_hair":"bun"}}
+    }"#;
+    let pose = decode_resume_pose(bytes).unwrap();
+    let mut records = eo_assets::material_live::LiveRecords::default();
+    records.add_settings().unwrap();
+    records.set_layer(pose.layer.unwrap()).unwrap();
+    assert_eq!(records.layer().at.len(), 2);
+    let city = crate::scoped_settings::in_city(&records);
+    let own = eo_assets::material_record::Value::Own;
+    let actor = records.resolve("npc/portrait.actor_hair", &city, &own).unwrap();
+    assert_eq!(actor.value, eo_assets::material_record::Value::Text("bun".into()));
+    assert_eq!(actor.from.as_deref(), Some("city/sf"));
+}
+
 fn prefetch_snapshot() -> Value {
     json!({
         "player": {
@@ -1134,6 +1153,14 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!((&one["range"], &one["unit"], &one["scopes"], &one["apply"], &one["default"]), (&json!([0.0, 1.0]), &json!("share"), &json!(["place", "world"]), &json!("live"), &Value::Null));
     assert_eq!(settings::page("setting.", 0).unwrap()["total"], f["list"].as_array().unwrap().len());
 
+    let hair = f["list"].as_array().unwrap().iter().find(|v| v["name"] == "npc/portrait.hair").unwrap();
+    assert_eq!(hair["choices"], json!(["source", "bun", "side-part", "varied"]));
+    assert_eq!(hair["default"], "source");
+    assert_eq!(hair["apply"], "restart");
+    assert!(edit(&mut s, &set("at.city/sf", json!({"npc/portrait.actor_hair":"unknown"}))).is_err());
+    edit(&mut s, &set("at.city/sf", json!({"npc/portrait.actor_hair":"bun"}))).unwrap();
+    assert!(settings::features()["waiting_restart"].as_array().unwrap().contains(&json!("npc/portrait.actor_hair at city/sf")));
+
     // Saved as one file, which gives the same edits back; anything else there is left alone.
     let host = eo_data::DataPaths::discover().unwrap().repo_root;
     let name = format!("tmp/settings-test-{}.json", std::process::id());
@@ -1145,6 +1172,8 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     settings::save(&host, &elsewhere, &to(&name), false).unwrap();
     let saved = eo_data::scoped::Layer::parse(&std::fs::read_to_string(host.join(&name)).unwrap()).unwrap();
     assert_eq!(saved.at, eo_assets::material_live::store().layer().at);
+    let actor = &saved.at["city/sf"].values["npc/portrait.actor_hair"];
+    assert_eq!(actor, &eo_assets::material_record::Value::Text("bun".into()));
     std::fs::write(host.join(&name), "{}").unwrap();
     assert!(settings::save(&host, &elsewhere, &to(&name), false).is_err(), "not a layer");
     std::fs::remove_file(host.join(&name)).unwrap();
@@ -1157,7 +1186,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     let mut again = Scene::new("next".into());
     again.sync_fields(Patch::from([("hour".into(), json!(9.))]));
     assert_eq!(again.values["at.world"], json!({wear: 0.5}));
-    let clear = Patch::from(["world", "building/b1", "area/yard"].map(|k| (format!("at.{k}"), Value::Null)));
+    let clear = Patch::from(["world", "building/b1", "area/yard", "city/sf"].map(|k| (format!("at.{k}"), Value::Null)));
     edit(&mut s, &clear).unwrap();
     assert_eq!((read("building/b1"), eo_assets::material_live::scoped_revision()), (own, 0));
 }

@@ -631,13 +631,15 @@ fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
     // A saved graphics tier selects neither the startup map nor its actors.
     let npc = a.npc;
     let player_dna = a.player_dna.take();
-    let crowd = a.metahuman_actor.take();
+    let actor = a.metahuman_actor.take();
+    let crowd = a.metahuman_crowd.take();
     let fit = a.metahuman_fit.take();
     let interiors = (a.look.interior_volumes, a.look.station_patina, a.look.station_gi);
     sw.apply(a);
     a.npc = npc;
     a.player_dna = player_dna;
-    a.metahuman_actor = crowd;
+    a.metahuman_actor = actor;
+    a.metahuman_crowd = crowd;
     a.metahuman_fit = fit;
     (a.look.interior_volumes, a.look.station_patina, a.look.station_gi) = interiors;
 }
@@ -1506,6 +1508,7 @@ fn default_args() -> Args {
         animal_sounds: true,
         metahuman_actor: None,
         metahuman_fit: None,
+        metahuman_crowd: None,
         player_dna: None,
         supermarket: false,
         gas_station: false, // `--gas-station`
@@ -3222,6 +3225,22 @@ mod tests {
         let before = format!("{play_args:?}");
         apply_play_settings(&Settings::default(), &line(&["--play"]), &mut play_args);
         assert_eq!(format!("{play_args:?}"), before);
+    }
+
+    #[test]
+    fn metahuman_crowd_survives_saved_play_settings() {
+        let mut saved = Settings::default();
+        saved.apply_feature_preset("maxCinematic");
+        let raw = line(&["--play", "--human-generator", "--human-body", "--metahuman-crowd", "local",
+                        "--metahuman-actor", "cast", "--metahuman-fit", "fit"]);
+        let mut play = crate::play::parse_play_for_test(&raw).unwrap();
+        let original = play.clone();
+        apply_play_settings(&saved, &raw, &mut play);
+        assert_eq!(play.quality, Quality::Hyper);
+        assert_eq!(play.metahuman_crowd, Some(crate::quality::ActorSource::Directory("local".into())));
+        assert_eq!(play.metahuman_actor, original.metahuman_actor);
+        assert_eq!(play.metahuman_fit, original.metahuman_fit);
+        assert_eq!(play.npc, original.npc);
     }
 
     #[test]

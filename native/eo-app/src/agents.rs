@@ -58,7 +58,7 @@ pub(crate) mod headlamps;
 
 use crate::{Args, World};
 use anyhow::Result;
-use eo_agents::GpuAgent;
+use eo_agents::{GpuAgent, PortraitHair};
 use eo_agents::catalog::AgentsJs;
 use eo_agents::feed::{FeedThread, Feeder, Ground, car_half_base};
 use eo_agents::library::Library;
@@ -722,7 +722,7 @@ fn portrait_camera(view: AgentView<'_>, drawn: Option<(glam::Mat4, Vec3, Vec3, f
         .map(|(vp, eye, ..)| (vp, eye))
 }
 
-fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>, collection: bool, view: AgentView<'_>) -> eo_agents::feed::FeedContext {
+fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, player: Option<eo_agents::feed::PlayerHeroInput>, collection: bool, live_pose_limit: Option<usize>, view: AgentView<'_>) -> eo_agents::feed::FeedContext {
     let w = renderer.look.sky.weather();
     let camera = portrait_camera(view, renderer.look.current_camera(), focus);
     let eye = camera.map(|(_, eye)| eye);
@@ -731,7 +731,8 @@ fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, playe
     let sun = if (6.5..19.0).contains(&last_hour) { (w.profile.brightness as f32).clamp(0.2, 1.0) } else { 0.05 };
     eo_agents::feed::FeedContext {
         cam_pos,
-        cam_planes: camera.filter(|_| collection).map(|(vp, ..)| eo_render::camera::frustum_planes(vp)),
+        cam_planes: camera.filter(|_| collection || live_pose_limit.is_some()).map(|(vp, ..)| eo_render::camera::frustum_planes(vp)),
+        live_pose_limit,
         ev100: 4.0 + 9.5 * sun,
         cold_fog: (w.profile.marine / eo_sky::weather::MARINE_FOG_SIGMA).clamp(0.0, 1.0) as f32,
         rain_wetness: w.wetness.clamp(0.0, 1.0) as f32,
@@ -3195,6 +3196,7 @@ pub struct AgentRuntime {
     interp_drawn: Vec<GpuAgent>,
     /// (`--npc-hero`) the feed's latest near-field hero output (None without it).
     last_hero: Option<Arc<eo_agents::HeroFrameOutput>>,
+    portrait_budget: PortraitBudget,
     last_portrait_log: Option<(f64, PortraitLogState)>,
     /// (`--npc-hero`) the hero renderer holds `last_hero`'s frame: a pump with no new one
     /// writes only the list (the heroes' bones and weights are as they were).
@@ -3374,6 +3376,15 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
     cfg.npc_raw_dialogue = npc.raw_dialogue;
     cfg.joggers = eo_agents::motion::realistic_gait() || eo_agents::npc_gait::enabled();
     cfg
+}
+
+fn set_shot_walker_pool(cfg: &mut RegionConfig, limit: usize) {
+    if let People::Bubble(b) = &mut cfg.people {
+        b.max_bodies = limit;
+    }
+    if let Some(crowd) = &mut cfg.crowd {
+        crowd.max_bodies = limit;
+    }
 }
 
 // A parked slot's authored coordinates survive ring sorting and tile recooks.
@@ -3829,6 +3840,63 @@ fn greeting_target(slots: &[eo_agents::feed::WalkerSlot], feet: glam::DVec3, yaw
 
 type Loaded = (Library, TrafficModels, Option<String>, Option<crate::trains::Network>);
 
+/// Read scoped limits once per edit. The feed applies the active tier's
+/// ceiling and only changes who gets a live pose, never who is simulated.
+#[derive(Default)]
+struct PortraitBudget {
+    revision: Option<u64>,
+    poses: usize,
+}
+
+impl PortraitBudget {
+    fn limit(&mut self, enabled: bool) -> Option<usize> {
+        if !enabled { return None; }
+        let revision = crate::house_settings::revision();
+        if self.revision != Some(revision) {
+            self.poses = crate::house_settings::read(|s| {
+                let here = crate::scoped_settings::in_city(s);
+                s.resolve_number("npc/portrait.live_poses", &here, 2.).ok()
+            }).flatten().unwrap_or(2.) as usize;
+            self.revision = Some(revision);
+        }
+        Some(self.poses.clamp(1, eo_agents::HERO_MAX_SLOTS))
+    }
+}
+
+/// Read once before the cook so library reloads keep the same cast and walker.
+fn portrait_hair(s: &mut eo_assets::material_live::LiveRecords, request: Option<bool>) -> Result<(PortraitHair, PortraitHair)> {
+    use eo_assets::material_record::Value;
+    use PortraitHair::*;
+
+    if request == Some(false) {
+        return Ok((Source, Source));
+    }
+    // The launch preset is useful even with an older settings table.
+    // A city's or world's explicit style always takes precedence over it.
+    let preset = if request == Some(true) { Varied } else { Source };
+    if s.setting("npc/portrait.hair").is_none() {
+        return Ok((preset, preset));
+    }
+    let here = crate::scoped_settings::in_city(s);
+    let mut hair = s.resolve("npc/portrait.hair", &here, &Value::Text(preset.as_str().into()))?;
+    if hair.from.is_none() && request.is_some() {
+        hair.value = Value::Text(preset.as_str().into());
+    }
+    let actor = s.resolve("npc/portrait.actor_hair", &here, &hair.value)?.value;
+    let style = |value: Value| {
+        let Value::Text(name) = value else { anyhow::bail!("expected a portrait hair style") };
+        match name.as_str() {
+            "source" => Ok(Source),
+            "bun" => Ok(Bun),
+            "side-part" => Ok(SidePart),
+            "varied" => Ok(Varied),
+            _ => anyhow::bail!("unknown portrait hair style {name:?}"),
+        }
+    };
+    s.set_drawn("npc/portrait");
+    Ok((style(hair.value)?, style(actor)?))
+}
+
 /// What the agent library was loaded from at start: the same cook again (the live A/B's second
 /// set, bench/lab/library.rs) gives the same models in the same order.
 #[derive(Clone)]
@@ -3841,6 +3909,8 @@ pub(crate) struct LibraryRecipe {
     player_spec: Option<String>,
     metahuman_actor: Option<crate::quality::ActorSource>,
     metahuman_fit: Option<crate::quality::ActorSource>,
+    metahuman_crowd: Option<crate::quality::ActorSource>,
+    actor_hair: PortraitHair,
     test_character: Option<eo_agents::test_characters::Selection>,
     coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
     rail_ground: Ground,
@@ -3858,6 +3928,9 @@ impl LibraryRecipe {
         // (`--people-contact`) the people's contact anchors, made at load (never cached);
         // (`--people-capsules`) their body capsules in their place.
         anyhow::ensure!(self.metahuman_fit.is_none() || self.metahuman_actor.is_some(), "--metahuman-fit requires --metahuman-actor");
+        let crowd = self.metahuman_crowd.as_ref()
+            .map(|source| source.crowd_root(&self.repo, self.opts.npc))
+            .transpose()?;
         Library::load_replacing(&self.repo, self.cache.as_deref(), &self.people, self.cook, replaced).and_then(|mut lib| {
             if let Some(seed) = self.opts.npc.human_generator {
                 let preset = self.player_spec.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
@@ -3874,11 +3947,18 @@ impl LibraryRecipe {
                 let root = source.checked_root(&self.repo)?;
                 lib = if let Some(profile) = &self.metahuman_fit {
                     let dir = profile.fit_root(&self.repo)?;
-                    lib.with_local_portrait(&root, Some(&dir), self.opts.npc.people_portrait)
+                    lib.with_styled_portrait(&root, Some(&dir), self.opts.npc.people_portrait, self.actor_hair)
                         .map_err(|err| anyhow::anyhow!("--metahuman-fit {} for {}: {err:#}", dir.display(), root.display()))?
                 } else {
-                    lib.with_local_portrait(&root, None, self.opts.npc.people_portrait).map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?
+                    lib.with_styled_portrait(&root, None, self.opts.npc.people_portrait, self.actor_hair)
+                        .map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?
                 };
+            }
+            if let Some(root) = crowd {
+                lib = lib.with_local_crowd(
+                    &root, self.cook.portrait_hair, self.opts.npc.people_portrait, self.cook.recipe_seed,
+                )
+                    .map_err(|err| anyhow::anyhow!("--metahuman-crowd {}: {err:#}", root.display()))?;
             }
             let traffic_models = TrafficModels::load(&lib)?;
             let report = match scale_report_from_library(&lib, &traffic_models.catalog) {
@@ -4112,6 +4192,7 @@ impl AgentRuntime {
             interp: Default::default(),
             interp_drawn: Vec::new(),
             last_hero: None,
+            portrait_budget: PortraitBudget::default(),
             last_portrait_log: None,
             hero_on_gpu: false,
             player_hero_input: None,
@@ -4228,7 +4309,19 @@ impl AgentRuntime {
         // (`--fleet-v4`) the bodies fleet-v4 holds, cooked from its files instead of fleet-v3's.
         let car_materials = args.look.car_materials > 0 || args.look.car_contact > 0;
         // (`--npc-life`) the residents' clips and walk, the child avatars, the handheld props and the dog.
+        let (portrait_hair, actor_hair) = if opts.npc.human_generator.is_some() {
+            crate::scoped_settings::store()
+                .and_then(|mut s| portrait_hair(&mut s, opts.npc.portrait_hair))
+                .unwrap_or_else(|err| {
+                    eprintln!("agents: using source hair: {err:#}");
+                    (PortraitHair::Source, PortraitHair::Source)
+                })
+        } else {
+            (PortraitHair::Source, PortraitHair::Source)
+        };
         let cook = eo_agents::library::CookOptions {
+            portrait_hair,
+            recipe_seed: opts.npc.human_generator.filter(|_| opts.npc.human_recipes),
             gltf_materials: args.look.pbr.materials(),
             gltf_factors_only: !args.look.pbr.maps(),
             gltf_transmission: args.look.pbr.has(eo_render::brdf::PbrFeatures::TRANSMISSION),
@@ -4270,7 +4363,13 @@ impl AgentRuntime {
             car_damage: eo_player::damage::car_damage(),
             high_stop: eo_render::car_lamp_master::car_lamp_master(),
         };
-        let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, metahuman_actor: args.metahuman_actor.clone(), metahuman_fit: args.metahuman_fit.clone(), test_character, coupe, rail_ground: rt.ground.clone() };
+        let recipe = LibraryRecipe {
+            repo, cache, people, cook, opts, player_spec,
+            metahuman_actor: args.metahuman_actor.clone(),
+            metahuman_fit: args.metahuman_fit.clone(),
+            metahuman_crowd: args.metahuman_crowd.clone(),
+            actor_hair, test_character, coupe, rail_ground: rt.ground.clone(),
+        };
         rt.recipe = Some(recipe.clone());
         let footprints_slot = rt.model_footprints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -4382,18 +4481,23 @@ impl AgentRuntime {
 
     /// (`--shots`) Force a single fresh feed evaluation at `cam` (after `frame_npc` moves the eye)
     /// so newly framed near-field pedestrians are promoted to full HD Hero slots in frustum.
-    pub(crate) fn repost_feed_for_camera(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], cam: &eo_render::camera::Camera) {
+    pub(crate) fn repost_feed_for_camera(
+        &mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], cam: &eo_render::camera::Camera,
+        select: impl FnOnce(&mut eo_sim::world::Frame),
+    ) {
         let Some(sim) = &mut self.sim else { return };
-        let fr = sim.latest().clone();
+        let mut fr = sim.latest().clone();
+        select(&mut fr);
         self.refresh_npc_caches(&fr);
         let live_speech = self.opts.npc.live_motion.then(|| self.build_live_speech_cues(&fr));
         let collection = self.lib.as_ref().and_then(|l| l.meta.metahuman_actor.as_ref()).is_some_and(|c| c.uses_collection());
         let needs_context = self.opts.npc.any_hero() || collection;
+        let live_pose_limit = self.portrait_budget.limit(self.opts.npc.people_portrait && self.opts.npc.human_generator.is_some());
         let view = AgentView::City(Some(cam));
         if let Some(hero) = renderer.agents.get().and_then(|g| g.hero()) {
             hero.set_selection_camera(cam);
         }
-        let feed_ctx = needs_context.then(|| hero_feed_context(renderer, focus, self.last_hour, self.player_hero_input.clone(), collection, view));
+        let feed_ctx = needs_context.then(|| hero_feed_context(renderer, focus, self.last_hour, self.player_hero_input.clone(), collection, live_pose_limit, view));
         if let Some(feed) = &self.feed {
             let mut post_fr = fr;
             deflect_frame_around_subway_openings(&mut post_fr, &self.ground, self.open_arcades.as_deref());
@@ -4676,6 +4780,14 @@ impl AgentRuntime {
 
     /// (Re)build the simulation around `focus` at a population density.
     pub fn restart_sim(&mut self, world: &World, focus: [f64; 3], density: u32) {
+        self.restart_with_walker_pool(world, focus, density, None);
+    }
+
+    /// A fixed-step capture may need more pedestrians than the gameplay
+    /// preset, without multiplying traffic or changing the next camera.
+    pub(crate) fn restart_with_walker_pool(
+        &mut self, world: &World, focus: [f64; 3], density: u32, walker_pool: Option<usize>,
+    ) {
         retire_sim(self.sim.take());
         self.feed = None;
         self.feed_failed = false;
@@ -4836,7 +4948,11 @@ impl AgentRuntime {
                         source = source.with_model_footprints(report);
                     }
                     let source = Arc::new(source);
-                    let mut w = build_sim(&source, focus, density, crowd, traffic_density, corridors, WARMUP_STEPS, &life_ctx);
+                    let mut cfg = region_config(density, crowd, traffic_density, life_ctx.npc);
+                    if let Some(limit) = walker_pool {
+                        set_shot_walker_pool(&mut cfg, limit);
+                    }
+                    let mut w = build_sim_with(&source, focus, density, crowd, cfg, corridors, WARMUP_STEPS, &life_ctx);
                     if let Some(src) = habitat_src {
                         let pigeon_hab = if want_pigeons {
                             Some(habitat_in.unwrap_or_else(|| {
@@ -5560,17 +5676,18 @@ impl AgentRuntime {
         // Use the same view for the pose request and the upload's draw
         // selection. Frozen shots can reuse a pose without a new feed frame.
         let view = match view {
-            AgentView::City(_) if !collection => AgentView::City(None),
+            AgentView::City(_) if !collection && !self.opts.npc.people_portrait => AgentView::City(None),
             view => view,
         };
         if let AgentView::City(Some(cam)) = view && let Some(hero) = gpu.and_then(|g| g.hero()) {
             hero.set_selection_camera(cam);
         }
         let needs_context = self.opts.npc.any_hero() || collection;
+        let live_pose_limit = self.portrait_budget.limit(self.opts.npc.people_portrait && self.opts.npc.human_generator.is_some());
         let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
         let mut struck: Vec<u64> = self.struck.poses.keys().copied().collect();
         struck.sort_unstable();
-        let feed_ctx = || needs_context.then(|| eo_agents::feed::FeedContext { struck: struck.clone(), ..hero_feed_context(renderer, focus, last_hour, player.clone(), collection, view) });
+        let feed_ctx = || needs_context.then(|| eo_agents::feed::FeedContext { struck: struck.clone(), ..hero_feed_context(renderer, focus, last_hour, player.clone(), collection, live_pose_limit, view) });
         if let Some(sim) = &mut self.sim {
             if let Some(obs) = self.traffic_observations.take() {
                 sim.set_traffic_observations(obs);
@@ -8185,6 +8302,72 @@ mod tests {
         }
     }
 
+    #[test]
+    fn portrait_budget_follows_city_and_world_edits_only_when_enabled() {
+        let mut budget = PortraitBudget::default();
+        crate::house_settings::test_edit("{}");
+        assert_eq!(budget.limit(false), None);
+        assert_eq!(budget.limit(true), Some(2));
+        crate::house_settings::test_edit(r#"{"world":{"npc/portrait.live_poses":5.75}}"#);
+        assert_eq!(budget.limit(true), Some(5));
+        crate::house_settings::test_edit(r#"{"world":{"npc/portrait.live_poses":5},"city/sf":{"npc/portrait.live_poses":1}}"#);
+        assert_eq!(budget.limit(true), Some(1));
+        assert_eq!(budget.limit(false), None);
+        crate::house_settings::test_edit("{}");
+        assert_eq!(budget.limit(true), Some(2));
+    }
+
+    #[test]
+    fn shot_walker_pool_keeps_the_traffic_and_next_region_unchanged() {
+        for hour in [None, Some(12.0)] {
+            let original = || region_config(1, hour, None, crate::quality::NpcLifeOptions::OFF);
+            let mut cfg = original();
+            let vehicles = cfg.vehicle_pool;
+            let max = |c: &RegionConfig| match &c.people {
+                People::Bubble(b) => b.max_bodies,
+                _ => panic!("expected a pedestrian bubble"),
+            };
+            let prior = max(&cfg);
+            set_shot_walker_pool(&mut cfg, 640);
+            assert_eq!(max(&cfg), 640);
+            assert_eq!(cfg.crowd.map(|x| x.max_bodies), hour.map(|_| 640));
+            assert_eq!(cfg.vehicle_pool, vehicles);
+            assert_eq!(max(&original()), prior);
+        }
+    }
+
+    #[test]
+    fn portrait_hair_resolves_the_cast_and_one_walker_before_cooking() {
+        use eo_assets::material_live::LiveRecords;
+        use eo_data::scoped::Layer;
+        use PortraitHair::*;
+
+        let mut s = LiveRecords::default();
+        s.add_settings().unwrap();
+        let read = |s: &mut LiveRecords, flags: &[&str]| {
+            let raw = flags.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+            let args = crate::parse_args_from(&raw).unwrap();
+            portrait_hair(s, args.npc.portrait_hair).unwrap()
+        };
+        assert!(matches!(read(&mut s, &[]), (Source, Source)));
+        assert!(matches!(read(&mut s, &["--portrait-hair"]), (Varied, Varied)));
+        assert!(matches!(read(&mut s, &["--portrait-hair", "--no-portrait-hair"]), (Source, Source)));
+        let mut older = LiveRecords::default();
+        assert!(matches!(read(&mut older, &[]), (Source, Source)));
+        assert!(matches!(read(&mut older, &["--portrait-hair"]), (Varied, Varied)));
+        let layer = |at: &str| Layer { at: serde_json::from_str(at).unwrap(), ..Layer::default() };
+        s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"varied"}}"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Varied, Varied)));
+        s.set_layer(layer(r#"{
+            "world":{"npc/portrait.hair":"varied","npc/portrait.actor_hair":"source"},
+            "city/sf":{"npc/portrait.hair":"bun","npc/portrait.actor_hair":"side-part"}
+        }"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Bun, SidePart)));
+        assert!(matches!(read(&mut s, &["--no-portrait-hair"]), (Source, Source)));
+        assert!(matches!(read(&mut s, &["--no-portrait-hair", "--portrait-hair"]), (Bun, SidePart)));
+        assert!(s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"unknown"}}"#)).is_err());
+    }
+
     fn exercise_fitted_walker(portrait: bool) {
         let set = eo_data::external::METAHUMAN_ACTOR;
         let Some(dir) = set.root().filter(|p| set.from_env() || p.exists()) else {
@@ -8224,6 +8407,8 @@ mod tests {
             player_spec: args.player_dna,
             metahuman_actor: args.metahuman_actor,
             metahuman_fit: args.metahuman_fit,
+            metahuman_crowd: args.metahuman_crowd,
+            actor_hair: PortraitHair::Source,
             test_character: None,
             coupe: None,
             rail_ground: Ground::Flat,
@@ -8234,6 +8419,7 @@ mod tests {
         let mut ordinary = recipe.clone();
         ordinary.metahuman_actor = None;
         ordinary.metahuman_fit = None;
+        ordinary.metahuman_crowd = None;
         let base = ordinary.library(&Default::default()).unwrap();
         let library = recipe.library(&Default::default()).unwrap();
         let cast = library.meta.metahuman_actor.as_ref().expect("requested portrait missing");
@@ -9071,6 +9257,7 @@ mod tests {
             interp: Default::default(),
             interp_drawn: Vec::new(),
             last_hero: None,
+            portrait_budget: PortraitBudget::default(),
             last_portrait_log: None,
             hero_on_gpu: false,
             player_hero_input: None,

@@ -63,7 +63,8 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
     // The regional renderer parks SF models and can retain the last city upload.
     let current = hero.filter(|_| renderer.planet_scene().is_none() && agents.enabled());
     let draws = current.map(|h| h.portrait_draws());
-    let uploaded = current.and_then(|h| {
+    let uploaded = |p: &eo_render::agents::PortraitRegistration| {
+        let h = current?;
         let (slot, inst) = h.uploaded_portrait(p.model, p.base_vertex)?;
         let [pose_slot, joints, layers, flags] = inst.rig_info;
         let head = layers & 0xffff;
@@ -80,8 +81,15 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
             "inset_caster":row["inset_selected"],
             "scheduled_strands":row["scheduled_strands"]
         }))
-    });
+    };
+    let members = agents.portraits().iter().map(|actor| json!({
+        "name":actor.name, "model":actor.model, "hair":actor.hair.map(|cut| cut.as_str()),
+        "stature_m":actor.stature_m, "speech_rig":actor.speech_rig, "near_mesh":actor.near_mesh,
+        "base_vertex":actor.base_vertex, "vertices":actor.vertices,
+        "trace_source_vertices_lod0_lod1":actor.trace_skin_vertices, "uploaded":uploaded(actor)
+    })).collect::<Vec<_>>();
     Some(json!({
+        "members":members, "hair":p.hair.map(|cut| cut.as_str()),
         "name":p.name, "manifest_sha256":p.manifest_sha256, "model":p.model,
         "fit_sha256": p.fit_sha256, "stature_m": p.stature_m,
         "base_vertex":p.base_vertex, "vertices":p.vertices, "agents_enabled":agents.enabled(),
@@ -101,7 +109,7 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
         "hero_resource_bytes":hero.map(|h| h.bytes),
         "in_city_view":renderer.planet_scene().is_none(),
         "portrait_draws":draws,
-        "uploaded":uploaded
+        "uploaded":uploaded(p)
     }))
 }
 
@@ -134,7 +142,18 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "receivers_by_kind": agents.receivers_by_kind(),
         "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
             .then(|| agents.player_trace_sample()).flatten(),
-        "metahuman_actor": portrait_status(renderer, agents)
+        "metahuman_actor": portrait_status(renderer, agents),
+        "metahuman_crowd": agents.residents().first().map(|head| json!({
+            "manifest_sha256": head.manifest_sha256,
+            "members": agents.residents().iter().map(|person| json!({
+                "name": person.name, "model": person.model,
+                "hair": person.hair.map(|h| h.as_str()), "stature_m": person.stature_m,
+                "vertices": person.vertices,
+                "live_slot": agents.hero().filter(|_| agents.enabled() && renderer.planet_scene().is_none())
+                    .and_then(|gpu| gpu.uploaded_portrait(person.model, person.base_vertex))
+                    .map(|(slot, _)| slot)
+            })).collect::<Vec<_>>()
+        }))
     }));
     let lumen = lumen::state(renderer);
     let view_trace = renderer.view_rt_scene().is_some() && renderer.trace_camera_supported();
@@ -288,7 +307,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
     registered.insert(("--rt-player-lod".into(), "--no-rt-player-lod".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
+    registered.insert(("--metahuman-crowd".into(), "--no-metahuman-crowd".into()));
     registered.insert(("--people-portrait".into(), "--no-people-portrait".into()));
+    registered.insert(("--portrait-hair".into(), "--no-portrait-hair".into()));
+    registered.insert(("--human-recipes".into(), "--no-human-recipes".into()));
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
     registered.insert(("--npc-living".into(), "--no-npc-living".into()));
     registered.insert(("--npc-behavior".into(), "--no-npc-behavior".into()));
@@ -481,12 +503,30 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["clear-starter-parking"]["requires"] = json!(
         "fresh on-foot city start, props, agents and full vehicle scale. See the spawn decision for the actual placement"
     );
+    let crowd = &mut status["launch_switches"]["metahuman-crowd"];
+    crowd["requires"] = json!(["--human-generator", "--human-body", "cast.json in DIR, EO_METAHUMAN_CROWD or external/metahuman-crowd"]);
+    crowd["default"] = json!(false);
+    crowd["restart_required"] = json!(true);
+    crowd["unit"] = json!("boolean");
+    crowd["range"] = json!([false, true]);
     let portrait = &mut status["launch_switches"]["people-portrait"];
-    portrait["requires"] = json!("local actor, live pose, HD head and hair. Speech needs morphs. Fine fibre detail needs strand hair, single sample and a visible head.");
+    portrait["requires"] = json!("Live poses, HD heads and hair with local actors or generated close-up heads. Speech needs authored morphs. Fine fibre detail needs a measured scalp, strand hair, single sample and a visible head.");
     portrait["default"] = json!(false);
     portrait["restart_required"] = json!(true);
     portrait["unit"] = json!("boolean");
     portrait["range"] = json!([false, true]);
+    let recipes = &mut status["launch_switches"]["human-recipes"];
+    recipes["requires"] = json!("Human generator. Each seed pairs faces, compatible bodies and garments when the library loads. Slot zero keeps the authored player.");
+    recipes["default"] = json!(false);
+    recipes["restart_required"] = json!(true);
+    recipes["unit"] = json!("boolean");
+    recipes["range"] = json!([false, true]);
+    let hair = &mut status["launch_switches"]["portrait-hair"];
+    hair["requires"] = json!("Human generator. Select varied styles or use scoped npc/portrait.hair and npc/portrait.actor_hair. A custom cut on an imported head needs a measured scalp and compatible tiers.");
+    hair["default"] = json!(false);
+    hair["restart_required"] = json!(true);
+    hair["unit"] = json!("boolean");
+    hair["range"] = json!([false, true]);
     status["launch_switches"]["people-wardrobe"]["requires"] =
         json!("a generated walker accepted for a live pose in the current crowd upload");
     status["launch_switches"]["rt-interior-emitters"]["requires"] =
@@ -1136,9 +1176,12 @@ mod tests {
 
     #[test]
     fn portrait_has_a_reversible_launch_control_in_the_play_registry() {
-        let pair = ("--people-portrait".to_owned(), "--no-people-portrait".to_owned());
-        assert!(crate::switch_census::play_switch_pairs().contains(&pair));
-        assert!(!is_live("people-portrait"));
+        let pairs = crate::switch_census::play_switch_pairs();
+        for name in ["people-portrait", "portrait-hair", "human-recipes"] {
+            let pair = (format!("--{name}"), format!("--no-{name}"));
+            assert!(pairs.contains(&pair));
+            assert!(!is_live(name));
+        }
     }
 
     #[test]

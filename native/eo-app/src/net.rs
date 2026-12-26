@@ -338,6 +338,7 @@ fn base_args() -> Args {
         animal_sounds: true,
         metahuman_actor: None,
         metahuman_fit: None,
+        metahuman_crowd: None,
         player_dna: None, // `--player-dna`: not online
         supermarket: false, // `--supermarket` (accepted, no effect online)
         gas_station: false, // `--gas-station` (accepted, no effect online)
@@ -888,6 +889,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         human_body: a.npc.human_body,
         human_skeleton: a.npc.human_skeleton,
         no_human_cache: a.npc.no_human_cache,
+        portrait_hair: a.npc.portrait_hair,
+        human_recipes: a.npc.human_recipes,
         ..crate::quality::NpcLifeOptions::OFF
     };
     crate::play::daily_life_options(raw, &mut a);
@@ -1036,6 +1039,30 @@ fn online_paint(lib: &eo_agents::library::Library, model: u32, old: u32, paint: 
         return color;
     }
     eo_agents::bus_livery::encode(color, eo_agents::bus_livery::decode(old))
+}
+
+/// The account's look travels in the player's kind byte. A session ID
+/// identifies the moving entity, but can change when the same account rejoins.
+fn apply_player_wardrobe(
+    lib: &eo_agents::library::Library,
+    look: u8,
+    body: &mut eo_agents::GpuAgent,
+) {
+    if let Some(generator) = lib.generator {
+        body.color = generator.online(u32::from(look));
+    }
+}
+
+fn online_walker(s: &Shown, pos: [f32; 3]) -> AgentInstance {
+    AgentInstance {
+        pos,
+        heading: s.yaw as f32,
+        speed: s.speed as f32,
+        anim: (s.anim * std::f64::consts::TAU) as f32,
+        kind: s.kind as u16,
+        flags: s.flags,
+        id: s.id & 0x3FFF_FFFF,
+    }
 }
 
 fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
@@ -1481,7 +1508,7 @@ impl NetSession {
                     buf.vehicles.push(AgentInstance { pos, heading: s.yaw as f32, speed: s.speed as f32, anim: (*t % 10_000.0) as f32, kind: s.kind as u16, flags: s.flags & !physical, id: local });
                 }
                 CLASS_WALKER => {
-                    buf.walkers.push(AgentInstance { pos, heading: s.yaw as f32, speed: s.speed as f32, anim: (s.anim * std::f64::consts::TAU) as f32, kind: s.kind as u16, flags: s.flags, id: local });
+                    buf.walkers.push(online_walker(s, pos));
                 }
                 CLASS_PLAYER if local != mine => {
                     players += 1;
@@ -1496,7 +1523,7 @@ impl NetSession {
                             let body = self.bodies.entry(s.id).or_default();
                             let inp = RemoteInput { feet: s.pos, yaw: s.yaw, speed: s.speed, sprint: s.flags & flag::SPRINT != 0, airborne: s.flags & flag::AIRBORNE != 0, emote: emote_family(emote as u8), emote_count: count, key: local, look: s.kind as usize, time: v.sim_time, dt };
                             if let Some(mut b) = body.step(lib, &inp) {
-                                if let Some(g) = lib.generator { b.color = g.online(local); }
+                                apply_player_wardrobe(lib, s.kind, &mut b);
                                 // Align lounging remote players with sloped open ground (stay level on flat decks/floors).
                                 if emote.is_lounge() {
                                     let gy = self.game.ground.ground_y(s.pos[0], s.pos[2]);
@@ -1548,7 +1575,7 @@ impl NetSession {
                     r.0 = eo_agents::gait::advance_phase(r.0, s.speed, dt, height);
                     if s.flags & 1 == 0 {
                         if let Some(mut b) = eo_agents::feed::player_body(lib, s.pos, s.yaw, s.speed, r.0, v.sim_time) {
-                            if let Some(g) = lib.generator { b.color = g.online(local); }
+                            apply_player_wardrobe(lib, s.kind, &mut b);
                             if !lib.meta.people_models.is_empty() {
                                 b.model = lib.meta.people_models[s.kind as usize % lib.meta.people_models.len()];
                                 b.scale = lib.meta.model_scale(b.model) as f32;
@@ -1614,16 +1641,16 @@ impl NetSession {
                 agents.hero_rows.extend_from_slice(&self.visual.hero_rows);
             }
             // The look the server gives this player (its account's), as the others see it.
-            let look = self.shown.iter().find(|e| class_of(e.id) == CLASS_PLAYER && e.id & 0x3FFF_FFFF == mine).map(|e| e.kind as u32).unwrap_or(mine % 251);
+            let look = self.shown.iter().find(|e| class_of(e.id) == CLASS_PLAYER && e.id & 0x3FFF_FFFF == mine).map(|e| e.kind).unwrap_or((mine % 251) as u8);
             let hero_model = lib.hero_locomotion.as_ref().map(|hl| hl.model);
             for e in &mut agents.extras[n0..] {
                 e.pos[0] += offset.x as f32;
                 e.pos[1] += offset.y as f32;
                 e.pos[2] += offset.z as f32;
                 if hero_model == Some(e.model) {
-                    if let Some(g) = lib.generator { e.color = g.online(mine); }
+                    apply_player_wardrobe(lib, look, e);
                 } else if (e.model == lib.meta.player_model || (lib.generator.is_some() && lib.meta.people_models.contains(&e.model))) && !lib.meta.people_models.is_empty() {
-                    if let Some(g) = lib.generator { e.color = g.online(mine); }
+                    apply_player_wardrobe(lib, look, e);
                     e.model = lib.meta.people_models[look as usize % lib.meta.people_models.len()];
                     e.scale = lib.meta.model_scale(e.model) as f32;
                 } else {
@@ -3445,6 +3472,183 @@ mod net_shots {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    fn generated_library(first_model: u32) -> eo_agents::library::Library {
+        use eo_agents::wardrobe::Generator;
+
+        let mut lib = eo_agents::library::Library::default();
+        lib.generator = Some(Generator::new(42));
+        lib.models.resize(first_model as usize, Default::default());
+        lib.meta
+            .model_names
+            .resize(first_model as usize, String::new());
+        lib.meta.clip_seconds = [1.0; 4];
+        for i in 0..24 {
+            lib.meta.people_models.push(first_model + i);
+            lib.models.push(eo_agents::GpuModel {
+                class: eo_agents::CLASS_PERSON,
+                ..Default::default()
+            });
+            lib.meta.model_names.push(format!("body-{i}"));
+            lib.meta.family_heights.push(1.79);
+        }
+        lib.meta.player_model = first_model;
+        lib
+    }
+
+    #[test]
+    fn generated_player_outfit_survives_rejoining_in_a_different_order() {
+        use eo_net::auth::{Authenticator, DevTokens};
+        use eo_net::snapshot::{
+            CLASS_PLAYER, Desired, QState, Replicator, SnapHeader, Store, net_id, show,
+        };
+
+        let draw = |session, first_model| {
+            let account = DevTokens.validate(b"dev:ada").unwrap();
+            let id = net_id(CLASS_PLAYER, session);
+            let desired = Desired {
+                id,
+                state: QState {
+                    kind: eo_server::look_of(&account),
+                    ..Default::default()
+                },
+                weight: 1000.0,
+            };
+            let (wire, _) = Replicator::new().build(SnapHeader::default(), &[desired], 1024);
+            let decoded = Store::default().decode(&wire).unwrap();
+            let (id, state) = &decoded.entities[0];
+            let shown = show(*id, state);
+            let lib = generated_library(first_model);
+            let mut body = eo_agents::remote::RemoteBody::default()
+                .step(
+                    &lib,
+                    &eo_agents::remote::RemoteInput {
+                        key: shown.id & 0x3FFF_FFFF,
+                        look: shown.kind as usize,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            super::apply_player_wardrobe(&lib, shown.kind, &mut body);
+            assert_eq!(
+                body.color,
+                lib.generator.unwrap().online(u32::from(shown.kind))
+            );
+            (
+                lib.meta.model_names[body.model as usize].clone(),
+                body.color,
+                body.scale,
+            )
+        };
+        assert_eq!(draw(3, 1), draw(101, 7));
+    }
+
+    #[test]
+    fn generated_walkers_keep_appearance_across_two_clients_and_restarts() {
+        use eo_agents::feed::{Feeder, Ground};
+        use eo_net::snapshot::{
+            CLASS_WALKER, Desired, QState, Replicator, SnapHeader, Store, interpolate, net_id,
+        };
+        use eo_sim::output::{AgentBuffer, KIND_WALKER_BASE};
+        use eo_sim::world::Frame;
+        use std::collections::{BTreeMap, HashSet};
+        use std::sync::Arc;
+
+        let draw = |first_id, first_model, reverse| {
+            let lib = Arc::new(generated_library(first_model));
+            let mut feeder = Feeder::new(lib.clone(), Ground::Flat, None, 1).unwrap();
+            let mut server = Replicator::new();
+            let mut client = Store::default();
+            let mut appearances = BTreeMap::new();
+            for batch in 0..100 {
+                let start = first_id + 100 * if reverse { 99 - batch } else { batch };
+                let desired: Vec<_> = (start..start + 100)
+                    .map(|id| Desired {
+                        id: net_id(CLASS_WALKER, id),
+                        state: QState {
+                            x: ((id % 10) * 256) as i32,
+                            z: ((id / 10 % 10) * 256) as i32,
+                            kind: KIND_WALKER_BASE as u8,
+                            ..Default::default()
+                        },
+                        weight: 1.0,
+                    })
+                    .collect();
+                let header = SnapHeader {
+                    tick: batch + 1,
+                    ..Default::default()
+                };
+                let (wire, stats) = server.build(header, &desired, 4096);
+                assert_eq!(stats.deferred, 0);
+                let decoded = client.decode(&wire).unwrap();
+                server.ack(decoded.header.seq);
+                let mut shown = Vec::new();
+                interpolate(&decoded, &decoded, f64::from(batch + 1), 0.0, &mut shown);
+                if reverse {
+                    shown.reverse();
+                }
+                let walkers = shown
+                    .iter()
+                    .map(|s| super::online_walker(s, [s.pos[0] as f32, 0.0, s.pos[2] as f32]))
+                    .collect();
+                let frame = Frame {
+                    regions: vec![AgentBuffer {
+                        walkers,
+                        ..Default::default()
+                    }],
+                    time: f64::from(batch),
+                    ..Default::default()
+                };
+                let mut out = Vec::new();
+                feeder.build(&frame, &mut out);
+                assert_eq!(feeder.walker_slots.len(), 100);
+                for slot in &feeder.walker_slots {
+                    let body = out[slot.index];
+                    let name = &lib.meta.model_names[body.model as usize];
+                    let appearance = (name.clone(), body.color & 0x00ff_ffff, body.scale.to_bits());
+                    assert!(appearances.insert(slot.id, appearance).is_none());
+                }
+            }
+            assert_eq!(appearances.len(), 10_000);
+            appearances
+        };
+        // The server allocates walker IDs in blocks. The first fits the
+        // generator's direct range. Later blocks use its extended ID path.
+        for block in [2, 6] {
+            let first_id = block * eo_server::regions::ID_BLOCK;
+            let ascending = draw(first_id, 1, false);
+            let descending = draw(first_id, 7, true);
+            assert_eq!(ascending, descending);
+            assert_eq!(
+                ascending
+                    .values()
+                    .map(|a| &a.0)
+                    .collect::<HashSet<_>>()
+                    .len(),
+                24
+            );
+            if block == 2 {
+                assert_eq!(
+                    ascending
+                        .values()
+                        .map(|a| a.1)
+                        .collect::<HashSet<_>>()
+                        .len(),
+                    10_000
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn metahuman_crowd_keeps_network_generator_settings() {
+        let raw = ["--connect", "local", "--human-generator", "17", "--human-body", "--metahuman-crowd", "local"]
+            .map(String::from);
+        let (args, _) = parse(&raw).unwrap();
+        assert_eq!(args.metahuman_crowd, Some(crate::quality::ActorSource::Directory("local".into())));
+        assert_eq!(args.npc.human_generator, Some(17));
+        assert_eq!(args.npc.human_body, eo_agents::humans::BodyStyle::Fitted);
+    }
 
     #[test]
     fn bus_livery_number_survives_the_online_paint() {
