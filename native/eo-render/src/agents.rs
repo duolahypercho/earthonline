@@ -3179,6 +3179,24 @@ fn has_atlas_side(lib: &Library) -> bool {
     !lib.meta.people_models.is_empty() || lib.models.iter().any(|m| m.class == eo_agents::CLASS_CREATURE)
 }
 
+// create_buffer_init copies into its mapping and unmaps before returning.
+// Borrow the source directly, retaining a nonempty binding for empty streams.
+fn agent_upload_contents(bytes: &[u8]) -> &[u8] {
+    if bytes.is_empty() { &[0; 16] } else { bytes }
+}
+
+#[cfg(test)]
+#[test]
+fn agent_upload_borrows_the_exact_source_span_or_binds_sixteen_zero_bytes() {
+    let bytes = [255, 0, 31, 128, 9, 42];
+    for source in [&bytes[..], &bytes[1..5], &bytes[4..5]] {
+        let contents = agent_upload_contents(source);
+        assert_eq!(contents, source);
+        assert_eq!(contents.as_ptr(), source.as_ptr());
+    }
+    assert_eq!(agent_upload_contents(&[]), &[0; 16]);
+}
+
 impl AgentsGpu {
     /// `late_bgl`: the occlusion pyramid's bind group layout (`OcclusionGpu::late_bgl`).
     /// `car_detail`: the vehicle tiers' level (`Tiers::with_car_detail`, `--car-detail`; 0 as before).
@@ -3213,8 +3231,8 @@ impl AgentsGpu {
             return Err(anyhow!("agent library has {mesh_count} meshes (1..=511 supported)"));
         }
         let init = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| {
-            let contents: Vec<u8> = if bytes.is_empty() { vec![0u8; 16] } else { bytes.to_vec() };
-            d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &contents, usage })
+            let contents = agent_upload_contents(bytes);
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
         };
         let empty = |label: &str, size: u64, usage: wgpu::BufferUsages| {
             d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(16).next_multiple_of(16), usage, mapped_at_creation: false })
@@ -3250,6 +3268,7 @@ impl AgentsGpu {
             bytemuck::cast_slice(&lib.vertices)
         };
         let vbuf = init("agent-vertices", vertex_bytes, U::VERTEX | U::STORAGE | blas_input);
+        drop(tagged_vertices);
         let ibuf = init("agent-indices", bytemuck::cast_slice(&lib.indices), U::INDEX | U::STORAGE | blas_input);
         let dent_words = lib.dents.as_ref().filter(|_| rt_on && crate::agents_dents_rays::enabled());
         let mut rt_sources = Vec::new();
