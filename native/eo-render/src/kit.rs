@@ -3807,7 +3807,11 @@ impl KitRuntime {
                 pressure[Self::pool_of(split, k.1)] = true;
             }
         }
-        let r = self.radii;
+        // (`--lens-detail`) the bands the level pass draws with stand `out` metres farther
+        // out; the load and drop margins stay.
+        let far = renderer.reach.now();
+        let (old, out) = (self.radii, [0, 2].map(|k| crate::lens_detail::farther(renderer.kit_radii[k], far)));
+        let r = KitRadii { near_load: old.near_load + out[0], near_drop: old.near_drop + out[0], mid_load: old.mid_load + out[1], mid_drop: old.mid_drop + out[1] };
         let reach = (r.mid_drop as f64 / KIT_TILE_M).ceil() as i32 + 1;
         let (cx, cz) = tile_key(cam.x as f64, cam.z as f64);
         self.wanted_scratch.clear();
@@ -3838,11 +3842,13 @@ impl KitRuntime {
                 for (rung, load, drop) in [(RUNG_NEAR, r.near_load, r.near_drop), (RUNG_MID, r.mid_load, r.mid_drop)] {
                     let under = pressure[Self::pool_of(split, rung)];
                     if d <= load || (d <= drop && !(under && rung == RUNG_MID) && self.slots.contains_key(&(t, rung))) {
-                        if let (RUNG_NEAR, Some(c)) = (rung, cone.as_ref()) {
+                        // Past the old distance a mid pack too is wanted only in view: turning toward
+                        // it shows its cell of the far layer until it is in.
+                        if let (true, Some(c)) = (rung == RUNG_NEAR || d > old.mid_drop, cone.as_ref()) {
                             let (mn, mx) = self.set.tile_box(t as usize, &self.tile_y);
                             let held = self.hold.wanted(c, t, mn, mx);
                             if !held || (under && !c.sees_box(mn, mx)) {
-                                self.near_out_of_view += 1;
+                                self.near_out_of_view += usize::from(rung == RUNG_NEAR);
                                 continue;
                             }
                         }

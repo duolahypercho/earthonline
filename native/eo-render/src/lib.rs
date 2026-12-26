@@ -76,6 +76,7 @@ pub mod sky_visibility; // (`--one-light-cache` bit 128)
 pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod storey_lamps; // (`--lamps-stay-on-their-storey`)
 pub mod model_lods; // (`--model-lods`)
+pub mod lens_detail; // (`--lens-detail`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
 pub mod fence_boards; // (`--fence-boards-vary`) a wooden fence's boards and joints differ as in photographs
@@ -817,6 +818,8 @@ struct CullParams {
     /// reach, y the near sphere, z 1 to count them (bounds.rs).
     wide: [[f32; 4]; 6],
     guard: [f32; 4],
+    /// x the frame's reach (`lens_detail`).
+    reach: [f32; 4],
 }
 
 /// The sun-shadow lists' key: what the cascades were fitted for.
@@ -1287,6 +1290,8 @@ pub struct Renderer {
     pub index_capacity: u32,
     /// Kit LOD radii (see `CullParams::kit`).
     pub kit_radii: [f32; 4],
+    /// (`--lens-detail`) what the buildings' bands are multiplied by this frame.
+    pub reach: lens_detail::Reach,
     /// Street LOD radii (see `CullParams::street`).
     pub street_radii: [f32; 4],
     /// moving things (cars, people, the player), attached once their library is loaded.
@@ -2882,6 +2887,7 @@ impl Renderer {
             vertex_capacity,
             index_capacity,
             kit_radii: kit::DEFAULT_KIT_RADII,
+            reach: Default::default(),
             street_radii: street::DEFAULT_STREET_RADII,
             agents: std::sync::OnceLock::new(), // agents
             props: std::sync::OnceLock::new(),  // props
@@ -4566,6 +4572,10 @@ impl Renderer {
         if let Some(m) = &self.model_lods && m.frame(queue, self.look.out_size().1) {
             self.shadow_write("model levels", true);
         }
+        let reach = if city_view { self.reach.frame(self.look.out_size().1, cam.fov_y_deg) } else { self.reach.now() };
+        if let Some(h) = self.hlod.get() {
+            h.set_reach(reach);
+        }
         let params = CullParams {
             planes,
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, TERRAIN_LOD_DISTANCE_M],
@@ -4574,10 +4584,10 @@ impl Renderer {
             group_count: self.group_count,
             blend_base: self.object_count,
             blend_first: self.blend_first,
-            hlod_enter: self.hlod_enter_m,
-            hlod_exit: self.hlod_exit_m,
+            hlod_enter: self.hlod_enter_m * reach,
+            hlod_exit: self.hlod_exit_m * reach,
             volume_classes: u32::from(self.volume_classes),
-            kit: self.kit_radii,
+            kit: self.kit_radii.map(|r| r * reach),
             street: self.street_radii,
             view_proj: vp.to_cols_array_2d(),                           // occlusion
             occ: [
@@ -4593,6 +4603,7 @@ impl Renderer {
             // w: underground roof cutoff (0 = disabled; non-zero = reject objects with o.min.y > guard.w).
             wide: if self.bounded { frustum_planes(bounds::ViewKey::widened(cam).view_proj()).map(|p| p.to_array()) } else { [[0.0; 4]; 6] },
             guard: [cam.far + ring_margin, bounds::NEAR_M, self.bounded as u32 as f32, self.look.sky.underground_roof_cut_y()],
+            reach: [reach, 0.0, 0.0, 0.0],
         };
         if let Some(b) = &self.shadow_casters {
             b.lock().unwrap().begin_frame();
@@ -4602,10 +4613,10 @@ impl Renderer {
             let rules = &eo_landmarks::LandmarksJs::get().rules;
             b.lock().unwrap().set_view(shadow_bounds::keep::View {
                 eye: [cam.eye.x, cam.eye.y, cam.eye.z],
-                kit: self.kit_radii,
+                kit: self.kit_radii.map(|r| r * reach),
                 street: self.street_radii,
-                hlod: [self.hlod_enter_m, self.hlod_exit_m],
-                landmark: [rules.near_m as f32, rules.hysteresis_m as f32],
+                hlod: [self.hlod_enter_m * reach, self.hlod_exit_m * reach],
+                landmark: [rules.near_m as f32 * reach, rules.hysteresis_m as f32],
             });
         }
         // (no multi-draw-indirect-count) the blocks of slots this frame's cull can fill.

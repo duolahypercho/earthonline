@@ -343,6 +343,13 @@ impl HlodOptions {
             o.drop_m = r as f32 + 300.0;
             o.far_band = [(r as f32 - 450.0).max(700.0), (r as f32 - 350.0).max(800.0)];
         }
+        if crate::lens_detail::on() {
+            // room for the cells the longest reach loads (all round the camera): measured with
+            // `far_layer` in the shot records; an array texture has 2,048 layers at most.
+            o.pages = 2048;
+            o.vertices = 14_000_000;
+            o.indices = 42_000_000;
+        }
         if let Some(t) = val("--hlod-texel") {
             o.bake.texel_m = t as f32;
         }
@@ -477,6 +484,8 @@ pub struct HlodGpu {
     pub bytes: [u64; 4],
     /// The cell -> district band's start (`HlodOptions::far_band`).
     far_a: f32,
+    /// The frame's reach (`lens_detail`), as bits.
+    reach: AtomicU32,
     /// The cull drops the district chunks the resident cells draw instead (off: tests).
     chunk_skip: AtomicBool,
     /// Without multi-draw-indirect-count: the cull still appends its commands,
@@ -739,6 +748,7 @@ impl HlodGpu {
             page_capacity: layers,
             bytes,
             far_a: o.far_band[0],
+            reach: AtomicU32::new(1f32.to_bits()),
             chunk_skip: AtomicBool::new(true),
             fallback: i.fallback,
             live: AtomicU32::new(0),
@@ -769,9 +779,18 @@ impl HlodGpu {
         self.bytes.iter().sum()
     }
 
+    /// (`--lens-detail`) what the far bands and the cells' load distance are multiplied by.
+    pub fn set_reach(&self, reach: f32) {
+        self.reach.store(reach.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn reach(&self) -> f32 {
+        f32::from_bits(self.reach.load(Ordering::Relaxed))
+    }
+
     /// The frame's camera (the city pass's jittered clip matrix and its planes).
     pub fn update(&self, queue: &wgpu::Queue, view_proj: glam::Mat4, planes: [[f32; 4]; 6], eye: Vec3) {
-        let p = CullParams { planes, view_proj: view_proj.to_cols_array_2d(), counts: [MAX_CELLS, 0, 0, 0], cam: [eye.x, eye.y, eye.z, if self.chunk_skip.load(Ordering::Relaxed) { self.far_a } else { -1.0 }], wide: [[0.0; 4]; 6], guard: [0.0; 4] };
+        let p = CullParams { planes, view_proj: view_proj.to_cols_array_2d(), counts: [MAX_CELLS, 0, 0, 0], cam: [eye.x, eye.y, eye.z, if self.chunk_skip.load(Ordering::Relaxed) { self.far_a * self.reach() } else { -1.0 }], wide: [[0.0; 4]; 6], guard: [0.0; 4] };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&p));
         if self.fallback {
             // the commands the cull can append this frame: the kept entries in
@@ -1369,7 +1388,8 @@ impl HlodRuntime {
         // Short-circuit `d <= load_m` and `d > drop_m` before probing `self.slots`.
         let n = self.set.cells.len().min(MAX_CELLS as usize);
         self.wanted.resize(n, 0);
-        let (load_m, drop_m) = (self.opts.load_m, self.opts.drop_m);
+        let farther = crate::lens_detail::farther(self.opts.far_band[1], gpu.reach());
+        let (load_m, drop_m) = (self.opts.load_m + farther, self.opts.drop_m + farther);
         for (c, w) in self.wanted.iter_mut().enumerate() {
             let d = self.set.cell_distance(c, cam);
             *w = if d <= load_m {

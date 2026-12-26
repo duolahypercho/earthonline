@@ -61,7 +61,7 @@ pub struct View {
     pub kit: [f32; 4],
     pub street: [f32; 4],
     pub hlod: [f32; 2],
-    /// `LM_NEAR_M`, `LM_HYSTERESIS_M`.
+    /// `LM_NEAR_M` at the frame's reach (`lens_detail`), `LM_HYSTERESIS_M`.
     pub landmark: [f32; 2],
 }
 

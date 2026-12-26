@@ -164,7 +164,8 @@ pub fn model_arena_bound(set: &eo_render::authored::AuthoredSet) -> (u32, u32) {
         })
         .collect();
     let step = 40.0f32;
-    let reach = MODEL_DROP_M + step * std::f32::consts::FRAC_1_SQRT_2;
+    let farthest = if eo_render::lens_detail::on() { eo_render::lens_detail::MOST } else { 1.0 };
+    let reach = MODEL_DROP_M + eo_render::lens_detail::farther(set.hlod_enter_m, farthest) + step * std::f32::consts::FRAC_1_SQRT_2;
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for p in &pts {
         lo = lo.min(p.0);
@@ -694,6 +695,13 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         mid_i = mid_i.saturating_mul(3) / 2;
     }
     let mut near_o = VD_KIT_NEAR.2 * near_mul;
+    let mut mid_o = VD_KIT_MID.2;
+    if eo_render::lens_detail::on() {
+        // (`--lens-detail`) the same bands farther out, in view
+        use eo_render::lens_detail::radial_room as room;
+        (near_v, near_i, near_o) = (room(near_v), room(near_i), room(near_o));
+        (mid_v, mid_i, mid_o) = (room(mid_v), room(mid_i), room(mid_o));
+    }
     if eo_render::fittings::set().is_some() {
         // (`--front-fittings`) the items in the near packs, up to 23 k vertices, 63 k indices and
         // 25 objects a front (their models' own counts): room for some 260 fronts
@@ -703,7 +711,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     }
     let kit_near = (sized && kit_default).then_some((near_v, near_i, near_o));
     let (kit_v, kit_i, kit_o) = match kit_near {
-        Some(n) => (mid_v + n.0, mid_i + n.1, VD_KIT_MID.2 * glass_mul + n.2),
+        Some(n) => (mid_v + n.0, mid_i + n.1, mid_o * glass_mul + n.2),
         None => (args.kit_vertices, args.kit_indices, args.kit_objects * glass_mul),
     };
     let street_arena = if sized { VD_STREET_ARENA } else { STREET_ARENA };
@@ -2779,7 +2787,8 @@ impl ModelRuntime {
         let cone = renderer.view_cone();
         s.set_view(cone);
         let set = &world.authored;
-        let load = MODEL_LOAD_M.min(self.model_radius);
+        let farther = eo_render::lens_detail::farther(set.hlod_enter_m, renderer.reach.now());
+        let load = MODEL_LOAD_M.min(self.model_radius) + farther;
         let far_models = eo_render::far_city::FarCity::current().landmark_models;
         let (mut gone_queued, mut evict) = (std::collections::HashSet::new(), vec![]);
         let mut stale = 0;
@@ -2792,7 +2801,7 @@ impl ModelRuntime {
             let g = &set.groups[b.group as usize];
             let c = Vec3::from(g.center);
             let d = (c - cam).length() - g.radius - far_model_extra(&b.id, far_models);
-            let mut want = d <= load || (st != ModelState::Absent && d <= MODEL_DROP_M.min(self.model_radius.max(load)));
+            let mut want = d <= load || (st != ModelState::Absent && d <= MODEL_DROP_M.min(self.model_radius.max(MODEL_LOAD_M.min(self.model_radius))) + farther);
             // Within the ring every direction is wanted; past it, the view decides.
             if want && d > MODEL_RING_M.min(load) {
                 if let Some(cn) = cone.as_ref() {
