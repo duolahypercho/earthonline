@@ -31,6 +31,10 @@ pub(super) fn cook_mid(veg: Option<&vegetation::VegGround>, key: Key) -> TilePac
         let (x0, z0) = (key.0 as f64 * t, key.1 as f64 * t);
         let mut plants = vec![];
         eo_landmarks::hill_rock::plant(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), &mut plants);
+        // (`--headland-scrub`) past the props tiles; a tile well inland is not asked point by point
+        if eo_landmarks::headland::on() && v.shore_m(x0 + 0.5 * t, z0 + 0.5 * t) <= eo_landmarks::headland::SHORE_M + t {
+            eo_landmarks::headland::mid(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), v.switches, &v.extra(), &mut plants);
+        }
         vegetation::instances(&plants, &mut instances, &mut extra_counts);
     }
     TilePack { key, ring: RING_MID, instances, lives: vec![], parked: vec![], counts: HashMap::new(), ms: t0.elapsed().as_secs_f64() * 1e3, wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts, far: vec![], fall: vec![] }

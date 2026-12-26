@@ -188,6 +188,11 @@ pub const THIN_FLOOR: f32 = 0.12;
 /// its levels keep the true distance, so the near ones cost what the scrub's do).
 pub const YARD_PLANT_BIT: u32 = 1 << 20;
 pub const YARD_REACH: f32 = 0.75;
+/// A headland shrub seen from far off (`--headland-scrub`, eo-landmarks `headland`) carries this
+/// bit in its `variant` word: its distance counts `FAR_SCRUB_REACH` of the true one for its draw
+/// distance and thinning, so a scrub mound drawn to 165 m stands to about 800 m.
+pub const FAR_SCRUB_BIT: u32 = 1 << 21;
+pub const FAR_SCRUB_REACH: f32 = 0.2;
 
 /// WGSL appended to props_types.wgsl: the vegetation range and its thinning
 /// (the same numbers as `THIN`, so the cull, colour and shadow passes agree).
@@ -195,6 +200,7 @@ pub fn thin_wgsl() -> String {
     let mut s = format!("const PR_VEG_BASE: u32 = {VEG_BASE}u;\nconst PR_VEG_COUNT: u32 = {COUNT}u;\nconst PR_BOAT_COUNT: u32 = {}u;\nconst PR_VEG_TREES: u32 = {}u;\nconst PR_VEG_GRASS: u32 = {}u;\nconst PR_VEG_ROCK: u32 = {}u;\nconst PR_VEG_MEADOW: u32 = {}u;\n", eo_props::boats::BODIES.len(), V_SHRUB - V_TREE, V_GRASS - V_TREE, V_ROCK - V_TREE, V_MEADOW - V_TREE);
     s += &format!("const PR_VEG_FORK: u32 = {V_FORK}u;\nconst PR_VEG_FLOOR: f32 = {THIN_FLOOR:?};\nconst PR_VEG_GRASS_CELL_MEAN: f32 = {GRASS_CELL_MEAN:?};\n");
     s += &format!("const PR_YARD_PLANT: u32 = {YARD_PLANT_BIT}u;\nconst PR_YARD_REACH: f32 = {YARD_REACH:?};\n");
+    s += &format!("const PR_FAR_SCRUB: u32 = {FAR_SCRUB_BIT}u;\nconst PR_FAR_SCRUB_REACH: f32 = {FAR_SCRUB_REACH:?};\n");
     s += &format!("const PR_PARK_TREE_FORMS: bool = {};\n", crate::park_tree_mesh::wind_forms());
     // the third grass pass's break-up (`--no-meadow-breakup`): props_types.wgsl
     // `pr_lod_dist`, props_draw.wgsl's lobed mat rims.

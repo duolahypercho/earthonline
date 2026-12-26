@@ -3918,6 +3918,13 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         let (x0, z0) = (key.0 as f64 * t, key.1 as f64 * t);
         let before = plants.len();
         eo_landmarks::vegetation::plant_coarse_with(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), v.switches, &v.extra(), &mut plants);
+        // (`--headland-scrub`) the coast's far-seen shrubs and its outcrops
+        if eo_landmarks::headland::on() {
+            eo_landmarks::headland::mark(&mut plants, &|x, z| v.site(x, z));
+            if v.switches.hill_rock {
+                eo_landmarks::headland::rocks(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), &mut plants);
+            }
+        }
         // (`--measured-canopy`) no stand's tree where a green's own trees were measured
         lidar_trees::drop_where_measured(&mut plants, before, lidar_trees::canopy());
         v.plant_palace(x0, z0, t, &props, &mut plants);

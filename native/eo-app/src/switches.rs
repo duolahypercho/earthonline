@@ -534,6 +534,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--ground-banks", "--no-ground-banks", C::CommandLine, L::Crate, false, false, "eo-street options::StreetOptions::ground_banks (ground.rs ground_banks)", "the street ground's open edges closed with a bank down to what lies below (opt-in in every mode)")
         .probe(|_, r| Some(r.iter().rev().find(|a| eo_street::options::accepts(a)).is_some_and(|a| a == "--ground-banks")))
         .calls(&["options::accepts("]),
+    row("--headland-scrub", "--no-headland-scrub", C::CommandLine, L::Crate, false, false, "eo-landmarks headland (eo-app props.rs, props/hill_rock.rs; eo-render props_types.wgsl pr_reach)", "coastal headlands' scrub and outcrops seen to about 800 m (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_landmarks::headland::accepts(a)).is_some_and(|a| a == "--headland-scrub")))
+        .calls(&["headland::accepts("]),
     row("--leaf-litter", "--no-leaf-litter", C::CommandLine, L::Crate, false, true, "eo-render cc0::set_a_from_args (SET_A_LEAF_LITTER)", "the ground under trees and scrub as the CC0 fallen-leaves scan")
         .probe(|_, r| Some(eo_render::cc0::set_a_from_args(r) & eo_render::cc0::SET_A_LEAF_LITTER != 0))
         .calls(&["set_a_from_args(", "SET_A_LEAF_LITTER"]),

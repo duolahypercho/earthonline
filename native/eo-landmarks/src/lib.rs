@@ -33,6 +33,7 @@ pub mod filbert_steps; // Telegraph Hill Filbert Street Steps (`--no-filbert-ste
 pub mod fillmore_geary_detail; // Fillmore St Bridge & Geary Blvd underpass 1:1 architecture (`--no-fillmore-geary-detail`)
 pub mod floating_docks;
 pub mod geometry;
+pub mod headland; // (`--headland-scrub`) coastal headlands seen from far off
 pub mod hill_rock; // the hill rock outcrops and blocks (the coarse vegetation layer's third part)
 pub mod golden_gate;
 pub mod ground_cover;
