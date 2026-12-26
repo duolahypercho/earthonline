@@ -696,7 +696,7 @@ fn lm_gate_pavement(p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> StTap {
     return t;
 }
 
-// (`--deck-wear`, bridge_wear.rs) A bridge deck as a road in use. The strength
+// (`--deck-wear`, surface_wear.rs) A bridge deck as a road in use. The strength
 // is here so the lab can overlay it (0: the deck as before). Every width is
 // filtered by the pixel's footprint across and along the deck.
 const LM_DW_K: f32 = 1.0;
@@ -3634,6 +3634,12 @@ fn st_baked_light(
         let scuff_lane = st_noise(p * vec2<f32>(0.75, 2.8) + vec2<f32>(2.3, 6.1));
         let scuff_fine = st_noise(p * vec2<f32>(5.2, 8.6) + vec2<f32>(8.7, 1.4));
         let wear_scuff = 0.65 * scuff_lane + 0.35 * scuff_fine;
+        if (ST_WEAR) {
+            // (`--station-wear`) soles and gum where people step to the doors.
+            let trod = smoothstep(0.46, 0.76, st_noise(p / 0.21 + vec2<f32>(9.0, 3.0)) * 0.55 + st_noise(p / 1.7) * 0.45);
+            let black = smoothstep(0.78, 0.84, st_noise(p / 0.045)) * (1.0 - smoothstep(0.015, 0.05, fw));
+            s.albedo = mix(s.albedo, s.albedo * vec3<f32>(0.50, 0.48, 0.46), ST_WEAR_K * clamp(0.75 * trod + 0.7 * black, 0.0, 1.0));
+        }
         if (has_cc0_tex) {
             // TactilePaving003 already carries real photographed 0.30 m tile seams, 60 mm truncated dome bevels,
             // and inter-dome grime at 4K: preserve them 100% cleanly (NO procedural dot or seam override!), adding
@@ -3823,6 +3829,60 @@ fn st_baked_light(
     return vec4<f32>(lit, out_a);
 }
 
+// (`--station-wear`, surface_wear.rs) The strength, here so the lab can overlay
+// it (0: the station as before), and the share of the scan's clouds taken out.
+const ST_WEAR_K: f32 = 1.0;
+const ST_WEAR_EVEN: f32 = 0.85;
+
+// A station's age by what causes it. `p` metres in the face's plane (a floor:
+// along and across the station; a wall: along and up), `fw` the pixel's size
+// there. Nothing repeats: every field is hashed or noised from `p` itself.
+fn st_wear(s: ptr<function, Surface>, p: vec2<f32>, fw: vec2<f32>, n: vec3<f32>) {
+    let px = max(fw.x, fw.y);
+    var c = (*s).albedo;
+    var rough = (*s).rough;
+    if (n.y > 0.75) {
+        // spills and ground-in dirt, in patches the mop went round.
+        let soil = smoothstep(0.56, 0.78, st_noise(p / 2.9 + vec2<f32>(3.1, 8.7)) * 0.65 + st_noise(p / 0.41) * 0.35);
+        c = c * (1.0 - 0.24 * soil) * (0.93 + 0.14 * st_noise(p / 7.3 + vec2<f32>(1.0, 2.0)));
+        let spill = smoothstep(0.74, 0.79, st_noise(p / 0.55 + vec2<f32>(19.0, 4.0))) * step(0.6, st_hash(floor(p / 2.2)));
+        c = c * (1.0 - 0.30 * spill);
+        rough = rough - 0.12 * spill + 0.08 * soil;
+        // heels drag along the way people walk.
+        let drag = smoothstep(0.70, 0.86, st_noise(vec2<f32>(p.x / 0.35, p.y / 0.025))) * smoothstep(0.45, 0.7, st_noise(p / 0.9));
+        c = c * (1.0 - 0.30 * drag * (1.0 - smoothstep(0.01, 0.05, px)));
+        // gum trodden flat, a few to the square metre.
+        let cell = floor(p / 0.42);
+        let at = (cell + vec2<f32>(st_hash(cell + vec2<f32>(5.0, 1.0)), st_hash(cell + vec2<f32>(2.0, 9.0))) * 0.8 + vec2<f32>(0.1)) * 0.42;
+        let r = 0.012 + 0.014 * st_hash(cell + vec2<f32>(7.0, 3.0));
+        let gum = (1.0 - smoothstep(r - px, r + px, length(p - at))) * step(st_hash(cell), 0.22) * (1.0 - smoothstep(0.02, 0.06, px));
+        c = mix(c, c * 0.38, gum);
+    } else if (abs(n.y) < 0.6) {
+        // cast against panels 2.44 m by 1.22 m: each its own tone, a fine joint,
+        // two rows of tie holes.
+        let size = vec2<f32>(2.44, 1.22);
+        let panel = floor(p / size);
+        c = c * (0.90 + 0.18 * st_hash(panel + vec2<f32>(4.0, 11.0)));
+        let in_panel = fract(p / size) * size;
+        let edge = min(in_panel, size - in_panel);
+        let joint = max(1.0 - smoothstep(0.0, 0.004 + fw.x, edge.x), 1.0 - smoothstep(0.0, 0.004 + fw.y, edge.y));
+        c = c * (1.0 - 0.28 * joint * (1.0 - smoothstep(0.01, 0.05, px)));
+        let tie = length(vec2<f32>(min(abs(in_panel.x - 0.4), abs(in_panel.x - 2.04)), min(abs(in_panel.y - 0.31), abs(in_panel.y - 0.91))));
+        c = c * (1.0 - 0.55 * (1.0 - smoothstep(0.014 - px, 0.014 + px, tie)) * (1.0 - smoothstep(0.012, 0.04, px)));
+        // water down the face from the joints above: narrow, each its own length.
+        let column = floor(p.x / 0.19);
+        let wet = step(0.86, st_hash(vec2<f32>(column, floor(p.y / 2.44))));
+        let fall = 1.0 - fract(p.y / 2.44);
+        let run = wet * exp(-fall * (1.5 + 4.0 * st_hash(vec2<f32>(column, 2.0)))) * st_noise(vec2<f32>(p.x / 0.05, p.y / 0.6));
+        c = mix(c, c * vec3<f32>(0.58, 0.52, 0.43), clamp(1.3 * run, 0.0, 1.0));
+        // lime leached pale beside some of them.
+        let lime = step(0.93, st_hash(vec2<f32>(column + 31.0, floor(p.y / 2.44)))) * exp(-fall * 3.0) * st_noise(vec2<f32>(p.x / 0.03, p.y / 0.3));
+        c = c + vec3<f32>(0.10, 0.10, 0.095) * lime;
+    }
+    (*s).albedo = clamp(mix((*s).albedo, c, ST_WEAR_K), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp(mix((*s).rough, rough, ST_WEAR_K), 0.04, 1.0);
+}
+
 // A station surface from the 4K CC0 sets (station.rs `st_tex`): station-aligned projection, albedo
 // normalization, tile tone/shift variation, physically recessed tile/panel grout joints (beveled normal,
 // matte grout roughness, crevice AO, subtle per-tile micro-tilt), 4K normal/roughness/AO/metalness support.
@@ -3855,6 +3915,15 @@ fn st_textured(s: ptr<function, Surface>, mi: u32, world: vec3<f32>, n: vec3<f32
     }
     let tap = cc0_tap(uv, gp * t.inv_m, gq * t.inv_m, t.layer);
     var c = tap.alb.rgb * (t.albedo / max(cc0_lmean(t.layer).rgb, vec3<f32>(1e-3)));
+    // (`--station-wear`) the scan's clouds, a third of a metre and wider, come back
+    // with every repeat: divide them out and keep its grain.
+    if (ST_WEAR && t.shift.x <= 0.0 && t.extra0.x < 0.5) {
+        let wide = 1.0 / 10.0;
+        let low = cc0_tap(uv, vec2<f32>(wide, 0.0), vec2<f32>(0.0, wide), t.layer);
+        let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+        let even = clamp(dot(cc0_lmean(t.layer).rgb, luma) / max(dot(low.alb.rgb, luma), 1e-3), 0.6, 1.6);
+        c = c * mix(1.0, even, ST_WEAR_EVEN * ST_WEAR_K);
+    }
     c = mix(c, t.albedo, t.flatten);
     c = mix(vec3<f32>(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722))), c, t.saturation);
     if (t.tone.x > 0.0) {
@@ -3909,6 +3978,9 @@ fn st_textured(s: ptr<function, Surface>, mi: u32, world: vec3<f32>, n: vec3<f32
         (*s).ao = (*s).ao * (1.0 - (0.36 * clamp(grout_depth, 0.0, 1.5)) * joint_m);
     }
     (*s).albedo = c;
+    if (ST_WEAR && (*s).metal < 0.5 && (*s).alpha > 0.95) {
+        st_wear(s, p, abs(gp) + abs(gq), n);
+    }
     var n_pert = grout_n + tile_tilt_n;
     if (t.normal > 0.0) {
         n_pert = n_pert + (ta * tap.n.x + tb * tap.n.y) * (t.normal * (1.0 - 0.78 * joint_m));

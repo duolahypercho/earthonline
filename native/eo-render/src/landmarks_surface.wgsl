@@ -446,7 +446,7 @@ fn lm_bridge_plating(uv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, vertical: f32)
     return 1.0 - 0.38 * seam + (0.10 * lit_row - 0.16 * shade_row) * vertical;
 }
 
-// (`--steel-plates`, bridge_wear.rs) The strength, here so the lab can overlay
+// (`--steel-plates`, surface_wear.rs) The strength, here so the lab can overlay
 // it (0: the coat as before), and the share of the scan's blotches taken out.
 const LM_SP_K: f32 = 1.0;
 const LM_SP_FLAT: f32 = 0.75;

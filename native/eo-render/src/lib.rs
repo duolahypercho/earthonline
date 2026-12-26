@@ -75,7 +75,7 @@ pub mod one_light_cache; // (`--one-light-cache`)
 pub mod sky_visibility; // (`--one-light-cache` bit 128)
 pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod storey_lamps; // (`--lamps-stay-on-their-storey`)
-pub mod bridge_wear; // (`--deck-wear`, `--steel-plates`)
+pub mod surface_wear; // (`--deck-wear`, `--steel-plates`, `--station-wear`)
 pub mod model_lods; // (`--model-lods`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats

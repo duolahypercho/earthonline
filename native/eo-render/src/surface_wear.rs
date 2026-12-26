@@ -1,5 +1,5 @@
-//! The bridges' age where it shows at arm's and at street length, each behind
-//! its own switch, both off unless asked:
+//! Surfaces' age where it shows at arm's and at street length, each behind
+//! its own switch, all off unless asked:
 //!
 //! - `--deck-wear` (draw.wgsl `lm_deck_wear`): a bridge deck as a road in use.
 //!   Grey aged asphalt, polished wheel paths, the drip line down each lane,
@@ -9,9 +9,12 @@
 //!   bridge steel as riveted plates. Staggered seams, one tone per plate,
 //!   splice bands with their rivet rows and run-off, and less of the scan's
 //!   cloudy mottle.
+//! - `--station-wear` (draw.wgsl `st_wear`): a station's concrete without the
+//!   scan's repeated blotches, with form panels and tie holes, stains, run-off,
+//!   scuffs and gum where each would be, and a trodden platform edge.
 
 /// The switches, for the parsers and the switch list.
-pub const SWITCHES: [&str; 4] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates"];
+pub const SWITCHES: [&str; 6] = ["--deck-wear", "--no-deck-wear", "--steel-plates", "--no-steel-plates", "--station-wear", "--no-station-wear"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -37,12 +40,17 @@ pub fn steel_plates() -> bool {
     *ON.get_or_init(|| from_command_line("--steel-plates", "--no-steel-plates"))
 }
 
+pub fn station_wear() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| from_command_line("--station-wear", "--no-station-wear"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn bridge_wear_is_off_unless_asked_and_the_last_form_wins() {
+    fn surface_wear_is_off_unless_asked_and_the_last_form_wins() {
         let pick = |a: &[&str]| chosen(a.iter().copied(), "--deck-wear", "--no-deck-wear");
         assert!(!pick(&["eo-app", "--play-look"]));
         assert!(pick(&["--deck-wear"]));
