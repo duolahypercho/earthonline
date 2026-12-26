@@ -50,8 +50,14 @@ fn studio_cars_cook_with_their_rigs_and_light_channels() {
                 "{id} level {k} ground {:?}",
                 car.min
             );
-            for (a, b) in car.pivots.iter().zip(&original.pivots) {
-                for (x, y) in a.unwrap().into_iter().zip(b.unwrap()) {
+            for (w, (a, b)) in car.pivots.iter().zip(&original.pivots).enumerate() {
+                let mut want = b.unwrap();
+                // Owner's exception (2026-12-25): the box truck's front track is measured from
+                // its reference pictures, 0.905 m each side where the old body has 0.99.
+                if id == "boxTruck" && w < 2 {
+                    want[0] = 0.905_f32.copysign(want[0]);
+                }
+                for (x, y) in a.unwrap().into_iter().zip(want) {
                     assert!((x - y).abs() < 0.005, "{id} wheel pivot");
                 }
             }
