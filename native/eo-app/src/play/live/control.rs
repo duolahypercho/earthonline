@@ -356,10 +356,12 @@ impl Control {
 }
 
 // Play advances hour before handling each live request. A planet action may
-// refer to the last presented scene immediately before that clock tick.
-// No ordinary movement or editor operation uses this allowance.
+// refer to the last presented scene immediately before that clock tick, and any input to a
+// scene that nothing but the clock has changed since: at few frames a second a tick falls
+// between every question and its answer, and no order would ever be in time.
+// No editor operation uses this allowance.
 fn current_input(scene: &Scene, revision: &str, args: &Patch) -> bool {
-    if scene.revision() == revision {
+    if scene.revision() == revision || (!args.contains_key("look_frame") && only_hours_since(scene, revision)) {
         return true;
     }
     args.get("planet").is_some_and(Value::is_string) && previous_hour(scene, revision)
@@ -369,6 +371,16 @@ fn previous_hour(scene: &Scene, revision: &str) -> bool {
     scene.version > 0
         && revision == format!("{}-{}", scene.launch, scene.version - 1)
         && game_hour(scene)
+}
+
+/// Whether `revision` is of this launch and every change since is the game's own clock.
+fn only_hours_since(scene: &Scene, revision: &str) -> bool {
+    let Some(at) = revision.strip_prefix(&format!("{}-", scene.launch)).and_then(|v| v.parse::<u64>().ok()) else {
+        return false;
+    };
+    let since: Vec<_> = scene.events.iter().filter(|e| e["id"].as_u64().is_some_and(|id| id > at)).collect();
+    at <= scene.version && since.len() as u64 == scene.version - at
+        && since.iter().all(|e| e["actor"] == "game" && e["kind"] == "external" && e["fields"] == json!(["hour"]))
 }
 
 fn game_hour(scene: &Scene) -> bool {
@@ -985,9 +997,11 @@ mod tests {
         assert!(!current_input(&scene, "host-1", &tap));
         assert!(!current_input(&scene, "other-2", &tap));
         let regular = Patch::from([("duration_ms".into(), json!(200))]);
-        assert!(!current_input(&scene, "host-2", &regular));
+        assert!(current_input(&scene, "host-2", &regular), "only the clock moved");
+        assert!(!current_input(&scene, "host-1", &regular), "a change that is no longer known");
+        assert!(!current_input(&scene, "host-4", &regular) && !current_input(&scene, "other-2", &regular));
         scene.events.back_mut().unwrap()["fields"] = json!(["hour", "fog"]);
-        assert!(!current_input(&scene, "host-2", &tap));
+        assert!(!current_input(&scene, "host-2", &tap) && !current_input(&scene, "host-2", &regular));
         scene.events.back_mut().unwrap()["fields"] = json!(["hour"]);
         scene.events.back_mut().unwrap()["actor"] = json!("editor");
         assert!(!current_input(&scene, "host-2", &tap));

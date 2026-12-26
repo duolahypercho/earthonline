@@ -204,6 +204,8 @@ pub struct PlayGlobals {
     crash_crumple: Option<bool>,
     car_decals: Option<bool>,
     car_surfaces: Option<bool>,
+    /// `--car-day-glass`, set by the play look alone.
+    car_day_glass: Option<bool>,
     struck_joints: Option<bool>,
     all_drivers: Option<bool>,
     parked_knock: Option<bool>,
@@ -375,6 +377,7 @@ impl PlayGlobals {
         if let Some(v) = self.crash_crumple { eo_player::vehicle::settings::set_crash_crumple(v); }
         if let Some(v) = self.car_decals { eo_render::car_decals::set_car_decals(v); }
         if let Some(v) = self.car_surfaces { eo_render::car_surfaces::set_car_surfaces(v); }
+        if let Some(v) = self.car_day_glass { eo_render::agents::set_car_day_glass(v); }
         if let Some(v) = self.struck_joints { eo_player::people_joints::set_struck_joints(v); }
         if let Some(v) = self.all_drivers { crate::agents::parked::set_all_drivers(v); }
         if let Some(v) = self.parked_knock { crate::agents::parked::set_parked_knock(v); }
@@ -1794,7 +1797,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
             // (`--car-glass-master`; off in the play look too) the windows by position and body type (main.rs)
             "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
-            // (`--car-day-glass`; off in the play look too) dark cabins and windows that show what their ray met (main.rs)
+            // (`--car-day-glass`; on in the play look) dark cabins and windows that show what their ray met (main.rs)
             "--car-day-glass" | "--no-car-day-glass" => eo_render::agents::set_car_day_glass(s == "--car-day-glass"),
             // (`--car-fleet-finish`; off in the play look too) the fleet's metallic paint by record (main.rs)
             "--car-fleet-finish" | "--no-car-fleet-finish" => eo_render::agents::set_car_fleet_finish(s == "--car-fleet-finish"),
@@ -2375,6 +2378,8 @@ fn play_look_defaults_with(
     g.car_decals = Some(query("--car-decals", "--no-car-decals", Some(("--car-full", "--no-car-full"))));
     // the interior's and trim's grain, from the surface library (external/vehicle-surfaces)
     g.car_surfaces = Some(query("--car-surfaces", "--no-car-surfaces", None));
+    // the cabin lit through its windows, readable from the seat (the owner's word on the driver's view, 2026-12-25)
+    g.car_day_glass = Some(query("--car-day-glass", "--no-car-day-glass", Some(("--car-full", "--no-car-full"))));
     // the owner's word of 2026-12-25: a person whom a car hits is not one stiff shape
     g.struck_joints = Some(query("--struck-joints", "--no-struck-joints", None));
     // the owner's word of 2026-12-25: a driver in every driven car, and parked cars are hit too
@@ -10403,6 +10408,18 @@ mod play_defaults_tests {
         // a bench without the play look leaves both to its line
         let (_, _, g) = parse_full(&raw(&["--play", "--bench"])).unwrap();
         assert_eq!((g.car_damage, g.crash_crumple), (None, None));
+    }
+
+    #[test]
+    fn the_cabins_light_is_a_play_default_with_a_kill_switch() {
+        let of = |line: &[&str]| {
+            let mut g = PlayGlobals::default();
+            play_look_defaults(&raw(line), &mut base_args(), &mut g);
+            g.car_day_glass
+        };
+        assert_eq!(of(&["--play"]), Some(true));
+        assert_eq!(of(&["--play", "--no-car-day-glass"]), Some(false));
+        assert_eq!(parse_full(&raw(&["--play", "--bench"])).unwrap().2.car_day_glass, None);
     }
 
     #[test]

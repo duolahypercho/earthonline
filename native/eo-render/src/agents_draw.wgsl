@@ -2708,7 +2708,15 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let bounce_in = select(cg_in * AG_CG_OPEN_SHARE / ag_dg_vis, seat.x * AG_CG_OPEN_SHARE / AG_CG_SEAT_OPEN, in_cabin);
     let bounce_kept = select((1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0), vec3<f32>(1.0 - lk_fog_out), in_cabin);
     if (bounce_in > 0.0) {
-        c = vec4<f32>(c.rgb + ag_dg_bounce(g, in.agent, bounce_in) * bounce_kept, c.a);
+        // (car-glass/cabin/light seat_fill) seen from a seat in it, as an eye used to the cabin sees it:
+        // more on what faces up and lies under the windows, less in the footwells and on the lining
+        var fill = 1.0;
+        let from_seat = (ag_dg_in > 0.0 && car_on && ag_cg_eye_inside(ag_agents[in.agent])) || (in_cabin && distance(look.cam_pos.xyz, in.world) < 1.6);
+        if (from_seat) {
+            let open = select(0.8 * AG_CG_SEAT_OPEN, ag_dg_vis, ag_dg_vis > 0.0);
+            fill = 1.0 + AG_CG_SEAT_FILL * (0.75 + 0.25 * g.n.y) * clamp(open / 0.16, 0.35, 1.4);
+        }
+        c = vec4<f32>(c.rgb + ag_dg_bounce(g, in.agent, bounce_in) * bounce_kept * fill, c.a);
     }
     // the dials' glow, for one seated in the car looking (no cost from the street, none by day)
     if (skyu.spare.r > 0.0 && ag_dg_in > 0.0 && car_on) {
@@ -5706,6 +5714,8 @@ var<private> ag_dg_sun: f32 = 0.0;
 // the windscreen (the same windows at a sedan's wheel).
 var<private> ag_dg_vis: f32 = AG_CG_OPEN_SHARE;
 const AG_CG_SEAT_OPEN: f32 = 0.3;
+// How many times its bounced light a cabin shows to one seated in it (car-glass/cabin/light seat_fill).
+const AG_CG_SEAT_FILL: f32 = 16.0;
 // How much of this surface is in a cabin (`ag_dg_cabin` z): there the traced passes change nothing.
 var<private> ag_dg_in: f32 = 0.0;
 
