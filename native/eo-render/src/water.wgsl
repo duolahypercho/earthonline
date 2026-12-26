@@ -2447,14 +2447,24 @@ fn w_vc_cloud_shadow(world: vec3<f32>, l: vec3<f32>) -> vec2<f32> {
 
 const W_WALL_TAPS = array<f32, 3>(3.0, 9.0, 20.0);
 const W_FACET_NODES = array<f32, 6>(-2.0, -1.2, -0.4, 0.4, 1.2, 2.0);
-// (`--bay-colour`) remote-sensing reflectance (1/sr; red, green, blue) of the
-// central bay at about 20 g/m3 of suspended matter. Red from Nechad, Ruddick and
-// Park 2010 (Remote Sens. Environ. 114, 854), SPM = A rw / (1 - rw / C) + B at
-// 665 nm with A 355.85, B 1.74 g/m3, C 0.1728: rw 0.040, Rrs 0.0126. Green and
-// blue INFERRED from the shape of turbid estuaries' spectra (green over red by
-// a third, blue under half of green: CDOM and particles absorb it).
-const W_BAY_SPM_RRS: vec3<f32> = vec3<f32>(0.0126, 0.0165, 0.0075);
-const W_BAY_SPM_PLUME: vec3<f32> = vec3<f32>(0.065, 0.082, 0.045);
+// (`--bay-colour`) remote-sensing reflectance (1/sr) of the bay at the render's
+// 610, 550 and 460 nm (eo-water optics.rs `RGB_NM`), about 20 g/m3 of
+// suspended matter.
+// - SPECTRUM SHAPE, measured: Fichot et al. 2016 (Environ. Sci. Technol. 50,
+//   573, doi 10.1021/acs.est.5b03518), the airborne PRISM spectrum at station 2
+//   of the San Francisco Bay-Delta (21 FNU, 3.4 mg/L DOC, 1.2 ug/L chlorophyll),
+//   read off the figure to about 0.0005: 0.0214, 0.0229, 0.0128, and 0.0189 at
+//   665 nm. That station is in the eastern estuary, not the central bay.
+// - LEVEL: Nechad, Ruddick and Park 2010 (Remote Sens. Environ. 114, 854),
+//   SPM = A rw / (1 - rw / C) + B at 665 nm with A 355.85, B 1.74 g/m3 and
+//   C 0.1728 (the values as later papers and ACOLITE-style processing list
+//   them): SPM 20 gives rw 0.0396, Rrs 0.0126. The spectrum is scaled to that,
+//   by 0.666. SPM 20 is the middle of the 10-30 mg/L eo-water optics.rs takes
+//   from USGS at Alcatraz.
+// ESTIMATES: carrying the shape to the central bay; the shallows' plume (the
+// same hue, at the old plume's brightness) and the silt's fifth more.
+const W_BAY_SPM_RRS: vec3<f32> = vec3<f32>(0.0143, 0.0153, 0.0085);
+const W_BAY_SPM_PLUME: vec3<f32> = vec3<f32>(0.076, 0.082, 0.046);
 fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) -> Shade {
     let t = wu.cam.w;
     w_frag_px = frag.xy;
