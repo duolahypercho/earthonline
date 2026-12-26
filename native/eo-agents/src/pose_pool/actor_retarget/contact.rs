@@ -259,39 +259,45 @@ impl Tread {
 }
 
 impl Shoe {
-    pub(super) fn measured(mesh: &[AgentVertex], ankle: usize, bind: Vec3) -> Result<Self> {
-        Self::measure(mesh, ankle, bind, false)
-    }
-
-    fn measure(mesh: &[AgentVertex], ankle: usize, bind: Vec3, generated: bool) -> Result<Self> {
-        let mut shoe = Self {
+    fn empty() -> Self {
+        Self {
             min: Vec3::splat(f32::INFINITY),
             max: Vec3::splat(f32::NEG_INFINITY),
             ..Default::default()
-        };
-        for v in mesh {
-            let role = crate::vertex_role(v.tag);
-            if role != M_ROLE_CLOTH && !(generated && role == crate::M_ROLE_GEAR) {
-                continue;
-            }
-            let mut weights = [0u16; 2];
-            for (joint, weight) in v.joints.into_iter().zip(v.weights) {
-                if usize::from(joint) == ankle {
-                    weights[0] += u16::from(weight);
-                } else if usize::from(joint) == ankle + 1 {
-                    weights[1] += u16::from(weight);
-                }
-            }
-            if weights[0] + weights[1] == 255 {
-                let p = Vec3::from(v.pos);
-                shoe.points.push((p, f32::from(weights[1]) / 255.));
-                shoe.min = shoe.min.min(p - bind);
-                shoe.max = shoe.max.max(p - bind);
+        }
+    }
+
+    fn add(&mut self, vertex: &AgentVertex, ankle: usize, bind: Vec3) {
+        let mut weights = [0u16; 2];
+        for (joint, weight) in vertex.joints.into_iter().zip(vertex.weights) {
+            if usize::from(joint) == ankle {
+                weights[0] += u16::from(weight);
+            } else if usize::from(joint) == ankle + 1 {
+                weights[1] += u16::from(weight);
             }
         }
-        let size = shoe.max - shoe.min;
+        if weights[0] + weights[1] == 255 {
+            let p = Vec3::from(vertex.pos);
+            self.points.push((p, f32::from(weights[1]) / 255.));
+            self.min = self.min.min(p - bind);
+            self.max = self.max.max(p - bind);
+        }
+    }
+
+    fn checked(self, ankle: usize) -> Result<Self> {
+        let size = self.max - self.min;
         ensure!(size.x > 0. && size.z > 0., "missing shoe at joint {ankle}");
-        Ok(shoe)
+        Ok(self)
+    }
+
+    pub(super) fn measured(mesh: &[AgentVertex], ankle: usize, bind: Vec3) -> Result<Self> {
+        let mut shoe = Self::empty();
+        for v in mesh {
+            if crate::vertex_role(v.tag) == M_ROLE_CLOTH {
+                shoe.add(v, ankle, bind);
+            }
+        }
+        shoe.checked(ankle)
     }
 
     // Project the actual skin onto local up. A toe flexes around the ball,
@@ -361,10 +367,20 @@ impl ActorRest {
     pub(in crate::pose_pool) fn generated(bind: &[[f32; 3]], vertices: &[AgentVertex]) -> Option<Self> {
         let bind = bind.try_into().ok()?;
         let mut rest = Self::from_metres(bind, bind).ok()?;
-        rest.shoes = [
-            Shoe::measure(vertices, J_L_FOOT, bind[J_L_FOOT].into(), true).ok()?,
-            Shoe::measure(vertices, J_R_FOOT, bind[J_R_FOOT].into(), true).ok()?,
-        ];
+        let [mut left, mut right] = [Shoe::empty(), Shoe::empty()];
+        // Visit the mesh once. Most vertices have no foot influences.
+        // Inspect all four lanes so sparse and repeated weights work too.
+        for v in vertices {
+            if !v.joints.iter().any(|&j| usize::from(j) >= J_L_FOOT) {
+                continue;
+            }
+            let role = crate::vertex_role(v.tag);
+            if role == M_ROLE_CLOTH || role == crate::M_ROLE_GEAR {
+                left.add(v, J_L_FOOT, bind[J_L_FOOT].into());
+                right.add(v, J_R_FOOT, bind[J_R_FOOT].into());
+            }
+        }
+        rest.shoes = [left.checked(J_L_FOOT).ok()?, right.checked(J_R_FOOT).ok()?];
         Some(rest)
     }
 
@@ -541,6 +557,27 @@ impl ActorRest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_shoes_retain_mixed_and_repeated_toe_lanes() {
+        let bind = crate::npc_live_motion::canonical_bip_bind();
+        let mut vertices = Vec::new();
+        for ankle in ANKLES {
+            let foot = ankle as u8;
+            for (pos, role, joints, weights) in [
+                ([0., 0., -0.08], M_ROLE_CLOTH, [foot, 0, 0, 0], [255, 0, 0, 0]),
+                ([0.1, 0., 0.18], crate::M_ROLE_GEAR, [0, foot + 1, foot, foot + 1], [0, 85, 100, 70]),
+                ([0., -1., 0.], crate::M_ROLE_GEAR, [foot, 2, 0, 0], [254, 1, 0, 0]),
+                ([0., -1., 0.], crate::M_ROLE_HAIR, [foot, 0, 0, 0], [255, 0, 0, 0]),
+            ] {
+                vertices.push(AgentVertex { pos, joints, weights, tag: crate::tag_with_role(0, 0, role), ..Default::default() });
+            }
+        }
+        let rest = ActorRest::generated(&bind, &vertices).unwrap();
+        for shoe in rest.shoes {
+            assert_eq!(shoe.points, [(Vec3::new(0., 0., -0.08), 0.), (Vec3::new(0.1, 0., 0.18), 155. / 255.)]);
+        }
+    }
 
     #[test]
     fn generated_live_walk_keeps_the_rubber_sole_on_the_floor() {

@@ -421,7 +421,15 @@ pub struct HeroLocomotionAssets {
 /// LOD0 meshes without authored hero metadata. Each entry holds the mesh
 /// descriptor and one past its highest referenced vertex, relative to the base.
 #[derive(Clone, Debug, Default)]
-pub struct LiveMeshSpans(Vec<Option<(GpuMesh, u32)>>);
+pub struct LiveMeshSpans(std::sync::Arc<Vec<Option<(GpuMesh, u32)>>>);
+
+impl LiveMeshSpans {
+    // A pool can outlive its library. Keep the old spans alive for the
+    // identity check so a recycled vertex address cannot reuse its shoes.
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Library {
@@ -1202,7 +1210,7 @@ impl Library {
             }
             spans[id] = Some((mesh, self.referenced_vertices(&mesh)));
         }
-        self.meta.live_mesh_spans = LiveMeshSpans(spans);
+        self.meta.live_mesh_spans = LiveMeshSpans(std::sync::Arc::new(spans));
     }
 
     fn opaque_indices(&self, mesh: &GpuMesh) -> Option<&[u32]> {
