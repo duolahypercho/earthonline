@@ -250,3 +250,41 @@ fn contact_cars_push_and_share_speed_by_their_masses() {
         }
     }
 }
+
+/// A car hit side on at town speeds slides and turns; it does not roll over (a 1,500 kg car's
+/// static stability factor, half its track over its mass centre's height, is about 1.4: the
+/// ground slides it before it can tip it).
+#[test]
+fn contact_a_side_hit_at_town_speed_does_not_roll_a_car_over() {
+    let _lock = settings_lock();
+    let _play = boxed::Play::on();
+    let mut failed = Vec::new();
+    for (name, model) in CARS {
+        for (kmh, other) in [30.0, 50.0, 70.0].into_iter().flat_map(|k| [(k, TrafficModel::Road(VehicleModel::Sedan)), (k, TrafficModel::CompactSuv)]) {
+            for along in [0.0_f32, 1.4] {
+                let mut r = Run::new(model, street());
+                let mut struck = parked(1, 0.0, 5.8, std::f32::consts::FRAC_PI_2);
+                (struck.model, struck.pose.datum) = (other, [along, 0.0, 5.8]);
+                r.others = vec![struck];
+                for _ in 0..30 {
+                    r.step(StepInput { handbrake: true, ..Default::default() });
+                }
+                r.set_velocity(kmh / 3.6, 0.0);
+                let (mut lean, mut end): (f64, f64) = (0.0, 0.0);
+                for _ in 0..360 {
+                    r.step(StepInput::default());
+                    if let Some((_, car, _, _)) = r.world.contact_traffic.bodies().next() {
+                        let up = car.pose(&r.world).1 * DVec3::Y;
+                        end = up.y.clamp(-1.0, 1.0).acos().to_degrees();
+                        lean = lean.max(end);
+                    }
+                }
+                println!("{name} into the side of {other:?} at {kmh} km/h, {along} m off centre: it leans {lean:.0} deg at most, ends {end:.0} deg; ours leans {:.3} m up", r.top);
+                if end > 10.0 || lean > 45.0 {
+                    failed.push(format!("{name} {other:?} {kmh} {along}: leans {lean:.0}, ends {end:.0}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
