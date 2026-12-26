@@ -23,6 +23,14 @@ use glam::{Quat, Vec3};
 use std::sync::Mutex;
 
 pub const SWITCHES: [&str; 2] = ["--wheel-blur", "--no-wheel-blur"];
+/// (`--no-wheel-disc`: fast wheels smear over the camera's shutter alone, as before).
+const DISC_SWITCHES: [&str; 2] = ["--wheel-disc", "--no-wheel-disc"];
+
+fn disc() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::given_switch(crate::rt_gi::process_args(), DISC_SWITCHES[0], DISC_SWITCHES[1]).unwrap_or(true));
+    crate::lab::toggle_bool("wheel_disc", *ON)
+}
+
 /// The most wheels a frame; the largest in the picture win.
 pub const MAX: usize = 48;
 /// Slower than this (m/s) a wheel is left to the plain blur, as is one this small (pixels of radius).
@@ -166,7 +174,9 @@ impl Turning {
     /// The wheels in view, the largest first; none while a job's side leaves them out.
     pub fn wheels(&self, cam: &Camera, size: (u32, u32)) -> Wheels {
         if !crate::lab::toggle_bool("wheel_blur", true) { return Wheels::default(); }
-        in_view(&self.discs, &self.moving.lock().unwrap(), cam, size)
+        let mut out = in_view(&self.discs, &self.moving.lock().unwrap(), cam, size);
+        out.head[1] = u32::from(disc());
+        out
     }
 }
 

@@ -164,6 +164,39 @@ fn wheel_blur_finds_the_turning_wheels_in_view() {
     assert_eq!(turned.list[..4].iter().filter(|w| (w.axle[0] - 0.5f32.cos()).abs() < 1e-4 && (w.axle[2] + 0.5f32.sin()).abs() < 1e-4).count(), 2);
 }
 
+/// At 10, 30, 60 and 100 mph, drawn at 30, 60 and 120 frames a second: wherever a wheel of five
+/// or ten spokes turns far enough a frame to look as if it ran backward, the spokes left in the
+/// smear are faint; at 10 mph at 60 frames they are whole.
+#[test]
+fn wheel_blur_leaves_no_backward_spin() {
+    let s = shader();
+    let open = crate::motion_blur::DEFAULT_SHUTTER_SCALE;
+    let half = |spin: f32, disc: u32| s.call("wb_half_turn", vec![V::F(spin), V::F(open), V::U(disc)]).unwrap().f();
+    // the share of the spokes' contrast left after a box smear over `2 * h`
+    let left = |h: f32, spokes: f32| {
+        let x = h * spokes;
+        if x.abs() < 1e-4 { 1.0 } else { (x.sin() / x).abs() }
+    };
+    let mut old_worst = 0.0f32;
+    for spokes in [5.0f32, 10.0] {
+        let pitch = std::f32::consts::TAU / spokes;
+        for fps in [30.0f32, 60.0, 120.0] {
+            for mph in [10.0f32, 30.0, 60.0, 100.0] {
+                let spin = mph * 0.44704 / R / fps;
+                let backward = spin % pitch > 0.5 * pitch;
+                let h = half(spin, 1);
+                assert!((half(-spin, 1) + h).abs() < 1e-5, "reverse mirrors forward");
+                if backward {
+                    assert!(left(h, spokes) < 0.25, "{spokes} spokes, {mph} mph at {fps} fps: {} left", left(h, spokes));
+                    old_worst = old_worst.max(left(half(spin, 0), spokes));
+                }
+            }
+        }
+    }
+    assert!(old_worst > 0.8, "without the disc the backward spokes show: {old_worst}");
+    assert!(left(half(10.0 * 0.44704 / R / 60.0, 1), 5.0) > 0.95, "slow wheels keep their spokes");
+}
+
 /// The discs come from the parts of the mesh that turn.
 #[test]
 fn wheel_blur_measures_the_tyres_on_the_mesh() {

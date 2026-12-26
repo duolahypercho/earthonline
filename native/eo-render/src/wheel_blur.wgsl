@@ -19,7 +19,13 @@ const WB_ROAD_M: f32 = 0.015;
 const WB_OPEN: f32 = 0.75;
 // What hides the wheel from no further in front of it is the car's own body.
 const WB_BODY_M: f32 = 0.5;
-const WB_MAX_TAPS: f32 = 40.0;
+const WB_MAX_TAPS: f32 = 48.0;
+// A wheel's turn in one frame (rad) from which its spokes start to close into a disc, and at
+// which the disc is whole. Past half the angle between two spokes a frame the eye sees the
+// wheel run backward: 36 degrees for five spokes, 18 for ten. The camera's own shutter smears
+// a quarter turn of that either way, which leaves the spokes plain.
+const WB_DISC_FROM: f32 = 0.2094; // 12 degrees
+const WB_DISC_FULL: f32 = 0.6283; // 36 degrees
 
 struct WbWheel {
     // xyz the centre from the eye (m), w the tyre's radius
@@ -33,7 +39,7 @@ struct WbWheel {
 };
 
 struct WbWheels {
-    // x how many
+    // x how many, y 1: fast wheels close into discs
     head: vec4<u32>,
     // The eye's axes: a point's depth is dot(p, ahead). The other two reach the picture's right
     // and upper edge at 1 m; w is 1 / their length squared.
@@ -80,6 +86,15 @@ fn wb_point(hub: vec4<f32>, axle: vec4<f32>, up: vec3<f32>, ray: vec3<f32>, z: f
         }
     }
     return select(vec4<f32>(0.0), vec4<f32>(there, 2.0), solid && dot(there, up) > low);
+}
+
+// Half the arc a wheel's pixel gathers over, signed (rad): `spin` its turn this frame and
+// `open` the shutter's share of it either way. With `disc` (`--no-wheel-disc` off) a fast
+// wheel gathers the whole ring, whatever its spokes.
+fn wb_half_turn(spin: f32, open: f32, disc: u32) -> f32 {
+    let shutter = abs(spin) * open;
+    let whole = 3.14159265 * smoothstep(WB_DISC_FROM, WB_DISC_FULL, abs(spin)) * f32(min(disc, 1u));
+    return sign(spin) * min(max(shutter, whole), 3.14159265);
 }
 
 // Where the point that passes `at` at time `s` of the open shutter is now.
@@ -169,7 +184,7 @@ fn wb_gather(p: vec2<i32>, here: vec3<f32>, moved_px: vec2<f32>) -> vec3<f32> {
     }
     let w = wb.list[hit.wheel];
     let full = 6.2831853;
-    let turn = clamp(w.pace.x * skyu.taa.w * mb.tiles.z, -0.5 * full, 0.5 * full);
+    let turn = wb_half_turn(w.pace.x * skyu.taa.w, mb.tiles.z, wb.head.y);
     let deep = max(dot(w.hub.xyz + hit.at, wb.ahead.xyz), 1e-2);
     // metres to pixels at the wheel's depth, and the car's move as metres across the view
     let m_px = 0.5 * mb.size.y * sqrt(wb.up.w) / deep;
