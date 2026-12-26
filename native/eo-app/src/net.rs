@@ -747,6 +747,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::crown_gaps::accepts(s) => {} // read by eo-render (crown_gaps.rs)
             s if eo_render::crown_form::accepts(s) => {} // read by eo-render (crown_form.rs)
             s if eo_render::crown_rim::accepts(s) => {} // read by eo-render (crown_rim.rs)
+            s if eo_render::leaf_size::accepts(s) => {} // read by eo-render (leaf_size.rs)
             s if eo_render::park_soil_tone::accepts(s) => {} // read by eo-render (park_soil_tone.rs)
             s if crate::props::tree_stature_accepts(s) => {} // read by eo-app (props/surveyed.rs)
             s if eo_render::scattered_undersides::accepts(s) => {} // read by eo-render (scattered_undersides.rs)

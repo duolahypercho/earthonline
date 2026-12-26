@@ -1296,6 +1296,11 @@ impl PropLibrary {
             h.update(b"crown-rim-v1");
             h.update(include_bytes!("crown_rim.rs"));
         }
+        // (`--leaf-size`) the split near cards (off: the key as before).
+        if crate::leaf_size::on() {
+            h.update(b"leaf-size-v1");
+            h.update(include_bytes!("leaf_size.rs"));
+        }
         // the Dolores stout fan palms' skirts follow `--no-dolores-palm-records` (vegetation_models.rs; off: the key as before).
         if eo_landmarks::vegetation::dolores_palm_records() {
             h.update(b"dolores-palm-records-v1");
