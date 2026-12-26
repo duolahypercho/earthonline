@@ -207,6 +207,8 @@ pub struct DriveHud {
     pub redline_rpm: f32,
     /// The lamps the driver has on ([`lamp`] bits).
     pub lamps: u8,
+    /// The car's own heading (0 north, positive east); the host's is the walker's.
+    pub heading: f32,
 }
 
 /// The lamp signs' bits of [`DriveHud::lamps`].
@@ -939,6 +941,10 @@ impl Ui {
                 self.hover_t[i] = if target > cur { (cur + step).min(1.0) } else { (cur - step).max(0.0) };
                 moving = true;
             }
+        }
+        // a driven car's maps and compass turn with the car
+        if let Some(d) = self.hud.drive {
+            self.hud.heading = d.heading;
         }
         if let Some(car) = self.car.as_mut().filter(|_| self.screen == Screen::Hud) {
             let had = car.route.is_some();

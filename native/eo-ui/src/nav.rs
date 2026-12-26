@@ -280,10 +280,15 @@ mod tests {
             "struct AgAgent {{ pos: vec3f, model: u32, rot: vec4f, color: u32, flags: u32, anim: f32, steer: f32, speed: f32, scale: f32, clip_phase: f32, clip: u32 }}\n\
              @group(0) @binding(0) var<storage, read> ag_agents: array<AgAgent>;\n\
              const AG_FLAG_TURN_LEFT: u32 = 4u; const AG_FLAG_TURN_RIGHT: u32 = 8u;\n\
+             struct Look {{ sun: vec3f }} var<private> look: Look;\n\
+             @group(0) @binding(1) var<storage, read> ag_bones: array<vec4f>;\n\
+             fn ag_screen_unit() -> f32 {{ return 1.; }}\n\
+             fn ag_dial_face(p: vec2f, par: vec4f, f: f32) -> vec2f {{ return vec2f(0.); }}\n\
+             fn ag_rotate_axis(v: vec3f, a: vec3f, c: f32, s: f32) -> vec3f {{ return v; }}\n\
              fn ag_screen_char(p: vec2f, c: vec2f, h: vec2f, k: u32, f: f32) -> f32 {{ return 0.; }}\n\
              fn ag_car_font_ink(b: vec2u, q: vec2f, f: vec2f) -> f32 {{ return 0.; }}\n\
              {screen}\n\
-             @fragment fn main() -> @location(0) vec4f {{ if (ag_nav_ready(vec2f(0.))) {{ return vec4f(ag_nav_screen(vec2f(0.), 0.01, 1.), 1.); }} return vec4f(ag_tell(vec2f(0.), 0u, 0u, 0.01) + ag_nav_needle(30u, vec2f(0.)).xyz, 1.); }}"
+             @fragment fn main() -> @location(0) vec4f {{ if (ag_nav_ready(vec2f(0.))) {{ return vec4f(ag_nav_screen(vec2f(0.), 0.01, 1.), 1.); }} return vec4f(ag_screen_light(ag_dial_light(vec2f(0.), vec4f(0.), ag_dial_marks(vec2f(0.), vec4f(0.), 0.01), ag_agents[0], false, 0.01)) + ag_nav_turn(vec3f(0.), 30u, 0u), 1.); }}"
         );
         let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         wgpu::naga::valid::Validator::new(Default::default(), Default::default()).validate(&module).expect("valid");

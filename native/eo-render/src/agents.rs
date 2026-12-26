@@ -837,6 +837,26 @@ fn draw_source(generated: bool) -> String {
     draw_source_of(generated, true)
 }
 
+/// (`--car-hud`) The lines of agents_draw.wgsl the displays replace, and with what
+/// (car_screen.wgsl).
+fn car_screen_calls() -> [(&'static str, &'static str); 4] {
+    [
+        ("marks = ag_dial_face(in.uv * 2. - 1., par,", "marks = ag_dial_marks(in.uv * 2. - 1., par,"),
+        (
+            "(*g).m.emissive = vec4f((vec3f(marks.x) + red * 2. * marks.y) * lit, 0.);",
+            "(*g).m.emissive = vec4f(ag_dial_light(in.uv * 2. - 1., par, marks, a, parked, d.px / 0.045), 0.);",
+        ),
+        (
+            "(*g).m.emissive = vec4f(ag_cockpit_screen(in.uv, a, f, smoothstep(-0.05, 0.12, look.sun.y)) * glow * 2.5, 0.);",
+            "(*g).m.emissive = vec4f(ag_screen_light(ag_cockpit_screen(in.uv, a, f, smoothstep(-0.05, 0.12, look.sun.y))), 0.);",
+        ),
+        (
+            "var bind_pos = pos;",
+            "var bind_pos = pos;\n    if (((tag >> 16u) & 254u) == 30u) { bind_pos = ag_nav_turn(pos, (tag >> 16u) & 255u, ag_visible[inst] & 0x0fffffffu); }",
+        ),
+    ]
+}
+
 /// (`--car-hud`) The car's centre screen shows the streets round it (car_screen.wgsl): the call is
 /// put into the screen's picture and the code after the cars' draw source. Off, the text is as before.
 fn with_car_screen(on: bool, source: String) -> String {
@@ -849,7 +869,21 @@ fn with_car_screen(on: bool, source: String) -> String {
         return source;
     }
     let mut out = source.replacen(AT, &format!("    if (ag_nav_ready(a.pos.xz)) {{ return ag_nav_screen(uv, f, light); }}\n{AT}"), 1);
+    // (HUD) the displays' light in cd/m2 (on the lamps' units per cd/m2, `--car-lamp-master`), the
+    // dials' tell-tales and the fuel and temperature needles
+    let lit = out.contains("fn ag_lm_units(");
+    if lit {
+        for (from, to) in car_screen_calls() {
+            if out.matches(from).count() == 1 {
+                out = out.replacen(from, to, 1);
+            } else {
+                eprintln!("car-hud: the cars' module lacks {from:?}; drawn without");
+            }
+        }
+    }
     out.push_str(crate::wgsl!("car_screen.wgsl"));
+    // (without the lamps' units nothing calls the displays' light; the file still has to read)
+    out.push_str(if lit { "\nfn ag_screen_unit() -> f32 { return ag_lm_units(); }\n" } else { "\nfn ag_screen_unit() -> f32 { return 1.0; }\n" });
     out
 }
 
@@ -6040,15 +6074,24 @@ mod tests {
     /// (`--car-hud`) The centre screen's code goes into the cars' draw source and validates.
     #[test]
     fn the_cars_source_validates_with_the_centre_screen() {
-        let drawn = super::with_car_screen(true, super::draw_source(false));
-        assert!(drawn.contains("return ag_nav_screen(uv, f, light);"));
-        let src = [
-            super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
-            crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
-            drawn, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
-        ].join("\n");
-        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        // with the lamp master (the play look's cars) the displays' light goes in too
+        for lamps in [false, true] {
+            crate::car_lamp_master::with_car_lamp_master(lamps, || {
+                let drawn = super::with_car_screen(true, super::draw_source(false));
+                assert!(drawn.contains("return ag_nav_screen(uv, f, light);"));
+                assert_eq!(drawn.contains("fn ag_lm_units("), lamps, "the lamps' units with the lamp master alone");
+                for (from, to) in super::car_screen_calls() {
+                    assert_eq!(drawn.contains(to), lamps, "{from}");
+                }
+                let src = [
+                    super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
+                    crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
+                    drawn, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
+                ].join("\n");
+                let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            });
+        }
     }
 
     #[test]

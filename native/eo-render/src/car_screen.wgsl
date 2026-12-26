@@ -128,11 +128,12 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
         col = mix(col, vec3f(0.95), ag_nav_word(p, vec2f(select(0., 0.27, code > 0u), top), vec2f(0.028, 0.055), 2u, f));
         // the way to turn: ahead, or the marked way's next turn with its distance
         var a = (p - vec2f(-0.87, top)) * 14.;
+        // (the mark's point is at +y; turning the pixel clockwise turns the point left)
         if (code == 1u) {
-            a = vec2f(-a.y, a.x);
+            a = vec2f(a.y, -a.x);
         }
         if (code == 2u) {
-            a = vec2f(a.y, -a.x);
+            a = vec2f(-a.y, a.x);
         }
         if (code == 3u) {
             a = -a;
@@ -164,7 +165,7 @@ fn ag_nav_screen(uv: vec2f, f: f32, light: f32) -> vec3f {
         ink += 1. - smoothstep(0.006, 0.006 + f, max(dots.x, dots.y));
         col = mix(col, vec3f(0.95), min(ink, 1.));
     }
-    return col * mix(0.7, 1.0, light);
+    return col;
 }
 
 // The next turn's distance from `c`: up to three digits, one decimal for miles and kilometres,
@@ -248,4 +249,117 @@ fn ag_nav_needle(part: u32, at: vec2f) -> vec4f {
     let share = ag_nav_row(9u)[select(0u, 1u, temp)];
     let pivot = ag_nav_row(select(10u, 11u, temp));
     return vec4f(pivot.xyz, select(-1., clamp(share, 0., 1.) * 4.71239, pivot.w > 0.));
+}
+
+// Light levels of the car's displays in cd/m2, day and night, after real cars' (screens 300 to
+// 500 by day, 5 to 30 dimmed at night; a cluster's numerals the brightest part of it, its
+// needles a little more). Between the two by the sun's height, in even ratios.
+const AG_SCREEN_NITS: vec2f = vec2f(450., 20.);
+const AG_DIAL_NITS: vec2f = vec2f(250., 30.);
+const AG_NEEDLE_NITS: vec2f = vec2f(350., 45.);
+const AG_TELL_NITS: vec2f = vec2f(400., 40.);
+
+fn ag_display_units(nits: vec2f) -> f32 {
+    let light = smoothstep(-0.05, 0.12, look.sun.y);
+    return nits.y * pow(nits.x / nits.y, light) * ag_screen_unit();
+}
+
+// The screen's picture as light: its white (0.95) at the screen's level.
+fn ag_screen_light(picture: vec3f) -> vec3f {
+    return picture * (ag_display_units(AG_SCREEN_NITS) / 0.95);
+}
+
+// A dial's marks; kind 4 is a needle, lit all over (eo-agents cockpit.rs `lit_needles`).
+fn ag_dial_marks(p: vec2f, par: vec4f, f: f32) -> vec2f {
+    if (u32(par.x * 4. + 0.5) == 4u) {
+        return vec2f(1., 0.);
+    }
+    return ag_dial_face(p, par, f);
+}
+
+// A colour at `nits`: scaled to unit brightness first.
+fn ag_lit(c: vec3f, nits: vec2f) -> vec3f {
+    return c * (ag_display_units(nits) / max(dot(c, vec3f(0.2126, 0.7152, 0.0722)), 0.05));
+}
+
+// What a dial's face or a needle gives off: numerals and marks, the red line, and on the two
+// large dials their tell-tales: indicators on the speed dial, the lamps and the handbrake on the
+// engine's, a car with something open under the speed dial's hub.
+fn ag_dial_light(p: vec2f, par: vec4f, marks: vec2f, a: AgAgent, parked: bool, f: f32) -> vec3f {
+    if (parked) {
+        return vec3f(0.);
+    }
+    let kind = u32(par.x * 4. + 0.5);
+    if (kind == 4u) {
+        return ag_lit(vec3f(1.0, 0.36, 0.10), AG_NEEDLE_NITS);
+    }
+    var out = ag_lit(vec3f(1.), AG_DIAL_NITS) * marks.x * (1. - marks.y) + ag_lit(vec3f(1.0, 0.05, 0.03), AG_DIAL_NITS) * marks.y;
+    if (kind > 1u) {
+        return out;
+    }
+    let tell = ag_tell(p, a.flags, kind, f);
+    if (dot(tell, vec3f(1.)) > 0.01) {
+        out = ag_lit(tell, AG_TELL_NITS);
+    }
+    if (!ag_nav_ready(a.pos.xz)) {
+        return out;
+    }
+    let state = ag_nav_row(9u);
+    let at = p - vec2f(0., 0.34);
+    if (kind == 1u && state.z > 0.5) {
+        // the handbrake: a P in a ring, red
+        let ring = 1. - smoothstep(0.015, 0.015 + f, abs(length(at) - 0.16));
+        let letter = ag_screen_char(at, vec2f(0.), vec2f(0.055, 0.085), 23u, f);
+        let ink = min(ring + letter, 1.);
+        if (ink > 0.01) {
+            out = ag_lit(vec3f(1.0, 0.04, 0.02), AG_TELL_NITS) * ink;
+        }
+    }
+    let open = u32(state.w);
+    if (kind == 0u && open != 0u) {
+        // the car from above, and what stands open swung out of it
+        let q = vec2f(abs(at.x), at.y);
+        let body = 1. - smoothstep(0.014, 0.014 + f, abs(length(max(abs(at) - vec2f(0.035, 0.11), vec2f(0.))) - 0.045));
+        var leaf = 0.;
+        for (var i = 0u; i < 6u; i++) {
+            if ((open & (1u << i)) == 0u) {
+                continue;
+            }
+            if (i < 4u) {
+                // FL, FR, RL, RR: the car's left is the driver's left as they sit
+                let side = select(1., -1., (i & 1u) == 0u);
+                let hinge = vec2f(0.082 * side, select(-0.02, 0.085, i < 2u));
+                let tip = hinge + vec2f(0.085 * side, -0.075);
+                let e = tip - hinge;
+                let t = clamp(dot(at - hinge, e) / dot(e, e), 0., 1.);
+                leaf = max(leaf, 1. - smoothstep(0.018, 0.018 + f, distance(at, hinge + t * e)));
+            } else {
+                // the boot behind, the bonnet ahead
+                let y = select(0.205, -0.205, i == 4u);
+                leaf = max(leaf, (1. - smoothstep(0.018, 0.018 + f, abs(at.y - y))) * step(q.x, 0.07));
+            }
+        }
+        if (leaf > 0.01) {
+            out = ag_lit(vec3f(1.0, 0.33, 0.02), AG_TELL_NITS) * leaf;
+        } else if (body > 0.01) {
+            out = ag_lit(vec3f(1.), AG_DIAL_NITS) * body;
+        }
+    }
+    return out;
+}
+
+// A fuel or temperature needle's vertex `p` (body space) of the agent `i`, turned by the reading
+// about the face's axis (the speedometer's).
+fn ag_nav_turn(p: vec3f, part: u32, i: u32) -> vec3f {
+    let a = ag_agents[i];
+    let n = ag_nav_needle(part, a.pos.xz);
+    let head = ag_bones[arrayLength(&ag_bones) - 1u];
+    if (n.w < 0. || head.z != 27041.0 || f32(a.model) >= head.y) {
+        return p;
+    }
+    let axis = ag_bones[u32(head.x) + a.model * 8u + 3u].xyz;
+    if (dot(axis, axis) < 0.5) {
+        return p;
+    }
+    return n.xyz + ag_rotate_axis(p - n.xyz, axis, cos(n.w), sin(n.w));
 }

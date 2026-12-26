@@ -1631,6 +1631,8 @@ pub(crate) fn drive_hud(
     });
     Some(eo_ui::DriveHud {
         lamps: lamps.unwrap_or(0),
+        // (the walker's yaw stays as it was at the door: the car's own nose)
+        heading: (std::f64::consts::PI - v.yaw(cw)) as f32,
         first_person,
         dials,
         gear: t.gear,
@@ -1691,6 +1693,26 @@ fn mark_from_settings() {
     }
 }
 
+/// What stands open on the car `i` (`--car-openings`), one bit each: FL, FR, RL, RR, the boot,
+/// the bonnet; a van's sliding and rear doors count as its right rear and boot.
+fn open_bits(i: usize) -> u8 {
+    let store = eo_agents::occupants::openings::live();
+    let Some(car) = store.cars.get(&i) else { return 0 };
+    car.parts.iter().filter(|(_, s)| s.t > 0.02 || s.lying.is_some()).fold(0, |bits, (p, _)| bits | open_bit(&p.opening.id))
+}
+
+fn open_bit(id: &str) -> u8 {
+    match id {
+        "FL" | "F1" => 1,
+        "FR" | "F2" => 2,
+        "RL" | "R1" => 4,
+        "RR" | "R2" | "Slide" => 8,
+        "Trunk" | "RearL" | "RearR" => 16,
+        "Bonnet" => 32,
+        _ => 0,
+    }
+}
+
 /// The fuel and temperature gauges of the car `i`, moved on to now.
 fn fluids(i: usize, body: &str, speed: f32, rpm: f32) -> [f32; 2] {
     static FROM: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -1723,7 +1745,8 @@ pub(crate) fn car_screen_rows(
         }
         // the needles' readings and pivots (nav.rs rows 9 to 11)
         let shares = fluids(i, body, v.forward_speed(cw) as f32, v.telemetry(cw).engine_rpm as f32);
-        rows[9] = [shares[0], shares[1], 0.0, 0.0];
+        let hand = if v.controls.handbrake { 1.0 } else { 0.0 };
+        rows[9] = [shares[0], shares[1], hand, f32::from(open_bits(i))];
         for (row, dial) in [(10, "fuel"), (11, "temp")] {
             if let Some(p) = rig.as_ref().and_then(|rig| rig.points.dials.get(dial)) {
                 rows[row] = [p.x, p.y, p.z, 1.0];

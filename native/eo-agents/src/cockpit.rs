@@ -230,6 +230,62 @@ fn park_fluid_needles(vertices: &mut [crate::AgentVertex], faces: &[Face]) {
     }
 }
 
+/// A needle's material, drawn by `DIAL_KIND` as kind 4: lit all over, so that the needles are
+/// the brightest part of the cluster.
+const NEEDLE_KIND: f32 = 4.0;
+
+/// How much of its colour the satin ring round a dial keeps: a real cluster's surround is dark,
+/// its numerals and needles bright.
+const RING_SHARE: f32 = 0.2;
+
+/// Gives the needles the lit material and darkens the rings round the drawn faces.
+fn quiet_the_rings(body: &mut crate::vehicles::CookedBody, faces: &[Face], dash: usize) {
+    let is_needle = |part: u32| [PART_NEEDLE_SPEED, PART_NEEDLE_RPM, PART_NEEDLE_FUEL, PART_NEEDLE_TEMP].contains(&part);
+    let needle = {
+        let mut m = body.materials[dash];
+        crate::automotive::Bindings::default().bind("VehicleInterior", &mut m);
+        m.base = [NEEDLE_KIND / 4.0, 0.0, 0.0, 1.0];
+        m.rough_flatten = (DIAL_KIND << 7) as f32;
+        m.layer = -1;
+        m.emissive = [0.0; 4];
+        push_material(body, m)
+    };
+    let mut darker = std::collections::BTreeMap::new();
+    for i in 0..body.vertices.len() {
+        let v = body.vertices[i];
+        let (part, material) = ((v.tag >> 16) & 255, (v.tag & 0xffff) as usize);
+        if is_needle(part) {
+            body.vertices[i].tag = (v.tag & !0xffff) | needle;
+            continue;
+        }
+        if !body.material_names.get(material).is_some_and(|n| n.starts_with("VehicleTrimSatin")) {
+            continue;
+        }
+        let at = Vec3::from(v.pos);
+        if !faces.iter().any(|f| (at - f.centre).length() < f.radius * 1.45) {
+            continue;
+        }
+        let dark = *darker.entry(material).or_insert_with(|| {
+            let mut m = body.materials[material];
+            m.base = [m.base[0] * RING_SHARE, m.base[1] * RING_SHARE, m.base[2] * RING_SHARE, m.base[3]];
+            push_material(body, m)
+        });
+        body.vertices[i].tag = (v.tag & !0xffff) | dark;
+    }
+}
+
+/// A material of the cook's own, under a name of no slot (the library binds finishes by name).
+fn push_material(body: &mut crate::vehicles::CookedBody, m: crate::AgentMaterial) -> u32 {
+    let material = body.materials.len() as u32;
+    body.materials.push(m);
+    body.material_names.push(FACE_NAME.to_owned());
+    body.extensions.resize(body.materials.len(), Default::default());
+    if !body.extension_maps.is_empty() {
+        body.extension_maps.resize_with(body.materials.len(), Default::default);
+    }
+    material
+}
+
 /// What the fuel and temperature gauges read: litres in the tank and the coolant's heat.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fluids {
@@ -359,6 +415,9 @@ pub fn add_dial_faces(body: &mut crate::vehicles::CookedBody, id: &str, fine_nor
     let dash = body.material_names.iter().position(|n| n == "VehicleInterior" || n.starts_with("VehicleInterior@"));
     let Some(dash) = dash else { return };
     park_fluid_needles(&mut body.vertices, &faces);
+    if !faces.is_empty() {
+        quiet_the_rings(body, &faces, dash);
+    }
     for face in faces {
         let mut m = body.materials[dash];
         // the dash's finish for its master and flags; no slot after, so none is bound over it
@@ -368,14 +427,7 @@ pub fn add_dial_faces(body: &mut crate::vehicles::CookedBody, id: &str, fine_nor
         m.rough_flatten = (DIAL_KIND << 7) as f32;
         m.layer = -1;
         m.emissive = [0.0; 4];
-        let material = body.materials.len() as u32;
-        body.materials.push(m);
-        // (a name of no slot: the library binds finishes by name)
-        body.material_names.push(FACE_NAME.to_owned());
-        body.extensions.resize(body.materials.len(), Default::default());
-        if !body.extension_maps.is_empty() {
-            body.extension_maps.resize_with(body.materials.len(), Default::default);
-        }
+        let material = push_material(body, m);
         let n = -face.axis;
         let normal = if fine_normals { crate::vehicles::pack_normal_fine(n) } else { crate::vehicles::pack_normal(n) };
         let base = body.vertices.len() as u32;
@@ -547,6 +599,25 @@ mod tests {
         park_fluid_needles(&mut v, &[face]);
         let at = Vec3::from(v[0].pos);
         assert!((at.dot(face.up).atan2(at.dot(face.right)) - EMPTY_ANGLE).abs() < 1e-3, "{at}");
+    }
+
+    #[test]
+    fn needles_are_lit_and_the_rings_round_the_dials_darkened() {
+        let mut body = crate::vehicles::CookedBody::default();
+        let mut satin = crate::AgentMaterial::default();
+        satin.base = [0.56, 0.565, 0.575, 1.0];
+        body.materials = vec![crate::AgentMaterial::default(), satin];
+        body.material_names = vec!["VehicleInterior".into(), "VehicleTrimSatin".into()];
+        let at = |pos: [f32; 3], tag: u32| crate::AgentVertex { pos, normal: [0; 4], uv: [0; 2], joints: [0; 4], weights: [0; 4], tag };
+        // a needle, the ring round the face, satin trim elsewhere in the cabin
+        body.vertices = vec![at([0.0, 0.01, 0.0], PART_NEEDLE_SPEED << 16), at([0.028, 0.0, 0.0], 1), at([0.5, 0.0, 0.0], 1)];
+        let face = Face { kind: 0, centre: Vec3::ZERO, axis: Vec3::Z, right: Vec3::NEG_X, up: Vec3::Y, radius: 0.025, rest: 0.0 };
+        quiet_the_rings(&mut body, &[face], 0);
+        let of = |v: &crate::AgentVertex| body.materials[(v.tag & 0xffff) as usize];
+        assert_eq!(of(&body.vertices[0]).base[0], NEEDLE_KIND / 4.0);
+        assert_eq!(body.vertices[0].tag >> 16, PART_NEEDLE_SPEED, "the needle keeps its part");
+        assert!((of(&body.vertices[1]).base[0] - 0.56 * RING_SHARE).abs() < 1e-5);
+        assert_eq!(body.vertices[2].tag, 1, "trim away from the dials as it was");
     }
 
     #[test]

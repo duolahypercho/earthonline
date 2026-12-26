@@ -978,7 +978,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(b"car-openings-1");
     }
     // fuel and temperature needles cook as parts of their own (cockpit.rs)
-    h.update(b"car-cockpit-needles-1");
+    h.update(b"car-cockpit-needles-2");
     if opts.walk_doors {
         h.update(b"walk-doors-v1");
         h.update(crate::walk_doors::RECORD.as_bytes());

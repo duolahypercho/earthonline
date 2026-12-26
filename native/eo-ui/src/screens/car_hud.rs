@@ -233,7 +233,7 @@ fn next_turn(p: &mut Painter, c: &mut Ctx, turn: Turn, metres: f32, into: &str, 
     let (value, unit) = say(metres, mph);
     let text = match turn {
         Turn::Arrive => format!("{value} {unit} \u{b7} destination"),
-        _ => format!("{value} {unit} \u{b7} {into}"),
+        _ => format!("{value} {unit} \u{b7} {}", crate::nav::short(into)),
     };
     let tw = p.text_width(&text, s);
     let (h, pad) = (size * 2.0, size * 0.7);
