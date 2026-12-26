@@ -6546,9 +6546,10 @@ mod window {
             let mut cam = to_camera(&view, aspect as f32, self.args.far);
             if cockpit { cam.near = 0.035; }
             // (F5 in a car) the driver's view of every body, unless the workshop coupe's own holds
-            let body = match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None };
-            let seat_near = (self.first_person && !cockpit && !fly_on && !photo_on && boarding.is_none())
-                .then(|| self.drive_eye.view(&mut view, &self.player, &self.cw, g.agents.lib.as_deref(), body, dt)).flatten();
+            let body = match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => boarding.and_then(|_| self.player.nearby_vehicle(&self.cw)).and_then(|i| g.visual.override_body(i)) };
+            // (with `--car-eye-flow` the view goes through the door: drive_eye.rs takes the boarding frame)
+            let seat_near = (self.first_person && !cockpit && !fly_on && !photo_on)
+                .then(|| self.drive_eye.view(&mut view, &self.player, &self.cw, g.agents.lib.as_deref(), body, boarding.as_ref(), dt)).flatten();
             if let Some(near) = seat_near {
                 cam = to_camera(&view, aspect as f32, self.args.far);
                 cam.near = near;
