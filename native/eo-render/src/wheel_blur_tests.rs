@@ -113,7 +113,7 @@ fn car(pos: [f32; 3], speed: f32) -> GpuAgent {
 }
 
 fn four() -> Vec<Option<[Disc; 4]>> {
-    let d = |x: f32, z: f32| Disc { hub: [x, R, z], radius: R, half: 0.11 };
+    let d = |x: f32, z: f32| Disc { hub: [x, R, z], radius: R, half: 0.11, ..Disc::default() };
     vec![Some([d(0.8, 1.4), d(-0.8, 1.4), d(0.8, -1.4), d(-0.8, -1.4)]), None]
 }
 
@@ -197,6 +197,28 @@ fn wheel_blur_leaves_no_backward_spin() {
     assert!(left(half(10.0 * 0.44704 / R / 60.0, 1), 5.0) > 0.95, "slow wheels keep their spokes");
 }
 
+/// The caliper's arc is taken from its corners, and a pixel on it (or on the disc behind it
+/// in that arc) is left alone while the spokes in front of it are not.
+#[test]
+fn wheel_blur_leaves_the_caliper_still() {
+    // behind the hub (-z), 40 degrees either side, between 9 and 16 cm out
+    let at = |deg: f32, r: f32| { let a = deg.to_radians(); [r * a.sin(), r * a.cos()] };
+    let [middle, half, r_in, r_out] = arc(&[at(140.0, 0.09), at(180.0, 0.16), at(220.0, 0.16), at(220.0, 0.09)]).unwrap();
+    assert!((middle.abs() - std::f32::consts::PI).abs() < 0.15 && (half - 0.7).abs() < 0.15 && (r_in - 0.09).abs() < 1e-5 && (r_out - 0.16).abs() < 1e-5, "{middle} {half}");
+    assert!(arc(&[]).is_none());
+    let s = shader();
+    // a left wheel: axle +x, up +y, forward +z; the caliper's face 3 cm outboard of the hub
+    let still = |p: [f32; 3]| {
+        let v = s.call("wb_still", vec![V::vec(&p), V::vec(&[1.0, 0.0, 0.0]), V::vec(&[0.0, 1.0, 0.0]), V::vec(&[middle, half, r_in, r_out]), V::vec(&[1.0, 0.03, 0.0, 0.0])]).unwrap();
+        matches!(v, V::B(true))
+    };
+    assert!(still([0.03, 0.0, -0.13]), "its face");
+    assert!(still([-0.02, 0.02, -0.12]), "the disc behind it");
+    assert!(!still([0.09, 0.0, -0.13]), "a spoke in front of it");
+    assert!(!still([0.03, 0.0, 0.13]), "the other side of the hub");
+    assert!(!still([0.03, 0.0, -0.3]), "the tyre behind");
+}
+
 /// The discs come from the parts of the mesh that turn.
 #[test]
 fn wheel_blur_measures_the_tyres_on_the_mesh() {
@@ -231,7 +253,7 @@ fn wheel_blur_smears_spokes_into_a_ring() {
     let (w, h) = (256u32, 256u32);
     let mut cam = Camera::new(glam::Vec3::ZERO, 0.0, 0.0, 1.0);
     cam.near = 0.05;
-    let discs = vec![Some([Disc { hub: [0.0; 3], radius: R, half: 0.1 }, Disc::default(), Disc::default(), Disc::default()])];
+    let discs = vec![Some([Disc { hub: [0.0; 3], radius: R, half: 0.1, ..Disc::default() }, Disc::default(), Disc::default(), Disc::default()])];
     // the car stands across the view: its axle points at the eye
     let across = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
     let deep = R / (cam.fov_y_deg.to_radians() * 0.5).tan() / 0.8;
@@ -293,7 +315,7 @@ fn wheel_blur_of_a_passing_car_matches_the_open_shutter() {
     cam.near = 0.05;
     // from some metres away, where the wheel's face and its hub move alike
     cam.fov_y_deg = 15.0;
-    let discs = vec![Some([Disc { hub: [0.0; 3], radius: R, half: 0.1 }, Disc::default(), Disc::default(), Disc::default()])];
+    let discs = vec![Some([Disc { hub: [0.0; 3], radius: R, half: 0.1, ..Disc::default() }, Disc::default(), Disc::default(), Disc::default()])];
     // the car stands across the view: its axle points at the eye
     let across = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
     let tan = (cam.fov_y_deg.to_radians() * 0.5).tan();

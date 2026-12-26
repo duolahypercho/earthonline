@@ -36,6 +36,11 @@ struct WbWheel {
     pace: vec4<f32>,
     // the pixels it can cover: x0 y0 x1 y1
     rect: vec4<f32>,
+    // the still caliper: x the middle of its arc (rad from forward toward up), y half the
+    // arc (0: none), z w its inner and outer radius
+    cal: vec4<f32>,
+    // x +1 on the car's left, -1 on its right; y how far out from the hub it reaches (m)
+    cal_at: vec4<f32>,
 };
 
 struct WbWheels {
@@ -62,6 +67,18 @@ fn wb_turned(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
     let c = cos(angle);
     let s = sin(angle);
     return v * c + cross(axis, v) * s + axis * (dot(axis, v) * (1.0 - c));
+}
+
+// Whether `there` (from the hub: a pixel's own surface) is the caliper or what stands
+// behind it in its arc: it does not turn, so it stays sharp.
+fn wb_still(there: vec3<f32>, axle: vec3<f32>, up: vec3<f32>, cal: vec4<f32>, cal_at: vec4<f32>) -> bool {
+    let along = dot(there, axle);
+    let flat = there - axle * along;
+    let out = length(flat);
+    // the cosine of the angle from the arc's middle, times the distance out
+    let near = dot(flat, up) * sin(cal.x) + dot(flat, cross(axle, up)) * cos(cal.x);
+    return cal.y > 0.0 && near >= out * cos(cal.y) && out >= cal.z - 0.008 && out <= cal.w + 0.008
+        && along * cal_at.x <= cal_at.y + 0.008 && along * cal_at.x > -0.3;
 }
 
 // Where a pixel's ray (1 m deep) meets the wheel when the pixel's surface is `z` deep.
@@ -127,6 +144,9 @@ fn wb_find(px: vec2<f32>, z: f32) -> WbHit {
         // the car rolls along its forward, so this is its up, forwards and in reverse
         let pace = wb.list[i].pace;
         let up = normalize(cross(pace.yzw, wb.list[i].axle.xyz)) * sign(pace.x);
+        if (wb_still(ray * z - hub.xyz, wb.list[i].axle.xyz, up, wb.list[i].cal, wb.list[i].cal_at)) {
+            continue;
+        }
         let hit = wb_point(hub, wb.list[i].axle, up, ray, z);
         let deep = dot(hub.xyz + hit.xyz, wb.ahead.xyz);
         if (hit.w > 0.0 && deep < near) {
