@@ -11,7 +11,12 @@ fn library() -> Option<Library> {
     if matches!(source, PeopleSource::Off) { return None; }
     let repo = eo_data::DataPaths::discover().unwrap().repo_root;
     let mut lib = Library::load_opts(&repo, Some(&repo.join("native/cache")), &source,
-        CookOptions { vehicle_poses: true, ..Default::default() }).unwrap();
+        CookOptions { vehicle_poses: true, studio_cars: true, fleet_v4: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true,
+            ..Default::default() }).unwrap();
+    // the newest sedan (fleet-v5, 430 k triangles), not the old one
+    let sedan = lib.model("sedan").unwrap() as usize;
+    let tris = lib.meshes[lib.models[sedan].meshes[0] as usize].index_count / 3;
+    assert!(tris > 300_000, "sedan cooked from the old file: {tris} triangles");
     assert!(lib.install_player_live_rig().unwrap());
     Some(lib)
 }
@@ -19,18 +24,22 @@ fn library() -> Option<Library> {
 #[test]
 fn pull_out_drawn_hands_are_on_what_they_hold() {
     let Some(lib) = library() else { return };
-    let car = DoorSpec {
-        side: 1.0,
-        hinge: Vec3::new(0.920, 0.843, 0.988),
-        handle: Vec3::new(0.918, 0.888, 0.060),
-        seat: Vec3::new(0.37, 0.46, 0.04),
-        roof_y: 1.45,
-        half_width: 0.92,
-        open_rad: 1.10,
+    // The marks as takeover.rs reads them off the cooked body.
+    let spec = |body: &str| {
+        let model = lib.model(body).unwrap();
+        let cabin = &lib.meta.driver_cabins[&model];
+        let [x, y, z, _] = lib.models[model as usize].driver_door;
+        let (seat, lo, hi) = (Vec3::from_array(cabin.seat), Vec3::from_array(cabin.min), Vec3::from_array(cabin.max));
+        let side = if x < 0.0 { -1.0 } else { 1.0 };
+        let edge = if side > 0.0 { hi.x } else { lo.x };
+        let handle = cabin.handle.map_or(Vec3::new(edge, seat.y + 0.43, seat.z), Vec3::from_array);
+        DoorSpec { side, hinge: Vec3::new(x, y, z), handle, seat, roof_y: hi.y, half_width: hi.x.max(-lo.x), open_rad: 1.10 }
     };
     let driver_model = *lib.meta.people_models.iter().find(|&&m| m != lib.meta.player_model).unwrap();
     let mut faults = Vec::new();
-    for resist in [Resist::GiveUp, Resist::HoldOn] {
+    for (body, resist) in [("sedan", Resist::GiveUp), ("sedan", Resist::HoldOn), ("deliveryVan", Resist::GiveUp)] {
+        let car = spec(body);
+        println!("{body}: {car:?}");
         let take = PullOut::new(car, resist);
         let (mut held, mut off, mut worst) = (0, 0, 0.0f32);
         let mut t = 0.0;
@@ -52,14 +61,14 @@ fn pull_out_drawn_hands_are_on_what_they_hold() {
                 if miss > 0.03 {
                     off += 1;
                     if off <= 40 {
-                        faults.push(format!("{resist:?} hand {hand} at {t:.2} s: {:.0} cm, aim {:?}", miss * 100.0, scene.player.aim[hand]));
+                        faults.push(format!("{body} {resist:?} hand {hand} at {t:.2} s: {:.0} cm, aim {:?}", miss * 100.0, scene.player.aim[hand]));
                     }
                 }
             }
             t += 1.0 / 60.0;
         }
-        println!("{resist:?}: {off} of {held} holding frames over 3 cm, worst {:.1} cm", worst * 100.0);
-        assert!(held > 30, "{resist:?}: the hands held almost nothing");
+        println!("{body} {resist:?}: {off} of {held} holding frames over 3 cm, worst {:.1} cm", worst * 100.0);
+        assert!(held > 30, "{body} {resist:?}: the hands held almost nothing");
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }

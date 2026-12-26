@@ -422,7 +422,9 @@ impl PullOut {
         }
 
         // ---- the player ----
-        let grab_at = v(handle.x + 0.26, 0.0, seat.z + 0.04);
+        // A high seat puts the driver's arm above the player: stand closer in.
+        let close_in = 0.07 * ((seat.y - 0.6) / 0.4).clamp(0.0, 1.0);
+        let grab_at = v(handle.x + 0.26 - close_in, 0.0, seat.z + 0.04);
         // Out of the driver's way while they pass to the rear.
         let aside = v(handle.x + 0.86, 0.0, seat.z + 0.02);
         let entry_t = smooth(0.0, 1.0, ((u - ENTER - 0.35) / (SIT - ENTER - 0.35)).clamp(0.0, 1.0));
