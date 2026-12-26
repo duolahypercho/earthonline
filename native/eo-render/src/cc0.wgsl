@@ -4940,6 +4940,40 @@ fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f
     (*s).metal = metal;
 }
 
+// (`--pave-wear`) The gutter as the concrete pan it is: paler than the asphalt,
+// jointed, stained dark along the flow line at the kerb foot, with grit and
+// fallen leaves lying in it. `across` metres from the kerb. The pan's width is
+// the street mesh's own (`--gutter-pan`: the standard 2 ft pan).
+fn pv_gutter(s: ptr<function, Surface>, world: vec3<f32>, across: f32, dpx: vec3<f32>, dpy: vec3<f32>) {
+    let px = max(length(dpx), length(dpy));
+    var c = vec3<f32>(0.215, 0.205, 0.187) * (0.84 + 0.32 * st_noise(world.xz / 1.9 + vec2<f32>(8.0, 2.0)));
+    var rough = 0.88;
+    // the joints between pours, about every 3 m (by eye along either axis).
+    let joint = max(pv_band(world.x, px, 3.05, 0.007), pv_band(world.z, px, 3.05, 0.007));
+    c = c * (1.0 - 0.45 * joint);
+    // the low line: silt and oil where the water runs, ragged.
+    let ragged = 0.10 + 0.12 * st_noise(world.xz / 0.45);
+    let flow = 1.0 - smoothstep(0.4 * ragged, ragged, max(across, 0.0));
+    c = c * (1.0 - 0.62 * flow * (0.55 + 0.45 * st_noise(world.xz / 1.3 + vec2<f32>(2.0, 19.0))));
+    rough = rough - 0.15 * flow;
+    // grit, then leaves: more in some stretches than others, most at the kerb.
+    let fine = 1.0 - smoothstep(0.008, 0.035, px);
+    c = c * (1.0 + 0.45 * (st_noise(world.xz / 0.022) - 0.5) * fine);
+    let drift = smoothstep(0.45, 0.75, st_noise(world.xz / 3.7 + vec2<f32>(33.0, 5.0)));
+    let cell = floor(world.xz / 0.11);
+    if (st_hash(cell + vec2<f32>(3.0, 71.0)) < (0.05 + 0.35 * drift) * (1.0 - smoothstep(0.1, 0.45, across))) {
+        let at = (cell + vec2<f32>(0.5) + 0.3 * vec2<f32>(st_hash(cell + vec2<f32>(9.0, 9.0)) - 0.5, st_hash(cell + vec2<f32>(1.0, 6.0)) - 0.5)) * 0.11;
+        let turn = st_hash(cell + vec2<f32>(5.0, 2.0)) * 6.2832;
+        let d = world.xz - at;
+        let q = vec2<f32>(d.x * cos(turn) + d.y * sin(turn), -d.x * sin(turn) + d.y * cos(turn));
+        let leaf = (1.0 - smoothstep(0.8, 1.0 + px / 0.02, length(q / vec2<f32>(0.048, 0.022)))) * (1.0 - smoothstep(0.02, 0.07, px));
+        let dry = select(vec3<f32>(0.20, 0.11, 0.035), vec3<f32>(0.27, 0.21, 0.055), st_hash(cell) < 0.35);
+        c = mix(c, dry, leaf);
+    }
+    (*s).albedo = clamp(mix((*s).albedo, c, PV_K), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp(mix((*s).rough, rough, PV_K), 0.3, 1.0);
+}
+
 // Dry street brick, linear (sRGB about 120, 85, 70).
 const PV_BRICK: vec3<f32> = vec3<f32>(0.170, 0.087, 0.060);
 
