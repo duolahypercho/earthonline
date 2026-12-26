@@ -1565,7 +1565,7 @@ impl LivePosePool {
                 live_target = target;
                 // The fitted shoe solver below needs the original heel roll and
                 // toe lift. The generic ankle lock has already sampled the hill.
-                if track_tread && req.agent.speed >= 0.05 {
+                if track_tread {
                     for foot in [J_L_FOOT, J_R_FOOT] {
                         for j in [foot, foot + 1] {
                             live_pose.pos[j] = pose.pos[j];

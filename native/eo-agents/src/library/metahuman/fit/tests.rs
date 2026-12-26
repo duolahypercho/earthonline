@@ -435,15 +435,89 @@ fn posed_vertex(v: &crate::AgentVertex, bones: &[[f32; 4]]) -> Vec3 {
     skin
 }
 
-// Cross-check what is drawn. Follow each indexed tread vertex in world
-// space as long as it stays in contact, independently of the IK telemetry.
 #[test]
 fn portrait_walker_plants_the_drawn_tread_on_bends_and_slopes() {
-    use crate::pose_pool::{LiveHeroRequest, LivePosePool};
-    use crate::{CLIP_IDLE, GpuAgent};
+    use crate::GpuAgent;
     use glam::Quat;
     let Some((root, dir)) = optional() else { return };
     let lib = base(false).with_local_portrait(&root, Some(&dir), true).unwrap();
+    for (hz, speed, turn, grade) in [
+        (30, 0.84, 0., 0.10),
+        (120, 1.28, 0., 0.),
+        (30, 2.05, 0.42, -0.07),
+        (60, 0.25, 1.2, 0.07),
+    ] {
+        let ground = |x: f64, z: f64| grade * (z + 0.35 * x);
+        let cadence = if speed < 0.5 {
+            eo_sim::pedestrians::cadence_for_speed(1.28) * speed / 1.28
+        } else {
+            eo_sim::pedestrians::cadence_for_speed(speed)
+        };
+        check_drawn_tread(&lib, hz, ground, |now| {
+            let yaw: f64 = turn * now;
+            let (x, z) = if turn == 0. {
+                (0., speed * now)
+            } else {
+                ((1. - yaw.cos()) * speed / turn, yaw.sin() * speed / turn)
+            };
+            GpuAgent {
+                pos: [x as f32, ground(x, z) as f32, z as f32],
+                rot: Quat::from_rotation_y(yaw as f32).to_array(),
+                scale: 1.,
+                speed: speed as f32,
+                anim: (now * cadence * 0.5).fract() as f32,
+                ..Default::default()
+            }
+        });
+    }
+}
+
+#[test]
+fn portrait_walker_keeps_the_drawn_tread_planted_through_a_queue_stop_and_restart() {
+    use crate::GpuAgent;
+    use glam::Quat;
+    let Some((root, dir)) = optional() else { return };
+    let lib = base(false).with_local_portrait(&root, Some(&dir), true).unwrap();
+    let hz = 120;
+    let pace = 1.28;
+    let cadence = eo_sim::pedestrians::cadence_for_speed(pace);
+    let mut z = 0.0f64;
+    let mut cycle = 0.0f64;
+    let ramp = |t: f64| {
+        let t = t.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    check_drawn_tread(&lib, hz, |_, _| 0., |now| {
+        // Walk up to the queue, wait from 4.45 to 5.4 s, then step off.
+        let speed = pace * (ramp((now - 1.4) / 0.75) - ramp((now - 3.5) / 0.95)
+            + ramp((now - 5.4) / 0.6));
+        z += speed / hz as f64;
+        // A queue slows the cycle with the walker. The standing clip keeps time.
+        if speed > 0.001 {
+            cycle += 0.5 * (cadence * speed / pace) / hz as f64;
+        }
+        GpuAgent {
+            pos: [0., 0., z as f32],
+            rot: Quat::IDENTITY.to_array(),
+            scale: 1.,
+            speed: speed as f32,
+            anim: cycle.fract() as f32,
+            ..Default::default()
+        }
+    });
+}
+
+// Cross-check what is drawn. Follow each indexed tread vertex in world
+// space as long as it stays in contact, independently of the IK telemetry.
+fn check_drawn_tread(
+    lib: &Library,
+    hz: usize,
+    ground: impl Fn(f64, f64) -> f64 + Copy,
+    mut sample: impl FnMut(f64) -> crate::GpuAgent,
+) {
+    use crate::pose_pool::{LiveHeroRequest, LivePosePool};
+    use crate::CLIP_IDLE;
+    use glam::Quat;
     let cast = lib.meta.metahuman_actor.as_ref().unwrap();
     let model = cast.models[0];
     let bind = cast.actor_bind(model).unwrap();
@@ -457,98 +531,82 @@ fn portrait_walker_plants_the_drawn_tread_on_bends_and_slopes() {
         .filter(|v| crate::vertex_role(v.tag) == crate::M_ROLE_CLOTH && v.pos[1] < bind[48][1])
         .collect();
     assert!(!shoes.is_empty());
-    for (hz, speed, turn, grade) in [
-        (30, 0.84, 0., 0.10),
-        (120, 1.28, 0., 0.),
-        (30, 2.05, 0.42, -0.07),
-        (60, 0.25, 1.2, 0.07),
-    ] {
-        let ground = |x: f64, z: f64| grade * (z + 0.35 * x);
-        let cadence = if speed < 0.5 {
-            eo_sim::pedestrians::cadence_for_speed(1.28) * speed / 1.28
-        } else {
-            eo_sim::pedestrians::cadence_for_speed(speed)
+    let mut pool = LivePosePool::new(1);
+    let mut plants = vec![None; shoes.len()];
+    let mut supported = [0; 2];
+    let mut lifted = [false; 2];
+    let mut stopped = 0;
+    for k in 0..(hz * 6) {
+        let now = k as f64 / hz as f64;
+        let agent = crate::GpuAgent {
+            model,
+            clip: CLIP_IDLE,
+            clip_phase: (now / f64::from(lib.meta.clip_seconds[CLIP_IDLE as usize])).fract() as f32,
+            ..sample(now)
         };
-        let mut pool = LivePosePool::new(1);
-        let mut plants = vec![None; shoes.len()];
-        let mut supported = [0; 2];
-        let mut lifted = [false; 2];
-        for k in 0..(hz * 6) {
-            let now = k as f64 / hz as f64;
-            let yaw: f64 = turn * now;
-            let (x, z) = if turn == 0. {
-                (0., speed * now)
-            } else {
-                ((1. - yaw.cos()) * speed / turn, yaw.sin() * speed / turn)
-            };
-            let agent = GpuAgent {
-                model,
-                pos: [x as f32, ground(x, z) as f32, z as f32],
-                rot: Quat::from_rotation_y(yaw as f32).to_array(),
-                scale: 1.,
-                speed: speed as f32,
-                anim: (now * cadence * 0.5).fract() as f32,
-                clip: CLIP_IDLE,
-                clip_phase: (now / f64::from(lib.meta.clip_seconds[CLIP_IDLE as usize])).fract() as f32,
-                ..Default::default()
-            };
-            let request = LiveHeroRequest {
-                citizen_key: 7,
-                agent_index: 0,
-                agent: &agent,
-                rich: None,
-                region_origin: [0.; 2],
-                dist_to_cam: 1.25,
-                seated_wheel_local: None,
-                seated_steer_rad: 0.,
-                ev100: 10.,
-                cold_fog: 0.,
-                rain_wetness: 0.,
-                wind_world: Vec3::ZERO,
-                dna: None,
-                emit_strands: false,
-                pose_override: None,
-            };
-            let (frame, _) = pool.evaluate(&lib, &[request], now, ground);
-            if k < hz {
-                continue;
-            }
-            let inst = frame.instances[0];
-            assert_eq!(inst.rig_info[0], 0);
-            let rot = Quat::from_array(inst.rot);
-            let origin = Vec3::from_slice(&inst.pos_scale);
-            let mut low = [f32::INFINITY; 2];
-            for (v, plant) in shoes.iter().zip(&mut plants) {
-                let p = origin + rot * (posed_vertex(v, &frame.live_bones) * inst.pos_scale[3]);
-                let gap = p.y - ground(f64::from(p.x), f64::from(p.z)) as f32;
-                let side = usize::from(v.pos[0] < 0.);
-                low[side] = low[side].min(gap);
-                if gap <= 1e-5 {
-                    if let Some(start) = *plant {
-                        let drift = p.distance(start);
-                        assert!(
-                            drift < 0.001,
-                            "{hz} Hz at {speed} m/s, frame {k} foot {side} drifted {drift} m"
-                        );
-                        supported[side] += 1;
-                    } else {
-                        *plant = Some(p);
-                    }
+        let request = LiveHeroRequest {
+            citizen_key: 7,
+            agent_index: 0,
+            agent: &agent,
+            rich: None,
+            region_origin: [0.; 2],
+            dist_to_cam: 1.25,
+            seated_wheel_local: None,
+            seated_steer_rad: 0.,
+            ev100: 10.,
+            cold_fog: 0.,
+            rain_wetness: 0.,
+            wind_world: Vec3::ZERO,
+            dna: None,
+            emit_strands: false,
+            pose_override: None,
+        };
+        let (frame, _) = pool.evaluate(lib, &[request], now, ground);
+        if k < hz {
+            continue;
+        }
+        let inst = frame.instances[0];
+        assert_eq!(inst.rig_info[0], 0);
+        let rot = Quat::from_array(inst.rot);
+        let origin = Vec3::from_slice(&inst.pos_scale);
+        let mut low = [f32::INFINITY; 2];
+        for (v, plant) in shoes.iter().zip(&mut plants) {
+            let p = origin + rot * (posed_vertex(v, &frame.live_bones) * inst.pos_scale[3]);
+            let gap = p.y - ground(f64::from(p.x), f64::from(p.z)) as f32;
+            let side = usize::from(v.pos[0] < 0.);
+            low[side] = low[side].min(gap);
+            if gap <= 1e-5 {
+                if let Some(start) = *plant {
+                    let drift = p.distance(start);
+                    assert!(
+                        drift < 0.001,
+                        "{hz} Hz at {} m/s, frame {k} foot {side} drifted {drift} m",
+                        agent.speed
+                    );
+                    supported[side] += 1;
                 } else {
-                    *plant = None;
+                    *plant = Some(p);
                 }
-            }
-            assert!(low[0].min(low[1]).abs() < 1e-4, "{hz} Hz frame {k} gaps {low:?}");
-            for i in 0..2 {
-                lifted[i] |= low[i] > 0.01;
+            } else {
+                *plant = None;
             }
         }
-        assert!(
-            supported.iter().all(|n| *n > hz / 4),
-            "{hz} Hz at {speed} m/s contacts {supported:?}"
-        );
-        assert_eq!(lifted, [true, true]);
+        assert!(low[0].min(low[1]).abs() < 1e-4, "{hz} Hz frame {k} gaps {low:?}");
+        // A stop can arrive in mid-swing. Require continuous support above,
+        // then check both soles once each foot has had time to replant.
+        stopped = if agent.speed == 0. { stopped + 1 } else { 0 };
+        if stopped > hz * 2 / 3 {
+            assert!(low[0].max(low[1]) < 1e-4, "frame {k} waiting, gaps {low:?}");
+        }
+        for i in 0..2 {
+            lifted[i] |= low[i] > 0.01;
+        }
     }
+    assert!(
+        supported.iter().all(|n| *n > hz / 4),
+        "{hz} Hz contacts {supported:?}"
+    );
+    assert_eq!(lifted, [true, true]);
 }
 
 // The distant fitted cuts retain the body and garment surfaces that survived
