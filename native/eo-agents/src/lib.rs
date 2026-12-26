@@ -465,7 +465,8 @@ pub struct HeroVertexExtra {
     /// Smooth orthonormal MikkTSpace-style vertex tangent: snorm8 xyz + handedness sign w (+127 or -127).
     pub tangent: [i8; 4],
     /// `[0]`: baked local skin thickness 0..255 (thin ears/nostrils/lips near 0, cranium near 255).
-    /// `[1]`: hair root-to-tip (0=root, 255=tip) or facial zone oiliness (0..255).
+    /// `[1]`: hair root-to-tip, facial oiliness or fitted portrait body
+    /// hinge radius in half millimetres (zero off a bending joint).
     /// `[2]`: hair strand ID (0..255) or vertex cavity/AO (0..255).
     /// `[3]`: low 4 bits = `M_ROLE_*` (0..15) | `0x10` has_hd_uv | `0x20` is_cornea_shell.
     pub attrs: [u8; 4],
@@ -489,7 +490,8 @@ const _: () = assert!(std::mem::size_of::<HeroMorphHeader>() == 8);
 /// - `shape_and_dx`: low 16 bits = shape index (`0..66`) or EOH2 corrective key, high 16 bits = fp16 `dx`
 /// - `dy_dz`: low 16 bits = fp16 `dy`, high 16 bits = fp16 `dz`
 /// - `dnx_dny`: low 16 bits = fp16 `dnx`, high 16 bits = fp16 `dny`
-/// - `dnz_pad`: low 16 bits = fp16 `dnz`, high 16 bits = 0
+/// - `dnz_pad`: low 16 bits = fp16 `dnz`, high 16 bits = signed fp16
+///   area compression on fitted portrait skin (zero on all other meshes)
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
 pub struct HeroMorphDelta {

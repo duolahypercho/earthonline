@@ -4,6 +4,9 @@
 //! vergence, syllable viseme lip-sync, FACS emotion expressions, pupil
 //! dilation, and physiological flush).
 
+mod articulation;
+pub use articulation::{articulate_portrait, couple_expression};
+
 use crate::packed_glb::Glb;
 use crate::{HERO_MORPH_COUNT, HERO_MORPH_WEIGHTS, HeroMorphDelta, HeroMorphHeader};
 use anyhow::Result;
@@ -1240,6 +1243,14 @@ fn synthesize_fallback_speech_viseme(
 
 impl FacialController {
     pub fn step(&mut self, inp: &FacialInput) -> FacialOutput {
+        self.evaluate(inp, false)
+    }
+
+    pub(crate) fn step_portrait(&mut self, inp: &FacialInput) -> FacialOutput {
+        self.evaluate(inp, true)
+    }
+
+    fn evaluate(&mut self, inp: &FacialInput, portrait: bool) -> FacialOutput {
         let mut target = [0.0f32; HERO_MORPH_WEIGHTS];
         let seed = inp.citizen_id;
         let t = inp.time;
@@ -1953,8 +1964,24 @@ impl FacialController {
                             | AK_MOUTH_LOWER_DOWN_L
                             | AK_MOUTH_LOWER_DOWN_R
                     ));
-            let a = if is_fast { fast_a } else { slow_a };
-            self.smoothed[i] = (self.smoothed[i] + (target[i] - self.smoothed[i]) * a).clamp(0.0, 1.0);
+            let mut a = if is_fast { fast_a } else { slow_a };
+            let delta = target[i] - self.smoothed[i];
+            if portrait && self.initialized {
+                if i == AK_JAW_OPEN {
+                    // A social event can switch off during a wide vowel.
+                    // Limit the fitted jaw's travel to five ranges per
+                    // second, keeping the rapid tongue and lip response.
+                    a = a.min((5.0 * dt) / delta.abs().max(1e-4));
+                } else if matches!(i, AK_EYE_BLINK_L | AK_EYE_BLINK_R) {
+                    // The blink curve already eases to a 25 ms closure.
+                    // A second 45 ms filter would never let the lids meet.
+                    let blink = if i == AK_EYE_BLINK_L { blink_l } else { blink_r };
+                    if blink > 0. || self.smoothed[i] > 0.4 {
+                        a = if delta > 0. { 1. } else { 1. - (-dt / 0.018).exp() };
+                    }
+                }
+            }
+            self.smoothed[i] = (self.smoothed[i] + delta * a).clamp(0.0, 1.0);
         }
         // 4b. Sternocleidomastoid (SCM) contralateral neck-tendon tension coupled to head yaw.
         //     Stored in `weights[67]` (the unused 68th float of `HERO_MORPH_WEIGHTS`) for GPU skin relief.

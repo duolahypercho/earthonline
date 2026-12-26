@@ -1,0 +1,373 @@
+//! Bounded additional actions for a measured head with sparse expressions.
+//! All work here runs once, after integrity, topology and attachment checks.
+//! The rest mesh, verified source shapes and their pair correctives stay intact.
+
+use super::{Hero, Mesh};
+use crate::HeroMorphDelta;
+use crate::morphs::*;
+use glam::Vec3;
+
+fn ramp(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn influence(x: f32, radius: f32) -> f32 {
+    ramp(radius, 0., x.abs())
+}
+
+fn displacement(row: &[HeroMorphDelta], shape: usize) -> Vec3 {
+    row.iter()
+        .find(|d| d.shape_and_dx as u16 as usize == shape)
+        .map_or(Vec3::ZERO, |d| unpack_morph_delta(*d).1)
+}
+
+struct Rest {
+    mm: Vec3,
+    lower: f32,
+    blink: Vec3,
+    tag: u8,
+    tongue: bool,
+}
+
+impl Rest {
+    // Eye-relative coordinates in millimetres, normalized by eye spacing.
+    // Upper and lower lips coincide in a closed mouth. Their displacement
+    // under the verified jaw action distinguishes them at the contact line.
+    fn action(&self, key: usize) -> Vec3 {
+        let Vec3 { x, y, z } = self.mm;
+        let ax = x.abs();
+        let left = ramp(-9., 9., x);
+        let bilateral = |first: usize| if key == first { left } else { 1. - left };
+        let sign = x.signum();
+        if matches!(key, AK_EYE_WIDE_L | AK_EYE_WIDE_R) {
+            // Move the lid, tear line and lashes as one. Do not move the globe.
+            return -0.16 * self.blink * bilateral(AK_EYE_WIDE_L) * 1000.;
+        }
+        if matches!(key, AK_BROW_DOWN_L | AK_BROW_DOWN_R | AK_BROW_INNER_UP) {
+            let brow = influence(y - 21., 20.) * ramp(-8., 8., z) * ramp(65., 39., ax);
+            return if key == AK_BROW_INNER_UP {
+                Vec3::new(0., 6., 0.7) * (brow * influence(x, 39.))
+            } else {
+                Vec3::new(-0.091 * x, -4.2, 0.8) * (brow * bilateral(AK_BROW_DOWN_L))
+            };
+        }
+        if key == AK_TONGUE_OUT && self.tongue {
+            // The base stays attached. The tip lifts and extends between
+            // the arches, with less travel at the lateral borders.
+            let tip = ramp(-28., 17., z) * ramp(23., 7., ax) * ramp(-99., -77., y);
+            return Vec3::new(-0.18 * x, 6., 17.) * tip;
+        }
+        if matches!(key, AK_JAW_LEFT | AK_JAW_RIGHT | AK_JAW_FORWARD)
+            && matches!(self.tag, 0x58 | 0x11)
+        {
+            // A lateral excursion or protrusion carries the entire lower
+            // dental arch. Skin follows its authored jaw influence.
+            let offset = match key {
+                AK_JAW_FORWARD => Vec3::Z * 3.5,
+                AK_JAW_LEFT => Vec3::X * 4.5,
+                _ => Vec3::NEG_X * 4.5,
+            };
+            return offset * self.lower;
+        }
+        if self.tag != 0x11 {
+            return Vec3::ZERO;
+        }
+        if key == AK_CHEEK_PUFF {
+            let cheek = influence(ax - 44., 26.) * influence(y + 60., 39.) * ramp(-15., 12., z);
+            return Vec3::new(sign * 4.4, 0., 4.) * cheek;
+        }
+        if matches!(key, AK_NOSE_SNEER_L | AK_NOSE_SNEER_R) {
+            let ala = influence(ax - 16., 19.) * influence(y + 43., 28.) * ramp(12., 32., z);
+            return Vec3::new(sign * 1.2, 3.4, 0.75) * (ala * bilateral(AK_NOSE_SNEER_L));
+        }
+        let lateral = ramp(47., 21., ax);
+        let seam = y + 76.5 + 3. * ramp(8., 30., ax);
+        let mouth = lateral * ramp(5., 20., z) * influence(seam, 27.);
+        let lip = ramp(33., 15., ax) * ramp(12., 26., z) * influence(seam, 17.);
+        let center = influence(x, 27.);
+        let corner = influence(ax - 27., 21.) * influence(seam, 19.) * ramp(3., 17., z);
+        let lower = self.lower;
+        let upper = 1. - lower;
+        match key {
+            AK_MOUTH_PUCKER => {
+                Vec3::new(
+                    -0.44 * x,
+                    -0.12 * seam + (upper - lower) * (2. * center - 1.),
+                    4.3 + 2.5 * center,
+                ) * mouth
+            }
+            AK_MOUTH_FUNNEL => {
+                Vec3::new(-0.48 * x, (upper - lower) * (3.4 * center - 1.2), 4.5) * mouth
+            }
+            AK_MOUTH_STRETCH_L | AK_MOUTH_STRETCH_R => {
+                Vec3::new(0.20 * x, 0.7, -1.25) * (mouth * bilateral(AK_MOUTH_STRETCH_L))
+            }
+            AK_MOUTH_LEFT | AK_MOUTH_RIGHT => {
+                Vec3::X * mouth * if key == AK_MOUTH_LEFT { 5. } else { -5. }
+            }
+            AK_MOUTH_FROWN_L | AK_MOUTH_FROWN_R => {
+                Vec3::new(0.65 * sign, -5., -0.75) * (corner * bilateral(AK_MOUTH_FROWN_L))
+            }
+            AK_MOUTH_ROLL_LOWER => Vec3::new(0., 1.5, -4.6) * (lip * lower),
+            AK_MOUTH_ROLL_UPPER => Vec3::new(0., -0.7, -4.) * (lip * upper),
+            AK_MOUTH_SHRUG_LOWER => Vec3::new(0., 2.6, 1.45) * (mouth * lower),
+            AK_MOUTH_SHRUG_UPPER => Vec3::new(0., 2.1, 1.5) * (mouth * upper),
+            AK_MOUTH_PRESS_L | AK_MOUTH_PRESS_R => {
+                Vec3::new(0., -0.27 * seam, -1.2) * (lip * bilateral(AK_MOUTH_PRESS_L))
+            }
+            _ => Vec3::ZERO,
+        }
+    }
+}
+
+const ACTIONS: &[usize] = &[
+    AK_JAW_LEFT,
+    AK_JAW_RIGHT,
+    AK_JAW_FORWARD,
+    AK_TONGUE_OUT,
+    AK_MOUTH_FUNNEL,
+    AK_MOUTH_PUCKER,
+    AK_MOUTH_STRETCH_L,
+    AK_MOUTH_STRETCH_R,
+    AK_MOUTH_FROWN_L,
+    AK_MOUTH_FROWN_R,
+    AK_MOUTH_PRESS_L,
+    AK_MOUTH_PRESS_R,
+    AK_MOUTH_ROLL_LOWER,
+    AK_MOUTH_ROLL_UPPER,
+    AK_MOUTH_SHRUG_LOWER,
+    AK_MOUTH_SHRUG_UPPER,
+    AK_MOUTH_LEFT,
+    AK_MOUTH_RIGHT,
+    AK_BROW_DOWN_L,
+    AK_BROW_DOWN_R,
+    AK_BROW_INNER_UP,
+    AK_CHEEK_PUFF,
+    AK_EYE_WIDE_L,
+    AK_EYE_WIDE_R,
+    AK_NOSE_SNEER_L,
+    AK_NOSE_SNEER_R,
+];
+
+// Signed logarithmic area change of the triangles meeting at one vertex.
+// Positive when the surface gathers, zero in a rigid transformation.
+fn compression(rest: f32, deformed: f32) -> f32 {
+    if rest <= 1e-12 || deformed <= 1e-12 {
+        return 0.;
+    }
+    (rest / deformed).ln().clamp(-0.6, 0.6)
+}
+
+pub(super) fn add_actions(mesh: &mut Mesh, hero: &Hero, offset: Vec3) -> bool {
+    let mut authored = [false; crate::HERO_MORPH_COUNT];
+    for d in &mesh.morphs.deltas {
+        if let Some(v) = authored.get_mut(d.shape_and_dx as u16 as usize) {
+            *v = true;
+        }
+    }
+    if !authored[AK_JAW_OPEN] || authored[VI_PP..=VI_U].contains(&true) {
+        return false;
+    }
+    let [a, b] = hero.eyes.map(|p| Vec3::from_slice(&p));
+    let spacing = a.distance(b);
+    if !(0.046..=0.086).contains(&spacing) {
+        return false;
+    }
+    let origin = (a + b) * 0.5 + offset;
+    let scale = spacing / 0.068;
+    let src = &mesh.morphs;
+    let mut rows = vec![Vec::new(); mesh.tier.vertices.len()];
+    let mut points = Vec::new();
+    for (i, (v, e)) in mesh.tier.vertices.iter().zip(&mesh.extra).enumerate() {
+        if let Some(h) = src.headers.get(src.vertex_header[i] as usize) {
+            let base = h.delta_offset as usize;
+            rows[i].extend_from_slice(&src.deltas[base..base + h.delta_count as usize]);
+        }
+        let tag = e.attrs[3];
+        if !matches!(tag, 0x11 | 0x87 | 0x75 | 0x58) {
+            continue;
+        }
+        let mm = (Vec3::from(v.pos) - origin) * (1000. / scale);
+        let jaw = -displacement(&rows[i], AK_JAW_OPEN).y / scale;
+        let blink = displacement(&rows[i], AK_EYE_BLINK_L) + displacement(&rows[i], AK_EYE_BLINK_R);
+        points.push((
+            i,
+            Rest {
+                mm,
+                lower: if tag == 0x58 {
+                    ramp(0.007, 0.012, jaw)
+                } else {
+                    ramp(0.006, 0.026, jaw)
+                },
+                tongue: tag == 0x58 && e.attrs[0] == 120 && e.hd_uv[0] < 29491,
+                blink: blink / scale,
+                tag,
+            },
+        ));
+    }
+    let pos: Vec<_> = mesh
+        .tier
+        .vertices
+        .iter()
+        .map(|v| Vec3::from(v.pos))
+        .collect();
+    // Estimate the change of the area-weighted normal on the deformed
+    // surface. Subtract the same estimate at rest to retain authored normals.
+    let mut dp = vec![Vec3::ZERO; pos.len()];
+    let mut dn = vec![Vec3::ZERO; pos.len()];
+    let mut base = vec![Vec3::ZERO; pos.len()];
+    let mut rest_area = vec![0f32; pos.len()];
+    let mut area = vec![0f32; pos.len()];
+    let tris: Vec<_> = mesh
+        .tier
+        .indices
+        .chunks_exact(3)
+        .filter_map(|t| {
+            let ids = [t[0] as usize, t[1] as usize, t[2] as usize];
+            if !matches!(mesh.extra[ids[0]].attrs[3], 0x11 | 0x87 | 0x75 | 0x58) {
+                return None;
+            }
+            let [a, b, c] = ids.map(|i| pos[i]);
+            let n = (b - a).cross(c - a);
+            let a = n.length();
+            for i in ids {
+                base[i] += n;
+                rest_area[i] += a;
+            }
+            Some(ids)
+        })
+        .collect();
+    for (key, &present) in authored.iter().enumerate().skip(AK_BROW_DOWN_L) {
+        if !present && !ACTIONS.contains(&key) {
+            continue;
+        }
+        for (i, p) in &points {
+            dp[*i] = if present {
+                displacement(&rows[*i], key)
+            } else {
+                p.action(key) * (0.001 * scale)
+            };
+            dn[*i] = Vec3::ZERO;
+            area[*i] = 0.;
+        }
+        for &ids in &tris {
+            let [a, b, c] = ids.map(|i| pos[i] + dp[i]);
+            let n = (b - a).cross(c - a);
+            let a = n.length();
+            for i in ids {
+                dn[i] += n;
+                area[i] += a;
+            }
+        }
+        for (i, p) in &points {
+            let i = *i;
+            let d = if present {
+                let Some(d) = rows[i]
+                    .iter_mut()
+                    .find(|d| d.shape_and_dx as u16 as usize == key)
+                else {
+                    continue;
+                };
+                d
+            } else {
+                let delta = dn[i].normalize_or_zero() - base[i].normalize_or_zero();
+                if dp[i].length_squared() <= 1e-10 && delta.length_squared() <= 0.0001 {
+                    continue;
+                }
+                rows[i].push(pack_morph_delta(key as u16, dp[i], delta));
+                rows[i].last_mut().unwrap()
+            };
+            if p.tag == 0x11 {
+                // Reuse the spare half-word. The velocity shader still sees
+                // exactly the original xyz deltas, including pair residuals.
+                d.dnz_pad |= u32::from(f32_to_f16(compression(rest_area[i], area[i]))) << 16;
+            }
+        }
+    }
+    mesh.morphs = finalize_morphs(rows);
+    for (e, &h) in mesh.extra.iter_mut().zip(&mesh.morphs.vertex_header) {
+        e.morph_vertex = h;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portrait_lip_actions_respect_contact_and_preserve_teeth_and_globes() {
+        let top = Rest {
+            mm: Vec3::new(14., -76., 31.),
+            tag: 0x11,
+            tongue: false,
+            lower: 0.,
+            blink: Vec3::ZERO,
+        };
+        let bottom = Rest { lower: 1., ..top };
+        assert_eq!(top.action(AK_MOUTH_ROLL_LOWER), Vec3::ZERO);
+        assert!(bottom.action(AK_MOUTH_ROLL_LOWER).z < -2.);
+        assert!(top.action(AK_MOUTH_FUNNEL).y > bottom.action(AK_MOUTH_FUNNEL).y);
+        assert!(top.action(AK_MOUTH_PUCKER).x < 0.);
+        assert!(top.action(AK_MOUTH_STRETCH_L).x > 0.);
+        for tag in [0x58, 0x54, 0x55] {
+            let rigid = Rest { tag, ..top };
+            for &k in ACTIONS {
+                assert_eq!(rigid.action(k), Vec3::ZERO);
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_strain_is_signed_and_does_not_change_the_normal() {
+        let n = Vec3::new(0.03, -0.02, 0.041);
+        let mut d = pack_morph_delta(AK_CHEEK_SQUINT_L as u16, Vec3::Y * 0.003, n);
+        let before = unpack_morph_delta(d);
+        d.dnz_pad |= u32::from(f32_to_f16(compression(0.8, 0.6))) << 16;
+        assert_eq!(before, unpack_morph_delta(d));
+        let c = f16_to_f32((d.dnz_pad >> 16) as u16);
+        assert!(c > 0.25 && (c + compression(0.6, 0.8)).abs() < 0.001);
+        assert_eq!(compression(1., 1.), 0.);
+        assert_eq!(compression(0., 0.), 0.);
+    }
+
+    #[test]
+    fn portrait_lower_teeth_follow_the_jaw_while_only_the_tip_extends() {
+        let arch = Rest {
+            mm: Vec3::new(0., -75., 17.),
+            tag: 0x58,
+            tongue: false,
+            lower: 1.,
+            blink: Vec3::ZERO,
+        };
+        assert_eq!(arch.action(AK_TONGUE_OUT), Vec3::ZERO);
+        assert_eq!(arch.action(AK_JAW_LEFT), -arch.action(AK_JAW_RIGHT));
+        assert!(arch.action(AK_JAW_FORWARD).z > 3.);
+        let tip = Rest {
+            tongue: true,
+            ..arch
+        };
+        assert!(tip.action(AK_TONGUE_OUT).z > 15.);
+        let base = Rest {
+            mm: Vec3::new(0., -102., -40.),
+            ..tip
+        };
+        assert_eq!(base.action(AK_TONGUE_OUT), Vec3::ZERO);
+    }
+
+    #[test]
+    fn portrait_lid_lifts_lashes_with_the_existing_blink() {
+        for tag in [0x11, 0x87, 0x75] {
+            let p = Rest {
+                mm: Vec3::new(34., 4., 14.),
+                tag,
+                tongue: false,
+                lower: 0.,
+                blink: -0.01 * Vec3::Y,
+            };
+            assert!(p.action(AK_EYE_WIDE_L).y > 1.);
+            assert_eq!(p.action(AK_EYE_WIDE_R), Vec3::ZERO);
+        }
+    }
+}

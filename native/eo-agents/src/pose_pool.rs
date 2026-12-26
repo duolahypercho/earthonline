@@ -11,6 +11,7 @@
 
 pub(crate) mod actor_retarget;
 mod carry;
+mod posture;
 pub mod struck; // (`--struck-joints`) a person whom a car knocked down, from the physics' parts
 
 use crate::human_dna::CitizenDna;
@@ -1051,6 +1052,7 @@ pub fn build_car_transfer_pose(
 #[derive(Clone, Debug)]
 struct LiveSlotState {
     fitted: bool,
+    standing: f32,
     carry: Option<Box<carry::Transition>>,
     last_pose: BipPose,
     blend_from: BipPose,
@@ -1314,6 +1316,12 @@ impl LivePosePool {
             });
             let live_motion_on = crate::npc_live_motion::enabled() && req.pose_override.is_none();
             let portrait = portrait_model == Some(req.agent.model);
+            let free = portrait && walker && rest.is_some()
+                && lib.meta.metahuman_actor.as_ref().is_some_and(|c| c.portrait_mesh.is_some())
+                && carry.is_none()
+                && occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None;
+            let relaxed = free && matches!(req.agent.clip, crate::CLIP_IDLE | crate::CLIP_TALK)
+                && req.agent.speed < 0.15;
             let mut baked = None;
             let mut pose = if let Some(ov) = req.pose_override {
                 ov.clone()
@@ -1381,13 +1389,19 @@ impl LivePosePool {
                 base
             };
 
+            if relaxed {
+                posture::upper(&mut pose, posture::support(time, req.citizen_key));
+            } else if free && req.agent.speed > 0.15 {
+                let weight = smoothstep(0.15, 0.60, req.agent.speed);
+                posture::swing(&mut pose, weight);
+            }
             // 2. Smooth clip/activity crossfading per persistent citizen key.
             let state_key = {
                 let social = req.rich.map_or(0u64, |r| r.social_state as u64);
                 let act = req.rich.map_or(0u64, |r| r.activity_hint as u64);
                 let car = req.rich.map_or(0u64, |r| r.car_access as u64);
                 let moving = (req.agent.speed > 0.25) as u64;
-                ((req.agent.clip as u64) & 0xf) | (social << 4) | (act << 10) | (car << 16) | (moving << 22)
+                ((req.agent.clip as u64) & 0xf) | (social << 4) | (act << 10) | (car << 16) | (moving << 22) | ((relaxed as u64) << 23)
             };
             let forward = world_rot * Vec3::Z;
             let yaw = forward.x.atan2(forward.z);
@@ -1399,6 +1413,7 @@ impl LivePosePool {
             let is_new_slot = !self.states.contains_key(&req.citizen_key);
             let slot_state = self.states.entry(req.citizen_key).or_insert_with(|| LiveSlotState {
                 fitted: rest.is_some(),
+                standing: f32::from(relaxed),
                 carry: None,
                 last_pose: pose.clone(),
                 blend_from: pose.clone(),
@@ -1550,6 +1565,14 @@ impl LivePosePool {
             }
             slot_state.last_pose = pose.clone();
 
+            let goal = f32::from(relaxed);
+            if elapsed > 0.5 || !walker {
+                slot_state.standing = goal;
+            } else if slot_state.standing != goal {
+                let step = dt / slot_state.blend_duration;
+                slot_state.standing += (goal - slot_state.standing).clamp(-step, step);
+            }
+
             // The fitted sole must meet the ground in the final blended pose.
             // Its toe roll is independent of the shin, even on a flat floor.
             if let Some(rest) = rest
@@ -1557,7 +1580,10 @@ impl LivePosePool {
             {
                 let interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
                 let floor = |x, z| if interior { f64::from(world_pos.y) } else { ground_fn(x, z) };
-                match rest.grounded(&pose, world_pos, world_rot, scale, floor) {
+                let loaded = (slot_state.standing > 0.).then(|| {
+                    posture::transfer(&pose, slot_state.standing * posture::support(time, req.citizen_key))
+                });
+                match rest.grounded(loaded.as_ref().unwrap_or(&pose), world_pos, world_rot, scale, floor) {
                     Ok(aligned) => pose = aligned,
                     Err(error) => {
                         static WARN: std::sync::Once = std::sync::Once::new();
@@ -1723,7 +1749,8 @@ impl LivePosePool {
                 None
             };
             // Transform eye target into exact post-clip + post-IK head-local space for binocular vergence.
-            let head_local_target = look_local_for_eyes.map(|v| pose.dq[J_HEAD].inverse() * v);
+            let head_local_target = look_local_for_eyes.map(|v| pose.dq[J_HEAD].inverse() * v)
+                .or_else(|| relaxed.then(|| posture::fixation(time, req.citizen_key)));
 
             // 4. Procedural FacialController (67 morph weights + slot 67 SCM tension, binocular eyes,
             //    corneal-bulge eyelid tracking, asymmetric micro-blinks/twitches, pupil, flush, wrinkles).
@@ -1824,7 +1851,11 @@ impl LivePosePool {
                 let t = ((req.dist_to_cam - LIPS_NEAR_M) / (LIPS_FAR_M - LIPS_NEAR_M)).clamp(0.0, 1.0);
                 facial_in.speaking *= 1.0 - t * t * (3.0 - 2.0 * t);
             }
-            let facial = slot_state.facial.step(&facial_in);
+            let facial = if portrait && lib.meta.metahuman_actor.as_ref().is_some_and(|c| c.speech_rig) {
+                slot_state.facial.step_portrait(&facial_in)
+            } else {
+                slot_state.facial.step(&facial_in)
+            };
 
             // Apply binocular eye bone rotations + subtle jaw pitch in exact post-IK head-local axes.
             // When `--npc-live-motion` is active, `step_npc_pose` already posed macro eye anticipation on
@@ -2176,6 +2207,46 @@ pub fn is_expressive_social(s: SocialState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portrait_rest_motion_keeps_the_foot_targets_and_hand_lengths() {
+        let p = BipPose::bind(&synthetic_bind());
+        let mut q = p.clone();
+        posture::upper(&mut q, 0.85);
+        let q = posture::transfer(&q, 0.85);
+        assert!(q.pos[J_PELVIS].x > p.pos[J_PELVIS].x);
+        for foot in [J_L_FOOT, J_L_TOE, J_R_FOOT, J_R_TOE] {
+            assert_eq!(q.pos[foot], p.pos[foot]);
+            assert_eq!(q.dq[foot], p.dq[foot]);
+        }
+        for wrist in [J_L_HAND, J_R_HAND] {
+            for digit in 0..4 {
+                let base = wrist + 4 + digit * 3;
+                for i in base..base + 2 {
+                    let length = |p: &BipPose| (p.pos[i + 1] - p.pos[i]).length();
+                    assert!((length(&q) - length(&p)).abs() < 1e-5);
+                    assert!(q.dq[i].is_normalized());
+                }
+            }
+        }
+        assert!(posture::fixation(2., 5).distance(posture::fixation(2.001, 5)) < 0.01);
+    }
+
+    #[test]
+    fn portrait_walk_retains_stride_and_wrist_swing() {
+        let p = BipPose::bind(&synthetic_bind());
+        let mut q = p.clone();
+        posture::swing(&mut q, 1.);
+        for j in [J_L_HAND, J_R_HAND] {
+            let span = |p: &BipPose| p.pos[j].distance(p.pos[j - 2]);
+            assert!((span(&q) - span(&p)).abs() < 1e-5);
+            assert!((q.pos[j].z - p.pos[j].z).abs() < 1e-5);
+        }
+        for i in J_L_THIGH..LIVE_POSE_JOINTS {
+            assert_eq!(q.pos[i], p.pos[i]);
+            assert_eq!(q.dq[i], p.dq[i]);
+        }
+    }
 
     fn synthetic_bind() -> Vec<[f32; 3]> {
         let mut b = vec![[0.0f32; 3]; LIVE_POSE_JOINTS];
