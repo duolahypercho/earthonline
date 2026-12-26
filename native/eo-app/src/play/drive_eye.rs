@@ -267,6 +267,8 @@ impl DriveEye {
     pub(super) fn cut(&mut self, seated: bool) -> bool {
         // (`--car-cabin-shadows`) from the seat the first shadow cascade is the cabin's
         eo_look::shadow::set_seat_view(seated);
+        // (`--car-eye-flow`) and the eye exposes for the road, not the dark cabin
+        eo_look::shadow::set_seat_meter(seated && head::flow());
         std::mem::replace(&mut self.seated, seated) != seated && !(head::flow() && (self.handing || self.transfer.is_some()))
     }
 

@@ -1170,7 +1170,8 @@ impl DriveCamera {
             feel.heading_rate = 0.0;
         } else {
             let target = feel.heading_target + wrap_angle(yaw - feel.heading_target);
-            (feel.heading, feel.heading_rate) = feel::critically_damped(feel.heading, feel.heading_rate, feel.heading_target, target, feel::HEADING_OMEGA, dt, false);
+            let omega = if feel.breathe { feel::BREATHE_HEADING_OMEGA } else { feel::HEADING_OMEGA };
+            (feel.heading, feel.heading_rate) = feel::critically_damped(feel.heading, feel.heading_rate, feel.heading_target, target, omega, dt, false);
             feel.heading_target = target;
             if feel.heading_target.abs() > 64.0 * std::f64::consts::PI {
                 // keep the unwrapped angles small; the spring only reads their difference
@@ -1201,8 +1202,18 @@ impl DriveCamera {
         }
         feel.datum = datum;
         feel.live = true;
+        if placed {
+            (feel.slow, feel.slow_rate) = (speed.abs(), 0.0);
+        } else {
+            (feel.slow, feel.slow_rate) = feel::critically_damped(feel.slow, feel.slow_rate, feel.last_speed.abs(), speed.abs(), feel::BREATHE_OMEGA, dt, false);
+        }
+        feel.last_speed = speed;
         // the boom hangs from the sprung anchor; the lens keeps `pose`'s floor over the road
-        let eye = desired.position + (feel.anchor - datum);
+        let mut eye = desired.position + (feel.anchor - datum);
+        // longer or shorter along the ground, its height held
+        let long = 1.0 + feel.stretch();
+        eye.x = datum.x + (eye.x - datum.x) * long;
+        eye.z = datum.z + (eye.z - datum.z) * long;
         let position = DVec3::new(eye.x, eye.y.max(datum.y + 0.55), eye.z);
         DrivePose { pivot, position, look_dir: lifted_aim(position, aim, lift), fov_deg: desired.fov_deg, framing_distance: desired.framing_distance }
     }
@@ -1293,9 +1304,32 @@ pub mod feel {
         /// The point the boom hangs from (the datum through its spring) and its velocity.
         pub(super) anchor: DVec3,
         pub(super) anchor_vel: DVec3,
+        /// Whether the car runs ahead of the lens under power and comes back toward it under the
+        /// brakes (`stretch`), and the turn follows a quarter second behind.
+        pub breathe: bool,
+        /// The speed through its spring, its rate, and the speed of the frame before.
+        pub(super) slow: f64,
+        pub(super) slow_rate: f64,
+        pub(super) last_speed: f64,
     }
 
+    /// The speed spring (rad/s): it trails a steady acceleration a by 2 a / omega m/s, so a launch
+    /// at 4 m/s^2 opens the boom by a tenth, and it settles in about a second.
+    pub const BREATHE_OMEGA: f64 = 4.0;
+    /// The boom's growth per m/s the car has run ahead of the spring, and its bounds: 8 to 12 %
+    /// on a launch and as much closer under hard braking (the owner's reference, Forza Horizon's
+    /// chase view; judged by eye there, not measured).
+    pub const BREATHE_PER_MPS: f64 = 0.05;
+    pub const BREATHE_NEAR: f64 = -0.10;
+    pub const BREATHE_FAR: f64 = 0.12;
+    /// The heading spring while the camera breathes: a steady turn trails by 2 / omega, 0.27 s.
+    pub const BREATHE_HEADING_OMEGA: f64 = 7.5;
+
     impl DriveFeel {
+        /// The share the boom is longer (shorter: negative) than at a steady speed.
+        pub fn stretch(&self) -> f64 {
+            if self.breathe { ((self.last_speed.abs() - self.slow) * BREATHE_PER_MPS).clamp(BREATHE_NEAR, BREATHE_FAR) } else { 0.0 }
+        }
         /// Forget the springs: the next pose starts afresh (a new vehicle, back on foot).
         pub fn reset(&mut self) {
             *self = Self::default();
@@ -2525,6 +2559,58 @@ mod tests {
                 assert!(angle > last_angle + 1e-4 && p.look_dir.y > plain.look_dir.y, "{s} m/s: {angle} rad");
             }
             last_angle = angle;
+        }
+    }
+
+    /// (`breathe`) A launch at 4 m/s^2, a steady stretch, a stop at 8 m/s^2, rest, then a bend:
+    /// the boom grows under power and shortens under the brakes, the view widens with speed,
+    /// the turn follows a quarter second behind, nothing moves at rest, and 30 and 120 frames a
+    /// second see the same.
+    #[test]
+    fn the_chase_camera_breathes_with_the_car() {
+        // (time, along, speed, yaw)
+        let path = |t: f64| -> (f64, f64, f64) {
+            let (launch, cruise, brake) = (7.0, 3.0, 3.5);
+            if t < launch {
+                (2.0 * t * t, 4.0 * t, 0.0)
+            } else if t < launch + cruise {
+                (98.0 + 28.0 * (t - launch), 28.0, 0.0)
+            } else if t < launch + cruise + brake {
+                let b = t - launch - cruise;
+                (182.0 + 28.0 * b - 4.0 * b * b, 28.0 - 8.0 * b, 0.0)
+            } else if t < 17.0 {
+                (231.0, 0.0, 0.0)
+            } else {
+                (231.0, 0.0, 0.5 * (t - 17.0))
+            }
+        };
+        let dc = DriveCamera::default();
+        let run = |fps: f64| -> Vec<(f64, f64, f64, f64)> {
+            let mut feel = feel::DriveFeel { breathe: true, ..Default::default() };
+            let mut plain = feel::DriveFeel::default(); // the same camera without the breathing
+            (0..=(20.0 * fps) as usize)
+                .map(|f| {
+                    let t = f as f64 / fps;
+                    let (along, speed, yaw) = path(t);
+                    let datum = DVec3::new(0.0, 0.0, along);
+                    let v = sedan_at(datum, yaw);
+                    let p = dc.pose_feel(&mut feel, datum, yaw, speed, Some(&v), 16.0 / 9.0, 1.0 / fps);
+                    let q = dc.pose_feel(&mut plain, datum, yaw, speed, Some(&v), 16.0 / 9.0, 1.0 / fps);
+                    let far = |e: DVec3| DVec3::new(e.x - datum.x, 0.0, e.z - datum.z).length();
+                    (far(p.position) / far(q.position), p.fov_deg, (yaw - feel.heading()) / 0.5, p.position.z)
+                })
+                .collect()
+        };
+        let (a, b) = (run(30.0), run(120.0));
+        let at = |t: f64| b[(t * 120.0) as usize];
+        let (launch, cruise, braking, rest, bend) = (at(3.0), at(9.9), at(11.5), at(16.5), at(19.5));
+        assert!((1.08..=1.13).contains(&launch.0), "launch {}", launch.0);
+        assert!((cruise.0 - 1.0).abs() < 0.01 && (3.0..=6.0).contains(&(cruise.1 - at(0.0).1)), "cruise {} {}", cruise.0, cruise.1);
+        assert!((0.86..=0.93).contains(&braking.0), "braking {}", braking.0);
+        assert!((rest.0 - 1.0).abs() < 2e-3 && (at(16.0).3 - rest.3).abs() < 2e-3, "still at rest {} {}", at(16.0).3, rest.3);
+        assert!((0.2..=0.3).contains(&bend.2), "the turn follows {} s behind", bend.2);
+        for k in 0..a.len() {
+            assert!((a[k].0 - b[4 * k].0).abs() < 0.01 && (a[k].3 - b[4 * k].3).abs() < 0.05, "30 and 120 at {k}: {:?} {:?}", a[k], b[4 * k]);
         }
     }
 

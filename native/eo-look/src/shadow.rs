@@ -51,6 +51,17 @@ pub fn set_seat_view(seated: bool) {
     SEAT_VIEW.store(seated, Ordering::Relaxed);
 }
 
+static SEAT_METER: AtomicBool = AtomicBool::new(false);
+
+/// Whether the camera's meter reads through the glass from a car's seat this frame (the app says so).
+pub fn set_seat_meter(on: bool) {
+    SEAT_METER.store(on, Ordering::Relaxed);
+}
+
+pub fn seat_meter() -> bool {
+    SEAT_METER.load(Ordering::Relaxed)
+}
+
 /// The cascades' far edges as shares of near to far.
 fn breaks(near: f64, far: f64, seat: bool) -> Vec<f64> {
     match seat {
