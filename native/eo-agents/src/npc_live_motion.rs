@@ -3498,9 +3498,9 @@ where
         let local = eye_mid * scale + pose.dq[J_HEAD] * fixation;
         target_world_chosen = Some((world_pos + world_rot * local, 1.0));
     }
-    let eye_mid_body = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
     let mut depth_target = None;
     if let Some((world_tgt, raw_w)) = target_world_chosen {
+        let eye_mid_body = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
         let eye_mid_world = world_pos + world_rot * (eye_mid_body * scale);
         let delta_w = world_tgt - eye_mid_world;
         if delta_w.is_finite() && delta_w.length_squared() > 1e-4 {
@@ -3627,6 +3627,8 @@ where
         + action_fx.covert_eye_pitch_add)
         .clamp(-0.48, 0.50);
 
+    // Record the centre before rotating the spine, neck or head.
+    let eye_mid_body = 0.5 * (pose.pos[J_LEYE] + pose.pos[J_REYE]);
     // 1. Shoulders follow slowest (tau = 0.36 s)
     let sh_step = wrap_angle(want_shoulder_yaw - state.shoulder_yaw) * exp_alpha(dt, TAU_SHOULDER_S);
     state.shoulder_yaw = (state.shoulder_yaw + sh_step).clamp(-MAX_SHOULDER_YAW_RAD, MAX_SHOULDER_YAW_RAD);
