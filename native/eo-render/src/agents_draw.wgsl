@@ -2853,6 +2853,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     if (car_on && ag_dg_in > 0.0 && car.cg >= 0.0 && car.role != AG_ROLE_CHROME && car.role != AG_ROLE_REFLECTOR) {
         let a = ag_agents[in.agent];
         ag_dg_vis = ag_dg_windows(in.local, normalize(ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), g.s.n)), a.model);
+        if (ag_leaf_open(a)) {
+            ag_dg_vis = min(ag_dg_vis + ag_dg_doorway(in.local, a.model), 0.55);
+        }
         let at = ag_dg_at(vec2<f32>(car.cg, ag_dg_sun), ag_dg_in, ag_dg_vis);
         car.cg = at.x;
         ag_dg_sun = at.y;
@@ -2865,6 +2868,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:CAR_DAY_GLASS+
     let cg_in = select(0.0, car.cg - (1.0 - ag_dg_in), ag_dg_in > 0.0); // (the cabin's share times its glass, for the bounce below)
     car.cg = ag_dg_traced(car.cg);
+    // (`--car-openings`) with a leaf open, what lies behind it takes no ray-traced shade: the
+    // rays' car is shut, so an engine bay or a boot met a lid that is not there and went black
+    if (car_on && car.role != AG_ROLE_TYRE && ag_leaf_open(ag_agents[in.agent]) && ag_under_lid(in.local, ag_agents[in.agent].model)) {
+        car.cg = 0.0;
+    }
 // sf:end
 // sf:CAR_GLASS+
     // CAR_RECEIVER_KEEP
@@ -6161,6 +6169,29 @@ fn ag_dg_windows(p: vec3<f32>, n: vec3<f32>, model: u32) -> f32 {
 // The dials' and screens' own light at night on what is round them, frame units: a cluster of
 // 0.3 cd behind the wheel and a centre screen of 0.8 cd (dimmed night screens, 20 to 40 cd/m2
 // over 0.02 to 0.04 m^2), over the square of the way (`skyu.spare`: units per lux, lamps lit).
+// Something of this car stands open (eo-agents occupants/openings.rs: the clip's top bits).
+fn ag_leaf_open(a: AgAgent) -> bool {
+    return (a.clip >> 28u) != 0u;
+}
+
+// In the engine bay ahead of the windscreen's foot or in the boot behind the rear one, between
+// the floor pan and the lids.
+fn ag_under_lid(p: vec3<f32>, model: u32) -> bool {
+    let md = ag_models[model];
+    let fr = ag_cg_frame(model);
+    let hw = 0.5 * abs(md.wheel[0].x - md.wheel[1].x);
+    let rear = min(2.0 * md.center.z - fr.w, md.wheel[2].z);
+    return (abs(p.x) < hw) & (p.y > 0.3) & (p.y < 0.5 * fr.y + 0.3) & ((p.z > fr.w - 0.15) | (p.z < rear));
+}
+
+// What an open door adds to the share of the sky and street a part near the body's side takes:
+// a doorway is about as wide again as the window over it, seen from the sill and the seats.
+fn ag_dg_doorway(p: vec3<f32>, model: u32) -> f32 {
+    let md = ag_models[model];
+    let hw = 0.5 * abs(md.wheel[0].x - md.wheel[1].x);
+    return 0.2 * smoothstep(0.35, 0.95, abs(p.x) / max(hw, 0.1));
+}
+
 fn ag_dg_dials(p: vec3<f32>, model: u32) -> vec3<f32> {
     let fr = ag_cg_frame(model);
     let belt = 0.5 * fr.y + 0.26;
