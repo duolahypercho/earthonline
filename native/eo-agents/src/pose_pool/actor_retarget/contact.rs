@@ -683,6 +683,32 @@ mod tests {
     }
 
     #[test]
+    fn standing_weight_transfer_does_not_accumulate_pelvis_roll() {
+        use crate::npc_live_motion::{LiveMotionInput, LiveMotionState, MotionProfile, step_profiled_pose};
+        use crate::pose_pool::{J_PELVIS, posture};
+        let (rest, base) = step_fixture();
+        let bind = &rest.bind;
+        let floor = |_: f64, _: f64| 0.;
+        for hz in [30, 60, 120, 240] {
+            let mut state = LiveMotionState::new(7);
+            let mut feet = Footing::default();
+            let mut input = LiveMotionInput { citizen_key: 7, dt: 1. / hz as f32, ..Default::default() };
+            for frame in 0..hz {
+                input.time = f64::from(frame) / f64::from(hz);
+                let shift = posture::support(input.time, input.citizen_key);
+                let (pose, _, _) = step_profiled_pose(
+                    &mut state, &base, bind, &input, floor, MotionProfile::RestingPortrait(shift), true,
+                );
+                let loaded = posture::transfer(&pose, shift);
+                let solved = rest.grounded(&loaded, Vec3::ZERO, Quat::IDENTITY, 1., floor, Some(&mut feet)).unwrap();
+                let roll = solved.dq[J_PELVIS].angle_between(base.dq[J_PELVIS]);
+                assert!(roll < 0.12, "{hz} Hz frame {frame}: pelvis roll {roll} rad");
+                state.finish_tread(&solved, bind, feet.planted(bind, 1.), floor, frame == 0);
+            }
+        }
+    }
+
+    #[test]
     fn portrait_turn_in_place_steps_across_wrap_without_sliding_either_sole() {
         let (rest, pose) = step_fixture();
         let bind = rest.bind;
