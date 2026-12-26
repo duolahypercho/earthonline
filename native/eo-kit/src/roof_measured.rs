@@ -174,6 +174,12 @@ pub fn target(m: &RoofMeasure, wall: Option<[f32; 3]>) -> [f32; 3] {
 
 /// A tag for the kit tile cache key: the neutral rule when on.
 pub fn cache_tag() -> String {
+    // (the kit tiles' and far bakes' key: `--side-walls` draws them too)
+    let side = if crate::side_walls::on() { "|side-walls-v1" } else { "" };
+    roof_tag() + side
+}
+
+fn roof_tag() -> String {
     if rc::table().is_some() && true_roofs() {
         "true-roofs-v1".into()
     } else if rc::table().is_some() && feature_on("neutral") {

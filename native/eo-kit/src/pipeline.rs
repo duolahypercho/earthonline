@@ -1083,13 +1083,16 @@ pub(crate) fn emit_rung(
     // (a part that moves, `apart`, touches nothing for good)
     let others = (crate::mesh::edge_bevel_enabled() && crate::free_edges::enabled())
         .then(|| crate::free_edges::Neighbours::new(parts.iter().filter(|p| !apart(p))));
+    let side = crate::side_walls::finish(planned, &drawn);
     for part in &parts {
-        let name = drawn.materials.get(&part.slot).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| wall.clone());
+        let name = crate::side_walls::name_for(planned, part, side.as_deref())
+            .or_else(|| drawn.materials.get(&part.slot).cloned().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| wall.clone());
         let mesh = if apart(part) { &mut aside } else { &mut out };
         let k = match mesh.groups.iter().position(|g| g.0 == name) {
             Some(k) => k,
             None => {
-                let tint = drawn.tints.get(&name).copied();
+                let tint = drawn.tints.get(&name).copied().or_else(|| name.contains('@').then(|| material_tint(&name)).flatten());
                 mesh.groups.push((name.clone(), tint, Sink::default()));
                 mesh.groups.len() - 1
             }

@@ -51,7 +51,8 @@ pub mod pipeline;
 pub mod presidio; // the Presidio and GGNRA rule (off-white walls, red tile roofs)
 pub mod relief; // kit building relief (`--kit-relief`): roof plant as equipment, flashing, copings with drips and bevels
 pub mod rng;
-pub mod roof_measured; // roof finishes tinted to the measured aerial colour
+pub mod roof_measured;
+pub mod side_walls; // (`--side-walls`) // roof finishes tinted to the measured aerial colour
 pub mod roof_plant;
 pub mod row_house;
 pub mod shop_ground;
