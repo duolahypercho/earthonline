@@ -10,8 +10,9 @@
 #   EO_NPC_LLM_HOST     Bind host (default: 127.0.0.1)
 #   EO_NPC_LLM_PORT     Bind port (default: 8088)
 #   EO_NPC_LLM_THREADS  CPU threads for generation (default: 8)
-#   EO_NPC_LLM_CTX      Total context tokens (default: 2048)
-#   EO_NPC_LLM_SLOTS    Parallel server slots (default: 2)
+#   EO_NPC_LLM_CTX      Total shared KV context tokens across parallel slots (default: 4096)
+#   EO_NPC_LLM_PARALLEL Parallel server slots (default: 4; falls back to EO_NPC_LLM_SLOTS)
+#   EO_NPC_LLM_SLOTS    Legacy alias for EO_NPC_LLM_PARALLEL
 
 set -euo pipefail
 
@@ -19,38 +20,41 @@ MODEL="${EO_NPC_LLM_MODEL:-$HOME/.cache/earth-online/llm/Qwen3-1.7B-Q4_K_M.gguf}
 HOST="${EO_NPC_LLM_HOST:-127.0.0.1}"
 PORT="${EO_NPC_LLM_PORT:-8088}"
 THREADS="${EO_NPC_LLM_THREADS:-8}"
-CTX="${EO_NPC_LLM_CTX:-2048}"
-SLOTS="${EO_NPC_LLM_SLOTS:-2}"
+CTX="${EO_NPC_LLM_CTX:-4096}"
+SLOTS="${EO_NPC_LLM_PARALLEL:-${EO_NPC_LLM_SLOTS:-4}}"
 EXTRA_ARGS=()
 
 usage() {
   cat <<EOF
 Usage: $(basename "$0") [options] [-- <extra llama-server args>]
 
-Starts llama-server strictly on CPU (-ngl 0, 0% GPU usage) for Earth Online live NPC dialogue.
+Starts llama-server strictly on CPU (-ngl 0 --device none, 0% GPU usage) for Earth Online
+live NPC dialogue and autonomous WorldMind cognition.
 
 Options:
   --model PATH      Path to local GGUF model (default: $MODEL)
   --host HOST       Bind address (default: $HOST)
   --port PORT       TCP port (default: $PORT)
   --threads N       CPU threads (default: $THREADS)
-  --ctx N           Context size in tokens (default: $CTX)
-  --slots N         Parallel slots (default: $SLOTS)
+  --ctx N           Shared KV context size in tokens (default: $CTX)
+  --parallel N      Parallel server slots -np N (default: $SLOTS)
+  --slots N         Alias for --parallel N
   -h, --help        Show this help
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --model)   MODEL="$2"; shift 2 ;;
-    --host)    HOST="$2"; shift 2 ;;
-    --port)    PORT="$2"; shift 2 ;;
-    --threads) THREADS="$2"; shift 2 ;;
-    --ctx)     CTX="$2"; shift 2 ;;
-    --slots)   SLOTS="$2"; shift 2 ;;
-    -h|--help) usage; exit 0 ;;
-    --)        shift; EXTRA_ARGS+=("$@"); break ;;
-    *)         EXTRA_ARGS+=("$1"); shift ;;
+    --model)    MODEL="$2"; shift 2 ;;
+    --host)     HOST="$2"; shift 2 ;;
+    --port)     PORT="$2"; shift 2 ;;
+    --threads)  THREADS="$2"; shift 2 ;;
+    --ctx)      CTX="$2"; shift 2 ;;
+    --parallel) SLOTS="$2"; shift 2 ;;
+    --slots)    SLOTS="$2"; shift 2 ;;
+    -h|--help)  usage; exit 0 ;;
+    --)         shift; EXTRA_ARGS+=("$@"); break ;;
+    *)          EXTRA_ARGS+=("$1"); shift ;;
   esac
 done
 

@@ -520,6 +520,10 @@ pub struct DialogueEvent {
     pub topic: DialogueTopic,
     /// Compact JSON prompt payload for optional local SLM sidecar line upgrading.
     pub slm_context_json: String,
+    /// (`--npc-llm-mind`) True when `text` was already authored directly by a live
+    /// cognitive LLM (`WorldMind`), telling `eo-audio` / `eo-app` not to double-rewrite it.
+    #[serde(default)]
+    pub pre_authored_by_llm: bool,
 }
 
 impl DialogueEvent {
@@ -2532,6 +2536,7 @@ impl DialogueDirector {
             turn_index: utt.turn_index,
             topic: utt.topic,
             slm_context_json: utt.slm_context_json,
+            pre_authored_by_llm: false,
         };
 
         if lookahead_prebuffer {
