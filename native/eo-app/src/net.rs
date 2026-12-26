@@ -603,6 +603,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
             // (`--car-live-look`, render-only) the cars' look constants from the material buffer (eo-render `car_records::set_live_look`)
             "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
+            // (`--car-surfaces`, render-only) the cars' grain (eo-render `car_surfaces::set_car_surfaces`)
+            "--car-surfaces" | "--no-car-surfaces" => eo_render::car_surfaces::set_car_surfaces(s == "--car-surfaces"),
             // (`--car-decals`, render-only) the cars' stickers (eo-render `car_decals::set_car_decals`)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             // (`--settings-layer <file>`) scoped settings to start with (scoped_settings.rs)

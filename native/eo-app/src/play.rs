@@ -202,6 +202,7 @@ pub struct PlayGlobals {
     car_damage: Option<bool>,
     crash_crumple: Option<bool>,
     car_decals: Option<bool>,
+    car_surfaces: Option<bool>,
     struck_joints: Option<bool>,
     all_drivers: Option<bool>,
     parked_knock: Option<bool>,
@@ -372,6 +373,7 @@ impl PlayGlobals {
         if let Some(v) = self.car_damage { eo_player::damage::set_car_damage(v); }
         if let Some(v) = self.crash_crumple { eo_player::vehicle::settings::set_crash_crumple(v); }
         if let Some(v) = self.car_decals { eo_render::car_decals::set_car_decals(v); }
+        if let Some(v) = self.car_surfaces { eo_render::car_surfaces::set_car_surfaces(v); }
         if let Some(v) = self.struck_joints { eo_player::people_joints::set_struck_joints(v); }
         if let Some(v) = self.all_drivers { crate::agents::parked::set_all_drivers(v); }
         if let Some(v) = self.parked_knock { crate::agents::parked::set_parked_knock(v); }
@@ -1830,6 +1832,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
             // (`--car-decals`; on in the play look) the cars' stickers (main.rs)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
+            // (`--car-surfaces`; on in the play look) the cars' grain from the surface library (main.rs)
+            "--car-surfaces" | "--no-car-surfaces" => eo_render::car_surfaces::set_car_surfaces(s == "--car-surfaces"),
             // (`--settings-layer <file>`) scoped settings to start with (scoped_settings.rs)
             "--settings-layer" => crate::scoped_settings::load(&val()?)?,
             // (`--car-full`; off in the play look too) the seven car switches together (car_full.rs)
@@ -2361,6 +2365,8 @@ fn play_look_defaults_with(
     g.crash_crumple = Some(car_damage && query("--crash-crumple", "--no-crash-crumple", None));
     // the cars' stickers and the parcel vans' brands (the owner's word, 2026-12-25)
     g.car_decals = Some(query("--car-decals", "--no-car-decals", Some(("--car-full", "--no-car-full"))));
+    // the interior's and trim's grain, from the surface library (external/vehicle-surfaces)
+    g.car_surfaces = Some(query("--car-surfaces", "--no-car-surfaces", None));
     // the owner's word of 2026-12-25: a person whom a car hits is not one stiff shape
     g.struck_joints = Some(query("--struck-joints", "--no-struck-joints", None));
     // the owner's word of 2026-12-25: a driver in every driven car, and parked cars are hit too
@@ -9996,6 +10002,21 @@ mod play_defaults_tests {
         // a bench without the play look leaves both to its line
         let (_, _, g) = parse_full(&raw(&["--play", "--bench"])).unwrap();
         assert_eq!((g.car_damage, g.crash_crumple), (None, None));
+    }
+
+    #[test]
+    fn car_surfaces_are_a_play_default_with_a_kill_switch() {
+        let of = |line: &[&str]| {
+            let mut g = PlayGlobals::default();
+            play_look_defaults(&raw(line), &mut base_args(), &mut g);
+            g.car_surfaces
+        };
+        assert_eq!(of(&["--play"]), Some(true));
+        assert_eq!(of(&["--play", "--no-car-surfaces"]), Some(false));
+        assert_eq!(of(&["--no-car-surfaces", "--car-surfaces"]), Some(true), "the last word wins");
+        let names = play_look_switches();
+        assert!(["--car-surfaces", "--no-car-surfaces"].iter().all(|name| names.iter().any(|n| n == name)));
+        assert_eq!(parse_full(&raw(&["--play", "--bench"])).unwrap().2.car_surfaces, None);
     }
 
     #[test]

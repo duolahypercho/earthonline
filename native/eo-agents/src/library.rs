@@ -919,6 +919,8 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     // (CM2) the finishes the roles bind, as this run reads them (eo-agents/data/car-finishes.json):
     // an edited value re-cooks; an edit to a master's shared look (a shader constant) does not.
     h.update(format!("{:?}", crate::automotive::records::current().catalog).as_bytes());
+    // (`--car-surfaces`) a finish's surface layer is in its row: the index's order.
+    h.update(format!("{:?}", crate::automotive::surfaces::layers()).as_bytes());
     h.update(include_bytes!("vehicles.rs"));
     if let Some(set) = opts.vehicle_materials {
         h.update(b"vehicle-materials-v1");

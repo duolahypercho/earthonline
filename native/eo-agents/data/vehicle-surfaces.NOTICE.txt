@@ -1,0 +1,36 @@
+Vehicle surface tiles (vehicle-surfaces.json)
+
+The pictures are local, under external/vehicle-surfaces/, and are not in the
+repository. native/tools/vehicle_surfaces.py rebuilds them (Python 3 with
+Pillow and numpy) and downloads a missing scan.
+
+Scans, all CC0-1.0 (https://creativecommons.org/publicdomain/zero/1.0/); the
+licence pages are https://docs.ambientcg.com/license/ and
+https://polyhaven.com/license :
+
+  leather-fine        https://ambientcg.com/a/Leather037
+  leather-nappa       https://polyhaven.com/a/leather_white
+  leather-perforated  https://polyhaven.com/a/leather_white (holes computed)
+  fabric-woven        https://ambientcg.com/a/Fabric030
+  fabric-sport        https://ambientcg.com/a/Fabric061
+  suede               https://polyhaven.com/a/scuba_suede
+  headliner-knit      https://polyhaven.com/a/knitted_fleece
+  carpet-loop         https://ambientcg.com/a/Carpet012
+  wood-open-pore      https://polyhaven.com/a/ash_veneer
+
+Computed by the script (project licence): plastic-soft-grain,
+plastic-hard-grain, plastic-trim-coarse, rubber-ribbed, carbon-twill,
+aluminium-brushed, paint-orange-peel. No generated (AI) picture is used.
+
+Sizes used:
+  moulded grain depths   Mold-Tech MT-11020 0.038 mm, MT-11030 0.051 mm,
+                         MT-11040 0.076 mm (published texture depth tables)
+  carbon twill           200 g/m2 3K 2x2 twill data sheets, 5 ends and 5 picks
+                         a cm, so 2 mm tows
+  brushed aluminium      scratch width of P180 grit (FEPA), about 0.08 mm
+  orange peel            BYK wave-scan bands (long 1.2 to 12 mm, short 0.3 to
+                         1.2 mm)
+  perforation            1 mm holes at 4.5 mm pitch (project brief)
+Chosen, no published figure found: the rubber rib profile (4 mm pitch, 1 mm
+deep) and the orange peel slope (0.006 rms). The tile size of each scan is set
+from its grain size, not from the size the scan was captured at.

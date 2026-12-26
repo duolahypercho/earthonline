@@ -32,6 +32,8 @@ pub struct Instance {
     /// Paint finish ID, glass absorption, rotor ring strength, surface grain,
     /// weave contrast, light gain, decal coverage or open area in percent.
     pub detail: u8,
+    /// The surface library's picture this finish is grained with ([`surfaces::NAMES`]), "" for none.
+    pub surface: &'static str,
 }
 /// The paints come first in the records (`car/finish/`), then the other finishes.
 pub const PAINT_COUNT: usize = 48;
@@ -44,6 +46,7 @@ pub mod high_stop; // (`--car-lamp-master`) the high-mounted stop lamp: a body's
 pub mod masks;
 pub mod panel_quality; // ripple and wandering lines on outer panels, for the vehicle checker
 pub mod records;
+pub mod surfaces; // (`--car-surfaces`) the surface library's names and index
 pub mod rebind; // a finish edited while the game runs, on the rows a cooked library bound
 pub(crate) mod registration;
 mod surface;
