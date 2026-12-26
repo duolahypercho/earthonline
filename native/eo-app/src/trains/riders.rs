@@ -1,6 +1,6 @@
 //! A trip owns its occupants. A visible section of platform owns its
 //! waiting area. Both sample the same display time as the train doors.
-use super::{Cell, GpuAgent, Library, Line, PlatformFit, Quat, Vec3, geo};
+use super::{Cell, GpuAgent, Library, Line, PlatformFit, Quat, Vec3, geo, lrv4};
 use crate::subway_life;
 use eo_agents::{CLIP_IDLE, feed::person_held_phone_instance, motion::Family};
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -67,6 +67,7 @@ pub(super) struct Roster {
     nearby: Vec<Place>,
     exchanges: Vec<Exchange>,
     gestures: bool,
+    lrv4: bool,
     services: Vec<StopTimes>,
 }
 
@@ -364,13 +365,18 @@ impl Roster {
             let [edge, y, width] = geo::platform(bart, false);
             line.exchanges = (0..line.cars.len())
                 .map(|index| {
-                    let z = match line.r.line.as_str() {
+                    let z: f32 = match line.r.line.as_str() {
                         "BART" => 7.202,
                         "K" | "L" => 2.256,
                         "M" if index == 0 => return vec![],
                         "N" if index == 1 => return vec![],
                         "Caltrain" => return vec![],
                         _ => -2.256,
+                    };
+                    let z = if line.lrv4 {
+                        z.signum() * lrv4::DOUBLE_DOOR
+                    } else {
+                        z
                     };
                     let mut bays = vec![];
                     let offset = line.cars.iter().sum::<f64>() * 0.5
@@ -387,14 +393,14 @@ impl Roster {
                             continue;
                         }
                         let car = line.car(line.service.at(call.arrival), index);
-                        let side = line.boarding(stop) * car.steer;
+                        let side = line.boarding(stop) * car.steer.signum();
                         let rot = Quat::from_array(car.rot);
                         // Stay clear of the forward ride camera and the
                         // BART tripod, which is 0.602 m behind the door.
                         let start = Vec3::new(if !bart && z > 0. { 0.58 } else { 0. }, y, z);
                         let origin = Vec3::from(car.pos) + rot * Vec3::new(0., y, z);
                         let track = line
-                            .point(call.distance + offset + f64::from(z * car.steer))
+                            .point(call.distance + offset + f64::from(z * car.steer.signum()))
                             .as_vec3();
                         if (track + Vec3::Y * y).distance(origin) > 0.05 {
                             continue;
@@ -530,6 +536,7 @@ impl Roster {
             nearby: vec![],
             exchanges: vec![],
             gestures: self.gestures,
+            lrv4: self.lrv4,
             services: self.services.clone(),
         }
     }
@@ -564,6 +571,7 @@ impl Roster {
             nearby: vec![],
             exchanges: vec![],
             gestures,
+            lrv4: lrv4::id(lib).is_some(),
             services: vec![],
         })
     }
@@ -966,7 +974,7 @@ impl Frame<'_> {
             .roster
             .services
             .get(route)
-            .map(|s| s.ride(self.time, trip, car.steer))
+            .map(|s| s.ride(self.time, trip, car.steer.signum()))
             .unwrap_or_default();
         let mut passenger = |id: u32, x, y, z, yaw: f32, action| {
             let actor = key.wrapping_add(id);
@@ -1083,6 +1091,33 @@ impl Frame<'_> {
                         -0.53,
                         if key & 1 == 0 { Browse } else { Wait },
                     );
+                }
+            }
+            1 if self.roster.lrv4 => {
+                let y = lrv4::FLOOR;
+                let [x, z] = lrv4::STAND;
+                let reader = if gestures { phone_task(key) } else { Browse };
+                passenger(4, x, y, z, 0.65, reader);
+                let mut seat = |id, place: usize, s: f32, action| {
+                    let [x, z, yaw] = lrv4::SEATS[place];
+                    let turn = if s < 0. { PI } else { 0. };
+                    passenger(id, x * s, y - lrv4::SEAT_DROP, z * s, yaw + turn, action);
+                };
+                for (i, s) in [(0, 1.), (2, -1.)] {
+                    seat(i, 0, s, Sit);
+                    if key & (1 << i) != 0 {
+                        seat(i + 1, 1, s, SitPhone);
+                    }
+                    seat(5 + i, 2, s, Sit);
+                    if key & (2 << i) != 0 {
+                        seat(6 + i, 3, s, SitPhone);
+                    }
+                }
+                if gestures {
+                    seat(9, 4, 1., SitPhone);
+                    if key & 16 != 0 {
+                        seat(10, 5, -1., Sit);
+                    }
                 }
             }
             1 => {
@@ -1334,6 +1369,55 @@ mod tests {
                         1 => assert!((p.z.abs() - 2.256).abs() > 1.),
                         _ => assert!(p.x.abs() > 0.6),
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn train_riders_of_the_textured_car_keep_its_doors_camera_and_benches() {
+        let lib = library();
+        let mut roster = Roster::cast(&lib).unwrap();
+        assert!(!roster.lrv4, "a plain library keeps the plain seats");
+        roster.lrv4 = true;
+        assert!(roster.for_shot().lrv4);
+        for gestures in [false, true] {
+            roster.gestures = gestures;
+            for trip in -24..=24 {
+                let mut out = vec![];
+                let car = GpuAgent {
+                    rot: Quat::IDENTITY.to_array(),
+                    steer: -1.5,
+                    ..Default::default()
+                };
+                roster
+                    .frame(&lib, [0.; 3], 4.)
+                    .onboard(car, 1, 1, trip, 0, &mut out);
+                assert!(out.len() >= 5);
+                for (i, rider) in out.iter().enumerate() {
+                    let p = Vec3::from(rider.pos);
+                    let gap = |z: f32| (p.z.abs() - z).abs();
+                    // The one standing is on the floor at 0.864 m, the seated
+                    // are 10 mm down (`SEAT_DROP`).
+                    let height = if i == 0 { 0.864 } else { 0.854 };
+                    assert!((p.y - height).abs() < 1e-4, "rider {i} at {p}");
+                    assert!(gap(lrv4::DOUBLE_DOOR) > 1. && gap(lrv4::SINGLE_DOOR) > 1.);
+                    assert!(p.distance(Vec3::new(0., p.y, lrv4::EYE)) > 1.);
+                    assert!(out[..i].iter().all(|a| Vec3::from(a.pos).distance(p) > 0.7));
+                    // One stands. The others have a seat of their own and
+                    // face as it does, the B half turned half round.
+                    if i == 0 {
+                        let [x, z] = lrv4::STAND;
+                        assert!(p.distance(Vec3::new(x, p.y, z)) < 1e-4);
+                        continue;
+                    }
+                    let s = p.z.signum();
+                    let [_, _, yaw] = lrv4::SEATS
+                        .into_iter()
+                        .find(|[x, z, _]| p.distance(Vec3::new(x * s, p.y, z * s)) < 1e-4)
+                        .expect("a seat");
+                    let facing = Quat::from_array(rider.rot) * Vec3::Z;
+                    assert!(facing.dot(Quat::from_rotation_y(yaw) * Vec3::Z * s) > 0.98);
                 }
             }
         }
