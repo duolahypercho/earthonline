@@ -40,8 +40,7 @@ if palette.is_file() and any(v[2].startswith("iris.limbus.") for v in vertices):
     if appearance["source_sha256"] != hashlib.sha256(source.read_bytes()).hexdigest():
         raise ValueError("Appearance and source come from different character exports")
 cast_cut = bool(appearance.get("index"))
-hair_guides = (original_hair.fit_cut(vertices, cast=True) if cast_cut
-               else original_hair.fit_cut(vertices))
+hair_guides = original_hair.fit_cut(vertices, cast=cast_cut, sheets=appearance.get("hair_sheets"))
 sculpted_mouth = any(v[2] == "enamel" for v in vertices)
 closeup = any(v[2].startswith("iris.limbus.") for v in vertices)
 if closeup:

@@ -3,12 +3,15 @@
 //! crowd's clips on the crowd bind of the character's sex, and `refit.json`
 //! beside it the cook's maps onto that bind (original.py `--shared-skeleton`);
 //! `--people-gait` takes the foot-grounded walk bake instead of play's default.
+//! The positional cast index supplies defaults for --face, --body and
+//! --outfit. --hair uses the same style names as npc/portrait.hair.
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let path = args.next().expect("output JSON path required");
     use eo_agents::humans::BodyStyle;
     let mut style = BodyStyle::Fitted;
     let mut index = 0;
+    let (mut face, mut body, mut outfit, mut hair) = (None, None, None, None);
     let mut sculpt = false;
     let mut closeup = false;
     let mut motion = None;
@@ -16,6 +19,17 @@ fn main() -> anyhow::Result<()> {
     let mut gait = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--face" | "--body" | "--outfit" | "--hair" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("{arg} requires a value"))?;
+                match arg.as_str() {
+                    "--face" => face = Some(value.parse()?),
+                    "--body" => body = Some(value.parse()?),
+                    "--outfit" => outfit = Some(value.parse()?),
+                    _ => hair = Some(value.parse()?),
+                }
+            }
             "--motion" => motion = Some(args.next().expect("motion JSON path required")),
             "--training" => style = BodyStyle::Training,
             "--human-closeup" => closeup = true,
@@ -31,22 +45,34 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let style = style.with_sculpt(sculpt).with_closeup(closeup);
+    let recipe = if face.is_some() || body.is_some() || outfit.is_some() || hair.is_some() {
+        Some(eo_agents::humans::CharacterRecipe::new(
+            face.unwrap_or(index),
+            body.unwrap_or(index),
+            outfit.unwrap_or(index),
+            hair.unwrap_or_default(),
+        )?)
+    } else {
+        None
+    };
     match (motion, shared) {
         (Some(file), true) => {
             let file = std::path::Path::new(&file);
             eo_agents::library::export_shared_skeleton(
-                index,
+                recipe.map_or(index, |r| r.body()),
                 style,
                 &file.with_file_name("refit.json"),
                 file,
                 gait,
             )?;
         }
-        (Some(file), false) => {
-            eo_agents::humans::export_motion(std::path::Path::new(&file), style)?
-        }
+        (Some(file), false) => eo_agents::humans::export_motion(std::path::Path::new(&file), style)?,
         (None, true) => anyhow::bail!("--shared-skeleton writes its maps beside --motion FILE"),
         (None, false) => {}
     }
-    eo_agents::humans::export(index, std::path::Path::new(&path), style)
+    let path = std::path::Path::new(&path);
+    match recipe {
+        Some(recipe) => recipe.export(path, style),
+        None => eo_agents::humans::export(index, path, style),
+    }
 }

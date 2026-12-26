@@ -19,6 +19,18 @@ pub enum PortraitHair {
     Ponytail,
 }
 
+impl std::str::FromStr for PortraitHair {
+    type Err = anyhow::Error;
+
+    fn from_str(name: &str) -> anyhow::Result<Self> {
+        use PortraitHair::*;
+        [Source, Bun, SidePart, Crop, Ponytail, Varied]
+            .into_iter()
+            .find(|cut| cut.as_str() == name)
+            .ok_or_else(|| anyhow::anyhow!("unknown portrait hair style {name:?}"))
+    }
+}
+
 impl PortraitHair {
     /// Style name used by scoped settings and the engine's asset inventory.
     pub fn as_str(self) -> &'static str {

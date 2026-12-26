@@ -1043,7 +1043,7 @@ fn export_mesh(s: &Shape, path: &std::path::Path) -> anyhow::Result<()> {
         // Keep the two-array mesh format consumable by older tools. The
         // optional palette must belong to these exact positions and weights.
         use sha2::{Digest, Sha256};
-        let appearance = serde_json::json!({
+        let mut appearance = serde_json::json!({
             "source_sha256": Sha256::digest(std::fs::read(path)?).iter().map(|b| format!("{b:02x}")).collect::<String>(),
             "index": s.index,
             "skin": s.skin.to_array(),
@@ -1051,6 +1051,29 @@ fn export_mesh(s: &Shape, path: &std::path::Path) -> anyhow::Result<()> {
             "iris": head::iris_color(s).to_array(),
             "stubble": s.stubble(),
         });
+        let style = s.portrait_hair.resolve(s.index);
+        if style != crate::PortraitHair::Source {
+            // The actor sheets can split a tail at the bend or sample only
+            // part of a bun roll. Export each full root-to-tip grid once.
+            let cut = crate::portrait_hair::build(style, s.index, s.detail, false);
+            let mut sheets = Vec::new();
+            let mut base = 0;
+            while base < cut.vertices.len() {
+                let vertices = &cut.vertices[base..];
+                let across = vertices
+                    .iter()
+                    .position(|v| v.uv.x == 1.)
+                    .ok_or_else(|| anyhow::anyhow!("Missing portrait hair edge"))?;
+                let along = vertices
+                    .iter()
+                    .step_by(across + 1)
+                    .position(|v| v.uv.y == 1.)
+                    .ok_or_else(|| anyhow::anyhow!("Missing portrait hair tip"))?;
+                sheets.push([base, across, along]);
+                base += (across + 1) * (along + 1);
+            }
+            appearance["hair_sheets"] = serde_json::json!(sheets);
+        }
         std::fs::write(
             path.with_extension("appearance.json"),
             serde_json::to_vec(&appearance)?,
