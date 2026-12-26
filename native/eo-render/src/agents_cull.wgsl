@@ -347,7 +347,8 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (depth > extent * (0.12 * 1080.0 / 45.0)) { lod = max(lod, 2u); }
                     if (depth > extent * (0.12 * 1080.0 / 16.0)) { lod = 3u; }
                 }
-            }            // sf:end
+            }
+            // sf:end
             // a corridor vehicle past the box tier keeps its box (the frustum's far plane ends it).
             if (lod >= 4u && cls == 0u && (a.flags & AG_CORRIDOR) != 0u && (ag.misc.w & 1u) != 0u) {
                 lod = 3u;
