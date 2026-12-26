@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1613,
-  "names": 2747,
+  "features": 1616,
+  "names": 2753,
   "kill_only": 320,
   "opt_in_only": 159,
-  "both_forms": 1134,
+  "both_forms": 1137,
   "play_look_on": 279,
   "refused": 31,
   "other_program": 24,
@@ -20,10 +20,10 @@
   "AU": 9,
   "BU": 191,
   "CA": 72,
-  "CH": 63,
+  "CH": 65,
   "DA": 2,
   "EN": 6,
-  "GA": 456,
+  "GA": 457,
   "LF": 20,
   "LI": 222,
   "ON": 8,
@@ -20810,6 +20810,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/quality.rs"
    ],
    "read": true,
@@ -20882,6 +20883,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/quality.rs"
    ],
    "read": true,
@@ -20927,6 +20929,45 @@
    "added_commit": "d03fba70",
    "parser": {
     "--no-human-generator-cache": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "human-recipes",
+   "on": "--human-recipes",
+   "off": "--no-human-recipes",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app",
+    "eo-server"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/quality.rs",
+    "native/eo-server/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "dc9fe883",
+   "parser": {
+    "--human-recipes": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-human-recipes": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -28053,6 +28094,43 @@
      "ui": "accepted"
     },
     "--no-metahuman-actor": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "metahuman-crowd",
+   "on": "--metahuman-crowd",
+   "off": "--no-metahuman-crowd",
+   "form": "both",
+   "stream": "CH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "e7a7bbc6",
+   "parser": {
+    "--metahuman-crowd": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-metahuman-crowd": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -37242,6 +37320,43 @@
      "ui": "accepted"
     },
     "--no-portrait-dof": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "portrait-hair",
+   "on": "--portrait-hair",
+   "off": "--no-portrait-hair",
+   "form": "both",
+   "stream": "CH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "e7a7bbc6",
+   "parser": {
+    "--portrait-hair": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-portrait-hair": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
