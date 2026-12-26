@@ -16,13 +16,13 @@
   },
   "sedan-lod1": {
    "url": "/assets/vehicles/fleet-v5/sedan-lod1.glb",
-   "sha256": "110a55259f3f57d93746c18a38acb4c411e5dfbf615d10368e0b21cddee8d2b9",
-   "bytes": 1885608
+   "sha256": "c0027593edd264ddc492962dba0a99e89264accbcbb5b0e2bc6002f70c363b2d",
+   "bytes": 1894588
   },
   "sedan-lod2": {
    "url": "/assets/vehicles/fleet-v5/sedan-lod2.glb",
-   "sha256": "8635d69d362d3073cf4171f5caad2bd69a2fa5e2631e1c243cbf0d59415d2bf1",
-   "bytes": 510760
+   "sha256": "f32696cd0b67de6fd1273a862e1dc15f882cd0fc700f93c482c346d7ed78ac5b",
+   "bytes": 517576
   }
  }
 }
