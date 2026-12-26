@@ -22,7 +22,12 @@ pub const DEFAULT_SHUTTER_SCALE: f32 = 0.5;
 /// `--film-shutter` (off): a clip that keeps only every nth drawn frame opens its shutter for
 /// half of a *kept* frame (180 degrees at the written rate), not half of a drawn one (at 60 Hz
 /// written at 30 that is 1/60 s in place of 1/120 s). Play keeps every frame, so nothing moves.
-pub const SWITCHES: [&str; 2] = ["--film-shutter", "--no-film-shutter"];
+///
+/// `--true-shutter` (off): the gather (motion_blur.wgsl) samples from -v to +v, and v is already
+/// the frame's motion times the shutter, so the drawn blur spans twice the stated shutter: the
+/// paving under a moving camera smears into one stretched grain. With it, v is halved and the
+/// span is the shutter's own.
+pub const SWITCHES: [&str; 4] = ["--film-shutter", "--no-film-shutter", "--true-shutter", "--no-true-shutter"];
 
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
@@ -39,7 +44,13 @@ pub fn set_drawn_per_written(frames: u32) {
 /// The shutter as a share of the drawn frame's interval.
 pub fn shutter_scale() -> f32 {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]));
-    scale_for(*ON, DRAWN_PER_WRITTEN.load(std::sync::atomic::Ordering::Relaxed))
+    static TRUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::last_switch(crate::rt_gi::process_args(), SWITCHES[2], SWITCHES[3]));
+    scale_for(*ON, DRAWN_PER_WRITTEN.load(std::sync::atomic::Ordering::Relaxed)) * gather_share(*TRUE)
+}
+
+/// What the shutter scale is times for the gather's half-spread: a half under `--true-shutter`.
+fn gather_share(true_shutter: bool) -> f32 {
+    if true_shutter { 0.5 } else { 1.0 }
 }
 
 fn scale_for(on: bool, drawn_per_written: u32) -> f32 {
@@ -603,6 +614,10 @@ pub(crate) mod tests {
         assert_eq!(scale_for(true, 1), DEFAULT_SHUTTER_SCALE);
         // 60 Hz drawn, 30 written: open for one whole drawn frame, 1/60 s
         assert_eq!(scale_for(true, 2), 1.0);
+        // the gather spans 2 x shutter x motion: halved, the span is the shutter's own
+        assert_eq!(2.0 * scale_for(false, 2) * gather_share(true), DEFAULT_SHUTTER_SCALE);
+        assert_eq!(gather_share(false), 1.0);
+        assert!(accepts("--true-shutter") && accepts("--no-true-shutter"));
     }
 
     #[test]
