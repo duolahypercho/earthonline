@@ -81,6 +81,17 @@ fn ag_rail_axle(pos: vec3f, normal: ptr<function, vec3f>, tag: u32, steer: f32) 
 // Set by a shadow caster's vertex stage: the wheels cast as closed discs.
 var<private> ag_disc_wheels: bool = false;
 
+// (`--car-openings`, eo-agents occupants/openings.rs) The first of the three palette rows that move
+// an opening's leaf on this instance, or 0: nothing open on this car, or any other part.
+fn ag_opening_row(part: u32, clip: u32) -> u32 {
+    let place = clip >> 28u;
+    if (place == 0u || !(part == 9u || (part >= 200u && part < 208u))) { return 0u; }
+    let closing = ag_bones[arrayLength(&ag_bones) - 1u];
+    if (closing.z != 27041.0 || closing.w <= 0.0) { return 0u; }
+    let slot = select(part - 199u, 0u, part == 9u);
+    return u32(closing.w) + ((place - 1u) * 9u + slot) * 3u;
+}
+
 fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, weights: vec4<f32>, tag: u32) -> AgPose {
     let index = entry & 0x0fffffffu;
     let lod = entry >> 28u;
@@ -213,7 +224,14 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
         n = sn;
     } else {
         let part = (tag >> 16u) & 255u;
-        if (part == 9u && a.clip_phase > 0.0) {
+        let leaf = ag_opening_row(part, a.clip);
+        if (leaf != 0u) {
+            let pose = mat3x4f(ag_bones[leaf], ag_bones[leaf + 1u], ag_bones[leaf + 2u]);
+            p = vec4f(p, 1.) * pose;
+            n = vec4f(n, 0.) * pose;
+        } else if (part >= 200u) {
+            // a shut leaf of an opening stands as built
+        } else if (part == 9u && a.clip_phase > 0.0) {
             let mesh = ag_meshes[m.meshes[lod]];
             let axis = bitcast<vec3<f32>>(vec3<u32>(mesh.skeleton, mesh.joints, mesh.live_palette));
             let angle = a.clip_phase * m.driver_door.w;

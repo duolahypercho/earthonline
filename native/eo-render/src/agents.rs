@@ -3223,7 +3223,8 @@ impl AgentsGpu {
             }
             init("agent-models", bytemuck::cast_slice(data.as_ref()), U::STORAGE)
         };
-        let bones = init("agent-bones", bytemuck::cast_slice(&eo_agents::cockpit::bones_with_table(lib)), U::STORAGE | U::COPY_DST);
+        let palette = eo_agents::occupants::openings::reserve(eo_agents::cockpit::bones_with_table(lib));
+        let bones = init("agent-bones", bytemuck::cast_slice(&palette), U::STORAGE | U::COPY_DST);
         let (live_materials, material_bytes, writable) = crate::materials_live::LiveMaterials::new(lib);
         let materials = init("agent-materials", &material_bytes, if writable { U::STORAGE | U::COPY_DST } else { U::STORAGE });
         drop(material_bytes);
@@ -4561,6 +4562,13 @@ impl AgentsGpu {
             }
         }
         bytes.len()
+    }
+
+    /// (`--car-openings`) This frame's open doors and lids (eo-agents occupants/openings.rs).
+    pub fn upload_openings(&self, queue: &wgpu::Queue, rows: &[[f32; 4]]) -> usize {
+        let Some(first) = eo_agents::occupants::openings::first_row().filter(|_| !rows.is_empty()) else { return 0 };
+        queue.write_buffer(&self.bones, first as u64 * 16, bytemuck::cast_slice(rows));
+        std::mem::size_of_val(rows)
     }
 
     /// (`--hero-locomotion`) Upload this frame's 55-joint live player skinning rows (2.6 KB).

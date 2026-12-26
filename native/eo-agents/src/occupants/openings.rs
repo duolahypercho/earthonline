@@ -10,7 +10,7 @@ use crate::vehicle_rig::{Opening, Rig, Side};
 use eo_data::vehicle_profile::OpeningKind;
 use glam::{Mat4, Vec3};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// The node names that open. The place in this list is the opening's slot in the shader's rows.
@@ -38,6 +38,13 @@ const BALANCE: f32 = 0.35;
 const STEP_S: f32 = 1.0 / 120.0;
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// Where [`reserve`] put the openings' rows in the palette; 0: nowhere.
+static FIRST: AtomicUsize = AtomicUsize::new(0);
+
+/// The palette row the live rows are written at.
+pub fn first_row() -> Option<usize> {
+    Some(FIRST.load(Ordering::Relaxed)).filter(|&r| r > 0)
+}
 
 pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
@@ -413,9 +420,10 @@ pub fn live() -> MutexGuard<'static, Store> {
 
 /// The palette with the openings' rows after it and their first row in the closing row's last
 /// place (cockpit.rs `bones_with_table` writes that row), and that first row. Off: unchanged.
-pub fn reserve(mut bones: Vec<[f32; 4]>) -> (Vec<[f32; 4]>, Option<usize>) {
+pub fn reserve(mut bones: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
+    FIRST.store(0, Ordering::Relaxed);
     if !on() {
-        return (bones, None);
+        return bones;
     }
     let mut closing = match bones.last() {
         Some(row) if row[2] == crate::cockpit::MAGIC => bones.pop().unwrap_or_default(),
@@ -426,7 +434,8 @@ pub fn reserve(mut bones: Vec<[f32; 4]>) -> (Vec<[f32; 4]>, Option<usize>) {
     bones.resize(first + ROWS, [0.0; 4]);
     closing[3] = first as f32;
     bones.push(closing);
-    (bones, Some(first))
+    FIRST.store(first, Ordering::Relaxed);
+    bones
 }
 
 #[cfg(test)]

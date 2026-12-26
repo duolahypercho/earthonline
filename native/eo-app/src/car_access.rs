@@ -8,6 +8,8 @@
 //! only: `--connect` takes neither switch, and nothing here is sent.
 
 use eo_agents::library::Library;
+use eo_agents::occupants::openings;
+use eo_agents::vehicle_rig;
 use eo_agents::test_characters::{CarSample, PlayerBody};
 use eo_player::tuning::FIXED_STEP_S;
 use eo_player::vehicle::Vehicle;
@@ -46,6 +48,25 @@ struct Transfer {
 pub struct CarAccess {
     active: Option<Transfer>,
     pub boarding: Option<crate::boarding::Transfer>,
+    /// (`--car-openings`) The body each car in the store was read from, and the tick it last moved.
+    bodies: std::collections::BTreeMap<usize, String>,
+    stepped: u64,
+}
+
+/// (`--car-openings`) The open parts of the drawn cars (`drawn`: vehicle index, instance): each
+/// instance gets its place in `clip`, and the rows for the joint palette come back (none: nothing
+/// is open). `door`: the transfer's swing of a driver's door.
+pub fn draw_openings(extras: &mut [eo_agents::GpuAgent], drawn: &[(usize, usize)], door: Option<(usize, f32)>) -> Vec<[f32; 4]> {
+    if !openings::on() {
+        return Vec::new();
+    }
+    let (rows, places) = openings::live().rows(drawn, door);
+    for &(instance, place) in &places {
+        if let Some(car) = extras.get_mut(instance) {
+            car.clip = (car.clip & ((1 << openings::CLIP_SHIFT) - 1)) | (place << openings::CLIP_SHIFT);
+        }
+    }
+    if places.is_empty() { Vec::new() } else { rows }
 }
 
 pub struct Frame {
@@ -68,7 +89,62 @@ impl CarAccess {
         self.boarding = None;
     }
 
+    /// (`--car-openings`) The parts move with the player's fixed ticks; F by a part that is not
+    /// the driver's door sends the player to work it, and the prompt says so.
+    fn openings(&mut self, player: &mut Player, world: &CollisionWorld, library: &Library, visual: &crate::agents::PlayerVisual, input: &mut StepInput) {
+        let dt = (player.ticks.saturating_sub(self.stepped) as f64 * FIXED_STEP_S) as f32;
+        self.stepped = player.ticks;
+        // one guard, borrowed by field: the prompt and a car's part at once
+        let store = &mut *openings::live();
+        store.step(dt);
+        store.prompt = None;
+        if self.boarding.is_some() || player.mode != Mode::OnFoot || player.lift.is_some() {
+            return;
+        }
+        let scale = eo_data::groundscale::vehicles();
+        let feet = player.character.feet();
+        let mut near = None;
+        for (i, car) in player.vehicles.iter().enumerate() {
+            let datum = car.datum(world);
+            if feet.distance(datum) > 6.0 || car.forward_speed(world).abs() > STATIONARY_MPS {
+                continue;
+            }
+            let body = visual.override_body(i).unwrap_or(car.spec.config.model.body());
+            let Some(rig) = vehicle_rig::of(library, body) else { continue };
+            if self.bodies.get(&i).is_none_or(|b| b != body) {
+                self.bodies.insert(i, body.to_owned());
+                store.cars.insert(i, openings::Car::of(&rig));
+            }
+            let rotation = car.pose(world).1;
+            let local = ((rotation.inverse() * (feet - datum)) / scale).as_vec3();
+            let Some(parts) = store.cars.get(&i) else { continue };
+            if let Some((k, open)) = parts.pick(local) {
+                near = Some((i, k, open, rig.size, datum, rotation));
+                break;
+            }
+        }
+        let Some((i, k, open, (lo, hi), datum, rotation)) = near else { return };
+        let Some((part, state)) = store.cars.get_mut(&i).and_then(|c| c.parts.get_mut(k)) else { return };
+        store.prompt = Some(part.label(open));
+        if !input.vehicle_toggle {
+            return;
+        }
+        let mark = if state.t > 0.5 { openings::Car::outside(part, part.hand_at(state.t)) }
+            else { part.hand + part.out * openings::STAND_M };
+        let at = datum + rotation * (mark.as_dvec3() * scale);
+        let side = if mark.x < 0.0 { -1.0 } else { 1.0 };
+        let Some((walk, seconds)) = crate::boarding::Transfer::hand(player, world, i, at, rotation * -part.out.as_dvec3(), side,
+            lo.as_dvec3() * scale, hi.as_dvec3() * scale) else { return };
+        state.command(open, seconds as f32 + openings::HAND_S);
+        self.boarding = Some(walk);
+        input.vehicle_toggle = false;
+        player.clear_vehicle_toggle();
+    }
+
     pub fn advance_all(&mut self, player: &mut Player, world: &mut CollisionWorld, library: Option<&Library>, visual: &crate::agents::PlayerVisual, mut input: StepInput, dt: f64) -> usize {
+        if openings::on() && let Some(library) = library {
+            self.openings(player, world, library, visual, &mut input);
+        }
         if self.boarding.is_none() && input.vehicle_toggle && player.lift.is_none() {
             if player.mode == Mode::OnFoot && player.nearby_bicycle(world).is_some() && player.nearby_boat(world).is_none() {
                 return player.advance(world, &input, dt);

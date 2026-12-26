@@ -107,7 +107,11 @@ fn ag_prev_world(
         return pa.pos + ag_rotate(pa.rot, sp * pa.scale);
     }
     let part = (tag >> 16u) & 255u;
-    if (part == 9u && pa.clip_phase > 0.0) {
+    let leaf = ag_opening_row(part, pa.clip);
+    if (leaf != 0u) {
+        p = vec4f(p, 1.) * mat3x4f(ag_bones[leaf], ag_bones[leaf + 1u], ag_bones[leaf + 2u]);
+    } else if (part >= 200u) {
+    } else if (part == 9u && pa.clip_phase > 0.0) {
         let mesh = ag_meshes[m.meshes[lod]];
         let axis = bitcast<vec3<f32>>(vec3<u32>(mesh.skeleton, mesh.joints, mesh.live_palette));
         let angle = pa.clip_phase * m.driver_door.w;

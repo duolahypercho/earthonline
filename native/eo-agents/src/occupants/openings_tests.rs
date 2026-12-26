@@ -135,3 +135,14 @@ fn the_nodes_keep_their_parts() {
     assert_eq!(part_of("Tailgate"), part_of("Trunk"));
     assert_eq!(part_of("Wheel_FL"), None);
 }
+
+#[test]
+fn the_shader_finds_the_rows_from_the_closing_row() {
+    set_on(true);
+    let bones = reserve(vec![[0.0; 4]; 6]);
+    set_on(false);
+    let closing = bones[bones.len() - 1];
+    assert_eq!(closing, [6.0, 0.0, crate::cockpit::MAGIC, 6.0]);
+    assert_eq!(bones.len(), 6 + ROWS + 1);
+    assert_eq!(first_row(), Some(6));
+}
