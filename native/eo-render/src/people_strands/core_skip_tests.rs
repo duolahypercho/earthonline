@@ -94,6 +94,10 @@ pub(super) const HEAD: Vec3 = Vec3::new(0.0, 1.6, 0.0);
 
 impl Rig {
     pub(super) fn new() -> Option<Self> {
+        Self::with_actor(instance())
+    }
+
+    fn with_actor(actor: HeroInstanceData) -> Option<Self> {
         let opt = GpuOptions::default();
         let ctx = match GpuContext::new(GpuContext::create_instance(&opt), None, opt) {
             Ok(ctx) => ctx,
@@ -130,7 +134,7 @@ impl Rig {
         }
         let hero_out = storage(bytemuck::cast_slice(&skinned));
         let indices = storage(bytemuck::cast_slice(&[0u32, 1, 2]));
-        let instance = storage(bytemuck::bytes_of(&instance()));
+        let instance = storage(bytemuck::bytes_of(&actor));
         let features = HeroPeopleFeatures::ALL;
         let (bgl, stands) = hero_group(d, &draw_shader_source(features, false));
         let strands = PeopleStrandsGpu::new(d, &ctx.queue, features, &bgl, look.main_bind_group_layout(),
@@ -178,6 +182,7 @@ impl Rig {
         let entries: Vec<wgpu::BindGroupEntry> = stands.iter().map(|(binding, stand)| {
             let resource = match (*binding, stand) {
                 (0, _) => frame.as_entire_binding(),
+                (1, _) => instance.as_entire_binding(),
                 (26, _) => wgpu::BindingResource::TextureView(&strands.dom_depth_view),
                 (27, _) => wgpu::BindingResource::TextureView(&strands.dom_slab_view),
                 (28, _) => strands.dom_u_buf.as_entire_binding(),
@@ -230,6 +235,10 @@ impl Rig {
     }
 
     fn draw(&self, skip_empty: bool) -> Picture {
+        self.draw_with(|pass| self.strands.draw_core_with(pass, &self.hero_bg, &self.look, false, skip_empty))
+    }
+
+    fn draw_with(&self, render: impl FnOnce(&mut wgpu::RenderPass<'_>)) -> Picture {
         let d = &self.ctx.device;
         let mut enc = d.create_command_encoder(&Default::default());
         self.strands.encode_sim_and_dom(&mut enc);
@@ -253,7 +262,7 @@ impl Rig {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.strands.draw_core_with(&mut pass, &self.hero_bg, &self.look, false, skip_empty);
+            render(&mut pass);
         }
         let stage = |bytes: u32| d.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -336,6 +345,39 @@ fn measured_core_draw_gpu_is_empty_wherever_it_is_skipped() {
         assert!(drawn.color == skipped.color && drawn.depth == skipped.depth, "targets differ at {distance} m");
     }
     eprintln!("strand core skip: {} pixels survive at 0.51 px radius, 0 at 0.48 px; gate at {gate:.3} m", near.covered);
+}
+
+#[test]
+fn measured_portrait_core_and_fringe_match_in_both_draw_orders() {
+    let mut actor = instance();
+    actor.rig_info[1] = crate::people_hero::HERO_JOB_PORTRAIT;
+    let Some(rig) = Rig::with_actor(actor) else { return };
+    let cam = Camera::new(Vec3::ZERO, 0.0, 0.0, 1.0);
+    let focal = 0.5 * SIZE.1 as f32 / (cam.fov_y_deg.to_radians() * 0.5).tan();
+
+    // The parallel shafts are separated by more than their supports. They
+    // cannot change blend order, even when submitted as four sections each.
+    for (radius, expects_core) in [(0.48, false), (0.51, true)] {
+        rig.prepare(KNOT_OFFSET + RADIUS_MM * 0.001 * focal / radius);
+        let core = rig.draw(false);
+        assert_eq!(core.covered > 0, expects_core);
+        let both = || rig.draw_with(|pass| {
+            rig.strands.draw_core_with(pass, &rig.hero_bg, &rig.look, false, false);
+            rig.strands.draw_resolved(pass, &rig.hero_bg, &rig.look, None);
+        });
+        assert!(rig.strands.state.lock().unwrap().active_draws[0].ordered);
+        let ordered = both();
+        rig.strands.state.lock().unwrap().active_draws[0].ordered = false;
+        let unordered = both();
+        assert!(ordered.color == unordered.color && ordered.depth == unordered.depth, "radius {radius}");
+        assert!(ordered.depth == core.depth, "the fringe wrote depth");
+        assert!(ordered.color != core.color, "the fringe contributed no light");
+        for (opaque, combined) in core.color.chunks_exact(8).zip(ordered.color.chunks_exact(8)) {
+            if opaque[6..8] != [0, 0] {
+                assert_eq!(opaque, combined, "the fringe shaded a core sample");
+            }
+        }
+    }
 }
 
 /// What a compute port of the resolved scalp fragment has to bind, and that
