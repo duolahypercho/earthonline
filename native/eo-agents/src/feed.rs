@@ -1247,6 +1247,7 @@ struct Car {
 #[derive(Default)]
 struct BackgroundCast {
     models: [Vec<Option<(u32, f32)>>; 2],
+    profiled: [Vec<(u32, f32)>; 2],
     candidates: Vec<((usize, u32), usize)>,
 }
 
@@ -1257,12 +1258,17 @@ impl BackgroundCast {
             for (slot, &model) in actors.models.iter().enumerate() {
                 if let Some(person) = lib.meta.hero_models.iter().find(|p| p.model == model) {
                     let reserved = lib.meta.metahuman_actor.as_ref().is_some_and(|p| actors.shares_face(slot, p));
-                    let inv_stature = if actors.build_for(model).is_some() && eo_data::stature::real() {
+                    let profiled = actors.build_for(model).is_some();
+                    let inv_stature = if profiled && eo_data::stature::real() {
                         actors.stature_for(model).map_or(0., f32::recip)
                     } else {
                         0.
                     };
-                    cast.models[usize::from(!person.is_male)].push((!reserved).then_some((model, inv_stature)));
+                    let group = usize::from(!person.is_male);
+                    cast.models[group].push((!reserved).then_some((model, inv_stature)));
+                    if profiled && !reserved {
+                        cast.profiled[group].push((model, inv_stature));
+                    }
                 }
             }
         }
@@ -1280,12 +1286,20 @@ impl BackgroundCast {
                 continue;
             }
             let Some(female) = lib.meta.person_female(walker.pool) else { continue };
-            let models = &self.models[usize::from(female)];
-            // Keep generated faces in circulation. Hash independently from
-            // body selection so equal pool sizes don't lock pairs together.
+            let group = usize::from(female);
+            let models = &self.models[group];
+            // Preserve previously assigned residents, including the holes
+            // for the principal cast. Body profiles also fit walkers who
+            // would otherwise keep a procedural face. Pick once from the
+            // same frame group, independent of the camera and pose budget.
             let draw = crate::human_dna::splitmix64(u64::from(walker.outfit & 0x00ff_ffff));
             let index_in_pool = (draw % (models.len() + 1) as u64) as usize;
-            if let Some(&Some((model, inv_stature))) = models.get(index_in_pool) {
+            let fitted = models.get(index_in_pool).copied().flatten().or_else(|| {
+                let choices = &self.profiled[group];
+                let slot = (draw >> 32).checked_rem(choices.len() as u64)?;
+                Some(choices[slot as usize])
+            });
+            if let Some((model, inv_stature)) = fitted {
                 out[index].model = model;
                 // Keep this walker's measured height, including its individual
                 // variation. Each fitted wardrobe has its own sole and crown.

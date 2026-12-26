@@ -203,6 +203,66 @@ fn metahuman_crowd_network_births_keep_their_appearance_across_clients() {
 }
 
 #[test]
+fn metahuman_profiled_walkers_keep_fitted_faces_from_the_street_to_a_closeup() {
+    use crate::feed::{Feeder, Ground};
+    use crate::library::{CookOptions, PeopleSource};
+    use crate::{PortraitHair, humans::BodyStyle};
+    use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE};
+    use eo_sim::world::Frame;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let Some((actor, fit)) = optional() else { return };
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD").map(PathBuf::from) else {
+        eprintln!("skipping optional resident pack");
+        return;
+    };
+    let root = eo_data::DataPaths::discover().unwrap().repo_root;
+    let mut lib = Library::load_opts(&root, None, &PeopleSource::Off, CookOptions {
+        generate_outfits: true,
+        recipe_seed: Some(42),
+        build_seed: Some(42),
+        human_body: BodyStyle::Closeup,
+        portrait_hair: PortraitHair::All,
+        vehicle_poses: true,
+        ..Default::default()
+    }).unwrap();
+    lib.generator = Some(Generator::new(42));
+    let lib = lib.with_styled_portrait(&actor, Some(&fit), true, PortraitHair::Waves).unwrap();
+    let lib = Arc::new(lib.with_local_crowd(&crowd, PortraitHair::All, true, Some(42)).unwrap());
+    let residents = lib.meta.metahuman_crowd.as_ref().unwrap();
+    let portrait = lib.meta.metahuman_actor.as_ref().unwrap();
+    let expected = residents.models.iter().enumerate()
+        .filter(|(i, _)| !residents.shares_face(*i, portrait))
+        .map(|(_, &id)| id).collect::<BTreeSet<_>>();
+    let draw = |eye: f32, reverse: bool| {
+        let mut feed = Feeder::new(lib.clone(), Ground::Flat, None, 42).unwrap();
+        feed.context.cam_pos = [0., 1.65, eye];
+        feed.context.local_cast = Some(Arc::from([]));
+        let mut region = AgentBuffer::default();
+        for i in 1..=500 {
+            region.walkers.push(AgentInstance {
+                id: if reverse { 501 - i } else { i },
+                kind: KIND_WALKER_BASE,
+                pos: [0., 0., -2.],
+                ..Default::default()
+            });
+        }
+        let mut out = Vec::new();
+        feed.build(&Frame { regions: vec![region], ..Default::default() }, &mut out);
+        feed.walker_slots.iter().map(|slot| {
+            let a = out[slot.index];
+            (slot.id, (a.model, !a.color & 0x00ff_ffff, a.scale.to_bits()))
+        }).collect::<BTreeMap<_, _>>()
+    };
+    let near = draw(0., false);
+    assert_eq!(near.len(), 500);
+    assert_eq!(near.values().map(|v| v.0).collect::<BTreeSet<_>>(), expected);
+    assert_eq!(near.values().collect::<BTreeSet<_>>().len(), near.len());
+    assert_eq!(near, draw(80., true));
+}
+
+#[test]
 fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
     let Some((root,dir)) = optional() else {return};
     for vehicles in [false,true] {
