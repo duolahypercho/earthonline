@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Rest-pose tailoring for the resident collection, before simplification.
-//! Keep the original vertex IDs, weights and both charts across the armholes.
+//! Keep the original vertex IDs, joint support and both charts across the armholes.
 use super::{
     AgentVertex, Mesh,
     envelope::{ease, normal},
@@ -607,11 +607,40 @@ impl Build {
     }
 }
 
+// The outer cap has to follow the descending arm through its turn. Keep
+// its shared rest points and quantized joint support. At the inside of
+// the armhole, the source weights already preserve clearance to the yoke.
+fn shoulder_weights(mesh: &mut Mesh, shoulder: Vec3) {
+    use crate::pose_pool::J_R_UARM;
+    for (v, extra) in mesh.tier.vertices.iter_mut().zip(&mesh.extra) {
+        if !cloth(v) || extra.morph_vertex != u32::MAX {
+            continue;
+        }
+        let p = Vec3::from(v.pos);
+        let x = p.x.abs() - shoulder.x;
+        let y = p.y - shoulder.y;
+        let falloff = |value: f32, width: f32| ease(1. - value.abs() / width);
+        let cap = falloff(x - 0.040, 0.050)
+            * falloff(y - 0.012, 0.035)
+            * falloff(p.z - shoulder.z - 0.010, 0.025);
+        let arm = if p.x > 0. { J_L_UARM } else { J_R_UARM };
+        let Some(j) = v.joints.iter().position(|&j| j as usize == arm) else { continue };
+        if cap == 0. || v.weights[j] == 0 || v.weights[j] == 255 {
+            continue;
+        }
+        let Some(k) = v.joints.iter().position(|&k| k as usize == arm - 1) else { continue };
+        let shift = ((24. * cap).round() as u8).min(v.weights[k].saturating_sub(1));
+        v.weights[j] += shift;
+        v.weights[k] -= shift;
+    }
+}
+
 pub(super) fn fit_build(mesh: &mut Mesh, bind: &[[f32; 3]], key: &super::FaceKey, seed: u64) {
     if bind.len() <= J_L_FOOT {
         return;
     }
     let build = Build::new(bind, key, seed);
+    shoulder_weights(mesh, build.shoulder);
     let mut lo = Vec3::from(mesh.tier.min);
     let mut hi = Vec3::from(mesh.tier.max);
     for (v, e) in mesh.tier.vertices.iter_mut().zip(&mut mesh.extra) {
@@ -728,6 +757,50 @@ mod tests {
         let other = fitted(17);
         for i in 0..4 {
             assert_ne!(first[i].pos, other[i].pos);
+        }
+    }
+
+    #[test]
+    fn shoulder_transition_keeps_supported_joints_and_both_charts() {
+        use crate::people::CookedTier;
+        let shoulder = Vec3::new(0.185, 1.435, 0.);
+        let mut sleeve = AgentVertex {
+            tag: crate::tag_with_role(0, 0, crate::M_ROLE_CLOTH),
+            pos: (shoulder + Vec3::new(0.040, 0.012, 0.)).to_array(),
+            joints: [J_L_UARM as u8, J_L_CLAV as u8, J_SPINE2 as u8, 0],
+            weights: [154, 76, 25, 0],
+            ..Default::default()
+        };
+        let seam = AgentVertex { uv: [65535, 0], ..sleeve };
+        let hand = AgentVertex {
+            tag: crate::tag_with_role(0, 0, crate::M_ROLE_BODY_SKIN),
+            ..sleeve
+        };
+        let inside = AgentVertex { pos: [0.210, 1.36, 0.], ..sleeve };
+        let limited = AgentVertex { weights: [248, 1, 6, 0], ..sleeve };
+        sleeve.pos[0] *= -1.;
+        sleeve.joints = [crate::pose_pool::J_R_UARM as u8, J_R_CLAV as u8, J_SPINE2 as u8, 0];
+        let mut mesh = Mesh {
+            tier: CookedTier {
+                vertices: vec![seam, AgentVertex { uv: [0, 0], ..seam }, sleeve, hand, inside, limited],
+                ..Default::default()
+            },
+            extra: vec![HeroVertexExtra { morph_vertex: u32::MAX, ..Default::default() }; 6],
+            morphs: Default::default(),
+        };
+        let original = mesh.tier.vertices.clone();
+        shoulder_weights(&mut mesh, shoulder);
+        let out = &mesh.tier.vertices;
+        assert!(out[0].weights[0] > original[0].weights[0]);
+        assert_eq!(out[0].weights, out[1].weights);
+        assert_eq!(out[0].weights, out[2].weights);
+        assert_eq!(out[3..], original[3..]);
+        for (before, after) in original.iter().zip(out) {
+            assert_eq!(after.weights.map(u16::from).iter().sum::<u16>(), 255);
+            assert_eq!(after.weights.map(|w| w != 0), before.weights.map(|w| w != 0));
+            assert_eq!(after.joints, before.joints);
+            assert_eq!(after.pos, before.pos);
+            assert_eq!(after.uv, before.uv);
         }
     }
 
