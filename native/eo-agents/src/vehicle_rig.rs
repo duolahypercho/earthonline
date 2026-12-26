@@ -771,8 +771,10 @@ mod tests {
 
     #[test]
     fn a_hole_in_the_model_is_said_in_words_and_keeps_the_car_out() {
-        let profile = eo_data::vehicle_profile::get("sedan").unwrap();
-        let empty = Rig::build(&Model::default(), profile);
+        // the sedan's own profile names an eye; the hole is a car whose profile names none
+        let mut profile = (*eo_data::vehicle_profile::get("sedan").unwrap()).clone();
+        profile.points.eye = None;
+        let empty = Rig::build(&Model::default(), Arc::new(profile));
         assert!(!empty.passes());
         let said = empty.report();
         for word in ["no interior", "no rear door RL", "no door FL", "no lamp role: headlamp", "no eye point"] {
