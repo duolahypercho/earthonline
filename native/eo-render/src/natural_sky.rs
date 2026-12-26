@@ -47,7 +47,8 @@
 //! reads green over red 0.70, blue over red 0.39 before the grade and 0.80,
 //! 0.45 on screen, where the white house fronts of an evening photograph read
 //! 0.85 - 0.93 and 0.62 - 0.79. The sun's colour at 16 degrees up (about
-//! 4400 K) is as published; the camera's white balance took only 0.15 of a
+//! 4400 K) is in the usual range for direct sunlight (from memory, no table
+//! checked); the camera's white balance took only 0.15 of a
 //! warm cast out by day, and the tone curve then raises what is left (the
 //! mid-tone paving of 08-embarcadero: 0.38 in the scene, 0.23 on screen). The
 //! switch takes `LOW_SUN_WARM_DEGREE` of the cast under a low sun.
