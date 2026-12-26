@@ -2,7 +2,8 @@
 //! of any body that names them (`SteeringWheel_Rim` / `SteeringWheel_Hub`, `Needle_Speedometer`,
 //! `Needle_RPM`). The cook marks their vertices and measures their pivots and axes; the renderer
 //! puts a table of them after the joint rows, and `agents_common.wgsl` turns them from the
-//! car's own instance: steer, speed and the engine's speed.
+//! car's own instance: steer, speed and the engine's speed. The same table holds where each body's
+//! two screens are, so their pictures (agents_draw.wgsl `ag_cockpit_screen`) sit on the glass.
 
 use crate::library::Library;
 use glam::{Mat3, Vec3};
@@ -22,9 +23,14 @@ pub const RPM_FULL: f32 = 8000.0;
 /// (bits 16..24 are the wear's, 24..32 the bus livery's).
 pub const CLIP_RPM_MASK: u32 = 0xfff;
 
-/// Six rows a model: wheel hub, wheel axis, speed pivot, speed axis, rpm pivot, rpm axis.
-/// A zero axis: the body has no such part.
-pub type Rows = [[f32; 4]; 6];
+/// Eight rows a model: wheel hub, wheel axis, speed pivot, speed axis, rpm pivot, rpm axis,
+/// cluster screen, centre screen. A zero axis: the body has no such part. A screen row is its
+/// middle (x, y) and half size (x, y) in the body's own metres; a zero size: no such screen.
+pub type Rows = [[f32; 4]; 8];
+
+/// A screen farther than this from the middle is the driver's cluster, else the centre one:
+/// every body's centre screen ends at 0.22 m or less, its cluster screen lies past it (the files).
+const CLUSTER_X_M: f32 = 0.22;
 
 /// The table's mark in its last row, so a shader reads it only when it is there.
 pub const MAGIC: f32 = 27041.0;
@@ -51,6 +57,8 @@ pub struct Rig {
     pub dials: Vec<Vec3>,
     pub speed: Option<Vec3>,
     pub rpm: Option<Vec3>,
+    /// The cluster screen's and the centre screen's bounds.
+    pub screens: [Option<(Vec3, Vec3)>; 2],
 }
 
 /// The direction the points spread least in, turned to +z (away from the driver): a ring's or a
@@ -82,8 +90,15 @@ pub fn plane_normal(points: &[Vec3]) -> Option<Vec3> {
 }
 
 impl Rig {
+    /// A vertex of a screen's glass.
+    pub fn screen(&mut self, at: Vec3) {
+        let which = usize::from(at.x <= CLUSTER_X_M);
+        let (lo, hi) = self.screens[which].get_or_insert((at, at));
+        (*lo, *hi) = (lo.min(at), hi.max(at));
+    }
+
     pub fn rows(&self) -> Option<Rows> {
-        let mut rows = [[0.0; 4]; 6];
+        let mut rows = [[0.0; 4]; 8];
         if !self.wheel.is_empty() {
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for &p in &self.wheel {
@@ -104,11 +119,17 @@ impl Rig {
                 rows[row + 1] = face.extend(0.0).to_array();
             }
         }
-        (rows != [[0.0; 4]; 6]).then_some(rows)
+        for (row, screen) in (6..).zip(self.screens) {
+            if let Some((lo, hi)) = screen {
+                let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+                rows[row] = [mid.x, mid.y, half.x.max(1e-3), half.y.max(1e-3)];
+            }
+        }
+        (rows != [[0.0; 4]; 8]).then_some(rows)
     }
 }
 
-/// The joint rows as the GPU gets them: `lib.bones`, then six rows a model, then one row with the
+/// The joint rows as the GPU gets them: `lib.bones`, then eight rows a model, then one row with the
 /// table's first row, the model count and [`MAGIC`].
 pub fn bones_with_table(lib: &Library) -> Vec<[f32; 4]> {
     let mut out = lib.bones.clone();
@@ -118,7 +139,7 @@ pub fn bones_with_table(lib: &Library) -> Vec<[f32; 4]> {
     }
     let first = out.len();
     for model in 0..lib.models.len() as u32 {
-        out.extend(cockpits.get(&model).copied().unwrap_or([[0.0; 4]; 6]));
+        out.extend(cockpits.get(&model).copied().unwrap_or([[0.0; 4]; 8]));
     }
     out.push([first as f32, lib.models.len() as f32, MAGIC, 0.0]);
     out
@@ -156,6 +177,18 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_past_the_middle_is_the_cluster() {
+        let mut rig = Rig::default();
+        for x in [0.33, 0.59, 0.02, 0.22] {
+            rig.screen(Vec3::new(x, 1.3, 1.1));
+            rig.screen(Vec3::new(x, 1.38, 1.14));
+        }
+        let rows = rig.rows().unwrap();
+        assert!((rows[6][0] - 0.46).abs() < 1e-4 && (rows[6][2] - 0.13).abs() < 1e-4, "{:?}", rows[6]);
+        assert!((rows[7][0] - 0.12).abs() < 1e-4 && (rows[7][3] - 0.04).abs() < 1e-4, "{:?}", rows[7]);
+    }
+
+    #[test]
     fn the_engine_speed_keeps_the_other_bits() {
         let c = clip_with_rpm(0xabcd_0000, 4000.0);
         assert_eq!(c & !CLIP_RPM_MASK, 0xabcd_0000);
@@ -167,10 +200,10 @@ mod tests {
     fn the_table_sits_after_the_bones_and_says_so() {
         let mut lib = Library { bones: vec![[1.0; 4]; 3], models: vec![Default::default(); 2], ..Default::default() };
         assert_eq!(bones_with_table(&lib).len(), 3, "no cockpit, no table");
-        lib.meta.vehicle_cockpits.insert(1, [[2.0; 4]; 6]);
+        lib.meta.vehicle_cockpits.insert(1, [[2.0; 4]; 8]);
         let out = bones_with_table(&lib);
-        assert_eq!(out.len(), 3 + 12 + 1);
-        assert_eq!(out[15], [3.0, 2.0, MAGIC, 0.0]);
-        assert_eq!(out[9], [2.0; 4]);
+        assert_eq!(out.len(), 3 + 16 + 1);
+        assert_eq!(out[19], [3.0, 2.0, MAGIC, 0.0]);
+        assert_eq!(out[11], [2.0; 4]);
     }
 }

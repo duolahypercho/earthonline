@@ -29,7 +29,7 @@ pub(super) struct Numbers {
 /// As the table ships them.
 impl Default for Numbers {
     fn default() -> Self {
-        Self { fov_deg: 65.0, eye_up_m: 0.635, eye_back_m: 0.02, pitch_down_deg: 4.0, near_m: 0.035, head_m_per_mps2: 0.004, roll_with_car: 1.0 }
+        Self { fov_deg: 55.0, eye_up_m: 0.635, eye_back_m: 0.12, pitch_down_deg: 3.0, near_m: 0.035, head_m_per_mps2: 0.004, roll_with_car: 1.0 }
     }
 }
 
@@ -105,6 +105,23 @@ fn seat(lib: Option<&Library>, body: &str, width: f64, height: f64) -> DVec3 {
         .map_or_else(|| DVec3::new(0.19 * width, 0.34 * height, 0.0), |c| glam::Vec3::from_array(c.seat).as_dvec3())
 }
 
+/// A seat this high over the ground is an upright cab's (the box truck's is 1.44 m, a car's 0.5 m):
+/// its driver sits over the hip rather than leaning back, and looks down the road from up there.
+const UPRIGHT_SEAT_M: f64 = 1.0;
+/// Its eye behind the anchor: the box truck file's own Eye_FL node.
+const UPRIGHT_BACK_M: f64 = 0.02;
+/// Its extra look down, degrees: estimate, so the dash's top stays in the picture.
+const UPRIGHT_PITCH_DEG: f64 = 5.0;
+
+/// The record's numbers for a body with its seat at `seat`.
+fn for_seat(mut n: Numbers, seat: DVec3) -> Numbers {
+    if seat.y > UPRIGHT_SEAT_M {
+        n.eye_back_m = n.eye_back_m.min(UPRIGHT_BACK_M);
+        n.pitch_down_deg += UPRIGHT_PITCH_DEG;
+    }
+    n
+}
+
 /// The eye in the body frame.
 pub(super) fn eye_in_body(seat: DVec3, n: &Numbers, scale: f64) -> DVec3 {
     (seat + DVec3::new(0.0, n.eye_up_m, -n.eye_back_m)) * scale
@@ -157,12 +174,13 @@ impl DriveEye {
                 s.set_drawn(RECORD);
             }
         }
-        let n = self.numbers;
+        let seat = seat(lib, body, v.spec.width, v.spec.height);
+        let n = for_seat(self.numbers, seat);
         let (_, rotation) = player.drawn_vehicle_pose(i, cw);
         let ahead = rotation * DVec3::Z;
         let head = self.head.step(i, v.forward_speed(cw), player.ticks, ahead.x.atan2(ahead.z), n.head_m_per_mps2, dt);
         let scale = eo_data::groundscale::vehicles();
-        let eye = eye_in_body(seat(lib, body, v.spec.width, v.spec.height), &n, scale) + head;
+        let eye = eye_in_body(seat, &n, scale) + head;
         view.eye = player.drawn_vehicle_datum(i, cw) + rotation * eye;
         let cam = player.drawn_drive_cam();
         let turn = rotation * look(&n, cam.orbit_yaw, cam.pitch);
@@ -193,8 +211,16 @@ mod tests {
     #[test]
     fn the_eye_stands_over_the_seat_at_the_drivers_side() {
         // the box truck's own Eye_FL node: 0.65 m over and 0.02 m behind its Seat_FL
-        let eye = eye_in_body(DVec3::new(0.5, 1.44, 2.66), &Numbers::default(), 1.0);
+        let seat = DVec3::new(0.5, 1.44, 2.66);
+        let eye = eye_in_body(seat, &for_seat(Numbers::default(), seat), 1.0);
         assert!((eye - DVec3::new(0.5, 2.09, 2.64)).length() < 0.02, "{eye}");
+    }
+
+    #[test]
+    fn a_car_seat_leans_back_and_an_upright_cab_does_not() {
+        let d = Numbers::default();
+        assert_eq!(for_seat(d, DVec3::new(0.37, 0.49, -0.1)), d);
+        assert_eq!(for_seat(d, DVec3::new(0.5, 1.44, 2.66)).eye_back_m, UPRIGHT_BACK_M);
     }
 
     #[test]
