@@ -784,6 +784,9 @@ fn lm_deck_wear(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, colou
         let seam = abs(offset) - 0.5 * LM_DW_LANE + 0.16 + 0.04 * lm_noise(vec3<f32>(along / 2.5, id, 6.0));
         alb = mix(alb, vec3<f32>(0.035, 0.034, 0.033), 0.7 * lm_dw_band(seam, fa, 0.02));
         alb = lm_dw_repairs(alb, along, across, offset, id, fa, fl);
+        // the deck panels' joints, straight across every lane (INFERRED: 50 ft apart,
+        // from a photograph off a tower).
+        alb = mix(alb, vec3<f32>(0.04, 0.038, 0.036), 0.6 * lm_dw_band((fract(along / 15.24) - 0.5) * 15.24, fl, 0.045));
         (*s).n = normalize(n + vec3<f32>(scan.tn.x, 0.0, scan.tn.y) * ST_ASPHALT_NORMAL);
         (*s).metal = 0.0;
         (*s).env = ENV_ASPHALT;
