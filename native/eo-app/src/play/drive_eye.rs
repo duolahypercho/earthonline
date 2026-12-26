@@ -114,6 +114,15 @@ fn seat(lib: Option<&Library>, body: &str, width: f64, height: f64) -> DVec3 {
         .map_or_else(|| DVec3::new(0.19 * width, 0.34 * height, 0.0), |c| glam::Vec3::from_array(c.seat).as_dvec3())
 }
 
+/// (`--car-eye-flow`) The view's angle from the seat where the player has not moved the seat view
+/// slider off the table's 55: 46 degrees up and down, 74 across at 16:9, so the wheel is as large
+/// in the picture as a driver sees it (38 % of the width against 31) and both mirrors stay in.
+const SEAT_FOV_DEG: f64 = 46.0;
+
+fn seat_fov(set: f64, flow: bool) -> f64 {
+    if flow && set == Numbers::default().fov_deg { SEAT_FOV_DEG } else { set }
+}
+
 /// A seat this high over the ground is an upright cab's (the box truck's is 1.44 m, a car's 0.5 m):
 /// its driver sits over the hip rather than leaning back, and looks down the road from up there.
 const UPRIGHT_SEAT_M: f64 = 1.0;
@@ -265,12 +274,13 @@ impl DriveEye {
             return;
         }
         self.numbers = Numbers::read(body).inspect_err(|e| eprintln!("driver's view: {e:#}")).unwrap_or_default();
-        self.own_eye = lib.and_then(|lib| eo_agents::vehicle_rig::of(lib, body))
+        self.own_eye = lib.filter(|_| head::flow()).and_then(|lib| eo_agents::vehicle_rig::of(lib, body))
             .filter(|rig| rig.profile.points.eye.is_some())
             .and_then(|rig| rig.points.eye)
             .map(|eye| eye.as_dvec3());
         head::set_tune(self.numbers.head);
         self.made = Some(made);
+        self.numbers.fov_deg = seat_fov(self.numbers.fov_deg, head::flow());
         if let Ok(mut s) = crate::scoped_settings::store() {
             s.set_drawn(RECORD);
         }
@@ -691,6 +701,14 @@ mod tests {
         assert_eq!((body_share(0.3), body_share(0.45), body_share(0.9), body_share(3.0)), (0.0, 0.0, 1.0, 1.0));
         let mid: Vec<f64> = (0..=9).map(|k| body_share(0.45 + 0.05 * f64::from(k))).collect();
         assert!(mid.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.2), "{mid:?}");
+    }
+
+    #[test]
+    fn the_seats_view_is_narrower_under_the_switch_until_the_player_sets_their_own() {
+        assert_eq!((seat_fov(55.0, false), seat_fov(55.0, true), seat_fov(62.0, true)), (55.0, 46.0, 62.0));
+        // across the picture at 16:9
+        let across = 2.0 * ((SEAT_FOV_DEG.to_radians() / 2.0).tan() * 16.0 / 9.0).atan().to_degrees();
+        assert!((70.0..=75.0).contains(&across), "{across}");
     }
 
     #[test]
