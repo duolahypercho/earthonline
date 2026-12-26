@@ -1,0 +1,106 @@
+{
+ "version": "items-cutting_board_wood-v1",
+ "title": "wooden_cutting_board",
+ "author": "Kuutti Siitonen",
+ "page": "https://polyhaven.com/a/wooden_cutting_board",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0007, 0.0001, 0.0] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "wooden_cutting_board: albedo eased into 0.03-0.85 linear luminance (2.37% of used texels were below, 0.00% above)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "long-side",
+ "bulb": null,
+ "assets": {
+  "cutting_board_wood": {
+   "path": "external/household-items/cutting_board_wood/cutting_board_wood.glb",
+   "sha256": "440b63e3c30b0dc3b7da9b91d9bf5afdda375c81ad60de2512155ac628a5f67c",
+   "bytes": 6726952,
+   "triangles": 3520,
+   "dimensionsM": [
+    0.4499,
+    0.0413,
+    0.2467
+   ],
+   "sourceSha256": "440b63e3c30b0dc3b7da9b91d9bf5afdda375c81ad60de2512155ac628a5f67c",
+   "sourceBytes": 6726952
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "textures/wooden_cutting_board_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_cutting_board/wooden_cutting_board_arm_2k.jpg",
+   "sha256": "02c3ba029aec02a3a261a8764a505f05ca5cec285bd14edc4cbf311a2d4556ea",
+   "bytes": 1609761
+  },
+  {
+   "file": "textures/wooden_cutting_board_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_cutting_board/wooden_cutting_board_diff_2k.jpg",
+   "sha256": "a5518524909990c8c11bfd223d8e78d4b52e4163a377c474ed69bf21c1631c2a",
+   "bytes": 3265089
+  },
+  {
+   "file": "textures/wooden_cutting_board_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_cutting_board/wooden_cutting_board_nor_gl_2k.jpg",
+   "sha256": "4316f0c5099f964ef877dd12d25885821ca27b4ff01e65dc6f8ecaffc86e53b3",
+   "bytes": 3109527
+  },
+  {
+   "file": "wooden_cutting_board.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/wooden_cutting_board/wooden_cutting_board.bin",
+   "sha256": "d7fa7549afcae99eb4739dfb13039f1e56f03327c2936cb021bfd05c3afad839",
+   "bytes": 94688
+  },
+  {
+   "file": "wooden_cutting_board_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wooden_cutting_board/wooden_cutting_board_2k.gltf",
+   "sha256": "641b873cd36f563b7ad3de0fe707e903fa1eddd93a6d99d3726b9aa300cafbec",
+   "bytes": 2852
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Kuutti Siitonen",
+  "link": "https://polyhaven.com/a/wooden_cutting_board",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "textures/wooden_cutting_board_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_cutting_board/wooden_cutting_board_arm_2k.jpg",
+    "sha256": "02c3ba029aec02a3a261a8764a505f05ca5cec285bd14edc4cbf311a2d4556ea",
+    "bytes": 1609761
+   },
+   {
+    "file": "textures/wooden_cutting_board_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_cutting_board/wooden_cutting_board_diff_2k.jpg",
+    "sha256": "a5518524909990c8c11bfd223d8e78d4b52e4163a377c474ed69bf21c1631c2a",
+    "bytes": 3265089
+   },
+   {
+    "file": "textures/wooden_cutting_board_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_cutting_board/wooden_cutting_board_nor_gl_2k.jpg",
+    "sha256": "4316f0c5099f964ef877dd12d25885821ca27b4ff01e65dc6f8ecaffc86e53b3",
+    "bytes": 3109527
+   },
+   {
+    "file": "wooden_cutting_board.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/wooden_cutting_board/wooden_cutting_board.bin",
+    "sha256": "d7fa7549afcae99eb4739dfb13039f1e56f03327c2936cb021bfd05c3afad839",
+    "bytes": 94688
+   },
+   {
+    "file": "wooden_cutting_board_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wooden_cutting_board/wooden_cutting_board_2k.gltf",
+    "sha256": "641b873cd36f563b7ad3de0fe707e903fa1eddd93a6d99d3726b9aa300cafbec",
+    "bytes": 2852
+   }
+  ]
+ }
+}

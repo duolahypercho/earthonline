@@ -1,0 +1,197 @@
+{
+ "version": "items-couch_three_seat_worn-v1",
+ "title": "worn three-seat couch",
+ "author": "shape: generated mesh (AI, Tripo Studio), rebuilt by script",
+ "page": "generated/raw/couch/couch.glb",
+ "licence": "project generation; fabric and wood scans CC0-1.0",
+ "aiGenerated": true,
+ "front": "+Z",
+ "changes": [
+  "scaled to 2.13 m wide, front +Z, origin on the floor at the footprint centre",
+  "flat chamfered backrest ends rounded",
+  "retopologised to one closed mesh, one UV chart per cloth panel",
+  "generated weave, normal and roughness maps dropped",
+  "cloth is a scanned CC0 fabric at true size; generated colour kept only as soft stains, baked light fitted out",
+  "wear, pilling, dust, lint and crumbs added by script"
+ ],
+ "pivotAnchor": "floor centre of footprint; front +Z",
+ "assets": {
+  "couch_three_seat_worn": {
+   "path": "external/household-items/couch_three_seat_worn/couch_three_seat_worn.glb",
+   "sha256": "b8367faf36b076493df297716ed1d3c662766e83ba49a2b2db86e70852a7431f",
+   "bytes": 6259668,
+   "triangles": 34000,
+   "dimensionsM": [
+    2.1297,
+    0.84,
+    0.9306
+   ],
+   "sourceSha256": "6830e2bd97a8d835bf2b6b476e93d971e6cb578fabe1e8f72bb1ca00c499b0a8",
+   "sourceBytes": 19418156
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "hessian_380_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/hessian_380",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "bc076e8df798f6564037f3d703a8e287155e4afd5c3e17c060e699fba648cf23",
+   "bytes": 13502150
+  },
+  {
+   "file": "hessian_380_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/hessian_380",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "327221c6b2e87730caaa3cfd3bc71d1b3b8b995ce7f339aed8465e9788c10059",
+   "bytes": 13561983
+  },
+  {
+   "file": "hessian_380_rough_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/hessian_380",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_rough_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "f5e41fb513e49cd8880832e206c536aa89fea9a5bf164998427becd1414c3411",
+   "bytes": 15482885
+  },
+  {
+   "file": "hessian_380_ao_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/hessian_380",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_ao_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "dbe9a549927f87a7b57970815f3f2d047e849f7060dd501c9b7aa602c6a039c6",
+   "bytes": 5109897
+  },
+  {
+   "file": "weathered_brown_planks_diff_4k.jpg",
+   "author": "Dimitrios Savva; Rico Cilliers",
+   "page": "https://polyhaven.com/a/weathered_brown_planks",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "d7e5d7f7ed0f81614f997466c293f6ffb73951d0edbf713a1ebaf1431871e612",
+   "bytes": 3640250
+  },
+  {
+   "file": "weathered_brown_planks_nor_gl_4k.jpg",
+   "author": "Dimitrios Savva; Rico Cilliers",
+   "page": "https://polyhaven.com/a/weathered_brown_planks",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "0bc551ce1202c68a9d564b280c7e81ef75cff84aa8c8032a6609e1b30c814b38",
+   "bytes": 4088011
+  },
+  {
+   "file": "generated/raw/couch/couch.glb",
+   "author": "shape: generated mesh (AI, Tripo Studio), rebuilt by script",
+   "licence": "project generation; fabric and wood scans CC0-1.0",
+   "sha256": "9e9817499add93453ad87ce0961d3ae34935f9b53b996715abda4ede96e1e7e7",
+   "bytes": 34714844,
+   "generated": true
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "prep.py": "cfd0735cc86cb8bc44fb0ec1bd22ca6b77db75a4baaac67be211559645ccde69",
+   "low.py": "bc41400f543fac84646926852f3f50ddfc588d604244ac7ca1c4a22e787189cc",
+   "bake.py": "c9fdedd3f0fdccbd133ea098d0a6d96d5e38915fdad3cd9abbb04969d344c678",
+   "compose.py": "30ae4ecc3093bebd930ca1fe237f5b448f66cd4579b1d6d235b8132a7018aa0e",
+   "tex.py": "6239e3da4df3fe5bff6e5a054830a00593a4e91beb9dac1d2d76ac23e8fc2c76",
+   "export.py": "e8626d1163ce7e3d895a0bd8c567121f52561bbef647512433172f5e2b25c431",
+   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
+   "items_cfg.py": "cb7475b673a379d708a632beb86d27853a5e038a95cf9e0a55d8308f2dfd0377"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-23"
+ },
+ "original": {
+  "author": "shape: generated mesh (AI, Tripo Studio), rebuilt by script",
+  "link": "generated/raw/couch/couch.glb",
+  "licence": "project generation; fabric and wood scans CC0-1.0",
+  "files": [
+   {
+    "file": "hessian_380_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/hessian_380",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "bc076e8df798f6564037f3d703a8e287155e4afd5c3e17c060e699fba648cf23",
+    "bytes": 13502150
+   },
+   {
+    "file": "hessian_380_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/hessian_380",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "327221c6b2e87730caaa3cfd3bc71d1b3b8b995ce7f339aed8465e9788c10059",
+    "bytes": 13561983
+   },
+   {
+    "file": "hessian_380_rough_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/hessian_380",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_rough_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "f5e41fb513e49cd8880832e206c536aa89fea9a5bf164998427becd1414c3411",
+    "bytes": 15482885
+   },
+   {
+    "file": "hessian_380_ao_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/hessian_380",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/hessian_380/hessian_380_ao_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "dbe9a549927f87a7b57970815f3f2d047e849f7060dd501c9b7aa602c6a039c6",
+    "bytes": 5109897
+   },
+   {
+    "file": "weathered_brown_planks_diff_4k.jpg",
+    "author": "Dimitrios Savva; Rico Cilliers",
+    "page": "https://polyhaven.com/a/weathered_brown_planks",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "d7e5d7f7ed0f81614f997466c293f6ffb73951d0edbf713a1ebaf1431871e612",
+    "bytes": 3640250
+   },
+   {
+    "file": "weathered_brown_planks_nor_gl_4k.jpg",
+    "author": "Dimitrios Savva; Rico Cilliers",
+    "page": "https://polyhaven.com/a/weathered_brown_planks",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/weathered_brown_planks/weathered_brown_planks_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "0bc551ce1202c68a9d564b280c7e81ef75cff84aa8c8032a6609e1b30c814b38",
+    "bytes": 4088011
+   },
+   {
+    "file": "generated/raw/couch/couch.glb",
+    "author": "shape: generated mesh (AI, Tripo Studio), rebuilt by script",
+    "licence": "project generation; fabric and wood scans CC0-1.0",
+    "sha256": "9e9817499add93453ad87ce0961d3ae34935f9b53b996715abda4ede96e1e7e7",
+    "bytes": 34714844,
+    "generated": true
+   }
+  ]
+ },
+ "halvedPictures": [
+  {
+   "sourceSha256": "6a4dcc76037f9183529588faf602ce35ece3c9da1680a0bc6c5a640452d2f2eb",
+   "sha256": "7ff29a3d619a871a0354467c794683e22c92f4a3a34dcc1d80863af49c9cb987",
+   "medianTexelsPerMetreBefore": 1209
+  },
+  {
+   "sourceSha256": "aa31fe678704a351d0a71c54f1aaedcb1812f2d5467926f0f4f7caadb2c1fb79",
+   "sha256": "c7d18004b070202779cb3f7a3b0816556b9084aa8e646fe00cf6276f2728235a",
+   "medianTexelsPerMetreBefore": 1209
+  },
+  {
+   "sourceSha256": "d725cec8778ba7ba483b49390c69aa375e900a2cdf646199de80858f4381bdcd",
+   "sha256": "be1ac8b60e2fa894c6c67cc3114f21c2042d11825c1c570d9e5abdfbc0cb90ef",
+   "medianTexelsPerMetreBefore": 1209
+  }
+ ]
+}

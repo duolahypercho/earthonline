@@ -124,6 +124,7 @@ fn check(ctx: &crate::GpuContext, scene: &RtScene, vp: Mat4, guard: bool, isolat
         params: [c.origin_m, c.origin_per_m, c.hit_sky, c.max_frames],
         fade: [c.fade_start_m, c.fade_end_m, c.normal_power, c.plane_m],
         size: [8, 8, 16, 16],
+        jitter: [0.5, 0.5, 0.0, 0.0],
     };
     q.write_buffer(&gi.trace_buf, 0, bytemuck::bytes_of(&trace));
     let draw = |tags: [u32; 256]| {

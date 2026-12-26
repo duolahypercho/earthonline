@@ -28,7 +28,10 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 pub const VERSION: u32 = 9;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static PINNED: AtomicU8 = AtomicU8::new(0);
+// (a test's own thread only: tests run side by side and the shaders read it)
+thread_local! {
+    static PINNED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
 /// Sutter-Stockton Garage (`444 Stockton St`) OSM building key enabled by default
 /// as part of the Stockton Tunnel corridor (`--no-stockton-tunnel` turns it off).
 pub const SUTTER_STOCKTON_KEY: &str = "332238072";
@@ -57,11 +60,11 @@ pub fn set_enabled(on: bool) {
 
 /// Tests pin the rule on or off whatever the command line says.
 pub fn pin(on: bool) {
-    PINNED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    PINNED.set(if on { 2 } else { 1 });
 }
 
 pub fn enabled() -> bool {
-    match PINNED.load(Ordering::Relaxed) {
+    match PINNED.get() {
         1 => false,
         2 => true,
         _ => ENABLED.load(Ordering::Relaxed),
@@ -468,7 +471,10 @@ pub fn deck_finish() -> bool {
 /// The luminaires' version: in the kit cache's key with `--garage-lights`.
 pub const LIGHTS_VERSION: u32 = 1;
 static LIGHTS: AtomicBool = AtomicBool::new(false);
-static LIGHTS_PINNED: AtomicU8 = AtomicU8::new(0);
+// (a test's own thread only: tests run side by side and the shaders read it)
+thread_local! {
+    static LIGHTS_PINNED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
 
 /// (`--garage-lights`, with `--garage-structures`) The decks' luminaires, lit at all hours.
 pub fn set_lights(on: bool) {
@@ -477,13 +483,13 @@ pub fn set_lights(on: bool) {
 
 /// Tests pin the luminaires on or off whatever the command line says.
 pub fn pin_lights(on: bool) {
-    LIGHTS_PINNED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    LIGHTS_PINNED.set(if on { 2 } else { 1 });
 }
 
 /// The decks have luminaires (only with the garages themselves).
 pub fn lights() -> bool {
     enabled()
-        && match LIGHTS_PINNED.load(Ordering::Relaxed) {
+        && match LIGHTS_PINNED.get() {
             1 => false,
             2 => true,
             _ => LIGHTS.load(Ordering::Relaxed),

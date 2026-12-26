@@ -148,14 +148,16 @@ const AG_MK_LAMP_CRACK: vec3<f32> = vec3<f32>(0.55, 0.55, 0.55);
 const AG_MK_SCREEN_J: vec2<f32> = vec2<f32>(15000.0, 35000.0);
 const AG_MK_WEB_DOWN_M: f32 = 0.3;
 const AG_MK_WEB_M: vec2<f32> = vec2<f32>(0.2, 0.55);
-const AG_MK_WEB_HALO: f32 = 0.3;
+const AG_MK_WEB_HALO: f32 = 0.22;
 const AG_MK_REAR_GONE_M: f32 = 0.2;
-// (a crack's line is as wide as the glass's split and the halo of its parted layers: photographs
-// 39-41, m10), the concentric cracks' spacing near the centre, m, and their chance in a sector.
-const AG_MK_CRACK_W_M: f32 = 0.004;
+// (a crack's line, an estimate: over 200 crossings in photograph 41 it is 2.8 pixels wide at
+// the median, near a millimetre a pixel if the flyer under the wiper is a letter sheet, some two
+// of them the camera's blur; dozens of them round a point in 39 and m10), the concentric
+// cracks' spacing near the centre, m, and their chance in a sector.
+const AG_MK_CRACK_W_M: f32 = 0.002;
 const AG_MK_CRACK_ROUGH: f32 = 0.6;
-const AG_MK_RING_M: f32 = 0.03;
-const AG_MK_RING_SHARE: f32 = 0.55;
+const AG_MK_RING_M: f32 = 0.018;
+const AG_MK_RING_SHARE: f32 = 0.5;
 // What a crack scatters of the light that reaches it (CM5's haze, `k.fx.z`, which
 // `ag_cf_light` lights by the open sky and the sun round the glass, a little more than the
 // body's own diffuse light): at a crushed core, white glass dust (photographs 39-41, m10),
@@ -408,11 +410,12 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
     }
     let a = ag_agents[in.agent];
     let md = ag_models[a.model];
-    let p = in.local;
+    let p = in.local; // (agents_dents.rs: the undented body's, `in.rest`, as the marks' record is)
     let nb = normalize(ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n));
     let px = max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz));
-    let lamp = role == AG_ROLE_LENS || role == AG_ROLE_REFLECTOR || (flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u;
-    let paint = (flags & AG_M_PAINT) != 0u || role == AG_ROLE_LIVERY;
+    // (`--car-split`: a kind no material of this pipeline has compiles out)
+    let lamp = (ag_fam_role(AG_ROLE_LENS) && role == AG_ROLE_LENS) || (ag_fam_role(AG_ROLE_REFLECTOR) && role == AG_ROLE_REFLECTOR) || (AG_FAM_LAMP && (flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u);
+    let paint = (AG_FAM_PAINT && (flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
     // the bumper covers: low, ahead of the front axle or behind the rear one
     let y = p.y - (md.wheel[0].y - md.wheel_radius);
     let ahead = max(max(md.wheel[0].z, md.wheel[1].z), max(md.wheel[2].z, md.wheel[3].z));
@@ -575,7 +578,7 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
     // the bare plastic on a bumper (some chips down to the primer, greyer)
     // (only paint, or a body part of no role, flakes or is cut through: a plate, a grille or
     // bare trim keeps its face)
-    let painted = paint || role == 0u;
+    let painted = paint || (ag_fam_role(0u) && role == 0u);
     let flakes = select(0.0, ag_mk_chips(p.xy + p.zz * vec2<f32>(0.8, -0.5), AG_MK_FLAKE_CELL_M, AG_MK_FLAKE_SHARE * flake * bumper, px, 77u), painted);
     let bare = mix(AG_MK_PLASTIC, AG_MK_PRIMER, step(0.62, ag_mk_noise((p.xy + p.zz * vec2<f32>(0.8, -0.5)) / (1.5 * AG_MK_FLAKE_CELL_M), 78u)));
     let under = mix(AG_MK_PRIMER, mix(AG_MK_PLASTIC_TORN, bare, flakes), bumper);
@@ -605,9 +608,9 @@ fn ag_mk_spoke(k: f32, n: f32, r: f32, reach: f32, seed: u32) -> vec2<f32> {
     return vec2<f32>(at, reach * (0.3 + 0.7 * ag_mk_hash2(ki, 4, seed)));
 }
 
-// A crack line `w` m wide, `d` m off it.
+// A crack line `w` m wide, `d` m off it: its whole width counts as `w`.
 fn ag_mk_crack(d: f32, w: f32) -> f32 {
-    return 1.0 - smoothstep(0.5 * w, w, d);
+    return 1.0 - smoothstep(0.25 * w, 0.75 * w, d);
 }
 
 // A crack's face (crack `id`, `s` m along it): its tilt off the glass's normal, across the
@@ -646,11 +649,11 @@ fn ag_mk_web(q: vec2<f32>, n: f32, reach: f32, w: f32, rings: bool, seed: u32) -
         let th = ((0.5 * (lo.x + hi.x)) / n - 0.5) * 6.2831853;
         let dir = vec2<f32>(cos(th), sin(th));
         let rp = dot(q, dir);
-        let gap = AG_MK_RING_M * (0.6 + 0.9 * max(rp, 0.0) / reach);
+        let gap = AG_MK_RING_M * (0.6 + 0.9 * rp / reach);
         let j = floor(rp / gap);
         let ring = (j + 0.5 + 0.7 * (ag_mk_hash2(sector, i32(j) + 17, seed) - 0.5)) * gap;
         let chord = ag_mk_crack(abs(rp - ring), w) * step(1.0 - AG_MK_RING_SHARE, ag_mk_hash2(sector, i32(j) + 41, seed));
-        let on = chord * (1.0 - smoothstep(0.25 * reach, 0.7 * reach, r)) * step(0.0, rp);
+        let on = chord * (1.0 - smoothstep(0.35 * reach, 0.95 * reach, r));
         if (on > web.x) {
             // (a chord runs across its sector)
             let along = vec2<f32>(-dir.y, dir.x);
@@ -707,20 +710,23 @@ fn ag_mk_glass(k: ptr<function, AgCar>, agent: u32, local: vec3<f32>, nout: vec3
             if (r > reach * 1.2) {
                 continue;
             }
-            // (the cracks wider near the centre, where the layers parted round them)
-            let cw = AG_MK_CRACK_W_M * (1.6 - r / reach);
-            let w = max(cw, 0.8 * px);
+            // (the cracks wider near the centre, where the layers parted round them; one thinner
+            // than the pixel keeps its share of it)
+            let cw = AG_MK_CRACK_W_M * (1.3 - 0.6 * r / reach);
+            let w = max(cw, px);
             let fade = min(cw / w, 1.0);
             // two webs: the long cracks with their rings, short radial ones between
-            let wa = ag_mk_web(q, 18.0, reach, w, true, i);
-            let wb = ag_mk_web(q, 41.0, 0.45 * reach, w, false, i + 9u);
+            let wa = ag_mk_web(q, 37.0, reach, w, true, i);
+            let wb = ag_mk_web(q, 97.0, 0.45 * reach, w, false, i + 9u);
             let cracks = select(wa, wb, wb.x > wa.x);
             // the crushed core, and round it the fine cracks too close to see one by one
-            let core = 1.0 - smoothstep(0.02, 0.06, r);
+            let core = 1.0 - smoothstep(0.0, 0.06, r);
             let halo = AG_MK_WEB_HALO * (1.0 - smoothstep(0.03, 0.35 * reach, r));
-            web = max(web, max(max(cracks.x * fade, core), halo) * deep);
-            if (cracks.x * fade * deep > line.x) {
-                line = vec4<f32>(cracks.x * fade * deep, cracks.yzw);
+            // (each crack paler or brighter by how far its face leans, an estimate)
+            let seen = cracks.x * fade * deep * (0.4 + 0.5 * abs(cracks.w));
+            web = max(web, max(seen, max(core, halo) * deep));
+            if (seen > line.x) {
+                line = vec4<f32>(seen, cracks.yzw);
             }
         } else if (side_pane) {
             gone = max(gone, step(AG_MK_PANE_GONE_M, ag_mk_crush(m, pane)));
@@ -759,27 +765,21 @@ fn ag_mk_ggx(nh: f32, nv: f32, nl: f32, a: f32) -> f32 {
 // sky's share over the glass, y the garages' light (as `ag_cf_light` lights the haze). By day
 // only: no crack glows of itself, and the night's own light is the street's lamps.
 fn ag_mk_glints(c: vec4<f32>, agent: u32, g: AgSurf, world: vec3<f32>, open: vec2<f32>) -> vec4<f32> {
-    if (ag_mk_glint.w <= 0.0) {
-        return c;
-    }
+    // (few pixels have a crack: both sides computed and selected, agents_draw.wgsl `ag_cp_settle`)
     let day = smoothstep(-0.03, 0.18, look.sun.y);
-    if (day <= 0.0) {
-        return c;
-    }
+    let live = (ag_mk_glint.w > 0.0) & (day > 0.0);
     // the face turned to the eye (the crack's other face looks the other way)
-    let n0 = normalize(ag_rotate(ag_agents[agent].rot, ag_mk_glint.xyz));
+    let n0 = normalize(ag_rotate(ag_agents[agent].rot, select(vec3<f32>(0.0, 1.0, 0.0), ag_mk_glint.xyz, live)));
     let n = select(-n0, n0, dot(n0, g.v) >= 0.0);
     let nv = max(dot(n, g.v), 1e-3);
     let r = reflect(-g.v, n);
     let sky = (mix(look.hemi_ground.xyz, look.hemi_sky.xyz, r.y * 0.5 + 0.5) + look.ambient.xyz) * (open.x * g.s.ao / LK_PI);
     let l = look.key_dir.xyz;
     let nl = dot(n, l);
-    var sun = vec3<f32>(0.0);
-    if (nl > 0.0 && dot(g.n, l) > 0.0 && lk_key_vis > 0.0) {
-        let h = normalize(l + g.v);
-        sun = look.key.xyz * (lk_key_vis * open.y * nl * ag_mk_ggx(max(dot(n, h), 0.0), nv, nl, AG_MK_FACE_A));
-    }
+    let h = (l + g.v) * inverseSqrt(max(dot(l + g.v, l + g.v), 1e-8));
+    let nl0 = max(nl, 0.0);
+    let sun = look.key.xyz * select(0.0, lk_key_vis * open.y * nl0 * ag_mk_ggx(max(dot(n, h), 0.0), nv, nl0, AG_MK_FACE_A), (nl > 0.0) & (dot(g.n, l) > 0.0) & (lk_key_vis > 0.0));
     let a = max(c.a, 0.02);
     let add = (sky + sun) * (AG_MK_FACE_F * ag_mk_glint.w * day * (1.0 - ag_car_fog(world, g.m)) / a);
-    return vec4<f32>(c.rgb + add, c.a);
+    return vec4<f32>(c.rgb + select(vec3<f32>(0.0), add, live), c.a);
 }

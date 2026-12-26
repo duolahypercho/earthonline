@@ -498,6 +498,7 @@ mod tests {
             (furniture::allometry_fix, furniture::set_allometry_fix),
             (furniture::young_trees, furniture::set_young_trees),
             (furniture::tree_walk_room, furniture::set_tree_walk_room),
+            (furniture::steady_far_trees, furniture::set_steady_far_trees),
         ] {
             restore.switches.push((set, get()));
         }

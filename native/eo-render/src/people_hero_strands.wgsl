@@ -726,7 +726,7 @@ fn strand_shade(in: StrandVertOut) -> vec4<f32> {
         let nl_l = pow(clamp(dot(n_shade, l), 0.0, 1.0), 0.70);
         let lamp_sheen = hair_hue_t * (0.0465 * silky_r * nl_l * dark_sheen_scale * select(0.14, 0.05, is_facial) * mix(1.0, 0.22, sm_enc));
         let is_int_diff = sm_enc > 0.05 && li.kind >= 4u && li.cos_outer < 0.0;
-        let int_dark_damp = select(1.0, 0.25 * mix(0.55, 1.0, smoothstep(0.02, 0.20, c_lum)), is_int_diff);
+        let int_dark_damp = select(1.0, 0.25 * mix(0.55, 1.0, smoothstep(0.02, 0.20, c_lum)), is_int_diff && !HF_CROWD_LAMPS);
         let rad_raw = li.color * (e * int_dark_damp);
         let rl = lk_luma(rad_raw);
         let rad = select(rad_raw, rad_raw * (4.5 / max(rl, 1e-4)), rl > 4.5);

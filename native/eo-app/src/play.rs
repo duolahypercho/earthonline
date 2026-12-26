@@ -199,6 +199,9 @@ pub struct PlayGlobals {
     car_panels: Option<bool>,
     car_rt: Option<bool>,
     car_rt_maps: Option<bool>,
+    car_damage: Option<bool>,
+    crash_crumple: Option<bool>,
+    struck_joints: Option<bool>,
     traffic_street_plan: Option<bool>,
     traffic_incidents: Option<bool>,
     traffic_emergencies: Option<bool>,
@@ -363,6 +366,9 @@ impl PlayGlobals {
         if let Some(v) = self.car_panels { eo_render::agents::set_car_panels(v); }
         if let Some(v) = self.car_rt { eo_render::agents::set_car_rt(v); }
         if let Some(v) = self.car_rt_maps { eo_render::agents::set_car_rt_maps(v); }
+        if let Some(v) = self.car_damage { eo_player::damage::set_car_damage(v); }
+        if let Some(v) = self.crash_crumple { eo_player::vehicle::settings::set_crash_crumple(v); }
+        if let Some(v) = self.struck_joints { eo_player::people_joints::set_struck_joints(v); }
         if let Some(v) = self.traffic_street_plan { crate::agents::set_traffic_street_plan(v); }
         if let Some(v) = self.traffic_incidents { crate::agents::set_traffic_incidents(v); }
         if let Some(v) = self.traffic_emergencies { crate::agents::set_traffic_emergencies(v); }
@@ -456,7 +462,7 @@ fn apply_coupe_tier(raw: &mut Vec<String>) {
     raw.splice(0..0, defaults.into_iter().map(String::from));
 }
 
-fn local_drive_enabled() -> bool {
+pub(crate) fn local_drive_enabled() -> bool {
     if std::env::var("EO_AUTO_LOCAL_COUPE").as_deref() != Ok("1") {
         return false;
     }
@@ -722,8 +728,11 @@ fn base_args() -> Args {
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        fleet_v5: false,
+        sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true, // props
@@ -781,12 +790,12 @@ pub(crate) fn daily_life_options(raw: &[String], a: &mut Args) {
     a.vehicle_entry = flag_default(raw, "--vehicle-entry", "--no-vehicle-entry", true);
 }
 
-fn flag_default(raw: &[String], on: &str, off: &str, default: bool) -> bool {
+pub(crate) fn flag_default(raw: &[String], on: &str, off: &str, default: bool) -> bool {
     raw.iter().rev().find(|a| *a == on || *a == off).map_or(default, |a| a == on)
 }
 
 /// Like `flag_default`, where either an individual sub-flag or its canonical group switch may override `default`.
-fn group_flag_default(raw: &[String], on: &str, off: &str, g_on: &str, g_off: &str, default: bool) -> bool {
+pub(crate) fn group_flag_default(raw: &[String], on: &str, off: &str, g_on: &str, g_off: &str, default: bool) -> bool {
     raw.iter()
         .rev()
         .find(|a| *a == on || *a == off || *a == g_on || *a == g_off)
@@ -818,6 +827,13 @@ pub(crate) fn planet_world_for_test(
 #[cfg(test)]
 pub(crate) fn planet_options_for_test(raw: &[String]) -> Result<crate::planet::Options> {
     parse_full(raw).map(|(_, opts, _)| opts.planet)
+}
+
+/// (tests) Whether this `--play` line starts the player at another place than the usual one.
+#[cfg(test)]
+pub(crate) fn starts_elsewhere_for_test(raw: &[String]) -> bool {
+    let o = parse_full(raw).unwrap_or_else(|e| panic!("{raw:?}: {e:#}")).1;
+    o.subway_spawn || o.beaver_spawn || o.gate_drive || o.dive.is_some() || o.spawn.is_some()
 }
 
 /// (tests) Whether `--play`'s parser takes this line.
@@ -861,6 +877,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     let (mut screen_gi, mut wet_surfaces, mut signals) = (None::<bool>, None::<bool>, None::<bool>);
     let mut it = raw.iter();
     while let Some(s) = it.next() {
+        if let Some(n) = crate::house_plans_switch(s, it.as_slice().first().map(String::as_str)) {
+            it.by_ref().take(n).for_each(drop); // the plan id, if one was given
+            continue;
+        }
         if let Some(n) = tier.take(s, it.as_slice().first().map(String::as_str))? {
             it.by_ref().take(n).for_each(drop); // the value it took, if any
             continue;
@@ -1278,6 +1298,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--planet-turf" | "--no-planet-turf" => o.planet.turf = s == "--planet-turf",
             "--planet-footways" | "--no-planet-footways" => o.planet.footways = s == "--planet-footways",
             "--planet-furniture" | "--no-planet-furniture" => o.planet.furniture = s == "--planet-furniture",
+            "--planet-trees" | "--no-planet-trees" => o.planet.trees = s == "--planet-trees",
             "--no-planet" => o.planet.off = true,
             "--no-planet-cache" => o.planet.no_cache = true,
             "--planet-at" => o.planet.start = Some(crate::planet::parse_pos(&val()?)?),
@@ -1285,8 +1306,13 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-planet-package" => o.planet.package_off = true,
             "--no-fly-mode" | "--no-map-teleport" => {} // read by fly.rs
             "--no-rocketbox" => a.rocketbox = false, // people
+            "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (on in the play look)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
+            "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (on in the play look)
+            "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (on in the play look)
+            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
+            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-rocketbox-motions" => g.rocketbox_motions = Some(false),
             "--no-props" => a.props = false, // props
@@ -1309,6 +1335,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-thread-priority" => a.perf.thread_priority = false, // hitch
             "--no-submit-pacing" => a.perf.submit_pacing = false,
             "--split-finish" | "--no-split-finish" => a.split_finish = s == "--split-finish",
+            "--indirect-validation" | "--no-indirect-validation" => a.indirect_validation = s == "--indirect-validation",
             // (`--no-steer-slew`: the raw rack angle) the player car's front wheels at a road wheel's pace (agents.rs `steer_follow`)
             "--steer-slew" | "--no-steer-slew" => crate::agents::STEER_SLEW.store(s == "--steer-slew", std::sync::atomic::Ordering::Relaxed),
             // (`--no-motion-interp`: the newest whole step, as before) the movers at the display time (agents.rs `AGENT_INTERP`, `PLAYER_INTERP`)
@@ -1330,6 +1357,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
             s if eo_landmarks::vegetation::GRASS2_SWITCHES.contains(&s) || eo_landmarks::vegetation::GRASS3_SWITCHES.contains(&s) => {} // read by its crate (the grass passes)
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
+            "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)
+            "--sward-light" | "--no-sward-light" => {} // read by eo-render (lawn_blades_sward_light.rs)
+            "--one-lawn" | "--no-one-lawn" => {} // read by eo-render (one_lawn.rs)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             // a timing switch of the free camera's bench (main.rs); never in play
@@ -1365,6 +1395,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::rt_match::SWITCHES.contains(&s) => {} // read by its crate (`--rt-scene-match`)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs
             "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs
+            "--measured-canopy" | "--no-measured-canopy" => {} // read by props/lidar_trees.rs
             s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards in the surveyed park)
             "--no-city-relief" => {} // read by eo-render (terrain_detail.rs `cooked`)
             "--no-mountain-collision" => eo_render::farshore::set_close_detail_on(false), // also read by eo-player (world_ground.rs)
@@ -1372,6 +1403,90 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-street-near-ring" => {} // read by solids.rs `street_near_ring` (eo-render street.rs `set_collision_ring`)
             "--no-hillside-grounding" => {} // read by eo-street (grounding.rs)
             s if eo_render::street_render::accepts(s) => {} // read by eo-render (street_render.rs: the street render fixes)
+            s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
+            s if eo_render::virtual_texture::resolved::accepts(s) => {} // read by eo-render (virtual_texture/resolved.rs)
+            s if eo_render::lawn_blades::depth_first::accepts(s) => {} // read by eo-render (lawn_blades/depth_first.rs)
+            s if eo_render::rest_order::accepts(s) => {} // read by eo-render (rest_order.rs)
+            s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
+            s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
+            s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
+            s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
+            s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
+            s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+            s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
+            s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
+            s if eo_render::one_light_cache::accepts(s) => {} // read by eo-render (one_light_cache.rs)
+            s if eo_render::lamps_once::accepts(s) => {} // read by eo-render (lamps_once.rs)
+            s if eo_render::storey_lamps::accepts(s) => {} // read by eo-render (storey_lamps.rs)
+            s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
+            s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
+            s if eo_render::probe_handover::accepts(s) => {} // read by eo-render (probe_handover.rs)
+            s if eo_render::thin_edges::accepts(s) => {} // read by eo-render (thin_edges.rs)
+            s if eo_render::fence_boards::accepts(s) => {} // read by eo-render (fence_boards.rs)
+            s if eo_render::one_exposure_meter::accepts(s) => {} // read by eo-render (one_exposure_meter.rs)
+            s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
+            s if eo_render::foot_dirt::accepts(s) => {} // read by eo-render (foot_dirt.rs)
+            s if eo_render::sill_runs::accepts(s) => {} // read by eo-render (sill_runs.rs)
+            s if eo_render::front_yard::PLAIN_SWITCHES.contains(&s) => {} // read by eo-render (front_yard.rs)
+            s if eo_render::front_fit::SWITCHES.contains(&s) => {} // read by eo-render (front_fit.rs)
+            s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
+            s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
+            s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
+            s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
+            s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
+            s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
+            s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
+            s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)
+            s if eo_render::pane_mirror::accepts(s) => {} // read by eo-render (pane_mirror.rs)
+            s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
+            s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
+            s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
+            s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
+            s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
+            s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
+            s if eo_render::rooms_reflect_rooms::accepts(s) => {} // read by eo-render (rooms_reflect_rooms.rs)
+            s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
+            s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
+            s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
+            s if crate::measured::accepts(s) => {} // read by main (measured.rs)
+            s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
+            s if eo_render::even_classes::accepts(s) => {} // read by eo-render (even_classes.rs)
+            s if eo_render::class_turns::accepts(s) => {} // read by eo-render (class_turns.rs)
+            s if eo_render::kit::accepts_shared_room(s) => {} // read by eo-render (kit.rs)
+            s if eo_render::kit_weld::accepts(s) => {} // read by eo-render (kit_weld.rs)
+            s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
+            s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
+            s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)
+            s if eo_render::shadow_bounds::accepts(s) => {} // read by eo-render (shadow_bounds.rs)
+            s if eo_render::shadow_bounds::keep::accepts(s) => {} // read by eo-render (shadow_bounds/keep.rs)
+            s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
+            s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
+            s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
+            s if eo_render::drawn_ground::accepts(s) => {} // read by eo-render (drawn_ground.rs)
+            s if crate::startup::TILE_RELEASE_SWITCHES.contains(&s) => {} // read by startup.rs
+            s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
+            s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
+            s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
+            s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
+            s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
+            s if eo_render::rt_scene::moved::accepts(s) => {} // read by eo-render (rt_scene/moved.rs)
+            s if eo_render::rt_scene::lamp_table::accepts(s) => {} // read by eo-render (rt_scene/lamp_table.rs)
+            s if eo_render::shadow_merge::SWITCHES.contains(&s) => {} // read by eo-render (shadow_merge.rs)
+            s if eo_render::ao_chain::SWITCHES.contains(&s) => {} // read by eo-render (ao_chain.rs)
+            s if eo_render::sky::POST_MRT_SWITCHES.contains(&s) => {} // read by eo-render (sky.rs)
+            s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
+            s if eo_render::small_tiles::accepts(s) => {} // read by eo-render (small_tiles.rs)
+            s if eo_render::people_hero::station_lamps::accepts(s) => {} // read by eo-render (people_hero/station_lamps.rs)
+            s if eo_render::people_hero::bounce_light::accepts(s) => {} // read by eo-render (people_hero/bounce_light.rs)
+            s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
+            s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
+            s if eo_render::pipeline_threads::loop_switch(s) => {}
+            s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
+            s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::frame_order::accepts(s) => {}
+            s if eo_render::pipeline_threads::archive_switch(s) => {}
+            s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
+            s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) || eo_render::icb_draws::COLOUR_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)
             "--no-city-planting" => {} // read by props/vegetation.rs
             "--no-ground-cover" => {} // read by eo-landmarks/src/vegetation.rs
             s if s == crate::props::vegetation::CITY_LITHOLOGY_SWITCH => {} // read by props/vegetation.rs (the city's bedrock map)
@@ -1398,6 +1513,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-vol-sky-state" | "--no-measured-aerosol" | "--no-wb-high-sun" => {} // eo-look daylight crate switches
             "--sky-fit" | "--no-sky-fit" => {} // eo-look features::sky_fit (the clear sky inside the CIE clear skies)
             "--overcast-measured" | "--no-overcast-measured" => {} // eo-look features::overcast_measured (no display lift of a dry overcast sky)
+            "--overcast-sky-light" | "--no-overcast-sky-light" => {} // eo-look features::overcast_sky_light (under cloud the fill takes the drawn sky's colour)
             "--deck-law" | "--no-deck-law" => {} // eo-look features::deck_law (a dry deck from its optical depth under the CIE overcast law)
             "--spectral-air" | "--no-spectral-air" => {} // eo-look features::spectral_air (the clear air's aerial perspective per colour channel, Koschmieder)
             "--wet-surfaces" | "--no-wet-surfaces" => wet_surfaces = Some(s == "--wet-surfaces"),
@@ -1617,6 +1733,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             | "--streetscape-paint-over" | "--no-streetscape-paint-over" => {}
             "--facade-glass" | "--no-facade-glass" | "--far-facades" | "--no-far-facades" => {}
             "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args (and the far plane below)
+            "--far-canopy" | "--no-far-canopy" => {} // read by eo_render::farshore::far_canopy
             "--night-light" | "--no-night-light" => {} // (the night-light track; off by default) read by eo_sky::night::night_light
             // (plan LI0, LI1; opt-in) read by eo_look::light_truth::light_truth
             "--real-sun" | "--no-real-sun" | "--true-dark" | "--no-true-dark" | "--luminance-view" | "--no-luminance-view" | "--one-lux-scale" | "--no-one-lux-scale" => {}
@@ -1665,6 +1782,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
             // (`--car-glass-master`; off in the play look too) the windows by position and body type (main.rs)
             "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
+            // (`--car-day-glass`; off in the play look too) dark cabins and windows that show what their ray met (main.rs)
+            "--car-day-glass" | "--no-car-day-glass" => eo_render::agents::set_car_day_glass(s == "--car-day-glass"),
+            // (`--car-fleet-finish`; off in the play look too) the fleet's metallic paint by record (main.rs)
+            "--car-fleet-finish" | "--no-car-fleet-finish" => eo_render::agents::set_car_fleet_finish(s == "--car-fleet-finish"),
             // (`--car-lamp-master`; off in the play look too) the cars' lamps from their records (main.rs)
             "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
             // (`--car-wheel-master`; off in the play look too) the wheels from their records (main.rs)
@@ -1674,12 +1795,38 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
                 eo_render::agents::set_car_paint_master(s == "--car-paint-master");
                 eo_agents::car_paint::set_colour_shares(s == "--car-paint-master");
             }
-            // (`--car-damage`; off in the play look too) the per-car crash record (main.rs)
+            // (`--car-damage`; on in the play look) the per-car crash record (main.rs)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
+            // (`--car-body-shape`; off in the play look too) cars collide as their lower body and cabin (main.rs)
+            "--car-body-shape" | "--no-car-body-shape" => eo_player::vehicle::set_body_shapes(s == "--car-body-shape"),
+            // (`--car-tyre-slip`; off in the play look too) wheels that lock and spin (main.rs)
+            "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
+            // (`--car-own-drive`; off in the play look too) each car's own power and top speed (main.rs)
+            "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
+            // (`--crash-drive`; off in the play look too) a crash changes how the car drives (main.rs)
+            "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
+            // (`--struck-people`; on) a person whom a car hits is thrown as far as measured (main.rs)
+            "--struck-people" | "--no-struck-people" => eo_player::people_contact::set_struck_people(s == "--struck-people"),
+            // (`--struck-joints`; on in the play look) a person whom a car hits falls as a body with joints (main.rs)
+            "--struck-joints" | "--no-struck-joints" => eo_player::people_joints::set_struck_joints(s == "--struck-joints"),
+            // (`--crash-crumple`; on in the play look) a car folds up against what it hits (main.rs)
+            "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
+            // (`--crash-sound`; off in the play look too) what the cars strike and scrape is heard (main.rs)
+            "--crash-sound" | "--no-crash-sound" => eo_player::impacts::set_crash_sound(s == "--crash-sound"),
+            // (`--breakaway-props`; off in the play look too) street furniture that gives way to a car (main.rs)
+            "--breakaway-props" | "--no-breakaway-props" => crate::props::set_breakaway(s == "--breakaway-props"),
+            // (`--solid-traffic`; off in the play look too) trains, cyclists and yard fences a car can hit (main.rs)
+            "--solid-traffic" | "--no-solid-traffic" => eo_player::moving_solids::set_solid_traffic(s == "--solid-traffic"),
             // (`--car-wear`; off in the play look too) the fleet bodies' baked masks (main.rs)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
+            // (`--car-live-look`; off in the play look too) the cars' look constants editable live (main.rs)
+            "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
             // (`--car-decals`; off in the play look too) the cars' stickers (main.rs)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
+            // (`--settings-layer <file>`) scoped settings to start with (scoped_settings.rs)
+            "--settings-layer" => crate::scoped_settings::load(&val()?)?,
+            // (`--car-full`; off in the play look too) the seven car switches together (car_full.rs)
+            "--car-full" | "--no-car-full" => crate::car_full::set(raw, s == "--car-full"),
             "--people-idles" => g.people_idles = Some(true),
             "--no-people-idles" => g.people_idles = Some(false),
             "--people-gait" => g.people_gait = Some(true),
@@ -1708,7 +1855,25 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // eo-render water.rs reads `--no-sea-ease` from the command line itself
             s if s == eo_render::water::SEA_EASE_SWITCH => {}
             // the camera track's opt-in switches; eo-render reads each from the command line itself
-            // (scene_light, one_camera, sensor_noise, camera_colour, camera_curve)
+            // (scene_light, one_camera, indoor_meter, sensor_noise, camera_colour, camera_curve)
+            s if eo_render::indoor_meter::SWITCHES.contains(&s) => {}
+            s if eo_render::room_glass::SWITCHES.contains(&s) => {}
+            s if eo_render::room_pixels::SWITCHES.contains(&s) || eo_render::room_pixels::SLATS.contains(&s) => {}
+            s if eo_render::furnished_rooms::SWITCHES.contains(&s) => {}
+            s if eo_render::window_habits::SWITCHES.contains(&s) || eo_render::window_habits::RELIEF.contains(&s) => {}
+            s if eo_render::finish::COATED.contains(&s) => {}
+            s if eo_render::room_people::SWITCHES.contains(&s) => {}
+            s if eo_render::lamp_glow::SWITCHES.contains(&s) => {}
+            s if eo_render::window_view::SWITCHES.contains(&s) => {}
+            s if crate::shops::LIFE_SWITCHES.contains(&s) => {}
+            s if eo_render::indoor_white::SWITCHES.contains(&s) => {}
+            s if eo_render::facade_sun::SWITCHES.contains(&s) => {}
+            s if eo_render::reflected_city::SWITCHES.contains(&s) => {}
+            s if eo_render::tower_glass::SWITCHES.contains(&s) => {}
+            s if eo_render::pane_weather::SWITCHES.contains(&s) => {}
+            s if eo_render::window_joinery::SWITCHES.contains(&s) || eo_render::whole_panes::SWITCHES.contains(&s) => {}
+            s if eo_render::window_openings::SCREEN_SWITCHES.contains(&s) => {}
+            s if eo_render::window_openings::OPEN_SWITCHES.contains(&s) => {}
             "--scene-light-capture" | "--no-scene-light-capture" | "--one-camera" | "--no-one-camera" | "--sensor-noise" | "--no-sensor-noise" | "--camera-colour" | "--no-camera-colour" | "--camera-curve" | "--no-camera-curve" => {}
             // eo-data tables.rs reads `--no-live-data` (every data table from the binary's built-in copy)
             s if s == eo_data::tables::NO_LIVE_DATA_SWITCH => {}
@@ -1768,6 +1933,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--pane-reflectance" | "--no-pane-reflectance" => {}
             // (BU6, off by default, not in the play look) read by eo_render::rooms::RoomFixes
             "--window-daylight" | "--no-window-daylight" => {}
+            // (every window by day in real light units; off by default, not in the play look) read by eo_render::rooms::real_windows
+            "--glass-detail" | "--no-glass-detail" => {} // read by eo-render `rt_reflect::glass_detail_from_args`
+            "--real-windows" | "--no-real-windows" => {}
             // (`--traced-windows`; off by default, not in the play look) read by eo_render::rt_reflect::traced_windows_from_args
             "--traced-windows" | "--no-traced-windows" => {}
             // Opt-in glass tracing and history controls read by eo_render::rt_reflect.
@@ -1887,6 +2055,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         }
     }
     if a.game.vehicle_materials { a.look.car_materials = 1; }
+    crate::bus_livery_needs(raw, &mut a);
     o.vehicle.validated()?;
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
@@ -2164,11 +2333,27 @@ fn play_look_defaults_with(
     // 2026-11-30 (blind A/B 6-1-2 against fleet-v3, no frame cost); `--no-fleet-v4` draws fleet-v3's.
     a.fleet_v4 = query("--fleet-v4", "--no-fleet-v4", None);
     a.studio_cars = query("--studio-cars", "--no-studio-cars", Some(("--fleet-v4", "--no-fleet-v4")));
+    // the next road cars (`--fleet-v5`): on in the play look on the owner's word of 2026-12-25;
+    // `--no-fleet-v5` draws the studio car it replaces. A line without the studio cars has none of
+    // these either, unless it asks for them.
+    a.fleet_v5 = query("--fleet-v5", "--no-fleet-v5", Some(("--studio-cars", "--no-studio-cars")));
+    // the new city bus and patrol sedan, on the owner's word of 2026-12-25; their kill switches
+    // draw the fleet's own
+    a.sf_city_bus = query("--sf-city-bus", "--no-sf-city-bus", Some(("--studio-cars", "--no-studio-cars")));
+    a.sf_patrol_sedan = query("--sf-patrol-sedan", "--no-sf-patrol-sedan", Some(("--studio-cars", "--no-studio-cars")));
     g.car_panels = Some(query("--car-panels", "--no-car-panels", Some(("--car-finish", "--no-car-finish"))));
     g.car_density = Some(query("--car-density", "--no-car-density", Some(("--car-finish", "--no-car-finish"))));
     let car_rt = query("--car-rt", "--no-car-rt", None);
     g.car_rt = Some(car_rt);
     g.car_rt_maps = Some(car_rt && query("--car-rt-maps", "--no-car-rt-maps", None));
+    // cars fold up in a crash (the owner's word, 2026-12-24), with the crash record they fold and
+    // are drawn by; the rest of `--car-full` stays opt-in, and `--no-car-full` turns the record off
+    // (online: net.rs `cars_fold`)
+    let car_damage = query("--car-damage", "--no-car-damage", Some(("--car-full", "--no-car-full")));
+    g.car_damage = Some(car_damage);
+    g.crash_crumple = Some(car_damage && query("--crash-crumple", "--no-crash-crumple", None));
+    // the owner's word of 2026-12-25: a person whom a car hits is not one stiff shape
+    g.struck_joints = Some(query("--struck-joints", "--no-struck-joints", None));
     g.traffic_street_plan = Some(query("--traffic-street-plan", "--no-traffic-street-plan", None));
     if a.game.vehicle_materials || a.look.car_lamps > 0 || a.look.car_wet > 0 {
         a.look.car_materials = 1;
@@ -2275,7 +2460,8 @@ fn play_look_defaults_with(
     // `--no-ground-plants` all of them.
     let all = query("--ground-plants", "--no-ground-plants", None);
     a.props2.native_street_grass = query("--native-street-grass", "--no-native-street-grass", None);
-    a.props2.ground_plants = 0;
+    // (`--caused-weeds` and `--planted-areas` are opt-in, outside the four parts: only their own bits are kept)
+    a.props2.ground_plants &= if all { eo_props::ground_plants::OPT_IN } else { 0 };
     for (on, off, bit) in eo_props::ground_plants::PARTS {
         if query(on, off, None) && all {
             a.props2.ground_plants |= bit;
@@ -2583,12 +2769,16 @@ fn collision_world_in_region(
         crate::solids::want_props();
         solids.push(Arc::new(crate::solids::prop_slot().clone()));
     }
+    if crate::yards::fences_are_solid() {
+        solids.push(Arc::new(crate::yards::fence_slot().clone()));
+    }
     let ground = crate::ocean_habitat::swim_ground(world, ground);
     let mut collision = CollisionWorld::new(ground, Arc::new(buildings.with_decks(decks).with_solids(solids)), threads);
     // (`--car-damage`) play's own world is authoritative: it keeps the cars' crash record
     if eo_player::damage::car_damage() {
         collision.damage.set_mode(eo_player::damage::DamageMode::Record);
     }
+    collision.breakaway.set_on(eo_player::breakaway::breakaway_props());
     // play's own world takes the late solids (kit, props) as they arrive; a lockstep one shuts them out
     collision.buildings.open_late_solids();
     // (the door's leaf is cut from the scene's vertices: once the renderer has taken them, as
@@ -3529,11 +3719,12 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let mut max_door = [0.0f32; 2];
         let mut got_in = false;
         // (`house_walk_in`) the doors' controller and the frame the body first stood inside
-        let mut house_interact = (walk_in && eo_render::enterable::house_interior_detail())
-            .then(|| world.stucco_house_dynamic.clone().map(crate::house_interact::HouseInteraction::new))
+        let mut house_interact = walk_in
+            .then(|| crate::house_interact::for_world(world.stucco_house_dynamic.clone()))
             .flatten();
         let mut kit_doors = walk_in.then(|| {
             let mut kd = crate::kit_doors::KitDoors::default();
+            kd.items = world.house_items.clone();
             if let Some(sh) = &world.stucco_house {
                 kd.set_extra_boxes(sh.building, &sh.colliders);
                 if house_interact.is_some() {
@@ -4043,7 +4234,13 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                         ..Camera::new(Vec3::new(eye.x as f32, eye.y as f32, eye.z as f32), cyaw, cpitch, aspect)
                     }
                 } else if fixed_view { first.clone() } else { to_camera(&view, aspect, args.far) };
-                let cam = if cockpit { Camera { near: 0.035, ..cam } } else { cam };
+                let cam = if cockpit {
+                    Camera { near: 0.035, ..cam }
+                } else if walk_in && kit_doors.as_ref().is_some_and(|d| d.close_quarters(pos)) {
+                    Camera { near: eo_render::camera::INDOOR_NEAR_M, ..cam }
+                } else {
+                    cam
+                };
                 if walk_in && inside_at.is_some() && kit_doors.as_ref().is_some_and(|d| d.room_at(pos)) {
                     in_room_frames += 1;
                 }
@@ -4057,9 +4254,15 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     d.upload(kit, renderer, &ctx.queue);
                 }
                 models.set_camera(cam.eye);
+                crate::house_items::before_pump(models.items.as_mut(), house_interact.as_ref(), pos, cam.forward(), true);
+                models.set_open_doors(house_interact.as_ref(), kit_doors.as_ref());
                 models.pump(ctx, renderer, &world, &cam)?;
+                crate::house_items::after_pump(models.items.as_mut(), house_interact.as_mut());
                 if let Some(hi) = house_interact.as_mut() {
                     hi.step(dt, &mut player, false, kit_doors.as_ref(), &mut cw);
+                    if let Some(doors) = &mut kit_doors {
+                        doors.set_exit_moves(hi.exit_moves());
+                    }
                     visual.house_action = hi.player_action_pose();
                     hi.upload(renderer, &ctx.queue, models.stucco_house_light_base, models.shop_lights_generation);
                 }
@@ -4615,6 +4818,10 @@ mod window {
         cw: CollisionWorld,
         traffic_bodies: eo_player::traffic::TrafficBodies,
         people_bodies: eo_player::people_contact::PeopleBodies,
+        /// (`--crash-sound`) what the cars struck and scraped in the frame.
+        impacts: eo_player::impacts::Impacts,
+        /// (`--solid-traffic`) the trains and cyclists near the player as bodies.
+        moving_solids: eo_player::moving_solids::MovingSolids,
         door: Option<crate::house::Door>,
         /// (`--enterable-houses`) the kit houses opened round the player and their front doors.
         kit_doors: Option<crate::kit_doors::KitDoors>,
@@ -4684,6 +4891,10 @@ mod window {
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
         let args = &resolved;
         let mut world = load_world(args)?;
+        #[cfg(unix)]
+        if live.is_some() {
+            crate::scoped_settings::set_city(&world.city);
+        }
         let terrain = opts.planet.enabled(crate::fly::enabled())
             .then(|| eo_farshore::planet::terrain(&world.paths, world.farshore.clone()).map(Arc::new)).transpose()?;
         let (mut cw, door) = collision_world_in_region(&world, opts.collision_threads, args.landmark_access, terrain.clone())?;
@@ -4793,11 +5004,12 @@ mod window {
         }
         let event_loop = event_loop.build()?;
         let swim_feed = swim_water::SwimWaterFeed::new(opts.swim, &world);
-        let house_interact = (eo_render::kit::enterable_houses() && eo_render::enterable::house_interior_detail())
-            .then(|| world.stucco_house_dynamic.clone().map(crate::house_interact::HouseInteraction::new))
+        let house_interact = eo_render::kit::enterable_houses()
+            .then(|| crate::house_interact::for_world(world.stucco_house_dynamic.clone()))
             .flatten();
         let kit_doors = eo_render::kit::enterable_houses().then(|| {
             let mut kd = crate::kit_doors::KitDoors::default();
+            kd.items = world.house_items.clone();
             if let Some(sh) = &world.stucco_house {
                 kd.set_extra_boxes(sh.building, &sh.colliders);
                 if house_interact.is_some() {
@@ -4863,6 +5075,8 @@ mod window {
             cw,
             traffic_bodies: Default::default(),
             people_bodies: Default::default(),
+            impacts: Default::default(),
+            moving_solids: Default::default(),
             door,
             kit_doors,
             house_interact,
@@ -5000,7 +5214,9 @@ mod window {
             // A seated driver can move on the very first frame. Finish attaching
             // the private car before handing over control, as the driving captures do.
             if model == VehicleModel::LocalCoupe {
-                agents.wait_ready(&ctx, &renderer, [p.x, p.z, self.player.yaw], 300.0);
+                // A loader that fails ends the wait at once. The limit is for one that hangs, so it
+                // leaves room for a big file on slow cores (a stream or a build beside the game).
+                agents.wait_ready(&ctx, &renderer, [p.x, p.z, self.player.yaw], 1800.0);
                 anyhow::ensure!(agents.lib.as_ref().and_then(|lib| lib.model(model.body())).is_some(),
                     "local coupe failed to load: {:?}", agents.errors);
             }
@@ -5875,7 +6091,13 @@ mod window {
                 {
                     if self.player.mode == Mode::OnFoot {
                         let feet = self.player.position(&self.cw);
+                        if crate::shops::on() {
+                            doors.walkers = g.agents.nearby_npc_positions(feet, 40.0);
+                        }
                         doors.update(dt, feet, &mut self.cw, kit);
+                        for e in doors.take_shops() {
+                            g.agents.open_shop(&e);
+                        }
                         if doors.started {
                             g.visual.set_emote(eo_net::presence::Emote::OpenDoor);
                         }
@@ -5914,6 +6136,9 @@ mod window {
                         || frame.move_y.abs() > 0.1
                         || frame.tapped(eo_player::input::Action::Jump);
                     hi.step(dt, &mut self.player, move_req, self.kit_doors.as_ref(), &mut self.cw);
+                    if let Some(doors) = &mut self.kit_doors {
+                        doors.set_exit_moves(hi.exit_moves());
+                    }
                 }
                 if let Some(doors) = &mut self.supermarket_doors {
                     // (`--supermarket`) the sliding doors open for the player and the walkers within 6 m of them
@@ -6096,6 +6321,8 @@ mod window {
                             input.vehicle_toggle = false;
                         }
                     }
+                    let near = self.player.position(&self.cw);
+                    g.agents.sync_moving_solids(&mut self.moving_solids, &mut self.cw, near, dt);
                     // Keep normal vehicle, bicycle and boat interaction ahead of a new handoff.
                     if self.car_theft
                         && self.player.lift.is_none()
@@ -6130,13 +6357,20 @@ mod window {
                 if self.start_boat.is_none() && !bench_step.controls_locked && !self.clipper_kiosk_open {
                     #[cfg(unix)]
                     let before_advance = self.player.ticks;
-                    if self.args.vehicle_entry && let Some(g) = &self.gfx {
-                        self.car_access.advance_all(&mut self.player, &mut self.cw, g.agents.lib.as_deref(), &g.visual, input, dt);
-                    } else if self.car_door_animation {
-                        let library = self.gfx.as_ref().and_then(|g| g.agents.lib.as_deref());
-                        self.car_access.advance(&mut self.player, &mut self.cw, library, input, dt);
-                    } else {
-                        self.player.advance(&mut self.cw, &input, dt);
+                    // (one call with the whole frame, unless `--crash-sound` reads the contacts)
+                    self.impacts.advance(&mut self.player, &mut self.cw, input, dt, |player, cw, input, dt| {
+                        if self.args.vehicle_entry && let Some(g) = &self.gfx {
+                            self.car_access.advance_all(player, cw, g.agents.lib.as_deref(), &g.visual, input, dt);
+                        } else if self.car_door_animation {
+                            let library = self.gfx.as_ref().and_then(|g| g.agents.lib.as_deref());
+                            self.car_access.advance(player, cw, library, input, dt);
+                        } else {
+                            player.advance(cw, &input, dt);
+                        }
+                    });
+                    if let Some(g) = &mut self.gfx {
+                        g.audio.note_impacts(&self.impacts);
+                        g.audio.note_breaks(&self.cw.breakaway.take_events());
                     }
                     // Each completed player fixed step calls world.step_physics before
                     // incrementing ticks. Freeze only this frame's advance interval.
@@ -6146,6 +6380,7 @@ mod window {
             }
             if let Some(g) = &mut self.gfx {
                 g.agents.publish_physical_poses(&self.cw, self.player.step_alpha());
+                g.agents.publish_cyclists(&self.moving_solids, &self.cw);
                 if self.cw.damage.measuring() {
                     g.agents.publish_damage(&self.cw.damage.book); // (`--car-damage`) the record beside the cars
                 }
@@ -6253,8 +6488,9 @@ mod window {
                 || self.player.in_lift_cab(&self.cw)
                 || self.cw.is_underground(pos.x, pos.z, pos.y)
                 || self.world.supermarket.as_ref().is_some_and(|sm| sm.contains_feet(pos))
+                || self.kit_doors.as_ref().is_some_and(|d| d.close_quarters(pos))
             {
-                cam.near = 0.075;
+                cam.near = eo_render::camera::INDOOR_NEAR_M;
             }
             if let (Some(ph), true) = (self.photo.as_mut(), photo_on) {
                 let mouse = [std::mem::take(&mut self.raw.mouse_dx), std::mem::take(&mut self.raw.mouse_dy)];
@@ -6367,7 +6603,8 @@ mod window {
                         && !self.clipper_kiosk_open && !g.visual.paint.active(),
                     self.planet.as_ref().zip(self.fly.as_ref()));
                 live.transfer(&mut self.player, &mut self.cw, &mut g.visual, &mut self.first_person);
-                live.upload(&g.renderer.look, &g.ctx.queue);
+                live.upload(&g.renderer, &g.ctx.queue);
+                live.sync_plants(&mut g.props, &self.cw);
             }
             #[cfg(unix)]
             let editor_panel = self.live.as_ref().and_then(live::Session::panel);
@@ -6395,9 +6632,14 @@ mod window {
                 }
             }
             g.models.set_camera(cam.eye);
+            let feet = self.player.position(&self.cw);
+            let on_foot = self.player.mode == Mode::OnFoot;
+            crate::house_items::before_pump(g.models.items.as_mut(), self.house_interact.as_ref(), feet, cam.forward(), on_foot);
+            g.models.set_open_doors(self.house_interact.as_ref(), self.kit_doors.as_ref());
             if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, &cam) {
                 eprintln!("model streaming: {e:#}");
             }
+            crate::house_items::after_pump(g.models.items.as_mut(), self.house_interact.as_mut());
             self.last_cam_ray = Some((cam.eye.as_dvec3(), cam.forward().as_dvec3()));
             if let Some(hi) = &mut self.house_interact {
                 g.visual.house_action = hi.player_action_pose();
@@ -6410,6 +6652,7 @@ mod window {
             detail!("props_pump");
             eo_render::hitch::timed(eo_render::hitch::Phase::PropsPump, || {
                 g.props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, Some(g.agents.sim_time), wdt);
+                g.props.follow_breakaway(&g.ctx, &g.renderer, &g.models.uploads, &self.cw.breakaway, self.player.step_alpha());
             });
             detail!("agents_prepare");
             g.props.set_occupied_stalls(g.agents.occupied_stalls()); // (`--npc-life`; empty without it)
@@ -6561,6 +6804,10 @@ mod window {
                 g.renderer.update(&g.ctx.queue, &cam);
             });
             detail!("encoder_setup");
+            // (diagnostic) EO_WGPU_REPORT=1: how many wgpu resources live, which is what a pass costs (reports/cpu-3).
+            if self.counters.presented_frames % 600 == 0 && std::env::var_os("EO_WGPU_REPORT").is_some() {
+                eprintln!("[wgpu] {:?}", g.ctx.instance.generate_report().map(|r| (r.hub.buffers, r.hub.textures, r.hub.texture_views, r.hub.bind_groups)));
+            }
             #[cfg(target_os = "macos")]
             if let Some(p) = &profile { p.capture().begin_encoder(); }
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
@@ -6902,6 +7149,12 @@ mod window {
                 );
             }
             g.perf.frame_end(&g.renderer, cam.eye, fg);
+            g.perf.slow_spot(&g.renderer, &cam, || crate::perf_log::SlowContext {
+                size: [g.config.width, g.config.height],
+                weather: window::weather_label(g.renderer.look.sky.options().weather),
+                loading: !(g.models.settled() && g.props.settled()),
+                uploads_pending: g.models.uploads.pending(),
+            });
             if field_sample {
                 forward_feed::record(&mut self.forward_field, &g.ctx, &g.renderer, origin, &cam,
                     [g.config.width, g.config.height]);
@@ -7535,7 +7788,7 @@ mod house_tests {
     /// The camera track's opt-in switches parse in interactive play, each form.
     #[test]
     fn the_camera_switches_parse_in_play() {
-        for form in ["--scene-light-capture", "--no-scene-light-capture", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
+        for form in ["--scene-light-capture", "--no-scene-light-capture", "--indoor-meter", "--no-indoor-meter", "--room-glass", "--no-room-glass", "--room-pixels", "--no-room-pixels", "--furnished-rooms", "--no-furnished-rooms", "--window-habits", "--no-window-habits", "--room-people", "--no-room-people", "--lamp-glow", "--no-lamp-glow", "--window-view", "--no-window-view", "--cafe-life", "--no-cafe-life", "--indoor-white", "--no-indoor-white", "--facade-sun", "--no-facade-sun", "--reflected-city", "--no-reflected-city", "--tower-glass", "--no-tower-glass", "--pane-weather", "--no-pane-weather", "--window-joinery", "--no-window-joinery", "--insect-screens", "--no-insect-screens", "--open-windows", "--no-open-windows", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
             assert!(parse(&[form.to_string()]).is_ok(), "{form}");
         }
     }
@@ -7604,6 +7857,70 @@ mod house_tests {
         assert!(p.character.grounded && (p.character.feet().y - y).abs() < 0.03,
             "walker at {:?}, drawn deck at {y}", p.character.feet());
     }
+    /// The planner's city built beside the load is the one the kit's thread built for itself:
+    /// every record, and every building planned from it with its drawn materials and measured
+    /// roof colour, under a launch's switches.
+    #[test]
+    #[ignore = "plans the whole city twice: EO_LOAD_ARGS=<file> ... --ignored the_early_planner_city"]
+    fn the_early_planner_city_is_the_kit_threads_own() {
+        use std::hash::Hasher as _;
+        let _guard = world_lock();
+        let given: Vec<String> = std::env::var("EO_LOAD_ARGS")
+            .map(|f| std::fs::read_to_string(f).unwrap().lines().map(str::to_owned).collect())
+            .unwrap_or_default();
+        let (_, _, globals) = parse_full(&given).unwrap();
+        globals.apply();
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let city = std::sync::Arc::new(eo_data::City::load(&paths).unwrap());
+        let early = crate::planner_city_job(city.clone(), paths.repo_root.clone()).join().unwrap().unwrap();
+        // as the kit's thread built it
+        eo_data::roof_colours::install(&paths.repo_root);
+        assert!(!eo_data::roof_colours::cache_tag().is_empty(), "the roof colour table is here");
+        let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).unwrap();
+        let later = eo_kit::city::KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions());
+        let digest = |kc: &eo_kit::city::KitCity| -> (usize, Vec<u64>) {
+            let part = kc.records.len().div_ceil(16).max(1);
+            std::thread::scope(|s| {
+                let parts: Vec<_> = kc.records.chunks(part).enumerate().map(|(n, records)| s.spawn(move || {
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    let mut planned = 0;
+                    for (i, rec) in records.iter().enumerate() {
+                        let at = (n * part + i) as u32;
+                        h.write(format!("{rec:?}{}", kc.excluded.contains(&(at as usize))).as_bytes());
+                        if let Some(p) = eo_kit::pipeline::plan_building(rec, &kc.world, at, 0.0) {
+                            planned += 1;
+                            let drawn = eo_kit::pipeline::drawn_materials(&p, 0);
+                            h.write(format!("{:?}{:?}{:?}{drawn:?}", p.classified, p.street_returns, p.plan).as_bytes());
+                        }
+                    }
+                    (planned, h.finish())
+                })).collect();
+                let done: Vec<(usize, u64)> = parts.into_iter().map(|t| t.join().unwrap()).collect();
+                (done.iter().map(|d| d.0).sum(), done.iter().map(|d| d.1).collect())
+            })
+        };
+        let (a, b) = (digest(&early), digest(&later));
+        eprintln!("planner city: {} records, {} planned, both ways", early.records.len(), a.0);
+        assert!(a.0 > 100_000);
+        assert_eq!(a, b);
+    }
+
+    /// The start's processor work with a launch's own switches, for its `startup:` lines
+    /// (`EO_LOAD_ARGS`: a file with one argument a line). No window and no device.
+    #[test]
+    #[ignore = "a measurement: EO_LOAD_ARGS=<file> ... --ignored start_load_times --nocapture"]
+    fn start_load_times() {
+        let _guard = world_lock();
+        let file = std::env::var("EO_LOAD_ARGS").expect("EO_LOAD_ARGS");
+        let given: Vec<String> = std::fs::read_to_string(file).unwrap().lines().map(str::to_owned).collect();
+        let (args, _, globals) = parse_full(&given).unwrap();
+        globals.apply();
+        let start = std::time::Instant::now();
+        let world = load_world(&args).unwrap();
+        eprintln!("start_load_times: the world in {:.1} s", start.elapsed().as_secs_f64());
+        drop(world);
+    }
+
     #[test]
     fn beaver_street_to_bed_and_top_floor() {
         check_beaver_walk(false, false, false, false, false);
@@ -9198,6 +9515,15 @@ mod play_defaults_tests {
         assert!(!play_look_switches().iter().any(|s| s.contains("window-daylight")), "opt-in, not part of the play look");
     }
 
+    /// `--real-windows` (eo-render `rooms::real_windows`) parses with `--play`; opt-in, not in the play look.
+    #[test]
+    fn play_takes_the_real_windows_switch() {
+        for line in [&["--play", "--real-windows"][..], &["--play", "--real-windows", "--no-real-windows"], &["--play", "--bench", "--real-windows"]] {
+            assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
+        }
+        assert!(!play_look_switches().iter().any(|s| s.contains("real-windows")), "opt-in, not part of the play look");
+    }
+
     /// `--traced-windows` (eo-render `rt_reflect::traced_windows_from_args`) parses with `--play`.
     #[test]
     fn play_takes_the_traced_windows_switch() {
@@ -9307,6 +9633,9 @@ mod play_defaults_tests {
         assert!(!read(&["--play","--planet","--planet-surface-detail","--no-planet-surface-detail"]).surface_detail);
         assert!(!live.furniture);
         assert!(read(&["--play","--planet","--no-planet-furniture","--planet-furniture"]).furniture);
+        assert!(!read(&["--play","--planet"]).trees, "--planet-trees is off by default");
+        assert!(read(&["--play","--planet","--no-planet-trees","--planet-trees"]).trees);
+        assert!(!read(&["--play","--planet","--planet-trees","--no-planet-trees"]).trees);
         assert!(!read(&["--play","--planet","--planet-furniture","--no-planet-furniture"]).furniture);
         assert!(!live.cover);
         assert!(read(&["--play","--planet","--no-planet-cover","--planet-cover"]).cover);
@@ -9354,6 +9683,16 @@ mod play_defaults_tests {
             }
             assert!(crate::parse_args_from(&raw(&["--bench", "--play-look", flag])).is_ok(), "--bench --play-look {flag}");
         }
+    }
+
+    /// The switches a launch script will pass, in `EO_LAUNCH_LINE`: an unknown one ends the game after its whole build.
+    #[test]
+    #[ignore = "needs EO_LAUNCH_LINE"]
+    fn the_launch_line_is_read_to_its_end() {
+        let line = std::env::var("EO_LAUNCH_LINE").expect("EO_LAUNCH_LINE");
+        let words: Vec<String> = line.split_whitespace().filter(|w| !w.starts_with("EO_")).map(String::from).collect();
+        parse_full(&words).unwrap_or_else(|e| panic!("{} words: {e:#}", words.len()));
+        println!("{} words read", words.len());
     }
 
     #[test]
@@ -9975,6 +10314,48 @@ mod play_defaults_tests {
         assert!(names.iter().any(|n| n == "--mown-grass") && names.iter().any(|n| n == "--no-mown-grass"));
         // outside the play look it is left to the command line (eo_landmarks::ground_cover::mown_grass)
         assert_eq!(parse_full(&raw(&["--play", "--bench"])).unwrap().2.mown_grass, None);
+    }
+
+    #[test]
+    fn cars_fold_in_play_each_part_with_its_kill_switch() {
+        // (read from the line alone: the process's own switches stay as the tests beside this find them)
+        let of = |line: &[&str]| {
+            let mut g = PlayGlobals::default();
+            play_look_defaults(&raw(line), &mut base_args(), &mut g);
+            (g.car_damage, g.crash_crumple)
+        };
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(of(&["--play"]), (on, on));
+        assert_eq!(of(&["--play", "--no-crash-crumple"]), (on, off), "dents, from a car that stops as a box");
+        // nothing folds without the record the dents are kept in
+        for line in [&["--no-car-damage"][..], &["--no-car-damage", "--crash-crumple"], &["--no-car-full"], &["--car-full", "--no-car-damage"]] {
+            assert_eq!(of(line), (off, off), "{line:?}");
+        }
+        assert_eq!(of(&["--no-car-full", "--car-damage"]), (on, on), "the last word wins");
+        assert_eq!(of(&["--no-crash-crumple", "--crash-crumple"]), (on, on), "the last word wins");
+        let names = play_look_switches();
+        for name in ["--car-damage", "--no-car-damage", "--crash-crumple", "--no-crash-crumple"] {
+            assert!(names.iter().any(|n| n == name), "{name}");
+        }
+        // a bench without the play look leaves both to its line
+        let (_, _, g) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+        assert_eq!((g.car_damage, g.crash_crumple), (None, None));
+    }
+
+    #[test]
+    fn struck_joints_are_a_play_default_with_their_kill_switch() {
+        // (read from the line alone, as above)
+        let of = |line: &[&str]| {
+            let mut g = PlayGlobals::default();
+            play_look_defaults(&raw(line), &mut base_args(), &mut g);
+            g.struck_joints
+        };
+        assert_eq!(of(&["--play"]), Some(true));
+        assert_eq!(of(&["--play", "--no-struck-joints"]), Some(false));
+        assert_eq!(of(&["--no-struck-joints", "--struck-joints"]), Some(true), "the last word wins");
+        let names = play_look_switches();
+        assert!(names.iter().any(|n| n == "--struck-joints") && names.iter().any(|n| n == "--no-struck-joints"));
+        assert_eq!(parse_full(&raw(&["--play", "--bench"])).unwrap().2.struck_joints, None);
     }
 
     #[test]

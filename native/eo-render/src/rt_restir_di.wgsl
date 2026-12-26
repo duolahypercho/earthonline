@@ -344,6 +344,10 @@ fn di_eval_light(
 
     let ca = dot(-l, li.dir);
     var shape = smoothstep(li.cos_outer, li.cos_inner, ca);
+// sf:CAR_LAMP_MASTER+
+    // a car's rear lamp by its lobe (eo-sky `REAR_LOBE`), as sky_light.wgsl shapes it
+    if (li.kind == NT_REAR_KIND) { shape = nt_lobe(-l, li.dir, NT_REAR_V, NT_REAR_H); }
+// sf:end
     if (li.kind == 0u) {
         // Match `sky_light.wgsl` (`sky_nl_cobra` under `--night-light`, `sky_cine_cobra` under
         // `--look cinematic`, and standard RP-8 batwing otherwise).

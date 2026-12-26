@@ -350,6 +350,7 @@ impl Assets {
             }
             let v = want.map_or(&h.own, |k| &h.versions[k]);
             put(&mut enc, &v.maps, arrays(renderer, h.kind)?, h.layer);
+            renderer.cc0.clear_height_max(&ctx.queue); // (`--hex-weight-skip`) other texels now
             h.now = want;
             copied += 1;
         }
@@ -358,9 +359,7 @@ impl Assets {
                 Some(s) => (&self.sides[s].mats, &self.sides[s].layers),
                 None => self.own_tables.as_ref().map(|(m, l)| (m, l)).context("no tables")?,
             };
-            let (mb, lb) = renderer.cc0.table_buffers().context("the CC0 tables are not attached")?;
-            ctx.queue.write_buffer(mb, 0, bytemuck::cast_slice(mats));
-            ctx.queue.write_buffer(lb, 0, bytemuck::cast_slice(layers));
+            anyhow::ensure!(renderer.cc0_write_tables(&ctx.queue, bytemuck::cast_slice(mats), bytemuck::cast_slice(layers)), "the CC0 tables are not attached");
             self.tables_now = side;
             copied += 1;
         }

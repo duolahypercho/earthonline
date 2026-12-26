@@ -170,6 +170,8 @@ pub struct Pack {
     pub cached: bool,
     pub fallback: bool,
     pub ms: f64,
+    /// The largest height any page can decode to, once [`Pack::measure_height`] has read them.
+    pub height_max: Option<f32>,
     data: Option<(PathBuf, Vec<u8>)>,
 }
 
@@ -209,11 +211,30 @@ impl Pack {
             fallback: false,
             ms: 0.,
             data: Some((path.to_owned(), index)),
+            height_max: None,
         };
         for page in FINE..PAGES {
             pack.tail.push(pack.read(page)?);
         }
         Ok(pack)
+    }
+
+    /// Reads every page's RHM once (they are the scan's own blocks) and keeps the largest height
+    /// beside the pack. A pack of pinned levels alone stays unmeasured.
+    pub fn measure_height(&mut self) {
+        let Some((path, _)) = self.data.as_ref() else { return };
+        let beside = path.with_extension("hmax");
+        let most = fs::read(&beside).ok().and_then(|b| b.first().copied().filter(|_| b.len() == 1)).or_else(|| {
+            let bytes = fs::read(path).ok().filter(|b| b.len() == HEADER + PAGE_BYTES * PAGES)?;
+            let most = bytes[HEADER..]
+                .chunks_exact(PAGE_BYTES)
+                .map(|page| crate::bc7::blocks_blue_max(&page[2 * PITCH * PITCH..]))
+                .max()?;
+            let _ = fs::write(&beside, [most]);
+            Some(most)
+        });
+        // (a level whose own maps are missing is drawn neutral: height 128)
+        self.height_max = most.map(|m| f32::from(m.max(129)) / 255.0);
     }
 
     pub fn pageable(&self) -> bool {
@@ -305,6 +326,7 @@ fn load_scan_inner(root: &Path, def: &SetDef, cache: Option<&Path>, rebuild: boo
             fallback: false,
             ms: 0.,
             data: None,
+            height_max: None,
         }
     });
     pack.cached = false;
@@ -352,6 +374,7 @@ pub fn unavailable_scan(def: &SetDef) -> Pack {
         fallback: true,
         ms: 0.,
         data: None,
+        height_max: None,
     }
 }
 

@@ -80,6 +80,7 @@ SETS = {
     "fleet-v3": DATA / "agents-js.json",
     "fleet-v4": DATA / "fleet-v4.json",
     "studio-cars": DATA / "studio-cars.json",
+    "patrol-sedan": DATA / "patrol-sedan.json",
 }
 PREFIX = {s: f"/assets/vehicles/{s}/" for s in SETS}
 TYPES = ("passenger", "light_truck", "bus_truck")

@@ -26,7 +26,9 @@
 //! constants, every form's mesh and the texture provenance it samples.
 
 use crate::photoreal_trees::{Photoreal, SURVEYED};
+use crate::tree_impostors::park_pictures;
 use anyhow::{Context, Result, anyhow, bail};
+use eo_props::crown_light::{self, Table};
 use eo_props::eztree::EzMesh;
 use glam::{Vec2, Vec3};
 use std::path::{Path, PathBuf};
@@ -63,10 +65,12 @@ pub const BAKE_VERSION: &str = "tree-impostors-v1";
 /// park model (hlod_trees.rs `park_model`: 1 oak, 2 ash, 3 pine; 0, a measured tree, as the oak).
 pub const PARK_STREET_FORMS: [&str; 4] = ["street-oak", "street-oak", "street-ash", "street-high"];
 
-/// Street forms in near-tier order, optional arbor slots, then optional survey-only layers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Street forms in near-tier order, optional coastal forms and arbor slots, then optional survey-only layers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     pub street: u32,
+    /// (`--park-tree-pictures`) the hill and park trees' models (tree_impostors/park_pictures.rs).
+    pub coastal: u32,
     pub arbor: u32,
     pub photoreal: bool,
     /// Dense, surveyed model slots after the two stored layers, clipped to the device.
@@ -78,7 +82,7 @@ impl Layout {
         (species < self.street).then_some(species)
     }
     pub fn arbor(&self, slot: u32) -> Option<u32> {
-        (slot < self.arbor).then(|| self.street + slot)
+        (slot < self.arbor).then(|| self.street + self.coastal + slot)
     }
     /// A far park tree's form (`PARK_STREET_FORMS`), by its park model.
     pub fn park(&self, model: u32) -> Option<u32> {
@@ -87,7 +91,7 @@ impl Layout {
         self.street(k as u32)
     }
     pub fn count(&self) -> u32 {
-        self.street + self.arbor + self.geometry + if self.photoreal { SURVEYED.len() as u32 } else { 0 }
+        self.street + self.coastal + self.arbor + self.geometry + if self.photoreal { SURVEYED.len() as u32 } else { 0 }
     }
 }
 
@@ -108,7 +112,7 @@ pub fn photoreal_layer(layout: &Layout, row: usize) -> Option<u32> {
         return None;
     }
     let i = SURVEYED.iter().position(|&(key, _)| key == entry.key.as_str())?;
-    Some(layout.street + layout.arbor + i as u32)
+    Some(layout.street + layout.coastal + layout.arbor + i as u32)
 }
 
 /// One form's numbers (tree_impostors.wgsl `TiInfo`, 48 bytes).
@@ -258,6 +262,8 @@ pub struct Baked {
     pub info: ImpostorInfo,
     pub albedo: Vec<Vec<u8>>,
     pub aux: Vec<Vec<u8>>,
+    /// (`--leaf-light`) How much sky and ground each part of the crown sees; None: lit as before.
+    pub light: Option<Box<Table>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -278,7 +284,7 @@ pub fn bake_form(src: &Source, atlas: &Image, alpha_test: f32) -> Baked {
 fn encode(info: ImpostorInfo, albedo: &[Vec<u8>], aux: &[Vec<u8>]) -> Baked {
     let albedo = albedo.iter().enumerate().map(|(l, b)| eo_assets::bc::bc7_rgba(b, SIDE >> l, SIDE >> l)).collect();
     let aux = aux.iter().enumerate().map(|(l, b)| eo_assets::bc::bc7_rgba(b, AUX_SIDE >> l, AUX_SIDE >> l)).collect();
-    Baked { info, albedo, aux }
+    Baked { info, albedo, aux, light: None }
 }
 
 /// `bake_form` before the block compression: its levels as RGBA8 (rows top first).
@@ -732,6 +738,9 @@ pub fn layout_dims(ez: &eo_props::eztree::EzLibrary, arbor: Option<&eo_props::ar
     let streets = street_forms(ez);
     let layout = active_layout(streets.len(), arbor.map_or(0, |a| a.forms.len()), photoreal())?;
     let mut dims: Vec<[f32; 2]> = streets.iter().map(|s| form_dims(&s.mesh)).collect();
+    if layout.coastal > 0 {
+        dims.extend_from_slice(park_pictures::dims()?);
+    }
     if let Some(a) = arbor {
         dims.extend(arbor_forms(a)?.iter().map(|m| form_dims(m)));
     }
@@ -876,7 +885,8 @@ fn layer_limit() -> u32 {
 }
 
 fn active_layout(street: usize, arbor: usize, photoreal: bool) -> Result<Layout> {
-    let mut layout = Layout { street: street as u32, arbor: arbor as u32, photoreal, geometry: 0 };
+    let coastal = if park_pictures::enabled() { park_pictures::meshes()?.len() as u32 } else { 0 };
+    let mut layout = Layout { street: street as u32, coastal, arbor: arbor as u32, photoreal, geometry: 0 };
     if photoreal && eo_props::survey_models::leaf_geometry()
         && GEOMETRY_IMPOSTORS.load(std::sync::atomic::Ordering::Relaxed)
     {
@@ -908,7 +918,7 @@ impl DetailPages {
             let table = eo_props::arbor::species::SpeciesTable::get()?;
             for key in PLANE_SPECIES {
                 let row = table.rows.iter().position(|r| r.rank == "species" && r.key == key);
-                if let Some(slot) = row.and_then(eo_props::survey_models::index) {
+                for slot in row.map(eo_props::survey_models::slots_of).unwrap_or_default() {
                     plane_slots.push(slot);
                     slots.push(Some(slot));
                 }
@@ -1056,6 +1066,9 @@ fn append_survey_bakes(forms: &mut Vec<Baked>, atlas: &Image, alpha_test: f32, t
                     bake_form(&src, atlas, alpha_test)
                 };
                 [b.info.top, b.info.reach] = SURVEY_DIMS;
+                if crown_light::enabled() {
+                    b.light = crown_light::of_survey(row, &mesh).map(|c| Box::new(c.table()));
+                }
                 out.push((slot,b));
             }
             Ok(out)
@@ -1096,10 +1109,21 @@ pub fn load_or_bake(inp: &Inputs, cache_dir: Option<&Path>) -> Result<ImpostorSe
         pages.hash(&mut h);
     }
     h.update(include_bytes!("impostor_bake.rs"));
+    if crown_light::enabled() {
+        h.update(b"leaf-light");
+        h.update(include_bytes!("../../eo-props/src/crown_light.rs"));
+        if layout.coastal > 0 {
+            h.update(include_bytes!("props_lib2/woodland_light.rs"));
+        }
+    }
     h.update(format!("{GRID} {FRAME} {AUX_FRAME} {LEVELS} {AUX_LEVELS} {RASTER} {MARGIN} {} {:?}", inp.alpha_test, layout).as_bytes());
     h.update(crate::props_lib::VEGETATION_PROVENANCE.as_bytes());
     h.update(inp.js.consts["vegetationAtlas"].to_string().as_bytes());
     for m in streets.iter().map(|s| &s.mesh) {
+        hash_mesh(&mut h, m);
+    }
+    let parks = if layout.coastal > 0 { park_pictures::meshes()? } else { &[] };
+    for m in parks {
         hash_mesh(&mut h, m);
     }
     if let Some(a) = inp.arbor {
@@ -1148,12 +1172,14 @@ pub fn load_or_bake(inp: &Inputs, cache_dir: Option<&Path>) -> Result<ImpostorSe
     for s in &streets {
         sources.push(Source { mesh: &s.mesh, leaves: Leaves::Atlas, transmission: 1.0, flags: 0 });
     }
+    sources.extend(parks.iter().map(|mesh| Source { mesh, leaves: Leaves::Atlas, transmission: 1.0, flags: park_pictures::FLAG_PARK }));
     if let (Some(a), Some(cards)) = (inp.arbor, cards) {
         for (f, m) in a.forms.iter().zip(&arbors) {
             let t = f[0].taxon;
             sources.push(Source { mesh: m, leaves: Leaves::Cards(&card_maps[t as usize]), transmission: cards.of(t).transmission as f32, flags: FLAG_ARBOR });
         }
     }
+    let lights = if layout.coastal > 0 { park_pictures::lights() } else { vec![] };
     let threads = std::thread::available_parallelism().map(|p| p.get()).unwrap_or(4).clamp(1, 8);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut forms: Vec<Option<Baked>> = (0..sources.len()).map(|_| None).collect();
@@ -1167,7 +1193,10 @@ pub fn load_or_bake(inp: &Inputs, cache_dir: Option<&Path>) -> Result<ImpostorSe
                         if k >= sources.len() {
                             break;
                         }
-                        out.push((k, bake_form(&sources[k], &atlas, inp.alpha_test)));
+                        let mut b = bake_form(&sources[k], &atlas, inp.alpha_test);
+                        // (`--leaf-light`) a park tree's crown light, its mesh's own
+                        b.light = k.checked_sub(layout.street as usize).and_then(|i| lights.get(i)).and_then(|t| t.clone());
+                        out.push((k, b));
                     }
                     out
                 })
@@ -1212,6 +1241,9 @@ fn write_cache(path: &PathBuf, forms: &[Baked]) -> Result<()> {
         for l in f.albedo.iter().chain(&f.aux) {
             body.extend_from_slice(l);
         }
+        if crown_light::enabled() {
+            body.extend(f.light.as_deref().unwrap_or(&Table::NONE).to_bytes());
+        }
     }
     let digest = sha2::Sha256::digest(&body);
     let mut out = MAGIC.to_vec();
@@ -1253,7 +1285,12 @@ fn read_cache(path: &PathBuf, count: u32) -> Result<Vec<Baked>> {
         let info: ImpostorInfo = bytemuck::pod_read_unaligned(&take(&mut at, info_size)?);
         let albedo = al.iter().map(|&k| take(&mut at, k)).collect::<Result<Vec<_>>>()?;
         let aux = xl.iter().map(|&k| take(&mut at, k)).collect::<Result<Vec<_>>>()?;
-        forms.push(Baked { info, albedo, aux });
+        let light = if crown_light::enabled() {
+            Table::from_bytes(&take(&mut at, Table::BYTES)?).filter(|t| t.size[0] > 0.0).map(Box::new)
+        } else {
+            None
+        };
+        forms.push(Baked { info, albedo, aux, light });
     }
     Ok(forms)
 }
@@ -1267,7 +1304,7 @@ mod tests {
         let street = eo_props::eztree::street_tree_species().unwrap().len() as u32;
         let survey = eo_props::arbor::species::SpeciesTable::get().unwrap();
         for arbor in [0, 96] {
-            let off = Layout { street, arbor, photoreal: false, geometry: 0 };
+            let off = Layout { street, coastal: 0, arbor, photoreal: false, geometry: 0 };
             let on = Layout { photoreal: true, ..off };
             let base = off.count();
             assert_eq!(base, street + arbor);
@@ -1294,7 +1331,7 @@ mod tests {
     #[test]
     fn geometry_impostors_follow_dense_survey_order_and_device_cap() {
         let count = eo_props::survey_models::model_count().unwrap() as u32;
-        let layout = Layout { street: 12, arbor: 96, photoreal: true, geometry: count };
+        let layout = Layout { street: 12, coastal: 0, arbor: 96, photoreal: true, geometry: count };
         let capped = Layout { geometry: 146, ..layout };
         let off = Layout { geometry: 0, ..layout };
         let table = eo_props::arbor::species::SpeciesTable::get().unwrap();
@@ -1317,7 +1354,7 @@ mod tests {
 
     #[test]
     fn box_growth_pages_never_displace_a_species() {
-        let layout = Layout { street: 12, arbor: 96, photoreal: true, geometry: 146 };
+        let layout = Layout { street: 12, coastal: 0, arbor: 96, photoreal: true, geometry: 146 };
         let cap = layout.count() + PAGES_PER_FORM;
         let count = |slot, cap| DetailPages::allocate(layout, cap, [slot]).count();
         assert_eq!(count(None, cap), 0);
@@ -1331,7 +1368,7 @@ mod tests {
     fn plane_crowns_reserve_whole_pages_per_identified_species() {
         use eo_props::survey_models;
         let geometry = survey_models::model_count().unwrap() as u32;
-        let layout = Layout { street: 12, arbor: 96, photoreal: true, geometry };
+        let layout = Layout { street: 12, coastal: 0, arbor: 96, photoreal: true, geometry };
         let table = eo_props::arbor::species::SpeciesTable::get().unwrap();
         let slot = |key: &str| {
             let row = table.rows.iter().position(|s| s.key == key).unwrap();
@@ -1398,7 +1435,7 @@ mod tests {
     #[test]
     fn plane_crowns_cache_tracks_the_actual_page_order() {
         use sha2::Digest;
-        let layout = Layout { street: 1, arbor: 0, photoreal: true, geometry: 3 };
+        let layout = Layout { street: 1, coastal: 0, arbor: 0, photoreal: true, geometry: 3 };
         let key = |candidates| {
             let pages = DetailPages::allocate(layout, layout.count() + 2 * PAGES_PER_FORM, candidates);
             let mut h = sha2::Sha256::new();

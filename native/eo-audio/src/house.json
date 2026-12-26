@@ -1,0 +1,45 @@
+{
+  "source": "estimate: every gain and reach is set by ear-free reasoning from the clips' normalised levels, none measured",
+  "roles": {
+    "house_door_open":      {"gain": 0.50, "ref_m": 2.0, "max_m": 30.0},
+    "house_door_close":     {"gain": 0.70, "ref_m": 2.0, "max_m": 35.0},
+    "house_hinge":          {"gain": 0.18, "ref_m": 1.0, "max_m": 15.0},
+    "house_cupboard_open":  {"gain": 0.35, "ref_m": 1.0, "max_m": 14.0},
+    "house_cupboard_close": {"gain": 0.45, "ref_m": 1.0, "max_m": 16.0},
+    "house_drawer_open":    {"gain": 0.35, "ref_m": 1.0, "max_m": 14.0},
+    "house_drawer_close":   {"gain": 0.45, "ref_m": 1.0, "max_m": 16.0},
+    "house_switch":         {"gain": 0.30, "ref_m": 1.0, "max_m": 12.0},
+    "house_knob":           {"gain": 0.18, "ref_m": 1.0, "max_m": 8.0},
+    "house_blind":          {"gain": 0.25, "ref_m": 1.0, "max_m": 12.0},
+    "house_fridge":         {"gain": 0.12, "ref_m": 0.8, "max_m": 9.0},
+    "house_clock":          {"gain": 0.10, "ref_m": 0.5, "max_m": 6.0},
+    "house_tap":            {"gain": 0.40, "ref_m": 1.0, "max_m": 14.0},
+    "house_flush":          {"gain": 0.50, "ref_m": 1.5, "max_m": 18.0}
+  },
+  "motions": {
+    "door":     {"open_start": ["house_door_open", "house_hinge"], "close_end": ["house_door_close"]},
+    "cupboard": {"open_start": ["house_cupboard_open"], "close_end": ["house_cupboard_close"]},
+    "drawer":   {"open_start": ["house_drawer_open"], "close_start": ["house_drawer_close"]},
+    "switch":   {"open_start": ["house_switch"], "close_start": ["house_switch"]},
+    "press":    {"open_start": ["house_switch"]},
+    "knob":     {"open_start": ["house_knob"], "close_start": ["house_knob"]},
+    "blind":    {"open_start": ["house_blind"], "close_start": ["house_blind"]},
+    "none":     {}
+  },
+  "items": {
+    "switch_plate":           {"motion": "switch"},
+    "table_lamp_cloth_shade": {"motion": "switch"},
+    "mini_blind_122x107":     {"motion": "blind"},
+    "fridge":                 {"loop": "house_fridge", "height_m": 0.3},
+    "alarm_clock_twin_bell":  {"loop": "house_clock", "height_m": 0.08}
+  },
+  "effects": {
+    "tap_water":   {"loop": "house_tap"},
+    "basin_water": {"loop": "house_tap"},
+    "tub_water":   {"loop": "house_tap"},
+    "flush":       {"once": "house_flush"}
+  },
+  "areas": {
+    "yard": "grass"
+  }
+}

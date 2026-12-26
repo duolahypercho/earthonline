@@ -1,0 +1,7 @@
+bus-liveries.json: the city bus's paint schemes, colours and zones only (eo-agents bus_livery.rs).
+Built by scripts/assets/bus-liveries.py from the scheme file of the bus's model. The colours and the places of the
+zones were measured or laid out by eye from photographs. No photograph, name, logo, lettering or number is in it.
+Source sha256: 4b29c82e38d7abe26ac829af112896c7fe8ec37efa05ffdbdca40d72ac295f78
+Output sha256: c0ecca521b68469f7497c54626cfe568737425b20b2388ba5711ca9efef79bf3 (bus-liveries.json)
+
+Licence: Apache-2.0 (original work of Earth Online contributors, measurements and hand-laid zones).

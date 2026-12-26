@@ -42,6 +42,19 @@ class Restarts(unittest.TestCase):
             "light.lamp": {"position": [1, 3, 2], "candela": 120, "kelvin": 3000, "range": 12},
         }, revision="before")
 
+    def test_restore_waits_for_the_props_before_placing_plants(self):
+        plant = {"asset": "plant/street-oak", "position": [1, 0, 2]}
+        snap = dict(self.scene, values={"object.oak": plant})
+        loading = dict(revision="r0", values={}, plants=0, player=PLAYER)
+        ready = dict(loading, plants=12)
+        restored = dict(ready, values={"object.oak": plant})
+        replies = iter([loading, loading, ready, {"revision": "r1"}, {}, restored])
+        asked = []
+        self.host.ask = lambda name, args, timeout: (asked.append(name), next(replies))[1]
+        with patch.object(game.time, "sleep"), patch.object(hot, "ready", return_value=True):
+            self.host.restore(snap)
+        self.assertEqual(asked, ["earth_status"] * 3 + ["earth_apply", "earth_frame", "earth_status"])
+
     def launch(self, value):
         self.host.launch = value
         sync.save(self.home / "launch.json", dict(launch=value, supervised=True, sync_restart=True,
@@ -282,6 +295,24 @@ class Restarts(unittest.TestCase):
         self.assertEqual(len(revisions), 2)
         self.assertEqual(frames, [changed])
         self.assertEqual(snap["player"], PLAYER)
+
+    def test_a_planter_is_restored_before_the_plant_on_it(self):
+        flower = {"asset": "plant/sword-fern", "position": [0, 0, 0], "on": "pot"}
+        values = {"object.a-flower": flower, "object.pot": {"asset": "planter/glazed-pot", "position": [1, 0, 2]}}
+        values.update({f"object.m{i:02}": {"x": i} for i in range(70)})
+        live = {}
+
+        def ask(name, args, _):
+            if name == "earth_apply":
+                after = dict(live, **args["changes"])
+                for v in args["changes"].values():
+                    self.assertTrue(not v.get("on") or f"object.{v['on']}" in after, "planter not there yet")
+                live.update(args["changes"])
+            return dict(values=dict(live), revision="r", plants=12, player=PLAYER)
+
+        with patch.object(self.host, "ask", ask), patch.object(hot, "ready", return_value=True):
+            self.host.restore(dict(self.scene, values=values))
+        self.assertEqual(live, values)
 
     def test_restored_frame_must_match_the_scene_and_pose(self):
         snap = game.save_scene(self.home, self.scene, True)

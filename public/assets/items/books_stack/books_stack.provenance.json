@@ -1,0 +1,204 @@
+{
+ "version": "hard-books_stack-v1",
+ "title": "books_stack",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "six used books modelled from scratch: invented authors and titles in OFL type, one author-only, one faded, rubbed corners, creased spines, browned page edges"
+ ],
+ "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
+ "assets": {
+  "books_stack": {
+   "path": "external/household-items/books_stack/books_stack.glb",
+   "sha256": "848aef64cc4fdc916a7057729e5895eff8213130575019a22c881fbf6ebf2e2e",
+   "bytes": 3455604,
+   "triangles": 936,
+   "dimensionsM": [
+    0.2486,
+    0.1605,
+    0.1755
+   ],
+   "sourceSha256": "848aef64cc4fdc916a7057729e5895eff8213130575019a22c881fbf6ebf2e2e",
+   "sourceBytes": 3455604
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Paper001_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "sha256": "e8db6f5b91f7882f4711ab5b2dc5c2e91f822d4f80a7d0081991532cf5cd9b9a",
+   "bytes": 398173
+  },
+  {
+   "file": "Paper001_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "sha256": "ae083d9d11e13f686d1de0b5ba30518c3ecac6ec5ec06c2016462c9eb197c0dd",
+   "bytes": 1194449
+  },
+  {
+   "file": "Paper001_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Paper001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+   "sha256": "28bcbbc7648ff0f99a47417b272bf98ae130126f74e8e5de640b7c2defd4e855",
+   "bytes": 437667
+  },
+  {
+   "file": "Fabric030_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "6388762708722de48cdbdfb4878b9ae6d8012de5948d564006067b629f0b84ef",
+   "bytes": 1681447
+  },
+  {
+   "file": "Fabric030_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "c9a8f4ff15527af0b226b8a8840405f944c45a32c2e4462864d3b0136827e6e2",
+   "bytes": 2682952
+  },
+  {
+   "file": "Fabric030_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "221bf708cb614b01ae83b856376fa79fff22dc249d8a397ab0f89dd3b7fe6da6",
+   "bytes": 866950
+  },
+  {
+   "file": "Fabric030_1K-JPG_AmbientOcclusion.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "c0f6be3cc6141868a44204dac5dc4a4f890ea585c0938bf9c06b7bf7ef99f802",
+   "bytes": 835879
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [
+  {
+   "id": "ebgaramond",
+   "file": "EBGaramond.ttf",
+   "author": "Georg Duffner, Octavio Pardo",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/ebgaramond",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/ebgaramond/EBGaramond%5Bwght%5D.ttf",
+   "sha256": "ef9512f92f6d579e5dc75af59a5a4b1b8b47d2eda89e00b954d44520e5369027",
+   "bytes": "851176",
+   "copyright": "Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)"
+  },
+  {
+   "id": "librefranklin",
+   "file": "LibreFranklin.ttf",
+   "author": "Impallari Type",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/librefranklin",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/librefranklin/LibreFranklin%5Bwght%5D.ttf",
+   "sha256": "2329f394b10ed1c71107df20fddc11e2bb1b68c1ecbb385f975b36fd64a971f8",
+   "bytes": "187436",
+   "copyright": "Copyright 2020 The Libre Franklin Project Authors (https://github.com/googlefonts/Libre-Franklin)"
+  },
+  {
+   "id": "oswald",
+   "file": "Oswald.ttf",
+   "author": "Vernon Adams, Kalapi Gajjar, Cyreal",
+   "licence": "OFL-1.1",
+   "page": "https://github.com/google/fonts/tree/main/ofl/oswald",
+   "url": "https://raw.githubusercontent.com/google/fonts/main/ofl/oswald/Oswald%5Bwght%5D.ttf",
+   "sha256": "5b38c246e255a12f5712d640d56bcced0472466fc68983d2d0410ec0457c2817",
+   "bytes": "172088",
+   "copyright": "Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)"
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
+   "extras.py": "28248162d391e593c9cf47f3e0370ccffa1e5a07565b220700238248d525bd82"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Paper001_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "sha256": "e8db6f5b91f7882f4711ab5b2dc5c2e91f822d4f80a7d0081991532cf5cd9b9a",
+    "bytes": 398173
+   },
+   {
+    "file": "Paper001_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "sha256": "ae083d9d11e13f686d1de0b5ba30518c3ecac6ec5ec06c2016462c9eb197c0dd",
+    "bytes": 1194449
+   },
+   {
+    "file": "Paper001_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Paper001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paper001_1K-JPG.zip (zip sha256 5be094ffad8a6343ed96ec728e6eda3d84ae542cd2b16c32bc2ad67bb57a0013)",
+    "sha256": "28bcbbc7648ff0f99a47417b272bf98ae130126f74e8e5de640b7c2defd4e855",
+    "bytes": 437667
+   },
+   {
+    "file": "Fabric030_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "6388762708722de48cdbdfb4878b9ae6d8012de5948d564006067b629f0b84ef",
+    "bytes": 1681447
+   },
+   {
+    "file": "Fabric030_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "c9a8f4ff15527af0b226b8a8840405f944c45a32c2e4462864d3b0136827e6e2",
+    "bytes": 2682952
+   },
+   {
+    "file": "Fabric030_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "221bf708cb614b01ae83b856376fa79fff22dc249d8a397ab0f89dd3b7fe6da6",
+    "bytes": 866950
+   },
+   {
+    "file": "Fabric030_1K-JPG_AmbientOcclusion.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "c0f6be3cc6141868a44204dac5dc4a4f890ea585c0938bf9c06b7bf7ef99f802",
+    "bytes": 835879
+   }
+  ]
+ }
+}

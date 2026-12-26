@@ -4,7 +4,7 @@
 use super::*;
 use crate::traffic::{TrafficBodies, TrafficChassis, TrafficPose};
 use crate::traffic_contact::{ContactTraffic, TrafficTarget};
-use crate::vehicle::{VehicleConfig, VehicleModel};
+use crate::vehicle::{Crash, VehicleConfig, VehicleModel, VehicleSpec};
 use crate::world::MovableBox;
 use crate::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput, WeatherPhysics};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -74,6 +74,7 @@ fn scene(place: Place, mode: DamageMode, mesh: bool) -> Scene {
             max: glam::Vec3::from_array(MESH_MAX),
             wheels: [[0.79, 1.46], [-0.79, 1.46], [0.79, -1.37], [-0.79, -1.37]],
             wheel_radius: 0.33,
+            cabin: None,
         }
     } else {
         TrafficChassis::Class { length: length as f32, width: width as f32 }
@@ -634,4 +635,145 @@ fn car_damage_a_taken_over_car_keeps_its_record() {
     }
     assert_eq!(s.world.damage.book.get(key), Some(&before));
     println!("taken over: {} entr(ies), {} dent(s) now under {key:#x}", before.hits.len(), before.dents.len());
+}
+
+/// A dent `depth` m deep, pushed `inward` at `point`, over a hit `width` m wide.
+fn dent(model: TrafficModel, point: [f64; 3], inward: DVec3, depth: f64, width: f64) -> Dent {
+    let crush = Crush::for_model(model);
+    Dent { time_s: 0.0, point: DVec3::from(point), inward, energy_j: crush.energy_j(depth, width), width_m: width, depth_m: depth, radius_m: crush.radius_m(width), zone_m: crush.max_crush_m }
+}
+
+/// The sedan's settings with `--crash-drive`, without touching the other tests' table.
+fn crash_drive(car: &mut Vehicle) {
+    car.spec.settings.as_mut().expect("the sedan has settings").crash_drive = true;
+}
+
+#[test]
+fn crash_drive_takes_power_from_the_engine_end_and_pulls_to_the_hit_side() {
+    let spec = scene(Place::Away, DamageMode::Off, false).player.vehicles[0].spec;
+    let front = spec.length / 2.0;
+    let wreck = crate::vehicle::wreck_crush_m(SEDAN);
+    let crash = |d: Dent| Crash::of(&[d], SEDAN, &spec);
+    let nose = |depth: f64| crash(dent(SEDAN, [0.0, 0.5, front], DVec3::NEG_Z, depth, 1.4));
+    assert_eq!(Crash::of(&[], SEDAN, &spec), None);
+    assert_eq!(nose(0.1 * wreck).map_or(1.0, |c| c.power), 1.0, "a parking knock");
+    let half = nose(0.75 * wreck).expect("a hard hit").power;
+    assert!((half - 0.5).abs() < 1e-9, "{half}");
+    assert_eq!(nose(wreck).expect("the barrier test").power, 0.0);
+    assert!(nose(wreck).expect("the barrier test").pull_rad.abs() < 1e-6, "both wheels go back alike");
+    // Behind the sedan there is no engine; behind the mid-engine coupe there is.
+    let rear = |model: TrafficModel, spec: &VehicleSpec| Crash::of(&[dent(model, [0.0, 0.5, -front], DVec3::Z, 0.9, 1.4)], model, spec);
+    assert_eq!(rear(SEDAN, &spec), None);
+    let mut mid = spec;
+    mid.settings.as_mut().unwrap().car = crate::vehicle::settings::Car::MidEngineCoupe;
+    assert_eq!(rear(TrafficModel::MidEngineCoupe, &mid).expect("into the engine").power, 0.0);
+    // The front left corner (+x) crushed: the car pulls left, and right for the other side.
+    let corner = |x: f64| crash(dent(SEDAN, [x, 0.5, front], DVec3::NEG_Z, wreck, 0.4)).expect("bent").pull_rad;
+    let (left, right) = (corner(0.7), corner(-0.7));
+    println!("a {wreck:.2} m deep corner pulls {:.1} degrees", left.to_degrees());
+    assert!(left > 0.005 && left < 0.35 && (left + right).abs() < 1e-6, "{left} {right}");
+}
+
+#[test]
+fn crash_drive_a_barrier_hit_ends_the_drive_and_a_soft_one_does_not() {
+    let gas = StepInput { throttle: 1.0, ..Default::default() };
+    let drive_after = |kmh: f64, on: bool| {
+        let (mut s, _) = into_the_world(2.0, kmh);
+        // Clear of the wall, which the car rests against.
+        let car = &mut s.player.vehicles[0];
+        car.recover_to(&mut s.world, DVec3::new(0.0, 0.0, -30.0), PI);
+        if on {
+            crash_drive(car);
+        }
+        for _ in 0..180 {
+            s.step(gas);
+        }
+        (s.player.vehicles[0].forward_speed(&s.world), s.player.vehicles[0].crash())
+    };
+    let (whole, none) = drive_after(56.0, false);
+    assert!(whole > 4.0 && none.is_none(), "off, the crash changes nothing: {whole} {none:?}");
+    let (wreck, crash) = drive_after(56.0, true);
+    println!("after 56 km/h into a wall: {crash:?}, {wreck:.2} m/s against {whole:.2} m/s");
+    assert!(crash.is_some_and(|c| c.power == 0.0) && wreck.abs() < 0.3, "{wreck} {crash:?}");
+    let (soft, crash) = drive_after(12.0, true);
+    assert!(crash.is_none_or(|c| c.power == 1.0) && (soft - whole).abs() < 0.2, "{soft} {crash:?}");
+}
+
+#[test]
+fn crash_drive_a_wrecked_car_stops_in_the_road() {
+    let run = |on: bool| {
+        let mut world = CollisionWorld::new(Arc::new(LevelRoad), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 78.0);
+        world.damage.book.put(PARKED, DamageRecord { mass_kg: 1500.0, dents: vec![dent(SEDAN, [0.0, 0.5, 2.4], DVec3::NEG_Z, 0.7, 1.4)], rev: 1, ..Default::default() });
+        let mut scripted = TrafficBodies::default();
+        let mut target = TrafficTarget {
+            model: SEDAN,
+            speed: 8.0,
+            parked: false,
+            pose: TrafficPose { id: PARKED, datum: [0.0; 3], yaw: 0.0, pitch: 0.0, chassis: TrafficChassis::Class { length: 4.8, width: 1.85 } },
+        };
+        for step in 0..240 {
+            // The route goes on without it.
+            target.pose.datum[2] = (step as f32 * 8.0 / 60.0).min(16.0);
+            if step > 120 { target.speed = 0.0 }
+            ContactTraffic::sync(&mut world, &mut scripted, DVec3::Z * 6.0, 8.0, WeatherPhysics::default(), [target]);
+            world.contact_traffic.set_crash_drive(on);
+            world.step_physics();
+        }
+        let body = world.contact_traffic.body(PARKED).expect("still on the road");
+        (f64::from(world.physics.bodies[body].translation().z), world.contact_traffic.wrecks().collect::<Vec<_>>())
+    };
+    let (gone, none) = run(false);
+    let (stopped, wrecks) = run(true);
+    println!("off: {gone:.1} m along, on: {stopped:.1} m");
+    assert!(gone > 13.0 && none.is_empty());
+    assert!(stopped < 7.0 && wrecks == [PARKED], "{stopped} {wrecks:?}");
+}
+
+/// A repair takes one car's record, its gathering dents and its half of an open contact; the car
+/// it hit keeps its own, and a wreck drives on.
+#[test]
+fn a_repaired_car_is_whole_and_drives_again() {
+    let mut world = CollisionWorld::new(Arc::new(LevelRoad), Arc::new(BuildingSet::empty()), 1);
+    world.load_blocking(DVec3::ZERO, 78.0);
+    let crushed = || DamageRecord { mass_kg: 1500.0, dents: vec![dent(SEDAN, [0.0, 0.5, 2.4], DVec3::NEG_Z, 0.7, 1.4)], rev: 1, ..Default::default() };
+    world.damage.book.put(PARKED, crushed());
+    world.damage.book.put(PARKED + 1, crushed());
+    let mut scripted = TrafficBodies::default();
+    let mut drive = |world: &mut CollisionWorld, steps: usize| {
+        for _ in 0..steps {
+            let ahead = world.contact_traffic.body(PARKED).map_or(0.0, |b| world.physics.bodies[b].translation().z);
+            let pose = TrafficPose { id: PARKED, datum: [0.0, 0.0, ahead], yaw: 0.0, pitch: 0.0, chassis: TrafficChassis::Class { length: 4.8, width: 1.85 } };
+            ContactTraffic::sync(world, &mut scripted, DVec3::Z * 6.0, 8.0, WeatherPhysics::default(), [TrafficTarget { model: SEDAN, speed: 8.0, parked: false, pose }]);
+            world.contact_traffic.set_crash_drive(true);
+            world.step_physics();
+        }
+        let car = world.contact_traffic.cars().next().expect("on the road").1;
+        (car.wrecked(), car.forward_speed(world))
+    };
+    let (wrecked, held) = drive(&mut world, 120);
+    assert!(wrecked && held.abs() < 0.3, "{held}");
+    assert_eq!(world.damage.book.repair(PARKED), Some(crushed()));
+    assert_eq!(world.damage.book.repair(PARKED), None, "nothing left to repair");
+    assert_eq!(world.damage.book.get(PARKED + 1), Some(&crushed()), "the other car keeps its dents");
+    let (wrecked, speed) = drive(&mut world, 180);
+    assert!(!wrecked && speed > 5.0, "{speed:.1} m/s after the repair");
+
+    // Repaired in the middle of a contact: the other car's half of it still counts.
+    let car = |key| CarRef { key, mass_kg: 1500.0, min: DVec3::new(-0.9, 0.0, -2.4), max: DVec3::new(0.9, 1.4, 2.4), crush: crush_for(SEDAN) };
+    let step = PairStep {
+        cars: [car(7), car(8)],
+        point: [DVec3::new(0.0, 0.5, 2.4), DVec3::new(0.0, 0.5, -2.4)],
+        inward: [DVec3::NEG_Z, DVec3::Z],
+        slide: [DVec3::ZERO; 2],
+        energy_j: 60_000.0,
+        closing_mps: 12.0,
+        width_m: 1.4,
+        impulse_ns: 9000.0,
+    };
+    let mut book = DamageBook::default();
+    book.feed(1, &step);
+    assert_eq!(book.repair(7), None, "no record yet");
+    book.settle(SETTLE_STEPS + 2);
+    assert!(book.get(7).is_none() && book.get(8).is_some_and(|r| !r.hits.is_empty() && !r.dents.is_empty()));
 }

@@ -90,6 +90,14 @@
 //! peak and the overflowing count (at least twice the bound it was drawn
 //! with), a late list floored by its early list's.
 //!
+//! Peak floor (`EntryOptions::floor_peak`). A list culled where its owner
+//! points (a probe face, a far shadow tile), not where the camera looks, has a
+//! window and a recovery cull that describe one face or tile, not the next: it
+//! is never drawn under the reserve of the largest count it has read back.
+//!
+//! Each overflow is recorded (`Overflow`: list, count, bound, frame, frames
+//! since the last cut) from the same read-back, at no GPU cost.
+//!
 //! Off (`--no-count-emulation`) the renderer keeps its uncompacted fallback,
 //! as before the emulation. With `--bounded-draws` (bounds.rs) the lists that
 //! count guards are not registered here; the rest still are.
@@ -313,11 +321,82 @@ pub struct EntryOptions {
     /// captures never stall `camera_update` in `device.poll(Wait)` while staying
     /// tightly bounded on Metal instead of issuing full-capacity indirect draws.
     pub recover_seed: Option<u32>,
+    /// Never draw a list under the reserve of the largest count it ever read
+    /// back (module docs, "Peak floor").
+    pub floor_peak: bool,
 }
 
 impl Default for EntryOptions {
     fn default() -> Self {
-        Self { margin: MARGIN, zero_cmds: true, recover_sync: true, min_window: 1, recover_seed: None }
+        Self { margin: MARGIN, zero_cmds: true, recover_sync: true, min_window: 1, recover_seed: None, floor_peak: false }
+    }
+}
+
+/// Overflow records a registry keeps (`Counts::overflows_since`).
+pub const OVERFLOW_LOG: usize = 64;
+
+/// One list found cut short by a read-back: `count - bound` of its objects were
+/// not drawn in that frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overflow {
+    /// Numbers the registry's records from 1.
+    pub serial: u64,
+    /// The registered count buffer and the list in it, in registration order.
+    pub label: &'static str,
+    pub list: u32,
+    pub count: u32,
+    pub bound: u32,
+    /// The drawn frame's number (the registry's encodes so far).
+    pub frame: u64,
+    /// Frames from the last cut before that frame (0: the cut's own; None: no
+    /// cut yet).
+    pub since_cut: Option<u64>,
+}
+
+impl Overflow {
+    pub fn missed(&self) -> u32 {
+        self.count.saturating_sub(self.bound)
+    }
+}
+
+impl std::fmt::Display for Overflow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}[{}] missed={} count={} bound={} frame={} since_cut=", self.label, self.list, self.missed(), self.count, self.bound, self.frame)?;
+        match self.since_cut {
+            Some(n) => write!(f, "{n}"),
+            None => f.write_str("none"),
+        }
+    }
+}
+
+/// Append a record per list whose count passed the bound it was drawn with.
+fn record_overflows(log: &mut VecDeque<Overflow>, serial: &mut u64, label: &'static str, counts: &[u32], drawn: &[u32], frame: u64, cut: Option<u64>) {
+    for (list, (&count, &bound)) in counts.iter().zip(drawn).enumerate() {
+        if count <= bound {
+            continue;
+        }
+        *serial += 1;
+        if log.len() == OVERFLOW_LOG {
+            log.pop_front();
+        }
+        log.push_back(Overflow { serial: *serial, label, list: list as u32, count, bound, frame, since_cut: cut.map(|c| frame - c) });
+    }
+}
+
+/// The bound of a seeded list (`EntryOptions::recover_seed`) with no measured
+/// bound: the seed stands in for a count not yet known, so never under the
+/// reserve of one already read back.
+fn seed_bound(seed: u32, peak: u32, capacity: u32, margin: u32) -> u32 {
+    if peak == 0 { seed.min(capacity) } else { seed.max(draw_reserve_with(peak, capacity, margin)).min(capacity) }
+}
+
+/// (`EntryOptions::floor_peak`) Raise each bound to the reserve of the list's
+/// largest count ever read back (0 read back: left as it is).
+fn floor_at_peaks(bounds: &mut [u32], peaks: &[u32], capacities: &[(Option<usize>, u32)], margin: u32) {
+    for ((bound, &peak), &(_, max)) in bounds.iter_mut().zip(peaks).zip(capacities) {
+        if peak > 0 {
+            *bound = (*bound).max(draw_reserve_with(peak, max, margin));
+        }
     }
 }
 
@@ -386,6 +465,8 @@ struct Readback {
     seq: u64,
     turn: f32,
     step: f32,
+    /// The last cut's frame number when this frame was encoded.
+    cut: Option<u64>,
 }
 
 /// One encoded frame, for the early lists' exact bound.
@@ -408,6 +489,7 @@ struct Entry {
     recover_sync: bool,
     min_window: usize,
     recover_seed: Option<u32>,
+    floor_peak: bool,
     readbacks: Vec<Readback>,
     /// Per frame read back, the count of every list (newest last).
     history: VecDeque<Vec<u32>>,
@@ -477,6 +559,11 @@ struct State {
     /// This frame's view step (`begin_frame`), and the encodes since it.
     step: Option<ViewStep>,
     encodes: u32,
+    /// The frame number of the last cut's own frame.
+    last_cut: Option<u64>,
+    /// The newest overflows (`OVERFLOW_LOG`) and how many there have been.
+    log: VecDeque<Overflow>,
+    logged: u64,
 }
 
 impl Entry {
@@ -597,7 +684,7 @@ fn early_reserve(early: u32, late: u32, capacity: u32) -> u32 {
 
 impl Counts {
     pub fn new(device: &wgpu::Device) -> Arc<Self> {
-        Arc::new(Self { device: device.clone(), state: Mutex::new(State { entries: vec![], motion: MotionBounds::wanted(), cut_window: CutWindow::wanted(), turn_memory: TurnMemory::wanted(), turn_left: 0, overflow_window: OverflowWindow::wanted(), last_occlusion: None, seq: 0, step: None, encodes: 0 }) })
+        Arc::new(Self { device: device.clone(), state: Mutex::new(State { entries: vec![], motion: MotionBounds::wanted(), cut_window: CutWindow::wanted(), turn_memory: TurnMemory::wanted(), turn_left: 0, overflow_window: OverflowWindow::wanted(), last_occlusion: None, seq: 0, step: None, encodes: 0, last_cut: None, log: VecDeque::new(), logged: 0 }) })
     }
 
     /// Register a count buffer (it needs `COPY_SRC`) and the lists it counts.
@@ -621,6 +708,7 @@ impl Counts {
                 seq: 0,
                 turn: -1.0,
                 step: -1.0,
+                cut: None,
             })
             .collect();
         let n = lists.len();
@@ -637,6 +725,7 @@ impl Counts {
             recover_sync: opts.recover_sync,
             min_window: opts.min_window.max(1),
             recover_seed: opts.recover_seed,
+            floor_peak: opts.floor_peak,
             readbacks,
             history: VecDeque::new(),
             turns: VecDeque::new(),
@@ -698,6 +787,7 @@ impl Counts {
                         let Some(words) = words else { continue };
                         let counts: Vec<u32> = e.lists.iter().map(|l| words.get(l.word as usize).copied().unwrap_or(0).min(l.max)).collect();
                         let drawn = &e.readbacks[k].bounds;
+                        record_overflows(&mut st.log, &mut st.logged, e.stats.label, &counts, drawn, e.readbacks[k].seq, e.readbacks[k].cut);
                         if counts.iter().zip(drawn).any(|(c, b)| c > b) {
                             e.stats.overflows += 1;
                             let missed = e.overflow_pending.get_or_insert_with(|| vec![0; counts.len()]);
@@ -745,8 +835,8 @@ impl Counts {
                                 crate::devlog::warn(
                                     crate::devlog::Channel::Gpu,
                                     &format!(
-                                        "count_emulation overflow list={} total_overflows={} counts={counts:?} bounds={drawn:?} recover_frames={FULL_FRAMES}",
-                                        e.stats.label, e.stats.overflows
+                                        "count_emulation overflow list={} total_overflows={} counts={counts:?} bounds={drawn:?} frame={} cut_frame={:?} recover_frames={FULL_FRAMES}",
+                                        e.stats.label, e.stats.overflows, e.readbacks[k].seq, e.readbacks[k].cut
                                     ),
                                 );
                             }
@@ -829,7 +919,7 @@ impl Counts {
                 bounds[i] = if full {
                     e.recovered_bounds
                         .as_ref()
-                        .map_or_else(|| e.recover_seed.map_or(l.max, |seed| seed.min(l.max)), |rb| rb[i])
+                        .map_or_else(|| e.recover_seed.map_or(l.max, |seed| seed_bound(seed, e.stats.peak_counts[i], l.max, margin)), |rb| rb[i])
                 } else {
                     let peak = e.peaks[i];
                     let bound = draw_reserve_with(peak, l.max, margin);
@@ -849,6 +939,9 @@ impl Counts {
                     }
                     bounds[i] = bounds[i].max(bounds[f]).min(l.max);
                 }
+            }
+            if e.floor_peak {
+                floor_at_peaks(&mut bounds, &e.stats.peak_counts, &e.specs, margin);
             }
             e.fallback.clone_from(&bounds);
             e.tightened = false;
@@ -928,6 +1021,9 @@ impl Counts {
                         let upper = l.floor.map_or(counts[i], |early| counts[early].max(counts[i]));
                         recovered[i] = draw_reserve_with(upper, l.max, margin).max(e.raised[i]);
                     }
+                    if e.floor_peak {
+                        floor_at_peaks(&mut recovered, &e.stats.peak_counts, &e.specs, margin);
+                    }
                     e.stats.bounds.clone_from(&recovered);
                     e.fallback.clone_from(&recovered);
                     let cold = e.history.is_empty();
@@ -1001,7 +1097,7 @@ impl Counts {
     pub(crate) fn encode_copies_with_limits(&self, enc: &mut wgpu::CommandEncoder, issued: Option<(&CountedLists, &[u32])>) {
         let mut guard = self.state.lock().unwrap();
         let st = &mut *guard;
-        let (seq, step) = (st.seq, st.step);
+        let (seq, step, cut) = (st.seq, st.step, st.last_cut);
         st.seq += 1;
         for (id, e) in st.entries.iter_mut().enumerate() {
             if !e.active {
@@ -1035,6 +1131,7 @@ impl Counts {
                 rb.seq = seq;
                 rb.turn = step.map_or(-1.0, |s| s.turn);
                 rb.step = step.map_or(-1.0, |s| s.step);
+                rb.cut = cut.filter(|&c| c <= seq);
                 rb.stage.store(COPIED, Ordering::Release);
             }
         }
@@ -1048,6 +1145,7 @@ impl Counts {
 
     /// A cut (`force_full`, or with `CutWindow` the occlusion turning on or off).
     fn cut(st: &mut State) {
+        st.last_cut = Some(st.seq);
         for e in st.entries.iter_mut() {
             e.full_left = e.full_left.max(FULL_FRAMES);
             e.recovered_bounds = None;
@@ -1057,6 +1155,17 @@ impl Counts {
                 e.stale = !e.history.is_empty();
             }
         }
+    }
+
+    /// The overflows recorded after record `serial` (0: all kept), oldest
+    /// first; the newest `OVERFLOW_LOG` are kept.
+    pub fn overflows_since(&self, serial: u64) -> Vec<Overflow> {
+        self.state.lock().unwrap().log.iter().filter(|o| o.serial > serial).copied().collect()
+    }
+
+    /// The newest record's number (0: nothing overflowed).
+    pub fn overflow_serial(&self) -> u64 {
+        self.state.lock().unwrap().logged
     }
 
     /// Every registered count buffer's stats.
@@ -1259,6 +1368,43 @@ pub fn draw(pass: &mut wgpu::RenderPass<'_>, lists: Option<&CountedLists>, list:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peak_floored_list_covers_the_largest_count_seen() {
+        // A far shadow ring after a cut: the recovery cull measured one tile
+        // (755), the ring has drawn a tile of 6000 before.
+        let lists = [(None, CAP), (None, CAP), (None, 4_000)];
+        let mut bounds = vec![draw_reserve(755, CAP), 9_800, 500];
+        floor_at_peaks(&mut bounds, &[6_000, 0, 3_900], &lists, MARGIN);
+        assert_eq!(bounds, [draw_reserve(6_000, CAP), 9_800, 4_000], "raised to the peak's reserve, never lowered, never past capacity");
+        let mut cold = vec![8_192];
+        floor_at_peaks(&mut cold, &[0], &lists, MARGIN);
+        assert_eq!(cold, [8_192], "nothing read back: the seed stands");
+    }
+
+    #[test]
+    fn a_seeded_list_is_not_bounded_under_a_count_it_has_read_back() {
+        // the probe after a cut: its faces reached 6000, the seed is 4096.
+        assert_eq!(seed_bound(4_096, 6_000, 200_000, MARGIN), draw_reserve(6_000, 200_000));
+        assert_eq!(seed_bound(4_096, 0, 200_000, MARGIN), 4_096, "nothing read back");
+        assert_eq!(seed_bound(4_096, 100, 200_000, MARGIN), 4_096, "the seed is the least");
+        assert_eq!(seed_bound(4_096, 6_000, 500, MARGIN), 500);
+    }
+
+    #[test]
+    fn an_overflow_record_names_the_list_the_frame_and_the_cut() {
+        let (mut log, mut serial) = (VecDeque::new(), 0);
+        record_overflows(&mut log, &mut serial, "city", &[100, 700, 30], &[356, 500, 30], 90, Some(87));
+        assert_eq!(serial, 1, "only the list past its bound");
+        assert_eq!(log[0], Overflow { serial: 1, label: "city", list: 1, count: 700, bound: 500, frame: 90, since_cut: Some(3) });
+        assert_eq!(log[0].to_string(), "city[1] missed=200 count=700 bound=500 frame=90 since_cut=3");
+        for frame in 0..OVERFLOW_LOG as u64 + 5 {
+            record_overflows(&mut log, &mut serial, "props", &[40], &[32], frame, None);
+        }
+        assert_eq!(log.len(), OVERFLOW_LOG, "the oldest records leave");
+        assert_eq!(log.back().unwrap().serial, serial);
+        assert!(log.back().unwrap().to_string().ends_with("since_cut=none"));
+    }
 
     #[test]
     fn late_visibility_can_transfer_to_the_early_pass() {

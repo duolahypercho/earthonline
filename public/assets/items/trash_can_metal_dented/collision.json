@@ -1,0 +1,19 @@
+{
+ "item": "trash_can_metal_dented",
+ "front": "+Z",
+ "front_is": "side",
+ "boxes": [
+  {
+   "min": [
+    -0.3227,
+    0.0,
+    -0.2743
+   ],
+   "max": [
+    0.3227,
+    1.0173,
+    0.2773
+   ]
+  }
+ ]
+}

@@ -1,0 +1,413 @@
+{
+ "version": "front-garage_door_glazed-v1",
+ "title": "garage_door_glazed",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "modelled from scratch: the sectional door with eight small dark panes across the top section, neutral pale paint",
+  "The texture set garage_door_glazed is shared by every item that names it; it was painted from all the sources listed for that set."
+ ],
+ "pivotAnchor": "floor centre; the face of the leaf is at z = 0 in GLB, trim stands 45 mm proud (+Z)",
+ "assets": {
+  "garage_door_glazed_lod1": {
+   "path": "external/household-items/garage_door_glazed/garage_door_glazed_lod1.glb",
+   "sha256": "d88660be3c647e7dd35f57aa1a521449df81e34403d170ddd4a3893c0d0ac351",
+   "bytes": 1836212,
+   "triangles": 4760,
+   "sourceSha256": "d88660be3c647e7dd35f57aa1a521449df81e34403d170ddd4a3893c0d0ac351",
+   "sourceBytes": 1836212
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Paint001_2K-JPG_Color.jpg",
+   "asset": "Paint001",
+   "page": "https://ambientcg.com/a/Paint001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip",
+   "sha256": "b938651ecc60a0e2f51b74000fb6d3f3528bec1e2f5b4b914296c88044040117",
+   "source_sha256": "e4f89e9167fbbaa7e2ddde5dbe5d440b24a2dc5552053763881ad9a32b61eb5c",
+   "bytes": 328305
+  },
+  {
+   "file": "Paint001_2K-JPG_NormalGL.jpg",
+   "asset": "Paint001",
+   "page": "https://ambientcg.com/a/Paint001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip",
+   "sha256": "4b7f95c94da6cf60cf6913ad2768b1ddf71ad34be2ab240ea92dc660bf7c13a4",
+   "source_sha256": "b8a20ddcafefb0158132cdd5247ab917e5bc43e33bf296af66f7c236b355b96e",
+   "bytes": 1288040
+  },
+  {
+   "file": "Paint001_2K-JPG_Roughness.jpg",
+   "asset": "Paint001",
+   "page": "https://ambientcg.com/a/Paint001",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip",
+   "sha256": "64e9dcc8b0f29a303684a2ca39ef871636adbb06502b63634c835ea73585a9ae",
+   "source_sha256": "e48ed116c1632d2a5620c7050b3bf73f92638413f784e565533d7bd606bc2e21",
+   "bytes": 990078
+  },
+  {
+   "file": "Metal049A_2K-JPG_Color.jpg",
+   "asset": "Metal049A",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip",
+   "sha256": "a2125643b46a95029a4329d9096b6e6b2db2e4909cdc8afd68621ff13b063412",
+   "source_sha256": "c1a10d52fdff335204c5105531e563f4cb36e48df2cdf2f2be2fa4535a31a658",
+   "bytes": 568564
+  },
+  {
+   "file": "Metal049A_2K-JPG_NormalGL.jpg",
+   "asset": "Metal049A",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip",
+   "sha256": "de834a835b397997ffaec488909cf8740c10d9f22a711e36f2e3df016e399d12",
+   "source_sha256": "8c85a1e25aeb40bf8c00d03e2ba7caee6ecc5692a4c33d3b12e80cdc3c1d8113",
+   "bytes": 73632
+  },
+  {
+   "file": "Metal049A_2K-JPG_Roughness.jpg",
+   "asset": "Metal049A",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip",
+   "sha256": "428b37195c8086a4b57bb9121881dd758b7c18956617550145931df7a2edae77",
+   "source_sha256": "037db8698cbb75d85ea377e1ce75ee0b54dcf4d481fe4ca6dfc92202bb02b81c",
+   "bytes": 582451
+  },
+  {
+   "file": "Metal049A_2K-JPG_Metalness.jpg",
+   "asset": "Metal049A",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip",
+   "sha256": "b324e6d66b05d0ae826a625d70fda6935fdb5469f686def3ab7e70c973838c48",
+   "source_sha256": "840760dbcea6fb163553d93c1617950f0e190b18ceb0e1c7d7b005f57ffc5b66",
+   "bytes": 66920
+  },
+  {
+   "file": "Metal009_4K-JPG_Color.jpg",
+   "asset": "Metal009",
+   "page": "https://ambientcg.com/a/Metal009",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal009_4K-JPG.zip",
+   "sha256": "c0cf486642662922755639dc45248f92a2acfad1ab2ec7b7deb824278652fc90",
+   "source_sha256": "3f6c8c6ca8289db1f14d0cb35c7c98e303b614328e56d7cb1fceb02c81e2a743",
+   "bytes": 844893
+  },
+  {
+   "file": "Metal009_4K-JPG_NormalGL.jpg",
+   "asset": "Metal009",
+   "page": "https://ambientcg.com/a/Metal009",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal009_4K-JPG.zip",
+   "sha256": "ce14e0751273338b2e9f3010c0e93bdc251fab638cee8c810c25001e35d10c39",
+   "source_sha256": "61bfbe2ee019745ffb2117d64a2c864398505b3d66ec188e7a2564c64f9695f9",
+   "bytes": 941764
+  },
+  {
+   "file": "Metal009_4K-JPG_Roughness.jpg",
+   "asset": "Metal009",
+   "page": "https://ambientcg.com/a/Metal009",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal009_4K-JPG.zip",
+   "sha256": "e2f29a6937a4d47314da8e096fd31ca67466bfafddc3ed25f17b0c831e7359a6",
+   "source_sha256": "2abdd853150082b153fddca838cc91b0460ebe02f2abbcca744d15e1f748f389",
+   "bytes": 1171508
+  },
+  {
+   "file": "Metal009_4K-JPG_Metalness.jpg",
+   "asset": "Metal009",
+   "page": "https://ambientcg.com/a/Metal009",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal009_4K-JPG.zip",
+   "sha256": "044a36c4d57bdb3e509e7a317908eb60e8a4287362072834fe6ee0775252a4d7",
+   "source_sha256": "087447bd30ce1ea5b3fd455aceb2e04cabebe6369e84fb3deaa578ebe65b52a8",
+   "bytes": 66163
+  },
+  {
+   "file": "PaintedWood009C_4K-JPG_Color.jpg",
+   "asset": "PaintedWood009C",
+   "page": "https://ambientcg.com/a/PaintedWood009C",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+   "sha256": "ba430f71d88a15078efeb9bbfc21e52515d56c36edd5cfe5858998d9e04b67ac",
+   "source_sha256": "ea050ecd278105ad1096cabfd3aaffdc997e090407e9466795e209f33b909988",
+   "bytes": 1660403
+  },
+  {
+   "file": "PaintedWood009C_4K-JPG_NormalGL.jpg",
+   "asset": "PaintedWood009C",
+   "page": "https://ambientcg.com/a/PaintedWood009C",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+   "sha256": "3830a8ba24a2fb9b748cf870fe6d3d49e2fed93cacafeb188d5d951c85e7beb6",
+   "source_sha256": "11bc940d751734e633b56292d93a46837ff59bc31b1a88db0ca7535ed3d51370",
+   "bytes": 2291394
+  },
+  {
+   "file": "PaintedWood009C_4K-JPG_Roughness.jpg",
+   "asset": "PaintedWood009C",
+   "page": "https://ambientcg.com/a/PaintedWood009C",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+   "sha256": "a8cf1355dc6bdf6407e9518ee3d4be53ef7f538d57858950fbaacb17d09d6676",
+   "source_sha256": "e5a2cb13ede96499d12b987996a921db94976031792f01a63a102f82a7240df8",
+   "bytes": 1253010
+  },
+  {
+   "file": "rust_diff_2k.jpg",
+   "asset": "metal_trash_can",
+   "page": "https://polyhaven.com/a/metal_trash_can",
+   "author": "GurJas Studios",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_diff_2k.jpg",
+   "sha256": "a8bee04fff3418f9218af722f6dca533568c3fa0284e425447ec8cdcf0fa9046",
+   "source_sha256": "b927a4eeb7be65eb8f0bb1fd8d4ae19647bf7a86759c09c0de43cdc8256a45d6",
+   "bytes": 1080895
+  },
+  {
+   "file": "rust_nor_gl_2k.jpg",
+   "asset": "metal_trash_can",
+   "page": "https://polyhaven.com/a/metal_trash_can",
+   "author": "GurJas Studios",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_nor_gl_2k.jpg",
+   "sha256": "a9213f4efdf0cb919c6dd29b6dc493c18fca11d18f4feed5112d2829164ac5c2",
+   "source_sha256": "48c901b6acd1fa161fc9d0de0f4b6945629315133819f2d5ad5957a67686722c",
+   "bytes": 2000178
+  },
+  {
+   "file": "rust_arm_2k.jpg",
+   "asset": "metal_trash_can",
+   "page": "https://polyhaven.com/a/metal_trash_can",
+   "author": "GurJas Studios",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_arm_2k.jpg",
+   "sha256": "aa0b5b0d2147f9647b9db2e42f5153d8f76a3e1a6ff6d761e46f3482a3e32a01",
+   "source_sha256": "410d2508ed6ef2525f2126979f5a55f0f3d273bcb4ab5231f1a624c47f300488",
+   "bytes": 305001
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "scripts": {
+   "lib.py": "f0f3e4f2c18a97ac5867173007f457ccd0d9a23b749724197f37ba087592f8db",
+   "door_glazed.py": "9ac2f02143ad726011055deac90e287d63deb57387ced05825fdd54a09a21983"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Paint001_2K-JPG_Color.jpg",
+    "asset": "Paint001",
+    "page": "https://ambientcg.com/a/Paint001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip",
+    "sha256": "b938651ecc60a0e2f51b74000fb6d3f3528bec1e2f5b4b914296c88044040117",
+    "source_sha256": "e4f89e9167fbbaa7e2ddde5dbe5d440b24a2dc5552053763881ad9a32b61eb5c",
+    "bytes": 328305
+   },
+   {
+    "file": "Paint001_2K-JPG_NormalGL.jpg",
+    "asset": "Paint001",
+    "page": "https://ambientcg.com/a/Paint001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip",
+    "sha256": "4b7f95c94da6cf60cf6913ad2768b1ddf71ad34be2ab240ea92dc660bf7c13a4",
+    "source_sha256": "b8a20ddcafefb0158132cdd5247ab917e5bc43e33bf296af66f7c236b355b96e",
+    "bytes": 1288040
+   },
+   {
+    "file": "Paint001_2K-JPG_Roughness.jpg",
+    "asset": "Paint001",
+    "page": "https://ambientcg.com/a/Paint001",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Paint001_2K-JPG.zip",
+    "sha256": "64e9dcc8b0f29a303684a2ca39ef871636adbb06502b63634c835ea73585a9ae",
+    "source_sha256": "e48ed116c1632d2a5620c7050b3bf73f92638413f784e565533d7bd606bc2e21",
+    "bytes": 990078
+   },
+   {
+    "file": "Metal049A_2K-JPG_Color.jpg",
+    "asset": "Metal049A",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip",
+    "sha256": "a2125643b46a95029a4329d9096b6e6b2db2e4909cdc8afd68621ff13b063412",
+    "source_sha256": "c1a10d52fdff335204c5105531e563f4cb36e48df2cdf2f2be2fa4535a31a658",
+    "bytes": 568564
+   },
+   {
+    "file": "Metal049A_2K-JPG_NormalGL.jpg",
+    "asset": "Metal049A",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip",
+    "sha256": "de834a835b397997ffaec488909cf8740c10d9f22a711e36f2e3df016e399d12",
+    "source_sha256": "8c85a1e25aeb40bf8c00d03e2ba7caee6ecc5692a4c33d3b12e80cdc3c1d8113",
+    "bytes": 73632
+   },
+   {
+    "file": "Metal049A_2K-JPG_Roughness.jpg",
+    "asset": "Metal049A",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip",
+    "sha256": "428b37195c8086a4b57bb9121881dd758b7c18956617550145931df7a2edae77",
+    "source_sha256": "037db8698cbb75d85ea377e1ce75ee0b54dcf4d481fe4ca6dfc92202bb02b81c",
+    "bytes": 582451
+   },
+   {
+    "file": "Metal049A_2K-JPG_Metalness.jpg",
+    "asset": "Metal049A",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip",
+    "sha256": "b324e6d66b05d0ae826a625d70fda6935fdb5469f686def3ab7e70c973838c48",
+    "source_sha256": "840760dbcea6fb163553d93c1617950f0e190b18ceb0e1c7d7b005f57ffc5b66",
+    "bytes": 66920
+   },
+   {
+    "file": "Metal009_4K-JPG_Color.jpg",
+    "asset": "Metal009",
+    "page": "https://ambientcg.com/a/Metal009",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal009_4K-JPG.zip",
+    "sha256": "c0cf486642662922755639dc45248f92a2acfad1ab2ec7b7deb824278652fc90",
+    "source_sha256": "3f6c8c6ca8289db1f14d0cb35c7c98e303b614328e56d7cb1fceb02c81e2a743",
+    "bytes": 844893
+   },
+   {
+    "file": "Metal009_4K-JPG_NormalGL.jpg",
+    "asset": "Metal009",
+    "page": "https://ambientcg.com/a/Metal009",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal009_4K-JPG.zip",
+    "sha256": "ce14e0751273338b2e9f3010c0e93bdc251fab638cee8c810c25001e35d10c39",
+    "source_sha256": "61bfbe2ee019745ffb2117d64a2c864398505b3d66ec188e7a2564c64f9695f9",
+    "bytes": 941764
+   },
+   {
+    "file": "Metal009_4K-JPG_Roughness.jpg",
+    "asset": "Metal009",
+    "page": "https://ambientcg.com/a/Metal009",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal009_4K-JPG.zip",
+    "sha256": "e2f29a6937a4d47314da8e096fd31ca67466bfafddc3ed25f17b0c831e7359a6",
+    "source_sha256": "2abdd853150082b153fddca838cc91b0460ebe02f2abbcca744d15e1f748f389",
+    "bytes": 1171508
+   },
+   {
+    "file": "Metal009_4K-JPG_Metalness.jpg",
+    "asset": "Metal009",
+    "page": "https://ambientcg.com/a/Metal009",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal009_4K-JPG.zip",
+    "sha256": "044a36c4d57bdb3e509e7a317908eb60e8a4287362072834fe6ee0775252a4d7",
+    "source_sha256": "087447bd30ce1ea5b3fd455aceb2e04cabebe6369e84fb3deaa578ebe65b52a8",
+    "bytes": 66163
+   },
+   {
+    "file": "PaintedWood009C_4K-JPG_Color.jpg",
+    "asset": "PaintedWood009C",
+    "page": "https://ambientcg.com/a/PaintedWood009C",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+    "sha256": "ba430f71d88a15078efeb9bbfc21e52515d56c36edd5cfe5858998d9e04b67ac",
+    "source_sha256": "ea050ecd278105ad1096cabfd3aaffdc997e090407e9466795e209f33b909988",
+    "bytes": 1660403
+   },
+   {
+    "file": "PaintedWood009C_4K-JPG_NormalGL.jpg",
+    "asset": "PaintedWood009C",
+    "page": "https://ambientcg.com/a/PaintedWood009C",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+    "sha256": "3830a8ba24a2fb9b748cf870fe6d3d49e2fed93cacafeb188d5d951c85e7beb6",
+    "source_sha256": "11bc940d751734e633b56292d93a46837ff59bc31b1a88db0ca7535ed3d51370",
+    "bytes": 2291394
+   },
+   {
+    "file": "PaintedWood009C_4K-JPG_Roughness.jpg",
+    "asset": "PaintedWood009C",
+    "page": "https://ambientcg.com/a/PaintedWood009C",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=PaintedWood009C_4K-JPG.zip",
+    "sha256": "a8cf1355dc6bdf6407e9518ee3d4be53ef7f538d57858950fbaacb17d09d6676",
+    "source_sha256": "e5a2cb13ede96499d12b987996a921db94976031792f01a63a102f82a7240df8",
+    "bytes": 1253010
+   },
+   {
+    "file": "rust_diff_2k.jpg",
+    "asset": "metal_trash_can",
+    "page": "https://polyhaven.com/a/metal_trash_can",
+    "author": "GurJas Studios",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_diff_2k.jpg",
+    "sha256": "a8bee04fff3418f9218af722f6dca533568c3fa0284e425447ec8cdcf0fa9046",
+    "source_sha256": "b927a4eeb7be65eb8f0bb1fd8d4ae19647bf7a86759c09c0de43cdc8256a45d6",
+    "bytes": 1080895
+   },
+   {
+    "file": "rust_nor_gl_2k.jpg",
+    "asset": "metal_trash_can",
+    "page": "https://polyhaven.com/a/metal_trash_can",
+    "author": "GurJas Studios",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_nor_gl_2k.jpg",
+    "sha256": "a9213f4efdf0cb919c6dd29b6dc493c18fca11d18f4feed5112d2829164ac5c2",
+    "source_sha256": "48c901b6acd1fa161fc9d0de0f4b6945629315133819f2d5ad5957a67686722c",
+    "bytes": 2000178
+   },
+   {
+    "file": "rust_arm_2k.jpg",
+    "asset": "metal_trash_can",
+    "page": "https://polyhaven.com/a/metal_trash_can",
+    "author": "GurJas Studios",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_arm_2k.jpg",
+    "sha256": "aa0b5b0d2147f9647b9db2e42f5153d8f76a3e1a6ff6d761e46f3482a3e32a01",
+    "source_sha256": "410d2508ed6ef2525f2126979f5a55f0f3d273bcb4ab5231f1a624c47f300488",
+    "bytes": 305001
+   }
+  ]
+ }
+}

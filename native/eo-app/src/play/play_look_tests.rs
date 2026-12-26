@@ -926,6 +926,26 @@ fn fleet_v4_is_on_in_the_play_look_and_off_in_plain_runs() {
     }
 }
 
+/// `--fleet-v5` (the next road cars) is on in the play look at every tier since 2026-12-25, off
+/// in plain runs; it follows the studio cars and `--no-fleet-v5` wins when it comes last.
+#[test]
+fn fleet_v5_is_on_in_the_play_look_and_off_in_plain_runs() {
+    for tier in ["low", "medium", "high", "hyper"] {
+        assert!(!main_parse(&["--quality", tier]).fleet_v5, "--quality {tier}");
+        assert!(main_parse(&["--play-look", "--quality", tier]).fleet_v5, "--play-look --quality {tier}");
+        assert!(play(&["--quality", tier]).0.fleet_v5, "--play --quality {tier}");
+    }
+    assert!(!main_parse(&[]).fleet_v5);
+    assert!(play(&[]).0.fleet_v5);
+    assert!(!play(&["--no-fleet-v5"]).0.fleet_v5);
+    assert!(play(&["--no-fleet-v5"]).0.studio_cars);
+    assert!(!play(&["--no-studio-cars"]).0.fleet_v5);
+    assert!(play(&["--no-studio-cars", "--fleet-v5"]).0.fleet_v5);
+    assert!(!main_parse(&["--play-look", "--no-fleet-v5"]).fleet_v5);
+    assert!(main_parse(&["--fleet-v5"]).fleet_v5);
+    assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--fleet-v5"])).is_ok());
+}
+
 /// The CC0 set A switches (eo-render cc0.rs `SET_A_*`; eo-landmarks `rocks::scan`'s
 /// `--rock-variety`) are read from the line alone (models.rs and eo-landmarks), not from `Args`:
 /// no tier turns one on, and the play look turns on only `SET_A_PLAY_LOOK`'s (the leaf litter and
@@ -1515,6 +1535,36 @@ fn restir_di_is_default_in_play_and_opt_in_elsewhere() {
     assert!(ui_on.look.restir_di && ui_on.look.rt_local_lights, "--ui --restir-di");
     let ui_off = crate::ui::parse_args(&raw(&["--ui", "--restir-di", "--no-megalights"])).unwrap();
     assert!(!ui_off.look.restir_di, "--ui --restir-di --no-megalights");
+}
+
+/// Stored settings with the cinematic camera and the foliage light ON leave the camera's and the
+/// plants' parts as fresh play has them (2026-12-25: they fell back to an older, shorter list, and
+/// a noon street in SoMa came out at 32 of 255 instead of 50). A part turned off on the line stays
+/// off, and a stored OFF still turns the whole group off.
+#[test]
+fn stored_camera_and_foliage_keep_the_parts_of_fresh_play() {
+    use eo_render::cine_post::{CAM_BIT_METER, CAM_BIT_SHADE_BAL, CAM_BIT_SUNLIT};
+    let with = |line: &[&str], camera: bool, foliage: bool| {
+        let line = raw(&[&["--play"][..], line].concat());
+        let mut a = parse_full(&line).unwrap().0;
+        let fresh = (a.look.sky.cam_bits, a.look.nature);
+        let mut saved = eo_ui::settings::Settings::default();
+        saved.features.preset = Some("custom".into());
+        saved.performance.lighting = "hyper".into();
+        saved.features.cine_camera = Some(camera);
+        saved.features.foliage_light = Some(foliage);
+        crate::ui::apply_play_settings(&saved, &line, &mut a);
+        (fresh, (a.look.sky.cam_bits, a.look.nature))
+    };
+    for line in [&["--quality", "high"][..], &["--quality", "high", "--no-sunlit-meter", "--no-lawn-tone"], &[]] {
+        let (fresh, stored) = with(line, true, true);
+        assert_eq!(fresh, stored, "{line:?}");
+        assert_eq!(with(line, false, false).1, (0, 0), "{line:?}");
+    }
+    let (fresh, _) = with(&["--quality", "high"], true, true);
+    for part in [CAM_BIT_METER, CAM_BIT_SUNLIT, CAM_BIT_SHADE_BAL] {
+        assert_ne!(fresh.0 & part, 0);
+    }
 }
 
 /// Transient dark-to-light eye-adaptation glare (`--adapt-glare` / `--no-adapt-glare`) is

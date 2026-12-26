@@ -450,7 +450,10 @@ pub(crate) fn apply_feature_overrides_with(
     }
     if let Some(v) = f.foliage_light {
         if !cli_has_any(raw, &["--foliage-light", "--no-foliage-light"]) {
-            args.look.nature = if v { ALL_NATURE_BITS } else { 0 };
+            // Play has chosen its parts already (the lawn's among them): on keeps them.
+            if !v || !play_defaults || args.look.nature == 0 {
+                args.look.nature = if v { ALL_NATURE_BITS } else { 0 };
+            }
             if apply_globals {
                 eo_landmarks::features::set_palm_detail(v);
             }
@@ -567,7 +570,11 @@ pub(crate) fn apply_feature_overrides_with(
                         | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE
                         | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER
                         | eo_render::cine_post::CAM_BIT_ADAPT_GLARE);
-                args.look.sky.cam_bits = ALL_CAM_BITS | keep_opt_in;
+                // Play has chosen its camera's parts already (the photo meter, the sunlit meter,
+                // the shade balance): on keeps them, this older and shorter list would drop them.
+                if !play_defaults || args.look.sky.cam_bits & ALL_CAM_BITS == 0 {
+                    args.look.sky.cam_bits = ALL_CAM_BITS | keep_opt_in;
+                }
                 if args.look.photo_finish == 0 {
                     args.look.photo_finish = 1;
                 }
@@ -845,6 +852,10 @@ impl Flags {
         }
         let mut it = raw.iter();
         while let Some(s) = it.next() {
+            if let Some(n) = crate::house_plans_switch(s, it.as_slice().first().map(String::as_str)) {
+                it.by_ref().take(n).for_each(drop); // the plan id, if one was given
+                continue;
+            }
             if let Some(n) = tier.take(s, it.as_slice().first().map(String::as_str))? {
                 it.by_ref().take(n).for_each(drop); // the value it took, if any
                 continue;
@@ -1112,6 +1123,91 @@ impl Flags {
                 flag if crate::kit_look_switch(flag) => {} // `--stucco-variety`, `--wall-palette-v2`
                 flag if crate::street_geometry_switch(flag) => {} // `--no-road-seams`, `--no-street-ground`, `--one-ground`, ...
                 s if eo_render::street_render::accepts(s) => {} // read by eo-render (street_render.rs)
+                s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
+                s if eo_render::virtual_texture::resolved::accepts(s) => {} // read by eo-render (virtual_texture/resolved.rs)
+                s if eo_render::lawn_blades::depth_first::accepts(s) => {} // read by eo-render (lawn_blades/depth_first.rs)
+                s if eo_render::rest_order::accepts(s) => {} // read by eo-render (rest_order.rs)
+                s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
+                s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
+                s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
+                s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
+                s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
+                s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+                s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
+                s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
+                s if eo_render::one_light_cache::accepts(s) => {} // read by eo-render (one_light_cache.rs)
+                s if eo_render::lamps_once::accepts(s) => {} // read by eo-render (lamps_once.rs)
+                s if eo_render::storey_lamps::accepts(s) => {} // read by eo-render (storey_lamps.rs)
+                s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
+                s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
+                s if eo_render::probe_handover::accepts(s) => {} // read by eo-render (probe_handover.rs)
+                s if eo_render::thin_edges::accepts(s) => {} // read by eo-render (thin_edges.rs)
+                s if eo_render::fence_boards::accepts(s) => {} // read by eo-render (fence_boards.rs)
+                s if eo_render::one_exposure_meter::accepts(s) => {} // read by eo-render (one_exposure_meter.rs)
+                s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
+                s if eo_render::foot_dirt::accepts(s) => {} // read by eo-render (foot_dirt.rs)
+                s if eo_render::sill_runs::accepts(s) => {} // read by eo-render (sill_runs.rs)
+                s if eo_render::front_yard::PLAIN_SWITCHES.contains(&s) => {} // read by eo-render (front_yard.rs)
+                s if eo_render::front_fit::SWITCHES.contains(&s) => {} // read by eo-render (front_fit.rs)
+                s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
+                s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
+                s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
+                s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
+                s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
+                s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
+                s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
+                s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)
+                s if eo_render::pane_mirror::accepts(s) => {} // read by eo-render (pane_mirror.rs)
+                s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
+                s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
+                s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
+                s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
+                s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
+                s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
+                s if eo_render::rooms_reflect_rooms::accepts(s) => {} // read by eo-render (rooms_reflect_rooms.rs)
+                s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
+                s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
+                s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
+                s if crate::measured::accepts(s) => {} // read by main (measured.rs)
+                s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
+                s if eo_render::even_classes::accepts(s) => {} // read by eo-render (even_classes.rs)
+                s if eo_render::class_turns::accepts(s) => {} // read by eo-render (class_turns.rs)
+                s if eo_render::kit::accepts_shared_room(s) => {} // read by eo-render (kit.rs)
+                s if eo_render::kit_weld::accepts(s) => {} // read by eo-render (kit_weld.rs)
+                s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
+                s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
+                s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)
+                s if eo_render::shadow_bounds::accepts(s) => {} // read by eo-render (shadow_bounds.rs)
+                s if eo_render::shadow_bounds::keep::accepts(s) => {} // read by eo-render (shadow_bounds/keep.rs)
+                s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
+                s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
+                s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
+                s if eo_render::drawn_ground::accepts(s) => {} // read by eo-render (drawn_ground.rs)
+                s if crate::startup::TILE_RELEASE_SWITCHES.contains(&s) => {} // read by startup.rs
+                s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
+                s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
+                s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
+                s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
+                s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
+                s if eo_render::rt_scene::moved::accepts(s) => {} // read by eo-render (rt_scene/moved.rs)
+                s if eo_render::rt_scene::lamp_table::accepts(s) => {} // read by eo-render (rt_scene/lamp_table.rs)
+                s if eo_render::shadow_merge::SWITCHES.contains(&s) => {} // read by eo-render (shadow_merge.rs)
+                s if eo_render::ao_chain::SWITCHES.contains(&s) => {} // read by eo-render (ao_chain.rs)
+                s if eo_render::sky::POST_MRT_SWITCHES.contains(&s) => {} // read by eo-render (sky.rs)
+                s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
+                s if eo_render::small_tiles::accepts(s) => {} // read by eo-render (small_tiles.rs)
+                s if eo_render::people_hero::station_lamps::accepts(s) => {} // read by eo-render (people_hero/station_lamps.rs)
+                s if eo_render::people_hero::bounce_light::accepts(s) => {} // read by eo-render (people_hero/bounce_light.rs)
+                s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
+                s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
+                s if eo_render::pipeline_threads::loop_switch(s) => {}
+                s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
+                s if eo_render::settled_uniforms::accepts(s) => {}
+                s if eo_render::frame_order::accepts(s) => {}
+                "--indirect-validation" | "--no-indirect-validation" => args.indirect_validation = s == "--indirect-validation",
+                s if eo_render::pipeline_threads::archive_switch(s) => {}
+                s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
+                s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) || eo_render::icb_draws::COLOUR_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)
                 "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`
                 s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8)
                 s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
@@ -1380,8 +1476,11 @@ fn default_args() -> Args {
         bicycle: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        fleet_v5: false,
+        sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true, // props

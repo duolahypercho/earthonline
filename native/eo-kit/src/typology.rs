@@ -295,9 +295,13 @@ fn vary_window(o: &mut Map<String, J>, m: &Module, window_width: bool) {
     if window_width {
         scale_key(o, "width", m.width, 0.5, 4.0);
     }
-    add_key(o, "sillHeight", m.sill, 0.6, 1.1);
-    add_key(o, "headClear", m.head, 0.25, 0.7);
-    add_key(o, "head", -m.head, 1.6, 4.2);
+    // (`--full-bay-openings`) The opening behind a bay is no window of its own: it ends where the
+    // bay's glass does, whatever this building draws for its windows.
+    if o.get("behindBay").and_then(|v| v.as_bool()) != Some(true) {
+        add_key(o, "sillHeight", m.sill, 0.6, 1.1);
+        add_key(o, "headClear", m.head, 0.25, 0.7);
+        add_key(o, "head", -m.head, 1.6, 4.2);
+    }
     if let (Some(n), true) = (m.mullions, o.contains_key("mullions")) {
         if o.get("mullions").and_then(|v| v.as_f64()).is_some() {
             o.insert("mullions".into(), json!(n));

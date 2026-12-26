@@ -540,6 +540,10 @@ fn park_path(s: ptr<function, Surface>, p: vec3<f32>, n: vec3<f32>, dx: vec3<f32
     }
 }
 
+const PARK_FINISH_LAYERS = array<i32, 6>(
+    CC0_L_WORN_ASPHALT, CC0_L_CONCRETE_FLOOR_WORN_001, CC0_L_PARK_DIRT,
+    CC0_L_GRAVEL_FLOOR_03, CC0_L_FOREST_FLOOR, CC0_L_PATTERNED_CONCRETE_PAVERS
+);
 // Shipped OSM finishes on the restored trail network. Vertex reflectance also
 // identifies the surface when the optional scans have not been installed.
 fn park_trail(s: ptr<function, Surface>, p: vec3<f32>, n: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, finish: i32) {
@@ -581,9 +585,7 @@ fn park_trail(s: ptr<function, Surface>, p: vec3<f32>, n: vec3<f32>, dx: vec3<f3
         }
         return;
     }
-    let layers = array<i32, 6>(CC0_L_WORN_ASPHALT, CC0_L_CONCRETE_FLOOR_WORN_001, CC0_L_PARK_DIRT,
-        CC0_L_GRAVEL_FLOOR_03, CC0_L_FOREST_FLOOR, CC0_L_PATTERNED_CONCRETE_PAVERS);
-    let tap = cc0_ground_tap(p, dx, dy, layers[clamp(finish, 0, 5)], 0.17, true);
+    let tap = cc0_ground_tap(p, dx, dy, PARK_FINISH_LAYERS[clamp(finish, 0, 5)], 0.17, true);
     cc0_ground_apply(s, n, tap.alb.rgb, tap.rough, tap.ao, tap.n * near, near);
 }
 

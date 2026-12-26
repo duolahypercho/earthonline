@@ -64,8 +64,9 @@ fn sky_flags(dir: &std::path::Path) {
     let look = option_fields(dir, "../eo-render/src/look.rs", "LookOptions", "bool");
     let lighting = option_fields(dir, "../eo-render/src/look.rs", "LightingOptions", "bool");
     let shaders = option_fields(dir, "../eo-render/src/look.rs", "ShaderFeatures", "bool");
-    // These flags are runtime uniforms with the rail pipelines already attached.
-    const LIVE_LOOK: &[&str] = &["rail_lighting", "rail_finish"];
+    // The rail flags are runtime uniforms with their pipelines already attached; the tree
+    // shadows' is a bit of the props pass's own uniform.
+    const LIVE_LOOK: &[&str] = &["rail_lighting", "rail_finish", "tree_shadow_detail"];
     let mut out = String::from("// Generated from renderer option structs.\n");
     let mut fields: Vec<_> = sky.iter().map(|name| (name.as_str(), format!("sky.{name}"))).collect();
     for &name in LIVE_LOOK {

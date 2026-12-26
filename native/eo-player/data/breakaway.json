@@ -1,0 +1,257 @@
+{
+  "schema": "eo-material-records/1",
+  "set": "breakaway",
+  "about": "What street furniture gives way to a car, by the name its catalogue gives it, in any city (eo-player breakaway.rs, --breakaway-props). `tumbles`: comes loose and falls as it will. `stands`: comes loose, slides, and stays upright until it is hit hard. `holds`: never gives way. A name with no record holds too. force_n is what breaks it loose, energy_j what breaking takes besides the car's own crush, com_share how far up its height its weight sits.",
+  "records": [
+    {
+      "id": "breakaway/all",
+      "master": "rule",
+      "source": "estimate: the rule's own limits",
+      "note": "what every hit shares",
+      "params": {
+        "crush_stiffness_per_kg": {"value": 290, "unit": "N/m per kg", "bounds": [20, 5000], "source": "Texas Transportation Institute Research Report 146-9 (1973), Pendulum Tests on Transformer Bases for Luminaire Supports, https://library.ctr.utexas.edu/hostedPDFs/tti/146-9.pdf: a car's front crushes as a spring of 9 W pounds per foot, W its weight in pounds (after Emori, SAE 680016)", "note": "a prop only breaks if the car can press with its strength, and this much of the car's speed goes into crushing the car to that force"},
+        "least_speed_mps": {"value": 2.0, "unit": "m/s", "bounds": [0, 20], "source": "estimate: a parking bump. 49 CFR 581 asks a bumper to take 1.1 m/s with no damage", "note": "a slower car breaks nothing, not even what stands free"},
+        "least_mass_kg": {"value": 300, "unit": "kg", "bounds": [1, 5000], "source": "estimate: over a bicycle and its rider (about 100 kg), under any car (MASH's small car is 1100 kg)", "note": "a lighter body breaks nothing"},
+        "loose_friction": {"value": 0.5, "bounds": [0, 2], "source": "estimate: steel and iron on concrete, between dry 0.6 and worn or wet 0.4"},
+        "loose_restitution": {"value": 0.25, "bounds": [0, 1], "source": "estimate: a hollow metal thing against a car's body or concrete"}
+      }
+    },
+    {
+      "id": "prop/hydrant",
+      "master": "tumbles",
+      "note": "a breakable flange or a grooved spool at the ground, as US hydrants have; the water is not drawn",
+      "params": {
+        "mass_kg": {"value": 57, "unit": "kg", "bounds": [1, 2000], "source": "AVK series 2420 ductile iron two-pumper wet barrel hydrant, 126 lb (maker's sheet)"},
+        "force_n": {"value": 60000, "unit": "N", "bounds": [0, 1000000], "source": "estimate: thin A307 bolts or a grooved spool that let go at about 27 kN m at the ground, with the blow 0.45 m up. No maker publishes the force"},
+        "energy_j": {"value": 1200, "unit": "J", "bounds": [0, 100000], "source": "estimate: 60 kN over the 2 cm the flange opens before it is through"},
+        "com_share": {"value": 0.5, "bounds": [0.05, 0.95], "source": "estimate: its weight is spread evenly over its height"}
+      }
+    },
+    {
+      "id": "prop/highPressureHydrant",
+      "master": "tumbles",
+      "note": "the larger hydrant of a separate fire main",
+      "params": {
+        "mass_kg": {"value": 200, "unit": "kg", "bounds": [1, 2000], "source": "estimate: over three times a street hydrant's iron, by its size"},
+        "force_n": {"value": 120000, "unit": "N", "bounds": [0, 1000000], "source": "estimate: twice a street hydrant, for the larger flange"},
+        "energy_j": {"value": 2400, "unit": "J", "bounds": [0, 100000], "source": "estimate: twice a street hydrant"},
+        "com_share": {"value": 0.5, "bounds": [0.05, 0.95], "source": "estimate: its weight is spread evenly over its height"}
+      }
+    },
+    {
+      "id": "prop/parkingMeter",
+      "master": "tumbles",
+      "note": "a head on a 2 in pipe set in the pavement, which bends flat and tears at the ground",
+      "params": {
+        "mass_kg": {"value": 15, "unit": "kg", "bounds": [1, 2000], "source": "estimate: 1.2 m of 2 in schedule 40 pipe at 3.65 lb a foot (6 kg) and a 9 kg head"},
+        "force_n": {"value": 6000, "unit": "N", "bounds": [0, 1000000], "source": "derived: the 3.0 kN m a 2 in schedule 40 pipe bends at (2.375 in outside, 2.067 in inside, ASTM A53 grade B pipe, 35 ksi yield), at the 0.5 m a bumper strikes"},
+        "energy_j": {"value": 4700, "unit": "J", "bounds": [0, 100000], "source": "derived: that moment through a quarter turn"},
+        "com_share": {"value": 0.74, "bounds": [0.05, 0.95], "source": "derived: 6 kg of pipe at mid height and a 9 kg head at 0.9 of it"}
+      }
+    },
+    {
+      "id": "prop/payStation",
+      "master": "tumbles",
+      "note": "four 1/2 in anchors at the corners of its foot",
+      "params": {
+        "mass_kg": {"value": 79, "unit": "kg", "bounds": [1, 2000], "source": "IPS MS3 pay station brochure, 175 lb"},
+        "force_n": {"value": 43000, "unit": "N", "bounds": [0, 1000000], "source": "derived: two 1/2 in anchors pulled out at 42.9 kN each (Red Head Trubolt wedge anchor data sheet, ultimate loads in 4000 psi concrete), a 0.25 m foot, at the 0.5 m a bumper strikes. That four hold it is an estimate"},
+        "energy_j": {"value": 560, "unit": "J", "bounds": [0, 100000], "source": "estimate: 43 kN over the 1.3 cm the anchors slip"},
+        "com_share": {"value": 0.5, "bounds": [0.05, 0.95], "source": "estimate: its weight is spread evenly over its height"}
+      }
+    },
+    {
+      "id": "prop/signPole",
+      "master": "tumbles",
+      "note": "a 2 in square perforated steel post, which folds and tears at its holes",
+      "params": {
+        "mass_kg": {"value": 14, "unit": "kg", "bounds": [1, 2000], "source": "estimate: 3 m of 2 in 12 gauge post at 2.416 lb a foot (Unistrut Telespar catalogue), 11 kg, and 3 kg of plates"},
+        "force_n": {"value": 5000, "unit": "N", "bounds": [0, 1000000], "source": "derived: the post's yield moment 2.52 kN m (section modulus 0.372 in3, 60 ksi after forming, Unistrut Telespar catalogue), at the 0.5 m a bumper strikes"},
+        "energy_j": {"value": 2000, "unit": "J", "bounds": [0, 100000], "source": "estimate: that moment through 45 degrees, where the wall tears at the holes"},
+        "com_share": {"value": 0.58, "bounds": [0.05, 0.95], "source": "derived: 11 kg of post at mid height and 3 kg of plates at 0.9 of it"}
+      }
+    },
+    {"id": "prop/busStopFlag", "master": "tumbles", "uses": "prop/signPole", "note": "a stop's flag on the same post"},
+    {
+      "id": "prop/wasteBin",
+      "master": "tumbles",
+      "note": "two 3/8 in anchors through its floor",
+      "params": {
+        "mass_kg": {"value": 68, "unit": "kg", "bounds": [1, 2000], "source": "Belson 32 gallon downtown receptacle, 131 lb (59 kg), and an estimate of 9 kg inside it"},
+        "force_n": {"value": 37000, "unit": "N", "bounds": [0, 1000000], "source": "derived: two 3/8 in anchors sheared at 18.4 kN each (Red Head Trubolt wedge anchor data sheet, ultimate loads in 4000 psi concrete). That two hold it is an estimate"},
+        "energy_j": {"value": 400, "unit": "J", "bounds": [0, 100000], "source": "estimate: 37 kN over the 1.1 cm an anchor bends before it shears"},
+        "com_share": {"value": 0.45, "bounds": [0.05, 0.95], "source": "estimate: rubbish settles, the lid is light"}
+      }
+    },
+    {
+      "id": "prop/compactorBin",
+      "master": "tumbles",
+      "note": "a two-station solar compactor, bolted down",
+      "params": {
+        "mass_kg": {"value": 190, "unit": "kg", "bounds": [1, 2000], "source": "Bigbelly HC5 data sheet, 270 lb, and its second station, 150 lb"},
+        "force_n": {"value": 100000, "unit": "N", "bounds": [0, 1000000], "source": "estimate: eight 3/8 in anchors in shear, 147 kN, two thirds of them sharing the load"},
+        "energy_j": {"value": 1100, "unit": "J", "bounds": [0, 100000], "source": "estimate: 100 kN over the 1.1 cm an anchor bends before it shears"},
+        "com_share": {"value": 0.45, "bounds": [0.05, 0.95], "source": "estimate: the compactor's ram and battery are low"}
+      }
+    },
+    {
+      "id": "prop/bikeRack",
+      "master": "tumbles",
+      "note": "an inverted U, both legs in the pavement",
+      "params": {
+        "mass_kg": {"value": 8.6, "unit": "kg", "bounds": [1, 2000], "source": "Belson inverted U rack, 1.90 in schedule 40 pipe, 19 lb"},
+        "force_n": {"value": 7100, "unit": "N", "bounds": [0, 1000000], "source": "derived: two legs of 1.90 in schedule 40 pipe bending at 1.77 kN m each (ASTM A53 grade B pipe, 35 ksi yield), at the 0.5 m a bumper strikes"},
+        "energy_j": {"value": 5600, "unit": "J", "bounds": [0, 100000], "source": "derived: that moment through a quarter turn"},
+        "com_share": {"value": 0.6, "bounds": [0.05, 0.95], "source": "estimate: the bend at the top holds more of the pipe than the feet"}
+      }
+    },
+    {
+      "id": "prop/newsBox",
+      "master": "tumbles",
+      "note": "stands free, or on a chain",
+      "params": {
+        "mass_kg": {"value": 17, "unit": "kg", "bounds": [1, 2000], "source": "estimate: a 42 in rack's 38 lb shipping weight, its papers in place of the packing"},
+        "force_n": {"value": 0, "unit": "N", "bounds": [0, 1000000], "source": "estimate: it stands free on the pavement, nothing holds it"},
+        "energy_j": {"value": 0, "unit": "J", "bounds": [0, 100000], "source": "derived: nothing breaks"},
+        "com_share": {"value": 0.5, "bounds": [0.05, 0.95], "source": "estimate: its weight is spread evenly over its height"}
+      }
+    },
+    {
+      "id": "prop/mailbox",
+      "master": "tumbles",
+      "note": "a collection box on four legs",
+      "params": {
+        "mass_kg": {"value": 41, "unit": "kg", "bounds": [1, 2000], "source": "Salsbury pedestal collection box, 90 lb"},
+        "force_n": {"value": 55000, "unit": "N", "bounds": [0, 1000000], "source": "estimate: four 3/8 in anchors in shear, 73.6 kN (Red Head Trubolt wedge anchor data sheet, ultimate loads in 4000 psi concrete), three quarters of them sharing the load"},
+        "energy_j": {"value": 600, "unit": "J", "bounds": [0, 100000], "source": "estimate: 55 kN over the 1.1 cm an anchor bends before it shears"},
+        "com_share": {"value": 0.55, "bounds": [0.05, 0.95], "source": "estimate: the box stands on legs"}
+      }
+    },
+    {
+      "id": "prop/bench",
+      "master": "tumbles",
+      "note": "a cast frame bench, four anchors",
+      "params": {
+        "mass_kg": {"value": 77, "unit": "kg", "bounds": [1, 2000], "source": "UltraPlay 6 ft cast frame bench, 170 lb (retailer's listing)"},
+        "force_n": {"value": 55000, "unit": "N", "bounds": [0, 1000000], "source": "estimate: four 3/8 in anchors in shear, 73.6 kN (Red Head Trubolt wedge anchor data sheet, ultimate loads in 4000 psi concrete), three quarters of them sharing the load"},
+        "energy_j": {"value": 600, "unit": "J", "bounds": [0, 100000], "source": "estimate: 55 kN over the 1.1 cm an anchor bends before it shears"},
+        "com_share": {"value": 0.5, "bounds": [0.05, 0.95], "source": "estimate: its weight is spread evenly over its height"}
+      }
+    },
+    {
+      "id": "prop/signalCabinet",
+      "master": "tumbles",
+      "note": "the controller's cabinet beside a signalised junction",
+      "params": {
+        "mass_kg": {"value": 136, "unit": "kg", "bounds": [1, 2000], "source": "Econolite model 332 cabinet, 300 lb shipping weight"},
+        "force_n": {"value": 157000, "unit": "N", "bounds": [0, 1000000], "source": "derived: two 3/4 in anchors pulled out at 78.7 kN each (Red Head Trubolt wedge anchor data sheet, ultimate loads in 4000 psi concrete; four hold a model 332, McCain cut sheet), a 0.5 m base, at the 0.5 m a bumper strikes"},
+        "energy_j": {"value": 1600, "unit": "J", "bounds": [0, 100000], "source": "estimate: 157 kN over the 1 cm the anchors slip"},
+        "com_share": {"value": 0.5, "bounds": [0.05, 0.95], "source": "estimate: its weight is spread evenly over its height"}
+      }
+    },
+    {
+      "id": "prop/utilityBox",
+      "master": "tumbles",
+      "note": "a smaller metal cabinet",
+      "params": {
+        "mass_kg": {"value": 80, "unit": "kg", "bounds": [1, 2000], "source": "estimate: a signal cabinet's 136 kg by its smaller size"},
+        "force_n": {"value": 100000, "unit": "N", "bounds": [0, 1000000], "source": "estimate: two thirds of a signal cabinet, for smaller anchors"},
+        "energy_j": {"value": 1000, "unit": "J", "bounds": [0, 100000], "source": "estimate: 100 kN over the 1 cm the anchors slip"},
+        "com_share": {"value": 0.5, "bounds": [0.05, 0.95], "source": "estimate: its weight is spread evenly over its height"}
+      }
+    },
+    {
+      "id": "prop/alarmBox",
+      "master": "tumbles",
+      "note": "a street fire alarm box on a cast iron pedestal",
+      "params": {
+        "mass_kg": {"value": 150, "unit": "kg", "bounds": [1, 2000], "source": "estimate: a 1.6 m iron pedestal, by its size"},
+        "force_n": {"value": 60000, "unit": "N", "bounds": [0, 1000000], "source": "estimate: as a hydrant. Cast iron cracks through at its foot"},
+        "energy_j": {"value": 1200, "unit": "J", "bounds": [0, 100000], "source": "estimate: as a hydrant"},
+        "com_share": {"value": 0.5, "bounds": [0.05, 0.95], "source": "estimate: its weight is spread evenly over its height"}
+      }
+    },
+    {
+      "id": "prop/sandwichBoard",
+      "master": "tumbles",
+      "note": "stands free",
+      "params": {
+        "mass_kg": {"value": 12, "unit": "kg", "bounds": [1, 2000], "source": "estimate: a steel and board A-frame a person can carry"},
+        "force_n": {"value": 0, "unit": "N", "bounds": [0, 1000000], "source": "estimate: it stands free on the pavement, nothing holds it"},
+        "energy_j": {"value": 0, "unit": "J", "bounds": [0, 100000], "source": "derived: nothing breaks"},
+        "com_share": {"value": 0.45, "bounds": [0.05, 0.95], "source": "estimate: its feet are wider than its top"}
+      }
+    },
+    {
+      "id": "prop/cafeSet",
+      "master": "tumbles",
+      "note": "a table and its chairs, moved as one",
+      "params": {
+        "mass_kg": {"value": 35, "unit": "kg", "bounds": [1, 2000], "source": "estimate: a 15 kg table and four chairs of 5 kg"},
+        "force_n": {"value": 0, "unit": "N", "bounds": [0, 1000000], "source": "estimate: it stands free on the pavement, nothing holds it"},
+        "energy_j": {"value": 0, "unit": "J", "bounds": [0, 100000], "source": "derived: nothing breaks"},
+        "com_share": {"value": 0.45, "bounds": [0.05, 0.95], "source": "estimate: a heavy foot under the table"}
+      }
+    },
+    {
+      "id": "prop/barricade",
+      "master": "tumbles",
+      "note": "a folding road barricade",
+      "params": {
+        "mass_kg": {"value": 15, "unit": "kg", "bounds": [1, 2000], "source": "estimate: a plastic and steel type 1 barricade, without sandbags"},
+        "force_n": {"value": 0, "unit": "N", "bounds": [0, 1000000], "source": "estimate: it stands free on the pavement, nothing holds it"},
+        "energy_j": {"value": 0, "unit": "J", "bounds": [0, 100000], "source": "derived: nothing breaks"},
+        "com_share": {"value": 0.45, "bounds": [0.05, 0.95], "source": "estimate: its feet are wider than its top"}
+      }
+    },
+    {
+      "id": "prop/planter",
+      "master": "stands",
+      "note": "held by its own weight: it slides, and only a hard hit turns it over",
+      "params": {
+        "mass_kg": {"value": 270, "unit": "kg", "bounds": [1, 2000], "source": "estimate: 0.15 m3 of moist soil at 1500 kg a cubic metre and a 45 kg pot"},
+        "force_n": {"value": 0, "unit": "N", "bounds": [0, 1000000], "source": "estimate: it stands free on the pavement, nothing holds it"},
+        "energy_j": {"value": 0, "unit": "J", "bounds": [0, 100000], "source": "derived: nothing breaks"},
+        "com_share": {"value": 0.4, "bounds": [0.05, 0.95], "source": "estimate: the soil, not the plant, is the weight"}
+      }
+    },
+    {
+      "id": "prop/wasteCarts",
+      "master": "stands",
+      "note": "a household's wheeled carts at the kerb, moved as one",
+      "params": {
+        "mass_kg": {"value": 85, "unit": "kg", "bounds": [1, 2000], "source": "estimate: three carts of 15 kg, 13 kg inside each"},
+        "force_n": {"value": 0, "unit": "N", "bounds": [0, 1000000], "source": "estimate: it stands free on the pavement, nothing holds it"},
+        "energy_j": {"value": 0, "unit": "J", "bounds": [0, 100000], "source": "derived: nothing breaks"},
+        "com_share": {"value": 0.35, "bounds": [0.05, 0.95], "source": "estimate: rubbish settles, and the wheels and axles are low"}
+      }
+    },
+    {
+      "id": "prop/tree",
+      "master": "tumbles",
+      "note": "only a trunk thinner than max_width_m gives way; a thicker one stops a car",
+      "params": {
+        "mass_kg": {"value": 35, "unit": "kg", "bounds": [1, 2000], "source": "estimate: a young street tree with its crown"},
+        "force_n": {"value": 5000, "unit": "N", "bounds": [0, 1000000], "source": "estimate: a green trunk of 8 cm at 40 MPa bends at 2 kN m; its roots give at a little more"},
+        "energy_j": {"value": 4000, "unit": "J", "bounds": [0, 100000], "source": "estimate: that moment through a quarter turn, and the fibres torn"},
+        "com_share": {"value": 0.55, "bounds": [0.05, 0.95], "source": "estimate: the crown is over half way up"},
+        "max_width_m": {"value": 0.1, "unit": "m", "bounds": [0, 1], "source": "AASHTO Roadside Design Guide: a tree over 100 mm thick is a fixed object"}
+      }
+    },
+    {"id": "prop/bollard", "master": "holds", "source": "ASTM F3016, the low speed impact test of storefront barriers: a bollard is there to stop a car"},
+    {"id": "prop/signalPole", "master": "holds", "source": "estimate: a signal's pole and mast arm stand on a drilled shaft with no breakaway base, since a fallen signal is the greater danger"},
+    {"id": "prop/pedSignalPost", "master": "holds", "source": "estimate: as the signal poles beside it"},
+    {"id": "prop/lampHistoric", "master": "holds", "source": "TxDOT Highway Illumination Manual: no breakaway poles where many people walk", "note": "every lamp in a city street"},
+    {"id": "prop/lampBanner", "master": "holds", "source": "TxDOT Highway Illumination Manual: no breakaway poles where many people walk"},
+    {"id": "prop/lampCobra", "master": "holds", "source": "TxDOT Highway Illumination Manual: no breakaway poles where many people walk"},
+    {"id": "prop/utilityPole", "master": "holds", "source": "estimate: a wooden or steel pole carrying wires, set two metres deep"},
+    {"id": "prop/transitShelter", "master": "holds", "source": "estimate: a frame on six footings, and glass; how it falls in is not modelled"},
+    {"id": "prop/advertisingKiosk", "master": "holds", "source": "estimate: over a tonne on a concrete base"},
+    {"id": "prop/parklet", "master": "holds", "source": "estimate: a deck and its walls, heavier than a car"},
+    {"id": "prop/scaffold", "master": "holds", "source": "estimate: tied to its building"},
+    {"id": "prop/posterHoarding", "master": "holds", "source": "estimate: braced to the building or lot behind it"},
+    {"id": "prop/standpipe", "master": "holds", "source": "estimate: part of the building's wall"},
+    {"id": "prop/wallMeter", "master": "holds", "source": "estimate: part of the building's wall"},
+    {"id": "prop/palm", "master": "holds", "source": "estimate: a street palm's trunk is over 0.3 m thick"}
+  ]
+}

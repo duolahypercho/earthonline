@@ -4,7 +4,7 @@
  "licence": "CC0-1.0 (https://creativecommons.org/publicdomain/zero/1.0/)",
  "rootEnv": "EO_CC0_ROOT",
  "note": "Downloads stay outside the repository; paths are relative to the root. The renderer verifies every file it reads against sha256 here.",
- "downloadedBytes": 3403856822,
+ "downloadedBytes": 3412024633,
  "assets": [
   {
    "source": "polyhaven",
@@ -2130,6 +2130,60 @@
      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rocky_trail/rocky_trail_disp_4k.jpg",
      "resolution": "4k",
      "md5": "23cf7fca7b87949a61b8fc6063e499bf"
+    }
+   ]
+  },
+  {
+   "source": "polyhaven",
+   "id": "beige_wall_001",
+   "page": "https://polyhaven.com/a/beige_wall_001",
+   "name": "Beige Wall 001",
+   "authors": [
+    "Dimitrios Savva",
+    "Rico Cilliers"
+   ],
+   "licence": "CC0-1.0",
+   "size_m": [
+    3,
+    3
+   ],
+   "use": "painted plaster walls and ceilings of rooms (--room-plaster)",
+   "files": [
+    {
+     "role": "albedo",
+     "path": "polyhaven/beige_wall_001/beige_wall_001_diff_4k.jpg",
+     "bytes": 1103790,
+     "sha256": "80062445c4122f72bd067cbc4ac511146c6a7de4a3bb4fe78237c9838e4def37",
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/beige_wall_001/beige_wall_001_diff_4k.jpg",
+     "resolution": "4k",
+     "md5": "626521ffbdb51ec8bb35b089b22d2e84"
+    },
+    {
+     "role": "normal",
+     "path": "polyhaven/beige_wall_001/beige_wall_001_nor_gl_4k.jpg",
+     "bytes": 3386993,
+     "sha256": "09b8785879500c280b959f47e2cf32ba8ac612ec30e6f11860fa0209bc9ab75f",
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/beige_wall_001/beige_wall_001_nor_gl_4k.jpg",
+     "resolution": "4k",
+     "md5": "42c3e5549ab9abd76e2fa0351a812455"
+    },
+    {
+     "role": "arm",
+     "path": "polyhaven/beige_wall_001/beige_wall_001_arm_4k.jpg",
+     "bytes": 1829770,
+     "sha256": "6641bcae30e7b8c5f32a481ede4589c1b6b548a99dbb5e5be0854f07d2dbac0b",
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/beige_wall_001/beige_wall_001_arm_4k.jpg",
+     "resolution": "4k",
+     "md5": "9f340f882a53794201c821620edce48c"
+    },
+    {
+     "role": "height",
+     "path": "polyhaven/beige_wall_001/beige_wall_001_disp_4k.jpg",
+     "bytes": 1847258,
+     "sha256": "79a1342cc297f780bf9b0e6d301ec3423f245ca531eb84a17293f6f45100f820",
+     "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/beige_wall_001/beige_wall_001_disp_4k.jpg",
+     "resolution": "4k",
+     "md5": "e4df5ee5f77e9e83eadfa643a1964aa8"
     }
    ]
   },

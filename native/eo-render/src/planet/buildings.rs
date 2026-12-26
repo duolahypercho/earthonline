@@ -24,6 +24,29 @@ pub struct Buildings {
     pub producer_revisions: Vec<[u8; 32]>,
     /// One local facade row per placement. Never index city appearance data.
     pub appearances: Vec<[f32; 4]>,
+    /// Whose windows each row is, `<source>/<key>`, for the live glass settings (glass_settings.rs).
+    pub owners: Vec<crate::glass_settings::Owner>,
+    /// (`--real-windows`) The glass carries its windows' frames (`window_frames`), so its panes
+    /// draw rooms. Without them their bytes are paint and the rooms stay off (`surface_flags`).
+    pub rooms: bool,
+}
+
+/// A region's glass gets its window frames as the city kit's does (`rooms::bake`): where each
+/// vertex sits in its window, the window's size and its kind, by its size and height over
+/// `ground` (the building's use is not in the extract). In the colour's rgb and the normal's w;
+/// the palette slot stays.
+fn window_frames(vertices: &mut [KitVertex], indices: &[u32], ground: f64) {
+    let mut ids = indices.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let positions: Vec<[f64; 3]> = ids.iter().map(|&i| vertices[i as usize].pos.map(f64::from)).collect();
+    let normals: Vec<[f32; 3]> = ids.iter().map(|&i| unpack_normal(vertices[i as usize].normal).to_array()).collect();
+    let local: Vec<u32> = indices.iter().map(|i| ids.binary_search(i).unwrap() as u32).collect();
+    for (&i, ([r, g, b], w)) in ids.iter().zip(crate::rooms::bake(&positions, &normals, &local, Some(ground), None)) {
+        let v = &mut vertices[i as usize];
+        v.color = u32::from_le_bytes([r, g, b, (v.color >> 24) as u8]);
+        v.normal = (v.normal & 0x00ff_ffff) | (u32::from(w) << 24);
+    }
 }
 
 impl Buildings {
@@ -47,6 +70,7 @@ impl Buildings {
             "incomplete registered geometry"
         );
         self.producer_revisions.push(source.producer_revision);
+        self.rooms = crate::rooms::real_windows_at_start();
         let revision = eo_data::tables::sha256(
             &[placement.resource.revision, source.producer_revision].concat(),
         );
@@ -73,6 +97,11 @@ impl Buildings {
             eo_kit::appearance::APPEARANCE_FIRST_SILL.0,
             eo_kit::appearance::APPEARANCE_PITCH.0,
         ));
+        self.owners.push(crate::glass_settings::Owner {
+            group,
+            id: format!("{}/{}", placement.object.source, placement.object.key).into(),
+            at: [placement.anchor.lat(), placement.anchor.lon()],
+        });
         // A site fit changes the triangles but never the building's paint seed.
         let revision = if exterior.geometry_revision() == placement.resource.revision {
             revision
@@ -100,6 +129,7 @@ impl Buildings {
                     }),
             );
         let vertices = &mut self.vertices[base as usize..];
+        let (mut glazing, mut solid) = (vec![], vec![]);
         for (part_id, part) in m.parts.iter().enumerate() {
             let material = m
                 .materials
@@ -135,6 +165,12 @@ impl Buildings {
                 min = min.min(Vec3::from(v.pos));
                 max = max.max(Vec3::from(v.pos));
             }
+            if self.rooms && glass && crate::rooms::kit_glass_room(name) != 0 {
+                window_frames(vertices, indices, origin.y);
+                glazing.extend_from_slice(indices);
+            } else {
+                solid.extend_from_slice(indices);
+            }
             let mut object = GpuObject::new(
                 ObjectKind::Kit,
                 min.to_array(),
@@ -169,6 +205,10 @@ impl Buildings {
             self.objects.push(object);
             self.indices.extend_from_slice(indices);
         }
+        if crate::tower_glass::at_start() {
+            let id = crate::facade_sun::region_owner(&self.owners[group as usize].id);
+            crate::tower_glass::stamp(vertices, &glazing, &solid, &crate::tower_glass::Owner { id, group, palette: &kit.palette });
+        }
         Ok(())
     }
 
@@ -190,9 +230,44 @@ impl Buildings {
             + std::mem::size_of_val(&self.indices[..])
             + std::mem::size_of_val(&self.objects[..])
             + std::mem::size_of_val(&self.appearances[..])
+            + std::mem::size_of_val(&self.owners[..])
     }
 }
 
+
+#[cfg(test)]
+mod window_frame_tests {
+    use super::*;
+
+    /// Two windows of one facade, 1.5 x 2 m a storey up and a 4 x 3 m shop front at the ground:
+    /// each vertex says where it is in its own window, and the palette slot survives.
+    #[test]
+    fn regional_glass_carries_each_windows_frame() {
+        let mut v = vec![];
+        let mut ix = vec![];
+        for (x, y, w, h) in [(0.0f32, 14.0f32, 1.5f32, 2.0f32), (6.0, 10.2, 4.0, 3.0)] {
+            let base = v.len() as u32;
+            for (a, b) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                v.push(KitVertex { pos: [x + a * w, y + b * h, 5.0], normal: pack_normal(Vec3::Z), color: 0x2a11_2233 });
+            }
+            ix.extend([0, 1, 2, 0, 2, 3].map(|i| i + base));
+        }
+        window_frames(&mut v, &ix, 10.0);
+        for (k, (w, h, shop)) in [(1.5, 2.0, false), (4.0, 3.0, true)].into_iter().enumerate() {
+            let quad = &v[k * 4..k * 4 + 4];
+            for p in quad {
+                let [_, _, b, slot] = p.color.to_le_bytes();
+                assert_eq!(slot, 0x2a, "the palette slot");
+                assert_eq!(f32::from(b & 127) / 8.0, w, "width");
+                assert_eq!(b >> 7 == 1, shop, "a shop front at the ground only");
+                assert_eq!(f32::from((p.normal >> 24) as u8 as i8).abs() / 8.0, h, "height");
+                assert!((unpack_normal(p.normal).z - 1.0).abs() < 0.01, "the normal");
+            }
+            let xs: Vec<u8> = quad.iter().map(|p| p.color as u8).collect();
+            assert!(xs.contains(&0) && xs.contains(&255), "{xs:?}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod depth_projection_tests {

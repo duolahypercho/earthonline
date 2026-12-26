@@ -1,0 +1,107 @@
+{
+ "version": "items-chair_wood_ladderback_blue-v1",
+ "title": "painted_wooden_chair_02",
+ "author": "Kirill Sannikov",
+ "page": "https://polyhaven.com/a/painted_wooden_chair_02",
+ "licence": "CC0-1.0",
+ "changes": [
+  "uniform scale 0.786",
+  "origin on the floor at the centre of the body footprint (offset [-0.0119, -0.0, -0.0253] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "painted_wooden_chair_02: albedo eased into 0.03-0.85 linear luminance (0.89% of used texels were below, 0.00% above)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "open-side",
+ "bulb": null,
+ "assets": {
+  "chair_wood_ladderback_blue": {
+   "path": "external/household-items/chair_wood_ladderback_blue/chair_wood_ladderback_blue.glb",
+   "sha256": "aebd281b1bbc4ecf0e4c7ec192aa386fb375ed16b70d05b3cb75b0192bac267e",
+   "bytes": 8179868,
+   "triangles": 1246,
+   "dimensionsM": [
+    0.5026,
+    0.9933,
+    0.5204
+   ],
+   "sourceSha256": "aebd281b1bbc4ecf0e4c7ec192aa386fb375ed16b70d05b3cb75b0192bac267e",
+   "sourceBytes": 8179868
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "painted_wooden_chair_02.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/painted_wooden_chair_02/painted_wooden_chair_02.bin",
+   "sha256": "6125c4ac10e1b53803bf468eb21769fd43a3669564bfc8885a9346c8302e121f",
+   "bytes": 39028
+  },
+  {
+   "file": "painted_wooden_chair_02_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/painted_wooden_chair_02/painted_wooden_chair_02_2k.gltf",
+   "sha256": "a947b9cbbb10d33d039adf2f6130fff03a865af09822b0f67597087dd9422fda",
+   "bytes": 2972
+  },
+  {
+   "file": "textures/painted_wooden_chair_02_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_02/painted_wooden_chair_02_arm_2k.jpg",
+   "sha256": "b5bddec6863cadee32cb60f11703bbb6fd73f671364005c7374ed276ee3f2159",
+   "bytes": 2613013
+  },
+  {
+   "file": "textures/painted_wooden_chair_02_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_02/painted_wooden_chair_02_diff_2k.jpg",
+   "sha256": "7b5b06b10d2b11b51465974bcea3cb5cd9333bbefb3c6d35a5de16bf695b6c55",
+   "bytes": 2537428
+  },
+  {
+   "file": "textures/painted_wooden_chair_02_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_02/painted_wooden_chair_02_nor_gl_2k.jpg",
+   "sha256": "b0a7131c14078cd7dc7bad3ea4512d49f90ce1c3c86fa0489f0ea3e478802562",
+   "bytes": 4182238
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Kirill Sannikov",
+  "link": "https://polyhaven.com/a/painted_wooden_chair_02",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "painted_wooden_chair_02.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/painted_wooden_chair_02/painted_wooden_chair_02.bin",
+    "sha256": "6125c4ac10e1b53803bf468eb21769fd43a3669564bfc8885a9346c8302e121f",
+    "bytes": 39028
+   },
+   {
+    "file": "painted_wooden_chair_02_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/painted_wooden_chair_02/painted_wooden_chair_02_2k.gltf",
+    "sha256": "a947b9cbbb10d33d039adf2f6130fff03a865af09822b0f67597087dd9422fda",
+    "bytes": 2972
+   },
+   {
+    "file": "textures/painted_wooden_chair_02_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_02/painted_wooden_chair_02_arm_2k.jpg",
+    "sha256": "b5bddec6863cadee32cb60f11703bbb6fd73f671364005c7374ed276ee3f2159",
+    "bytes": 2613013
+   },
+   {
+    "file": "textures/painted_wooden_chair_02_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_02/painted_wooden_chair_02_diff_2k.jpg",
+    "sha256": "7b5b06b10d2b11b51465974bcea3cb5cd9333bbefb3c6d35a5de16bf695b6c55",
+    "bytes": 2537428
+   },
+   {
+    "file": "textures/painted_wooden_chair_02_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_02/painted_wooden_chair_02_nor_gl_2k.jpg",
+    "sha256": "b0a7131c14078cd7dc7bad3ea4512d49f90ce1c3c86fa0489f0ea3e478802562",
+    "bytes": 4182238
+   }
+  ]
+ }
+}

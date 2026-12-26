@@ -1,0 +1,35 @@
+{
+ "version": "items-cafe_floor_oak-v1",
+ "title": "cafe floor oak",
+ "author": "Dario Barresi and Charlotte Baglioni (the scan), Earth Online",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-flats.py",
+  "5.3 x 6.7 m of planks 212 mm wide"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_floor_oak": {
+   "path": "external/household-items/cafe_floor_oak/cafe_floor_oak.glb",
+   "sha256": "ae69faa39e2af1f6ecc7638ad9323b5d1482a1ec2e5369cbd4aeb07af377370f",
+   "bytes": 8459404,
+   "triangles": 250,
+   "dimensionsM": [
+    5.3,
+    0.0,
+    6.7
+   ],
+   "sourceSha256": "ae69faa39e2af1f6ecc7638ad9323b5d1482a1ec2e5369cbd4aeb07af377370f",
+   "sourceBytes": 8459404
+  }
+ },
+ "sources": [
+  {
+   "asset": "laminate_floor_02",
+   "page": "https://polyhaven.com/a/laminate_floor_02",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

@@ -17,7 +17,8 @@
 //! welded wood, the leaf instances and the cards of the later stages are all cut or baked from one
 //! `Hero`, never placed near it.
 
-use super::grow2::plan;
+use super::grow2::{growth, plan};
+use super::hero3::leaf_maps;
 use super::skeleton::{Rng, UP, V3, add, cross, dot, hash, len, mul, norm, perpendicular, rotate, sub};
 use super::Taxon;
 
@@ -29,6 +30,32 @@ pub enum Season {
     May,
     /// August: the summer's wands 1.2-2.8 m, some with side shoots.
     Aug,
+}
+
+/// (`--plane-look`) The plane's look options. Off (the default): the tree `grow_pollard` grows.
+/// On: the same skeleton and leaf count, with leaves sized by their cited length, more folded and
+/// drooping, each shoot and leaf its own hue, shoots turning up to the light, knuckles grown into
+/// burls and old cuts along the limbs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlaneLook {
+    pub on: bool,
+}
+
+/// A full-grown blade's length, base to tip (m): Platanus x hispanica in sf-tree-species-v1.json.
+pub const LEAF_LEN_M: (f64, f64) = (0.15, 0.18);
+/// The spread of leaf hue (radians of Oklab hue, one deviation): half the 16th-84th percentile of
+/// the green pixels' hue in hero/refs D-poertschach (116-131 degrees) and B-aix (120-136), 7.7
+/// degrees, split equally between the shoot and the leaf (the split is a choice, not measured).
+pub const LEAF_HUE_SD: f64 = 5.4 * std::f64::consts::PI / 180.0;
+/// A burl's knob radius over its limb's: the knobs of the knuckle heads in the photo
+/// 38662382-61480260 (knobs about 40-90 px across on a limb about 110 px).
+const BURL_R: (f64, f64) = (0.35, 0.8);
+
+/// What `PlaneLook` adds to a growing tree: its own random stream (the skeleton's is left as it
+/// is) and each leaf map's blade width over its length.
+struct Look {
+    rng: Rng,
+    aspect: [f64; 4],
 }
 
 /// A limb of the old wood: its axis and its radius along it (m).
@@ -97,6 +124,8 @@ pub struct Hero {
     pub leaves: Vec<Leaf>,
     /// The trunk's top (where the scaffolds leave it).
     pub fork: V3,
+    /// Grown with `PlaneLook` on.
+    pub look: bool,
 }
 
 /// The plane's 2/5 phyllotaxis: each bud turned 144 degrees from the last.
@@ -172,6 +201,8 @@ struct Grower {
     /// The framework's last order: a young pollard has had fewer years of cuts to fork at
     /// (`ORDERS`).
     orders: usize,
+    /// (`--plane-look`) None: today's tree.
+    look: Option<Look>,
 }
 
 impl Grower {
@@ -211,6 +242,15 @@ impl Grower {
             self.stubs.push(Stub { c: add(k.c, mul(sub(p, k.c), 0.9)), r: re * self.rng.range(0.25, 0.5) });
         }
         self.knuckles.push(k);
+        // (`--plane-look`) years of callus: knobs of several sizes fused over the head, round its
+        // sides too (the weld blends them)
+        if let Some(l) = &mut self.look {
+            for _ in 0..l.rng.int(8, 14) {
+                let (w, _) = in_cap(&mut l.rng, d, 130.0);
+                let p = on_knuckle(&k, w);
+                self.stubs.push(Stub { c: add(k.c, mul(sub(p, k.c), 0.9)), r: re * l.rng.range(BURL_R.0, BURL_R.1) });
+            }
+        }
     }
 
     /// A framework limb of order `order` (1 a scaffold) from `p0` along `d0`, leaving a parent
@@ -233,6 +273,16 @@ impl Grower {
         }
         let end = *pts.last().unwrap();
         let r_end = *radii.last().unwrap();
+        // (`--plane-look`) the scars of old cuts along the limb, the knuckle stubs' sizes (two to
+        // four a limb: a choice)
+        if let Some(l) = &mut self.look {
+            for _ in 0..l.rng.int(2, 4) {
+                let i = l.rng.int(1, pts.len() as u32 - 1) as usize;
+                let t = norm(sub(pts[i], pts[i - 1]));
+                let out = rotate(perpendicular(t), t, l.rng.range(0.0, std::f64::consts::TAU));
+                self.stubs.push(Stub { c: add(pts[i], mul(out, radii[i] * 0.9)), r: radii[i] * l.rng.range(0.25, 0.5) });
+            }
+        }
         self.wood.push(Limb { pts, radii });
         if order < self.orders && self.rng.f() < SPLIT_P[order - 1] {
             let m = if order == 1 { pick(&mut self.rng, &[2, 2, 3]) } else { pick(&mut self.rng, &[1, 2, 2, 2, 3]) };
@@ -272,6 +322,14 @@ impl Grower {
             let f = s / length;
             // arch out and droop under its leaves, more toward the tip; sway with its flushes
             let bend = add(add(mul(lean, arch * SHOOT_STEP), mul(UP, -arch * 0.35 * f * SHOOT_STEP)), mul(side, amp * SHOOT_STEP * (wave * s + ph).sin()));
+            // (`--plane-look`) the growing tip turns up to the light: the plane's up-turn a step of
+            // its grown crown (`grow2::growth`), more toward the tip
+            let bend = if self.look.is_some() {
+                let g = growth(Taxon::LondonPlane);
+                add(bend, mul(UP, g.up / g.step * f * SHOOT_STEP))
+            } else {
+                bend
+            };
             d = norm(add(add(d, bend), jitter(&mut self.rng, 0.012)));
             let last = *pts.last().unwrap();
             pts.push(add(last, mul(d, SHOOT_STEP)));
@@ -304,6 +362,8 @@ impl Grower {
         let total = *arc.last().unwrap();
         let mut reference = perpendicular(dirs[0]);
         let phi = self.rng.range(0.0, std::f64::consts::TAU);
+        // (`--plane-look`) this shoot's own hue
+        let shoot_hue = self.look.as_mut().map_or(0.0, |l| gauss(&mut l.rng) * LEAF_HUE_SD);
         let mut bud = |g: &mut Grower, pos: f64, k: usize, width: f64, map: u8, th: (f64, f64), shape: (f64, f64, f64)| {
             let i = arc.partition_point(|&a| a < pos).clamp(1, pts.len() - 1);
             let t = norm(sub(pts[i], pts[i - 1]));
@@ -315,13 +375,18 @@ impl Grower {
             let pdir = norm(add(mul(t, th.cos()), mul(b, th.sin())));
             let h = level(b);
             let outward = if len(h) > 1e-3 { norm(h) } else { b };
-            let droop = g.rng.range(0.1, 0.35);
+            // (`--plane-look`: hanging twice as far, by eye from the May photographs; not measured)
+            let droop = g.rng.range(0.1, 0.35) * if g.look.is_some() { 2.0 } else { 1.0 };
             let axis = norm(add(add(add(mul(pdir, 0.7), mul(outward, 0.25)), mul(UP, -droop)), jitter(&mut g.rng, 0.1)));
             let n0 = norm(add(add(mul(UP, 0.85), mul(outward, 0.35)), jitter(&mut g.rng, 0.15)));
             let f0 = sub(n0, mul(axis, dot(n0, axis)));
             let face = if len(f0) > 1e-3 { norm(f0) } else { perpendicular(axis) };
             let face = rotate(face, axis, gauss(&mut g.rng) * 0.25);
-            let tint = [gauss(&mut g.rng) * 0.018, gauss(&mut g.rng) * 0.09, gauss(&mut g.rng) * 0.12];
+            let mut tint = [gauss(&mut g.rng) * 0.018, gauss(&mut g.rng) * 0.09, gauss(&mut g.rng) * 0.12];
+            // (`--plane-look`) the first is the leaf's hue turn (radians): its shoot's plus its own
+            if let Some(l) = &mut g.look {
+                tint[0] = shoot_hue + gauss(&mut l.rng) * LEAF_HUE_SD;
+            }
             g.leaves.push(Leaf {
                 foot: add(pts[i], mul(b, radii[i] * 0.9)),
                 stalk: norm(add(mul(pdir, 0.6), mul(axis, 0.4))),
@@ -340,10 +405,14 @@ impl Grower {
         let aug = self.season == Season::Aug;
         let mut pos = if side_shoot { 0.06 } else if aug { 0.10 } else { 0.035 };
         let mut k = 0;
+        // (`--plane-look`) a draw of the width range `lo..hi` read as a blade length in
+        // `LEAF_LEN_M` instead; the width then follows from the leaf map's shape
+        let look = self.look.is_some();
+        let full = |r: f64, lo: f64, hi: f64| if look { LEAF_LEN_M.0 + (LEAF_LEN_M.1 - LEAF_LEN_M.0) * (r - lo) / (hi - lo) } else { r };
         while pos < total - 0.035 {
             let f = pos / total;
             let (mut width, map) = if aug {
-                let w = self.rng.range(0.17, 0.28) * (0.62 + 0.38 * (std::f64::consts::PI * f.min(1.0)).sin().powf(0.6));
+                let w = full(self.rng.range(0.17, 0.28), 0.17, 0.28) * (0.62 + 0.38 * (std::f64::consts::PI * f.min(1.0)).sin().powf(0.6));
                 let m = if f > 0.85 {
                     3
                 } else if f < 0.35 && !side_shoot {
@@ -354,13 +423,19 @@ impl Grower {
                 (w, m)
             } else {
                 // the lower leaves full grown, those toward the tip still opening
-                let w = self.rng.range(0.14, 0.25) * (1.0 - 0.6 * (f - 0.45).max(0.0) / 0.55);
+                let w = full(self.rng.range(0.14, 0.25), 0.14, 0.25) * (1.0 - 0.6 * (f - 0.45).max(0.0) / 0.55);
                 (w, if f > 0.5 { 3 } else { pick(&mut self.rng, &[1u8, 3, 3]) })
             };
             if side_shoot {
                 width *= 0.8;
             }
-            let shape = (self.rng.range(0.04, 0.16), self.rng.range(0.12, 0.4), gauss(&mut self.rng) * 0.22);
+            let mut shape = (self.rng.range(0.04, 0.16), self.rng.range(0.12, 0.4), gauss(&mut self.rng) * 0.22);
+            if let Some(l) = &self.look {
+                width *= l.aspect[map as usize];
+                // folded and curled as far as the growing point's cupped leaves begin (below)
+                shape.0 = 0.16 + (shape.0 - 0.04) / 0.12 * 0.09;
+                shape.1 = 0.2 + (shape.1 - 0.12) / 0.28 * 0.25;
+            }
             bud(self, pos, k, width, map, (48.0, 66.0), shape);
             let inode = if aug { 0.035 + 0.05 * (std::f64::consts::PI * f.min(1.0)).sin() } else { 0.03 + 0.03 * (std::f64::consts::PI * f.min(1.0)).sin() };
             pos += inode * self.rng.range(0.8, 1.2);
@@ -428,6 +503,12 @@ impl Grower {
 /// Grow a pollarded London plane for `variant` of the pool (its trunk from the variant's plan),
 /// in `season`.
 pub fn grow_pollard(variant: usize, season: Season) -> Hero {
+    grow_pollard_with(variant, season, PlaneLook::default())
+}
+
+/// `grow_pollard` with the look options (`PlaneLook`).
+pub fn grow_pollard_with(variant: usize, season: Season, look: PlaneLook) -> Hero {
+    let look = look.on.then(|| Look { rng: Rng::new(hash(&format!("arbor3:plane-look:{variant}"))), aspect: leaf_aspect() });
     let pl = plan(Taxon::LondonPlane, variant);
     let mut rng = Rng::new(hash(&format!("arbor3:london-plane:{variant}")));
     // the trunk's girth from the plan (the prototype's 16.5 in at scale 1)
@@ -439,7 +520,7 @@ pub fn grow_pollard(variant: usize, season: Season) -> Hero {
         super::budget::SizeClass::Medium => ORDERS[1],
         super::budget::SizeClass::Large => ORDERS[2],
     };
-    let mut g = Grower { rng, season, wood: vec![], knuckles: vec![], stubs: vec![], shoots: vec![], leaves: vec![], fork: [0.0; 3], scale, orders };
+    let mut g = Grower { rng, season, wood: vec![], knuckles: vec![], stubs: vec![], shoots: vec![], leaves: vec![], fork: [0.0; 3], scale, orders, look };
     // the trunk: a slight lean and sweep, from under the ground up to the fork
     let (lx, lz) = (g.rng.range(-0.05, 0.05), g.rng.range(-0.05, 0.05));
     let sweep = g.rng.range(0.0, std::f64::consts::TAU);
@@ -466,7 +547,14 @@ pub fn grow_pollard(variant: usize, season: Season) -> Hero {
         g.frame(start, d0, 0.12 * scale, 0.115 * scale, 1);
     }
     g.knuckle_shoots();
-    Hero { wood: g.wood, knuckles: g.knuckles, stubs: g.stubs, shoots: g.shoots, leaves: g.leaves, fork: top }
+    let look = g.look.is_some();
+    Hero { wood: g.wood, knuckles: g.knuckles, stubs: g.stubs, shoots: g.shoots, leaves: g.leaves, fork: top, look }
+}
+
+/// Each leaf map's blade width over its length (base to tip), from the maps' provenance.
+pub fn leaf_aspect() -> [f64; 4] {
+    let maps = leaf_maps([0.5; 4]).expect("the compiled-in leaf maps' provenance");
+    std::array::from_fn(|k| maps[k].blade_w / maps[k].base[1])
 }
 
 /// The distance from `p` to a polyline's axis less its radius there (negative: inside its tube).

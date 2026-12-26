@@ -1,0 +1,36 @@
+{
+ "item": "trash_can_metal_dented",
+ "units": "m, +Y up, +Z front, item origin",
+ "front": "+Z",
+ "front_is": "side",
+ "bulb": null,
+ "parts": [
+  {
+   "name": "lid",
+   "node": "lid",
+   "asset": "trash_can_metal_dented__lid",
+   "loaded_at": "item origin",
+   "motion": "slide",
+   "axis": [
+    -0.0409,
+    0.9962,
+    -0.077
+   ],
+   "travel_m": [
+    0,
+    0.1
+   ],
+   "handle_point": [
+    -0.018,
+    1.016,
+    -0.0071
+   ],
+   "note": "lifts off; travel chosen to clear the body",
+   "pivot": [
+    -0.0102,
+    0.894,
+    0.0073
+   ]
+  }
+ ]
+}

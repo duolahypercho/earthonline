@@ -5,10 +5,12 @@ use wgpu::naga;
 
 pub(crate) mod batch;
 
-const WRITES: &str = "        if (mip == level) {
+pub(crate) const WRITES: &str = "        if (mip == level) {
             atomicAdd(&vt_materials.counts[id], 1u);
             if (entry == 0u) { atomicAdd(&vt_materials.counts[VT_COUNT], 1u); }
         }";
+/// Props and agents: the request waits for the fragment's own tests.
+pub(super) const REMEMBER: &str = "        if (mip == level) { vt_remember(id, entry); }";
 
 fn specialize_votes(source: String, votes: &str) -> String {
     assert_eq!(
@@ -27,10 +29,7 @@ pub(crate) fn no_feedback(source: String) -> String {
 /// These lists have a final alpha/fade/hole test, so hold their requests
 /// privately until the owning fragment survives.
 pub(crate) fn instance_shader() -> String {
-    let mut src = specialize_votes(
-        super::shader(),
-        "        if (mip == level) { vt_remember(id, entry); }",
-    );
+    let mut src = specialize_votes(super::shader(), REMEMBER);
     src.push_str(crate::wgsl!("instance_feedback.wgsl"));
     src
 }
@@ -240,7 +239,7 @@ mod tests {
             const VT_SET_COUNT:u32=4u; const CC0_MAT_LAYERS:u32=36u;
             const VT_PAGES:u32=6u; const VT_SIDE:f32=4096.; const VT_TILE:u32=128u;
             const VT_FINE:u32=0u; const VT_TAIL:u32=0u; const VT_LAST:u32=5u;
-            const VT_EXTRA_LEVEL:bool=false; const VT_MIP_START:u32=2500u;
+            const VT_EXTRA_LEVEL:bool=false; const VT_MIP_START:u32=2500u; const VT_RESOLVED:bool=false;
             const VT_GRID:u32=25u; const VT_PITCH:u32=160u; const VT_GUTTER:u32=16u;
             {prefix}
             @vertex fn vs()->@builtin(position) vec4f {{return vec4f(0.);}}

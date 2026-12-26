@@ -19,6 +19,16 @@ pub fn take_asked() -> BTreeSet<String> {
     std::mem::take(&mut *ASKED.write().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// The toggles are the process's: a test that sets them holds this while it does, since tests
+/// run side by side. Taking it clears what a failed test left.
+#[cfg(test)]
+pub(crate) fn test_toggles() -> std::sync::MutexGuard<'static, ()> {
+    static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    set_toggles(None);
+    held
+}
+
 /// (the lab) The toggles in force from the next frame: `name=value` pairs of a job's side.
 pub fn set_toggles(toggles: Option<HashMap<String, String>>) {
     *TOGGLES.write().unwrap_or_else(|e| e.into_inner()) = toggles;
@@ -54,9 +64,73 @@ pub fn toggle_bool(name: &str, default: bool) -> bool {
     toggle(name).map_or(default, |v| matches!(v.trim(), "1" | "true" | "on" | "yes"))
 }
 
+/// (measuring only) The parts of a frame a job's side leaves out with `pass_skip` (these bits
+/// added up), for what each costs. The picture is then wrong. A timed pass that is left out
+/// still writes its slots.
+pub(crate) mod part {
+    pub const SURFACE_CACHE: u32 = 1;
+    pub const RADIANCE_CACHE: u32 = 1 << 1;
+    pub const LAMPS: u32 = 1 << 2;
+    pub const PROBE_TRACE: u32 = 1 << 3;
+    /// The light of the probes' hits, with their rays traced (`--ray-waves`).
+    pub const PROBE_LIGHT: u32 = 1 << 4;
+    pub const INTEGRATE: u32 = 1 << 5;
+    /// The listed receivers' own rays and their light, with the listing done (`--ray-waves`).
+    pub const LIST: u32 = 1 << 6;
+    pub const LIST_LIGHT: u32 = 1 << 7;
+    pub const GI_FILTER: u32 = 1 << 8;
+    pub const REFLECTIONS: u32 = 1 << 9;
+    pub const SUN_SHADOW: u32 = 1 << 10;
+    pub const LIGHT_FIELD: u32 = 1 << 11;
+    pub const CONTACT: u32 = 1 << 12;
+    pub const AGENT_CONTACT: u32 = 1 << 13;
+    pub const CAR_PROBES: u32 = 1 << 14;
+    pub const SKY_PYRAMID: u32 = 1 << 15;
+    pub const AO: u32 = 1 << 16;
+    /// The light of the reflection rays, with the rays traced (`--reflect-waves`).
+    pub const REFLECT_LIGHT: u32 = 1 << 17;
+    /// (a near person) the hair's compute skinning and sway; its draw order; its deep opacity
+    /// map; the close-up scalp's coverage and shading; the near people's key shadow; their
+    /// subsurface passes.
+    pub const HAIR_SIM: u32 = 1 << 18;
+    pub const HAIR_ORDER: u32 = 1 << 19;
+    pub const HAIR_DOM: u32 = 1 << 20;
+    pub const HAIR_SCALP: u32 = 1 << 21;
+    pub const HERO_INSET: u32 = 1 << 22;
+    pub const HERO_SSS: u32 = 1 << 23;
+    /// Every bit above, for the test that no two share one.
+    #[cfg(test)]
+    pub const ALL: [u32; 24] = [SURFACE_CACHE, RADIANCE_CACHE, LAMPS, PROBE_TRACE, PROBE_LIGHT, INTEGRATE, LIST, LIST_LIGHT, GI_FILTER,
+        REFLECTIONS, SUN_SHADOW, LIGHT_FIELD, CONTACT, AGENT_CONTACT, CAR_PROBES, SKY_PYRAMID, AO, REFLECT_LIGHT, HAIR_SIM, HAIR_ORDER,
+        HAIR_DOM, HAIR_SCALP, HERO_INSET, HERO_SSS];
+}
+
+/// Whether this side leaves `part` out.
+pub(crate) fn leaves_out(part: u32) -> bool {
+    toggle_u32("pass_skip", 0) & part != 0
+}
+
+#[cfg(test)]
+thread_local! { static TEST_LAB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// (tests) The resident lab for this thread alone, inside `body`.
+#[cfg(test)]
+pub(crate) fn with_lab<R>(body: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { TEST_LAB.set(self.0); }
+    }
+    let _restore = Restore(TEST_LAB.replace(true));
+    body()
+}
+
 /// Whether this process is the resident lab (`EO_LAB_DIR`): the renderer then keeps what it
 /// needs to build its city pipelines again.
 pub fn enabled() -> bool {
+    #[cfg(test)]
+    if TEST_LAB.get() {
+        return true;
+    }
     KEEP_BUILDERS.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("EO_LAB_DIR").is_some()
 }
 
@@ -112,6 +186,7 @@ pub(crate) struct CityVariants {
     pub split: Option<crate::virtual_texture::split::Active>,
     pub control: Option<crate::virtual_texture::split::Pipelines>,
     pub shaded: Option<crate::city_probe::shaded::Pipelines>,
+    pub counting: Option<crate::ClassPipelines>,
 }
 
 /// The glass's pipelines: (`--glass-rt`) the traced one, the plain blend.
@@ -199,9 +274,13 @@ impl crate::Renderer {
                     wires: self.landmarks.get().and_then(|l| l.lab_pipes_build()),
                     photo_mode: Some(self.photo_mode.lab_pipes_build()),
                     probes: self.lab_probe_face.as_ref().map(|face| {
-                        let src = crate::look::with_shader_features(face.0, || crate::look::city_material_probe(face.4));
-                        let module = crate::pipeline_threads::module(self.gpu_device(), Some("draw-probe.wgsl"), &src);
-                        (self.probe.lab_pipes_build(face, &module), self.hero_probe.as_ref().map(|h| h.lab_pipes_build(self.gpu_device(), face, &module)), self.probe_grid.lab_pipes_build())
+                        let make = |quiet| {
+                            let src = crate::look::with_shader_features(face.0, || crate::look::city_material_probe_variant(face.4, quiet));
+                            crate::pipeline_threads::module(self.gpu_device(), Some("draw-probe.wgsl"), &src)
+                        };
+                        let launched = crate::quiet_probe_faces::on();
+                        let (module, other) = (make(launched), make(!launched));
+                        (self.probe.lab_pipes_build(face, &module, &other), self.hero_probe.as_ref().map(|h| h.lab_pipes_build(self.gpu_device(), face, &module)), self.probe_grid.lab_pipes_build())
                     }),
                     city_cull: self.lab_cull.map(|(c, v)| {
                         let (d, src) = (self.gpu_device(), crate::city_cull_source(c, v));
@@ -312,6 +391,7 @@ impl crate::Renderer {
                 split: std::mem::replace(&mut self.vt_split, m.variants.split),
                 control: std::mem::replace(&mut self.vt_control, m.variants.control),
                 shaded: std::mem::replace(&mut self.city_shaded, m.variants.shaded),
+                counting: std::mem::replace(&mut self.vt_counting, m.variants.counting),
             },
         };
         CitySet(std::mem::replace(&mut self.class_pipelines, set.0), std::mem::replace(&mut self.class_rt_pipelines, set.1), hlod, lawn, props, agents, look, glass, water, more)
@@ -375,7 +455,7 @@ impl crate::Renderer {
             step(&rebuilt);
         }
         if had[4] {
-            let r = crate::rt_reflect::RtReflect::new_with_cache(&d, &q, scene, self.radiance_cache.as_ref());
+            let r = crate::rt_reflect::RtReflect::new_with_cache(&d, &q, scene, self.radiance_cache.as_ref(), self.rt_gi.as_ref().and_then(|gi| gi.hit_cells()));
             if f.glass_rt {
                 r.set_glass_rt(true);
             }
@@ -397,6 +477,7 @@ mod tests {
 
     #[test]
     fn toggles_read_the_lab_map_then_nothing_else() {
+        let _toggles = crate::lab::test_toggles();
         set_toggles(Some(HashMap::from([("rest_skip".to_string(), "0x21".to_string()), ("on".to_string(), "yes".to_string())])));
         assert_eq!(toggle_u32("rest_skip", 0), 0x21);
         assert!(toggle_bool("on", false));
@@ -429,6 +510,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("light_field.wgsl", &["the light field"]),
     ("light_field/support.wgsl", &["the compiled light field support recorder"]),
     ("light_field/posed.wgsl", &["the compiled light field receiver test"]),
+    ("light_field/history.wgsl", &["the light field's kept link answers (`--light-field-link-history`)"]),
     ("virtual_shadow.wgsl", &["the virtual shadow page cache"]),
     ("virtual_shadow_cull.wgsl", &["virtual shadow caster culling"]),
     ("rt_skin.wgsl", &["the scene's skinned acceleration structures"]),
@@ -437,12 +519,17 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("rt_scene/wind/witness.wgsl", &["the wind leaf card recorder"]),
     ("rt_scene/wind/witness/sun.wgsl", &["the compiled primary sun recorder"]),
     ("people_strands/order.wgsl", STRANDS),
+    ("people_strands/stacks.wgsl", STRANDS),
+    ("people_strands/stacks_draw.wgsl", STRANDS),
+    ("city_probe/scalp/measured.wgsl", STRANDS),
+    ("virtual_texture/visible.wgsl", &["the visible page request tally"]),
     ("lawn_blades_pages.wgsl", &["the paged lawn LOD selector"]),
     ("lawn_blades_shared.wgsl", PAGED_LAWN),
     ("lawn_blades_draw.wgsl", PAGED_LAWN),
     ("lawn_blades_clump_draw.wgsl", PAGED_LAWN),
     ("lawn_blades_sward_draw.wgsl", PAGED_LAWN),
     ("clump_sward.wgsl", PAGED_LAWN),
+    ("one_lawn.wgsl", PAGED_LAWN),
     ("grass_field.wgsl", PAGED_LAWN),
     ("occlusion.wgsl", &["the paged lawn LOD selector"]),
     ("look_shadow_draw.wgsl", &["virtual shadow caster culling"]),
@@ -453,6 +540,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("lawn_blades_passes.wgsl", &["the paged lawn shadow and velocity passes"]),
     // The regional renderer outlives the city's lab pipeline swaps.
     ("farshore.wgsl", REGION),
+    ("far_canopy.wgsl", REGION),
     ("virtual_texture.wgsl", REGION),
     ("planet/ground.wgsl", REGION),
     ("planet/ground_receiver.wgsl", REGION),
@@ -499,13 +587,20 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("cluster_draw/brick/raster.wgsl", &["Nanite brick traversal and surface resolve"]),
     ("cluster_draw/brick/trace.wgsl", &["posed fig ray geometry and surface inputs"]),
     ("cluster_draw.wgsl", &["the city and regional cluster draws"]),
+    ("city_bins.wgsl", &["the city drawn by material (`--city-bins`)"]),
+    ("city_bins/draw.wgsl", &["the city drawn by material (`--city-bins`)"]),
+    ("city_bins/old_light.wgsl", &["the near city without the replaced light (`--drop-replaced-light`)"]),
+    ("glass_runs.wgsl", &["the glass drawn by material (`--glass-by-material`)"]),
     ("cluster_draw/regional.wgsl", &["the regional cluster draw"]),
     ("cluster_draw/regional_runs.wgsl", &["the regional indexed draw spans"]),
     ("dof.wgsl", &["depth of field"]),
     ("motion_blur.wgsl", &["motion blur"]),
+    ("wheel_blur.wgsl", &["motion blur"]),
     ("cmaa2.wgsl", &["CMAA2 anti-aliasing"]),
     ("metalfx_prep.wgsl", &["the MetalFX prep"]),
     ("lit_fog.wgsl", &["the lit fog"]),
+    ("lumen_haze.wgsl", &["the lit fog"]),
+    ("lumen_haze/beams.wgsl", &["the lit fog"]),
     ("look_meter.wgsl", &["the scene meter"]),
     ("preview_model.wgsl", &["the model preview"]),
     ("people_hero_common.wgsl", STRANDS),
@@ -544,6 +639,7 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "agents_rt_maps.wgsl",
     "agents_rt_common.wgsl",
     "agents_rt_probe.wgsl",
+    "rt_mirror.wgsl",
     "people_contact.wgsl",
     "people_contact_depth.wgsl",
     "people_capsules.wgsl",
@@ -590,19 +686,38 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "props_leaf_pbr.wgsl",
     "props_leaf_vein.wgsl",
     "props_leaf_shapes.wgsl",
+    "props_leaf_relief.wgsl",
+    "props_leaf_lit.wgsl",
+    "props_leaf_glint.wgsl",
+    "props_room_light.wgsl",
+    "leaf_light.wgsl",
+    "tree_size.wgsl",
     "props_leaf_fall.wgsl",
     "props_yards.wgsl",
     "props_offsets_large.wgsl",
     "yards.wgsl",
+    "pane_weather.wgsl", // under `--pane-weather`
     "pbr_glass.wgsl",
     "gltf_maps.wgsl",
     "gi_visible_bilinear.wgsl",
     "surf.wgsl",
     "water_velocity.wgsl",
     "lumen/probe_trace.wgsl", // optional screen probes require launch-time resources
+    "lumen/probe_cull.wgsl",
+    "lumen/probe_filter.wgsl",
+    "lumen/aim.wgsl",
+    "rt_scene/waves.wgsl",
+    "lumen/fallback_list.wgsl",
+    "lumen/fallback_waves.wgsl",
+    "lumen/hit_cache.wgsl",
+    "lumen/wave_rays.wgsl",
+    "lumen/probe_waves.wgsl",
+    "lumen/adaptive.wgsl",
     "lumen/integrate.wgsl",
     "lumen/isolated.wgsl", // guarded receiver gathers
     "virtual_texture/instance_feedback.wgsl", // prop and agent instance feedback
+    "virtual_texture/specialization/batch.wgsl", // the street feedback experiment
+    "lumen/probe_rest.wgsl",
     "lumen/probe_visibility.wgsl",
     "lumen/support.wgsl",
     "lumen/radiance_update.wgsl",
@@ -615,9 +730,12 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "lumen/reflection_math.wgsl",
     "lumen/reflection_weight.wgsl",
     "lumen/reflection_thin.wgsl",
+    "rt_reflect/hit_cache.wgsl",
+    "rt_reflect/waves.wgsl",
     "rt_shadow.wgsl",
     "rt_restir_di.wgsl",
     "restir_di.wgsl",
+    "restir_di/penumbra.wgsl",
     "cache_visibility.wgsl",
     // the hero people (`--npc-hero`), their probe; the hybrid rooms; the far shadow map, the
     // landmarks' wires and the far lamps (attached with the far layer); the probe grid's sky
@@ -634,6 +752,9 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "people_skin_morph.wgsl",
     "hybrid_rooms_draw.wgsl",
     "hybrid_rooms_cull.wgsl",
+    "room_people.wgsl",
+    "window_habits.wgsl",
+    "window_identity.wgsl",
     "far_shadow_cull.wgsl",
     "far_shadow_albedo.wgsl",
     "hlod_far_shadow.wgsl",
@@ -653,4 +774,20 @@ pub const NEVER_IN_FRAME: &[&str] = &[];
 /// "look_light.wgsl") and are not built again by `lab_city_build` or `lab_rebuild_traced`.
 pub fn not_rebuilt(file: &str) -> Vec<&'static str> {
     NOT_REBUILT.iter().filter(|(f, _)| *f == file).flat_map(|(_, parts)| parts.iter().copied()).collect()
+}
+
+#[cfg(test)]
+mod part_tests {
+    /// Each part a job can leave out has a bit of its own, so a job's `pass_skip` names what it
+    /// left out and no more.
+    #[test]
+    fn pass_skip_parts_share_no_bit() {
+        let mut seen = 0u32;
+        for bit in super::part::ALL {
+            assert_eq!(bit.count_ones(), 1);
+            assert_eq!(seen & bit, 0, "{bit}");
+            seen |= bit;
+        }
+        assert_eq!(seen, (1 << super::part::ALL.len()) - 1);
+    }
 }

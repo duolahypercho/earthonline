@@ -33,6 +33,8 @@
 
 use crate::props_lib::{GpuPropMesh, P_BIG, P_PARK_BOTANICAL, P_PLATE, PropLibrary};
 
+pub mod every_tree; // (`--leaves-for-every-tree`)
+
 /// The cascades' crown core (props_lib2.rs `P_CROWN`, props_shadow.wgsl `PR_S_CROWN`): a far
 /// tree's noise-dappled stand-in, cast only past the near ring; never a traced leaf.
 const P_CROWN: u32 = crate::props_lib2::P_CROWN;
@@ -82,6 +84,35 @@ pub struct RtLeafModel {
     pub parts: Vec<RtLeafPart>,
 }
 
+impl RtLeafModel {
+    /// The top of its leaves, metres in the model's space: the height props_lib2.rs `tree_mesh` measures
+    /// a leaf's place by.
+    pub fn height(&self) -> f32 {
+        self.vertices.iter().map(|v| v.pos[1]).fold(1.0, f32::max)
+    }
+}
+
+/// (`--pane-leaf-depth`) The light a crown leaves each of its cards (the vertex colour, tint x tone)
+/// over the crown's mean, for the rays of the window glass: 8 bits, 0 to 2, in the 4 lowest bits of u and
+/// of v. That moves a card's cut-out by at most an eighth of a texel. `lums`: None at the wood.
+pub(crate) fn pack_shade(vertices: &mut [LeafVertex], lums: &[Option<f32>]) {
+    let seen: Vec<f32> = lums.iter().flatten().copied().collect();
+    let mean = seen.iter().sum::<f32>() / seen.len().max(1) as f32;
+    for (v, lum) in vertices.iter_mut().zip(lums) {
+        let share = lum.filter(|_| mean > 1e-4).map_or(1.0, |l| l / mean);
+        let b = (share * 127.5).round().clamp(0.0, 255.0) as u32;
+        v.uv = (v.uv & 0xfff0_fff0) | (b >> 4) | (b & 15) << 16;
+    }
+}
+
+fn luminance(srgb: [u8; 4]) -> f32 {
+    let l = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * l(srgb[0]) + 0.7152 * l(srgb[1]) + 0.0722 * l(srgb[2])
+}
+
 /// The near cascade's shadow caster level (props_cull.wgsl: `select(max(lod, 1), 2, ... || d > 10.0)`):
 /// within this many metres of the eye (the bounding sphere's surface) a tree casts its level 1
 /// mesh, beyond it its level 2.
@@ -99,19 +130,33 @@ pub struct RtLeafPick {
     /// The close-interaction mesh (`crate::props_lib::NONE` without one) and its reach.
     pub close: u32,
     pub close_m: f32,
-    /// Level 1 ends here (`GpuPropModel::lod[1]`).
+    /// Level 1 ends here (`GpuPropModel::lod[1]`; for a plant without a picture of its own
+    /// at `SHADOW_NEAR_M`, `level1_end`).
     pub level1_m: f32,
     /// The model's bounding sphere (`GpuPropModel::center`, `radius`), model space.
     pub center: [f32; 3],
     pub radius: f32,
 }
 
+/// (`--tree-shadow-detail`) The end of a model's level 1 as a sun caster: a street tree's own
+/// (`casts.z`, a tree with a picture), any other plant's where the near cascade ends it.
+fn level1_end(m: &crate::props_lib::GpuPropModel) -> f32 {
+    if m.cast[2] != 0 { m.lod[1] } else { m.lod[1].min(SHADOW_NEAR_M.next_up()) }
+}
+
 impl RtLeafPick {
     /// The mesh it casts at `d` metres from the eye to its bounding sphere.
+    /// (`--tree-shadow-detail`) its level 1 mesh to that level's end, not only to
+    /// [`SHADOW_NEAR_M`]: with plant pages the near cascade draws the camera's own level there,
+    /// so the coarsest one would shade less truly than the map it replaces.
     pub fn mesh_at(&self, d: f32) -> u32 {
+        self.mesh_with(d, crate::props::tree_shadow_detail_traced())
+    }
+
+    fn mesh_with(&self, d: f32, detail: bool) -> u32 {
         if self.close != crate::props_lib::NONE && d < self.close_m {
             self.close
-        } else if d > SHADOW_NEAR_M || d >= self.level1_m {
+        } else if (d > SHADOW_NEAR_M && !detail) || d >= self.level1_m {
             self.far
         } else {
             self.near
@@ -128,6 +173,8 @@ pub struct RtLeafLibrary {
     /// The cascades' cutoff (`PropLibrary::alpha_test`, props_shadow.wgsl `pr.lens.y`): a texel
     /// whose filtered alpha is under it lets the sun through.
     pub alpha_test: f32,
+    /// (`--leaves-for-every-tree`) A mesh that finds no room is answered by the tree's next best.
+    pub every_tree: bool,
 }
 
 impl RtLeafLibrary {
@@ -274,14 +321,17 @@ pub fn build(lib: &PropLibrary) -> RtLeafLibrary {
     build_with_wind(lib, None)
 }
 
-pub(crate) fn build_with_wind(lib: &PropLibrary, mut wind: Option<&mut crate::rt_scene::wind::Catalog>) -> RtLeafLibrary {
+pub(crate) fn build_with_wind(lib: &PropLibrary, wind: Option<&mut crate::rt_scene::wind::Catalog>) -> RtLeafLibrary {
+    build_for(lib, wind, every_tree::on())
+}
+
+fn build_for(lib: &PropLibrary, mut wind: Option<&mut crate::rt_scene::wind::Catalog>, every: bool) -> RtLeafLibrary {
     use std::collections::HashMap;
     let cov = crate::props::coverage_layers(lib);
     let mut masks: Vec<RtLeafMask> = Vec::new();
     let mut mask_of: HashMap<MaskKey, u32> = HashMap::new();
     let mut models = Vec::new();
-    let mut picks = Vec::new();
-    let mut built: HashMap<u32, bool> = HashMap::new();
+    let mut asked = Vec::new();
     for model in 0..lib.models.len() as u32 {
         let Some(kind) = twin(model) else { continue };
         // Preserve the selected instance ID while tracing its rest-pose donor proxy.
@@ -289,26 +339,19 @@ pub(crate) fn build_with_wind(lib: &PropLibrary, mut wind: Option<&mut crate::rt
         if !casts_near(m) {
             continue;
         }
-        let close = if m.meshes[3] != crate::props_lib::NONE && m.lod[2] > 0.0 { m.meshes[3] } else { crate::props_lib::NONE };
-        let pick = RtLeafPick { model_id: model, near: mesh_at(m, 1), far: mesh_at(m, 2), close, close_m: m.lod[2], level1_m: m.lod[1], center: m.center, radius: m.radius };
-        let mut any = false;
-        for mesh in [pick.near, pick.far, pick.close] {
-            if mesh == crate::props_lib::NONE {
-                continue;
-            }
-            if let Some(&ok) = built.get(&mesh) {
-                any |= ok;
-                continue;
-            }
-            let ok = lib.meshes.get(mesh as usize).and_then(|gm| cut_model(lib, *gm, mesh, kind, &cov, &mut masks, &mut mask_of, wind.as_deref_mut())).map(|lm| models.push(lm)).is_some();
-            built.insert(mesh, ok);
-            any |= ok;
-        }
-        if any {
-            picks.push(pick);
-        }
+        asked.push((RtLeafPick { model_id: model, near: mesh_at(m, 1), far: mesh_at(m, 2), close: every_tree::close_mesh(m, every), close_m: m.lod[2], level1_m: level1_end(m), center: m.center, radius: m.radius }, kind));
     }
-    RtLeafLibrary { models, picks, masks, alpha_test: lib.alpha_test }
+    let mut built: HashMap<u32, bool> = HashMap::from([(crate::props_lib::NONE, false)]);
+    for (mesh, kind) in every_tree::order(&asked, every) {
+        if built.contains_key(&mesh) {
+            continue;
+        }
+        let cut = lib.meshes.get(mesh as usize).and_then(|gm| cut_model(lib, *gm, mesh, kind, &cov, &mut masks, &mut mask_of, wind.as_deref_mut()));
+        built.insert(mesh, cut.is_some());
+        models.extend(cut);
+    }
+    let picks = asked.into_iter().map(|(p, _)| p).filter(|p| [p.near, p.far, p.close].iter().any(|m| built[m])).collect();
+    RtLeafLibrary { models, picks, masks, alpha_test: lib.alpha_test, every_tree: every }
 }
 
 /// One mesh's shadow geometry: its cut-out cards by mask, and for a crown traced whole its
@@ -330,6 +373,7 @@ fn cut_model(
     {
         let mut remap: HashMap<u32, u32> = HashMap::new();
         let mut vertices: Vec<LeafVertex> = Vec::new();
+        let mut lums: Vec<Option<f32>> = Vec::new();
         let mut by_mask: Vec<(u32, Vec<u32>)> = Vec::new();
         let mut add = |first: u32, count: u32, cut: bool, masks: &mut Vec<RtLeafMask>, mask_of: &mut HashMap<MaskKey, u32>| {
             let Some(tris) = lib.indices.get(first as usize..(first + count / 3 * 3) as usize) else { return };
@@ -370,6 +414,7 @@ fn cut_model(
                     let local = *remap.entry(a as u32).or_insert_with(|| {
                         let pv = lib.vertices[a as usize];
                         vertices.push(LeafVertex { pos: pv.pos, uv: pv.uv[0] as u32 | (pv.uv[1] as u32) << 16 });
+                        lums.push(cut.then(|| luminance(pv.color)));
                         vertices.len() as u32 - 1
                     });
                     by_mask[part].1.push(local);
@@ -380,6 +425,9 @@ fn cut_model(
             add(gm.first, gm.count, false, masks, mask_of);
         }
         add(gm.cut_first, gm.cut_count, true, masks, mask_of);
+        if crate::pane_mirror::leaf_depth_packed() {
+            pack_shade(&mut vertices, &lums);
+        }
         let parts: Vec<RtLeafPart> = by_mask.into_iter().filter(|(_, ix)| ix.len() >= 3).map(|(mask, indices)| RtLeafPart { indices, mask }).collect();
         if kind == Twin::Cards && let Some(wind) = wind {
             wind.register(lib, mesh, &remap, &parts);
@@ -404,6 +452,25 @@ mod tests {
 
     /// The mask's alpha is the cascades' texture's, mip for mip, with and without the coverage
     /// scale (the albedo array's upload path, props.rs `texture_array`).
+    /// (`--tree-shadow-detail`) Level 1 is cast to its own end instead of to 10 m; nearer than that
+    /// and past it nothing changes.
+    #[test]
+    fn shadow_detail_keeps_the_middle_level_to_its_end() {
+        let pick = RtLeafPick { model_id: 7, near: 1, far: 2, close: 3, close_m: 5.0, level1_m: 200.0, center: [0.0; 3], radius: 4.0 };
+        let at = |detail| [2.0, 8.0, 30.0, 199.0, 200.0].map(|d| pick.mesh_with(d, detail));
+        assert_eq!(at(false), [3, 1, 2, 2, 2]);
+        assert_eq!(at(true), [3, 1, 1, 1, 2]);
+        // a shrub has no picture: the switch leaves it as the cascades draw it
+        let mut m: crate::props_lib::GpuPropModel = bytemuck::Zeroable::zeroed();
+        m.lod[1] = 200.0;
+        let shrub = RtLeafPick { level1_m: level1_end(&m), ..pick };
+        let at = |detail| [2.0, 8.0, 10.0, 10.1, 30.0, 199.0, 200.0].map(|d| shrub.mesh_with(d, detail));
+        assert_eq!(at(true), at(false));
+        assert_eq!(at(false), [3, 1, 1, 2, 2, 2, 2]);
+        m.cast[2] = 1;
+        assert_eq!(level1_end(&m), 200.0);
+    }
+
     #[test]
     fn alpha_mip_is_the_uploaded_alpha() {
         let res = 64;
@@ -441,11 +508,17 @@ mod tests {
     }
 
     fn trace_with_wind(cards: bool, origins: &[[f32; 3]], wind: Option<crate::rt_scene::wind::Probe>) -> Option<Vec<[f32; 4]>> {
+        let f = crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, rt_wind_leaf_shadows: wind.is_some(), ..crate::look::ShaderFeatures::NONE };
+        let look = "    let p = rt_sun_visibility_primary(o, up, 0.004, 50.0);\n    let s = rt_sun_visibility(o, up, 0.004, 50.0);\n    lt_out[gid.x] = vec4<f32>(p, s.y);\n";
+        trace_scene(cards, origins, wind, f, look)
+    }
+
+    /// The same scene under `f`; `look` is what the probe does with a ray from `o` along `up`.
+    fn trace_scene(cards: bool, origins: &[[f32; 3]], wind: Option<crate::rt_scene::wind::Probe>, f: crate::look::ShaderFeatures, look: &str) -> Option<Vec<[f32; 4]>> {
         use crate::rt_scene::{RT_DYN_PART_FOLIAGE, RT_DYN_VTAG_FOLIAGE, RtDynLibrary, RtDynModel, RtPropInstance, RtScene, RtSceneInit};
         use wgpu::util::DeviceExt;
         let ctx = crate::rt_scene::test_context()?;
         const MODEL: u32 = 7;
-        let f = crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, rt_wind_leaf_shadows: wind.is_some(), ..crate::look::ShaderFeatures::NONE };
         Some(crate::look::with_shader_features(f, || {
             let d = &ctx.device;
             let scope = d.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -472,6 +545,7 @@ mod tests {
                     picks: vec![RtLeafPick { model_id: MODEL, near: 0, far: 0, close: none, close_m: 0.0, level1_m: 68.0, center: [0.0, 4.0, 0.0], radius: 2.0 }],
                     masks: vec![RtLeafMask { res: 4, alpha }],
                     alpha_test: 0.42,
+                    every_tree: false,
                 });
             }
             let eye = glam::Vec3::ZERO;
@@ -487,8 +561,8 @@ mod tests {
             }
             assert!(scene.live(), "the test scene's TLAS is built");
             assert_eq!(scene.stats().leaf_instances, usize::from(cards), "one card twin with the cards");
-            let probe = "\n@group(1) @binding(0) var<storage, read> lt_rays: array<vec4<f32>>;\n@group(1) @binding(1) var<storage, read_write> lt_out: array<vec4<f32>>;\n@compute @workgroup_size(1)\nfn leaf_probe(@builtin(global_invocation_id) gid: vec3<u32>) {\n    let o = lt_rays[gid.x].xyz;\n    let up = vec3<f32>(0.0, 1.0, 0.0);\n    let p = rt_sun_visibility_primary(o, up, 0.004, 50.0);\n    let s = rt_sun_visibility(o, up, 0.004, 50.0);\n    lt_out[gid.x] = vec4<f32>(p, s.y);\n}\n";
-            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("leaf-probe"), source: wgpu::ShaderSource::Wgsl(crate::rt_scene::module_source(probe).into()) });
+            let probe = format!("\n@group(1) @binding(0) var<storage, read> lt_rays: array<vec4<f32>>;\n@group(1) @binding(1) var<storage, read_write> lt_out: array<vec4<f32>>;\n@compute @workgroup_size(1)\nfn leaf_probe(@builtin(global_invocation_id) gid: vec3<u32>) {{\n    let o = lt_rays[gid.x].xyz;\n    let up = vec3<f32>(0.0, 1.0, 0.0);\n{look}}}\n");
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("leaf-probe"), source: wgpu::ShaderSource::Wgsl(crate::rt_scene::module_source(&probe).into()) });
             let storage = |read_only: bool, binding: u32| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::COMPUTE,
@@ -544,6 +618,29 @@ mod tests {
         }))
     }
 
+    /// (`--pane-leaf-depth`) The crown's light comes back out of a card as the shader reads it, its mean is
+    /// one, the wood has none, and the cut-out moves by under an eighth of a texel.
+    #[test]
+    fn a_card_carries_its_crowns_light() {
+        let uvs: Vec<[u16; 2]> = (0..64u32).map(|i| [(i * 1021 % 65536) as u16, (i * 7919 % 65536) as u16]).collect();
+        let before: Vec<LeafVertex> = uvs.iter().map(|u| LeafVertex { pos: [0.0, 4.0, 0.0], uv: u[0] as u32 | (u[1] as u32) << 16 }).collect();
+        let lums: Vec<Option<f32>> = (0..64).map(|i| (i % 8 != 0).then(|| 0.2 + 0.6 * (i as f32 / 63.0))).collect();
+        let mut after = before.clone();
+        pack_shade(&mut after, &lums);
+        let mean = lums.iter().flatten().sum::<f32>() / lums.iter().flatten().count() as f32;
+        for ((a, b), lum) in after.iter().zip(&before).zip(&lums) {
+            let share = (((a.uv & 15) << 4) | ((a.uv >> 16) & 15)) as f32 / 127.5;
+            assert!((share - lum.map_or(1.0, |l| l / mean)).abs() < 0.005);
+            for shift in [0, 16] {
+                let (a, b) = ((a.uv >> shift) & 0xffff, (b.uv >> shift) & 0xffff);
+                assert!(a.abs_diff(b) as f32 / 65535.0 * 512.0 < 0.125);
+            }
+        }
+        assert!(luminance([255; 4]) > 0.999 && luminance([0; 4]) == 0.0);
+        let tree = RtLeafModel { mesh: 0, vertices: vec![LeafVertex { pos: [0.0, 9.5, 0.0], uv: 0 }, LeafVertex { pos: [1.0, 3.0, 0.0], uv: 0 }], parts: vec![] };
+        assert_eq!(tree.height(), 9.5);
+    }
+
     /// The traced sun shadow meets the leaves as the shadow cascades draw them: a ray through a
     /// card's opaque texels is stopped at the card, one through its clear texels reaches the sun,
     /// and the crown's stand-in no longer hands either to the shadow map. Without the cards (the
@@ -571,6 +668,32 @@ mod tests {
             assert!(close(w[0], 1.0), "without cards ray {i} takes the traced sun: {w:?}");
         }
         assert!(close(without[0][2], 1.0) && close(without[1][2], 1.0) && close(without[2][2], 1.0), "without cards the stand-in hands the texel to the shadow map: {without:?}");
+    }
+
+    /// (`--glass-detail`) A pane's mirror ray passes over the closed stand-in of a tree whose leaves
+    /// are traced, in both forms of the trace, and still meets the one of a tree that has none.
+    #[test]
+    fn a_panes_ray_passes_over_the_stand_in_of_a_tree_with_leaves() {
+        // under the stand-in's lobe alone (the card ends at 1 m), at places the lace of the trace lets through or not
+        let origins: Vec<[f32; 3]> = (0..24).map(|i| [1.1 + 0.035 * i as f32, 0.0, -0.8 + 0.07 * i as f32]).collect();
+        let look = "    rt_fine = true;\n    let h = rt_hit(o, up, 0.04, 50.0);\n    lt_out[gid.x] = vec4<f32>(select(0.0, h.t, h.hit), 0.0, 0.0, 0.0);\n";
+        for photoreal in [false, true] {
+            let f = crate::look::ShaderFeatures { rt_shadows: true, rt_leaf_shadows: true, glass_detail: true, photoreal, ..crate::look::ShaderFeatures::NONE };
+            let met = |cards, past| {
+                let hits = crate::pane_mirror::with_past(past, || trace_scene(cards, &origins, None, f, look))?;
+                assert!(hits.iter().all(|h| h[0] == 0.0 || (h[0] - 5.0).abs() < 1e-3), "{hits:?}");
+                Some(hits.iter().filter(|h| h[0] > 0.0).count())
+            };
+            let Some(bare) = met(false, true) else {
+                eprintln!("no hardware ray queries: skipped");
+                return;
+            };
+            assert!(bare > 0, "photoreal {photoreal}: a tree without leaves keeps its stand-in");
+            assert_eq!(met(true, true), Some(0), "photoreal {photoreal}: a tree with leaves is not met by its stand-in");
+            if !photoreal {
+                assert_eq!(met(true, false), Some(bare), "the fault this repairs");
+            }
+        }
     }
 
     #[test]

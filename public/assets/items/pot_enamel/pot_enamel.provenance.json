@@ -1,0 +1,110 @@
+{
+ "version": "items-pot_enamel-v1",
+ "title": "pot_enamel_01",
+ "author": "Kuutti Siitonen",
+ "page": "https://polyhaven.com/a/pot_enamel_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0, 0.0001, 0.0] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "painted flames removed: the pot's own brown enamel carried over them (local mean colour plus speckle taken from the clean bottom disc)",
+  "chips to dark steel at rim, lid edge, knob and handles; burnt dull foot (painted from the mesh, seed 31; chosen)",
+  "pot_enamel_01: albedo eased into 0.03-0.85 linear luminance (52.66% of used texels were below, 0.00% above)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "side",
+ "bulb": null,
+ "assets": {
+  "pot_enamel": {
+   "path": "external/household-items/pot_enamel/pot_enamel-44f36c4a.glb",
+   "sha256": "44f36c4aa00892de2a68fa9400078fdd469d91c2fbc9469d1ff481ae87f6a337",
+   "bytes": 2635384,
+   "triangles": 11416,
+   "dimensionsM": [
+    0.2629,
+    0.1783,
+    0.1805
+   ],
+   "sourceSha256": "44f36c4aa00892de2a68fa9400078fdd469d91c2fbc9469d1ff481ae87f6a337",
+   "sourceBytes": 2635384
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "pot_enamel_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/pot_enamel_01/pot_enamel_01.bin",
+   "sha256": "134771c9f71269f791ad9e52910f25542e94b5e83adff1c9acc620c93d486d13",
+   "bytes": 270448
+  },
+  {
+   "file": "pot_enamel_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/pot_enamel_01/pot_enamel_01_2k.gltf",
+   "sha256": "8a3be956ce81841cc5bcb54f37087a3745fefa8ef7a63964611938f812426907",
+   "bytes": 4018
+  },
+  {
+   "file": "textures/pot_enamel_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_arm_2k.jpg",
+   "sha256": "6621c0caba158b53ba9b16518b3a8095461b85c1861348d44556ef6f0a191866",
+   "bytes": 1776502
+  },
+  {
+   "file": "textures/pot_enamel_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_diff_2k.jpg",
+   "sha256": "c269317af0bb2ca32a3ff0a53bbf85806063d68883f4c9c4202f816d9343ea79",
+   "bytes": 1950047
+  },
+  {
+   "file": "textures/pot_enamel_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_nor_gl_2k.jpg",
+   "sha256": "2210d30c882ab6f76d5013c91c47e437b8b17468104791a3fb06f9aa2c371e9c",
+   "bytes": 1902299
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
+  "blender": "4.5.3 LTS",
+  "editScript": "items/work/c1/pot.py",
+  "editScriptSha256": "1680f7507cded46ded149424f4aef98e2ebb201d9422bc18d81d6619ba4f877c"
+ },
+ "original": {
+  "author": "Kuutti Siitonen",
+  "link": "https://polyhaven.com/a/pot_enamel_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "pot_enamel_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/pot_enamel_01/pot_enamel_01.bin",
+    "sha256": "134771c9f71269f791ad9e52910f25542e94b5e83adff1c9acc620c93d486d13",
+    "bytes": 270448
+   },
+   {
+    "file": "pot_enamel_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/pot_enamel_01/pot_enamel_01_2k.gltf",
+    "sha256": "8a3be956ce81841cc5bcb54f37087a3745fefa8ef7a63964611938f812426907",
+    "bytes": 4018
+   },
+   {
+    "file": "textures/pot_enamel_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_arm_2k.jpg",
+    "sha256": "6621c0caba158b53ba9b16518b3a8095461b85c1861348d44556ef6f0a191866",
+    "bytes": 1776502
+   },
+   {
+    "file": "textures/pot_enamel_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_diff_2k.jpg",
+    "sha256": "c269317af0bb2ca32a3ff0a53bbf85806063d68883f4c9c4202f816d9343ea79",
+    "bytes": 1950047
+   },
+   {
+    "file": "textures/pot_enamel_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pot_enamel_01/pot_enamel_01_nor_gl_2k.jpg",
+    "sha256": "2210d30c882ab6f76d5013c91c47e437b8b17468104791a3fb06f9aa2c371e9c",
+    "bytes": 1902299
+   }
+  ]
+ }
+}

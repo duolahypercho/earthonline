@@ -53,6 +53,8 @@ pub const MAT_VEC4: usize = 4;
 /// Opt-in regional membrane finish. The material code's mode/drive
 /// (bits 0..7) and shared substrate/wear tags (bits 8..13) remain distinct.
 pub const MEMBRANE_ROOF_BIT: u32 = 1 << 14;
+/// The finish is one a masonry wall is built of (`stone_wall`), read with `--trim-on-masonry`.
+pub const STONE_WALL_BIT: u32 = 1 << 15;
 pub const PLANET_ROOF_LAP_SWITCHES: &[&str] = &["--planet-roof-laps", "--no-planet-roof-laps"];
 pub const LAYER_VEC4: usize = 3;
 /// Toroidal street-tile slots of the decal grid (8 x 8 tiles of 128 m: wider
@@ -105,21 +107,28 @@ pub const SET_A_ASPHALT_CRACKS: u32 = 4;
 pub const SET_A_LEAF_LITTER: u32 = 8;
 /// `--trail-ground`: bare earth's second state as the stony trail scan.
 pub const SET_A_TRAIL_GROUND: u32 = 16;
+/// `--room-plaster`: walls and ceilings of walk-in rooms as a scanned painted wall.
+pub const SET_A_ROOM_PLASTER: u32 = 32;
+/// `--smooth-trim`: painted doors, casings, sashes and rails (`painted-white`), ledges, heads and caps
+/// (`cast-stone-trim`) as the same scanned paint.
+pub const SET_A_SMOOTH_TRIM: u32 = 64;
 // (`aerial_asphalt_01` and `rocky_terrain_02` were fetched for far streets and far hillsides
 // and are not drawn: at the distances they would draw, their tone varies 4-6 % (measured on
 // their 2k maps at 0.5-5 m a texel), under what a frame shows.)
 /// Each use's switch name (eo-app parses `--<name>` and `--no-<name>`).
-pub const SET_A_SWITCHES: [(&str, u32); 5] = [
+pub const SET_A_SWITCHES: [(&str, u32); 7] = [
     ("roof-bitumen", SET_A_ROOF_BITUMEN),
     ("stucco-wear", SET_A_STUCCO_WEAR),
     ("asphalt-cracks", SET_A_ASPHALT_CRACKS),
     ("leaf-litter", SET_A_LEAF_LITTER),
     ("trail-ground", SET_A_TRAIL_GROUND),
+    ("room-plaster", SET_A_ROOM_PLASTER),
+    ("smooth-trim", SET_A_SMOOTH_TRIM),
 ];
 /// Every set A switch on a command line: `SET_A_SWITCHES`' `--<name>` and `--no-<name>`, and
 /// eo-landmarks `rocks::scan`'s `--rock-variety` (the four more rock scans). eo-app's parsers
 /// accept them in every mode; none is in a tier, and only `SET_A_PLAY_LOOK`'s are in the play look.
-pub const SET_A_FLAGS: [&str; 12] = [
+pub const SET_A_FLAGS: [&str; 16] = [
     "--roof-bitumen",
     "--no-roof-bitumen",
     "--stucco-wear",
@@ -130,6 +139,10 @@ pub const SET_A_FLAGS: [&str; 12] = [
     "--no-leaf-litter",
     "--trail-ground",
     "--no-trail-ground",
+    "--room-plaster",
+    "--no-room-plaster",
+    "--smooth-trim",
+    "--no-smooth-trim",
     "--rock-variety",
     "--no-rock-variety",
 ];
@@ -160,18 +173,19 @@ pub fn set_a_from_args(args: &[String]) -> u32 {
 const fn set_a(id: &'static str) -> ac::SetDef {
     ac::SetDef { id, kind: ac::SetKind::Material, scale: ac::Scale::Site, rough_default: 0.8 }
 }
-/// Set A's sets in layer order, each with the use that loads it.
-pub const SET_A_SETS: [(u32, ac::SetDef); 5] = [
+/// Set A's sets in layer order, each with the uses that load it (any of them).
+pub const SET_A_SETS: [(u32, ac::SetDef); 6] = [
     (SET_A_ROOF_BITUMEN, set_a("bitumen")),
     (SET_A_STUCCO_WEAR, set_a("plastered_wall_02")),
     (SET_A_ASPHALT_CRACKS, set_a("asphalt_04")),
     (SET_A_LEAF_LITTER, set_a("forest_leaves_04")),
     (SET_A_TRAIL_GROUND, set_a("rocky_trail")),
+    (SET_A_ROOM_PLASTER | SET_A_SMOOTH_TRIM, set_a("beige_wall_001")),
 ];
 
 static SET_A_ON: AtomicU32 = AtomicU32::new(0);
-static GARAGE_FLOOR: AtomicBool = AtomicBool::new(true);
-static GARAGE_PATINA: AtomicBool = AtomicBool::new(true);
+static GARAGE_FLOOR: crate::own_switch::Switch = crate::own_switch::Switch::new(true);
+static GARAGE_PATINA: crate::own_switch::Switch = crate::own_switch::Switch::new(true);
 
 /// (`--no-garage-floor`) Off: restores the earlier `deck-concrete` finish (`concrete_floor_worn_001`,
 /// `MODE_NATURAL`, `#8f8b84`, flat-roof seams included). Set before `material_table` runs.
@@ -195,7 +209,7 @@ pub fn garage_patina() -> bool {
     GARAGE_PATINA.load(Ordering::Relaxed)
 }
 
-static SKIRT_PANELS: AtomicBool = AtomicBool::new(false);
+static SKIRT_PANELS: crate::own_switch::Switch = crate::own_switch::Switch::new(false);
 
 /// `--skirt-panels` (off in every run, tier and the play look; `--no-skirt-panels` keeps the
 /// skirts as before): the kit foundation skirts' bays (cc0.wgsl `kit_skirt`, `SF_AAA_DETAIL`)
@@ -241,7 +255,7 @@ fn set_a_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
 /// is also used on its own by City Hall with `--dome-cladding`.
 pub use ac::STATION_SETS;
 
-static STATION_ON: AtomicBool = AtomicBool::new(false);
+static STATION_ON: crate::own_switch::Switch = crate::own_switch::Switch::new(false);
 
 /// The stations' sets on: set before the city's shaders and arrays are made.
 pub fn set_station_sets(on: bool) {
@@ -301,14 +315,14 @@ pub const GAS_STATION_SETS: [ac::SetDef; 5] = [
     ac::SetDef { id: "Fabric030", kind: ac::SetKind::Material, scale: ac::Scale::Metres([0.35, 0.35]), rough_default: 0.88 },
 ];
 
-static GAS_STATION_ON: AtomicBool = AtomicBool::new(false);
+static GAS_STATION_ON: crate::own_switch::Switch = crate::own_switch::Switch::new(false);
 
 /// The gas station's 4K machinery sets on: set before the city's shaders and arrays are made.
 /// (`--kit-scan-gaps`, SU2) kit finishes that drew only their 512 px kit bake take the scan
 /// class of the kit finish of the same kind and use: `signal-red` (kind `flat`, `facade-painted`,
 /// painted trim, fascia, doors and bulkheads) draws as `painted-white` does (same kind, same
 /// envClass in kit-material-specs.json). Off: the table as before.
-static KIT_SCAN_GAPS: AtomicBool = AtomicBool::new(false);
+static KIT_SCAN_GAPS: crate::own_switch::Switch = crate::own_switch::Switch::new(false);
 
 pub fn set_kit_scan_gaps(on: bool) {
     KIT_SCAN_GAPS.store(on, Ordering::Relaxed);
@@ -465,6 +479,8 @@ pub fn uv4k_base_layer() -> usize {
 
 /// Layer index of a registered 4K UV0 material key (`gas-station-uv/...`, `fillmore-geary-uv/...`), if any.
 pub fn uv4k_layer_of(name: &str) -> Option<u32> {
+    // rows that share a packed layer are named `<layer's key>|pack|<own name>`
+    let name = name.split_once("|pack|").map_or(name, |p| p.0);
     let list = UV4K_MATERIALS.read().ok()?;
     let idx = list.iter().position(|n| n == name)?;
     let base = uv4k_base_layer();
@@ -739,6 +755,16 @@ const fn cu(a: &'static str, b: Option<&'static str>, mode: u32, drive: u32, nor
     ClassUse { a, b, mode, drive, normal, pom_m, grime, contrast }
 }
 
+/// Whether a kit finish is one a wall of brick, block, stone, tile or concrete is built of. A door,
+/// a painted casing, a metal frame and a cast trim are not.
+fn stone_wall(finish: &str) -> bool {
+    matches!(
+        finish,
+        "brick-running-bond" | "brick-common-bond" | "brick-buff" | "painted-block" | "cast-stone" | "limestone-ashlar"
+            | "concrete-precast" | "painted-concrete" | "terracotta" | "glazed-tile"
+    )
+}
+
 /// The kit finishes the sets replace (kit-material-specs.json names, as the
 /// JS uses each: painted timber is drawn as clapboard; brick, stone and
 /// concrete keep their scan colour around the kit's mean; painted/anodized
@@ -761,10 +787,19 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         "composition-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.08, 0.009, 0.35, 0.88),
         // (The worn plaster scan's peeled patches read as camouflage under the paint: one stucco set.)
         "painted-stucco" | "float-finish-stucco" | "scanned-painted-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.005, 0.36, 1.00),
+        // (`--room-plaster`) a roller-painted plaster wall's own stipple under the room's paint: relief 0.40
+        // beside photographs of painted walls (0.3 to 0.6 fits; the scan at full strength is too rough)
+        "interior-smooth-plaster" if set_a & SET_A_ROOM_PLASTER != 0 => cu("beige_wall_001", None, MODE_PAINTED, DRIVE_NONE, 0.40, 0.0, 0.0, 1.0),
         // (`--house-cycles-pbr`) Silky matte Venetian/painted architectural interior plaster:
         // ultra-low micro-normal, negligible grime & contrast so room walls, ceilings, coves,
         // and arches have zero exterior stucco grain or vertical panel seams.
         "interior-smooth-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.035, 0.0, 0.015, 0.035),
+        // (`--smooth-trim`) painted wood and metal is smooth, its dirt in the creases, as photographs of
+        // painted windows and doors show it. The stucco set brought its pits, and with its layer a wall's
+        // floor joints, tooth and cracks (cc0.wgsl). Relief 0.25 of the scan's: chosen, not measured.
+        // `cast-stone-trim` is the ledges, garage heads, caps and window heads of houses: moulded and
+        // painted, not cast in a form. Its scan is a site wall's, with that wall's scratches and pits.
+        "painted-white" | "cast-stone-trim" if set_a & SET_A_SMOOTH_TRIM != 0 => cu("beige_wall_001", None, MODE_PAINTED, DRIVE_NONE, 0.25, 0.0, 0.16, 1.0),
         "painted-white" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.002, 0.16, 0.62),
         // (`--kit-scan-gaps`) the same paint over the same scan as `painted-white`
         "signal-red" if kit_scan_gaps_on() => return kit_class("painted-white"),
@@ -795,6 +830,9 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         // wear, not a flat roof's seams), its grime a little heavier than a roof's (tyres, oil, dust)
         "deck-concrete" if garage_floor() => cu("dirty_concrete", None, MODE_PAINTED, DRIVE_NONE, 0.9, 0.0, 0.40, 0.44),
         "deck-concrete" => cu("concrete_floor_worn_001", None, MODE_NATURAL, DRIVE_NONE, 0.9, 0.0, 0.38, 0.9),
+        // (`--plain-front-paths`) a house's path and driveway: the sidewalk's own scan, in its own colours
+        // (MODE_NATURAL; by the mode cc0.wgsl tells it from a garage's floor)
+        crate::front_yard::POURED => cu("dirty_concrete", None, MODE_NATURAL, DRIVE_NONE, 0.9, 0.0, 0.35, 0.80),
         // (`--garage-ceiling`) a garage's painted soffit and beams: cast-in-place concrete off its
         // plywood forms, painted, the cast concrete scan's luminance under the paint
         "painted-concrete" => cu("concrete_wall_008", None, MODE_PAINTED, DRIVE_NONE, 1.0, 0.004, 0.5, 0.9),
@@ -1480,7 +1518,8 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         } else {
             0
         };
-        v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], ((c.mode | c.drive << 4) | tag_bits | roof_bit) as f32];
+        let stone_bit = if textured_kit && stone_wall(base) { STONE_WALL_BIT } else { 0 };
+        v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], ((c.mode | c.drive << 4) | tag_bits | roof_bit | stone_bit) as f32];
         // (A scaled finish is dressed stone at a larger course, not a larger rough
         // block: its relief keeps the scan's height, so its slopes ease by the scale.)
         // Under `--ferry-architecture`, the Ferry Building's scaled Colusa sandstone
@@ -1652,11 +1691,15 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         ("GRIME", RUN_GRIME),
         ("STAINS", RUN_STAINS),
         ("WALK_SCORING", RUN_WALK_SCORING),
+        ("HEX_SKIP", crate::hex_skip::RUN_HEX_SKIP),
     ] {
         s.push_str(&format!("const CC0_RUN_{k}: u32 = {v}u;\n"));
     }
     if crate::look::shader_features().planet_roof_laps {
         s.push_str(&format!("const CC0_MEMBRANE_ROOF_BIT: u32 = {MEMBRANE_ROOF_BIT}u;\n"));
+    }
+    if crate::trim_on_masonry::wanted() {
+        s.push_str(&format!("const CC0_STONE_WALL_BIT: u32 = {STONE_WALL_BIT}u;\n"));
     }
     let count = material_layers();
     for (i, d) in ac::MATERIAL_SETS.iter().enumerate() {
@@ -1728,6 +1771,7 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         }
     }
     s.push_str(&format!("const CC0_MAT_LAYERS: u32 = {}u;\n", material_layers()));
+    s.push_str(&format!("const CC0_HEX_SKIP: bool = {};\nconst CC0_HEIGHT_MAX_AT: u32 = {}u;\n", crate::hex_skip::asked(), (material_layers() + decal_layers()) * LAYER_VEC4));
     // Derive coverage from this exact layer registry, including optional sets.
     // Keep the table ABI unchanged so a running game can switch pipelines.
     if crate::pbr_pipeline::material_parallax() {
@@ -2239,7 +2283,7 @@ impl Cc0Gpu {
     /// The switches the frame uniform carries: the options, plus `RUN_ON` once ready.
     pub fn run_bits(&self) -> u32 {
         let o = self.options.load(Ordering::Relaxed);
-        if self.on.load(Ordering::Relaxed) && o != 0 { o | RUN_ON } else { 0 }
+        if self.on.load(Ordering::Relaxed) && o != 0 { o | RUN_ON | crate::hex_skip::run_bit() | crate::one_joint::run_bit() } else { 0 }
     }
 
     pub fn set_options(&self, bits: u32) {
@@ -2317,7 +2361,8 @@ impl Cc0Gpu {
         let mat = [0, 1, 2].map(|k| tex(names[k], FORMATS[k], mat_res, mat_slices as u32));
         let decal = [0, 1, 2].map(|k| tex(dnames[k], FORMATS[k], ac::DECAL_RES, dec_layers as u32));
         let mats = (material_count.max(1) * MAT_VEC4 * 16) as u64;
-        let layers = ((material_layers() + dec_layers) * LAYER_VEC4 * 16) as u64;
+        // (`--hex-weight-skip`: after the rows, a word a material layer)
+        let layers = ((material_layers() + dec_layers) * LAYER_VEC4 * 16 + if crate::hex_skip::asked() { material_layers().div_ceil(4) * 16 } else { 0 }) as u64;
         // the street life's own cells after the grid, with its level on (none by default)
         let life = crate::street_life::level() > 0;
         let grid_vec4 = GRID_VEC4 + if life { LIFE_GRID_VEC4 } else { 0 };
@@ -2415,6 +2460,27 @@ impl Cc0Gpu {
                 );
             }
         }
+    }
+
+    /// Where the words of [`crate::hex_skip`] lie in the layer table, in bytes.
+    fn height_max_at() -> u64 {
+        ((material_layers() + decal_layers()) * LAYER_VEC4 * 16) as u64
+    }
+
+    /// (`--hex-weight-skip`) The largest height of each scan in `most`, by material layer.
+    pub fn write_height_max(&self, q: &wgpu::Queue, most: &[(u32, f32)]) {
+        let Some(r) = self.res.get().filter(|_| crate::hex_skip::asked()) else { return };
+        for &(layer, most) in most.iter().filter(|(l, _)| (*l as usize) < material_layers()) {
+            let word = crate::hex_skip::short_of_one(most);
+            q.write_buffer(&r.layers, Self::height_max_at() + 4 * u64::from(layer), bytemuck::bytes_of(&word));
+        }
+    }
+
+    /// Every scan counts as the whole range again.
+    pub fn clear_height_max(&self, q: &wgpu::Queue) {
+        let Some(r) = self.res.get().filter(|_| crate::hex_skip::asked()) else { return };
+        let zeros = vec![0u8; material_layers().div_ceil(4) * 16];
+        q.write_buffer(&r.layers, Self::height_max_at(), &zeros);
     }
 
     /// Write both tables and switch the sets on (the caller rebinds group 0: `Renderer::cc0_finish`).
@@ -2533,6 +2599,121 @@ mod tests {
             }
             assert_eq!(*new, expected, "material table row {i}");
         }
+    }
+
+    #[test]
+    fn stone_trim_is_for_the_finishes_of_masonry_walls() {
+        let lib = eo_assets::kit::KitLibrary::load().expect("kit specs");
+        let mut mt = MaterialTable::new();
+        mt.register_kit_palette(&lib);
+        let km = vec![[0.5; 3]; mt.layers.len()];
+        let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9,
+            mean_height: 0.5, size_m: [2.; 2] }; material_layers()];
+        let (table, _) = material_table(&mt, &km, &infos);
+        let marked = |name: &str| {
+            let id = mt.by_name(name).unwrap_or_else(|| panic!("no finish {name}")) as usize;
+            table[id * MAT_VEC4 + 1][3] as u32 & STONE_WALL_BIT != 0
+        };
+        for wall in ["brick-running-bond", "limestone-ashlar", "cast-stone", "concrete-precast"] {
+            assert!(marked(wall), "{wall}");
+        }
+        for other in ["wood-siding", "painted-steel", "painted-white", "cast-stone-trim", "scanned-painted-plaster", "sectional-garage-door"] {
+            assert!(!marked(other), "{other}");
+        }
+    }
+
+    /// (`--trim-on-masonry`) The shader's own `trim_wears`, run on the processor over the real
+    /// material table. The course, its joints and the stone foot are all `trim_sheet_apply_wall`,
+    /// which every wall reaches only through it.
+    #[test]
+    fn wood_siding_takes_no_course_no_joint_and_no_stone_foot() {
+        use crate::look::{self, ShaderFeatures};
+        use crate::pbr_pipeline as p;
+        use wgpu::naga::{self, BinaryOperator as Op, Expression, Literal, Statement, UnaryOperator};
+        let built = |on: bool| {
+            crate::trim_on_masonry::FORCED.with(|s| s.set(Some(on)));
+            let f = ShaderFeatures { interior_volumes: true, ..ShaderFeatures::NONE };
+            let out = p::with_mask(p::BIT_AGE_MODEL | p::BIT_TRIM_SHEETS, || {
+                look::with_shader_features(f, || {
+                    let source = look::city_shader_source_class(look::CITY_GENERAL);
+                    let lib = eo_assets::kit::KitLibrary::load().expect("kit specs");
+                    let mut mt = MaterialTable::new();
+                    mt.register_kit_palette(&lib);
+                    let km = vec![[0.5; 3]; mt.layers.len()];
+                    let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9,
+                        mean_height: 0.5, size_m: [2.; 2] }; material_layers()];
+                    let (table, _) = material_table(&mt, &km, &infos);
+                    (source, mt, table)
+                })
+            });
+            crate::trim_on_masonry::FORCED.with(|s| s.set(None));
+            out
+        };
+        assert!(!built(false).0.contains("trim_wears"), "without the switch the shader is as before");
+        let (source, mt, table) = built(true);
+        // both places that call the trim ask first: the scanned wall and the wall with no scan
+        for guard in ["stone_trim = stone_trim && trim_wears(", "pbr_trim = pbr_trim && trim_wears("] {
+            assert_eq!(source.matches(guard).count(), 1, "{guard}");
+        }
+        assert!(!source.contains("if (s.metal < 0.35) {\n            trim_sheet_apply_wall("));
+
+        let module = naga::front::wgsl::parse_str(&source).expect("city shader");
+        let (_, function) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("trim_wears")).expect("trim_wears");
+        let returned = function.body.iter().find_map(|s| match s { Statement::Return { value } => *value, _ => None }).expect("returns");
+        fn literal(l: Literal) -> f64 {
+            match l {
+                Literal::U32(v) => v.into(),
+                Literal::I32(v) => v.into(),
+                Literal::F32(v) => v.into(),
+                Literal::Bool(v) => u8::from(v).into(),
+                other => panic!("literal {other:?}"),
+            }
+        }
+        fn eval(m: &naga::Module, f: &naga::Function, h: naga::Handle<Expression>, args: &[f64; 5]) -> f64 {
+            match f.expressions[h] {
+                Expression::Literal(l) => literal(l),
+                Expression::Constant(c) => match m.global_expressions[m.constants[c].init] {
+                    Expression::Literal(l) => literal(l),
+                    ref other => panic!("constant {other:?}"),
+                },
+                Expression::FunctionArgument(i) => args[i as usize],
+                Expression::Unary { op: UnaryOperator::LogicalNot, expr } => u8::from(eval(m, f, expr, args) == 0.0).into(),
+                Expression::Binary { op, left, right } => {
+                    let (a, b) = (eval(m, f, left, args), eval(m, f, right, args));
+                    match op {
+                        Op::Equal => u8::from(a == b).into(),
+                        Op::NotEqual => u8::from(a != b).into(),
+                        Op::Greater => u8::from(a > b).into(),
+                        // of two booleans or two words
+                        Op::And => ((a as u64) & (b as u64)) as f64,
+                        Op::InclusiveOr => ((a as u64) | (b as u64)) as f64,
+                        other => panic!("operator {other:?}"),
+                    }
+                }
+                ref other => panic!("expression {other:?}"),
+            }
+        }
+        // a wall of this finish, `height` m high, on a kit building (kind 5) or another (4)
+        let wears = |finish: &str, kind: u32, height: f64| {
+            let id = mt.by_name(finish).unwrap_or_else(|| panic!("no finish {finish}")) as usize;
+            let code = (table[id * MAT_VEC4 + 1][3] + 0.5) as u32;
+            let layer = table[id * MAT_VEC4][0] as i32;
+            let painted = u8::from(code & 15 == MODE_PAINTED);
+            eval(&module, function, returned, &[kind.into(), code.into(), painted.into(), layer.into(), height]) != 0.0
+        };
+        for siding in ["wood-siding", "painted-clapboard", "cedar-shingle", "painted-shingle"] {
+            for (kind, height) in [(5, 2.0), (5, 12.0), (4, 12.0), (0, 12.0)] {
+                assert!(!wears(siding, kind, height), "{siding}, kind {kind}, {height} m");
+            }
+        }
+        for masonry in ["brick-running-bond", "limestone-ashlar", "cast-stone", "concrete-precast"] {
+            assert!(wears(masonry, 5, 3.7), "{masonry}");
+            assert!(wears(masonry, 4, 3.7), "{masonry}");
+            assert!(!wears(masonry, 5, 3.6), "{masonry}: a kit part lower than a course");
+        }
+        // a kit door or casing takes none; off the kit too while it is drawn from the painted stucco scan
+        assert!(!wears("painted-white", 5, 12.0));
+        assert!(!wears("painted-white", 4, 12.0));
     }
 
     #[test]
@@ -2712,7 +2893,7 @@ fn check() {
 
     /// The set A switches: off in plain runs unless its own `--<name>` comes last; the play look
     /// (`--play`, `--play-look`) draws `SET_A_PLAY_LOOK`'s unless their `--no-` form comes last;
-    /// the flag list is the five uses' and the rock scans' (eo-landmarks reads `--rock-variety`).
+    /// the flag list is the uses' and the rock scans' (eo-landmarks reads `--rock-variety`).
     #[test]
     fn set_a_switches_are_off_unless_asked() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -2734,7 +2915,8 @@ fn check() {
         assert_eq!(SET_A_FLAGS.to_vec(), want);
         let all = SET_A_SWITCHES.iter().fold(0, |m, (_, b)| m | b);
         assert_eq!(set_a_from_args(&SET_A_FLAGS.iter().step_by(2).map(|s| s.to_string()).collect::<Vec<_>>()), all);
-        assert_eq!(SET_A_SETS.map(|(b, _)| b), SET_A_SWITCHES.map(|(_, b)| b));
+        assert!(SET_A_SWITCHES.iter().all(|(_, b)| SET_A_SETS.iter().filter(|(uses, _)| uses & b != 0).count() == 1));
+        assert_eq!(SET_A_SETS.iter().fold(0, |m, (uses, _)| m | uses), all);
     }
 
     #[test]

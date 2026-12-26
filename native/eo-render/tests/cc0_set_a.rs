@@ -22,8 +22,12 @@ fn shaders() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Held by every test that sets the uses or builds a material table: they are process-wide.
+pub static SET_A_USES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn set_a_uses_load_only_their_sets_and_their_shaders_validate() {
+    let _one = SET_A_USES.lock().unwrap_or_else(|e| e.into_inner());
     rc::set_set_a(0);
     let base_layers = rc::material_layers();
     let base_sets = rc::all_sets().len();
@@ -41,8 +45,10 @@ fn set_a_uses_load_only_their_sets_and_their_shaders_validate() {
     assert_eq!(rc::kit_class("asphalt-roof").unwrap().a, "tarred_gravel");
     assert!(rc::kit_class("asphalt-roof").unwrap().b.is_none());
     assert!(rc::kit_class("painted-stucco").unwrap().b.is_none());
+    assert_eq!(rc::kit_class("interior-smooth-plaster").unwrap().a, "white_stucco");
+    assert_eq!(rc::kit_class("painted-white").unwrap().a, "white_stucco");
     for s in &base_text {
-        for marker in ["`--roof-bitumen`", "`--stucco-wear`", "`--asphalt-cracks`", "`--leaf-litter`", "`--trail-ground`"] {
+        for marker in ["`--roof-bitumen`", "`--stucco-wear`", "`--asphalt-cracks`", "`--leaf-litter`", "`--trail-ground`", "`--room-plaster`"] {
             assert!(!s.contains(marker), "{marker} compiled in with every use off");
         }
     }
@@ -77,6 +83,23 @@ fn set_a_uses_load_only_their_sets_and_their_shaders_validate() {
                 assert_eq!((c.a, c.b, c.drive), ("white_stucco", Some("plastered_wall_02"), rc::DRIVE_WEAR), "{n}");
             }
         }
+        // a room's paint alone takes the scanned wall, and the close grain of other surfaces stays off it
+        let room = bits & rc::SET_A_ROOM_PLASTER != 0;
+        let c = rc::kit_class("interior-smooth-plaster").unwrap();
+        assert_eq!((c.a == "beige_wall_001", c.mode, c.pom_m), (room, rc::MODE_PAINTED, 0.0), "{name}");
+        assert_ne!(rc::kit_class("scanned-painted-plaster").unwrap().a, "beige_wall_001", "{name}");
+        // painted trim takes the same scan with its own switch, not with the rooms'
+        let trim = bits & rc::SET_A_SMOOTH_TRIM != 0;
+        let c = rc::kit_class("painted-white").unwrap();
+        assert_eq!((c.a == "beige_wall_001", c.mode), (trim, rc::MODE_PAINTED), "{name}");
+        let c = rc::kit_class("cast-stone-trim").unwrap();
+        assert_eq!((c.a, c.mode), if trim { ("beige_wall_001", rc::MODE_PAINTED) } else { ("concrete_wall_008", rc::MODE_NATURAL) }, "{name}");
+        assert_eq!(rc::kit_class("cast-stone").unwrap().a, "concrete_wall_008", "{name}: stone and poured concrete keep theirs");
+        eo_render::pbr_pipeline::with_mask(eo_render::pbr_pipeline::BIT_DETAIL_LAYER, || {
+            let city = eo_render::look::city_shader_source();
+            assert_eq!(city.contains("if (layer == CC0_L_BEIGE_WALL_001) {"), room || trim, "{name}");
+            validate(&format!("city with the detail layer ({name})"), &city);
+        });
         for (label, src) in shaders() {
             validate(&format!("{label} ({name})"), &src);
         }

@@ -5,14 +5,12 @@ rasterio 1.4.3, scipy 1.15.3 scikit-image 0.25.2 and osmium 4.3.2. The two downl
 
 import argparse
 import gzip
-import hashlib
 import json
 import struct
 from pathlib import Path
 from urllib.parse import urlencode
 
 import numpy as np
-import osmium
 import rasterio
 from affine import Affine
 from rasterio.features import rasterize
@@ -21,6 +19,8 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 from skimage.feature import peak_local_max
 from skimage.segmentation import watershed
+
+from canopy_common import digest, polygon, read_gzip
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "public/data/sf"
@@ -46,27 +46,9 @@ INPUTS = [
 ]
 
 
-def digest(file):
-    with file.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def read_gzip(file):
-    with gzip.open(file, "rt") as stream:
-        return json.load(stream)
-
-
-def polygon(outer, holes=()):
-    return {
-        "type": "Polygon",
-        "coordinates": [
-            list(zip(ring[::2], ring[1::2])) + [(ring[0], ring[1])]
-            for ring in (outer, *holes)
-        ],
-    }
-
-
 def main():
+    import osmium
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source_dir", type=Path)
     parser.add_argument(

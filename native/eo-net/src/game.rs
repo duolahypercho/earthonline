@@ -114,6 +114,18 @@ impl GameWorld {
     }
 }
 
+/// How long after a crash has settled its dents count for the car, on a server and its clients
+/// alike: a second, for them to have arrived (estimate: a round trip and a resend or two).
+pub const DENTS_LATE_STEPS: u32 = 60;
+
+/// Have the cars of a client's world fold up in a crash as the server's do
+/// (`proto::Accept::folds`). It keeps no crash record: the server does.
+pub fn fold_cars(cw: &mut CollisionWorld) {
+    cw.damage.set_mode(eo_player::damage::DamageMode::Fold);
+    cw.damage.crumple.force = Some(true);
+    cw.damage.crumple.late = DENTS_LATE_STEPS;
+}
+
 /// The landmarks' walkable decks as the collision world takes them
 /// (eo-landmarks access.rs on the drawn ground, the grid's `sample`, as the
 /// renderer builds the landmarks): the same on a server and every client.

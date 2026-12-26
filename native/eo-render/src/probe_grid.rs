@@ -663,6 +663,7 @@ impl Grid {
                     c.face = 0;
                     c.started = self.frame;
                     self.stats.restarted += 1;
+                    crate::cache_log::note("probe_cubes", "restarted by a jump", 6);
                 }
             }
         }
@@ -701,6 +702,7 @@ impl Grid {
             if !self.probes.iter().any(|p| p.anchor == c.anchor && p.wanted) {
                 self.capture = None;
                 self.stats.abandoned += 1;
+            crate::cache_log::note("probe_cubes", "abandoned", 6);
             }
         }
         // a probe out of the set and faded out is forgotten.
@@ -766,6 +768,7 @@ impl Grid {
         p.cur = Some(c.slot);
         p.captured = Some((bucket, sky_up));
         self.stats.captures += 1;
+        crate::cache_log::note("probe_cubes", "captured", 6);
         let frames = (frame - c.started + 1) as u32;
         self.stats.last_capture_frames = frames;
         self.stats.capture_frames_sum += frames as u64;

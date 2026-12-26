@@ -571,6 +571,14 @@ pub struct SupermarketSceneHandles {
     pub door_right_vertex_count: usize,
 }
 
+impl SupermarketSceneHandles {
+    /// The sliding doors' vertices, which the doors rewrite as they open.
+    pub fn door_vertex_ranges(&self) -> [std::ops::Range<u32>; 2] {
+        [(self.door_left_vertex_base, self.door_left_vertex_count), (self.door_right_vertex_base, self.door_right_vertex_count)]
+            .map(|(first, count)| first as u32..(first + count) as u32)
+    }
+}
+
 impl Supermarket {
     /// Load and verify the Bay Market GLBs and manifest, fitting the 24 m x 24 m
     /// floor plan onto `b` (SF building `79377222`) at the sampled terrain grade.
@@ -1339,7 +1347,7 @@ impl SlidingDoors {
     /// Write the leaves as they stand into the renderer's vertex buffer.
     pub fn upload(&self, r: &eo_render::Renderer, q: &eo_render::wgpu::Queue) {
         for leaf in [&self.left, &self.right] {
-            r.write(q, eo_render::upload::Target::Vertex, (leaf.first * std::mem::size_of::<Vertex>()) as u64, bytemuck::cast_slice(&leaf.live));
+            r.write_moved(q, leaf.first as u32, &leaf.live);
         }
     }
 }

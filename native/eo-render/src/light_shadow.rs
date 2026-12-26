@@ -280,6 +280,11 @@ pub struct LightShadowStats {
     /// Frames the passes ran, and frames they were skipped with an option on (no light lit).
     pub frames: u64,
     pub skipped: u64,
+    /// (`--idle-lamp-maps-rest`) frames in which a depth pass with its option on was left out.
+    pub rested: u64,
+    /// The last frame's word for [the lamps' pass, the headlights']: "rest", or why it was not
+    /// (`lamp_maps_rest::why`; "switch-off", "no-lights": no pass ran at all).
+    pub rest_why: [&'static str; 2],
 }
 
 /// One frame's selection as the GPU left it (`LightShadowGpu::readback`).
@@ -549,6 +554,7 @@ impl LightShadowGpu {
                 None => r.look.set_light_shadows(None, None),
             }
             let lamp_props_capacity = g.as_ref().map_or(0, |gpu| gpu.records.lamp_props);
+            crate::cache_log::note("lamp_shadow_tiles", "atlas rebuilt", layout.map_or(0, |l| u64::from(l.lamps)));
             *self.stats.lock().unwrap() = LightShadowStats { layout, bytes, lamp_props_capacity, ..Default::default() };
         }
         let Some(gpu) = g.as_mut() else { return };
@@ -612,7 +618,10 @@ impl LightShadowGpu {
         };
         if !r.look.sky.shadow_lights_on(lamps_on) {
             // No active sources need maps. The gather's records keep their 0.
-            self.stats.lock().unwrap().skipped += 1;
+            let mut stats = self.stats.lock().unwrap();
+            stats.skipped += 1;
+            stats.rest_why = ["no-lights"; 2];
+            drop(stats);
             off(enc, "no lights");
             return;
         }
@@ -621,6 +630,15 @@ impl LightShadowGpu {
             return;
         };
         let l = gpu.layout;
+        // (`--idle-lamp-maps-rest`) a group no light can be in this frame draws nothing: its
+        // depth pass is left out. The compute pass runs as always.
+        let why = if crate::lamp_maps_rest::wanted() { r.look.sky.lamp_maps_why() } else { ["switch-off"; 2] };
+        let drawn = [lamps_on && why[0] != crate::lamp_maps_rest::REST, heads_on && why[1] != crate::lamp_maps_rest::REST];
+        {
+            let mut stats = self.stats.lock().unwrap();
+            stats.rest_why = [if lamps_on { why[0] } else { "option-off" }, if heads_on { why[1] } else { "option-off" }];
+            stats.rested += u64::from(drawn != [lamps_on, heads_on]);
+        }
         enc.clear_buffer(&gpu.lists, 0, None);
         // the selection and the culls: the lamps' slot (the headlights' when only they are on).
         let first = if lamps_on { lighting::Q_LIGHT_SHADOWS } else { lighting::Q_HEADLIGHT_SHADOWS };
@@ -628,7 +646,9 @@ impl LightShadowGpu {
             lighting::empty_span(enc, ts, lighting::Q_LIGHT_SHADOWS, "light shadows (off)");
         }
         {
-            let tw = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + first), end_of_pass_write_index: None });
+            // the span's end is the compute pass's where the depth pass that writes it rests
+            let rests = if lamps_on { !drawn[0] } else { !drawn[1] };
+            let tw = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + first), end_of_pass_write_index: rests.then_some(b + first + 1) });
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light shadows (select, cull)"), timestamp_writes: tw });
             pass.set_bind_group(0, cbg, &[]);
             let lights = crate::sky::FRAME_LIGHT_CAP.div_ceil(64);
@@ -659,6 +679,12 @@ impl LightShadowGpu {
             if !on {
                 if group == 1 {
                     lighting::empty_span(enc, ts, slot, "headlight shadows (off)");
+                }
+                continue;
+            }
+            if !drawn[group as usize] {
+                if group == 1 && lamps_on {
+                    lighting::empty_span(enc, ts, slot, "headlight shadows (resting)");
                 }
                 continue;
             }
@@ -877,10 +903,11 @@ const _: () = assert!(HEAD_WORDS == 17);
 
 fn atlas_probe(
     ctx: &crate::GpuContext, gpu: &Gpu, sky: &crate::sky::SkyGpu, instances: &wgpu::Buffer,
-) -> anyhow::Result<(Vec<u32>, Vec<u32>)> {
+) -> anyhow::Result<(Vec<u32>, Vec<u32>, Option<f64>)> {
     use wgpu::BufferUsages as U;
     let d = &ctx.device;
     let label = Some("saved local shadow tiles");
+    let clock = ctx.timestamps.then(|| d.create_query_set(&wgpu::QuerySetDescriptor { label, ty: wgpu::QueryType::Timestamp, count: 2 }));
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label, source: wgpu::ShaderSource::Wgsl(atlas_probe_source(gpu.records).into()),
     });
@@ -913,7 +940,8 @@ fn atlas_probe(
     });
     let mut enc = d.create_command_encoder(&Default::default());
     {
-        let mut pass = enc.begin_compute_pass(&Default::default());
+        let timestamp_writes = crate::lighting::compute_writes(clock.as_ref().map(|q| (q, 0)), 0);
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label, timestamp_writes });
         pass.set_pipeline(&pipe);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(64, gpu.layout.tiles().max(ALL_LISTS), 1);
@@ -926,7 +954,22 @@ fn atlas_probe(
     ctx.queue.submit([enc.finish()]);
     let mut data: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &read)?);
     let selected = data.split_off(data.len() - MAX_HEADLIGHTS as usize * HEAD_WORDS);
-    Ok((data, selected))
+    let took = clock.map(|q| span_ms(ctx, &q)).transpose()?;
+    Ok((data, selected, took))
+}
+
+/// The time between the two stamps of `clock`, whose commands the GPU has ended: Metal gives
+/// no counters to a command buffer that writes them.
+fn span_ms(ctx: &crate::GpuContext, clock: &wgpu::QuerySet) -> anyhow::Result<f64> {
+    use wgpu::BufferUsages as U;
+    let buf = |usage| ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("pass span"), size: 16, usage, mapped_at_creation: false });
+    let (resolved, read) = (buf(U::QUERY_RESOLVE | U::COPY_SRC), buf(U::COPY_DST | U::MAP_READ));
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    enc.resolve_query_set(clock, 0..2, &resolved, 0);
+    enc.copy_buffer_to_buffer(&resolved, 0, &read, 0, 16);
+    ctx.queue.submit([enc.finish()]);
+    let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &read)?);
+    Ok(ticks[1].saturating_sub(ticks[0]) as f64 * ctx.queue.get_timestamp_period() as f64 / 1e6)
 }
 
 /// Counters bracket one still draw. A retained map from a previous night
@@ -1008,12 +1051,13 @@ impl<'a> AtlasCandidate<'a> {
         // Without agents the shader selects zero vehicles. A read-only
         // placeholder keeps the probe layout valid for lamp-only scenes.
         let (instances, _, count) = agents.unwrap_or((&gpu.table, &gpu.table, 0));
-        let (data, selected) = atlas_probe(ctx, gpu, &self.renderer.look.sky, instances)?;
+        let (data, selected, took) = atlas_probe(ctx, gpu, &self.renderer.look.sky, instances)?;
         let (lights, clusters) = self.renderer.look.sky.lights_readback(ctx)?;
         let maps_enabled = !shadow.maps_unread.load(std::sync::atomic::Ordering::Relaxed);
         let mut report = atlas_report(gpu.layout, gpu.records, after.frames as u32, &data, &lights, &clusters, maps_enabled)?;
         attach_winning_agents(&mut report, &selected, count)?;
         report["frame"] = saved.into();
+        report["readback_ms"] = took.into();
         report["city_geometry_bound"] = gpu.city_ok.into();
         report["grove_descriptors_live"] = gpu.grove_active.into();
         Ok(report)
@@ -1187,7 +1231,10 @@ fn atlas_report(
             None
         };
         let expected_pad = if maps_enabled { slot.map_or(-1., |id| (id + 1) as f32) } else { -1. };
-        ensure!(light.pad == expected_pad
+        // (`storey_lamps.rs`) an interior practical without a map holds the height it stops at.
+        let storey = slot.is_none() && matches!(light.kind, crate::shop_lights::SHOP_LIGHT_KIND | crate::interior_volumes::INTERIOR_SHADOW_LIGHT_KIND) && light.pad < -500. && crate::storey_lamps::active()
+            && (-200. ..light.pos[1]).contains(&(light.pad + crate::storey_lamps::PAD_BASE));
+        ensure!(storey || light.pad == expected_pad
             || (matches!(light.kind, 0 | 3) && light.pad == expected_pad + 0.25),
             "local light {i} at {:?} has pad {} for selected tile {slot:?}", light.pos, light.pad);
         if light.pad < 1. { continue; }
@@ -1640,6 +1687,63 @@ mod tests {
         let radial = (1. - (r2 / f64::from(l.range).powi(2)).powi(2)).max(0.).powi(2);
         let y = DVec3::from_array(l.color.map(f64::from)).dot(DVec3::new(0.2126, 0.7152, 0.0722));
         f64::from(l.intensity) * y * wi.y.max(0.) * cone * radial / r2.max(0.04)
+    }
+
+    // (`--idle-lamp-maps-rest`) by day far above a platform, then down to it, up and down again:
+    // the atlas after each frame is what it is without the switch, texel for texel.
+    #[test]
+    #[ignore = "requires a GPU adapter"]
+    fn idle_lamp_maps_rest_leaves_the_atlas() {
+        use crate::camera::Camera;
+        use crate::look::{LookOptions, ShaderFeatures, with_shader_features};
+        use crate::scene::{GpuObject, ObjectKind, Vertex};
+        use crate::shop_lights::{INTERIOR_TUBE_X_KIND, interior_practical};
+        use crate::sky::SkyOptions;
+        use crate::{GpuContext, GpuOptions, Renderer};
+
+        let _held = crate::lab::test_toggles();
+        let opts = GpuOptions::default();
+        let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
+        let lighting = LightingOptions { light_shadows: 1, ..LightingOptions::OFF };
+        let features = ShaderFeatures { lx_bits: lighting.mask(), interior_volumes: true, source_lighting: true, ..ShaderFeatures::NONE };
+        let run = |rest: &str| {
+            crate::lab::set_toggles(Some([("idle_lamp_maps_rest".to_string(), rest.to_string())].into()));
+            with_shader_features(features, || {
+                let floor = [[-5., -9., -9.], [0., -9., 1.], [5., -9., -9.]].map(|pos| Vertex { pos, normal: 0, color: 0xff80_8080 });
+                let obj = GpuObject::new(ObjectKind::Building, [-5., -9., -9.], [5., -9., 1.], 0, 3, 0);
+                let mut r = Renderer::from_parts(&ctx, &floor, &[0, 1, 2], &[obj], wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+                let sky = SkyOptions { lights: true, clouds: false, fog: false, taa: false, ..SkyOptions::default() };
+                let opts = LookOptions { sky, lighting, interior_volumes: true, ..r.look.options };
+                r.look.set_options(&ctx.device, opts);
+                r.look.set_time_of_day(13.);
+                // the city by day as it is in the game: tunnels drawn, so the bores' pool keeps the
+                // passes running, with no bore's lamp resident (without it they never run at all)
+                r.look.sky.set_bore(None, true);
+                r.look.sky.set_shop_lights(&ctx.queue, &[interior_practical([0., -6., -4.], [0., -1., 0.], [1.; 3], 200., 4., 0.4, INTERIOR_TUBE_X_KIND, true)]);
+                let mut seen = Vec::new();
+                for height in [30., 30., -7., -7., 30., -7.] {
+                    let cam = Camera::new(glam::Vec3::new(0., height, 0.), 0., 0., 16. / 9.);
+                    r.update(&ctx.queue, &cam);
+                    let mut enc = ctx.device.create_command_encoder(&Default::default());
+                    r.look.encode_sky_lights(&mut enc, None, None, None);
+                    r.light_shadow.encode(&mut enc, &r, None);
+                    ctx.queue.submit([enc.finish()]);
+                    let sel = r.light_shadow.readback(&ctx).unwrap();
+                    seen.push((r.light_shadow.atlas_readback(&ctx).unwrap().2, sel));
+                }
+                (seen, r.light_shadow.stats())
+            })
+        };
+        let (before, off) = run("0");
+        let (after, on) = run("1");
+        assert_eq!(off.rested, 0);
+        assert_eq!(on.rested, 3, "the three frames above rest");
+        for (frame, (a, b)) in before.iter().zip(&after).enumerate() {
+            assert_eq!(a.1, b.1, "selection of frame {frame}");
+            assert!(a.0 == b.0, "atlas of frame {frame}");
+        }
+        assert_eq!(after[2].1.lamps_shadowed, 1, "{:?}", after[2].1);
+        assert!(after[2].0.iter().any(|&v| v != u16::MAX && v != 0), "the floor casts into the map");
     }
 
     // Inspect both production compute passes in one encoder. The receiver is

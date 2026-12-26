@@ -265,7 +265,7 @@ fn complete_scan_catalog() -> Vec<&'static str> {
 #[test]
 fn expanded_city_registration_maps_active_scans_and_ordinary_uv4k() {
     let catalog = complete_scan_catalog();
-    assert_eq!(catalog.len(), 52);
+    assert_eq!(catalog.len(), 53);
     let authored: Vec<_> = (0..76).map(|i| format!("uv4k-layer-{i}")).collect();
     for shared in [false, true] {
         let r = CityRegistration::select(
@@ -277,7 +277,7 @@ fn expanded_city_registration_maps_active_scans_and_ordinary_uv4k() {
         assert!(r.deferred_reason.is_none());
         assert_eq!(r.slices, 4);
         assert_eq!(&r.sources[..CITY.len()], &CITY);
-        assert_eq!(r.sources.len(), if shared { catalog.len() } else { 36 });
+        assert_eq!(r.sources.len(), if shared { catalog.len() } else { 37 });
         let first_virtual = r.remap.len() - r.sources.len();
         let mut permutation = r.remap.clone();
         permutation.sort_unstable();
@@ -319,11 +319,11 @@ fn expanded_city_registration_defers_only_when_capacity_requires() {
     let select = |limits, budget| CityRegistration::select(
         catalog.clone(), vec![], 5097, true, limits, budget,
     );
-    let city_budget = table_bytes(36) + vt::PAGE_BYTES as u64;
+    let city_budget = table_bytes(37) + vt::PAGE_BYTES as u64;
     let r = select(DeviceLimits::UNBOUNDED, city_budget);
     assert!(r.active);
     assert!(!r.shared_active);
-    assert_eq!(r.sources.len(), 36);
+    assert_eq!(r.sources.len(), 37);
     assert_eq!(r.deferred_reason, Some("page and table exceed upload budget"));
 
     let original_budget = CITY_LAYOUT.table() + vt::PAGE_BYTES as u64;

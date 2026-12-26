@@ -14,7 +14,7 @@
 //! each leaf (`LeafInstance`, 19 f32 and a u32). Written via a temporary file and a rename.
 
 use super::grow2::{Regime, plan};
-use super::grow3::{Hero, Season, grow_pollard};
+use super::grow3::{Hero, PlaneLook, Season, grow_pollard_with};
 use super::skeleton::{V3, add, cross, dot, len, mul, norm, perpendicular, sub};
 use super::weld3::{CELL_M, Field, WoodMesh, simplify, weld};
 use super::{Taxon, VARIANTS};
@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 const FORMAT: &str = "eo-props arbor3 hero v1";
 const MAGIC: &[u8; 8] = b"EOARBOR3";
+/// (`--plane-look`) a cook of the look's trees: the same layout.
+const MAGIC_LOOK: &[u8; 8] = b"EOARBORL";
 const SOURCES: &[&[u8]] = &[include_bytes!("hero3.rs"), include_bytes!("grow3.rs"), include_bytes!("weld3.rs"), include_bytes!("grow2.rs"), include_bytes!("skeleton.rs")];
 
 /// The hero level's old wood (triangles).
@@ -67,6 +69,9 @@ pub struct HeroForm {
     pub wood: WoodMesh,
     pub shoots: WoodMesh,
     pub leaves: Vec<LeafInstance>,
+    /// Grown with `PlaneLook` on: a leaf's `tint[0]` is its hue turn, and the renderer draws the
+    /// plane's plated bark.
+    pub look: bool,
 }
 
 /// The pool variants the plane's plan pollards (the ones grown to the leaf).
@@ -80,7 +85,7 @@ fn f3(v: V3) -> [f32; 3] {
 
 /// The points a shoot's tube keeps: its ends and the fewest between that hold its axis within
 /// `SHOOT_TOL_M` of the grown path (Douglas-Peucker).
-fn keep(pts: &[V3]) -> Vec<usize> {
+fn keep(pts: &[V3], tol: f64) -> Vec<usize> {
     let n = pts.len();
     let mut mark = vec![false; n];
     (mark[0], mark[n - 1]) = (true, true);
@@ -97,7 +102,7 @@ fn keep(pts: &[V3]) -> Vec<usize> {
                 (k, len(sub(w, mul(c, (dot(w, c) / cl).clamp(0.0, 1.0)))))
             })
             .fold((i, 0.0), |m, x| if x.1 > m.1 { x } else { m });
-        if d > SHOOT_TOL_M {
+        if d > tol {
             mark[far] = true;
             stack.push((i, far));
             stack.push((far, j));
@@ -112,7 +117,8 @@ fn shoot_tubes(h: &Hero) -> WoodMesh {
     let mut m = WoodMesh::default();
     let s = SHOOT_SIDES;
     for sh in &h.shoots {
-        let k = keep(&sh.pts);
+        // (`--plane-look`: a millimetre closer, the more curved shoots' stalks kept on their wood)
+        let k = keep(&sh.pts, if h.look { SHOOT_TOL_M - 0.001 } else { SHOOT_TOL_M });
         let pts: Vec<V3> = k.iter().map(|&i| sh.pts[i]).collect();
         let radii: Vec<f64> = k.iter().map(|&i| sh.radii[i]).collect();
         let base = m.positions.len() as u32;
@@ -150,9 +156,21 @@ fn shoot_tubes(h: &Hero) -> WoodMesh {
 
 /// A pool variant's hero level, grown for `season`.
 pub fn build(variant: usize, season: Season) -> HeroForm {
-    let h = grow_pollard(variant, season);
+    build_with(variant, season, PlaneLook::default())
+}
+
+/// `build` with the look options.
+pub fn build_with(variant: usize, season: Season, look: PlaneLook) -> HeroForm {
+    let h = grow_pollard_with(variant, season, look);
     let field = Field::new(&h);
-    let wood = simplify(&weld(&field, CELL_M), HERO_WOOD_TRIS, 0.004);
+    let welded = weld(&field, CELL_M);
+    let mut error = 0.004;
+    let mut wood = simplify(&welded, HERO_WOOD_TRIS, error);
+    // (`--plane-look`) the burls can stop the simplifier at its error before the budget
+    while look.on && wood.triangles() > HERO_WOOD_TRIS && error < 1.0 {
+        error *= 2.0;
+        wood = simplify(&welded, HERO_WOOD_TRIS, error);
+    }
     let shoots = shoot_tubes(&h);
     let height = h.leaves.iter().map(|l| l.foot[1]).fold(h.fork[1], f64::max);
     let leaves = h
@@ -171,13 +189,17 @@ pub fn build(variant: usize, season: Season) -> HeroForm {
             map: l.map as u32,
         })
         .collect();
-    HeroForm { variant, height, wood, shoots, leaves }
+    HeroForm { variant, height, wood, shoots, leaves, look: look.on }
 }
 
-pub(super) fn cache_key(season: Season) -> String {
+pub(super) fn cache_key(season: Season, look: PlaneLook) -> String {
     let mut h = Sha256::new();
     h.update(FORMAT.as_bytes());
     h.update(format!("{season:?}").as_bytes());
+    if look.on {
+        h.update(b"plane-look");
+        h.update(LEAVES_PROVENANCE.as_bytes());
+    }
     for s in SOURCES {
         h.update(s);
     }
@@ -187,7 +209,12 @@ pub(super) fn cache_key(season: Season) -> String {
 /// Every hero variant's hero level, built on worker threads (or read from the cache under
 /// `cache_dir`).
 pub fn cook_heroes(cache_dir: Option<&Path>, season: Season) -> Result<Arc<Vec<HeroForm>>> {
-    let path = cache_dir.map(|c| c.join("props").join(format!("arbor3-{}.bin", cache_key(season))));
+    cook_heroes_with(cache_dir, season, PlaneLook::default())
+}
+
+/// `cook_heroes` with the look options (eo-app `--plane-look`).
+pub fn cook_heroes_with(cache_dir: Option<&Path>, season: Season, look: PlaneLook) -> Result<Arc<Vec<HeroForm>>> {
+    let path = cache_dir.map(|c| c.join("props").join(format!("arbor3-{}.bin", cache_key(season, look))));
     if let Some(p) = &path
         && let Ok(bytes) = std::fs::read(p)
     {
@@ -198,7 +225,7 @@ pub fn cook_heroes(cache_dir: Option<&Path>, season: Season) -> Result<Arc<Vec<H
     }
     let vs = hero_variants();
     let forms: Vec<HeroForm> = std::thread::scope(|s| {
-        let handles: Vec<_> = vs.iter().map(|&v| s.spawn(move || build(v, season))).collect();
+        let handles: Vec<_> = vs.iter().map(|&v| s.spawn(move || build_with(v, season, look))).collect();
         handles.into_iter().map(|h| h.join().expect("arbor3 build")).collect()
     });
     if let Some(p) = &path {
@@ -241,7 +268,7 @@ pub fn encode(forms: &[HeroForm]) -> Vec<u8> {
             p.extend_from_slice(&l.map.to_le_bytes());
         }
     }
-    let mut out = MAGIC.to_vec();
+    let mut out = if forms.iter().any(|f| f.look) { MAGIC_LOOK } else { MAGIC }.to_vec();
     out.extend_from_slice(&Sha256::digest(&p));
     out.extend_from_slice(&p);
     out
@@ -277,7 +304,7 @@ impl Reader<'_> {
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Vec<HeroForm>> {
-    if bytes.len() < 40 || &bytes[..8] != MAGIC {
+    if bytes.len() < 40 || (&bytes[..8] != MAGIC && &bytes[..8] != MAGIC_LOOK) {
         bail!("not an arbor3 cook");
     }
     let payload = &bytes[40..];
@@ -298,7 +325,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Vec<HeroForm>> {
             let (foot, width, axis, fold, face, curl, stalk, twist, tint) = (r.v3()?, r.f32()?, r.v3()?, r.f32()?, r.v3()?, r.f32()?, r.v3()?, r.f32()?, r.v3()?);
             leaves.push(LeafInstance { foot, width, axis, fold, face, curl, stalk, twist, tint, map: r.u32()? });
         }
-        forms.push(HeroForm { variant, height, wood, shoots, leaves });
+        forms.push(HeroForm { variant, height, wood, shoots, leaves, look: &bytes[..8] == MAGIC_LOOK });
     }
     Ok(forms)
 }
@@ -366,7 +393,7 @@ pub struct HeroDraw {
     /// Tree-local, y up, m; UVs y-up within the leaf's tile (a leaf's x, 1 - y); colours linear
     /// (the bark's tint; a leaf's crown tone times its own value jitter).
     pub mesh: crate::eztree::EzMesh,
-    /// By vertex: a leaf's map (0-3); 0 on the wood.
+    /// By vertex: a leaf's map (0-3); 0 on the wood (`--plane-look`: 1 on this year's shoots).
     pub map: Vec<u8>,
     /// By vertex: a leaf's id 0-254 from its index (255, `form::NO_CARD`, on the wood).
     pub leaf_id: Vec<u8>,
@@ -417,8 +444,48 @@ fn bark_tint(p: V3) -> [f64; 3] {
             c[i] += (sp.mottle_tint[i] - c[i]) * k;
         }
     }
-    let root = 0.82 + 0.18 * (p[1].max(0.0) / 1.2).min(1.0);
+    let root = root_shade(p[1]);
     c.map(|v| v * root)
+}
+
+/// The bark's darkening toward the foot, by height (m).
+fn root_shade(y: f64) -> f64 {
+    0.82 + 0.18 * (y.max(0.0) / 1.2).min(1.0)
+}
+
+/// The plane's mean bark tint as `draw` paints it off `--plane-look` (away from the foot), the
+/// level the plated bark keeps: sampled over a 4 m cube.
+pub fn mean_bark_tint() -> [f64; 3] {
+    let mut s = [0.0; 3];
+    const N: usize = 16;
+    for x in 0..N {
+        for y in 0..N {
+            for z in 0..N {
+                let c = bark_tint([x as f64 * 0.25, 2.0 + y as f64 * 0.25, z as f64 * 0.25]);
+                for k in 0..3 {
+                    s[k] += c[k];
+                }
+            }
+        }
+    }
+    s.map(|v| v / (N * N * N) as f64)
+}
+
+/// What turning a linear colour `c` by `angle` (radians of Oklab hue, B. Ottosson 2020) multiplies
+/// each of its channels by.
+pub fn hue_turn(c: [f64; 3], angle: f64) -> [f64; 3] {
+    let l = (0.412_221_470_8 * c[0] + 0.536_332_536_3 * c[1] + 0.051_445_992_9 * c[2]).cbrt();
+    let m = (0.211_903_498_2 * c[0] + 0.680_699_545_1 * c[1] + 0.107_396_956_6 * c[2]).cbrt();
+    let s = (0.088_302_461_9 * c[0] + 0.281_718_837_6 * c[1] + 0.629_978_700_5 * c[2]).cbrt();
+    let lum = 0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s;
+    let a = 1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s;
+    let b = 0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s;
+    let (a, b) = (a * angle.cos() - b * angle.sin(), a * angle.sin() + b * angle.cos());
+    let l = (lum + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+    let m = (lum - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+    let s = (lum - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
+    let out = [4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s, -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s, -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701_0 * s];
+    std::array::from_fn(|k| (out[k] / c[k].max(1e-6)).max(0.0))
 }
 
 fn v64(p: [f32; 3]) -> V3 {
@@ -430,17 +497,19 @@ fn v64(p: [f32; 3]) -> V3 {
 pub fn draw(f: &HeroForm, maps: &[LeafMap; 4], k: f64) -> HeroDraw {
     let mut d = HeroDraw::default();
     let m = &mut d.mesh;
-    // the wood, then the shoots: part 0
-    for w in [&f.wood, &f.shoots] {
+    // the wood, then the shoots: part 0. (`--plane-look`: the bark's colours are its texture's, so
+    // the vertex keeps only the darkening at the foot, and the shoots are marked)
+    for (wi, w) in [&f.wood, &f.shoots].into_iter().enumerate() {
         let base = m.positions.len() as u32;
         for (p, n) in w.positions.iter().zip(&w.normals) {
             let p = mul(v64(*p), k);
             m.positions.push(f3(p));
             m.normals.push(*n);
             m.uvs.push([0.5, 0.5]);
-            m.colors.push(bark_tint(p).map(|c| c as f32));
+            let c = if f.look { [root_shade(p[1]); 3] } else { bark_tint(p) };
+            m.colors.push(c.map(|c| c as f32));
             m.part.push(0);
-            d.map.push(0);
+            d.map.push((f.look && wi == 1) as u8);
             d.leaf_id.push(super::NO_CARD);
         }
         m.indices.extend(w.indices.iter().map(|i| base + i));
@@ -474,10 +543,17 @@ pub fn draw(f: &HeroForm, maps: &[LeafMap; 4], k: f64) -> HeroDraw {
     let mids: Vec<V3> = frames.iter().map(|q| add(q.base, mul(q.a, 0.5 * q.lm.base[1] * q.s))).collect();
     let areas: Vec<f64> = frames.iter().map(|q| q.s * q.s * q.lm.opaque).collect();
     let light = super::crown_bake::from_leaves(&mids, &areas);
+    // (`--plane-look`) the plane's measured upper face, the colour the hue turns are taken about
+    let upper = f.look.then(|| super::Cards::get().ok().map(|c| c.of(Taxon::LondonPlane).upper)).flatten();
     const ROWS: [f64; 3] = [0.0, 0.5, 1.0];
     for (i, (l, q)) in f.leaves.iter().zip(&frames).enumerate() {
         let tone = (light[i].tone * (1.0 + 0.5 * l.tint[2] as f64)).clamp(0.0, 1.0) as f32;
         let id = (i % 255) as u8;
+        // (above 1 is allowed: the renderer brings a leaf back under 1 keeping its hue)
+        let color = match upper {
+            Some(u) => hue_turn(u, l.tint[0] as f64).map(|r| tone * r as f32),
+            None => [tone; 3],
+        };
         let first = m.positions.len() as u32;
         let (fx, fy, bx, by) = (q.lm.foot[0], q.lm.foot[1], q.lm.base[0], q.lm.base[1]);
         let h = STALK_STRIP;
@@ -485,7 +561,7 @@ pub fn draw(f: &HeroForm, maps: &[LeafMap; 4], k: f64) -> HeroDraw {
             m.positions.push(f3(p));
             m.normals.push([0.0; 3]);
             m.uvs.push([uv[0] as f32, (1.0 - uv[1]) as f32]);
-            m.colors.push([tone; 3]);
+            m.colors.push(color);
             m.part.push(1);
             d.map.push(l.map as u8 % 4);
             d.leaf_id.push(id);

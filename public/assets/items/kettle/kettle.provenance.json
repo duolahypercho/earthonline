@@ -1,0 +1,170 @@
+{
+ "version": "hard-kettle-v1",
+ "title": "kettle",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "stainless whistling kettle modelled from scratch; flame tint, water marks, finger prints"
+ ],
+ "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
+ "assets": {
+  "kettle": {
+   "path": "external/household-items/kettle/kettle.glb",
+   "sha256": "7ca47ab2c05a2eace26805098608f74fb62dcdb79f515b10c5e6dac7174641d2",
+   "bytes": 579692,
+   "triangles": 6584,
+   "dimensionsM": [
+    0.2322,
+    0.2326,
+    0.192
+   ],
+   "sourceSha256": "7ca47ab2c05a2eace26805098608f74fb62dcdb79f515b10c5e6dac7174641d2",
+   "sourceBytes": 579692
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Plastic010_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+   "bytes": 638778
+  },
+  {
+   "file": "Plastic010_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+   "bytes": 3220864
+  },
+  {
+   "file": "Plastic010_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Plastic010",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+   "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+   "bytes": 2011305
+  },
+  {
+   "file": "Metal049A_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "c1a10d52fdff335204c5105531e563f4cb36e48df2cdf2f2be2fa4535a31a658",
+   "bytes": 1968543
+  },
+  {
+   "file": "Metal049A_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "8c85a1e25aeb40bf8c00d03e2ba7caee6ecc5692a4c33d3b12e80cdc3c1d8113",
+   "bytes": 1291902
+  },
+  {
+   "file": "Metal049A_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "037db8698cbb75d85ea377e1ce75ee0b54dcf4d481fe4ca6dfc92202bb02b81c",
+   "bytes": 1308267
+  },
+  {
+   "file": "Metal049A_2K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "840760dbcea6fb163553d93c1617950f0e190b18ceb0e1c7d7b005f57ffc5b66",
+   "bytes": 20213
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
+   "extras.py": "28248162d391e593c9cf47f3e0370ccffa1e5a07565b220700238248d525bd82"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Plastic010_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "9e966978debc85c05e1e4834e1ac8406d863f9267c396d1580ec2d94fdce9738",
+    "bytes": 638778
+   },
+   {
+    "file": "Plastic010_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "70e36c645d2d6bc9ddc79b86d1275147c52947613fed8ed75dc6aec5d9282187",
+    "bytes": 3220864
+   },
+   {
+    "file": "Plastic010_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Plastic010",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic010_2K-JPG.zip (zip sha256 81aebd803039a36f0c7b9c25d15f1a39a50758214d540df281eac0e13e3cd1a7)",
+    "sha256": "44a1a3eb43252db6c242cd3e777a2e41819e872058e032e3cf8285cc578f35bb",
+    "bytes": 2011305
+   },
+   {
+    "file": "Metal049A_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "c1a10d52fdff335204c5105531e563f4cb36e48df2cdf2f2be2fa4535a31a658",
+    "bytes": 1968543
+   },
+   {
+    "file": "Metal049A_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "8c85a1e25aeb40bf8c00d03e2ba7caee6ecc5692a4c33d3b12e80cdc3c1d8113",
+    "bytes": 1291902
+   },
+   {
+    "file": "Metal049A_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "037db8698cbb75d85ea377e1ce75ee0b54dcf4d481fe4ca6dfc92202bb02b81c",
+    "bytes": 1308267
+   },
+   {
+    "file": "Metal049A_2K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "840760dbcea6fb163553d93c1617950f0e190b18ceb0e1c7d7b005f57ffc5b66",
+    "bytes": 20213
+   }
+  ]
+ }
+}

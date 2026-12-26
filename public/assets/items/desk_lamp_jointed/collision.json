@@ -1,0 +1,19 @@
+{
+ "item": "desk_lamp_jointed",
+ "front": "+Z",
+ "front_is": "lit-side",
+ "boxes": [
+  {
+   "min": [
+    -0.0833,
+    0.0,
+    -0.3054
+   ],
+   "max": [
+    0.1185,
+    0.8926,
+    0.3085
+   ]
+  }
+ ]
+}

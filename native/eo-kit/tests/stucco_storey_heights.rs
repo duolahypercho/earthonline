@@ -23,6 +23,7 @@ fn plan_of(kc: &KitCity, i: usize) -> Option<(String, bool, bool, f64, Vec<f64>)
 
 #[test]
 fn storey_heights_are_on_by_default_keyed_and_reach_the_measured_section() {
+    let _settings = crate::facade_settings();
     assert!(stucco_row::storey_heights(), "on by default");
     let root = eo_kit::repo_root().expect("repo root");
     let (city, kc) = KitCity::load(&root).expect("city");

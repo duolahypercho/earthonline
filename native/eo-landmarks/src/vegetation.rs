@@ -1525,6 +1525,11 @@ pub enum PalmRecord {
     /// `external/osm/SanFrancisco.osm.gz`, sha256 adf13b0a70df1c2d…): its id, latitude and
     /// longitude, and its `species`, `leaf_type` and `height` (metres) tags.
     Osm { node: u64, lat: f64, lon: f64, species: Option<&'static str>, leaf_type: &'static str, height_m: Option<f32> },
+    /// The city's own plan of the park's trees: San Francisco Planning Department, case
+    /// 2011.1355E, the 2013 appeal packet's environmental document and its Figure 12, Proposed
+    /// Tree Plan (a public record; facts only). It gives a place in words or on the drawing,
+    /// `place`, so the point is the row's own.
+    Plan { x: f64, z: f64, species: &'static str, place: &'static str },
 }
 
 /// A latitude and longitude in the table's frame: the city's survey frame
@@ -1538,7 +1543,7 @@ impl PalmRecord {
     /// The record's point in the table's frame ([`sf_plan_xz`]).
     pub fn xz(&self) -> [f64; 2] {
         match *self {
-            PalmRecord::DataSf { x, z, .. } => [x, z],
+            PalmRecord::DataSf { x, z, .. } | PalmRecord::Plan { x, z, .. } => [x, z],
             PalmRecord::Osm { lat, lon, .. } => sf_plan_xz(lat, lon),
         }
     }
@@ -1619,6 +1624,9 @@ pub const PHOENIX_SERIES_SCALE: f32 = 1.24;
 /// * OSM 9756178633-636, young Chilean wine palms (*Jubaea chilensis*, feather, `height` 8 and
 ///   9), drawn 12.2-12.7 m tall: the date palm (the one feather-palm model; Jubaea has none of
 ///   its own, an open question for the owner) at their tagged height.
+/// * The palm in the circle of the 19th Street Promenade, drawn as a stout fan palm: a Canary
+///   Island date palm of 1913 by the city's plan of the park. INFERRED: its size, that of the
+///   Dolores St median's palms of the same kind and years ([`PHOENIX_SERIES_SCALE`]).
 #[rustfmt::skip]
 pub const DOLORES_PALM_RECORDS: &[PalmRecordFix] = &[
     PalmRecordFix { row: [-572.60, 2029.10], was: (101, 1.06, 0.96), record: PalmRecord::DataSf { treeid: 234349, x: -572.6, z: 2029.1, species: "Phoenix canariensis :: Canary Island Date Palm" }, code: 100 + PARK_DATE_PALM, size: PalmSize::Series(PHOENIX_SERIES_SCALE) },
@@ -1630,7 +1638,14 @@ pub const DOLORES_PALM_RECORDS: &[PalmRecordFix] = &[
     PalmRecordFix { row: [-595.92, 2004.63], was: (102, 1.10, 1.10), record: PalmRecord::Osm { node: 9756178635, lat: 37.7598707, lon: -122.4261729, species: Some("Jubaea chilensis"), leaf_type: "palm", height_m: Some(8.0) }, code: 100 + PARK_DATE_PALM, size: PalmSize::Height(8.0) },
     PalmRecordFix { row: [-595.34, 2014.48], was: (102, 1.08, 1.08), record: PalmRecord::Osm { node: 9756178634, lat: 37.7597816, lon: -122.4261662, species: Some("Jubaea chilensis"), leaf_type: "palm", height_m: Some(8.0) }, code: 100 + PARK_DATE_PALM, size: PalmSize::Height(8.0) },
     PalmRecordFix { row: [-594.69, 2021.10], was: (102, 1.06, 1.06), record: PalmRecord::Osm { node: 9756178633, lat: 37.7597217, lon: -122.4261589, species: Some("Jubaea chilensis"), leaf_type: "palm", height_m: Some(8.0) }, code: 100 + PARK_DATE_PALM, size: PalmSize::Height(8.0) },
+    PalmRecordFix { row: [-678.18, 2015.78], was: (100, 0.91, 0.91), record: PalmRecord::Plan { x: -678.18, z: 2015.78, species: "Phoenix canariensis", place: "center of promenade (1913)" }, code: 100 + PARK_DATE_PALM, size: PalmSize::Series(PHOENIX_SERIES_SCALE) },
 ];
+
+/// Dolores palm rows whose species the city's plan of the park names ([`PalmRecord::Plan`]) and
+/// whose drawn model and size stay: the species picks the grown palm's kind (`--grown-palms`,
+/// eo-app `grown_palms`). Figure 12 marks eight Mexican fan palms between the playground and
+/// Dolores St; these two rows stand among them (two more there already are that kind).
+pub const DOLORES_PALM_SPECIES: &[([f64; 2], &str)] = &[([-592.18, 2099.16], "Washingtonia robusta"), ([-601.26, 2096.10], "Washingtonia robusta")];
 
 /// The Dolores palm rows a record within 1 m contradicts that are drawn as the table gives
 /// them, with or without `--no-dolores-palm-records`, until the owner decides (2026-12-09
@@ -3381,7 +3396,7 @@ mod tests {
         };
         let named: std::collections::HashSet<u64> = DOLORES_PALM_RECORDS.iter().map(|f| f.record).chain(DOLORES_PALM_RECORDS_HELD.iter().map(|h| h.record)).filter_map(|r| match r {
             PalmRecord::Osm { node, .. } => Some(node),
-            PalmRecord::DataSf { .. } => None,
+            PalmRecord::DataSf { .. } | PalmRecord::Plan { .. } => None,
         }).collect();
         let near = |lat: f64, lon: f64| {
             let [x, z] = sf_plan_xz(lat, lon);
@@ -3442,9 +3457,14 @@ mod tests {
         out
     }
 
-    /// Whether a record is checked here (an OSM node only where the snapshot is set up).
+    /// Whether a record is checked here (an OSM node only where the snapshot is set up; the
+    /// city's plan is a drawing, no dataset to join).
     fn dolores_checked(r: &PalmRecord) -> bool {
-        matches!(r, PalmRecord::DataSf { .. }) || dolores_data().osm.is_some()
+        match r {
+            PalmRecord::DataSf { .. } => true,
+            PalmRecord::Osm { .. } => dolores_data().osm.is_some(),
+            PalmRecord::Plan { .. } => false,
+        }
     }
 
     /// Every row of the table a DataSF record or OSM node within 1 m contradicts (palm against
@@ -3502,7 +3522,7 @@ mod tests {
                     assert_eq!(d.list.species[t.species as usize], species, "DataSF {treeid}");
                     Some(d.class_of(species).unwrap_or_else(|| panic!("{species} is not in the species table")))
                 }
-                PalmRecord::Osm { species: Some(s), .. } => Some(d.class_of(s).unwrap_or_else(|| panic!("{s} is not in the species table"))),
+                PalmRecord::Osm { species: Some(s), .. } | PalmRecord::Plan { species: s, .. } => Some(d.class_of(s).unwrap_or_else(|| panic!("{s} is not in the species table"))),
                 PalmRecord::Osm { leaf_type, .. } => Some(match leaf_type {
                     "palm" => "palm",
                     _ => "no-palm",
@@ -3525,6 +3545,9 @@ mod tests {
                 (PalmSize::Series(s), PalmRecord::DataSf { treeid, .. }) => {
                     assert_eq!(s, PHOENIX_SERIES_SCALE, "{f:?}");
                     assert!((234347..=234358).contains(&treeid) && f.code == 100 + PARK_DATE_PALM, "{f:?}: a row of the series");
+                }
+                (PalmSize::Series(s), PalmRecord::Plan { species, .. }) => {
+                    assert_eq!((s, species, f.code), (PHOENIX_SERIES_SCALE, "Phoenix canariensis", 100 + PARK_DATE_PALM), "{f:?}: the series' own kind");
                 }
                 (PalmSize::Series(_), _) => panic!("{f:?}: a series scale with no DataSF series"),
             }

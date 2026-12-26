@@ -17,6 +17,7 @@
 //! any, the shader text, the layouts and every pass are as before.
 
 use crate::lighting;
+use crate::virtual_texture::visible;
 
 /// A G-buffer value (rt_gi_use.wgsl): `A` the indirect diffuse added and the
 /// environment's class; `B` what multiplies an irradiance, the screen-space
@@ -167,6 +168,9 @@ const HOOK: &str = r#"    // (`--rt-gi`, `--rt-reflect`, `--rt-shadows`; rt_comp
         rtg_b = vec4<f32>(select(diffuse / LK_PI * diffuse_share * s.ao * rg_keep, vec3<f32>(0.0), rg_gl_skip), ao4.a);
 // sf:end
         rtg_n = vec4<f32>(normalize(lk_rt_n) * 0.5 + 0.5, select(0.67, 1.0, lk_rt_is_glass));
+// sf:PANE_BITS+
+        if (lk_rt_is_glass) { rtg_n = vec4<f32>(lk_pane_pack(normalize(lk_rt_n)), 1.0); }
+// sf:end
 // sf:PHYSICAL_MATERIALS+
         // D.rgb is the reflection response. A zero response keeps the existing
         // environment without altering the lobe width used by other passes.
@@ -225,7 +229,7 @@ pub fn splice_look_light(src: &str, on: bool) -> String {
         return src.to_string();
     }
     assert!(src.contains(HOOK_MARKER), "look_light.wgsl lost its RT_GI_HOOK marker");
-    src.replace(HOOK_MARKER, HOOK)
+    src.replace(HOOK_MARKER, &crate::rooms_reflect_rooms::hook(HOOK))
 }
 
 /// The city shader's G-buffer values and `fs_rtg` writing those the options
@@ -253,8 +257,14 @@ pub(crate) fn receiver_targets() -> Vec<Option<wgpu::ColorTargetState>> {
     let layout = gbuffer_layout_full(gi || cache, refl, f.rt_shadows, compact_diffuse_gbuf(gi, refl, f), f.pt_restir_di);
     std::iter::once(crate::look::HDR_FORMAT)
         .chain(layout.into_iter().map(|(_, format)| format))
+        .chain(visible::on().then_some(visible::FORMAT))
         .map(|format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL }))
         .collect()
+}
+
+/// A finished opaque receiver as its pass draws it (`receiver_targets`).
+pub(crate) fn finish_receiver(src: String) -> String {
+    if visible::on() { visible::source(src) } else { src }
 }
 
 pub(crate) fn receiver_source(src: &str, input: &str, shade: &str) -> String {
@@ -267,7 +277,7 @@ pub(crate) fn receiver_source(src: &str, input: &str, shade: &str) -> String {
         water_waves: false,
         ..crate::look::shader_features()
     };
-    let hook = crate::look::with_shader_features(mask, || crate::look::sf_select(HOOK));
+    let hook = crate::look::with_shader_features(mask, || crate::look::sf_select(&crate::rooms_reflect_rooms::receiver_hook(src, HOOK)));
     assert!(src.contains(HOOK_MARKER), "receiver is missing the shared lighting hook");
     let mut src = src.replace(HOOK_MARKER, &hook).replacen(
         "const LK_RT_OPAQUE_REFL: bool = false;",
@@ -280,7 +290,7 @@ pub(crate) fn receiver_source(src: &str, input: &str, shade: &str) -> String {
         .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
         .replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
     src.push_str(&crate::look::sf_select(&receiver_wgsl(input, shade)));
-    src
+    finish_receiver(src)
 }
 
 fn receiver_lobes(f: crate::look::ShaderFeatures) -> (bool, bool) {
@@ -337,7 +347,7 @@ pub fn ensure_rt_gbuf_wgsl(src: String, gi: bool, refl: bool, shadows: bool) -> 
     if src.contains("fn fs_rtg") {
         return src;
     }
-    let hook_sel = crate::look::sf_select(HOOK);
+    let hook_sel = crate::look::sf_select(&crate::rooms_reflect_rooms::hook(HOOK));
     let hooked = if src.contains(HOOK_MARKER) {
         src.replace(HOOK_MARKER, &hook_sel)
     } else {
@@ -362,7 +372,8 @@ pub struct RtCompositeView {
     pub shadow_dbg: [f32; 4],
     /// (`--underwater-gi-atten`) x sea_level_y (m), y active (1/0), z waterline blend half-width (m), w scatter gain.
     pub water_gi: [f32; 4],
-    /// (`--restir-di`) x restir_on (0 off, 1 full gb_b, 2 compact 3x-packed gb_b), y weight, zw spare.
+    /// (`--restir-di`) x restir_on (0 off, 1 full gb_b, 2 compact 3x-packed gb_b), y weight, z (`--one-light-cache`) no
+    /// read of the world probes, w a sum: 1 (`--rooms-reflect-rooms`), 2 (`--thin-edges-keep-light`).
     pub restir: [f32; 4],
     /// (`--interior-pbr`) the market's enclosure (rt_scene.rs `pack_interior_box`'s rows: xy origin,
     /// zw extent; the inverse basis; floor, ceiling, 1 when set), zero without it. Written only
@@ -410,6 +421,11 @@ struct State {
     rc_half: Option<RcHalfState>,
     /// Active DRS sub-rectangle inside `gbuf` (`None` when DRS is off).
     active_size: Option<(u32, u32)>,
+    /// (`--drop-replaced-light`) this frame's composite says what it kept, and the target.
+    kept_on: bool,
+    /// the last composite replaced the colour with a debug view
+    replacing: bool,
+    kept: Option<((u32, u32), wgpu::TextureView)>,
 }
 
 /// Half-resolution compute pre-pass for standalone `--radiance-cache` (`!rt_gi`): evaluates the
@@ -498,6 +514,8 @@ pub struct RtComposite {
     bgl: wgpu::BindGroupLayout,
     add: wgpu::RenderPipeline,
     replace: wgpu::RenderPipeline,
+    /// (`--drop-replaced-light`) `add` and `replace` with the `kept` target beside the colour.
+    kept: Option<[wgpu::RenderPipeline; 2]>,
     /// 1 x 1 stand-ins for what an option does not make (rgba16float, r32float).
     stand_in: (wgpu::TextureView, wgpu::TextureView),
     state: std::sync::Mutex<State>,
@@ -533,7 +551,13 @@ pub fn shader_source() -> String {
         s.push_str("\n@group(0) @binding(16) var<storage, read> lx_interiors: array<InteriorVolume>;\n");
         s.push_str(&crate::look::sf_select(&crate::interior_volumes::wgsl_all()));
     }
-    s
+    // (`--one-light-cache`) the probes' read behind a bit, where no traced scene filled their
+    // visibility test, so what it reads is zero
+    if crate::one_light_cache::launched() && s.contains("/* lrc:visibility */ return false;") {
+        crate::rt_waves::swap(&mut s, "((!rt_gi_applied && rc_view.misc.x <= 1.5", "((rc_view.restir.z < 0.5 && !rt_gi_applied && rc_view.misc.x <= 1.5");
+    }
+    crate::thin_edges::mend(&mut s);
+    crate::rooms_reflect_rooms::composite(crate::rt_reflect::mirror::composite(s))
 }
 
 impl RtComposite {
@@ -635,6 +659,10 @@ impl RtComposite {
         };
         let shade_fix = crate::shade_fix::enabled();
         let source = crate::shade_fix::with_enabled(shade_fix, shader_source);
+        // (`--drop-replaced-light`) not where A is compact: it has no sign
+        let kept_source = (crate::city_bins::old_light::requested() && !sf.path_trace && !compact_ab && !rc_compact)
+            .then(|| crate::city_bins::old_light::composite_source(&source))
+            .flatten();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_composite.wgsl"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let layouts: Vec<Option<&wgpu::BindGroupLayout>> = if radiance_cache {
             vec![Some(&bgl), empty_bgl.as_ref(), empty_bgl.as_ref(), rc_bgl]
@@ -642,27 +670,32 @@ impl RtComposite {
             vec![Some(&bgl)]
         };
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("rt-composite"), bind_group_layouts: &layouts, immediate_size: 0 });
-        let pipe = |label: &str, blend: Option<wgpu::BlendState>| {
+        let build = |label: &str, blend: Option<wgpu::BlendState>, module: &wgpu::ShaderModule, kept: bool| {
+            let colour = Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL });
+            let kept_target = Some(wgpu::ColorTargetState { format: crate::city_bins::old_light::KEPT, blend: None, write_mask: wgpu::ColorWrites::ALL });
+            let targets = [colour, kept_target];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some("rc_vs"), compilation_options: Default::default(), buffers: &[] },
+                vertex: wgpu::VertexState { module, entry_point: Some("rc_vs"), compilation_options: Default::default(), buffers: &[] },
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("rc_fs"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })] }),
+                fragment: Some(wgpu::FragmentState { module, entry_point: Some("rc_fs"), compilation_options: Default::default(), targets: &targets[..1 + usize::from(kept)] }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let add = pipe(
-            "rt-composite-add",
-            Some(wgpu::BlendState {
-                color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-                alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-            }),
-        );
-        let replace = pipe("rt-composite-debug", None);
+        let added = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        };
+        let add = build("rt-composite-add", Some(added), &module, false);
+        let replace = build("rt-composite-debug", None, &module, false);
+        let kept = kept_source.map(|source| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_composite.wgsl kept"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+            [build("rt-composite-add-kept", Some(added), &module, true), build("rt-composite-debug-kept", None, &module, true)]
+        });
         let one = |label: &str, format| {
             device
                 .create_texture(&wgpu::TextureDescriptor { label: Some(label), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] })
@@ -735,8 +768,9 @@ impl RtComposite {
             bgl,
             add,
             replace,
+            kept,
             stand_in,
-            state: std::sync::Mutex::new(State { gbuf: None, bg: None, rc_half: None, active_size: None }),
+            state: std::sync::Mutex::new(State { gbuf: None, bg: None, rc_half: None, active_size: None, kept_on: false, replacing: false, kept: None }),
         }
     }
 
@@ -744,6 +778,56 @@ impl RtComposite {
     /// G-buffer and half-res DDGI targets remain allocated at full output size (zero reallocation).
     pub fn set_active_size(&self, active: Option<(u32, u32)>) {
         self.state.lock().unwrap().active_size = active;
+    }
+
+    /// (`--drop-replaced-light`) whether this composite can say what it kept.
+    pub(crate) fn says_kept(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    /// (`--drop-replaced-light`) whether the last composite drew a debug view.
+    pub(crate) fn replacing(&self) -> bool {
+        self.state.lock().unwrap().replacing
+    }
+
+    /// (`--drop-replaced-light`) this frame's composite writes `kept`, a target of `size`.
+    pub(crate) fn set_kept(&self, size: Option<(u32, u32)>) {
+        let mut st = self.state.lock().unwrap();
+        let size = size.filter(|_| self.kept.is_some());
+        st.kept_on = size.is_some();
+        let Some(size) = size else { return };
+        if st.kept.as_ref().map(|k| k.0) != Some(size) {
+            let view = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("rt-composite-kept"),
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::city_bins::old_light::KEPT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            }).create_view(&Default::default());
+            st.kept = Some((size, view));
+        }
+    }
+
+    /// (`--drop-replaced-light`) the target, in a frame that writes it.
+    pub(crate) fn kept_view(&self) -> Option<wgpu::TextureView> {
+        let st = self.state.lock().unwrap();
+        st.kept.as_ref().filter(|_| st.kept_on).map(|k| k.1.clone())
+    }
+
+    /// Nothing was composited: all of the old light is kept.
+    fn keep_all(&self, enc: &mut wgpu::CommandEncoder) {
+        let Some(view) = self.kept_view() else { return };
+        enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rt-composite-kept"),
+            color_attachments: &[Some(kept_attachment(&view))],
+            depth_stencil_attachment: None,
+            timestamp_writes: crate::pass_stamps::stamp("rt-composite-kept").render(),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
     }
 
     /// The G-buffer's formats in attachment order (the city's `opaque_rt_pipeline`).
@@ -1016,6 +1100,7 @@ impl RtComposite {
         let restir_bound = restir_di.filter(|_| self.restir_di);
         let restir_active = restir_bound.is_some();
         if gi.is_none() && refl.is_none() && shadow.is_none() && di_bound.is_none() && !rc_active && !restir_active {
+            self.keep_all(enc);
             lighting::empty_span(enc, ts, lighting::Q_RT_COMPOSITE, "rt-composite (idle)");
             return;
         }
@@ -1161,7 +1246,7 @@ impl RtComposite {
             refl.as_ref().map(|r| r.debug).unwrap_or(0),
             shadow_bound.as_ref().map(|r| r.debug).unwrap_or(0),
         );
-        let glass_on = if glass_bound.is_some() { 1.0 } else { 0.0 };
+        let glass_on = if glass_bound.is_some() { 1.0 + crate::rt_reflect::mirror::composite_flag() } else { 0.0 };
         let gi_mode = if gi.is_some() {
             if path_trace {
                 if self.compact_ab { 3.0 } else { 2.0 }
@@ -1189,8 +1274,10 @@ impl RtComposite {
             restir: [
                 if restir_active { if self.compact_ab { 2.0 } else { 1.0 } } else { 0.0 },
                 1.0,
-                0.0,
-                0.0,
+                // (`--one-light-cache` bit 1) no read of the world probes
+                if crate::one_light_cache::bits() & crate::one_light_cache::COMPOSITE != 0 { 1.0 } else { 0.0 },
+                // a sum: 1 (`--rooms-reflect-rooms`), 2 (`--thin-edges-keep-light`)
+                f32::from(u8::from(crate::rooms_reflect_rooms::active()) + 2 * u8::from(crate::thin_edges::active())),
             ],
             int_origin_extent: interior.map_or([0.0; 4], |b| b[0]),
             int_inv_basis: interior.map_or([0.0; 4], |b| b[1]),
@@ -1217,9 +1304,16 @@ impl RtComposite {
             beginning_of_pass_write_index: if use_rc_half { None } else { Some(b + lighting::Q_RT_COMPOSITE) },
             end_of_pass_write_index: Some(b + lighting::Q_RT_COMPOSITE + 1),
         });
+        st.replacing = debug.0 > 0 || debug.1 > 0 || debug.2 > 0 || rc_dbg_active > 0;
+        let kept_view = st.kept.as_ref().filter(|_| st.kept_on).map(|k| &k.1);
+        let kept = self.kept.as_ref().zip(kept_view);
+        let attachments = [
+            Some(wgpu::RenderPassColorAttachment { view: hdr, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } }),
+            kept.map(|(_, view)| kept_attachment(view)),
+        ];
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("rt-composite"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: hdr, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+            color_attachments: &attachments[..1 + usize::from(kept.is_some())],
             depth_stencil_attachment: None,
             timestamp_writes: tw,
             occlusion_query_set: None,
@@ -1229,7 +1323,9 @@ impl RtComposite {
             pass.set_viewport(0.0, 0.0, active_size.0 as f32, active_size.1 as f32, 0.0, 1.0);
             pass.set_scissor_rect(0, 0, active_size.0, active_size.1);
         }
-        pass.set_pipeline(if debug.0 > 0 || debug.1 > 0 || debug.2 > 0 || rc_dbg_active > 0 { &self.replace } else { &self.add });
+        let replacing = debug.0 > 0 || debug.1 > 0 || debug.2 > 0 || rc_dbg_active > 0;
+        let [add, replace] = kept.map_or([&self.add, &self.replace], |(p, _)| [&p[0], &p[1]]);
+        pass.set_pipeline(if replacing { replace } else { add });
         pass.set_bind_group(0, &st.bg.as_ref().unwrap().1, &[]);
         if let (Some(ebg), Some(rbg)) = (self.empty_bg.as_ref(), rc_bg.filter(|_| self.radiance_cache)) {
             pass.set_bind_group(1, ebg, &[]);
@@ -1237,6 +1333,16 @@ impl RtComposite {
             pass.set_bind_group(3, rbg, &[]);
         }
         pass.draw(0..3, 0..1);
+    }
+}
+
+/// (`--drop-replaced-light`) cleared to 1, all kept: what the composite discards it keeps.
+fn kept_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachment<'_> {
+    wgpu::RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 1.0, b: 0.0, a: 0.0 }), store: wgpu::StoreOp::Store },
     }
 }
 

@@ -1,0 +1,85 @@
+{
+ "item": "desk_lamp_jointed",
+ "units": "m, +Y up, +Z front, item origin",
+ "front": "+Z",
+ "front_is": "lit-side",
+ "bulb": [
+  0.0047,
+  0.7836,
+  0.1886
+ ],
+ "parts": [
+  {
+   "name": "shade",
+   "node": "shade",
+   "asset": "desk_lamp_jointed__shade",
+   "loaded_at": "item origin",
+   "motion": "hinge",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "range_deg": "not verified",
+   "handle_point": [
+    -0.0139,
+    0.8926,
+    0.163
+   ],
+   "note": "pivot estimated from the piece ends; parts do not carry each other (no hierarchy in the loader)",
+   "pivot": [
+    0.0072,
+    0.7624,
+    0.3029
+   ]
+  },
+  {
+   "name": "arm_upper",
+   "node": "arm_upper",
+   "asset": "desk_lamp_jointed__arm_upper",
+   "loaded_at": "item origin",
+   "motion": "hinge",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "range_deg": "not verified",
+   "handle_point": [
+    0.0044,
+    0.8061,
+    0.0842
+   ],
+   "note": "pivot estimated from the piece ends; parts do not carry each other (no hierarchy in the loader)",
+   "pivot": [
+    -0.0,
+    0.786,
+    0.0847
+   ]
+  },
+  {
+   "name": "arm_lower",
+   "node": "arm_lower",
+   "asset": "desk_lamp_jointed__arm_lower",
+   "loaded_at": "item origin",
+   "motion": "hinge",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "range_deg": "not verified",
+   "handle_point": [
+    0.0001,
+    0.5119,
+    -0.2766
+   ],
+   "note": "pivot estimated from the piece ends; parts do not carry each other (no hierarchy in the loader)",
+   "pivot": [
+    -0.0,
+    0.1106,
+    0.0131
+   ]
+  }
+ ]
+}

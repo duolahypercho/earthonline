@@ -10,7 +10,7 @@ mod witness;
 pub(crate) use witness::sun;
 pub(super) use witness::{Witness, publish_witness, report_witness, witness_requested};
 
-const SLOTS: usize = 8;
+pub(super) const SLOTS: usize = 8;
 const VERTICES: u32 = 8192;
 const TRIANGLES: u32 = 4096;
 const DISTANCE_M: f32 = 16.;
@@ -79,13 +79,7 @@ impl Catalog {
         let bindings = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("wind leaf poses"), layout: &pipeline.get_bind_group_layout(0), entries: &entries,
         });
-        let blas = std::array::from_fn(|_| d.create_blas(
-            &wgpu::CreateBlasDescriptor {
-                label: Some("wind leaf BLAS"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
-                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-            },
-            wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size(VERTICES, TRIANGLES * 3)] },
-        ));
+        let blas = std::array::from_fn(|i| super::refit::Moving::new(d, "wind leaf BLAS", i, size(VERTICES, TRIANGLES * 3)));
         let bytes = positions.size() + jobs.size() + remap.size();
         Some(Gpu { meshes: self.meshes, pipeline, bindings, jobs, positions, blas, bytes, view: Default::default() })
     }
@@ -156,7 +150,7 @@ pub(crate) struct Gpu {
     bindings: wgpu::BindGroup,
     jobs: wgpu::Buffer,
     pub(super) positions: wgpu::Buffer,
-    pub(super) blas: [wgpu::Blas; SLOTS],
+    pub(super) blas: [super::refit::Moving; SLOTS],
     pub(crate) bytes: u64,
 }
 
@@ -165,6 +159,8 @@ pub(super) struct Pick {
     pub size: wgpu::BlasTriangleGeometrySizeDescriptor,
     pub first_index: u32,
     pub first_vertex: u32,
+    pub origin: Vec3,
+    pub mesh: super::refit::Mesh,
 }
 
 #[derive(Default)]
@@ -204,7 +200,8 @@ impl Plan {
         job[7] = p.yaw.to_bits();
         job[8..11].copy_from_slice(&p.scale.map(f32::to_bits));
         job[11] = p.model;
-        self.picks.push(Pick { twin, first_index: index, first_vertex, size: size(n, count) });
+        self.picks.push(Pick { twin, first_index: index, first_vertex, size: size(n, count), origin: super::local::origin(Vec3::from_array(p.pos)),
+            mesh: [p.model, base, n, index, count, 0, 0, 0] });
         self.triangles += u64::from(count / 3);
     }
 }
@@ -253,7 +250,7 @@ impl Gpu {
         if plan.picks.is_empty() { return; }
         let work = &plan.jobs[..plan.picks.len()];
         queue.write_buffer(&self.jobs, 0, bytemuck::cast_slice(work));
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("wind leaf poses"), timestamp_writes: None });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("wind leaf poses"), timestamp_writes: crate::pass_stamps::stamp("wind leaf poses").compute() });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bindings, &[]);
         pass.dispatch_workgroups(work.iter().map(|j| j[2]).max().unwrap().div_ceil(64), work.len() as u32, 1);

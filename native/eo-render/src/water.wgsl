@@ -2248,6 +2248,7 @@ fn w_ppr_colour(uv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(w_scene, w_clamp, w_scene_uv(uv), 0.0).rgb;
 }
 
+const W_PPR_SMEAR_WEIGHTS = array<f32, 4>(0.4, 0.27, 0.2, 0.13);
 // What the mirror shows of the frame's geometry along the reflected ray r
 // from the water at `world` (this fragment at `frag`): the flat mirror's
 // source here gives the distance to what stands in the mirror; the wave-tilted
@@ -2270,7 +2271,6 @@ fn w_ppr_reflect(world: vec3<f32>, r: vec3<f32>, frag: vec2<f32>, smear: f32) ->
         return vec4<f32>(0.0);
     }
     let uvq = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-    let wts = array<f32, 4>(0.4, 0.27, 0.2, 0.13);
     var col = vec3<f32>(0.0);
     var hits = 0.0;
     for (var k = 0; k < 4; k = k + 1) {
@@ -2279,8 +2279,8 @@ fn w_ppr_reflect(world: vec3<f32>, r: vec3<f32>, frag: vec2<f32>, smear: f32) ->
         if (sk.x >= 0) {
             let su = (vec2<f32>(sk) + 0.5) / dims;
             let tap = w_ppr_colour(su);
-            col = col + tap * wts[k];
-            hits = hits + wts[k];
+            col = col + tap * W_PPR_SMEAR_WEIGHTS[k];
+            hits = hits + W_PPR_SMEAR_WEIGHTS[k];
         } else if (SF_LIQUID_PHYSICS && k == 0 && s0.x < 0) {
             // Early-out on open-sky pixels when both flat PPR and primary reflected ray miss.
             return vec4<f32>(0.0);
@@ -2381,6 +2381,7 @@ fn w_capillary(p: vec2<f32>, bands: vec2f) -> vec2<f32> {
     return b0 * (WC_GAIN.x * bands.x) + b1 * (WC_GAIN.y * bands.y);
 }
 
+const WS_CHOP_OCTAVES = array<vec3<f32>, 3>(WS_OCT0, WS_OCT1, WS_OCT2);
 fn w_chop(p: vec2<f32>, t: f32, footprint: f32, fine_fade: f32, rough: f32) -> vec2<f32> {
     var sx = 0.0;
     var sz = 0.0;
@@ -2390,9 +2391,8 @@ fn w_chop(p: vec2<f32>, t: f32, footprint: f32, fine_fade: f32, rough: f32) -> v
     if (fine_fade > 0.0) {
         let patchy = mx_noise(vec3<f32>((p.x - t * WS_WIND_DIR.x * 1.4) / WS_PATCH_M, (p.y - t * WS_WIND_DIR.y * 1.4) / WS_PATCH_M, t * 0.03));
         let ruffle = rough * mix(WS_PATCH_RANGE.x, WS_PATCH_RANGE.y, wg_smooth(-0.3, 0.35, patchy));
-        var octs = array<vec3<f32>, 3>(WS_OCT0, WS_OCT1, WS_OCT2);
         for (var i = 0u; i < 3u; i = i + 1u) {
-            let o = octs[i];
+            let o = WS_CHOP_OCTAVES[i];
             let lam = 1.0 / (max(WS_CHOP_ALONG, WS_CHOP_CROSS) * o.x);
             let fade = fine_fade * (1.0 - wg_smooth(lam * WS_RESOLVE.x, lam * WS_RESOLVE.y, footprint));
             if (fade <= 0.0) {
@@ -2445,6 +2445,8 @@ fn w_vc_cloud_shadow(world: vec3<f32>, l: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(mix(tr, skyu.beam.x, stratus), sh_depth);
 }
 
+const W_WALL_TAPS = array<f32, 3>(3.0, 9.0, 20.0);
+const W_FACET_NODES = array<f32, 6>(-2.0, -1.2, -0.4, 0.4, 1.2, 2.0);
 fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) -> Shade {
     let t = wu.cam.w;
     w_frag_px = frag.xy;
@@ -2609,9 +2611,8 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     var wall_near = 0.0;
     if (shore_feat && view_dist < 400.0) {
         let dimsi = w_active_dims();
-        let taps = array<f32, 3>(3.0, 9.0, 20.0);
         for (var k = 0; k < 3; k = k + 1) {
-            let q = vec2<i32>(frag.xy + vec2<f32>(0.0, taps[k]));
+            let q = vec2<i32>(frag.xy + vec2<f32>(0.0, W_WALL_TAPS[k]));
             if (q.y >= dimsi.y) {
                 break;
             }
@@ -3709,7 +3710,6 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let d_l = max(lk_luma(dome), 1e-5);
         let w_ov = smoothstep(0.10, 0.45, length(dome / d_l - dome_main / dm_l));
         let lum_ratio = d_l / dm_l;
-        let nodes = array<f32, 6>(-2.0, -1.2, -0.4, 0.4, 1.2, 2.0);
         var acc = vec3<f32>(0.0);
         var acc_f = 0.0;
         var acc_w = 0.0;
@@ -3740,13 +3740,13 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let crs = vec2<f32>(-vh.y, vh.x);
         // the unresolved spread across the view: half the isotropic part (under the spectrum's cut, foam, rain) and the cascades' own
         for (var k = 0; k < 6; k = k + 1) {
-            let a = nodes[k] * spread.x;
+            let a = W_FACET_NODES[k] * spread.x;
             let nk = normalize(vec3<f32>(n.x + vh.x * a * n.y, n.y, n.z + vh.y * a * n.y));
             let cv = dot(nk, v);
             if (cv <= 0.0) {
                 continue;
             }
-            let wk = exp(-0.5 * nodes[k] * nodes[k]) * cv;
+            let wk = exp(-0.5 * W_FACET_NODES[k] * W_FACET_NODES[k]) * cv;
             let fk = wo_fresnel(cv, WO_IOR);
             let rk = reflect(-v, nk);
             let dk = normalize(vec3<f32>(rk.x, max(rk.y, 0.004), rk.z));

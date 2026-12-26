@@ -1,0 +1,104 @@
+{
+ "version": "items-plant_leafy_tall-v1",
+ "title": "Potted plant, small round leaves, tall",
+ "author": "this project",
+ "page": "not published: original models",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "scanned plant remade at a low triangle count: each leaf a coarse curved sheet cut by the scan leaf mask; stems rebuilt or decimated; pot decimated",
+  "added: saucer with water line, soil, brown leaf edges, one fallen leaf, dust"
+ ],
+ "pivotAnchor": "see meta; front +Z",
+ "assets": {
+  "plant_leafy_tall": {
+   "path": "external/household-items/plant_leafy_tall/plant_leafy_tall.glb",
+   "sha256": "f5f0db2505b488fa8974fae7d235e4237b60864fdeaeb6be6a3a0552c2e8747e",
+   "bytes": 8261248,
+   "triangles": 11928,
+   "dimensionsM": [
+    0.5855,
+    1.3467,
+    0.7026
+   ],
+   "thinSheet": true,
+   "sourceSha256": "f5f0db2505b488fa8974fae7d235e4237b60864fdeaeb6be6a3a0552c2e8747e",
+   "sourceBytes": 8261248
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "items/out/plant_leafy_urn/plant_leafy_urn.glb",
+   "author": "Rico Cilliers",
+   "page": "https://polyhaven.com/a/potted_plant_01",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "cb7c51d97c095eeb592dff0af84dbd6a69aa02c3d2ef8ff1f1729499d28c4e25",
+   "bytes": 14164268
+  },
+  {
+   "file": "items/downloads/potted_plant_01/potted_plant_01_leaves_alpha_2k.png",
+   "author": "Rico Cilliers",
+   "page": "https://polyhaven.com/a/potted_plant_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/potted_plant_01/potted_plant_01_leaves_alpha_2k.png",
+   "licence": "CC0-1.0",
+   "sha256": "06f49590ff6e0480528ded4b69c3e19eb4009cb81b3031e28b52c5a6e662bd8f",
+   "bytes": 199855
+  },
+  {
+   "file": "items/out/plant_broadleaf_pot/plant_broadleaf_pot.glb",
+   "author": "Rico Cilliers",
+   "page": "https://polyhaven.com/a/potted_plant_02",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "3a0189332579c91a43bfff1e9855e99469e863715da4040db510614734dd309d",
+   "bytes": 10985628
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "plants.py": "796e650728e6b9311ca895b022ea55f9a19a41a5edbbc173ae062e7d330c847d",
+   "lib.py": "8dd69ea8e795bda0387445f1583e3658c2deab19e9dcab9f07ad898f2c9435b6",
+   "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b",
+   "paperwork.py": "f977b5716d2d25df039181b385332f3e2185a22d640a193a343a7c6823954f34"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-24"
+ },
+ "sourceFilesChecked": true,
+ "original": {
+  "author": "this project",
+  "link": "not published: original models",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "items/out/plant_leafy_urn/plant_leafy_urn.glb",
+    "author": "Rico Cilliers",
+    "page": "https://polyhaven.com/a/potted_plant_01",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "cb7c51d97c095eeb592dff0af84dbd6a69aa02c3d2ef8ff1f1729499d28c4e25",
+    "bytes": 14164268
+   },
+   {
+    "file": "items/downloads/potted_plant_01/potted_plant_01_leaves_alpha_2k.png",
+    "author": "Rico Cilliers",
+    "page": "https://polyhaven.com/a/potted_plant_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/potted_plant_01/potted_plant_01_leaves_alpha_2k.png",
+    "licence": "CC0-1.0",
+    "sha256": "06f49590ff6e0480528ded4b69c3e19eb4009cb81b3031e28b52c5a6e662bd8f",
+    "bytes": 199855
+   },
+   {
+    "file": "items/out/plant_broadleaf_pot/plant_broadleaf_pot.glb",
+    "author": "Rico Cilliers",
+    "page": "https://polyhaven.com/a/potted_plant_02",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "3a0189332579c91a43bfff1e9855e99469e863715da4040db510614734dd309d",
+    "bytes": 10985628
+   }
+  ]
+ }
+}

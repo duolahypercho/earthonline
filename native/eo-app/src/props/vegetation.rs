@@ -251,7 +251,8 @@ fn naip_rgb(n: &eo_farshore::survey::naip::Naip, c: i64, r: i64) -> Option<[u8; 
 /// layer's green and cured-grass albedos (`eo_render::farshore`) mixed by
 /// `eo_look::season::current()`, mottled +-15 % as the far land's tone is.
 pub fn season_grass(x: f64, z: f64) -> [f32; 3] {
-    let d = eo_look::season::current();
+    // (`grass/wild.cured`, a live setting; the season's where unset)
+    let d = eo_render::veg_family::catalog::plant_settings::cured(x, z, f64::from(eo_look::season::current())) as f32;
     let m = 0.85 + 0.3 * eo_landmarks::ground_cover::ground_mottle(x, z) as f32;
     let (g, c) = (eo_render::farshore::FAR_GRASS_GREEN, eo_render::farshore::FAR_GRASS_GOLDEN);
     [0, 1, 2].map(|k| (g[k] + (c[k] - g[k]) * d) * m)

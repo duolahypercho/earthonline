@@ -128,6 +128,8 @@ fn final_visibility() -> bool {
         && (!crate::lab::enabled() || crate::lab::toggle_bool("di_final_visibility", true))
 }
 
+pub mod penumbra; // (`--lamp-pick-fresh`, `--lamp-shadow-history`, `--lamp-tube-shadows`)
+
 const ORDER_ON: &str = "--restir-ordered-proposals";
 const ORDER_OFF: &str = "--no-restir-ordered-proposals";
 pub const ORDERED_PROPOSAL_SWITCHES: [&str; 2] = [ORDER_ON, ORDER_OFF];
@@ -272,6 +274,11 @@ fn visibility_source(check: bool) -> String {
 }
 
 fn specialized_source(check: bool, ordered: bool, split: bool) -> String {
+    specialized_source_with(check, ordered, split, "")
+}
+
+/// `specialized_source` with `extra` passes after it in the same module.
+fn specialized_source_with(check: bool, ordered: bool, split: bool, extra: &str) -> String {
     assert!(!split || (ordered && check));
     // Exclude the optional binding and workgroup memory from the legacy
     // module entirely. The active pipeline requires the order entry point.
@@ -294,7 +301,7 @@ fn rdi_rank_history_matches(i: u32) -> bool {{ return true; }}
     let bank = if split { "rdi_res_in_b" } else { "rdi_res_in_a" };
     crate::rt_scene::module_source(&format!(
         "const RDI_FINAL_VISIBILITY: bool = {check};\nconst RDI_SPLIT_DIRECT: bool = {split};\n{body}\n\
-        fn rdi_spatial_donor(i: u32) -> DiReservoir {{ return {bank}[i]; }}\n"
+        fn rdi_spatial_donor(i: u32) -> DiReservoir {{ return {bank}[i]; }}\n{extra}"
     ))
 }
 
@@ -354,6 +361,8 @@ fn make_res_buf(device: &wgpu::Device, label: &str, count: u64) -> wgpu::Buffer 
 pub struct RestirDi {
     final_visibility: bool,
     split_direct: bool,
+    /// (`--lamp-pick-fresh`) no pass reads the reservoir histories: one record each.
+    no_history: bool,
     recorder: Option<Box<evidence::Recorder>>,
     uniform_buf: wgpu::Buffer,
     bgl_frame: wgpu::BindGroupLayout,
@@ -362,6 +371,8 @@ pub struct RestirDi {
     bgl_spatial: wgpu::BindGroupLayout,
     bgl_bilateral: wgpu::BindGroupLayout,
     proposal_order: Option<ProposalOrder>,
+    /// (`--lamp-pick-fresh`, `--lamp-shadow-history`, `--lamp-tube-shadows`) built when asked for, or in a lab.
+    penumbra: Option<Box<penumbra::Penumbra>>,
     pipe_initial: wgpu::ComputePipeline,
     pipe_temporal: wgpu::ComputePipeline,
     pipe_spatial: wgpu::ComputePipeline,
@@ -503,6 +514,12 @@ impl RestirDi {
         let pipe_spatial = make_pipe("restir_spatial", &bgl_spatial);
         let pipe_bilateral = make_pipe("restir_bilateral", &bgl_bilateral);
 
+        let penumbra = (split_direct && penumbra::built())
+            .then(|| Box::new(penumbra::Penumbra::new(device, rt, &bgl_frame, &bgl_initial, &bgl_temporal, &bgl_spatial)));
+
+        let no_history = penumbra.is_some()
+            && penumbra::no_reservoir_history(penumbra::fresh_launched(), crate::lab::enabled(), evidence::enabled());
+
         let targets = Self::make_targets(
             device,
             width.max(1),
@@ -512,11 +529,13 @@ impl RestirDi {
             &bgl_spatial,
             &bgl_bilateral,
             split_direct,
+            no_history,
         );
 
         Self {
             final_visibility,
             split_direct,
+            no_history,
             recorder: None,
             uniform_buf,
             bgl_frame,
@@ -525,6 +544,7 @@ impl RestirDi {
             bgl_spatial,
             bgl_bilateral,
             proposal_order,
+            penumbra,
             pipe_initial,
             pipe_temporal,
             pipe_spatial,
@@ -545,15 +565,17 @@ impl RestirDi {
         bgl_spatial: &wgpu::BindGroupLayout,
         bgl_bilateral: &wgpu::BindGroupLayout,
         split_direct: bool,
+        no_history: bool,
     ) -> Targets {
         let full_size = (width.max(1), height.max(1));
         let half_size = ((full_size.0 / 2).max(1), (full_size.1 / 2).max(1));
         let px = half_size.0 as u64 * half_size.1 as u64;
 
         let res_init = make_res_buf(device, "restir-di-res-init", px);
+        let kept = if no_history { 1 } else { px };
         let res_hist = [
-            make_res_buf(device, "restir-di-res-hist0", px),
-            make_res_buf(device, "restir-di-res-hist1", px),
+            make_res_buf(device, "restir-di-res-hist0", kept),
+            make_res_buf(device, "restir-di-res-hist1", kept),
         ];
         let surf = [
             make_tex(device, "restir-di-surf0", half_size, SURF_FORMAT),
@@ -609,7 +631,7 @@ impl RestirDi {
             )
         });
 
-        let res_bytes = 3 * px * std::mem::size_of::<DiReservoir>() as u64;
+        let res_bytes = (px + 2 * kept) * std::mem::size_of::<DiReservoir>() as u64;
         let surf_bytes = 2 * px * 16;
         let rad_bytes = 2 * px * 8;
         let bytes = res_bytes + surf_bytes + rad_bytes;
@@ -645,6 +667,7 @@ impl RestirDi {
             &self.bgl_spatial,
             &self.bgl_bilateral,
             self.split_direct,
+            self.no_history,
         );
         self.frame_bg = None;
         self.has_history = false;
@@ -723,12 +746,14 @@ impl RestirDi {
         }
 
         let (half_w, half_h) = self.targets.half_size;
+        let mode = self.penumbra.as_ref().map_or_else(Default::default, |_| penumbra::wanted());
+        let history_valid = self.penumbra.as_mut().is_some_and(|p| p.begin(device, mode, &self.targets, self.has_history));
         let uni = RestirUniform {
             cur_vp,
             prev_vp,
             cam_pos_valid: [cam_pos[0], cam_pos[1], cam_pos[2], if self.has_history { 1.0 } else { 0.0 }],
             size: [half_w, half_h, full_w, full_h],
-            params: [frame_idx, M_INIT, MAX_TEMPORAL_M, SPATIAL_NEIGHBORS],
+            params: [frame_idx, M_INIT, MAX_TEMPORAL_M, if mode.history { u32::from(history_valid) } else { SPATIAL_NEIGHBORS }],
             tuning: [SPATIAL_RADIUS_PX, DEPTH_REL_TOL, NORMAL_DOT_MIN, NORMAL_BIAS_M],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uni));
@@ -751,21 +776,25 @@ impl RestirDi {
                 pass.set_bind_group(2, &self.targets.bg_initial[p], &[]);
                 pass.dispatch_workgroups(16, 1, 1);
             }
-            pass.set_pipeline(&self.pipe_initial);
-            pass.set_bind_group(2, &self.targets.bg_initial[p], &[]);
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
+            if let Some(extra) = self.penumbra.as_ref().filter(|_| mode.any()) {
+                extra.encode(&mut pass, mode, &self.targets, &self.pipe_bilateral, p, groups);
+            } else {
+                pass.set_pipeline(&self.pipe_initial);
+                pass.set_bind_group(2, &self.targets.bg_initial[p], &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
 
-            pass.set_pipeline(&self.pipe_temporal);
-            pass.set_bind_group(2, &self.targets.bg_temporal[p], &[]);
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
+                pass.set_pipeline(&self.pipe_temporal);
+                pass.set_bind_group(2, &self.targets.bg_temporal[p], &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
 
-            pass.set_pipeline(&self.pipe_spatial);
-            pass.set_bind_group(2, &self.targets.bg_spatial[p], &[]);
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
+                pass.set_pipeline(&self.pipe_spatial);
+                pass.set_bind_group(2, &self.targets.bg_spatial[p], &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
 
-            pass.set_pipeline(&self.pipe_bilateral);
-            pass.set_bind_group(2, &self.targets.bg_bilateral[p], &[]);
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
+                pass.set_pipeline(&self.pipe_bilateral);
+                pass.set_bind_group(2, &self.targets.bg_bilateral[p], &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+            }
         }
 
         if let Some(r) = &mut self.recorder {

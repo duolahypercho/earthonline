@@ -1,0 +1,33 @@
+# Everyday things
+
+What people leave about: papers and mugs on a low table, a filled bookcase, tins and spoons on a counter, a towel on its
+hook. A room with only its furniture looks staged. Nothing here belongs to one house; a plan places each by name.
+
+A group that is always seen together is one GLB with one opaque material and one 2048 atlas (albedo, normal, ORM), so it
+costs one draw and a quarter of a texture layer. The two plants share one atlas with an alpha mask. Metres, +Y up, front +Z.
+
+- `living/`: `things_coffee_table`, `bookcase_low_filled`, `frames_wall_mixed`, `things_cabinet_top`,
+  `cord_extension_floor`, `slippers_cloth_pair`
+- `kitchen/`: `things_counter_back`, `toaster_two_slot`, `things_sink_side`, `things_beside_stove`,
+  `things_cutting_board`, `papers_magnets_panel`, `bin_swing_top`, `mat_woven_small`
+- `soft/`: `plant_broadleaf_small`, `plant_leafy_tall`, `jacket_over_chair`, `bag_cloth_slumped`, `towel_dish_on_hook`,
+  `laundry_basket_full`, `towel_hand_crumpled`
+
+## Running
+From `<set>/`: `sh ../../floor2/scripts/bl.sh scripts/<item>.py` in headless Blender, on the processor. Living: one script
+an item, then `render.py`, `contact.py` and `python3 -I scripts/verify.py`. Kitchen: `scripts/mk.py <item>` runs
+`it_<item>.py`, `look.py` renders. Soft: `plants.py`, `bag.py`, `basket.py`, `jacket.py`, `towel.py`, then `check.py`.
+They read the scans, fonts and models the sets `items/` and `hard/` fetched (`hard/scripts/fetch_surfaces.py`,
+`fetch_fonts.py`); each item's provenance names every file with its author, link, licence and SHA-256.
+
+## Placing
+- Origins: middle of the footprint; on the wall for `frames_wall_mixed` (middle of the group), `towel_dish_on_hook` (the
+  hook) and `cord_extension_floor` (its wall end, the run goes +X); on the steel for `papers_magnets_panel`.
+- `things_cutting_board` stands 0.037 m over the counter on `cutting_board_wood`. `jacket_over_chair` shares
+  `chair_wood_white`'s origin. The toaster's plug needs an `outlet_plate` 0.06 m to its left, 0.213 m over the counter.
+- The far end of the cord is loose: hide it behind something.
+
+## Guesses and weak points
+Most sizes are usual shop sizes, not measured (`meta.json`, `size_notes`). Labels, titles and handwriting are invented; no
+real maker, book or address is shown. Bottles look a little matte and new, the sink cloth is not wrung, the bookcase has
+721 texels per metre, the pen lies up to 2 mm high at one end.

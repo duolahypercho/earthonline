@@ -38,9 +38,8 @@ fn lrc_relocate(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index
     if(lrc_move!=0u){
         let shift=lrc_shift(i,cell);
         let len=length(shift);
-        let hit=rt_hit_ex(o,shift/len,0.,len,false,len+1.);
         var distance=0.;
-        if(!hit.hit){distance=lrc_clearance(o+shift,cell);}
+        if(!rt_blocked(o,shift/len,0.,len)){distance=lrc_clearance(o+shift,cell);}
         lrc_dist[i]=distance;
     }
     workgroupBarrier();

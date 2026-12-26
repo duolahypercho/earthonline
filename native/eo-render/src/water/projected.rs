@@ -65,7 +65,7 @@ pub(super) fn source(base: &str) -> Option<String> {
     insert("return textureSampleLevel(w_scene, w_clamp, w_scene_uv(uv), 0.0).rgb;", "wp_colour = 4u;")?;
     // Four-tap projection. Every admitted kernel weight is positive.
     insert("let t0 = length(w_px_world(s0) - world);", "wp_direct |= wp_projected(vec2i(frag), s0);")?;
-    insert("col = col + tap * wts[k];", r#"
+    insert("col = col + tap * W_PPR_SMEAR_WEIGHTS[k];", r#"
             if ((wp_direct & 12u) == 0u) { wp_direct_uv = sk; }
             wp_direct |= wp_colour | wp_projected(vec2i(floor(uk * dims)), sk);"#)?;
     insert("refl = mix(s.sky, scene, pr.w);", r#"

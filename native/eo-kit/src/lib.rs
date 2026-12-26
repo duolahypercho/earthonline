@@ -29,12 +29,15 @@ pub mod city;
 pub mod classify;
 pub mod doors; // a planned building's front door: leaf, hinge, recess, steps (`--enterable-houses`)
 pub mod clutter; // facade clutter (`--facade-clutter`): fire escapes, awnings, signs, services, roof clutter
+pub mod condition; // one building's condition record and its tunables (`--wall-condition`)
 pub mod elevation;
 pub mod far_facade; // the far box's facade from the archetype's own spec
 pub mod fillmore_geary_buildings; // Fillmore St Bridge & Geary Blvd R1-R7 real-world buildings (`--no-fillmore-geary-detail`)
 pub mod frame;
 pub mod grammar;
 pub mod frontage_fit; // the street-to-house planner's datum and per-opening levels (eo-frontage)
+pub mod fittings; // library items in the box parts' place on a front (`--front-fittings`)
+pub mod free_edges; // (`--bevel-free-edges`) only a box's edges that nothing touches are bevelled
 pub mod house_plans; // floor-plan templates for walk-in houses (`--enterable-houses`)
 pub mod interiors; // Tier A 3D interior room-slot planner (`--hybrid-rooms`)
 pub mod js;
@@ -54,6 +57,7 @@ pub mod tenancy;
 pub mod typology; // the window module and a tower's facade system per building
 pub mod garages; // (`--garage-structures`) the city's multi-storey garages as open-deck parking structures
 pub mod wall_paint; // the wall paint per building on a neutral primer
+mod wall_marks; // dirt, rust, patches and peel on street walls, from the plan (`--wall-condition`)
 
 /// The Grant Avenue exterior pass shares a switch with the gate and lanterns.
 pub fn chinatown_enabled() -> bool {
@@ -70,6 +74,7 @@ pub fn rules_cache_tag() -> String {
         roof_measured::cache_tag(),
         archetypes::stucco_row::cache_tag(),
         elevation::real_doors_cache_tag(),
+        elevation::smooth_doors_cache_tag().to_string(),
         pipeline::row_front_cache_tag().to_string(),
         pipeline::low_frontage_cache_tag(),
         relief::cache_tag(),

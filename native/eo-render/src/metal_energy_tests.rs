@@ -828,7 +828,7 @@ fn probe(m_hit: RtMat, kind: u32, hit_p: vec3f, color: vec3f) -> RtHit {
     r.albedo = color;
     r.flags = m_hit.flags & 0x00ffffffu;
 "#;
-        src += part("    let is_lm_hit =", "// Standard nearest-hit trace");
+        src += part("    let is_lm_hit =", "// `rt_hit_ex(o, d, tmin, tmax, ..).hit`");
         src += r#"
 @group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
 @compute @workgroup_size(1)

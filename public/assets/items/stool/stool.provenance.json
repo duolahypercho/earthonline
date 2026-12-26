@@ -1,0 +1,98 @@
+{
+ "version": "hard-stool-v1",
+ "title": "stool",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "small old wooden stool with four splayed legs and staggered rungs, remains of a pale green coat, modelled from scratch"
+ ],
+ "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
+ "assets": {
+  "stool": {
+   "path": "external/household-items/stool/stool.glb",
+   "sha256": "f1c86b24893f4455e670d9545a84a1b44129277242fd6d5b29e5b1f7be7251d9",
+   "bytes": 1308504,
+   "triangles": 1728,
+   "dimensionsM": [
+    0.3302,
+    0.4591,
+    0.3302
+   ],
+   "sourceSha256": "f1c86b24893f4455e670d9545a84a1b44129277242fd6d5b29e5b1f7be7251d9",
+   "sourceBytes": 1308504
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "fine_grained_wood_col_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_col_2k.jpg",
+   "sha256": "d97b1ab2c5206ac43bc0c42f21878da14f4d02497fd21396399406c03f3755a9",
+   "bytes": 1327517
+  },
+  {
+   "file": "fine_grained_wood_nor_gl_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_nor_gl_2k.jpg",
+   "sha256": "c76fcd29434978227db5a35b5b0238da1bee0fb5fa8cdfc6819a76c7ef723f3c",
+   "bytes": 855682
+  },
+  {
+   "file": "fine_grained_wood_arm_2k.jpg",
+   "page": "https://polyhaven.com/a/fine_grained_wood",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_arm_2k.jpg",
+   "sha256": "69fa4899a24fe3383bd8573c3068b107b387a576ab44adcc6b3bda2bac1dd43f",
+   "bytes": 1073682
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
+   "more.py": "c84a12ccc7b5659b96adfa59f11b2c988aaf0be3c33cb328515f0d4c69fd1a14"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "fine_grained_wood_col_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_col_2k.jpg",
+    "sha256": "d97b1ab2c5206ac43bc0c42f21878da14f4d02497fd21396399406c03f3755a9",
+    "bytes": 1327517
+   },
+   {
+    "file": "fine_grained_wood_nor_gl_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_nor_gl_2k.jpg",
+    "sha256": "c76fcd29434978227db5a35b5b0238da1bee0fb5fa8cdfc6819a76c7ef723f3c",
+    "bytes": 855682
+   },
+   {
+    "file": "fine_grained_wood_arm_2k.jpg",
+    "page": "https://polyhaven.com/a/fine_grained_wood",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/fine_grained_wood/fine_grained_wood_arm_2k.jpg",
+    "sha256": "69fa4899a24fe3383bd8573c3068b107b387a576ab44adcc6b3bda2bac1dd43f",
+    "bytes": 1073682
+   }
+  ]
+ }
+}

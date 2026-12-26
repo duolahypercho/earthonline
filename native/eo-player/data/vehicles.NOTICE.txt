@@ -1,0 +1,5 @@
+vehicles.json: how each car drives: engine, gearbox, tyres, brakes, springs and steering (eo-player vehicle/settings.rs; Docs/VEHICLE-PHYSICS.md lists the sources and what is still an estimate).
+
+Values are taken from makers' published specifications, public test reports and US government data, worked out from them, or estimated. The sources are named, no text or picture of theirs is held.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; every value names its source in its own record, or is marked estimate or derived).

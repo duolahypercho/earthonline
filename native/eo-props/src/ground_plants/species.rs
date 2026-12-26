@@ -15,7 +15,7 @@ pub const TABLE_NOTICE: &str = include_str!("../../data/sf-ground-plants-v1.NOTI
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Form {
-    /// Petioles from a bulb, each with three heart-shaped leaflets (Oxalis).
+    /// Petioles, each with three leaflets (Oxalis from its bulb, clover).
     Trifoliate,
     /// Basal leaves radiating flat from a crown, flowers on scapes (dandelion, plantain).
     Rosette,

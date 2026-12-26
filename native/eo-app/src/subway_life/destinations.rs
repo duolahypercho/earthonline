@@ -27,7 +27,9 @@ fn activity(p: SubwayPose) -> Pose {
 fn ends(segment: &Segment) -> (DVec3, DVec3) {
     match *segment {
         Segment::Walk { a, b, .. } | Segment::RideEscalator { a, b, .. } => (a, b),
-        Segment::Dwell { pos, .. } | Segment::Transition { pos, .. } => (pos, pos),
+        Segment::Dwell { pos, .. } => (pos, pos),
+        Segment::Transition { pos, front, pose: SubwayPose::SitDown, .. } => (pos + front, pos),
+        Segment::Transition { pos, front, .. } => (pos, pos + front),
     }
 }
 

@@ -56,6 +56,7 @@ const F_TEXTURED: u32 = 2u;
 const F_BLEND: u32 = 4u;
 const F_GLASS: u32 = 8u;
 const F_THIN_GLASS: u32 = 16u;
+const F_TRUE_NITS: u32 = 33554432u; // authored.rs: a lamp's face, in true luminance by day
 // the street surface material (street classes in the vertex alpha).
 const F_STREET: u32 = 32u;
 const F_FRONT_DAYLIGHT: u32 = 64u;
@@ -422,6 +423,9 @@ fn vs(
             // Indexed draw's vidx already includes base_vertex.
             let pair = fa_weather_recs[vidx >> 1u];
             out.ft = select(pair.xy, pair.zw, (vidx & 1u) != 0u);
+        }
+        if (JN_ON) {
+            out.ft = jn_corner(out.material, out.ft, color.rg);
         }
         // an envelope wall's normal carries the storey count in y
         // and the bay count in w (kit.rs `facade_test_mark`); its own y is 0.
@@ -1517,6 +1521,15 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3
             let rp_laid_pre = (SF_REAL_PAVING || SF_REAL_SWITCHBACKS) && (mid_pre & RP_PACKED_BIT) != 0u && !rp_is_scored_concrete(mid_pre & 15u);
             ssl_no_slabs = sk_pre == SSL_KIND_DRIVEWAY || rp_laid_pre;
         }
+    }
+// sf:end
+// sf:FRONTAGE_WALK_TONE+
+    wx_poured = cls == SC_FOOTWAY && !slab_plaza && cc0_p_plaza.w < 0.05;
+// sf:end
+// sf:FRONTAGE_WALK_TONE&STREETSCAPE_LOOK+
+    if (ssl_no_slabs && (SF_REAL_PAVING || SF_REAL_SWITCHBACKS)) {
+        let wx_mid = (vo_ss_meta(in).x >> 8u) & 255u;
+        wx_poured = wx_poured && ((wx_mid & RP_PACKED_BIT) == 0u || rp_is_scored_concrete(wx_mid & 15u));
     }
 // sf:end
     if (in.aux.y >= 0.0 && near_scan && cc0_street) {
@@ -3961,8 +3974,54 @@ fn kit_chart(uv: vec2f, dx: vec2f, dy: vec2f, px: vec3f, py: vec3f, n: vec3f) ->
     return KitChart(true, uv, dx, dy, basis);
 }
 
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+// Whether this fragment's surface faces a room and not the weather (`shade` asks once).
+var<private> ivf_indoors: bool = false;
+
+// A point 5 cm off the face, along its normal, lies in a volume sealed from the sky. (An outer
+// wall's street face looks away from the volume behind it.) `iv_eval`'s weight falls off toward
+// the windows and open doors, for the light: rain does not come in there, so this asks for the
+// box alone. The box ends just behind the wall's face, and a door leaf, a sash or a casing stands
+// deeper in the wall: an upright face that looks into the room from up to IVF_REVEAL_M behind the
+// box is the room's too.
+const IVF_REVEAL_M: f32 = 0.35;
+fn ivf_look(world: vec3<f32>, n: vec3<f32>) -> bool {
+    let p = world + n * 0.05;
+    let deep = select(p.xz, world.xz + n.xz * IVF_REVEAL_M, abs(n.y) < 0.5);
+    let count = iv_count();
+    if (count == 0u || !iv_possible(p, look.lx[53], look.lx[54], look.lx[55], look.lx[56], look.lx[57], look.lx[58])) {
+        return false;
+    }
+    let nu = iv_nu(p.y);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let yb = lx_interiors[i + nu].y_bounds_flags;
+        if (p.y < yb.x - 0.05 || p.y > yb.y + 0.05 || (u32(max(yb.z, 0.0) + 0.5) & IV_SEAL_SKY) == 0u) {
+            continue;
+        }
+        let oe = lx_interiors[i + nu].origin_extent;
+        let ib = lx_interiors[i + nu].inv_basis;
+        let l = vec2<f32>(dot(p.xz - oe.xy, ib.xy), dot(p.xz - oe.xy, ib.zw));
+        let r = vec2<f32>(dot(deep - oe.xy, ib.xy), dot(deep - oe.xy, ib.zw));
+        if ((all(l > vec2<f32>(0.0)) && all(l < oe.zw)) || (all(r > vec2<f32>(0.0)) && all(r < oe.zw))) {
+            return true;
+        }
+    }
+    return false;
+}
+// sf:end
+
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
+    if (LAMP_GLOW && (m.flags & F_TRUE_NITS) != 0u) {
+        // sky.rs `lamp_face_gain`: its lamp's light is in the lamps' units at night
+        let night = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
+        m.emissive = vec4<f32>(m.emissive.rgb * pow(max(skyu.bloom_w2.z / GL_DAY_UNITS, 1.0), night), m.emissive.w);
+    }
+// sf:GARAGE_LIGHTS+
+    if (!LAMP_GLOW && (m.flags & F_TRUE_NITS) != 0u) {
+        m.emissive = vec4<f32>(m.emissive.rgb * (gl_units() / GL_DAY_UNITS), m.emissive.w);
+    }
+// sf:end
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
     let ft_dv = vec2<f32>(dpdx(in.ft.y), dpdy(in.ft.y)); // a structure's formwork v (structures.wgsl)
     // Derivatives first, in uniform control flow.
@@ -4532,6 +4591,20 @@ fn shade(in: VOut) -> vec4<f32> {
         lm_beach_swash_wet(&s, in.world, in.aux.x / 1.5 - 64.0);
 // sf:end
     }
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    if ((m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u) {
+        ivf_indoors = ivf_look(in.world, n);
+    }
+// sf:ONE_FOOT_DIRT+
+    // (facade_age.wgsl `foot_dirt`) one test here for the four effects it stands in for
+    foot_own = kit_object && foot_measured(m.flags);
+    if (foot_own) {
+        let foot_ob = objects[in.object];
+        foot_at = foot_over(foot_ob.far_first_index, foot_ob.min, foot_ob.max, fa_ages[foot_ob.lod_group].z, in.world);
+    }
+// sf:ONE_FOOT_DIRT&INDOOR_FINISH&INTERIOR_VOLUMES+
+    foot_at.y = select(foot_at.y, 0.0, ivf_indoors);
+// sf:end
     // Bridges, landmarks, open spaces, and tagged structures: 4K CC0 PBR detail around their vertex/surface colour.
     var fg_opt = -1;
     if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking
@@ -4954,7 +5027,13 @@ fn shade(in: VOut) -> vec4<f32> {
         // (`--house-cycles-pbr`) Close-up world-space triplanar micro-detail normals & roughness
         // on 4K UV0-mapped interior furniture (smoothly faded out by 9 m so distant surfaces never
         // shimmer): boucle/linen weave, walnut/oak wood pores, and handmade glazed ceramic/zellige.
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR&!OWN_DETAIL+
         if (hc_uv4k && (m.flags & F_GLASS) == 0u) {
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR&OWN_DETAIL+
+        // (`--own-detail`) not where the material brings its own normal map (params.z): these lie
+        // along the world's axes, across the grain of a scanned door that stands upright.
+        if (hc_uv4k && (m.flags & F_GLASS) == 0u && m.params.z <= 0.0) {
+// sf:UV0_MAPS&HOUSE_CYCLES_PBR+
             let hc_dist = length(in.world - look.cam_pos.xyz);
             if (hc_dist < 9.0) {
                 let hc_fade = 1.0 - smoothstep(3.5, 9.0, hc_dist);
@@ -5047,7 +5126,11 @@ fn shade(in: VOut) -> vec4<f32> {
         && (m.flags & (F_GLASS | F_BLEND | F_STREET)) == 0u
         && abs(n.y) < 0.65
         && (pbr_kind == 0u || pbr_kind == 4u || pbr_kind == 5u || lm_kind(m.flags) == 7u);
-    if (pbr_bldg_wall) {
+    if (pbr_bldg_wall
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+        && !ivf_indoors
+// sf:end
+    ) {
         let pbr_ob = objects[in.object];
         let pbr_fr = fa_frame(n);
         let pbr_dist = length(frame.cam_pos.xyz - in.world);
@@ -5071,14 +5154,22 @@ fn shade(in: VOut) -> vec4<f32> {
         let pbr_h = st_noise(vec2<f32>(dot(in.world, pbr_fr.t) * 6.5, in.world.y * 6.5));
         age_apply(&s, in.world, n, dpx, dpy, pbr_h, 0.5, levels, pbr_seed, true);
 // sf:end
+// sf:TRIM_SHEETS+
+        var pbr_trim = s.metal < 0.35;
+// sf:TRIM_SHEETS&TRIM_ON_MASONRY+
+        // (trim_on_masonry.rs) as cc0_surface's walls. A table not resident names no finish.
+        let tom_known = cc0_on(CC0_RUN_WALLS);
+        let tom_code = select(0u, u32(cc0_mats[in.material * 4u + 1u].w), tom_known);
+        let tom_layer = select(-1, i32(cc0_mats[in.material * 4u].x), tom_known);
+        pbr_trim = pbr_trim && trim_wears(pbr_kind, tom_code, (tom_code & 15u) == CC0_MODE_PAINTED, tom_layer, pbr_ob.max.y - levels.x);
 // sf:PCG_OPENING_TRIM+
-        if (s.metal < 0.35) {
+        if (pbr_trim) {
             let trim_age = trim_kit_age(pbr_kind, pbr_ob.lod_role, pbr_ob.lod_group, m.flags, pbr_dist);
             trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, levels.x, pbr_ob.max.y, pbr_dist, trim_age, levels.y);
         }
 // sf:end
 // sf:TRIM_SHEETS&!PCG_OPENING_TRIM+
-        if (s.metal < 0.35) {
+        if (pbr_trim) {
             trim_sheet_apply_wall(&s, in.world, n, pbr_fr, dpx, dpy, levels.x, pbr_ob.max.y, pbr_dist);
         }
 // sf:end
@@ -5129,14 +5220,32 @@ fn shade(in: VOut) -> vec4<f32> {
                 //           (automatically picking up Stage 1 `draw-blend-rt` inline `ray_query` when `--glass-rt` is on);
                 //   44..56 m: smooth crossfade into matched Tier B `rm_hybrid_room`, raising alpha to 1.0
                 //           so culling the 3D Tier A room at 56 m is invisible with zero pop.
-                if (dot(ng_out, v) <= 0.0) {
+                // (`--house-plans`) before a plan's room: not the distance but how much of that room is
+                // there (kit.rs `PLAN_PANE_MARK`: 2, and 0 to 255 in the next byte), and no painted
+                // curtain over it
+                let plan_mark = objects[in.object].far_index_count;
+                let plan_pane = (plan_mark & 255u) == 2u;
+                // seen from the room: a room one can stand in has the pane's other side too, which keeps
+                // and mirrors the same share, of the room now; no painted room lies behind that side
+                let from_room = dot(ng_out, v) <= 0.0;
+                if (from_room && !(RM_REAL_WIN && plan_pane)) {
                     return vec4<f32>(0.0);
                 }
                 let cam_dist = length(in.world - frame.cam_pos.xyz);
-                let tier_b_blend = smoothstep(44.0, 56.0, cam_dist);
+                // (`--furnished-rooms`) the first set's 3D rooms are not there: the painted one at every distance
+                let far_or_unshown = select(select(smoothstep(44.0, 56.0, cam_dist), 1.0, RM_FURNISHED), 1.0 - f32((plan_mark >> 8u) & 255u) / 255.0, plan_pane);
+                let tier_b_blend = select(far_or_unshown, 0.0, from_room);
+                if (WO_ON) { wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group); } // (`--open-windows`, `--insect-screens`) window_openings.wgsl
+// sf:HYBRID_ROOMS&PANE_WEATHER+
+                pw_kit(vec4<f32>(in.color, in.aux.y), in.world, ng_out, wd_depth.y, room, objects[in.object].lod_group, in.clip.xy, max(length(dpx), length(dpy)));
+                if (WO_ON) { pw_dry(wo_pane.air); } // no water where an open window has no glass
+// sf:HYBRID_ROOMS+
                 n_light = rm_pane_normal(vec4<f32>(in.color, in.aux.y), in.world, ng_out);
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
+                }
+                if (WO_ON) {
+                    n_light = wo_normal(n_light, v, ng_out);
                 }
                 s.n = n_light;
                 let tint = mix(vec3<f32>(1.0), m.base.rgb / max(max(m.base.r, max(m.base.g, m.base.b)), 1e-3), FG_GLASS_TINT) * (vec3<f32>(1.0) + vec3<f32>(-0.04, 0.015, 0.045) * fg_pane_var.y);
@@ -5170,12 +5279,24 @@ fn shade(in: VOut) -> vec4<f32> {
                     lk_win_f0 = RM_PANE_IGU_F0;
                     lk_pane_clear = true;
                 }
+                var rw_g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                if (WO_ON) { rw_g = wo_glass(rw_g, abs(dot(ng_out, v))); }
+                if (RM_REAL_WIN) {
+                    // (`--real-windows`) what this kind of glass keeps, and mirrors (glass_types.rs)
+                    pane_abs = clamp(1.0 - rw_g.inside + (1.0 - tb_frame_ao) * 0.28 * (1.0 - wo_pane.air), 0.02, 0.90);
+                    lk_win_f0 = rw_g.f0;
+                    rw_pane_r = rw_g.refl;
+                    lk_pane_clear = false;
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+                    wg_dirt = wg_dirt * rw_g.dirt;
+// sf:HYBRID_ROOMS+
+                }
                 s.alpha = mix(pane_abs, 1.0, tier_b_blend);
                 rm_emit = vec3<f32>(0.0);
                 // (`--window-daylight`) a near home's pane also reads its Tier B window for the curtain,
                 // blind or sheer there (`rm_cov_share`), drawn over the real room; no Tier B sash bars
                 // while the near room is all there is (the kit's frames are the window's)
-                if (tier_b_blend > 0.001 || RM_WIN_DAYLIGHT) {
+                if (tier_b_blend > 0.001 || (RM_WIN_DAYLIGHT && !plan_pane)) {
                     rm_sash_off = RM_WIN_DAYLIGHT && tier_b_blend <= 0.001;
                     rm_ws_active = true;
                     rm_ws_day_rad = vec3<f32>(0.0);
@@ -5190,10 +5311,10 @@ fn shade(in: VOut) -> vec4<f32> {
                     rm_ws_active = false;
                     rm_sash_off = false;
                     // the Tier B window's weight: the far blend, and near, a home's covering over the room
-                    let tb_w = select(tier_b_blend, tier_b_blend + rm_cov_share * (1.0 - tier_b_blend), RM_WIN_DAYLIGHT && rm_ws_home);
+                    let tb_w = select(tier_b_blend, tier_b_blend + rm_cov_share * (1.0 - tier_b_blend), RM_WIN_DAYLIGHT && rm_ws_home && !plan_pane);
                     s.alpha = mix(pane_abs, 1.0, tb_w);
                     var through = 1.0;
-                    if (RM_PANE_TV) {
+                    if (RM_PANE_TV && !RM_REAL_WIN) {
                         let tv = f32((m.flags >> RM_PANE_TV_SHIFT) & 15u) / 15.0;
                         through = select(1.0, min(tv * tv / (RM_PANE_TV_REFERENCE * RM_PANE_TV_REFERENCE), 1.0), tv > 0.0);
                     }
@@ -5203,28 +5324,41 @@ fn shade(in: VOut) -> vec4<f32> {
                         through = through * wd.y;
                     }
                     // (`--window-daylight`) a home's room and covering keep the light the glass lets through
-                    let ws_day_gain = select(select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT), 1.0, RM_WIN_DAYLIGHT && rm_ws_home);
+                    let ws_day_gain = select(select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT), 1.0, RM_REAL_WIN || (RM_WIN_DAYLIGHT && rm_ws_home));
                     var tier_b_rad = (r_tb.night + rm_ws_day_rad * (through * ws_day_gain)) * tint;
+                    if (RM_REAL_WIN) {
+                        tier_b_rad = ((r_tb.night - rw_film_rad) * rw_g.inside
+                            + rm_ws_day_rad * (through * rw_g.tv * rw_g.inside / rw_tv_used)) * rw_g.tint + rw_film_rad * rw_g.dirt;
+                    }
                     if (rm_sash_cov > 0.005) {
                         let sash_w = rm_sash_cov * tier_b_blend;
                         s.albedo = mix(s.albedo, vec3<f32>(0.38, 0.37, 0.35), sash_w);
                         s.rough = mix(s.rough, 0.58, sash_w);
                         lk_win_f0 = mix(lk_win_f0, 0.04, sash_w);
+                        rw_pane_r = mix(rw_pane_r, 0.04, sash_w);
                         tier_b_rad = tier_b_rad * (1.0 - sash_w);
                     }
                     rm_sash_cov = 0.0;
                     if (SF_GLASS_RT) {
                         let nv_a = max(dot(n_light, v), 1e-4);
                         let fv_a = glass_schlick(lk_win_f0, nv_a, 4.0);
-                        let fv_igu = glass_igu(fv_a);
+                        let fv_igu = select(glass_igu(fv_a), rw_pane_r, RM_REAL_WIN);
                         let alpha_est = clamp(mix(s.alpha, 1.0, fv_igu), 0.08, 1.0);
                         rm_emit = tier_b_rad * (tb_w / alpha_est);
                     } else {
                         rm_emit = tier_b_rad * tb_w;
                     }
                 }
+                if (WO_ON) {
+                    if (wo_nothing(s.alpha)) { return vec4<f32>(0.0); }
+                    wo_finish(&s, select(ng_out, -ng_out, from_room));
+                }
+                if (JN_ON && !from_room) {
+                    jn_kit(vec4<f32>(in.color, in.aux.y), in.ft, ft_du, ft_dv, in.world, ng_out, v, dpx, dpy, room, in.object);
+                    jn_over_room(&s, max(dot(n_light, v), 1e-3));
+                }
                 glass_canyon = true;
-                glass_ng = ng_out;
+                glass_ng = select(ng_out, -ng_out, from_room);
                 hybrid_tier_a_glass = true;
             } else
 // sf:end
@@ -5245,6 +5379,11 @@ fn shade(in: VOut) -> vec4<f32> {
                 }
             }
 // sf:end
+            if (WO_ON) { wo_begin(vec4<f32>(in.color, in.aux.y), in.world, ng_out, v, m.flags, room, objects[in.object].lod_group); } // (`--open-windows`, `--insect-screens`) window_openings.wgsl
+// sf:PANE_WEATHER+
+            pw_kit(vec4<f32>(in.color, in.aux.y), in.world, ng_out, wd_depth.y, room, objects[in.object].lod_group, in.clip.xy, max(length(dpx), length(dpy))); // (`--pane-weather`) the rain and the fog on the glass
+            if (WO_ON) { pw_dry(wo_pane.air); } // no water where an open window has no glass
+// sf:end
             let r = rm_kit_pane(vec4<f32>(in.color, in.aux.y), in.world, ng_out, frame.cam_pos.xyz, room, look.rooms_env, look.rooms_work, objects[in.object].lod_group); // + the building's group: its shop fronts (stage N2, `--shop-light`)
 // sf:WINDOW_SUNLIGHT+
             rm_ws_active = false;
@@ -5253,7 +5392,7 @@ fn shade(in: VOut) -> vec4<f32> {
             // its share goes as the glass's Tv squared against the clear unit's
             // (rooms.rs `pane_transmittance`; no Tv bits: as before).
             var through = 1.0;
-            if (RM_PANE_TV) { // (`--no-pane-transmittance` compiles it out)
+            if (RM_PANE_TV && !RM_REAL_WIN) { // (`--no-pane-transmittance` compiles it out)
                 let tv = f32((m.flags >> RM_PANE_TV_SHIFT) & 15u) / 15.0;
                 through = select(1.0, min(tv * tv / (RM_PANE_TV_REFERENCE * RM_PANE_TV_REFERENCE), 1.0), tv > 0.0);
             }
@@ -5280,6 +5419,9 @@ fn shade(in: VOut) -> vec4<f32> {
                 n_light = rm_pane_normal(vec4<f32>(in.color, in.aux.y), in.world, ng_out);
                 if (dot(n_light, v) < 0.0) {
                     n_light = -n_light;
+                }
+                if (WO_ON) {
+                    n_light = wo_normal(n_light, v, ng_out);
                 }
                 let tint = mix(vec3<f32>(1.0), m.base.rgb / max(max(m.base.r, max(m.base.g, m.base.b)), 1e-3), FG_GLASS_TINT) * (vec3<f32>(1.0) + vec3<f32>(-0.04, 0.015, 0.045) * fg_pane_var.y);
                 s.albedo = r.day.xyz * r.day.w * tint;
@@ -5312,7 +5454,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 // Unlit daytime residential/office rooms sit 2-3 stops darker than the sunlit outdoor sky
                 // while retail storefronts (`room == 2u`) keep full interior display clarity.
                 // (`--window-daylight`) a home's room and covering keep the light the glass lets through
-                let ws_day_gain = select(select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT), 1.0, RM_WIN_DAYLIGHT && rm_ws_home);
+                let ws_day_gain = select(select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT), 1.0, RM_REAL_WIN || (RM_WIN_DAYLIGHT && rm_ws_home));
                 rm_emit = rm_emit + rm_ws_day_rad * (ws_scale * ws_day_gain * ws_tint);
                 s.albedo = vec3<f32>(0.0);
                 s.metal = 0.0;
@@ -5332,6 +5474,20 @@ fn shade(in: VOut) -> vec4<f32> {
                     lk_win_f0 = RM_PANE_IGU_F0;
                     lk_pane_clear = true;
                 }
+                if (RM_REAL_WIN) {
+                    // (`--real-windows`) the pane as its kind of glass is (glass_types.rs): lit through it,
+                    // seen back through it, and mirroring what that glass mirrors
+                    var g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                    if (WO_ON) { g = wo_glass(g, abs(dot(ng_out, v))); }
+                    rm_emit = ((r.night - rw_film_rad) * g.inside
+                        + rm_ws_day_rad * (ws_scale * g.tv * g.inside / rw_tv_used)) * g.tint + rw_film_rad * g.dirt;
+                    lk_win_f0 = g.f0;
+                    rw_pane_r = g.refl;
+                    lk_pane_clear = false;
+// sf:WINDOW_SUNLIGHT&WINDOW_GLASS+
+                    wg_dirt = wg_dirt * g.dirt;
+// sf:WINDOW_SUNLIGHT+
+                }
             }
 // sf:end
             glass_canyon = true;
@@ -5344,7 +5500,9 @@ fn shade(in: VOut) -> vec4<f32> {
                 // instead of matte dust cutouts or rough denoiser noise; opaque stickers/scratches keep scatter.
                 let sticker_like = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) > 0.18;
                 if (!sticker_like) {
-                    s.albedo = min(s.albedo, vec3<f32>(0.025));
+                    // (`--real-windows`) the pane's dirt is the film's (rooms.wgsl `wg_film_light`), once:
+                    // a dust layer here as well veiled every sunlit pane grey-brown
+                    s.albedo = min(s.albedo, vec3<f32>(select(0.025, 0.0, RM_REAL_WIN)));
                     s.rough = min(s.rough, 0.055);
                 }
                 if (rm_sash_cov > 0.005) {
@@ -5365,6 +5523,7 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:end
                 }
                 rm_sash_cov = 0.0;
+                if (WO_ON) { wo_finish(&s, ng_out); }
             } else if (SF_AAA_DETAIL && fg_on()) {
                 // Prevent weathered dust film from turning residential windows into opaque matte chalk squares
                 // (`09_residential_rowhouses`), and shade divided-light wood sash bars as crisp painted trim.
@@ -5398,6 +5557,10 @@ fn shade(in: VOut) -> vec4<f32> {
                 }
                 rm_sash_cov = 0.0;
             }
+            if (JN_ON) {
+                jn_kit(vec4<f32>(in.color, in.aux.y), in.ft, ft_du, ft_dv, in.world, ng_out, v, dpx, dpy, room, in.object);
+                jn_shade(&s, &m);
+            }
             }
         }
     } else if ((m.flags & F_GLASS) != 0u && (m.flags & F_THIN_GLASS) == 0u && room != 0u
@@ -5429,6 +5592,8 @@ fn shade(in: VOut) -> vec4<f32> {
                     rm_ws_sun_vis = 0.0;
                 }
             }
+// sf:PANE_WEATHER+
+            pw_world(in.world, ng_out, room, in.object, in.clip.xy, max(length(dpx), length(dpy)));
 // sf:end
             let r = rm_blender_pane(in.world, ng_out, frame.cam_pos.xyz, room, look.rooms_env, look.rooms_work, ob_b.lod_group, ob_b.min, ob_b.max);
 // sf:WINDOW_SUNLIGHT+
@@ -5492,6 +5657,10 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:end
                     }
                     rm_sash_cov = 0.0;
+                }
+                if (JN_ON) {
+                    jn_authored(in.world, ng_out, v, dpx, dpy, ob_b.min.y);
+                    jn_shade(&s, &m);
                 }
                 glass_canyon = true;
                 glass_ng = ng_out;
@@ -5653,6 +5822,12 @@ fn shade(in: VOut) -> vec4<f32> {
         }
     }
     }
+// sf:PANE_WEATHER+
+    // (`--pane-weather`, pane_weather.wgsl) what the rain and the condensation do to the finished pane
+    if (LK_GLASS && (m.flags & (F_GLASS | F_THIN_GLASS)) == F_GLASS && frame.copy_step.z < 0.5 && pw_takes(objects[in.object].kind) && !house_finish) {
+        pw_finish(&s, m.flags, in.world, select(face, normalize(n_in), dot(n_in, n_in) > 0.25), v, n_light, room, in.object, in.clip.xy, max(length(dpx), length(dpy)));
+    }
+// sf:end
     if (LK_GLASS && glass_canyon && SF_CANYON_GLASS && !SF_GLASS_RT && cg_on()) {
         // (`--canyon-glass`) the street canyon the pane reflects (rooms.wgsl `cg_canyon`; look_light.wgsl reads it)
         cg_canyon(in.world, glass_ng, reflect(-v, n_light), distance(frame.cam_pos.xyz, in.world));
@@ -6055,7 +6230,11 @@ fn shade(in: VOut) -> vec4<f32> {
     // and exterior landmark walls (`SF_STREETSCAPE_SEAMS`): tight ground-contact crevice AO, fine
     // edge grit/silt/moss transition, and 26 mm base-plinth micro-bevel breaking 0 mm CAD knife-edges
     // without smoothing away brick/stone/stucco micro-grain. Compiled out completely when off.
+// sf:STREETSCAPE_SEAMS&!ONE_FOOT_DIRT+
     if (SF_STREETSCAPE_SEAMS && (m.flags & F_GLASS) == 0u && !fc_on && !sgn_on && abs(n.y) < 0.45 && frame.copy_step.z < 0.5) {
+// sf:STREETSCAPE_SEAMS&ONE_FOOT_DIRT+
+    if (SF_STREETSCAPE_SEAMS && (m.flags & F_GLASS) == 0u && !fc_on && !sgn_on && abs(n.y) < 0.45 && frame.copy_step.z < 0.5 && !foot_own) {
+// sf:STREETSCAPE_SEAMS+
         let skind = objects[in.object].kind & 255u;
         if (kit_object || skind == 4u || skind == 9u || skind == 10u) {
             let ob_s = objects[in.object];
@@ -6063,6 +6242,9 @@ fn shade(in: VOut) -> vec4<f32> {
             if (amb_on()) {
                 base_y = amb_plane(in.world.xz + n.xz * 0.45).z;
             }
+// sf:STREETSCAPE_SEAMS&INDOOR_FINISH&INTERIOR_VOLUMES+
+            base_y = select(base_y, -1e6, ivf_indoors); // a room's wall meets no pavement
+// sf:STREETSCAPE_SEAMS+
             let h_seam = in.world.y - base_y;
             if (h_seam > -0.18 && h_seam < 0.58) {
                 let h_pos = max(h_seam, 0.0);
@@ -6078,10 +6260,19 @@ fn shade(in: VOut) -> vec4<f32> {
                 let shade_side = clamp(0.55 - 0.45 * dot(n.xz, vec2<f32>(-0.42, 0.90)), 0.15, 1.0);
                 let moss_k = (1.0 - smoothstep(0.0, 0.16, h_pos)) * smoothstep(0.58, 0.88, moss_n) * shade_side * keep_sm;
                 // Keep brick/stone/stucco texture detail sharp; modulate contact AO & fine splash silt.
+// sf:STREETSCAPE_SEAMS&!FOOT_ON_GROUND+
                 s.albedo = s.albedo
                     * mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.70, 0.65), splash * 0.36)
                     * mix(vec3<f32>(1.0), vec3<f32>(0.50, 0.60, 0.42), moss_k * 0.34);
                 s.ao = s.ao * (1.0 - 0.46 * tight_ao - 0.18 * splash);
+// sf:STREETSCAPE_SEAMS&FOOT_ON_GROUND+
+                // (facade_age.wgsl `FOOT_GROUND_K`; cut stone, tile and metal of kit buildings keep theirs)
+                let foot_k = select(FOOT_GROUND_K, 1.0, kit_object);
+                s.albedo = s.albedo
+                    * mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.70, 0.65), splash * 0.36 * foot_k)
+                    * mix(vec3<f32>(1.0), vec3<f32>(0.50, 0.60, 0.42), moss_k * 0.34 * foot_k);
+                s.ao = s.ao * select(1.0, 1.0 - 0.46 * tight_ao - 0.18 * splash, kit_object);
+// sf:STREETSCAPE_SEAMS+
                 s.rough = clamp(s.rough + 0.08 * splash + 0.06 * moss_k, 0.22, 0.98);
                 // 26 mm subtle plinth base micro-bevel catching sky/ground transition light.
                 let bev_k = (1.0 - smoothstep(0.0, 0.026 + 0.5 * fw_sm, h_pos)) * keep_sm;
@@ -7322,6 +7513,7 @@ fn shade(in: VOut) -> vec4<f32> {
         }
     }
 // sf:end
+    if (FSUN_ON && (m.flags & F_GLASS) == 0u) { facade_sun = facade_sun_at(in.world, s.n, v); }
     let lit = look_light(s, m, v, in.world, n_light, in.object);
 // sf:HYBRID_ROOMS+
     if (SF_HYBRID_ROOMS && hybrid_tier_a_glass && !SF_GLASS_RT) {

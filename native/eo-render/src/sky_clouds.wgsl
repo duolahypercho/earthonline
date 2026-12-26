@@ -1063,6 +1063,8 @@ fn vc_cshadow_sample(uv: vec2<f32>) -> vec4<f32> {
     return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
 }
 
+const VC_FAR_TAU_W = array<f32, 5>(260.0, 320.0, 380.0, 420.0, 440.0);
+const VC_FAR_TAU_W3 = array<f32, 3>(360.0, 480.0, 560.0);
 /// Long-range cloud-to-cloud optical depth along sun ray `l` BEYOND local march endpoint `s_done`
 /// (exact partition of `[0, s_done] + [s_done, slab_top]`: zero double-counting):
 ///  * Inside the 32 km `cl_shadow` window (`l.y > 0.08`, aligned with `look.key_dir`): single-fetch
@@ -1111,25 +1113,23 @@ fn vc_cloud_cast_tau(p: vec3<f32>, l: vec3<f32>, s_done: f32, fp: f32, sig: f32)
                 max(s_done + 5800.0, 7500.0),
                 max(s_done + 9200.0, 11400.0),
             );
-            var far_w = array<f32, 5>(260.0, 320.0, 380.0, 420.0, 440.0);
             for (var k = 0; k < 5; k = k + 1) {
                 let qf = p + l * far_d[k];
                 if (qf.y >= top) {
                     break;
                 }
                 let ef = vc_envelope(qf, fp + far_d[k] * 0.065, 0.0);
-                tau_fb = tau_fb + far_w[k] * smoothstep(0.12, 0.86, ef);
+                tau_fb = tau_fb + VC_FAR_TAU_W[k] * smoothstep(0.12, 0.86, ef);
             }
         } else {
             var far_d3 = array<f32, 3>(max(s_done + 900.0, 2600.0), max(s_done + 3100.0, 5200.0), max(s_done + 6800.0, 9200.0));
-            var far_w3 = array<f32, 3>(360.0, 480.0, 560.0);
             for (var k = 0; k < 3; k = k + 1) {
                 let qf = p + l * far_d3[k];
                 if (qf.y >= top) {
                     break;
                 }
                 let ef = vc_envelope(qf, fp + far_d3[k] * 0.075, 0.0);
-                tau_fb = tau_fb + far_w3[k] * smoothstep(0.14, 0.86, ef);
+                tau_fb = tau_fb + VC_FAR_TAU_W3[k] * smoothstep(0.14, 0.86, ef);
             }
         }
         tau_fb = min(tau_fb * sig, 12.0);
@@ -2641,6 +2641,10 @@ fn cs_droplet_phase(mu: f32, spike_w: f32) -> f32 {
     return (0.14 / 12.566371) + sw * silver + (0.72 - sw) * cl_hg(mu, 0.64) + 0.14 * cl_hg(mu, -0.28);
 }
 
+const CS_LIGHT_TAP_D = array<f32, 3>(14.0, 46.0, 130.0);
+const CS_LIGHT_TAP_FP = array<f32, 3>(0.0, 12.0, 32.0);
+const CS_LIGHT_TAP_LOD = array<f32, 3>(0.0, 0.25, 0.55);
+const CS_LIGHT_TAP_TLIM = array<f32, 3>(20000.0, 14000.0, 9000.0);
 /// Physically grounded multi-order cloud lighting powered by `cl_light3d` (`--cloud-sculpt`):
 ///  * 2 crisp local sun taps (+36 m with fine boundary detail, +130 m macro) + 1 hardware trilinear
 ///    read of `cl_light3d.r` for multi-km cloud-to-cloud optical depth (graceful fallback > 12 km).
@@ -2679,19 +2683,15 @@ fn cs_scatter(
     // 1. Crisp 3-tap exact-boundary local floret self-shadowing (14 m, 46 m, 130 m) in a compact loop
     //    (keeps Metal IR tiny & register pressure low) + cached multi-km optical depth.
     var ks = array<f32, 3>(k0, k0, k0);
-    var tap_d = array<f32, 3>(14.0, 46.0, 130.0);
-    var tap_fp = array<f32, 3>(0.0, 12.0, 32.0);
-    var tap_lod = array<f32, 3>(0.0, 0.25, 0.55);
-    var tap_tlim = array<f32, 3>(20000.0, 14000.0, 9000.0);
     for (var ti = 0; ti < 3; ti = ti + 1) {
-        let pt = p + l * tap_d[ti];
+        let pt = p + l * CS_LIGHT_TAP_D[ti];
         if (pt.y >= top) {
             ks[ti] = 0.0;
         } else if (ti == 0 || t < 38000.0) {
-            let fpt = fp + tap_fp[ti];
-            let mft = cs_macro_sdf(pt, fpt, min(lod + tap_lod[ti], 2.3));
+            let fpt = fp + CS_LIGHT_TAP_FP[ti];
+            let mft = cs_macro_sdf(pt, fpt, min(lod + CS_LIGHT_TAP_LOD[ti], 2.3));
             var dt_s = mft.x;
-            if (near_detail && t < tap_tlim[ti] && dt_s > -0.32 && dt_s < 0.44) {
+            if (near_detail && t < CS_LIGHT_TAP_TLIM[ti] && dt_s > -0.32 && dt_s < 0.44) {
                 dt_s = cs_boundary_detail(pt, dt_s, mft.y, mft.z, strat, t, fpt, ti == 0 && t < 11000.0).x;
             }
             ks[ti] = cs_density_from_d(dt_s, mft.y, mft.z, mft.w, strat, t, pt);

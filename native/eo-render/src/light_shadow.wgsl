@@ -746,6 +746,10 @@ fn ls_pads(@builtin(global_invocation_id) gid: vec3<u32>) {
         // the frame's lights that read a map: lamps, headlamps (stats)
         atomicAdd(&ls_lists[LS_CAND_WORD + select(1u, 2u, l.kind == 1u)], 1u);
     }
+    // (`--lamps-stay-on-their-storey`) a lamp without a map keeps its storey's cut
+    if (l.pad < -500.0 && pad < 1.0) {
+        pad = l.pad;
+    }
     // Keep the gather's quarter-slot tag for a road pool. Visibility
     // reads only positive integer slots. An unassigned tile remains < 0.
     let mapped = (l.kind == 0u || l.kind == 3u) && fract(l.pad) == 0.25;

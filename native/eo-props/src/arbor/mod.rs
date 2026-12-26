@@ -67,6 +67,7 @@ mod foliage;
 mod form;
 pub mod grow2;
 pub mod grow3;
+pub mod shape;
 pub mod weld3;
 pub mod hero3;
 mod hero;

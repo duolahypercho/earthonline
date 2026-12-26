@@ -1,0 +1,224 @@
+{
+ "version": "hard-dish_rack-v1",
+ "title": "dish_rack",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "wire drainer with drip tray, two dinner plates, a side plate and a cup, modelled from scratch; limescale, rust freckles, wear"
+ ],
+ "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
+ "assets": {
+  "dish_rack": {
+   "path": "external/household-items/dish_rack/dish_rack.glb",
+   "sha256": "f6dd1591dc213641b2f1bede818269784ea2811b97de227ac1669c1523fec8c9",
+   "bytes": 951788,
+   "triangles": 11528,
+   "dimensionsM": [
+    0.4475,
+    0.2871,
+    0.3508
+   ],
+   "sourceSha256": "f6dd1591dc213641b2f1bede818269784ea2811b97de227ac1669c1523fec8c9",
+   "sourceBytes": 951788
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Metal049A_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "c1a10d52fdff335204c5105531e563f4cb36e48df2cdf2f2be2fa4535a31a658",
+   "bytes": 1968543
+  },
+  {
+   "file": "Metal049A_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "8c85a1e25aeb40bf8c00d03e2ba7caee6ecc5692a4c33d3b12e80cdc3c1d8113",
+   "bytes": 1291902
+  },
+  {
+   "file": "Metal049A_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "037db8698cbb75d85ea377e1ce75ee0b54dcf4d481fe4ca6dfc92202bb02b81c",
+   "bytes": 1308267
+  },
+  {
+   "file": "Metal049A_2K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Metal049A",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+   "sha256": "840760dbcea6fb163553d93c1617950f0e190b18ceb0e1c7d7b005f57ffc5b66",
+   "bytes": 20213
+  },
+  {
+   "file": "Porcelain002_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Porcelain002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+   "sha256": "364f7223eb8fdaca40b3ed0a3757653727c273046169b78bd53b250fbae4088b",
+   "bytes": 158797
+  },
+  {
+   "file": "Porcelain002_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Porcelain002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+   "sha256": "073a241155f0ec78ad765c89b3daddabb0fcdc0fe57c8e0b01ba1deaa9487de0",
+   "bytes": 1295023
+  },
+  {
+   "file": "Porcelain002_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Porcelain002",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+   "sha256": "60313a3e4bd8cd34555bb708ee0dab1fa0419bfbbab9b895f6adf0f47791ad3d",
+   "bytes": 1581555
+  },
+  {
+   "file": "Plastic013B_2K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Plastic013B",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+   "sha256": "22b43d53fac0484014fd865ec0580da241196a641a32599ad806fde4b875c94d",
+   "bytes": 1937651
+  },
+  {
+   "file": "Plastic013B_2K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Plastic013B",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+   "sha256": "0828ad4885505f38d5ef7e3170c3d95df0739335b2408a57556a1a4925a02d00",
+   "bytes": 8430620
+  },
+  {
+   "file": "Plastic013B_2K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Plastic013B",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+   "sha256": "d8056ac9181b49c609b5ea04cc43a32550f43738b4a6ffac4246b8bb907e7646",
+   "bytes": 2682428
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
+   "extras.py": "28248162d391e593c9cf47f3e0370ccffa1e5a07565b220700238248d525bd82"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Metal049A_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "c1a10d52fdff335204c5105531e563f4cb36e48df2cdf2f2be2fa4535a31a658",
+    "bytes": 1968543
+   },
+   {
+    "file": "Metal049A_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "8c85a1e25aeb40bf8c00d03e2ba7caee6ecc5692a4c33d3b12e80cdc3c1d8113",
+    "bytes": 1291902
+   },
+   {
+    "file": "Metal049A_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "037db8698cbb75d85ea377e1ce75ee0b54dcf4d481fe4ca6dfc92202bb02b81c",
+    "bytes": 1308267
+   },
+   {
+    "file": "Metal049A_2K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Metal049A",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip (zip sha256 7c9da1f87d9c22306587e428db740e9db7119817af67d04d3b68cd33776511b2)",
+    "sha256": "840760dbcea6fb163553d93c1617950f0e190b18ceb0e1c7d7b005f57ffc5b66",
+    "bytes": 20213
+   },
+   {
+    "file": "Porcelain002_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Porcelain002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+    "sha256": "364f7223eb8fdaca40b3ed0a3757653727c273046169b78bd53b250fbae4088b",
+    "bytes": 158797
+   },
+   {
+    "file": "Porcelain002_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Porcelain002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+    "sha256": "073a241155f0ec78ad765c89b3daddabb0fcdc0fe57c8e0b01ba1deaa9487de0",
+    "bytes": 1295023
+   },
+   {
+    "file": "Porcelain002_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Porcelain002",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Porcelain002_2K-JPG.zip (zip sha256 84b282825c82fdfd43e194323f72c7948a9d485f5336552e81c40856d34094ea)",
+    "sha256": "60313a3e4bd8cd34555bb708ee0dab1fa0419bfbbab9b895f6adf0f47791ad3d",
+    "bytes": 1581555
+   },
+   {
+    "file": "Plastic013B_2K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Plastic013B",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+    "sha256": "22b43d53fac0484014fd865ec0580da241196a641a32599ad806fde4b875c94d",
+    "bytes": 1937651
+   },
+   {
+    "file": "Plastic013B_2K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Plastic013B",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+    "sha256": "0828ad4885505f38d5ef7e3170c3d95df0739335b2408a57556a1a4925a02d00",
+    "bytes": 8430620
+   },
+   {
+    "file": "Plastic013B_2K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Plastic013B",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Plastic013B_2K-JPG.zip (zip sha256 7c0b384e7118035883b27f23839381a851323d3b26e75696966330a61ed04bce)",
+    "sha256": "d8056ac9181b49c609b5ea04cc43a32550f43738b4a6ffac4246b8bb907e7646",
+    "bytes": 2682428
+   }
+  ]
+ }
+}

@@ -63,6 +63,9 @@
 //!   (8 m / 2 m at 1.0x, 10 m / 2.5 m at 1.25x).
 
 use super::pages;
+
+#[path = "lawn_blades_sward_light.rs"]
+pub mod light; // (`--sward-light`) the blades' light by canopy extinction
 use super::{CHUNK_SIDE, CHUNK_VERTS, LawnBladesData, LbFrame, LbVert, MASK_SIDE, MASK_WORDS};
 use crate::camera::{Camera, frustum_planes};
 use crate::look::LookGpu;
@@ -379,7 +382,9 @@ pub fn wgsl() -> String {
     if !on() {
         return String::new();
     }
-    format!("\n{}{}\n{}", sward_feature_consts(), crate::wgsl!("turf_sward.wgsl"), presets_wgsl())
+    let src = crate::wgsl!("turf_sward.wgsl");
+    let src = if light::on() { light::surface(&src) } else { src.to_string() };
+    format!("\n{}{}\n{}", sward_feature_consts(), src, presets_wgsl())
 }
 
 /// The self-contained part of turf_sward.wgsl (above `ts:surface`) and the presets (the cull's).
@@ -436,7 +441,8 @@ pub fn velocity_wgsl() -> String {
 /// The blades' draw shader: the city source (with turf_sward.wgsl, the switch being on) and the pass.
 pub fn draw_wgsl() -> String {
     let lighting = super::blade_lighting(crate::look::shader_features(), false);
-    format!("{lighting}\n{}{}", super::grass_compute_source(), crate::look::sf_select(crate::wgsl!("lawn_blades_sward_draw.wgsl")))
+    let src = format!("{lighting}\n{}{}", super::grass_compute_source(), crate::look::sf_select(crate::wgsl!("lawn_blades_sward_draw.wgsl")));
+    if light::on() { light::draw(&src) } else { src }
 }
 
 // ---- lawn patches (the reuse API) -----------------------------------------------------
@@ -980,7 +986,7 @@ impl SwardGpu {
         let args = empty("sw-args", 16, U::STORAGE | U::INDIRECT | U::COPY_DST);
         let params = empty("sw-params", std::mem::size_of::<SwParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("sw-frame", std::mem::size_of::<LbFrame>() as u64, U::UNIFORM | U::COPY_DST);
-        let draw_u = empty("sw-draw", std::mem::size_of::<SwDraw>() as u64, U::UNIFORM | U::COPY_DST);
+        let draw_u = empty("sw-draw", (std::mem::size_of::<SwDraw>() + if light::on() { 16 } else { 0 }) as u64, U::UNIFORM | U::COPY_DST);
 
         let stand_in_obj = GpuObject::new(ObjectKind::Terrain, [0.0; 3], [0.0; 3], 0, 0, 0);
         let objects_buf = init("sw-object", bytemuck::bytes_of(&stand_in_obj), U::STORAGE);
@@ -1113,12 +1119,15 @@ impl SwardGpu {
         let shape = pages::Shape::Sward;
         let pages = pages::GrassPages::new(d, shape, &clumps_buf, &args, &draw_bgl, main_bgl, &data_bgl, &hzb_bgl, sample_count == 1 && !debug_ids);
         let paged = pages.is_some();
+        if light::on() {
+            light::declare();
+        }
         // (the resident lab keeps this builder to build the draw again from other shaders)
         let build_draw = {
             let (d, draw_layout) = (d.clone(), draw_layout.clone());
             move || {
         let d = &d;
-        let draw_mod = crate::pipeline_threads::module(&d, Some("lawn_blades_sward_draw.wgsl"), &if paged { shape.source(draw_wgsl()) } else { draw_wgsl() });
+        let draw_mod = crate::pipeline_threads::module(&d, Some("lawn_blades_sward_draw.wgsl"), &if paged { shape.source(if light::on() { light::casting(draw_wgsl()) } else { draw_wgsl() }) } else { draw_wgsl() });
         let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let targets_ids = [Some(color.clone()), Some(ids)];
@@ -1297,6 +1306,10 @@ impl SwardGpu {
         let t = look.sky.world_time().rem_euclid(3600.0) as f32;
         let w = SwDraw { wind: [dir[0], dir[1], sway, storm], clock: [t, CLUMP_PITCH_M, CLUMP_PITCH_M * 0.62, FLOOR_M] };
         queue.write_buffer(&self.draw_u, 0, bytemuck::bytes_of(&w));
+        if light::on() {
+            let v = [light::lai_per_m(), 0.0, 0.0, 0.0];
+            queue.write_buffer(&self.draw_u, std::mem::size_of::<SwDraw>() as u64, bytemuck::bytes_of(&v));
+        }
         if let Some(p) = &self.pages {
             p.update(queue, cam, look, pages::Motion { eye: cam.eye.extend(1.0).to_array(), wind: w.wind, clock: w.clock, bend: super::LbBendU::zeroed() });
         }
@@ -1335,7 +1348,7 @@ impl SwardGpu {
 
     pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu) {
         if cascade == 0 && self.active.load(Ordering::Relaxed) && let Some(pages) = &self.pages {
-            pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg);
+            pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg, None);
         }
     }
 

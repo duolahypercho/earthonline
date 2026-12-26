@@ -1,0 +1,39 @@
+{
+ "version": "items-cafe_menu_boards-v1",
+ "title": "cafe menu boards",
+ "author": "Earth Online, with a Poly Haven surface",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-flats.py",
+  "the menu picture in two halves, 1056 pixels a metre, at its own proportions"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_menu_boards": {
+   "path": "external/household-items/cafe_menu_boards/cafe_menu_boards.glb",
+   "sha256": "49bc65fb275f9f19aba17ff5cb538f059adc561f7013bc2bfa67b28b2f3448ed",
+   "bytes": 11319124,
+   "triangles": 52,
+   "dimensionsM": [
+    2.139,
+    1.16,
+    0.03
+   ],
+   "sourceSha256": "49bc65fb275f9f19aba17ff5cb538f059adc561f7013bc2bfa67b28b2f3448ed",
+   "sourceBytes": 11319124
+  }
+ },
+ "sources": [
+  {
+   "file": "menu.png",
+   "made": "image generator, for this project (external/cc0/rooms-generated/README.json)"
+  },
+  {
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

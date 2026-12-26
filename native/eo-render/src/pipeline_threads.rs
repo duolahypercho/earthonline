@@ -45,6 +45,191 @@ pub fn pipeline_threads() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+/// `--trusted-loops`: shader loops without the counter that naga adds to each of them.
+/// The counter ends a loop after 2^64 turns, so it never acts in a shader that ends, but
+/// Apple's compiler cannot unroll a loop that has one: small arrays then stay in memory.
+/// `--no-trusted-loops` keeps the counters.
+pub const LOOP_SWITCHES: [&str; 2] = ["--trusted-loops", "--no-trusted-loops"];
+
+static TRUSTED_LOOPS: AtomicBool = AtomicBool::new(false);
+
+/// Takes one of [`LOOP_SWITCHES`]; false for any other argument.
+pub fn loop_switch(arg: &str) -> bool {
+    match arg {
+        "--trusted-loops" => set_trusted_loops(true),
+        "--no-trusted-loops" => set_trusted_loops(false),
+        _ => return false,
+    }
+    true
+}
+
+/// For the shader modules made after this call.
+pub fn set_trusted_loops(on: bool) {
+    TRUSTED_LOOPS.store(on, Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_loop_guards(!on);
+}
+
+/// Whether shader modules are made without loop counters.
+pub fn trusted_loops() -> bool {
+    TRUSTED_LOOPS.load(Ordering::Relaxed)
+}
+
+/// `--lazy-command-buffers`: each Metal command buffer is made at its first command, so
+/// the empty buffer wgpu keeps for every pass's barriers is never made or committed. The
+/// GPU gets the same commands in the same order. `--no-lazy-command-buffers` makes every
+/// buffer. Lab toggle `lazy_command_buffers`.
+pub const COMMAND_BUFFER_SWITCHES: [&str; 6] = ["--lazy-command-buffers", "--no-lazy-command-buffers", "--keep-residency-set", "--no-keep-residency-set", "--merge-command-buffers", "--no-merge-command-buffers"];
+/// `--merge-command-buffers`: what wgpu would put in one Metal command buffer after another
+/// goes into one, where the order cannot change. Lab toggle `merge_command_buffers`: 0 off,
+/// 1 copy and build runs, 2 compute passes too, 3 render passes too (only without indirect
+/// validation and indirect command draws).
+static MERGE_COMMAND_BUFFERS: AtomicBool = AtomicBool::new(false);
+
+/// The switch, for the encodings begun after this call.
+pub fn set_merge_command_buffers(on: bool) {
+    MERGE_COMMAND_BUFFERS.store(on, Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_merge_command_buffers(if on { 3 } else { 0 });
+}
+
+/// The level in force: the switch's, or the lab's toggle.
+pub fn merge_command_buffers() -> u8 {
+    let on = if MERGE_COMMAND_BUFFERS.load(Ordering::Relaxed) { 3 } else { 0 };
+    if !crate::lab::enabled() {
+        return on;
+    }
+    crate::lab::toggle("merge_command_buffers").and_then(|v| v.trim().parse().ok()).unwrap_or(on)
+}
+
+/// Once every 120 frames with merging on: the joins and refusals of those frames.
+#[cfg(target_vendor = "apple")]
+fn log_joins() {
+    static SEEN: std::sync::Mutex<(u32, u64, [u64; 4])> = std::sync::Mutex::new((0, 0, [0; 4]));
+    let level = merge_command_buffers();
+    if level == 0 {
+        return;
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.0 += 1;
+    if seen.0 < 120 {
+        return;
+    }
+    let (joined, refused) = wgpu_hal::metal::command_buffer_joins();
+    let by: [u64; 4] = std::array::from_fn(|i| refused[i] - seen.2[i]);
+    eprintln!(
+        "[merge] level {level}, 120 frames: {} joined; refused: {} after a discard, {} indirect check, {} indirect commands, {} nothing before",
+        joined - seen.1, by[0], by[1], by[2], by[3]
+    );
+    *seen = (0, joined, refused);
+}
+
+/// Once every 120 frames with the sets kept: what was made, and the parts of the newest list.
+#[cfg(target_vendor = "apple")]
+fn log_residency() {
+    static SEEN: std::sync::Mutex<(u32, u64, [u64; 4])> = std::sync::Mutex::new((0, 0, [0; 4]));
+    if !keep_residency_set() {
+        return;
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.0 += 1;
+    if seen.0 < 120 {
+        return;
+    }
+    let (made, used) = (wgpu_hal::metal::residency_sets_made(), wgpu_hal::metal::residency_use());
+    eprintln!(
+        "[residency] 120 frames: {} lists, {} sets made of {} members in all; newest list: {} steady, {} other",
+        used[0] - seen.2[0], made - seen.1, used[1] - seen.2[1], used[2], used[3]
+    );
+    *seen = (0, made, used);
+}
+
+/// `--keep-residency-set`: the residency set of the ray structures is made again only when
+/// their list changes, not at every submit. Lab toggle `keep_residency_set`.
+static KEEP_RESIDENCY_SET: AtomicBool = AtomicBool::new(false);
+
+/// The switch, for the submits after this call.
+pub fn set_keep_residency_set(on: bool) {
+    KEEP_RESIDENCY_SET.store(on, Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_keep_residency_set(on);
+}
+
+/// Whether the set is kept: the switch, or the lab's toggle.
+pub fn keep_residency_set() -> bool {
+    let on = KEEP_RESIDENCY_SET.load(Ordering::Relaxed);
+    if crate::lab::enabled() { crate::lab::toggle_bool("keep_residency_set", on) } else { on }
+}
+
+static LAZY_COMMAND_BUFFERS: AtomicBool = AtomicBool::new(false);
+
+/// Takes one of [`COMMAND_BUFFER_SWITCHES`]; false for any other argument.
+pub fn command_buffer_switch(arg: &str) -> bool {
+    match arg {
+        "--lazy-command-buffers" => set_lazy_command_buffers(true),
+        "--no-lazy-command-buffers" => set_lazy_command_buffers(false),
+        "--keep-residency-set" => set_keep_residency_set(true),
+        "--no-keep-residency-set" => set_keep_residency_set(false),
+        "--merge-command-buffers" => set_merge_command_buffers(true),
+        "--no-merge-command-buffers" => set_merge_command_buffers(false),
+        _ => return false,
+    }
+    true
+}
+
+/// The switch, for the encodings begun after this call.
+pub fn set_lazy_command_buffers(on: bool) {
+    LAZY_COMMAND_BUFFERS.store(on, Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_lazy_command_buffers(on);
+}
+
+/// Whether command buffers wait for their first command: the switch, or the lab's toggle.
+pub fn lazy_command_buffers() -> bool {
+    let on = LAZY_COMMAND_BUFFERS.load(Ordering::Relaxed);
+    if crate::lab::enabled() { crate::lab::toggle_bool("lazy_command_buffers", on) } else { on }
+}
+
+/// (the lab, once a frame) Put the toggle in force. A normal run keeps the switch.
+pub(crate) fn apply_command_buffer_toggle() {
+    #[cfg(target_vendor = "apple")]
+    log_joins();
+    #[cfg(target_vendor = "apple")]
+    log_residency();
+    #[cfg(target_vendor = "apple")]
+    if crate::lab::enabled() {
+        wgpu_hal::metal::set_lazy_command_buffers(lazy_command_buffers());
+        wgpu_hal::metal::set_keep_residency_set(keep_residency_set());
+        wgpu_hal::metal::set_merge_command_buffers(merge_command_buffers());
+    }
+}
+
+/// `--fast-ray-structures`: the acceleration structures the renderer marks for fast rays are
+/// built for them on Metal too (macOS 26 and later). They cost more to build and hold the
+/// same triangles, so a ray meets the same surface. `--no-fast-ray-structures` keeps Metal's
+/// default build.
+pub const RAY_STRUCTURE_SWITCHES: [&str; 2] = ["--fast-ray-structures", "--no-fast-ray-structures"];
+
+static FAST_RAY_STRUCTURES: AtomicBool = AtomicBool::new(false);
+
+/// Takes one of [`RAY_STRUCTURE_SWITCHES`]; false for any other argument.
+pub fn ray_structure_switch(arg: &str) -> bool {
+    let on = match arg {
+        "--fast-ray-structures" => true,
+        "--no-fast-ray-structures" => false,
+        _ => return false,
+    };
+    FAST_RAY_STRUCTURES.store(on, Ordering::Relaxed);
+    #[cfg(target_vendor = "apple")]
+    wgpu_hal::metal::set_fast_trace(on);
+    true
+}
+
+/// Whether acceleration structures are built for the fastest rays.
+pub fn fast_ray_structures() -> bool {
+    FAST_RAY_STRUCTURES.load(Ordering::Relaxed)
+}
+
 /// The worker count: `EO_PIPELINE_THREADS`, else [`THREADS`] (0 turns the workers off).
 pub fn thread_count() -> usize {
     std::env::var("EO_PIPELINE_THREADS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(THREADS)
@@ -163,6 +348,14 @@ pub fn reuse_kept() -> (usize, usize) {
     (0, 0)
 }
 
+/// Labels of the pipelines built for size since the start: Apple's compiler refuses them as they are.
+pub fn built_for_size() -> Vec<String> {
+    #[cfg(target_vendor = "apple")]
+    return wgpu_hal::metal::built_for_size();
+    #[cfg(not(target_vendor = "apple"))]
+    Vec::new()
+}
+
 /// Shader modules kept with [`set_reuse`] on (the lab's sets make about 150).
 pub const REUSE_MODULES: usize = 384;
 
@@ -217,6 +410,11 @@ pub struct BuildStats {
 
 static STATS: std::sync::Mutex<BuildStats> = std::sync::Mutex::new(BuildStats { built: 0, reused: 0, modules: 0, modules_reused: 0, build_ms: 0.0, msl_ms: 0.0, library_ms: 0.0, state_ms: 0.0 });
 
+/// The pipelines built since `take_stats` last ran (every thread), left in place.
+pub fn built() -> usize {
+    STATS.lock().unwrap_or_else(|e| e.into_inner()).built
+}
+
 /// The builds since the last call (every thread).
 pub fn take_stats() -> BuildStats {
     std::mem::take(&mut *STATS.lock().unwrap_or_else(|e| e.into_inner()))
@@ -240,6 +438,51 @@ pub(crate) fn observe_builds() {
         crate::perf_log::log_pipeline_build(b.label, b.kind, b.build_ms, b.queued_ms, b.deferred, b.ok, b.reused);
     });
 }
+
+/// The pair eo-app accepts for the archives of our own (`--own-shader-archives`, off).
+pub const ARCHIVE_SWITCHES: [&str; 2] = ["--own-shader-archives", "--no-own-shader-archives"];
+
+static OWN_ARCHIVES: AtomicBool = AtomicBool::new(false);
+
+/// Takes one of [`ARCHIVE_SWITCHES`]; false for any other argument.
+pub fn archive_switch(arg: &str) -> bool {
+    let Some(i) = ARCHIVE_SWITCHES.iter().position(|s| *s == arg) else { return false };
+    OWN_ARCHIVES.store(i == 0, Ordering::Relaxed);
+    true
+}
+
+/// With `--own-shader-archives`: keep compiled pipelines under `cache` (`None`: nowhere).
+/// Before the renderer is made.
+pub fn keep_archives(cache: Option<std::path::PathBuf>) {
+    #[cfg(target_vendor = "apple")]
+    if let Some(dir) = cache {
+        // (with or without the switch: a text the compiler refuses is kept to be looked at)
+        wgpu_hal::metal::set_refused_texts(dir.join("refused-texts"));
+        if OWN_ARCHIVES.load(Ordering::Relaxed) {
+            wgpu_hal::metal::set_own_archives(dir.join("shader-archives"));
+        }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = cache;
+}
+
+/// The status row of `--own-shader-archives`.
+pub fn own_archives_status() -> serde_json::Value {
+    #[cfg(target_vendor = "apple")]
+    {
+        let a = wgpu_hal::metal::own_archives();
+        serde_json::json!({
+            "on": a.on, "hits": a.hits, "misses": a.misses, "stored": a.stored, "skipped": a.skipped, "failed": a.failed,
+            "seconds_saved": a.saved_ms as f64 / 1e3, "mb": a.bytes >> 20,
+        })
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    serde_json::json!({ "on": false })
+}
+
+#[cfg(test)]
+#[path = "../../vendor/wgpu-hal/src/metal/own_archive_files.rs"]
+mod own_archive_files;
 
 // The vendored HAL is outside the workspace. Exercise its retry policy
 // without requiring a GPU or interrupting another test's compiler.

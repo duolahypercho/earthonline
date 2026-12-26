@@ -375,6 +375,7 @@ mod tests {
         eo_props::furniture::set_allometry_fix(p2.allometry_fix);
         eo_props::furniture::set_young_trees(p2.young_trees);
         eo_props::furniture::set_tree_walk_room(p2.tree_walk_room);
+        eo_props::furniture::set_steady_far_trees(p2.steady_far_trees);
         let paths = eo_data::DataPaths::discover()?;
         let world = eo_props::load_world(&paths)?;
         let ca = eo_data::CaStandards::load(&paths)?;

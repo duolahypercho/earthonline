@@ -294,6 +294,10 @@ fn ag_ct_lamps(world: vec3<f32>, n: vec3<f32>, p: vec3<f32>, a: AgAgent, b: arra
     let inv = 1.0 / max(a.scale, 1e-3);
     for (var k = 0u; k < count; k = k + 1u) {
         let li = sky_lights[sky_clusters[base + k]];
+        // (`--lamps-stay-on-their-storey`)
+        if (li.pad < -500.0 && world.y < li.pad + 1000.0) {
+            continue;
+        }
         let d = li.pos - world;
         let d2 = max(dot(d, d), 0.04);
         let dist = sqrt(d2);

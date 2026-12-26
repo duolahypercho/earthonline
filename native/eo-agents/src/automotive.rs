@@ -40,8 +40,11 @@ pub mod cages;
 pub mod decals;
 pub mod glass; // (CM5, `--car-glass-master`) the windows: light-through by position and body type
 pub mod dent_stream;
+pub mod high_stop; // (`--car-lamp-master`) the high-mounted stop lamp: a body's own, or one added
 pub mod masks;
+pub mod panel_quality; // ripple and wandering lines on outer panels, for the vehicle checker
 pub mod records;
+pub mod rebind; // a finish edited while the game runs, on the rows a cooked library bound
 pub(crate) mod registration;
 mod surface;
 pub mod wear; // (CM3, `--car-wear`) each car's age and dirt, from its id
@@ -243,45 +246,120 @@ impl Bindings {
         self.0[i] = j as u8;
         Ok(())
     }
-    // Workshop textures already contain the factory pigment. Preserve the
-    // authored base factor unless an explicit preset replaces that finish.
-    pub(crate) fn bind_workshop(&self, name: &str, m: &mut AgentMaterial, has_rm: bool) {
-        let base = m.base;
-        let factors = [m.params[0], m.params[1]];
-        self.bind(name, m);
-        if let Some(i) = slot_of(m)
-            && self.0[i] == Self::default().0[i]
-            && !name.contains('@')
-            && matches!(find(SLOTS[i].1).unwrap().master, Opaque | Masked | Textile | Rotor)
-        {
-            m.base = base;
-            // glTF stores absolute roughness and metalness in the green and
-            // blue channels. A factory preset must not scale them a second time.
-            if has_rm {
-                m.params[..2].copy_from_slice(&factors);
-            }
-        }
-        if has_rm && m.flags & crate::M_PAINT != 0 {
-            m.layer = crate::vehicles::WORKSHOP_PAINT;
-            m.params[..2].copy_from_slice(&factors);
-        }
-    }
-
-    pub(crate) fn bind(&self, name: &str, m: &mut AgentMaterial) {
+    /// Where a material's name binds: its slot, and the finish the slot or the name asks for.
+    /// `workshop`: a workshop car's material, and whether it has a metallic-roughness map.
+    fn binding(&self, name: &str, workshop: Option<bool>) -> Option<Binding> {
         let (semantic, requested) = blender_slot(name);
-        let name = coupe_role(semantic);
-        let Some(slot) = SLOTS.iter().position(|s| s.0 == name) else {
-            return;
-        };
-        let mut binding = *self;
+        let role = coupe_role(semantic);
+        let slot = SLOTS.iter().position(|s| s.0 == role)?;
+        let mut set = *self;
+        let factory = self.0[slot] == Self::default().0[slot];
+        let own = requested == Some(OWN_COLOUR);
         if let Some(preset) = requested
-            && self.0[slot] == Self::default().0[slot]
+            && factory
+            && !own
         {
-            if let Err(error) = binding.assign(&format!("{name}={preset}")) {
+            if let Err(error) = set.assign(&format!("{role}={preset}")) {
                 eprintln!("Ignoring vehicle finish: {error}");
             }
         }
-        let p = catalog().nth(binding.0[slot] as usize).unwrap();
+        let mut how = if own && factory { Binding::OWN } else { 0 };
+        if let Some(has_rm) = workshop {
+            how |= Binding::WORKSHOP;
+            how |= if has_rm { Binding::MAPPED } else { 0 };
+            how |= if factory && (own || !name.contains('@')) { Binding::FACTORY } else { 0 };
+        }
+        Some(Binding { slot: slot as u8, finish: set.0[slot], how, pad: 0 })
+    }
+
+    /// Bind `m` by its name (`workshop` as in `binding`), and return what it was bound to.
+    pub(crate) fn bind_named(&self, name: &str, m: &mut AgentMaterial, workshop: Option<bool>) -> Option<Binding> {
+        let binding = self.binding(name, workshop);
+        match binding {
+            Some(b) => b.bind(&records::current().catalog, m),
+            None => workshop_paint(m, [m.params[0], m.params[1]], workshop == Some(true)),
+        }
+        binding
+    }
+
+    pub(crate) fn bind_workshop(&self, name: &str, m: &mut AgentMaterial, has_rm: bool) {
+        self.bind_named(name, m, Some(has_rm));
+    }
+
+    pub(crate) fn bind(&self, name: &str, m: &mut AgentMaterial) {
+        self.bind_named(name, m, None);
+    }
+}
+
+/// A workshop car's mapped paint keeps the factors its maps were made for.
+fn workshop_paint(m: &mut AgentMaterial, factors: [f32; 2], has_rm: bool) {
+    if has_rm && m.flags & crate::M_PAINT != 0 {
+        m.layer = crate::vehicles::WORKSHOP_PAINT;
+        m.params[..2].copy_from_slice(&factors);
+    }
+}
+
+/// `Slot@own` in a material's name: the slot's standard finish in the file's own colour, for the parts
+/// of one slot that differ by colour alone (a dial's face, its marks and its needle).
+pub const OWN_COLOUR: &str = "own";
+
+/// Finishes whose colour is the part's own pigment (not lacquer, glass, light or a mark on the paint).
+fn has_pigment(master: Master) -> bool {
+    matches!(master, Opaque | Masked | Textile | Rotor)
+}
+
+/// A material's slot and finish, by index: what is left to know once its name is read.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Binding {
+    /// Index in `SLOTS`.
+    pub slot: u8,
+    /// Index in the records' catalog.
+    pub finish: u8,
+    /// `WORKSHOP`, `MAPPED`, `FACTORY`, `OWN`.
+    how: u8,
+    pad: u8,
+}
+
+impl Binding {
+    const WORKSHOP: u8 = 1;
+    /// (workshop) It has a metallic-roughness map.
+    const MAPPED: u8 = 2;
+    /// (workshop) Neither the launch nor the name asks for another finish than the slot's.
+    const FACTORY: u8 = 4;
+    /// The name asks for the file's own colour ([`OWN_COLOUR`]) and the launch for no other finish.
+    const OWN: u8 = 8;
+
+    /// The finish of `catalog` this binding names, put on `m` as the car file has it.
+    pub(crate) fn bind(self, catalog: &[Instance], m: &mut AgentMaterial) {
+        let base = m.base;
+        let factors = [m.params[0], m.params[1]];
+        self.bind_finish(catalog, m);
+        if self.how & Self::OWN != 0 && has_pigment(catalog[self.finish as usize].master) {
+            m.base = base;
+        }
+        if self.how & Self::WORKSHOP == 0 {
+            return;
+        }
+        let mapped = self.how & Self::MAPPED != 0;
+        // Workshop textures already contain the factory pigment. Preserve the
+        // authored base factor unless an explicit preset replaces that finish.
+        let default = catalog.iter().find(|p| p.name == SLOTS[self.slot as usize].1).unwrap();
+        if self.how & Self::FACTORY != 0 && has_pigment(default.master) {
+            m.base = base;
+            // glTF stores absolute roughness and metalness in the green and
+            // blue channels. A factory preset must not scale them a second time.
+            if mapped {
+                m.params[..2].copy_from_slice(&factors);
+            }
+        }
+        workshop_paint(m, factors, mapped);
+    }
+
+    fn bind_finish(self, catalog: &[Instance], m: &mut AgentMaterial) {
+        let slot = self.slot as usize;
+        let name = SLOTS[slot].0;
+        let p = &catalog[self.finish as usize];
         let color = hex_linear(p.color);
         let amount = p.detail as f32 / 100.;
         m.params[0] = p.roughness as f32 / 100.;
@@ -332,7 +410,7 @@ impl Bindings {
             Rotor | Opaque | Masked if m.layer == crate::library::local_coupe::COUPE_ATLAS => {
                 // The atlas already carries the factory color and perforations.
                 // Only modulate the sample when a different finish is requested.
-                let factory = hex_linear(find(SLOTS[slot].1).unwrap().color);
+                let factory = hex_linear(catalog.iter().find(|p| p.name == SLOTS[slot].1).unwrap().color);
                 for i in 0..3 {
                     m.base[i] = color[i] / factory[i].max(0.001);
                 }
@@ -387,6 +465,35 @@ mod tests {
         assert_eq!(body.base, [0.8, 0.42, 0.03, 1.]);
         assert_eq!(body.base, mark.base);
         assert!(body.rough_flatten < 0. && mark.rough_flatten > 0.);
+    }
+
+    /// `@own`: the standard finish of the slot, in the file's colour, on a fleet body too; a finish
+    /// the launch asks for still wins, and a slot whose colour is no pigment takes no such name.
+    #[test]
+    fn automotive_part_keeps_its_own_colour_when_its_name_asks() {
+        let file = |base: [f32; 3]| AgentMaterial { base: [base[0], base[1], base[2], 1.], ..Default::default() };
+        let bound = |set: &Bindings, name: &str, base: [f32; 3]| {
+            let mut m = file(base);
+            assert!(set.bind_named(name, &mut m, None).is_some());
+            m
+        };
+        let set = Bindings::default();
+        for (slot, own) in [("VehicleInterior", [0.72, 0.7, 0.66]), ("VehicleSeatFabric", [0.16; 3]), ("VehicleWheelSteel", [0.65; 3])] {
+            let (plain, mark) = (bound(&set, slot, own), bound(&set, &format!("{slot}@own:mark.001"), own));
+            assert_ne!(plain.base, mark.base, "{slot}: the record's colour without it");
+            assert_eq!(mark, AgentMaterial { base: file(own).base, ..plain }, "{slot}: nothing else differs");
+        }
+        let mut dressed = Bindings::default();
+        dressed.assign("VehicleLeather=tan-leather").unwrap();
+        assert_eq!(bound(&dressed, "VehicleLeather@own", [0.5; 3]), bound(&dressed, "VehicleLeather", [0.5; 3]));
+        // a workshop body keeps its own as it is: the name changes nothing there
+        let [mut named, mut plain] = [file([0.5; 3]); 2];
+        set.bind_workshop("VehicleLeather@own", &mut named, true);
+        set.bind_workshop("VehicleLeather", &mut plain, true);
+        assert_eq!(named, plain);
+        for (name, good) in [("VehicleInterior@own:dial-mark", true), ("VehicleGlass@own", false), ("VehicleHeadlamp@own", false), ("VehicleInterior@owned", false)] {
+            assert_eq!(registration::Source::Fleet.resolve(name).is_ok(), good, "{name}");
+        }
     }
 
     #[test]

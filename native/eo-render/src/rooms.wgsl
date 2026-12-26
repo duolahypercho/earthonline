@@ -83,6 +83,10 @@ const FG_GLASS_TINT: f32 = 0.25;
 // the room's pane adds the light the film scatters (WG_FILM_ALBEDO, a few per cent diffuse for a
 // dust film, INFERRED from soiled-glazing haze measurements of 2-10 %).
 var<private> wg_dirt: f32 = 0.0;
+// sf:WINDOW_GLASS&PANE_WEATHER+
+// what the rain on the pane leaves of it (pane_weather.wgsl)
+var<private> wg_wash: f32 = 1.0;
+// sf:WINDOW_GLASS+
 // 1 on a home's window: the city's flats and houses keep their single-glazed sashes (two faces,
 // ~8 % at normal incidence, not a sealed unit's four); look_light.wgsl weighs its reflection so.
 var<private> wg_single: f32 = 0.0;
@@ -111,7 +115,11 @@ fn wg_film(a: f32, y: f32, q: vec2<f32>, cs: vec2<f32>, h: f32, wear: f32, fp: f
     let streak = rm_filtered(wg_vnoise(vec2<f32>(a * 7.0, y * 0.55) + h * 5.0), 0.5, fp, 0.14) * rm_ss(0.25, 1.0, q.y);
     let cleaned = select(1.0, 0.35, fract(h * 7.31) < 0.18);
     let dirt = ((0.22 + 0.78 * wear) * (0.30 + 0.70 * blot) + 0.38 * foot + 0.22 * rim + 0.16 * streak) * cleaned;
+// sf:WINDOW_GLASS&PANE_WEATHER+
+    return clamp(dirt, 0.0, 1.0) * wg_wash;
+// sf:WINDOW_GLASS&!PANE_WEATHER+
     return clamp(dirt, 0.0, 1.0);
+// sf:WINDOW_GLASS+
 }
 // sf:end
 // sf:WINDOW_GLASS&WINDOW_SUNLIGHT+
@@ -174,7 +182,63 @@ fn fg_lamp(kelvin: f32) -> vec3<f32> {
     return c / max(c.r, max(c.g, c.b));
 }
 
+// (`--steady-rooms`) A draw in [0, 1) from two whole numbers. The sine draws below turn over with the
+// last bit of their argument, and that bit depends on how a shader was compiled: a window showed one
+// room in the general shader and another in the same shader with its settings built in.
+fn rm_draw(a: i32, b: i32) -> f32 {
+    var h = (bitcast<u32>(a) * 0x9E3779B9u) ^ (bitcast<u32>(b) * 0x85EBCA6Bu);
+    h = (h ^ (h >> 16u)) * 0x7FEB352Du;
+    h = (h ^ (h >> 15u)) * 0x846CA68Bu;
+    h ^= h >> 16u;
+    return f32(h >> 8u) / 16777216.0;
+}
+
+// A draw's step of 4,096, to draw again from it.
+fn rm_step(draw: f32) -> i32 {
+    return i32(round(draw * 4096.0));
+}
+
+// The seed of the cell `c` (whole numbers).
+fn rm_cell_draw(c: vec3<f32>) -> f32 {
+    let i = vec3<i32>(c);
+    return rm_draw(i.x * 7919 + i.y, i.z);
+}
+
+// The seed of a window whose lower corner lies in the half-metre cell `c`.
+fn rm_pane_seed(c: vec3<f32>) -> f32 {
+    if (RM_STEADY) {
+        return rm_cell_draw(c);
+    }
+    return fract(sin(fract(c.x * 0.1031 + c.y * 0.11369 + c.z * 0.13787) * 311.7) * 43758.5453);
+}
+
+// A pane's own draw, from its cell's key.
+fn rm_pane_draw(key: vec3<f32>) -> f32 {
+    if (RM_STEADY) {
+        return rm_cell_draw(round(key * 100.0));
+    }
+    return fract(sin(dot(key, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+
+// The tenant runs along floor `fl` of a facade plane: a run's room cells (3 to 7), and run `n`'s seed.
+fn rm_run_cells(plane_hash: f32, fl: f32) -> f32 {
+    if (RM_STEADY) {
+        return 3.0 + floor(5.0 * rm_draw(rm_step(plane_hash) * 1031 + i32(fl), 91));
+    }
+    return 3.0 + floor(5.0 * fract(sin(plane_hash * 91.7 + fl * 12.9898) * 43758.5453));
+}
+
+fn rm_run_draw(plane_hash: f32, fl: f32, n: f32) -> f32 {
+    if (RM_STEADY) {
+        return rm_draw(rm_step(plane_hash) * 1031 + i32(fl), 1000 + i32(n));
+    }
+    return fract(sin(plane_hash * 37.1 + fl * 78.233 + n * 4.719) * 43758.5453);
+}
+
 fn rm_h(seed: f32, salt: f32) -> f32 {
+    if (RM_STEADY) {
+        return rm_draw(rm_step(seed), i32(round(salt * 64.0)));
+    }
     return fract(sin(seed * 91.3458 + salt * 17.1373) * 43758.5453);
 }
 
@@ -186,6 +250,22 @@ fn rm_ss(e0: f32, e1: f32, x: f32) -> f32 {
 fn rm_filtered(pattern: f32, mean: f32, footprint: f32, period: f32) -> f32 {
     return mix(pattern, mean, rm_ss(period * 0.25, period, footprint));
 }
+
+// The share of a pixel that is the gap between a blind's slats: `slat` runs 0..1 over a slat and its gap, the
+// gap from `lo`..`hi` to 1. `fp` the pixel and `period` the slats' pitch, metres.
+// sf:EVEN_SLATS-
+fn rm_slats(lo: f32, hi: f32, mean: f32, slat: f32, fp: f32, period: f32) -> f32 {
+    return rm_filtered(rm_ss(lo, hi, slat), mean, fp, period);
+}
+// sf:EVEN_SLATS+
+// (`--even-slats`, room_pixels.rs) the gap's share of the pixel, not whether the pixel's middle is in it
+fn rm_slats(lo: f32, hi: f32, mean: f32, slat: f32, fp: f32, period: f32) -> f32 {
+    let open = 1.0 - 0.5 * (lo + hi);
+    let px = fp / period;
+    // one pixel wide on slats of five pixels and more, two on slats of 2.5 and less: none are left at two
+    return rm_pulse(slat + open, open, max(px * (1.0 + rm_ss(0.2, 0.4, px)), hi - lo));
+}
+// sf:end
 
 fn rm_filtered3(pattern: vec3<f32>, mean: vec3<f32>, footprint: f32, period: f32) -> vec3<f32> {
     return mix(pattern, mean, rm_ss(period * 0.25, period, footprint));
@@ -262,6 +342,10 @@ fn rm_atlas_lamp_tint(seed: f32, office: f32, shop: f32, lobby: bool) -> vec3<f3
     } else {
         wg_k = select(select(mix(3900.0, 4200.0, sub), mix(3300.0, 3600.0, sub), roll < 0.88), mix(2650.0, 3000.0, sub), roll < 0.62);
     }
+// sf:HYBRID_ROOMS&WINDOW_GLASS&WINDOW_HABITS+
+    // (`--window-habits`) homes by the counted spread
+    if (!lobby && shop <= 0.5 && office <= 0.5) { wg_k = wh_home_kelvin(roll, sub); }
+// sf:WINDOW_GLASS+
     return mix(vec3<f32>(1.0), fg_lamp(wg_k), 0.88);
 // sf:end
 // sf:WINDOW_GLASS-
@@ -343,6 +427,162 @@ var<private> rm_sash_cov: f32 = 0.0;
 var<private> rm_cov_share: f32 = 0.0;
 var<private> rm_ws_home: bool = false;
 var<private> rm_sash_off: bool = false;
+
+// (`--real-windows`) What the pane's glass is (glass_types.rs, `Look.lx` rows from RW_GT_ROW): chosen by what the
+// building is and by its glass, then by the building between the kind's two products.
+const RW_GT_ROW: u32 = 71u;
+const RW_GT_HOME: u32 = 0u;
+const RW_GT_SHOP: u32 = 1u;
+const RW_GT_MARKET: u32 = 2u;
+const RW_GT_OFFICE: u32 = 3u;
+const RW_GT_TINTED: u32 = 4u;
+const RW_GT_MIRROR: u32 = 5u;
+const RW_GLASS_SETS: u32 = 255u;
+struct RwGlass {
+    tv: f32,      // the daylight it lets through
+    f0: f32,      // each of its two faces' reflectance (`glass_igu` gives back the whole)
+    inside: f32,  // what it passes of the light it does not reflect
+    dirt: f32,
+    tint: vec3<f32>,
+    refl: f32,    // what the whole pane mirrors
+};
+// How a pane changes with the angle it is seen from: past about 50 degrees it lets less through and
+// mirrors more, a double or coated one sooner than one sheet. The published curves of building energy
+// models (EnergyPlus engineering reference, window module, "Determine angular performance"), against the
+// pane seen head-on, in powers 1-4 of the angle's cosine: one clear sheet (A), two clear (E), a coated
+// pane over a clear one (F 3 mm, H 6 mm), a tinted one over a clear one (I).
+const RW_TA: vec4<f32> = vec4<f32>(3.36, -3.85, 1.49, 0.01);
+const RW_RA: vec4<f32> = vec4<f32>(-0.70, 2.57, -3.20, 1.33);
+const RW_TE: vec4<f32> = vec4<f32>(1.51, 2.49, -5.87, 2.88);
+const RW_RE: vec4<f32> = vec4<f32>(-1.57, 5.60, -6.82, 2.80);
+const RW_TF: vec4<f32> = vec4<f32>(1.21, 3.14, -6.37, 3.03);
+const RW_RF: vec4<f32> = vec4<f32>(-3.15, 10.98, -13.14, 5.32);
+const RW_TH: vec4<f32> = vec4<f32>(0.98, 3.83, -7.13, 3.33);
+const RW_RH: vec4<f32> = vec4<f32>(-3.39, 11.70, -13.94, 5.64);
+const RW_TI: vec4<f32> = vec4<f32>(0.79, 3.93, -6.86, 3.15);
+const RW_RI: vec4<f32> = vec4<f32>(-4.06, 13.55, -15.74, 6.27);
+// what this fragment's pane mirrors at its angle (look_light.wgsl), 0 where the pane is not one of the table's
+var<private> rw_pane_r: f32 = 0.0;
+// the glass share a room's light was already given on its way out (`rm_ws_day_rad`), and the light
+// the pane's film scatters, which no glass dims
+var<private> rw_tv_used: f32 = 0.6232;
+
+// (`--real-windows`) A lit home by night: its lamps as sources, not one level over the whole room.
+const RW_LAMP_MEAN: f32 = 0.5; // the room's mean, as the baked rooms had it
+struct RwLamps {
+    a: vec4<f32>,    // the main lamp: place, share of the room's lumens
+    b: vec4<f32>,    // a ceiling fitting: place, share
+    a_down: bool,    // the main lamp is a ceiling fitting or pendant too
+    lo: vec3<f32>,   // the room's box
+    hi: vec3<f32>,
+};
+
+// a source's light at `p`, over the room's mean. A room's surfaces get flux / (area (1 - R)) on
+// average, so a lamp's inverse square falloff is scaled by that and adds no light of its own.
+fn rw_lamp_at(l: RwLamps, lamp: vec4<f32>, down: bool, p: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (lamp.w <= 0.0) { return 0.0; }
+    let box = l.hi - l.lo;
+    let area = 2.0 * (box.x * box.y + box.y * box.z + box.z * box.x);
+    let to = lamp.xyz - p;
+    let d2 = max(dot(to, to), 0.06);
+    let w = to * inverseSqrt(d2);
+    // a fabric shade is open at both ends: 70 % leaves in the two cones, 30 % through its side
+    let shade = mix(0.4, 2.8, rm_ss(0.62, 0.82, abs(w.y)));
+    // an opal ceiling fitting: Lambert, downward
+    let fitting = 4.0 * max(w.y, 0.0);
+    return lamp.w * max(dot(n, w), 0.0) * select(shade, fitting, down) * area * (1.0 - RW_ROOM_R) / (4.0 * LK_PI * d2);
+}
+
+// the bounced light at `p` over the room's mean: less of it where two surfaces meet
+fn rw_corner(l: RwLamps, p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let d = max(min(p - l.lo, l.hi - p), vec3<f32>(0.0));
+    let k = vec3<f32>(1.0) - (vec3<f32>(1.0) - abs(n)) * 0.5 * exp(-d * 2.6);
+    return RW_ROOM_R * k.x * k.y * k.z;
+}
+
+// hung cloth: pleats of uneven width that lean a little down their drop, dark in the folds (mean 0.8)
+fn rw_pleat(q: vec2<f32>, seed: f32, fp: f32) -> f32 {
+    let x = q.x + 0.035 * sin(q.y * 1.7 + seed * 41.0) + 0.05 * sin(q.x * 5.3 + seed * 19.0);
+    let a = abs(sin(x * 21.0 + seed * 37.0));
+    let fine = rm_filtered(a, 0.637, fp, 0.15);
+    return 0.42 + 0.6 * fine;
+}
+
+// a home's paint and fabric: the atlas's hues held to what most rooms wear (ESTIMATE: about nine
+// homes in ten have white, cream or grey walls), its texture and contrast kept
+fn rw_home_paint(c: vec3<f32>, keep: f32) -> vec3<f32> {
+    let lum = max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
+    let plain = vec3<f32>(1.03, 0.995, 0.93) * pow(lum, mix(0.62, 1.0, keep));
+    return mix(plain, c, keep);
+}
+
+var<private> rw_film_rad: vec3<f32> = vec3<f32>(0.0);
+
+fn rw_glass_kind(flags: u32, room: u32, office: bool) -> u32 {
+    let tv = (flags >> RM_PANE_TV_SHIFT) & 15u;
+    if (room == 2u) { return RW_GT_SHOP; }
+    if (tv != 0u && tv <= 4u) { return RW_GT_MIRROR; }
+    if (tv != 0u && tv <= 6u) { return RW_GT_TINTED; }
+    return select(RW_GT_HOME, RW_GT_OFFICE, office || room == 3u || (tv != 0u && tv <= 10u));
+}
+
+// Which set of glass the building has (glass_settings.rs), 0: everyone's. `fa_ages` holds the buildings'
+// own rows, then the set numbers, four a row and the last building's first, then the sets.
+fn rw_glass_set(group: u32) -> u32 {
+    let rows = arrayLength(&fa_ages) - TW_ROWS;
+    let own = rows - min(rows, RW_GLASS_SETS * 12u); // the buildings' rows, and a quarter as many of numbers
+    if (group >= (own * 4u) / 5u) { return 0u; }
+    return u32(fa_ages[own - 1u - group / 4u][group % 4u]);
+}
+
+fn rw_glass(kind: u32, group: u32) -> RwGlass {
+    var p = look.lx[RW_GT_ROW + 2u * kind];
+    var q = look.lx[RW_GT_ROW + 2u * kind + 1u];
+    let glass_set = rw_glass_set(group);
+    if (glass_set != 0u) {
+        let row = arrayLength(&fa_ages) - TW_ROWS - (RW_GLASS_SETS + 1u - glass_set) * 12u + 2u * kind;
+        p = fa_ages[row];
+        q = fa_ages[row + 1u];
+    }
+    let t = fract(f32(group % 4096u) * 0.6180339 + 0.31);
+    let refl = mix(p.z, p.w, t);
+    var g: RwGlass;
+    g.tv = mix(p.x, p.y, t);
+    g.f0 = refl / (2.0 - refl);
+    g.inside = min(g.tv / (1.0 - refl), 1.0);
+    g.dirt = q.x;
+    g.tint = q.yzw;
+    g.refl = refl;
+    return g;
+}
+
+// the pane as seen at `cos_v` to its normal (RW_TA..): `refl`, and `inside` for what it does not reflect
+fn rw_glass_at(kind: u32, group: u32, cos_v: f32) -> RwGlass {
+    var g = rw_glass(kind, group);
+    let t = fract(f32(group % 4096u) * 0.6180339 + 0.31);
+    var kt = RW_TA;
+    var kr = RW_RA;
+    if (kind == RW_GT_HOME || kind == RW_GT_SHOP) {
+        kt = mix(RW_TA, RW_TE, t); // the table's two products: one sheet, then a double pane
+        kr = mix(RW_RA, RW_RE, t);
+    } else if (kind == RW_GT_OFFICE) {
+        kt = mix(RW_TF, RW_TH, t);
+        kr = mix(RW_RF, RW_RH, t);
+    } else if (kind == RW_GT_TINTED) {
+        kt = RW_TI;
+        kr = RW_RI;
+    } else if (kind == RW_GT_MIRROR) {
+        kt = RW_TH;
+        kr = RW_RH;
+    }
+    let c = clamp(cos_v, 0.02, 1.0);
+    let p = vec4<f32>(c, c * c, c * c * c, c * c * c * c);
+    let pass_k = dot(kt, p);
+    let rise = clamp(1.0 + dot(kr, p) - pass_k, 0.0, 1.0);
+    g.refl = g.refl + (1.0 - g.refl) * rise;
+    g.inside = clamp(g.tv * pass_k / (dot(kt, vec4<f32>(1.0)) * max(1.0 - g.refl, 1e-3)), 0.0, 1.0);
+    return g;
+}
 // sf:WINDOW_SUNLIGHT+
 // (`--window-sunlight`) Real sunlight beam projection & interior daylight bounce state.
 var<private> rm_ws_sun_vis: f32 = 0.0;
@@ -366,6 +606,111 @@ fn rm_ws_begin_pane(pos: vec3<f32>, n: vec3<f32>, tangent: vec3<f32>) {
     rm_ws_sky_irr = max(sky_e, vec3<f32>(0.0)) * ws_day;
     rm_ws_day_rad = vec3<f32>(0.0);
     rm_ws_f0 = 0.082;
+// sf:HYBRID_ROOMS&WINDOW_SUNLIGHT&COVERING_RELIEF+
+    rm_ws_n = n;
+// sf:WINDOW_SUNLIGHT+
+}
+// sf:HYBRID_ROOMS&WINDOW_SUNLIGHT&COVERING_RELIEF+
+
+var<private> rm_ws_n: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
+
+// (`--covering-relief`) The light on cloth behind the pane that leans `a` radians to the sky, over what it
+// gets hanging straight: the open sky's and the ground's light by direction, and the sun's.
+fn rm_leaning(a: f32) -> f32 {
+    let env_i_w = mix(look.ambient.w * look.env_class.x, 1.0, lk_phys());
+    var e: array<f32, 2>;
+    for (var k = 0; k < 2; k++) {
+        let m = normalize(rm_ws_n + vec3<f32>(0.0, f32(k) * tan(a), 0.0));
+        e[k] = lk_luma(max(mix(look.hemi_ground.xyz, look.hemi_sky.xyz, 0.5 * m.y + 0.5) + look.ambient.xyz + lk_sh(m) * env_i_w, vec3<f32>(0.0)));
+    }
+    let sky = lk_luma(rm_ws_sky_irr);
+    let sun = lk_luma(look.key.xyz) * rm_ws_sun_vis;
+    let leant = sky * e[1] / max(e[0], 1e-6) + sun * max(cos(a) * rm_ws_sun_in.z - sin(a) * rm_ws_sun_in.y, 0.0);
+    return leant / max(sky + sun * max(rm_ws_sun_in.z, 0.0), 1e-6);
+}
+
+// (`--covering-relief`) How a shade is made: which way its cloth leans at a point, and where it ends.
+struct WhShade {
+    lean: f32,        // the cloth's tilt to either side of upright, radians; 0 flat
+    up: f32,          // the share of the point that leans to the sky, the rest leans to the ground
+    side: f32,        // the light gap at either jamb, metres
+};
+
+// The shade of the window `key`, at `y` metres under its head and `end` its lower edge there; `fp` the
+// pixel, metres. Kinds by the survey's installed shares (window_habits.rs `SHADES`).
+fn wh_shade(key: u32, y: f32, end: f32, fp: f32) -> WhShade {
+    var s: WhShade;
+    s.side = WH_SIDE.y;
+    let roll = bh_r(key, 108u);
+    if (roll < WH_SHADES_OF.y) {
+        // cells, or single pleats: cloth that leans out and back in once a pitch
+        let size = min(u32(bh_r(key, 109u) * 4.0), 3u);
+        let pitch = select(WH_PLEAT, WH_CELLS[size], roll < WH_SHADES_OF.x);
+        s.lean = WH_LEAN.x;
+        s.up = rm_filtered(0.5 + 0.5 * sin(6.2831853 * y / pitch), 0.5, fp, pitch);
+    } else if (roll < WH_SHADES_OF.z) {
+        s.side = WH_SIDE.x; // a roller's flat cloth
+    } else {
+        // Roman folds, each hung from the one above it
+        s.lean = WH_LEAN.y;
+        s.up = rm_filtered(1.0 - fract(y / WH_ROMAN), 0.5, fp, WH_ROMAN);
+    }
+    // the bar at its lower edge, round
+    let bar = (end - y) / WH_BAR;
+    let on_bar = rm_ss(-0.5 * fp, 0.5 * fp, WH_BAR - (end - y));
+    s.up = mix(s.up, clamp(bar, 0.0, 1.0), on_bar);
+    s.lean = mix(s.lean, WH_LEAN.x, on_bar);
+    return s;
+}
+// sf:WINDOW_SUNLIGHT+
+
+// ---- (`--real-windows`, rooms.rs `RoomFixes::real_windows`) a room by day, in real light units ----
+// The light in a room is what its window lets in, plus its lamps, both against the same sun:
+//  * the window seen from a point of the room, a uniform patch of the facade's light: the form
+//    factor of its area at that distance (a disk of equal area), not a floor of 5 %;
+//  * what comes in, spread over the room by its surfaces: the integrating-sphere relation,
+//    E = flux x R / (A (1 - R)), R the mean reflectance of the room's surfaces;
+//  * the lamps in lux and cd/m2 through the daylight's own scale (RW_DAY_UNITS).
+// 1 where the glass runs on past the room's own cell (a curtain wall or a ribbon), 0 a window in a wall.
+var<private> rw_strip: f32 = 0.0;
+
+fn rw_room_light(p: vec3<f32>, n_in: vec3<f32>, W: f32, H: f32, depth: f32, open_share: f32, tv: f32, office: bool) -> vec3<f32> {
+    let to_win = vec3<f32>(W * 0.5 - p.x, H * 0.5 - p.y, -max(p.z, 0.05));
+    let d2 = dot(to_win, to_win);
+    let dw = to_win * inverseSqrt(d2);
+    // along a glass wall the window is as wide as it is seen from the point: about the depth to each side
+    let area = max(H * mix(W, max(W, 2.0 * p.z), rw_strip), 0.2);
+    let seen = max(dot(n_in, dw), 0.0) * abs(dw.z) * area / (LK_PI * d2 + area);
+    let facade = rm_ws_sky_irr + look.key.xyz * (rm_ws_sun_vis * max(rm_ws_sun_in.z, 0.0));
+    let rh = H + 1.4;
+    // an open floor has no side walls of its own; a room has two
+    let surf = select(2.0 * (W + 1.2) * (rh + depth) + 2.0 * rh * depth, 2.0 * W * (rh + depth), office);
+    let spread = W * H * RW_ROOM_R / (surf * (1.0 - RW_ROOM_R));
+    return (rm_ws_sky_irr * seen + facade * spread) * (tv * open_share);
+}
+
+// how much of the lamps' lux a surface `z` metres behind the glass gets by day, `face` its share by the
+// way it looks. The lamps run over the whole ceiling, so it does not fall off to the back as daylight
+// does. A shop's window display, the first metre, has its own spots (RW_DISPLAY_LUX): `aimed` 1 for what
+// they point at, the goods and the floor under them, 0 for the walls and the ceiling.
+fn rw_lamp_share(z: f32, aimed: f32, face: f32, shop: f32) -> f32 {
+    let spots = shop * aimed * (1.0 - smoothstep(0.9, 1.6, z));
+    return face * mix(1.0, RW_DISPLAY_LUX / RW_SHOP_LUX, spots);
+}
+
+// the lamps by day: the lux they give the room's surfaces, and their lenses' luminance (cd/m2)
+fn rw_lamps(alb: vec3<f32>, lens: f32, tint: vec3<f32>, office: f32, shop: f32) -> vec3<f32> {
+    let lux = select(select(RW_HOME_LUX, RW_OFFICE_LUX, office > 0.5), RW_SHOP_LUX, shop > 0.5);
+    return (alb * (lux / LK_PI) + vec3<f32>(lens * RW_LENS_CD)) * tint * RW_DAY_UNITS;
+}
+
+// a blind's drop (0 up, 1 down) for one window module. People set their own: `own` this module's
+// roll, `zone` its neighbours'. A fifth are down, two fifths up, the rest between: 40 % of the
+// glass covered on average (Foster and Oreszczyn 2001, London offices).
+fn rw_blind_drop(own: f32, zone: f32) -> f32 {
+    let r = select(zone, own, fract(own * 17.31) < 0.6);
+    let part = mix(0.12, 0.88, clamp((r - 0.4) / 0.4, 0.0, 1.0));
+    return select(select(part, 1.0, r >= 0.8), 0.0, r < 0.4);
 }
 
 /// (`--window-sunlight`) Evaluates physical daytime interior radiance at 3D room point `p` with
@@ -411,6 +756,10 @@ fn rm_ws_eval_point(
         let uz = clamp(p.z / max(depth, 1.0), 0.0, 1.0);
         let up_b = 0.65 + 0.35 * max(-n_int.y, 0.0);
         bounce_e = look.key.xyz * vec3<f32>(1.04, 0.96, 0.86) * (rm_ws_sun_vis * sun_into * tv_in * 0.17 * open_share * up_b * mix(1.0, 0.38, uz));
+    }
+    if (RM_REAL_WIN) {
+        let open_r = clamp(1.0 - blind_drop * 0.92 - (curt_lr.x + curt_lr.y), 0.05, 1.0);
+        return (albedo / LK_PI) * (direct_e + rw_room_light(p, n_int, W, H, depth, open_r, tv_in, true));
     }
     return (albedo / LK_PI) * (direct_e + sky_e + bounce_e);
 }
@@ -772,7 +1121,7 @@ fn rm_atlas_room(
             if (covered > 0.005) {
                 let solar = rm_h(seed, 35.0) < FG_SOLAR_SCREENS;
                 let slat = fract(cov_xy.y / 0.042);
-                let gap = select(rm_filtered(rm_ss(0.74, 0.86, slat), 0.18, glass_fp, 0.042) * detail, FG_SCREEN_OPEN, solar);
+                let gap = select(rm_slats(0.74, 0.86, 0.18, slat, glass_fp, 0.042) * detail, FG_SCREEN_OPEN, solar);
                 let bcol = select(mix(vec3<f32>(0.78, 0.77, 0.74), vec3<f32>(0.58, 0.59, 0.60), step(0.55, rm_h(seed, 36.0))), FG_SCREEN_COL, solar);
                 // Slat shading + warm interior backlight translucency (stronger near lit ceiling)
                 let backlit = (0.34 + 0.36 * uy) * light_rad;
@@ -812,7 +1161,7 @@ fn rm_atlas_room(
                 let covered = rm_ss(1.0 - drop - 0.015, 1.0 - drop + 0.015, uy);
                 if (covered > 0.005) {
                     let slat = fract(cov_xy.y / 0.044);
-                    let gap = rm_filtered(rm_ss(0.72, 0.84, slat), 0.20, glass_fp, 0.044) * detail;
+                    let gap = rm_slats(0.72, 0.84, 0.20, slat, glass_fp, 0.044) * detail;
                     let bcol = mix(vec3<f32>(0.78, 0.75, 0.68), vec3<f32>(0.48, 0.35, 0.22), step(0.68, rm_h(seed, 36.0)));
                     radiance = mix(radiance, mix(bcol * light_rad * 0.42, radiance * 0.72, gap), covered);
                     day_room = mix(day_room, mix(bcol * 0.25, day_room * 0.58, gap), covered);
@@ -883,7 +1232,7 @@ fn rm_atlas_room(
     // on residential kit AND exterior Blender GLB windows (`09_residential_rowhouses`, `10_neighborhood_dusk_houses`):
     // prevents wide ground/parlor windows from reading like unframed glass holes or backlit posters.
     var sash = 0.0;
-    if (SF_AAA_DETAIL && is_res_home && distance < 120.0 && W >= 0.45 && H >= 0.55) {
+    if (SF_AAA_DETAIL && is_res_home && distance < 120.0 && W >= 0.45 && H >= 0.55 && !JN_ON) {
         let s_aa = max(glass_fp * 0.85, 0.008);
         let edge_bar = select(1.0 - rm_ss(0.032 - s_aa, 0.032 + s_aa, min(ex, ey)), 1.0 - rm_ss(0.042 - s_aa, 0.042 + s_aa, min(ex, ey)), rm_soft_frame);
         var rail_bar = 0.0;
@@ -908,8 +1257,8 @@ fn rm_atlas_room(
 
     // Physical double-pane Fresnel transmission + distance fade
     let fresnel = rm_double_fresnel(into);
-    let transmit = 1.0 - fresnel;
-    let far = rm_ss(150.0, 440.0, distance) * 0.50;
+    let transmit = select(1.0 - fresnel, 1.0, TW_THROUGH); // (`--tower-glass`) the glass's own table takes it (`RwGlass.inside`)
+    let far = select(rm_ss(150.0, 440.0, distance) * 0.50, 0.0, TW_THROUGH); // and a room is no darker from afar
     let show = transmit * (1.0 - far) * 0.96;
     let day_level = mix(0.76, 1.20, rm_h(seed, 3.0));
     if (SF_AAA_DETAIL) {
@@ -972,8 +1321,8 @@ fn rm_hybrid_active() -> bool {
 // Half-texel border clamp inside one 0.5 x 0.5 quadrant across all 7 per-quadrant mips
 // (`512..=8`, stopping at 4x4 per quadrant = 1 BC7 block) so bilinear/trilinear taps never bleed.
 fn rm_hyb_quad_uv(qx: f32, qy: f32, uv: vec2<f32>, lod: f32) -> vec2<f32> {
-    let l = clamp(lod, 0.0, 5.5);
-    let pad = min(exp2(l) / 512.0, 0.25);
+    let l = clamp(lod, 0.0, RM_HYB_LOD);
+    let pad = min(exp2(l) * (0.5 / RM_HYB_WALL_PX), 0.25);
     return vec2<f32>(
         qx * 0.5 + clamp(uv.x, pad, 1.0 - pad) * 0.5,
         qy * 0.5 + clamp(uv.y, pad, 1.0 - pad) * 0.5,
@@ -981,12 +1330,12 @@ fn rm_hyb_quad_uv(qx: f32, qy: f32, uv: vec2<f32>, lod: f32) -> vec2<f32> {
 }
 
 fn rm_hyb_sample_c(layer: i32, qx: f32, qy: f32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
-    let l = clamp(lod, 0.0, 5.5);
+    let l = clamp(lod, 0.0, RM_HYB_LOD);
     return textureSampleLevel(rm_atlas, kit_sampler, rm_hyb_quad_uv(qx, qy, uv, l), layer, l);
 }
 
 fn rm_hyb_sample_n(layer: i32, qx: f32, qy: f32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
-    let l = clamp(lod, 0.0, 5.5);
+    let l = clamp(lod, 0.0, RM_HYB_LOD);
     return textureSampleLevel(rm_atlas_nrd, kit_sampler, rm_hyb_quad_uv(qx, qy, uv, l), layer, l);
 }
 
@@ -1108,9 +1457,18 @@ fn rm_hyb_shade_point(
         let up_b = 0.55 + 0.45 * max(-n_hit.y, 0.0) + 0.20 * (1.0 - abs(n_hit.y));
         bounce_e = look.key.xyz * vec3<f32>(1.06, 0.94, 0.80) * (rm_ws_sun_vis * sun_into * tv_in * 0.19 * open_share * up_b * mix(1.0, 0.36, uz));
     }
+    if (RM_REAL_WIN) {
+        let open_r = clamp(1.0 - blind_drop * 0.94 - (curt_lr.x + curt_lr.y), 0.05, 1.0);
+        return direct_rad + (albedo / LK_PI) * rw_room_light(p, n_hit, W, H, depth, open_r, tv_in, tv_in < 0.6);
+    }
     return direct_rad + (albedo / LK_PI) * (sky_e + bounce_e);
 }
 
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+// (`--room-people`) the open floor a curtain wall's cell is part of (`rm_office_floor`): 1 when it is,
+// the cell's number and width, the floor's draw
+var<private> rp_strip: vec4<f32> = vec4<f32>(0.0);
+// sf:HYBRID_ROOMS+
 /// Stage 2 Tier B distortion-free 5-wall box + 3-card front-to-back parallax room
 /// sampled from the Cycles-baked dual BC7 atlas (`rm_atlas` + `rm_atlas_nrd`).
 fn rm_hybrid_room(
@@ -1138,7 +1496,8 @@ fn rm_hybrid_room(
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
     // (`--window-glass`) an office floor's tenant zone (`rm_office_floor` sets `wg_zone_seed`): one
     // room, depth, blind and lamp along the zone, each 3 m cell only mirrored on its own
-    let seed = select(seed_in, wg_zone_seed, wg_zone_seed >= 0.0);
+    let rw_single = RM_REAL_WIN && wg_zone_seed >= 0.0 && rm_h(wg_zone_seed, 91.0) < 0.5; // (`--real-windows`) single offices along the zone
+    let seed = select(seed_in, wg_zone_seed, wg_zone_seed >= 0.0 && !rw_single);
 // sf:HYBRID_ROOMS+
     var o: RmOut;
     let W = max(size.x, 0.12);
@@ -1149,7 +1508,13 @@ fn rm_hybrid_room(
     let v_room = normalize(-vec3<f32>(along, up, into));
 
     // Room theme selection (0..8 office, 8..16 SF residential, 16..18 tower lobby, 18..24 retail)
+// sf:HYBRID_ROOMS&!ROOM_PEOPLE&!WINDOW_HABITS+
     let lobby = is_ground && (office > 0.5 || (shop > 0.5 && H >= 2.65 && rm_h(seed, 53.0) < 0.48)) && forced_room < 0;
+// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+    // (window_identity.wgsl) a window that has an identity is what that says
+    let lobby_own = is_ground && (office > 0.5 || (shop > 0.5 && H >= 2.65 && rm_h(seed, 53.0) < 0.48)) && forced_room < 0;
+    let lobby = select(lobby_own, wi.kind == 3u, wi.key != 0u);
+// sf:HYBRID_ROOMS+
     var room_i = forced_room;
     if (room_i < 0) {
         if (lobby) {
@@ -1167,21 +1532,24 @@ fn rm_hybrid_room(
     let layer0 = room_i * 2i;
     let layer1 = layer0 + 1i;
 // sf:HYBRID_ROOMS&!WINDOW_GLASS+
-    let flip_x = rm_h(seed, 56.0) > 0.5;
+    let flip_x = rm_h(seed, 56.0) > 0.5 && !(RM_FURNISHED && room_i >= 16i); // (a shop's and a lobby's words are read from the street)
+    let rw_cell = seed;
 // sf:HYBRID_ROOMS+
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
-    let flip_x = rm_h(seed_in, 56.0) > 0.5;
+    let flip_x = rm_h(seed_in, 56.0) > 0.5 && !(RM_FURNISHED && room_i >= 16i); // (a shop's and a lobby's words are read from the street)
+    let rw_cell = seed_in;
 // sf:HYBRID_ROOMS+
     let is_res_home = shop < 0.5 && office < 0.5 && !lobby;
 
     // 3D room box bounds in window-local coordinates (metres)
     let sill = select(mix(0.75, 0.25, shop), 0.12, lobby);
     let ceil_pad = select(mix(0.32, 0.65, shop), 0.95, lobby);
-    let floor_y = -sill;
-    let ceil_y = H + ceil_pad;
-    let RH = max(ceil_y - floor_y, 2.2);
-    let pad_x = select(mix(clamp(W * 0.45, 0.45, 1.6), 0.55, shop), clamp(W * 0.55, 0.7, 2.0), lobby);
-    let RW = max(W + 2.0 * pad_x, 2.2);
+    var floor_y = -sill;
+    var ceil_y = H + ceil_pad;
+    var RH = max(ceil_y - floor_y, 2.2);
+    var pad_x = select(mix(clamp(W * 0.45, 0.45, 1.6), 0.55, shop), clamp(W * 0.55, 0.7, 2.0), lobby);
+    var RW = max(W + 2.0 * pad_x, 2.2);
+    var right_x = W + pad_x; // the right wall, from the window's left edge
     var depth = mix(mix(3.2, 5.0, rm_h(seed, 6.0)), mix(5.2, 8.2, rm_h(seed, 6.0)), shop);
     if (office > 0.5) {
         depth = mix(6.0, 10.2, rm_h(seed, 6.0));
@@ -1189,9 +1557,27 @@ fn rm_hybrid_room(
     if (lobby) {
         depth = mix(7.5, 11.5, rm_h(seed, 6.0));
     }
+    // (`--furnished-rooms`, furnished_rooms.wgsl) a home's room at its own size, the window somewhere
+    // along its front wall; and the lamps' level by night, as the first set of rooms had it on
+    // average (its light, 0.08 + 1.65 a, over the surfaces of each kind's rooms)
+    if (RM_FURNISHED && is_res_home) {
+        let own = fr_home(room_i, W, H, rm_h(rw_cell, 88.0));
+        pad_x = own.left;
+        floor_y = -own.sill;
+        ceil_y = own.size.y - own.sill;
+        RW = own.size.x;
+        RH = own.size.y;
+        depth = own.size.z;
+        right_x = RW - pad_x;
+    }
+    let fr_level = select(select(select(1.23, 1.08, shop > 0.5), 1.27, lobby), select(1.09, 0.5, RM_REAL_WIN), is_res_home) * FR_BRIGHT[room_i];
 
     // Window covering parameters resolved up-front so interior shadows and glass coverings align 1:1
+// sf:HYBRID_ROOMS&!WINDOW_HABITS+
     let style = rm_h(seed, 30.0);
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    let style = select(rm_h(seed, 30.0), 1.0, is_res_home); // (`--window-habits`) a home's covering is `wh_c`
+// sf:HYBRID_ROOMS+
     var blind_drop = 0.0;
     var blind_venetian = false;
     var curt_lr = vec2<f32>(0.0);
@@ -1204,6 +1590,13 @@ fn rm_hybrid_room(
                 hb = rm_h(rm_run_seed, 30.0) < 0.55;
                 dr = 0.22 + 0.24 * floor(rm_h(rm_run_seed, 34.0) * 3.0) + (rm_h(seed, 34.0) - 0.5) * 0.14;
             }
+            if (RM_REAL_WIN) {
+                // (`--real-windows`) one blind to each window module, at the drop its own desk left it
+                let mod_n = select(max(round(W / FG_MODULE_M), 1.0), tw_room().y, tw.found);
+                let mod_i = clamp(floor(local.x / W * mod_n), 0.0, mod_n - 1.0);
+                dr = rw_blind_drop(rm_h(fract(rw_cell + mod_i * 0.2360680), 34.0), rm_h(seed, 34.0));
+                hb = dr > 0.0;
+            }
             if (hb && dr > 0.04) {
                 blind_drop = dr;
                 blind_venetian = rm_h(seed, 35.0) >= FG_SOLAR_SCREENS;
@@ -1215,10 +1608,30 @@ fn rm_hybrid_room(
             blind_venetian = true;
         }
     }
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    // (`--window-habits`, window_habits.wgsl) a home's covering, and the television on in it
+    let wh_id = select(bitcast<u32>(rm_step(rw_cell)), wi.key, wi.key != 0u);
+    let wh_size = vec3<f32>(RW, RH, depth);
+    let wh_off = vec3<f32>(pad_x, -floor_y, 0.0);
+    var wh_c: WhCover;
+    var wh_s: WhScreen;
+    var wh_lit = vec3<f32>(0.0); // what the screen lights, lux on its albedo
+    if (is_res_home) {
+        wh_c = wh_cover(wh_id);
+        blind_drop = select(wh_c.drop, 0.0, wh_c.kind == 4u); // (a sheer lets the sun by)
+        blind_venetian = wh_c.kind == 1u;
+        curt_lr = wh_c.lr;
+        if (env.x > 0.0 && wi.key != 0u) {
+            wh_s = wh_screen(wi.lamp, wi.lit, vec3<f32>(RW, RH, WI_DEPTH[0]));
+        } else if (env.x > 0.0) {
+            wh_s = wh_screen(wh_id, lit_in, wh_size);
+        }
+    }
+// sf:HYBRID_ROOMS+
     let has_sash = is_res_home && W >= 0.45 && H >= 0.55 && !rm_sash_off;
 
     // 5-wall ray-box intersection (Back, distinct Left & Right, Ceiling, Floor) — pure ALU
-    let to_side = select(local.x + pad_x, W + pad_x - local.x, along >= 0.0) / max(abs(along), 1e-4);
+    let to_side = select(local.x + pad_x, right_x - local.x, along >= 0.0) / max(abs(along), 1e-4);
     let to_fc = select(max(local.y - floor_y, 0.01), max(ceil_y - local.y, 0.01), up >= 0.0) / max(abs(up), 1e-4);
     let to_back = depth / into;
     let t_box = min(min(to_side, to_fc), to_back);
@@ -1235,6 +1648,7 @@ fn rm_hybrid_room(
     var acc_night = vec3<f32>(0.0);
     var acc_day_self = 0.0;
     var acc_alb = vec3<f32>(0.0);
+    var rw_alb = vec3<f32>(0.0); // (`--real-windows`) the same under the lamps alone (`rw_lamp_share`)
     var acc_a = 0.0;
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
     // (`--window-glass`) a lamp in a home or a shop (offices keep their troffers, the atlas's):
@@ -1242,14 +1656,71 @@ fn rm_hybrid_room(
     // across the room and 35-85 % of the way to the back; its pool on the walls and furniture
     // round it, its shade seen where the eye's ray passes it (and the cards in front do not hide it)
     let wg_lk = rm_h(seed, 82.0);
-    let wg_has_lamp = office < 0.5 && !lobby && wg_lk < select(0.72, 0.45, shop > 0.5);
+    let wg_has_lamp = office < 0.5 && !lobby && wg_lk < select(0.72, 0.45, shop > 0.5) && !RM_FURNISHED; // (furnished rooms have their own)
     let wg_lamp = vec3<f32>(
         mix(-0.6 * pad_x, W + 0.6 * pad_x, rm_h(seed, 83.0)),
         select(floor_y + mix(1.0, 1.5, rm_h(seed, 84.0)), ceil_y - 0.55, wg_lk < 0.22),
         depth * mix(0.35, 0.85, rm_h(seed, 85.0)),
     );
+    let rw_home = RM_REAL_WIN && is_res_home;
+    var rw_l: RwLamps;
+    rw_l.lo = vec3<f32>(-pad_x, floor_y, 0.0);
+    rw_l.hi = vec3<f32>(right_x, ceil_y, depth);
+    rw_l.a_down = !wg_has_lamp || wg_lk < 0.22;
+    let rw_both = !rw_l.a_down && rm_h(seed, 86.0) > 0.55;
+    let rw_ceil = vec3<f32>(W * 0.5, ceil_y - 0.14, depth * 0.5);
+    rw_l.a = vec4<f32>(select(rw_ceil, wg_lamp, wg_has_lamp), select(1.0, 0.4, rw_both));
+    rw_l.b = vec4<f32>(rw_ceil, select(0.0, 0.6, rw_both));
+    let rw_keep = select(0.12, 0.42, rm_h(seed, 87.0) > 0.9);
     var wg_hide = 0.0;
     var wg_cov = 0.0;
+// sf:HYBRID_ROOMS+
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+    // (`--room-people`) whoever the eye's ray meets in the room, lit as its furniture is
+    // (room_people.wgsl); nobody in a shop that is shut
+    let rp_at = vec3<f32>(local.x + pad_x, local.y - floor_y, 0.0);
+    let rp_dir = vec3<f32>(along, up, into);
+    let rp_size = vec3<f32>(RW, RH, depth);
+    var rp_off = vec3<f32>(0.0); // from this room's space to its people's
+    var rp_room: RpRoom;
+    if (wi.key != 0u) {
+        rp_room = rp_behind(wi, rp_dir, distance);
+        if (RM_FURNISHED && is_res_home) { rp_room.enter.y = rp_at.y; } // (they stand on this room's floor)
+        rp_off = rp_room.enter - rp_at;
+        rp_room.lo = rp_off;
+        rp_room.hi = rp_off + rp_size;
+    } else {
+        let rp_shut = shop > 0.5 && (shop_lit == 0.0 || (rm_w5.x > 0.5 && rm_w5.z > 0.5));
+        let rp_strip_on = rp_strip.x > 0.5;
+        rp_room = RpRoom(
+            rp_at, rp_dir, rp_size, vec2<f32>(pad_x, pad_x + W),
+            bitcast<u32>(rm_step(select(rw_cell, rp_strip.w, rp_strip_on))), select(select(select(0u, 2u, office > 0.5), 1u, shop > 0.5), 3u, lobby),
+            select(select(clamp(lit_in, 0.0, 1.0), 1.0, lobby || shop_lit > 0.5), 0.0, rp_shut), select(env.x, 1.0, rp_shut),
+            distance, select(vec4<f32>(0.0), vec4<f32>(rp_strip.yz, 8.0, 0.0), rp_strip_on), vec3<f32>(0.0), rp_size,
+        );
+    }
+// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_HABITS+
+    if (wh_s.lm > 0.0) { rp_room.lit = 1.0; }
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+    var who = rp_meet(rp_room);
+    rp_shift(&who, -rp_off);
+    if (who.a > 0.0) {
+        let wp = who.p + vec3<f32>(-pad_x, floor_y, 0.0);
+        who.day = rm_hyb_shade_point(wp, who.n, v_room, who.alb, 0.85, W, H, depth, blind_drop, blind_venetian, curt_lr, has_sash, tv_in);
+        let lm = (0.28 + 0.56 * (0.5 + 0.5 * who.p.y / RH)) * (0.65 + 0.35 * max(who.n.y, 0.0)) * mix(1.0, 0.72, who.p.z / depth);
+        who.night = who.alb * (0.10 + lm * 1.45);
+        if (SF_PHOTOREAL && shop > 0.5 && !lobby) {
+            who.night = who.alb * (0.16 + lm * 1.98) * vec3<f32>(1.05, 0.98, 0.88);
+        }
+        if (RM_REAL_WIN) { who.lamp = who.alb * rw_lamp_share(who.p.z, 1.0, 0.82, shop); }
+// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_GLASS+
+        if (rw_home) {
+            let e = rw_lamp_at(rw_l, rw_l.a, rw_l.a_down, wp, who.n) + rw_lamp_at(rw_l, rw_l.b, true, wp, who.n) + rw_corner(rw_l, wp, who.n);
+            who.night = who.alb * (e * RW_LAMP_MEAN);
+        }
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+        if (RM_FURNISHED) { who.night = who.alb * fr_level; }
+    }
 // sf:HYBRID_ROOMS+
 
     for (var ci = 0; ci < 3; ci = ci + 1) {
@@ -1275,10 +1746,11 @@ fn rm_hybrid_room(
         }
         let cuv = vec2<f32>(select(cu_raw, 1.0 - cu_raw, flip_x), cv_raw);
         let fp_c = (distance + tc) * work.y / into;
-        let lod_c = log2(max(fp_c * 256.0 / max(RW, RH), 1.0));
+        let lod_c = log2(max(fp_c * RM_HYB_WALL_PX / max(RW, RH), 1.0));
         let qx_c = select(1.0, 0.0, ci == 1);
         let qy_c = select(0.0, 1.0, ci >= 1);
-        let cc = rm_hyb_sample_c(layer1, qx_c, qy_c, cuv, lod_c);
+        var cc = rm_hyb_sample_c(layer1, qx_c, qy_c, cuv, lod_c);
+        if (RM_REAL_WIN && is_res_home && !RM_FURNISHED) { cc = vec4<f32>(rw_home_paint(cc.rgb, 0.45), cc.a); }
         let fade_lo = select(select(88.0, 170.0, ci == 1), 120.0, ci == 2);
         let c_fade = 1.0 - rm_ss(fade_lo, max_d, distance);
         let ca = cc.a * c_fade;
@@ -1299,31 +1771,63 @@ fn rm_hybrid_room(
             // Enrich foreground/mid-depth storefront shelf, counter & merchandise parallax cards (card6 Pin 2)
             c_night = cc.rgb * (0.16 + card_lm * 1.98) * vec3<f32>(1.05, 0.98, 0.88) + vec3<f32>(min(cn.a * fix_gain, 1.45));
         }
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+        if (rw_home) {
+            let rp = vec3<f32>(cx, cy, zc);
+            let e = rw_lamp_at(rw_l, rw_l.a, rw_l.a_down, rp, n_card) + rw_lamp_at(rw_l, rw_l.b, true, rp, n_card) + rw_corner(rw_l, rp, n_card);
+            c_night = cc.rgb * (e * RW_LAMP_MEAN) + vec3<f32>(cn.a * fix_gain);
+        }
+// sf:HYBRID_ROOMS+
+        // (its lamps' shadows and pools are in the furniture's colour)
+        if (RM_FURNISHED) { c_night = cc.rgb * fr_level + vec3<f32>(cn.a * select(fix_gain, FR_SHADE, is_res_home)); }
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+        if (who.a > 0.0 && who.p.z < zc) {
+            rp_over(&who, depth, &acc_day, &acc_night, &acc_alb, &rw_alb, &acc_a);
+        }
+// sf:HYBRID_ROOMS+
         let w = (1.0 - acc_a) * ca;
         acc_day = acc_day + c_day * w;
         acc_night = acc_night + c_night * w;
         acc_day_self = acc_day_self + cn.a * day_self_scale * w;
         acc_alb = acc_alb + cc.rgb * mix(0.94, 0.50, sqrt(zf)) * w;
+        if (RM_REAL_WIN) { rw_alb = rw_alb + cc.rgb * (rw_lamp_share(zc, 1.0, 0.82, shop) * w); }
         acc_a = acc_a + w;
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
         if (zc < wg_lamp.z) {
             wg_hide = wg_hide + w;
         }
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+        if (wh_s.lm > 0.0) {
+            wh_lit = wh_lit + cc.rgb * (wh_screen_e(wh_s, wh_size, vec3<f32>(cx, cy, zc) + wh_off, n_card) * w);
+        }
 // sf:HYBRID_ROOMS+
     }
 
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+    if (who.a > 0.0) {
+        rp_over(&who, depth, &acc_day, &acc_night, &acc_alb, &rw_alb, &acc_a);
+    }
+// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_GLASS+
+    if (who.p.z < wg_lamp.z) {
+        wg_hide = wg_hide + rp_shown;
+    }
+// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_HABITS+
+    if (wh_s.lm > 0.0 && rp_shown > 0.0) {
+        wh_lit = wh_lit + who.alb * (wh_screen_e(wh_s, wh_size, who.p, who.n) * rp_shown);
+    }
+// sf:HYBRID_ROOMS+
     // 5-Wall Shell sampling (skipped cleanly when foreground cards already occluded > 96%)
     var ws_rad = acc_day;
     var night_col = acc_night;
     var day_self = acc_day_self;
     var day_alb = acc_alb;
     if (acc_a <= 0.96) {
-        let px = clamp(local.x + along * t_box, -pad_x, W + pad_x);
+        let px = clamp(local.x + along * t_box, -pad_x, right_x);
         let py = clamp(local.y + up * t_box, floor_y, ceil_y);
         let pz = clamp(into * t_box, 0.0, depth);
         let cos_inc = max(select(select(abs(up), abs(along), hit_side), into, hit_back), 0.08);
         let fp_box = (distance + t_box) * work.y / cos_inc;
-        let lod_box = log2(max(fp_box * 256.0 / max(RW, RH), 1.0));
+        let lod_box = log2(max(fp_box * RM_HYB_WALL_PX / max(RW, RH), 1.0));
 
         let ux_room = clamp((px + pad_x) / RW, 0.0, 1.0);
         let ux_flip = select(ux_room, 1.0 - ux_room, flip_x);
@@ -1334,6 +1838,7 @@ fn rm_hybrid_room(
         var shell_n = vec4<f32>(0.5, 0.5, 0.8, 0.35);
         var n_shell = vec3<f32>(0.0, 1.0, 0.0);
         var day_face = 0.72;
+        var fr_face = 0; // (furnished_rooms.wgsl)
         if (hit_back) {
             let buv = vec2<f32>(ux_flip, vy_wall);
             shell_c = rm_hyb_sample_c(layer0, 0.0, 0.0, buv, lod_box);
@@ -1346,6 +1851,7 @@ fn rm_hybrid_room(
             // Distinct Left (Q10) and Right (Q01) walls; under flip_x swap Left/Right quadrants.
             let use_left_q = (hit_left && !flip_x) || (!hit_left && flip_x);
             let qx_s = select(0.0, 1.0, use_left_q);
+            fr_face = select(2, 1, use_left_q);
             let qy_s = select(1.0, 0.0, use_left_q);
             let suv = vec2<f32>(uz_depth, vy_wall);
             shell_c = rm_hyb_sample_c(layer0, qx_s, qy_s, suv, lod_box);
@@ -1360,6 +1866,7 @@ fn rm_hybrid_room(
             let tn = rm_hyb_unpack_tn(shell_n.rg);
             n_shell = normalize(vec3<f32>(select(tn.x, -tn.x, flip_x), -tn.z, -tn.y));
             day_face = 0.52;
+            fr_face = 3;
         } else {
             let fuv = vec2<f32>(ux_flip, uz_depth);
             shell_c = rm_hyb_sample_c(layer1, 0.0, 0.0, fuv, lod_box);
@@ -1367,6 +1874,19 @@ fn rm_hybrid_room(
             let tn = rm_hyb_unpack_tn(shell_n.rg);
             n_shell = normalize(vec3<f32>(select(tn.x, -tn.x, flip_x), tn.z, -tn.y));
             day_face = 0.95;
+            fr_face = 4;
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+            shell_c = vec4<f32>(shell_c.rgb * rp_floor(vec2<f32>(px + pad_x, pz)), shell_c.a);
+// sf:HYBRID_ROOMS+
+        }
+        var fr_lamps = 1.0;
+        if (RM_FURNISHED) {
+            // the paint by itself, and beside it the lamps' light as it fell there
+            let own = fr_wall(shell_c.rgb, shell_n.a, room_i, fr_face);
+            shell_c = vec4<f32>(own.paint, shell_c.a);
+            fr_lamps = own.lamps;
+        } else if (RM_REAL_WIN && is_res_home) {
+            shell_c = vec4<f32>(rw_home_paint(shell_c.rgb, select(select(0.12, 0.42, rm_h(seed, 87.0) > 0.9), 0.7, !hit_back && !hit_side && !hit_ceil)), shell_c.a);
         }
         let s_day = rm_hyb_shade_point(
             vec3<f32>(px, py, pz), n_shell, v_room, shell_c.rgb, shell_n.b,
@@ -1374,27 +1894,65 @@ fn rm_hybrid_room(
         );
 // sf:HYBRID_ROOMS&!WINDOW_GLASS+
         let fix_c = select(shell_c.a * fix_gain, min(shell_c.a * fix_gain, 0.65), SF_PHOTOREAL && shop > 0.5 && !lobby);
-        let s_night = shell_c.rgb * (0.08 + shell_n.a * 1.65) + vec3<f32>(fix_c);
+        var s_night = shell_c.rgb * (0.08 + shell_n.a * 1.65) + vec3<f32>(fix_c);
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
         let fix_c = select(shell_c.a * fix_gain, min(shell_c.a * fix_gain, 0.65), SF_PHOTOREAL && shop > 0.5 && !lobby);
         var s_night = shell_c.rgb * (0.08 + shell_n.a * 1.65) + vec3<f32>(fix_c);
-        if (wg_has_lamp) {
+        if (rw_home && !RM_FURNISHED) {
+            let rp = vec3<f32>(px, py, pz);
+            var lit_a = rw_lamp_at(rw_l, rw_l.a, rw_l.a_down, rp, n_shell);
+            // the furniture's shadow: the far card's own outline where it stands between lamp and wall
+            let zc = depth * RM_HYB_CARD_Z.z;
+            if (lit_a > 0.02 && distance < 120.0 && (rw_l.a.z - zc) * (rp.z - zc) < 0.0) {
+                let q = mix(rw_l.a.xyz, rp, (zc - rw_l.a.z) / (rp.z - rw_l.a.z));
+                let su = (q.x + pad_x) / RW;
+                let sv = 1.0 - (q.y - floor_y) / RH;
+                if (su > 0.01 && su < 0.99 && sv > 0.01 && sv < 0.99) {
+                    // (the lamp is a hand's width: the edge softens with the wall's distance behind)
+                    let soft = log2(max(0.3 * abs(rp.z - zc) / max(abs(zc - rw_l.a.z), 0.2) * RM_HYB_WALL_PX / RW, 1.0));
+                    lit_a = lit_a * (1.0 - 0.94 * rm_hyb_sample_c(layer1, 0.0, 1.0, vec2<f32>(select(su, 1.0 - su, flip_x), sv), max(soft, lod_box)).a);
+                }
+            }
+            let e = lit_a + rw_lamp_at(rw_l, rw_l.b, true, rp, n_shell) + rw_corner(rw_l, rp, n_shell);
+            s_night = shell_c.rgb * (e * RW_LAMP_MEAN);
+        } else if (wg_has_lamp) {
             let to_l = wg_lamp - vec3<f32>(px, py, pz);
             let d2 = dot(to_l, to_l);
             let facing = 0.35 + 0.65 * max(dot(n_shell, to_l * inverseSqrt(max(d2, 1e-4))), 0.0);
             s_night = s_night + shell_c.rgb * (2.4 * facing / (1.0 + d2 / 0.7));
         }
 // sf:HYBRID_ROOMS+
+        if (RM_FURNISHED) { s_night = shell_c.rgb * (fr_lamps * fr_level) + vec3<f32>(select(fix_c, shell_c.a * FR_SHADE, is_res_home)); }
         let rem = 1.0 - acc_a;
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+        if (wh_s.lm > 0.0) {
+            let q = vec3<f32>(px, py, pz) + wh_off;
+            wh_lit = wh_lit + shell_c.rgb * (wh_screen_e(wh_s, wh_size, q, n_shell) * rem);
+            // the screen itself, where the ray ends on it (cd/m2 are lux / pi)
+            let on_it = abs(q - wh_s.at) - vec3<f32>(0.02, 0.5 * WH_SCREEN.y, 0.5 * WH_SCREEN.x);
+            if (hit_side && max(on_it.x, max(on_it.y, on_it.z)) < 0.0) {
+                wh_lit = wh_lit + vec3<f32>(wh_s.lm / (WH_SCREEN.x * WH_SCREEN.y) * rem);
+            }
+        }
+// sf:HYBRID_ROOMS+
         ws_rad = ws_rad + s_day * rem;
         night_col = night_col + s_night * rem;
         day_self = day_self + shell_c.a * day_self_scale * rem;
         day_alb = day_alb + shell_c.rgb * day_face * mix(1.0, 0.34, sqrt(uz_depth)) * rem;
+        if (RM_REAL_WIN) { rw_alb = rw_alb + shell_c.rgb * (rw_lamp_share(pz, select(1.0, 0.0, hit_back || hit_side || hit_ceil), select(day_face, fr_lamps * FR_FACE, RM_FURNISHED), shop) * rem); }
     }
 
     // Lighting state & Kelvin temperature (occupancy / office-zone / shop-light / lobby)
+// sf:HYBRID_ROOMS&!WINDOW_HABITS+
     let lamp_tint = rm_atlas_lamp_tint(seed, office, shop, lobby);
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    var lamp_tint = rm_atlas_lamp_tint(seed, office, shop, lobby);
+    if (wi.key != 0u) { lamp_tint = mix(vec3<f32>(1.0), fg_lamp(wh_kelvin(wi.kind, wi.lamp)), 0.88); }
+// sf:HYBRID_ROOMS+
     var lit = lit_in;
+// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+    if (wi.key != 0u && (wi.kind == 0u || wi.kind == 2u)) { lit = wi.lit; }
+// sf:HYBRID_ROOMS+
     if (lobby) {
         lit = max(lit, select(0.88, 0.96, SF_AAA_DETAIL));
     }
@@ -1462,26 +2020,39 @@ fn rm_hybrid_room(
         (look.key.xyz * (rm_ws_sun_vis * max(rm_ws_sun_in.z, 0.0)) + rm_ws_sky_irr) * tv_in,
         RM_WIN_DAYLIGHT,
     );
+    // what the covering itself gets from the room, over the room's mean
+    var rw_cov_e = 1.0;
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+    if (rw_home) {
+        let cp = vec3<f32>(cov_xy, z_cov);
+        let into_room = vec3<f32>(0.0, 0.0, 1.0);
+        rw_cov_e = rw_lamp_at(rw_l, rw_l.a, rw_l.a_down, cp, into_room) + rw_lamp_at(rw_l, rw_l.b, true, cp, into_room) + rw_corner(rw_l, cp, into_room);
+    }
+// sf:HYBRID_ROOMS+
     if (!lobby && shop < 0.5) {
         if (office > 0.5) {
             let covered = select(0.0, rm_ss(1.0 - blind_drop - 0.015, 1.0 - blind_drop + 0.015, uy), blind_drop > 0.04);
             if (covered > 0.005) {
                 let solar = !blind_venetian;
                 let slat = fract(cov_xy.y / 0.044);
-                let gap = select(rm_filtered(rm_ss(0.74, 0.86, slat), 0.18, glass_fp, 0.044) * detail, FG_SCREEN_OPEN, solar);
+                let gap = select(rm_slats(0.74, 0.86, 0.18, slat, glass_fp, 0.044) * detail, FG_SCREEN_OPEN, solar);
                 let bcol = select(mix(vec3<f32>(0.78, 0.77, 0.74), vec3<f32>(0.58, 0.59, 0.60), step(0.55, rm_h(seed, 36.0))), FG_SCREEN_COL, solar);
                 let backlit = (0.34 + 0.36 * uy) * light_rad;
                 radiance = mix(radiance, mix(bcol * backlit * 0.65, radiance * 0.72, gap), covered);
                 day_room = mix(day_room, mix(bcol * (0.28 + 0.08 * uy), day_room * 0.62, gap), covered);
                 day_self = day_self * (1.0 - covered * (1.0 - gap));
                 ws_rad = mix(ws_rad, mix((bcol / LK_PI) * ws_cov_e * 0.78, ws_rad * 0.72, gap), covered);
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+                rm_cov_share = covered; // (an office's blinds hang before its near room too)
+// sf:HYBRID_ROOMS+
             }
         } else if (style < 0.30) {
             let c_edge = max(1.0 - rm_ss(curt_lr.x - 0.02, curt_lr.x + 0.02, ux), rm_ss(1.0 - curt_lr.y - 0.02, 1.0 - curt_lr.y + 0.02, ux));
             if (c_edge > 0.005) {
-                let fold = rm_filtered(sin(cov_xy.x * 16.0 + seed * 37.0) * 0.16 + sin(cov_xy.x * 6.5 + seed * 11.0) * 0.09, 0.0, glass_fp, 0.22) + 0.82;
+                var fold = rm_filtered(sin(cov_xy.x * 16.0 + seed * 37.0) * 0.16 + sin(cov_xy.x * 6.5 + seed * 11.0) * 0.09, 0.0, glass_fp, 0.22) + 0.82;
+                if (RM_REAL_WIN) { fold = rw_pleat(cov_xy, seed, glass_fp); }
                 let ccol = mix(mix(vec3<f32>(0.80, 0.75, 0.65), vec3<f32>(0.48, 0.24, 0.20), step(0.64, rm_h(seed, 33.0))), vec3<f32>(0.28, 0.36, 0.46), step(0.84, rm_h(seed, 33.0)));
-                radiance = mix(radiance, ccol * fold * light_rad * 0.48 + radiance * 0.12, c_edge);
+                radiance = mix(radiance, ccol * fold * light_rad * (0.48 * rw_cov_e) + radiance * 0.12, c_edge);
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
                 wg_cov = c_edge;
 // sf:HYBRID_ROOMS+
@@ -1493,9 +2064,9 @@ fn rm_hybrid_room(
             let covered = rm_ss(1.0 - blind_drop - 0.015, 1.0 - blind_drop + 0.015, uy);
             if (covered > 0.005) {
                 let slat = fract(cov_xy.y / 0.044);
-                let gap = rm_filtered(rm_ss(0.72, 0.84, slat), 0.20, glass_fp, 0.044) * detail;
+                let gap = rm_slats(0.72, 0.84, 0.20, slat, glass_fp, 0.044) * detail;
                 let bcol = mix(vec3<f32>(0.78, 0.75, 0.68), vec3<f32>(0.48, 0.35, 0.22), step(0.68, rm_h(seed, 36.0)));
-                radiance = mix(radiance, mix(bcol * light_rad * 0.42, radiance * 0.72, gap), covered);
+                radiance = mix(radiance, mix(bcol * light_rad * (0.42 * rw_cov_e), radiance * 0.72, gap), covered);
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
                 wg_cov = covered * (1.0 - gap);
 // sf:HYBRID_ROOMS+
@@ -1504,8 +2075,9 @@ fn rm_hybrid_room(
                 rm_cov_share = covered;
             }
         } else if (style < 0.62) {
-            let fold = rm_filtered(sin(cov_xy.x * 19.0 + seed * 23.0) * 0.09, 0.0, glass_fp, 0.18) + 0.92;
-            radiance = radiance * 0.55 + light_rad * vec3<f32>(0.26, 0.25, 0.23) * fold;
+            var fold = rm_filtered(sin(cov_xy.x * 19.0 + seed * 23.0) * 0.09, 0.0, glass_fp, 0.18) + 0.92;
+            if (RM_REAL_WIN) { fold = mix(1.0, rw_pleat(cov_xy, seed, glass_fp), 0.6); }
+            radiance = radiance * 0.55 + light_rad * vec3<f32>(0.26, 0.25, 0.23) * (fold * rw_cov_e);
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
             wg_cov = 0.8;
 // sf:HYBRID_ROOMS+
@@ -1515,6 +2087,53 @@ fn rm_hybrid_room(
         }
     }
 
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    if (wh_c.kind != 0u) {
+        // (`--window-habits`) a home's covering: how much of this point it covers, its folds, what is
+        // seen past it, the lamps' and the screen's light through it, the day's off it
+        var on_it = rm_ss(1.0 - wh_c.drop - 0.015, 1.0 - wh_c.drop + 0.015, uy);
+        var fold = 1.0;
+        var gap = wh_c.gap;
+        if (wh_c.kind == 1u) {
+            let edge = 1.0 - wh_c.gap;
+            gap = rm_slats(edge - 0.06, edge + 0.06, wh_c.gap, fract(cov_xy.y / 0.044), glass_fp, 0.044);
+            fold = 0.92;
+        } else if (wh_c.kind == 2u) {
+            on_it = max(1.0 - rm_ss(wh_c.lr.x - 0.02, wh_c.lr.x + 0.02, ux), rm_ss(1.0 - wh_c.lr.y - 0.02, 1.0 - wh_c.lr.y + 0.02, ux));
+            fold = rw_pleat(cov_xy, seed, glass_fp);
+        } else if (wh_c.kind == 4u) {
+            fold = mix(1.0, rw_pleat(cov_xy, seed, glass_fp), 0.6);
+        }
+// sf:HYBRID_ROOMS&WINDOW_HABITS&COVERING_RELIEF+
+        var relief = fold; // (the day's light alone shows the folds)
+        if (wh_c.kind == 3u) {
+            let s = wh_shade(wh_id, H - cov_xy.y, wh_c.drop * H, glass_fp);
+            relief = mix(rm_leaning(-s.lean), rm_leaning(s.lean), s.up);
+            let jamb = min(cov_xy.x, W - cov_xy.x);
+            on_it = on_it * mix(rm_ss(s.side - 0.5 * glass_fp, s.side + 0.5 * glass_fp, jamb), 1.0, rm_ss(s.side, 4.0 * s.side, glass_fp));
+        }
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+        let hid = on_it * (1.0 - gap);
+        let past = 1.0 - hid;
+        let hue = wh_c.col / max(dot(wh_c.col, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.02);
+        let through = mix(vec3<f32>(1.0), hue, 0.6) * (wh_c.tau * fold * hid);
+        radiance = radiance * past + through * light_rad * (RW_LAMP_MEAN * rw_cov_e);
+        if (wh_s.lm > 0.0) {
+            wh_lit = wh_lit * past + through * wh_screen_e(wh_s, wh_size, vec3<f32>(cov_xy, z_cov) + wh_off, vec3<f32>(0.0, 0.0, 1.0));
+        }
+// sf:HYBRID_ROOMS&WINDOW_HABITS&!COVERING_RELIEF+
+        day_room = day_room * past + wh_c.col * (0.3 * fold * hid);
+        ws_rad = ws_rad * past + (wh_c.col / LK_PI) * ws_cov_e * (0.85 * fold * hid);
+// sf:HYBRID_ROOMS&WINDOW_HABITS&COVERING_RELIEF+
+        day_room = day_room * past + wh_c.col * (0.3 * relief * hid);
+        ws_rad = ws_rad * past + (wh_c.col / LK_PI) * ws_cov_e * (0.85 * relief * hid);
+// sf:HYBRID_ROOMS&WINDOW_HABITS&WINDOW_GLASS+
+        wg_cov = hid;
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+        rm_cov_share = on_it;
+    }
+
+// sf:HYBRID_ROOMS+
     // Perimeter frame contact AO + office structural columns
     let ex = min(local.x, W - local.x);
     let ey = min(local.y, H - local.y);
@@ -1557,6 +2176,13 @@ fn rm_hybrid_room(
                 radiance = radiance * vec3<f32>(1.10, 0.98, 0.84);
             }
         }
+        // (`--real-windows`) the camera's own shoulder holds a lamp's highlight: the walls near it are not levelled
+        if (RM_REAL_WIN && (is_res_home || (office > 0.5 && !lobby))) { cap = cap * 5.0; }
+        // an office is lit to its lux, a home in the evening to about 150 (ESTIMATE)
+        if (RM_REAL_WIN && office > 0.5 && !lobby) {
+            radiance = radiance * (RW_OFFICE_LUX / 150.0);
+            cap = cap / (RW_OFFICE_LUX / 150.0); // (`h_peak` is from before the gain)
+        }
         let over = h_peak / cap;
         radiance = radiance * pow(1.0 + over * over * over, -1.0 / 3.0);
     } else {
@@ -1577,7 +2203,12 @@ fn rm_hybrid_room(
     // ceiling light on (-1.6..+0.9 EV, its own roll), an office zone's from a dimmed run to a bright
     // one (-0.7..+0.6 EV, the zone's roll), so a street's windows spread over 2-3 stops (INFERRED
     // from night photographs of lit facades); the roll-off above keeps only a bright room's highlights.
+// sf:HYBRID_ROOMS&WINDOW_GLASS&!WINDOW_HABITS+
     let wg_ev = select(mix(-1.6, 0.9, rm_h(seed, 81.0)), mix(-0.7, 0.6, rm_h(seed, 81.0)), office > 0.5 || lobby);
+// sf:HYBRID_ROOMS&WINDOW_GLASS&WINDOW_HABITS+
+    let wg_roll = select(rm_h(seed, 81.0), bh_r(wi.lamp, 121u), wi.key != 0u);
+    let wg_ev = select(mix(-0.7, 0.6, wg_roll), mix(-1.6, 0.9, wg_roll), is_res_home); // (as the near rooms')
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
     if (!use_shop_light) {
         radiance = radiance * exp2(wg_ev) * 1.35;
     }
@@ -1602,7 +2233,7 @@ fn rm_hybrid_room(
 
     // Divided-light wood sash bars & meeting rail on residential windows
     var sash = 0.0;
-    if (SF_AAA_DETAIL && has_sash && distance < 120.0) {
+    if (SF_AAA_DETAIL && has_sash && distance < 120.0 && !JN_ON) {
         let s_aa = max(glass_fp * 0.85, 0.008);
         let edge_bar = select(1.0 - rm_ss(0.032 - s_aa, 0.032 + s_aa, min(ex, ey)), 1.0 - rm_ss(0.042 - s_aa, 0.042 + s_aa, min(ex, ey)), rm_soft_frame);
         var rail_bar = 0.0;
@@ -1627,21 +2258,34 @@ fn rm_hybrid_room(
 
     // Physical double-pane Fresnel transmission + distance fade
     let fresnel = rm_double_fresnel(into);
-    let transmit = 1.0 - fresnel;
-    let far = rm_ss(150.0, 440.0, distance) * 0.50;
+    let transmit = select(1.0 - fresnel, 1.0, TW_THROUGH); // (`--tower-glass`) the glass's own table takes it (`RwGlass.inside`)
+    let far = select(rm_ss(150.0, 440.0, distance) * 0.50, 0.0, TW_THROUGH); // and a room is no darker from afar
     let show = transmit * (1.0 - far) * 0.96;
     let day_level = mix(0.76, 1.20, rm_h(seed, 3.0));
     o.day = vec4<f32>(min(day_room * day_level * 0.22, vec3<f32>(0.048)) * RM_DAY_THROUGH, show);
 
     var night_out = radiance * transmit * lit * env.x * select(lk_practical_gain(), 1.0, use_shop_light);
-    if (SF_AAA_DETAIL && is_res_home && env.x > 0.05) {
+    if (SF_AAA_DETAIL && is_res_home && env.x > 0.05 && !RM_REAL_WIN) { // (a real pane's sky is its reflection's)
         let tw_fres = mix(0.24, 0.48, fresnel) * (1.0 - sash);
         let tw_sky = vec3<f32>(0.028, 0.052, 0.125) * lk_practical_gain() * 0.62;
         night_out = night_out * (0.76 - 0.30 * tw_fres) + tw_sky * tw_fres * env.x;
     }
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    if (wh_s.lm > 0.0) {
+        // the light of 1 lux on white, as `light_rad` holds a home's lamps
+        let per_lux = mix(0.28 / RD_HOME_LUX, skyu.bloom_w2.z / (lk_practical_gain() * LK_PI), lit_share);
+        night_out = night_out + wh_lit * fg_lamp(wh_s.kelvin) * (per_lux * lk_practical_gain() * transmit * env.x * mix(0.68, 1.0, frame_ao) * (1.0 - 0.94 * sash));
+    }
+// sf:HYBRID_ROOMS+
     let day_w = clamp(1.0 - env.x, 0.0, 1.0) * (1.0 - far);
     if (day_w > 0.01 && (lobby || office > 0.5 || shop > 0.5)) {
+// sf:HYBRID_ROOMS&!WINDOW_HABITS+
         let day_lit_prob = select(select(0.76, 0.88, shop > 0.5), 0.98, lobby);
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+        let wh_h = wh_now(); // (`--window-habits`) offices' and shops' lamps by the hour
+        let wh_prob = select(select(wh_h.x, wh_h.y, shop > 0.5), 0.98, lobby);
+        let day_lit_prob = select(wh_prob, select(-1.0, 2.0, wh_by_day(wi.kind, wi.lamp) && !wi.empty), wi.key != 0u);
+// sf:HYBRID_ROOMS+
         let day_on = select(0.0, 1.0, rm_h(seed, 57.0) < day_lit_prob) * select(1.0, 0.0, rm_w5.x > 0.5 && rm_w5.z > 0.5);
 // sf:HYBRID_ROOMS&!WINDOW_GLASS+
         let interior_glow = (day_alb * 0.14 + lamp_tint * day_self * 0.62) * select(select(0.72, 0.90, shop > 0.5), 1.12, lobby);
@@ -1649,14 +2293,24 @@ fn rm_hybrid_room(
         // (`--window-glass`) by day a lit room's lamps are a sliver of the daylight: its fixtures read, its walls do not glow
         let interior_glow = (day_alb * 0.035 + lamp_tint * day_self * 0.48) * select(select(0.72, 0.90, shop > 0.5), 1.12, lobby);
 // sf:HYBRID_ROOMS+
-        night_out = night_out + interior_glow * transmit * day_w * day_on * frame_ao;
+        if (RM_REAL_WIN) {
+            let seen_lamps = rw_lamps(rw_alb, day_self / max(day_self_scale, 1e-3), lamp_tint, office, max(shop, select(0.0, 1.0, lobby)));
+            night_out = night_out + seen_lamps * (transmit * day_w * day_on * frame_ao);
+        } else {
+            night_out = night_out + interior_glow * transmit * day_w * day_on * frame_ao;
+        }
     }
     o.night = night_out;
 
     let ws_tv_out = select(0.82, 0.56, office > 0.5 && !lobby);
+    rw_tv_used = ws_tv_out * tv_in;
     rm_ws_day_rad = ws_rad * (frame_ao * top_head_ao * (1.0 - 0.85 * sash) * transmit * ws_tv_out * (1.0 - far));
     rm_ws_f0 = select(0.082, 0.14, office > 0.5 && !lobby);
+// sf:HYBRID_ROOMS&!WINDOW_HABITS+
     rm_ws_home = is_res_home;
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    rm_ws_home = is_res_home || (office > 0.5 && rm_cov_share > 0.0);
+// sf:HYBRID_ROOMS+
     return o;
 }
 
@@ -1808,6 +2462,8 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
     let into = max(dir.z, 0.02);
     let d = vec3<f32>(dir.x, dir.y, into);
     let a0 = dot(pos, tangent);
+    // (`--tower-glass`) a zone of lights ends between two rooms: it is the one the room's middle is in
+    let zone_a = select(a0, a0 - local.x + 0.5 * size.x, TW_GRID && anchored.x < 0.5);
     // the storey and the eye ray's height over its floor at the glass
     var storey = 0.0;
     var y0 = 0.0;
@@ -1820,6 +2476,14 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
         y0 = local.y + OF_SILL;
         ceil_h = max(OF_CEILING, size.y + OF_SILL + 0.05);
     }
+    var sill = OF_SILL;
+    if (tw.found) {
+        // estimate: of the floor band two fifths stand over the floor, the slab and the ceiling's void take the rest
+        sill = 0.4 * (tw.storey - tw.pane.y);
+        storey = tw.cell.y;
+        y0 = local.y + sill;
+        ceil_h = size.y + sill;
+    }
     let fs = fract(face + storey * 0.377);
     // the glass's footprint of a pixel (m), and the frame over it: spandrel, mullions
     let glass_fp = distance * work.y / into;
@@ -1828,12 +2492,19 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
         spandrel = rm_pulse((pos.y - ceil_h) / OF_STOREY, (OF_STOREY - ceil_h) / OF_STOREY, glass_fp / OF_STOREY);
     }
     var mullion = 0.0;
-    if (anchored.x > 0.5) {
+    if (JN_ON) {
+        // (`--window-joinery`) they stand in front of the glass, not behind it (window_joinery.wgsl)
+    } else if (anchored.x > 0.5) {
         mullion = rm_pulse(a0 / OF_MODULE + 0.5 * OF_MULLION / OF_MODULE, OF_MULLION / OF_MODULE, glass_fp / OF_MODULE);
     } else if (size.x > 1.6 * OF_MODULE) {
         // a wide window split into equal modules on its own frame
         let wm = size.x / round(size.x / OF_MODULE);
         mullion = rm_pulse(local.x / wm + 0.5 * OF_MULLION / wm, OF_MULLION / wm, glass_fp / wm) * step(0.5 * OF_MULLION, local.x) * step(local.x, size.x - 0.5 * OF_MULLION);
+    }
+    if (tw.found) {
+        // the parts themselves stand in front; drawn only where this mesh leaves them out
+        spandrel = select(rm_pulse((tw.at.y - tw.pane.y) / tw.storey, 1.0 - tw.pane.y / tw.storey, glass_fp / tw.storey), 0.0, tw.bands);
+        mullion = select(rm_pulse((tw.at.x + 0.5 * OF_MULLION) / tw.pane.x, OF_MULLION / tw.pane.x, glass_fp / tw.pane.x), 0.0, tw.bars || JN_ON);
     }
     let frame_cov = 1.0 - (1.0 - spandrel) * (1.0 - mullion);
 
@@ -1842,23 +2513,30 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
     if (rm_hybrid_active() && distance < 380.0) {
         let cell_w = select(max(size.x, 1.2), OF_MODULE * 2.0, anchored.x > 0.5);
         let cell_x = select(local.x, a0 - floor(a0 / cell_w) * cell_w, anchored.x > 0.5);
-        let cell_i = floor(a0 / cell_w);
+        // (`--tower-glass`) a window's room is one, from its own corner (its half metre, as its seed)
+        let cell_i = select(floor(a0 / cell_w), floor((a0 - cell_x) * 2.0 + 0.5), TW_GRID && anchored.x < 0.5);
         let cseed = fract(face * 3.17 + storey * 0.6180339 + cell_i * 0.4142136);
         let floor_share_a = min(work.x / 0.7, 1.0);
         let floor_phase_a = rm_h(fract(face + storey * 0.6180339), 41.0);
         let floor_lit_a = rm_ss(floor_phase_a - 0.05, floor_phase_a + 0.05, floor_share_a);
         let zone_m_a = mix(7.2, 21.6, rm_h(fract(face + storey * 0.173), 61.0));
-        let zi_a = floor((a0 + rm_h(face, 62.0) * 30.0) / zone_m_a);
+        let zi_a = floor((zone_a + rm_h(face, 62.0) * 30.0) / zone_m_a);
         let on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
         let level_a = mix(0.65, 1.05, rm_h(fract(face * 3.71 + storey * 0.6180339 + zi_a * 0.4142136), 65.0));
         let is_lobby_a = rm_pane_h < 4.5 && size.y >= 2.4;
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
         wg_zone_seed = fract(face * 7.13 + storey * 0.6180339 + zi_a * 0.4142136);
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+        rp_strip = vec4<f32>(anchored.x, cell_i, cell_w, fract(face * 3.17 + storey * 0.6180339));
 // sf:HYBRID_ROOMS+
-        var ho = rm_hybrid_room(vec2<f32>(cell_x, max(y0 - OF_SILL, 0.0)), vec2<f32>(cell_w, max(ceil_h - OF_SILL, 1.5)), dir, cseed, 0.0, 1.0, is_lobby_a, distance, on_a, level_a, env, work, -1.0, vec3<f32>(0.0), -1i);
+        rw_strip = select(anchored.x, 1.0, tw.found);
+        var ho = rm_hybrid_room(vec2<f32>(cell_x, max(y0 - sill, 0.0)), vec2<f32>(cell_w, max(ceil_h - sill, 1.5)), dir, cseed, 0.0, 1.0, is_lobby_a, distance, on_a, level_a, env, work, -1.0, vec3<f32>(0.0), -1i);
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
         wg_zone_seed = -1.0;
+// sf:HYBRID_ROOMS&ROOM_PEOPLE+
+        rp_strip = vec4<f32>(0.0);
 // sf:HYBRID_ROOMS+
+        rw_strip = 0.0;
         let frame_col_a = mix(vec3<f32>(0.08, 0.085, 0.09), vec3<f32>(0.05, 0.06, 0.07), spandrel / max(frame_cov, 1e-3));
         ho.day = mix(ho.day, vec4<f32>(frame_col_a, 1.0), frame_cov);
         ho.night = ho.night * (1.0 - frame_cov);
@@ -1870,17 +2548,18 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
     if (rm_atlas_active() && distance < 320.0) {
         let cell_w = select(max(size.x, 1.2), OF_MODULE * 2.0, anchored.x > 0.5);
         let cell_x = select(local.x, a0 - floor(a0 / cell_w) * cell_w, anchored.x > 0.5);
-        let cell_i = floor(a0 / cell_w);
+        // (`--tower-glass`) a window's room is one, from its own corner (its half metre, as its seed)
+        let cell_i = select(floor(a0 / cell_w), floor((a0 - cell_x) * 2.0 + 0.5), TW_GRID && anchored.x < 0.5);
         let cseed = fract(face * 3.17 + storey * 0.6180339 + cell_i * 0.4142136);
         let floor_share_a = min(work.x / 0.7, 1.0);
         let floor_phase_a = rm_h(fract(face + storey * 0.6180339), 41.0);
         let floor_lit_a = rm_ss(floor_phase_a - 0.05, floor_phase_a + 0.05, floor_share_a);
         let zone_m_a = mix(7.2, 21.6, rm_h(fract(face + storey * 0.173), 61.0));
-        let zi_a = floor((a0 + rm_h(face, 62.0) * 30.0) / zone_m_a);
+        let zi_a = floor((zone_a + rm_h(face, 62.0) * 30.0) / zone_m_a);
         let on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
         let level_a = mix(0.65, 1.05, rm_h(fract(face * 3.71 + storey * 0.6180339 + zi_a * 0.4142136), 65.0));
         let is_lobby_a = rm_pane_h < 4.5 && size.y >= 2.4;
-        var ao = rm_atlas_room(vec2<f32>(cell_x, max(y0 - OF_SILL, 0.0)), vec2<f32>(cell_w, max(ceil_h - OF_SILL, 1.5)), dir, cseed, 0.0, 1.0, is_lobby_a, distance, on_a, level_a, env, work, -1.0, vec3<f32>(0.0));
+        var ao = rm_atlas_room(vec2<f32>(cell_x, max(y0 - sill, 0.0)), vec2<f32>(cell_w, max(ceil_h - sill, 1.5)), dir, cseed, 0.0, 1.0, is_lobby_a, distance, on_a, level_a, env, work, -1.0, vec3<f32>(0.0));
         let frame_col_a = mix(vec3<f32>(0.08, 0.085, 0.09), vec3<f32>(0.05, 0.06, 0.07), spandrel / max(frame_cov, 1e-3));
         ao.day = mix(ao.day, vec4<f32>(frame_col_a, 1.0), frame_cov);
         ao.night = ao.night * (1.0 - frame_cov);
@@ -2003,10 +2682,10 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
 // sf:end
 
     // ---- a roller blind at the glass, each module at its own drop ----
-    let zg = floor((a0 + rm_h(face, 62.0) * 30.0) / zone_m);
+    let zg = floor((zone_a + rm_h(face, 62.0) * 30.0) / zone_m);
     let zsg = fract(face * 3.71 + storey * 0.6180339 + zg * 0.4142136);
     if (rm_h(zsg, 67.0) < OF_BLIND_ZONES) {
-        let m = floor(a0 / OF_MODULE);
+        let m = select(floor(a0 / OF_MODULE), tw.cell.x, tw.found);
         let mr = select(rm_h(zsg, 68.0), rm_h(fract(zsg + m * 0.137), 69.0), rm_h(fract(zsg + m * 0.071), 70.0) < 0.35);
         let drop = floor(mr * 4.0) / 3.0 * 0.95;
         let covered = rm_ss(ceil_h * (1.0 - drop) - glass_fp, ceil_h * (1.0 - drop) + glass_fp, y0) * step(0.01, drop);
@@ -2042,8 +2721,8 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
             ws_of = mix(ws_of, (vec3<f32>(0.62, 0.60, 0.56) / LK_PI) * cov_e * 0.78, ws_of_cov);
         }
         let sp_rad = (frame_col / LK_PI) * rm_ws_sky_irr * 0.35;
-        let tr = 1.0 - rm_double_fresnel(into);
-        rm_ws_day_rad = mix(ws_of * (tr * 0.56 * (1.0 - far)), sp_rad * tr, frame_cov);
+        let tr = select(1.0 - rm_double_fresnel(into), 1.0, TW_THROUGH);
+        rm_ws_day_rad = mix(ws_of * (tr * 0.56 * (1.0 - select(far, 0.0, TW_THROUGH))), sp_rad * tr, frame_cov);
         rm_ws_f0 = 0.14;
     }
 // sf:end
@@ -2515,7 +3194,7 @@ fn rm_room(local_in: vec2<f32>, size: vec2<f32>, dir: vec3<f32>, seed_kind: vec4
         let covered = step(1.0 - blind_to, uy) * blind_style;
         let slat = fract(local.y / 0.045);
         // a solar screen's open weave lets FG_SCREEN_OPEN of the room through, with no slats.
-        let gap = mix(rm_filtered(rm_ss(0.78, 0.86, slat), 0.17, glass_footprint, 0.045) * detail, FG_SCREEN_OPEN, screen);
+        let gap = mix(rm_slats(0.78, 0.86, 0.17, slat, glass_footprint, 0.045) * detail, FG_SCREEN_OPEN, screen);
         let blind = mix(blind_col * 0.42 * light_radiance * select(1.0, RD_SLATS * e_glass, rd_on), radiance * 0.7, gap);
         radiance = mix(radiance, blind, covered);
         day_room = mix(day_room, mix(blind_col * 0.7, day_room * 0.7, gap), covered);
@@ -2838,8 +3517,17 @@ fn rm_authored_pane_slope(world: vec3<f32>, tf: vec3<f32>, group: u32, fp: f32) 
     let s = min(gp.size.x, gp.size.y);
     let keep = 1.0 - rm_ss(0.25 * s, 0.9 * s, fp);
     let wave_keep = 1.0 - rm_ss(0.25 * GLASS_WAVE_M, 0.8 * GLASS_WAVE_M, fp);
+// sf:end
+// sf:PANE_GRID&!WHOLE_PANES+
     let h = glass_pane_hash(vec3<f32>(gp.cell, f32(group % 4093u) * 0.37 + 1.3));
     return glass_pane_slope(h, gp.q, gp.ly, keep, wave_keep);
+}
+// sf:end
+// sf:WHOLE_PANES+
+    // (`--whole-panes`) these lites follow the building's own bays, so their joints stay. The draw is one
+    // of whole numbers: the sine's turns over with the compiler's last bit.
+    let own = wp_draws(vec3<f32>(gp.cell, f32(group)));
+    return glass_pane_slope(own.a, gp.q, gp.ly, keep, wave_keep * wp_wave(length(world - frame.cam_pos.xyz), true));
 }
 // sf:end
 
@@ -2853,13 +3541,13 @@ fn rm_blender_pane_normal(pos: vec3<f32>, ng: vec3<f32>, group: u32) -> vec3<f32
     let a = dot(pos, t);
     let cell = vec2<f32>(floor(a / pw), floor(pos.y / ph));
     let q = vec2<f32>(fract(a / pw), fract(pos.y / ph)) * 2.0 - 1.0;
-    let seed = fract(sin(fract(f32(group) * 0.0731 + cell.x * 0.1031 + cell.y * 0.13787) * 311.7) * 43758.5453);
+    let seed = select(fract(sin(fract(f32(group) * 0.0731 + cell.x * 0.1031 + cell.y * 0.13787) * 311.7) * 43758.5453), rm_cell_draw(vec3<f32>(f32(group), cell)), RM_STEADY);
     let tx = (rm_h(seed, 53.0) - 0.5) * 2.0 * FG_TILT + q.x * FG_BOW;
     let ty = (rm_h(seed, 54.0) - 0.5) * 2.0 * FG_TILT + q.y * FG_BOW;
 // sf:WINDOW_GLASS+
     // (`--window-glass`) the film on the authored building's old glass (`wg_film`)
     let fp_b = length(pos - frame.cam_pos.xyz) * look.rooms_work.y;
-    wg_dirt = wg_film(a, pos.y, q * 0.5 + 0.5, vec2<f32>(pw, ph), seed, 0.6 + 0.3 * rm_h(seed, 55.0), fp_b);
+    wg_dirt = wg_film(a, pos.y, q * 0.5 + 0.5, vec2<f32>(pw, ph), seed, 0.6 + 0.3 * rm_h(seed, 55.0), fp_b) * RW_FILM;
 // sf:end
 // sf:PANE_GRID+
     // (`--pane-grid`) the building's own lites and the shared pane model, not a fixed world grid
@@ -2926,9 +3614,13 @@ fn rm_blender_pane(
     let size = vec2<f32>(cell_w, win_h);
 
     let view = normalize(pos - cam);
+// sf:PANE_WEATHER+
+    var dir = vec3<f32>(dot(view, tangent), view.y, max(-dot(view, n), 0.04));
+// sf:PANE_WEATHER-
     let dir = vec3<f32>(dot(view, tangent), view.y, max(-dot(view, n), 0.04));
+// sf:end
     let distance = length(pos - cam);
-    let seed = fract(sin(fract(b_seed * 13.7 + ix * 0.1031 + iy * 0.13787) * 311.7) * 43758.5453);
+    let seed = select(fract(sin(fract(b_seed * 13.7 + ix * 0.1031 + iy * 0.13787) * 311.7) * 43758.5453), rm_cell_draw(vec3<f32>(f32(rm_step(b_seed)), ix, iy)), RM_STEADY);
 
     // Occupancy & lighting hierarchy (residential homes, office tenant zones, warm retail/lobbies)
     let band = 0.08;
@@ -2967,6 +3659,11 @@ fn rm_blender_pane(
             room_local = rev.local_glass;
         }
     }
+// sf:PANE_WEATHER+
+    // the glass is reached: on through the water and the fog on it
+    dir = pw_room_dir(view, tangent, n);
+    dir.z = max(dir.z, 0.04);
+// sf:end
     rm_soft_frame = true;
     var out: RmOut;
 // sf:HYBRID_ROOMS+
@@ -2987,9 +3684,11 @@ fn rm_blender_pane(
     if (rm_ws_active) {
         // (`--window-glass`) the light the old glass's film scatters toward the eye (`wg_film`)
         _ = rm_blender_pane_normal(pos, ng, group);
-        out.night = out.night + wg_film_light(n);
+        rw_film_rad = wg_film_light(n);
+        out.night = out.night + rw_film_rad;
     }
 // sf:end
+    jn_authored_at = vec4<f32>(room_local, select(size, vec2<f32>(0.0), is_shop || is_office)); // (`--window-joinery`)
     return out;
 }
 
@@ -3001,6 +3700,7 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     rm_sash_cov = 0.0;
     rm_cov_share = 0.0;
     rm_ws_home = false;
+    rw_film_rad = vec3<f32>(0.0);
     let b = u32(round(pane.z * 255.0));
     let qw = f32(b & 127u);
     let shop_code = f32(b >> 7u);
@@ -3030,7 +3730,9 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
             local.x = a - floor(a / rw) * rw;
             size.x = rw;
             let mm = abs(fract(a / FG_MODULE_M + 0.5) - 0.5) * FG_MODULE_M;
-            fg_block = rm_filtered(1.0 - rm_ss(0.5 * FG_MULLION_W - 0.01, 0.5 * FG_MULLION_W + 0.01, mm), FG_MULLION_W / FG_MODULE_M, pix, FG_MODULE_M * 0.25);
+            if (!JN_ON) {
+                fg_block = rm_filtered(1.0 - rm_ss(0.5 * FG_MULLION_W - 0.01, 0.5 * FG_MULLION_W + 0.01, mm), FG_MULLION_W / FG_MODULE_M, pix, FG_MODULE_M * 0.25);
+            }
         } else {
             local.x = a - floor(a / 3.6) * 3.6;
             size.x = 3.6;
@@ -3053,12 +3755,27 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
             size.y = 3.6;
         }
     }
+    // the storey and the stretch of facade (3.6 m, or a room) that runs of blinds and lights count in
+    var stretch = floor(vec2<f32>(dot(pos, tangent), pos.y) / 3.6);
+    tw_find(pane, pos);
+    if (tw.found) {
+        let room = tw_room();
+        local = tw.at + vec2<f32>((tw.cell.x - room.x * room.y) * tw.pane.x, 0.0);
+        size = tw.pane * vec2<f32>(room.y, 1.0);
+        stretch = vec2<f32>(room.x, tw.cell.y);
+        jn_sheet = vec4<f32>(tw.at, tw.pane); // (`--window-joinery`) its frames stand on the same grid
+        fg_block = 0.0;
+    }
     let view = normalize(pos - cam);
+// sf:PANE_WEATHER+
+    let dir = pw_room_dir(view, tangent, n); // through the water and the fog on the glass
+// sf:PANE_WEATHER-
     let dir = vec3<f32>(dot(view, tangent), view.y, -dot(view, n));
+// sf:end
     rm_run_seed = -1.0;
     let corner = pos - tangent * local.x - vec3<f32>(0.0, local.y, 0.0);
     let c = floor(corner * 2.0 + 0.5);
-    let seed = fract(sin(fract(c.x * 0.1031 + c.y * 0.11369 + c.z * 0.13787) * 311.7) * 43758.5453);
+    let seed = rm_pane_seed(c);
     let forced_shop = select(0.0, 1.0, kind == 2u);
     let shop = max(forced_shop, shop_code);
     let office = office_code * (1.0 - forced_shop);
@@ -3068,8 +3785,9 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     let distance = length(pos - cam);
     let nw = normalize(vec3<f32>(n.x, 0.0, n.z) + vec3<f32>(1e-5, 0.0, 0.0));
     let plane_off = floor(dot(pos.xz, nw.xz) * 0.5 + 0.5);
-    let heading = floor(nw.x * 8.0 + 0.5) * 0.37 + floor(nw.z * 8.0 + 0.5) * 0.71;
-    let plane_hash = fract(sin(plane_off * 0.1031 + heading) * 43758.5453);
+    let facing = floor(nw.xz * 8.0 + 0.5);
+    let heading = facing.x * 0.37 + facing.y * 0.71;
+    let plane_hash = select(fract(sin(plane_off * 0.1031 + heading) * 43758.5453), rm_cell_draw(vec3<f32>(plane_off, facing)), RM_STEADY);
     let pane_bottom = pos.y - local.y;
     rm_pane_h = pane_bottom - fa_drivers(fa_ages[group]).base_y;
     // (`SF_AAA_DETAIL`) Residential wrought-iron porch sconce lanterns emitted inside recessed entry
@@ -3093,19 +3811,19 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     }
     if (RM_BLIND_RUNS && office > 0.5) {
         // the tenant run: 3-7 room cells of 3.6 m along this facade plane's floor.
-        let fl = floor(pos.y / 3.6);
-        let run = 3.0 + floor(5.0 * fract(sin(plane_hash * 91.7 + fl * 12.9898) * 43758.5453));
-        let along = floor(floor(dot(pos, tangent) / 3.6) / run);
-        rm_run_seed = fract(sin(plane_hash * 37.1 + fl * 78.233 + along * 4.719) * 43758.5453);
+        let fl = stretch.y;
+        let run = rm_run_cells(plane_hash, fl);
+        let along = floor(stretch.x / run);
+        rm_run_seed = rm_run_draw(plane_hash, fl, along);
     }
     rm_lit_seed = -1.0;
     if (RM_LIT_RUNS && office > 0.5) {
         // (`--room-lit-runs`) the same run, taken at the pane's centre: a pane is lit or dark whole.
         let mid = corner + tangent * (0.5 * size.x) + vec3<f32>(0.0, 0.5 * size.y, 0.0);
-        let fl = floor(mid.y / 3.6);
-        let run = 3.0 + floor(5.0 * fract(sin(plane_hash * 91.7 + fl * 12.9898) * 43758.5453));
-        let along = floor(floor(dot(mid, tangent) / 3.6) / run);
-        rm_lit_seed = fract(sin(plane_hash * 37.1 + fl * 78.233 + along * 4.719) * 43758.5453);
+        let fl = select(floor(mid.y / 3.6), stretch.y, tw.found);
+        let run = rm_run_cells(plane_hash, fl);
+        let along = floor(select(floor(dot(mid, tangent) / 3.6), stretch.x, tw.found) / run);
+        rm_lit_seed = rm_run_draw(plane_hash, fl, along);
     }
     // A forced shop glass carries its building's switch class in the kind
     // signs and the size parity (not packed here: one class per window from
@@ -3142,17 +3860,22 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     if (SF_NIGHT_PHOTOMETRY && look.fog.z > 0.0 && office > 0.5) {
         // (`--night-photometry`) the office zone: a stretch of 9-24 m along the
         // facade on each storey (3.6 m storeys anchored in the world), its own rolls.
-        let storey = floor(pos.y / 3.6);
+        let storey = stretch.y;
         let zone_m = mix(9.0, 24.0, rm_h(plane_hash + storey * 0.173, 61.0));
-        let zone = floor((dot(pos, tangent) + rm_h(plane_hash, 62.0) * 30.0) / zone_m);
+        let zone = floor((dot(pos, tangent) + select(0.0, 0.5 * size.x - local.x, tw.found) + rm_h(plane_hash, 62.0) * 30.0) / zone_m);
         let zs = fract(plane_hash * 7.13 + storey * 0.6180339 + zone * 0.4142136);
         rm_office_zone = vec4<f32>(rm_h(zs, 63.0), rm_h(zs, 64.0), rm_h(zs, 65.0), 1.0);
     }
     // (`--office-floors`) the open-plan storey behind the whole facade, with its own
     // mullions and spandrels (so `--facade-glass`'s frame below is not laid over it again)
     let office_floor = SF_OFFICE_FLOORS && (skyu.flags.x & SKY_OFFICE_FLOORS) != 0u && office * (1.0 - shop) > 0.5 && !trade;
+// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+    // (`--room-people`, `--window-habits`) what this window is at every distance; the near room asks the same
+    let wi_light = select(0.0, sign(rm_shop_override.w), abs(rm_shop_override.w) < 1.5);
+    wi = wi_painted(pane, pos, ng, kind, group, fa_ages[group].z, front, vec4<f32>(rm_shop_override.rgb, wi_light));
+// sf:end
     if (office_floor) {
-        let anchored = vec2<f32>(select(0.0, 1.0, RM_FRAMES && qw >= 127.0), select(0.0, 1.0, RM_FRAMES && abs(nwq) >= 127.0));
+        let anchored = vec2<f32>(select(0.0, 1.0, RM_FRAMES && qw >= 127.0 && !tw.found), select(0.0, 1.0, RM_FRAMES && abs(nwq) >= 127.0 && !tw.found));
         r = rm_office_floor(pos, tangent, dir, local, size, anchored, plane_hash, distance, env, work);
     } else if (trade) {
 // sf:HYBRID_ROOMS+
@@ -3188,10 +3911,54 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     if (rm_ws_active) {
         // (`--window-glass`) the light the old glass's film scatters toward the eye (`wg_film`)
         _ = rm_pane_normal(pane, pos, ng);
-        r.night = r.night + wg_film_light(n);
+        rw_film_rad = wg_film_light(n);
+        r.night = r.night + rw_film_rad;
     }
 // sf:end
     return r;
+}
+
+// (`--tower-glass`) A tower's glass is one sheet behind its floor bands and piers, too large for a
+// window's frame. tower_glass.rs measured the facade's grid from those parts: which pane and storey a
+// point is in, and where. Not found: the sheet has no bands, or no row, and its cells are the world's.
+struct TwPane {
+    found: bool,
+    // the mesh has the floor bands and the bars the grid is of
+    bands: bool,
+    bars: bool,
+    // a pane's width and height, a storey's height (m)
+    pane: vec2<f32>,
+    storey: f32,
+    // in the pane: along from its bar, up from the band under it (m); which pane, which storey
+    at: vec2<f32>,
+    cell: vec2<f32>,
+};
+var<private> tw: TwPane;
+
+fn tw_find(glass: vec4<f32>, pos: vec3<f32>) {
+    tw.found = false;
+    if (!TW_GRID || (u32(round(glass.z * 255.0)) & 127u) != 127u || abs(round(glass.w * 127.0)) < 127.0) { return; }
+    let code = u32(round(glass.x * 255.0)) | (u32(round(glass.y * 255.0)) << 8u);
+    let i = code & 0x3fffu;
+    if (i == 0u) { return; }
+    let first = arrayLength(&fa_ages) - TW_ROWS + 2u * i;
+    let p = fa_ages[first]; // the direction along the facade (x, z), its plane's distance, a bar's place
+    let q = fa_ages[first + 1u]; // a pane's width, a storey's height, a band's top, the glass over it
+    if (q.x <= 0.0 || abs(pos.x * p.y - pos.z * p.x - p.z) > 0.3) { return; }
+    tw.found = true;
+    tw.bands = (code & 0x4000u) != 0u;
+    tw.bars = (code & 0x8000u) != 0u;
+    tw.pane = q.xw;
+    tw.storey = q.y;
+    let at = vec2<f32>(dot(pos.xz, p.xy) - p.w, pos.y - q.z);
+    tw.cell = floor(at / q.xy);
+    tw.at = at - tw.cell * q.xy;
+}
+
+// The room behind the pane: as many whole panes as come nearest to 3 m, one storey. Its cell.
+fn tw_room() -> vec2<f32> {
+    let panes = max(round(3.0 / tw.pane.x), 1.0);
+    return vec2<f32>(floor(tw.cell.x / panes), panes);
 }
 
 // (`--facade-glass`) a kit pane's own normal. A pane of glass is never quite
@@ -3220,13 +3987,19 @@ fn rm_pane_normal(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
         local.y = pos.y - floor(pos.y / 1.8) * 1.8;
         size.y = 1.8;
     }
-    let cells = max(vec2<f32>(1.0), floor(size / vec2<f32>(1.25, 1.7) + 0.5));
+    var cells = max(vec2<f32>(1.0), floor(size / vec2<f32>(1.25, 1.7) + 0.5));
+    tw_find(pane, pos);
+    if (tw.found) {
+        local = tw.at;
+        size = tw.pane;
+        cells = vec2<f32>(1.0);
+    }
     let cs = size / cells;
     let ci = min(floor(local / cs), cells - 1.0);
     let q = clamp((local - (ci + 0.5) * cs) / (0.5 * cs), vec2<f32>(-1.0), vec2<f32>(1.0));
     let corner = pos - tangent * local.x - vec3<f32>(0.0, local.y, 0.0);
     let key = floor(corner * 2.0 + 0.5) + vec3<f32>(ci.x * 7.0, ci.y * 13.0, 0.0);
-    let h1 = fract(sin(dot(key, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+    let h1 = rm_pane_draw(key);
     let h2 = fract(h1 * 31.7 + 0.13);
     let h3 = fract(h1 * 57.3 + 0.71);
     let h4 = fract(h1 * 83.9 + 0.29);
@@ -3245,13 +4018,31 @@ fn rm_pane_normal(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
     // `glass_pane_slope`: tilt, pillow, roller wave), the wave fading as it shrinks under a pixel.
     let ly = local.y - ci.y * cs.y;
     let wave_keep = 1.0 - rm_ss(0.25 * GLASS_WAVE_M, 0.8 * GLASS_WAVE_M, fp);
+// sf:end
+// sf:WINDOW_GLASS&!WHOLE_PANES|PANE_GRID&!WHOLE_PANES+
     let d = glass_pane_slope(vec4<f32>(h1, h2, h3, h4), q, ly, keep, wave_keep);
     fg_pane_var = vec2<f32>(mix(FG_ROUGH, mix(0.024, 0.058, h4 * h4), keep), (h5 * 2.0 - 1.0) * keep);
+// sf:end
+// sf:WHOLE_PANES+
+    // (`--whole-panes`, whole_panes.wgsl) Only a tower's measured grid says where its joints are: every
+    // other window is one smooth sheet, as the cells above break most of them where no bar stands.
+    let dist = length(pos - frame.cam_pos.xyz);
+    var whole: WpPane;
+    if (tw.found) {
+        whole.slope = glass_pane_slope(vec4<f32>(h1, h2, h3, h4), q, ly, keep, wave_keep * wp_wave(dist, true));
+        whole.tint = h5;
+        whole.haze = h4;
+        whole.keep = keep;
+    } else {
+        whole = wp_pane(pane, pos, tangent, fp, dist);
+    }
+    let d = whole.slope;
+    fg_pane_var = vec2<f32>(mix(FG_ROUGH, mix(0.024, 0.058, whole.haze * whole.haze), whole.keep), (whole.tint * 2.0 - 1.0) * whole.keep);
 // sf:end
 // sf:WINDOW_GLASS+
     // the film: the building's wear from the nearest kit wear we hold (none here: the pane's own roll
     // stands in, most glass in the city is not new)
-    wg_dirt = wg_film(dot(pos, tangent), pos.y, q * 0.5 + 0.5, cs, h1, 0.35 + 0.5 * h5, fp);
+    wg_dirt = wg_film(dot(pos, tangent), pos.y, q * 0.5 + 0.5, cs, h1, 0.35 + 0.5 * h5, fp) * RW_FILM;
 // sf:end
     return normalize(n + tangent * d.x + vec3<f32>(0.0, d.y, 0.0));
 }
@@ -3310,7 +4101,7 @@ fn rm_authored_glass(s: ptr<function, Surface>, m: ptr<function, Material>, worl
     let sub_v = step(sh * 0.52, ly);
     let u_cell = floor(along / 2.6);
     let pkey = vec3<f32>(u_cell + ang_bin * 19.0 + f32(ob.lod_group % 251u) * 0.37, fl * 3.0 + sub_v, ang_bin * 0.73 + 1.3);
-    let h1 = fract(sin(dot(pkey, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+    let h1 = rm_pane_draw(pkey);
     let h2 = fract(h1 * 31.7 + 0.13);
     let h3 = fract(h1 * 57.3 + 0.71);
     let h4 = fract(h1 * 83.9 + 0.29);
@@ -3353,7 +4144,7 @@ fn rm_authored_glass(s: ptr<function, Surface>, m: ptr<function, Material>, worl
     // room cell: stepping 1.4 m inward along -nf maps all facets of a curved bay to one apartment
     let inward = world.xz - origin - nf.xz * 1.4;
     let rcell = floor(inward / 3.8 + 0.5);
-    let rseed = fract(sin(dot(vec3<f32>(rcell.x, fl, rcell.y) + f32(ob.lod_group % 127u) * 0.17, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+    let rseed = rm_pane_draw(vec3<f32>(rcell.x, fl, rcell.y) + f32(ob.lod_group % 127u) * 0.17);
     let view_w = normalize(world - frame.cam_pos.xyz);
     let dir = vec3<f32>(dot(view_w, tf), view_w.y, max(-dot(view_w, nf), 0.04));
     let cam_d = length(world - frame.cam_pos.xyz);
@@ -3411,7 +4202,7 @@ fn rm_authored_glass(s: ptr<function, Surface>, m: ptr<function, Material>, worl
         let drop = clamp(mix(0.20, 0.92, rm_h(rseed, 34.0)) + pane_drop, 0.08, 1.0);
         let cov = rm_ss(1.0 - drop - 0.015, 1.0 - drop + 0.015, uy);
         let slat = fract(ly / 0.045);
-        let gap = rm_filtered(rm_ss(0.76, 0.86, slat), 0.18, fp_glass, 0.045);
+        let gap = rm_slats(0.76, 0.86, 0.18, slat, fp_glass, 0.045);
         let bcol = mix(vec3<f32>(0.84, 0.81, 0.76), vec3<f32>(0.66, 0.65, 0.62), step(0.65, rm_h(rseed, 36.0)));
         day_room = mix(day_room, mix(bcol * 0.76, day_room * 0.65, gap), cov);
         rad = mix(rad, mix(bcol * 0.36 * light_rad, rad * 0.7, gap), cov);

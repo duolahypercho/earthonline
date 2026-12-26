@@ -1,0 +1,19 @@
+{
+ "item": "wall_cabinet",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.381,
+    0.0,
+    -0.1525
+   ],
+   "max": [
+    0.381,
+    0.762,
+    0.1525
+   ]
+  }
+ ]
+}

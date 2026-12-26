@@ -77,15 +77,88 @@ pub fn load_uses(repo_root: &Path) -> HashMap<String, String> {
     out
 }
 
+/// One building's land use: its record's, else its OSM tags', else (`by_kit`) that of the kind
+/// of building the kit puts there.
+fn class(b: &eo_data::Building, uses: &HashMap<String, String>, by_kit: bool) -> LandUse {
+    let rec = uses.get(&b.id).or_else(|| uses.get(b.id.trim_start_matches("sf-building-")));
+    let lu = rec.and_then(|u| LandUse::from_metadata(u)).unwrap_or_else(|| LandUse::from_osm(&b.tags.building, &b.tags.amenity));
+    if lu != LandUse::Unknown || !by_kit || b.ring.len() < 3 {
+        return lu;
+    }
+    let src = eo_kit::pipeline::SourceRecord {
+        key: &b.id,
+        points: &b.points,
+        building: &b.tags.building,
+        amenity: &b.tags.amenity,
+        name: &b.tags.name,
+        levels: b.tags.levels,
+        height_raw: b.tags.height,
+        area_raw: b.tags.area,
+        height: b.height as f64,
+    };
+    eo_kit::far_facade::classify_source(&src).map_or(lu, |(_, c)| LandUse::from_archetype(c.archetype, c.has_retail_ground))
+}
+
 /// Each building's land use, in `City::buildings` order (the street world's building index).
+/// With `--wall-condition` the buildings nobody recorded a use for (four of five in San
+/// Francisco) are told by what the kit builds there, so a home is not taken for a blank wall.
 pub fn classes(city: &eo_data::City, uses: &HashMap<String, String>) -> Vec<u8> {
-    city.buildings
-        .iter()
-        .map(|b| {
-            let rec = uses.get(&b.id).or_else(|| uses.get(b.id.trim_start_matches("sf-building-")));
-            rec.and_then(|u| LandUse::from_metadata(u)).unwrap_or_else(|| LandUse::from_osm(&b.tags.building, &b.tags.amenity)) as u8
-        })
-        .collect()
+    let by_kit = eo_kit::condition::enabled();
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    let chunk = city.buildings.len().div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        let hs: Vec<_> = city
+            .buildings
+            .chunks(chunk)
+            .map(|c| {
+                s.spawn(move || {
+                    eo_render::hitch::worker_started();
+                    c.iter().map(|b| class(b, uses, by_kit) as u8).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        hs.into_iter().flat_map(|h| h.join().expect("a building's land use")).collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 37th Avenue's row houses have no recorded use: with the kit asked they are homes, and
+    /// what has a record or a telling tag keeps it.
+    #[test]
+    fn a_home_without_a_record_is_a_home() {
+        let points: Vec<f64> = vec![0.0, 0.0, 7.62, 0.0, 7.62, 14.3, 0.0, 14.3, 0.0, 0.0];
+        let ring = vec![[0.0, 0.0], [7.62, 0.0], [7.62, 14.3], [0.0, 14.3]];
+        let mut b = eo_data::Building {
+            id: "sf-building-test".into(),
+            source: eo_data::BuildingSource::Pack,
+            height: 7.0,
+            ring,
+            closed: true,
+            points,
+            tags: eo_data::BuildingTags { building: "yes".into(), height: Some(7.0), ..Default::default() },
+        };
+        let none = HashMap::new();
+        assert_eq!(class(&b, &none, false), LandUse::Unknown, "without the kit: as before");
+        let by_kit = class(&b, &none, true);
+        assert!(matches!(by_kit, LandUse::House | LandUse::Flats), "{by_kit:?}");
+        assert_eq!(class(&b, &HashMap::from([(b.id.clone(), "industrial".to_string())]), true), LandUse::Industrial);
+        b.tags.building = "warehouse".into();
+        assert_eq!(class(&b, &none, true), LandUse::Industrial);
+    }
+
+    #[test]
+    fn every_kind_the_kit_builds_has_a_use() {
+        use eo_kit::classify as k;
+        assert_eq!(LandUse::from_archetype(k::STUCCO_ROW, false), LandUse::House);
+        assert_eq!(LandUse::from_archetype(k::STUCCO_ROW, true), LandUse::Retail);
+        for a in [k::BAY_WINDOW_APARTMENT, k::MIDCENTURY_STUCCO, k::VICTORIAN_ROW, k::RETAIL_STRIP, k::SOMA_WAREHOUSE, k::CIVIC_CONCRETE,
+            k::DOWNTOWN_TOWER, k::INDUSTRIAL_SHED, k::EDWARDIAN_FLATS, k::COTTAGE_GARAGE, k::PARKING_STRUCTURE] {
+            assert_ne!(LandUse::from_archetype(a, false), LandUse::Unknown, "{a}");
+        }
+    }
 }
 
 /// With `--street-life`: the placement level, and the survey read on a

@@ -201,6 +201,9 @@ pub fn run_with_config(game: &Arc<GameWorld>, source: &Arc<eo_sim::native::Nativ
                     // Joining: build the local physics world (a loading step, not a frame).
                     let state = read_player_state(&a.state)?;
                     let mut cw = game.collision_world(2);
+                    if a.folds {
+                        eo_net::game::fold_cars(&mut cw);
+                    }
                     let player = rebuild_player(&mut cw, &state, &a.car_spawns);
                     script = Some(Script::new(route.clone(), [a.car_spawns[0][0] as f64, a.car_spawns[0][1] as f64]));
                     pred = Some(Predictor::with_weather(player, cw, a.input_seq, a.weather));

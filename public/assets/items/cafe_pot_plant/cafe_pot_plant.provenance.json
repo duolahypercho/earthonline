@@ -1,0 +1,35 @@
+{
+ "version": "items-cafe_pot_plant-v1",
+ "title": "cafe pot plant",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "8929 triangles brought to 5999"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_pot_plant": {
+   "path": "external/household-items/cafe_pot_plant/cafe_pot_plant.glb",
+   "sha256": "373c3367a8fc5cb1657deb581f5ee46cda4632fb8a69e854dccddd494367e522",
+   "bytes": 2770048,
+   "triangles": 5999,
+   "dimensionsM": [
+    0.1042,
+    0.1658,
+    0.1146
+   ],
+   "sourceSha256": "373c3367a8fc5cb1657deb581f5ee46cda4632fb8a69e854dccddd494367e522",
+   "sourceBytes": 2770048
+  }
+ },
+ "sources": [
+  {
+   "asset": "potted_plant_04",
+   "page": "https://polyhaven.com/a/potted_plant_04",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

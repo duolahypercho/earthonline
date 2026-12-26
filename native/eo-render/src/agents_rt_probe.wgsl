@@ -7,10 +7,12 @@
 // map (`AG_RT_LO` texels a side) go to the second atlas, for the rough base coat.
 
 struct AgRtProbeParams {
-    // x: the slots in use
+    // x: how many maps to trace
     counts: vec4<u32>,
     // slot -> agent
     agents: array<vec4<u32>, 12>,
+    // the slots to trace
+    traced: array<vec4<u32>, 12>,
 };
 
 @group(1) @binding(0) var<uniform> ap: AgRtProbeParams;
@@ -37,10 +39,10 @@ fn ap_box_exit(o: vec3<f32>, d: vec3<f32>, b: vec3<f32>) -> f32 {
 
 @compute @workgroup_size(8, 8, 1)
 fn ag_rt_probe(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    let slot = wg.z;
-    if (slot >= ap.counts.x) {
+    if (wg.z >= ap.counts.x) {
         return;
     }
+    let slot = ap.traced[wg.z / 4u][wg.z % 4u];
     let agent = ap.agents[slot / 4u][slot % 4u];
     let a = ag_agents[agent];
     let md = ag_models[a.model];

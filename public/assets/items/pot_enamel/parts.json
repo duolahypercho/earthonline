@@ -1,0 +1,36 @@
+{
+ "item": "pot_enamel",
+ "units": "m, +Y up, +Z front, item origin",
+ "front": "+Z",
+ "front_is": "side",
+ "bulb": null,
+ "parts": [
+  {
+   "name": "lid",
+   "node": "lid",
+   "asset": "pot_enamel__lid",
+   "loaded_at": "item origin",
+   "motion": "slide",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "travel_m": [
+    0,
+    0.08
+   ],
+   "handle_point": [
+    0.0,
+    0.1774,
+    0.0
+   ],
+   "note": "lifts off; travel chosen to clear the body",
+   "pivot": [
+    0.0,
+    0.1288,
+    0.0
+   ]
+  }
+ ]
+}

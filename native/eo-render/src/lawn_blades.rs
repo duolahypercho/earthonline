@@ -42,6 +42,7 @@ mod pages;
 pub mod sward; // (`--turf-sward`) the mown sward over the mapped lawns, and the lawn material's reuse API
 #[path = "lawn_blades_cache.rs"]
 pub mod cache; // the lawn's chunks on disk (`--no-lawn-blades-cache`)
+pub mod depth_first; // (`--lawn-depth-first`) the blades' depth before their colour
 
 use crate::camera::{Camera, frustum_planes};
 use crate::look::LookGpu;
@@ -110,18 +111,18 @@ struct LbBendU {
 }
 
 // Dual-ring world-snapped candidate grids around the camera.
-const RING0_PITCH_M: f32 = 0.105;
+pub(crate) const RING0_PITCH_M: f32 = 0.105;
 const RING0_HALF_CELLS: i32 = 176; // 352 x 352 = 123,904 candidates (covers +/- 18.48 m)
 const RING0_SIDE: u32 = (RING0_HALF_CELLS * 2) as u32;
 
-const RING1_PITCH_M: f32 = 0.26;
+pub(crate) const RING1_PITCH_M: f32 = 0.26;
 const RING1_HALF_CELLS: i32 = 170; // 340 x 340 = 115,600 candidates (covers +/- 44.20 m)
 const RING1_SIDE: u32 = (RING1_HALF_CELLS * 2) as u32;
 
 const TOTAL_CANDIDATES: u32 = RING0_SIDE * RING0_SIDE + RING1_SIDE * RING1_SIDE;
 
-const R0_FADE_START_M: f32 = 14.5;
-const R0_MAX_M: f32 = 18.2;
+pub(crate) const R0_FADE_START_M: f32 = 14.5;
+pub(crate) const R0_MAX_M: f32 = 18.2;
 const R1_FADE_START_M: f32 = 30.0;
 const R1_MAX_M: f32 = 44.0;
 
@@ -2347,16 +2348,21 @@ fn cull_feature_consts() -> String {
     format!("const LB_LAWN_PHOTOREAL: bool = {photoreal};\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{grass}{shared}")
 }
 
+/// (`--one-lawn`) The clump cull's source with the switch.
+fn one_lawn_cull(src: String) -> String {
+    if clump_sward_enabled() && crate::one_lawn::on() { crate::one_lawn::cull(&src) } else { src }
+}
+
 pub fn cull_plain_wgsl() -> String {
-    format!(
+    one_lawn_cull(format!(
         "{}{}\nfn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{ return false; }}\n",
         cull_feature_consts(),
         crate::look::sf_select(crate::wgsl!("lawn_blades_cull.wgsl"))
-    )
+    ))
 }
 
 pub fn cull_hzb_wgsl() -> String {
-    format!(
+    one_lawn_cull(format!(
         "{}{}\n\
 struct HzbInfo {{ screen: vec4<f32> }};\n\
 @group(1) @binding(0) var hzb: texture_2d<f32>;\n\
@@ -2378,7 +2384,7 @@ fn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{\n\
 }}\n",
         cull_feature_consts(),
         crate::look::sf_select(crate::wgsl!("lawn_blades_cull.wgsl"))
-    )
+    ))
 }
 
 /// Both blade materials feed the same world position and terrain normal
@@ -2414,12 +2420,14 @@ fn draw_for(regional: bool) -> String {
     let lighting = blade_lighting(sf, regional);
     let corridor_grass = !regional && corridor_grass_blades();
     if clump {
-        format!(
+        let src = format!(
             "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}\n{}{}",
             crate::wgsl!("clump_sward.wgsl"),
             crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")),
             crate::look::sf_select(crate::wgsl!("lawn_blades_clump_draw.wgsl")),
-        )
+        );
+        // (the surveyed cut's lawn keeps its own ground, so its blades stay as they are)
+        if !regional && crate::one_lawn::on() { crate::one_lawn::blades(&src) } else { src }
     } else {
         format!(
             "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}{}",
@@ -2655,6 +2663,8 @@ pub struct LawnBladesGpu {
     draw_bg: wgpu::BindGroup,
     data_bg: wgpu::BindGroup,
     draw_pipe: wgpu::RenderPipeline,
+    /// (`--lawn-depth-first`) the colour pipeline the depth draw goes before, and the depth draw.
+    depth: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     /// (the resident lab) the draw pipeline's builder, kept.
     lab_draw: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>>,
     device: wgpu::Device,
@@ -2783,10 +2793,21 @@ fn draw_setup(
         storage: objects_buf.size() + materials_buf.size() + probe_sh.size() }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum First {
+    /// No depth draw: the module as it is.
+    Never,
+    /// The colour draw, from the module that also holds the depth draw.
+    Colour,
+    Depth,
+}
+
 fn blade_pipeline(
     d: &wgpu::Device, draw_layout: &wgpu::PipelineLayout, shape: pages::Shape,
     paged: bool, sample_count: u32, debug_ids: bool,
     receiver: Option<(String, Vec<Option<wgpu::ColorTargetState>>)>,
+    // (`--lawn-depth-first`) the colour draw beside a depth draw, or that depth draw
+    first: First,
 ) -> impl Fn() -> wgpu::RenderPipeline + Send + Sync + 'static + use<> {
     let (d, draw_layout) = (d.clone(), draw_layout.clone());
     move || {
@@ -2795,14 +2816,19 @@ fn blade_pipeline(
             label: Some("lawn_blades_draw.wgsl"),
             source: wgpu::ShaderSource::Wgsl(match &receiver {
                 Some((src, _)) => std::borrow::Cow::Borrowed(src.as_str()),
-                None => (if paged { shape.source(draw_wgsl()) } else { draw_wgsl() }).into(),
+                None => {
+                    let src = if paged { shape.source(draw_wgsl()) } else { draw_wgsl() };
+                    if first == First::Never { src.into() } else { depth_first::source(&src).into() }
+                }
             }),
         });
         let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
         let targets_ids = [Some(color.clone()), Some(ids)];
         let targets = [Some(color)];
-        let fs_entry = if receiver.is_some() { "lawn_rtg" } else if debug_ids { "lawn_fs_ids" } else { "lawn_fs" };
+        let solid = first == First::Depth;
+        let fs_entry = if solid { depth_first::FRAGMENT } else if receiver.is_some() { "lawn_rtg" } else if debug_ids { "lawn_fs_ids" } else { "lawn_fs" };
+        let silent = [Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() })];
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("lb-draw"),
             layout: Some(&draw_layout),
@@ -2818,14 +2844,14 @@ fn blade_pipeline(
                 depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::Greater),
                 stencil: Default::default(),
-                bias: Default::default(),
+                bias: if solid { crate::city_solid::BIAS } else { Default::default() },
             }),
             multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &draw_mod,
                 entry_point: Some(fs_entry),
                 compilation_options: Default::default(),
-                targets: if let Some((_, rt)) = &receiver { rt } else if debug_ids { &targets_ids } else { &targets },
+                targets: if solid { &silent } else if let Some((_, rt)) = &receiver { rt } else if debug_ids { &targets_ids } else { &targets },
             }),
             multiview_mask: None,
             cache: None,
@@ -2931,6 +2957,9 @@ impl LawnBladesGpu {
         let params = empty("lb-params", std::mem::size_of::<LbParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("lb-frame", std::mem::size_of::<LbFrame>() as u64, U::UNIFORM | U::COPY_DST);
         let clump_sward = clump_sward_enabled();
+        if clump_sward && crate::one_lawn::on() {
+            crate::one_lawn::declare();
+        }
         let bend_init = LbBendU { meta: [0.0, 0.068, 0.0, 0.0], impulses: [[0.0; 4]; MAX_BEND_IMPULSES] };
         let bend_buf = init("lb-bend", bytemuck::bytes_of(&bend_init), U::UNIFORM | U::COPY_DST);
 
@@ -3041,8 +3070,11 @@ impl LawnBladesGpu {
         let pages = pages::GrassPages::new(d, shape, &tufts_buf, &args, &draw_bgl, main_bgl, &data_bgl, &hzb_bgl, sample_count == 1 && !debug_ids);
         let paged = pages.is_some();
         // (the resident lab keeps this builder to build the draw again from other shaders)
-        let build_draw = blade_pipeline(d,&draw_layout,shape,paged,sample_count,debug_ids,None);
+        let first = !debug_ids && depth_first::wanted();
+        let build_draw = blade_pipeline(d,&draw_layout,shape,paged,sample_count,debug_ids,None,if first { First::Colour } else { First::Never });
         let draw_pipe = build_draw();
+        // Kept with the colour pipeline it goes before: another one (the lab's) draws alone.
+        let depth = first.then(|| (draw_pipe.clone(), blade_pipeline(d,&draw_layout,shape,paged,sample_count,debug_ids,None,First::Depth)()));
         let lab_draw: Option<Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync>> = crate::lab::enabled().then(|| Box::new(build_draw) as _);
 
         let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &indices, &args, &params, &frame, &bend_buf]
@@ -3077,6 +3109,7 @@ impl LawnBladesGpu {
             draw_bg,
             data_bg,
             draw_pipe,
+            depth,
             lab_draw,
             device: d.clone(),
             draw_layout,
@@ -3253,13 +3286,17 @@ impl LawnBladesGpu {
         } else {
             [-1, -1, -1, 0]
         };
+        // (`--one-lawn`) the lawn's height and cover, as set
+        let lane = if self.clump_sward && crate::one_lawn::on() { crate::one_lawn::live(cam.eye.x as f64, cam.eye.z as f64).cull_lane() } else { 0.0 };
+        // (`--one-lawn`: the blades cast into no map, so no caster needs keeping out of view)
+        let casters = self.pages.is_some() && look.sun_shadow_active() && !(self.clump_sward && crate::one_lawn::on());
         let p = LbParams {
-            planes: if self.pages.is_some() && look.sun_shadow_active() {
+            planes: if casters {
                 pages::caster_planes(cam, look.shadow_refresh().2, 0.36)
             } else {
                 frustum_planes(vp).map(|v| v.to_array())
             },
-            cam: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
+            cam: [cam.eye.x, cam.eye.y, cam.eye.z, lane],
             view_proj: vp.to_cols_array_2d(),
             grid_origin: [self.raster.origin_x, self.raster.origin_z, self.raster.chunk_m, self.raster.step_m],
             grid_dims: [self.raster.grid_w, self.raster.grid_h, MAX_VISIBLE, TOTAL_CANDIDATES],
@@ -3316,10 +3353,28 @@ impl LawnBladesGpu {
         }
     }
 
-    pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu) {
-        if cascade == 0 && self.active.load(Ordering::Relaxed) && let Some(pages) = &self.pages {
-            pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg);
+    pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu, page: Option<usize>) {
+        // (`--one-lawn`) the canopy model holds the lawn's own shade: the blades cast into no map
+        if self.clump_sward && crate::one_lawn::on() {
+            return;
         }
+        if cascade == 0 && self.active.load(Ordering::Relaxed) && let Some(pages) = &self.pages {
+            pages.shadow(pass, view, look, &self.draw_bg, &self.data_bg, page);
+        }
+    }
+
+    /// (`--posed-page-cull`) Before the sun pages are drawn: each page's own
+    /// tufts. False when the pages draw the whole selection.
+    pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, look: &LookGpu, pages: u32) -> bool {
+        // (`--one-lawn`: the blades cast into no page)
+        let casts = !(self.clump_sward && crate::one_lawn::on());
+        let Some(grass) = self.pages.as_ref().filter(|_| casts && crate::props_page_cull::on() && self.active.load(Ordering::Relaxed)) else { return false };
+        let at = pages::ReachInputs { frame: &self.frame, sky: &look.sky.uniform, tufts: &self.tufts_buf, bend: &self.bend_buf, views: look.shadow_view_buffer() };
+        grass.encode_page_cull(device, queue, enc, &at, pages)
+    }
+
+    pub(crate) fn page_cull_counts(&self) -> Option<Vec<serde_json::Value>> {
+        self.pages.as_ref().and_then(pages::GrassPages::page_counts)
     }
 
     pub fn encode_pre(&self, enc: &mut wgpu::CommandEncoder) {
@@ -3363,11 +3418,25 @@ impl LawnBladesGpu {
         pass.dispatch_workgroups(TOTAL_CANDIDATES.div_ceil(64), 1, 1);
     }
 
+    /// (`--lawn-depth-first`) The blades' depth, before `draw`: the same list and groups.
+    pub(crate) fn draw_depth_first(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        let Some((_, depth)) = self.depth.as_ref().filter(|(colour, _)| *colour == self.draw_pipe && depth_first::drawing()) else { return };
+        if self.active.load(Ordering::Relaxed) {
+            self.issue(pass, look, depth);
+            depth_first::DRAWS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) -> bool {
         if !self.active.load(Ordering::Relaxed) {
             return false;
         }
-        pass.set_pipeline(&self.draw_pipe);
+        self.issue(pass, look, &self.draw_pipe);
+        true
+    }
+
+    fn issue(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, pipeline: &wgpu::RenderPipeline) {
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.draw_bg, &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, &self.data_bg, &[]);
@@ -3377,7 +3446,6 @@ impl LawnBladesGpu {
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
             pass.draw_indexed_indirect(&self.args, 0);
         }
-        true
     }
 
     fn init_velocity(&self) -> Option<wgpu::RenderPipeline> {

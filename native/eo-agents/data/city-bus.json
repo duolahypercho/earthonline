@@ -1,0 +1,14 @@
+{
+ "note": "The city bus's files (--sf-city-bus) in place of the fleet's. length_m is over everything drawn, the folded bicycle rack included (12.49 m between the bumpers' faces), wheel_radius_m the tyre's. sha256 is \"not-pinned\" until scripts/assets/pin-city-bus.py has measured the files and written their digests and sizes; the switch refuses till then.",
+ "vehicles": {
+  "cityBus": {
+   "length_m": 12.698,
+   "wheel_radius_m": 0.499,
+   "lods": [
+    {"url": "/assets/vehicles/city-bus/cityBus-lod0.glb", "sha256": "7b014390d419f7877ec22eca31bd11fb4582b549d5728e9b986cd0a0dc2b2745", "bytes": 9373248},
+    {"url": "/assets/vehicles/city-bus/cityBus-lod1.glb", "sha256": "1f038652a9ef647bab8de0b3715d43edc35650606eaeeb07dde6e5d1712a0c10", "bytes": 1861728},
+    {"url": "/assets/vehicles/city-bus/cityBus-lod2.glb", "sha256": "a50cf6e4319d04995391ec322b122119f6bc2c01e18f9a69053269d60b3efa9c", "bytes": 619456}
+   ]
+  }
+ }
+}

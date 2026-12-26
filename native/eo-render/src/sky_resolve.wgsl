@@ -493,6 +493,18 @@ fn rs_lit_fog(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec3<f32> {
     return select(max(l, vec3<f32>(0.0)), vec3<f32>(0.0), any(l != l));
 }
 
+const TWI_SOFT_OFFSETS = array<vec2<i32>, 16>(
+    vec2<i32>(-2, 0), vec2<i32>(2, 0), vec2<i32>(0, -2), vec2<i32>(0, 2),
+    vec2<i32>(-4, -3), vec2<i32>(4, -3), vec2<i32>(-4, 3), vec2<i32>(4, 3),
+    vec2<i32>(-5, 0), vec2<i32>(5, 0), vec2<i32>(0, -5), vec2<i32>(0, 5),
+    vec2<i32>(-9, -4), vec2<i32>(9, 4), vec2<i32>(-4, 9), vec2<i32>(4, -9),
+);
+const TWI_SOFT_WEIGHTS = array<f32, 16>(
+    1.8, 1.8, 1.8, 1.8,
+    1.15, 1.15, 1.15, 1.15,
+    1.1, 1.1, 1.1, 1.1,
+    0.55, 0.55, 0.55, 0.55,
+);
 /// Sky-only 3-ring isotropic Gaussian cloud softener over half-res `rs_vol` & `rs_volz`:
 /// In `sky_volume.wgsl:2064-2067`, `rs_vol.a = T_cloud * (1 - w)` and `rs_volz = -1 - T_cloud * w`,
 /// so `T_cloud = clamp(rs_vol.a + clamp(-rs_volz - 1.0, 0.0, 1.0), 0.0, 1.0)` is mathematically
@@ -512,18 +524,6 @@ fn rs_soft_twi_cloud(
     let ct = select(1.0, clamp(center.a + clamp(-cz - 1.0, 0.0, 1.0), 0.0, 1.0), cz < 0.0);
     // 3 isotropic rings (radii ~2, ~5, ~9 half-res texels) melt jagged half-res cloud
     // stair-stepping into feathery wisps while strictly skipping foreground geometry (`z >= 0.0`).
-    let offs = array<vec2<i32>, 16>(
-        vec2<i32>(-2, 0), vec2<i32>(2, 0), vec2<i32>(0, -2), vec2<i32>(0, 2),
-        vec2<i32>(-4, -3), vec2<i32>(4, -3), vec2<i32>(-4, 3), vec2<i32>(4, 3),
-        vec2<i32>(-5, 0), vec2<i32>(5, 0), vec2<i32>(0, -5), vec2<i32>(0, 5),
-        vec2<i32>(-9, -4), vec2<i32>(9, 4), vec2<i32>(-4, 9), vec2<i32>(4, -9),
-    );
-    let wgts = array<f32, 16>(
-        1.8, 1.8, 1.8, 1.8,
-        1.15, 1.15, 1.15, 1.15,
-        1.1, 1.1, 1.1, 1.1,
-        0.55, 0.55, 0.55, 0.55,
-    );
     var acc_rgb = center.rgb * 2.2;
     var acc_a = center.a * 2.2;
     var acc_t = ct * 2.2;
@@ -532,10 +532,10 @@ fn rs_soft_twi_cloud(
     var sky_rgb = center.rgb * (ct3 * 2.2);
     var sky_w = ct3 * 2.2;
     for (var k = 0; k < 16; k = k + 1) {
-        let p = clamp(base + offs[k], vec2<i32>(0), vd - 1);
+        let p = clamp(base + TWI_SOFT_OFFSETS[k], vec2<i32>(0), vd - 1);
         let z = textureLoad(rs_volz, p, 0).r;
         if (z < 0.0) {
-            let w = wgts[k];
+            let w = TWI_SOFT_WEIGHTS[k];
             let v4 = textureLoad(rs_vol, p, 0);
             let t = clamp(v4.a + clamp(-z - 1.0, 0.0, 1.0), 0.0, 1.0);
             acc_rgb = acc_rgb + v4.rgb * w;

@@ -1425,3 +1425,108 @@ pub(super) fn compare_static_pages_with_maps(
         panic!("validation: {e}");
     }
 }
+
+/// `--city-bins` where Nanite's clusters own part of the faces: both draw, the depth is the one
+/// by class to the bit and the picture is it but for rounding (one step of 255 in one pixel of
+/// a thousand at most: a bin's shader is another program, see city_bins/gpu_tests.rs).
+#[test]
+#[ignore = "builds a shader for each material on a ray-query GPU; run it alone"]
+fn city_bins_leave_nanite_its_faces() {
+    use eo_render::look::{self, ShaderFeatures};
+    let wanted = eo_render::rt_scene::wanted();
+    eo_render::rt_scene::set_wanted(true);
+    let Some(ctx) = context() else { return };
+    assert!(ctx.ray_query);
+    let (scene, materials, st, base) = landmark("coit-tower");
+    let center = Vec3::from(st.groups[0].center);
+    let height = scene.world_max[1] - scene.world_min[1];
+    let eye = Vec3::new(center.x, center.y, scene.world_max[2] + 1.3 * height);
+    let cam = Camera::new(eye, 0., 0., W as f32 / H as f32);
+    let mut init = landmark_init(&scene, &materials, &st);
+    init.debug_ids = false;
+    let mesh = cluster_geometry::cook_nanite_cached(init.vertices, init.indices, init.objects, &base.object_ids, None, &[]).unwrap();
+    eo_render::lab::keep_builders(true);
+    eo_render::city_solid::set_on(true);
+    eo_render::city_bins::set_on(true);
+    let set = |on: bool| eo_render::lab::set_toggles(Some([("city_solid", 1), ("city_bins", u32::from(on))].map(|(k, v)| (k.to_string(), v.to_string())).into()));
+    let features = ShaderFeatures { car_rt: true, ..ShaderFeatures::NONE };
+    look::with_shader_features(features, || CityClasses::with(true, || {
+        let mut r = Renderer::from_init_with_clusters(&ctx, &init, None, None, Some(mesh)).unwrap();
+        r.set_keep_depth(true);
+        r.set_occlusion(true);
+        r.look.set_time_of_day(14.);
+        let target = |format| ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let (depth, color) = (target(DEPTH_FORMAT), target(FORMAT));
+        let (dv, cv) = (depth.create_view(&Default::default()), color.create_view(&Default::default()));
+        let bytes = u64::from(W * H * 4);
+        // the picture, then the depth, eight frames past a camera cut
+        let frame = || {
+            r.look.sky.set_clock(0.0, 0.0);
+            r.look.sky.snap_adaptation();
+            r.update(&ctx.queue, &Camera { eye: cam.eye + Vec3::Y * 100.0, ..cam });
+            r.look.align_frame_phase(1 << 14);
+            r.lab_restart_frames();
+            let read = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 2 * bytes, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            for n in 0..8 {
+                r.update(&ctx.queue, &cam);
+                let mut enc = ctx.device.create_command_encoder(&Default::default());
+                r.encode(&mut enc, &cv, None, &dv, None);
+                if n == 7 {
+                    for (tex, offset) in [(&color, 0), (&depth, bytes)] {
+                        enc.copy_texture_to_buffer(tex.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &read, layout: wgpu::TexelCopyBufferLayout { offset, bytes_per_row: Some(W * 4), rows_per_image: Some(H) } }, tex.size());
+                    }
+                }
+                ctx.queue.submit(r.finish_frame(enc));
+                ctx.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            }
+            let raw = read_mapped(&ctx, &read).unwrap();
+            [raw[..bytes as usize].to_vec(), raw[bytes as usize..].to_vec()]
+        };
+        let count = |key: &str| r.city_bins_status()[key].as_u64().unwrap_or_else(|| panic!("{key}: {}", r.city_bins_status()));
+        set(true);
+        let (start, mut still) = (std::time::Instant::now(), 0);
+        while still < 8 {
+            frame();
+            still = if count("building") == 0 && count("materials_on_screen") > 0 { still + 1 } else { 0 };
+            assert!(start.elapsed().as_secs() < 300, "the shaders are not ready: {}", r.city_bins_status());
+        }
+        set(false);
+        (0..2).for_each(|_| { frame(); });
+        let pool: Vec<_> = (0..5).map(|_| frame()).collect();
+        let (mut worst, mut far) = ([[0usize; 2]; 2], 0u8);
+        for on in [false, true, true, false, true, false] {
+            set(on);
+            let before = count("frames");
+            let new = frame();
+            assert_eq!(count("frames") > before, on, "the bins drew the city, or did not, against the toggle");
+            for (t, w) in worst[usize::from(on)].iter_mut().enumerate() {
+                let odd: Vec<_> = (0..(W * H) as usize).filter(|&p| pool.iter().all(|old| old[t][4 * p..4 * p + 4] != new[t][4 * p..4 * p + 4])).collect();
+                *w = (*w).max(odd.len());
+                if t == 0 {
+                    let nearest = |&p: &usize| pool.iter().map(|old| (4 * p..4 * p + 4).map(|k| old[0][k].abs_diff(new[0][k])).max().unwrap()).min().unwrap();
+                    far = far.max(odd.iter().map(nearest).max().unwrap_or(0));
+                }
+            }
+        }
+        let c = r.cluster_draw.as_ref().expect("clusters");
+        c.take_feedback(&ctx.queue);
+        let own = c.stats().nanite.shading_triangles;
+        println!("bins beside nanite: {own} triangles shaded by Nanite, {} covered pixels; picture and depth never seen before: by class {:?}, by bins {:?}, {far} of 255 at most\n  {}",
+            pool[0][1].chunks_exact(4).filter(|d| d != &[0; 4]).count(), worst[0], worst[1], r.city_bins_status());
+        assert!(c.visibility().is_some() && own > 0, "Nanite owns no face here");
+        assert_eq!(count("failed"), 0);
+        assert_eq!(worst[0], [0; 2], "the ordinary picture never repeats, so nothing can be compared");
+        assert_eq!(worst[1][1], 0, "another depth with the bins");
+        assert!(far <= 1 && worst[1][0] <= (W * H) as usize / 1000, "another picture with the bins: {} pixels, {far} of 255", worst[1][0]);
+    }));
+    eo_render::city_bins::set_on(false);
+    eo_render::city_solid::set_on(false);
+    eo_render::lab::set_toggles(None);
+    eo_render::lab::keep_builders(false);
+    eo_render::rt_scene::set_wanted(wanted);
+}

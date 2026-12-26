@@ -311,6 +311,24 @@ fn cc0_unrot2(v: vec2<f32>, idx: u32) -> vec2<f32> {
     return v;
 }
 
+// Each cell's share of the blend by its height and weight: 0.16 under the best is nothing.
+fn cc0_hex_weights(hv: vec3<f32>, bw: vec3<f32>) -> vec3<f32> {
+    let a = select(vec3<f32>(-8.0), hv + bw * 1.45, bw > vec3<f32>(0.02));
+    let top = max(a.x, max(a.y, a.z)) - 0.16;
+    let ww = max(a - vec3<f32>(top), vec3<f32>(0.0));
+    return ww / max(ww.x + ww.y + ww.z, 1e-6);
+}
+
+// (`--hex-weight-skip`; hex_skip.rs) A cell of weight `w` has no share whatever its height up to
+// `most`, against a cell read with height + 1.45 weight `first`.
+fn cc0_hex_unseen(first: f32, w: f32, most: f32) -> bool {
+    return most + w * 1.45 <= first - 0.16;
+}
+
+fn cc0_height_max(layer: i32) -> f32 {
+    return 1.0 - cc0_layers[CC0_HEIGHT_MAX_AT + u32(layer) / 4u][u32(layer) % 4u];
+}
+
 fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, view: Cc0View) -> Cc0Tap {
     let incoming = cc0_visibility();
     if (cc0_is_coursed_layer(layer)) {
@@ -372,27 +390,58 @@ fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, view: Cc
     var t0 = Cc0Tap(vec4<f32>(0.0), vec2<f32>(0.0), 0.5, 1.0, 0.0, 0.0);
     var t1 = t0;
     var t2 = t0;
-    if (bw.x > 0.02) {
-        t0 = cc0_chart(cc0_rot2(uv, r0) + h0, cc0_rot2(gx, r0), cc0_rot2(gy, r0), layer, view);
-        t0.n = cc0_unrot2(t0.n, r0);
-    }
-    let vis0 = cc0_visibility();
-    cc0_set_visibility(incoming);
-    if (bw.y > 0.02) {
-        t1 = cc0_chart(cc0_rot2(uv, r1) + h1, cc0_rot2(gx, r1), cc0_rot2(gy, r1), layer, view);
-        t1.n = cc0_unrot2(t1.n, r1);
-    }
-    let vis1 = cc0_visibility();
-    cc0_set_visibility(incoming);
-    if (bw.z > 0.02) {
-        t2 = cc0_chart(cc0_rot2(uv, r2) + h2, cc0_rot2(gx, r2), cc0_rot2(gy, r2), layer, view);
-        t2.n = cc0_unrot2(t2.n, r2);
+    var vis0 = incoming;
+    var vis1 = incoming;
+    // (`--hex-weight-skip`; hex_skip.rs) the cell of the largest weight first, then only the
+    // cells that can still have a share. An unread cell stands at -100: share +0, as it would.
+    if (CC0_HEX_SKIP && cc0_on(CC0_RUN_HEX_SKIP)) {
+        let most = cc0_height_max(layer);
+        var lead = 0u;
+        if (bw.y > bw.x) { lead = 1u; }
+        if (bw.z > max(bw.x, bw.y)) { lead = 2u; }
+        var sum = -8.0;
+        var vis2 = incoming;
+        for (var j = 0u; j < 3u; j++) {
+            let i = (lead + j) % 3u;
+            let w = select(select(bw.x, bw.y, i == 1u), bw.z, i == 2u);
+            var t = Cc0Tap(vec4<f32>(0.0), vec2<f32>(0.0), 0.5, 1.0, 0.0, 0.0);
+            var vis = incoming;
+            if (w > 0.02) {
+                if (j > 0u && cc0_hex_unseen(sum, w, most)) {
+                    t.h = -100.0;
+                } else {
+                    let r = select(select(r0, r1, i == 1u), r2, i == 2u);
+                    let h = select(select(h0, h1, i == 1u), h2, i == 2u);
+                    cc0_set_visibility(incoming);
+                    t = cc0_chart(cc0_rot2(uv, r) + h, cc0_rot2(gx, r), cc0_rot2(gy, r), layer, view);
+                    t.n = cc0_unrot2(t.n, r);
+                    vis = cc0_visibility();
+                    if (j == 0u) { sum = t.h + w * 1.45; }
+                }
+            }
+            if (i == 0u) { t0 = t; vis0 = vis; } else if (i == 1u) { t1 = t; vis1 = vis; } else { t2 = t; vis2 = vis; }
+        }
+        cc0_set_visibility(vis2);
+    } else {
+        if (bw.x > 0.02) {
+            t0 = cc0_chart(cc0_rot2(uv, r0) + h0, cc0_rot2(gx, r0), cc0_rot2(gy, r0), layer, view);
+            t0.n = cc0_unrot2(t0.n, r0);
+        }
+        vis0 = cc0_visibility();
+        cc0_set_visibility(incoming);
+        if (bw.y > 0.02) {
+            t1 = cc0_chart(cc0_rot2(uv, r1) + h1, cc0_rot2(gx, r1), cc0_rot2(gy, r1), layer, view);
+            t1.n = cc0_unrot2(t1.n, r1);
+        }
+        vis1 = cc0_visibility();
+        cc0_set_visibility(incoming);
+        if (bw.z > 0.02) {
+            t2 = cc0_chart(cc0_rot2(uv, r2) + h2, cc0_rot2(gx, r2), cc0_rot2(gy, r2), layer, view);
+            t2.n = cc0_unrot2(t2.n, r2);
+        }
     }
     let hv = vec3<f32>(t0.h, t1.h, t2.h);
-    let a = select(vec3<f32>(-8.0), hv + bw * 1.45, bw > vec3<f32>(0.02));
-    let top = max(a.x, max(a.y, a.z)) - 0.16;
-    let ww = max(a - vec3<f32>(top), vec3<f32>(0.0));
-    let wn = ww / max(ww.x + ww.y + ww.z, 1e-6);
+    let wn = cc0_hex_weights(hv, bw);
     cc0_set_visibility(dot(vec3f(vis0, vis1, cc0_visibility()), wn));
     // Natural per-hex-cell mineral/batch tone shift eliminates visible macro repeat grids.
     let c0 = 1.0 + (h0.y - 0.5) * 0.24;
@@ -451,6 +500,12 @@ fn cc0_apply_detail(t: ptr<function, Cc0Tap>, uv: vec2<f32>, gx: vec2<f32>, gy: 
     if (CC0_DETAIL_BASE < 0) {
         return;
     }
+// sf:DETAIL_LAYER&ROOM_PLASTER+
+    // (`--room-plaster`) the scan holds the paint's own stipple; stucco or concrete pits do not lie on it
+    if (layer == CC0_L_BEIGE_WALL_001) {
+        return;
+    }
+// sf:DETAIL_LAYER+
     let fp = max(length(gx), length(gy));
     let w = 1.0 - smoothstep(0.0020, 0.024, fp);
     if (w <= 0.005) {
@@ -1049,11 +1104,16 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         // Exact sloped-sidewalk contact crevice AO & rising damp via ambient ground plane
         if (amb_on()) {
             let h_w = max(world.y - amb_plane(world.xz + fr_s.n.xz * 0.6).z, 0.0);
+// sf:FOOT_ON_GROUND-
             let contact_s = 1.0 - smoothstep(0.0, 0.45, h_w);
             let tight_s = 1.0 - smoothstep(0.0, 0.14, h_w);
             let damp_s = 1.0 - smoothstep(0.0, 0.72 + 0.25 * st_noise(vec2<f32>(wu_s * 0.6, 3.1)), h_w);
             alb_s = alb_s * (1.0 - 0.24 * damp_s - 0.22 * tight_s);
             ao_s = ao_s * (1.0 - 0.48 * contact_s) * (1.0 - 0.30 * tight_s);
+// sf:FOOT_ON_GROUND+
+            let damp_s = 1.0 - smoothstep(0.0, 0.72 + 0.25 * st_noise(vec2<f32>(wu_s * 0.6, 3.1)), h_w);
+            alb_s = alb_s * (1.0 - 0.24 * FOOT_GROUND_K * damp_s);
+// sf:end
         }
         (*s).albedo = mix((*s).albedo, alb_s, vfade_s);
         (*s).rough = clamp(mix(0.86, t_s.rough / max(lx_s.x, 0.05) * 0.88, 0.75 * vfade_s), 0.62, 0.98);
@@ -1135,7 +1195,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         wear = d.wear;
         seed = d.seed;
         kit_base_y = d.base_y;
+// sf:ONE_FOOT_DIRT-
         kit_skirt = !vertex_colour && abs(n.y) < 0.35 && world.y < d.base_y - 0.02;
+// sf:ONE_FOOT_DIRT+
+        kit_skirt = !vertex_colour && abs(n.y) < 0.35 && world.y < d.base_y - select(0.02, 1.0, foot_own);
+// sf:end
     }
     let code = u32(e1.w + 0.5);
     var mode = code & 15u;
@@ -1164,10 +1228,18 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             inv = cc0_linv(layer) * scale_ratio;
         }
     }
+// sf:POURED_PATHS+
+    // (front_yard.rs `POURED`) a house's path is the same scan in its own colours: no garage's floor
+    let poured_path = layer == CC0_L_DIRTY_CONCRETE && mode == CC0_MODE_NATURAL && kind == 5u && !vertex_colour;
+// sf:end
     var fr = fa_frame(n);
     var g_grid = vec3<f32>(1.0, 0.0, 0.0);
     if (!chart.supplied && (SF_GARAGE_CINEMATIC || SF_GARAGE_GRIME) && !vertex_colour && kind == 5u && abs(n.y) > 0.65
+// sf:POURED_PATHS-
         && (layer == CC0_L_DIRTY_CONCRETE || (CC0_GARAGE_PATINA && layer == CC0_L_CONCRETE_WALL_008 && mode == CC0_MODE_PAINTED)))
+// sf:POURED_PATHS+
+        && ((layer == CC0_L_DIRTY_CONCRETE && !poured_path) || (CC0_GARAGE_PATINA && layer == CC0_L_CONCRETE_WALL_008 && mode == CC0_MODE_PAINTED)))
+// sf:end
     {
         g_grid = cc0_garage_grid_ax(world);
         if (g_grid.z > 0.5) {
@@ -1274,7 +1346,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         uv = cc0_pom(uv, gx, gy, layer, vt, e3.x, inv, fade);
     }
 // sf:end
+// sf:POURED_PATHS-
     let gl_floor_swap = SF_REF_LOOKDEV && !vertex_colour && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE;
+// sf:POURED_PATHS+
+    let gl_floor_swap = SF_REF_LOOKDEV && !vertex_colour && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE && !poured_path;
+// sf:end
     let tap_layer = select(layer, CC0_L_CONCRETE_FLOOR_WORN_001, gl_floor_swap);
     let tap_uv = select(uv, uv * 0.78, gl_floor_swap);
     let tap_gx = select(gx, gx * 0.78, gl_floor_swap);
@@ -1354,6 +1430,15 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let lm = cc0_lmean(tap_layer);
     let lx = cc0_lmisc(tap_layer);
+    // (`--window-joinery`) anodised aluminium keeps its own colour: the scan under it is a rusted plate
+    let anodised = jn_aluminium(m.thin_absorption);
+    if (anodised) {
+        t.alb = vec4<f32>(mix(lm.rgb, t.alb.rgb, 0.06), t.alb.a);
+        t.n = t.n * 0.1;
+        t.rough = mix(lx.x, t.rough, 0.1);
+        t.ao = mix(lx.y, t.ao, 0.1);
+        t.h = lx.z;
+    }
     var alb: vec3<f32>;
     var mean: vec3<f32>;
     if (vertex_colour) {
@@ -1375,7 +1460,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     // scan albedos & authentic mineral chroma come through across masonry, stone, concrete & walls.
     let scan_cal = clamp(t.alb.rgb, vec3<f32>(0.03), vec3<f32>(0.85));
     let keep_tint = select(select(0.16, 0.34, mode == CC0_MODE_PAINTED), 0.24, vertex_colour);
-    alb = mix(scan_cal, alb, keep_tint);
+    alb = mix(scan_cal, alb, select(keep_tint, 1.0, anodised));
 // sf:end
     if (cc0_on(CC0_RUN_TILING)) {
         // A slow tone field over the wall (pour, batch and repaint differences).
@@ -1410,7 +1495,10 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     // plinth splash & real scanned leaking streaks (`CC0_D_LEAKING001` / `CC0_D_SURFACEIMPERFECTIONS008`).
     // Applies to urban buildings (kit, Blender, procedural & authored downtown towers `lm_kind == 7`),
     // cleanly excluding hero civic monuments/domes, bridges, and palm trunks.
-    let dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
+    var dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
+// sf:DECALS_BY_CAUSE&INDOOR_FINISH&INTERIOR_VOLUMES+
+    dc_urban_bldg = dc_urban_bldg && !ivf_indoors; // (draw.wgsl)
+// sf:DECALS_BY_CAUSE+
     if (dc_urban_bldg && dist < 110.0 && cc0_on(CC0_RUN_DECALS)) {
         let dc_u = dot(world, fr.t);
 // sf:DECALS_BY_CAUSE&KIT_WALL_DATUM+
@@ -1433,13 +1521,18 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let drip_band = 1.0 - smoothstep(0.0, 1.85, fract((dc_ly + 0.35) / 3.65) * 3.65);
         let drip_opacity = drip_band;
 // sf:DECALS_BY_CAUSE+
+// sf:DECALS_BY_CAUSE&!RUNS_FROM_SILLS+
         if (drip_r > 0.18 && drip_band > 0.02) {
             let duv = vec2<f32>(fract(dc_u / 1.35 + drip_r), clamp(1.0 - drip_band, 0.02, 0.98));
             let dl = cc0_dtap(duv, vec2<f32>(0.002, 0.0), vec2<f32>(0.0, 0.002), CC0_D_LEAKING001);
             let st_w = dl.alb.a * drip_opacity * smoothstep(0.18, 0.65, drip_r) * 0.85 * dc_fade;
             alb = alb * mix(vec3<f32>(1.0), vec3<f32>(0.34, 0.31, 0.28), st_w);
         }
+// sf:DECALS_BY_CAUSE&!ONE_FOOT_DIRT+
         if (dc_ly < 1.65) {
+// sf:DECALS_BY_CAUSE&ONE_FOOT_DIRT+
+        if (dc_ly < 1.65 && !foot_own) {
+// sf:DECALS_BY_CAUSE+
             let base_w = (1.0 - smoothstep(0.04, 1.65, dc_ly)) * dc_fade;
             let suv = vec2<f32>(dc_u / 1.4, dc_ly / 1.4);
             let si = cc0_dtap(suv, vec2<f32>(0.002, 0.0), vec2<f32>(0.0, 0.002), CC0_D_SURFACEIMPERFECTIONS008);
@@ -1451,10 +1544,20 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     var micro_tn = t.n;
     var micro_rough = t.rough / max(lx.x, 0.05);
     var micro_ao = mix(1.0, t.ao / max(lx.y, 0.05), 0.85);
+    var room_relief = 1.0;
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    // (draw.wgsl) a finish that flattens the scan's relief fills its pits as much: a room's paint was
+    // smooth in its normal and kept the outdoor stucco's black pits
+    room_relief = select(1.0, clamp(n_str, 0.0, 1.0), ivf_indoors);
+    micro_ao = mix(1.0, micro_ao, room_relief);
+// sf:end
     var garage_wet_puddle = 0.0;
     var garage_grate_m = 0.0;
     let blender_ext = kind == 4u && ob.lod_role == 1u && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u);
-    let bldg_ext = kind == 5u || blender_ext;
+    var bldg_ext = kind == 5u || blender_ext;
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    bldg_ext = bldg_ext && !ivf_indoors; // (draw.wgsl) a room has no stucco joints, board laps or roof seams
+// sf:end
     var bldg_base_y = select(ob.min.y, kit_base_y, kind == 5u);
 // sf:CONTINUOUS_SURFACES+
     if (fa_curved) {
@@ -1467,6 +1570,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     if (!vertex_colour && bldg_ext && abs(n.y) < 0.35) {
         let fw = max(length(dpx), length(dpy));
         let keep_j = 1.0 - smoothstep(0.018, 0.095, fw);
+        var keep_panel = keep_j;
+// sf:TRIM_ON_MASONRY+
+        // (trim_on_masonry.rs) a house's steps, sills and garage hood are cast in one piece, not clad in panels
+        keep_panel = select(0.0, keep_j, kind != 5u || ((code & CC0_STONE_WALL_BIT) != 0u && ob.max.y - bldg_base_y > 3.65));
+// sf:end
         let wall_u = fa_finish_u(world, dot(world, fr.t)) + fract(seed * 0.413) * 1.8;
         let wall_v = world.y;
         // Subtle per-building hue/value diversity (breaks copy-paste blocks while preserving palettes).
@@ -1715,22 +1823,22 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             let fuv = vec2<f32>(fract(pu), fract(pv));
             let panel_var = (st_hash(cell + vec2<f32>(seed * 0.13, 3.7)) - 0.5) * 0.09;
             alb = alb * (1.0 + panel_var * (1.0 - smoothstep(0.15, 0.65, fw)));
-            if (keep_j > 0.01) {
+            if (keep_panel > 0.01) {
                 let du = min(fuv.x, 1.0 - fuv.x) * 1.8;
                 let dv = min(fuv.y, 1.0 - fuv.y) * 3.2;
                 let gu = 1.0 - smoothstep(0.008, 0.022, du);
                 let gv = 1.0 - smoothstep(0.008, 0.022, dv);
-                let groove = max(gu, gv) * keep_j;
+                let groove = max(gu, gv) * keep_panel;
                 alb = alb * (1.0 - 0.28 * groove);
                 micro_ao = micro_ao * (1.0 - 0.35 * groove);
                 micro_rough = mix(micro_rough, 1.15, groove);
-                let su = select(-1.0, 1.0, fuv.x < 0.5) * gu * keep_j;
-                let sv = select(-1.0, 1.0, fuv.y < 0.5) * gv * keep_j;
+                let su = select(-1.0, 1.0, fuv.x < 0.5) * gu * keep_panel;
+                let sv = select(-1.0, 1.0, fuv.y < 0.5) * gv * keep_panel;
                 micro_tn = micro_tn + vec2<f32>(su, sv) * 0.32;
                 if (SF_AAA_DETAIL) {
                     // Crisp chamfered outer precast edge-bevel catching raking sun highlights
-                    let bu = (smoothstep(0.016, 0.026, du) * (1.0 - smoothstep(0.032, 0.068, du))) * keep_j;
-                    let bv = (smoothstep(0.016, 0.026, dv) * (1.0 - smoothstep(0.032, 0.068, dv))) * keep_j;
+                    let bu = (smoothstep(0.016, 0.026, du) * (1.0 - smoothstep(0.032, 0.068, du))) * keep_panel;
+                    let bv = (smoothstep(0.016, 0.026, dv) * (1.0 - smoothstep(0.032, 0.068, dv))) * keep_panel;
                     let bev = max(bu, bv);
                     micro_tn = micro_tn + vec2<f32>(select(1.0, -1.0, fuv.x < 0.5) * bu, select(1.0, -1.0, fuv.y < 0.5) * bv) * 0.28;
                     micro_rough = micro_rough * (1.0 - 0.14 * bev);
@@ -2105,7 +2213,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     // kit finish on the dirty concrete scan, cc0.rs): the slab's cure and trowel mottle, plus
     // (`--garage-floor-decals`) directional aisle tyre tracks and centered stall oil drips from
     // the garage stall layout (or, when `--no-garage-floor-decals`, the earlier cell-grid oil pools).
+// sf:POURED_PATHS-
     if (!vertex_colour && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE) {
+// sf:POURED_PATHS+
+    if (!vertex_colour && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE && !poured_path) {
+// sf:end
         let fw = max(length(dpx), length(dpy));
         let near = 1.0 - smoothstep(0.3, 1.6, fw);
         let mott = st_noise(world.xz / 6.3 + seed * 2.3) * 0.6 + st_noise(world.xz / 1.7 + seed * 7.1) * 0.4;
@@ -2534,7 +2646,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         if (!no_roof_clamp && (kind == 5u || (kind == 4u && (*s).env <= 0 && (!SF_HOUSE || (ob.kind & 0xfffffe00u) == 0u))) && n.y > 0.65) {
 // sf:end
             let garage_rough_min = select(select(0.42, 0.18, SF_GARAGE_CINEMATIC), 0.10, SF_GARAGE_GRIME);
+// sf:POURED_PATHS-
             let rough_floor = select(0.78, garage_rough_min, layer == CC0_L_DIRTY_CONCRETE && CC0_GARAGE_FLOOR_DECALS);
+// sf:POURED_PATHS+
+            let rough_floor = select(0.78, garage_rough_min, layer == CC0_L_DIRTY_CONCRETE && !poured_path && CC0_GARAGE_FLOOR_DECALS);
+// sf:end
 // sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING+
             out_rough = finish_roof_roughness(out_rough, m.params.y, rough_floor);
 // sf:PHYSICAL_MATERIALS&SURFACE_LIGHTING-
@@ -2622,7 +2738,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             micro_tn = micro_tn * (1.48 + 0.35 * near_c);
         }
 // sf:end
+// sf:POURED_PATHS-
         if (SF_REF_LOOKDEV && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE && CC0_GARAGE_FLOOR_DECALS) {
+// sf:POURED_PATHS+
+        if (SF_REF_LOOKDEV && kind == 5u && n.y > 0.65 && layer == CC0_L_DIRTY_CONCRETE && !poured_path && CC0_GARAGE_FLOOR_DECALS) {
+// sf:end
             // (`--ref-lookdev`, Docs/GAME-REF-AUDIT.md) Authentic sealed power-troweled parking-garage
             // concrete floor (`concrete_floor_worn_001`): satin-gloss burnished concrete sealer
             // (`0.15..0.34`, never wet-water mirror) driven by the 4K scan roughness & pitted height
@@ -2807,7 +2927,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
 // sf:MICRO_SHADOW+
     // (`--micro-shadow`) the scan's own occlusion (as `micro_ao` starts, before the drawn joints) over the key light
-    lk_mat_ao_set(mix(1.0, mix(1.0, t.ao / max(lx.y, 0.05), 0.85), vfade));
+    lk_mat_ao_set(mix(1.0, mix(1.0, t.ao / max(lx.y, 0.05), 0.85), vfade * room_relief));
 // sf:end
     if (lm_surf) {
         // Preserve procedural bridge/landmark self-shadowing, under-deck sky occlusion,
@@ -2840,20 +2960,29 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let levels = vec2f(age_base_y);
 // sf:end
-    let is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
+    var is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
+// sf:INDOOR_FINISH&INTERIOR_VOLUMES+
+    is_urban_bldg = is_urban_bldg && !ivf_indoors; // (draw.wgsl)
+// sf:end
 // sf:AGE_MODEL+
     if (is_urban_bldg) {
         age_apply(s, world, n, dpx, dpy, t.h, lx.z, levels, seed, mode == CC0_MODE_PAINTED);
     }
 // sf:end
+// sf:TRIM_SHEETS+
+    var stone_trim = is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55;
+// sf:TRIM_SHEETS&TRIM_ON_MASONRY+
+    // (trim_wears, below) the wall's finish decides.
+    stone_trim = stone_trim && trim_wears(kind, code, mode == CC0_MODE_PAINTED, layer, ob.max.y - levels.x);
+// sf:end
 // sf:PCG_OPENING_TRIM+
-    if (is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55) {
+    if (stone_trim) {
         let trim_age = trim_kit_age(kind, ob.lod_role, ob.lod_group, m.flags, dist);
         trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, levels.x, ob.max.y, dist, trim_age, levels.y);
     }
 // sf:end
 // sf:TRIM_SHEETS&!PCG_OPENING_TRIM+
-    if (is_urban_bldg && (*s).metal < 0.35 && abs(n.y) < 0.55) {
+    if (stone_trim) {
         trim_sheet_apply_wall(s, world, n, fr, dpx, dpy, levels.x, ob.max.y, dist);
     }
 // sf:end
@@ -2864,6 +2993,19 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     return true;
 }
 
+// sf:TRIM_SHEETS&TRIM_ON_MASONRY+
+// (trim_on_masonry.rs) Whether a wall wears the stone trim: the granite base, the stone courses with
+// their joints, and the coping. Never wood siding or shingles, nor painted stucco. Of the kit's parts
+// only a masonry wall at least a course (3.65 m) high: not a door, a casing, a garage hood or a
+// house's concrete steps. `layer` is the finish's scan, below 0 for none. `&` and `|` only: the
+// processor test reads this one expression.
+fn trim_wears(kind: u32, code: u32, painted: bool, layer: i32, height: f32) -> bool {
+    return !((layer == CC0_L_WOODSIDING009) | (layer == CC0_L_WOODSIDING011) | (layer == CC0_L_PLANKS010))
+        & !(painted & (layer == CC0_L_WHITE_STUCCO))
+        & ((kind != 5u) | (((code & CC0_STONE_WALL_BIT) != 0u) & (height > 3.65)));
+}
+
+// sf:end
 // ---- the ground (terrain) --------------------------------------------------------
 
 // The terrain's colour is the open-space ground's tone (the JS's
@@ -4944,10 +5086,15 @@ fn cc0_verge_bank(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx
                 let h_foot = max(world.y - amb_plane(world.xz + n.xz * 0.25).z, 0.0);
                 let foot_reach = 0.12 + 0.06 * m0;
                 let foot_damp = (1.0 - smoothstep(0.0, foot_reach, h_foot)) * smoothstep(0.14, 0.38, slope) * fade;
+// sf:FOOT_ON_GROUND-
                 let foot_tight = (1.0 - smoothstep(0.0, 0.065, h_foot)) * smoothstep(0.14, 0.38, slope) * fade;
                 alb = mix(alb, alb * vec3<f32>(0.45, 0.45, 0.42), foot_damp * 0.85);
                 ao = ao * (1.0 - 0.42 * foot_damp - 0.32 * foot_tight);
                 rough = clamp(rough + 0.10 * foot_damp, 0.78, 0.98);
+// sf:FOOT_ON_GROUND+
+                alb = mix(alb, alb * vec3<f32>(0.45, 0.45, 0.42), foot_damp * 0.85 * FOOT_GROUND_K);
+                rough = clamp(rough + 0.10 * FOOT_GROUND_K * foot_damp, 0.78, 0.98);
+// sf:end
             }
         } else {
             // Steep hillside / curb verge: weathered soil-grit strata, damp crevice shade & subtle moss

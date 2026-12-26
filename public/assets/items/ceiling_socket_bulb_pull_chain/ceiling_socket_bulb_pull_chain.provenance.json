@@ -1,0 +1,115 @@
+{
+ "version": "items-ceiling_socket_bulb_pull_chain-v1",
+ "title": "pull_chain_light_socket",
+ "author": "Josh Dean",
+ "page": "https://polyhaven.com/a/pull_chain_light_socket",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin at the top centre of the mount, on the ceiling plane (offset [-0.0, 0.0, 0.0] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "lightbulb_01_glass: scan glass had no alpha map (drew opaque black); now a flat blend pane, colour and alpha [1.0, 1.0, 1.0, 0.08], roughness 0.06 (chosen)",
+  "lightbulb_01_base: 25 of 25 pieces that lay on other texels moved to their own patch, texels copied unchanged",
+  "lightbulb_01_base: albedo eased into 0.03-0.85 linear luminance (9.56% of used texels were below, 0.00% above)",
+  "lightbulb_01_base: source marks it emissive; written without emission, the engine lamp system should drive it",
+  "4 triangles with collapsed UVs moved to their own cells, same texel colour",
+  "pull_chain_light_socket: roughness limited to 0.04-0.98 (2.18% of used texels)"
+ ],
+ "pivotAnchor": "ceiling mount; front +Z",
+ "front": "+Z",
+ "front_is": "chain",
+ "bulb": [
+  -0.0,
+  -0.0956,
+  0.0
+ ],
+ "assets": {
+  "ceiling_socket_bulb_pull_chain": {
+   "path": "external/household-items/ceiling_socket_bulb_pull_chain/ceiling_socket_bulb_pull_chain.glb",
+   "sha256": "1ca7cb7e40f54eec966a94d6adeb72d94eb347089b83a9fe6ccd0dc8faf39d3b",
+   "bytes": 5013828,
+   "triangles": 15274,
+   "dimensionsM": [
+    0.1103,
+    0.1654,
+    0.1103
+   ],
+   "sourceSha256": "1ca7cb7e40f54eec966a94d6adeb72d94eb347089b83a9fe6ccd0dc8faf39d3b",
+   "sourceBytes": 5013828
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "pull_chain_light_socket.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/pull_chain_light_socket/pull_chain_light_socket.bin",
+   "sha256": "a258aff9c893175c7ddcd09a904900ff10047a1a3ad51688b867c95208b45b4e",
+   "bytes": 283524
+  },
+  {
+   "file": "pull_chain_light_socket_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/pull_chain_light_socket/pull_chain_light_socket_2k.gltf",
+   "sha256": "3d17da79e10241b6b2aa0ecdfa3c4a5b3fdcaac7f63ce387010d56ec6e23b77b",
+   "bytes": 4348
+  },
+  {
+   "file": "textures/pull_chain_light_socket_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pull_chain_light_socket/pull_chain_light_socket_arm_2k.jpg",
+   "sha256": "fe742d6d5ed4d9c199b268b30ba15445c1af4a045fc7c8e80c973fbd66617241",
+   "bytes": 2384349
+  },
+  {
+   "file": "textures/pull_chain_light_socket_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pull_chain_light_socket/pull_chain_light_socket_diff_2k.jpg",
+   "sha256": "8588f2cd3eae02a97647421aa0a100ca96c201175da64c779e9af4c5e1332a5a",
+   "bytes": 1521544
+  },
+  {
+   "file": "textures/pull_chain_light_socket_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pull_chain_light_socket/pull_chain_light_socket_nor_gl_2k.jpg",
+   "sha256": "2d66e665b0ce663980bc88c33c711b099dacafa49b8a40b1c75ee94738b51514",
+   "bytes": 2022204
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Josh Dean",
+  "link": "https://polyhaven.com/a/pull_chain_light_socket",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "pull_chain_light_socket.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/pull_chain_light_socket/pull_chain_light_socket.bin",
+    "sha256": "a258aff9c893175c7ddcd09a904900ff10047a1a3ad51688b867c95208b45b4e",
+    "bytes": 283524
+   },
+   {
+    "file": "pull_chain_light_socket_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/pull_chain_light_socket/pull_chain_light_socket_2k.gltf",
+    "sha256": "3d17da79e10241b6b2aa0ecdfa3c4a5b3fdcaac7f63ce387010d56ec6e23b77b",
+    "bytes": 4348
+   },
+   {
+    "file": "textures/pull_chain_light_socket_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pull_chain_light_socket/pull_chain_light_socket_arm_2k.jpg",
+    "sha256": "fe742d6d5ed4d9c199b268b30ba15445c1af4a045fc7c8e80c973fbd66617241",
+    "bytes": 2384349
+   },
+   {
+    "file": "textures/pull_chain_light_socket_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pull_chain_light_socket/pull_chain_light_socket_diff_2k.jpg",
+    "sha256": "8588f2cd3eae02a97647421aa0a100ca96c201175da64c779e9af4c5e1332a5a",
+    "bytes": 1521544
+   },
+   {
+    "file": "textures/pull_chain_light_socket_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/pull_chain_light_socket/pull_chain_light_socket_nor_gl_2k.jpg",
+    "sha256": "2d66e665b0ce663980bc88c33c711b099dacafa49b8a40b1c75ee94738b51514",
+    "bytes": 2022204
+   }
+  ]
+ }
+}

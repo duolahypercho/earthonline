@@ -52,6 +52,7 @@ fn parts_of(plan: &Plan) -> Vec<String> {
 
 #[test]
 fn real_doors_are_on_by_default_keyed_standard_and_off_restores_the_plans() {
+    let _settings = crate::facade_settings(); // (another test's detail would change the plans between the two surveys)
     assert!(elevation::real_doors(), "on by default");
     assert!(eo_kit::rules_cache_tag().contains("real-doors-v1"));
     let root = eo_kit::repo_root().expect("repo root");

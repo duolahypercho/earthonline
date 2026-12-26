@@ -249,6 +249,7 @@ impl Resident {
         }
         self.pending = true;
         self.invalidations += 1;
+        crate::cache_log::note("surface_cache", "invalidated", self.pages as u64);
         self.candidates.clear();
         self.submitted = 0;
         self.meshes = 0;

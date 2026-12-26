@@ -795,19 +795,16 @@ fn lm_floodlit2(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
     }
     let nl = vec3<f32>(dot(n.xz, LM_GG_AXIS), dot(n.xz, across), n.y);
     let q = vec3<f32>(c, sl, p.y) + nl * 0.05;
-    var fpos = LM_GG_FLOOD_POS;
-    var faim = LM_GG_FLOOD_AIM;
-    var struts = LM_GG_STRUTS;
     var e = 0.0;
     let i0 = select(LM_GG_FLOOD_NA, 0u, above);
     let i1 = select(LM_GG_FLOOD_N, LM_GG_FLOOD_NA, above);
     for (var i = i0; i < i1; i = i + 1u) {
-        let fp = fpos[i];
+        let fp = LM_GG_FLOOD_POS[i];
         let to = fp - q;
         let d = length(to);
         let l = to / max(d, 1e-3);
         let facing = dot(nl, l);
-        let beam = lm_ss(LM_FLOOD_COS_OUT, LM_FLOOD_COS_IN, dot(-l, faim[i]));
+        let beam = lm_ss(LM_FLOOD_COS_OUT, LM_FLOOD_COS_IN, dot(-l, LM_GG_FLOOD_AIM[i]));
         if (facing <= 0.0 || beam <= 0.0) {
             continue;
         }
@@ -819,7 +816,7 @@ fn lm_floodlit2(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
             vis = 0.0;
         }
         for (var k = 0u; k < LM_GG_STRUT_N && vis > 0.0; k = k + 1u) {
-            let st = struts[k];
+            let st = LM_GG_STRUTS[k];
             if (lm_ray_box(q, l, d, vec3<f32>(-st.z, -st.w, st.x), vec3<f32>(st.z, st.w, st.y))) {
                 vis = 0.0;
             }
@@ -7088,8 +7085,7 @@ const LM_AGE_MEAN_SS_03_08: f32 = 0.0823; // E[ss(0.3, 0.8, noise)]
 fn lm_gg_offset(c: f32) -> f32 {
     let x = clamp((c - LM_GG_OFFSET_C.x) / max(LM_GG_OFFSET_C.y - LM_GG_OFFSET_C.x, 1e-3), 0.0, 1.0) * 95.0;
     let i = min(u32(floor(x)), 94u);
-    var t = LM_GG_OFFSET;
-    return mix(t[i], t[i + 1u], x - f32(i));
+    return mix(LM_GG_OFFSET[i], LM_GG_OFFSET[i + 1u], x - f32(i));
 }
 
 fn lm_gg_under(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
@@ -7514,6 +7510,32 @@ fn nt_lawn_keep(tone: vec3<f32>, aerial: vec3<f32>) -> f32 {
 }
 // sf:end
 // sf:TURF+
+const NT_MULCH_MEDIAN_PALMS = array<vec3<f32>, 34>(
+    vec3<f32>(-585.60, 1850.60, 1.08), vec3<f32>(-583.30, 1866.00, 0.96),
+    vec3<f32>(-583.40, 1879.80, 1.06), vec3<f32>(-583.50, 1891.90, 0.94),
+    vec3<f32>(-583.54, 1910.14, 0.98), vec3<f32>(-581.60, 1910.20, 1.00),
+    vec3<f32>(-581.94, 1929.42, 0.96), vec3<f32>(-580.00, 1931.60, 1.08),
+    vec3<f32>(-582.89, 1945.48, 1.02), vec3<f32>(-580.40, 1947.20, 1.12),
+    vec3<f32>(-578.10, 1959.96, 1.00), vec3<f32>(-576.20, 1961.80, 1.10),
+    vec3<f32>(-580.58, 1975.03, 0.94), vec3<f32>(-577.80, 1976.30, 1.10),
+    vec3<f32>(-577.40, 1991.50, 1.08), vec3<f32>(-575.30, 1992.20, 1.08),
+    vec3<f32>(-574.92, 2027.20, 1.10), vec3<f32>(-572.60, 2029.10, 1.02),
+    vec3<f32>(-574.86, 2039.39, 1.08), vec3<f32>(-572.00, 2040.90, 1.04),
+    vec3<f32>(-572.56, 2050.88, 1.18), vec3<f32>(-570.70, 2052.00, 1.12),
+    vec3<f32>(-571.74, 2063.42, 1.10), vec3<f32>(-569.60, 2064.90, 1.08),
+    vec3<f32>(-570.62, 2077.32, 1.02), vec3<f32>(-568.30, 2078.90, 1.06),
+    vec3<f32>(-573.50, 2090.50, 1.02), vec3<f32>(-570.50, 2098.00, 1.02),
+    vec3<f32>(-567.50, 2105.50, 0.98), vec3<f32>(-565.50, 2116.30, 1.06),
+    vec3<f32>(-565.70, 2129.20, 1.10), vec3<f32>(-563.10, 2142.20, 1.12),
+    vec3<f32>(-562.80, 2155.10, 1.10), vec3<f32>(-561.00, 2166.70, 1.12),
+);
+const NT_MULCH_RIM_PALMS = array<vec3<f32>, 10>(
+    vec3<f32>(-695.75, 2090.57, 0.86), vec3<f32>(-696.94, 2096.90, 0.86),
+    vec3<f32>(-700.38, 2102.83, 0.92), vec3<f32>(-696.20, 2104.18, 0.92),
+    vec3<f32>(-695.74, 2109.58, 0.86), vec3<f32>(-701.39, 2111.92, 0.86),
+    vec3<f32>(-708.26, 2112.38, 0.84), vec3<f32>(-704.46, 2114.50, 0.84),
+    vec3<f32>(-692.69, 2126.44, 0.86), vec3<f32>(-691.86, 2131.18, 0.88),
+);
 // Organic palm/tree root mulch collar weight `(collar_w, core_w)` for Dolores St median
 // & Dolores Park foreground palms under `LB_LAWN_PHOTOREAL` (zero cost outside Dolores bbox).
 fn nt_palm_mulch_collar(p: vec2<f32>, dist: f32) -> vec2<f32> {
@@ -7525,27 +7547,8 @@ fn nt_palm_mulch_collar(p: vec2<f32>, dist: f32) -> vec2<f32> {
     if (p.x > -588.0 && p.x < -556.0) {
         // Dolores St median & east-perimeter palms (matching `DOLORES_PARK_PLANTS`, 1:1 m): (wx, wz, base_r)
         // Expanded lobed radii (~0.95-1.18 m) so paired median palms merge into a shared root/mulch apron.
-        var med_palms = array<vec3<f32>, 34>(
-            vec3<f32>(-585.60, 1850.60, 1.08), vec3<f32>(-583.30, 1866.00, 0.96),
-            vec3<f32>(-583.40, 1879.80, 1.06), vec3<f32>(-583.50, 1891.90, 0.94),
-            vec3<f32>(-583.54, 1910.14, 0.98), vec3<f32>(-581.60, 1910.20, 1.00),
-            vec3<f32>(-581.94, 1929.42, 0.96), vec3<f32>(-580.00, 1931.60, 1.08),
-            vec3<f32>(-582.89, 1945.48, 1.02), vec3<f32>(-580.40, 1947.20, 1.12),
-            vec3<f32>(-578.10, 1959.96, 1.00), vec3<f32>(-576.20, 1961.80, 1.10),
-            vec3<f32>(-580.58, 1975.03, 0.94), vec3<f32>(-577.80, 1976.30, 1.10),
-            vec3<f32>(-577.40, 1991.50, 1.08), vec3<f32>(-575.30, 1992.20, 1.08),
-            vec3<f32>(-574.92, 2027.20, 1.10), vec3<f32>(-572.60, 2029.10, 1.02),
-            vec3<f32>(-574.86, 2039.39, 1.08), vec3<f32>(-572.00, 2040.90, 1.04),
-            vec3<f32>(-572.56, 2050.88, 1.18), vec3<f32>(-570.70, 2052.00, 1.12),
-            vec3<f32>(-571.74, 2063.42, 1.10), vec3<f32>(-569.60, 2064.90, 1.08),
-            vec3<f32>(-570.62, 2077.32, 1.02), vec3<f32>(-568.30, 2078.90, 1.06),
-            vec3<f32>(-573.50, 2090.50, 1.02), vec3<f32>(-570.50, 2098.00, 1.02),
-            vec3<f32>(-567.50, 2105.50, 0.98), vec3<f32>(-565.50, 2116.30, 1.06),
-            vec3<f32>(-565.70, 2129.20, 1.10), vec3<f32>(-563.10, 2142.20, 1.12),
-            vec3<f32>(-562.80, 2155.10, 1.10), vec3<f32>(-561.00, 2166.70, 1.12),
-        );
         for (var i = 0u; i < 34u; i = i + 1u) {
-            let tr = med_palms[i];
+            let tr = NT_MULCH_MEDIAN_PALMS[i];
             let d_xz = p - tr.xy;
             if (abs(d_xz.x) > 2.35 || abs(d_xz.y) > 2.35) {
                 continue;
@@ -7562,15 +7565,8 @@ fn nt_palm_mulch_collar(p: vec2<f32>, dist: f32) -> vec2<f32> {
         }
     } else if (p.x > -712.0 && p.x < -682.0 && p.y > 2088.0 && p.y < 2146.0) {
         // Foreground Dolores Park SW rim palms (`golden_park`)
-        var rim_palms = array<vec3<f32>, 10>(
-            vec3<f32>(-695.75, 2090.57, 0.86), vec3<f32>(-696.94, 2096.90, 0.86),
-            vec3<f32>(-700.38, 2102.83, 0.92), vec3<f32>(-696.20, 2104.18, 0.92),
-            vec3<f32>(-695.74, 2109.58, 0.86), vec3<f32>(-701.39, 2111.92, 0.86),
-            vec3<f32>(-708.26, 2112.38, 0.84), vec3<f32>(-704.46, 2114.50, 0.84),
-            vec3<f32>(-692.69, 2126.44, 0.86), vec3<f32>(-691.86, 2131.18, 0.88),
-        );
         for (var i = 0u; i < 10u; i = i + 1u) {
-            let tr = rim_palms[i];
+            let tr = NT_MULCH_RIM_PALMS[i];
             let d_xz = p - tr.xy;
             if (abs(d_xz.x) > 2.0 || abs(d_xz.y) > 2.0) {
                 continue;
@@ -7679,45 +7675,45 @@ fn nt_lawn_wear(p: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(thin_w, bare_w);
 }
 
+const NT_GUARD_RIM_PALMS = array<vec2<f32>, 10>(
+    vec2<f32>(-695.75, 2090.57), vec2<f32>(-696.94, 2096.90),
+    vec2<f32>(-700.38, 2102.83), vec2<f32>(-696.20, 2104.18),
+    vec2<f32>(-695.74, 2109.58), vec2<f32>(-701.39, 2111.92),
+    vec2<f32>(-708.26, 2112.38), vec2<f32>(-704.46, 2114.50),
+    vec2<f32>(-692.69, 2126.44), vec2<f32>(-691.86, 2131.18),
+);
 // Smoothly suppress open-hillside `bare_w` around Dolores Park foreground SW rim palm bases
 // (`golden_park` & `golden_park_exact`; mirrored 1:1 with `lawn_blades_cull.wgsl` & `lawn_blades_draw.wgsl`).
 fn nt_rim_palm_bare_guard(p: vec2<f32>) -> f32 {
     if (p.x < -716.0 || p.x > -682.0 || p.y < 2084.0 || p.y > 2144.0) {
         return 1.0;
     }
-    var rim_palms = array<vec2<f32>, 10>(
-        vec2<f32>(-695.75, 2090.57), vec2<f32>(-696.94, 2096.90),
-        vec2<f32>(-700.38, 2102.83), vec2<f32>(-696.20, 2104.18),
-        vec2<f32>(-695.74, 2109.58), vec2<f32>(-701.39, 2111.92),
-        vec2<f32>(-708.26, 2112.38), vec2<f32>(-704.46, 2114.50),
-        vec2<f32>(-692.69, 2126.44), vec2<f32>(-691.86, 2131.18),
-    );
     var d_min = 100.0;
     for (var i = 0u; i < 10u; i = i + 1u) {
-        d_min = min(d_min, distance(p, rim_palms[i]));
+        d_min = min(d_min, distance(p, NT_GUARD_RIM_PALMS[i]));
     }
     return smoothstep(3.2, 6.2, d_min);
 }
 
+const NT_DOLORES_WALK_PTS = array<vec2<f32>, 13>(
+    vec2<f32>(-668.77, 2147.14), vec2<f32>(-674.02, 2143.60),
+    vec2<f32>(-678.47, 2139.82), vec2<f32>(-683.11, 2134.64),
+    vec2<f32>(-686.87, 2128.81), vec2<f32>(-689.38, 2123.16),
+    vec2<f32>(-690.45, 2117.55), vec2<f32>(-690.07, 2112.45),
+    vec2<f32>(-687.81, 2107.40), vec2<f32>(-684.69, 2103.57),
+    vec2<f32>(-680.27, 2100.73), vec2<f32>(-674.06, 2098.98),
+    vec2<f32>(-663.54, 2098.65),
+);
 // Distance in metres from the concrete edge of Dolores Park's curving `PLAYGROUND_WEST_RIM_WALK`
 // (zero cost outside its tight 42x56 m bbox; drives flush walkway seam wear & fallen leaf borders).
 fn nt_dolores_walk_edge_dist(p: vec2<f32>, dist_t: f32) -> f32 {
     if (dist_t > 38.0 || p.x < -696.0 || p.x > -654.0 || p.y < 2094.0 || p.y > 2150.0) {
         return 10.0;
     }
-    var pts = array<vec2<f32>, 13>(
-        vec2<f32>(-668.77, 2147.14), vec2<f32>(-674.02, 2143.60),
-        vec2<f32>(-678.47, 2139.82), vec2<f32>(-683.11, 2134.64),
-        vec2<f32>(-686.87, 2128.81), vec2<f32>(-689.38, 2123.16),
-        vec2<f32>(-690.45, 2117.55), vec2<f32>(-690.07, 2112.45),
-        vec2<f32>(-687.81, 2107.40), vec2<f32>(-684.69, 2103.57),
-        vec2<f32>(-680.27, 2100.73), vec2<f32>(-674.06, 2098.98),
-        vec2<f32>(-663.54, 2098.65),
-    );
     var d_min = 100.0;
     for (var i = 0u; i < 12u; i = i + 1u) {
-        let a = pts[i];
-        let b = pts[i + 1u];
+        let a = NT_DOLORES_WALK_PTS[i];
+        let b = NT_DOLORES_WALK_PTS[i + 1u];
         let ab = b - a;
         let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-4), 0.0, 1.0);
         d_min = min(d_min, length(p - (a + ab * t)));

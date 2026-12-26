@@ -55,6 +55,15 @@ const VIEW_STRIDE: u64 = 256;
 /// pad, then per cascade the bounded lists' guards (bounds.rs): the ring
 /// [8..11), the wide [11..14), pad.
 pub const SHADOW_COUNTER_WORDS: usize = 16;
+/// The counter bytes a shadow cull clears, as (offset, size): the refreshed cascades' command
+/// counts, the triangles and the guards. A cascade the frame does not refresh keeps its last
+/// count: the read-backs run every few frames, as the cascades' rotation does, and in step with
+/// it they met one cascade's cleared word every time, so its list was drawn to the least bound.
+fn cleared_shadow_counters(refreshed: u32) -> impl Iterator<Item = (u64, u64)> {
+    let rest = CASCADES as u64 * 4;
+    (0..CASCADES as u64).filter(move |c| refreshed & (1 << c) != 0).map(|c| (c * 4, 4)).chain([(rest, SHADOW_COUNTER_WORDS as u64 * 4 - rest)])
+}
+
 /// The shadow lists' guard holds while the eye moved less than this from where it was counted.
 pub const SHADOW_GUARD_MOVE_M: f32 = 16.0;
 
@@ -549,6 +558,9 @@ pub struct LookOptions {
     pub rail_lighting: bool,
     /// Layered glazing, exposed metal and scene reflections within rail lighting.
     pub rail_finish: bool,
+    /// (`--tree-shadow-detail`) A street tree's near sun shadow from its middle level
+    /// (props.rs `set_tree_shadow_detail`). Read every frame.
+    pub tree_shadow_detail: bool,
     /// Surface weathering that reads (`--grime 1|2`, stage W1; weathering.rs):
     /// 0 off (the frame as before), 1 high, 2 hyper. Carried to the shaders in
     /// the frame switches (`facade::grime_bits`).
@@ -1261,6 +1273,7 @@ impl Default for LookOptions {
             caliper_pbr: false,
             rail_lighting: false,
             rail_finish: true,
+            tree_shadow_detail: false,
             grime: 0,
             street_life: 0,
             photo_finish: 0,
@@ -1423,7 +1436,11 @@ const LX_BIT_REGIONAL: u32 = 1 << 8;
 /// once per frame on CPU in `LookGpu::update` so `ambient.wgsl` avoids per-pixel SH loads.
 /// Rows 24..26 carry the unified camera-local liquid simulation window and parameters.
 pub(crate) const LX_VSM: usize = 59;
-pub const LX_LEN: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
+/// (`--real-windows`) The kinds of window glass (glass_types.rs), after the sun tiles' table.
+const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
+/// (`--open-windows`, `--insect-screens`) How many windows stand open and wear a screen (window_openings.rs).
+pub(crate) const LX_OPENINGS: usize = LX_GLASS + crate::glass_types::ROWS;
+pub const LX_LEN: usize = LX_OPENINGS + crate::window_openings::ROWS;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -1503,16 +1520,28 @@ struct AoTarget {
     gi: Option<AoGiTarget>,
 }
 
-/// (`--screen-gi`) the gather writes `tmp` (raw + history blend) and the
-/// view depth (`z_view`); the filter reads them into `ao_view`; then `tmp`
-/// and `z_view` are copied into the history the next gather reads.
+/// (`--screen-gi`) the gather writes `scratch[cur]` (raw + history blend) and
+/// the view depth (`z_view`); the filter reads them into `ao_view`; then
+/// `scratch[cur]` and `z_view` are copied into the history the next gather
+/// reads, `scratch[1 - cur]` and `hist_z`. (`--ao-chain`) no copies: `cur`
+/// turns over instead, and the filter writes `hist_z` itself.
 struct AoGiTarget {
-    tmp: wgpu::TextureView,
-    hist: wgpu::TextureView,
+    scratch: [wgpu::TextureView; 2],
     hist_z: wgpu::TextureView,
-    filter_bind: wgpu::BindGroup,
-    /// The gather's group for one (depth texture, HDR texture) pair.
-    bind: Option<(wgpu::Texture, wgpu::Texture, wgpu::BindGroup)>,
+    cur: usize,
+    /// The filter's group for each `cur`.
+    filter_bind: [wgpu::BindGroup; 2],
+    /// The gather's group for each `cur`, over one (depth texture, HDR texture) pair.
+    bind: [Option<(wgpu::Texture, wgpu::Texture, wgpu::BindGroup)>; 2],
+    /// (`--ao-chain`) made on the first frame that uses it.
+    chain: Option<AoChainTarget>,
+}
+
+/// (`--ao-chain`) the filter's output for the feed or the contact pass, and the
+/// filter's groups that also write `hist_z`: per `cur`, to `ao_view` then `staging`.
+struct AoChainTarget {
+    staging: wgpu::TextureView,
+    binds: [[wgpu::BindGroup; 2]; 2],
 }
 
 /// (`--screen-gi`) the gather and filter pipelines (only when compiled in).
@@ -1521,6 +1550,8 @@ struct AoGiPipelines {
     gather_bgl: wgpu::BindGroupLayout,
     filter: wgpu::ComputePipeline,
     filter_bgl: wgpu::BindGroupLayout,
+    /// (`--ao-chain`) the filter that also writes the history's depth, built on first use.
+    filter_chain: std::sync::OnceLock<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
 }
 
 /// What a frame's physical daylight was made for: the hour, the haze density and the weight (f64
@@ -2043,6 +2074,8 @@ pub struct LookGpu {
     /// (the bounded draws) each cascade's bound for this frame (bounds.rs, set by
     /// the renderer after `update`; None: nothing planned, nothing drawn).
     shadow_bounds: Mutex<Option<[u32; 3]>>,
+    /// the most commands each cascade's compacted list can hold this frame (shadow_bounds.rs).
+    shadow_caps: Mutex<[u32; 3]>,
     shadow_layers: Vec<wgpu::TextureView>,
     pub(crate) virtual_maps: Option<crate::virtual_shadow::Maps>,
     main_bgl: wgpu::BindGroupLayout,
@@ -2067,8 +2100,11 @@ pub struct LookGpu {
     ao_sampler: wgpu::Sampler,
     ao_dummy: (wgpu::TextureView, wgpu::TextureView),
     ao: Mutex<Option<AoTarget>>,
+    /// (`--ao-chain`) this frame's occlusion between its passes.
+    ao_chain: Mutex<crate::ao_chain::Chain>,
     cull_pipeline: wgpu::ComputePipeline,
     cull_bg: wgpu::BindGroup,
+    model_lods: Option<std::sync::Arc<crate::model_lods::ModelLods>>, // (`--model-lods`)
     depth_pipeline: wgpu::RenderPipeline,
     /// `--shadow-slope-bias`: the same pass with the slope-scaled caster bias.
     depth_pipeline_sloped: wgpu::RenderPipeline,
@@ -2835,6 +2871,10 @@ pub struct ShaderFeatures {
     /// `rt_reflect::traced_windows_from_args`). Compiled in only with the switch (no runtime
     /// gate): `ALL` and `NONE` leave it false, and no tier or look turns it on.
     pub traced_windows: bool,
+    /// (`--glass-detail`) The traced glass reflection meets the trees' real leaves and the walls'
+    /// relief (rt_reflect.wgsl `rr_leaf_hit`; `rt_reflect::glass_detail_from_args`). It needs the
+    /// leaves the traced sun shadow loads (`rt_leaf_shadows`).
+    pub glass_detail: bool,
     /// Share a mirror sample inside flat, distant panes only (`--adaptive-glass`).
     pub adaptive_glass: bool,
     /// (`--glass-reproject`, opt-in, acts with `--glass-rt`; `--no-glass-reproject`) The resolve's
@@ -3132,6 +3172,7 @@ impl ShaderFeatures {
         night_light: false,
         window_glass: false,
         traced_windows: false,
+        glass_detail: false,
         adaptive_glass: false,
         glass_reproject: false,
         car_rt: false,
@@ -3285,6 +3326,7 @@ impl ShaderFeatures {
         night_light: false,
         window_glass: false,
         traced_windows: false,
+        glass_detail: false,
         adaptive_glass: false,
         glass_reproject: false,
         car_rt: false,
@@ -3502,6 +3544,7 @@ impl ShaderFeatures {
             night_light: eo_sky::night::night_light(),
             window_glass: crate::hybrid_rooms::window_glass_from_args(),
             traced_windows: crate::rt_reflect::traced_windows_from_args(),
+            glass_detail: o.glass_rt && o.rt_shadows && o.rt_leaf_shadows && crate::rt_reflect::glass_detail_from_args(),
             adaptive_glass: o.glass_rt && crate::rt_reflect::adaptive_glass_from_args(),
             glass_reproject: o.glass_rt && crate::rt_reflect::glass_reproject_from_args(),
             car_rt: crate::agents::car_rt() && o.car_materials > 0,
@@ -3509,7 +3552,7 @@ impl ShaderFeatures {
             interior_volumes: o.interior_volumes,
             far_haze: o.far_haze,
             far_filter: o.far_filter,
-            pane_grid: o.pane_grid,
+            pane_grid: o.pane_grid || crate::rooms::real_windows_pane_grid(), // (`--real-windows` brings it)
             path_trace: o.lighting.path_trace,
             pt_restir_di: o.lighting.pt_restir_di,
             sharc: o.lighting.sharc,
@@ -4032,7 +4075,7 @@ impl ShaderFeatures {
             .iter()
             .map(|(name, on)| format!("const {name}: bool = {on};\n"))
             .collect::<String>(),
-            penumbra_wgsl() + &occluder_wgsl() + &crate::brdf::wgsl() + "\n" + &sf_select(crate::geom_polish::wgsl()) + "\n" + &crate::micro_shadow::wgsl(self.micro_shadow) + &crate::sky::lamp_units_wgsl_with(self.lamp_units), // (`--ms-ggx`) brdf.rs; (`--edge-round`/`--organic-warp`) geom_polish.rs; (`--micro-shadow`) micro_shadow.rs, nothing without it; (`--lamp-units`) the units' functions (LU_ON its compile flag)
+            penumbra_wgsl() + &occluder_wgsl() + &crate::brdf::wgsl() + "\n" + &sf_select(crate::geom_polish::wgsl()) + "\n" + &crate::micro_shadow::wgsl(self.micro_shadow) + &crate::room_glass::wgsl() + &crate::sky::lamp_units_wgsl_with(self.lamp_units), // (`--ms-ggx`) brdf.rs; (`--edge-round`/`--organic-warp`) geom_polish.rs; (`--micro-shadow`) micro_shadow.rs, nothing without it; (`--lamp-units`) the units' functions (LU_ON its compile flag)
             crate::agents::rear_lamp_look_wgsl() // (`--car-lamps`) the rear lamps' kind and field, read only behind SF_CAR_LAMPS
         )
     }
@@ -4172,9 +4215,18 @@ fn sf_select_receiver(
         "STREETSCAPE_PROPS" => f.street & STREETSCAPE_LOOK != 0,
         "AGED_SIGNS" => f.street & AGED_SIGNS != 0,
         "STRUCTURE_WEATHER" => f.structure_weather && weather_fx_floor,
+        // (`--pane-weather`) rain and condensation on window glass: the city's near pipelines only
+        "PANE_WEATHER" => crate::pane_weather::on() && weather_fx_floor,
         "CAR_SIGNALS" => f.car_signals,
         // (`--car-glass-master`, CM5) the windows' glass by position and body type, with the cars' materials
-        "CAR_GLASS" => f.car_materials && crate::agents::car_glass_master(),
+        // (`--car-day-glass` too: a cabin's light needs what each pane passes)
+        "CAR_GLASS" => f.car_materials && crate::agents::car_glass_panes(),
+        // (`--car-day-glass`) the cabins' light through the glass, and a traced window's own mirror
+        "CAR_DAY_GLASS" => f.car_materials && crate::agents::car_day_glass(),
+        // (`--car-fleet-finish`) which ordinary cars are metallic, by record and by car
+        "CAR_FLEET_FINISH" => f.car_materials && crate::agents::car_fleet_finish(),
+        // (`--bus-livery`) the city bus's paint schemes
+        "BUS_LIVERY" => f.car_materials && crate::agents::bus_livery(),
         // (`--car-lamp-master`, CM6) the cars' lamps from their records: the shader as before without it
         "CAR_LAMP_MASTER" => crate::car_lamp_master::car_lamp_master(),
         // (`--car-wheel-master`, CM7) the wheels from their records and the tyres' maps, in the
@@ -4192,6 +4244,8 @@ fn sf_select_receiver(
         "STREET_ASPHALT_4K" | "STREET_ASPHALT_DETAIL" | "VT_PAVING_FEEDBACK" | "STREET_SHARP" | "STREET_BANK_PBR" | "STREET_SCAN_CRACKS" => crate::street_render::shader_feature(name).unwrap_or(false),
         "LEAF_LITTER" => crate::cc0::set_a_uses() & crate::cc0::SET_A_LEAF_LITTER != 0,
         "TRAIL_GROUND" => crate::cc0::set_a_uses() & crate::cc0::SET_A_TRAIL_GROUND != 0,
+        // (the scan is loaded, by either of its uses)
+        "ROOM_PLASTER" => crate::cc0::set_a_uses() & (crate::cc0::SET_A_ROOM_PLASTER | crate::cc0::SET_A_SMOOTH_TRIM) != 0,
         // (`--npc-hero`) the hero's claim on the crowd's cull and its portrait focus
         "NPC_HERO" => f.npc_hero,
         "PORTRAIT_DOF" => f.portrait_dof && f.camera,
@@ -4228,6 +4282,15 @@ fn sf_select_receiver(
         "GLASS_RT_ALL" => f.glass_rt,
         // (`--hybrid-rooms`) Stage 2 Hybrid Interiors (city near/blend pipelines only)
         "HYBRID_ROOMS" => f.hybrid_rooms && weather_fx_floor,
+        // (`--room-people`) the people in those rooms, painted and 3D (room_people.wgsl)
+        "ROOM_PEOPLE" => crate::room_people::on(),
+        // (`--window-habits`) their lamps, coverings and televisions (window_habits.wgsl)
+        "WINDOW_HABITS" => crate::window_habits::on(),
+        "COVERING_RELIEF" => crate::window_habits::relief_on(),
+        "COATED_ALUMINIUM" => crate::finish::coated_on(),
+        "EVEN_SLATS" => crate::room_pixels::even_slats(),
+        // (`--whole-panes`) the shared pane model without the joints it guesses
+        "WHOLE_PANES" => f.pane_grid && crate::whole_panes::on(),
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
         "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,
@@ -4235,6 +4298,8 @@ fn sf_select_receiver(
         "FOLIAGE_VEL" => f.foliage_velocity,
         // (`--shade-fix`) the traced sun shadow only darkens (rt_composite.wgsl; shade_fix.rs)
         "SHADE_FIX" => crate::shade_fix::enabled(),
+        "FAR_SHADE_BY_RAY" => crate::far_shade_by_ray::on(),
+        "RAYS_LEAVE_STAND_INS" => crate::rays_leave_stand_ins::on(),
         // (`--turf-sward`) the lawn sward's material, with the turf (`--no-turf` drops it as it drops the blades)
         "TURF_SWARD" => f.turf_sward && f.nature & NATURE_TURF != 0,
         // (`--lawn-mix`, `--lawn-kinds`, `--lawn-photoreal`) warm SF lawn palette/mix, blade botanical kinds, and photoreal turf
@@ -4279,6 +4344,12 @@ fn sf_select_receiver(
         "LIFT_CAR" => f.lift_car && weather_fx_floor,
         // (`--far-city`) the far layer's canyons and lit storeys (hlod_draw.wgsl; the one key-light hook in look_light.wgsl)
         "FAR_CITY" => f.far_city,
+        // (`--indoor-finish`) no weather, street dirt or stone trim in a room: the city's near pipelines only
+        "INDOOR_FINISH" => crate::indoor_finish::wanted() && weather_fx_floor,
+        // (`--frontage-walk-tone`) the walk's tone on slabs without a kerb line: the city's near pipelines only
+        "FRONTAGE_WALK_TONE" => crate::frontage_walk_tone::wanted() && weather_fx_floor,
+        // (`--plain-front-paths`) a house's path on the sidewalk's scan is no garage's floor: the city's near pipelines only
+        "POURED_PATHS" => crate::front_yard::poured() && weather_fx_floor,
         "LIGHT_BALANCE" => f.light_balance,
         // (`--canopy-light`) the crowns over the ground at the occlusion pass's stores (canopy.rs)
         "CANOPY_LIGHT" => f.canopy_light,
@@ -4290,6 +4361,8 @@ fn sf_select_receiver(
         "AIR_LENS" => f.air_lens,
         "ANAMORPHIC" => f.anamorphic,
         "ANAMORPHIC_FLARE" => f.anamorphic && f.camera_bits & crate::cine_post::CAM_BIT_FLARE != 0,
+        // (`--lens-streaks`) the lens's long line through each lamp in place of its short spikes
+        "LENS_STREAKS" => f.anamorphic && f.camera_bits & crate::cine_post::CAM_BIT_FLARE != 0 && crate::lens_streaks::on(),
         "CINEMATIC_REFLECTIONS" => f.cinematic_reflections,
         // (`--far-haze`) the skyline aerial's day pull-back toward the sun only (sky_resolve.wgsl)
         "FAR_HAZE" => f.far_haze,
@@ -4305,6 +4378,10 @@ fn sf_select_receiver(
         "WINDOW_GLASS_ALL" => f.window_glass,
         // (`--traced-windows`) the windows the traced glass reflection meets (rt_reflect.wgsl)
         "TRACED_WINDOWS" => f.traced_windows,
+        // a pane's normal with three more bits (look_common.wgsl `lk_pane_pack`), in every shader that writes or traces glass
+        "PANE_BITS" => f.glass_detail,
+        "GLASS_DETAIL" => f.glass_detail && f.rt_shadows && f.rt_leaf_shadows, // rt_scene.wgsl, rt_reflect.wgsl
+        "PANE_PAST_STAND_INS" => f.glass_detail && f.rt_shadows && f.rt_leaf_shadows && crate::pane_mirror::past_stand_ins(), // rt_scene.wgsl
         "ADAPTIVE_GLASS" => f.adaptive_glass,
         // (`--glass-reproject`, opt-in, with `--glass-rt`) the glass's history read where its reflection was (sky_resolve.wgsl)
         "GLASS_REPROJECT" => f.glass_reproject,
@@ -4412,6 +4489,16 @@ fn sf_select_receiver(
         "SURFACE_RELIEF" => crate::pbr_pipeline::surface_relief() && weather_fx_floor,
         "DECALS_BY_CAUSE" => crate::pbr_pipeline::decals_by_cause() && weather_fx_floor,
         "TRIM_SHEETS" => crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
+        // (`--probe-handover`) only where the blend by gloss after the probe is compiled out
+        "PROBE_HANDOVER" => crate::probe_handover::wanted() && (f.unified_reflect || f.glass_rt) && weather_fx_floor,
+        // (`--own-detail`) no made-up weave, glaze or pores over a material's own normal map
+        "OWN_DETAIL" => crate::own_detail::wanted(),
+        // (`--trim-on-masonry`) stone trim off painted stucco: the city's near pipelines only
+        "TRIM_ON_MASONRY" => crate::trim_on_masonry::wanted() && weather_fx_floor,
+        // (`--one-foot-dirt`, `--runs-from-sills`) the walls' foot and their runs: the city's near pipelines only
+        "ONE_FOOT_DIRT" => crate::foot_dirt::wanted() && weather_fx_floor,
+        "FOOT_ON_GROUND" => crate::foot_dirt::wanted() && crate::drawn_ground::drawn() && weather_fx_floor,
+        "RUNS_FROM_SILLS" => crate::sill_runs::wanted() && weather_fx_floor,
         "PCG_OPENING_TRIM" => f.pcg_opening_trim && crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
         "EDGE_ROUND" => crate::pbr_pipeline::edge_round() && weather_fx_floor,
         "EDGE_ROUND_ALL" => crate::pbr_pipeline::edge_round(),
@@ -4514,7 +4601,8 @@ fn sf_select_receiver(
     if in_iv_drop {
         out.push_str("// iv:end\n");
     }
-    out
+    // (`--drawn-ground-plane`) the text as it was without it
+    crate::drawn_ground::readers(out.into()).into_owned()
 }
 
 static SHADER_FEATURES: std::sync::RwLock<ShaderFeatures> = std::sync::RwLock::new(ShaderFeatures::ALL);
@@ -4741,6 +4829,7 @@ pub fn draw_wgsl_with(house: bool, streetscape: bool) -> String {
         .replacen(LEGACY_TAAU_GRAD, "", 1)
         .replacen(HOUSE_VARYINGS_MARK, &format!("{fields}    //"), 1)
         .replacen(STREETSCAPE_VARYINGS_MARK, &format!("{ss_fields}    //"), 1);
+    let body = crate::one_joint::source(body); // (`--one-joint-pattern`)
     format!("{body}\n// generated by look.rs draw_wgsl_with (SF_HOUSE = {house}, SF_STREETSCAPE_LOOK = {streetscape})\n{access}\n{ss_access}")
 }
 
@@ -5250,7 +5339,13 @@ pub fn city_shader_source_blend() -> String {
 /// compiler limit even for an isolated model. Preserve the same specialization
 /// when the live shader is rebuilt. No table means the ordinary full probe.
 pub(crate) fn city_material_probe(flags: Option<u32>) -> String {
+    city_material_probe_variant(flags, crate::quiet_probe_faces::on())
+}
+
+/// The face shader with or without its page requests (quiet_probe_faces.rs).
+pub(crate) fn city_material_probe_variant(flags: Option<u32>, quiet: bool) -> String {
     let src = city_shader_source_probe();
+    let src = if quiet { crate::quiet_probe_faces::source(src) } else { src };
     match flags {
         Some(bits) => trim_city_surfaces(src, bits),
         None => src,
@@ -5314,7 +5409,7 @@ pub const BLEND_GLASS_RT_MARKER: &str = "    // BLEND_GLASS_RT_HOOK";
 /// (`--glass-rt`) Inline fragment `ray_query` trace for transparent (`F_BLEND`) building glass
 /// in `blend_pipeline` (storefronts, doors, lobbies, clear/tinted panes, and future 3D room panes),
 /// spliced into `look_light.wgsl` ONLY when `blend_pipeline` binds `RtScene` at `@group(2)`.
-const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ray-traced reflection on transparent (`F_BLEND`) building glass
+pub(crate) const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ray-traced reflection on transparent (`F_BLEND`) building glass
     // Skipped inside sealed interiors (`lk_blend_rt_skip`: `iv.seal_sky > 0.05` or `sm_enc > 0.5`) so
     // stacked underground elevator/balustrade/faregate panes and interior market glass use their already-
     // evaluated parallax interior cubemap IBL with zero wasted outdoor-BVH ray queries or blocky glitches.
@@ -5334,7 +5429,7 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
             // if the ray immediately hits its own static 3D recess/pier/soffit (< 0.90 m), step the origin
             // outward along `ng` past the recess plane and trace out into the real 3D street canyon.
             let b_dyn_mask = RT_HF_PERSON | RT_HF_FOLIAGE | RT_HF_CAR_PAINT | RT_HF_HEADLIGHT | RT_HF_TAILLIGHT | RT_HF_LAMP_GLOW | RT_HF_WATER;
-            if (b_vd < 60.0 && b_hit.hit && b_hit.t < 0.90 && (b_hit.flags & b_dyn_mask) == 0u) {
+            if (b_vd < 60.0 && b_hit.hit && b_hit.t < 0.90 && !lk_room_glass && (b_hit.flags & b_dyn_mask) == 0u) {
                 b_orig = world + ng * 0.68;
                 b_hit = rt_hit(b_orig, b_dir, 0.04, 380.0);
             }
@@ -5383,7 +5478,7 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
                 }
 // sf:end
 // sf:INTERIOR_VOLUMES+
-                if (iv.seal_sky > 0.05) {
+                if (iv.seal_sky > 0.05 && !lk_room_glass) { // (from a room's glass the ray left by a window)
                     b_rad = rad_e;
                 }
 // sf:end
@@ -5411,6 +5506,9 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
             let b_wg_sg = min(glass_igu(b_wg_r1), 0.72);
             b_igu = mix(b_igu, min(b_igu, vec3<f32>(b_wg_sg)), wg_single);
 // sf:end
+// sf:WINDOW_GLASS+
+            if (RM_REAL_WIN && rw_pane_r > 0.0) { b_igu = vec3<f32>(rw_pane_r); }
+// sf:end
             if (RM_PANE_PHYS && lk_pane_clear) {
                 // (`--pane-reflectance`) a clear pane: the clear unit's reflectance from its glass (rooms.wgsl `rm_pane_igu`)
                 b_igu = vec3<f32>(rm_pane_igu(max(dot(n, v), 1e-3)));
@@ -5420,6 +5518,7 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
             // lr:thin if (lr_sheet) { b_igu = vec3f(0.); }
             let b_fade = 1.0 - smoothstep(180.0, 220.0, b_vd);
             indirect_s = mix(indirect_s, b_rad * max(fss, b_igu) * glass_trace_occ(spec_occ), b_fade);
+            lk_spec_f = mix(lk_spec_f, lk_luma(max(fss, b_igu)), b_fade);
         }
     }"#;
 
@@ -5483,7 +5582,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
         ],
     );
     assert!(base.contains(BLEND_GLASS_RT_MARKER), "look_light.wgsl lost its BLEND_GLASS_RT_HOOK marker");
-    let hook = sf_select(BLEND_GLASS_RT_HOOK);
+    let (hook, scene) = crate::pane_mirror::hook(sf_select(BLEND_GLASS_RT_HOOK), rt_scene_group2_wgsl); // (`--pane-ray-on-line`, `--pane-leaves`, `--pane-hit-light`, `--pane-hit-scan`)
     let spliced = base.replacen(BLEND_GLASS_RT_MARKER, &hook, 1);
     // This entry exists only on a single-sample ray-query pipeline, without ID attachments.
     let spliced = if crate::rt_reflect::thin_sheet_unavailable(f, true, 1, false).is_none() {
@@ -5508,7 +5607,8 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
     } else {
         (spliced, "")
     };
-    format!("enable wgpu_ray_query;\n{spliced}\nconst RT_PASS_GI: bool = false;\n{glass_hit}{rt_scene_group2_wgsl}")
+    let spliced = crate::pane_weather::with_cover_ray(spliced);
+    format!("enable wgpu_ray_query;\n{spliced}\nconst RT_PASS_GI: bool = false;\n{glass_hit}{scene}")
 }
 
 /// The city shader with `ambient` of the ambient volume and `shadow` of the sun's shadow lookup compiled in.
@@ -5557,6 +5657,8 @@ pub fn props_city_source(src: String) -> String {
     let s = src
         .replace("const SKY_LEAF_ON: bool = false;", "const SKY_LEAF_ON: bool = true;")
         .replace("const LK_GLASS_COAT: bool = true;", "const LK_GLASS_COAT: bool = false;");
+    // (`--prop-room-light`) the room code stays live: its two flags are not folded
+    let rooms = crate::props_yards::room_light_active();
     fold_const_false(
         s,
         &[
@@ -5647,7 +5749,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_BLOOM_KARIS",
             "SF_MOTION_VECTORS",
             "SF_TSR",
-            "SF_INTERIOR_VOLUMES",
+            if rooms { "" } else { "SF_INTERIOR_VOLUMES" },
             "SF_OPTICS_PBR",
             "SF_ONE_BRDF",
             "SF_SCAN_COLOUR",
@@ -5674,7 +5776,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_HYBRID_REFLECT",
             "SF_RADIANCE_CACHE",
             "SF_RESTIR_DI",
-            "SF_ENCLOSED_LIGHT",
+            if rooms { "" } else { "SF_ENCLOSED_LIGHT" },
             "SF_GARAGE_CINEMATIC",
             "SF_GARAGE_GRIME",
             "SF_FAR_CITY",
@@ -5919,7 +6021,7 @@ fn pendant_gloss(direct: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>
 }
 "#;
 
-fn probe_channel() -> f32 {
+pub(crate) fn probe_channel() -> f32 {
     static PROBE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *PROBE.get_or_init(|| {
         std::env::var("EO_LOOK_DEBUG")
@@ -5999,9 +6101,15 @@ fn props_base(virtual_textures: bool) -> String {
     // Keep CSM there unless the one-level specialization is requested.
     let mut features = shader_features();
     features.virtual_shadow_maps &= !cfg!(target_os = "macos") || features.vsm_compact_receivers;
+    // (`--prop-room-light`) the registered rooms' light, as the walls take it (look_light's
+    // `iv` code and interior_volumes.wgsl); off, neither is in the props' modules.
+    let rooms = crate::props_yards::room_light_active();
+    let raw = if rooms { raw + &crate::interior_volumes::wgsl() } else { raw };
     let mut props = with_shader_features(features, || {
         let src = if virtual_textures {
-            sf_select_full(&raw, false, false, true, false, false, 0, true, false)
+            sf_select_full(&raw, false, false, true, rooms, false, 0, true, false)
+        } else if rooms {
+            sf_select_full(&raw, false, false, true, true, false, 0, false, false)
         } else {
             sf_select_with(&raw, false, false)
         };
@@ -6272,7 +6380,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
     // its own fs_rtg and activates that fade at the specialized entry.
     let rt_gbuf = f.rt_gi || f.rt_reflect || f.path_trace || (single_probe && f.pt_restir_di) || f.restir_di || f.glass_rt || f.rt_shadows;
     let park_pbr4k_on = f.park_aaa && park_pbr4k && single_probe && shadow != ShadowLevels::Far;
-    format!(
+    let parts = format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n{}",
         draw_wgsl_with(house_varyings, streetscape_on), // the playable house's and streetscape's varyings only when active
         street_constants_wgsl(),
@@ -6285,6 +6393,8 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) && crate::pbr_pipeline::material_parallax() { crate::wgsl!("gltf_parallax.wgsl") } else { "" }
         + "\n" + &crate::rooms::wgsl_constants() + crate::shader_src::live_wgsl!("rooms.wgsl")
+        + "\n" + &crate::lamp_glow::wgsl() // (`--no-lamp-glow`)
+        + "\n" + &crate::window_openings::wgsl_constants() + crate::shader_src::live_wgsl!("window_openings.wgsl") // (`--open-windows`, `--insect-screens`)
         + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
         + &crate::interior_volumes::wgsl() // (`--interior-volumes`) multi-volume descriptors & evaluation (`// sf:INTERIOR_VOLUMES+`)
@@ -6310,13 +6420,16 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + if shader_features().park_aerial_ground { crate::wgsl!("park_aerial.wgsl") } else { "\nfn park_observation(p:vec2<f32>, dx:vec2<f32>, dy:vec2<f32>) -> vec4<f32> {return vec4<f32>(0.0); }\n" }
         + "\n" + crate::shader_src::live_wgsl!("park_materials.wgsl") + "\n" + crate::shader_src::live_wgsl!("fitted_finish.wgsl") + "\n" + crate::shader_src::live_wgsl!("window_optics.wgsl") + "\n" + crate::shader_src::live_wgsl!("porch_light.wgsl") // the playable house (`--house-*`; every term behind SF_HOUSE)
         + "\n" + crate::shader_src::live_wgsl!("weathering.wgsl") + &crate::weathering::wgsl() // the weathering level (`--grime`; every term behind it)
+        + &crate::pane_weather::wgsl() // (`--pane-weather`) nothing without it
         + "\n" + crate::wgsl!("street_life.wgsl") + &crate::street_life::wgsl() // street life (`--street-life`; every term behind it)
-        + "\n" + crate::wgsl!("street_pbr.wgsl") + &crate::street_pbr::wgsl() // the street's physically based surface (`--street-pbr`; every call behind SF_STREET_PBR)
+        + "\n" + &crate::one_joint::street(&crate::wgsl!("street_pbr.wgsl")) + &crate::street_pbr::wgsl() // the street's physically based surface (`--street-pbr`; every call behind SF_STREET_PBR)
         + &crate::yards::wgsl() // the rear yards' measured ground (`--yard-detail`; group 0 binding 30)
         + &crate::structures::wgsl() // the grade-separated roads' concrete (draw.wgsl kind 12)
         + &format!("\n// generated by look.rs city_shader_source_variant_probes\nconst FA_PROBE_SHADER: bool = {single_probe};\n") // the single probe's lookups (lighting)
         + CITY_CLASS_ALL_WGSL // every class's surface (draw.wgsl `CITY_CLASS`; `city_shader_source_class` picks one)
-        + &if rt_gbuf { crate::rt_composite::use_wgsl_with_local(f.rt_gi || f.path_trace || f.pt_restir_di, f.rt_reflect || f.path_trace || f.pt_restir_di || f.glass_rt, f.rt_shadows, f.pt_restir_di) } else { String::new() } // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--pt-restir-di`, `--restir-di`, `--glass-rt`, `--rt-shadows`) the G-buffer's values and `fs_rtg`, with an option only
+        + &if rt_gbuf { crate::rt_composite::use_wgsl_with_local(f.rt_gi || f.path_trace || f.pt_restir_di, f.rt_reflect || f.path_trace || f.pt_restir_di || f.glass_rt, f.rt_shadows, f.pt_restir_di) } else { String::new() } ; // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--pt-restir-di`, `--restir-di`, `--glass-rt`, `--rt-shadows`) the G-buffer's values and `fs_rtg`, with an option only
+    // (`--one-lawn`) the lawn's ground as the blades' canopy
+    if f.clump_sward && f.nature & NATURE_TURF != 0 && crate::one_lawn::on() { crate::one_lawn::ground(&parts) } else { parts }
 }
 
 /// Group 1 bindings 12-18 (the lighting additions' resources). Every shader
@@ -6494,8 +6607,8 @@ fn post_pipeline_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, form
 }
 
 /// look_shadow_cull.wgsl, as the sun casters' cull compiles it.
-fn shadow_cull_source() -> String {
-    crate::wgsl!("look_shadow_cull.wgsl").to_string()
+fn shadow_cull_source(model_lods: bool) -> String {
+    crate::model_lods::shadow_source(crate::wgsl!("look_shadow_cull.wgsl").to_string(), model_lods)
 }
 
 /// The sun casters' depth pipelines (plain, slope bias) over `layout`, from the sources in force.
@@ -6577,7 +6690,7 @@ impl LookGpu {
                 },
                 ao_gi,
                 sky_gpu: self.sky.lab_pipes_build(),
-                shadow_cull: crate::lab::compute_again(device, &self.cull_pipeline, 1, "look_shadow_cull.wgsl", shadow_cull_source(), "shadow_cull"),
+                shadow_cull: crate::lab::compute_again(device, &self.cull_pipeline, 1, "look_shadow_cull.wgsl", shadow_cull_source(self.model_lods.is_some()), "shadow_cull"),
                 shadow_depth: {
                     let bgl = self.depth_pipeline.get_bind_group_layout(0);
                     let l = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-depth-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
@@ -6668,7 +6781,7 @@ pub fn look_common_source() -> String {
     let sf = shader_features();
     s.push_str(&sf.wgsl()); // the features compiled in (stage P1)
     if sf.physical_materials {
-        s.push_str(crate::wgsl!("finish.wgsl"));
+        s.push_str(&sf_select(crate::wgsl!("finish.wgsl")));
     }
     if sf.continuous_surfaces || sf.physical_materials {
         s.push_str(crate::wgsl!("surface_frame.wgsl"));
@@ -7100,13 +7213,13 @@ impl LookGpu {
                 compilation_options: Default::default(),
                 cache: None,
             });
-            AoGiPipelines { gather, gather_bgl, filter, filter_bgl }
+            AoGiPipelines { gather, gather_bgl, filter, filter_bgl, filter_chain: Default::default() }
         });
 
         // Shadow cull.
         let cull_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("look_shadow_cull.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(shadow_cull_source().into()),
+            source: wgpu::ShaderSource::Wgsl(shadow_cull_source(false).into()),
         });
         let cull_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow-cull-bgl"),
@@ -7244,6 +7357,7 @@ impl LookGpu {
             cull_params: Mutex::new((None, None, false)),
             shadow_ranges: Mutex::new(None),
             shadow_bounds: Mutex::new(None),
+            shadow_caps: Mutex::new([u32::MAX; 3]),
             shadow_layers,
             virtual_maps: None,
             main_bgl,
@@ -7259,8 +7373,10 @@ impl LookGpu {
             ao_sampler,
             ao_dummy,
             ao: Mutex::new(None),
+            ao_chain: Default::default(),
             cull_pipeline,
             cull_bg,
+            model_lods: None,
             depth_pipeline,
             depth_pipeline_sloped,
             depth_bg,
@@ -7402,6 +7518,23 @@ impl LookGpu {
         Some(f(&rooms, mask))
     }
 
+    /// (`--sealed-rooms`) The volumes this frame's shaders read, after `update` wrote them; none
+    /// while that is not sure (volumes set since, or the option off).
+    pub(crate) fn sealing_rooms(&self) -> crate::glass_runs::Rooms {
+        let enclosed = self.compiled.enclosed_light;
+        if !self.options.interior_volumes || !self.compiled.interior_volumes_active() {
+            return Default::default();
+        }
+        let explicit = self.interior_volumes.lock().unwrap();
+        let volumes = if explicit.is_empty() {
+            self.interior_enclosure.map(|e| vec![e.to_interior_volume()]).unwrap_or_default()
+        } else {
+            let mask = self.interior_volumes_active_mask.lock().unwrap().as_ref().map_or(0, |m| m.0);
+            explicit.iter().enumerate().filter(|(i, _)| mask & (1u64 << i) != 0).map(|(_, v)| *v).collect()
+        };
+        crate::glass_runs::Rooms { volumes, enclosed }
+    }
+
     /// Number of explicitly uploaded interior volumes (clamped to `MAX_INTERIOR_VOLUMES`).
     pub fn interior_volume_count(&self) -> u32 {
         self.interior_volumes.lock().unwrap().len() as u32
@@ -7410,6 +7543,17 @@ impl LookGpu {
     /// True when `world` lies inside any explicitly uploaded `InteriorVolume`.
     pub fn in_interior_volume(&self, world: [f32; 3]) -> bool {
         self.interior_volumes.lock().unwrap().iter().any(|v| v.contains(world))
+    }
+
+    /// (`--indoor-meter`) How far inside an interior volume the camera stands (0 in none).
+    fn eye_in_volumes(&self, eye: [f32; 3]) -> f32 {
+        let share = self.interior_volumes.lock().unwrap().iter().map(|v| v.meter_share(eye)).fold(0.0, f32::max);
+        share.max(self.interior_enclosure.map_or(0.0, |e| e.to_interior_volume().meter_share(eye)))
+    }
+
+    /// The porch lamp and its reach squared (w 0: none).
+    pub(crate) fn porch_lamp(&self) -> [f32; 4] {
+        self.porch_light[0]
     }
 
     /// The optical survey measured the entry leaf at its closed position.
@@ -7510,7 +7654,7 @@ impl LookGpu {
             if let Some(t) = self.ao.lock().unwrap().as_mut() {
                 t.bind = None; // (`--sun-bounce`) the occlusion pass's group binds the map
                 if let Some(g) = t.gi.as_mut() {
-                    g.bind = None; // (`--screen-gi`) and so does the gather's
+                    g.bind = [None, None]; // (`--screen-gi`) and so does the gather's
                 }
             }
         }
@@ -7526,7 +7670,7 @@ impl LookGpu {
         if let Some(t) = self.ao.lock().unwrap().as_mut() {
             t.bind = None;
             if let Some(g) = t.gi.as_mut() {
-                g.bind = None;
+                g.bind = [None, None];
             }
         }
     }
@@ -7669,32 +7813,28 @@ impl LookGpu {
             let z_extra = if sampled || self.ao_gi.is_some() { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
             // (`--rt-contact`, `--contact-visibility`) rt_contact.rs copies the occlusion before it folds the traced term in.
             // (`--light-field`) light_field.rs copies it before it writes the cache's light in.
-            let ao_extra = if sampled || self.options.rt_contact || self.compiled.contact_visibility || self.compiled.light_field { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
-            let ao_view = ao_texture_with(&self.device, AO_FORMAT, alloc_size, ao_extra);
+            let ao_extra = if sampled || cfg!(test) || self.options.rt_contact || self.compiled.contact_visibility || self.compiled.light_field { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+            // (`--ao-chain`) `finish_ao_chain` can copy into it
+            let ao_view = ao_texture_with(&self.device, AO_FORMAT, alloc_size, ao_extra | wgpu::TextureUsages::COPY_DST);
             let z_view = ao_texture_with(&self.device, AO_Z_FORMAT, alloc_size, z_extra);
             let gi = self.ao_gi.as_ref().map(|p| {
-                let tmp = ao_texture_with(&self.device, AO_FORMAT, alloc_size, wgpu::TextureUsages::COPY_SRC);
-                let hist = ao_texture_with(&self.device, AO_FORMAT, alloc_size, wgpu::TextureUsages::COPY_DST);
-                let hist_z = ao_texture_with(&self.device, AO_Z_FORMAT, alloc_size, wgpu::TextureUsages::COPY_DST);
-                let mut fentries = vec![
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tmp) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&z_view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&ao_view) },
-                ];
-                if self.compiled.drs {
-                    fentries.push(wgpu::BindGroupEntry { binding: 3, resource: self.look_buf.as_entire_binding() });
-                }
-                let filter_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("ao-gi-filter-bg"),
-                    layout: &p.filter_bgl,
-                    entries: &fentries,
-                });
-                AoGiTarget { tmp, hist, hist_z, filter_bind, bind: None }
+                let usage = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+                let scratch = [(); 2].map(|()| ao_texture_with(&self.device, AO_FORMAT, alloc_size, usage));
+                let z_usage = if cfg!(test) { usage } else { wgpu::TextureUsages::COPY_DST };
+                let hist_z = ao_texture_with(&self.device, AO_Z_FORMAT, alloc_size, z_usage);
+                let filter_bind = [0, 1].map(|c| self.ao_filter_bind(&p.filter_bgl, &scratch[c], &z_view, &ao_view, None));
+                AoGiTarget { scratch, hist_z, cur: 0, filter_bind, bind: [None, None], chain: None }
             });
             *ao = Some(AoTarget { size: alloc_size, ao_view, z_view, bind: None, gi });
             created = true;
         }
         let t = ao.as_mut().unwrap();
+        // (`--ao-chain`) this frame's request, and nothing left of an earlier frame's
+        let consumed = {
+            let mut c = self.ao_chain.lock().unwrap();
+            c.at = None;
+            std::mem::take(&mut c.requested)
+        };
         // (`--screen-gi` / `--station-gi` / `--global-gi`) the gather, its filter and the history's copies, in place of the 4 m search.
         // Underground inside a station volume with `--station-patina` (and without `--global-gi`), honor
         // `--station-gi` / `--no-station-gi` directly even when `--play-look` enables outdoor `--screen-gi`,
@@ -7707,14 +7847,17 @@ impl LookGpu {
         };
         if let (Some(p), Some(g), true) = (self.ao_gi.as_ref(), t.gi.as_mut(), run_gi) {
             let ht = hdr.texture();
-            if g.bind.as_ref().is_none_or(|(d, h, _)| d != dt || h != ht) {
+            // (`--ao-chain`) only over the whole target: a copy takes the frame's own extent
+            let chained = !sampled && !self.compiled.drs && dispatch_size == alloc_size && crate::ao_chain::wanted();
+            let cur = g.cur;
+            if g.bind[cur].as_ref().is_none_or(|(d, h, _)| d != dt || h != ht) {
                 crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
                 let far = self.ao_sun.then(|| self.lighting_bound.lock().unwrap().far_shadow_map.clone());
                 let mut entries = vec![
                     wgpu::BindGroupEntry { binding: 0, resource: self.look_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(hdr) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&g.tmp) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&g.scratch[cur]) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&t.z_view) },
                 ];
                 if let Some(f) = far.as_ref() {
@@ -7727,32 +7870,55 @@ impl LookGpu {
                 if let Some(c) = self.canopy.as_ref() {
                     c.bind_entries(&mut entries); // (`--canopy-light`) the crowns' map
                 }
-                entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&g.hist) });
+                entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&g.scratch[1 - cur]) });
                 entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&g.hist_z) });
                 entries.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.ao_sampler) });
                 if self.ao_iv {
                     entries.push(wgpu::BindGroupEntry { binding: 9, resource: self.interior_volumes_buf.as_entire_binding() });
                 }
                 let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ao-gi-bg"), layout: &p.gather_bgl, entries: &entries });
-                g.bind = Some((dt.clone(), ht.clone(), bg));
+                g.bind[cur] = Some((dt.clone(), ht.clone(), bg));
             }
             let tw0 = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + Q_AO), end_of_pass_write_index: None });
             let tw1 = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(b + Q_AO + 1) });
+            let filter_chain = chained.then(|| p.filter_chain.get_or_init(|| self.ao_filter_chain()));
+            if let Some((_, bgl)) = filter_chain
+                && g.chain.is_none()
+            {
+                let staging = ao_texture_with(&self.device, AO_FORMAT, alloc_size, wgpu::TextureUsages::COPY_SRC);
+                let binds = [0, 1].map(|c| [&t.ao_view, &staging].map(|out| self.ao_filter_bind(bgl, &g.scratch[c], &t.z_view, out, Some(&g.hist_z))));
+                g.chain = Some(AoChainTarget { staging, binds });
+            }
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao gi"), timestamp_writes: tw0 });
                 pass.set_pipeline(&p.gather);
-                pass.set_bind_group(0, &g.bind.as_ref().unwrap().2, &[]);
+                pass.set_bind_group(0, &g.bind[cur].as_ref().unwrap().2, &[]);
                 pass.dispatch_workgroups(dispatch_size.0.div_ceil(8), dispatch_size.1.div_ceil(8), 1);
             }
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ao gi filter"), timestamp_writes: tw1 });
-                pass.set_pipeline(&p.filter);
-                pass.set_bind_group(0, &g.filter_bind, &[]);
+                match (filter_chain, g.chain.as_ref()) {
+                    (Some((pipeline, _)), Some(c)) => {
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &c.binds[cur][usize::from(consumed)], &[]);
+                    }
+                    _ => {
+                        pass.set_pipeline(&p.filter);
+                        pass.set_bind_group(0, &g.filter_bind[cur], &[]);
+                    }
+                }
                 pass.dispatch_workgroups(dispatch_size.0.div_ceil(8), dispatch_size.1.div_ceil(8), 1);
             }
-            let extent = wgpu::Extent3d { width: dispatch_size.0, height: dispatch_size.1, depth_or_array_layers: 1 };
-            enc.copy_texture_to_texture(g.tmp.texture().as_image_copy(), g.hist.texture().as_image_copy(), extent);
-            enc.copy_texture_to_texture(t.z_view.texture().as_image_copy(), g.hist_z.texture().as_image_copy(), extent);
+            if chained {
+                g.cur = 1 - cur;
+                if consumed && let Some(c) = &g.chain {
+                    self.put_ao_chain(c.staging.clone());
+                }
+            } else {
+                let extent = wgpu::Extent3d { width: dispatch_size.0, height: dispatch_size.1, depth_or_array_layers: 1 };
+                enc.copy_texture_to_texture(g.scratch[cur].texture().as_image_copy(), g.scratch[1 - cur].texture().as_image_copy(), extent);
+                enc.copy_texture_to_texture(t.z_view.texture().as_image_copy(), g.hist_z.texture().as_image_copy(), extent);
+            }
             drop(ao);
             if created {
                 self.rebuild_main_bg();
@@ -7808,6 +7974,85 @@ impl LookGpu {
         let mut st = self.state.lock().unwrap();
         st.ao_made = st.cur_cam.map(|(vp, eye, fwd, _)| (vp, eye, fwd, producer_full));
         Some((false, producer_full))
+    }
+
+    /// (`--ao-chain`, tests) the target, the view depth, the history and its depth,
+    /// and whether the chain's own target exists.
+    #[cfg(test)]
+    pub(crate) fn ao_chain_textures(&self) -> Option<([wgpu::Texture; 4], bool)> {
+        let ao = self.ao.lock().unwrap();
+        let t = ao.as_ref()?;
+        let g = t.gi.as_ref()?;
+        let views = [&t.ao_view, &t.z_view, &g.scratch[1 - g.cur], &g.hist_z];
+        Some((views.map(|v| v.texture().clone()), g.chain.is_some()))
+    }
+
+    /// (`--screen-gi`) the filter's group: the gather's blend and its depth into
+    /// `out`, and (`--ao-chain`) the depth into the history `hist_z`.
+    fn ao_filter_bind(&self, bgl: &wgpu::BindGroupLayout, blend: &wgpu::TextureView, z: &wgpu::TextureView, out: &wgpu::TextureView, hist_z: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(blend) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(z) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(out) },
+        ];
+        if self.compiled.drs {
+            entries.push(wgpu::BindGroupEntry { binding: 3, resource: self.look_buf.as_entire_binding() });
+        }
+        if let Some(h) = hist_z {
+            entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(h) });
+        }
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ao-gi-filter-bg"), layout: bgl, entries: &entries })
+    }
+
+    /// (`--ao-chain`) the filter with the history's depth as a second output
+    /// (never with `--dynamic-res`, which keeps the copies).
+    fn ao_filter_chain(&self) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+        let source = with_shader_features(self.compiled, ao_gi_filter_source).replace("// ac: ", "");
+        let module = crate::pipeline_threads::module(&self.device, Some("surfaces_ao_gi_filter.wgsl"), &source);
+        let texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let storage = |format| wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 };
+        let entries = [(0, texture), (1, texture), (2, storage(AO_FORMAT)), (4, storage(AO_Z_FORMAT))]
+            .map(|(binding, ty)| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None });
+        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ao-gi-filter-chain-bgl"), entries: &entries });
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ao-gi-filter-chain-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ao_gi_filter_chain"),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("ao_gi_filter"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        (pipeline, bgl)
+    }
+
+    /// (`--ao-chain`) The next `encode_ao` may leave its result where the light
+    /// field feed or (`contact_follows`) the contact pass reads it. The caller
+    /// ends the frame's chain with `finish_ao_chain`.
+    pub(crate) fn request_ao_chain(&self, contact_follows: bool) {
+        let mut c = self.ao_chain.lock().unwrap();
+        c.requested = true;
+        c.contact_follows = contact_follows;
+    }
+
+    /// (`--ao-chain`) Where this frame's occlusion is while not in the target,
+    /// taken by the pass that reads it; with whether the contact pass follows.
+    pub(crate) fn take_ao_chain(&self) -> (Option<wgpu::TextureView>, bool) {
+        let mut c = self.ao_chain.lock().unwrap();
+        (c.at.take(), c.contact_follows)
+    }
+
+    /// (`--ao-chain`) A pass left its result in `at`, not in the target.
+    pub(crate) fn put_ao_chain(&self, at: wgpu::TextureView) {
+        self.ao_chain.lock().unwrap().at = Some(at);
+    }
+
+    /// (`--ao-chain`) Copy the occlusion into its target if a pass of the chain did not run.
+    pub(crate) fn finish_ao_chain(&self, enc: &mut wgpu::CommandEncoder) {
+        let Some(at) = self.ao_chain.lock().unwrap().at.take() else { return };
+        if let Some(t) = self.ao.lock().unwrap().as_ref() {
+            enc.copy_texture_to_texture(at.texture().as_image_copy(), t.ao_view.texture().as_image_copy(), at.texture().size());
+        }
     }
 
     /// (`--screen-reflect`, the reflect track) the occlusion pass's half-resolution
@@ -8716,6 +8961,10 @@ impl LookGpu {
         let smooth = self.options.lighting.smooth_time;
         let turned = smooth && st.cascade_dirs.iter().any(|d| d.is_none_or(|d| crate::smooth_time::angle_deg(d, f.key_dir) > crate::smooth_time::REFIT_DEG));
         let mask = refresh_mask(st.force_all, jumped, turned, self.options.stable_car_shadows, st.rotation, one_cascade());
+        if st.force_all || jumped || turned {
+            let cause = if st.force_all { "forced" } else if jumped { "camera jump" } else { "sun turned" };
+            crate::cache_log::note("sun_cascades", cause, CASCADES as u64);
+        }
         let mask = if self.compiled.stable_shadows && shadows_on && one_cascade().is_none() {
             shadow_coverage_mask(mask, &cc, &st.last_cascades, &fitted, self.options.lighting.cascade_blend, self.options.soft_shadows)
         } else {
@@ -8976,7 +9225,8 @@ impl LookGpu {
                 look.skyline_band_peak as f32,
             ],
             haze_tint: v4(look.haze_tint, taau_scale_lane as f64),
-            veil_tint: v4(look.veil_tint, 0.0),
+            // w: (`--one-lawn`) the lawn's cover and dryness for its blades and ground; else 0
+            veil_tint: v4(look.veil_tint, if crate::lawn_blades::clump_sward_enabled() && crate::one_lawn::on() { crate::one_lawn::live(cam.eye.x as f64, cam.eye.z as f64).look_lane() as f64 } else { 0.0 }),
             disc: v4(f.disc, f.disc_radius.cos()),
             post0: [tone::aces_neutral_inverse(tone::HIGHLIGHT_START_DISPLAY) as f32, tone::HIGHLIGHT_SCALE as f32, look.grade_saturation as f32, look.grade_contrast as f32],
             post1: [look.grade_brightness as f32, look.finish_balance as f32, look.finish_vibrance as f32, look.finish_vignette as f32],
@@ -9033,7 +9283,10 @@ impl LookGpu {
             // (`--look cinematic`, stage L2: more lit homes, the screens' share and flicker; rooms.rs `drive_look`)
             // (`--lit-windows`: the occupancy as lit rooms, rooms.rs `lit_windows_env`; off, the drive's own)
             rooms_env: crate::rooms::lit_windows_env(crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).0, self.options.lit_windows),
-            rooms_work: crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).1,
+            rooms_work: crate::room_pixels::drive(
+                crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).1,
+                focal_px, eff_scale, self.sky.options().taa || metalfx_on || tsr_on,
+            ),
             wx: [(m.profile.overcast * wx_keep) as f32, (m.profile.isotropy * wx_keep) as f32, (m.profile.desaturation * wx_keep) as f32, if m.ext.on { 1.0 } else { 0.0 }], // eo-look `SkyExt`
             cove: [if self.options.cove_sediment && self.options.cove_detail { 1.0 / eo_data::groundscale::scale() as f32 } else { 0.0 },
                 if self.options.cove_detail && self.options.cove_daylight { eo_water::optics::COVE_DAYLIGHT_KD } else { 0.0 }, self.options.ocean_life as u8 as f32, self.options.dive_detail as u8 as f32],
@@ -9097,6 +9350,9 @@ impl LookGpu {
             u.lx[LX_FINISH_WEATHER][0] = sky.wet_override.unwrap_or(t.weather.wetness as f32).clamp(0.0, 1.0);
         }
         u.lx[LX_FINISH_WEATHER][1] = transport as f32;
+        if crate::pane_weather::on() && let Some(t) = terms {
+            u.lx[LX_FINISH_WEATHER][2..].copy_from_slice(&crate::pane_weather::outdoor_air(&t.weather));
+        }
         let garage_indoor = if regional { 0. } else { *self.garage_indoor.lock().unwrap() };
         populate_occluder_lx(&mut u, self.sky.options().phys_sky);
         if self.compiled.sky_transport && u.hemi_sky[3] > 0.0
@@ -9204,11 +9460,18 @@ impl LookGpu {
         }
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
+        if crate::rooms::real_windows() {
+            u.lx[LX_GLASS..LX_OPENINGS].copy_from_slice(&crate::glass_types::rows(regional));
+        }
+        if crate::window_openings::on() {
+            u.lx[LX_OPENINGS..].copy_from_slice(&crate::window_openings::rows_now(self.time_of_day()));
+        }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
                 self.options.shadow_slope_bias || self.options.z_stabilize);
         }
         queue.write_buffer(&self.look_buf, 0, bytemuck::bytes_of(&u));
+        crate::uniform_dump::note("look", bytemuck::bytes_of(&u));
         // `--photo-finish`: the photo pass's frame (the camera's ISO from the scene's light, the noise's seed, the lens).
         if let (Some(p), true) = (&self.photo, self.options.photo_finish > 0) {
             let (lamps, dome) = terms.map(|t| (t.lamps_on, t.weather.profile.brightness)).unwrap_or((0.0, 1.0));
@@ -9246,6 +9509,8 @@ impl LookGpu {
                 lift_car_w,
                 garage_indoor,
                 station_indoor,
+                (!regional && crate::indoor_meter::on()).then(|| self.eye_in_volumes(cam.eye.to_array())),
+                if !regional && crate::indoor_white::on() { self.eye_in_volumes(cam.eye.to_array()) } else { 0.0 },
             );
         }
         let mut planes = [[0f32; 4]; 18];
@@ -9300,10 +9565,17 @@ impl LookGpu {
             fitted_planes[c * 6..c * 6 + 6].copy_from_slice(&cas.planes);
         }
         queue.write_buffer(&self.cull_buf, 0, bytemuck::bytes_of(&p));
+        // (`--model-lods`) the finest map a cascade's list is drawn into: the
+        // first also fills the sun pages (6 m over 760 texels).
+        if let Some(m) = &self.model_lods {
+            let texel = |c: usize| cascades[c].texel_world as f32;
+            m.shadow_texels(queue, [texel(0).min(6.0 / 760.0), texel(1), texel(2)]);
+        }
         *self.cull_params.lock().unwrap() = (Some(p), every_cascade(&p, &fitted_planes), false);
         *self.shadow_planes.lock().unwrap() = (planes, mask);
         *self.shadow_ranges.lock().unwrap() = None; // the renderer sets this update's (draw_ranges)
         *self.shadow_bounds.lock().unwrap() = None; // and the bounded draws' (bounds.rs)
+        *self.shadow_caps.lock().unwrap() = [u32::MAX; 3];
         for (c, cas) in cascades.iter().enumerate() {
             let mut bytes = [0f32; 20];
             for col in 0..4 {
@@ -9352,8 +9624,37 @@ impl LookGpu {
         self.shadows_active()
     }
 
-    pub(crate) fn encode_shadow_cull(&self, enc: &mut wgpu::CommandEncoder, active: bool, ts: Option<(&wgpu::QuerySet, u32)>) {
-        enc.clear_buffer(&self.shadow_counters, 0, None);
+    /// (`--model-lods`) The sun casters' cull again, each cascade taking a
+    /// Model's level by its own texel.
+    pub(crate) fn attach_model_lods(&mut self, device: &wgpu::Device, object_buf: &wgpu::Buffer, group_buf: &wgpu::Buffer, lods: std::sync::Arc<crate::model_lods::ModelLods>) {
+        let cs = wgpu::ShaderStages::COMPUTE;
+        let buffer = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: cs, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None }, count: None };
+        let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow-cull-bgl"),
+            entries: &[buffer(0, wgpu::BufferBindingType::Uniform), buffer(1, storage(true)), buffer(2, storage(true)), buffer(3, storage(false)), buffer(4, storage(false)), buffer(crate::model_lods::SHADOW_BINDING, storage(false))],
+        });
+        let buffers = [&self.cull_buf, object_buf, group_buf, &self.shadow_draws, &self.shadow_counters, &lods.buf];
+        let entries: Vec<_> = buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+        self.cull_bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("shadow-cull-bg"), layout: &bgl, entries: &entries });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-cull-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_shadow_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(shadow_cull_source(true).into()) });
+        self.cull_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("shadow_cull"), layout: Some(&layout), module: &module, entry_point: Some("shadow_cull"), compilation_options: Default::default(), cache: None });
+        self.model_lods = Some(lods);
+    }
+
+    /// `refreshed`: the cascades whose lists this cull fills (`cleared_shadow_counters`).
+    pub(crate) fn encode_shadow_cull(&self, enc: &mut wgpu::CommandEncoder, active: bool, refreshed: u32, ts: Option<(&wgpu::QuerySet, u32)>) {
+        if active && crate::lab::toggle_bool("shadow_counts_rest", true) {
+            for (offset, size) in cleared_shadow_counters(refreshed) {
+                enc.clear_buffer(&self.shadow_counters, offset, Some(size));
+            }
+        } else {
+            enc.clear_buffer(&self.shadow_counters, 0, None);
+        }
+        if let Some(m) = &self.model_lods {
+            m.clear_shadows(enc);
+        }
         {
             let tw = ts.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + Q_SHADOW_CULL), end_of_pass_write_index: Some(b + Q_SHADOW_CULL + 1) });
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("shadow-cull"), timestamp_writes: tw });
@@ -9385,7 +9686,7 @@ impl LookGpu {
                 wrote = true;
             }
         }
-        self.encode_shadow_cull(enc, active, None);
+        self.encode_shadow_cull(enc, active, u32::MAX, None);
         wrote
     }
 
@@ -9439,7 +9740,7 @@ impl LookGpu {
                 crate::clear_list(enc, &self.shadow_draws, c as u64 * self.object_count as u64 * crate::DRAW_ARGS_BYTES, b[c], crate::DRAW_ARGS_BYTES);
             }
         }
-        self.encode_shadow_cull(enc, active, ts);
+        self.encode_shadow_cull(enc, active, mask, ts);
         // Only the refreshed cascades get a pass; the others keep their maps.
         // With nothing to refresh, one empty pass still carries the timestamps.
         let list: Vec<usize> = (0..CASCADES).filter(|c| mask & (1 << c) != 0).collect();
@@ -9494,13 +9795,25 @@ impl LookGpu {
         self.bind_casters(pass, c, vertex, index);
         let offset = c as u64 * n as u64 * crate::DRAW_ARGS_BYTES;
         if self.compact {
-            crate::draw_compacted(pass, bounds.map(|b| b[c]), self.shadow_lists.as_ref(), c, &self.shadow_draws, offset, &self.shadow_counters, c as u64 * 4, n);
+            let cap = n.min(self.shadow_caps.lock().unwrap()[c]);
+            crate::draw_compacted(pass, bounds.map(|b| b[c]), self.shadow_lists.as_ref(), c, &self.shadow_draws, offset, &self.shadow_counters, c as u64 * 4, cap);
         } else if let Some(r) = self.shadow_ranges.lock().unwrap().as_ref() {
             // the blocks of slots the cascade's cull can fill, in slot order
             crate::draw_ranges::draw(pass, &self.shadow_draws, offset, &r[c]);
         } else {
             pass.multi_draw_indexed_indirect(&self.shadow_draws, offset, n);
         }
+    }
+
+    /// The commands cascade `c`'s compacted list would be drawn with, uncapped
+    /// (None: fixed slots, which a count cannot shorten).
+    pub(crate) fn shadow_list_bound(&self, c: usize) -> Option<u32> {
+        let planned = self.bounded.then(|| self.shadow_bounds.lock().unwrap().map_or(0, |b| b[c]));
+        self.compact.then(|| planned.or_else(|| self.shadow_lists.as_ref().map(|l| l.bound(c))).unwrap_or(self.object_count).min(self.object_count))
+    }
+
+    pub(crate) fn set_shadow_caps(&self, caps: [u32; 3]) {
+        *self.shadow_caps.lock().unwrap() = caps;
     }
 
     /// the planes (6 per cascade) and the refresh mask the last `update` gave the shadow cull.
@@ -10077,7 +10390,7 @@ fn clump_sward_ground_is_opt_in_and_valid_across_combinations() {
                     .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&source)));
                 if label == "terrain" && source.contains(crate::yards::YD_STUB_WGSL) {
                     let yards_live = format!(
-                        "\nconst YD_ON: bool = true;\nconst YD_CANOPY: bool = true;\nconst YD_TONES: array<vec3<f32>, 4> = array<vec3<f32>, 4>(vec3<f32>(0.1), vec3<f32>(0.1), vec3<f32>(0.3), vec3<f32>(0.2));\nconst YD_LITTER: vec3<f32> = vec3<f32>(0.06);\nconst YD_RATIO_MAX: f32 = 2.0;\nconst YD_PLANTS_M: vec2<f32> = vec2<f32>(35.0, 65.0);\n{}\n",
+                        "\nconst YD_ON: bool = true;\nconst YD_CANOPY: bool = true;\nconst YD_TONES: array<vec3<f32>, 4> = array<vec3<f32>, 4>(vec3<f32>(0.1), vec3<f32>(0.1), vec3<f32>(0.3), vec3<f32>(0.2));\nconst YD_LITTER: vec3<f32> = vec3<f32>(0.06);\nconst YD_RATIO_MAX: f32 = 2.0;\nconst YD_PLANTS_M: vec2<f32> = vec2<f32>(35.0, 65.0);\nconst YD_PLANS: u32 = 2u;\n{}\n",
                         crate::wgsl!("yards.wgsl"),
                     );
                     let with_yards = source.replacen(crate::yards::YD_STUB_WGSL, &yards_live, 1);
@@ -11078,6 +11391,41 @@ mod rt_shadows_tests {
         }
     }
 
+    /// Read-backs in step with the cascades' rotation (one frame in four, at any phase) find
+    /// every cascade's count; with every word cleared they find one cascade's 0 for ever.
+    #[test]
+    fn a_read_back_in_step_with_the_cascades_finds_every_count() {
+        const TRUE: [u32; CASCADES] = [300, 4583, 4778];
+        let sampled = |phase: usize, rests: bool| {
+            let mut words = [0u32; SHADOW_COUNTER_WORDS];
+            let mut least = [u32::MAX; CASCADES];
+            for frame in 0..32 {
+                let mask = refresh_mask(frame == 0, false, false, true, frame, None);
+                if rests {
+                    for (offset, size) in cleared_shadow_counters(mask) {
+                        words[offset as usize / 4..(offset + size) as usize / 4].fill(0);
+                    }
+                } else {
+                    words.fill(0);
+                }
+                assert!(words[CASCADES..].iter().all(|w| *w == 0), "the triangles and the guards start at 0");
+                for c in (0..CASCADES).filter(|c| mask & (1 << c) != 0) {
+                    assert_eq!(words[c], 0, "a list the cull fills starts at 0");
+                    words[c] = TRUE[c];
+                    words[CASCADES + c] = 7;
+                }
+                if frame % 4 == phase {
+                    least = std::array::from_fn(|c| least[c].min(words[c]));
+                }
+            }
+            least
+        };
+        for phase in 0..4 {
+            assert_eq!(sampled(phase, true), TRUE, "phase {phase}");
+            assert!(sampled(phase, false)[1..].contains(&0), "phase {phase}: the fault this repairs");
+        }
+    }
+
     #[test]
     fn stable_car_shadows_refreshes_c0_every_frame_and_preserves_staggered_schedule() {
         assert!(LookOptions::default().stable_car_shadows);
@@ -11157,6 +11505,7 @@ mod rt_shadows_tests {
                 for flags in [0, F_STREET, F_TEXTURED, F_GLASS, landmark] {
                     let m = crate::authored::GpuMaterial { flags, ..crate::authored::GpuMaterial::vertex_colour() };
                     validate("mapped reflection probe", &city_material_probe(Some(flags)));
+                    validate("quiet reflection probe", &crate::quiet_probe_faces::source(city_material_probe(Some(flags))));
                     validate("mapped opaque draw", &city_material_source(&[m], 0, false));
                 }
             });
@@ -12048,9 +12397,11 @@ mod window_daylight_tests {
 
     #[test]
     fn window_daylight_is_one_constant_and_validates() {
+        for real in [false, true] {
         let f = ShaderFeatures {
             hybrid_rooms: true,
             window_sunlight: true,
+            window_glass: true, // (`--real-windows` acts on its zones and film)
             glass_rt: true,
             rt_reflect: true,
             unified_reflect: true,
@@ -12066,13 +12417,16 @@ mod window_daylight_tests {
             ] {
                 assert!(src.contains("const SF_HYBRID_ROOMS: bool = true;") && src.contains("const SF_GLASS_RT: bool = true;"), "{name}: the paths the switch acts on");
                 assert!(src.contains("const RM_WIN_DAYLIGHT: bool = false;"), "{name}: off by default");
+                assert!(src.contains("const RM_REAL_WIN: bool = false;"), "{name}: real windows off by default");
                 let on = src.replacen("const RM_WIN_DAYLIGHT: bool = false;", "const RM_WIN_DAYLIGHT: bool = true;", 1);
+                let on = if real { on.replacen("const RM_REAL_WIN: bool = false;", "const RM_REAL_WIN: bool = true;", 1) } else { on };
                 let m = naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&m)
                     .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
             }
         });
+        }
     }
 }
 

@@ -237,6 +237,10 @@ pub struct OnFootAnchor {
 }
 
 pub struct Player {
+    /// The level velocity at which to step out of a swinging leaf's way, while no move key is held.
+    pub give_way: DVec3,
+    /// The last step could not: a wall, furniture or a drop.
+    pub give_way_stuck: bool,
     pub character: Character,
     pub momentum: Momentum,
     /// Camera yaw, the JS convention: forward = (sin yaw, 0, cos yaw).
@@ -342,6 +346,8 @@ const BLEND_JUMP_RAD: f64 = 0.6;
 impl Player {
     pub fn new(feet: DVec3, yaw: f64) -> Self {
         Self {
+            give_way: DVec3::ZERO,
+            give_way_stuck: false,
             character: Character::new(feet),
             momentum: Momentum::default(),
             yaw,
@@ -569,6 +575,16 @@ impl Player {
         let v = Vehicle::spawn(world, config.spec(), datum, yaw);
         self.vehicles.push(v);
         self.vehicles.len() - 1
+    }
+
+    /// Take the player's last car out of the world with its crash record. Its index names a car
+    /// everywhere, so only the last can go. False when there is none or the player sits in it.
+    pub fn remove_last_vehicle(&mut self, world: &mut CollisionWorld) -> bool {
+        let Some(last) = self.vehicles.len().checked_sub(1).filter(|&i| self.mode != Mode::Driving(i)) else { return false };
+        let car = self.vehicles.remove(last);
+        world.physics.remove_body(car.body);
+        world.damage.forget_player_car(last);
+        true
     }
 
     /// The feet (on foot, and the body in the seat when driving): what the app's feeds read.
@@ -984,6 +1000,7 @@ impl Player {
                 }
             }
             Mode::Driving(i) => {
+                world.damage.follow_crashes(&mut self.vehicles);
                 let wx = self.weather;
                 for (k, v) in self.vehicles.iter_mut().enumerate() {
                     if k == i {
@@ -1180,7 +1197,24 @@ impl Player {
         // a running escalator under a grounded body carries it along its belt, up or down the incline with it;
         // the walker's own stride on it is what is left
         let belt = if self.character.grounded { self.character.ride(world, world.buildings.decks.belt_velocity(before) * dt) } else { DVec3::ZERO };
+        // a step back from a leaf goes through the same sweep; any move key takes over, and never off a drop
+        let mut back = DVec3::ZERO;
+        self.give_way_stuck = false;
+        if self.give_way != DVec3::ZERO && input.move_x == 0.0 && input.move_y == 0.0 && self.character.grounded {
+            let step = self.give_way.clamp_length_max(crate::world::GIVE_WAY_MPS) * dt;
+            let feet = self.character.feet();
+            let ahead = feet + step + self.give_way.normalize_or_zero() * 0.2 + DVec3::Y * 0.4;
+            if world.raycast(ahead, DVec3::NEG_Y, 0.75, crate::world::layer::WORLD | crate::world::layer::STREET, None).is_some() {
+                back = step;
+                (dx, dz) = (dx + step.x, dz + step.z);
+            } else {
+                self.give_way_stuck = true;
+            }
+        }
         let (result, floor) = self.character.step_before_physics(world, dx, dz, true);
+        if back != DVec3::ZERO && result.moved.dot(back) < 0.25 * back.length_squared() {
+            self.give_way_stuck = true;
+        }
         if !shafts.is_empty() && self.lift_shafts.len() == shafts.len() {
             let cur = self.character.feet();
             let mut safe = cur;
@@ -1693,6 +1727,16 @@ impl Player {
         let vertical = (feet.y - v.datum(world).y).abs();
         (distance <= tuning::VEHICLE_INTERACT_RANGE_M && vertical <= 3.0
             && Self::vehicle_path_clear(world, v, self.character.position)).then_some(distance)
+    }
+
+    /// The player's car: the one it drives, else the nearest of its own.
+    pub fn own_car(&self, world: &CollisionWorld) -> Option<usize> {
+        if let Mode::Driving(i) = self.mode {
+            return Some(i);
+        }
+        let at = self.position(world);
+        let far = |v: &Vehicle| v.datum(world).distance_squared(at);
+        self.vehicles.iter().enumerate().min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(i, _)| i)
     }
 
     /// The nearest car with a clear path to the walker.

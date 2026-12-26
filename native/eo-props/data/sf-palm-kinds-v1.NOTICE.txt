@@ -1,0 +1,8 @@
+sf-palm-kinds-v1.json
+
+Plant data typed by hand for the grown palms (--grown-palms): facts (counts and
+sizes) from the pages listed in the file's "sources" (Wikipedia text is CC BY-SA
+4.0; NC State Extension Gardener Plant Toolbox), no text copied. Numbers not in a
+source are listed in each record's "inferred". The variants' heights are
+percentiles of DataSF's Street Tree Inventory (tkzw-k3nq, PDDL 1.0). The photos
+named in "photos" were looked at only; none is in this repository.

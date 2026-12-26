@@ -1,0 +1,35 @@
+{
+ "version": "items-cafe_beams-v1",
+ "title": "cafe beams",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "324 triangles brought to 324"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_beams": {
+   "path": "external/household-items/cafe_beams/cafe_beams.glb",
+   "sha256": "f6997452518438d7c1de37e1266529df18cd990d363f3d4d1a87993d2698d0f6",
+   "bytes": 1323228,
+   "triangles": 324,
+   "dimensionsM": [
+    5.3,
+    0.09,
+    3.54
+   ],
+   "sourceSha256": "f6997452518438d7c1de37e1266529df18cd990d363f3d4d1a87993d2698d0f6",
+   "sourceBytes": 1323228
+  }
+ },
+ "sources": [
+  {
+   "asset": "painted_plaster_wall",
+   "page": "https://polyhaven.com/a/painted_plaster_wall",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

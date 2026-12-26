@@ -178,6 +178,13 @@ impl Crush {
         (2.0 * r * i1, 2.0 * r * i2)
     }
 
+    /// The force of a crush over `width_m` against its depth at the centre: where it starts, N,
+    /// and what it gains a metre, N/m (the slope of `energy_j`).
+    pub fn force_line(&self, width_m: f64) -> [f64; 2] {
+        let (p1, p2) = self.profile(width_m);
+        [self.a_n_per_m * p1, self.b_n_per_m2 * p2]
+    }
+
     /// The energy that crushes the centre of a hit over `width_m` to `depth_m`, J:
     /// `w A^2 / (2 B)` plus the integral over the engaged width of `A c + B c^2 / 2` along the
     /// crush profile. For a flat profile this is Campbell's `w (A C + B C^2 / 2 + A^2 / (2 B))`.
@@ -255,6 +262,33 @@ pub struct Dent {
     pub zone_m: f64,
 }
 
+/// The deepest a dent is drawn, m (why: eo-app `agents/dents.rs`).
+pub const DRAWN_DEPTH_M: f64 = 0.45;
+
+/// The most of a dent's crush zone drawn as depth, along the car.
+pub const DRAWN_CRUSH_FRACTION: f64 = 0.55;
+
+/// The same from the side: the zone is a frontal test's, and a door is thinner than a front.
+pub const DRAWN_SIDE_FRACTION: f64 = 0.35;
+
+/// The share of the zone behind the face that goes back whole, drawn: the skin and what sits
+/// close behind it (the bumper's beam, the lamps' housings), which an even squeeze would press
+/// through each other. The rest of the zone takes the squeeze.
+pub const DRAWN_STACK_FRACTION: f64 = 0.25;
+
+/// The share of its zone a dent is drawn deep at most, by how far it runs along the car.
+fn drawn_fraction(d: &Dent) -> f64 {
+    let along = d.inward.normalize_or_zero().z.powi(2);
+    DRAWN_SIDE_FRACTION + (DRAWN_CRUSH_FRACTION - DRAWN_SIDE_FRACTION) * along
+}
+
+/// One dent's drawn depth: at most `DRAWN_DEPTH_M` and its share of its crush zone
+/// (`DRAWN_CRUSH_FRACTION` along the car, `DRAWN_SIDE_FRACTION` across it).
+pub fn drawn_depth(d: &Dent) -> f64 {
+    let zone = if d.zone_m.is_finite() && d.zone_m > 0.0 { d.zone_m * drawn_fraction(d) } else { 0.0 };
+    d.depth_m.min(DRAWN_DEPTH_M).min(zone)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Hit {
     first_s: f64,
@@ -325,6 +359,27 @@ impl CrashMarks {
         }
     }
 
+    /// The dents the hits still gathering have made so far, oldest first.
+    pub fn growing(&self) -> impl Iterator<Item = Dent> + '_ {
+        self.open.iter().filter_map(|h| self.dent(h))
+    }
+
+    /// What a hit leaves: None under the no-crush energy.
+    fn dent(&self, h: &Hit) -> Option<Dent> {
+        let depth = self.crush.depth_m(h.energy_j, h.width_m);
+        let inward = h.weighted_inward.normalize_or_zero();
+        (depth > 0.0 && inward != DVec3::ZERO).then(|| Dent {
+            time_s: h.first_s,
+            point: h.weighted_point / h.energy_j,
+            inward,
+            energy_j: h.energy_j,
+            width_m: h.width_m,
+            depth_m: depth,
+            radius_m: self.crush.radius_m(h.width_m),
+            zone_m: self.crush.max_crush_m,
+        })
+    }
+
     /// Close every hit whose window (`SETTLE_S` from its first contact) has passed by `now_s`.
     /// Each closes once: under the no-crush energy it is dropped and leaves nothing; over it,
     /// it becomes a dent. Returns the dents this call added, oldest first.
@@ -340,21 +395,8 @@ impl CrashMarks {
         });
         closing.sort_by(|a, b| a.first_s.total_cmp(&b.first_s));
         for h in closing {
-            let depth = self.crush.depth_m(h.energy_j, h.width_m);
-            let inward = h.weighted_inward.normalize_or_zero();
-            if !(depth > 0.0) || inward == DVec3::ZERO {
-                continue;
-            }
-            self.dents.push(Dent {
-                time_s: h.first_s,
-                point: h.weighted_point / h.energy_j,
-                inward,
-                energy_j: h.energy_j,
-                width_m: h.width_m,
-                depth_m: depth,
-                radius_m: self.crush.radius_m(h.width_m),
-                zone_m: self.crush.max_crush_m,
-            });
+            let dent = self.dent(&h);
+            self.dents.extend(dent);
         }
         &self.dents[before..]
     }
@@ -370,6 +412,74 @@ fn falloff(t: f64) -> f64 {
     }
 }
 
+/// How unevenly fronts fold: one standard deviation of each, as a share of the mean crush. All
+/// zero: every dent is the same smooth dish. Measured on the class's barrier tests
+/// (`vehicle/all` `crash_uneven`), whose mean profile is that dish.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Uneven {
+    /// More on one side than the other: at the edge of the engaged width.
+    pub lean: f64,
+    /// Flatter or deeper in the middle.
+    pub bow: f64,
+    /// Each of the six points a test measures, on its own.
+    pub point: f64,
+}
+
+/// One dent's own way of folding, across the engaged width from -1 to 1.
+struct Folds {
+    lean: f64,
+    bow: f64,
+    points: [f64; 6],
+    /// The dish at the edge of the width, and its mean over the six points.
+    edge: f64,
+    mean: f64,
+    /// The deepest of it all, so that a dent stays as deep as its crush.
+    top: f64,
+}
+
+impl Folds {
+    /// The same for the same hit, however far it has folded.
+    fn of(uneven: &Uneven, d: &Dent) -> Self {
+        let n = d.inward.to_array();
+        let way = (0..3).fold(0, |a, k| if n[k].abs() > n[a].abs() { k } else { a });
+        let mut seed = d.time_s.to_bits() ^ (way as u64 * 2 + u64::from(n[way] < 0.0)) << 1;
+        // splitmix64; twelve of them in 0 to 1 less 6 have a deviation of 1.
+        let mut draw = || {
+            let one = |seed: &mut u64| {
+                *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let z = (*seed ^ *seed >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                let z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+                ((z ^ z >> 31) >> 11) as f64 / (1u64 << 53) as f64
+            };
+            ((0..12).map(|_| one(&mut seed)).sum::<f64>() - 6.0).clamp(-2.0, 2.0)
+        };
+        let half = 0.5 * d.width_m / d.radius_m;
+        let mut f = Self { lean: uneven.lean * draw(), bow: uneven.bow * draw(), points: std::array::from_fn(|_| uneven.point * draw()), edge: falloff(half), mean: 0.0, top: 1.0 };
+        f.mean = SIX.map(|x| falloff(x * half)).iter().sum::<f64>() / 6.0;
+        f.top = (-20..=20).map(|k| f64::from(k) / 20.0).map(|x| f.at(x, falloff(x * half))).fold(f64::MIN_POSITIVE, f64::max);
+        f
+    }
+
+    /// The share of the depth at `x`, where the dish has `dish`.
+    fn at(&self, x: f64, dish: f64) -> f64 {
+        let x = x.clamp(-1.0, 1.0);
+        let along = (x + 1.0) * 2.5;
+        let k = (along as usize).min(4);
+        let point = self.points[k] + (self.points[k + 1] - self.points[k]) * (along - k as f64);
+        // The bow of a profile measured at six points has a mean of 0 over them.
+        let own = self.lean * x + self.bow * (x * x - 7.0 / 15.0) + point;
+        ((dish + self.mean * own * (dish / self.edge).min(1.0)) / self.top).max(0.0)
+    }
+}
+
+/// Where a barrier test measures the crush, over half the engaged width.
+const SIX: [f64; 6] = [-1.0, -0.6, -0.2, 0.2, 0.6, 1.0];
+
+/// How far up and down a level hit reaches, however narrow, m: as far as a barrier's over a
+/// sedan's whole width does (`Crush::radius_m`). A pole, a wall and another car are taller than
+/// the bumper, so the bonnet's edge goes back with it. An estimate: the record keeps no height.
+const TALL_M: f64 = 1.5;
+
 /// How far each cage point moves for a body's dents, in the cage's frame (metres), from the
 /// cage's rest points. Dents apply in record order. A dent compresses its crush zone along its
 /// direction: the cage's outermost point near the dent's axis marks the body's face there;
@@ -382,6 +492,22 @@ fn falloff(t: f64) -> f64 {
 /// its direction than it already is leaves it, so the same hit twice, or a smaller one after
 /// it, changes nothing.
 pub fn cage_offsets(rest: &[[f32; 3]], dents: &[Dent]) -> Vec<[f32; 3]> {
+    folded_offsets(rest, dents, &Uneven::default())
+}
+
+/// [`cage_offsets`], each dent folded its own way.
+pub fn folded_offsets(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven) -> Vec<[f32; 3]> {
+    pressed(rest, dents, uneven, 0.0)
+}
+
+/// [`folded_offsets`] as drawn: each dent at its `drawn_depth`, the first
+/// `DRAWN_STACK_FRACTION` of its zone going back whole.
+pub fn drawn_offsets(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven) -> Vec<[f32; 3]> {
+    let drawn: Vec<Dent> = dents.iter().map(|d| Dent { depth_m: drawn_depth(d), ..*d }).collect();
+    pressed(rest, &drawn, uneven, DRAWN_STACK_FRACTION)
+}
+
+fn pressed(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven, stack: f64) -> Vec<[f32; 3]> {
     let pts: Vec<DVec3> = rest.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let mut moved = vec![DVec3::ZERO; pts.len()];
     for d in dents {
@@ -389,22 +515,29 @@ pub fn cage_offsets(rest: &[[f32; 3]], dents: &[Dent]) -> Vec<[f32; 3]> {
         if n == DVec3::ZERO || !(d.depth_m > 0.0) || !(d.radius_m > 0.0) {
             continue;
         }
+        let folds = (*uneven != Uneven::default()).then(|| Folds::of(uneven, d));
+        let level = DVec3::Y.cross(n).normalize_or(DVec3::X);
+        let squeeze = if folds.is_some() && n.y.abs() < 0.7 { (d.radius_m / TALL_M).min(1.0) } else { 1.0 };
         // Each point's depth behind the dent's centre along its direction, and distance from its axis.
         let geo: Vec<(f64, f64)> = pts
             .iter()
             .map(|p| {
                 let rel = *p - d.point;
                 let along = rel.dot(n);
-                (along, (rel - n * along).length())
+                let off = rel - n * along;
+                (along, if squeeze < 1.0 { off.dot(level).hypot(off.dot(n.cross(level)) * squeeze) } else { off.length() })
             })
             .collect();
         let Some(face) = geo.iter().filter(|(_, across)| *across < d.radius_m).map(|(along, _)| *along).min_by(f64::total_cmp) else {
             continue;
         };
         let zone = d.zone_m.max(d.depth_m);
-        for (m, (along, across)) in moved.iter_mut().zip(&geo) {
+        let whole = stack * zone;
+        for ((m, (along, across)), p) in moved.iter_mut().zip(&geo).zip(&pts) {
             let behind = along - face;
-            let target = if behind < zone { d.depth_m * falloff(across / d.radius_m) * (1.0 - behind.max(0.0) / zone) } else { 0.0 };
+            let dish = falloff(across / d.radius_m);
+            let share = folds.as_ref().map_or(dish, |f| f.at((*p - d.point).dot(level) / (0.5 * d.width_m), dish));
+            let target = if behind < zone { d.depth_m * share * (1.0 - (behind - whole).max(0.0) / (zone - whole)) } else { 0.0 };
             let now = m.dot(n);
             if target > now {
                 *m += n * (target - now);
@@ -425,6 +558,68 @@ mod tests {
 
     fn hit(t: f64, x: f64, energy: f64) -> Contact {
         Contact { time_s: t, point: DVec3::new(x, 0.5, 2.3), inward: DVec3::NEG_Z, energy_j: energy, width_m: 0.5 }
+    }
+
+    /// A flat front, dented by a barrier over its whole width.
+    fn front(time_s: f64, uneven: &Uneven) -> Vec<f64> {
+        let rest: Vec<[f32; 3]> = (0..=40).map(|k| [k as f32 * 0.05 - 1.0, 0.5, 2.3]).collect();
+        let c = crush();
+        let dent = Dent { time_s, point: DVec3::new(0.0, 0.5, 2.3), inward: DVec3::NEG_Z, energy_j: 1.0, width_m: 1.5, depth_m: 0.3, radius_m: c.radius_m(1.5), zone_m: 0.6 };
+        folded_offsets(&rest, &[dent], uneven).iter().map(|o| -f64::from(o[2])).collect()
+    }
+
+    #[test]
+    fn crash_marks_no_two_hits_fold_alike_and_together_they_fold_as_the_tests_did() {
+        let uneven = Uneven { lean: 0.075, bow: 0.173, point: 0.072 };
+        let even = front(1.0, &Uneven::default());
+        assert_eq!(front(1.0, &uneven), front(1.0, &uneven), "one hit has one shape");
+        assert_ne!(front(1.0, &uneven), front(2.0, &uneven));
+        // The six points of 2,000 hits over their own mean, as a test's are read
+        // (fit_crush.py --uneven: as fitted, 0.087 and 0.188).
+        let at = |f: &[f64], x: f64| {
+            let k = (x * 0.75 + 1.0) / 0.05;
+            let i = k as usize;
+            f[i] + (f[i + 1] - f[i]) * (k - i as f64)
+        };
+        let own = |f: &[f64]| {
+            let c = SIX.map(|x| at(f, x));
+            let mean = c.iter().sum::<f64>() / 6.0;
+            c.map(|c| c / mean)
+        };
+        let dish = own(&even);
+        let (mut leans, mut bows, mut sums) = (vec![], vec![], [0.0; 6]);
+        for hit in 0..2000 {
+            let f = front(f64::from(hit) / 60.0, &uneven);
+            let deepest = f.iter().copied().fold(0.0, f64::max);
+            assert!((0.27..0.301).contains(&deepest), "hit {hit} is {deepest} m deep, 0.3 m was folded");
+            assert!(f.iter().all(|m| *m >= 0.0), "hit {hit} bulges out");
+            let off: Vec<f64> = own(&f).iter().zip(&dish).map(|(a, b)| a - b).collect();
+            let fit = |g: [f64; 6]| off.iter().zip(&g).map(|(o, g)| o * g).sum::<f64>() / g.iter().map(|g| g * g).sum::<f64>();
+            leans.push(fit(SIX));
+            bows.push(fit(SIX.map(|x| x * x - 7.0 / 15.0)));
+            sums.iter_mut().zip(own(&f)).for_each(|(s, c)| *s += c / 2000.0);
+        }
+        let deviation = |v: &[f64]| (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt();
+        println!("lean {:.3}, bow {:.3}, mean {sums:.3?} for {dish:.3?}", deviation(&leans), deviation(&bows));
+        assert!((deviation(&leans) - 0.087).abs() < 0.02 && (deviation(&bows) - 0.188).abs() < 0.04);
+        assert!(sums.iter().zip(&dish).all(|(a, b)| (a - b).abs() < 0.03), "{sums:?} {dish:?}");
+    }
+
+    #[test]
+    fn crash_marks_a_pole_dents_the_bonnet_edge_with_the_bumper_and_nothing_beside_it() {
+        let c = crush();
+        let radius_m = c.radius_m(0.3);
+        let pole = Dent { time_s: 3.0, point: DVec3::new(0.0, 0.45, 2.3), inward: DVec3::NEG_Z, energy_j: 1.0, width_m: 0.3, depth_m: 0.5, radius_m, zone_m: 0.6 };
+        let at = [[0.0, 0.45, 2.3], [0.0, 0.95, 2.3], [radius_m as f32 + 0.05, 0.95, 2.3], [-(radius_m as f32) - 0.05, 0.45, 2.3]];
+        let back = |uneven: &Uneven| folded_offsets(&at, &[pole], uneven).iter().map(|o| -o[2]).collect::<Vec<_>>();
+        let b = back(&Uneven { lean: 0.075, bow: 0.173, point: 0.072 });
+        assert!(b[0] > 0.35 && b[1] > 0.7 * b[0] && b[1] <= b[0] && b[2] == 0.0 && b[3] == 0.0, "{b:?}");
+        // Off, the round dish of before.
+        assert_eq!(back(&Uneven::default())[1], 0.0);
+        // A roof is hit from above: no way is up.
+        let roof = Dent { point: DVec3::ZERO, inward: DVec3::NEG_Y, ..pole };
+        let far = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.6], [0.6, 0.0, 0.0]];
+        assert!(folded_offsets(&far, &[roof], &Uneven { lean: 0.0, bow: 0.1, point: 0.0 })[1..].iter().all(|o| *o == [0.0; 3]));
     }
 
     #[test]
@@ -612,6 +807,28 @@ mod tests {
         // A dent as deep as its zone flattens the zone onto the back of it, and no further.
         let full = cage_offsets(&line, &[Dent { depth_m: 0.6, ..d }]);
         assert!(line.iter().zip(&full).all(|(p, m)| p[2] + m[2] >= p[2].min(2.3 - 0.6) - 1e-5));
+    }
+
+    /// As drawn, the skin and what sits close behind it go back together, the rest of the zone is
+    /// squeezed, and no point passes another, for a hit from the front and from the side.
+    #[test]
+    fn crash_marks_a_drawn_dent_takes_the_near_parts_with_the_skin() {
+        for (point, inward) in [(DVec3::new(0.0, 0.5, 2.3), DVec3::NEG_Z), (DVec3::new(0.9, 0.5, 0.0), DVec3::NEG_X)] {
+            let line: Vec<[f32; 3]> = (0..70).map(|k| (point + inward * (0.01 * k as f64)).as_vec3().to_array()).collect();
+            let d = dent_at(point, inward, 0.55, 0.6);
+            let deep = drawn_depth(&d);
+            let share = if inward.z == 0.0 { DRAWN_SIDE_FRACTION } else { DRAWN_CRUSH_FRACTION };
+            assert!((deep - share * d.zone_m).abs() < 1e-9, "{deep}");
+            let back: Vec<f64> = drawn_offsets(&line, &[d], &Uneven::default()).iter().map(|m| DVec3::from(m.map(f64::from)).dot(inward)).collect();
+            let whole = (DRAWN_STACK_FRACTION * d.zone_m / 0.01) as usize;
+            assert!(back[..whole].iter().all(|b| (b - deep).abs() < 1e-6), "{back:?}");
+            assert!(back[60..].iter().all(|b| b.abs() < 1e-6), "{back:?}");
+            let at: Vec<f64> = back.iter().enumerate().map(|(k, b)| 0.01 * k as f64 + b).collect();
+            assert!(at.windows(2).all(|w| w[1] > w[0] + 1e-4), "{at:?}");
+        }
+        // half way round, half way between the two shares
+        let slant = dent_at(DVec3::ZERO, DVec3::new(-1.0, 0.0, -1.0), 0.55, 0.6);
+        assert!((drawn_depth(&slant) - 0.5 * (DRAWN_SIDE_FRACTION + DRAWN_CRUSH_FRACTION) * 0.6).abs() < 1e-9);
     }
 
     #[test]

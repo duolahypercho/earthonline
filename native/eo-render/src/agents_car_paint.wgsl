@@ -24,6 +24,11 @@ var<private> lk_cp_pos: vec3<f32>;
 var<private> lk_cp_gain: f32;
 var<private> lk_cp_cone: f32;
 var<private> lk_cp_mirror: f32;
+// Where a layer covers part of the paint (agents_draw.wgsl `ag_cp_settle`; 0 on a clean
+// car): the F0 of what covers it, times its share (`lk_cp_bare`), and the flakes' part of
+// the whole base's F0 (`lk_cp_part`, read with `lk_cp_bare` over 0 only).
+var<private> lk_cp_bare: f32;
+var<private> lk_cp_part: f32;
 
 // The sun's solid angle (sr): its mean angular radius, 0.2666 degrees (IAU 2015
 // nominal solar radius over 1 au), as pi r^2.
@@ -56,11 +61,10 @@ fn lk_cp_count(lam: f32, u: f32) -> f32 {
 // shows `most`: no glint passes it, the mean holds, and the glints fade into the mean
 // as `lam` falls, with no edge where the cap starts to hold.
 fn lk_cp_ratio(lam: f32, u: f32, most: f32) -> f32 {
-    if (lam >= 1.0) {
-        return lk_cp_count(lam, u) / lam;
-    }
-    let w = min(lam * (most - 1.0) / (1.0 - lam), 1.0);
-    return 1.0 - w + select(0.0, w / max(lam, 1e-30), u < lam);
+    // (a select, no branch: agents_draw.wgsl `ag_cp_settle`)
+    let w = min(lam * (most - 1.0) / max(1.0 - lam, 1e-30), 1.0);
+    let few = 1.0 - w + select(0.0, w / max(lam, 1e-30), u < lam);
+    return select(few, lk_cp_count(lam, u) / max(lam, 1.0), lam >= 1.0);
 }
 
 // A cell's glints over the flakes' mean light, from one draw `u`: the flakes (`lam.x`
@@ -82,16 +86,14 @@ fn lk_cp_cell(lam: vec2<f32>, u: f32) -> f32 {
 fn lk_cp_glint(rate: vec2<f32>, salt: u32) -> f32 {
     let px = lk_cp_spark.x;
     let resolved = 1.0 - smoothstep(lk_cp_spark.w * 0.5, lk_cp_spark.w, px);
-    if (!lk_cp_on || resolved <= 0.0 || rate.x <= 0.0) {
-        return 1.0;
-    }
     let o = log2(max(px, 1e-5));
     let k = floor(o);
     let c0 = exp2(k);
     let ok = u32(i32(k) + 64);
     let r0 = lk_cp_cell(rate * (c0 * c0), lk_cp_hash(floor(lk_cp_pos / c0), salt * 131u + ok));
     let r1 = lk_cp_cell(rate * (4.0 * c0 * c0), lk_cp_hash(floor(lk_cp_pos / (2.0 * c0)), salt * 131u + ok + 1u));
-    return mix(1.0, mix(r0, r1, o - k), resolved);
+    // (a select, no branch: agents_draw.wgsl `ag_cp_settle`)
+    return select(1.0, mix(1.0, mix(r0, r1, o - k), resolved), lk_cp_on & (resolved > 0.0) & (rate.x > 0.0));
 }
 
 // A light of solid angle `sr` (sr) along `l`: the flakes whose normals (GGX of alpha
@@ -104,7 +106,8 @@ fn lk_cp_sparkle(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sr: f32, salt: u32) -
         return 1.0;
     }
     // Past the footprint where a glint shows its mean, lk_cp_glint returns 1: skip
-    // the lobe's normal, dot and GGX work first (the lamp loop pays it per light).
+    // the lobe's normal, dot and GGX work first (the lamp loop pays it per light). This branch
+    // and the one above are kept for that; a whole panel or car takes one side of them.
     let resolved = 1.0 - smoothstep(lk_cp_spark.w * 0.5, lk_cp_spark.w, lk_cp_spark.x);
     if (resolved <= 0.0) {
         return 1.0;
@@ -115,7 +118,13 @@ fn lk_cp_sparkle(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sr: f32, salt: u32) -
     let a2 = max(lk_cp_spark.z * lk_cp_spark.z, 1e-4);
     let t = nh * nh * (a2 - 1.0) + 1.0;
     let d = a2 / (LK_PI * t * t);
-    return lk_cp_glint(lk_cp_spark.y * d * nh / (4.0 * lh) * vec2<f32>(sr + lk_cp_cone, sr * lk_cp_mirror), salt);
+    return lk_cp_among(lk_cp_glint(lk_cp_spark.y * d * nh / (4.0 * lh) * vec2<f32>(sr + lk_cp_cone, sr * lk_cp_mirror), salt));
+}
+
+// The flakes' glints `x` as they scale the whole base's lobe: the part of it that is no
+// flake keeps its mean (a clean car's: `x` itself).
+fn lk_cp_among(x: f32) -> f32 {
+    return select(x, mix(1.0, x, lk_cp_part), lk_cp_bare > 0.0);
 }
 
 // The lacquer's normal `n0` tilted by its orange peel (`n0` off the paint).

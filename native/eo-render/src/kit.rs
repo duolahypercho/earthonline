@@ -295,6 +295,8 @@ pub struct PackBuilding {
     pub tier_a_index_count: u32,
     pub tier_a_min: [f32; 3],
     pub tier_a_max: [f32; 3],
+    /// How many of those, the last ones, are panes of a `fixed` plan: a real room is behind them.
+    pub plan_pane_index_count: u32,
     /// Slice `[room_start .. room_start + room_count)` inside `Pack::rooms` owned by this building.
     pub room_start: u32,
     pub room_count: u32,
@@ -302,6 +304,14 @@ pub struct PackBuilding {
     /// `[vertex_start + door_first ..][..door_count]` (0: none).
     pub door_first: u32,
     pub door_count: u32,
+}
+
+impl PackBuilding {
+    /// How many clear-glass objects `KitRuntime::make_job` makes of it: its plan's panes stand apart.
+    /// Whoever numbers a pack's objects counts by this.
+    pub fn clear_objects(&self) -> u32 {
+        u32::from(self.tier_a_index_count > self.plan_pane_index_count) + u32::from(self.plan_pane_index_count > 0)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -317,6 +327,7 @@ pub struct Pack {
 }
 
 const PACK_HYBRID_MAGIC: &[u8; 4] = b"HR02";
+const PACK_PLAN_PANE_MAGIC: &[u8; 4] = b"PP01";
 const PACK_DOOR_MAGIC: &[u8; 4] = b"DR01";
 
 impl Pack {
@@ -423,6 +434,13 @@ impl Pack {
             for pb in &self.buildings {
                 u32le(&mut b, pb.door_first);
                 u32le(&mut b, pb.door_count);
+            }
+        }
+        // the panes of `fixed` plans, only when a building has some.
+        if self.buildings.iter().any(|pb| pb.plan_pane_index_count > 0) {
+            b.extend_from_slice(PACK_PLAN_PANE_MAGIC);
+            for pb in &self.buildings {
+                u32le(&mut b, pb.plan_pane_index_count);
             }
         }
         let digest = Sha256::digest(&b);
@@ -549,6 +567,15 @@ impl Pack {
                 pb.door_count = rd(&mut at)?;
             }
         }
+        if body.get(at..at + 4) == Some(PACK_PLAN_PANE_MAGIC.as_slice()) {
+            at += 4;
+            for pb in &mut buildings {
+                pb.plan_pane_index_count = rd(&mut at)?;
+                if pb.plan_pane_index_count > pb.tier_a_index_count {
+                    return Err("more plan panes than clear glass".into());
+                }
+            }
+        }
         if at != body.len() {
             return Err("trailing bytes".into());
         }
@@ -570,9 +597,17 @@ pub struct CookContext {
 /// Where a kit building's floor stands and how far its skirt goes down
 /// (eo-street grounding: the street-front floor and the archetype foundation).
 pub fn kit_floor(kc: &KitCity, streets: &eo_street::StreetWorld, b: u32) -> (eo_street::grounding::Floor, eo_street::grounding::Foundation, Option<eo_street::grounding::FrontEdge>) {
+    let ring: Vec<[f64; 2]> = kc.records[b as usize].polygon.iter().map(|p| [p.x, p.z]).collect();
+    let front = kit_front(kc, b);
+    let floor = streets.street_front_floor(&ring, front.as_ref());
+    let foundation = streets.foundation(&ring, floor.y, streets.o.archetype_foundation_skirt_m);
+    (floor, foundation, front)
+}
+
+/// The edge of a kit building that faces its street; None: it has none.
+pub fn kit_front(kc: &KitCity, b: u32) -> Option<eo_street::grounding::FrontEdge> {
     let rec = &kc.records[b as usize];
-    let ring: Vec<[f64; 2]> = rec.polygon.iter().map(|p| [p.x, p.z]).collect();
-    let front = eo_kit::pipeline::classify_loaded(rec)
+    eo_kit::pipeline::classify_loaded(rec)
         .and_then(|c| eo_kit::pipeline::resolve_frame(rec, &c, &kc.world, b))
         .and_then(|(frame, front, _)| {
             if front.source != "street" && front.source != "service" {
@@ -588,10 +623,7 @@ pub fn kit_floor(kc: &KitCity, streets: &eo_street::StreetWorld, b: u32) -> (eo_
                 n: [e.n.x, e.n.z],
                 length: e.length,
             })
-        });
-    let floor = streets.street_front_floor(&ring, front.as_ref());
-    let foundation = streets.foundation(&ring, floor.y, streets.o.archetype_foundation_skirt_m);
-    (floor, foundation, front)
+        })
 }
 
 /// The smallest slab drawn (m²).
@@ -1339,6 +1371,13 @@ pub struct CookStats {
     pub buildings: usize,
     pub unplanned: usize,
     pub unknown_materials: BTreeMap<String, usize>,
+    /// (`--front-fittings`, near rung) the items appended to the pack, and their lamps.
+    pub fits: Vec<crate::fittings::PackFit>,
+    pub lights: Vec<crate::shop_lights::GpuShopLight>,
+    /// (window_identity.rs, near rung) the windows of each of the pack's rooms.
+    pub glass: Vec<Vec<crate::hybrid_rooms::HrInstance>>,
+    /// (`--one-foot-dirt`, near rung) the pavement line of each of the pack's buildings (foot_dirt.rs), 0: none.
+    pub foot: Vec<u32>,
 }
 
 /// Extend solid concrete/stone retaining plinths down to the drawn hillside
@@ -1413,6 +1452,28 @@ fn append_stoop_plinths(
     }
 }
 
+/// A glass triangle against a `fixed` plan's lined panes (boxes on the door's basis): `None`
+/// outside them all, else whether it is the pane's face turned away from the plan's `middle` (s, w).
+fn lined_glass(panes: &[crate::enterable::BasisBox], middle: [f64; 2], center: [f64; 3], normal: [f32; 3]) -> Option<bool> {
+    const PAD: f64 = 0.02;
+    panes.iter().find_map(|p| {
+        let b = p.basis;
+        let (dx, dz) = (center[0] - b.origin[0], center[2] - b.origin[1]);
+        let (s, w) = (dx * b.u[0] + dz * b.u[1], dx * b.n[0] + dz * b.n[1]);
+        let inside = |v: f64, lo: f64, hi: f64| v >= lo - PAD && v <= hi + PAD;
+        if !(inside(s, p.s0, p.s1) && inside(center[1], p.y0, p.y1) && inside(w, p.w0, p.w1)) {
+            return None;
+        }
+        // the pane's thin axis, turned outward
+        let (axis, out) = if p.s1 - p.s0 >= p.w1 - p.w0 {
+            (b.n, (p.w0 + p.w1) / 2.0 - middle[1])
+        } else {
+            (b.u, (p.s0 + p.s1) / 2.0 - middle[0])
+        };
+        Some((f64::from(normal[0]) * axis[0] + f64::from(normal[2]) * axis[1]) * out.signum() > 0.9)
+    })
+}
+
 /// Cook one tile: plan every kit building, mesh rungs 0 and 2.
 pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
     let set = &ctx.set;
@@ -1448,6 +1509,13 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         };
         // (a garage's decks may stand over the street-front floor: `plan_kit_building`)
         let base_y = if planned.plan.base_y.is_nan() { base_y } else { planned.plan.base_y };
+        // (`--enterable-houses`) a house that takes a `fixed` plan has that plan's back windows
+        let planned = if enterable_houses() && set.streets.is_some() { crate::enterable_plans::with_back_windows(kc, b, base_y, planned) } else { planned };
+        // (`--fit-front-to-slope`) the steps its stairs need down to a walk that slopes away
+        let planned = match &set.streets {
+            Some(sw) => crate::front_fit::with_foot_steps(planned, sw, b, base_y),
+            None => planned,
+        };
         st.buildings += 1;
         // (`--front-yards`) the front yard's driveways, paths, beds and lawn (none without it)
         let yard = set.streets.as_ref().and_then(|sw| crate::front_yard::plan(&planned, sw, b));
@@ -1463,9 +1531,35 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             && set.groups.get((g - set.group_base) as usize).is_some_and(|gr| gr.kind == GROUP_KIND_CLAIMED);
         let hybrid = crate::hybrid_rooms::enabled() && !is_claimed;
         let mut planned = planned;
+        // (`--walk-in-shops`) the sign over a walk-in shop's door says what is inside
+        crate::shopfront_door::letter_sign(&mut planned);
         // (`--enterable-houses`) the front door the near pack draws apart
-        let door = if enterable_houses() && set.streets.is_some() { eo_kit::doors::front_door(&planned.plan) } else { None };
+        let mut door = if enterable_houses() && set.streets.is_some() { crate::shopfront_door::street_door(&planned) } else { None };
         let entry_gate = if enterable_houses() && set.streets.is_some() { eo_kit::doors::entry_gate(&planned.plan) } else { None };
+        // (a `fixed` plan's exits) cut through both rungs' walls, so near and mid agree; its
+        // lined panes are the near rung's clear glass
+        let mut exit_inner: Option<crate::enterable::Interior> = None;
+        if let Some(d) = &door
+            && let Some(streets) = &set.streets
+            && !crate::enterable_plans::fixed_plans().is_empty()
+            && crate::enterable::furnished_building() != Some(b)
+        {
+            let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+            let mut inner = crate::enterable::interior_of(&planned, d, base_y, &ring, b);
+            crate::enterable_plans::add_exits(&mut inner, &planned.plan, &ring, &|x, z| streets.ground(x, z));
+            if !inner.exits.is_empty() {
+                crate::enterable_plans::cut_exit_parts(&mut planned.plan, &inner.exits);
+            }
+            if inner.plan_pose.is_some() {
+                exit_inner = Some(inner);
+            }
+        }
+        if let Some(d) = &door
+            && exit_inner.as_ref().and_then(|i| i.plan_pose.as_ref()).is_some_and(|p| p.mirror)
+        {
+            eo_kit::doors::hang_from_other_side(&mut planned.plan, d, |p| crate::shopfront_door::swings_with(d, p));
+            door = crate::shopfront_door::street_door(&planned);
+        }
         for (k, rung) in [if ft != 0 { 3u32 } else { 0 }, 2].into_iter().enumerate() {
             // (`--window-depth`) the near rung's ribbons behind piers and floor bands drawn as the openings they leave
             let split = if wd && rung == 0 { split_ribbons(&planned.plan) } else { None };
@@ -1473,9 +1567,9 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             // (`--doelger-blueprint`, RUNG_NEAR) Cut open-sky roof openings (Center Patio,
             // Entry Stair Lightwell, Hall/Bath Skylights) before `build_rung_split` so the
             // roof mesh genuinely opens to the sky; reuse `inner` below for non-furnished houses.
-            let mut precomputed_inner: Option<crate::enterable::Interior> = None;
+            let mut precomputed_inner: Option<crate::enterable::Interior> = exit_inner.clone();
             let mut saved_roof_parts: Option<Vec<eo_kit::elevation::Part>> = None;
-            if k == 0 && eo_kit::house_plans::doelger_active() {
+            if k == 0 && eo_kit::house_plans::doelger_active() && exit_inner.is_none() {
                 if let (Some(d), Some(_)) = (&door, &set.streets) {
                     let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
                     let inner = crate::enterable::interior_of(&planned, d, base_y, &ring, b);
@@ -1489,6 +1583,17 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     precomputed_inner = Some(inner);
                 }
             }
+            // (a `fixed` plan, near rung) the shell's walls stand clear of its rooms
+            if k == 0 && let Some(inner) = &exit_inner {
+                if whole.is_none() && saved_roof_parts.is_none() {
+                    saved_roof_parts = Some(planned.plan.parts.clone());
+                }
+                crate::enterable_plans::clear_rooms(&mut planned.plan, inner);
+            }
+            // (`--front-fittings`) the near rung goes without the boxes the items stand in for
+            let unfitted = (k == 0 && crate::enterable::furnished_building() != Some(b))
+                .then(|| crate::fittings::set().and_then(|f| f.strip(&mut planned)))
+                .flatten();
             let mut mesh = match (&door, k == 0) {
                 (Some(d), true) => {
                     let open_garage = crate::enterable::furnished_building() == Some(b) && crate::enterable::house_interior_detail();
@@ -1511,7 +1616,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                         planned.plan.parts = saved_parts
                             .iter()
                             .filter(|p| {
-                                d.is_door_part(p)
+                                crate::shopfront_door::swings_with(d, p)
                                     || (!is_hero_gate(p)
                                         && !matches!(
                                             p.kind.as_str(),
@@ -1534,13 +1639,13 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                             })
                             .cloned()
                             .collect();
-                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p));
+                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| crate::shopfront_door::swings_with(d, p));
                         planned.plan.parts = saved_parts;
                         let first = m.groups.len();
                         m.groups.extend(leaf.groups);
                         (m, first)
                     } else {
-                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| d.is_door_part(p));
+                        let (mut m, leaf) = eo_kit::pipeline::build_rung_split(&planned, rung, eo_kit::clutter::level(), &|p| crate::shopfront_door::swings_with(d, p) || p.kind == "exit-leaf");
                         let first = m.groups.len();
                         m.groups.extend(leaf.groups);
                         (m, first)
@@ -1548,6 +1653,10 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 }
                 _ => (eo_kit::pipeline::build_rung(&planned, rung), usize::MAX),
             };
+            if let Some(parts) = unfitted {
+                planned.plan.parts = parts;
+                planned.stripped.clear();
+            }
             // the door's groups, last (none: usize::MAX)
             let door_group = mesh.1;
             let mesh = std::mem::take(&mut mesh.0);
@@ -1572,6 +1681,14 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             let tier_a_openings: &[eo_kit::interiors::TierAOpeningRect] = interior_plan.as_ref().map(|p| p.openings.as_slice()).unwrap_or(&[]);
             let mut matched_rooms = vec![false; interior_plan.as_ref().map_or(0, |p| p.rooms.len())];
             let mut tier_a_indices: Vec<u32> = Vec::new();
+            let mut plan_pane_indices: Vec<u32> = Vec::new();
+            // (a `fixed` plan, near rung) the panes with a lined hole, and the plan's middle (s, w).
+            // Without `--hybrid-rooms` there is no clear kit glass, and they stay as they are.
+            let lined = exit_inner.as_ref().filter(|_| hybrid && k == 0).and_then(|inner| {
+                let pose = inner.plan_pose.as_ref()?;
+                let hp = eo_kit::house_plans::all().iter().find(|p| Some(p.id.as_str()) == inner.template)?;
+                Some((inner.panes.as_slice(), [pose.shift + pose.width / 2.0, -hp.depth_m / 2.0]))
+            });
             let (mut ta_mn, mut ta_mx) = ([f32::MAX; 3], [f32::MIN; 3]);
             for (gi, (name, tint, sink)) in mesh.groups.iter().enumerate() {
                 if gi == door_group {
@@ -1624,7 +1741,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 };
                 // (a material painted after its `@`: the garages' marks, columns and bays)
                 let rgb = if clean_white_trim {
-                    0xf7f5ef
+                    eo_kit::pipeline::material_tint(name).unwrap_or(0xf7f5ef)
                 } else {
                     tint.or_else(|| eo_kit::pipeline::material_tint(name)).unwrap_or(0xffffff)
                 };
@@ -1675,7 +1792,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     }
                 }
                 let is_tier_a_glass = !tier_a_openings.is_empty() && (crate::rooms::kit_glass_room(base) != 0 || base.starts_with("glass-"));
-                if !is_tier_a_glass {
+                let is_lined_glass = lined.is_some() && (crate::rooms::kit_glass_room(base) != 0 || base.starts_with("glass-"));
+                if !is_tier_a_glass && !is_lined_glass {
                     pack.indices.extend(sink.indices.iter().map(|ix| ix + first_vertex));
                 } else {
                     for tri in sink.indices.chunks_exact(3) {
@@ -1694,7 +1812,19 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                         } else {
                             avg_n = n0;
                         }
-                        if let Some(op) = tier_a_openings.iter().find(|op| op.contains_point(center, avg_n)) {
+                        let pane = lined.filter(|_| is_lined_glass).and_then(|(panes, middle)| lined_glass(panes, middle, center, avg_n));
+                        if pane == Some(true) {
+                            plan_pane_indices.extend(tri.iter().map(|ix| ix + first_vertex));
+                            for p in [p0, p1, p2] {
+                                for a in 0..3 {
+                                    let v = p[a] as f32;
+                                    ta_mn[a] = ta_mn[a].min(v);
+                                    ta_mx[a] = ta_mx[a].max(v);
+                                }
+                            }
+                        } else if pane == Some(false) {
+                            // the pane box's other faces: clear glass is one face
+                        } else if let Some(op) = tier_a_openings.iter().find(|op| op.contains_point(center, avg_n)) {
                             // Keep only the outward-facing glass quad (+op.n) in `tier_a_glass_obj`
                             // and omit the redundant inward back-face (-op.n) of the 2 cm glass box
                             // so `opaque_pipeline`/`look_shadow` (`cull_mode: None`) let real sun
@@ -1843,7 +1973,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                             emit_box(bx, inner.wall_rgb, pal_plaster, &mut iv, &mut by_pal);
                         }
                         for bx in &inner.leaves {
-                            emit_box(bx, INTERIOR_DOOR_TINT, pal_plaster, &mut iv, &mut by_pal);
+                            // a `fixed` plan's rooms are walked at arm's length: a door there has panels
+                            let parts = if inner.plan_pose.is_some() { crate::enterable_plans::panel_door(bx) } else { vec![*bx] };
+                            for p in &parts {
+                                emit_box(p, INTERIOR_DOOR_TINT, pal_plaster, &mut iv, &mut by_pal);
+                            }
                         }
                         for tb in &inner.trim_boxes {
                             emit_box(&tb.bx, tb.rgb, pal_plaster, &mut iv, &mut by_pal);
@@ -1966,6 +2100,8 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             // Pack Tier A glass indices contiguously at the tail of this building's index slice so
             // `rt_pending` keeps the building's full index range solid for opposing-window RT reflections.
             // Only emit a `PlannedRoom` when outward Tier A glass triangles were actually cut for THAT room.
+            let plan_pane_index_count = plan_pane_indices.len() as u32;
+            tier_a_indices.append(&mut plan_pane_indices);
             let tier_a_index_count = tier_a_indices.len() as u32;
             let room_start = pack.rooms.len() as u32;
             if tier_a_index_count > 0 {
@@ -2006,12 +2142,16 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 tier_a_index_count,
                 tier_a_min: if tier_a_index_count > 0 { ta_mn } else { [0.0; 3] },
                 tier_a_max: if tier_a_index_count > 0 { ta_mx } else { [0.0; 3] },
+                plan_pane_index_count,
                 room_start,
                 room_count,
                 door_first: door_first.unwrap_or(0),
                 door_count: door_first.map_or(0, |f| door_vertex_end.saturating_sub(f)),
             });
         }
+    }
+    if crate::kit_weld::enabled() {
+        packs.iter_mut().for_each(crate::kit_weld::weld);
     }
     (packs, st)
 }
@@ -2042,19 +2182,41 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
     }
     // (`--enterable-houses`) the near packs carry each front door's own vertex range (off: unchanged).
     if enterable_houses() {
-        h.update(b"enterable-houses-v5"); // v5: door_vertex_end before interior geometry
+        h.update(b"enterable-houses-v6"); // v6: floors and ceilings stop at the drawn front wall
         if crate::enterable::house_plans() {
             // the rooms from the templates: the fitter (bump with any change to enterable_plans.rs
             // that moves drawn geometry) and the data it reads
-            h.update(b"house-plans-v2"); // v2: walls stop under the slab above
+            // v2: walls stop under the slab above; v3: no open leaf parts a hall; v4: a fixed plan's own back windows
+            h.update(b"house-plans-v4");
+            if crate::enterable_plans::exit_plans() {
+                h.update(b"house-exits-v3"); // v2: panelled leaves with a knob, in smooth paint; the stairs' own paint. v3: a cap over a landing's guard
+            }
+            if let Some(id) = eo_kit::house_plans::asked_plan() {
+                h.update(b"house-plan-asked-v1");
+                h.update(id.as_bytes());
+            }
+            if !crate::enterable_plans::fixed_plans().is_empty() {
+                h.update(b"house-lined-glass-v1");
+                h.update(b"fixed-plan-own-lamps-v2");
+                h.update(b"fixed-plan-clear-shell-v4"); // v3: no ledge of the front over a bay's board. v4: walls where the rooms end, not on a 4 cm grid
+                h.update(b"fixed-plan-panel-doors-v1");
+            }
+            // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
+            for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
+                h.update(format!("walk-in-trade-v1 {t:?}").as_bytes());
+            }
+            // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
+            for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
+                h.update(format!("walk-in-trade-v1 {t:?}").as_bytes());
+            }
             if crate::enterable::house_interior_detail() {
                 h.update(b"house-interior-detail-v10");
                 if let Some(fb) = crate::enterable::furnished_building() {
                     h.update(&fb.to_le_bytes());
                 }
             }
-            if let Some(root) = eo_kit::repo_root() {
-                h.update(&std::fs::read(root.join("public/data/sf/house-plans.json")).unwrap_or_default());
+            for path in eo_kit::house_plans::files() {
+                h.update(&std::fs::read(path).unwrap_or_default());
             }
         }
     }
@@ -2159,6 +2321,18 @@ pub fn tile_cache_key(inputs_key: &str) -> String {
     }
     if crate::front_yard::frontage_paths() {
         tag.push_str(":frontage-paths-v3"); // (`--frontage-paths`) 4K entry paths, vestibules & between-building passages
+        if crate::front_yard::plain_paths() {
+            tag.push_str(":plain-front-paths-v3"); // (`--plain-front-paths`) the houses' paths and driveways in poured concrete
+        }
+    }
+    if crate::front_fit::on() {
+        tag.push_str(":fit-front-to-slope-v1"); // (`--fit-front-to-slope`) foot steps and warped driveways
+    }
+    if let Some(fittings) = crate::fittings::set() {
+        tag.push_str(&fittings.cache_tag); // (`--front-fittings`) near packs without the replaced boxes
+    }
+    if crate::kit_weld::enabled() {
+        tag.push_str(crate::kit_weld::CACHE_TAG);
     }
     if tag.is_empty() {
         return inputs_key.to_string();
@@ -2296,8 +2470,37 @@ pub fn is_glass_part(o: &GpuObject) -> bool {
     o.object_kind() == ObjectKind::Kit as u32 && o.far_index_count == GLASS_PART_MARK
 }
 
+/// The panes of a `fixed` plan are a clear-glass object of their own. Its `far_index_count` holds
+/// `PLAN_PANE_MARK` in the low byte and, in the next, how much of the real room is there: at 0 the
+/// pane shows its painted room at every distance, at 255 only what is behind it.
+pub const PLAN_PANE_MARK: u32 = 2;
+
+pub fn plan_pane_word(share: u8) -> u32 {
+    PLAN_PANE_MARK | u32::from(share) << 8
+}
+
+/// A resident building's plan panes: their object in the renderer's table, and the share it holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlanPanes {
+    building: u32,
+    object: u32,
+    share: u8,
+}
+
 /// Load a pack from the cache, or cook its tile (both rungs) and cache both.
 pub fn load_pack(ctx: &CookContext, tile: u32, rung: u8) -> PackArrival {
+    let mut arrival = load_boxes(ctx, tile, rung);
+    if rung == RUNG_NEAR && let Some(f) = crate::fittings::set() {
+        (arrival.stats.fits, arrival.stats.lights) = f.append(ctx, &mut arrival.pack);
+    }
+    if rung == RUNG_NEAR && crate::foot_dirt::lines_wanted() {
+        arrival.stats.foot = crate::foot_dirt::words(ctx, &arrival.pack);
+    }
+    arrival
+}
+
+/// The pack as cooked or cached.
+fn load_boxes(ctx: &CookContext, tile: u32, rung: u8) -> PackArrival {
     let t0 = Instant::now();
     let t = &ctx.set.tiles[tile as usize];
     if let Some(dir) = &ctx.cache_dir {
@@ -2431,6 +2634,14 @@ enum Slot {
     Rejected,
 }
 
+/// What `KitRuntime::trade` did for a waiting pack.
+enum Trade {
+    Room(Alloc),
+    /// Mid packs were put out and more have to be, next frame.
+    Gathering,
+    No,
+}
+
 /// the near packs' part of the kit arena (`split_near`): ranges
 /// relative to `base` (vertices, indices, objects from the arena's start).
 struct NearPool {
@@ -2441,6 +2652,20 @@ struct NearPool {
 }
 
 pub const TAG_KIT: u64 = 1 << 62;
+
+/// `--shared-kit-room` (off by default; read at start): near and mid kit packs
+/// in one room (`KitRuntime::share_room`) instead of a part each. No more
+/// memory than the two parts together.
+pub const SHARED_ROOM_SWITCHES: [&str; 2] = ["--shared-kit-room", "--no-shared-kit-room"];
+
+pub fn accepts_shared_room(arg: &str) -> bool {
+    SHARED_ROOM_SWITCHES.contains(&arg)
+}
+
+pub fn shared_room_asked() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    crate::facade::last_switch(&args, "--shared-kit-room", "--no-shared-kit-room")
+}
 
 fn tag_of(tile: u32, rung: u8) -> u64 {
     TAG_KIT | ((tile as u64) << 8) | rung as u64
@@ -2532,6 +2757,9 @@ pub struct KitRuntime {
     rx: Receiver<WorkerPack>,
     cluster_config: Arc<std::sync::OnceLock<crate::cluster_geometry::KitConfig>>,
     cluster_pending: HashMap<(u32, u8), crate::cluster_draw::kit::Upload>,
+    /// (`--city-clusters`) the worker's clusters of the pack `make_job` is staging, then by pack with their objects
+    city_staged: Vec<crate::city_clusters::Range>,
+    city_pending: HashMap<(u32, u8), Vec<crate::city_clusters::Placed>>,
     stop: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -2554,6 +2782,9 @@ pub struct KitRuntime {
     /// both rungs, as before). Reconsider blocked packs after a release or
     /// a new deferral in that part (near, mid).
     near_pool: Option<NearPool>,
+    /// (`--shared-kit-room`) near and mid in one list: a waiting pack may put
+    /// out mid packs farther than it and ranked below it (`trade`).
+    shared: bool,
     refill: [bool; 2],
     retry_scratch: RetryScratch,
     /// (`--rt-gi`) each uploading pack's buildings as acceleration-structure
@@ -2564,7 +2795,7 @@ pub struct KitRuntime {
     )>,
     /// (`--hybrid-rooms`) each uploading `RUNG_NEAR` tile's Tier A 3D rooms,
     /// registered into `Renderer::hybrid_rooms` when resident and evicted with the tile.
-    rooms_pending: HashMap<u32, Vec<eo_kit::interiors::PlannedRoom>>,
+    rooms_pending: HashMap<u32, (Vec<eo_kit::interiors::PlannedRoom>, Vec<Vec<crate::hybrid_rooms::HrInstance>>)>,
     /// Reusable per-frame scratch sets (`update`) to avoid heap allocations.
     wanted_scratch: HashSet<(u32, u8)>,
     gone_scratch: HashSet<(u32, u8)>,
@@ -2581,8 +2812,17 @@ pub struct KitRuntime {
     doors_by_tile: HashMap<u32, Vec<u32>>,
     doors_pending: HashMap<u32, Vec<(u32, DoorSpan)>>,
     pub door_generation: u64,
+    /// The resident near packs' plan panes by tile, and the uploading ones'.
+    plan_panes: HashMap<u32, Vec<PlanPanes>>,
+    plan_panes_pending: HashMap<u32, Vec<PlanPanes>>,
+    /// (`--front-fittings`) the resident near packs' lamps by tile, and a count of their changes.
+    fit_lights: HashMap<u32, Vec<crate::shop_lights::GpuShopLight>>,
+    fit_lights_pending: HashMap<u32, Vec<crate::shop_lights::GpuShopLight>>,
+    pub fit_light_generation: u64,
     /// the cook's context once the planner's city is there (`kit_city`).
     ctx_slot: Arc<Mutex<Option<Arc<CookContext>>>>,
+    /// The walls' rows an edit of `wall/weather` changes (wall_settings.rs).
+    walls: crate::wall_settings::WallRows,
 }
 
 // Hash iteration otherwise changes which equally ranked tile enters a
@@ -2762,6 +3002,50 @@ mod pressure_tests {
         assert_eq!(ready(&rt), [0, 3, 2, 1, 0]);
         rt.set_ready(0, RUNG_NEAR, false);
         assert_eq!(ready(&rt), [0, 2, 2, 0, 0]);
+    }
+
+    #[test]
+    fn plan_panes_are_an_object_of_their_own_that_starts_painted_and_lets_rays_through() {
+        let b = PackBuilding { vertex_count: 3, index_count: 12, tier_a_index_count: 9, plan_pane_index_count: 6, ..Default::default() };
+        let pack = Pack {
+            rung: RUNG_NEAR,
+            vertices: (0..3).map(|color| Vertex { pos: [0.; 3], normal: 0, color }).collect(),
+            indices: [0, 1, 2].repeat(4),
+            buildings: vec![b.clone()],
+            ..Default::default()
+        };
+        assert_eq!(Pack::decode(&pack.encode()).unwrap(), pack);
+        let mut bad = pack.clone();
+        bad.buildings[0].plan_pane_index_count = 12;
+        assert!(Pack::decode(&bad.encode()).is_err());
+
+        let groups = [GpuLodGroup { center: [0.; 3], radius: 1., ready: 0, detailed: 2, kind: GROUP_KIND_KIT, level: 2 }];
+        let (geoms, ..) = build_rt_geoms(&pack.buildings, &[0], &groups, 0, 0, 0, 0).unwrap();
+        assert_eq!(geoms[0].index_count, 6);
+
+        let (mut rt, _) = fixture_with(&[-10.], |set| {
+            set.tiles[0].buildings = vec![0];
+            set.building_group = vec![0];
+            set.groups = groups.to_vec();
+        });
+        rt.arena.object_base = 40;
+        let mut a = PackArrival {
+            pack, source: PackSource::Cooked, ms: 0., stats: Default::default(),
+            vbytes: vec![], ibytes: vec![], nv: 0, ni: 0, opaque_glass_counts: vec![],
+        }.into_upload();
+        assert_eq!(rt.upload_size(&a), [3, 12, 3]);
+        let alloc = rt.alloc_ranges(true, [3, 12, 3]).unwrap();
+        let job = rt.make_job(&mut a, 3, alloc, None).unwrap();
+        let Data::Objects(objects) = &job.finish[0].data else { panic!("the objects first") };
+        assert_eq!(objects.iter().map(|o| (o.first_index, o.index_count, o.far_index_count)).collect::<Vec<_>>(), [
+            (alloc.index, 3, 0),
+            (alloc.index + 3, 3, 0),
+            (alloc.index + 6, 6, plan_pane_word(0)),
+        ]);
+        assert_eq!(rt.plan_panes_pending[&0], [PlanPanes { building: 0, object: 40 + alloc.object + 2, share: 0 }]);
+        rt.cancel_upload((0, RUNG_NEAR), alloc);
+        assert!(rt.plan_panes_pending.is_empty());
+        assert_eq!(plan_pane_word(255), 0xff02);
     }
 
     fn worker_pack(tile: u32, count: u32) -> WorkerPack {
@@ -3057,6 +3341,53 @@ mod pressure_tests {
     }
 
     #[test]
+    fn one_room_lets_a_near_pack_in_over_farther_mids_and_never_over_a_nearer_one() {
+        // tiles ahead, at growing distance
+        let (mut rt, cone) = fixture(&[-20., -100., -200., -300., -400.]);
+        rt.share_room();
+        for t in [1, 2, 3, 4] {
+            let a = rt.alloc_ranges(false, [3; 3]).unwrap();
+            rt.slots.insert((t, RUNG_MID), Slot::Resident(a));
+        }
+        // the room is full; the nearest tile's near pack needs two of the four
+        rt.slots.insert((0, RUNG_NEAR), Slot::Deferred([6; 3]));
+        let mut put_out = vec![];
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |kit, key, a| {
+            put_out.push(key);
+            kit.free(a);
+        });
+        assert_eq!(put_out, [(4, RUNG_MID), (3, RUNG_MID)], "the lowest ranked first, only as many as needed");
+        assert!(matches!(rt.slots[&(0, RUNG_NEAR)], Slot::Reserved(_)));
+        assert_eq!(rt.stats.packs_evicted, 2);
+        // the put out ones wait, and can put out nobody nearer than themselves
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |_, _, _| unreachable!());
+        assert!(matches!(rt.slots[&(3, RUNG_MID)], Slot::Deferred(_)));
+        // nothing is put out when the farther mids together could not hold the pack
+        rt.slots.insert((4, RUNG_NEAR), Slot::Deferred([12; 3]));
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |_, _, _| unreachable!());
+    }
+
+    #[test]
+    fn one_room_gathers_over_frames_for_a_pack_that_needs_more_than_a_frames_evictions() {
+        let (mut rt, cone) = fixture(&[-20., -100., -150., -200., -250., -300., -400.]);
+        rt.share_room();
+        for t in 1..7 {
+            let a = rt.alloc_ranges(false, [2; 3]).unwrap();
+            rt.slots.insert((t, RUNG_MID), Slot::Resident(a));
+        }
+        rt.slots.insert((0, RUNG_NEAR), Slot::Deferred([10; 3]));
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |kit, _, a| kit.free(a));
+        assert_eq!(rt.stats.packs_evicted, EVICTIONS_PER_FRAME);
+        assert!(matches!(rt.slots[&(0, RUNG_NEAR)], Slot::Deferred(_)));
+        // the farthest of the put out did not take the room back
+        assert!((3..7).all(|t| matches!(rt.slots[&(t, RUNG_MID)], Slot::Deferred(_))));
+        rt.retry_deferred(Vec3::ZERO, Some(&cone), [false, true], true, |kit, _, a| kit.free(a));
+        assert!(matches!(rt.slots[&(0, RUNG_NEAR)], Slot::Reserved(_)));
+        assert_eq!(rt.stats.packs_evicted, 5);
+        assert!(matches!(rt.slots[&(1, RUNG_MID)], Slot::Resident(_)), "the nearest mid stays");
+    }
+
+    #[test]
     fn reclaim_respects_the_eviction_limit_near_fallback_and_view() {
         let (mut rt, cone) = fixture(&[80., -450., 400., -100., -120.]);
         rt.split_near(6, 6, 6);
@@ -3090,6 +3421,61 @@ impl KitRuntime {
     /// Hysteresis timestamps belong to the camera clock that observed them.
     pub fn exchange_view_hold(&mut self, other: &mut crate::view_detail::ViewHold<u32>) {
         std::mem::swap(&mut self.hold, other);
+    }
+
+    /// (`--shared-kit-room`) instead of `split_near`: one list for both rungs.
+    pub fn share_room(&mut self) {
+        assert!(self.near_pool.is_none(), "one list or two, not both");
+        self.shared = true;
+    }
+
+    /// (`--shared-kit-room`) Room for a waiting pack of `size` by putting out
+    /// resident mid packs that are farther from the eye than it and ranked
+    /// below it, the lowest ranked first. Near packs are never put out, and
+    /// nothing is unless the free space and all such mids together can hold it.
+    /// `victims`: (rank, distance, tile, ranges), lowest ranked first; a taken
+    /// one leaves the list. At most `left` are taken a frame: a pack that needs
+    /// more waits for the next, and `Trade::Gathering` keeps the freed room for it.
+    fn trade(
+        &mut self,
+        rank: f32,
+        distance: f32,
+        size: [u32; 3],
+        victims: &mut Vec<(f32, f32, u32, Alloc)>,
+        left: &mut usize,
+        evict: &mut impl FnMut(&mut Self, (u32, u8), Alloc),
+    ) -> Trade {
+        let may = |v: &(f32, f32, u32, Alloc)| v.0 > rank && v.1 > distance;
+        let free = [self.vtx.capacity - self.vtx.used, self.idx.capacity - self.idx.used, self.obj.capacity - self.obj.used];
+        let mut could = free.map(u64::from);
+        for v in victims.iter().filter(|v| may(v)) {
+            for (sum, have) in could.iter_mut().zip(v.3.size()) {
+                *sum += u64::from(have);
+            }
+        }
+        if could.iter().zip(size).any(|(&have, need)| have < u64::from(need)) {
+            return Trade::No;
+        }
+        let mut at = 0;
+        while at < victims.len() {
+            if !may(&victims[at]) {
+                at += 1;
+                continue;
+            }
+            if *left == 0 {
+                return Trade::Gathering;
+            }
+            let (_, _, tile, a) = victims.remove(at);
+            self.slots.insert((tile, RUNG_MID), Slot::Deferred(a.size()));
+            evict(self, (tile, RUNG_MID), a);
+            self.stats.packs_evicted += 1;
+            *left -= 1;
+            // (free ranges have to lie together)
+            if let Some(ranges) = self.alloc_ranges(false, size) {
+                return Trade::Room(ranges);
+            }
+        }
+        Trade::No
     }
 
     /// give the near packs (rung 0) their own part of the arena,
@@ -3197,8 +3583,12 @@ impl KitRuntime {
                     } else {
                         cluster_view
                     };
-                    let mut arrival = load_pack(&ctx, tile, rung)
-                        .into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
+                    let mut arrival = load_pack(&ctx, tile, rung);
+                    crate::tower_glass::stamp_pack(&mut arrival.pack, &ctx.set);
+                    if rung == RUNG_NEAR && crate::window_identity::kept() {
+                        arrival.stats.glass = crate::window_identity::room_glass(&arrival.pack, &ctx.set);
+                    }
+                    let mut arrival = arrival.into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
                     let source_vertices = arrival.nv;
                     let clusters = crate::cluster_draw::kit::Upload::build(
                         &mut arrival, cluster_config.get().filter(|_| !split_materials), cluster_view.as_ref(), &ctx.set,
@@ -3256,6 +3646,8 @@ impl KitRuntime {
             rx,
             cluster_config,
             cluster_pending: HashMap::new(),
+            city_staged: Vec::new(),
+            city_pending: HashMap::new(),
             stop,
             in_flight,
             threads: handles,
@@ -3269,6 +3661,7 @@ impl KitRuntime {
             near_out_of_view: 0,
             stale_resident: 0,
             near_pool: None,
+            shared: false,
             refill: [false; 2],
             retry_scratch: RetryScratch::default(),
             rt_pending: HashMap::new(),
@@ -3277,7 +3670,13 @@ impl KitRuntime {
             doors_by_tile: HashMap::new(),
             doors_pending: HashMap::new(),
             door_generation: 0,
+            plan_panes: HashMap::new(),
+            plan_panes_pending: HashMap::new(),
+            fit_lights: HashMap::new(),
+            fit_lights_pending: HashMap::new(),
+            fit_light_generation: 0,
             ctx_slot: ctx_slot.clone(),
+            walls: Default::default(),
             wanted_scratch: HashSet::new(),
             gone_scratch: HashSet::new(),
             evict_zeros: vec![],
@@ -3502,7 +3901,7 @@ impl KitRuntime {
         // the load radius. Revisit those cases every eight frames.
         if !locked || !self.capture_wave(cam, cone.as_ref(), self.threads.len()) {
             let mut refill = std::mem::take(&mut self.refill);
-            if split && cone.is_some() && self.updates.is_multiple_of(8) {
+            if (split || self.shared) && cone.is_some() && self.updates.is_multiple_of(8) {
                 refill[1] = true;
             }
             if (pressure[0] && refill[0]) || (pressure[1] && refill[1]) {
@@ -3561,6 +3960,7 @@ impl KitRuntime {
             }
             match ranges {
                 Some(alloc) => {
+                    self.city_staged = std::mem::take(&mut candidates.city);
                     let job = match self.make_job(&mut a, source_vertices, alloc, renderer.rt_scene()) {
                         Ok(job) => job,
                         Err(e) => {
@@ -3602,6 +4002,9 @@ impl KitRuntime {
         let split = self.near_pool.is_some();
         let mut scratch = std::mem::take(&mut self.retry_scratch);
         let view = cone.filter(|_| split && refill[1] && can_evict);
+        let shared = self.shared;
+        let mut victims: Vec<(f32, f32, u32, Alloc)> = Vec::new();
+        let mut trades = if shared && can_evict { EVICTIONS_PER_FRAME } else { 0 };
         // Test each resident against the widened view once per refill, never
         // once per waiting tile. Keep the near zone's fallback in every direction.
         for (&key, slot) in &self.slots {
@@ -3616,12 +4019,15 @@ impl KitRuntime {
                 if d > self.radii.near_drop && !c.sees_box(mn, mx) {
                     scratch.offscreen.push((d, tile, *a));
                 }
+            } else if let (true, RUNG_MID, Slot::Resident(a)) = (trades > 0, rung, slot) {
+                victims.push((self.set.pack_rank(key, cam, cone, &self.tile_y), self.set.tile_distance(tile as usize, cam), tile, *a));
             }
         }
         scratch.waiting.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         scratch.offscreen.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        victims.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
         let mut permits = if self.capture_order.load(Ordering::Acquire) == LOCK_ADMISSION { self.threads.len() } else { usize::MAX };
-        for (_, key, size) in scratch.waiting.drain(..) {
+        for (rank, key, size) in scratch.waiting.drain(..) {
             if permits == 0 {
                 self.refill = [true; 2];
                 break;
@@ -3643,6 +4049,18 @@ impl KitRuntime {
                     self.stats.packs_evicted += 1;
                     scratch.offscreen.clear();
                     alloc = self.alloc_ranges(false, size);
+                }
+            }
+            if alloc.is_none() && trades > 0 {
+                let distance = self.set.tile_distance(key.0 as usize, cam);
+                match self.trade(rank, distance, size, &mut victims, &mut trades, &mut evict) {
+                    Trade::Room(ranges) => alloc = Some(ranges),
+                    // no pack ranked below it may take what it is gathering
+                    Trade::Gathering => {
+                        self.refill = [true; 2];
+                        break;
+                    }
+                    Trade::No => {}
                 }
             }
             if let Some(ranges) = alloc {
@@ -3670,9 +4088,12 @@ impl KitRuntime {
         self.omitted_pending.remove(&key);
         self.rt_pending.remove(&key);
         self.cluster_pending.remove(&key);
+        self.city_pending.remove(&key);
         if key.1 == RUNG_NEAR {
             self.rooms_pending.remove(&key.0);
             self.doors_pending.remove(&key.0);
+            self.plan_panes_pending.remove(&key.0);
+            self.fit_lights_pending.remove(&key.0);
         }
         self.free(a);
     }
@@ -3721,7 +4142,7 @@ impl KitRuntime {
     fn upload_size(&self, a: &PackArrival) -> [u32; 3] {
         let building_objs = |(bi, b): (usize, &PackBuilding)| -> u32 {
             let opaque_count = b.index_count.saturating_sub(b.tier_a_index_count);
-            let tier_a = u32::from(b.tier_a_index_count > 0);
+            let tier_a = b.clear_objects();
             if self.split_materials {
                 b.splits.len() as u32 + tier_a
             } else if let Some(&gc) = a.opaque_glass_counts.get(bi) {
@@ -3730,7 +4151,7 @@ impl KitRuntime {
                 u32::from(opaque_count > 0) + tier_a
             }
         };
-        let objects_needed: u32 = a.pack.buildings.iter().enumerate().map(building_objs).sum();
+        let objects_needed: u32 = a.pack.buildings.iter().enumerate().map(building_objs).sum::<u32>() + a.stats.fits.len() as u32;
         [a.nv, a.ni, objects_needed]
     }
 
@@ -3750,14 +4171,19 @@ impl KitRuntime {
         let tile = &self.set.tiles[pack.tile as usize];
         let mut next = tile.group_first;
         let mut omitted = Vec::new();
+        let mut plan_panes = Vec::new();
         for (bi, b) in pack.buildings.iter().enumerate() {
             let before = objects.len();
             let group = self.set.building_group[b.building as usize];
             let base_vertex = (ar.vertex_base + v + b.vertex_start) as i32;
+            let foot = a.stats.foot.get(bi).copied().unwrap_or(0);
             let mk = |first: u32, count: u32, mn: [f32; 3], mx: [f32; 3], blend: bool, glass: bool| {
                 let mut ob = GpuObject::new(ObjectKind::Kit, mn, mx, ar.index_base + i + first, count, base_vertex);
                 if blend {
                     ob.kind |= crate::scene::BLEND_BIT;
+                } else {
+                    debug_assert!(foot == 0 || role == LOD_KIT_NEAR);
+                    ob.far_first_index = foot; // (`--one-foot-dirt`) the word is for the shader: no cull draws from it on this role
                 }
                 if glass {
                     // Routed to `CITY_GLASS` by `cull.wgsl::city_class` when `params.occ.w & 4 != 0`.
@@ -3785,8 +4211,15 @@ impl KitRuntime {
             } else if opaque_count > 0 {
                 objects.push(mk(b.index_start, opaque_count, b.min, b.max, false, false));
             }
-            if b.tier_a_index_count > 0 {
-                objects.push(mk(b.index_start + opaque_count, b.tier_a_index_count, b.tier_a_min, b.tier_a_max, true, false));
+            let other_clear = b.tier_a_index_count.saturating_sub(b.plan_pane_index_count);
+            if other_clear > 0 {
+                objects.push(mk(b.index_start + opaque_count, other_clear, b.tier_a_min, b.tier_a_max, true, false));
+            }
+            if b.plan_pane_index_count > 0 {
+                plan_panes.push(PlanPanes { building: b.building, object: ar.object_base + o + objects.len() as u32, share: 0 });
+                let mut ob = mk(b.index_start + opaque_count + other_clear, b.plan_pane_index_count, b.tier_a_min, b.tier_a_max, true, false);
+                ob.far_index_count = plan_pane_word(0);
+                objects.push(ob);
             }
             // The cook and checked cache preserve tile order. Gaps, including
             // buildings with no drawable split, still need their previous LOD.
@@ -3795,6 +4228,20 @@ impl KitRuntime {
                 omitted.extend(next..relative);
                 next = relative + 1;
             }
+        }
+        if !plan_panes.is_empty() {
+            self.plan_panes_pending.insert(pack.tile, plan_panes);
+        }
+        // (`--front-fittings`) the items: model objects on their building's near role
+        for f in &a.stats.fits {
+            let mut ob = GpuObject::new(ObjectKind::Model, f.min, f.max, ar.index_base + i + f.index_start, f.index_count, (ar.vertex_base + v + f.vertex_start) as i32);
+            if f.blend {
+                ob.kind |= crate::scene::BLEND_BIT;
+            }
+            ob.material = f.material;
+            ob.lod_group = self.set.building_group[f.building as usize];
+            ob.lod_role = role;
+            objects.push(ob);
         }
         omitted.extend(next..tile.group_first + tile.buildings.len() as u32);
         if !omitted.is_empty() {
@@ -3805,7 +4252,7 @@ impl KitRuntime {
             // in the arena (opaque + Tier A outward glass panes) so opposing windows stay solid in
             // RT reflections while claimed landmarks (Conservatory, Windmills, Ferry Building,
             // 21 Beaver St, Bay Market) never inject invisible phantom kit shells into RT shadows.
-            if let Some(entry) = build_rt_geoms(
+            if let Some(mut entry) = build_rt_geoms(
                 &pack.buildings,
                 &self.set.building_group,
                 &self.set.groups,
@@ -3814,6 +4261,19 @@ impl KitRuntime {
                 ar.index_base + i,
                 self.set.palette_base,
             ) {
+                // (`--front-fittings`) the items are traced with their tile
+                entry.0.extend(a.stats.fits.iter().filter(|f| !f.blend).map(|f| crate::rt_scene::RtGeom {
+                    base_vertex: ar.vertex_base + v + f.vertex_start,
+                    vertex_count: f.vertex_count,
+                    first_index: ar.index_base + i + f.index_start,
+                    index_count: f.index_count,
+                    material: f.material,
+                    kind: ObjectKind::Model as u32,
+                }));
+                for f in a.stats.fits.iter().filter(|f| !f.blend) {
+                    entry.1 = entry.1.min(Vec3::from(f.min));
+                    entry.2 = entry.2.max(Vec3::from(f.max));
+                }
                 // The pack already owns the exact upload buffers. The plan
                 // follows the same pending/resident/cancellation boundary.
                 let plan = if scene.lumen_surface_cache_active() {
@@ -3830,6 +4290,9 @@ impl KitRuntime {
                 self.rt_pending.insert((pack.tile, pack.rung), (entry, plan));
             }
         }
+        if pack.rung == RUNG_NEAR && !a.stats.lights.is_empty() {
+            self.fit_lights_pending.insert(pack.tile, a.stats.lights.clone());
+        }
         let tile_id = pack.tile;
         let rung_id = pack.rung;
         if rung_id == RUNG_NEAR && !a.pack.rooms.is_empty() {
@@ -3838,6 +4301,7 @@ impl KitRuntime {
             // register phantom Tier A rooms.
             let raw_rooms = std::mem::take(&mut a.pack.rooms);
             let mut active_rooms = Vec::with_capacity(raw_rooms.len());
+            let mut active_glass = vec![];
             for b in &a.pack.buildings {
                 if b.room_count == 0 {
                     continue;
@@ -3852,10 +4316,11 @@ impl KitRuntime {
                 let e = (s + b.room_count as usize).min(raw_rooms.len());
                 if s < e {
                     active_rooms.extend_from_slice(&raw_rooms[s..e]);
+                    active_glass.extend_from_slice(a.stats.glass.get(s..e).unwrap_or_default());
                 }
             }
             if !active_rooms.is_empty() {
-                self.rooms_pending.insert(tile_id, active_rooms);
+                self.rooms_pending.insert(tile_id, (active_rooms, active_glass));
             }
         }
         let pack = &a.pack;
@@ -3863,12 +4328,17 @@ impl KitRuntime {
         let osize = std::mem::size_of::<GpuObject>() as u64;
         // the buildings' appearance, one contiguous write over the tile's groups.
         let gs: Vec<u32> = pack.buildings.iter().map(|b| self.set.building_group[b.building as usize]).collect();
+        let ranges = std::mem::take(&mut self.city_staged);
+        if !ranges.is_empty() {
+            self.city_pending.insert((pack.tile, pack.rung), crate::city_clusters::place(ranges, &objects, ar.index_base + i, ar.object_base + o));
+        }
         let mut finals = vec![Write { target: Target::Object, offset: (ar.object_base + o) as u64 * osize, data: Data::Objects(objects) }];
         if let (Some(&g0), Some(&g1)) = (gs.iter().min(), gs.iter().max()) {
             let mut ages = vec![[0f32, 0.0, 0.0, (512 * 1024 + 512) as f32]; (g1 - g0 + 1) as usize];
             for (b, g) in pack.buildings.iter().zip(&gs) {
                 ages[(g - g0) as usize] = b.age;
             }
+            self.walls.uploads(pack.tile, g0, &ages, gs.iter().copied().zip(pack.buildings.iter().map(|b| b.building)));
             finals.push(Write { target: Target::Age, offset: g0 as u64 * 16, data: Data::Bytes(bytemuck::cast_slice(&ages).to_vec()) });
         }
         Ok(Job::new(
@@ -3919,10 +4389,19 @@ impl KitRuntime {
         if let Some(c) = &renderer.cluster_draw {
             c.remove_kit_range(queue, self.arena.object_base + a.object, a.objects);
         }
+        if let Some(c) = renderer.city_clusters() {
+            c.release(queue, self.arena.object_base + a.object, a.objects);
+        }
         if key.1 == RUNG_NEAR {
             self.rooms_pending.remove(&key.0);
             renderer.evict_hybrid_rooms(queue, key.0);
             self.doors_pending.remove(&key.0);
+            self.plan_panes_pending.remove(&key.0);
+            self.plan_panes.remove(&key.0);
+            self.fit_lights_pending.remove(&key.0);
+            if self.fit_lights.remove(&key.0).is_some() {
+                self.fit_light_generation += 1;
+            }
             if let Some(bs) = self.doors_by_tile.remove(&key.0) {
                 for b in bs {
                     self.doors.remove(&b);
@@ -3981,14 +4460,35 @@ impl KitRuntime {
         self.ctx_slot.lock().unwrap().as_ref().map(|c| c.city.clone())
     }
 
+    /// (`--front-fittings`) the resident near packs' lamps, in tile order.
+    pub fn fit_lights(&self) -> Vec<crate::shop_lights::GpuShopLight> {
+        let mut tiles: Vec<_> = self.fit_lights.iter().collect();
+        tiles.sort_by_key(|t| *t.0);
+        tiles.into_iter().flat_map(|t| t.1.iter().copied()).collect()
+    }
+
     /// (`--enterable-houses`) the front door leaf of building `b`, when its near pack is resident.
     pub fn door_span(&self, b: u32) -> Option<&DoorSpan> {
         self.doors.get(&b)
     }
 
+    /// Sets how much of the real room each building's plan panes show (`plan_pane_word`), writing
+    /// only what changed. A pack starts at 0, so call it every frame.
+    pub fn show_rooms(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, share: impl Fn(u32) -> u8) {
+        for p in self.plan_panes.values_mut().flatten() {
+            let want = share(p.building);
+            if want != p.share {
+                p.share = want;
+                let at = u64::from(p.object) * std::mem::size_of::<GpuObject>() as u64 + std::mem::offset_of!(GpuObject, far_index_count) as u64;
+                renderer.write(queue, Target::Object, at, bytemuck::bytes_of(&plan_pane_word(want)));
+            }
+        }
+    }
+
     /// Mark the packs whose upload finished this frame resident (their
     /// objects were written by the job; their groups are written here).
     pub fn after_pump(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, done: &[u64]) {
+        let mut landed = vec![];
         for &tag in done {
             if tag & TAG_KIT == 0 {
                 continue;
@@ -4006,14 +4506,25 @@ impl KitRuntime {
             {
                 c.offer_upload(key.0, self.arena.object_base + a.object, a.objects, candidates);
             }
+            if let Some(c) = renderer.city_clusters() {
+                let placed = self.city_pending.remove(&key).unwrap_or_default();
+                c.set(queue, self.arena.object_base + a.object, a.objects, self.set.palette_base, &placed);
+            }
             if key.1 == RUNG_NEAR {
+                if let Some(lights) = self.fit_lights_pending.remove(&key.0) {
+                    self.fit_lights.insert(key.0, lights);
+                    self.fit_light_generation += 1;
+                }
                 if let Some(spans) = self.doors_pending.remove(&key.0) {
                     self.doors_by_tile.insert(key.0, spans.iter().map(|d| d.0).collect());
                     self.doors.extend(spans);
                     self.door_generation += 1;
                 }
-                if let Some(rooms) = self.rooms_pending.remove(&key.0) {
-                    renderer.register_hybrid_rooms(queue, key.0, &rooms);
+                if let Some(panes) = self.plan_panes_pending.remove(&key.0) {
+                    self.plan_panes.insert(key.0, panes);
+                }
+                if let Some((rooms, glass)) = self.rooms_pending.remove(&key.0) {
+                    renderer.register_hybrid_rooms(queue, key.0, &rooms, &glass);
                 } else if renderer.hybrid_rooms_live() {
                     renderer.evict_hybrid_rooms(queue, key.0);
                 }
@@ -4023,7 +4534,11 @@ impl KitRuntime {
             self.write_groups(renderer, queue, key.0);
             self.account(a, true, key.1);
             self.stats.packs_uploaded += 1;
+            landed.push(key.0);
         }
+        let mut walls = std::mem::take(&mut self.walls);
+        walls.update(&landed, || self.kit_city(), |row, rows| renderer.write(queue, Target::Age, row as u64 * 16, bytemuck::cast_slice(rows)));
+        self.walls = walls;
     }
 
     /// Reset the per-frame group byte count (call before `update`).
@@ -4311,7 +4826,8 @@ fn build_rt_geoms(
             base_vertex: vertex_base + b.vertex_start,
             vertex_count: b.vertex_count,
             first_index: index_base + b.index_start,
-            index_count: b.index_count / 3 * 3,
+            // a `fixed` plan's panes, the last indices, let rays through
+            index_count: b.index_count.saturating_sub(b.plan_pane_index_count) / 3 * 3,
             material: palette_base,
             kind: ObjectKind::Kit as u32,
         });
@@ -4357,6 +4873,12 @@ pub fn shared_kit_city(spawn_wait: std::time::Duration, build_wait: std::time::D
 /// Build the planner's city off the render thread (load time). `street_tag`:
 /// the street world's `structures_tag` (empty without the structures' joins).
 pub fn spawn_kit_city(city: Arc<eo_data::City>, repo_root: PathBuf, palette: Vec<String>, streets: bool, street_tag: String) -> Receiver<Result<(Arc<KitCity>, String), String>> {
+    spawn_kit_city_from(None, city, repo_root, palette, streets, street_tag)
+}
+
+/// [`spawn_kit_city`] with the planner's city the load already built from the same data
+/// (`made`), which is then not built again.
+pub fn spawn_kit_city_from(made: Option<Arc<KitCity>>, city: Arc<eo_data::City>, repo_root: PathBuf, palette: Vec<String>, streets: bool, street_tag: String) -> Receiver<Result<(Arc<KitCity>, String), String>> {
     let (tx, rx) = std::sync::mpsc::channel();
     SHARED_STATE.store(1, std::sync::atomic::Ordering::Release);
     // (stage S1) the shop signs' words drawn meanwhile (with `--facade-clutter`; the renderer waits for them).
@@ -4364,8 +4886,13 @@ pub fn spawn_kit_city(city: Arc<eo_data::City>, repo_root: PathBuf, palette: Vec
     std::thread::spawn(move || {
         let r = (|| {
             eo_data::roof_colours::install(&repo_root); // before the planner and the cache key read it
-            let tenancy = eo_kit::tenancy::Tenancy::load(&repo_root)?;
-            let kc = Arc::new(KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions()));
+            let kc = match made {
+                Some(kc) => kc,
+                None => {
+                    let tenancy = eo_kit::tenancy::Tenancy::load(&repo_root)?;
+                    Arc::new(KitCity::build(&city, &tenancy, &eo_kit::city::load_exclusions()))
+                }
+            };
             let _ = SHARED_CITY.set(kc.clone());
             Ok((kc, inputs_key_with(&repo_root, &palette, streets, &street_tag)))
         })();
@@ -4460,6 +4987,7 @@ mod window_depth_tests {
                 tier_a_index_count: 0,
                 tier_a_min: [0.0; 3],
                 tier_a_max: [0.0; 3],
+                plan_pane_index_count: 0,
                 room_start: 0,
                 room_count: 0,
                 door_first: 0,
@@ -4528,6 +5056,7 @@ mod window_depth_tests {
             tier_a_index_count: 0,
             tier_a_min: [0.0; 3],
             tier_a_max: [0.0; 3],
+            plan_pane_index_count: 0,
             room_start: 0,
             room_count: 0,
             door_first: 0,
@@ -4552,5 +5081,23 @@ mod window_depth_tests {
 
         // Tile containing ONLY claimed landmarks must return None (never empty/inverted bounds).
         assert!(build_rt_geoms(&[b_claimed], &building_group, &groups, group_base, 1000, 2000, 7).is_none());
+    }
+}
+
+#[cfg(test)]
+mod lined_glass_tests {
+    use super::lined_glass;
+
+    #[test]
+    fn a_lined_pane_keeps_its_outward_face_and_other_glass_is_left() {
+        let basis = eo_kit::frame::Basis { origin: [10.0, 20.0], u: [1.0, 0.0], n: [0.0, 1.0] };
+        let front = crate::enterable::BasisBox { basis, s0: 1.0, s1: 2.0, y0: 4.0, y1: 5.0, w0: -0.06, w1: -0.04 };
+        let back = crate::enterable::BasisBox { w0: -8.96, w1: -8.94, ..front };
+        let (panes, middle) = ([front, back], [3.0, -4.5]);
+        let tri = |w: f64, n: f32| lined_glass(&panes, middle, [11.5, 4.5, 20.0 + w], [0.0, 0.0, n]);
+        assert_eq!((tri(-0.04, 1.0), tri(-0.06, -1.0)), (Some(true), Some(false)));
+        assert_eq!((tri(-8.96, -1.0), tri(-8.94, 1.0)), (Some(true), Some(false)));
+        assert_eq!(tri(-0.5, 1.0), None, "glass off the lined panes");
+        assert_eq!(lined_glass(&[], middle, [11.5, 4.5, 19.96], [0.0, 0.0, 1.0]), None, "no fixed plan");
     }
 }

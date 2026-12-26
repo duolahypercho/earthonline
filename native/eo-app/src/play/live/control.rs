@@ -3,7 +3,7 @@ use super::*;
 use crate::planet::live::View;
 use eo_player::{
     CollisionWorld, Player,
-    input::InputFrame,
+    input::{Action, InputFrame},
     vehicle::{VehicleConfig, VehicleModel},
 };
 use std::time::Duration;
@@ -110,6 +110,11 @@ pub(super) struct Motion {
     turn: f64,
     #[serde(default)]
     pitch: f64,
+    /// One press of the key that enters and leaves a car.
+    #[serde(default)]
+    vehicle: bool,
+    #[serde(default)]
+    handbrake: bool,
     duration_ms: u64,
     planet: Option<PlanetAction>,
 }
@@ -212,6 +217,10 @@ impl Control {
             "pitch requires planet look"
         );
         ensure!(
+            !(motion.vehicle || motion.handbrake) || (motion.planet.is_none() && motion.duration_ms > 0),
+            "vehicle and handbrake need a positive duration_ms and no planet action"
+        );
+        ensure!(
             slot.as_ref()
                 .is_none_or(|c| c.owner == actor || c.until <= now),
             "player controlled by another session"
@@ -285,14 +294,26 @@ impl Control {
             if c.motion.planet.is_some() {
                 return frame; // consumed only by the planetary camera
             }
-            if local || c.until <= now || (tap && c.look_version.is_some()) {
+            let over = c.until <= now;
+            // A press counts once, also when its time ran out between two slow frames; not long after.
+            let late = c.motion.vehicle && now < c.until + Duration::from_secs(2);
+            if local || (over && !late) || (tap && c.look_version.is_some()) {
                 *slot = None;
             } else if c.look_version.is_some() {
                 let elapsed = now.saturating_duration_since(c.sampled).as_secs_f64();
                 c.sampled = now;
                 frame.look_yaw = c.motion.turn.to_radians() * dt.min(elapsed);
             } else {
+                if std::mem::take(&mut c.motion.vehicle) {
+                    frame.just_pressed.insert(Action::VehicleToggle);
+                    if over {
+                        return frame; // the rest of it is over
+                    }
+                }
                 let m = &c.motion;
+                if m.handbrake {
+                    frame.pressed.insert(Action::Handbrake);
+                }
                 let mag = m.right.hypot(m.forward);
                 frame.move_magnitude = mag.min(1.);
                 frame.move_x = m.right / mag.max(1.);
@@ -626,6 +647,8 @@ impl Session {
         if let Some(pose) = self.resume.take() {
             pose.place(player, cw, first_person);
         }
+        self.cars.carry_out(cw);
+        self.activated -= self.cars.take_out(player, cw, visual).min(self.activated);
         for (model, obj) in self.vehicles.drain(..) {
             let pos = glam::Vec3::from(obj.position).as_dvec3();
             let y = cw.surface_below(pos.x, pos.z, pos.y + 0.5);
@@ -637,6 +660,10 @@ impl Session {
             let id =
                 player.spawn_vehicle_with_config(cw, config, datum, (obj.yaw as f64).to_radians());
             visual.set_vehicle_override(id, model.body().into(), format!("#{}", obj.color));
+            if let Some(p) = obj.paint() {
+                visual.paint.put(id, p);
+            }
+            self.cars.place(id);
             self.activated += 1;
         }
     }
@@ -668,6 +695,48 @@ mod tests {
             "planet": "look", "turn": turn, "pitch": pitch, "duration_ms": ms
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_pulse_presses_the_car_key_once_and_holds_the_handbrake() {
+        let now = Instant::now();
+        let mut slot = None;
+        let pulse: Patch =
+            serde_json::from_value(json!({"vehicle": true, "handbrake": true, "right": 0.5, "duration_ms": 200})).unwrap();
+        Control::schedule(&mut slot, "driver", &pulse, None, 0, now).unwrap();
+        let mut at = |ms| {
+            let now = now + Duration::from_millis(ms);
+            Control::player_input(&mut slot, &mut None, InputFrame::default(), 0.016, false, now)
+        };
+        let first = at(16);
+        assert!(first.tapped(Action::VehicleToggle) && first.held(Action::Handbrake) && first.steer == -0.5);
+        let next = at(32);
+        assert!(!next.tapped(Action::VehicleToggle) && next.held(Action::Handbrake));
+        assert!(!at(200).held(Action::Handbrake));
+
+        for bad in [json!({"vehicle": true, "duration_ms": 0}), json!({"handbrake": true, "duration_ms": 0}),
+                    json!({"vehicle": true, "planet": "look", "turn": 1, "duration_ms": 100})] {
+            let bad: Patch = serde_json::from_value(bad).unwrap();
+            assert!(Control::schedule(&mut None, "driver", &bad, Some(View::Flight), 0, now).is_err());
+        }
+    }
+
+    #[test]
+    fn a_car_key_press_is_not_lost_between_two_slow_frames() {
+        let start = Instant::now();
+        let pulse: Patch = serde_json::from_value(json!({"vehicle": true, "handbrake": true, "duration_ms": 100})).unwrap();
+        let mut slot = None;
+        let mut at = |slot: &mut Option<Control>, ms| {
+            Control::player_input(slot, &mut None, InputFrame::default(), 0.13, false, start + Duration::from_millis(ms))
+        };
+        Control::schedule(&mut slot, "driver", &pulse, None, 0, start).unwrap();
+        // the first frame comes 130 ms later: the press counts, the handbrake's time is over
+        let first = at(&mut slot, 130);
+        assert!(first.tapped(Action::VehicleToggle) && !first.held(Action::Handbrake));
+        assert!(!at(&mut slot, 260).tapped(Action::VehicleToggle) && slot.is_none());
+        // after a long halt nobody means it any more
+        Control::schedule(&mut slot, "driver", &pulse, None, 0, start).unwrap();
+        assert!(!at(&mut slot, 5_000).tapped(Action::VehicleToggle) && slot.is_none());
     }
 
     #[test]

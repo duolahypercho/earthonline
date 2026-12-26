@@ -1,0 +1,30 @@
+{
+ "version": "items-cafe_tracks-v1",
+ "title": "cafe tracks",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "2136 triangles brought to 2136",
+  "its lamps' faces in true luminance, no other part giving light (scripts/assets/lamp_faces.py)"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_tracks": {
+   "path": "external/household-items/cafe_tracks/cafe_tracks-bd6f1c2a.glb",
+   "sha256": "bd6f1c2ada8ba68caa5621fb5463cab54ea682e2293bf50c302b406f0fa0de47",
+   "bytes": 116920,
+   "triangles": 2136,
+   "dimensionsM": [
+    2.672,
+    0.17,
+    5.5
+   ],
+   "sourceSha256": "bd6f1c2ada8ba68caa5621fb5463cab54ea682e2293bf50c302b406f0fa0de47",
+   "sourceBytes": 116920
+  }
+ },
+ "sources": []
+}

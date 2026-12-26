@@ -301,6 +301,8 @@ pub enum Family {
     /// Looping (`4.0 s`) Clipper Ticket Vending Machine interaction: standing squarely before
     /// the TVM, raising the right hand to tap touchscreen options and lower payment pad.
     TvmUse,
+    /// (`--walk-in-shops`) Looping (`5.0 s`) sip from a cup, seated as in `SitBench`.
+    SitDrink,
 }
 
 impl Family {
@@ -402,6 +404,8 @@ pub enum Edit {
     FaregateTap,
     /// Looping (`4.0 s`) Ticket Vending Machine screen & keypad interaction.
     TvmUse,
+    /// Seated as `SitBench`: the right hand lifts a cup from over the table to the mouth and back.
+    SitDrink,
 }
 
 impl Edit {
@@ -423,6 +427,7 @@ impl Edit {
                 | Edit::PhoneBrowse
                 | Edit::FaregateTap
                 | Edit::TvmUse
+                | Edit::SitDrink
         )
     }
 
@@ -546,6 +551,21 @@ pub const TRANSIT_ROLES: [Role; 8] = [
     role("tvm-use", 3, Family::TvmUse, "f-idle-neutral-01", "m-idle-neutral-01", 1.0, 1.0, 4.0, 16.0).with(Edit::TvmUse),
 ];
 
+/// (`--walk-in-shops`) The seated sip, after `TRANSIT_ROLES`; as long as `cafe::SIP_S`.
+pub const SHOP_ROLES: [Role; 1] =
+    [role("sit-drink", 3, Family::SitDrink, "f-idle-neutral-01", "m-idle-neutral-01", 1.0, 1.0, 5.0, 16.0).with(Edit::SitDrink)];
+
+static SHOPS: AtomicBool = AtomicBool::new(false);
+
+/// `--walk-in-shops` (off by default): `SHOP_ROLES` is baked, and the library's key says so.
+pub fn set_walk_in_shops(on: bool) {
+    SHOPS.store(on, Ordering::Relaxed);
+}
+
+pub fn walk_in_shops() -> bool {
+    SHOPS.load(Ordering::Relaxed)
+}
+
 /// Bump when `TRANSIT_ROLES` or transit `pose_edit` kinematics change (part of cache key only when `lounge_motions` is enabled).
 pub const TRANSIT_MOTIONS_VERSION: u32 = 2;
 
@@ -632,6 +652,7 @@ pub fn roles_all(more: bool, rich: bool, lounge: bool) -> Vec<Role> {
         .chain(RICH_ROLES.iter().filter(|_| rich))
         .chain(LOUNGE_ROLES.iter().filter(|_| lounge))
         .chain(TRANSIT_ROLES.iter().filter(|_| lounge))
+        .chain(SHOP_ROLES.iter().filter(|_| lounge && walk_in_shops()))
         .copied()
         .collect()
 }
@@ -1743,6 +1764,15 @@ impl MotionMeta {
     /// when standard standing rules apply.
     pub fn rich_standing_family(rich: &eo_sim::output::NpcRichState) -> Option<Family> {
         use eo_sim::output::{HeldPropKind, NpcActivityHint, SocialState};
+        // whoever sits stays on the chair whatever they talk about: every social motion stands
+        match rich.activity_hint {
+            NpcActivityHint::SitCafe if walk_in_shops() => return Some(Family::SitBench),
+            NpcActivityHint::SitDrink => return Some(Family::SitDrink),
+            NpcActivityHint::SitPhone => return Some(Family::SitBenchPhone),
+            NpcActivityHint::SitDown => return Some(Family::SitDown),
+            NpcActivityHint::StandUp => return Some(Family::StandUp),
+            _ => {}
+        }
         match rich.social_state {
             SocialState::ArgueTalk => return Some(Family::AngryTalk),
             SocialState::ArgueListen => return Some(Family::AngryListen),
@@ -1758,6 +1788,7 @@ impl MotionMeta {
             NpcActivityHint::ShopPushCart => Some(Family::Trolley),
             NpcActivityHint::ShopBrowseShelf | NpcActivityHint::ShopCheckout | NpcActivityHint::CashierScan => Some(Family::Work),
             NpcActivityHint::SitCafe => Some(Family::SitTable),
+            NpcActivityHint::WaitPhone => Some(Family::PhoneBrowse),
             NpcActivityHint::SitOffice => Some(Family::SitChair),
             NpcActivityHint::DrinkCoffee => Some(Family::Drink),
             NpcActivityHint::OpenDoor => Some(Family::Door),
@@ -1974,7 +2005,7 @@ pub fn standing_for_family(m: &MotionMeta, w: &mut WalkerMotion, fam: Family, id
     let fallback = match fam {
         Family::AngryTalk | Family::Deny | Family::Shrug => Family::Talk,
         Family::AngryListen | Family::Accept | Family::Laugh => Family::Listen,
-        Family::SitBenchPhone => Family::SitBench,
+        Family::SitBenchPhone | Family::SitDrink => Family::SitBench,
         Family::SitBench => Family::SitChair,
         Family::LeanWall | Family::FaregateTap | Family::TvmUse => Family::Wait,
         Family::PhoneBrowse => Family::Text,
@@ -2051,6 +2082,23 @@ pub fn walk_step(m: &MotionMeta, w: &mut WalkerMotion, pool: usize, id: u32, gai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`--cafe-life`) A guest who talks, laughs or looks round stays on the chair.
+    #[test]
+    fn whoever_sits_stays_on_the_chair() {
+        use eo_sim::output::{NpcActivityHint as Hint, NpcRichState, SocialState};
+        for social_state in [SocialState::None, SocialState::ChatTalk, SocialState::Laugh, SocialState::BystanderLook] {
+            for (activity_hint, family) in [
+                (Hint::SitDrink, Family::SitDrink),
+                (Hint::SitPhone, Family::SitBenchPhone),
+                (Hint::SitDown, Family::SitDown),
+                (Hint::StandUp, Family::StandUp),
+            ] {
+                let rich = NpcRichState { activity_hint, social_state, ..Default::default() };
+                assert_eq!(MotionMeta::rich_standing_family(&rich), Some(family));
+            }
+        }
+    }
 
     /// The motion folders are `<repo>/external/people-motions` and
     /// `people-styles` unless their variables name others.

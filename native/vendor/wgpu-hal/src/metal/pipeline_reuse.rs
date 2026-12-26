@@ -83,6 +83,14 @@ impl<K, V> Store<K, V> {
 }
 
 impl<K: Eq + core::hash::Hash + Clone, V: Clone> Store<K, V> {
+    /// The next `get` of `key` builds it anew.
+    fn drop_kept(&self, key: &K, weigh: impl Fn(&K) -> usize) {
+        let gone = self.map.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        if gone.is_some() {
+            self.forget(weigh(key));
+        }
+    }
+
     /// The kept value for `key`, or `build`'s (kept when it succeeds). True when kept.
     fn get<E>(&self, key: K, weigh: impl Fn(&K) -> usize, build: impl FnOnce() -> Result<V, E>) -> Result<(V, bool), E> {
         let cap = pipeline_reuse();
@@ -143,8 +151,8 @@ type Library = Retained<ProtocolObject<dyn MTLLibrary>>;
 /// A device's kept libraries and pipeline states.
 #[derive(Default)]
 pub(super) struct Kept {
-    /// (math mode relaxed, MSL text) -> (the library's number, the library)
-    libraries: Store<(bool, Arc<str>), (u64, Library)>,
+    /// (math mode relaxed, for size, MSL text) -> (the library's number, the library)
+    libraries: Store<(bool, bool, Arc<str>), (u64, Library)>,
     renders: Store<String, Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
     computes: Store<String, Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
     next_library: AtomicU64,
@@ -219,6 +227,7 @@ impl Kept {
         &self,
         stage: naga::ShaderStage,
         relaxed_math: bool,
+        for_size: bool,
         source: &str,
         compile: impl FnOnce() -> Result<Library, E>,
     ) -> Result<Library, E> {
@@ -226,8 +235,12 @@ impl Kept {
         let got = if pipeline_reuse() == 0 {
             compile().map(|l| (u64::MAX, l))
         } else {
+            let key = (relaxed_math, for_size, Arc::from(source));
+            if super::pipeline_threads::fresh() {
+                self.libraries.drop_kept(&key, |k| k.2.len());
+            }
             self.libraries
-                .get((relaxed_math, Arc::from(source)), |k| k.1.len(), || {
+                .get(key, |k| k.2.len(), || {
                     compile().map(|l| (self.next_library.fetch_add(1, Ordering::Relaxed), l))
                 })
                 .map(|(v, _)| v)

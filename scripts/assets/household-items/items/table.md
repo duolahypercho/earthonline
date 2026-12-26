@@ -1,0 +1,79 @@
+| item | scan | worn in scan / wear added | front | result | size w x h x d (m) | tris lod0/1/2 | textures | loader | size note |
+|---|---|---|---|---|---|---|---|---|---|
+| cardboard_box_taped | cardboard_box_01 | used / no | long-side | PASS | 0.516 x 0.342 x 0.387 | 16952/7628/2542 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| chair_wood_white | painted_wooden_chair_01 | clean / yes | open-side | PASS | 0.432 x 0.957 x 0.540 | 724/600/250 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | kept: seat 0.45 m matches the 18 in (0.457 m) typical dining seat (Wayfair size guide) |
+| chair_wood_ladderback_blue | painted_wooden_chair_02 | worn / no | open-side | PASS | 0.503 x 0.993 x 0.520 | 1246/599/250 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | corrected x0.786: scan seat top 0.585 m, now 0.46 m, typical dining seat 18 in (Wayfair size guide) |
+| table_low_wood | small_wooden_table_01 | used / no | long-side | PASS | 0.916 x 0.533 x 0.440 | 3410/1534/510 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| nightstand_painted | painted_wooden_nightstand | worn / no | drawer | PASS | 0.505 x 0.616 x 0.509 | 470/470/250 | 2048x2048 baseline 3ch | Uv0 hero | kept: 0.62 m high, near the 26 in (0.66 m) bedside table (Bassett size guide) |
+| pot_enamel | pot_enamel_01 | used / no | side | PASS | 0.263 x 0.178 x 0.180 | 11416/5136/1712 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| alarm_clock_twin_bell | alarm_clock_01 | clean / yes | face | PASS | 0.132 x 0.174 x 0.067 | 8985/4042/1347 | 2048x2048 baseline 3ch | Uv0 hero | kept: 0.13 x 0.17 x 0.07 m, listed twin-bell clocks are 0.10-0.12 x 0.11-0.15 m (retail listings); slightly large |
+| dustpan_painted | dustpan | worn / no | mouth | PASS | 0.332 x 0.100 x 0.368 | 4332/1948/648 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | kept: 0.33 m wide, listed pans 10-13.5 in (0.25-0.34 m) |
+| broom_push_leaning | plastic_broom | used / no | room-side | PASS | 0.416 x 1.198 x 0.567 | 18736/8431/7869 | 2048x2048 baseline 3ch | Uv0 hero | kept: handle about 1.2 m, listed brooms 36-55 in (0.9-1.4 m) |
+| picture_frame_white_wide | hanging_picture_frame_02 | used / no | image | PASS | 0.752 x 0.500 x 0.033 | 3678/1655/551 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| chair_plastic_garden | plastic_monobloc_chair_01 | clean / yes | open-side | PASS | 0.642 x 0.880 x 0.628 | 3356/1510/1408 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | kept: 0.88 m high, listed monobloc chairs 0.76-0.88 m (Kave Home, Wham listings) |
+| cutting_board_wood | wooden_cutting_board | worn / no | long-side | PASS | 0.450 x 0.041 x 0.247 | 3520/1584/528 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| basket_wicker_shallow | wicker_basket_01 | used / no | long-side | PASS | 0.383 x 0.117 x 0.295 | 22276/10024/9354 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| watering_can_galvanised | watering_can_metal_01 | worn / no | spout | PASS | 0.191 x 0.197 x 0.452 | 11837/5325/1775 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| television_tube_small | Television_01 | worn / no | screen | PASS | 0.600 x 0.457 x 0.471 | 1918/863/286 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| cabinet_low_long | modern_wooden_cabinet | clean / yes | doors | PASS | 2.440 x 0.680 x 0.520 | 24976/24976/24976 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| side_table_wood | side_table_01 | clean / yes | long-side | PASS | 0.550 x 0.551 x 0.450 | 2756/1240/413 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| picture_frame_stand_black | standing_picture_frame_01 | clean / yes | image | PASS | 0.201 x 0.250 x 0.100 | 1634/735/249 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| picture_frame_tall_poster | hanging_picture_frame_01 | clean / yes | image | PASS | 0.594 x 0.841 x 0.016 | 2586/1163/386 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| picture_frame_oval | hanging_picture_frame_03 | clean / yes | image | PASS | 0.385 x 0.502 x 0.032 | 24348/10956/3652 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| wall_clock_steel | wall_clock | clean / yes | face | PASS | 0.321 x 0.321 x 0.047 | 3658/1645/548 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| desk_lamp_jointed | desk_lamp_arm_01 | used / no | lit-side | PASS | 0.202 x 0.893 x 0.614 | 24102/10844/3614 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| game_pad_wired | gamepad | used / no | buttons | PASS | 0.404 x 0.019 x 0.435 | 9546/9546/9546 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| hat_cloth | fishermans_hat | used / no | side | PASS | 0.324 x 0.124 x 0.350 | 10304/4636/4326 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| table_wood_plain | wooden_table_02 | used / no | long-side | PASS | 1.134 x 0.799 x 0.706 | 196/196/196 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| jug_enamel_flowered | jug_01 | clean / yes | flowers | PASS | 0.275 x 0.211 x 0.168 | 5770/2596/864 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| teapot_china | tea_set_01 | clean / yes | side | PASS | 0.165 x 0.164 x 0.268 | 12144/9290/12144 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| sugar_bowl_china | tea_set_01 | clean / yes | side | PASS | 0.102 x 0.100 x 0.142 | 7744/7744/1160 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| cup_china | tea_set_01 | clean / yes | side | PASS | 0.107 x 0.067 x 0.133 | 4156/1870/622 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| saucer_china | tea_set_01 | clean / yes | any | PASS | 0.149 x 0.016 x 0.149 | 2880/1296/432 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| plate_china_round | tea_set_01 | clean / yes | any | PASS | 0.188 x 0.018 x 0.188 | 3168/1424/806 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| plate_china_square | tea_set_01 | clean / yes | side | PASS | 0.188 x 0.018 x 0.190 | 3168/1424/474 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| bowl_wood_carved | wooden_bowl_01 | worn / no | side | PASS | 0.313 x 0.094 x 0.309 | 14122/6354/2118 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| spoon_wood | wooden_spoon | worn / no | side | PASS | 0.087 x 0.025 x 0.278 | 6576/2958/986 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| tin_beans | long_life_food | used / no | label | PASS | 0.088 x 0.147 x 0.088 | 1512/680/250 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| tin_tomatoes | long_life_food | used / no | label | PASS | 0.113 x 0.119 x 0.114 | 1512/680/250 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| tin_sardines | long_life_food | used / no | long-side | PASS | 0.131 x 0.028 x 0.080 | 1572/706/424 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| carton_milk | long_life_food | used / no | label | PASS | 0.100 x 0.238 x 0.072 | 116/116/116 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| cleaner_spray_bottle | all_purpose_cleaner | clean / yes | label | PASS | 0.155 x 0.320 x 0.119 | 4624/4624/692 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| cleaner_bottle_round | multi_cleaner_bottle | clean / yes | label | PASS | 0.088 x 0.229 x 0.089 | 6790/3053/1018 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| banana_bunch | bananas | used / no | side | PASS | 0.134 x 0.179 x 0.223 | 25876/11644/3880 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| banana_single_a | bananas | used / no | long-side | PASS | 0.138 x 0.039 x 0.177 | 4884/2196/732 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| banana_single_b | bananas | used / no | long-side | PASS | 0.099 x 0.043 x 0.189 | 5016/2256/752 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| onion_yellow | yellow_onion | used / no | any | PASS | 0.072 x 0.086 x 0.069 | 5444/2448/816 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| apple_red | 3DApple001 | used / no | any | PASS | 0.116 x 0.120 x 0.115 | 5000/2250/750 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| bread_piece | 3DBread011 | used / no | long-side | PASS | 0.156 x 0.038 x 0.056 | 5000/2250/750 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| boots_rubber_pair | rubber_boots | clean / yes | toes | PASS | 0.211 x 0.373 x 0.266 | 28064/12628/4208 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| boots_rubber_pair_muddy | rubber_boots | worn / no | toes | PASS | 0.211 x 0.373 x 0.266 | 28064/12628/4208 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| pot_clay_stained | planter_pot_clay | worn / no | any | PASS | 0.266 x 0.222 x 0.264 | 3080/1386/462 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| planter_box_wood | planter_box_01 | worn / no | long-side | PASS | 0.913 x 0.425 x 0.414 | 8094/3642/2062 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| crate_plastic | plastic_crate_01 | worn / no | long-side | PASS | 0.408 x 0.264 x 0.298 | 18320/8244/18320 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| hose_wall_reel | garden_hose_wall_mounted_01 | used / no | coil | PASS | 0.467 x 0.557 x 0.250 | 11684/5256/2978 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| spade_rusted | rusted_spade_01 | worn / no | blade-face | PASS | 0.168 x 1.101 x 0.046 | 11436/5146/1714 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| trowel_used | trowel_01 | worn / no | side | PASS | 0.099 x 0.103 x 0.347 | 5242/2358/786 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| gloves_garden | garden_gloves_01 | used / no | side | PASS | 0.227 x 0.076 x 0.299 | 6822/3068/1022 | 4096x4096 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| trash_can_metal | metal_trash_can | used / no | side | PASS | 0.651 x 0.994 x 0.558 | 6428/2892/964 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| trash_can_metal_rusty | metal_trash_can | worn / no | side | PASS | 0.645 x 0.994 x 0.550 | 7532/3389/1128 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| trash_bag_full | trashbag | clean / yes | any | PASS | 0.528 x 0.575 x 0.463 | 4482/2016/672 | 2048x2048 baseline 3ch | instanced prop (needs Rust model entry); also Uv0 hero | not verified (scan size kept) |
+| toolbox_metal | metal_toolbox | worn / no | latches | PASS | 0.400 x 0.225 x 0.221 | 14228/6401/2134 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| plant_leafy_urn | potted_plant_01 | used / no | any | PASS | 0.587 x 1.337 x 0.634 | 176094/79242/26413 | 2048x2048 baseline 3ch, 2048x2048 png 4ch | Uv0 hero | not verified (scan size kept) |
+| plant_broadleaf_pot | potted_plant_02 | used / no | any | PASS | 0.701 x 0.841 x 0.657 | 69806/31411/10470 | 2048x2048 baseline 3ch, 2048x2048 png 4ch | Uv0 hero | not verified (scan size kept) |
+| book_hard_02 | decorative_book_set_01 | clean / yes | spine | PASS | 0.042 x 0.227 x 0.154 | 6432/2894/964 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_hard_06 | decorative_book_set_01 | clean / yes | spine | PASS | 0.042 x 0.226 x 0.153 | 6432/6432/6432 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_hard_08 | decorative_book_set_01 | clean / yes | spine | PASS | 0.042 x 0.226 x 0.172 | 6432/6432/6432 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_hard_24 | decorative_book_set_01 | clean / yes | spine | PASS | 0.039 x 0.226 x 0.152 | 6432/6432/6432 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_hard_48 | decorative_book_set_01 | clean / yes | spine | PASS | 0.042 x 0.227 x 0.153 | 6432/6432/6432 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_hard_51 | decorative_book_set_01 | clean / yes | spine | PASS | 0.042 x 0.225 x 0.151 | 6432/6432/6432 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_hard_87 | decorative_book_set_01 | clean / yes | spine | PASS | 0.042 x 0.227 x 0.152 | 6432/6432/6432 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_soft_04 | decorative_book_set_01 | clean / yes | spine | PASS | 0.041 x 0.227 x 0.152 | 5264/2368/788 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_soft_09 | decorative_book_set_01 | clean / yes | spine | PASS | 0.041 x 0.227 x 0.152 | 5264/2368/788 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_soft_31 | decorative_book_set_01 | clean / yes | spine | PASS | 0.034 x 0.226 x 0.152 | 5264/2368/2210 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_soft_33 | decorative_book_set_01 | clean / yes | spine | PASS | 0.035 x 0.228 x 0.152 | 5264/2368/788 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_soft_38 | decorative_book_set_01 | clean / yes | spine | PASS | 0.040 x 0.223 x 0.149 | 5264/2368/788 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| book_soft_61 | decorative_book_set_01 | clean / yes | spine | PASS | 0.034 x 0.228 x 0.152 | 5264/2368/2210 | 4096x4096 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| ceiling_lamp_globe | modern_ceiling_lamp_01 | clean / yes | any | PASS | 0.432 x 0.592 x 0.432 | 5602/2520/2352 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |
+| stove_electric_narrow | electric_stove | worn / no | knobs | PASS | 0.503 x 0.859 x 0.648 | 13914/6260/3548 | 2048x2048 baseline 3ch | Uv0 hero | kept: 0.50 x 0.62 x 0.86 m, a 20 in freestanding range is about 0.51 x 0.64 x 0.91 m (retail listings) |
+| ceiling_socket_bulb_pull_chain | pull_chain_light_socket | used / no | chain | PASS | 0.110 x 0.165 x 0.110 | 15274/11684/2291 | 2048x2048 baseline 3ch | Uv0 hero | not verified (scan size kept) |

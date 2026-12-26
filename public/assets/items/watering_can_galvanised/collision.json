@@ -1,0 +1,19 @@
+{
+ "item": "watering_can_galvanised",
+ "front": "+Z",
+ "front_is": "spout",
+ "boxes": [
+  {
+   "min": [
+    -0.0955,
+    0.0,
+    -0.2262
+   ],
+   "max": [
+    0.0955,
+    0.1968,
+    0.2262
+   ]
+  }
+ ]
+}

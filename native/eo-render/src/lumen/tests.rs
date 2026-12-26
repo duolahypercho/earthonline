@@ -182,7 +182,6 @@ fn quadrature(n: DVec3, sample: impl Fn(usize, usize, DVec3) -> DVec3) -> (DVec3
     (sum * (2. * std::f64::consts::PI / count as f64), count)
 }
 
-#[cfg(target_os = "macos")]
 fn oracle(n: DVec3, pattern: usize) -> (DVec3, usize) {
     quadrature(n, |_, _, d| match pattern {
         0 | 5 => DVec3::ONE,

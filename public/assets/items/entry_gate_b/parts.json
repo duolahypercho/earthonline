@@ -1,0 +1,38 @@
+{
+ "item": "entry_gate_b",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": [
+  {
+   "id": "leaf",
+   "motion": {
+    "type": "hinge",
+    "pivot": [
+     -0.464,
+     0.026,
+     0.0
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "open_deg": 96.0
+   },
+   "nodes": [
+    "leaf"
+   ],
+   "handle": [
+    0.32,
+    -0.085,
+    1.015
+   ],
+   "prompt": "Open gate",
+   "seconds": 1.6,
+   "collider": true,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  }
+ ]
+}

@@ -403,6 +403,8 @@ pub(crate) struct Upload {
     pub(super) candidates: Vec<Candidate>,
     pub(super) sources: Vec<(u32, Source)>,
     pub(super) original_nv: u32,
+    /// (`--city-clusters`) the pack's walls by cluster, cut on this worker
+    pub(crate) city: Vec<crate::city_clusters::Range>,
 }
 
 impl Upload {
@@ -414,6 +416,7 @@ impl Upload {
     ) -> Self {
         let mut upload = Self {
             original_nv: a.nv,
+            city: if crate::city_clusters::on() { crate::city_clusters::cook(a) } else { Vec::new() },
             ..Self::default()
         };
         let Some(config) = config else { return upload };
@@ -513,8 +516,7 @@ impl Upload {
                 }
                 result.push((object, source));
             }
-            object +=
-                u32::from(count > 0) + u32::from(glass > 0) + u32::from(b.tier_a_index_count > 0);
+            object += u32::from(count > 0) + u32::from(glass > 0) + b.clear_objects();
         }
         result
     }
@@ -2006,6 +2008,11 @@ mod tests {
         };
         assert_eq!(upload.sources.len(), 1);
         assert_eq!(upload.sources[0].0, 4);
+        // a plan's panes are one clear object more
+        let clear = (a.pack.buildings[0].tier_a_index_count, a.pack.buildings[0].plan_pane_index_count);
+        (a.pack.buildings[0].tier_a_index_count, a.pack.buildings[0].plan_pane_index_count) = (6, 3);
+        assert_eq!(Upload::sources(&a, 40, |b| b != 0)[0].0, 5);
+        (a.pack.buildings[0].tier_a_index_count, a.pack.buildings[0].plan_pane_index_count) = clear;
         let (v, i) = (a.vbytes.clone(), a.ibytes.clone());
         a.vbytes.extend_from_slice(&[0; size_of::<Vertex>()]);
         a.nv += 1;

@@ -185,6 +185,7 @@ impl ReflectPyramid {
     }
 
     fn dispatch(pipes: &[wgpu::ComputePipeline; 2], enc: &mut wgpu::CommandEncoder, first: &wgpu::BindGroup, rest: &[wgpu::BindGroup], sizes: &[(u32, u32)]) {
+        if crate::lab::leaves_out(crate::lab::part::SKY_PYRAMID) { return; }
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-reflect-pyramid"), timestamp_writes: None });
         pass.set_pipeline(&pipes[0]);
         pass.set_bind_group(0, first, &[]);

@@ -1,0 +1,214 @@
+{
+ "version": "items-floor_vinyl_kitchen-v1",
+ "title": "kitchen floor, worn sheet vinyl with 166.7 mm octagon and dot print",
+ "author": "Charlotte Baglioni; Dimitrios Savva and Rico Cilliers; Lennart Demes (ambientCG) (scans); layout and wear by script",
+ "page": "https://polyhaven.com/a/old_linoleum_flooring_01",
+ "licence": "CC0-1.0",
+ "aiGenerated": false,
+ "front": "+Z",
+ "changes": [
+  "print cells of a scanned CC0 linoleum relaid each from another cell and turned; toned to a faded tan; seam, wear, grime, stains, cuts and waves by script from scan masks"
+ ],
+ "pivotAnchor": "centre of the rectangle at floor level; top surface 2 mm above",
+ "assets": {
+  "floor_vinyl_kitchen": {
+   "path": "external/household-items/floor_vinyl_kitchen/floor_vinyl_kitchen.glb",
+   "sha256": "d7e16e7b4ba45dc17cd8b619284f450b0a03f94f77f0e5a43df22f12e4bca28f",
+   "bytes": 6443504,
+   "triangles": 10,
+   "dimensionsM": [
+    3.62,
+    0.002,
+    3.304
+   ],
+   "sourceSha256": "d7e16e7b4ba45dc17cd8b619284f450b0a03f94f77f0e5a43df22f12e4bca28f",
+   "sourceBytes": 6443504
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "downloads/old_linoleum_flooring_01/old_linoleum_flooring_01_diff_4k.jpg",
+   "author": "Charlotte Baglioni",
+   "page": "https://polyhaven.com/a/old_linoleum_flooring_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/old_linoleum_flooring_01/old_linoleum_flooring_01_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "d4d774743f50a151f171ed412ccbd53f2ec928e4f01309a55c36459819a4d691",
+   "bytes": 11079321
+  },
+  {
+   "file": "downloads/old_linoleum_flooring_01/old_linoleum_flooring_01_nor_gl_4k.jpg",
+   "author": "Charlotte Baglioni",
+   "page": "https://polyhaven.com/a/old_linoleum_flooring_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/old_linoleum_flooring_01/old_linoleum_flooring_01_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "73e89a7063b726c3371b1f8d225479c1554c59a61284afa924157ad6a15113f3",
+   "bytes": 7365256
+  },
+  {
+   "file": "downloads/old_linoleum_flooring_01/old_linoleum_flooring_01_arm_4k.jpg",
+   "author": "Charlotte Baglioni",
+   "page": "https://polyhaven.com/a/old_linoleum_flooring_01",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/old_linoleum_flooring_01/old_linoleum_flooring_01_arm_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "ea2976bf64da0b981412d67a37305cdd9701007cc62a76ff9e59d673d3612d64",
+   "bytes": 8531828
+  },
+  {
+   "file": "downloads/concrete_floor_worn_001/concrete_floor_worn_001_diff_4k.jpg",
+   "author": "Dimitrios Savva and Rico Cilliers",
+   "page": "https://polyhaven.com/a/concrete_floor_worn_001",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/concrete_floor_worn_001/concrete_floor_worn_001_diff_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "73a4f3fe96a2c31d34dd7e7af5f1db440362eed770c38384ee2948e10419e4fb",
+   "bytes": 1916459
+  },
+  {
+   "file": "downloads/concrete_floor_worn_001/concrete_floor_worn_001_nor_gl_4k.jpg",
+   "author": "Dimitrios Savva and Rico Cilliers",
+   "page": "https://polyhaven.com/a/concrete_floor_worn_001",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/concrete_floor_worn_001/concrete_floor_worn_001_nor_gl_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "fe952c1c5a6fc30cdc86aab61f63f0ba9300e8aab71e07eb60db7db489abb418",
+   "bytes": 4812727
+  },
+  {
+   "file": "downloads/concrete_floor_worn_001/concrete_floor_worn_001_arm_4k.jpg",
+   "author": "Dimitrios Savva and Rico Cilliers",
+   "page": "https://polyhaven.com/a/concrete_floor_worn_001",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/concrete_floor_worn_001/concrete_floor_worn_001_arm_4k.jpg",
+   "licence": "CC0-1.0",
+   "sha256": "011a7162f855012242e2b9be49cd2d99d0f0aae82c25f1a81a5a243f9e88e229",
+   "bytes": 2761221
+  },
+  {
+   "file": "downloads/SurfaceImperfections013/SurfaceImperfections013_2K-JPG_Color.jpg",
+   "author": "Lennart Demes (ambientCG)",
+   "page": "https://ambientcg.com/view?id=SurfaceImperfections013",
+   "url": "https://ambientcg.com/get?file=SurfaceImperfections013_2K-JPG.zip",
+   "licence": "CC0-1.0",
+   "sha256": "fcf95f3b0b58de1ea3e7d4bef1fba531632fdaafc97607e9273227089047ba7a",
+   "bytes": 3828150
+  },
+  {
+   "file": "downloads/Smear008/Smear008_2K-JPG_Color.jpg",
+   "author": "Lennart Demes (ambientCG)",
+   "page": "https://ambientcg.com/view?id=Smear008",
+   "url": "https://ambientcg.com/get?file=Smear008_2K-JPG.zip",
+   "licence": "CC0-1.0",
+   "sha256": "2e0296615ca6851d006766ac77f6f836217c731556b7ebd2a6f8ee5ec28054b8",
+   "bytes": 5679024
+  },
+  {
+   "file": "downloads/SurfaceImperfections008/SurfaceImperfections008_2K-JPG_Color.jpg",
+   "author": "Lennart Demes (ambientCG)",
+   "page": "https://ambientcg.com/view?id=SurfaceImperfections008",
+   "url": "https://ambientcg.com/get?file=SurfaceImperfections008_2K-JPG.zip",
+   "licence": "CC0-1.0",
+   "sha256": "84b106bd052971863ff7acf0918e7aa6c23a24b64414d9790f3207fa5aa00752",
+   "bytes": 2403905
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "common.py": "a3fbba99be377710d2a77bd4e970244abf6297812f855a861595cfaa875e299c",
+   "get_scans.py": "a71d303c40a26784faae526346d2b0600a5aa94e9c972a693e8d502007441252",
+   "paint_vinyl.py": "38143673a438d350e760d1e3315d66b5cc7eba372b57007435f7ca1d4462ef54",
+   "paint_tile.py": "e5e41257da370b459c43419299e61b16f0724adebbf55dc0ac4eb6aeae82b515",
+   "paint_fir.py": "80bd399b5b9c501a411bcba0b3daa0db3e7b81ed0a706a83147fe9d20e11ce91",
+   "atlas_small.py": "aaf120db4d8cd2019526a4ad670c59db1b9a111e3fe60796573cd5860a1735db",
+   "pieces.py": "cbcf852f7f2bb0a619d1b3f5d23db992743b8fce3ac95a0b1af2938b6e0c0eb6",
+   "glbw.py": "6570b459647820bfce210e7991b88d78efeee787abbd5e35f070d63094aea0b7",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-24"
+ },
+ "original": {
+  "author": "Charlotte Baglioni; Dimitrios Savva and Rico Cilliers; Lennart Demes (ambientCG) (scans); layout and wear by script",
+  "link": "https://polyhaven.com/a/old_linoleum_flooring_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "downloads/old_linoleum_flooring_01/old_linoleum_flooring_01_diff_4k.jpg",
+    "author": "Charlotte Baglioni",
+    "page": "https://polyhaven.com/a/old_linoleum_flooring_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/old_linoleum_flooring_01/old_linoleum_flooring_01_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "d4d774743f50a151f171ed412ccbd53f2ec928e4f01309a55c36459819a4d691",
+    "bytes": 11079321
+   },
+   {
+    "file": "downloads/old_linoleum_flooring_01/old_linoleum_flooring_01_nor_gl_4k.jpg",
+    "author": "Charlotte Baglioni",
+    "page": "https://polyhaven.com/a/old_linoleum_flooring_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/old_linoleum_flooring_01/old_linoleum_flooring_01_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "73e89a7063b726c3371b1f8d225479c1554c59a61284afa924157ad6a15113f3",
+    "bytes": 7365256
+   },
+   {
+    "file": "downloads/old_linoleum_flooring_01/old_linoleum_flooring_01_arm_4k.jpg",
+    "author": "Charlotte Baglioni",
+    "page": "https://polyhaven.com/a/old_linoleum_flooring_01",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/old_linoleum_flooring_01/old_linoleum_flooring_01_arm_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "ea2976bf64da0b981412d67a37305cdd9701007cc62a76ff9e59d673d3612d64",
+    "bytes": 8531828
+   },
+   {
+    "file": "downloads/concrete_floor_worn_001/concrete_floor_worn_001_diff_4k.jpg",
+    "author": "Dimitrios Savva and Rico Cilliers",
+    "page": "https://polyhaven.com/a/concrete_floor_worn_001",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/concrete_floor_worn_001/concrete_floor_worn_001_diff_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "73a4f3fe96a2c31d34dd7e7af5f1db440362eed770c38384ee2948e10419e4fb",
+    "bytes": 1916459
+   },
+   {
+    "file": "downloads/concrete_floor_worn_001/concrete_floor_worn_001_nor_gl_4k.jpg",
+    "author": "Dimitrios Savva and Rico Cilliers",
+    "page": "https://polyhaven.com/a/concrete_floor_worn_001",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/concrete_floor_worn_001/concrete_floor_worn_001_nor_gl_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "fe952c1c5a6fc30cdc86aab61f63f0ba9300e8aab71e07eb60db7db489abb418",
+    "bytes": 4812727
+   },
+   {
+    "file": "downloads/concrete_floor_worn_001/concrete_floor_worn_001_arm_4k.jpg",
+    "author": "Dimitrios Savva and Rico Cilliers",
+    "page": "https://polyhaven.com/a/concrete_floor_worn_001",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/concrete_floor_worn_001/concrete_floor_worn_001_arm_4k.jpg",
+    "licence": "CC0-1.0",
+    "sha256": "011a7162f855012242e2b9be49cd2d99d0f0aae82c25f1a81a5a243f9e88e229",
+    "bytes": 2761221
+   },
+   {
+    "file": "downloads/SurfaceImperfections013/SurfaceImperfections013_2K-JPG_Color.jpg",
+    "author": "Lennart Demes (ambientCG)",
+    "page": "https://ambientcg.com/view?id=SurfaceImperfections013",
+    "url": "https://ambientcg.com/get?file=SurfaceImperfections013_2K-JPG.zip",
+    "licence": "CC0-1.0",
+    "sha256": "fcf95f3b0b58de1ea3e7d4bef1fba531632fdaafc97607e9273227089047ba7a",
+    "bytes": 3828150
+   },
+   {
+    "file": "downloads/Smear008/Smear008_2K-JPG_Color.jpg",
+    "author": "Lennart Demes (ambientCG)",
+    "page": "https://ambientcg.com/view?id=Smear008",
+    "url": "https://ambientcg.com/get?file=Smear008_2K-JPG.zip",
+    "licence": "CC0-1.0",
+    "sha256": "2e0296615ca6851d006766ac77f6f836217c731556b7ebd2a6f8ee5ec28054b8",
+    "bytes": 5679024
+   },
+   {
+    "file": "downloads/SurfaceImperfections008/SurfaceImperfections008_2K-JPG_Color.jpg",
+    "author": "Lennart Demes (ambientCG)",
+    "page": "https://ambientcg.com/view?id=SurfaceImperfections008",
+    "url": "https://ambientcg.com/get?file=SurfaceImperfections008_2K-JPG.zip",
+    "licence": "CC0-1.0",
+    "sha256": "84b106bd052971863ff7acf0918e7aa6c23a24b64414d9790f3207fa5aa00752",
+    "bytes": 2403905
+   }
+  ]
+ }
+}

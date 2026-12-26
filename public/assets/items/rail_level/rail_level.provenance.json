@@ -1,0 +1,171 @@
+{
+ "version": "front-rail_level-v1",
+ "title": "rail_level",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "modelled from scratch: wrought iron, flat hand rail, alternate twisted bars, one foot; black paint, chipped, rust at the feet",
+  "The texture set wrought_iron is shared by every item that names it; it was painted from all the sources listed for that set."
+ ],
+ "pivotAnchor": "floor centre: walking surface under the middle of the piece",
+ "assets": {
+  "rail_level_lod1": {
+   "path": "external/household-items/rail_level/rail_level_lod1.glb",
+   "sha256": "0bbcb0179f9d0484d4d2cc59bda8572626a3b1a5aab4d7fe3824a515a53cbcaf",
+   "bytes": 1414444,
+   "triangles": 2536,
+   "sourceSha256": "0bbcb0179f9d0484d4d2cc59bda8572626a3b1a5aab4d7fe3824a515a53cbcaf",
+   "sourceBytes": 1414444
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "blue_metal_plate_diff_2k.jpg",
+   "asset": "blue_metal_plate",
+   "page": "https://polyhaven.com/a/blue_metal_plate",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/blue_metal_plate/blue_metal_plate_diff_4k.jpg",
+   "sha256": "227049146b68c378b1f54bcc93e67e2618b4c6f8673fc6b7f824c0451a1c4f15",
+   "source_sha256": "297bf7902e3b808bfa75629066cd7010a54e0c5c8f8389e1c2cf3b61444d8e76",
+   "bytes": 686279
+  },
+  {
+   "file": "blue_metal_plate_nor_gl_2k.jpg",
+   "asset": "blue_metal_plate",
+   "page": "https://polyhaven.com/a/blue_metal_plate",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/blue_metal_plate/blue_metal_plate_nor_gl_4k.jpg",
+   "sha256": "cd61d8fa4987a80eb168a3bac5b1d2bb68f59be6d3360c77b33bd93ba9c1df9e",
+   "source_sha256": "8fc214ed6506e46ed797bd1bd9ec4a3640697a0f0aa91de25185085f2b899777",
+   "bytes": 380904
+  },
+  {
+   "file": "blue_metal_plate_arm_2k.jpg",
+   "asset": "blue_metal_plate",
+   "page": "https://polyhaven.com/a/blue_metal_plate",
+   "author": "Rob Tuytel",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/blue_metal_plate/blue_metal_plate_arm_4k.jpg",
+   "sha256": "9522c7dcdadeceedab230f9fba7bd8499380756cdb5bb5b5c155e1ad158b8ad8",
+   "source_sha256": "558570872361d2ac1605e46a4c1e604153a25fbb11d4b72d8a0ddce27f0b8502",
+   "bytes": 683472
+  },
+  {
+   "file": "rust_diff_2k.jpg",
+   "asset": "metal_trash_can",
+   "page": "https://polyhaven.com/a/metal_trash_can",
+   "author": "GurJas Studios",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_diff_2k.jpg",
+   "sha256": "a8bee04fff3418f9218af722f6dca533568c3fa0284e425447ec8cdcf0fa9046",
+   "source_sha256": "b927a4eeb7be65eb8f0bb1fd8d4ae19647bf7a86759c09c0de43cdc8256a45d6",
+   "bytes": 1080895
+  },
+  {
+   "file": "rust_nor_gl_2k.jpg",
+   "asset": "metal_trash_can",
+   "page": "https://polyhaven.com/a/metal_trash_can",
+   "author": "GurJas Studios",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_nor_gl_2k.jpg",
+   "sha256": "a9213f4efdf0cb919c6dd29b6dc493c18fca11d18f4feed5112d2829164ac5c2",
+   "source_sha256": "48c901b6acd1fa161fc9d0de0f4b6945629315133819f2d5ad5957a67686722c",
+   "bytes": 2000178
+  },
+  {
+   "file": "rust_arm_2k.jpg",
+   "asset": "metal_trash_can",
+   "page": "https://polyhaven.com/a/metal_trash_can",
+   "author": "GurJas Studios",
+   "licence": "CC0-1.0",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_arm_2k.jpg",
+   "sha256": "aa0b5b0d2147f9647b9db2e42f5153d8f76a3e1a6ff6d761e46f3482a3e32a01",
+   "source_sha256": "410d2508ed6ef2525f2126979f5a55f0f3d273bcb4ab5231f1a624c47f300488",
+   "bytes": 305001
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "scripts": {
+   "lib.py": "f0f3e4f2c18a97ac5867173007f457ccd0d9a23b749724197f37ba087592f8db",
+   "rails.py": "73fa731335400fca1bf64f6ac8710ef58609f6392178e27ca269fdc6dfe17094"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "blue_metal_plate_diff_2k.jpg",
+    "asset": "blue_metal_plate",
+    "page": "https://polyhaven.com/a/blue_metal_plate",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/blue_metal_plate/blue_metal_plate_diff_4k.jpg",
+    "sha256": "227049146b68c378b1f54bcc93e67e2618b4c6f8673fc6b7f824c0451a1c4f15",
+    "source_sha256": "297bf7902e3b808bfa75629066cd7010a54e0c5c8f8389e1c2cf3b61444d8e76",
+    "bytes": 686279
+   },
+   {
+    "file": "blue_metal_plate_nor_gl_2k.jpg",
+    "asset": "blue_metal_plate",
+    "page": "https://polyhaven.com/a/blue_metal_plate",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/blue_metal_plate/blue_metal_plate_nor_gl_4k.jpg",
+    "sha256": "cd61d8fa4987a80eb168a3bac5b1d2bb68f59be6d3360c77b33bd93ba9c1df9e",
+    "source_sha256": "8fc214ed6506e46ed797bd1bd9ec4a3640697a0f0aa91de25185085f2b899777",
+    "bytes": 380904
+   },
+   {
+    "file": "blue_metal_plate_arm_2k.jpg",
+    "asset": "blue_metal_plate",
+    "page": "https://polyhaven.com/a/blue_metal_plate",
+    "author": "Rob Tuytel",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/blue_metal_plate/blue_metal_plate_arm_4k.jpg",
+    "sha256": "9522c7dcdadeceedab230f9fba7bd8499380756cdb5bb5b5c155e1ad158b8ad8",
+    "source_sha256": "558570872361d2ac1605e46a4c1e604153a25fbb11d4b72d8a0ddce27f0b8502",
+    "bytes": 683472
+   },
+   {
+    "file": "rust_diff_2k.jpg",
+    "asset": "metal_trash_can",
+    "page": "https://polyhaven.com/a/metal_trash_can",
+    "author": "GurJas Studios",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_diff_2k.jpg",
+    "sha256": "a8bee04fff3418f9218af722f6dca533568c3fa0284e425447ec8cdcf0fa9046",
+    "source_sha256": "b927a4eeb7be65eb8f0bb1fd8d4ae19647bf7a86759c09c0de43cdc8256a45d6",
+    "bytes": 1080895
+   },
+   {
+    "file": "rust_nor_gl_2k.jpg",
+    "asset": "metal_trash_can",
+    "page": "https://polyhaven.com/a/metal_trash_can",
+    "author": "GurJas Studios",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_nor_gl_2k.jpg",
+    "sha256": "a9213f4efdf0cb919c6dd29b6dc493c18fca11d18f4feed5112d2829164ac5c2",
+    "source_sha256": "48c901b6acd1fa161fc9d0de0f4b6945629315133819f2d5ad5957a67686722c",
+    "bytes": 2000178
+   },
+   {
+    "file": "rust_arm_2k.jpg",
+    "asset": "metal_trash_can",
+    "page": "https://polyhaven.com/a/metal_trash_can",
+    "author": "GurJas Studios",
+    "licence": "CC0-1.0",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/metal_trash_can/metal_trash_can_rust_arm_2k.jpg",
+    "sha256": "aa0b5b0d2147f9647b9db2e42f5153d8f76a3e1a6ff6d761e46f3482a3e32a01",
+    "source_sha256": "410d2508ed6ef2525f2126979f5a55f0f3d273bcb4ab5231f1a624c47f300488",
+    "bytes": 305001
+   }
+  ]
+ }
+}

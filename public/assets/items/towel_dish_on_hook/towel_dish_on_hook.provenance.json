@@ -1,0 +1,87 @@
+{
+ "version": "items-towel_dish_on_hook-v1",
+ "title": "Checked cotton dish towel on one hook",
+ "author": "this project",
+ "page": "not published: original models",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "towel settled from a flat sheet by cloth simulation, gathered at its loop; white enamel hook modelled",
+  "check weave, hem, fading and stains drawn by script; linen scan for the grain"
+ ],
+ "pivotAnchor": "see meta; front +Z",
+ "assets": {
+  "towel_dish_on_hook": {
+   "path": "external/household-items/towel_dish_on_hook/towel_dish_on_hook.glb",
+   "sha256": "54a249344210a499f5dd4c0f7f5954daed417437e570281a8bd8e4e5f7ce00c8",
+   "bytes": 1847704,
+   "triangles": 2230,
+   "dimensionsM": [
+    0.2985,
+    0.7103,
+    0.1275
+   ],
+   "thinSheet": true,
+   "sourceSha256": "54a249344210a499f5dd4c0f7f5954daed417437e570281a8bd8e4e5f7ce00c8",
+   "sourceBytes": 1847704
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "pieces/fabrics/rough_linen/rough_linen_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "dca61aacd6cf3194681070cede3c16a3b61a32cb3eef5bf4c52db698b2286d3d",
+   "bytes": 13064750
+  },
+  {
+   "file": "pieces/fabrics/rough_linen/rough_linen_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/rough_linen",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "1a591b2acd7e61f3511e483a731c5f18847cce36ec501d669b853b30c203d422",
+   "bytes": 13435511
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "towel.py": "8efab76cbcbcedf7456abb9a7d04021bcd51d88aa52e3ea367ad9a6971bbd6d6",
+   "clothlib.py": "6ce5737acfccd74f8dd345341f0e2c75f170d9cd346d658486752bc18427990e",
+   "lib.py": "8dd69ea8e795bda0387445f1583e3658c2deab19e9dcab9f07ad898f2c9435b6",
+   "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b",
+   "paperwork.py": "f977b5716d2d25df039181b385332f3e2185a22d640a193a343a7c6823954f34"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-24"
+ },
+ "sourceFilesChecked": true,
+ "original": {
+  "author": "this project",
+  "link": "not published: original models",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "pieces/fabrics/rough_linen/rough_linen_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "dca61aacd6cf3194681070cede3c16a3b61a32cb3eef5bf4c52db698b2286d3d",
+    "bytes": 13064750
+   },
+   {
+    "file": "pieces/fabrics/rough_linen/rough_linen_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/rough_linen",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "1a591b2acd7e61f3511e483a731c5f18847cce36ec501d669b853b30c203d422",
+    "bytes": 13435511
+   }
+  ]
+ }
+}

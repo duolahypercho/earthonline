@@ -1,0 +1,86 @@
+{
+ "version": "items-towel_hand_crumpled-v1",
+ "title": "Small terry hand towel dropped on a flat top",
+ "author": "this project",
+ "page": "not published: original models",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "towel dropped from a flat sheet by cloth simulation, then padded to 6 mm",
+  "terry loops, dobby band, fading and marks drawn by script; boucle scan for the pile"
+ ],
+ "pivotAnchor": "see meta; front +Z",
+ "assets": {
+  "towel_hand_crumpled": {
+   "path": "external/household-items/towel_hand_crumpled/towel_hand_crumpled.glb",
+   "sha256": "ffb91e09f1c351b0973b008fe808de166768c94afed33951810899ec0372a3da",
+   "bytes": 739940,
+   "triangles": 2588,
+   "dimensionsM": [
+    0.2889,
+    0.048,
+    0.2329
+   ],
+   "sourceSha256": "ffb91e09f1c351b0973b008fe808de166768c94afed33951810899ec0372a3da",
+   "sourceBytes": 739940
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "pieces/fabrics/wool_boucle/wool_boucle_diff_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/wool_boucle",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "ca604f99e27916d6789ef8a22112cdc636d9026fa330833489e26ab31924b688",
+   "bytes": 16779865
+  },
+  {
+   "file": "pieces/fabrics/wool_boucle/wool_boucle_nor_gl_4k.jpg",
+   "author": "colormass and Rico Cilliers",
+   "page": "https://polyhaven.com/a/wool_boucle",
+   "url": "",
+   "licence": "CC0-1.0",
+   "sha256": "2679a6618c55f0d14fe7098695da4733ab28b02c49929a1d1f8a0fa2ad3b41b8",
+   "bytes": 16982519
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "towel.py": "8efab76cbcbcedf7456abb9a7d04021bcd51d88aa52e3ea367ad9a6971bbd6d6",
+   "clothlib.py": "6ce5737acfccd74f8dd345341f0e2c75f170d9cd346d658486752bc18427990e",
+   "lib.py": "8dd69ea8e795bda0387445f1583e3658c2deab19e9dcab9f07ad898f2c9435b6",
+   "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b",
+   "paperwork.py": "f977b5716d2d25df039181b385332f3e2185a22d640a193a343a7c6823954f34"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-24"
+ },
+ "sourceFilesChecked": true,
+ "original": {
+  "author": "this project",
+  "link": "not published: original models",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "pieces/fabrics/wool_boucle/wool_boucle_diff_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/wool_boucle",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "ca604f99e27916d6789ef8a22112cdc636d9026fa330833489e26ab31924b688",
+    "bytes": 16779865
+   },
+   {
+    "file": "pieces/fabrics/wool_boucle/wool_boucle_nor_gl_4k.jpg",
+    "author": "colormass and Rico Cilliers",
+    "page": "https://polyhaven.com/a/wool_boucle",
+    "url": "",
+    "licence": "CC0-1.0",
+    "sha256": "2679a6618c55f0d14fe7098695da4733ab28b02c49929a1d1f8a0fa2ad3b41b8",
+    "bytes": 16982519
+   }
+  ]
+ }
+}

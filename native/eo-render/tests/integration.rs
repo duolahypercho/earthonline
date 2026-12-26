@@ -22,8 +22,11 @@ mod cine_lamps;
 mod cine_wet;
 mod cinematic_post;
 mod city_classes;
+mod city_solid; // (`--city-depth-first`)
+mod icb_draws; // (`--icb-draws`)
 mod clouds;
 mod cmaa2_ssaa;
+mod const_tables; // (the city shader's tables read in place)
 mod cluster_cook_city;
 mod cluster_gameplay;
 mod count_cuts;
@@ -39,11 +42,16 @@ mod facade;
 mod facade_weather;
 mod far_shadow;
 mod far_weathering;
+mod foot_dirt; // (`--one-foot-dirt`)
 mod front_walk_floor;
 mod front_yards;
 mod game_cinematic_shaders;
 mod grounding;
+mod grown_palms_library; // (`--grown-palms`)
 mod hlod;
+mod keep_sun_pages;
+mod page_compare;
+mod posed_page_cull;
 mod kit;
 mod landmarks;
 mod light_shadow;
@@ -57,6 +65,8 @@ mod micro_shadow;
 mod night_light;
 mod occlusion;
 mod people_hero;
+mod shadow_bounds;
+mod shadow_passes; // (`--merge-caster-passes`)
 mod photo_finish;
 mod probe_counts;
 mod probe_grid;
@@ -70,12 +80,14 @@ mod metal_bindings;
 mod metal_panel;
 mod rt_gi;
 mod lab_rebuild; // the resident lab: traced passes rebuilt in place
+mod rest_draws; // (`--lawn-depth-first`, `--rest-far-last`)
 mod rt_spike;
 mod shader_features;
 mod shop_fronts;
 mod shop_lights;
 mod shop_lights_gpu;
 mod shop_rooms;
+mod shopfront_door;
 mod signal_models;
 mod signal_poles;
 mod signal_poles_round3;
@@ -97,3 +109,4 @@ mod water;
 mod water_profiles;
 mod weathering;
 mod agent_solid;
+mod second_interior;

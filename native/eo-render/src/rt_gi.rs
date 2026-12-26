@@ -22,6 +22,7 @@
 //! still hit a tree, prop or moving proxy that receives its own lighting
 //! in a forward pass.
 
+use crate::lab::{leaves_out, part};
 use crate::lighting;
 use crate::rt_scene::RtScene;
 use glam::{Mat4, Vec3};
@@ -40,6 +41,15 @@ pub use lumen::scene::{
     with_lumen_surface_cache,
 };
 pub use lumen::isolated::ISOLATED_SWITCHES;
+pub use lumen::adaptive::SWITCHES as ADAPTIVE_PROBES_SWITCHES;
+pub use lumen::motion_guard::SWITCHES as MOTION_GUARD_SWITCHES;
+pub use lumen::jitter::SWITCHES as PROBE_DIRECTION_JITTER_SWITCHES;
+pub use lumen::jitter::R2_SWITCHES as PROBE_DIRECTION_R2_SWITCHES;
+pub use lumen::probe_filter::SWITCHES as PROBE_SPATIAL_FILTER_SWITCHES;
+pub use lumen::aim::SWITCHES as PROBE_AIM_RAYS_SWITCHES;
+pub use lumen::aim::status as probe_aim_status;
+pub use lumen::speed::{FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, HIT_REGIONS_SWITCHES, LIST_ONCE_SWITCHES, PROBE_CULL_SWITCHES,
+    PROBE_SHARE_SWITCHES};
 pub use lumen::{
     LUMEN_PROBE_VISIBILITY_SWITCHES, LUMEN_SCREEN_PROBE_SWITCHES, LUMEN_SCREEN_TRACE_SWITCHES,
     lumen_probe_visibility_enabled, lumen_screen_probes_enabled, lumen_screen_trace_enabled,
@@ -66,7 +76,26 @@ thread_local! {
 }
 
 pub(crate) fn process_args() -> &'static [String] {
+    #[cfg(test)]
+    if let Some(args) = TEST_ARGS.get() {
+        return args;
+    }
     PROCESS_ARGS.get_or_init(|| std::env::args().collect())
+}
+
+#[cfg(test)]
+thread_local! { static TEST_ARGS: std::cell::Cell<Option<&'static [String]>> = const { std::cell::Cell::new(None) }; }
+
+/// (tests) `body` with `args` as this thread's command line, for what reads `process_args`.
+#[cfg(test)]
+pub(crate) fn with_process_args<R>(args: &[&str], body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<&'static [String]>);
+    impl Drop for Restore {
+        fn drop(&mut self) { TEST_ARGS.set(self.0); }
+    }
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let _restore = Restore(TEST_ARGS.replace(Some(args.leak())));
+    body()
 }
 
 /// Process-wide override for `--rt-screen-trace` / `--no-rt-screen-trace`.
@@ -228,6 +257,8 @@ struct RtTrace {
     params: [f32; 4],
     fade: [f32; 4],
     size: [u32; 4],
+    /// lumen/jitter.rs and lumen/probe_rest.rs.
+    jitter: [f32; 4],
 }
 
 /// What the pass did, for the bench JSON (`RtGi::stats`).
@@ -238,20 +269,42 @@ pub struct RtGiStats {
     pub screen_probe_frames: u64,
     pub probe_visibility_frames: u64,
     pub screen_trace_frames: u64,
+    /// (`--lumen-fallback-list`) the refused receivers of a recent frame.
+    pub fallback_receivers: Option<u32>,
+    /// (`--lumen-adaptive-probes`) of a recent frame: the receivers the uniform
+    /// grid refused, and the adaptive probes placed for them.
+    /// `fallback_receivers` is then what no probe of either kind serves.
+    pub adaptive: Option<[u32; 2]>,
+    /// (`--lumen-hit-cache`) hits and misses lit in full in a recent frame, of
+    /// the probes' rays and of the listed receivers'.
+    pub lit_rays: [Option<[u32; 2]>; 2],
     pub encode_ms_sum: f64,
     pub encode_ms_max: f64,
 }
 
 impl RtGiStats {
     pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut report = serde_json::json!({
             "frames": self.frames, "traced_frames": self.traced_frames,
             "screen_probe_frames": self.screen_probe_frames,
             "probe_visibility_frames": self.probe_visibility_frames,
             "screen_trace_frames": self.screen_trace_frames,
             "encode_cpu_ms_mean": if self.frames > 0 { self.encode_ms_sum / self.frames as f64 } else { 0.0 },
             "encode_cpu_ms_max": self.encode_ms_max,
-        })
+        });
+        if let Some(count) = self.fallback_receivers {
+            report["lumen_fallback_receivers"] = count.into();
+        }
+        if let Some([refused, probes]) = self.adaptive {
+            report["lumen_adaptive_refused_receivers"] = refused.into();
+            report["lumen_adaptive_probes"] = probes.into();
+        }
+        for (name, lit) in ["lumen_probe_rays_lit", "lumen_receiver_rays_lit"].into_iter().zip(self.lit_rays) {
+            if let Some([hits, misses]) = lit {
+                report[name] = serde_json::json!({ "hits": hits, "misses": misses });
+            }
+        }
+        report
     }
 }
 
@@ -334,6 +387,7 @@ struct Targets {
     moments: [wgpu::TextureView; 2],
     trace: [wgpu::BindGroup; 2],
     probes: Option<Box<lumen::Targets>>,
+    fallback_list: Option<lumen::fallback_list::Targets>,
     temporal: [wgpu::BindGroup; 2],
     atrous: [Vec<wgpu::BindGroup>; 2],
     bytes: u64,
@@ -390,8 +444,13 @@ pub struct RtGi {
     probes: Option<Box<lumen::Pass>>,
     probe_visibility: bool,
     isolated_gather: bool,
+    fallback_list: Option<lumen::fallback_list::FallbackList>,
+    /// (`--lumen-hit-cache`) the light both sets of rays share.
+    hit_cells: Option<std::sync::Arc<lumen::hit_cache::Cells>>,
     screen_fallback: Option<lumen::screen::Frame>,
     temporal: wgpu::ComputePipeline,
+    /// (`--traced-near-hits`) the same pass with its history proof on the near query.
+    temporal_near: Option<wgpu::ComputePipeline>,
     history: Option<[wgpu::Buffer; 2]>,
     atrous: wgpu::ComputePipeline,
     state: Mutex<State>,
@@ -405,11 +464,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    assemble(
+    crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    )
+    )))))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -427,7 +486,7 @@ fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
     crate::rt_scene::module_source(&pass)
 }
 
-fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::TextureView {
+pub(crate) fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -443,6 +502,19 @@ fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::Te
 }
 
 impl RtGi {
+    #[cfg(test)]
+    pub(crate) fn probe_aim_built(&self) -> bool {
+        self.probes.as_ref().is_some_and(|p| p.aim.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_filter_built(&self) -> bool {
+        self.probes.as_ref().is_some_and(|p| p.filter.is_some())
+    }
+
+    /// (`--lumen-hit-cache`) the cells that hold the light of ray hits.
+    pub(crate) fn hit_cells(&self) -> Option<&std::sync::Arc<lumen::hit_cache::Cells>> { self.hit_cells.as_ref() }
+
     pub(crate) fn invalidate_lumen_history(&self) {
         self.state.lock().unwrap().invalidate();
     }
@@ -548,7 +620,9 @@ impl RtGi {
         }
         let layout = |label, entries: &[_]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
         let rc_layout = rc_bgl.filter(|_| has_radiance_cache);
-        let probes = (features.rt_gi && !features.path_trace && lumen_screen_probes_enabled())
+        let screen_probes = features.rt_gi && !features.path_trace && lumen_screen_probes_enabled();
+        let hit_cells = (screen_probes && has_radiance_cache).then(|| lumen::hit_cache::Cells::new(device)).flatten();
+        let probes = screen_probes
             .then(|| {
                 Box::new(lumen::Pass::new(
                     device,
@@ -556,6 +630,7 @@ impl RtGi {
                     &bgl_frame,
                     e(4, store(GI_FORMAT)),
                     rc_layout,
+                    hit_cells.as_ref(),
                 ))
             });
         if probes.is_some() {
@@ -570,6 +645,8 @@ impl RtGi {
             shader_source()
         };
         let temporal_source = history.as_ref().map(|_| lumen::history::source(source.clone()));
+        let near_source = temporal_source.as_ref().filter(|_| crate::rt_near::build())
+            .map(|code| crate::rt_near::temporal(code.clone()));
         let separate = temporal_source.map(|code| device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GI static history visibility"),
             source: wgpu::ShaderSource::Wgsl(code.into()),
@@ -589,7 +666,44 @@ impl RtGi {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module, entry_point: Some(label), compilation_options: Default::default(), cache: None })
         };
         let trace = pipe("rt_trace", &bgl_trace, has_radiance_cache);
+        // Only the guarded isolated gather has refused receivers to move.
+        let experiment = lumen::speed::Experiment::fallback_list();
+        let fallback_list = (probes.is_some() && guard && lumen::isolated::enabled() && experiment.build())
+            .then(|| {
+                lumen::fallback_list::FallbackList::new(
+                    device, experiment, scene, &bgl_frame, &trace_entries,
+                    rc_bgl.filter(|_| has_radiance_cache), hit_cells.as_ref(), &lumen_source(false, false),
+                )
+            });
+        let adaptive = lumen::speed::Experiment::adaptive_probes();
+        if adaptive.launched() && fallback_list.is_none() && screen_probes {
+            eprintln!("lumen adaptive probes: needs --lumen-fallback-list and the isolated gather; off");
+        }
+        let fallback_list = fallback_list.map(|mut list| {
+            if adaptive.build() {
+                list.adaptive = Some(lumen::adaptive::Adaptive::new(
+                    device, adaptive, scene, &bgl_frame, &trace_entries, e(4, store(GI_FORMAT)),
+                    rc_bgl.filter(|_| has_radiance_cache), hit_cells.as_ref(), &lumen_source(false, false),
+                ));
+            }
+            list
+        });
         let temporal = pipe("rt_temporal", &bgl_temporal, false);
+        let temporal_near = near_source.map(|code| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("GI static history visibility, near hits"),
+                source: wgpu::ShaderSource::Wgsl(code.into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rt_temporal"),
+                bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl_frame), Some(&bgl_temporal)],
+                immediate_size: 0,
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("rt_temporal"), layout: Some(&layout), module: &module,
+                entry_point: Some("rt_temporal"), compilation_options: Default::default(), cache: None,
+            })
+        });
         let atrous = pipe("rt_atrous", &bgl_atrous, false);
         Self {
             config,
@@ -608,9 +722,12 @@ impl RtGi {
             trace,
             probe_visibility: guard,
             isolated_gather: guard && lumen::isolated::enabled(),
+            fallback_list,
+            hit_cells,
             screen_fallback,
             probes,
             temporal,
+            temporal_near,
             history,
             atrous,
             state: Mutex::new(State {
@@ -756,18 +873,36 @@ impl RtGi {
             .probes
             .as_ref()
             .map(|pass| Box::new(pass.targets(d, full)));
-        let trace = [0, 1].map(|p| {
+        let trace_entries = [0, 1].map(|p| {
             let mut entries = vec![be(4, T(&cur)), be(5, T(&g[p]))];
             if self.directional {
                 entries.push(be(6, T(&z)));
             }
-            if let Some(lp) = &probes {
-                entries.push(be(0, T(&lp.atlas)));
+            if let Some((pass, lp)) = self.probes.as_ref().zip(probes.as_ref()) {
+                entries.push(be(0, T(pass.read(lp))));
                 if self.probe_visibility {
                     entries.push(be(13, T(masks[p])));
                 }
             }
-            bg(&self.bgl_trace, &entries)
+            entries
+        });
+        let trace = [0, 1].map(|p| bg(&self.bgl_trace, &trace_entries[p]));
+        let fallback_list = self.fallback_list.as_ref().and_then(|f| {
+            // The same outputs by view, for buffers made at a later frame.
+            let views = [0, 1].map(|p| {
+                let mut views = vec![(4u32, cur.clone()), (5, g[p].clone())];
+                if self.directional {
+                    views.push((6, z.clone()));
+                }
+                if let Some((pass, lp)) = self.probes.as_ref().zip(probes.as_ref()) {
+                    views.push((0, pass.read(lp).clone()));
+                    if self.probe_visibility {
+                        views.push((13, masks[p].clone()));
+                    }
+                }
+                views
+            });
+            f.targets(d, size, &trace_entries, views, full)
         });
         let temporal = [0, 1].map(|p| {
             let mut entries = vec![be(0, T(&cur)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))];
@@ -829,6 +964,7 @@ impl RtGi {
             moments: cnt,
             trace,
             probes,
+            fallback_list,
             temporal,
             atrous,
             bytes,
@@ -960,6 +1096,9 @@ impl RtGi {
         }
         st.frame = st.frame.wrapping_add(1);
         let prev = st.made.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
+        if prev.is_none() {
+            crate::cache_log::history("gi_history", st.made.is_some(), u64::from(size.0) * u64::from(size.1));
+        }
         let max_frames = st.temporal_resp.step(cfg.max_frames, LightingSnapshot::from_frame(&look.frame()));
         let tr = RtTrace {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
@@ -976,6 +1115,16 @@ impl RtGi {
             params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, max_frames],
             fade: [cfg.fade_start_m, cfg.fade_end_m, cfg.normal_power, cfg.plane_m],
             size: [size.0, size.1, size_full.0, size_full.1],
+            // (z: `--probe-share-rest`'s rule; 0 as it was)
+            jitter: {
+                let mut j = lumen::jitter::uniform(st.frame as u64);
+                j[2] = crate::probe_rest::code();
+                // (whole numbers on top of the point: its `fract` drops them exactly)
+                j[0] += 2.0 * lumen::probe_filter::code();
+                j[1] += crate::even_classes::code();
+                j[1] += crate::class_turns::code();
+                j
+            },
         };
         let tr = {
             let mut report = tr;
@@ -992,6 +1141,7 @@ impl RtGi {
             st.last_history = Some((tr.prev_cam[3] > 1.5, prior));
         }
         self.queue.write_buffer(&self.trace_buf, 0, bytemuck::bytes_of(&tr));
+        crate::uniform_dump::note("rt-gi", bytemuck::bytes_of(&tr));
         let p = (st.frame % 2) as usize;
         let t = st.targets.as_mut().unwrap();
         let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
@@ -999,7 +1149,32 @@ impl RtGi {
         let cache = rc_bg.filter(|_| self.has_radiance_cache);
         // The native cache already read the freshly captured cards earlier in this encoder.
         if !self.native_cache || cache.is_none() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
+        if let Some(cells) = self.hit_cells.as_ref().filter(|c| c.active()) {
+            cells.begin(enc, st.frame);
+            cells.bounce(&self.device, &self.queue, enc);
+            if crate::light_by_cause::launched() {
+                let sun = crate::radiance_cache::LightingSnapshot::from_look(look, Vec3::ZERO, false).sun_dir;
+                cells.causes(&self.device, &self.queue, enc, sun);
+            }
+        }
         if let (Some(pipeline), Some(lp)) = (&self.probes, &mut t.probes) {
+            let waves = pipeline.waves.as_ref().filter(|_| crate::rt_waves::active()).and_then(|w| {
+                let grid = (lp.full.0.div_ceil(16), lp.full.1.div_ceil(16));
+                let targets = lp.waves.get_or_init(|| w.targets(&self.device, &lp.atlas, grid));
+                Some((w, targets.as_ref()?))
+            });
+            // (`--probe-aim-rays`) the same waves, each probe's rays aimed
+            let aimed = pipeline.aim.as_ref().filter(|_| lumen::aim::active(waves.is_some()));
+            let aimed = aimed.and_then(|a| {
+                let grid = (lp.full.0.div_ceil(16), lp.full.1.div_ceil(16));
+                let targets = lp.aim.get_or_init(|| a.targets(&self.device, &lp.atlas, grid));
+                Some((a, targets.as_ref()?))
+            });
+            if let Some((a, targets)) = aimed {
+                a.reset(enc, targets);
+            } else if let Some((w, targets)) = waves {
+                w.reset(enc, targets);
+            }
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Lumen probe trace"),
@@ -1007,12 +1182,36 @@ impl RtGi {
                 });
                 pass.set_bind_group(0, scene.bind_group(), &[]);
                 pass.set_bind_group(1, frame, &[]);
-                pass.set_pipeline(&pipeline.trace);
-                pass.set_bind_group(2, &lp.trace, &[]);
                 if let Some(bg) = cache {
                     pass.set_bind_group(3, bg, &[]);
                 }
-                pass.dispatch_workgroups(size_full.0.div_ceil(16), size_full.1.div_ceil(16), 1);
+                let grid = (size_full.0.div_ceil(16), size_full.1.div_ceil(16));
+                if leaves_out(part::PROBE_TRACE) {
+                } else if let Some((a, targets)) = aimed {
+                    a.dispatch(&mut pass, targets, pipeline.cull.active(), grid, st.frame as u64);
+                } else if let Some((w, targets)) = waves {
+                    w.dispatch(&mut pass, targets, pipeline.cull.active(), grid);
+                } else {
+                    let culled = pipeline.culled.as_ref().filter(|_| pipeline.cull.active());
+                    pass.set_pipeline(culled.unwrap_or(&pipeline.trace));
+                    pass.set_bind_group(2, &lp.trace, &[]);
+                    pass.dispatch_workgroups(grid.0, grid.1, 1);
+                }
+            }
+            st.stats.lit_rays[0] = match aimed {
+                Some((a, targets)) => a.observe(enc, targets),
+                None => waves.and_then(|(w, targets)| w.observe(enc, targets)),
+            };
+            if let Some((filter, (_, group))) = pipeline.filter.as_ref().zip(lp.filtered.as_ref()) {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Lumen probe filter"), timestamp_writes: crate::pass_stamps::stamp("Lumen probe filter").compute() });
+                pass.set_bind_group(0, scene.bind_group(), &[]);
+                pass.set_bind_group(1, frame, &[]);
+                filter.encode(&mut pass, group, (size_full.0.div_ceil(16), size_full.1.div_ceil(16)));
+            }
+            let split = self.fallback_list.as_ref().zip(t.fallback_list.as_ref())
+                .filter(|(f, _)| f.experiment.active());
+            if let Some((f, targets)) = split {
+                f.reset(enc, targets);
             }
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1024,13 +1223,21 @@ impl RtGi {
                 });
                 pass.set_bind_group(0, scene.bind_group(), &[]);
                 pass.set_bind_group(1, frame, &[]);
-                pass.set_pipeline(&self.trace);
-                pass.set_bind_group(2, &t.trace[p], &[]);
                 if let Some(bg) = cache {
                     pass.set_bind_group(3, bg, &[]);
                 }
-                pass.dispatch_workgroups(groups.0, groups.1, 1);
+                if leaves_out(part::INTEGRATE) {
+                } else if let Some((f, targets)) = split {
+                    f.dispatch(&mut pass, targets, p, groups);
+                } else {
+                    pass.set_pipeline(&self.trace);
+                    pass.set_bind_group(2, &t.trace[p], &[]);
+                    pass.dispatch_workgroups(groups.0, groups.1, 1);
+                }
             }
+            st.stats.fallback_receivers = split.and_then(|(f, targets)| f.observe(enc, targets, size));
+            st.stats.adaptive = split.and_then(|(f, targets)| f.observe_adaptive(enc, targets));
+            st.stats.lit_rays[1] = split.and_then(|(f, targets)| f.observe_hits(enc, targets));
             st.stats.screen_probe_frames += 1;
             st.stats.probe_visibility_frames += u64::from(self.probe_visibility);
         }
@@ -1046,13 +1253,16 @@ impl RtGi {
                 }
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
             }
-            pass.set_pipeline(&self.temporal);
-            pass.set_bind_group(2, &t.temporal[p], &[]);
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
-            pass.set_pipeline(&self.atrous);
-            for b in &t.atrous[p] {
-                pass.set_bind_group(2, b, &[]);
+            if !leaves_out(part::GI_FILTER) {
+                let near = self.temporal_near.as_ref().filter(|_| crate::rt_near::active());
+                pass.set_pipeline(near.unwrap_or(&self.temporal));
+                pass.set_bind_group(2, &t.temporal[p], &[]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
+                pass.set_pipeline(&self.atrous);
+                for b in &t.atrous[p] {
+                    pass.set_bind_group(2, b, &[]);
+                    pass.dispatch_workgroups(groups.0, groups.1, 1);
+                }
             }
         }
         if let Some(samples) = samples {

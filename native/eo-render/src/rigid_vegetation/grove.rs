@@ -78,6 +78,8 @@ pub struct Pair {
     pub indices: u32,
     pub vertices: u32,
     pub wood_vertices: u32,
+    /// (`--posed-page-cull`) what a sun page tests; None: drawn into every page.
+    pub(crate) reach: Option<crate::props_page_cull::DrawBox>,
 }
 
 #[derive(Default)]
@@ -442,6 +444,7 @@ impl Stream {
                     indices: m.indices.len() as u32,
                     vertices: m.vertices.len() as u32,
                     wood_vertices: m.wood_vertices,
+                    reach: crate::props_page_cull::asked().then(|| crate::props_page_cull::DrawBox::of(&m.vertices)).flatten(),
                 });
                 self.pending = None;
             }

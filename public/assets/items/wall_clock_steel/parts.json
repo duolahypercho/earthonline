@@ -1,0 +1,81 @@
+{
+ "item": "wall_clock_steel",
+ "units": "m, +Y up, +Z front, item origin",
+ "front": "+Z",
+ "front_is": "face",
+ "bulb": null,
+ "parts": [
+  {
+   "name": "hour_hand",
+   "node": "hour_hand",
+   "asset": "wall_clock_steel__hour_hand",
+   "loaded_at": "item origin",
+   "motion": "turn",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "range_deg": "free",
+   "handle_point": [
+    -0.0729,
+    0.0546,
+    0.028
+   ],
+   "note": "turns about the axis through the pivot",
+   "pivot": [
+    0.0,
+    0.0,
+    0.0282
+   ]
+  },
+  {
+   "name": "minute_hand",
+   "node": "minute_hand",
+   "asset": "wall_clock_steel__minute_hand",
+   "loaded_at": "item origin",
+   "motion": "turn",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "range_deg": "free",
+   "handle_point": [
+    0.0987,
+    0.0641,
+    0.029
+   ],
+   "note": "turns about the axis through the pivot",
+   "pivot": [
+    0.0,
+    0.0,
+    0.0291
+   ]
+  },
+  {
+   "name": "second_hand",
+   "node": "second_hand",
+   "asset": "wall_clock_steel__second_hand",
+   "loaded_at": "item origin",
+   "motion": "turn",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "range_deg": "free",
+   "handle_point": [
+    0.0221,
+    -0.1327,
+    0.0299
+   ],
+   "note": "turns about the axis through the pivot",
+   "pivot": [
+    0.0,
+    0.0,
+    0.0282
+   ]
+  }
+ ]
+}

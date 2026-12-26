@@ -1,0 +1,19 @@
+{
+ "item": "ceiling_socket_bulb_pull_chain",
+ "front": "+Z",
+ "front_is": "chain",
+ "boxes": [
+  {
+   "min": [
+    -0.0551,
+    -0.1654,
+    -0.0551
+   ],
+   "max": [
+    0.0551,
+    0.0,
+    0.0551
+   ]
+  }
+ ]
+}

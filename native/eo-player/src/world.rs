@@ -100,6 +100,13 @@ pub mod layer {
     pub const VERTICAL_FACE: Group = Group::GROUP_7;
     /// Hulls with a separate walking mesh. Their exterior box blocks vehicles and shore.
     pub const BOAT_HULL: Group = Group::GROUP_8;
+    /// (`--struck-joints`) A walker's capsule, and the parts of a person on joints, which are
+    /// PEDESTRIAN too: these keep a body's own parts apart from each other and from walkers.
+    pub const WALKER: Group = Group::GROUP_9;
+    pub const BODY_CORE: Group = Group::GROUP_10;
+    pub const BODY_ARM: Group = Group::GROUP_11;
+    pub const BODY_LEFT_LEG: Group = Group::GROUP_12;
+    pub const BODY_RIGHT_LEG: Group = Group::GROUP_13;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -577,6 +584,8 @@ pub struct BuiltTile {
     /// A late solid source was not ready when it was cooked: cooked again and
     /// swapped in once it is (`CollisionWorld::pump`).
     pub incomplete: bool,
+    /// (`--breakaway-props`) the props among its boxes that can give way (breakaway.rs).
+    pub breakables: Arc<crate::breakaway::Cooked>,
 }
 
 fn v3(p: [f64; 3]) -> Vector {
@@ -658,6 +667,13 @@ fn shape_open_cut_ground(heights: &mut [f32], n: usize, origin: [f64; 2], spacin
 /// 8 m surveyed cell: 2.0 m at 1:1, 2.5 m at 1.25x).
 pub fn relief_spacing_m() -> f64 {
     2.0 * eo_data::groundscale::scale()
+}
+
+/// Two triangles of the ground share an edge that is not there to feel. Without this a body that
+/// slides over it is struck from the side or below, and one a car pushes along springs metres up.
+/// The street has the same ([`surface_collider`]). Part of `--struck-people`.
+fn ground_edges(smooth: bool) -> rapier3d::parry::shape::HeightFieldFlags {
+    if smooth { rapier3d::parry::shape::HeightFieldFlags::FIX_INTERNAL_EDGES } else { rapier3d::parry::shape::HeightFieldFlags::empty() }
 }
 
 /// Cook one tile: heightfield, building prisms, provider surface. Pure; runs on any thread.
@@ -792,10 +808,10 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
     }
     let shape = Vector::new(span as f32, 1.0, span as f32);
     let hf = if cut.is_empty() {
-        ColliderBuilder::heightfield(Array2::new(n, n, data), shape) // span
+        ColliderBuilder::heightfield_with_flags(Array2::new(n, n, data), shape, ground_edges(crate::people_contact::struck_people())) // span
     } else {
         // parry's cells: row i along z, column j along x.
-        let mut field = HeightField::new(Array2::new(n, n, data), shape);
+        let mut field = HeightField::with_flags(Array2::new(n, n, data), shape, ground_edges(crate::people_contact::struck_people()));
         for iz in 0..cells {
             for ix in 0..cells {
                 if removed[iz * cells + ix] {
@@ -946,7 +962,9 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
             c.user_data = crate::solids::solid_user_data(None);
         }
     }
-    colliders.extend(crate::solids::box_colliders(&solids.boxes, &solids.box_source, [cx, cz], tuning::world::BUILDING_FRICTION));
+    let (boxes, placed) = crate::solids::placed_box_colliders(&solids.boxes, &solids.box_source, [cx, cz], tuning::world::BUILDING_FRICTION);
+    let breakables = crate::breakaway::cook(&solids, &placed, colliders.len());
+    colliders.extend(boxes);
     BuiltTile {
         key,
         colliders,
@@ -959,6 +977,7 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
         solid_triangles: solids.triangles.len(),
         solid_source_ms: solids.source_ms.clone(),
         incomplete: solids.incomplete,
+        breakables,
     }
 }
 
@@ -1153,6 +1172,58 @@ pub struct CollisionWorld {
     /// (`--car-damage`; off in every world until its owner turns it on) the cars' crash
     /// record: what each step's car-to-car contacts cost (damage.rs).
     pub damage: crate::damage::CarDamage,
+    /// (`--breakaway-props`; off in every world until its owner turns it on) the props a car
+    /// can knock loose, and those that are (breakaway.rs).
+    pub breakaway: crate::breakaway::Breakaway,
+}
+
+/// The `user_data` of a `MovableBox`'s collider: it moves, so a body inside an open
+/// building meets it (`meets_inside`). Clear of the drawn solids' mark and source bits.
+const MOVABLE_USER_DATA: u128 = 0x4d4f_5645; // "MOVE"
+
+/// The pace at which a body steps out of the way of a leaf it asked for (m/s).
+pub const GIVE_WAY_MPS: f64 = 0.8;
+
+/// Where a box stands: centre, half extents, yaw. For leaves that must not swing into a body.
+#[derive(Clone, Copy, Debug)]
+pub struct BoxPose {
+    pub centre: DVec3,
+    pub half: DVec3,
+    pub yaw: f64,
+}
+
+impl BoxPose {
+    /// Level distance from a standing body's feet to the box (negative inside), if they share its height.
+    pub fn distance(&self, feet: DVec3) -> Option<f64> {
+        let body = 2.0 * (tuning::capsule::RADIUS_M + tuning::capsule::HALF_HEIGHT_M);
+        if feet.y >= self.centre.y + self.half.y - 0.02 || feet.y + body <= self.centre.y - self.half.y {
+            return None;
+        }
+        let d = glam::DQuat::from_rotation_y(-self.yaw) * (feet - self.centre);
+        let (x, z) = (d.x.abs() - self.half.x, d.z.abs() - self.half.z);
+        Some(if x > 0.0 || z > 0.0 { x.max(0.0).hypot(z.max(0.0)) } else { x.max(z) })
+    }
+
+    /// Whether moving here from `from` brings the box further into the body at `feet`.
+    pub fn enters(&self, from: &BoxPose, feet: DVec3) -> bool {
+        self.distance(feet)
+            .is_some_and(|d| d < tuning::capsule::RADIUS_M && d < from.distance(feet).unwrap_or(f64::INFINITY) - 1e-9)
+    }
+
+    /// The level way from the box to a body at `feet`: the way to step back from a leaf.
+    pub fn away(&self, feet: DVec3) -> DVec3 {
+        let turn = glam::DQuat::from_rotation_y(self.yaw);
+        let d = turn.inverse() * (feet - self.centre);
+        let out = turn * DVec3::new(d.x - d.x.clamp(-self.half.x, self.half.x), 0.0, d.z - d.z.clamp(-self.half.z, self.half.z));
+        out.try_normalize().unwrap_or_else(|| turn * DVec3::Z * d.z.signum())
+    }
+
+    /// The upright, axis-aligned box round it.
+    pub fn bounds(&self) -> (DVec3, DVec3) {
+        let (s, c) = self.yaw.sin_cos();
+        let e = DVec3::new(c.abs() * self.half.x + s.abs() * self.half.z, self.half.y, s.abs() * self.half.x + c.abs() * self.half.z);
+        (self.centre - e, self.centre + e)
+    }
 }
 
 /// A freestanding box whose pose can change without recooking its city tile.
@@ -1168,6 +1239,7 @@ impl MovableBox {
                 Group::ALL,
                 InteractionTestMode::And,
             ))
+            .user_data(MOVABLE_USER_DATA)
             .build();
         Self(world.physics.insert_collider(shape, None))
     }
@@ -1291,13 +1363,13 @@ impl CollisionWorld {
             })
             .expect("spawn tile graveyard");
         let multi_level = ground.multi_level();
-        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics, ground, buildings, cooker: Some(cooker), feed: None, resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: Some(graveyard), multi_level, harbour: None, water_motion: None, open: HashMap::new(), open_ground: Vec::new(), refreshing: HashSet::new(), refreshed: Vec::new(), damage: Default::default() }
+        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics, ground, buildings, cooker: Some(cooker), feed: None, resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: Some(graveyard), multi_level, harbour: None, water_motion: None, open: HashMap::new(), open_ground: Vec::new(), refreshing: HashSet::new(), refreshed: Vec::new(), damage: Default::default(), breakaway: Default::default() }
     }
 
     /// a world whose tiles come from a shared feed (no threads of its own).
     pub fn fed(ground: Arc<dyn GroundProvider>, buildings: Arc<BuildingSet>, feed: Arc<dyn TileFeed>) -> Self {
         let multi_level = ground.multi_level();
-        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics: new_physics(&buildings.decks), ground, buildings, cooker: None, feed: Some(feed), resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: None, multi_level, harbour: None, water_motion: None, open: HashMap::new(), open_ground: Vec::new(), refreshing: HashSet::new(), refreshed: Vec::new(), damage: Default::default() }
+        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics: new_physics(&buildings.decks), ground, buildings, cooker: None, feed: Some(feed), resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: None, multi_level, harbour: None, water_motion: None, open: HashMap::new(), open_ground: Vec::new(), refreshing: HashSet::new(), refreshed: Vec::new(), damage: Default::default(), breakaway: Default::default() }
     }
 
     /// (x, z, y) is where a deck runs under the ground (a subway station: `Decks::underground`).
@@ -1333,17 +1405,29 @@ impl CollisionWorld {
         if let Some(h) = self.harbour.as_mut() {
             h.apply_in_water(&mut self.physics, crate::tuning::FIXED_STEP_S, self.water_motion.as_ref().filter(|w| w.rigid), Some(self.ground.as_ref()));
         }
+        if !self.breakaway.is_idle() {
+            let mut props = std::mem::take(&mut self.breakaway);
+            props.before_step(self);
+            self.breakaway = props;
+        }
         if !self.damage.measuring() {
             self.physics.step();
+            self.breakaway.after_step(&mut self.physics);
             return;
         }
         // (`--car-damage`) the cars' state before the step, their contacts' cost after it.
         for (id, car, model) in self.contact_traffic.cars() {
             self.damage.name(&self.physics, id, car, model);
         }
-        self.damage.before_step(&self.physics);
-        self.physics.step();
+        self.damage.before_step(&mut self.physics);
+        if self.damage.crumple.on() {
+            self.physics.step_with_events(&self.damage.crumple, &());
+        } else {
+            self.physics.step();
+        }
         self.damage.after_step(&self.physics);
+        self.damage.crumple.end(&mut self.physics);
+        self.breakaway.after_step(&mut self.physics);
     }
 
     /// Float the boats of `fleet` near the streaming centre on `sea`, the sea's clock at `time` (s).
@@ -1380,6 +1464,7 @@ impl CollisionWorld {
     /// requests and collects here, with one level or several: its tiles go
     /// in and out in `ensure_step_tiles`, on the body's step path.
     pub fn pump(&mut self, center: DVec3) -> f64 {
+        self.breakaway.stream(&mut self.physics, center);
         if self.multi_level {
             return self.pump_canonical(center);
         }
@@ -1605,6 +1690,7 @@ impl CollisionWorld {
     fn remove_tile(&mut self, k: TileKey) {
         let tr = Instant::now();
         if let Some(r) = self.resident.remove(&k) {
+            self.breakaway.tile_out(k);
             let mut gone = Vec::with_capacity(r.colliders.len());
             for h in r.colliders {
                 if let Some(c) = self.physics.remove_collider(h) {
@@ -1727,6 +1813,10 @@ impl CollisionWorld {
             if self.open.contains_key(id) {
                 self.physics.colliders[*h].set_enabled(false);
             }
+        }
+        // (`--breakaway-props`) never where another world must hold the same colliders
+        if self.breakaway.is_on() && !self.lockstep && self.feed.is_none() {
+            self.breakaway.tile_in(&mut self.physics, b.key, &b.breakables, &handles);
         }
         self.stats.tiles_inserted += 1;
         self.stats.triangles_resident += b.triangles;
@@ -2113,7 +2203,7 @@ impl CollisionWorld {
     /// moves (its door leaf, people, cars); not the fixed world under and round it (the terrain,
     /// a yard's paving and its edge faces run on into the outline): the house owns its inside.
     pub fn meets_inside(&self, b: u32, h: ColliderHandle, c: &Collider) -> bool {
-        c.parent().is_some() || self.open.get(&b).is_some_and(|shell| shell.contains(&h))
+        c.parent().is_some() || c.user_data == MOVABLE_USER_DATA || self.open.get(&b).is_some_and(|shell| shell.contains(&h))
     }
 
     /// Building `b` closed again: its shell removed and its prism back.
@@ -2332,4 +2422,118 @@ pub fn distance_to_ring(x: f64, z: f64, ring: &[[f64; 2]]) -> f64 {
         best = best.min((x - px).hypot(z - pz));
     }
     best
+}
+
+#[cfg(test)]
+mod movable_tests {
+    use super::*;
+    use crate::{Player, StepInput};
+
+    struct Flat;
+    impl GroundProvider for Flat {
+        fn ground_y(&self, _: f64, _: f64) -> f64 {
+            0.0
+        }
+    }
+
+    #[test]
+    fn a_body_in_an_open_building_meets_a_movable_box_but_not_the_fixed_world() {
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        cw.load_blocking(DVec3::ZERO, 78.0);
+        let ring = [[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]];
+        let floor = [
+            [[-3.0, 0.0, -3.0], [-3.0, 0.0, 3.0], [3.0, 0.0, 3.0]],
+            [[-3.0, 0.0, -3.0], [3.0, 0.0, 3.0], [3.0, 0.0, -3.0]],
+        ];
+        cw.open_building(1, &ring, &floor, &[]);
+        let door = MovableBox::new(&mut cw, DVec3::new(3.0, 1.0, 0.05), DVec3::new(0.0, 1.0, 0.0), 0.0);
+        // a fixed collider of the world's own, inside the outline and not of the shell
+        let fixed = ColliderBuilder::cuboid(3.0, 1.0, 0.05)
+            .translation(Vector::new(0.0, 1.0, 1.0))
+            .collision_groups(InteractionGroups::new(layer::WORLD, Group::ALL, InteractionTestMode::And))
+            .build();
+        cw.physics.insert_collider(fixed, None);
+        cw.step_physics();
+        let mut player = Player::new(DVec3::new(0.0, 0.0, -2.0), 0.0);
+        let forward = StepInput { move_y: 1.0, ..Default::default() };
+        for _ in 0..600 {
+            player.fixed_step(&mut cw, &forward);
+        }
+        let z = player.position(&cw).z;
+        assert!(z < -0.3, "walked through the door to {z}");
+        door.move_to(&mut cw, DVec3::new(0.0, 20.0, 0.0), 0.0);
+        cw.step_physics();
+        for _ in 0..600 {
+            player.fixed_step(&mut cw, &forward);
+        }
+        let z = player.position(&cw).z;
+        assert!(z > 1.5, "stopped at {z}");
+    }
+
+    /// Hills of up to 30%, their ridges at every angle to the way.
+    struct Hills;
+
+    impl GroundProvider for Hills {
+        fn ground_y(&self, x: f64, z: f64) -> f64 {
+            6.0 * (x * 0.031 + 0.4).sin() * (z * 0.047).cos() + 0.35 * (x * 0.31 + z * 0.23).sin()
+        }
+    }
+
+    /// [`ground_edges`] is for a body that slides on the ground. Feet and wheels do as before,
+    /// up to where the car's own body scrapes the ground; there it is jolted no harder.
+    #[test]
+    fn smooth_ground_edges_change_nothing_for_wheels_and_feet() {
+        /// Where it was each step, its speed, and the steps in which the car's body was on the ground.
+        type Way = (Vec<DVec3>, Vec<DVec3>, Vec<usize>);
+        let way = |smooth: bool, drives: Option<f64>| -> Way {
+            let mut cw = CollisionWorld::new(Arc::new(Hills), Arc::new(BuildingSet::empty()), 1);
+            cw.load_blocking(DVec3::ZERO, 150.0);
+            let mut player = Player::new(DVec3::new(-3.0, Hills.ground_y(-3.0, 0.0), 0.0), 0.4);
+            let car = drives.map(|_| {
+                let car = player.spawn_vehicle(&mut cw, 0.0, 0.0, 0.4);
+                player.enter_vehicle(car);
+                player.vehicles[car].body
+            });
+            let (mut at, mut speed, mut scraped) = (vec![], vec![], vec![]);
+            for k in 0..900usize {
+                for (_, c) in cw.physics.colliders.iter_mut() {
+                    if let Some(field) = c.shape_mut().as_heightfield_mut() {
+                        field.set_flags(ground_edges(smooth));
+                    }
+                }
+                let steer = 0.3 * (k as f64 * 0.02).sin();
+                let slow = k > 700;
+                player.fixed_step(&mut cw, &match drives {
+                    Some(throttle) => StepInput { throttle: if slow { 0.0 } else { throttle }, brake: f64::from(u8::from(slow)), steer, analog_steer: true, ..Default::default() },
+                    None => StepInput { move_y: 1.0, move_x: steer, sprint: k > 300, jump: k % 200 == 150, ..Default::default() },
+                });
+                at.push(player.position(&cw));
+                if let Some(car) = car {
+                    let body = &cw.physics.bodies[car];
+                    speed.push(DVec3::from(body.linvel().to_array().map(f64::from)));
+                    let on_ground = |c: &ColliderHandle| {
+                        cw.physics.narrow_phase.contact_pairs_with(*c).any(|p| {
+                            let other = if p.collider1 == *c { p.collider2 } else { p.collider1 };
+                            cw.physics.colliders[other].shape().as_heightfield().is_some() && p.has_any_active_contact()
+                        })
+                    };
+                    if body.colliders().iter().any(on_ground) {
+                        scraped.push(k);
+                    }
+                }
+            }
+            (at, speed, scraped)
+        };
+        for (what, drives) in [("on foot", None), ("driving slowly", Some(0.25)), ("driving", Some(0.4)), ("flat out", Some(1.0))] {
+            let [sharp, smooth] = [false, true].map(|s| way(s, drives));
+            let first = sharp.0.iter().zip(&smooth.0).position(|(a, b)| a != b);
+            let jolt = |w: &Way| w.1.windows(2).map(|v| v[0].distance(v[1])).fold(0.0, f64::max);
+            let end = |w: &Way| w.0[899].distance(w.0[0]);
+            println!("{what}: {:.0} m and {:.0} m far, apart from step {first:?}; the body on the ground {} and {} steps, first {:?}, hardest jolt {:.2} and {:.2} m/s", end(&sharp), end(&smooth), sharp.2.len(), smooth.2.len(), sharp.2.first(), jolt(&sharp), jolt(&smooth));
+            if let Some(first) = first {
+                assert!(sharp.2.first().is_some_and(|k| *k <= first), "{what}: apart from step {first} with only its wheels on the ground");
+                assert!(jolt(&smooth) < 1.1 * jolt(&sharp), "{what}: jolted harder");
+            }
+        }
+    }
 }

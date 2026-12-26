@@ -4,6 +4,12 @@ use crate::camera::Camera;
 use glam::{Mat4, Vec3};
 use std::collections::BTreeMap;
 
+/// How far the photographed house's meters reach, by the distance to its rooms: whole inside
+/// and up to 20 m away, nothing from 35 m.
+fn approach(range: f32) -> f32 {
+    ((35. - range) / 15.).clamp(0., 1.)
+}
+
 /// The fixed daylight exposure of the source camera at the photographed house.
 pub struct ExteriorCamera {
     to_world: Mat4,
@@ -45,8 +51,15 @@ impl ExteriorCamera {
         let delta = local - local.clamp(self.min, self.max);
         let range = self.to_world.transform_vector3(delta).length();
         // Share the facade meter's 20–35 m approach and 45 cm doorway transition.
-        let fade = f64::from(((35. - range) / 15.).clamp(0., 1.) * (range / 0.45).clamp(0., 1.)) * clear_day;
+        let fade = f64::from(approach(range) * (range / 0.45).clamp(0., 1.)) * clear_day;
         ordinary * (self.exposure / ordinary).powf(fade.max(f64::from(self.porch_lens(eye))))
+    }
+
+    /// How much of the exposure at `eye` is this camera's to set (0 away from the house).
+    pub(crate) fn reach(&self, eye: Vec3) -> f64 {
+        let local = self.to_local.transform_point3(eye);
+        let range = self.to_world.transform_vector3(local - local.clamp(self.min, self.max)).length();
+        approach(range).max(self.porch_lens(eye)).into()
     }
 }
 
@@ -168,6 +181,13 @@ impl InteriorMeter {
         })
     }
 
+    /// How much of the exposure at `eye` is this meter's to set (0 away from the house).
+    pub(crate) fn reach(&self, eye: Vec3) -> f64 {
+        let local = self.to_local.transform_point3(eye);
+        let delta = local - local.clamp(self.min, self.max);
+        approach(self.to_local.inverse().transform_vector3(delta).length()).into()
+    }
+
     /// Sky metering normally treats every upward ray as open sky. At a close
     /// facade, meter the incident light on the wall that actually fills the lens.
     pub fn scene_gain(
@@ -205,7 +225,7 @@ impl InteriorMeter {
         if range >= 35. || f.key_dir[1] <= 0. {
             return 1.;
         }
-        let weight = f64::from(((35. - range) / 15.).clamp(0., 1.) * (range / 0.45).min(1.));
+        let weight = f64::from(approach(range) * (range / 0.45).min(1.));
         let beam = mean_beam(weather);
         let reference = (ground_fill(f, SIDEWALK_ENV) + key_on_ground(f) * beam).max(1e-6);
         let sun = Vec3::from_array(f.key_dir.map(|c| c as f32));

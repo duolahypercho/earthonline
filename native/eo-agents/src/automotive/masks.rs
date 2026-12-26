@@ -25,11 +25,15 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
+/// An imported car's masks, cage, frames and tyres, by its GLB's SHA-256.
+#[path = "kit.rs"]
+pub mod kit;
+
 pub const VEHICLE_MASKS: &str = include_str!("../../data/vehicle-masks.json");
 
 /// The body folders whose bodies must carry masks (the plan's fleet-v4 and studio
 /// cars). fleet-v3's bodies carry none.
-pub const MASKED_SETS: [&str; 2] = ["/assets/vehicles/fleet-v4/", "/assets/vehicles/studio-cars/"];
+pub const MASKED_SETS: [&str; 3] = ["/assets/vehicles/fleet-v4/", "/assets/vehicles/studio-cars/", "/assets/vehicles/patrol-sedan/"];
 
 /// The masks' width and height (AGENTS.md: vehicle maps at 4096 x 4096).
 pub const MASK_SIZE: u32 = 4096;
@@ -268,7 +272,22 @@ fn corners(glb: &[u8]) -> Result<Vec<[f32; 3]>> {
     Ok(out)
 }
 
-fn check_corners(uv: &[u8], glb: &[u8], glb_sha256: &str, listed: u64) -> Result<()> {
+/// The masks' image itself: 4096 x 4096 RGBA at 8 bits.
+pub(crate) fn check_maps(png: &[u8]) -> Result<()> {
+    let reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().map_err(|e| anyhow::anyhow!("the masks are not a PNG: {e}"))?;
+    let i = reader.info();
+    ensure!(
+        (i.width, i.height) == (MASK_SIZE, MASK_SIZE) && i.color_type == png::ColorType::Rgba && i.bit_depth == png::BitDepth::Eight,
+        "the masks are {}x{} {:?} {:?}, not {MASK_SIZE}x{MASK_SIZE} RGBA at 8 bits",
+        i.width,
+        i.height,
+        i.color_type,
+        i.bit_depth
+    );
+    Ok(())
+}
+
+pub(crate) fn check_corners(uv: &[u8], glb: &[u8], glb_sha256: &str, listed: u64) -> Result<()> {
     ensure!(uv.len() >= UV_HEADER && &uv[..8] == UV_MAGIC, "is not a mask coordinate file");
     let version = u32::from_le_bytes(uv[8..12].try_into()?);
     let count = u32::from_le_bytes(uv[12..16].try_into()?) as usize;
@@ -324,7 +343,9 @@ mod tests {
         let v4 = AgentsJs::load_fleet(true).unwrap();
         let mut studio = AgentsJs::load_fleet(true).unwrap();
         studio.apply_studio_cars().unwrap();
-        for js in [&v4, &studio] {
+        let mut patrol = AgentsJs::load_fleet(true).unwrap();
+        patrol.apply_sf_patrol_sedan().unwrap();
+        for js in [&v4, &studio, &patrol] {
             for (id, b) in &js.vehicles {
                 if Masks::required(&b.lods[0].url) && !out.iter().any(|(_, l): &(String, Lod)| l.url == b.lods[0].url) {
                     out.push((id.clone(), b.lods[0].clone()));
@@ -371,7 +392,7 @@ mod tests {
     fn automotive_registration_masks_list_every_masked_body() {
         let masks = Masks::compiled().unwrap();
         let lods = masked_lods();
-        assert_eq!(lods.len(), 15, "ten fleet-v4 bodies and five studio cars");
+        assert_eq!(lods.len(), 17, "ten fleet-v4 bodies, six studio cars and the new patrol sedan");
         // The list pins exactly these bodies, each for its shipped GLB, inside the masks' folder.
         let mut want: Vec<&str> = lods.iter().map(|(_, l)| l.url.as_str()).collect();
         want.sort();

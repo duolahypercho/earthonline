@@ -323,6 +323,7 @@ fn sunlit_footway_against_the_js_card_record() {
 ///     `cc0_carriageway_reads_dark_neutral_grey_in_sun` below).
 #[test]
 fn cc0_scans_keep_the_pinned_wall_and_ground_tone() {
+    let _one = crate::cc0_set_a::SET_A_USES.lock().unwrap_or_else(|e| e.into_inner());
     use eo_assets::cc0 as ac;
     use eo_render::cc0;
     let root = ac::root().unwrap_or_default();

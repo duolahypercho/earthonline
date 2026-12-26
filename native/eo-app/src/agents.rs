@@ -48,7 +48,11 @@ mod corridor;
 mod takeover;
 mod paint;
 mod garage;
+pub(crate) mod live_paint;
+pub(crate) mod bus_livery;
 mod dents;
+mod struck;
+pub(crate) mod one_car;
 mod vehicle_ground_evidence;
 pub(crate) mod headlamps;
 
@@ -734,6 +738,7 @@ fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, playe
         wind_world: [w.wind[0] as f32, 0.0, w.wind[1] as f32],
         player,
         cam_on_ground: eye.is_none(),
+        struck: Vec::new(),
     }
 }
 
@@ -2638,6 +2643,12 @@ pub struct AgentFrameStats {
     pub feed_ms: f64,
 }
 
+/// (`--car-body-shape`) `model`'s cabin for the physics; None with the switch off.
+fn vehicle_cabin(lib: &Library, model: u32, scale: f32) -> Option<eo_player::vehicle::Cabin> {
+    let c = eo_player::vehicle::body_shapes().then(|| lib.vehicle_cabin(model, scale))??;
+    Some(eo_player::vehicle::Cabin { foot_y: c.foot_y, roof_y: c.roof_y, foot: c.foot, roof: c.roof, nose_y: c.nose_y })
+}
+
 struct TrafficModels {
     catalog: AgentsJs,
     chassis: Vec<Option<TrafficChassis>>,
@@ -2654,7 +2665,12 @@ impl TrafficModels {
                 max: glam::Vec3::from_array(geometry.max_xyz_m),
                 wheels: geometry.wheels_xz_m,
                 wheel_radius: geometry.wheel_radius_m,
+                cabin: vehicle_cabin(lib, id, scale),
             });
+        }
+        if eo_player::vehicle::body_shapes() {
+            let shaped = chassis.iter().flatten().filter(|c| matches!(c, TrafficChassis::Mesh { cabin: Some(_), .. })).count();
+            eprintln!("agents: {shaped} of {} car bodies collide with a cabin of their own", chassis.iter().flatten().count());
         }
         Ok(Self { catalog: AgentsJs::load()?, chassis })
     }
@@ -2702,6 +2718,53 @@ impl TrafficModels {
         };
         let actual = lib.meta.model_names.get(model as usize).map_or(body, String::as_str);
         Some((chassis, car_half_base(&lib.models[model as usize]), eo_player::traffic_contact::TrafficModel::from_body(actual)))
+    }
+}
+
+impl AgentRuntime {
+    /// (`--solid-traffic`) The trains and cyclists near the player as bodies a car can hit,
+    /// once a frame before the physics (`dt`: the frame, s).
+    pub fn sync_moving_solids(&mut self, solids: &mut eo_player::moving_solids::MovingSolids, cw: &mut eo_player::CollisionWorld, near: glam::DVec3, dt: f64) {
+        if !eo_player::moving_solids::solid_traffic() { return; }
+        solids.tune(eo_assets::material_live::scoped_revision(), || {
+            let mut s = crate::scoped_settings::store()?;
+            s.set_drawn(eo_player::moving_solids::RECORD);
+            eo_player::moving_solids::Riders::of(&s)
+        });
+        // the time the trains are drawn at
+        let clock = if self.interp_on() { self.interp.clock() } else { None };
+        let time = self.rail_view_time.or(clock).unwrap_or(self.sim_time);
+        solids.sync_trains(cw, self.trains.iter().flat_map(|t| t.solid_boxes(near, time)));
+        let bike = self.lib.as_deref().and_then(|l| l.meta.bicycle.as_ref()).filter(|_| self.opts.on && !self.reset_traffic && self.last.is_some());
+        let (Some(bike), Some(sim)) = (bike, self.sim.as_mut()) else {
+            return solids.sync_cyclists(cw, dt as f32, []);
+        };
+        let half_base = f64::from(bike.anchors.front_axle[2] - bike.anchors.rear_axle[2]) * 0.5;
+        let frame = sim.latest();
+        let (ground, structures) = (&self.ground, self.structures.as_deref());
+        let rides = |kind: u16, flags: u16| kind == eo_sim::output::KIND_BICYCLE && flags & eo_sim::output::FLAG_PARKED == 0;
+        let reach = |x: f64, z: f64| (x - near.x).hypot(z - near.z) < eo_player::world::STEP_RADIUS_M;
+        // ids, places and heights as `sync_traffic_bodies` gives the motor vehicles theirs
+        let regional = frame.regions.iter().enumerate().flat_map(|(ri, r)| r.vehicles.iter().filter_map(move |a| {
+            let (x, z) = (r.origin[0] + a.pos[0] as f64, r.origin[1] + a.pos[2] as f64);
+            if !rides(a.kind, a.flags) || !reach(x, z) { return None; }
+            let (s, c) = (a.heading as f64).sin_cos();
+            let (y, pitch) = eo_agents::feed::car_ground_on_route(ground, structures, eo_sim::output::level_of_flags(a.flags), x, z, [s, c], half_base, a.vehicle_surface_y());
+            Some(eo_player::moving_solids::CyclistTarget {
+                id: ((ri as u64) << 32) | u64::from(a.id), datum: Vec3::new(x as f32, y as f32, z as f32), yaw: a.heading, pitch, speed: a.speed,
+            })
+        }));
+        let corridors = frame.corridor.iter().filter(|a| rides(a.kind, a.flags) && reach(a.pos[0].into(), a.pos[2].into())).map(|a| eo_player::moving_solids::CyclistTarget {
+            id: (1 << 63) | u64::from(a.id), datum: Vec3::from(a.pos), yaw: a.heading, pitch: a.pitch, speed: a.speed,
+        });
+        solids.sync_cyclists(cw, dt as f32, regional.chain(corridors));
+    }
+
+    /// (`--solid-traffic`) Draw the cyclists that left their route where their bodies are.
+    /// After `publish_physical_poses`, which starts the list anew.
+    pub fn publish_cyclists(&mut self, solids: &eo_player::moving_solids::MovingSolids, cw: &eo_player::CollisionWorld) {
+        if self.reset_traffic { return; }
+        self.physical_traffic.extend(solids.cyclist_poses(&cw.physics).map(|(id, p, r, v)| (id, (p, r, v))));
     }
 }
 
@@ -2808,6 +2871,8 @@ struct LifeShared {
     rain_bits: std::sync::atomic::AtomicU32,
     player_pos: std::sync::Mutex<Option<[f64; 3]>>,
     player_kinematics: std::sync::Mutex<Option<([f64; 3], [f64; 3], f64)>>,
+    /// (`--walk-in-shops`) every shop planned so far; a simulation built anew reads them again.
+    shops: std::sync::Mutex<Vec<eo_sim::venues::VenueLayout>>,
 }
 
 impl Default for LifeShared {
@@ -2817,6 +2882,7 @@ impl Default for LifeShared {
             rain_bits: std::sync::atomic::AtomicU32::new(0.0f32.to_bits()),
             player_pos: std::sync::Mutex::new(None),
             player_kinematics: std::sync::Mutex::new(None),
+            shops: Default::default(),
         }
     }
 }
@@ -3093,11 +3159,15 @@ pub struct AgentRuntime {
     /// the grade-separated roads beside the ground (`--structures`), handed to the feed.
     structures: Option<Arc<eo_structures::StructureWorld>>,
     pub(crate) physical_traffic: eo_agents::feed::TrafficPoses,
+    /// (`--crash-drive`) The cars a crash stopped in the road: their hazards flash.
+    wrecks: Vec<u64>,
     vehicle_slots: Vec<eo_agents::feed::VehicleSlot>,
     /// (`--car-damage`) the drawn cars' crash marks, by draw instance (`publish_damage`).
     pub damage_marks: Vec<eo_agents::feed::DamageMark>,
     /// (`--car-damage`) the dented cars drawn and their blocks of cage offsets (agents/dents.rs).
     dent_cars: dents::DentCars,
+    /// (`at.object/car/<id>`) The cars with a dirt and an age of their own.
+    one_car: one_car::OneCar,
     /// (`--car-damage`) the cars in `extras` a damage record may name: (its key, its place, its model).
     pub dent_extras: Vec<(u64, usize, u32)>,
     traffic_observations: Option<Vec<eo_sim::vehicles::TrafficObservation>>,
@@ -3107,6 +3177,8 @@ pub struct AgentRuntime {
     /// (`--npc-life` dogs) the dogs the feed drew last, with their clips (audio.rs plays their sounds).
     pub dog_sounds: Vec<eo_agents::feed::DogSound>,
     physical_walkers: std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>,
+    /// (`--struck-joints`) those of them whom a car knocked down (agents/struck.rs).
+    struck: struck::StruckPeople,
     physical_dogs: std::collections::HashMap<u64, eo_player::dog_contact::DogPose>,
     posed_agents: Vec<GpuAgent>,
     vehicle_ground: Option<vehicle_ground_evidence::Evidence>,
@@ -3133,6 +3205,9 @@ pub struct AgentRuntime {
     last_steps: u64,
     last_corridor_steps: u64,
     scratch: Vec<GpuAgent>,
+    /// (live editor) the paint edits, `paint.<body>`
+    live_paint: live_paint::LivePaint,
+    bus_livery: bus_livery::BusLivery,
     /// Instances the caller adds this frame (the player and the player's car).
     pub extras: Vec<GpuAgent>,
     /// Extra scripted people pushed per frame (e.g. Embarcadero commuters from `SubwayLife`).
@@ -3534,12 +3609,24 @@ fn portrait_held(
     }))
 }
 
+/// What a walker of the feed is to its body.
+fn walker_target(slot: &eo_agents::feed::WalkerSlot, a: &GpuAgent) -> eo_player::people_contact::WalkerTarget {
+    let forward = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
+    eo_player::people_contact::WalkerTarget { id: slot.id, feet: slot.feet, drawn: a.pos, model: a.model,
+        scale: a.scale, heading: forward.x.atan2(forward.z), speed: a.speed, phase: slot.phase, stride_m: slot.stride_m }
+}
+
+/// Whether a walker of the feed is still the one whose body `p` is.
+fn on_its_body(slot: &eo_agents::feed::WalkerSlot, model: u32, p: &eo_player::people_contact::WalkerPose) -> bool {
+    model == p.model && glam::Vec3::from_array(slot.feet).distance_squared(glam::Vec3::from_array(p.route_feet)) < 36.0
+}
+
 fn apply_walker_poses(agents: &mut [GpuAgent], slots: &[eo_agents::feed::WalkerSlot],
     poses: &std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>, library: Option<&Library>) {
     for slot in slots {
         if let Some(p) = poses.get(&slot.id) {
             let a = &mut agents[slot.index];
-            if a.model != p.model || glam::Vec3::from_array(slot.feet).distance_squared(glam::Vec3::from_array(p.route_feet)) >= 36.0 { continue; }
+            if !on_its_body(slot, a.model, p) { continue; }
             let old = (a.pos, a.rot);
             a.pos = p.feet;
             a.rot = p.rotation;
@@ -3653,6 +3740,13 @@ fn damage_marks(slots: &[eo_agents::feed::VehicleSlot], book: &eo_player::damage
         let Some(r) = book.get(slot.id) else { continue };
         dents::record_marks(r, slot.index as u32, |_| 0, out); // (no paint: the blocks carry it, `DentCars`)
     }
+}
+
+/// A wreck's lamps at `time`, s: both turn signals at the traffic's own rate. Cars do this by
+/// themselves after a hard crash (2014 Fusion owner's manual, SOS Post-Crash Alert System).
+fn hazard_flags(time: f64) -> u32 {
+    let lit = (time * eo_agents::feed::BLINK_HZ).rem_euclid(1.0) < 0.5;
+    u32::from(eo_sim::output::FLAG_HAZARDS) | if lit { eo_agents::AGENT_BLINK_ON } else { 0 }
 }
 
 fn apply_vehicle_poses(
@@ -3806,6 +3900,10 @@ impl LibraryRecipe {
                 eo_agents::people::add_capsule_anchors(&mut lib);
             } else {
                 eo_agents::people::add_contact_anchors(&mut lib);
+            }
+            // (`--bus-livery`) the paint schemes' rows, on the bodies they were measured on
+            if eo_agents::bus_livery::chosen().is_some() && eo_agents::bus_livery::install(&mut lib) == 0 {
+                eprintln!("agents: --bus-livery paints the new city bus (--sf-city-bus) only; the buses keep their paint");
             }
             let mut issue = self.test_character.as_ref().and_then(|selection| {
                 lib.install_test_player(selection).err().map(|e| format!("test character {}: {e:#}", selection.id))
@@ -3977,9 +4075,11 @@ impl AgentRuntime {
             ground,
             structures: world.structures.clone(),
             physical_traffic: Default::default(),
+            wrecks: vec![],
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
             dent_cars: Default::default(),
+            one_car: Default::default(),
             dent_extras: Vec::new(),
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
@@ -3988,6 +4088,7 @@ impl AgentRuntime {
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
             physical_walkers: Default::default(),
+            struck: Default::default(),
             physical_dogs: Default::default(),
             posed_agents: Vec::new(),
             vehicle_ground: vehicle_ground_evidence::requested().then(Default::default),
@@ -4008,6 +4109,8 @@ impl AgentRuntime {
             last_steps: 0,
             last_corridor_steps: 0,
             scratch: vec![],
+            live_paint: live_paint::LivePaint::new(),
+            bus_livery: Default::default(),
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],
@@ -4141,8 +4244,11 @@ impl AgentRuntime {
             generate_outfits: opts.npc.human_generator.is_some(),
             human_body: opts.npc.human_body,
             shared_skeleton: opts.npc.human_skeleton,
+            sf_patrol_sedan: args.sf_patrol_sedan,
             fleet_v4: args.fleet_v4,
             studio_cars: args.studio_cars,
+            fleet_v5: args.fleet_v5,
+            sf_city_bus: args.sf_city_bus,
             realistic_gait: eo_agents::motion::realistic_gait(),
             npc_hero_gait: eo_agents::npc_gait::enabled(),
             lounge_motions: args.lounge_motions,
@@ -4152,6 +4258,7 @@ impl AgentRuntime {
             corridor_life: eo_agents::corridor_life::enabled(),
             // (`--car-damage`) the cars' dent weights (their cages), drawn by agents_dents.wgsl
             car_damage: eo_player::damage::car_damage(),
+            high_stop: eo_render::car_lamp_master::car_lamp_master(),
         };
         let recipe = LibraryRecipe { repo, cache, people, cook, opts, player_spec, metahuman_actor: args.metahuman_actor.clone(), metahuman_fit: args.metahuman_fit.clone(), test_character, coupe, rail_ground: rt.ground.clone() };
         rt.recipe = Some(recipe.clone());
@@ -4480,12 +4587,28 @@ impl AgentRuntime {
         out
     }
 
-    /// Set the drawn hour used to seed newly rebuilt corridor/fauna layers.
+    /// The drawn hour the next build starts at: the corridor and fauna layers, and with `--crowd`
+    /// the simulation's own clock, which kept the launch's hour (a cafe drawn at 20:30 ran as at 10:32).
     pub fn set_start_hour(&mut self, hour: f64) {
         self.last_hour = hour;
+        self.start_hour = hour;
     }
 
-    /// (`--npc-life`) The legal kerb stalls residents' cars hold now (empty without it).
+    /// (`--walk-in-shops`) A shop the kit has just fitted, for the residents to run.
+    pub fn open_shop(&self, e: &eo_render::enterable::KitEntry) {
+        if let (Some(v), Ok(mut shops)) = (crate::shops::venue(e), self.life_shared.shops.lock())
+            && !shops.iter().any(|s| s.building_id == v.building_id)
+        {
+            println!("walk-in shop: {} in {} at {:.1?}", v.name, v.building_id, v.entrance_outside);
+            shops.push(v);
+        }
+    }
+
+    /// (`--walk-in-shops`) The shops the residents have been told of.
+    pub fn shops_open(&self) -> usize {
+        self.life_shared.shops.lock().map_or(0, |s| s.len())
+    }
+
     /// (`--supermarket`) The walkers within `radius_m` (on the ground plan) of `center` this frame:
     /// the market's sliding doors open for them as for the player.
     pub fn nearby_npc_positions(&self, center: glam::DVec3, radius_m: f64) -> Vec<glam::DVec3> {
@@ -4498,6 +4621,7 @@ impl AgentRuntime {
             .collect()
     }
 
+    /// (`--npc-life`) The legal kerb stalls residents' cars hold now (empty without it).
     pub fn occupied_stalls(&self) -> &std::collections::HashSet<u64> {
         &self.occupied_stalls
     }
@@ -4530,6 +4654,7 @@ impl AgentRuntime {
         self.dog_slots.clear();
         self.vehicle_slots.clear();
         self.physical_walkers.clear();
+        self.struck.poses.clear();
         self.physical_dogs.clear();
         self.physical_traffic.clear();
         self.traffic_observations = None;
@@ -4775,6 +4900,7 @@ impl AgentRuntime {
         // Release old bodies before matching even identical IDs and models.
         if std::mem::take(&mut self.reset_traffic) {
             cw.damage.book.retire_vehicles(ambient_vehicle_key);
+            cw.damage.taken.retain(|&id, _| !ambient_vehicle_key(id));
             ContactTraffic::sync(cw, bodies, near, speed, weather, []);
         }
         let (Some(sim), Some(lib), Some(models)) = (self.sim.as_mut().filter(|_| self.opts.on && self.last.is_some()), self.lib.as_deref(), self.traffic_models.as_ref()) else {
@@ -4923,7 +5049,7 @@ impl AgentRuntime {
 
     fn sync_people_bodies(&mut self, people: &mut eo_player::people_contact::PeopleBodies,
         world: &mut eo_player::CollisionWorld, near: glam::Vec3, player_feet: Option<glam::DVec3>, contacts: bool, impacts: bool) {
-        use eo_player::people_contact::{WalkerTarget, WalkingBodies};
+        use eo_player::people_contact::WalkingBodies;
         if self.reset_walkers {
             WalkingBodies::sync(world, []);
             self.reset_walkers = false;
@@ -4937,10 +5063,12 @@ impl AgentRuntime {
                 glam::Vec3::from_array(p.feet).distance_squared(near) <= 36.0 * 36.0);
             if slot.action.is_some_and(|p|p.pose.anchored() || p.moving.is_some() || p.entrance) { return None; }
             if !visible || !impacts || !(nearby || retained) { return None; }
-            let forward = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
-            Some(WalkerTarget { id: slot.id, feet: slot.feet, drawn: a.pos, model: a.model,
-                scale: a.scale, heading: forward.x.atan2(forward.z), speed: a.speed, phase: slot.phase, stride_m: slot.stride_m })
+            Some(walker_target(slot, a))
         });
+        if world.walking_bodies.jointed_falls() {
+            // From this pose they fall when a car knocks them down.
+            world.walking_bodies.drawn = self.last.as_ref().zip(self.lib.as_ref()).map(|(last, lib)| struck::drawn(last.clone(), self.last_hero.clone(), lib.clone()));
+        }
         // (`--npc-interact`) the walkers near the on-foot player get bodies too; as before without it.
         WalkingBodies::sync_with_focus(world, targets, player_feet.filter(|_| impacts && self.npc_interact));
         let proxies = self.walker_slots.iter().filter_map(|slot| {
@@ -5128,6 +5256,9 @@ impl AgentRuntime {
                 glam::Vec3::from_array(geom.min_xyz_m),
                 glam::Vec3::from_array(geom.max_xyz_m),
             );
+            if let Some(cabin) = vehicle_cabin(lib, model_id, eo_data::groundscale::vehicles() as f32) {
+                car.fit_cabin(cw, cabin);
+            }
             if body == "localCoupe" && lib.meta.workshop_id.is_some() {
                 let m = &lib.models[model_id as usize];
                 car.fit_workshop_wheels(m.wheel, m.wheel_radius);
@@ -5148,6 +5279,8 @@ impl AgentRuntime {
         if self.reset_traffic { return; }
         self.physical_traffic.clear();
         self.physical_traffic.extend(cw.contact_traffic.poses_at(cw, alpha).map(|(id, p, r, v)| (id, (p, r, v))));
+        self.wrecks.clear();
+        self.wrecks.extend(cw.contact_traffic.wrecks());
         let observations = map_traffic_observations(
             cw.contact_traffic.active_observations(cw),
             &self.ground,
@@ -5161,6 +5294,8 @@ impl AgentRuntime {
         }
         self.physical_walkers.clear();
         self.physical_walkers.extend(cw.walking_bodies.poses(&cw.physics));
+        self.struck.poses.clear();
+        self.struck.poses.extend(cw.walking_bodies.jointed(&cw.physics));
         self.physical_dogs.clear();
         self.physical_dogs.extend(cw.dog_bodies.poses(&cw.physics));
         if !self.physical_dogs.is_empty() {
@@ -5423,7 +5558,9 @@ impl AgentRuntime {
         }
         let needs_context = self.opts.npc.any_hero() || collection;
         let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
-        let feed_ctx = || needs_context.then(|| hero_feed_context(renderer, focus, last_hour, player.clone(), collection, view));
+        let mut struck: Vec<u64> = self.struck.poses.keys().copied().collect();
+        struck.sort_unstable();
+        let feed_ctx = || needs_context.then(|| eo_agents::feed::FeedContext { struck: struck.clone(), ..hero_feed_context(renderer, focus, last_hour, player.clone(), collection, view) });
         if let Some(sim) = &mut self.sim {
             if let Some(obs) = self.traffic_observations.take() {
                 sim.set_traffic_observations(obs);
@@ -5605,6 +5742,7 @@ impl AgentRuntime {
                 let riders = self.walk_map.is_some() && self.walker_slots.iter().any(|s|
                     s.action.is_some_and(|a|a.moving.is_some()));
                 let base: &[GpuAgent] = if drawn_interp { &self.interp_drawn } else { self.last.as_deref().map(|v| v.as_slice()).unwrap_or(&[]) };
+                let mut struck_hero = None;
                 let base = if !baked_props && !riders && self.physical_walkers.is_empty() && self.physical_traffic.is_empty() && self.physical_dogs.is_empty() {
                     base
                 } else {
@@ -5614,12 +5752,20 @@ impl AgentRuntime {
                         apply_walker_poses(&mut self.posed_agents, &self.walker_slots, &self.physical_walkers, self.lib.as_deref());
                         let plazas = self.plazas.lock().unwrap().clone();
                         clamp_posed_walkers_around_subway_openings(&mut self.posed_agents, &self.walker_slots, &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref());
+                        if !self.struck.poses.is_empty() && let (Some(lib), Some(fed)) = (&self.lib, &self.last) {
+                            let hero = self.last_hero.clone().unwrap_or_default();
+                            struck_hero = Some(self.struck.pose(&hero, &mut self.posed_agents, fed, &self.walker_slots, &self.physical_walkers, lib));
+                        }
                     }
                     if !self.physical_dogs.is_empty() {
                         apply_dog_poses(&mut self.posed_agents, &self.dog_slots, &self.physical_dogs, self.lib.as_deref());
                     }
                     if !self.physical_traffic.is_empty() {
                         apply_vehicle_poses(&mut self.posed_agents, &self.vehicle_slots, &self.physical_traffic);
+                        let hazards = hazard_flags(self.sim_time);
+                        for slot in self.vehicle_slots.iter().filter(|s| self.wrecks.contains(&s.id)) {
+                            if let Some(a) = self.posed_agents.get_mut(slot.index) { a.flags |= hazards }
+                        }
                         if self.opts.npc.daily && let Some(lib) = &self.lib {
                             for slot in &self.vehicle_slots {
                                 if let Some(&i) = self.drivers.get(&slot.id) {
@@ -5667,6 +5813,7 @@ impl AgentRuntime {
                 };
                 let vehicle_source_base = base;
                 // (`--car-damage`) the dented cars as posed, before the list's filters move them
+                self.dent_cars.watched = self.one_car.keys();
                 self.dent_cars.find(base, &self.vehicle_slots, &self.extras, &self.dent_extras);
                 // Only stale feed frames can still contain the original traffic car.
                 let remaining;
@@ -5792,6 +5939,10 @@ impl AgentRuntime {
                             crate::subway_life::append_capture_commuters(lib, &self.ground, focus, self.rail_view_time.unwrap_or(pose_time), &mut self.scratch);
                         }
                     }
+                    if self.dent_cars.finding() {
+                        let first = self.scratch.len();
+                        self.dent_cars.see(self.parked.iter().enumerate().map(|(i, a)| (parked_id(a), first + i, a)));
+                    }
                     if self.physical_traffic.is_empty() {
                         self.scratch.extend_from_slice(&self.parked);
                     } else {
@@ -5810,6 +5961,11 @@ impl AgentRuntime {
                     }
                     &self.scratch
                 };
+                let list = self.lib.as_deref().and_then(|lib| self.bus_livery.dress(list, lib, |row, rows| g.bus_livery_table(&ctx.queue, row, rows))).unwrap_or(list);
+                let list = self.lib.as_deref().and_then(|lib| self.live_paint.repaint(list, lib)).unwrap_or(list);
+                let marked = self.lib.as_deref().and_then(|lib| self.one_car.mark(list, self.dent_cars.found(), lib));
+                g.set_own_wear(marked.map_or(&[], |m| m.1));
+                let list = marked.map_or(list, |m| m.0);
                 // (`--npc-hero`) with the heroes when the list keeps the feed's order (no person hidden).
                 let hero = self.last_hero.as_deref().filter(|h| city && ordered && !h.instances.is_empty());
                 st.uploaded = match hero {
@@ -5822,7 +5978,7 @@ impl AgentRuntime {
                     }
                     Some(h) => {
                         self.hero_on_gpu = false; // moved onto this pump's walkers: written each pump
-                        g.upload_hero_output(&ctx.queue, list, &patch_hero_with_physical_walkers(h, list)).0
+                        g.upload_hero_output(&ctx.queue, list, &patch_hero_with_physical_walkers(struck_hero.as_ref().unwrap_or(h), list)).0
                     }
                     None => {
                         self.hero_on_gpu = false;
@@ -6246,6 +6402,7 @@ impl AgentRuntime {
             let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
             // (`--car-damage`) the player's own cars' records: `PLAYER_KEY` and the index
+            self.one_car.publish(player.own_car(cw), &cw.damage);
             self.dent_extras.extend(visual.drawn_cars.iter().map(|&(k, i)| (eo_player::damage::PLAYER_KEY | k as u64, i, self.extras[i].model)));
             if let Some(rig) = &lib.meta.instruments {
                 // The private player slot stays visible after the driver gets out.
@@ -6959,6 +7116,7 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
         .first()
         .filter(|r| r.life.as_ref().is_some_and(|l| l.stalls.has_ingested_stalls()))
         .map_or([f64::NAN; 2], |r| [r.focus.x, r.focus.z]);
+    let mut shop_edits = 0; // the revision of the live settings the shops last read (0: none)
     AsyncSim::start_with(w, move |w| {
         let f = w.regions.first().map(|r| [r.focus.x, r.focus.z]).unwrap_or([0.0; 2]);
         if !((f[0] - last[0]).hypot(f[1] - last[1]) < RESTREAM_M) {
@@ -6982,6 +7140,15 @@ fn start_async(w: SimWorld, src: Arc<eo_sim::native::NativeSource>, life_shared:
                 if let Some((pos, vel, yaw)) = player_kinematics {
                     r.set_player_kinematics(pos, vel, yaw);
                 }
+            }
+            if let (Some(life), Ok(shops)) = (r.life.as_mut(), life_shared.shops.lock()) {
+                for s in shops.iter().filter(|s| !life.venues.all().iter().any(|v| v.building_id == s.building_id)).cloned().collect::<Vec<_>>() {
+                    life.venues.register(s);
+                    shop_edits = 0;
+                }
+                crate::shops::follow_settings(&mut life.venues, &shops, &mut shop_edits);
+                crate::shops::report(&life.venues);
+                life.enable_cafe_life = crate::shops::life();
             }
             if ingest_props_stalls && !((f[0] - last_stalls[0]).hypot(f[1] - last_stalls[1]) < PROPS_STALL_RESTREAM_M) {
                 if let (Some(life), Some(pw)) = (r.life.as_mut(), crate::props::global_props_world()) {
@@ -7174,6 +7341,17 @@ impl PlayerVisual {
         }
     }
 
+    /// The player's car `idx` is gone (`Player::remove_last_vehicle`): its body and paint go too.
+    pub fn forget_vehicle(&mut self, idx: usize) {
+        self.paint.reset(idx);
+        if let Some(v) = self.vehicle_overrides.get_mut(idx) {
+            *v = None;
+        }
+        if let Some(v) = self.fitted_chassis.get_mut(idx) {
+            *v = None;
+        }
+    }
+
     pub fn vehicle_body<'a>(&'a self, idx: usize, car: &'a eo_player::vehicle::Vehicle) -> &'a str {
         self.vehicle_overrides
             .get(idx)
@@ -7276,6 +7454,9 @@ fn fit_player_vehicles_observed(
             let min = glam::Vec3::from_array(geom.min_xyz_m);
             let max = glam::Vec3::from_array(geom.max_xyz_m);
             if car.fit_chassis_bounds(cw, min, max) {
+                if let Some(cabin) = vehicle_cabin(lib, model, scale) {
+                    car.fit_cabin(cw, cabin);
+                }
                 if body == "localCoupe" && lib.meta.workshop_id.is_some() {
                     let m = &lib.models[model as usize];
                     car.fit_workshop_wheels(m.wheel, m.wheel_radius);
@@ -7713,7 +7894,13 @@ impl PlayerVisual {
                 if body == "localCoupe" && let Some(panels) = self.coupe_panels.get_mut(k) {
                     c.clip = panels.step(coupe_moving(v, cw), dt);
                 }
+                // (`--bus-livery`) the player's bus: its scheme, or the one chosen in the garage
+                let scheme = bus_livery::players(&mut c, lib, self.override_body(k).is_none());
                 self.paint.apply_vehicle(k, &mut c);
+                if let Some(n) = scheme && c.clip >> 24 != 0 {
+                    c.color = eo_agents::bus_livery::encode(c.color, self.paint.livery(k).unwrap_or(n));
+                }
+                if v.wrecked() { c.flags |= hazard_flags(self.time) }
                 if let Some((i, fraction)) = door && i == k {
                     c.clip_phase = fraction;
                 }
@@ -8760,9 +8947,11 @@ mod tests {
             ground: Ground::Flat,
             structures: None,
             physical_traffic: Default::default(),
+            wrecks: vec![],
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
             dent_cars: Default::default(),
+            one_car: Default::default(),
             dent_extras: Vec::new(),
             traffic_observations: None,
             model_footprints: Arc::new(FootprintSlot::default()),
@@ -8771,6 +8960,7 @@ mod tests {
             dog_slots: Vec::new(),
             dog_sounds: Vec::new(),
             physical_walkers: Default::default(),
+            struck: Default::default(),
             physical_dogs: Default::default(),
             posed_agents: Vec::new(),
             vehicle_ground: None,
@@ -8791,6 +8981,8 @@ mod tests {
             last_steps: 0,
             last_corridor_steps: 0,
             scratch: vec![],
+            live_paint: Default::default(),
+            bus_livery: Default::default(),
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],

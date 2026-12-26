@@ -1,0 +1,47 @@
+{
+ "note": "Paint schemes as data. Every painted panel is one repaintable surface. Zones are boxes in bus metres (y along the bus, nose -Y; z up), drawn in order over 'base'; the last hit wins. Optional per zone: 'slant' tilts the ends (y limits move by slant * (z - z0)), 'shear' tilts the height limits (they move by shear * y), 'bow' curves them (they move by bow * x * x). At most 8 zones and the colours base, a, b, c, d. 'frames' is 'aluminium' or the key of the colour the window frames are painted in. 'metallic' lists the colours with flake. 'weight' is the share of buses in a mixed fleet. Colours are sRGB. No logo, lettering or number (owner rule R31).",
+ "default": "silver-red",
+ "schemes": {
+  "silver-red": {
+   "title": "Silver and red, 1995 to today", "basis": "positions measured from photos of buses 8630, 8846 and 8749; red from the engine's measured red; silver 1.4 times the engine's in linear light, set so that a sunlit side stands to the red beside it nearer to that of a real bus (a photo of March 2021: at most 2.35 to 1, its red is clipped; in the game 1.53 before). This makes up for the flake paint's shader, which draws a silver too dark away from its mirror angle: when that is corrected, put back #a6abaf here and in silver-red-nose, and #a9adaf in maroon-gold", "weight": 82,
+   "colors": {"base": "#c0c6ca", "a": "#c8202f"}, "metallic": ["base"], "frames": "aluminium",
+   "zones": [{"color": "a", "y": [-5.70, 5.49], "z": [2.42, 2.835]}, {"color": "base", "y": [-6.3, -5.690], "z": [2.42, 2.645], "slant": 0.396}, {"color": "base", "y": [-6.3, -5.601], "z": [2.645, 2.735], "slant": 0.708}, {"color": "base", "y": [-6.3, -5.537], "z": [2.735, 2.795], "slant": 1.325}, {"color": "base", "y": [-6.3, -5.457], "z": [2.795, 2.835], "slant": 2.119}, {"color": "a", "y": [-5.83, 5.95], "z": [0.0, 0.752]}]
+  },
+  "silver-red-nose": {
+   "title": "Silver and red with a red nose", "basis": "bus 8628, September 2019", "weight": 10,
+   "colors": {"base": "#c0c6ca", "a": "#c8202f"}, "metallic": ["base"], "frames": "aluminium",
+   "zones": [{"color": "a", "y": [-5.70, 5.49], "z": [2.42, 2.835]}, {"color": "a", "y": [-5.83, 5.95], "z": [0.0, 0.752]}, {"color": "a", "y": [-6.3, -5.45], "z": [2.80, 3.2]}, {"color": "a", "y": [-6.3, -5.70], "z": [0.0, 3.2]}]
+  },
+  "red-white-2026": {
+   "title": "Red, black and white, new electric buses", "basis": "bus 5001, June 2026: positions read off one photo by eye against its windows and doors", "weight": 8,
+   "colors": {"base": "#e4e6e6", "a": "#b3141f", "b": "#17181a", "c": "#abaeb0", "d": "#85898c"}, "metallic": [], "frames": "b",
+   "zones": [{"color": "c", "y": [-1.75, 6.3], "z": [2.42, 2.835], "slant": 1.05}, {"color": "d", "y": [0.05, 6.3], "z": [2.42, 2.835], "slant": 0.9}, {"color": "c", "y": [-3.35, 6.3], "z": [2.835, 3.4]}, {"color": "d", "y": [-1.35, 1.25], "z": [2.835, 3.4], "slant": -0.8}, {"color": "b", "y": [-5.83, 5.12], "z": [1.24, 2.42]}, {"color": "a", "y": [-5.83, 5.2], "z": [0.0, 1.24]}, {"color": "a", "y": [-6.3, -5.80], "z": [0.0, 0.95], "bow": 0.18}, {"color": "d", "y": [5.2, 6.3], "z": [0.0, 2.835], "slant": -0.25}]
+  },
+  "sunset": {
+   "title": "White, poppy orange and sunset gold, 1975 to 1995", "basis": "colours sampled from the transit agency's colour history, 2022; laid out on this body by eye", "weight": 0,
+   "colors": {"base": "#ecebe3", "a": "#d9602a", "b": "#e89f1c"}, "metallic": [], "frames": "aluminium",
+   "zones": [{"color": "b", "y": [-5.83, 6.3], "z": [0.90, 1.17]}, {"color": "a", "y": [-5.83, 6.3], "z": [0.62, 0.87]}, {"color": "a", "y": [-6.3, -5.83], "z": [0.76, 1.17]}, {"color": "b", "y": [-6.3, -5.83], "z": [0.62, 0.73]}, {"color": "b", "y": [-6.3, 6.3], "z": [2.79, 2.835]}]
+  },
+  "maroon-gold": {
+   "title": "Maroon, gold and silver, 1969 to 1975", "basis": "sampled from the 1969 photo in the colour history, 2022; laid out on this body by eye", "weight": 0,
+   "colors": {"base": "#c4c8ca", "a": "#96231d", "b": "#d8bd68", "c": "#e2e3dc"}, "metallic": ["base"], "frames": "aluminium",
+   "zones": [{"color": "a", "y": [-6.3, 6.3], "z": [1.16, 2.835]}, {"color": "c", "y": [-6.3, 6.3], "z": [2.835, 3.4]}, {"color": "b", "y": [-5.83, 5.95], "z": [0.0, 0.62]}, {"color": "a", "y": [-6.3, -5.83], "z": [0.0, 1.22]}, {"color": "b", "y": [-6.3, -5.62], "z": [1.22, 3.2]}]
+  },
+  "wings": {
+   "title": "Green and cream wings, 1946 to 1975", "basis": "layout from the colour history, 2022: green body, windows and roof, cream front, cream stripes above and below the windows, wing tips on the sides; green corrected for the old photo's magenta cast by eye", "weight": 0,
+   "colors": {"base": "#40573a", "a": "#e9e3cc"}, "metallic": [], "frames": "base",
+   "zones": [{"color": "a", "y": [-6.3, 6.3], "z": [2.44, 2.64]}, {"color": "a", "y": [-6.3, 6.3], "z": [1.10, 1.23]}, {"color": "a", "y": [-6.3, -4.75], "z": [0.0, 1.02]}, {"color": "a", "y": [-6.3, -1.9], "z": [0.92, 1.02], "slant": -1.2}, {"color": "a", "y": [-6.3, -2.3], "z": [0.76, 0.86], "slant": -1.2}, {"color": "a", "y": [-6.3, -2.7], "z": [0.60, 0.70], "slant": -1.2}]
+  },
+  "blue-gold": {
+   "title": "Blue and gold, 1939 to 1946", "basis": "sampled from the colour history, 2022: blue below, yellow windows and roof, a thin red line along the roof edge", "weight": 0,
+   "colors": {"base": "#24326a", "a": "#dcbc22", "b": "#a5281f", "c": "#a8adb0"}, "metallic": [], "frames": "a",
+   "zones": [{"color": "a", "y": [-6.3, 6.3], "z": [1.24, 3.4]}, {"color": "b", "y": [-6.3, 6.3], "z": [2.80, 2.825]}, {"color": "c", "y": [-6.3, 6.3], "z": [0.70, 0.75]}]
+  },
+  "grey-red": {
+   "title": "Grey and red, 1912 to 1939", "basis": "sampled from the colour history, 2022: grey body, red window frames and roof, gold lines", "weight": 0,
+   "colors": {"base": "#b4b2b0", "a": "#a33a40", "b": "#b8954a"}, "metallic": [], "frames": "a",
+   "zones": [{"color": "a", "y": [-6.3, 6.3], "z": [2.80, 3.4]}, {"color": "b", "y": [-6.3, 6.3], "z": [1.165, 1.18]}, {"color": "b", "y": [-6.3, 6.3], "z": [0.60, 0.615]}]
+  }
+ },
+ "custom": "Any colour may be replaced per bus; 'base', 'a', 'b', 'c', 'd' keep their zones."
+}

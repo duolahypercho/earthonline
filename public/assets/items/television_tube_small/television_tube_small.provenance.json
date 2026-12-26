@@ -1,0 +1,110 @@
+{
+ "version": "items-television_tube_small-v1",
+ "title": "Television_01",
+ "author": "Gabriel Radi\u0107",
+ "page": "https://polyhaven.com/a/Television_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0, -0.0, -0.023] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "painted out a printed maker name in Television_01 at (778, 1420, 945, 1460) of 2048 px, all three maps",
+  "painted out a printed maker name in Television_01 at (1030, 1524, 1064, 1690) of 2048 px, all three maps",
+  "painted out a printed maker name in Television_01 at (1709, 104, 1758, 232) of 2048 px, all three maps",
+  "Television_01: albedo eased into 0.03-0.85 linear luminance (3.02% of used texels were below, 0.00% above)",
+  "Television_01: roughness limited to 0.04-0.98 (0.61% of used texels)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "screen",
+ "bulb": null,
+ "assets": {
+  "television_tube_small": {
+   "path": "external/household-items/television_tube_small/television_tube_small.glb",
+   "sha256": "99fe814f492740b5489aabbf7bbb1373ddfdc8fe42246327681bf0b0d2362765",
+   "bytes": 2302300,
+   "triangles": 1918,
+   "dimensionsM": [
+    0.6,
+    0.4568,
+    0.4708
+   ],
+   "sourceSha256": "99fe814f492740b5489aabbf7bbb1373ddfdc8fe42246327681bf0b0d2362765",
+   "sourceBytes": 2302300
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Television_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/Television_01/Television_01.bin",
+   "sha256": "fc32dd3e6722cfa093910d8b5b4e6173b0c92a13d58b55b8e9c6007a9218b0a0",
+   "bytes": 90548
+  },
+  {
+   "file": "Television_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/Television_01/Television_01_2k.gltf",
+   "sha256": "8314c82f2aef36f7444117662bb475c4c96eff1ac4adac4bd90ae917a1c876c9",
+   "bytes": 2933
+  },
+  {
+   "file": "textures/Television_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/Television_01/Television_01_arm_2k.jpg",
+   "sha256": "7ac7cbe0877a8c78478dd61e5c5a20cff9fed9da61fa34419c66037b605ce733",
+   "bytes": 691103
+  },
+  {
+   "file": "textures/Television_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/Television_01/Television_01_diff_2k.jpg",
+   "sha256": "4e785a2f878f7bcafac7c823ef5734e8a1e2b848f6b36e67ba4fa43d6743cc42",
+   "bytes": 329921
+  },
+  {
+   "file": "textures/Television_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/Television_01/Television_01_nor_gl_2k.jpg",
+   "sha256": "8cb67becdf54e1ebc7d0f82cd4292907c98beb2871e5ff6a3677bc7d0b0fc718",
+   "bytes": 438327
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "90fdd31254af887d3c9dd282a304d2dd303031bfe163021199d5c5144f1482a9",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Gabriel Radi\u0107",
+  "link": "https://polyhaven.com/a/Television_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Television_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/Television_01/Television_01.bin",
+    "sha256": "fc32dd3e6722cfa093910d8b5b4e6173b0c92a13d58b55b8e9c6007a9218b0a0",
+    "bytes": 90548
+   },
+   {
+    "file": "Television_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/Television_01/Television_01_2k.gltf",
+    "sha256": "8314c82f2aef36f7444117662bb475c4c96eff1ac4adac4bd90ae917a1c876c9",
+    "bytes": 2933
+   },
+   {
+    "file": "textures/Television_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/Television_01/Television_01_arm_2k.jpg",
+    "sha256": "7ac7cbe0877a8c78478dd61e5c5a20cff9fed9da61fa34419c66037b605ce733",
+    "bytes": 691103
+   },
+   {
+    "file": "textures/Television_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/Television_01/Television_01_diff_2k.jpg",
+    "sha256": "4e785a2f878f7bcafac7c823ef5734e8a1e2b848f6b36e67ba4fa43d6743cc42",
+    "bytes": 329921
+   },
+   {
+    "file": "textures/Television_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/Television_01/Television_01_nor_gl_2k.jpg",
+    "sha256": "8cb67becdf54e1ebc7d0f82cd4292907c98beb2871e5ff6a3677bc7d0b0fc718",
+    "bytes": 438327
+   }
+  ]
+ }
+}

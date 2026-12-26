@@ -286,6 +286,14 @@ Public Works street-tree data (PDDL 1.0) and the species table described in
 The accompanying shoot orientations and individual blade samples in
 `survey-foliage-v1.json.gz` come from the same procedural generator.
 `survey-foliage-v1.json.NOTICE.txt` records the exporter and input digests.
+`survey-forms-v1.json.gz` (`--tree-forms`) is output of the same generator, reshaped
+by `scripts/vegetation/build-survey-forms.py` with the same city data and the USDA
+Forest Service Urban Tree Database (RDS-2016-0005);
+`survey-forms-v1.json.NOTICE.txt` lists its inputs and digests.
+`crown-outlines-v1.json` holds crown sizes and outlines by species, measured by
+`scripts/vegetation/crown-lidar/` from the USGS 3D Elevation Program's San Francisco
+survey of April 2023 (public domain) at the trees of the city list (PDDL 1.0). Building
+footprints (DataSF, PDDL 1.0; OpenStreetMap, ODbL 1.0) served only to reject trees.
 The original meshes use the game's existing vegetation atlas.
 The optional `public/assets/vegetation/survey-sprays-v1.png` is baked from
 these procedural records by `scripts/vegetation/bake-survey-sprays.py`.
@@ -346,6 +354,18 @@ file digests and the changes made are in
   [public/assets/buildings/supermarket/bay-market-fonts.LICENSE.txt](public/assets/buildings/supermarket/bay-market-fonts.LICENSE.txt).
   The font file is not copied into the repository.
   Source and digest are in `native/eo-props/data/sign-art-manifest.json`.
+- **Handwriting and print on household items** (`books_stack`, `fridge`, `mail_pile`, and the everyday things
+  `bag_cloth_slumped`, `bookcase_low_filled`, `papers_magnets_panel`, `things_beside_stove`, `things_cabinet_top`,
+  `things_coffee_table`, `things_counter_back`, `things_sink_side`, `toaster_two_slot`):
+  SIL Open Font License 1.1. Glyphs are drawn into the items' textures; no font
+  file is copied into the repository. The licence texts are in
+  [public/assets/items/household-items-fonts.LICENSE.txt](public/assets/items/household-items-fonts.LICENSE.txt).
+  - [Caveat](https://github.com/google/fonts/tree/main/ofl/caveat): Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
+  - [EB Garamond](https://github.com/google/fonts/tree/main/ofl/ebgaramond): Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)
+  - [Gochi Hand](https://github.com/google/fonts/tree/main/ofl/gochihand): Copyright (c) 2011, Juan Pablo del Peral (juandelperal@htfonts.com)
+  - [Libre Franklin](https://github.com/google/fonts/tree/main/ofl/librefranklin): Copyright 2020 The Libre Franklin Project Authors (https://github.com/googlefonts/Libre-Franklin)
+  - [Oswald](https://github.com/google/fonts/tree/main/ofl/oswald): Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
+  - [Reenie Beanie](https://github.com/google/fonts/tree/main/ofl/reeniebeanie): Copyright (c) 2010, James Grieshaber (james@typeco.com)
 
 ## City and map data (shipped)
 
@@ -396,6 +416,14 @@ carries its sources under `meta.sources`.
   Gen. Tech. Rep. PSW-GTR-253, https://doi.org/10.2737/PSW-GTR-253). U.S.
   Government work: "can be used without additional permissions or fees";
   the citation is requested. [Build record](public/data/sf/sf-tree-allometry.NOTICE.txt).
+- **World ecoregion and climate grid**
+  (`native/eo-props/data/biome-grid-v1.bin.gz`): Ecoregions 2017 (c) RESOLVE
+  (Dinerstein et al. 2017, doi:10.1093/biosci/bix014), CC BY 4.0; Koeppen-Geiger
+  maps (Beck et al. 2023, doi:10.1038/s41597-023-02549-6), CC BY 4.0 as the
+  text of https://www.gloh2o.org/koppen/ states. To confirm before a release:
+  the link under those words points at the CC BY-NC 4.0 deed and the figshare
+  record names no licence. Both rasterised to 0.25 degrees; see the
+  [build record](native/eo-props/data/biome-grid-v1.NOTICE.txt).
 - **SF Planning, San Francisco Land Use** (`c5ge-t6pj`): CC0 1.0, as
   recorded in `public/data/sf/building-metadata/*/index.json`.
 - **U.S. Geological Survey, 3D Elevation Program** (1 m DEM in
@@ -411,6 +439,7 @@ carries its sources under `meta.sources`.
   The Golden Gate lamp stations and head heights use the same survey.
   [Lamp survey and digests](native/eo-landmarks/data/golden-gate-lamps.NOTICE.txt). The concrete pylon crown measurements use the same public-domain survey. [Pylon survey and digests](native/eo-landmarks/data/golden-gate-pylons.NOTICE.txt).
 - **Golden Gate Park tree crowns** use Kyle Kristian Kabasares’s 2 m San Francisco height-above-ground raster, v1 (2025), derived from USGS 3DEP, under CC BY 4.0. The builder masks heights with SF Planning’s Urban Tree Canopy (PDDL 1.0) and the shipped park geometry, then segments and fits crown ellipses. [Height raster](https://doi.org/10.5281/zenodo.15443630) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [SF canopy polygons](https://data.sf.gov/d/ni2e-vpbg) · [Derived data notice](public/data/sf/golden-gate-park-canopy.NOTICE.txt)
+- **The other mapped greens' trees** (`sf-park-trees.bin.gz`) are measured from the same Kabasares height map (CC BY 4.0), with greens and footprints from OpenStreetMap contributors (ODbL 1.0), footprints from DataSF (PDDL 1.0) and bare ground from the public-domain USGS 3DEP 1 m DEM; the park species mixes cite SF Recreation and Park’s plans and tree reports. [Derived data notice](public/data/sf/sf-park-trees.NOTICE.txt)
 - **Conservatory Valley flowerbed outlines and mapped palm stems** are derived from OpenStreetMap. © OpenStreetMap contributors, ODbL 1.0. The Conservatory’s reconstructed glazing and joinery draw on the public preservation record and the restoration architects’ account. [Garden notice](public/data/sf/conservatory-garden.NOTICE.txt) · [SF Planning case 2014.0690A](https://commissions.sfplanning.org/hpcpackets/2014.0690A.pdf) · [Architectural Resources Group](https://www.argcreate.com/portfolio/conservatory-of-flowers/)
 - **Golden Gate Park ground cover** uses USDA FPAC-BC Geospatial Enterprise Operations’ 2022 California NAIP imagery (public domain), SF Planning's Urban Tree Canopy (ODC PDDL), and Kyle Kristian Kabasares’ USGS-derived height map (CC BY 4.0). The park outline contains © OpenStreetMap contributors’ data under ODbL 1.0. [Ground field provenance](public/data/sf/golden-gate-park-ground.NOTICE.txt) · [Ground material observations](public/data/sf/golden-gate-park-surface.NOTICE.txt) · [Overlapping crowns and habitat site provenance](public/data/sf/golden-gate-park-habitat.NOTICE.txt).
 - **Frontage survey** (`sf-frontage-survey-v1.bin.gz`) measures the ground where each house meets its street from the public-domain USGS 3DEP 1 m bare-earth DEM (projects CA_SanFrancisco_B23 and CA_CaliforniaGaps_B23), against the lots of `sf-parcel-fronts-v1.bin.gz` (DataSF, PDDL 1.0) and the kit's building fronts from OpenStreetMap contributors' data under ODbL 1.0; its setback ground classes come from ESA WorldCover 2021 (CC BY 4.0, credited below) and, at Liberty Hill, from USGS 3DEP lidar and USDA NAIP (public domain). [Sources, digests and method](public/data/sf/sf-frontage-survey-v1.NOTICE.txt)
@@ -485,6 +514,17 @@ source, licence and SHA-256; the program refuses a file that does not match.
   bodies detailed in Blender by `scripts/assets/enhance-vehicles/`; no
   third-party geometry or pixels. Per-body provenance:
   `public/assets/vehicles/fleet-v4/fleet-v4.provenance.json`.
+- **Vehicles, fleet-v5** (`public/assets/vehicles/fleet-v5/`, drawn only with
+  `--fleet-v5`): `sedanSport`, an invented sport sedan with no real maker,
+  model or badge. Its design pictures came from an image generator and one
+  body was generated from them with Tripo Studio on 2026-12-25. The outer
+  shape was measured from that body; the car itself is built part by part
+  with this project's own Blender scripts, and no generated mesh or texture
+  is in the files. Tripo's terms are applied to it as to the animals below:
+  each file keeps its AI-generated label (`asset.extras.aiGenerated`), and it
+  may not be used to develop, train or improve AI or machine-learning models
+  that compete with Tripo (Holymolly). Provenance:
+  `public/assets/vehicles/fleet-v5/sedanSport.provenance.json`.
 - **Animals** (`public/assets/animals/`): a French bulldog, a rock pigeon,
   and an American crow (*Corvus brachyrhynchos*). Each began as a scan
   generated with Tripo on the owner's paid plan (rights held by the owner;
@@ -506,6 +546,72 @@ source, licence and SHA-256; the program refuses a file that does not match.
   anyone be permitted to use them, to develop, train or improve AI or
   machine-learning models that compete with Tripo (Holymolly). The puddle and
   poop props are not Tripo output.
+- **Household items** (not in the repository: `external/household-items/`, pinned by
+  `native/assets/household-items.json`): 130 items, installed by
+  `scripts/assets/household-items/items/src-scripts/install.py`. Each item's
+  folder has a provenance file with its source files, authors, links, licences
+  and SHA-256. Modified from their sources: resized, re-origined, retextured,
+  worn, split into moving parts and, for some, texture-halved by script.
+- **Household items from Poly Haven** (models, or made by script around a scan; CC0 1.0):
+  - [Television_01](https://polyhaven.com/a/Television_01), Gabriel Radić: `television_tube_small`
+  - [alarm_clock_01](https://polyhaven.com/a/alarm_clock_01), Yann Kervran; James Ray Cock: `alarm_clock_twin_bell`
+  - [cardboard_box_01](https://polyhaven.com/a/cardboard_box_01), Rahul Chaudhary: `cardboard_box_taped`
+  - [desk_lamp_arm_01](https://polyhaven.com/a/desk_lamp_arm_01), Yann Kervran; Kuutti Siitonen: `desk_lamp_jointed`
+  - [dustpan](https://polyhaven.com/a/dustpan), Balen: `dustpan_painted`
+  - [faded curtain panel, drawn further across, pulled toward one side](https://polyhaven.com/a/rough_linen), made by script; fabric scan by colormass and Rico Cilliers: `curtain_faded_drawn`
+  - [faded curtain panel, pushed well back](https://polyhaven.com/a/rough_linen), made by script; fabric scan by colormass and Rico Cilliers: `curtain_faded_gathered`
+  - [garden_hose_wall_mounted_01](https://polyhaven.com/a/garden_hose_wall_mounted_01), Kuutti Siitonen: `hose_wall_reel`
+  - [hanging_picture_frame_02](https://polyhaven.com/a/hanging_picture_frame_02), James Ray Cock: `picture_frame_white_wide`, its print from the panorama [rustig_koppie](https://polyhaven.com/a/rustig_koppie), Greg Zaal
+  - [long wooden curtain rod with end knobs](https://polyhaven.com/a/weathered_brown_planks), made by script; wood scan by Dimitrios Savva and Rico Cilliers: `curtain_rod_long`
+  - [loose square cushion](https://polyhaven.com/a/throw_pillows_01), Serhii Khromov (scan); covers by script: `cushion_loose_faded_print`, `cushion_loose_green`
+  - [metal_trash_can](https://polyhaven.com/a/metal_trash_can), GurJas Studios: `trash_can_metal`, `trash_can_metal_dented`
+  - [modern_ceiling_lamp_01](https://polyhaven.com/a/modern_ceiling_lamp_01), James Ray Cock: `ceiling_lamp_globe`
+  - [modern_wooden_cabinet](https://polyhaven.com/a/modern_wooden_cabinet), Patrik Pangerl: `cabinet_low_long`
+  - [old_wooden_floor_01](https://polyhaven.com/a/old_wooden_floor_01), Charlotte Baglioni and Dario Barresi, and [old_wooden_floor_02](https://polyhaven.com/a/old_wooden_floor_02), Charlotte Baglioni and Jenelle van Heerden (scans); boards and wear by script: `floor_oak_dining`, `floor_oak_entry`, `floor_oak_hall_cross`, `floor_oak_hall_long`, `floor_oak_living`, `floor_oak_threshold_100`, `floor_threshold_oak_071`, `floor_threshold_oak_081`
+  - old_wooden_floor_01 as above, with [SurfaceImperfections008](https://ambientcg.com/view?id=SurfaceImperfections008), [SurfaceImperfections013](https://ambientcg.com/view?id=SurfaceImperfections013) and [Smear008](https://ambientcg.com/view?id=Smear008), Lennart Demes (ambientCG); boards and wear by script: `floor_fir_bedroom`, `floor_fir_closet`, `floor_fir_closet_tunnel`, `floor_fir_landing`
+  - [old_linoleum_flooring_01](https://polyhaven.com/a/old_linoleum_flooring_01), Charlotte Baglioni, with [concrete_floor_worn_001](https://polyhaven.com/a/concrete_floor_worn_001), Dimitrios Savva and Rico Cilliers, and the three ambientCG scans above: `floor_vinyl_kitchen`; the same without the linoleum, tiles by script: `floor_tile_bath`
+  - [painted_wooden_chair_01](https://polyhaven.com/a/painted_wooden_chair_01), Kuutti Siitonen: `chair_wood_white`
+  - [painted_wooden_chair_02](https://polyhaven.com/a/painted_wooden_chair_02), Kirill Sannikov: `chair_wood_ladderback_blue`
+  - [painted_wooden_nightstand](https://polyhaven.com/a/painted_wooden_nightstand), Kirill Sannikov: `nightstand_painted`
+  - [planter_box_01](https://polyhaven.com/a/planter_box_01), James Ray Cock: `planter_box_wood`
+  - [planter_pot_clay](https://polyhaven.com/a/planter_pot_clay), Amal Kumar: `pot_clay_stained`
+  - [plastic_broom](https://polyhaven.com/a/plastic_broom), L: `broom_push_leaning`
+  - [plastic_crate_01](https://polyhaven.com/a/plastic_crate_01), PierreB3D: `crate_plastic`
+  - [plastic_monobloc_chair_01](https://polyhaven.com/a/plastic_monobloc_chair_01), Kuutti Siitonen: `chair_plastic_garden`
+  - [pot_enamel_01](https://polyhaven.com/a/pot_enamel_01), Kuutti Siitonen: `pot_enamel`
+  - [pull_chain_light_socket](https://polyhaven.com/a/pull_chain_light_socket), Josh Dean: `ceiling_socket_bulb_pull_chain`
+  - [rubber_boots](https://polyhaven.com/a/rubber_boots), L: `boots_rubber_pair`
+  - [small_wooden_table_01](https://polyhaven.com/a/small_wooden_table_01), Ulan Cabanilla: `table_low_wood`
+  - [thin dark fringed throw with a woven border](https://polyhaven.com/a/poly_wool_herringbone), made by script; fabric scan by colormass and Rico Cilliers: `throw_blanket_dark_fringed`
+  - [watering_can_metal_01](https://polyhaven.com/a/watering_can_metal_01), Charles Nderitu: `watering_can_galvanised`
+  - [waxed canvas jacket and cloth tote on a two-hook rail](https://polyhaven.com/a/hessian_380), made by script; fabric scans by colormass and Rico Cilliers, wood scan by Dimitrios Savva and Rico Cilliers: `coat_on_hook`
+  - [wicker_basket_01](https://polyhaven.com/a/wicker_basket_01), Kuutti Siitonen: `basket_wicker_shallow`
+  - [wooden_cutting_board](https://polyhaven.com/a/wooden_cutting_board), Kuutti Siitonen: `cutting_board_wood`
+  - [wooden_table_02](https://polyhaven.com/a/wooden_table_02), Serhii Khromov: `table_wood_plain`
+  - [worn bordered rug](https://polyhaven.com/a/dirty_carpet), made by script; carpet scan from Poly Haven: `rug_worn_bordered`
+  - [worn wooden armchair with leather cushions](https://polyhaven.com/a/modern_arm_chair_01), Vibrant Nordic (scan); wear by script: `armchair_wood_leather_worn`
+  - [wall_clock](https://polyhaven.com/a/wall_clock), PierreB3D: `wall_clock_steel`
+  - Parts of the everyday things, reshaped, repainted and joined by script:
+    - [potted_plant_01](https://polyhaven.com/a/potted_plant_01) and [potted_plant_02](https://polyhaven.com/a/potted_plant_02), Rico Cilliers: `plant_leafy_tall`, `plant_broadleaf_small`
+    - [decorative_book_set_01](https://polyhaven.com/a/decorative_book_set_01), James Ray Cock, and the panorama [harties](https://polyhaven.com/a/harties), Greg Zaal: `bookcase_low_filled`
+    - [hanging_picture_frame_01](https://polyhaven.com/a/hanging_picture_frame_01), [hanging_picture_frame_02](https://polyhaven.com/a/hanging_picture_frame_02) and [hanging_picture_frame_03](https://polyhaven.com/a/hanging_picture_frame_03), James Ray Cock, with prints from the panoramas [alps_field](https://polyhaven.com/a/alps_field), Andreas Mischok, [flower_road](https://polyhaven.com/a/flower_road) and [kloofendal_48d_partly_cloudy](https://polyhaven.com/a/kloofendal_48d_partly_cloudy), Greg Zaal, [lake_pier](https://polyhaven.com/a/lake_pier), Alexander Scholten, and [meadow_2](https://polyhaven.com/a/meadow_2), Sergej Majboroda: `frames_wall_mixed`
+    - prints from the panoramas [flower_road](https://polyhaven.com/a/flower_road), [golden_bay](https://polyhaven.com/a/golden_bay), [hamburg_canal](https://polyhaven.com/a/hamburg_canal) and [lakeside](https://polyhaven.com/a/lakeside), Greg Zaal, and [gray_pier](https://polyhaven.com/a/gray_pier), Sergey Rudavin: `things_coffee_table`
+    - prints from the panoramas [lilienstein](https://polyhaven.com/a/lilienstein) and [spiaggia_di_mondello](https://polyhaven.com/a/spiaggia_di_mondello), Andreas Mischok: `papers_magnets_panel`
+    - [long_life_food](https://polyhaven.com/a/long_life_food), Mia Pecina Zorko, and [yellow_onion](https://polyhaven.com/a/yellow_onion), Kuutti Siitonen: `things_counter_back`
+    - [wool_boucle](https://polyhaven.com/a/wool_boucle), colormass and Rico Cilliers: `jacket_over_chair`, `laundry_basket_full`, `towel_hand_crumpled`
+  - [hanging_picture_frame_01](https://polyhaven.com/a/hanging_picture_frame_01), James Ray Cock: `picture_frame_thin_print`. Its print is a plate
+    of 1824 by Pierre-Joseph Redouté, engraved by Langlois, public domain
+    ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Redoute_-_Rosa_gallica_purpuro-violacea_magna.jpg))
+- **Household items modelled for this project** (75; their scanned surfaces are CC0 1.0, listed next):
+  `area_drain`, `bag_cloth_slumped`, `base_cabinet`, `basin_wall_or_pedestal`, `bath_mat`, `bathtub_alcove`, `bed_double_slept_in`, `bin_swing_top`, `bookcase_low_filled`, `books_stack`, `cabinet_filler`, `ceiling_light_dining`, `coping_metal`, `coping_stucco`, `cord_extension_floor`, `cord_lamp_to_socket`, `counter_run`, `counter_short`, `counter_sink`, `dish_rack`, `downpipe`, `drawer_base`, `dryer_vent`, `entry_gate`, `entry_gate_b`, `frames_wall_mixed`, `fridge`, `furnace_grille`, `garage_door`, `garage_door_glazed`, `garage_door_plain`, `grill`, `house_number_plate`, `jacket_over_chair`, `kettle`, `ladder`, `laundry_basket_full`, `laundry_line`, `mail_pile`, `mat_woven_small`, `medicine_cabinet`, `mini_blind_122x107`, `outlet_plate`, `outlet_plate_with_plug_cord`, `papers_magnets_panel`, `papers_table_pile`, `porch_light`, `porch_light_b`, `rail_level`, `rail_post`, `rail_slope`, `range`, `shower_rail_curtain`, `sink`, `sink_base`, `slippers_cloth_pair`, `stool`, `switch_plate`, `table_lamp_cloth_shade`, `things_beside_stove`, `things_cabinet_top`, `things_coffee_table`, `things_counter_back`, `things_cutting_board`, `things_sink_side`, `toaster_two_slot`, `toilet_roll_holder`, `toilet_two_piece`, `towel_dish_on_hook`, `towel_hand_crumpled`, `towel_on_bar`, `vent_round`, `vent_square`, `wall_cabinet`, `wall_calendar_paper`.
+- **Scanned surfaces on household items** (CC0 1.0): [Chipboard004](https://ambientcg.com/a/Chipboard004) (Lennart Demes (ambientCG)); [Fabric030](https://ambientcg.com/a/Fabric030) (Lennart Demes (ambientCG)); [Ground054](https://ambientcg.com/a/Ground054) (Lennart Demes (ambientCG)); [Metal009](https://ambientcg.com/a/Metal009) (Lennart Demes (ambientCG)); [Metal032](https://ambientcg.com/a/Metal032) (Lennart Demes (ambientCG)); [Metal049A](https://ambientcg.com/a/Metal049A) (Lennart Demes (ambientCG)); [Paint001](https://ambientcg.com/a/Paint001) (Lennart Demes (ambientCG)); [PaintedWood009C](https://ambientcg.com/a/PaintedWood009C) (Lennart Demes (ambientCG)); [Paper001](https://ambientcg.com/a/Paper001) (Lennart Demes (ambientCG)); [Plastic010](https://ambientcg.com/a/Plastic010) (Lennart Demes (ambientCG)); [Plastic013B](https://ambientcg.com/a/Plastic013B) (Lennart Demes (ambientCG)); [Porcelain002](https://ambientcg.com/a/Porcelain002) (Lennart Demes (ambientCG)); [Rubber004](https://ambientcg.com/a/Rubber004) (Lennart Demes (ambientCG)); [Rust004](https://ambientcg.com/a/Rust004) (Lennart Demes (ambientCG)); [american_walnut_veneer](https://polyhaven.com/a/american_walnut_veneer) (Jenelle van Heerden); [blue_metal_plate](https://polyhaven.com/a/blue_metal_plate) (Rob Tuytel); [brown_leather](https://polyhaven.com/a/brown_leather) (Rob Tuytel); [fine_grained_wood](https://polyhaven.com/a/fine_grained_wood) (Rob Tuytel); [hessian_380](https://polyhaven.com/a/hessian_380) (colormass and Rico Cilliers); [knitted_fleece](https://polyhaven.com/a/knitted_fleece) (colormass and Rico Cilliers); [metal_trash_can](https://polyhaven.com/a/metal_trash_can) (GurJas Studios); [oak_veneer_01](https://polyhaven.com/a/oak_veneer_01) (Jenelle van Heerden); [oak_veneer_05](https://polyhaven.com/a/oak_veneer_05) (Jenelle van Heerden); [poly_wool_herringbone](https://polyhaven.com/a/poly_wool_herringbone) (colormass and Rico Cilliers); [ribbed_corduroy](https://polyhaven.com/a/ribbed_corduroy) (colormass and Rico Cilliers); [rough_linen](https://polyhaven.com/a/rough_linen) (colormass and Rico Cilliers); [weathered_brown_planks](https://polyhaven.com/a/weathered_brown_planks) (Dimitrios Savva; Rico Cilliers); [white_stucco_02](https://polyhaven.com/a/white_stucco_02) (Dimitrios Savva).
+- **Household couch** (`couch_three_seat_worn`): its shape was generated with Tripo
+  Studio and rebuilt by script; the generated weave, normal and roughness maps
+  were dropped, and its cloth is a scanned CC0 fabric. The plan the account was
+  on when it was generated is not recorded. Tripo's terms apply to it as to the
+  animals above: the file keeps its AI-generated label
+  (`asset.extras.aiGenerated`), and it may not be used to develop, train or
+  improve AI or machine-learning models that compete with Tripo (Holymolly).
 - **Street props** (`public/assets/street-props/`): three models, all
   from Poly Haven under CC0 1.0: `cafeSet` (Outdoor Table Chair Set 01,
   James Ray Cock), `sandwichBoard` (Standing Chalkboard 01, ParzivalCG) and
@@ -558,6 +664,13 @@ The demo's `characters/SOURCE.md` records the asset origins.
 
 ## Sounds (shipped)
 
+- **House sounds** (`public/assets/sounds/house/`): 16 clips (doors, drawers,
+  a blind, switches, a tap, a flush, a fridge, a clock, steps on grass) cut,
+  filtered, faded and mixed to mono from 15 recordings by Joseph Sardin,
+  [BigSoundBank](https://bigsoundbank.com/), each under CC0 1.0. Pages and
+  digests of the originals: `house-sounds.provenance.json` there; the clips'
+  own: `house-sounds.json`. `house-sounds-bank.json` names clips the sound
+  bank already has.
 - **Animal sounds** (`public/assets/animals/sfx/`): the leashed bulldog's
   23 clips (barks, breathing, sniffs, run taps, shaking, peeing, pooping,
   straining), cut, filtered, faded and mixed to mono by
@@ -627,6 +740,13 @@ read from the folder `EO_SURVEY_ROOT` names.
   International (CC BY 4.0). Walking and running styles for the street people
   and player, read from a GLB repackaging. Manifest:
   `native/assets/100style-manifest.json`.
+- **Figures in the rooms behind windows** (`--room-people`;
+  `external/window-people/`, never committed): pictures of the Rocketbox
+  avatars above in their own clips (MIT), walking with one cycle of 100STYLE's
+  Neutral walk retargeted to them, the head raised (CC BY 4.0), and seated on
+  Poly Haven's Modern Arm Chair 01, Arm Chair 01 and Dining Chair 02 (CC0 1.0).
+  Made by `scripts/assets/window-people/render.py`. Manifest:
+  `native/assets/window-people-manifest.json`.
 - **HOLD: Humanoid Omniskill Loco-manipulation Dataset** (`--hero-locomotion`;
   `external/hero-motions/hold/`): RAI Institute and Boston Dynamics
   (https://github.com/rai-opensource/hold), licensed under Creative Commons

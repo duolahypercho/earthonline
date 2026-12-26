@@ -1,0 +1,73 @@
+{
+ "item": "bathtub_alcove",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": [
+  {
+   "id": "valve_hot",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.748,
+     0.117,
+     0.665
+    ],
+    "axis": [
+     -1,
+     0,
+     0
+    ],
+    "open_deg": 180.0
+   },
+   "nodes": [
+    "valve_hot"
+   ],
+   "handle": [
+    0.71,
+    0.117,
+    0.665
+   ],
+   "prompt": "Hot tap",
+   "seconds": 0.5,
+   "collider": false,
+   "drives": [
+    "effect:tub_water"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "valve_cold",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.748,
+     -0.087,
+     0.665
+    ],
+    "axis": [
+     -1,
+     0,
+     0
+    ],
+    "open_deg": 180.0
+   },
+   "nodes": [
+    "valve_cold"
+   ],
+   "handle": [
+    0.71,
+    -0.087,
+    0.665
+   ],
+   "prompt": "Cold tap",
+   "seconds": 0.5,
+   "collider": false,
+   "drives": [
+    "effect:tub_water"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  }
+ ]
+}

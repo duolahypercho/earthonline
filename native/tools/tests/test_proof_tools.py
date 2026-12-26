@@ -177,6 +177,71 @@ pub fn shader() -> String { wgsl(&|n| part(n)) }
             self.assertIn("--leaf-litter", sites)
             self.assertIn("--no-leaf-litter", sites)
 
+    MODULE = """
+pub const SWITCHES: [&str; 2] = ["--qa-module", "--no-qa-module"];
+pub const SPARE_SWITCHES: [&str; 2] = ["--qa-uncalled", "--no-qa-uncalled"];
+pub fn accepts(arg: &str) -> bool { SWITCHES.contains(&arg) || SPARE_SWITCHES.contains(&arg) }
+fn on_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| SWITCHES.contains(&a.as_str())).is_some_and(|a| a == SWITCHES[0])
+}
+pub fn on() -> bool {
+    let brace = '{';
+    on_in(&std::env::args().collect::<Vec<_>>())
+}
+fn spare_in(args: &[String]) -> bool { args.iter().any(|a| a == SPARE_SWITCHES[0]) }
+pub fn spare() -> bool { spare_in(&[]) }
+#[cfg(test)]
+mod tests {
+    fn t() { assert!(super::spare()); }
+}
+"""
+    CALLER = """
+fn parses(s: &str) {
+    match s {
+        s if crate::quiet::accepts(s) => {}
+    }
+}
+fn draw() {
+    if crate::quiet::on() {}
+}
+"""
+
+    def _files(self, d, texts):
+        out = []
+        for name, text in texts.items():
+            f = Path(d) / "eo-qa" / "src" / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text)
+            out.append(f)
+        return out
+
+    def _status(self, files):
+        sites = registry.scan(files)
+        census = {"names": [accepted(n) for n in sites], "play_look_defaults": []}
+        reg, _ = registry.build(None, files=files, census=census)
+        return {r["feature"]: (r["read_by"], r["status"]) for r in reg["switches"]}
+
+    def test_a_module_reads_its_switch_list_when_its_reader_is_called_elsewhere(self):
+        with tempfile.TemporaryDirectory() as d:
+            by = self._status(self._files(d, {"quiet.rs": self.MODULE, "lib.rs": self.CALLER}))
+            self.assertEqual(by["qa-module"], ("module", []))
+            # `spare()` is called by its own tests only, and `accepts` reads nothing
+            self.assertEqual(by["qa-uncalled"], (None, ["accepted_unread"]))
+
+    def test_a_module_whose_on_nobody_calls_is_still_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            caller = self.CALLER.replace("if crate::quiet::on() {}", "")
+            by = self._status(self._files(d, {"quiet.rs": self.MODULE, "lib.rs": caller}))
+            self.assertEqual(by["qa-module"], (None, ["accepted_unread"]))
+
+    def test_a_private_wrapper_does_not_spread_to_other_fns_of_its_name(self):
+        guards = 'fn launched(a: &[String], on: &str) -> bool { crate::last_switch(a, on) }\npub fn x() { launched(&[], "qa-wrapped-here"); }\n'
+        other = 'pub fn launched(label: &str) {}\npub fn part(label: &str) { launched(label) }\npub fn y() { part("qa-label"); }\n'
+        with tempfile.TemporaryDirectory() as d:
+            sites = registry.scan(self._files(d, {"guards.rs": guards, "other.rs": other}))
+            self.assertIn("--qa-wrapped-here", sites)
+            self.assertNotIn("--qa-label", sites)
+
     def test_streams_match_whole_words(self):
         # round 1 put agent-density under SU because "age" is in "agent"
         self.assertEqual(registry.stream_of("agent-density", ["eo-app"])[0], "CH")
@@ -335,6 +400,31 @@ class PassTimers(unittest.TestCase):
                 passes.ROOT, passes.NATIVE = root, native
             self.assertEqual(c["counts"], {"sites": 5, "timed": 1, "conditional": 1, "untimed": 2, "unknown": 1})
             self.assertEqual([s["n"] for s in c["sites"]], [1, 2, 3, 4, 5])
+
+    def test_only_test_code_is_left_out_of_the_census(self):
+        go = 'e.begin_compute_pass(&C { label: Some("%s"), timestamp_writes: None });'
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "native" / "eo-qa" / "src"
+            (src / "deep").mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "#[test]\nfn bare() {\n    " + go % "qa bare test" + "\n}\n"
+                "fn one(e: &mut E) { " + go % "qa one" + " }\n"
+                # a shader's and a format's braces are no code
+                '#[cfg(test)]\nmod tests {\n    const A: &str = r#"\n}\n}\n"#;\n    const B: &str = "}}";\n    fn t() { ' + go % "qa in tests" + " }\n}\n"
+                "fn two(e: &mut E) { " + go % "qa two" + " }\n"
+                "struct S {\n    #[cfg(test)]\n    seen: u32,\n}\n"
+                "fn three(e: &mut E) { " + go % "qa three" + " }\n"
+                "#[cfg(test)]\nmod outer;\nmod kept;\n")
+            (src / "outer.rs").write_text('#[path = "deep/inner.rs"]\nmod inner;\n')
+            (src / "deep" / "inner.rs").write_text("fn t() { " + go % "qa inner" + " }\n")
+            (src / "kept.rs").write_text("fn four(e: &mut E) { " + go % "qa four" + " }\n")
+            root, native = passes.ROOT, passes.NATIVE
+            passes.ROOT, passes.NATIVE = Path(d), Path(d) / "native"
+            try:
+                c = passes.census()
+            finally:
+                passes.ROOT, passes.NATIVE = root, native
+            self.assertEqual(sorted(s["label"] for s in c["sites"]), ["qa four", "qa one", "qa three", "qa two"])
 
     def test_untimed_passes_only_shrink(self):
         # round 2's critic: a planted untimed pass, then --write, passed --check

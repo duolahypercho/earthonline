@@ -184,12 +184,7 @@ impl Door {
 
     pub fn upload(&self, r: &eo_render::Renderer, q: &eo_render::wgpu::Queue) {
         for span in &self.spans {
-            r.write(
-                q,
-                eo_render::upload::Target::Vertex,
-                (span.first * std::mem::size_of::<Vertex>()) as u64,
-                bytemuck::cast_slice(&span.live),
-            );
+            r.write_moved(q, span.first as u32, &span.live);
         }
     }
 }

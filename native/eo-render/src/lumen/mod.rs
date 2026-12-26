@@ -1,8 +1,19 @@
 //! Earth launch controls and GPU resources for the Lumen final gather pilot.
+pub(crate) mod adaptive;
+pub(crate) mod aim;
+pub(crate) mod fallback_list;
 pub(crate) mod history;
+pub(crate) mod hit_cache;
 pub(crate) mod isolated;
+pub(crate) mod jitter;
+pub(crate) mod motion_guard;
+pub(crate) mod probe_filter;
+pub(crate) mod probe_share;
 pub(crate) mod scene;
 pub(crate) mod screen;
+pub(crate) mod speed;
+pub(crate) mod waves;
+pub(crate) mod wide;
 #[cfg(test)]
 mod tests;
 use std::cell::Cell;
@@ -86,8 +97,14 @@ launch!(
 pub(super) struct Targets {
     pub bytes: u64,
     pub atlas: wgpu::TextureView,
+    /// The atlas after the filter, and the group that makes it.
+    pub filtered: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub trace: wgpu::BindGroup,
     pub full: (u32, u32),
+    /// (`--ray-waves`) made on the first frame that traces in waves.
+    pub waves: std::sync::OnceLock<Option<waves::ProbeTargets>>,
+    /// (`--probe-aim-rays`) made on the first frame that aims.
+    pub aim: std::sync::OnceLock<Option<aim::Targets>>,
 }
 
 // These boundaries live in Earth's production gather. Reuse the exact
@@ -242,7 +259,7 @@ pub(super) fn shader(earth: &str, trace: bool, inspect: bool) -> String {
         let mut integration = crate::wgsl!("integrate.wgsl").to_owned();
         if lumen_probe_visibility_enabled() {
             let bias = between(earth, "// lp:receiver", "    var l = vec3<f32>(0.0);");
-            let guard = crate::wgsl!("probe_visibility.wgsl").replace("// lp:earth-bias", bias);
+            let mut guard = crate::wgsl!("probe_visibility.wgsl").replace("// lp:earth-bias", bias);
             let key = "let stencil = lp_select(vec2u(pixel), c, n, depth);";
             assert_eq!(integration.matches(key).count(), 1);
             integration = integration.replace(
@@ -251,6 +268,7 @@ pub(super) fn shader(earth: &str, trace: bool, inspect: bool) -> String {
     if (stencil.reason <= 2u && !lp_supported(stencil, pixel, c, n, depth)) { stencil.reason = 5u; }
     lp_save(stencil, hp, lp_owners(hp, pixel, c, n, depth));",
             );
+            crate::probe_rest::apply(&mut guard, &mut integration);
             integration.push_str(crate::wgsl!("support.wgsl"));
             integration.push_str(&guard);
             stage = guarded_filter(stage);
@@ -287,6 +305,15 @@ use crate::rt_scene::RtScene;
 
 pub(super) struct Pass {
     pub trace: wgpu::ComputePipeline,
+    /// (`--lumen-probe-cull`) the same trace without the unread directions.
+    pub culled: Option<wgpu::ComputePipeline>,
+    pub cull: speed::Experiment,
+    /// (`--ray-waves`) the trace as a ray kernel and a shade kernel (waves.rs).
+    pub waves: Option<waves::ProbeWaves>,
+    /// (`--probe-spatial-filter`) after the trace, before the gather.
+    pub filter: Option<probe_filter::Filter>,
+    /// (`--probe-aim-rays`) the ray waves with each probe's rays aimed (aim.rs).
+    pub aim: Option<aim::Aim>,
     layout: wgpu::BindGroupLayout,
 }
 
@@ -297,12 +324,38 @@ impl Pass {
         frame: &wgpu::BindGroupLayout,
         output: wgpu::BindGroupLayoutEntry,
         cache: Option<&wgpu::BindGroupLayout>,
+        cells: Option<&std::sync::Arc<hit_cache::Cells>>,
+    ) -> Self {
+        let source = super::lumen_source(true, false);
+        let filter = probe_filter::build().then(|| probe_filter::Filter::new(d, scene.bind_group_layout(), frame, output, &source));
+        let mut pass = Self::build(d, scene, frame, &[output], cache, cells, &source, &hit_cache::PROBES,
+            |culled| culled);
+        pass.filter = filter;
+        pass.aim = (aim::build() && pass.waves.is_some()).then(|| {
+            let shared = waves::Shared { scene, frame, cache, cells };
+            aim::Aim::new(d, &shared, output, &source)
+        });
+        pass
+    }
+
+    /// The probe trace of `source`, whose first output is the atlas. `rays`
+    /// names its stored rays, `window` rewrites the culled text.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build(
+        d: &wgpu::Device,
+        scene: &RtScene,
+        frame: &wgpu::BindGroupLayout,
+        outputs: &[wgpu::BindGroupLayoutEntry],
+        cache: Option<&wgpu::BindGroupLayout>,
+        cells: Option<&std::sync::Arc<hit_cache::Cells>>,
+        source: &str,
+        rays: &'static hit_cache::Rays,
+        window: fn(String) -> String,
     ) -> Self {
         let label = Some("Lumen uniform probe traces");
-        let outputs = [output];
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label,
-            entries: &outputs,
+            entries: outputs,
         });
         let mut groups = vec![Some(scene.bind_group_layout()), Some(frame), Some(&layout)];
         if cache.is_some() {
@@ -313,27 +366,53 @@ impl Pass {
             bind_group_layouts: &groups,
             immediate_size: 0,
         });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label,
-            source: wgpu::ShaderSource::Wgsl(super::lumen_source(true, false).into()),
-        });
-        let trace = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label,
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some("rt_trace"),
-            compilation_options: Default::default(),
-            cache: None,
+        let pipeline = |source: String| {
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label,
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label,
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("rt_trace"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let cull = speed::Experiment::probe_cull();
+        let trace = pipeline(source.to_owned());
+        let culled = cull.build().then(|| pipeline(window(speed::culled_trace(source.to_owned()))));
+        let waves = crate::rt_waves::build().then(|| {
+            let shared = waves::Shared { scene, frame, cache, cells };
+            waves::ProbeWaves::new(d, &shared, outputs, source, cull.build(), rays, window)
         });
         Self {
             trace,
+            culled,
+            cull,
+            waves,
+            filter: None,
+            aim: None,
             layout,
         }
     }
 
+    /// What the gather reads.
+    pub fn read<'a>(&self, t: &'a Targets) -> &'a wgpu::TextureView {
+        t.filtered.as_ref().map_or(&t.atlas, |(view, _)| view)
+    }
+
     pub fn targets(&self, d: &wgpu::Device, size: (u32, u32)) -> Targets {
+        self.targets_with(d, size, &[])
+    }
+
+    /// `targets` for a source that also binds `extra` buffers.
+    pub(crate) fn targets_with(&self, d: &wgpu::Device, size: (u32, u32), extra: &[(u32, &wgpu::Buffer)]) -> Targets {
         let label = Some("Lumen uniform probe atlas");
-        let store = wgpu::TextureUsages::STORAGE_BINDING;
+        let mut store = wgpu::TextureUsages::STORAGE_BINDING;
+        // (tests) filled with another value before a pass that must write it all
+        if cfg!(test) { store |= wgpu::TextureUsages::COPY_DST; }
         // A half-resolution size may correspond to an odd full-resolution
         // size. Include that last column and row only when actually needed.
         let atlas_size = (size.0.div_ceil(16) * 8, size.1.div_ceil(16) * 8);
@@ -344,21 +423,30 @@ impl Pass {
             super::GI_FORMAT,
             store,
         );
-        let entries = [wgpu::BindGroupEntry {
+        let mut entries = vec![wgpu::BindGroupEntry {
             binding: 4,
             resource: wgpu::BindingResource::TextureView(&atlas),
         }];
+        entries.extend(extra.iter().map(|&(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }));
         let ordinary = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label,
             layout: &self.layout,
             entries: &entries,
         });
-        let bytes = u64::from(atlas_size.0) * u64::from(atlas_size.1) * 8;
+        let filtered = self.filter.as_ref().map(|filter| {
+            let view = super::target(d, "Lumen filtered radiance", atlas_size, super::GI_FORMAT, store);
+            let group = filter.group(d, &atlas, &view);
+            (view, group)
+        });
+        let bytes = u64::from(atlas_size.0) * u64::from(atlas_size.1) * 8 * (1 + u64::from(filtered.is_some()));
         Targets {
             bytes,
             atlas,
+            filtered,
             trace: ordinary,
             full: size,
+            waves: Default::default(),
+            aim: Default::default(),
         }
     }
 }

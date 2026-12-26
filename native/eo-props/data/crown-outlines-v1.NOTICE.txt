@@ -1,0 +1,10 @@
+crown-outlines-v1.json: crown sizes and the upper outlines of ten street tree species in San Francisco, 301 of 3,499 listed trees.
+
+Built by scripts/vegetation/crown-lidar/export-outlines.py from the measurements of the programs beside it.
+
+Laser survey: USGS 3D Elevation Program, CA_SanFrancisco_B23, Entwine Point Tiles (s3 usgs-lidar-public). Public domain (U.S. Government work). Attribution: U.S. Geological Survey, 3D Elevation Program.
+Trees: San Francisco Street Tree Inventory (DataSF tkzw-k3nq), Open Data Commons PDDL 1.0.
+Footprints: DataSF Building Footprints (ynuv-fyni), PDDL 1.0; buildings from OpenStreetMap (ODbL 1.0) served only as a mask that rejects crowns, and nothing of them is in this file.
+Allometry: USDA Forest Service Urban Tree Database, RDS-2016-0005 (McPherson, van Doorn, Peper 2016); U.S. Government work.
+
+Output SHA-256 925fc3d62e502d604cf639036c63e314d3f1ed2b9ed92476e491df404ed8888c (crown-outlines-v1.json)

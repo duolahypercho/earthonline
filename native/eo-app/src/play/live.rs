@@ -6,9 +6,15 @@ mod control;
 mod editor;
 mod frame;
 mod hot;
+mod materials;
+mod paint;
 mod panel;
 mod record;
 mod region_clusters;
+mod settings;
+mod vehicles;
+mod breakaway;
+mod cars;
 mod walk;
 pub(super) use walk::WALK_DT;
 #[cfg(test)]
@@ -16,6 +22,7 @@ mod tests;
 
 pub(super) use control::PlanetInput;
 use super::window::{WEATHER_CYCLE, weather_label};
+use crate::live_surfaces;
 use anyhow::{Context, Result, bail, ensure};
 use editor::{Patch, Scene};
 use eo_render::{camera::Camera, look::LookGpu, wgpu};
@@ -156,6 +163,9 @@ pub(super) struct Session {
     pub(super) offscreen: bool,
     city_return: CityReturn,
     grove_frames: Option<GroveFrames>,
+    /// The engine's state folder; its own checkout is under it.
+    dir: std::path::PathBuf,
+    materials: Option<materials::Upload>,
     recording: record::Recorder,
     walk: Option<Box<walk::Trial>>,
     previews: Option<hot::Previews>,
@@ -175,7 +185,11 @@ pub(super) struct Session {
     look_hour: Option<f64>,
     vehicles: Vec<(eo_player::vehicle::VehicleModel, editor::Object)>,
     activated: usize,
+    cars: cars::Cars,
     city_lights: Option<u32>,
+    /// (scene version, when) the placed plants were last handed to the props.
+    plants_synced: Option<(u64, Instant)>,
+    roofs: editor::Roofs,
     seen: VecDeque<(String, String, String, Value)>,
     started: Option<Instant>,
     test_seconds: Option<u64>,
@@ -334,6 +348,8 @@ impl Session {
             grove_frames: (std::env::var("EO_GROVE_FRAME_EVIDENCE").as_deref() == Ok("1"))
                 .then(GroveFrames::default),
             walk: None,
+            dir: dir.clone(),
+            materials: None,
             recording: record::Recorder::new(
                 dir,
                 enabled && std::env::var("EO_LIVE_RECORD_STEP").as_deref() == Ok("1"),
@@ -358,7 +374,10 @@ impl Session {
             look_hour: None,
             vehicles: Vec::new(),
             activated: 0,
+            cars: Default::default(),
             city_lights: None,
+            plants_synced: None,
+            roofs: editor::Roofs::default(),
             seen: VecDeque::new(),
             started: None,
             test_seconds: std::env::var("EO_LIVE_TEST_SECONDS")
@@ -468,7 +487,9 @@ impl Session {
                 json!({"actor":actor,"offscreen":self.offscreen,"recent_sessions":self.actors.len(),"editable":self.enabled&&!frozen,
                     "frozen":frozen,"values":self.scene.values,"placement_m":position,"player":self.player,
                     "recording":recording,"restart_blocked":restart_blocked,
-                    "assets":self.scene.catalog.models.len(),"devlogs":eo_render::devlog::enabled()})
+                    "assets":self.scene.catalog.models.len() + self.scene.catalog.plants.len(),
+                    // (plants and planters listed; 0 while the props load, and with --no-props)
+                    "plants":self.scene.catalog.plants.len(),"devlogs":eo_render::devlog::enabled()})
             }
             Command::Assets {
                 actor,
@@ -476,19 +497,27 @@ impl Session {
                 offset,
             } => {
                 self.touch(actor)?;
-                let keys = self
-                    .scene
-                    .catalog
-                    .models
-                    .keys()
-                    .filter(|k| k.starts_with(prefix.as_deref().unwrap_or("")))
-                    .collect::<Vec<_>>();
-                let start = offset.unwrap_or_default().min(keys.len());
-                let end = (start + 128).min(keys.len());
-                json!({"assets":&keys[start..end],"total":keys.len(),"next":(end<keys.len()).then_some(end),"missing":self.scene.catalog.missing})
+                if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(materials::KEY)) {
+                    return materials::page(prefix, offset.unwrap_or_default());
+                }
+                if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(vehicles::KEY)) {
+                    return vehicles::page(prefix, offset.unwrap_or_default());
+                }
+                if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(breakaway::KEY)) {
+                    return breakaway::page(prefix, offset.unwrap_or_default());
+                }
+                if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(settings::READ)) {
+                    return settings::page(prefix, offset.unwrap_or_default());
+                }
+                if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(live_surfaces::READ)) {
+                    return live_surfaces::page(prefix, offset.unwrap_or_default());
+                }
+                let mut page = self.scene.catalog.page(prefix.as_deref().unwrap_or(""), offset.unwrap_or_default());
+                page["missing"] = json!(self.scene.catalog.missing);
+                page
             }
             Command::Features {} => {
-                json!({"panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
+                let mut features = json!({"panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
                 "weather":WEATHER_CYCLE.map(weather_label),"panel":"page name or null to close",
                 "flags":{"actions":["on","off","toggle"],"prefix":"optional name prefix matching live fields or CLI parameters, e.g. cloud, lamp, wet; empty, all or * selects every flag",
                     "controller":"set flags to on, off or toggle, or {action, prefix}; expands to the live boolean fields in one undoable change",
@@ -497,7 +526,16 @@ impl Session {
                 "model_options":{"hidden":"boolean","clip":"person only, walk/idle/talk/phone","phase":"person only, 0 to 1 freezes clip, null to play"},
                 "light.<id>":{"position":"[x,y,z] metres","candela":"0-100000","kelvin":"2000-12000","range":"0.5-100 metres","limit":self.scene.light_limit,
                     "kind":"point, existing night-light gather. Delete with null."},
-                "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB"},
+                "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB, not on plants","finish":"vehicles, optional metallic, gloss, pearl or satin","lamps":"vehicles, optional list of brake, headlamps, left, right, reverse, warning"},
+                "plant_options":{"assets":"plant/<name> and planter/<name>, earth_assets gives each one's height_m and crown_m",
+                    "height_m":"metres, default the model's own; 0.1 .. 10 times it, instead of scale",
+                    "on":"object id of a planter/ object the plant stands in; position is then [x,0,z] metres from its soil centre, default [0,0,0]",
+                    "wind":"boolean, default: moves unless something solid is over it"},
+                "materials":materials::features(),
+                "vehicles":vehicles::features(),
+                "breakaway":breakaway::features(),
+                "settings":settings::features(),
+                "surfaces":live_surfaces::features(),
                 "delete":"set object.<id> to null","instances":"visual, session only, up to 512","change_limit":128,
                 "activation":"earth_activate transfers one stock-size sedan, sedanLuxe, deliveryVan or compactHatch to gameplay for the rest of this run. Walk up and press F to drive.",
                 "play":"earth_play accepts forward and right inputs (-1..1), turn (degrees/s, positive left), duration_ms up to 1000. Local input takes priority. With --planet, a grounded on-foot player can send input.planet city with duration_ms 0 to open the SF fly camera. Wait for planet.view city before choosing a region. With the fly camera active, input.planet accepts land/fly/sf/player or a mounted region1 through region4 with duration_ms 0, walk for 1-1000 ms while walking, or look for 1-1000 ms while flying or walking with turn (left positive) and/or pitch (up positive), each +/-180 degrees/s.",
@@ -517,7 +555,11 @@ impl Session {
                         "passes":["city classes (with the traced G-buffer twins)","sky","post (not cinematic or photo finish)"],
                         "preview_only":["agents","props","preview models"],
                         "flow":"Start with EO_LIVE=edit EO_LIVE_GAME=1. earth_watch with target game swaps the play frame's own pipelines at a frame boundary once compiled; earth_frame shows it with RT, water and history. Errors keep the last good version; earth_unwatch restores the host."}},
-                "rebuild":"Rust, new pipeline layouts and modules outside hot_reload.shaders require a build or reload."})
+                "rebuild":"Rust, new pipeline layouts and modules outside hot_reload.shaders require a build or reload."});
+                // (apart: one more entry is past the macro's recursion limit)
+                features["planting.<id>"] = editor::planting_features();
+                features["slow_spots"] = json!("false off; true or a number of ms (0.1-1000, true is 10): write a record where 30 frames in a row take longer (slow_spots.py)");
+                features
             }
             Command::Reload {
                 actor,
@@ -632,6 +674,30 @@ impl Session {
                     }
                     Action::Apply | Action::Preview => {
                         let raw = changes.as_ref().context("missing changes")?;
+                        type Save = fn(&std::path::Path, &std::path::Path, &Patch, bool) -> Result<Value>;
+                        let saves: [(&str, Save); 4] = [(vehicles::SAVE, vehicles::save), (breakaway::SAVE, breakaway::save), (materials::SAVE, materials::save), (settings::SAVE, settings::save)];
+                        if let Some((_, save)) = saves.iter().find(|(key, _)| raw.contains_key(*key)) {
+                            // It writes every session's edits: save the scene this one last read.
+                            ensure!(*revision == self.scene.revision(), "scene changed, read earth_status before a save");
+                            let host = eo_data::DataPaths::discover()?.repo_root;
+                            let preview = *action == Action::Preview;
+                            let mut data = save(&host, &self.dir.join("sync/engine"), raw, preview)?;
+                            if !preview {
+                                data["revision"] = json!(self.scene.revision());
+                                self.remember(actor, request, fingerprint, &data);
+                            }
+                            return Ok(data);
+                        }
+                        if let Some((key, which)) = raw.iter().find(|(k, _)| [cars::REPAIR, cars::REMOVE].contains(&k.as_str())) {
+                            ensure!(raw.len() == 1, "{key} is a change of its own");
+                            let preview = *action == Action::Preview;
+                            let mut data = if key == cars::REPAIR { self.cars.repair(which, preview)? } else { self.cars.remove(which, preview)? };
+                            if !preview {
+                                data["revision"] = json!(self.scene.revision());
+                                self.remember(actor, request, fingerprint, &data);
+                            }
+                            return Ok(data);
+                        }
                         if *action == Action::Preview {
                             let patch = self.scene.resolve_patch(raw)?;
                             self.scene.check(revision, &patch)?;
@@ -649,15 +715,19 @@ impl Session {
                 }
                 editor::send(&mut renderer.look, &patch);
                 let data = json!({"applied":patch,"change":(*action!=Action::Play).then_some(self.scene.version),"revision":self.scene.revision(),"actor":actor});
-                if self.seen.len() >= 256 {
-                    self.seen.pop_front();
-                }
-                self.seen
-                    .push_back((actor.clone(), request.clone(), fingerprint, data.clone()));
+                self.remember(actor, request, fingerprint, &data);
                 data
             }
             _ => bail!("unknown game request"),
         })
+    }
+
+    /// Keep a request's reply, for the same request sent again.
+    fn remember(&mut self, actor: &str, request: &str, fingerprint: String, data: &Value) {
+        if self.seen.len() >= 256 {
+            self.seen.pop_front();
+        }
+        self.seen.push_back((actor.to_owned(), request.to_owned(), fingerprint, data.clone()));
     }
 
     pub(super) fn begin(
@@ -694,8 +764,9 @@ impl Session {
             self.control = None;
         }
         if first.is_some() || self.player_looking() {
-            self.player = json!({"feet":player.position(cw).to_array(),"mode":format!("{:?}",player.mode),
-                "vehicles":player.vehicles.len(),"yaw":player.yaw,"pitch":player.pitch,"activated":self.activated,
+            self.cars.look(player, cw);
+            self.player = json!({"cars":self.cars.status(),"feet":player.position(cw).to_array(),"mode":format!("{:?}",player.mode),
+                "vehicles":player.vehicles.len(),"driving":vehicles::driving(player, cw),"yaw":player.yaw,"pitch":player.pitch,"activated":self.activated,
                 "first_person":first_person,"temporary_view":temporary_view,
                 "swimming":player.is_swimming(cw),"in_lift":player.lift.is_some() || player.in_lift_cab(cw)});
         }
@@ -788,7 +859,17 @@ impl Session {
         }
     }
 
-    pub(super) fn upload(&mut self, look: &LookGpu, queue: &wgpu::Queue) {
+    pub(super) fn upload(&mut self, renderer: &eo_render::Renderer, queue: &wgpu::Queue) {
+        let look = &renderer.look;
+        // Agents made after an edit take it here too: they start at the store's first revision.
+        let pipelines = eo_render::pipeline_threads::built();
+        if let Some(written) = renderer.agents.get().and_then(|a| a.update_materials(queue)) {
+            self.materials = Some(materials::Upload { written, pipelines });
+        }
+        let surfaces = live_surfaces::update(renderer, queue);
+        if surfaces > 0 {
+            eprintln!("live surfaces: {surfaces} materials written, {} pipelines built", eo_render::pipeline_threads::built() - pipelines);
+        }
         if std::mem::take(&mut self.scene.lights_dirty) {
             let lamps = self
                 .scene
@@ -855,12 +936,47 @@ impl Session {
         self.scene.paused()
     }
 
+    /// The placed plants and planters to the props, and the props' plants to the
+    /// catalog. A plant with no `wind` of its own stands still under a roof: a ray
+    /// straight up from it meets the fixed world. A few are asked again each second
+    /// (`Roofs`), as the collision streams in.
+    pub(super) fn sync_plants(&mut self, props: &mut crate::props::PropsRuntime, cw: &eo_player::world::CollisionWorld) {
+        use eo_props::ground_plants as ground;
+        self.scene.catalog.planted_areas = ground::on(ground::AREAS);
+        if std::mem::take(&mut self.scene.plantings_dirty)
+            && let Err(e) = ground::areas::set(editor::SOURCE, self.scene.plantings())
+        {
+            eprintln!("live editor: {e:#}");
+        }
+        if self.scene.catalog.plants.is_empty()
+            && let Some(plants) = props.plants()
+        {
+            self.scene.catalog.load_plants(&plants);
+        }
+        let now = Instant::now();
+        let due = self.plants_synced.is_none_or(|(v, t)| v != self.scene.version || now.duration_since(t).as_secs() >= 1);
+        if !due || self.scene.catalog.plants.is_empty() {
+            return;
+        }
+        self.plants_synced = Some((self.scene.version, now));
+        self.roofs.turn();
+        let roofs = &mut self.roofs;
+        let placements = self.scene.placements(|p| {
+            roofs.over(p, |p| {
+                // (from 5 cm over its foot, clear of the floor it stands on; 10 km is past any roof)
+                let from = glam::DVec3::new(f64::from(p[0]), f64::from(p[1]) + 0.05, f64::from(p[2]));
+                cw.raycast(from, glam::DVec3::Y, 10_000.0, eo_player::world::layer::WORLD | eo_player::world::layer::STREET, None).is_some()
+            })
+        });
+        props.set_placed(&placements);
+    }
+
     pub(super) fn append(&self, out: &mut Vec<eo_agents::GpuAgent>, time: f64) {
         out.extend(
             self.scene
                 .objects
                 .values()
-                .filter(|obj| !obj.hidden)
+                .filter(|obj| !obj.hidden && !editor::is_prop(&obj.asset))
                 .map(|obj| obj.instance(&self.scene.catalog, time)),
         );
     }
@@ -998,6 +1114,7 @@ impl Session {
             readback.and_then(|r| r.finish(renderer, frame, &self.scene.revision(), cam, viewport, planet))
                 .unwrap_or_else(|error| region_clusters::Reports::unavailable(region_clusters::requests(),error))
         });
+        let written = self.materials.take().map(materials::Upload::finish);
         let mut city_sample = None;
         for mut p in self.pending.drain(..) {
             // The flight worker may have installed a new cut before begin(),
@@ -1033,6 +1150,13 @@ impl Session {
                 Command::Features {} => {
                     p.data["rendering"] =
                         crate::flags::rendering(renderer, &self.scene.catalog.models);
+                }
+                Command::Edit { .. } => {
+                    if let (Some(w), Some(fields)) = (&written, p.data["applied"].as_object())
+                        && fields.keys().any(|k| k.starts_with(materials::KEY))
+                    {
+                        p.data["materials"] = w.clone();
+                    }
                 }
                 _ => {}
             }

@@ -150,15 +150,14 @@ fn ag_decal_at(cell: u32, st: vec2<f32>) -> vec2<f32> {
 // One plate sticker over `c`, `r`: cell `cell` on the plate's rectangle `rect` (u0 v0 u1
 // v1), `years` old; `fade` its share left by the pixel's size.
 fn ag_decal_plate_one(c: ptr<function, vec3<f32>>, r: ptr<function, f32>, uv: vec2<f32>, rect: vec4<f32>, cell: u32, lod: f32, years: f32, fade: f32) {
-    let st = (uv - rect.xy) / (rect.zw - rect.xy);
-    if (any(st < vec2<f32>(0.0)) || any(st > vec2<f32>(1.0))) {
-        return;
-    }
+    // (read off the sticker too and weighted 0: no branch, agents_draw.wgsl `ag_cp_settle`)
+    let raw = (uv - rect.xy) / (rect.zw - rect.xy);
+    let st = saturate(raw);
     let at = ag_decal_at(cell, st);
     let alb = textureSampleLevel(ag_decal_albedo, kit_sampler, at, lod);
     let aux = textureSampleLevel(ag_decal_aux, kit_sampler, at, lod);
     let look = ag_decal_aged(alb.rgb, aux, years, 1.0);
-    let cover = alb.a * fade;
+    let cover = select(0.0, alb.a * fade, all(raw == st));
     *c = mix(*c, look.rgb, cover);
     *r = mix(*r, look.a, cover);
 }
@@ -172,9 +171,6 @@ fn ag_decal_plate(c: ptr<function, vec3<f32>>, r: ptr<function, f32>, uv: vec2<f
     // width a pixel the stickers are gone, as at the 60 m tier at 1080p
     let px = 0.5 * max(duv.x * plate.x, duv.y * plate.y);
     let fade = 1.0 - smoothstep(0.75, 1.0, px / AG_CAR_DECAL_YEAR_SIZE.x);
-    if (fade <= 0.0) {
-        return false;
-    }
     let cell = ag_decal_f(AG_DECAL_YEAR0, AG_DECAL_CELL_ROW);
     let texels = (cell.z - cell.x) * AG_DECAL_ATLAS * 0.5 / (AG_CAR_DECAL_YEAR_RECT.z - AG_CAR_DECAL_YEAR_RECT.x);
     let lod = log2(max(px / plate.x * texels, 1.0));
@@ -182,16 +178,13 @@ fn ag_decal_plate(c: ptr<function, vec3<f32>>, r: ptr<function, f32>, uv: vec2<f
     let current = ag_decal_has(h, 40u, AG_CAR_DECAL_YEAR_SHARE);
     let year = snapshot - select(1.0, 0.0, current);
     let year_cell = AG_DECAL_YEAR0 + u32(clamp(year - AG_DECAL_YEAR0_YEAR, 0.0, f32(AG_DECAL_YEARS - 1u)));
-    if (current && ag_decal_has(h, 41u, AG_CAR_DECAL_STACK_KEEP) && year_cell > AG_DECAL_YEAR0) {
-        // last year's beneath, its edge showing past the new one's
-        let off = vec2<f32>(-AG_CAR_DECAL_STACK_OFFSET, -AG_CAR_DECAL_STACK_OFFSET) / plate;
-        ag_decal_plate_one(c, r, uv, AG_CAR_DECAL_YEAR_RECT + vec4<f32>(off, off), year_cell - 1u, lod, 1.0 + ag_decal_draw(h, 42u), fade);
-    }
+    // last year's beneath, its edge showing past the new one's
+    let stacked = current & ag_decal_has(h, 41u, AG_CAR_DECAL_STACK_KEEP) & (year_cell > AG_DECAL_YEAR0);
+    let off = vec2<f32>(-AG_CAR_DECAL_STACK_OFFSET, -AG_CAR_DECAL_STACK_OFFSET) / plate;
+    ag_decal_plate_one(c, r, uv, AG_CAR_DECAL_YEAR_RECT + vec4<f32>(off, off), max(year_cell, AG_DECAL_YEAR0 + 1u) - 1u, lod, 1.0 + ag_decal_draw(h, 42u), select(0.0, fade, stacked));
     ag_decal_plate_one(c, r, uv, AG_CAR_DECAL_YEAR_RECT, year_cell, lod, ag_decal_draw(h, 42u), fade);
-    if (ag_decal_has(h, 43u, AG_CAR_DECAL_MONTH_SHARE)) {
-        let month = AG_DECAL_MONTH0 + min(u32(ag_decal_draw(h, 44u) * 12.0), 11u);
-        ag_decal_plate_one(c, r, uv, AG_CAR_DECAL_MONTH_RECT, month, lod, ag_decal_draw(h, 42u), fade);
-    }
+    let month = AG_DECAL_MONTH0 + min(u32(ag_decal_draw(h, 44u) * 12.0), 11u);
+    ag_decal_plate_one(c, r, uv, AG_CAR_DECAL_MONTH_RECT, month, lod, ag_decal_draw(h, 42u), select(0.0, fade, ag_decal_has(h, 43u, AG_CAR_DECAL_MONTH_SHARE)));
     return false;
 }
 
@@ -252,45 +245,23 @@ fn ag_decal_slot(h: f32, s: u32, snapshot: f32, age: f32, model_year: f32) -> ve
 // The slots a car carries of those its body has (`have`) (their cells and years:
 // `ag_decal_slot`).
 fn ag_decal_pick(h: f32, have: u32, liveries: u32, dist: f32, snapshot: f32, age: f32, model_year: f32) -> u32 {
-    var on = 0u;
+    // (selects, no branch: agents_draw.wgsl `ag_cp_settle`)
     let small = dist < AG_CAR_DECAL_CUT_NEAR;
-    if (small) {
-        // an SF permit (virtual since 2022-04-01): a relic of a year the car was on the road
-        if (ag_decal_has(h, 1u, AG_CAR_DECAL_PERMIT_SHARE)) {
-            if (ag_decal_permit_year(h, model_year) <= 2022.0) {
-                let bumper = (!AG_DECAL_ALL && ag_decal_draw(h, 3u) < AG_CAR_DECAL_PERMIT_BUMPER) || (have & (1u << AG_DECAL_PERMIT_WINDOW)) == 0u;
-                on |= 1u << select(AG_DECAL_PERMIT_WINDOW, AG_DECAL_PERMIT_BUMPER, bumper);
-            }
-        }
-        if (ag_decal_has(h, 4u, AG_CAR_DECAL_TOLL_SHARE)) {
-            on |= 1u << AG_DECAL_TOLL;
-        }
-        if (ag_decal_has(h, 6u, AG_CAR_DECAL_REMINDER_SHARE)) {
-            on |= 1u << AG_DECAL_REMINDER;
-        }
-        // clean-air decals: a plug-in car's set of four, of a year it was on the road (to 2025)
-        if (ag_decal_has(h, 8u, AG_CAR_DECAL_PLUGIN_SHARE * AG_CAR_DECAL_CLEAN_AIR_SHARE)) {
-            if (ag_decal_clean_year(h, model_year) <= 2025.0) {
-                on |= 15u << AG_DECAL_CLEAN_AIR;
-            }
-        }
-        // a bumper sticker where no permit took the bumper
-        if (ag_decal_has(h, 10u, AG_CAR_DECAL_BUMPER_SHARE) && (on & (1u << AG_DECAL_PERMIT_BUMPER)) == 0u) {
-            on |= 1u << AG_DECAL_BUMPER;
-        }
-    }
+    // an SF permit (virtual since 2022-04-01): a relic of a year the car was on the road
+    let permit = small & ag_decal_has(h, 1u, AG_CAR_DECAL_PERMIT_SHARE) & (ag_decal_permit_year(h, model_year) <= 2022.0);
+    let bumper = (!AG_DECAL_ALL & (ag_decal_draw(h, 3u) < AG_CAR_DECAL_PERMIT_BUMPER)) | ((have & (1u << AG_DECAL_PERMIT_WINDOW)) == 0u);
+    var on = select(0u, 1u << select(AG_DECAL_PERMIT_WINDOW, AG_DECAL_PERMIT_BUMPER, bumper), permit);
+    on |= select(0u, 1u << AG_DECAL_TOLL, small & ag_decal_has(h, 4u, AG_CAR_DECAL_TOLL_SHARE));
+    on |= select(0u, 1u << AG_DECAL_REMINDER, small & ag_decal_has(h, 6u, AG_CAR_DECAL_REMINDER_SHARE));
+    // clean-air decals: a plug-in car's set of four, of a year it was on the road (to 2025)
+    on |= select(0u, 15u << AG_DECAL_CLEAN_AIR, small & ag_decal_has(h, 8u, AG_CAR_DECAL_PLUGIN_SHARE * AG_CAR_DECAL_CLEAN_AIR_SHARE) & (ag_decal_clean_year(h, model_year) <= 2025.0));
+    // a bumper sticker where no permit took the bumper
+    on |= select(0u, 1u << AG_DECAL_BUMPER, small & ag_decal_has(h, 10u, AG_CAR_DECAL_BUMPER_SHARE) & ((on & (1u << AG_DECAL_PERMIT_BUMPER)) == 0u));
     // liveries reach further
-    if ((liveries & AG_DECAL_IS_TAXI) != 0u) {
-        on |= 127u << AG_DECAL_TAXI;
-    }
-    if ((liveries & AG_DECAL_IS_VAN) != 0u) {
-        let u = select(ag_decal_draw(h, 13u), 0.0, AG_DECAL_ALL);
-        if (u < AG_CAR_DECAL_TRADE_SHARE) {
-            on |= 3u << AG_DECAL_TRADE;
-        } else if (u < AG_CAR_DECAL_TRADE_SHARE + AG_CAR_DECAL_DELIVERY_SHARE) {
-            on |= 3u << AG_DECAL_DELIVERY;
-        }
-    }
+    on |= select(0u, 127u << AG_DECAL_TAXI, (liveries & AG_DECAL_IS_TAXI) != 0u);
+    let u = select(ag_decal_draw(h, 13u), 0.0, AG_DECAL_ALL);
+    let van = select(select(0u, 3u << AG_DECAL_DELIVERY, u < AG_CAR_DECAL_TRADE_SHARE + AG_CAR_DECAL_DELIVERY_SHARE), 3u << AG_DECAL_TRADE, u < AG_CAR_DECAL_TRADE_SHARE);
+    on |= select(0u, van, (liveries & AG_DECAL_IS_VAN) != 0u);
     return on & have;
 }
 
@@ -309,10 +280,12 @@ fn ag_decal_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut
     }
     let base = ag_selected;
     let role = (base.flags >> AG_ROLE_SHIFT) & 15u;
-    let glass = (role == AG_ROLE_GLASS || role == AG_ROLE_GLASS_TINT) && (*k).glass;
-    let paint = (base.flags & AG_M_PAINT) != 0u || role == AG_ROLE_LIVERY;
-    let trim = role == AG_ROLE_TRIM;
-    let other = role == 0u && !paint && !ag_fam_glass(base.flags);
+    // (`--car-split`: a kind no material of this pipeline has compiles out, the panes' stickers
+    // out of the opaque list and the panels' out of the glass list)
+    let glass = ((ag_fam_role(AG_ROLE_GLASS) && role == AG_ROLE_GLASS) || (ag_fam_role(AG_ROLE_GLASS_TINT) && role == AG_ROLE_GLASS_TINT)) && (*k).glass;
+    let paint = (AG_FAM_PAINT && (base.flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
+    let trim = ag_fam_role(AG_ROLE_TRIM) && role == AG_ROLE_TRIM;
+    let other = ag_fam_role(0u) && role == 0u && !paint && !ag_fam_glass(base.flags);
     let kind = select(0u, AG_DECAL_ON_PAINT, paint) | select(0u, AG_DECAL_ON_TRIM, trim) | select(0u, AG_DECAL_ON_GLASS, glass) | select(0u, AG_DECAL_ON_OTHER, other);
     if (kind == 0u) {
         return;

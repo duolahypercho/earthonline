@@ -65,22 +65,24 @@ impl Bounds {
             self.max[k] = self.max[k].max(o.max[k]);
         }
     }
-    /// cull.wgsl's AABB test (positive vertex per plane), with `MARGIN_M`.
     fn meets(&self, planes: &[[f32; 4]]) -> bool {
-        if self.is_empty() {
-            return false;
-        }
-        planes.iter().all(|p| {
-            let v = [
-                if p[0] >= 0.0 { self.max[0] } else { self.min[0] },
-                if p[1] >= 0.0 { self.max[1] } else { self.min[1] },
-                if p[2] >= 0.0 { self.max[2] } else { self.min[2] },
-            ];
-            let d = p[0] * v[0] + p[1] * v[1] + p[2] * v[2] + p[3];
-            // non-finite bounds or planes: keep the block
-            !(d < -MARGIN_M) || !d.is_finite()
-        })
+        !self.is_empty() && box_meets(self.min, self.max, planes)
     }
+}
+
+/// cull.wgsl's AABB test (positive vertex per plane), with `MARGIN_M`.
+fn box_meets(min: [f32; 3], max: [f32; 3], planes: &[[f32; 4]]) -> bool {
+    planes.iter().all(|p| {
+        let v: [f32; 3] = std::array::from_fn(|k| if p[k] >= 0.0 { max[k] } else { min[k] });
+        let d = p[0] * v[0] + p[1] * v[1] + p[2] * v[2] + p[3];
+        // non-finite bounds or planes: keep it
+        !(d < -MARGIN_M) || !d.is_finite()
+    })
+}
+
+/// Whether the cull can find `o` in the frustum.
+pub(crate) fn meets(o: &GpuObject, planes: &[[f32; 4]]) -> bool {
+    box_meets(o.min, o.max, planes)
 }
 
 #[derive(Clone, Copy)]

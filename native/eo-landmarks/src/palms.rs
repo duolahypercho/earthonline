@@ -279,8 +279,7 @@ fn palm(trunks: &mut MeshArrays, leaves: &mut MeshArrays, site: &Site, ground_at
         upper.extend(boss.iter().cloned());
         scar_trunk(trunks, &upper, &at, ground, lattice_top, boss0, r, id);
         // Align flush cast-iron tree grate cleanly with The Embarcadero frontage.
-        let emb_yaw = (-1844.6_f64 - (-2006.2)).atan2(2325.5 - 2206.4);
-        well(trunks, [site.x, site.z], ground_at, ground, r, emb_yaw);
+        well(trunks, [site.x, site.z], ground_at, ground, r, embarcadero_yaw());
     } else {
         rings.extend(boss);
         tube(trunks, &rings, 12);
@@ -622,6 +621,43 @@ fn well(m: &mut MeshArrays, c: [f64; 2], ground_at: &dyn Fn(f64, f64) -> f64, gr
     }
 }
 
+/// (`--grown-palms`) A corridor palm as the grown one stands for it: its place, the ground
+/// there and the height this module would draw it at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CorridorPalm {
+    pub x: f64,
+    pub z: f64,
+    pub ground: f64,
+    pub height_m: f64,
+    pub id: u32,
+}
+
+/// (`--grown-palms`) The corridor's palms for the props to plant, and their tree wells (the
+/// only part of them this module still draws; none without the second pass).
+pub fn wells(sites: &[Site], ground_at: &dyn Fn(f64, f64) -> f64) -> (Vec<CorridorPalm>, Frozen) {
+    let detail = crate::features::palm_detail();
+    let mut mesh = MeshArrays::new("palms:trunks");
+    let at = sites
+        .iter()
+        .map(|s| {
+            let ground = ground_at(s.x, s.z);
+            let vary = if detail { 0.85 + 0.3 * draw(s.id, 31) } else { 1.0 };
+            let height_m = s.height_m.filter(|v| *v > 2.0).unwrap_or(DEFAULT_HEIGHT_M * vary);
+            if detail {
+                let r = 0.5 * (TRUNK_DIAMETER_M[0] + (TRUNK_DIAMETER_M[1] - TRUNK_DIAMETER_M[0]) * (0.5 + 0.5 * draw(s.id, 1)));
+                well(&mut mesh, [s.x, s.z], ground_at, ground, r, embarcadero_yaw());
+            }
+            CorridorPalm { x: s.x, z: s.z, ground, height_m, id: s.id }
+        })
+        .collect();
+    (at, mesh.freeze())
+}
+
+/// The Embarcadero's frontage, which the wells line up with.
+fn embarcadero_yaw() -> f64 {
+    (-1844.6_f64 - (-2006.2)).atan2(2325.5 - 2206.4)
+}
+
 /// Every site's palm, standing on `ground_at` (x, z): the drawn surface.
 pub fn build(sites: &[Site], ground_at: &dyn Fn(f64, f64) -> f64) -> Palms {
     build_with(sites, ground_at, crate::features::palm_detail())
@@ -831,6 +867,18 @@ mod tests {
             let spear = if detail { 3 * 3 * 3 } else { 0 };
             assert_eq!(off.leaves.colors[3 * leaflets..off.leaves.colors.len() - spear], on.leaves.colors[3 * leaflets..on.leaves.colors.len() - spear]);
         }
+    }
+
+    #[test]
+    fn the_grown_palms_wells_are_the_drawn_palms_wells_at_their_places() {
+        let sites = [Site { x: 10.0, z: -5.0, height_m: Some(13.7), crown_m: Some(9.0), id: 7 }, Site { x: 30.0, z: -5.0, height_m: None, crown_m: None, id: 8 }];
+        let ground = |_: f64, _: f64| 2.0;
+        let (palms, mesh) = wells(&sites, &ground);
+        assert_eq!(palms.iter().map(|p| (p.x, p.z, p.id)).collect::<Vec<_>>(), sites.iter().map(|s| (s.x, s.z, s.id)).collect::<Vec<_>>());
+        assert_eq!(palms[0].height_m, 13.7);
+        assert!(palms[1].height_m > DEFAULT_HEIGHT_M * 0.8 && palms[1].height_m < DEFAULT_HEIGHT_M * 1.2);
+        // nothing of a trunk or a crown: the wells lie on the ground
+        assert!(mesh.positions.chunks_exact(3).all(|v| (v[1] as f64) < 2.1));
     }
 
     #[test]

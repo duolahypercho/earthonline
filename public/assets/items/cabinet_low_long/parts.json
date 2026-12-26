@@ -1,0 +1,47 @@
+{
+ "item": "cabinet_low_long",
+ "units": "m, +Y up, +Z front, item origin",
+ "front": "+Z",
+ "front_is": "doors",
+ "bulb": null,
+ "parts": [
+  {
+   "name": "door_left",
+   "node": "door_left",
+   "asset": "cabinet_low_long__door_left",
+   "loaded_at": "item origin",
+   "motion": "track",
+   "axis": null,
+   "handle_point": [
+    -0.2366,
+    0.6383,
+    0.2502
+   ],
+   "note": "slatted sliding door; the scan has a guide curve that glTF does not keep, so the path points are not measured: not verified",
+   "pivot": [
+    -1.19,
+    0.164,
+    0.24
+   ]
+  },
+  {
+   "name": "door_right",
+   "node": "door_right",
+   "asset": "cabinet_low_long__door_right",
+   "loaded_at": "item origin",
+   "motion": "track",
+   "axis": null,
+   "handle_point": [
+    1.1888,
+    0.4823,
+    0.25
+   ],
+   "note": "slatted sliding door; the scan has a guide curve that glTF does not keep, so the path points are not measured: not verified",
+   "pivot": [
+    1.19,
+    0.164,
+    0.24
+   ]
+  }
+ ]
+}

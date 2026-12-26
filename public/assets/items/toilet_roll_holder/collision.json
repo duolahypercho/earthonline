@@ -1,0 +1,19 @@
+{
+ "item": "toilet_roll_holder",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.089,
+    -0.0785,
+    -0.0
+   ],
+   "max": [
+    0.089,
+    0.0785,
+    0.132
+   ]
+  }
+ ]
+}

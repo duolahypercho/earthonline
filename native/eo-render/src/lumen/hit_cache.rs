@@ -1,0 +1,745 @@
+//! `--lumen-hit-cache`: the light that leaves the hits of the two Lumen ray
+//! passes, held in cells of the world (hit_cache.wgsl). In place of the waves'
+//! one shade kernel (waves.rs) it runs five, cut from the same text: find each
+//! stored hit's cell, pick the rays to be lit in full, light those hits and
+//! those misses, and finish every ray with its own light or its cell's. A hit
+//! that is lit is lit as before, and the gather after it is the same. The
+//! picture changes a little, because a ray takes its cell's mean for the light
+//! at its own hit.
+use super::speed::Experiment;
+use super::waves::{self, Shared, block_end, buffer, layout, once};
+use super::wide;
+use crate::rt_waves::{Counts, split_query, swap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use wgpu::util::DeviceExt;
+
+const SLOTS: u32 = 28;
+const LIST: u32 = 29;
+const GROUPS: u32 = 30;
+const CELLS: u32 = 31;
+const TAGS: u32 = 32;
+const CLAIMS: u32 = 33;
+const USED: u32 = 34;
+const REGIONS: u32 = 39;
+/// `LR_COUNT`, `LR_HEAD` and `LR_WORDS`.
+const REGION_COUNT: u32 = 32768;
+const REGION_HEAD: u64 = 16;
+const REGION_WORDS: u64 = 8;
+/// `LH_CELLS` and `LH_SWEEPS`.
+const CELL_COUNT: u32 = 2_097_152;
+const SWEEPS: u32 = 16;
+
+// ---- the kernels' text ----
+
+/// A kernel's name, layout, entry and source.
+pub(crate) type Kernel = (&'static str, usize, &'static str, String);
+/// The layout of the kernels that place rays, and that of the kernels that
+/// light and finish them, which may not bind the arguments of their own
+/// dispatch.
+pub(crate) const PLACE: usize = 0;
+pub(crate) const SHADE: usize = 1;
+
+/// Where a shade kernel begins to gather a ray's light.
+const LIGHT: &str = "    var l = vec3<f32>(0.0);\n";
+/// Its stored screen answer (waves.rs), where the launch has one.
+const SCREEN: &str = "    if (lp_r.rec.hit.x == RT_REC_SCREEN) {\n";
+/// Its block for a ray that walked the structure.
+const LIT: &str = "    if (need_hw) {\n        let h = ";
+/// The hit's whole light is in `l` before this. With `--enclosed-light` the
+/// rays that leave a room follow in an `else`.
+const HIT_LIT: &str = "            open = 0.0;\n        }";
+/// What the world cache sends to a hit, and the sky that a hit takes where it
+/// sends nothing. The cells hold the first with its coverage already in it, so
+/// they do without the second, which play's launch does not have either.
+const BOUNCE: &str = "let rc_mb = rc_sample_irradiance(rc_hit_p, h.n, -d);";
+/// The world probes' tap on a ray's own light (`radiance_host.rs` `RESOLVE_TAP`). A ray that
+/// taught its cell takes the cell's mean (`lh_keep`), taught before the tap: what the tap would
+/// give it is never read, so it is not asked for.
+const TAP: &str = "let directional = lrc_gather(world,o,d,h);";
+const TAP_UNTAUGHT: &str = "var directional = vec4f(0.);\n            if (!lh_learned) { directional = lrc_gather(world,o,d,h); }";
+const NO_SKY: &str = "let hit_sky_eff = 0.0;";
+
+/// (`--light-by-cause`) The find and pick kernels with the cubes' stamps: who is due, and the
+/// count of the full cells that are lit again.
+fn by_cause(s: &mut String) {
+    swap(s, "if (lh_wants(state)) { atomicMax", "if (lb_wants(slot, p, state)) { atomicMax");
+    swap(s, "lh_slots[at] = slot | LH_WRITES;", "lh_slots[at] = slot | LH_WRITES;\n        lb_count(slot & LH_SLOT);");
+    s.push_str(part("cause"));
+}
+
+/// A part of the cells' text from `from` up to `to`.
+fn cut(text: &'static str, from: &str, to: &str) -> &'static str {
+    let text = &text[text.find(from).expect("cell cut")..];
+    &text[..text.find(to).expect("cell cut")]
+}
+
+/// The cells' names, a hit's face and the read-only lookup (cell_lookup.wgsl), with `eye` for
+/// the eye's place. The module has the cells and `LH_` constants already (`cell_tables`).
+fn cell_lookup(s: &mut String, eye: &str) {
+    s.push_str(cut(part("place"), "fn lh_mix(", "// The cell of `key`, made"));
+    let mut face = cut(part("place"), "struct LhFace", "fn lh_wants(").to_string();
+    swap(&mut face, "fn lh_face(at: u32) -> LhFace {\n    let id = lh_ids(at);", "fn br_face(id: vec4u, kept: RayIntersection) -> LhFace {");
+    swap(&mut face, "let h = lh_kept(at);", "let h = kept;");
+    s.push_str(&face);
+    let one_light = if crate::one_light_cache::launched() { "true" } else { "false" };
+    s.push_str(&crate::wgsl!("cell_lookup.wgsl").replace("BR_EYE)", &format!("{eye})")).replace("BR_LAUNCHED;", &format!("{one_light};")));
+}
+
+/// The cells and their constants for a module outside the gather's kernels.
+fn cell_tables(s: &mut String) {
+    s.push_str(cut(part(""), "struct LhCell", "// The rays to light in full"));
+    s.push_str(cut(part(""), "const LH_CELLS", "@group(2) @binding(28)"));
+    s.push_str("@group(2) @binding(31) var<storage, read_write> lh_cells: array<LhCell>;\n");
+}
+
+/// A module that traces with `rt_hit_ex`: each hit keeps which triangle it was, and the
+/// lookup of its cell (cell_hit.wgsl `br_hit`) is added.
+pub(crate) fn hits_read_cells(s: &mut String, eye: &str) {
+    swap(s, "    // lc:owner", "    br_ids = vec4u(h.instance_custom_data, h.instance_index, h.geometry_index, h.primitive_index);\n    br_o2w = h.object_to_world;\n    br_w2o = h.world_to_object;\n    // lc:owner");
+    cell_tables(s);
+    cell_lookup(s, eye);
+    s.push_str(crate::wgsl!("cell_hit.wgsl"));
+}
+
+/// (`--bounce-by-ray`) What the light kernel of the hits takes: the lookup, the sea's plane
+/// and bounce_by_ray.wgsl.
+fn by_ray(s: &mut String) {
+    s.push_str(cut(part("place"), "// Whether the sea's plane", "struct LhFace"));
+    cell_lookup(s, "rt.cam.xyz");
+    // A ray that leaves a room finds it as the gather's own rays do (`rt_escape`).
+    let sky = if s.contains("fn rt_escape(") {
+        "let escape = rt_escape(o);\n    return escape.rgb + rt_sky_radiance(d) * escape.a;"
+    } else {
+        "return rt_sky_radiance(d);"
+    };
+    s.push_str(&format!("fn br_sky(o: vec3f, d: vec3f) -> vec3f {{\n    {sky}\n}}\n"));
+    s.push_str(crate::wgsl!("bounce_by_ray.wgsl"));
+}
+
+/// The bounce's share of a lit hit, as the gather's own text adds it.
+const BOUNCE_ADD: &str = "l = l + rc_mb.rgb * (rc_albedo / LK_PI) * (0.85 * rc_w);\n            }";
+
+/// A part of hit_cache.wgsl. The unnamed one is in every module.
+pub(crate) fn part(name: &str) -> &'static str {
+    let text = crate::wgsl!("hit_cache.wgsl");
+    let from = if name.is_empty() {
+        text
+    } else {
+        text.split_once(&format!("// hit:{name}\n")).expect("hit cache part").1
+    };
+    from.split_once("// hit:").map_or(from, |(part, _)| part)
+}
+
+/// A read-write storage entry of the cells' buffers, for a layout outside the gather.
+pub(crate) fn lookup_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    waves::storage(binding)
+}
+
+/// A set of stored rays, as its kernels name them.
+pub(crate) struct Rays {
+    name: &'static str,
+    /// The ray's index under the headers below.
+    at: &'static str,
+    /// The kernel with its stored hit under a header, and the module after it.
+    stored: fn(&str, &str) -> (String, String),
+    /// The waves' shade kernel and its entry.
+    shade: (fn(&str) -> String, &'static str),
+    /// The header of `lh_find_rays`, over every ray of the set.
+    each: &'static str,
+    /// The names a kernel over `lh_list` takes from the ray `lh_at`.
+    listed: &'static str,
+    /// What closes the blocks round the light, besides the function's.
+    close: &'static str,
+    /// More declarations, and the part that picks the rays.
+    declarations: fn() -> &'static str,
+    pick: &'static str,
+    /// Whether this set, the first of a frame, also sweeps the cells.
+    sweeps: bool,
+    /// Whether `--hit-cache-regions` may speak for these rays.
+    regions: bool,
+}
+
+pub(crate) static PROBES: Rays = Rays {
+    name: "lumen-probe",
+    at: "lp_ray_index(gid.xy)",
+    stored: waves::stored_probe,
+    shade: (waves::probe_shade, "rt_wave_shade"),
+    each: "@compute @workgroup_size(8, 8)
+fn lh_find_rays(@builtin(workgroup_id) lp_group: vec3<u32>, @builtin(local_invocation_id) lp_local_id: vec3<u32>) {
+    let listed = lp_probes.items[lp_group.x];
+    let tile = vec2u(listed & 0xffffu, listed >> 16u);
+    let gid = vec3u(tile * 8u + lp_local_id.xy, 0u);
+",
+    listed: "    let lh_wide = lp_grid(rt.size.zw).x * 8u;
+    let gid = vec3u(lh_at % lh_wide, lh_at / lh_wide, 0u);
+    let tile = gid.xy / 8u;
+",
+    close: "",
+    declarations: waves::probe_declarations,
+    pick: "probe-pick",
+    sweeps: true,
+    regions: true,
+};
+
+/// (`--lumen-adaptive-probes`) the probes' kernels again, under their own name.
+/// The uniform probes already swept the cells this frame.
+/// Their stage has no place left for the regions' table: these rays ask as without it.
+pub(crate) static ADAPTIVE_PROBES: Rays = Rays { name: "lumen-adaptive", sweeps: false, regions: false, ..PROBES };
+
+pub(crate) static RECEIVERS: Rays = Rays {
+    name: "lumen-list",
+    at: "lp_item",
+    stored: waves::stored_proposal,
+    shade: (waves::fallback_shade, "rt_wave_shade_rays"),
+    each: "@compute @workgroup_size(64)
+fn lh_find_rays(@builtin(global_invocation_id) item: vec3<u32>) {
+    let lp_item = item.x;
+    if (lp_item >= 8u * atomicLoad(&lp_list.count)) { return; }
+    let listed = lp_list.items[lp_item / 8u];
+    let lp_k = lp_item % 8u;
+",
+    listed: "    let lp_item = lh_at;
+    let listed = lp_list.items[lp_item / 8u];
+    let lp_k = lp_item % 8u;
+",
+    close: "    }\n",
+    declarations: || "",
+    pick: "list-pick",
+    sweeps: false,
+    regions: true,
+};
+
+impl Rays {
+    fn module(&self, mut s: String, tail: &str, parts: &[&str]) -> String {
+        for text in [tail, waves::ray_declarations(), (self.declarations)()] { s.push_str(text); }
+        for name in parts { s.push_str(part(name)); }
+        split_query(s)
+    }
+
+    /// Entries `lh_find_rays`, `lh_pick_rays` and `lh_sweep`.
+    fn find(&self, source: &str, regions: bool) -> String {
+        let (mut s, tail) = (self.stored)(source, self.each);
+        let header = once(&s, self.each);
+        s.truncate(header + s[header..].find(LIGHT).expect("a ray's light"));
+        s.push_str(&format!("    lh_find({0}, o, lp_rays[{0}].dir.xyz);\n}}\n", self.at));
+        #[allow(unused_mut)]
+        let parts: &[&str] = if regions {
+            &["", "gather", "place", "find", self.pick, "regions", "resolve"]
+        } else {
+            &["", "gather", "place", "find", self.pick]
+        };
+        let mut s = self.module(s, &tail, parts);
+        if !regions && crate::light_by_cause::launched() {
+            by_cause(&mut s);
+        }
+        if regions {
+            swap(&mut s, "if (lh_wants(state)) { atomicMax", "if (lr_wants(state, p)) { atomicMax");
+        }
+        #[cfg(test)]
+        if test_mode() == Some(TestMode::AllInFull) {
+            swap(&mut s, "    // lh:all-in-full\n", "    if (true) { return; }\n");
+        }
+        s
+    }
+
+    /// Entry `lh_light_rays`: the listed hits, or the listed misses.
+    fn light(&self, source: &str, misses: bool, regions: bool) -> String {
+        let (count, at) = if misses {
+            ("misses", "arrayLength(&lh_list.items) - 1u - lh_item.x")
+        } else {
+            ("hits", "lh_item.x")
+        };
+        let header = format!(
+            "@compute @workgroup_size(64)
+fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
+    if (lh_item.x >= atomicLoad(&lh_list.{count})) {{ return; }}
+    let lh_at = lh_list.items[{at}];
+{}",
+            self.listed
+        );
+        let (mut s, tail) = (self.stored)(source, &header);
+        let end = block_end(&s, once(&s, LIT));
+        s.truncate(end);
+        // (`--one-light-cache`) the misses' kernel may keep its rays from the world probes
+        let mut ol_misses = false;
+        if misses {
+            if crate::one_light_cache::launched() && s.contains(NO_SKY) && s.contains(TAP) {
+                swap(&mut s, TAP, "var directional = vec4f(0.);\n            if (ol_asks()) { directional = lrc_gather(world,o,d,h); ol_count(l, directional); }");
+                ol_misses = true;
+            }
+            const QUERY: &str = "let h = rt_hit_shade(";
+            let from = once(&s, QUERY);
+            let to = from + s[from..].find(";\n").expect("query end");
+            s.replace_range(from..to, "let h = lh_missed(rt.fwd.w)");
+        } else {
+            let note = if regions { format!("            lr_note({0}, o + lp_rays[{0}].dir.xyz * h.t, l);\n", self.at) } else { String::new() };
+            swap(&mut s, HIT_LIT, &format!("{note}            lh_learn({}, h, l);\n{HIT_LIT}", self.at));
+            #[cfg(test)]
+            let skip = !TAP_ALWAYS.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let skip = true;
+            if skip && s.contains(TAP) {
+                swap(&mut s, TAP, TAP_UNTAUGHT);
+            }
+            if s.contains(NO_SKY) {
+                if crate::bounce_by_ray::launched() {
+                    swap(&mut s, BOUNCE, &format!("let br_how = br_mode();
+            var rc_mb = vec4f(0.);
+            if (br_how != 1u) {{ rc_mb = lh_bounce({}, rc_hit_p + h.n * select(0., .02, br_how == 2u), h.n, -d); }}", self.at));
+                    // (`--one-light-cache` bit 16) with the probes and cards stopped, the
+                    // hits ask neither
+                    if crate::one_light_cache::launched() {
+                        const CARD: &str = "let lr_sample = lc_surface(h,o+d*h.t,0.,2.*rt.fwd.w);";
+                        if s.contains(CARD) {
+                            swap(&mut s, CARD, "var lr_sample = vec4f(0.);\n            if ((br_bits() & 16u) == 0u) { lr_sample = lc_surface(h,o+d*h.t,0.,2.*rt.fwd.w); }");
+                        }
+                        if s.contains(TAP_UNTAUGHT) {
+                            swap(&mut s, TAP_UNTAUGHT, "var directional = vec4f(0.);\n            if (!lh_learned && (br_bits() & 16u) == 0u) { directional = lrc_gather(world,o,d,h); }");
+                        }
+                    }
+                    swap(&mut s, BOUNCE_ADD, &format!("{BOUNCE_ADD}
+            if (br_how == 1u && (h.flags & RT_HF_WATER) == 0u) {{
+                l = l + clamp(h.albedo, vec3f(0.), vec3f(.92)) * br_incoming({}, rc_hit_p, h.n, h.t);
+            }}", self.at));
+                } else {
+                    swap(&mut s, BOUNCE, &format!("let rc_mb = lh_bounce({}, rc_hit_p, h.n, -d);", self.at));
+                }
+            }
+        }
+        s.push_str(&format!("    lh_keep({}, l, open, lf_hit);\n{}}}\n", self.at, self.close));
+        let by_ray_named = s.contains("br_incoming(");
+        if !regions {
+            let mut s = self.module(s, &tail, &["", "gather", "light"]);
+            if by_ray_named {
+                by_ray(&mut s);
+            }
+            if ol_misses {
+                s.push_str(crate::wgsl!("one_light_cache.wgsl"));
+            }
+            return s;
+        }
+        let mut s = self.module(s, &tail, &["", "gather", "light", "regions"]);
+        const KEEP: &str = "select(LH_KEEP, LH_KEEP_METAL, toward)";
+        swap(&mut s, KEEP, &format!("lr_keep({KEEP})"));
+        if by_ray_named {
+            by_ray(&mut s);
+        }
+        if ol_misses {
+            s.push_str(crate::wgsl!("one_light_cache.wgsl"));
+        }
+        s
+    }
+
+    /// The waves' shade kernel with each ray's light looked up.
+    fn finish(&self, source: &str) -> String {
+        let mut s = (self.shade.0)(source);
+        let lit = once(&s, LIT);
+        let from = if s.contains(SCREEN) { once(&s, SCREEN) } else { lit };
+        let end = block_end(&s, lit);
+        s.replace_range(
+            from..end,
+            &format!(
+                "    let lh = lh_answer({});
+    l = lh.light;
+    open = lh.open;
+    lf_hit = lh.hit;
+",
+                self.at
+            ),
+        );
+        for name in ["", "finish"] { s.push_str(part(name)); }
+        // (`--probe-spatial-filter`) the hit's distance is in the ray's record
+        if s.contains("var<private> lp_hit_t: f32;") && s.contains("let lp_r = ") {
+            crate::rt_waves::swap(&mut s, "    lf_hit = lh.hit;\n", "    lf_hit = lh.hit;\n    lp_hit_t = select(select(0., bitcast<f32>(lp_r.rec.hit.y), lh.hit), lp_r.dir.w, lp_r.rec.hit.x == RT_REC_SCREEN);\n");
+        }
+        s
+    }
+
+    /// In the order they run, but for the sweep, which is last.
+    pub(crate) fn kernels(&self, source: &str, regions: bool) -> Vec<Kernel> {
+        let find = self.find(source, regions);
+        let mut all = vec![
+            ("find", PLACE, "lh_find_rays", find.clone()),
+            ("pick", PLACE, "lh_pick_rays", find.clone()),
+            ("light", SHADE, "lh_light_rays", self.light(source, false, regions)),
+            ("miss", SHADE, "lh_light_rays", self.light(source, true, regions)),
+            ("finish", SHADE, self.shade.1, self.finish(source)),
+        ];
+        if self.sweeps {
+            all.push(("sweep", PLACE, "lh_sweep", find.clone()));
+            if regions {
+                all.push(("regions-begin", PLACE, "lr_begin", find.clone()));
+                all.push(("regions", PLACE, "lr_resolve", find));
+            }
+        }
+        all
+    }
+}
+
+// ---- pipelines and buffers ----
+
+/// The cells, which every set of rays fills and reads.
+pub(crate) struct Cells {
+    experiment: Experiment,
+    tags: wgpu::Buffer,
+    claims: wgpu::Buffer,
+    used: wgpu::Buffer,
+    cells: wgpu::Buffer,
+    regions: Option<Regions>,
+    /// The last frame that used them.
+    last: AtomicU32,
+    /// Whether `begin` is encoded and no later pass asked yet.
+    begun: AtomicBool,
+}
+
+impl Cells {
+    /// None where the launch does not name the cache or its passes lack what it
+    /// is cut from: the waves and the light field's sky.
+    pub(crate) fn new(d: &wgpu::Device) -> Option<Arc<Self>> {
+        let experiment = Experiment::hit_cache();
+        if !(experiment.build() && crate::rt_waves::build() && crate::look::shader_features().light_field) {
+            return None;
+        }
+        let words = |label, each: u64| {
+            buffer(d, label, each * u64::from(CELL_COUNT), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC)
+        };
+        Some(Arc::new(Self {
+            experiment,
+            // (`--bounce-by-ray`) its mode and counts lie behind the tags
+            tags: buffer(d, "Lumen hit cell tags", 4 * crate::bounce_by_ray::words(CELL_COUNT),
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC),
+            claims: words("Lumen hit cell claims", 4),
+            // (`--light-by-cause`) its cubes, masks and counts lie behind the use frames
+            used: if crate::light_by_cause::launched() {
+                buffer(d, "Lumen hit cell use", 4 * crate::light_by_cause::words(CELL_COUNT),
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC)
+            } else {
+                words("Lumen hit cell use", 4)
+            },
+            cells: words("Lumen hit cells", 32),
+            regions: Some(Experiment::hit_regions()).filter(|e| e.build()).map(|e| Regions::new(d, e)),
+            last: AtomicU32::new(0),
+            begun: AtomicBool::new(false),
+        }))
+    }
+
+    pub(crate) fn active(&self) -> bool { self.experiment.active() }
+
+    /// The cells and their tags, for who reads them outside the gather.
+    pub(crate) fn lookup(&self) -> (&wgpu::Buffer, &wgpu::Buffer) { (&self.cells, &self.tags) }
+
+    /// (`--bounce-by-ray`) After `begin`: the mode, and the counts of the last frame.
+    pub(crate) fn bounce(&self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder) {
+        if crate::bounce_by_ray::launched() {
+            crate::bounce_by_ray::frame(d, queue, enc, &self.tags, CELL_COUNT);
+        }
+    }
+
+    /// (`--light-by-cause`) After `begin`: this frame's stamps, and the counts of the last.
+    pub(crate) fn causes(&self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, sun: glam::Vec3) {
+        if crate::light_by_cause::launched() && self.regions.is_none() {
+            crate::light_by_cause::frame(d, queue, enc, &self.used, CELL_COUNT, sun);
+        }
+    }
+
+    /// Encode once a frame, before the first pass that uses the cells. They
+    /// start empty after a cut or a frame without them.
+    pub(crate) fn begin(&self, enc: &mut wgpu::CommandEncoder, frame: u32) {
+        enc.clear_buffer(&self.claims, 0, None);
+        let emptied = self.last.swap(frame, Ordering::Relaxed).wrapping_add(1) != frame || frame == 1;
+        if emptied {
+            enc.clear_buffer(&self.tags, 0, Some(4 * u64::from(CELL_COUNT)));
+            enc.clear_buffer(&self.cells, 0, None);
+            crate::cache_log::note("hit_cells", if frame == 1 { "first frame" } else { "frame gap" }, u64::from(CELL_COUNT));
+        }
+        if let Some(regions) = &self.regions {
+            regions.begin(enc, emptied);
+        }
+        self.begun.store(true, Ordering::Relaxed);
+    }
+
+    /// Everything the cells hold may be out of date (a lamp switched, a jump):
+    /// the next frame wakes every cube. Nothing without the regions.
+    pub(crate) fn wake(&self) {
+        if let Some(regions) = &self.regions {
+            regions.wake.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn regions(&self) -> bool { self.regions.is_some() }
+
+    /// The frame that `begin` was encoded for, once: a pass after the gather
+    /// that also uses the cells asks here.
+    pub(crate) fn begun(&self) -> Option<u32> {
+        self.begun.swap(false, Ordering::Relaxed).then(|| self.last.load(Ordering::Relaxed))
+    }
+}
+
+/// (`--hit-cache-regions`) the cubes' table and what the processor tells it.
+struct Regions {
+    experiment: Experiment,
+    table: wgpu::Buffer,
+    /// A word of 0 and a word of 1, to copy into the header.
+    words: wgpu::Buffer,
+    wake: AtomicBool,
+    /// The header's counters (`LR_AWAKE_COUNT` to `LR_UNJUDGED`).
+    seen: Counts<13>,
+    last: std::sync::Mutex<[u32; 13]>,
+}
+
+impl Regions {
+    fn new(d: &wgpu::Device, experiment: Experiment) -> Self {
+        let table = buffer(d, "Lumen hit regions", 4 * (REGION_HEAD + REGION_WORDS * u64::from(REGION_COUNT)),
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
+        let words = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Lumen hit regions words"),
+            contents: bytemuck::cast_slice(&[0u32, 1]),
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        Self { experiment, table, words, wake: AtomicBool::new(false), seen: Counts::new(d), last: Default::default() }
+    }
+
+    fn begin(&self, enc: &mut wgpu::CommandEncoder, emptied: bool) {
+        // header words `LR_REQUEST` and `LR_OFF`
+        const REQUEST: u64 = 4 * 5;
+        const OFF: u64 = 4 * 11;
+        if emptied {
+            enc.clear_buffer(&self.table, 0, None);
+        }
+        enc.copy_buffer_to_buffer(&self.words, 4 * u64::from(!self.experiment.active()), &self.table, OFF, 4);
+        if self.wake.swap(false, Ordering::Relaxed) {
+            enc.copy_buffer_to_buffer(&self.words, 4, &self.table, REQUEST, 4);
+        }
+        // the lab's status shows them with the other caches' events
+        if let Some(now) = self.seen.read(enc, &self.table, |_| {}) {
+            let mut last = self.last.lock().unwrap();
+            const COUNTERS: [(usize, &str); 6] = [(0, "awake now"), (1, "samples judged"), (2, "woken by samples"),
+                (3, "woken by geometry"), (4, "all woken"), (12, "samples unjudged")];
+            for (i, name) in COUNTERS {
+                let new = if i == 0 { now[0] } else { now[i].saturating_sub(last[i]) };
+                if new > 0 {
+                    crate::cache_log::note("hit_regions", name, u64::from(new));
+                }
+            }
+            *last = now;
+        }
+    }
+}
+
+/// The kernels between a set's stored rays and its gather.
+pub(crate) struct Kernels {
+    name: &'static str,
+    cells: Arc<Cells>,
+    layouts: [wgpu::BindGroupLayout; 2],
+    /// Of a pipeline over each of them, for `widened`.
+    pipeline_layouts: [wgpu::PipelineLayout; 2],
+    /// Each with its layout.
+    pipelines: Vec<(usize, wgpu::ComputePipeline)>,
+    /// Whether these kernels bind the cubes' table.
+    regions: bool,
+    /// (`--bounce-by-ray`) the stage that lights and finishes binds the tags.
+    lit_tags: bool,
+    /// (tests) the mode these texts were built in, for `widened`, which
+    /// builds after that scope has ended.
+    #[cfg(test)]
+    mode: Option<TestMode>,
+}
+
+/// A set's own buffers.
+pub(crate) struct Targets {
+    rays: u64,
+    list: wgpu::Buffer,
+    groups: wgpu::Buffer,
+    reset: wgpu::Buffer,
+    /// Per parity of the outputs, of both layouts.
+    bind: Vec<[wgpu::BindGroup; 2]>,
+    lit: Counts<2>,
+}
+
+impl Targets {
+    /// The groups over the listed hits, and 12 bytes on over the misses.
+    pub(crate) fn groups(&self) -> &wgpu::Buffer { &self.groups }
+
+    /// Encode before the pass of `Kernels::dispatch`.
+    pub(crate) fn reset(&self, enc: &mut wgpu::CommandEncoder) {
+        enc.copy_buffer_to_buffer(&self.reset, 0, &self.groups, 0, 24);
+        enc.clear_buffer(&self.list, 0, Some(8));
+    }
+}
+
+impl Kernels {
+    /// `own` are the buffers of the set's rays, which every kernel binds.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(d: &wgpu::Device, shared: &Shared<'_>, cells: &Arc<Cells>, name: &'static str,
+        outputs: &[wgpu::BindGroupLayoutEntry], own: &[u32], kernels: Vec<Kernel>) -> Self {
+        // Only texts that name the table bind it: the stages have few places.
+        let regions: &[u32] = if kernels.iter().any(|k| k.3.contains("lr_regions")) { &[REGIONS] } else { &[] };
+        // (`--bounce-by-ray`) the hits' kernel also reads the tags
+        let lit_tags = kernels.iter().any(|k| k.1 == SHADE && k.3.contains("br_incoming("));
+        let lit: &[u32] = if lit_tags { &[SLOTS, LIST, CELLS, TAGS] } else { &[SLOTS, LIST, CELLS] };
+        let layouts = [&[SLOTS, LIST, GROUPS, CELLS, TAGS, CLAIMS, USED][..], lit]
+            .map(|more| layout(d, outputs, &[own, more, regions].concat()));
+        let pipeline_layouts = std::array::from_fn(|i| shared.pipeline_layout(d, &layouts[i], name));
+        let pipelines = kernels.into_iter()
+            .map(|(kernel, stage, entry, source)| {
+                (stage, waves::pipeline_of(d, &pipeline_layouts[stage], &format!("{name}-hit-{kernel}"), entry, &source))
+            })
+            .collect();
+        let regions = !regions.is_empty();
+        Self { name, cells: cells.clone(), layouts, pipeline_layouts, pipelines, regions, lit_tags, #[cfg(test)] mode: test_mode() }
+    }
+
+    /// These kernels from `source`, `width` groups to a row (wide.rs). They run
+    /// over the same buffers and bind groups.
+    pub(crate) fn widened(&self, d: &wgpu::Device, rays: &Rays, source: &str, width: u32) -> Self {
+        let texts = || rays.kernels(source, self.regions);
+        #[cfg(not(test))]
+        let texts = texts();
+        #[cfg(test)]
+        let texts = match self.mode {
+            Some(mode) => with_test_mode(mode, texts),
+            None => texts(),
+        };
+        let pipelines = texts.into_iter()
+            .map(|(kernel, stage, entry, text)| {
+                (stage, waves::pipeline_of(d, &self.pipeline_layouts[stage], &format!("{}-hit-{kernel}", self.name),
+                    entry, &wide::source(&text, width)))
+            })
+            .collect();
+        Self { name: self.name, cells: self.cells.clone(), layouts: self.layouts.clone(),
+            pipeline_layouts: self.pipeline_layouts.clone(), pipelines, regions: self.regions, lit_tags: self.lit_tags, #[cfg(test)] mode: self.mode }
+    }
+
+    /// One of the gather's two sets of rays.
+    pub(crate) fn of(d: &wgpu::Device, shared: &Shared<'_>, cells: &Arc<Cells>, rays: &Rays,
+        outputs: &[wgpu::BindGroupLayoutEntry], own: &[u32], source: &str) -> Self {
+        Self::new(d, shared, cells, rays.name, outputs, own, rays.kernels(source, cells.regions() && rays.regions))
+    }
+
+    pub(crate) fn active(&self) -> bool { self.cells.active() }
+
+    pub(crate) fn cells(&self) -> &Cells { &self.cells }
+
+    /// Room to list every one of `rays`. `own` are the outputs and the rays'
+    /// buffers per parity.
+    pub(crate) fn targets(&self, d: &wgpu::Device, rays: u64, own: &[Vec<wgpu::BindGroupEntry<'_>>]) -> Targets {
+        use wgpu::BufferUsages as U;
+        let slots = buffer(d, "Lumen hit slots", 4 * rays, U::STORAGE | U::COPY_SRC);
+        let list = buffer(d, "Lumen lit rays", 8 + 4 * rays, U::STORAGE | U::COPY_DST | U::COPY_SRC);
+        let groups = buffer(d, "Lumen lit groups", 24, U::STORAGE | U::INDIRECT | U::COPY_DST);
+        let reset = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Lumen lit groups reset"),
+            contents: bytemuck::cast_slice(&[0u32, 1, 1, 0, 1, 1]),
+            usage: U::COPY_SRC,
+        });
+        let c = &self.cells;
+        let light = [(SLOTS, &slots), (LIST, &list), (CELLS, &c.cells)];
+        let place = [(GROUPS, &groups), (TAGS, &c.tags), (CLAIMS, &c.claims), (USED, &c.used)];
+        let bind = own.iter().map(|own| {
+            [0, 1].map(|stage: usize| {
+                let mut entries = own.clone();
+                let tags = Some((TAGS, &c.tags)).filter(|_| stage != 0 && self.lit_tags);
+                entries.extend(light.iter().chain(place.iter().filter(|_| stage == 0)).copied().chain(tags).map(|(binding, buffer)| {
+                    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+                }));
+                if let Some(r) = c.regions.as_ref().filter(|_| self.regions) {
+                    entries.push(wgpu::BindGroupEntry { binding: REGIONS, resource: r.table.as_entire_binding() });
+                }
+                d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Lumen hit cache"),
+                    layout: &self.layouts[stage],
+                    entries: &entries,
+                })
+            })
+        }).collect();
+        Targets { rays, list, groups, reset, bind, lit: Counts::new(d) }
+    }
+
+    /// Every kernel after the one that traced the rays, with groups 0, 1 and 3
+    /// already set. `rays` holds the groups that the set's rays take.
+    pub(crate) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, rays: &wgpu::Buffer) {
+        const SWEEP: usize = 5;
+        if self.pipelines.len() > SWEEP + 2 {
+            // the verdicts on the last frames, before this frame's rays ask
+            self.set(pass, t, parity, SWEEP + 1);
+            pass.dispatch_workgroups(1, 1, 1);
+            self.set(pass, t, parity, SWEEP + 2);
+            pass.dispatch_workgroups(REGION_COUNT / 64, 1, 1);
+        }
+        if self.pipelines.len() > SWEEP {
+            self.set(pass, t, parity, SWEEP);
+            pass.dispatch_workgroups(CELL_COUNT / SWEEPS / 64, 1, 1);
+        }
+        self.run(pass, t, parity, [(rays, 0), (rays, 0), (&t.groups, 0), (&t.groups, 12), (rays, 0)]);
+    }
+
+    fn set(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, kernel: usize) {
+        let (stage, pipeline) = &self.pipelines[kernel];
+        pass.set_bind_group(2, &t.bind[parity][*stage], &[]);
+        pass.set_pipeline(pipeline);
+    }
+
+    /// The first `N` kernels, each over the groups that a buffer holds at a place.
+    pub(crate) fn run<const N: usize>(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize,
+        groups: [(&wgpu::Buffer, u64); N]) {
+        for (kernel, (groups, offset)) in groups.into_iter().enumerate() {
+            self.set(pass, t, parity, kernel);
+            pass.dispatch_workgroups_indirect(groups, offset);
+        }
+    }
+
+    /// The hits and misses of a recent frame that were lit in full, read back
+    /// without waiting and logged now and then.
+    pub(crate) fn observe(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) -> Option<[u32; 2]> {
+        t.lit.read(enc, &t.list, |[hits, misses]| {
+            eprintln!("{} hit cache: {hits} hits and {misses} misses lit in full, room for {} rays", self.name, t.rays);
+        })
+    }
+}
+
+#[cfg(test)]
+impl Targets {
+    /// How many hits and misses are to be lit in full, and their rays.
+    pub(crate) fn list(&self) -> &wgpu::Buffer { &self.list }
+}
+
+#[cfg(test)]
+impl Cells {
+    /// The tags and the cells.
+    pub(crate) fn table(&self) -> [&wgpu::Buffer; 2] { [&self.tags, &self.cells] }
+}
+
+/// (tests) What the cache does inside a test's body.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TestMode {
+    Cells,
+    /// Every hit is lit in full, so the result is the waves'.
+    AllInFull,
+}
+
+#[cfg(test)]
+thread_local! {
+    static MODE: std::cell::Cell<Option<TestMode>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The text before: every lit ray asks the tap, for the test that compares the bits.
+    pub(crate) static TAP_ALWAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn test_mode() -> Option<TestMode> { MODE.with(std::cell::Cell::get) }
+
+#[cfg(test)]
+pub(crate) fn with_test_mode<R>(mode: TestMode, body: impl FnOnce() -> R) -> R {
+    struct Restore(Option<TestMode>);
+    impl Drop for Restore {
+        fn drop(&mut self) { MODE.with(|s| s.set(self.0)); }
+    }
+    let _restore = Restore(MODE.with(|s| s.replace(Some(mode))));
+    body()
+}

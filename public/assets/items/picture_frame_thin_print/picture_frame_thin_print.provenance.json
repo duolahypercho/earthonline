@@ -1,0 +1,83 @@
+{
+ "version": "things-picture_frame_thin_print-v1",
+ "title": "framed rose plate",
+ "author": "this project",
+ "page": "not published: cut and reprinted from the sources below",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "frame rails cut to a shorter length (mitres and moulding section unchanged), glass and placeholder poster removed, new mount and plate, hung 0.5 degree off"
+ ],
+ "pivotAnchor": "middle of the back, on the wall; front +Z",
+ "assets": {
+  "picture_frame_thin_print": {
+   "path": "external/household-items/picture_frame_thin_print/picture_frame_thin_print.glb",
+   "sha256": "45f71ec3ba3d4b456f93dfddec6c1f4a8ceb4831119cd1d03276875d08e96462",
+   "bytes": 1946924,
+   "triangles": 3090,
+   "dimensionsM": [
+    0.4349,
+    0.5637,
+    0.0157
+   ],
+   "sourceSha256": "45f71ec3ba3d4b456f93dfddec6c1f4a8ceb4831119cd1d03276875d08e96462",
+   "sourceBytes": 1946924
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "items/out/picture_frame_tall_poster/picture_frame_tall_poster.glb",
+   "page": "https://polyhaven.com/a/hanging_picture_frame_01",
+   "author": "James Ray Cock",
+   "licence": "CC0-1.0",
+   "sha256": "4dc73944dc4b578ddfc155277aa3663502bb6e140d6870ab744e369f91963e52",
+   "bytes": 1827860
+  },
+  {
+   "file": "downloads/prints/redoute_rose.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Redoute_-_Rosa_gallica_purpuro-violacea_magna.jpg",
+   "author": "Pierre-Joseph Redoute (engraved by Langlois)",
+   "date": "1824",
+   "licence": "Public domain",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/9/9b/Redoute_-_Rosa_gallica_purpuro-violacea_magna.jpg",
+   "sha256": "26a435cd0e0ec0bc7c49577d9c6d1472608f358d65736ddcc790043d07339341",
+   "bytes": 1009156
+  }
+ ],
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "f49583fc4de1bd940067b8b2c6059849b09f5fb2f0e2927e980437047e6184cf",
+   "build.py": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
+   "check.py": "9fe9fd6ab603e5c0c9b714cdbe47466b42a0d6f66cdf07f0ec06b8d9ae67cecf",
+   "picture_frame_thin_print.py": "e057877a2b166e0da9ebe5ba236b2fcd52626bf3268a40dd9e290038fb5cfd1b"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-24"
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: cut and reprinted from the sources below",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "items/out/picture_frame_tall_poster/picture_frame_tall_poster.glb",
+    "page": "https://polyhaven.com/a/hanging_picture_frame_01",
+    "author": "James Ray Cock",
+    "licence": "CC0-1.0",
+    "sha256": "4dc73944dc4b578ddfc155277aa3663502bb6e140d6870ab744e369f91963e52",
+    "bytes": 1827860
+   },
+   {
+    "file": "downloads/prints/redoute_rose.jpg",
+    "page": "https://commons.wikimedia.org/wiki/File:Redoute_-_Rosa_gallica_purpuro-violacea_magna.jpg",
+    "author": "Pierre-Joseph Redoute (engraved by Langlois)",
+    "date": "1824",
+    "licence": "Public domain",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/9/9b/Redoute_-_Rosa_gallica_purpuro-violacea_magna.jpg",
+    "sha256": "26a435cd0e0ec0bc7c49577d9c6d1472608f358d65736ddcc790043d07339341",
+    "bytes": 1009156
+   }
+  ]
+ }
+}

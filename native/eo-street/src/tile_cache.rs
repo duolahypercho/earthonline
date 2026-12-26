@@ -109,6 +109,32 @@ impl<V> Inner<V> {
         drop(self.evict_taking(budget, keep_idle));
     }
 
+    /// Up to `batch` of the oldest tiles that are idle or over `budget`
+    /// (`TileCache::release_loading`).
+    fn take_oldest(&mut self, budget: usize, batch: usize) -> Vec<V> {
+        let mut oldest: Vec<(u64, Key)> = self.map.iter().map(|(&key, e)| (e.stamp, key)).collect();
+        if oldest.len() > batch {
+            oldest.select_nth_unstable(batch - 1);
+            oldest.truncate(batch);
+        }
+        oldest.sort_unstable();
+        let mut gone = Vec::with_capacity(oldest.len());
+        for (_, key) in oldest {
+            if self.map.len() <= 1 {
+                break;
+            }
+            let idle = self.map.get(&key).is_some_and(|e| e.used_s.saturating_add(IDLE_S) < self.now_s);
+            if !idle && self.bytes <= budget {
+                break;
+            }
+            if let Some(e) = self.map.remove(&key) {
+                self.bytes -= e.bytes;
+                gone.push(e.value);
+            }
+        }
+        gone
+    }
+
     /// `evict`, handing back the tiles it forgets: a caller that cuts
     /// thousands (`TileCache::set_loading`) frees them after the lock.
     fn evict_taking(&mut self, budget: usize, keep_idle: bool) -> Vec<V> {
@@ -198,6 +224,32 @@ impl<V: Clone + HeapBytes> TileCache<V> {
         drop(gone);
     }
 
+    /// `set_loading(false)` in steps (`--tile-release-steps`): at most `batch`
+    /// tiles are chosen and taken under the lock at a time, freed outside it,
+    /// then `pause`. The loading budget and no idle rule stay until the last
+    /// step, so no reader's insert makes the whole cut for us under the lock.
+    /// The same tiles go: the idle ones, then the oldest past the budget.
+    pub(crate) fn release_loading(&self, batch: usize, pause: std::time::Duration) {
+        loop {
+            let gone = {
+                let mut c = self.inner.lock().unwrap();
+                if !self.keep_idle() {
+                    return;
+                }
+                c.now_s = self.started.elapsed().as_secs().min(u32::MAX as u64) as u32;
+                c.take_oldest(self.base, batch.max(1))
+            };
+            let done = gone.len() < batch.max(1);
+            drop(gone);
+            if done {
+                break;
+            }
+            std::thread::sleep(pause);
+        }
+        // the rule as it was from here; what readers added meanwhile is little.
+        self.set_loading(false);
+    }
+
     /// The tiles held now.
     pub(crate) fn keys(&self) -> Vec<Key> {
         self.inner.lock().unwrap().map.keys().copied().collect()
@@ -278,6 +330,33 @@ mod tests {
         fn heap_bytes(&self) -> usize {
             self.0
         }
+    }
+
+    #[test]
+    fn a_release_in_steps_keeps_what_the_release_in_one_keeps() {
+        let filled = || {
+            let c = TileCache::new(1000);
+            c.set_loading(true);
+            for i in 0..300 {
+                c.insert((i, 0), Blob(7 + (i as usize % 13)));
+            }
+            // some are read again, so age is not the order of insertion
+            for i in (0..300).step_by(7) {
+                assert!(c.get((i, 0)).is_some());
+            }
+            c
+        };
+        let (one, steps) = (filled(), filled());
+        one.set_loading(false);
+        steps.release_loading(16, std::time::Duration::ZERO);
+        let keys = |c: &TileCache<Blob>| {
+            let mut k = c.keys();
+            k.sort_unstable();
+            k
+        };
+        assert_eq!(keys(&one), keys(&steps));
+        assert_eq!(one.held().bytes, steps.held().bytes);
+        assert!(steps.held().bytes <= 1000 && !steps.keep_idle());
     }
 
     #[test]

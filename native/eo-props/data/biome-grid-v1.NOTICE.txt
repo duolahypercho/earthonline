@@ -1,0 +1,28 @@
+biome-grid-v1.bin.gz: the ecoregion (hence plant realm and biome) and
+Koeppen-Geiger class of every place on Earth, on a 0.25 degree grid
+(eo-props veg_region::climate).
+
+Made by scripts/vegetation/build-biome-grid.py, read 2026-12-23.
+SHA-256 e5718d0e032ba944993db1075ce1f8d8754296b2ed45f537fd5cfc11a1a1d5d3, 132080 bytes.
+
+Changes made to the sources: ecoregion polygons drawn at 0.05 degrees and each
+0.25 degree cell given its land's commonest one (holes are not cut; smaller
+ecoregions are drawn over larger); climate classes resampled from the 0.1 degree
+map; cells with no land given the nearest land's values and marked as sea; the
+one record with no realm or biome ("Rock and Ice") numbered biome 15.
+
+1. Ecoregions 2017 (c) RESOLVE. Dinerstein et al. 2017, "An Ecoregion-Based
+   Approach to Protecting Half the Terrestrial Realm", BioScience 67(6):534-545,
+   doi:10.1093/biosci/bix014. CC BY 4.0 (stated on https://ecoregions.appspot.com/).
+   https://storage.googleapis.com/teow2016/Ecoregions2017.zip
+   SHA-256 be36d6209e443038d02e309f0447c6e7f2a62f5fe60c605ffe90d064952f2a60
+
+2. Koeppen-Geiger maps, version 2 (January 2026 correction), period 1991-2020.
+   Beck, H.E., T.R. McVicar, N. Vergopolan, A. Berg, N.J. Lutsko, A. Dufour,
+   Z. Zeng, X. Jiang, A.I.J.M. van Dijk, D.G. Miralles, "High-resolution (1 km)
+   Koeppen-Geiger maps for 1901-2099 based on constrained CMIP6 projections",
+   Scientific Data 10, 724 (2023), doi:10.1038/s41597-023-02549-6. CC BY 4.0
+   (stated in the text of https://www.gloh2o.org/koppen/, whose link under those
+   words points at the by-nc deed; the text allows commercial use).
+   koppen_geiger_tif.zip, https://ndownloader.figshare.com/files/61012822
+   SHA-256 bb84453d4541f1a0bc5a804ead83f483c19ce70f16a5197f6d3a7b6a63e65562

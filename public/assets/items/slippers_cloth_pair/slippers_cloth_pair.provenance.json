@@ -1,0 +1,174 @@
+{
+ "version": "things-slippers_cloth_pair-v1",
+ "title": "a pair of worn cloth slippers",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "two slippers modelled by script: rubber sole, fleece footbed with worn foot print, checked brushed-cloth vamp, heel counters trodden flat; all colour painted by script over CC0 scans"
+ ],
+ "pivotAnchor": "middle of the footprint at the standing height; front +Z",
+ "assets": {
+  "slippers_cloth_pair": {
+   "path": "external/household-items/slippers_cloth_pair/slippers_cloth_pair.glb",
+   "sha256": "f77ec744e9582f87e5961bc5e01a5dbd1599828a6974d40ad8e416bf65ef0e01",
+   "bytes": 3061340,
+   "triangles": 3524,
+   "dimensionsM": [
+    0.3257,
+    0.0618,
+    0.2973
+   ],
+   "sourceSha256": "f77ec744e9582f87e5961bc5e01a5dbd1599828a6974d40ad8e416bf65ef0e01",
+   "sourceBytes": 3061340
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Rubber004_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Rubber004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rubber004_1K-JPG.zip (zip sha256 d8933e73c3b983892209bb143ca4bc13a48e4d55720ab12f6e6a303c96c84a31)",
+   "sha256": "95f9182e8564db9a8c6510cd0c9e0656beec0e5a0212cc177e2abf8eb03820b9",
+   "bytes": 1150755
+  },
+  {
+   "file": "Rubber004_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Rubber004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rubber004_1K-JPG.zip (zip sha256 d8933e73c3b983892209bb143ca4bc13a48e4d55720ab12f6e6a303c96c84a31)",
+   "sha256": "a22ee35f51fa7bd971f703e8309b533420f965337c989f5e2cdfe1c822892d47",
+   "bytes": 2145653
+  },
+  {
+   "file": "Rubber004_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Rubber004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rubber004_1K-JPG.zip (zip sha256 d8933e73c3b983892209bb143ca4bc13a48e4d55720ab12f6e6a303c96c84a31)",
+   "sha256": "fd8171577db5a593e981ebd3fe487515aea9d20be28e1a6d2cd1e5475eb13e69",
+   "bytes": 759617
+  },
+  {
+   "file": "Fabric030_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "6388762708722de48cdbdfb4878b9ae6d8012de5948d564006067b629f0b84ef",
+   "bytes": 1681447
+  },
+  {
+   "file": "Fabric030_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "c9a8f4ff15527af0b226b8a8840405f944c45a32c2e4462864d3b0136827e6e2",
+   "bytes": 2682952
+  },
+  {
+   "file": "Fabric030_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "221bf708cb614b01ae83b856376fa79fff22dc249d8a397ab0f89dd3b7fe6da6",
+   "bytes": 866950
+  },
+  {
+   "file": "Fabric030_1K-JPG_AmbientOcclusion.jpg",
+   "page": "https://ambientcg.com/a/Fabric030",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+   "sha256": "c0f6be3cc6141868a44204dac5dc4a4f890ea585c0938bf9c06b7bf7ef99f802",
+   "bytes": 835879
+  }
+ ],
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "f49583fc4de1bd940067b8b2c6059849b09f5fb2f0e2927e980437047e6184cf",
+   "kit.py": "f5ac86c9ac975ccbb7a1abacaa48518972ab34f9a484620730114cffd1e2469f",
+   "build.py": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
+   "check.py": "9fe9fd6ab603e5c0c9b714cdbe47466b42a0d6f66cdf07f0ec06b8d9ae67cecf",
+   "slippers_cloth_pair.py": "6fa990a110189418feddb579df60ddd922571fce047c737c03795790fdf17147"
+  },
+  "blender": "5.3.0",
+  "date": "2026-12-24"
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Rubber004_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Rubber004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rubber004_1K-JPG.zip (zip sha256 d8933e73c3b983892209bb143ca4bc13a48e4d55720ab12f6e6a303c96c84a31)",
+    "sha256": "95f9182e8564db9a8c6510cd0c9e0656beec0e5a0212cc177e2abf8eb03820b9",
+    "bytes": 1150755
+   },
+   {
+    "file": "Rubber004_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Rubber004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rubber004_1K-JPG.zip (zip sha256 d8933e73c3b983892209bb143ca4bc13a48e4d55720ab12f6e6a303c96c84a31)",
+    "sha256": "a22ee35f51fa7bd971f703e8309b533420f965337c989f5e2cdfe1c822892d47",
+    "bytes": 2145653
+   },
+   {
+    "file": "Rubber004_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Rubber004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rubber004_1K-JPG.zip (zip sha256 d8933e73c3b983892209bb143ca4bc13a48e4d55720ab12f6e6a303c96c84a31)",
+    "sha256": "fd8171577db5a593e981ebd3fe487515aea9d20be28e1a6d2cd1e5475eb13e69",
+    "bytes": 759617
+   },
+   {
+    "file": "Fabric030_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "6388762708722de48cdbdfb4878b9ae6d8012de5948d564006067b629f0b84ef",
+    "bytes": 1681447
+   },
+   {
+    "file": "Fabric030_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "c9a8f4ff15527af0b226b8a8840405f944c45a32c2e4462864d3b0136827e6e2",
+    "bytes": 2682952
+   },
+   {
+    "file": "Fabric030_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "221bf708cb614b01ae83b856376fa79fff22dc249d8a397ab0f89dd3b7fe6da6",
+    "bytes": 866950
+   },
+   {
+    "file": "Fabric030_1K-JPG_AmbientOcclusion.jpg",
+    "page": "https://ambientcg.com/a/Fabric030",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Fabric030_1K-JPG.zip (zip sha256 82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0)",
+    "sha256": "c0f6be3cc6141868a44204dac5dc4a4f890ea585c0938bf9c06b7bf7ef99f802",
+    "bytes": 835879
+   }
+  ]
+ }
+}

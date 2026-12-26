@@ -1,0 +1,19 @@
+{
+ "item": "shower_rail_curtain",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.545,
+    0.0762,
+    0.165
+   ],
+   "max": [
+    -0.13,
+    1.95,
+    0.27
+   ]
+  }
+ ]
+}

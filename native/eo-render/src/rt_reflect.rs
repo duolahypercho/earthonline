@@ -19,12 +19,18 @@
 
 #[path = "lumen/reflection.rs"]
 mod reflection;
+mod hit_cache;
+mod waves;
+#[path = "rt_mirror.rs"]
+pub mod mirror;
+pub use crate::rt_gi::lumen::speed::{REFLECT_HIT_CACHE_SWITCHES as HIT_CACHE_SWITCHES, REFLECT_WAVES_SWITCHES as WAVES_SWITCHES};
 pub use reflection::{HEMISPHERE_SWITCHES, lumen_reflections_enabled, set_lumen_reflections, with_lumen_reflections};
 pub const LUMEN_REFLECTION_SWITCH: &str = "--lumen-reflections";
 pub const NO_LUMEN_REFLECTION_SWITCH: &str = "--no-lumen-reflections";
 pub const LUMEN_REFLECTION_SWITCHES: [&str; 2] = [LUMEN_REFLECTION_SWITCH, NO_LUMEN_REFLECTION_SWITCH];
 use crate::lighting;
 use crate::rt_gi::lumen::screen;
+use crate::rt_gi::lumen::waves::Shared;
 use crate::rt_scene::RtScene;
 use glam::{Mat4, Vec3};
 use std::sync::Mutex;
@@ -106,6 +112,10 @@ struct RtRefl {
     atmo_gain: [f32; 4],
     sky_weather: [f32; 4],
     size: [u32; 4],
+    /// (`--reflected-city`) on, where the far city starts and ends round the eye (m).
+    far_city: [f32; 4],
+    /// (`--reflect-read-only`) x its mode.
+    gates: [u32; 4],
 }
 
 /// What the pass did, for the bench JSON (`RtReflect::stats`).
@@ -116,6 +126,10 @@ pub struct RtReflectStats {
     pub glass_frames: u64,
     pub lumen_reflection_frames: u64,
     pub lumen_screen_trace_frames: u64,
+    /// (`--reflect-waves`) hits, misses and receivers left to the one kernel, of a recent frame.
+    pub waves: Option<[u32; 3]>,
+    /// (`--reflect-hit-cache`) of those hits, the ones lit in full.
+    pub hits_lit: Option<u32>,
     pub encode_ms_sum: f64,
     pub encode_ms_max: f64,
 }
@@ -126,6 +140,8 @@ impl RtReflectStats {
             "frames": self.frames, "traced_frames": self.traced_frames, "glass_frames": self.glass_frames,
             "lumen_reflection_frames":self.lumen_reflection_frames,
             "lumen_screen_trace_frames":self.lumen_screen_trace_frames,
+            "waves": self.waves.map(|[hits, misses, rest]| serde_json::json!({"hits": hits, "misses": misses, "rest": rest})),
+            "hits_lit": self.hits_lit,
             "encode_cpu_ms_mean": if self.frames > 0 { self.encode_ms_sum / self.frames as f64 } else { 0.0 },
             "encode_cpu_ms_max": self.encode_ms_max,
         })
@@ -164,6 +180,10 @@ struct Targets {
     glass_view: Option<wgpu::TextureView>,
     glass_bg: Option<wgpu::BindGroup>,
     trace: [wgpu::BindGroup; 2],
+    waves: Option<waves::Targets>,
+    /// What the trace writes for Lumen's resolve, per parity: radiance, geometry, direction.
+    #[cfg(test)]
+    sampled: Option<[[wgpu::TextureView; 3]; 2]>,
     resolve: Option<[wgpu::BindGroup; 2]>,
     temporal: [wgpu::BindGroup; 2],
     atrous: [Vec<wgpu::BindGroup>; 2],
@@ -231,14 +251,22 @@ pub struct RtReflect {
     hybrid_dummies: Option<wgpu::TextureView>,
     bgl_frame: wgpu::BindGroupLayout,
     bgl_trace: wgpu::BindGroupLayout,
+    /// (`--one-light-cache` bit 4) the gather's cells.
+    read_cells: Option<std::sync::Arc<crate::rt_gi::lumen::hit_cache::Cells>>,
     bgl_glass: wgpu::BindGroupLayout,
     bgl_temporal: wgpu::BindGroupLayout,
     bgl_atrous: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
+    /// (`--reflect-waves`) in place of `trace`.
+    waves: Option<waves::Waves>,
     lumen: Option<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
     hemisphere: bool,
     screen_fallback: Option<screen::Frame>,
     trace_glass: wgpu::ComputePipeline,
+    /// (`--car-sharp-reflections`)
+    mirror: Option<mirror::Mirror>,
+    /// (`--traced-cache-any-hit`) the two traces with the cache's yes-or-no visibility.
+    any_hit: Option<[wgpu::ComputePipeline; 2]>,
     temporal: wgpu::ComputePipeline,
     atrous: wgpu::ComputePipeline,
     state: Mutex<State>,
@@ -255,15 +283,30 @@ pub struct RtReflect {
 /// command line; the last of the two wins.
 pub fn traced_windows_from_args() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
+    let on = *ON.get_or_init(|| {
         let args: Vec<String> = std::env::args().collect();
-        traced_windows_in(&args)
-    })
+        // (`--real-windows` brings them; `--no-traced-windows` still leaves them out)
+        traced_windows_in(&args) || (crate::rooms::real_windows_in(&args) && !args.iter().any(|a| a == "--no-traced-windows"))
+    });
+    crate::lab::toggle_bool("traced_windows", on)
 }
 
 /// Whether `--traced-windows` is the last of it and `--no-traced-windows` in `args` (neither: off).
 pub fn traced_windows_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| *a == "--traced-windows" || *a == "--no-traced-windows").is_some_and(|a| a == "--traced-windows")
+}
+
+/// `--glass-detail` (`--no-glass-detail`; off by default, `--real-windows` brings it): the traced
+/// glass reflection meets the trees' own alpha-tested leaves, not their closed stand-ins, and
+/// the walls' relief (rt_reflect.wgsl `rr_leaf_hit`, rt_scene.wgsl `rt_fine`).
+pub fn glass_detail_from_args() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| glass_detail_in(&std::env::args().collect::<Vec<_>>()));
+    crate::lab::toggle_bool("glass_detail", on)
+}
+
+pub fn glass_detail_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| *a == "--glass-detail" || *a == "--no-glass-detail").map_or_else(|| crate::rooms::real_windows_in(args), |a| a == "--glass-detail")
 }
 
 /// One invocation can shade a 2 x 2 region of a distant flat pane. No tier implies it.
@@ -324,8 +367,16 @@ pub fn shader_source() -> String {
 }
 
 fn source_with_hemisphere(hemisphere: bool) -> String {
+    composed(hemisphere, "")
+}
+
+/// The module's source, with a pass of its own (`mirror::pass`) after the reflection's code.
+pub(crate) fn composed(hemisphere: bool, own: &str) -> String {
     let features = crate::look::shader_features();
-    let mut body = reflection::shader(String::from(crate::wgsl!("rt_reflect.wgsl")), hemisphere);
+    let mut body = mirror::guard(reflection::shader(crate::rooms_reflect_rooms::reflection(crate::reflected_city::shader(String::from(crate::wgsl!("rt_reflect.wgsl")))), hemisphere));
+    body.push_str(&crate::lamp_glow::mirrors_wgsl()); // rt_scene.wgsl `rt_own_light`: a mirror shows a lamp's face
+    body.push_str(own);
+    body = crate::pane_mirror::opaque(body); // (`--pane-hit-light`) a mirrored leaf's light
     if features.dynamic_lighting && features.radiance_cache {
         body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
     }
@@ -378,10 +429,12 @@ impl RtReflect {
     }
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene) -> Self {
-        Self::new_with_cache(device, queue, scene, None)
+        Self::new_with_cache(device, queue, scene, None, None)
     }
 
-    pub fn new_with_cache(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene, cache: Option<&crate::radiance_cache::RadianceCache>) -> Self {
+    /// `cells` are the gather's, where the launch has them.
+    pub(crate) fn new_with_cache(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene, cache: Option<&crate::radiance_cache::RadianceCache>,
+        cells: Option<&std::sync::Arc<crate::rt_gi::lumen::hit_cache::Cells>>) -> Self {
         let f = crate::look::shader_features();
         let cache = cache.filter(|_| f.dynamic_lighting && f.radiance_cache);
         let config = RtReflectConfig::from_env();
@@ -436,8 +489,16 @@ impl RtReflect {
                 entries: &[e(0, tex), e(1, tex), e(10, tex), e(4, store(RESULT_FORMAT))],
             })
         });
-        let bgl_trace = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-trace"), entries: &trace_entries });
-        let bgl_glass = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-glass"), entries: &[e(4, store(RESULT_FORMAT))] });
+        // (`--one-light-cache` bit 4) the trace kernels read the gather's cells at their hits
+        let read_cells = cells.filter(|_| crate::one_light_cache::launched() && cache.is_some()).cloned();
+        let with_cells = |mut entries: Vec<wgpu::BindGroupLayoutEntry>| {
+            if read_cells.is_some() {
+                entries.extend([31, 32].map(crate::rt_gi::lumen::hit_cache::lookup_entry));
+            }
+            entries
+        };
+        let bgl_trace = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-trace"), entries: &with_cells(trace_entries.clone()) });
+        let bgl_glass = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-reflect-bgl-glass"), entries: &with_cells(vec![e(4, store(RESULT_FORMAT))]) });
         let bgl_temporal = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-reflect-bgl-temporal"),
             entries: &[e(0, tex), e(1, tex), e(2, tex), e(3, tex), e(8, tex), e(4, store(RESULT_FORMAT)), e(5, store(MOMENTS_FORMAT))],
@@ -447,31 +508,50 @@ impl RtReflect {
             entries: &[e(0, tex), e(1, tex), e(2, tex), e(4, store(RESULT_FORMAT)), e(6, store(Z_FORMAT)), e(7, ubuf)],
         });
         let hemisphere = reflection::hemisphere_active();
+        let source = source_with_hemisphere(hemisphere);
+        // (`--one-light-cache` bit 4) every kernel cut from it reads the cells at its hits
+        let source = if read_cells.is_some() { reads_cells(&source) } else { source };
+        let any_hit_source = crate::rt_near::build_cache().then(|| crate::rt_near::cache_any_hit(&source)).flatten();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt_reflect.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(source_with_hemisphere(hemisphere).into()),
+            source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
         });
-        let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| {
+        let pipe_in = |module: &wgpu::ShaderModule, label: &str, bgl: &wgpu::BindGroupLayout| {
             let mut groups = vec![Some(scene.bind_group_layout()), Some(&bgl_frame), Some(bgl)];
             if let Some(c) = cache.filter(|_| label == "rr_trace" || label == "rr_trace_glass") {
                 groups.push(Some(c.sample_bind_group_layout()));
             }
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &groups, immediate_size: 0 });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module: &module, entry_point: Some(label), compilation_options: Default::default(), cache: None })
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module, entry_point: Some(label), compilation_options: Default::default(), cache: None })
         };
+        let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| pipe_in(&module, label, bgl);
         let trace = pipe("rr_trace", &bgl_trace);
+        let shared = Shared { scene, frame: &bgl_frame, cache: cache.map(|c| c.sample_bind_group_layout()), cells };
+        let waves = waves::Waves::new(device, &shared, &with_cells(trace_entries.clone()), &source);
         let lumen = resolve.map(|layout| {
             let pipeline = pipe("lr_resolve", &layout);
             (layout, pipeline)
         });
         let trace_glass = pipe("rr_trace_glass", &bgl_glass);
+        let mirror = mirror::Mirror::new(device, scene, &bgl_frame, cache.map(|c| c.sample_bind_group_layout()), read_cells.clone(), || {
+            let source = composed(hemisphere, &mirror::pass());
+            if read_cells.is_some() { reads_cells(&source) } else { source }
+        });
         let temporal = pipe("rr_temporal", &bgl_temporal);
         let atrous = pipe("rr_atrous", &bgl_atrous);
+        let any_hit = any_hit_source.map(|code| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("rt_reflect.wgsl, cache any hit"),
+                source: wgpu::ShaderSource::Wgsl(code.into()),
+            });
+            [pipe_in(&module, "rr_trace", &bgl_trace), pipe_in(&module, "rr_trace_glass", &bgl_glass)]
+        });
         Self {
             config,
             glass_rt: AtomicBool::new(false),
             adaptive_glass: f.adaptive_glass,
             bounce_cache: cache.map(|c| c.sample_bind_group().clone()),
+            read_cells,
             hybrid_reflect,
             device: device.clone(),
             queue: queue.clone(),
@@ -485,10 +565,13 @@ impl RtReflect {
             bgl_temporal,
             bgl_atrous,
             trace,
+            waves,
             lumen,
             hemisphere,
             screen_fallback,
             trace_glass,
+            mirror,
+            any_hit,
             temporal,
             atrous,
             state: Mutex::new(State { frame: 0, made: None, glass_ready: false, targets: None, frame_bgs: Vec::new(), hybrid_ssr: None, active_size: None, stats: RtReflectStats::default() }),
@@ -569,6 +652,17 @@ impl RtReflect {
         self.state.lock().unwrap().targets.as_ref().map(|t| t.bytes).unwrap_or(0)
     }
 
+    /// (`--one-light-cache` bit 4) the trace bind groups' two cell buffers.
+    fn cell_entries(&self) -> Vec<wgpu::BindGroupEntry<'_>> {
+        self.read_cells.as_ref().map_or(vec![], |c| {
+            let (cells, tags) = c.lookup();
+            vec![
+                wgpu::BindGroupEntry { binding: 31, resource: cells.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 32, resource: tags.as_entire_binding() },
+            ]
+        })
+    }
+
     fn make_targets(&self, size: (u32, u32), full_size: (u32, u32), glass_on: bool) -> Targets {
         let d = &self.device;
         let cur = target(d, "rt-reflect-sample", size, RESULT_FORMAT);
@@ -585,7 +679,9 @@ impl RtReflect {
         }
         let (glass_view, glass_bg, glass_bytes) = if glass_on {
             let gv = target(d, "rt-reflect-glass", full_size, RESULT_FORMAT);
-            let gbg = bg(&self.bgl_glass, &[wgpu::BindGroupEntry { binding: 4, resource: T(&gv) }]);
+            let mut entries = vec![wgpu::BindGroupEntry { binding: 4, resource: T(&gv) }];
+            entries.extend(self.cell_entries());
+            let gbg = bg(&self.bgl_glass, &entries);
             let gb = full_size.0 as u64 * full_size.1 as u64 * 8;
             (Some(gv), Some(gbg), gb)
         } else {
@@ -600,7 +696,11 @@ impl RtReflect {
         let trace = [0, 1].map(|p| {
             let mut entries = vec![be(4, T(&cur)), be(5, T(&g[p]))];
             if let Some((rays, _, _)) = &lumen { entries.push(be(9, T(rays))); }
+            entries.extend(self.cell_entries());
             bg(&self.bgl_trace, &entries)
+        });
+        let waves = self.waves.as_ref().zip(lumen.as_ref()).and_then(|(waves, (rays, ..))| {
+            waves.targets(d, size, [0, 1].map(|p: usize| [(4, &cur), (5, &g[p]), (9, rays)]))
         });
         let input = lumen.as_ref().map_or(&cur, |(_, radiance, _)| radiance);
         let temporal = [0, 1].map(|p| {
@@ -618,9 +718,15 @@ impl RtReflect {
             v
         });
         let px = size.0 as u64 * size.1 as u64;
-        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 2 * 8 + 8 + 4) + glass_bytes + if lumen.is_some() { px * 24 } else { 0 };
+        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 2 * 8 + 8 + 4) + glass_bytes + if lumen.is_some() { px * 24 } else { 0 }
+            + waves.as_ref().map_or(0, |w| w.bytes);
+        #[cfg(test)]
+        let sampled = lumen.as_ref().map(|(rays, ..)| [0, 1].map(|p: usize| [cur.clone(), g[p].clone(), rays.clone()]));
         let resolve = lumen.map(|(_, _, groups)| groups);
-        Targets { size, full_size, out_view: out, z_view: z, glass_view, glass_bg, trace, resolve, temporal, atrous, bytes }
+        Targets {
+            #[cfg(test)]
+            sampled,
+            size, full_size, out_view: out, z_view: z, glass_view, glass_bg, trace, waves, resolve, temporal, atrous, bytes }
     }
 
     /// The frame's pass, after the city's opaque pass and the scene's
@@ -731,6 +837,9 @@ impl RtReflect {
         };
         st.frame = st.frame.wrapping_add(1);
         let prev = st.made.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
+        if prev.is_none() {
+            crate::cache_log::history("reflection_history", st.made.is_some(), u64::from(size.0) * u64::from(size.1));
+        }
         let sky_o = look.sky.options();
         let clouds_on = if sky_o.clouds && sky_o.volumetric_clouds { 1.0 } else { 0.0 };
         let phys_on = if sky_o.phys_sky && (!scene.regional || sky_o.atmosphere) { 1.0 } else { 0.0 };
@@ -748,7 +857,12 @@ impl RtReflect {
         } else {
             [[0.0; 4]; 2]
         };
-        let u = RtRefl {
+        let any_hit = self.any_hit.as_ref().filter(|_| crate::rt_near::cache_active());
+        let waves = self.waves.as_ref().zip(st.targets.as_ref().unwrap().waves.as_ref()).filter(|_| any_hit.is_none());
+        let cells = waves.and_then(|(waves, held)| waves.cells(held));
+        let mut prev_height = prev.filter(|_| look.options.wave_optics).map(Cam::height_plane).unwrap_or_default();
+        prev_height[3] = cells.map_or(0., |frame| (frame % (1 << 23)) as f32);
+        let mut u = RtRefl {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
             prev_vp: prev.map(|p| p.vp.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
@@ -759,27 +873,40 @@ impl RtReflect {
                     p.fwd.extend(packed).to_array()
                 })
                 .unwrap_or([0.0; 4]),
-            prev_height: prev.filter(|_| look.options.wave_optics).map(Cam::height_plane).unwrap_or_default(),
+            prev_height,
             params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, cfg.max_frames],
             limits: [cfg.fade_start_m, cfg.fade_end_m, cfg.max_rough, cfg.clamp],
             sky_flags: [clouds_on, phys_on, beam, if glass_on { 1.0 } else { 0.0 }],
             atmo_gain,
             sky_weather,
             size: [size.0, size.1, size_full.0, size_full.1],
+            far_city: crate::reflected_city::uniform(scene.regional, scene.config.scene_radius_m),
+            gates: [crate::reflect_read_only::mode(), 0, 0, 0],
         };
+        if mirror::skips() {
+            u.sky_flags[3] += mirror::SKIP;
+            if crate::ray_guards::shell_late() { u.sky_flags[3] += mirror::LATE; }
+        }
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
+        crate::uniform_dump::note("rt-reflect", bytemuck::bytes_of(&u));
         let p = (st.frame % 2) as usize;
         let t = st.targets.as_ref().unwrap();
+        if let Some((_, held)) = waves { held.reset(enc); }
+        let mirror = self.mirror.as_ref().zip(t.glass_view.as_ref()).filter(|(m, _)| m.begin(enc, &self.queue));
         {
             let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
             let split = probe_ts.is_some() && self.lumen.is_some();
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-reflect"), timestamp_writes: lighting::compute_range_writes(ts, lighting::Q_RT_REFLECT, true, !split) });
             pass.set_bind_group(0, scene.bind_group(), &[]);
             pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
-            pass.set_pipeline(&self.trace);
-            pass.set_bind_group(2, &t.trace[p], &[]);
             if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
-            pass.dispatch_workgroups(groups.0, groups.1, 1);
+            if let Some((waves, held)) = waves {
+                waves.dispatch(&mut pass, held, p, groups, cells.is_some());
+            } else {
+                pass.set_pipeline(any_hit.map_or(&self.trace, |a| &a[0]));
+                pass.set_bind_group(2, &t.trace[p], &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+            }
             if let Some((_, pipeline)) = &self.lumen {
                 if split {
                     drop(pass);
@@ -820,17 +947,23 @@ impl RtReflect {
                     pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
                 }
                 let span = if self.adaptive_glass { 16 } else { 8 };
-                let full_groups = (size_full.0.div_ceil(span), size_full.1.div_ceil(span));
-                pass.set_pipeline(&self.trace_glass);
+                // (`--whole-panes`) the shared blocks move up to a pixel back over the picture's edge
+                let over = u32::from(crate::whole_panes::on());
+                let full_groups = ((size_full.0 + over).div_ceil(span), (size_full.1 + over).div_ceil(span));
+                pass.set_pipeline(any_hit.map_or(&self.trace_glass, |a| &a[1]));
                 pass.set_bind_group(2, gbg, &[]);
                 if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
                 pass.dispatch_workgroups(full_groups.0, full_groups.1, 1);
+                if let Some((mirror, target)) = mirror { mirror.dispatch(&self.device, &mut pass, target, size_full); }
             } else {
                 drop(pass);
                 lighting::empty_span(enc, ts, lighting::Q_RT_GLASS, "rt-glass (off)");
             }
         }
         let out = (t.out_view.clone(), t.z_view.clone());
+        if let Some((mirror, _)) = mirror { mirror.observe(enc); }
+        st.stats.waves = waves.and_then(|(_, held)| held.observe(enc));
+        st.stats.hits_lit = waves.filter(|_| cells.is_some()).and_then(|(waves, held)| waves.observe_lit(enc, held));
         st.made = Some(Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) });
         st.glass_ready = t.glass_view.is_some();
         st.stats.traced_frames += 1;
@@ -848,7 +981,7 @@ impl RtReflect {
     /// What the composite takes from a result (rt_composite.rs `RtResult`).
     pub fn composite_input<'a>(&self, result: &'a wgpu::TextureView, z: &'a wgpu::TextureView) -> crate::rt_composite::RtResult<'a> {
         let c = self.config;
-        crate::rt_composite::RtResult { result, z, weight: c.weight, fade: (c.fade_start_m, c.fade_end_m), keep: c.max_rough, debug: c.debug }
+        crate::rt_composite::RtResult { result, z, weight: c.weight, fade: (c.fade_start_m, c.fade_end_m), keep: c.max_rough, debug: mirror::debug(c.debug) }
     }
 
     /// The result's views (tests).
@@ -857,8 +990,69 @@ impl RtReflect {
     }
 }
 
+/// (`--one-light-cache` bit 4) `source` with a hit's bounced light taken from the gather's
+/// cell there, which holds the hit's whole light; the world probes are asked only while the
+/// bit is off. A hit without a cell keeps its direct light and gets the sky as outside the
+/// probes' volume.
+pub(crate) fn reads_cells(source: &str) -> String {
+    let mut s = source.to_owned();
+    // (only the lighting of `--dynamic-lighting` asks the probes at a hit)
+    if !s.contains("    let bounce = rc_sample_irradiance(o + h.t * d, h.n, -d);\n") {
+        return s;
+    }
+    crate::rt_waves::swap(&mut s, "    let bounce = rc_sample_irradiance(o + h.t * d, h.n, -d);\n", "    var bounce = vec4f(0.);
+    if ((br_bits() & 4u) != 0u) {
+        let br_slot = br_hit(o + h.t * d, d, h.t);
+        br_tally(select(9u, 8u, br_slot != LH_NONE));
+        if (br_slot != LH_NONE) { return lh_cells[br_slot].light; }
+    } else {
+        bounce = rc_sample_irradiance(o + h.t * d, h.n, -d);
+    }
+");
+    crate::rt_gi::lumen::hit_cache::hits_read_cells(&mut s, "rr.cam.xyz");
+    s
+}
+
 #[cfg(test)]
 mod tests {
+    /// (`--one-light-cache` bit 4) both trace kernels read the cells and validate.
+    #[test]
+    fn one_light_cache_reflections_read_the_cells() {
+        use wgpu::naga;
+        crate::radiance_cache::with_lumen_radiance_cache(true, || {
+            super::waves::tests::launch(super::waves::tests::play(), false, || crate::one_light_cache::with_launched(|| {
+                let s = super::reads_cells(&super::source_with_hemisphere(false));
+                assert!(s.contains("br_hit(o + h.t * d, d, h.t)"), "no probe bounce to replace");
+                // a hit without a cell is counted, leaves the bounce uncovered and so keeps the
+                // sky term and its direct light: never nothing
+                assert!(s.contains("br_tally(select(9u, 8u, br_slot != LH_NONE));"));
+                assert!(s.contains("var bounce = vec4f(0.);"));
+                assert!(s.contains("fallback = (1.0 - coverage) * rr.params.z * rt_sun_visible(p, sky_dir, rr.fwd.w);"));
+                assert!(s.contains("let direct = rt_hit_light_ex(h, o, d, fallback,"));
+                let module = naga::front::wgsl::parse_str(&s).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
+                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
+                for (name, text) in waves::kernel_texts(&s).into_iter().chain([("mirror", super::mirror::with_enabled(true, || super::reads_cells(&super::composed(false, &super::mirror::pass()))))]) {
+                    assert!(text.contains("br_hit("), "{name}");
+                    let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&text)));
+                }
+                for entry in ["rr_trace", "rr_trace_glass"] {
+                    let at = module.entry_points.iter().position(|e| e.name == entry).unwrap();
+                    let used = info.get_entry_point(at);
+                    let buffers = module.global_variables.iter()
+                        .filter(|(h, v)| matches!(v.space, naga::AddressSpace::Storage { .. } | naga::AddressSpace::Uniform) && !used[*h].is_empty())
+                        .count();
+                    eprintln!("{entry}: {buffers} buffers");
+                    assert!(buffers <= 30, "{entry}: {buffers} buffers");
+                }
+            }));
+        });
+    }
+
     use super::*;
 
     #[test]
@@ -992,7 +1186,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
         let shader = crate::look::with_shader_features(f, || crate::look::sf_select(crate::wgsl!("rt_reflect.wgsl")));
         let start = shader.find("fn rr_share_glass(").unwrap();
         let end = shader.find("fn rr_glass_mirror(").unwrap();
+        let base = shader.find("// The lower corner of a 2 x 2 block").unwrap()..shader.find("@compute @workgroup_size(8, 8)\nfn rr_trace_glass(").unwrap();
         let body = shader[start..end]
+            .replace(&shader[base], "")
             .replace("@compute @workgroup_size(8, 8)", "")
             .replace("@builtin(global_invocation_id) ", "")
             .replace("textureLoad(rr_gb_n, ", "normal(")
@@ -1022,6 +1218,7 @@ fn normal(p: vec2i, mip: i32) -> vec4f {
 fn response(p: vec2i, mip: i32) -> vec4f {
     return vec4f(select(1., 0., which == 6u && all(p == vec2i(1))));
 }
+fn rr_share_base(g: vec2u) -> vec2i { return vec2i(g * 2u); }
 fn rr_glass_mirror(n: vec4f, c: vec4f, g: vec4f, d: vec4f, z: f32) -> vec4f {
     rays += 1.;
     return vec4f(c.xyz, 10.);
@@ -1186,6 +1383,80 @@ fn furnace() {
                 let glass = crate::look::with_shader_features(crate::look::ShaderFeatures { window_glass: true, ..base }, shader_source);
                 assert!(!glass.contains("wg_window_hit") && !glass.contains("WG_SHELL_M"), "--window-glass alone: none of the switch's code");
             }
+        }
+    }
+
+    #[test]
+    fn glass_detail_follows_real_windows_unless_told() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!glass_detail_in(&a(&["--play", "--play-look", "--glass-rt"])), "off by default");
+        assert!(glass_detail_in(&a(&["--real-windows"])));
+        assert!(!glass_detail_in(&a(&["--no-glass-detail", "--real-windows"])));
+        assert!(glass_detail_in(&a(&["--glass-detail"])));
+    }
+
+    /// (`--glass-detail`) the leaves and the relief validate with each form of the solid trace, and
+    /// the leaf query is absent without the switch or without the leaves it reads.
+    #[test]
+    fn glass_detail_validates_and_is_absent_when_off() {
+        for (photoreal, trace_cutouts) in [(false, false), (true, false), (true, true)] {
+            for physical_materials in [false, true] {
+                let base = crate::look::ShaderFeatures {
+                    photoreal, trace_authored: trace_cutouts, physical_materials,
+                    rt_reflect: true, unified_reflect: true, glass_rt: true, traced_windows: true, rt_shadows: true, rt_leaf_shadows: true,
+                    ..crate::look::ShaderFeatures::NONE
+                };
+                let on = crate::look::with_shader_features(crate::look::ShaderFeatures { glass_detail: true, ..base }, shader_source);
+                assert!(on.contains("fn rr_leaf_hit(") && on.contains("const RT_GLASS_DETAIL: bool = true;"));
+                crate::cache_visibility_test::validate(&on);
+                let bare = crate::look::ShaderFeatures { glass_detail: true, rt_leaf_shadows: false, ..base };
+                for f in [base, bare] {
+                    let off = crate::look::with_shader_features(f, shader_source);
+                    assert!(!off.contains("fn rr_leaf_hit(") && off.contains("const RT_GLASS_DETAIL: bool = false;"));
+                    crate::cache_visibility_test::validate(&off);
+                }
+            }
+        }
+    }
+
+    /// (`--glass-detail`) The shader's own packing, through a ten-bit store: the traced mirror
+    /// turns by a sixth of what the plain store turned it, and a plain reader still gets the normal.
+    #[test]
+    fn a_pane_normal_keeps_its_mirror_still_gpu() {
+        let common = crate::look::with_shader_features(crate::look::ShaderFeatures { glass_detail: true, ..crate::look::ShaderFeatures::NONE },
+            || crate::look::sf_select(crate::wgsl!("look_common.wgsl")));
+        let start = common.find("const LK_PANE_TOP").unwrap();
+        let body = &common[start..start + common[start..].find("return normalize(q);\n}\n").unwrap() + 23];
+        let src = String::from(r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+fn store(e: vec3f) -> vec3f { return floor(e * 1023.0 + 0.5) / 1023.0; }
+fn turn(a: vec3f, b: vec3f) -> f32 { return 2.0 * degrees(length(a - b)); }
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) gid: vec3u) {
+    var sum = vec2f(0.0);
+    var most = vec2f(0.0);
+    for (var i = 0u; i < 512u; i++) {
+        // row 0 all round and near upright (a street's panes), row 1 any way, row 2 along the diagonals
+        let k = f32(gid.x * 512u + i);
+        let a = select(k * 2.3999632, 0.7853982 + 1.5707963 * f32(i & 3u) + (k / 65536.0 - 0.5) * 0.01, gid.y == 2u);
+        let y = select((fract(k * 0.7548777) - 0.5) * 0.03, fract(k * 0.7548777) * 2.0 - 1.0, gid.y == 1u);
+        let h = sqrt(1.0 - y * y);
+        let n = vec3f(h * cos(a), y, h * sin(a));
+        let e = store(lk_pane_pack(n));
+        let was = turn(n, normalize(store(n * 0.5 + 0.5) * 2.0 - 1.0));
+        let now = turn(n, lk_pane_unpack(e));
+        let plain = turn(n, normalize(e * 2.0 - 1.0));
+        sum += vec2f(was, now);
+        most = max(most, vec2f(now, plain));
+    }
+    results[2u * (gid.y * 64u + gid.x)] = vec4f(sum / 512.0, most);
+}
+"#) + body;
+        crate::cache_visibility_test::validate(&src);
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 64, 3) else { return };
+        for (i, r) in rows.iter().enumerate() {
+            assert!(r[1] < 0.02 && r[1] * 4.0 < r[0] && r[2] < 0.04, "group {i}: mean was {} now {}, most {} degrees", r[0], r[1], r[2]);
+            assert!(r[3] < 0.8, "group {i}: a plain reader is {} degrees out", r[3]);
         }
     }
 

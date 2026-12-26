@@ -1,0 +1,108 @@
+{
+ "version": "items-crate_plastic-v1",
+ "title": "plastic_crate_01",
+ "author": "PierreB3D",
+ "page": "https://polyhaven.com/a/plastic_crate_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "turned 90 degrees about +Y so the long-side faces +Z",
+  "origin on the floor at the centre of the body footprint (offset [0.0, 0.0, 0.0] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "painted out a printed maker name in plastic_crate_01 at (1258, 556, 1402, 792) of 2048 px, all three maps",
+  "painted out a printed maker name in plastic_crate_01 at (1288, 1922, 1522, 2042) of 2048 px, all three maps"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "long-side",
+ "bulb": null,
+ "assets": {
+  "crate_plastic": {
+   "path": "external/household-items/crate_plastic/crate_plastic.glb",
+   "sha256": "bcd476a3508750bc5f2454cbe9dd05ff0076ca12048b6304ca5dae38ee91a4e1",
+   "bytes": 5780748,
+   "triangles": 18320,
+   "dimensionsM": [
+    0.408,
+    0.2642,
+    0.298
+   ],
+   "sourceSha256": "bcd476a3508750bc5f2454cbe9dd05ff0076ca12048b6304ca5dae38ee91a4e1",
+   "sourceBytes": 5780748
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "plastic_crate_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/plastic_crate_01/plastic_crate_01.bin",
+   "sha256": "59b307238a27f304739aeef0b1c9622d1e4efb31a96d805d2cfc0c461f9bb06d",
+   "bytes": 789920
+  },
+  {
+   "file": "plastic_crate_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/plastic_crate_01/plastic_crate_01_2k.gltf",
+   "sha256": "6025a560093a2513720e98d39bdc4e4a1477c630fb5f36c4fc24f89443cde2fc",
+   "bytes": 2793
+  },
+  {
+   "file": "textures/plastic_crate_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_crate_01/plastic_crate_01_arm_2k.jpg",
+   "sha256": "5eacb0a5d7facfc2dfd9ad4dda7f14f1bf314f3804c173d6790f6e0369a4b6be",
+   "bytes": 3549816
+  },
+  {
+   "file": "textures/plastic_crate_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_crate_01/plastic_crate_01_diff_2k.jpg",
+   "sha256": "3fa112fc8c4e0ca811330496bddab8825503b9eaccbcca5b2963fb9ff459b0ab",
+   "bytes": 1941465
+  },
+  {
+   "file": "textures/plastic_crate_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_crate_01/plastic_crate_01_nor_gl_2k.jpg",
+   "sha256": "336070f8a5df854defcd5dee12e501af0d0d4320749db3e828bea05e352f5d90",
+   "bytes": 2739010
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "PierreB3D",
+  "link": "https://polyhaven.com/a/plastic_crate_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "plastic_crate_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/plastic_crate_01/plastic_crate_01.bin",
+    "sha256": "59b307238a27f304739aeef0b1c9622d1e4efb31a96d805d2cfc0c461f9bb06d",
+    "bytes": 789920
+   },
+   {
+    "file": "plastic_crate_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/plastic_crate_01/plastic_crate_01_2k.gltf",
+    "sha256": "6025a560093a2513720e98d39bdc4e4a1477c630fb5f36c4fc24f89443cde2fc",
+    "bytes": 2793
+   },
+   {
+    "file": "textures/plastic_crate_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_crate_01/plastic_crate_01_arm_2k.jpg",
+    "sha256": "5eacb0a5d7facfc2dfd9ad4dda7f14f1bf314f3804c173d6790f6e0369a4b6be",
+    "bytes": 3549816
+   },
+   {
+    "file": "textures/plastic_crate_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_crate_01/plastic_crate_01_diff_2k.jpg",
+    "sha256": "3fa112fc8c4e0ca811330496bddab8825503b9eaccbcca5b2963fb9ff459b0ab",
+    "bytes": 1941465
+   },
+   {
+    "file": "textures/plastic_crate_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/plastic_crate_01/plastic_crate_01_nor_gl_2k.jpg",
+    "sha256": "336070f8a5df854defcd5dee12e501af0d0d4320749db3e828bea05e352f5d90",
+    "bytes": 2739010
+   }
+  ]
+ }
+}

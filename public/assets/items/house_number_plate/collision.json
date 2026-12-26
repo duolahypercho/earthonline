@@ -1,0 +1,19 @@
+{
+ "item": "house_number_plate",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.125,
+    -0.059,
+    -0.0
+   ],
+   "max": [
+    0.125,
+    0.059,
+    0.017
+   ]
+  }
+ ]
+}

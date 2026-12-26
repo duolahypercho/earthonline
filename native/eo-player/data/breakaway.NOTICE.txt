@@ -1,0 +1,5 @@
+breakaway.json: what street furniture gives way to a car, by its catalogue name (eo-player breakaway.rs, `--breakaway-props`).
+
+Values are taken from makers' data sheets and published test reports, worked out from them, or estimated. The sources are named, no text or picture of theirs is held.
+
+Licence: Apache-2.0 (original work of Earth Online contributors; every value names its source in its own record, or is marked estimate or derived).

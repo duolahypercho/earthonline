@@ -1201,6 +1201,8 @@ var<private> room_daylight: f32;
 var<private> measured_room: bool;
 var<private> room_diffuse: vec3<f32>;
 var<private> surface_fixture: vec3<f32>;
+// (`--facade-sun`, facade_sun.wgsl) the sun off the glass across the street, against the open sun's
+var<private> facade_sun: f32 = 0.0;
 var<private> dielectric_scale: f32;
 
 // Site irradiance is set by the fitted garden and exterior plaster receivers.
@@ -2221,7 +2223,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 direct_s = direct_s + key * brdf_sheen(n, v, l, sheen_col, 0.48) * sheen_w;
             }
         }
-        if (glass && !is_water) {
+        if (glass && !is_water && RM_REAL_WIN && rw_pane_r > 0.0) {
+            // (`--real-windows`) as below for the reflection: the sun's own glint keeps its colour
+        } else if (glass && !is_water) {
             // Physical low-E coated architectural glazing interference at grazing incidence.
             let opd_glass = 340.0 + 180.0 * sin(world.x * 0.09 + world.z * 0.08 + world.y * 0.05);
             let f_tf = brdf_thin_film_fresnel(brdf_vh, f0, opd_glass, 1.54);
@@ -2291,6 +2295,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         rim_diffuse *= lk_diffuse_transmission(f0, rough, dot(n,v), rnl);
     }
     direct_d = direct_d + rim * rim_diffuse / LK_PI;
+// sf:WEATHER_FX_FLOOR+
+    if (facade_sun > 0.0 && lk_is_out) { direct_d += lk_sun_col * (facade_sun * lk_out_w) * diffuse / LK_PI; }
+// sf:end
 // sf:WAVE_OPTICS+
     rim *= 1.0 - lm_beach_film;
 // sf:end
@@ -2942,13 +2949,34 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 rad = fa_probe_sample(r, fa_probe_lod(rough));
                 lk_base_closed = 0.;
 // sf:end
-// sf:AAA_BUILDINGS+
+// sf:AAA_BUILDINGS&!PROBE_HANDOVER+
                 if (!SF_AAA_BRDF || sharp > 0.0 || lk_phys() <= 0.0) {
                     rad = fa_probe_sample(r, fa_probe_lod(rough));
                     lk_base_closed = 0.;
                 } else {
                     rad = lk_sh(r) / LK_PI;
                 }
+// sf:AAA_BUILDINGS&PROBE_HANDOVER+
+                // (`--probe-handover`) The blend further down is not in these builds, so the source
+                // would change in one step at roughness 0.5: a surface whose roughness wavers there
+                // breaks into flakes of the other source. Outdoors it changes over a range.
+                var probe_w = 1.0;
+                if (SF_AAA_BRDF && lk_phys() > 0.0) {
+                    probe_w = 1.0 - lk_smooth(0.5, 0.7, rough);
+// sf:AAA_BUILDINGS&PROBE_HANDOVER&INTERIOR_VOLUMES+
+                    // In a room with windows the probe is the room and the coefficients are the
+                    // open sky: it keeps the probe. (A volume sealed from the sun, a station or a
+                    // bore, has its own reflections further down.)
+                    probe_w = max(probe_w, iv.weight - iv.seal_sun);
+// sf:AAA_BUILDINGS&PROBE_HANDOVER+
+                }
+                if (probe_w < 1.0) {
+                    rad = lk_sh(r) / LK_PI;
+                }
+                if (probe_w > 0.0) {
+                    rad = mix(rad, fa_probe_sample(r, fa_probe_lod(rough)), probe_w);
+                }
+                lk_base_closed = lk_closed_ground * (1.0 - probe_w);
 // sf:end
             }
         } else {
@@ -3063,13 +3091,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     var finish_ray_weight = 1.;
 // sf:end
     var lk_blend_rt_skip = false;
+    var lk_room_glass = false; // (`--room-glass`, room_glass.rs) small glass in a room the sun reaches: the ray, and no sky in its place
 // sf:INTERIOR_PBR+
     if (LK_INTERIOR_PBR && sm_enc > 0.5) {
         lk_blend_rt_skip = true;
     }
 // sf:end
 // sf:INTERIOR_VOLUMES+
-    if (iv.seal_sky > 0.05) {
+    lk_room_glass = ROOM_GLASS && iv_clear_glass && iv.seal_sun < 0.05;
+    if (iv.seal_sky > 0.05 && !lk_room_glass) {
         lk_blend_rt_skip = true;
     }
 // sf:INTERIOR_VOLUMES&!HOUSE_CYCLES_PBR+
@@ -3271,7 +3301,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 let pg_iv = pg_sample_interior(world, r, rough, iv_probe_min_of(iv, world.y).xyz, iv_probe_max_of(iv, world.y).xyz, iv_slot_h);
                 iv_env_rad = mix(iv_fb_rad, pg_iv.rgb, pg_iv.w);
             }
-            let iv_spec_w = select(iv.seal_sky, max(iv.seal_sky, iv.weight * 0.85), (iv_flags_of(iv, world.y) & IV_PARALLAX_PROBE) != 0u);
+            let iv_spec_w = select(select(iv.seal_sky, max(iv.seal_sky, iv.weight * 0.85), (iv_flags_of(iv, world.y) & IV_PARALLAX_PROBE) != 0u), 1.0, lk_room_glass);
             if (iv_well_open > 0.001 && !iv_sky_open) {
                 rad_e = (lk_sh(r) / LK_PI) * env_s;
             }
@@ -3466,12 +3496,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
     var indirect_s = sky_sr_spec(rad_e, ssr, fss, spec_occ); // (`--screen-reflect`) the occlusion on what the trace did not find
     indirect_s = indirect_s + gl_runway_add;
+    var lk_spec_f = lk_luma(fss); // the reflectance `indirect_s` was weighed by (the hook sets its own)
     // BLEND_GLASS_RT_HOOK
 // sf:ONE_BRDF+
     // Environment-reflection spectral thin-film (coated low-E architectural glazing & damp/wet road oil slicks)
     // placed AFTER BLEND_GLASS_RT_HOOK so `--glass-rt` reflections receive physical interference shifts,
     // plus brushed-metal multi-scatter energy recovery on sky/canyon IBL reflections.
-    if (glass && !is_water) {
+    if (glass && !is_water && RM_REAL_WIN && rw_pane_r > 0.0) {
+        // (`--real-windows`) this glass has its own measured reflectance; no film of a guessed thickness over it
+    } else if (glass && !is_water) {
         let opd_eg = 360.0 + 190.0 * sin(world.x * 0.08 + world.z * 0.07 + world.y * 0.04);
         let f_eg = brdf_thin_film_fresnel(nv, f0, opd_eg, 1.54);
         let eg_ratio = clamp(f_eg / max(brdf_f_schlick(nv, f0), vec3<f32>(0.02)), vec3<f32>(0.42), vec3<f32>(2.45));
@@ -3773,6 +3806,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let wg_r1 = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 1e-3), 5.0);
         let wg_sg = min((2.0 * wg_r1) / (1.0 + wg_r1), 0.72) * mix(0.86, 1.0, spec_occ);
         lk_rt_fss = mix(lk_rt_fss, min(lk_rt_fss, vec3<f32>(wg_sg)), wg_single) * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt);
+        if (RM_REAL_WIN && rw_pane_r > 0.0) {
+            // (`--real-windows`) what this glass mirrors at this angle (rooms.wgsl `rw_glass_at`)
+            lk_rt_fss = vec3<f32>(rw_pane_r * glass_trace_occ(spec_occ) * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt));
+        }
 // sf:end
     }
 // sf:AAA_BUILDINGS+
@@ -4117,6 +4154,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             var op_int_k = mix(1.0, 0.62, op_day_g);
 // sf:OPTICS_PBR&WINDOW_GLASS+
             op_int_k = op_int_k * mix(1.0, 0.34, wg_dirt * op_day_g);
+            if (RM_REAL_WIN) {
+                op_int_k = 1.0; // (`--real-windows`) the room is in the sun's own units already
+            }
 // sf:OPTICS_PBR+
             rm_emit_out = rm_emit_out * op_int_k;
         }
@@ -4615,7 +4655,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             let down = normalize(vec3f(rc.x, 0.5 * (rc.y - span), rc.z));
             coat_sky = mix(lk_ground_field(down), lk_sky_upper(up), 0.5 + 0.5 * rc.y / span);
         } else {
-            coat_sky = lk_sky_sample(rc);
+            coat_sky = lk_sky_sample_flat(rc);
         }
         var rad_c = mix(lk_sh(rc) / LK_PI, coat_sky, 1.0 - lk_smooth(0.15, 0.5, ccr));
         var coat_closed = lk_closed_ground;
@@ -4747,7 +4787,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             // (`--glass-rt`) Physically conserved Fresnel reflection + background transmission under
             // hardware `ALPHA_BLENDING` (`src * alpha + dst * (1 - alpha)`): scale reflections by
             // `1 / alpha` so transparent storefront/lobby glass never loses 70-80% of its reflection at normal incidence.
-            let fv_g = clamp(lk_luma(fss), fv, 1.0);
+            var fv_g = clamp(lk_luma(fss), fv, 1.0);
+// sf:WINDOW_GLASS+
+            if (RM_REAL_WIN && rw_pane_r > 0.0) { fv_g = rw_pane_r; }
+// sf:end
             alpha = clamp(mix(s.alpha, 1.0, fv_g), 0.08, 1.0);
             lit = lit + (indirect_s + direct_s) * (1.0 / alpha - 1.0);
         }
@@ -4772,6 +4815,18 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         if ((m.flags & F_THIN_GLASS) != 0u) {
             let thin_conserve = SF_GLASS_RT || SF_AAA_BRDF || SF_OPTICS_PBR;
             alpha = lk_thin_glass_alpha(fv, lk_luma(fss), m.thin_absorption, thin_conserve);
+// sf:WINDOW_GLASS+
+            if (RM_REAL_WIN && m.thin_absorption < 0.02 && !kitchen) {
+                // (`--real-windows`) a clear low-iron pane (a market front, a cooler door): both its
+                // faces mirror, and it keeps what the table says (glass_types.rs, `market`). A traced
+                // reflection has both faces in it already: scale from what it was weighed by.
+                let g = rw_glass_at(RW_GT_MARKET, objects[object].lod_group, nv);
+                let whole = g.refl;
+                indirect_s = indirect_s * (whole / max(lk_spec_f, 1e-3));
+                direct_s = direct_s * (whole / max(fv, 1e-3));
+                alpha = clamp(1.0 - (1.0 - whole) * g.inside, 0.04, 1.0);
+            }
+// sf:end
             // The hardware blend multiplies the background by 1 - alpha. Return
             // the separate foreground once, including actual direct illumination.
             // lr:thin if (lr_sheet) { alpha = max(1. - lr_sheet_transmission(f0.x, dot(n, v), m.thin_absorption), 1e-6); }

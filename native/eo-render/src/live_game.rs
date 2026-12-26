@@ -30,12 +30,18 @@ pub fn enabled() -> bool {
 }
 
 /// Everything the start-up build reads to make one city class pipeline.
+#[derive(Clone)]
 pub(crate) struct CityRecipe {
     pub layout: PipelineLayout,
     pub visibility_layout: Option<PipelineLayout>,
     pub sample_count: u32,
     pub debug_ids: bool,
     pub rt_targets: Vec<wgpu::TextureFormat>,
+    /// (`--vt-visible-feedback`) The last of `rt_targets` takes page requests. `Some(false)`:
+    /// the pass has that target, and these shaders count pages as before and leave it alone.
+    pub requests: Option<bool>,
+    /// (`--city-depth-first`) where the G-buffer pipelines' depth twins go
+    pub solid: Option<crate::city_solid::Pairs>,
     pub features: look::ShaderFeatures,
     pub street_gltf: bool,
     pub glass_active: bool,
@@ -46,9 +52,11 @@ pub(crate) struct CityRecipe {
     pub rt_refl_on: bool,
     pub rt_shad_on: bool,
     pub strip_frag_ssr_rt: bool,
+    /// (`--glass-early-tests`) The glass pipelines built both ways, for the lab's toggle.
+    pub glass_pairs: crate::early_tests::GlassPairs,
 }
 
-const ATTRS: [wgpu::VertexAttribute; 3] = [
+pub(crate) const ATTRS: [wgpu::VertexAttribute; 3] = [
     wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
     wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 12, shader_location: 1 },
     wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 16, shader_location: 2 },
@@ -88,22 +96,37 @@ fn mapped_model_street_routing_preserves_extension_records() {
 enum Variant { Original, NoWrite, Feedback, BatchedFeedback }
 
 impl CityRecipe {
+    /// The same city with its page counts made in the shaders (`requests`).
+    pub(crate) fn counting(&self) -> Self {
+        Self { requests: self.requests.map(|_| false), solid: None, ..self.clone() }
+    }
+
+    /// (`--glass-rt`) The traced glass's shader; `strip`: without the park's bindings.
+    pub(crate) fn blend_rt_source(features: look::ShaderFeatures, strip: bool) -> String {
+        let raw = look::with_shader_features(features, || look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2)));
+        if strip { crate::strip_park_bindings_for_blend_rt(raw) } else { raw }
+    }
+
     /// The glass's pipelines, (`--glass-rt`) the traced one first over `rt` (its layout, and
     /// whether the park's bindings are stripped from its source), then the plain blend.
     pub(crate) fn blend(&self, d: &wgpu::Device, features: look::ShaderFeatures, rt: Option<(&PipelineLayout, bool)>) -> (Option<RenderPipeline>, RenderPipeline) {
         let rt = rt.map(|(layout, strip)| {
             let t0 = std::time::Instant::now();
-            let raw = look::with_shader_features(features, || look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2)));
-            let src = if strip { crate::strip_park_bindings_for_blend_rt(raw) } else { raw };
-            let module = crate::pipeline_threads::module(&d, Some("draw-blend-rt"), &src);
-            let pipe = self.pipeline(d, layout, &module, "draw-blend-rt", true, false);
+            let src = Self::blend_rt_source(features, strip);
+            // (`--glass-early-tests`) the marked module: a hidden pane does not run
+            let pipe = self.glass_pairs.build(|marked| {
+                let module = crate::pipeline_threads::module(&d, Some(&crate::early_tests::label("draw-blend-rt", marked)), &src);
+                self.pipeline(d, layout, &module, "draw-blend-rt", true, false)
+            });
             perf_log::log_shader("draw-blend-rt", &src, t0.elapsed().as_secs_f64() * 1e3);
             pipe
         });
         let t0 = std::time::Instant::now();
         let src = look::with_shader_features(features, look::city_shader_source_blend);
-        let module = crate::pipeline_threads::module(&d, Some("draw-blend"), &src);
-        let pipe = self.pipeline(d, &self.layout, &module, "draw-blend", true, false);
+        let pipe = self.glass_pairs.build(|marked| {
+            let module = crate::pipeline_threads::module(&d, Some(&crate::early_tests::label("draw-blend", marked)), &src);
+            self.pipeline(d, &self.layout, &module, "draw-blend", true, false)
+        });
         perf_log::log_shader("draw-blend", &src, t0.elapsed().as_secs_f64() * 1e3);
         (rt, pipe)
     }
@@ -129,6 +152,9 @@ impl CityRecipe {
         let mut targets_rt: Vec<_> = std::iter::once(Some(color.clone()))
             .chain(self.rt_targets.iter().map(|&format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })))
             .collect();
+        if self.requests == Some(false) {
+            targets_rt.last_mut().unwrap().as_mut().unwrap().write_mask = wgpu::ColorWrites::empty();
+        }
         if face_keys {
             targets_rt.push(Some(wgpu::ColorTargetState {
                 format: crate::city_probe::shaded::FORMAT,
@@ -180,11 +206,46 @@ impl CityRecipe {
         })
     }
 
-    /// One class and (with the traced passes) its G-buffer twin.
-    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, variant: Variant, shaded: Option<&crate::city_probe::shaded::Builder>) -> (RenderPipeline, Option<RenderPipeline>) {
-        let probe = variant != Variant::Original;
-        let feedback = matches!(variant, Variant::Feedback | Variant::BatchedFeedback);
-        let ct0 = std::time::Instant::now();
+    /// (`--city-depth-first`) The depth twin of a class's G-buffer pipeline, from the same module.
+    fn solid_pipeline(&self, d: &wgpu::Device, layout: &PipelineLayout, module: &ShaderModule, label: &str) -> RenderPipeline {
+        let targets: Vec<_> = std::iter::once(look::HDR_FORMAT).chain(self.rt_targets.iter().copied())
+            .map(|format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::empty() }))
+            .collect();
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(crate::city_solid::VERTEX),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<crate::Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &ATTRS,
+                })],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: crate::city_solid::BIAS,
+            }),
+            multisample: wgpu::MultisampleState { count: self.sample_count, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(crate::city_solid::FRAGMENT),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// A class's source with the G-buffer's outputs, before any route adds its own.
+    fn class_source(&self, materials: &[crate::GpuMaterial], class: u32, label: &str, free: bool) -> String {
         let mut class_features = self.features;
         // Do not inline a whole unrelated map and extension evaluator
         // into the pavement fragment. Metal can exhaust compiler memory
@@ -202,7 +263,45 @@ impl CityRecipe {
         }
         // (`VolumeClasses`) the twin for the class's objects no volume reaches
         let raw_csrc = if free { look::volume_free(raw_csrc) } else { raw_csrc };
-        let csrc = if self.rt_live { rt_composite::ensure_rt_gbuf_wgsl(raw_csrc, self.rt_gi, self.rt_refl_on, self.rt_shad_on) } else { raw_csrc };
+        if self.rt_live { rt_composite::ensure_rt_gbuf_wgsl(raw_csrc, self.rt_gi, self.rt_refl_on, self.rt_shad_on) } else { raw_csrc }
+    }
+
+    /// When hardware compute `rt_reflect` replaces opaque reflections (`!light_balance`),
+    /// strip the unreachable Hi-Z fragment SSR from `fs_rtg` (AGX register pressure),
+    /// keeping `CITY_GENERAL` park-lake SSR, `CITY_SPECIAL` interior SSR and the covered
+    /// garage decks' SSR (`--garage-lights` with `--ref-lookdev` or an `EO_*` light env).
+    fn without_fragment_ssr(&self, class: u32, csrc: &str) -> Option<String> {
+        let keep_garage_ssr = class == look::CITY_GENERAL
+            && look::shader_features().garage_lights
+            && (crate::garage_lights::ref_lookdev() || crate::light_env::current().shader_active());
+        (self.strip_frag_ssr_rt && class != look::CITY_SPECIAL && !keep_garage_ssr).then(|| {
+            let src = csrc
+                .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
+                .replacen("const LK_RT_OPAQUE_REFL: bool = false;", "const LK_RT_OPAQUE_REFL: bool = true;", 1);
+            if class != look::CITY_GENERAL {
+                src.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1)
+            } else { src }
+        })
+    }
+
+    /// The source of a class's G-buffer pipeline, without Nanite's ownership test: a pixel
+    /// that already knows its face (`--city-bins`) needs none.
+    pub(crate) fn traced_source(&self, materials: &[crate::GpuMaterial], class: u32, free: bool) -> String {
+        let src = self.class_source(materials, class, "city-bins", free);
+        let src = self.without_fragment_ssr(class, &src).unwrap_or(src);
+        if self.requests == Some(true) { crate::virtual_texture::visible::source(src) } else { src }
+    }
+
+    /// One class and (with the traced passes) its G-buffer twin.
+    fn class(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], class: u32, label: &str, rt_label: &str, free: bool, variant: Variant, shaded: Option<&crate::city_probe::shaded::Builder>) -> (RenderPipeline, Option<RenderPipeline>) {
+        let probe = variant != Variant::Original;
+        let feedback = matches!(variant, Variant::Feedback | Variant::BatchedFeedback);
+        let visible = self.requests == Some(true);
+        assert!(!visible || !probe, "the split and probe shaders count pages in the shader");
+        // (`--city-depth-first`) no hidden fragment of these shaders counts a page
+        let solid = self.solid.as_ref().filter(|_| !probe && (visible || !crate::virtual_texture::enabled()));
+        let ct0 = std::time::Instant::now();
+        let csrc = self.class_source(materials, class, label, free);
         // The static route admits only general and landmark surfaces.
         // Keep street, special and glass shaders on their native layouts.
         let visibility = self.visibility_layout.as_ref()
@@ -225,6 +324,9 @@ impl CityRecipe {
             let rt0 = std::time::Instant::now();
             let build = |module: &ShaderModule, src: &str| {
                 let p = self.pipeline_for(d, layout, module, rt_label, false, true, feedback, false);
+                if let Some(pairs) = solid {
+                    pairs.register(&p, self.solid_pipeline(d, layout, module, &format!("solid-{rt_label}")));
+                }
                 if let Some(builder) = shaded {
                     builder.register(&p, || {
                         // Keep the feedback-only shader's empty output and all
@@ -239,20 +341,9 @@ impl CityRecipe {
                 }
                 p
             };
-            // When hardware compute `rt_reflect` replaces opaque reflections (`!light_balance`),
-            // strip the unreachable Hi-Z fragment SSR from `fs_rtg` (AGX register pressure),
-            // keeping `CITY_GENERAL` park-lake SSR, `CITY_SPECIAL` interior SSR and the covered
-            // garage decks' SSR (`--garage-lights` with `--ref-lookdev` or an `EO_*` light env).
-            let keep_garage_ssr = class == look::CITY_GENERAL
-                && look::shader_features().garage_lights
-                && (crate::garage_lights::ref_lookdev() || crate::light_env::current().shader_active());
-            if self.strip_frag_ssr_rt && class != look::CITY_SPECIAL && !keep_garage_ssr {
-                let mut rt_csrc = csrc
-                    .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
-                    .replacen("const LK_RT_OPAQUE_REFL: bool = false;", "const LK_RT_OPAQUE_REFL: bool = true;", 1);
-                if class != look::CITY_GENERAL {
-                    rt_csrc = rt_csrc.replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
-                }
+            if let Some(mut rt_csrc) = self.without_fragment_ssr(class, &csrc) {
+                if visible { rt_csrc = crate::virtual_texture::visible::source(rt_csrc); }
+                if solid.is_some() { rt_csrc = crate::city_solid::source(rt_csrc, visibility.is_some()); }
                 if probe || crate::city_probe::vt_null() || crate::city_probe::vt_split() {
                     crate::virtual_texture::specialization::check_control(&rt_csrc, probe, feedback);
                 }
@@ -264,7 +355,10 @@ impl CityRecipe {
                 if probe || crate::city_probe::vt_null() || crate::city_probe::vt_split() {
                     crate::virtual_texture::specialization::check_control(&csrc, probe, feedback);
                 }
-                let module = module.unwrap_or_else(|| crate::pipeline_threads::module(d, Some(rt_label), &csrc));
+                // The forward pipeline keeps the shader counters, so the two no longer share a module.
+                let csrc = if visible { crate::virtual_texture::visible::source(csrc) } else { csrc };
+                let csrc = if solid.is_some() { crate::city_solid::source(csrc, visibility.is_some()) } else { csrc };
+                let module = module.filter(|_| !visible && solid.is_none()).unwrap_or_else(|| crate::pipeline_threads::module(d, Some(rt_label), &csrc));
                 let p = build(&module, &csrc);
                 perf_log::log_shader(rt_label, &csrc, rt0.elapsed().as_secs_f64() * 1e3);
                 p

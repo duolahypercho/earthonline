@@ -4,6 +4,7 @@
 pub(super) mod bench;
 #[path = "footways.rs"]
 mod footways;
+pub(super) use footways::{Blocked, TreeBlocks, tree_blocks, tree_survey};
 
 use super::model::ModelCook;
 use anyhow::{Context, Result, ensure};

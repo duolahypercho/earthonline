@@ -1,0 +1,19 @@
+{
+ "item": "bath_mat",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.3048,
+    0.0,
+    -0.2159
+   ],
+   "max": [
+    0.3048,
+    0.012,
+    0.2159
+   ]
+  }
+ ]
+}

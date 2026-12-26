@@ -102,6 +102,10 @@ struct Stack {
     floor_height: f64,
 }
 
+/// Between two blinds' plates on one floor: more than the 0.14 m within which the bake of the lit
+/// windows (eo-render rooms.rs `GAP_M`) takes two sheets for one window.
+const BLINDS_APART_M: f64 = 0.15;
+
 fn tower_stack(height: f64, random: &mut Rng) -> Stack {
     let crown = CROWN_MIN + random.next() * (CROWN_MAX - CROWN_MIN);
     let wall = MIN_STOREY_M.max(height - crown - COPING_M);
@@ -477,6 +481,7 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
         let pier_w = meta.num("pierProjection").min(allow);
 
         let band = spandrel_band;
+        let band_drawn = |line: f64| !(line - band * 0.58 < ribbon_bottom - 0.05 || line + band * 0.42 > (ribbon_top + 0.05).min(roof_top));
         let mut i = 1.0;
         while i < floors {
             let line = shaft_y0 + floor_height * i;
@@ -486,7 +491,7 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
             let is_belt = detail_on
                 && floors >= 7.0
                 && (floor_i % belt_step == 0 || floor_i == (floors as i64 - 2) || mech_floor.is_some_and(|mf| (i - (mf - 1.0)).abs() < 0.5));
-            if !(y0 < ribbon_bottom - 0.05 || y1 > (ribbon_top + 0.05).min(roof_top)) {
+            if band_drawn(line) {
                 plan.add_box(
                     &basis,
                     PartArgs::new("floor-band", "spandrel", 0.0, edge.length, y0, y1, -0.04, band_w)
@@ -656,6 +661,10 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
             }
             if blind_budget > 0 && plan.materials.contains_key("glassBlind") {
                 let mut brng = Rng::new(&format!("{}|tower-blinds|{}", plan.seed, index));
+                // A blind's plate goes up behind the band over it and in behind the piers beside it: short
+                // of them, a strip of bare glass a pixel wide drew a dotted line along the window's head.
+                // Two plates stay BLINDS_APART_M from each other, or the bake makes one window of them.
+                let tuck = ((BLINDS_APART_M - width) * 0.5).min(0.04);
                 let max_f = (floors as usize).min(28);
                 let mut fi = 1usize;
                 while fi < max_f && blind_budget > 0 {
@@ -665,6 +674,8 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                     }
                     let wy0 = shaft_y0 + floor_height * fi as f64 + band * 0.44;
                     let wy1 = (shaft_y0 + floor_height * (fi as f64 + 1.0) - band * 0.60).min(ribbon_top);
+                    let next_line = shaft_y0 + floor_height * (fi as f64 + 1.0);
+                    let head = if band_drawn(next_line) { next_line } else { ribbon_top }.max(wy1);
                     if wy1 - wy0 > 0.9 {
                         let floor_bias = brng.next();
                         for bay_pair in pier_positions.windows(2) {
@@ -687,7 +698,7 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                                 let slot = if dark_shade { "glassShade" } else { "glassBlind" };
                                 plan.add_box(
                                     &basis,
-                                    PartArgs::new("window-blind", slot, bs0, bs1, by0, wy1, -rev_glass + 0.008, -rev_glass + 0.016)
+                                    PartArgs::new("window-blind", slot, bay_pair[0] + width + tuck, bay_pair[1] - tuck, by0, head, -rev_glass + 0.008, -rev_glass + 0.016)
                                         .edge(index)
                                         .shadow(false)
                                         .receive(true)

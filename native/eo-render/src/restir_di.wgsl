@@ -320,6 +320,10 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
     }
     let ca = dot(-l, li.dir);
     var shape = smoothstep(li.cos_outer, li.cos_inner, ca);
+// sf:CAR_LAMP_MASTER+
+    // a car's rear lamp by its lobe (eo-sky `REAR_LOBE`), as sky_light.wgsl shapes it
+    if (li.kind == NT_REAR_KIND) { shape = nt_lobe(-l, li.dir, NT_REAR_V, NT_REAR_H); }
+// sf:end
     if (li.kind == 0u) {
         // Streetlamp IES batwing distribution.
         shape = (1.0 + 1.5 * max(1.0 - ca * ca, 0.0)) * shape;

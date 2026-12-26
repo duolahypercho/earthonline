@@ -1,0 +1,107 @@
+{
+ "version": "items-watering_can_galvanised-v1",
+ "title": "watering_can_metal_01",
+ "author": "Charles Nderitu",
+ "page": "https://polyhaven.com/a/watering_can_metal_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [0.0002, -0.001, 0.0515] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "360 triangles with collapsed UVs moved to their own cells, same texel colour",
+  "watering_can_metal_01: roughness limited to 0.04-0.98 (19.56% of used texels)"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "spout",
+ "bulb": null,
+ "assets": {
+  "watering_can_galvanised": {
+   "path": "external/household-items/watering_can_galvanised/watering_can_galvanised.glb",
+   "sha256": "0293f3ecee89cb3a8b2e97aadc51bf6b05f95b99121bf873d5619dc2796764e0",
+   "bytes": 5192772,
+   "triangles": 11837,
+   "dimensionsM": [
+    0.191,
+    0.1968,
+    0.4523
+   ],
+   "sourceSha256": "0293f3ecee89cb3a8b2e97aadc51bf6b05f95b99121bf873d5619dc2796764e0",
+   "sourceBytes": 5192772
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "textures/watering_can_metal_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/watering_can_metal_01/watering_can_metal_01_arm_2k.jpg",
+   "sha256": "026db74adbfd2667b4ff19f532ec102bc9e695d4775928b791e3e563a463758c",
+   "bytes": 3513819
+  },
+  {
+   "file": "textures/watering_can_metal_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/watering_can_metal_01/watering_can_metal_01_diff_2k.jpg",
+   "sha256": "3878590d871c1932478ba85a87f2606836bed667d1e068bee278c8e112032a3d",
+   "bytes": 2313409
+  },
+  {
+   "file": "textures/watering_can_metal_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/watering_can_metal_01/watering_can_metal_01_nor_gl_2k.jpg",
+   "sha256": "bd3b2d0e87ffa021d337e1e3a69d25f88bc4b442b0ce412a52253e86b669997d",
+   "bytes": 2920860
+  },
+  {
+   "file": "watering_can_metal_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/watering_can_metal_01/watering_can_metal_01.bin",
+   "sha256": "8d8db62f70b3a0a8887dbc31f6507bd2dfb93b2878527cc06362dca766493a32",
+   "bytes": 318736
+  },
+  {
+   "file": "watering_can_metal_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/watering_can_metal_01/watering_can_metal_01_2k.gltf",
+   "sha256": "8d6e833fdca566bd3e0e7a53c5fd1e5544f912132ddea00364561a6b9fc8e70f",
+   "bytes": 3183
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Charles Nderitu",
+  "link": "https://polyhaven.com/a/watering_can_metal_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "textures/watering_can_metal_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/watering_can_metal_01/watering_can_metal_01_arm_2k.jpg",
+    "sha256": "026db74adbfd2667b4ff19f532ec102bc9e695d4775928b791e3e563a463758c",
+    "bytes": 3513819
+   },
+   {
+    "file": "textures/watering_can_metal_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/watering_can_metal_01/watering_can_metal_01_diff_2k.jpg",
+    "sha256": "3878590d871c1932478ba85a87f2606836bed667d1e068bee278c8e112032a3d",
+    "bytes": 2313409
+   },
+   {
+    "file": "textures/watering_can_metal_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/watering_can_metal_01/watering_can_metal_01_nor_gl_2k.jpg",
+    "sha256": "bd3b2d0e87ffa021d337e1e3a69d25f88bc4b442b0ce412a52253e86b669997d",
+    "bytes": 2920860
+   },
+   {
+    "file": "watering_can_metal_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/watering_can_metal_01/watering_can_metal_01.bin",
+    "sha256": "8d8db62f70b3a0a8887dbc31f6507bd2dfb93b2878527cc06362dca766493a32",
+    "bytes": 318736
+   },
+   {
+    "file": "watering_can_metal_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/watering_can_metal_01/watering_can_metal_01_2k.gltf",
+    "sha256": "8d6e833fdca566bd3e0e7a53c5fd1e5544f912132ddea00364561a6b9fc8e70f",
+    "bytes": 3183
+   }
+  ]
+ }
+}

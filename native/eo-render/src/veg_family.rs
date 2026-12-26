@@ -34,6 +34,9 @@ use eo_landmarks::flora;
 use eo_landmarks::park_verge_life::Form;
 use eo_landmarks::vegetation as veg;
 
+/// Every plant of a cooked library by name and size, and the planters.
+pub mod catalog;
+
 /// A vegetation family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum VegFamily {

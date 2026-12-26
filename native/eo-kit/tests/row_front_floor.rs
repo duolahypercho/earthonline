@@ -41,6 +41,7 @@ fn tally(kc: &KitCity) -> (usize, usize, usize, usize) {
 
 #[test]
 fn row_front_floor_finds_the_frames_own_front_is_keyed_and_off_restores_the_lookup() {
+    let _settings = crate::facade_settings();
     let root = eo_kit::repo_root().expect("repo root");
     let (_, kc) = KitCity::load(&root).expect("city");
     assert!(row_front_floor(), "on by default");

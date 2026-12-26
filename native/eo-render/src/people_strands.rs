@@ -26,6 +26,8 @@ use glam::{Mat4, Vec3};
 use std::sync::Mutex;
 
 mod order;
+mod stacks;
+pub use stacks::{EARLY_SWITCHES as RECORD_EARLY_SWITCHES, SPREAD_SWITCHES, SWITCHES as STACKS_SWITCHES};
 
 pub const STRAND_MAX_JOBS: usize = 256;
 pub const STRAND_SIM_VERT_CAP: u32 = 1_835_008; // ~183k live strands @ 10 verts (84 MiB live+prev only when ON; +0 B on medium)
@@ -40,6 +42,46 @@ fn pack_f16x4(v: [f32; 4]) -> [u32; 2] {
     let z = crate::people_hero::f32_to_f16_bits(v[2]) as u32;
     let w = crate::people_hero::f32_to_f16_bits(v[3]) as u32;
     [x | (y << 16), z | (w << 16)]
+}
+
+/// (`--strand-core-skip` / `--no-strand-core-skip`, off) Leave out the measured
+/// scalp's city-pass core draw while none of its fragments can survive.
+pub const CORE_SKIP_SWITCHES: [&str; 2] = ["--strand-core-skip", "--no-strand-core-skip"];
+
+/// Whether `arg` is one of this module's switches, for eo-app's command line.
+pub fn accepts(arg: &str) -> bool {
+    [CORE_SKIP_SWITCHES, STACKS_SWITCHES, RECORD_EARLY_SWITCHES, SPREAD_SWITCHES].as_flattened().contains(&arg)
+}
+
+/// Whether the scalp may copy the scene's depth (`--strand-stacks`).
+pub(crate) fn copies_depth() -> bool {
+    stacks::switch()
+}
+
+/// The switch, or the lab's `strand_core_skip` while it is set.
+fn core_skip_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        std::env::args().filter(|a| CORE_SKIP_SWITCHES.contains(&a.as_str())).last().is_some_and(|a| a == CORE_SKIP_SWITCHES[0])
+    });
+    crate::lab::toggle_bool("strand_core_skip", on)
+}
+
+/// How far a measured scalp knot can be from the live eye midpoint, in metres
+/// at unit scale. The pinned groom's rest knots are all within 0.214 m and are
+/// rigid to their root triangle (stiffness 1); the rest covers live skinning.
+const MEASURED_KNOT_REACH: f32 = 0.45;
+/// The most coverage a skipped core draw may still reach. `strand_core_eval`
+/// keeps a measured fragment only from 0.99.
+const CORE_SKIP_MAX_COVERAGE: f32 = 0.98;
+
+/// Whether no fragment of a measured core draw can survive. A measured
+/// fragment's coverage is the overlap of its pixel with the shaft, at most
+/// `2 * radius_px`, and `radius_px = radius * focal_y / distance` at the knots.
+fn measured_core_is_empty(head_distance: f32, scale: f32, max_radius_mm: f32, focal_y: f32) -> bool {
+    let nearest = head_distance - MEASURED_KNOT_REACH * scale;
+    let radius = max_radius_mm * 0.001 * scale;
+    nearest > 0.0 && radius.is_finite() && 2.0 * radius * focal_y < CORE_SKIP_MAX_COVERAGE * nearest
 }
 
 /// Two-pass fair-share strand budget allocator for crowded scenes (e.g. 16 simultaneous Phase 2 DNA citizens).
@@ -282,11 +324,15 @@ struct GroomMeta {
     vert_offset: u32,
     verts_per_strand: u32,
     default_color_lin: [f32; 3],
+    /// The widest knot radius as uploaded (f16), in the fourth component's unit (mm when measured).
+    max_radius: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct ActiveDraw {
     measured: bool,
+    /// The measured core draw can produce no fragment this frame (`measured_core_is_empty`).
+    core_empty: bool,
     ordered: bool,
     job_idx: u32,
     hero_slot: u32,
@@ -379,12 +425,28 @@ pub fn draw_shader_source(features: HeroPeopleFeatures, debug_ids: bool) -> Stri
     } else {
         ""
     };
-    format!("{header}{body}\n{ids}")
+    crate::people_hero::bounce_light::apply(format!("{header}{body}\n{ids}"))
 }
 
 fn measured_shader_source(features: HeroPeopleFeatures, debug_ids: bool) -> String {
     let mut source = draw_shader_source(features, debug_ids);
     source.push_str(crate::wgsl!("city_probe/scalp/measured.wgsl"));
+    source
+}
+
+/// (`--strand-stacks`) The draw module with the pass that records and shades its fragments
+/// apart, for lists of `list` records.
+pub fn stacks_draw_source(features: HeroPeopleFeatures, list: u32) -> String {
+    let mut source = draw_shader_source(features, false);
+    source.push_str(&stacks::constants(list));
+    source.push_str(crate::wgsl!("people_strands/stacks_draw.wgsl"));
+    source
+}
+
+/// (`--strand-stacks`) The passes that order and blend the recorded fragments.
+pub fn stacks_order_source(list: u32) -> String {
+    let mut source = stacks::constants(list);
+    source.push_str(crate::wgsl!("people_strands/stacks.wgsl"));
     source
 }
 
@@ -435,6 +497,7 @@ pub struct PeopleStrandsGpu {
     fringe_pipe: wgpu::RenderPipeline,
     resolved_pipe: Option<wgpu::RenderPipeline>,
     ordered: Option<(order::Order, wgpu::RenderPipeline)>,
+    stacks: Option<stacks::Stacks>,
     scalp_study: Option<crate::city_probe::scalp::study::Resources>,
     core_ids_pipe: Option<wgpu::RenderPipeline>,
     fringe_ids_pipe: Option<wgpu::RenderPipeline>,
@@ -733,6 +796,10 @@ impl PeopleStrandsGpu {
             let pipe = measured("hero-strands-ordered", true);
             (order::Order::new(d, &live_verts_buf), pipe)
         });
+        let stacks = (ordered.is_some() && stacks::switch()).then(|| {
+            let sources = (stacks_draw_source(features, stacks::LIST), stacks_order_source(stacks::LIST));
+            stacks::Stacks::new(d, q, sources, hero_bgl, look_bgl, stacks::LIST)
+        });
         let scalp_study = ordered.as_ref().and_then(|_| {
             crate::city_probe::scalp::study::Resources::create(d, || {
                 let fragment = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -773,6 +840,7 @@ impl PeopleStrandsGpu {
             fringe_pipe,
             resolved_pipe,
             ordered,
+            stacks,
             scalp_study,
             core_ids_pipe,
             fringe_ids_pipe,
@@ -831,7 +899,10 @@ impl PeopleStrandsGpu {
             let measured = g.kind == STRAND_KIND_SCALP && g.flags & 2 != 0;
             // Never replace an entire scalp with a truncated catalog entry.
             let complete = !measured || (s_cnt == g.strands.len() && vps == 16);
+            // Rounded up by one f16 step, so the packed radius never exceeds it.
+            let max_radius = g.control_verts[..s_cnt * vps as usize].iter().fold(0.0f32, |m, cv| m.max(cv[3])) * (1.0 + 1.0 / 1024.0);
             meta.push(GroomMeta {
+                max_radius,
                 kind: g.kind,
                 measured,
                 strand_offset: s_off,
@@ -928,6 +999,7 @@ impl PeopleStrandsGpu {
         let cat = self.catalog.lock().unwrap();
         strand_resource_bytes(cat.strands.size(), cat.control_verts.size())
             + self.ordered.as_ref().map_or(0, |(order, _)| order.bytes())
+            + self.stacks.as_ref().map_or(0, |s| s.bytes())
             + self.scalp_study.as_ref().map_or(0, |s| s.indices.size())
     }
 
@@ -1048,6 +1120,8 @@ impl PeopleStrandsGpu {
         }
         let allocs = allocate_fair_strand_budgets(&demands, STRAND_SIM_VERT_CAP);
         let mut scalp_slot = None;
+        // (job, head distance, scale, widest radius) of the measured job.
+        let mut scalp_reach = None;
 
         let mut jobs: Vec<StrandJobGpu> = Vec::with_capacity(pending.len());
         let mut dst_vert_cursor = 0u32;
@@ -1074,6 +1148,7 @@ impl PeopleStrandsGpu {
                 // It marks mm radius in each control point's fourth component.
                 tint[3] = -1.;
                 scalp_slot = Some(pj.slot);
+                scalp_reach = Some((jobs.len() as u32, pj.dist_m, pj.scale, pj.g.max_radius));
             }
             let job_idx = jobs.len() as u32;
             jobs.push(StrandJobGpu {
@@ -1108,6 +1183,7 @@ impl PeopleStrandsGpu {
             let segs = pj.g.verts_per_strand - 1;
             st.active_draws.push(ActiveDraw {
                 measured: pj.g.measured,
+                core_empty: false,
                 ordered,
                 job_idx,
                 hero_slot: pj.si.hero_slot,
@@ -1166,6 +1242,17 @@ impl PeopleStrandsGpu {
             q.write_buffer(&self.dom_u_buf, 0, bytemuck::bytes_of(&dom_u));
             st.dom_active = true;
             st.measured_dom_slot = scalp_slot.map(|slot| slot as u32);
+            // Only with the slot written above does the shader take the
+            // measured coverage, and only then does the bound hold. The
+            // resolved pipeline exists exactly where it draws these edges.
+            if let Some((job, distance, scale, radius)) = scalp_reach
+                && self.resolved_pipe.is_some()
+                && measured_core_is_empty(distance, scale, radius, focal_y)
+            {
+                for draw in st.active_draws.iter_mut().filter(|d| d.job_idx == job) {
+                    draw.core_empty = true;
+                }
+            }
         } else {
             q.write_buffer(&self.dom_u_buf, 0, bytemuck::bytes_of(&HeroStrandDomUniform::default()));
         }
@@ -1176,23 +1263,28 @@ impl PeopleStrandsGpu {
         let Some((total_strands, dom_active, draws)) = self.state.lock().unwrap().begin_dispatch() else {
             return;
         };
-        {
+        use crate::lab::{leaves_out, part};
+        if !leaves_out(part::HAIR_SIM) {
             let cat = self.catalog.lock().unwrap();
             let mut cpass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hero-strands-sim"), timestamp_writes: None });
             cpass.set_pipeline(&self.sim_pipe);
             cpass.set_bind_group(0, &cat.sim_bg, &[]);
             cpass.dispatch_workgroups(total_strands.div_ceil(64), 1, 1);
         }
-        if let Some((order, _)) = &self.ordered && let Some(draw) = draws.iter().find(|d| d.ordered) {
+        if let Some((order, _)) = &self.ordered && let Some(draw) = draws.iter().find(|d| d.ordered) && !leaves_out(part::HAIR_ORDER) {
             order.encode(enc, draw.active_strands);
         }
-        if !dom_active {
-            return;
+        if dom_active && !leaves_out(part::HAIR_DOM) {
+            self.encode_dom(enc, &draws);
         }
+    }
+
+    /// The Deep Opacity Map of the strands as they lie now.
+    fn encode_dom(&self, enc: &mut wgpu::CommandEncoder, draws: &[ActiveDraw]) {
         // Pass B1: Light-space nearest-hair depth pre-pass (`Depth32Float`, `Less`)
         {
             let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hero-strands-dom-depth"),
+                label: Some(crate::small_tiles::label("hero-strands-dom-depth")),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.dom_depth_view,
@@ -1205,7 +1297,7 @@ impl PeopleStrandsGpu {
             });
             rpass.set_pipeline(&self.dom_depth_pipe);
             rpass.set_bind_group(0, &self.dom_depth_bg, &[]);
-            for d in &draws {
+            for d in draws {
                 if d.casts_dom && d.dom_vert_count > 0 {
                     rpass.draw(0..d.dom_vert_count, d.job_idx..d.job_idx + 1);
                 }
@@ -1214,7 +1306,7 @@ impl PeopleStrandsGpu {
         // Pass B2: Additive 4-slab optical density accumulation (`Rgba16Float`, `ADD`)
         {
             let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hero-strands-dom-accum"),
+                label: Some(crate::small_tiles::label("hero-strands-dom-accum")),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.dom_slab_view,
                     depth_slice: None,
@@ -1228,7 +1320,7 @@ impl PeopleStrandsGpu {
             });
             rpass.set_pipeline(&self.dom_accum_pipe);
             rpass.set_bind_group(0, &self.dom_accum_bg, &[]);
-            for d in &draws {
+            for d in draws {
                 if d.casts_dom && d.dom_vert_count > 0 {
                     rpass.draw(0..d.dom_vert_count, d.job_idx..d.job_idx + 1);
                 }
@@ -1238,6 +1330,10 @@ impl PeopleStrandsGpu {
 
     /// Pass C1: Opaque core strand depth+color pass (runs inside city pass, `depth_write = true`).
     pub fn draw_core(&self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu, debug_ids: bool) {
+        self.draw_core_with(pass, hero_bg, look, debug_ids, core_skip_wanted());
+    }
+
+    fn draw_core_with(&self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu, debug_ids: bool, skip_empty: bool) {
         let draws = self.state.lock().unwrap().active_draws.clone();
         if draws.is_empty() {
             return;
@@ -1249,6 +1345,10 @@ impl PeopleStrandsGpu {
         look.bind_main(pass);
         pass.set_bind_group(2, &cat.draw_bg, &[]);
         for d in &draws {
+            // ID views keep every draw.
+            if skip_empty && d.core_empty && !debug_ids {
+                continue;
+            }
             if d.vert_count > 0 {
                 pass.draw(0..d.vert_count, d.job_idx..d.job_idx + 1);
             }
@@ -1305,6 +1405,64 @@ impl PeopleStrandsGpu {
         }
     }
 
+    /// (`--strand-stacks`) Draws the measured scalp by recorded fragments instead of
+    /// `draw_resolved`. False, with nothing encoded, when the frame needs the ordered draw.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_stacks(
+        &self, enc: &mut wgpu::CommandEncoder, hero_bg: &wgpu::BindGroup, hero_frame: &wgpu::Buffer, look: &LookGpu,
+        color: &wgpu::TextureView, depth: &wgpu::TextureView, stamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) -> bool {
+        match &self.stacks {
+            Some(stacks) if stacks::wanted() => self.draw_stacks_with(stacks, enc, hero_bg, hero_frame, look, color, depth, stamps),
+            _ => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_stacks_with(
+        &self, stacks: &stacks::Stacks, enc: &mut wgpu::CommandEncoder, hero_bg: &wgpu::BindGroup, hero_frame: &wgpu::Buffer,
+        look: &LookGpu, color: &wgpu::TextureView, depth: &wgpu::TextureView, stamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) -> bool {
+        let Some((_, ordered)) = &self.ordered else { return false };
+        let cat = self.catalog.lock().unwrap();
+        let Some(scalp) = self.stacked_scalp(&cat, hero_frame, look, depth) else { return false };
+        stacks.encode(enc, &stacks::Frame { scalp, hero_bg, draw_bg: &cat.draw_bg, ordered, color, stamps })
+    }
+
+    /// (`--strand-record-early`) Records the fragments `draw_stacks` draws later in this frame.
+    /// `depth` holds the opaque scene.
+    pub(super) fn record_stacks(&self, enc: &mut wgpu::CommandEncoder, hero_frame: &wgpu::Buffer, look: &LookGpu, depth: &wgpu::TextureView) {
+        if let Some(stacks) = self.stacks.as_ref().filter(|_| stacks::early_wanted()) {
+            self.record_stacks_with(stacks, enc, hero_frame, look, depth);
+        }
+    }
+
+    fn record_stacks_with(&self, stacks: &stacks::Stacks, enc: &mut wgpu::CommandEncoder, hero_frame: &wgpu::Buffer, look: &LookGpu, depth: &wgpu::TextureView) {
+        let cat = self.catalog.lock().unwrap();
+        if let Some(scalp) = self.stacked_scalp(&cat, hero_frame, look, depth) {
+            stacks.record_early(enc, &scalp);
+        }
+    }
+
+    /// The measured scalp, when the stacks can draw it. The recorded coverage and shading are
+    /// those the shader takes for the slot in the DOM uniform; any other scalp keeps the ordered
+    /// draw.
+    fn stacked_scalp<'a>(&'a self, cat: &'a CatalogBuffers, hero_frame: &'a wgpu::Buffer, look: &'a LookGpu, depth: &'a wgpu::TextureView) -> Option<stacks::Scalp<'a>> {
+        let (order, _) = self.ordered.as_ref()?;
+        let st = self.state.lock().unwrap();
+        let mut measured = st.active_draws.iter().filter(|d| d.measured);
+        let (Some(d), None) = (measured.next(), measured.next()) else { return None };
+        (d.ordered && st.measured_dom_slot == Some(d.hero_slot)).then(|| stacks::Scalp {
+            look,
+            hero_frame,
+            strands: [&self.jobs_buf, &cat.strands, &self.live_verts_buf, &self.draw_u_buf],
+            order,
+            sections: d.active_strands * order::SECTIONS,
+            depth,
+            frame: st.frame_index,
+        })
+    }
+
     /// Pass C2: Feathered antialiased strand edges & tips (runs AFTER `ssss_v_fs` with `ALPHA_BLENDING`).
     pub fn draw_fringe(&self, pass: &mut wgpu::RenderPass<'_>, hero_bg: &wgpu::BindGroup, look: &LookGpu, debug_ids: bool) {
         let draws = self.state.lock().unwrap().active_draws.clone();
@@ -1329,6 +1487,11 @@ impl PeopleStrandsGpu {
         &self.live_verts_buf
     }
 }
+
+#[cfg(test)]
+mod core_skip_tests;
+#[cfg(test)]
+mod map_tests;
 
 #[cfg(test)]
 mod measured_tests {
@@ -1394,7 +1557,7 @@ mod measured_tests {
         assert_eq!(jobs, [job(0), job(1)]);
         let scalp = GroomMeta {
             measured: true, kind: STRAND_KIND_SCALP, strand_count: 111789,
-            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3],
+            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3], max_radius: 0.1,
         };
         let heads = [Some(Vec3::Z * 3.), Some(Vec3::Z)];
         assert_eq!(nearest_scalp(&jobs, &[scalp], &heads, Vec3::ZERO), Some(1));
@@ -1412,7 +1575,7 @@ mod measured_tests {
         let planes = crate::camera::frustum_planes(cam.view_proj());
         let scalp = GroomMeta {
             measured: true, kind: STRAND_KIND_SCALP, strand_count: 111789,
-            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3],
+            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3], max_radius: 0.1,
         };
         let jobs = [0, 1].map(|hero_slot| HeroStrandInstance { hero_slot, ..Default::default() });
         let front = cam.eye + cam.forward() * 3.;

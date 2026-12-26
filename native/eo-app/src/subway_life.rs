@@ -193,6 +193,7 @@ pub fn sync_capture_faregates(
     beacons: &[GateBeacon],
     sim_time_s: Option<f64>,
     walkers: Option<&[eo_agents::feed::WalkerSlot]>,
+    kept: Option<&mut GateUploads>,
 ) {
     if leaves.is_empty() && beacons.is_empty() {
         return;
@@ -237,16 +238,120 @@ pub fn sync_capture_faregates(
             }
         }
     }
-    for leaf in leaves {
-        let open = gate_open.get(leaf.gate_id.as_str()).copied().unwrap_or(0.0);
-        for (at, verts) in write_door_leaf(leaf, open) {
-            renderer.write_vertices(queue, at, &verts);
+    let of = |values: &HashMap<&str, f32>, gate: &str| values.get(gate).copied().unwrap_or(0.0);
+    upload_gates(leaves, beacons, |gate| of(&gate_open, gate), |gate| of(&gate_beacon, gate), kept,
+        |at, verts| renderer.write_vertices(queue, at, verts));
+}
+
+/// What a run of captured frames last wrote of each gate leaf and beacon. It holds
+/// only while nothing else writes those vertices: a new run starts an empty one.
+#[derive(Default)]
+pub struct GateUploads {
+    /// The values' bits, by place in the leaves and the beacons.
+    leaves: Vec<Option<u32>>,
+    beacons: Vec<Option<u32>>,
+}
+
+/// Each leaf turned and each beacon sized to its value. With `kept`, only those whose
+/// value differs from the last one written: the others' vertices are as they were.
+fn upload_gates(
+    leaves: &[DoorLeaf],
+    beacons: &[GateBeacon],
+    open_of: impl Fn(&str) -> f32,
+    pulse_of: impl Fn(&str) -> f32,
+    kept: Option<&mut GateUploads>,
+    mut write: impl FnMut(u32, &[Vertex]),
+) {
+    let mut none = GateUploads::default();
+    let kept = kept.unwrap_or(&mut none);
+    kept.leaves.resize(leaves.len(), None);
+    kept.beacons.resize(beacons.len(), None);
+    for (leaf, last) in leaves.iter().zip(&mut kept.leaves) {
+        let open = open_of(&leaf.gate_id);
+        if last.replace(open.to_bits()) != Some(open.to_bits()) {
+            for (at, verts) in write_door_leaf(leaf, open) {
+                write(at, &verts);
+            }
         }
     }
-    for beacon in beacons {
-        let pulse = gate_beacon.get(beacon.gate_id.as_str()).copied().unwrap_or(0.0);
-        for (at, verts) in write_gate_beacon(beacon, pulse) {
-            renderer.write_vertices(queue, at, &verts);
+    for (beacon, last) in beacons.iter().zip(&mut kept.beacons) {
+        let pulse = pulse_of(&beacon.gate_id);
+        if last.replace(pulse.to_bits()) != Some(pulse.to_bits()) {
+            for (at, verts) in write_gate_beacon(beacon, pulse) {
+                write(at, &verts);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod gate_upload_tests {
+    use super::*;
+
+    fn vertex(x: f32, z: f32) -> Vertex {
+        Vertex { pos: [x, 1.0, z], normal: eo_assets::glb::pack_normal(Vec3::X), color: 0xffff_ffff }
+    }
+
+    /// Two lanes: leaves with vertices apart and side by side, a beacon each.
+    fn gates() -> (Vec<DoorLeaf>, Vec<GateBeacon>) {
+        let leaf = |gate: &str, side: f32, at: [u32; 3]| DoorLeaf {
+            gate_id: gate.into(),
+            side,
+            hinge: [side, 0.0, 0.0],
+            swing_sign: side,
+            verts: at.iter().enumerate().map(|(i, &v)| (v, vertex(side * 0.2 * i as f32, i as f32))).collect(),
+        };
+        let beacon = |gate: &str, first: u32| GateBeacon {
+            gate_id: gate.into(),
+            pivot: [0.0, 1.0, 0.0],
+            verts: vec![(first, vertex(0.1, 0.0)), (first + 1, vertex(-0.1, 0.1))],
+        };
+        (
+            vec![leaf("a", -1.0, [0, 1, 2]), leaf("a", 1.0, [3, 5, 7]), leaf("b", -1.0, [8, 9, 10])],
+            vec![beacon("a", 12), beacon("b", 14)],
+        )
+    }
+
+    fn frame(buffer: &mut [Vertex], kept: Option<&mut GateUploads>, open: [f32; 2], pulse: [f32; 2]) -> usize {
+        let (leaves, beacons) = gates();
+        let pick = |v: [f32; 2]| move |gate: &str| if gate == "a" { v[0] } else { v[1] };
+        let mut writes = 0;
+        upload_gates(&leaves, &beacons, pick(open), pick(pulse), kept, |at, verts| {
+            buffer[at as usize..at as usize + verts.len()].copy_from_slice(verts);
+            writes += 1;
+        });
+        writes
+    }
+
+    #[test]
+    fn gate_uploads_of_changes_alone_leave_the_same_vertices() {
+        // gate a opens and shuts, then b; beacons pulse; frames where nothing moves
+        let shut = [0.0, 0.0];
+        let frames = [
+            (shut, shut), (shut, shut), ([0.3, 0.0], [1.0, 0.0]), ([0.7, 0.0], [1.0, 0.0]), ([1.0, 0.0], [0.9, 0.0]),
+            ([1.0, 0.0], [0.9, 0.0]), ([1.0, 0.5], [0.0, 0.85]), ([0.4, 1.0], [0.0, 0.85]), ([0.0, 1.0], shut), (shut, shut), (shut, shut),
+        ];
+        let start = vec![vertex(9.0, 9.0); 16];
+        for run in 0..2 {
+            // (the second run starts over other vertices, as after play moved the gates between jobs)
+            let (mut all, mut changes) = (start.clone(), start.clone());
+            if run == 1 {
+                frame(&mut all, None, [1.0, 1.0], [1.0, 1.0]);
+                changes.clone_from(&all);
+            }
+            let mut kept = GateUploads::default();
+            let mut still = 0;
+            for (i, &(open, pulse)) in frames.iter().enumerate() {
+                let every = frame(&mut all, None, open, pulse);
+                let few = frame(&mut changes, Some(&mut kept), open, pulse);
+                assert_eq!(bytemuck::cast_slice::<Vertex, u8>(&all), bytemuck::cast_slice::<Vertex, u8>(&changes), "run {run} frame {i}");
+                assert!(few <= every);
+                if i > 0 && frames[i - 1] == (open, pulse) {
+                    still += 1;
+                    assert_eq!(few, 0, "nothing changed in frame {i}");
+                }
+            }
+            assert!(still >= 3);
         }
     }
 }
@@ -959,6 +1064,8 @@ enum Segment {
     /// Smooth non-looping skeletal transition (`SitDown` or `StandUp`, `progress` 0.0 -> 1.0).
     Transition {
         pos: DVec3,
+        /// from `pos`, the seat, to where the feet stand in front of it (zero: no seat)
+        front: DVec3,
         yaw: f32,
         duration_s: f64,
         pose: SubwayPose,
@@ -1125,8 +1232,12 @@ impl CommuterRoute {
                         anchor_wall: self.anchor_wall,
                         bench_id: self.bench_id.clone(),
                     },
-                    Segment::Transition { pos, yaw, pose, .. } => CommuterSample {
-                        pos: *pos,
+                    Segment::Transition { pos, front, yaw, pose, .. } => CommuterSample {
+                        // (as the player: off the slats first, then forward; sitting down the other way round)
+                        pos: *pos + *front * match pose {
+                            SubwayPose::SitDown => 1.0 - smoothstep((frac / 0.65).clamp(0.0, 1.0)),
+                            _ => smoothstep(((frac - 0.35) / 0.65).clamp(0.0, 1.0)),
+                        },
                         yaw: *yaw,
                         speed_mps: 0.0,
                         pose: *pose,
@@ -1441,6 +1552,13 @@ pub fn apply_pose_to_agent(
     }
 }
 
+/// Whether `pose` needs a seat and the library has no seated loop to give it: the fallback would
+/// be the standing idle at the seat's place, a person standing inside the bench.
+fn cannot_sit(mo: &eo_agents::motion::MotionMeta, pose: SubwayPose) -> bool {
+    let needs = matches!(pose, SubwayPose::SitBench | SubwayPose::SitBenchPhone | SubwayPose::SitDown | SubwayPose::StandUp);
+    needs && [Family::SitBench, Family::SitBenchPhone, Family::SitChair, Family::SitLounge].iter().all(|&f| mo.pick_loop(f, "").is_none())
+}
+
 /// Emit a real 3D smartphone `GpuAgent` anchored cleanly in the commuter's right hand
 /// using `eo_agents::feed::person_held_phone_instance`.
 fn emit_commuter_phone(lib: &Library, person: &GpuAgent, pose: SubwayPose) -> Option<GpuAgent> {
@@ -1489,6 +1607,9 @@ impl SubwayRoster {
             if route.yielding {
                 s.pose = SubwayPose::Wait;
                 s.speed_mps = 0.;
+            }
+            if s.speed_mps <= 0.1 && cannot_sit(mo, s.pose) {
+                continue; // no one is better than one standing in a bench
             }
             let pool = if route.is_agent { &agents } else { &commuters };
             let (pool_idx, model_id) = pool[route.avatar_slot % pool.len()];
@@ -2018,6 +2139,7 @@ fn build_concourse_and_agent_routes(
             segs.push(Segment::Walk { a: p3(in_unpaid_far), b: p3(in_tap), speed: spd });
             segs.push(Segment::Transition {
                 pos: p3(in_tap),
+                front: DVec3::ZERO,
                 yaw: yaw_toward(g_in.paid_dir[0], g_in.paid_dir[1]),
                 duration_s: 0.85,
                 pose: SubwayPose::FaregateTap,
@@ -2044,6 +2166,7 @@ fn build_concourse_and_agent_routes(
                 segs.push(Segment::Walk { a: p3(paid_a), b: p3(back_tap), speed: spd });
                 segs.push(Segment::Transition {
                     pos: p3(back_tap),
+                    front: DVec3::ZERO,
                     yaw: yaw_toward(-g_in.paid_dir[0], -g_in.paid_dir[1]),
                     duration_s: 0.85,
                     pose: SubwayPose::FaregateTap,
@@ -2071,6 +2194,7 @@ fn build_concourse_and_agent_routes(
             // Tap & exit cleanly through `g_out` back to unpaid side!
             segs.push(Segment::Transition {
                 pos: p3(out_paid_tap),
+                front: DVec3::ZERO,
                 yaw: yaw_toward(-g_out.paid_dir[0], -g_out.paid_dir[1]),
                 duration_s: 0.85,
                 pose: SubwayPose::FaregateTap,
@@ -2667,6 +2791,9 @@ fn build_platform_routes(
                     });
                     if let Some(stroll_xz) = stroll_opt {
                         let step_out = DVec3::new(step_out_xz[0], b.floor_y, step_out_xz[1]);
+                        // the feet clear of the slats, where the walk begins and ends
+                        let front = DVec3::new(out_v[0], 0.0, out_v[1]) * (b.len_v * 0.5 + 0.18 - 0.42).max(0.0);
+                        let stand = seat_pos + front;
                         let stroll_pt = DVec3::new(stroll_xz[0], b.floor_y, stroll_xz[1]);
                         vec![
                             Segment::Dwell {
@@ -2677,11 +2804,12 @@ fn build_platform_routes(
                             },
                             Segment::Transition {
                                 pos: seat_pos,
+                                front,
                                 yaw: seat_yaw,
                                 duration_s: BENCH_STAND_UP_S,
                                 pose: SubwayPose::StandUp,
                             },
-                            Segment::Walk { a: seat_pos, b: step_out, speed: 1.05 },
+                            Segment::Walk { a: stand, b: step_out, speed: 1.05 },
                             Segment::Walk { a: step_out, b: stroll_pt, speed: 1.18 },
                             Segment::Dwell {
                                 pos: stroll_pt,
@@ -2690,9 +2818,10 @@ fn build_platform_routes(
                                 pose: SubwayPose::Wait,
                             },
                             Segment::Walk { a: stroll_pt, b: step_out, speed: 1.15 },
-                            Segment::Walk { a: step_out, b: seat_pos, speed: 0.95 },
+                            Segment::Walk { a: step_out, b: stand, speed: 0.95 },
                             Segment::Transition {
                                 pos: seat_pos,
+                                front,
                                 yaw: seat_yaw,
                                 duration_s: BENCH_SIT_DOWN_S,
                                 pose: SubwayPose::SitDown,
@@ -4434,6 +4563,30 @@ mod tests {
         }
     }
 
+    /// Who is inside a platform bench sits on it (or is sitting down or getting up).
+    #[test]
+    fn nobody_stands_or_walks_inside_a_platform_bench() {
+        let roster = build_embarcadero_roster(&|_, _| 0.).unwrap();
+        let benches = &roster.concourse.benches;
+        assert!(benches.len() >= 4, "{} benches", benches.len());
+        let inside = |p: DVec3| benches.iter().find(|b| (p.y - b.floor_y).abs() < 0.6 && inside_bench_margin([p.x, p.z], b, 0.05));
+        let mut wrong = std::collections::BTreeMap::<String, (usize, String)>::new();
+        for (i, r) in roster.routes.iter().enumerate() {
+            for k in 0..1200 {
+                let q = r.sample(k as f64 * 0.5);
+                let sits = matches!(q.pose, SubwayPose::SitBench | SubwayPose::SitBenchPhone | SubwayPose::SitDown | SubwayPose::StandUp) && q.speed_mps <= 0.1;
+                if let (false, Some(b)) = (sits, inside(q.pos)) {
+                    let e = wrong.entry(format!("route {i} {}", r.tag)).or_insert((0, format!("{:?} at {:.2} m/s in {} at {:?}", q.pose, q.speed_mps, b.id, q.pos)));
+                    e.0 += 1;
+                }
+            }
+        }
+        for (pos, yaw) in &roster.rail_waiters {
+            if let Some(b) = inside(pos.as_dvec3()) { wrong.insert(format!("waiter {pos:?}"), (1, format!("{yaw} in {}", b.id))); }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     #[test]
     fn daily_walk_station_commuter_yields_and_resumes_on_the_same_floor() {
         let mut roster = build_embarcadero_roster(&|_, _| 0.).unwrap();
@@ -5106,6 +5259,22 @@ mod tests {
                 "inter-level ceiling_y_at({y:.2})={ceil:.2} dipped too close/below feet (headroom {:.2} m)",
                 ceil - y
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod seat_tests {
+    use super::*;
+
+    #[test]
+    fn a_library_without_seated_loops_puts_no_one_on_a_bench() {
+        let none = eo_agents::motion::MotionMeta::default();
+        for pose in [SubwayPose::SitBench, SubwayPose::SitBenchPhone, SubwayPose::SitDown, SubwayPose::StandUp] {
+            assert!(cannot_sit(&none, pose), "{pose:?}");
+        }
+        for pose in [SubwayPose::Idle, SubwayPose::Wait, SubwayPose::PhoneBrowse, SubwayPose::LeanWall] {
+            assert!(!cannot_sit(&none, pose), "{pose:?}");
         }
     }
 }

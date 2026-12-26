@@ -154,6 +154,12 @@ const LT_FLAG_TILES_ANY: u32 = 1u;
 const LT_FLAG_NEON_ON: u32 = 2u;
 const LT_FLAG_NEON_FAR: u32 = 4u;
 const LT_FLAG_VEH_SIGNALS: u32 = 8u;
+// (`--listed-lamps-once`; lamps_once.rs) a lamp made from a face (`security` 0.75) is lit,
+// and interior lamps underground are not culled by the eye
+const LT_FLAG_ADDED_LAMPS: u32 = 32u;
+const LT_FLAG_ALL_INDOORS: u32 = 64u;
+// (`--lamps-stay-on-their-storey`; storey_lamps.rs)
+const LT_FLAG_STOREYS: u32 = 128u;
 
 fn lt_props_flags() -> u32 {
     return u32(max(lt.props.y, 0.0) + 0.5);
@@ -830,21 +836,27 @@ const INTERIOR_SHADOW_LIGHT_KIND: u32 = 11u;
 /// `p.kind`, emits `INTERIOR_SHADOW_LIGHT_KIND` (11) so `light_shadow.wgsl::ls_is_lamp` allocates
 /// a cached shadow tile in `lx_light_shadow_atlas`.
 fn lt_interior_shop(p: ShopLamp) {
-    let scale = select(lt.interior.z, lt.interior.x, p.security > 0.5);
+    // (`--walk-in-shops`) above 1.5: a lamp in true candela on the daylight's lux scale (`interior.w`)
+    let scale = select(select(lt.interior.z, lt.interior.x, p.security > 0.5), lt.interior.w, p.security > 1.5);
     if (scale <= 0.0) {
         return;
     }
     let underground = p.pos.y < 1.5;
+    // (`--listed-lamps-once`)
+    if (p.security == 0.75 && (lt_props_flags() & LT_FLAG_ADDED_LAMPS) == 0u) { return; }
+    // only for an eye that is down there itself: the list is the whole frame's, and a street's
+    // lamps and headlamps need its places
+    let all = underground && skyu.eye.y < 1.5 && (lt_props_flags() & LT_FLAG_ALL_INDOORS) != 0u;
     // Underground multi-level stations (e.g. Embarcadero -1/-2/-3, 242 tubes): cull lights more than
     // one storey away vertically (10.5 m keeps Concourse + Muni atrium together while separating BART)
     // and past 48 m horizontally, and tighten standard ceiling bay range to 8.2 m so each Concourse
     // cluster holds ~4-8 nearby tubes instead of saturating all 32 slots. Above-ground interiors
     // (Bay Market, Toll Plaza, y >= 1.5 m) keep their exact full range.
-    if (underground && abs(p.pos.y - skyu.eye.y) > 10.5) {
+    if (underground && !all && abs(p.pos.y - skyu.eye.y) > 10.5) {
         return;
     }
     let gather_r = select(lt.interior.y, min(lt.interior.y, 48.0), underground);
-    if (distance(p.pos, skyu.eye.xyz) > gather_r) {
+    if (!all && distance(p.pos, skyu.eye.xyz) > gather_r) {
         return;
     }
     var l: SkyLight;
@@ -868,7 +880,12 @@ fn lt_interior_shop(p: ShopLamp) {
     l.kind = select(SHOP_KIND, INTERIOR_SHADOW_LIGHT_KIND, shadowed);
     l.size = p.area;
     l.pad = 0.0;
-    if (lt_visible(l.pos, l.range)) {
+    // (`--lamps-stay-on-their-storey`) `open` holds the height below which it gives nothing;
+    // a stair shaft's upright tube is never cut
+    if (p.open < 0.0 && base_kind != SHOP_INT_TUBE_Y && (lt_props_flags() & LT_FLAG_STOREYS) != 0u) {
+        l.pad = p.open - 1000.0;
+    }
+    if (all || lt_visible(l.pos, l.range)) {
         lt_push(l);
     }
 }
@@ -1208,6 +1225,11 @@ fn lt_fit_share(l: SkyLight, d2: f32, lo: vec3<f32>, hi: vec3<f32>) -> f32 {
 /// overlap ~3-4x while covering the full luminaire lobe.
 fn lt_cluster_hit(l: SkyLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
     let is_head = l.kind == 1u;
+    // (`--lamps-stay-on-their-storey`) no cell that lies wholly under the lamp's floor
+    if (l.pad < -500.0) {
+        let up = vec3f(skyu.cam_right.y, skyu.cam_up.y, skyu.cam_fwd.y);
+        if (skyu.eye.y + dot(up, select(lo, hi, up >= vec3f(0.))) < l.pad + 1000.0) { return false; }
+    }
 // sf:SOURCE_LIGHTING+
     // Keep every point that can see a practical. The old displaced
     // sphere both clipped the sides of a tube's lobe and admitted cells

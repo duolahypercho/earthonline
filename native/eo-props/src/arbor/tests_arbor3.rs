@@ -1,14 +1,17 @@
 //! (`--arbor3`, stage 1) The pollarded plane grown to the leaf: everything attached by
 //! construction, the same tree every time, and a pollard's head in plausible numbers.
 
-use super::grow3::{Hero, Season, grow_pollard, knuckle_depth, off_tube};
+use super::grow3::{Hero, LEAF_HUE_SD, LEAF_LEN_M, PlaneLook, Season, grow_pollard, grow_pollard_with, knuckle_depth, leaf_aspect, off_tube};
 use super::weld3::{CELL_M, Field, WoodMesh, simplify, weld};
 
 /// Pool variants across the size classes (small, medium, large).
 const VS: [usize; 5] = [1, 3, 6, 9, 13];
 
+const LOOK: PlaneLook = PlaneLook { on: true };
+
+/// The default trees and the `--plane-look` ones: the attachment checks hold for both.
 fn trees() -> Vec<(usize, Hero)> {
-    VS.iter().map(|&v| (v, grow_pollard(v, Season::May))).collect()
+    VS.iter().flat_map(|&v| [(v, grow_pollard(v, Season::May)), (v, grow_pollard_with(v, Season::May, LOOK))]).collect()
 }
 
 /// Every leaf's stalk starts on its own shoot: its foot inside the shoot's bark, within 3 mm of
@@ -257,7 +260,7 @@ fn the_hero_level_is_built_and_cooked_whole() {
 /// its texture inside its tile and its faces toward its upper side.
 #[test]
 fn the_drawn_hero_leaves_hang_on_the_drawn_wood() {
-    use super::hero3::{build, draw, hero_variants, leaf_maps, tile_coverage};
+    use super::hero3::{build_with, draw, hero_variants, leaf_maps, tile_coverage};
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let png = std::fs::read(repo.join("public/assets/vegetation/arbor/leaves/london-plane-leaves-albedo.png")).unwrap();
     let mut dec = png::Decoder::new(std::io::Cursor::new(png));
@@ -272,8 +275,8 @@ fn the_drawn_hero_leaves_hang_on_the_drawn_wood() {
     assert!(cover.iter().all(|c| (0.1..0.6).contains(c)), "{cover:?}");
     let maps = leaf_maps(cover).unwrap();
     let vs = hero_variants();
-    for v in [vs[0], vs[vs.len() - 1]] {
-        let f = build(v, Season::May);
+    for (v, look) in [(vs[0], PlaneLook::default()), (vs[vs.len() - 1], PlaneLook::default()), (vs[vs.len() - 1], LOOK)] {
+        let f = build_with(v, Season::May, look);
         let d = draw(&f, &maps, 1.0);
         assert_eq!(d.leaves, f.leaves.len());
         let rep = crate::arbor_attach::check(&d.mesh, None);
@@ -298,5 +301,111 @@ fn the_drawn_hero_leaves_hang_on_the_drawn_wood() {
             let want = l.width * (1.0 / maps[l.map as usize].blade_w as f32);
             assert!((w - want).abs() < 0.02 * want + (l.fold.abs() * want), "v{v} leaf {i}: base row {w} m across, its tile {want} m");
         }
+    }
+}
+
+/// (`--plane-look`) off, the tree is `grow_pollard`'s; on, the same skeleton and leaf count with
+/// the blades at their cited length, falling toward the tips.
+#[test]
+fn plane_look_keeps_the_skeleton_and_sizes_leaves_by_length() {
+    let aspect = leaf_aspect();
+    for v in [1, 9] {
+        let (a, b) = (grow_pollard(v, Season::May), grow_pollard_with(v, Season::May, PlaneLook::default()));
+        assert!(!a.look && a.stubs.len() == b.stubs.len() && a.leaves.iter().zip(&b.leaves).all(|(x, y)| x.foot == y.foot && x.width == y.width && x.tint == y.tint));
+        let h = grow_pollard_with(v, Season::May, LOOK);
+        assert!(h.look);
+        assert_eq!((h.wood.len(), h.shoots.len(), h.leaves.len()), (a.wood.len(), a.shoots.len(), a.leaves.len()));
+        assert!(h.wood.iter().zip(&a.wood).all(|(x, y)| x.pts == y.pts), "the limbs as they were");
+        let (mut low, mut tip) = (vec![], vec![]);
+        for l in &h.leaves {
+            let long = l.width / aspect[l.map as usize];
+            assert!(long <= LEAF_LEN_M.1 + 1e-9 && l.width <= 0.26, "v{v}: a blade {long:.3} m long, {:.3} wide", l.width);
+            let s = &h.shoots[l.shoot];
+            let total = *s.arc.last().unwrap();
+            let f = s.arc[l.node] / total;
+            // (the growing point's small leaves sit within 3 cm of the tip)
+            if total - s.arc[l.node] > 0.035 {
+                if f < 0.4 {
+                    assert!(long >= LEAF_LEN_M.0 - 1e-9, "v{v}: a lower blade {long:.3} m long");
+                    low.push(long);
+                } else if f > 0.8 {
+                    tip.push(long);
+                }
+            }
+        }
+        let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
+        assert!(mean(&tip) < 0.8 * mean(&low), "v{v}: {:.3} m at the tips, {:.3} m below", mean(&tip), mean(&low));
+    }
+}
+
+/// (`--plane-look`) burled knuckles, shoots ending more upright, and leaf hues spread about the
+/// measured deviation, each shoot with its own.
+#[test]
+fn plane_look_burls_turns_shoots_up_and_varies_hue() {
+    let (a, b) = (grow_pollard(9, Season::May), grow_pollard_with(9, Season::May, LOOK));
+    assert!(b.stubs.len() >= a.stubs.len() + 8 * b.knuckles.len(), "{} stubs, {} before", b.stubs.len(), a.stubs.len());
+    let up = |h: &Hero| h.shoots.iter().map(|s| super::skeleton::norm(super::skeleton::sub(s.pts[s.pts.len() - 1], s.pts[s.pts.len() - 2]))[1]).sum::<f64>() / h.shoots.len() as f64;
+    assert!(up(&b) > up(&a) + 0.03, "shoot tips up {:.2}, {:.2} before", up(&b), up(&a));
+    let sd = |x: &[f64]| {
+        let m = x.iter().sum::<f64>() / x.len() as f64;
+        (x.iter().map(|v| (v - m).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+    };
+    let turns: Vec<f64> = b.leaves.iter().map(|l| l.tint[0]).collect();
+    let want = LEAF_HUE_SD * 2f64.sqrt();
+    assert!((sd(&turns) - want).abs() < 0.15 * want, "leaf hue deviation {:.3} rad, {want:.3} measured", sd(&turns));
+    let means: Vec<f64> = (0..b.shoots.len()).map(|i| {
+        let t: Vec<f64> = b.leaves.iter().filter(|l| l.shoot == i).map(|l| l.tint[0]).collect();
+        t.iter().sum::<f64>() / t.len().max(1) as f64
+    }).collect();
+    assert!(sd(&means) > 0.7 * LEAF_HUE_SD, "the shoots' hues {:.3} rad apart", sd(&means));
+}
+
+/// (`--plane-look`) a turned hue: no turn leaves a colour as it is, a turn moves red against green.
+#[test]
+fn a_hue_turn_keeps_a_colour_at_zero_and_yellows_it_below() {
+    use super::hero3::hue_turn;
+    let leaf = [0.078, 0.114, 0.040];
+    assert!(hue_turn(leaf, 0.0).iter().all(|r| (r - 1.0).abs() < 1e-6));
+    let y = hue_turn(leaf, -LEAF_HUE_SD);
+    assert!(y[0] / y[1] > 1.02, "{y:?}");
+}
+
+/// (`--plane-look`) the hero level: its burled wood closed and inside the budget, and its cook read
+/// back as the look's; the default cook's bytes start as before.
+#[test]
+fn the_plane_look_level_is_built_within_budget_and_cooked_as_its_own() {
+    use super::hero3::{HERO_WOOD_TRIS, build_with, decode, encode, hero_variants};
+    let vs = hero_variants();
+    let f = build_with(vs[vs.len() - 1], Season::May, LOOK);
+    assert!(f.look && f.wood.triangles() <= HERO_WOOD_TRIS, "{} wood triangles", f.wood.triangles());
+    let mut edges: std::collections::HashMap<(u32, u32), i32> = std::collections::HashMap::new();
+    for t in f.wood.indices.chunks_exact(3) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    assert_eq!(edges.values().filter(|n| **n == 1).count(), 0, "the burled wood open");
+    let bytes = encode(std::slice::from_ref(&f));
+    assert_eq!(&bytes[..8], b"EOARBORL");
+    let back = decode(&bytes).unwrap();
+    assert!(back[0].look && back[0].leaves == f.leaves);
+    let mut plain = f.clone();
+    plain.look = false;
+    assert_eq!(&encode(std::slice::from_ref(&plain))[..8], b"EOARBOR3");
+}
+
+/// A fingerprint of everything a grown tree holds (FNV-1a over its debug text).
+fn print_of(parts: &str) -> u64 {
+    parts.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// (`--plane-look` off) The default trees are what they were before the switch: their fingerprints
+/// were taken from the grower as it stood at ff4bf0bf9.
+#[test]
+fn the_default_tree_is_the_one_before_the_plane_look() {
+    for (v, was) in [(1, 0x1adf_7190_65e6_3e68u64), (9, 0x1ef3_741b_ac79_0714)] {
+        let h = grow_pollard(v, Season::May);
+        let new = print_of(&format!("{:?}{:?}{:?}{:?}{:?}", h.wood, h.knuckles, h.stubs, h.shoots, h.leaves));
+        assert_eq!(new, was, "v{v}: {new:#018x}");
     }
 }

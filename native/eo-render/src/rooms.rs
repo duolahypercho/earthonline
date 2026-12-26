@@ -363,6 +363,10 @@ pub fn wgsl_constants() -> String {
     s.push_str(&crate::shop_lights::wgsl());
     // (`--shop-light`, stage N2) the shops' rooms by trade (shop_rooms.wgsl).
     s.push_str(&crate::shop_lights::rooms_wgsl());
+    // (`--window-joinery`) the frame round a pane (window_joinery.wgsl).
+    s.push_str(&crate::window_joinery::wgsl());
+    // (`--whole-panes`) a window's glass as one sheet (nothing without it)
+    s.push_str(&crate::whole_panes::wgsl());
     // (`--office-floors`, `--room-depth`) their sky flags.
     s.push_str(&crate::sky::interiors_wgsl());
     // the switches of the room fixes (see `RoomFixes`).
@@ -372,7 +376,7 @@ pub fn wgsl_constants() -> String {
         LOGGED.call_once(|| eprintln!("window daylight: the rooms compiled with RM_WIN_DAYLIGHT on (--window-daylight): homes' coverings lit through the glass's Tv, no 0.55 day cut, near panes draw their covering"));
     }
     s.push_str(&format!(
-        "const RM_FRAMES: bool = {};\nconst RM_DAY_DEPTH: f32 = {:?};\nconst RM_DAY_THROUGH: f32 = {:?};\nconst RM_BLIND_RUNS: bool = {};\nconst RM_PANE_TV: bool = {};\nconst RM_PANE_TV_SHIFT: u32 = {}u;\nconst RM_PANE_TV_REFERENCE: f32 = {:?};\nconst RM_LIT_RUNS: bool = {};\nconst RM_RUN_LIT: f32 = {:?};\nconst RM_LIT_IN_RUN: f32 = {:?};\nconst RM_ATLAS: bool = {};\nconst RM_ATLAS_FORCE: bool = {};\nconst RM_ATLAS_ROOMS: u32 = {}u;\nconst RM_PANE_PHYS: bool = {};\nconst RM_PANE_F0: f32 = {:?};\nconst RM_PANE_TAU2: f32 = {:?};\nconst RM_PANE_IGU_F0: f32 = {:?};\nconst RM_PANE_CLEAR_TV: f32 = {:?};\nconst RM_WIN_DAYLIGHT: bool = {};\n",
+        "const RM_FRAMES: bool = {};\nconst RM_DAY_DEPTH: f32 = {:?};\nconst RM_DAY_THROUGH: f32 = {:?};\nconst RM_BLIND_RUNS: bool = {};\nconst RM_PANE_TV: bool = {};\nconst RM_PANE_TV_SHIFT: u32 = {}u;\nconst RM_PANE_TV_REFERENCE: f32 = {:?};\nconst RM_LIT_RUNS: bool = {};\nconst RM_RUN_LIT: f32 = {:?};\nconst RM_LIT_IN_RUN: f32 = {:?};\nconst RM_ATLAS: bool = {};\nconst RM_ATLAS_FORCE: bool = {};\nconst RM_ATLAS_ROOMS: u32 = {}u;\nconst RM_PANE_PHYS: bool = {};\nconst RM_PANE_F0: f32 = {:?};\nconst RM_PANE_TAU2: f32 = {:?};\nconst RM_PANE_IGU_F0: f32 = {:?};\nconst RM_PANE_CLEAR_TV: f32 = {:?};\nconst RM_WIN_DAYLIGHT: bool = {};\nconst RM_STEADY: bool = {};\n",
         f.frames,
         if f.dim { DAY_DEPTH } else { 1.0 },
         if f.dim { DAY_THROUGH } else { 1.0 },
@@ -391,8 +395,24 @@ pub fn wgsl_constants() -> String {
         pane_lite_tau2() as f32,
         pane_igu_reflectance(1.0) as f32,
         PANE_CLEAR_TV,
-        f.window_daylight
+        f.window_daylight,
+        f.steady
     ));
+    s.push_str(&format!(
+        "const RM_REAL_WIN: bool = {};\nconst RW_ROOM_R: f32 = {:?};\nconst RW_HOME_LUX: f32 = {:?};\nconst RW_OFFICE_LUX: f32 = {:?};\nconst RW_SHOP_LUX: f32 = {:?};\nconst RW_DISPLAY_LUX: f32 = {:?};\nconst RW_LENS_CD: f32 = {:?};\nconst RW_FILM: f32 = {:?};\nconst RW_DAY_UNITS: f32 = {:.6e};\n",
+        f.real_windows, RW_ROOM_R, RW_LUX[0], RW_LUX[1], RW_LUX[2], RW_DISPLAY_LUX, RW_LENS_CD,
+        if f.real_windows { RW_FILM } else { 1.0 },
+        1.0 / eo_look::phys::lux_per_unit(),
+    ));
+    s.push_str(&crate::tower_glass::wgsl_constants());
+    s.push_str(&crate::reflected_city::wgsl_constants());
+    s.push_str(&crate::facade_sun::wgsl());
+    s.push_str(&crate::furnished_rooms::wgsl());
+    // (`--room-people`, `--window-habits`) the people in the rooms, their lamps and coverings (nothing without them)
+    s.push_str(crate::building_hours::wgsl());
+    s.push_str(&crate::room_people::wgsl());
+    s.push_str(&crate::window_habits::wgsl());
+    s.push_str(&crate::window_identity::wgsl());
     s
 }
 
@@ -439,6 +459,22 @@ pub struct RoomFixes {
     /// shaded painted wall (Scott St, CC BY-SA 4.0), a bare pane 0.12-0.30 of a sunlit wall; the
     /// play look's panes were 0.05-0.20 of their walls.
     pub window_daylight: bool,
+    /// (`--real-windows`, off by default; `--no-real-windows`) every window by day in real light
+    /// units: the room lit by what its glass lets in and its lamps in lux, blinds set window by
+    /// window, and glass as clean as city windows measure. Brings `window_daylight` with it and
+    /// the traced windows across the street (`rt_reflect::traced_windows_from_args`).
+    pub real_windows: bool,
+    /// (`--steady-rooms`, off; `--no-steady-rooms`) the windows' random draws come from whole
+    /// numbers (rooms.wgsl `rm_draw`), so a window keeps its room, blinds and lamp in every
+    /// compiled form of its shader. The shares stay; which window gets which room changes.
+    pub steady: bool,
+}
+
+pub const STEADY_SWITCHES: [&str; 2] = ["--steady-rooms", "--no-steady-rooms"];
+
+/// Whether `args` turn `--steady-rooms` on (neither switch: off; the last of the two wins).
+fn steady_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| STEADY_SWITCHES.contains(&a.as_str())).is_some_and(|a| a == STEADY_SWITCHES[0])
 }
 
 /// Whether `args` leave `--pane-reflectance` on (neither switch: on; the last of the two wins).
@@ -450,6 +486,47 @@ pub fn pane_reflectance_in(args: &[String]) -> bool {
 pub fn window_daylight_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| *a == "--window-daylight" || *a == "--no-window-daylight").is_some_and(|a| a == "--window-daylight")
 }
+
+/// Whether `args` turn `--real-windows` on (neither switch: off; the last of the two wins).
+pub fn real_windows_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| *a == "--real-windows" || *a == "--no-real-windows").is_some_and(|a| a == "--real-windows")
+}
+
+/// `--real-windows`, or a live A/B job's `real_windows` (lab.rs).
+pub fn real_windows() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| real_windows_in(&std::env::args().collect::<Vec<_>>()));
+    crate::lab::toggle_bool("real_windows", on)
+}
+
+/// `--real-windows` on the command line alone: what geometry built once follows (a region's
+/// window frames, planet/buildings.rs), which a live toggle cannot rebuild.
+pub fn real_windows_at_start() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| real_windows_in(&std::env::args().collect::<Vec<_>>()))
+}
+
+/// Whether `--real-windows` brings the one pane model (`--pane-grid`) to every glass path, near
+/// and far; `--no-pane-grid` on the command line still leaves it out.
+pub fn real_windows_pane_grid() -> bool {
+    static OUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    real_windows() && !*OUT.get_or_init(|| std::env::args().any(|a| a == "--no-pane-grid"))
+}
+
+/// (`--real-windows`) The mean reflectance of a room's surfaces: the BRE average daylight
+/// factor's usual 0.5 (BS 8206-2, Crisp and Littlefair 1984).
+pub const RW_ROOM_R: f32 = 0.5;
+/// Lamps by day, lux: offices 500 on the work plane and shops 300 to 750 (EN 12464-1); a home's are off.
+pub const RW_LUX: [f32; 3] = [0.0, 500.0, 750.0];
+/// A shop's window display by day, lux: ten times the general sales level, to stand against the
+/// daylight (ASHRAE Advanced Energy Design Guide for Small Retail Buildings), at EN 12464-1's 300.
+pub const RW_DISPLAY_LUX: f32 = 3000.0;
+/// A ceiling light's lens, cd/m2: a 0.6 x 1.2 m panel of 4000 lm, evenly spread (lm / (pi m2)).
+pub const RW_LENS_CD: f32 = 4000.0 / (std::f32::consts::PI * 0.72);
+/// The dirt against `wg_film`'s own: about 500 city windows lost 10 % of their light, half of it
+/// to the outer face (Sheffield survey, Building and Environment 2001), so a reflection, which
+/// crosses the outer film twice, loses about 10 %, where the film as drawn took about 21 %.
+pub const RW_FILM: f32 = 0.48;
 
 pub const DAY_DEPTH: f32 = 0.5;
 pub const DAY_THROUGH: f32 = 0.6;
@@ -470,7 +547,9 @@ impl RoomFixes {
             atlas: !no_atlas,
             atlas_force: force_atlas && !no_atlas,
             pane_reflectance: pane_reflectance_in(&args),
-            window_daylight: window_daylight_in(&args),
+            window_daylight: window_daylight_in(&args) || real_windows(),
+            real_windows: real_windows(),
+            steady: steady_in(&args),
         }
     }
 
@@ -531,6 +610,13 @@ pub fn drive_look(sun_altitude_deg: f64, hour: f64, smooth: bool, cinematic: boo
     if cinematic {
         env[1] = (env[1] as f64 * CINE_OCCUPANCY_GAIN).min(0.95) as f32;
         work[2] = CINE_TV_SHARE as f32;
+        work[3] = (hour.rem_euclid(24.0) * 3600.0) as f32;
+    }
+    // (`--window-habits`) the lit shares from published hours; its tables and `--room-people`'s need the clock
+    if crate::window_habits::on() {
+        crate::window_habits::drive(&mut env, &mut work, hour);
+    }
+    if crate::window_habits::on() || crate::room_people::on() {
         work[3] = (hour.rem_euclid(24.0) * 3600.0) as f32;
     }
     (env, work)
@@ -694,8 +780,8 @@ fn load_hybrid_atlas_cached(
             }
         }
     }
-    let loaded = eo_assets::interiors::load_atlas_cached(repo_root, Some(&eo_assets::default_cache_dir()), bc7)?;
-    let Some(atlas) = loaded else {
+    let cache = eo_assets::default_cache_dir();
+    let Some(atlas) = eo_assets::interiors::load_atlas_cached(repo_root, Some(&cache), bc7)? else {
         return Ok(None);
     };
     let arc = std::sync::Arc::new(atlas);
@@ -770,8 +856,10 @@ impl RoomsGpu {
                 .or_else(eo_kit::repo_root)
                 .or_else(|| eo_data::DataPaths::discover().ok().map(|p| p.repo_root));
             let bc7 = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-            if let Some(root) = root {
-                match load_hybrid_atlas_cached(&root, bc7) {
+            // (`--furnished-rooms`) loaded before the shaders, which were built for them or for the first set
+            let furnished = crate::furnished_rooms::atlas().map(|a| Ok(Some(a)));
+            if let Some(loaded) = furnished.or_else(|| root.map(|root| load_hybrid_atlas_cached(&root, bc7))) {
+                match loaded {
                     Ok(Some(a)) => {
                         eprintln!(
                             "rooms hybrid atlas: {} rooms ({} layers x {} px, {} mips, {}, {:.1} MB) {} in {:.0} ms",
@@ -784,7 +872,8 @@ impl RoomsGpu {
                             if a.from_cache { "loaded from cache" } else { "cooked" },
                             a.ms
                         );
-                        return Self::upload_hybrid(device, queue, &a);
+                        let people = crate::room_people::sheet(a.res, a.mips, a.bc7);
+                        return Self::upload_hybrid(device, queue, &a, people.as_ref());
                     }
                     Ok(None) => {
                         eprintln!("rooms hybrid atlas: {} not present; falling back to legacy room atlas", eo_assets::interiors::PROVENANCE_REL);
@@ -841,8 +930,10 @@ impl RoomsGpu {
         Self { texture, view, nrd_texture, nrd_view, bytes: 0, layers: 1, is_hybrid: false }
     }
 
-    /// Upload a verified Stage 2 dual hybrid interior atlas (`rm_atlas` sRGB + `rm_atlas_nrd` linear).
-    pub fn upload_hybrid(device: &wgpu::Device, queue: &wgpu::Queue, a: &eo_assets::interiors::HybridRoomAtlas) -> Self {
+    /// Upload a verified Stage 2 dual hybrid interior atlas (`rm_atlas` sRGB + `rm_atlas_nrd` linear),
+    /// and after its rooms the layers of the `people` in them (`--room-people`).
+    pub fn upload_hybrid(device: &wgpu::Device, queue: &wgpu::Queue, a: &eo_assets::interiors::HybridRoomAtlas, people: Option<&eo_assets::window_people::Sheet>) -> Self {
+        let layers = a.layers + people.map_or(0, |p| p.color_layers.len() as u32);
         let (color_fmt, nrd_fmt) = if a.bc7 {
             (wgpu::TextureFormat::Bc7RgbaUnormSrgb, wgpu::TextureFormat::Bc7RgbaUnorm)
         } else {
@@ -851,7 +942,7 @@ impl RoomsGpu {
         let make_arr = |label: &str, format: wgpu::TextureFormat| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width: a.res, height: a.res, depth_or_array_layers: a.layers },
+                size: wgpu::Extent3d { width: a.res, height: a.res, depth_or_array_layers: layers },
                 mip_level_count: a.mips,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -860,8 +951,8 @@ impl RoomsGpu {
                 view_formats: &[],
             })
         };
-        let write_arr = |tex: &wgpu::Texture, layers: &[Vec<Vec<u8>>]| {
-            for (layer, mips) in layers.iter().enumerate() {
+        let write_arr = |tex: &wgpu::Texture, rooms: &[Vec<Vec<u8>>], people: Option<&Vec<Vec<Vec<u8>>>>| {
+            for (layer, mips) in rooms.iter().chain(people.into_iter().flatten()).enumerate() {
                 for (mip, bytes) in mips.iter().enumerate() {
                     let side = (a.res >> mip).max(1);
                     let (bpr, rpi, w, h) = if a.bc7 {
@@ -887,11 +978,12 @@ impl RoomsGpu {
         };
         let texture = make_arr("rooms-hybrid-atlas-color", color_fmt);
         let nrd_texture = make_arr("rooms-hybrid-atlas-nrd", nrd_fmt);
-        write_arr(&texture, &a.color_layers);
-        write_arr(&nrd_texture, &a.nrd_layers);
+        write_arr(&texture, &a.color_layers, people.map(|p| &p.color_layers));
+        write_arr(&nrd_texture, &a.nrd_layers, people.map(|p| &p.nrd_layers));
         let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let nrd_view = nrd_texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        Self { texture, view, nrd_texture, nrd_view, bytes: a.total_bytes() as u64, layers: a.layers, is_hybrid: true }
+        let bytes = a.total_bytes() + people.map_or(0, |p| p.color_layers.iter().chain(&p.nrd_layers).flatten().map(Vec::len).sum());
+        Self { texture, view, nrd_texture, nrd_view, bytes: bytes as u64, layers, is_hybrid: true }
     }
 
     fn upload(device: &wgpu::Device, queue: &wgpu::Queue, a: &RoomAtlas) -> Self {
@@ -2478,6 +2570,28 @@ mod tests {
     /// lites, 14 % with 6 mm), well under the traced windows' old 0.195 for a shop; it rises
     /// toward a mirror at grazing angles; one lite at the solved internal transmittance gives
     /// back its own Tv.
+    /// (`--real-windows`) By day a room's lamps light its back as its front; a shop's display has its
+    /// own spots, which light neither the walls nor the shop behind. The shader's own function.
+    #[test]
+    fn real_windows_lamps_reach_the_back_and_a_display_has_its_own() {
+        use crate::wgsl_cpu::{Shader, V};
+        let text = include_str!("rooms.wgsl");
+        let from = text.find("fn rw_lamp_share(").unwrap();
+        let body = &text[from..from + text[from..].find("\n}\n").unwrap() + 3];
+        let src = format!("const RW_SHOP_LUX: f32 = {:?};\nconst RW_DISPLAY_LUX: f32 = {:?};\n{body}", super::RW_LUX[2], super::RW_DISPLAY_LUX);
+        let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+        let share = |z: f32, aimed: f32, shop: f32| s.call("rw_lamp_share", [z, aimed, 0.8, shop].map(V::F).to_vec()).unwrap().f();
+        for (z, aimed) in [(0.1, 1.0), (3.0, 1.0), (11.0, 0.0)] {
+            assert!((share(z, aimed, 0.0) - 0.8).abs() < 1e-6, "an office {z} m in");
+        }
+        let lux = |z: f32, aimed: f32| share(z, aimed, 1.0) / 0.8 * super::RW_LUX[2];
+        assert!((lux(0.5, 1.0) - super::RW_DISPLAY_LUX).abs() < 0.1);
+        assert!((lux(0.5, 0.0) - super::RW_LUX[2]).abs() < 0.1, "not aimed at the walls");
+        assert!((lux(2.0, 1.0) - super::RW_LUX[2]).abs() < 0.1 && (lux(8.0, 1.0) - super::RW_LUX[2]).abs() < 0.1);
+        let edge: Vec<f32> = (0..=40).map(|i| lux(0.8 + i as f32 * 0.025, 1.0)).collect();
+        assert!(edge.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 150.0), "no line where the display ends: {edge:?}");
+    }
+
     #[test]
     fn a_clear_pane_reflects_as_a_published_clear_insulating_unit() {
         let f0 = super::pane_surface_f0();
@@ -2517,6 +2631,28 @@ mod tests {
         let s = super::wgsl_constants();
         let on = super::RoomFixes::from_args().window_daylight;
         assert!(s.contains(&format!("const RM_WIN_DAYLIGHT: bool = {on};")), "the constant follows the switch");
+    }
+
+    /// (`--real-windows`) opt-in, the last of the two wins, and the light scale is the daylight's.
+    #[test]
+    fn the_real_windows_switch_is_opt_in() {
+        let line = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!super::real_windows_in(&line(&["--play", "--play-look"])), "off by default");
+        assert!(super::real_windows_in(&line(&["--play-look", "--real-windows"])));
+        assert!(!super::real_windows_in(&line(&["--real-windows", "--no-real-windows"])));
+        let s = super::wgsl_constants();
+        let unit = eo_look::phys::lux_per_unit();
+        println!("lux per unit {unit:.0}; a ceiling light's lens {:.4}, a 500 lx white wall {:.4} units", super::RW_LENS_CD as f64 / unit, 500.0 * 0.5 / std::f64::consts::PI / unit);
+        assert!(s.contains(&format!("const RW_DAY_UNITS: f32 = {:.6e};", 1.0 / unit)));
+        assert!(s.contains("const RM_REAL_WIN: bool = false;") && s.contains("const RW_FILM: f32 = 1.0;"), "off: the film as before");
+    }
+
+    /// (`--real-windows`) blinds cover 40 % of an office's glass on average (`rw_blind_drop`).
+    #[test]
+    fn blinds_cover_two_fifths_of_the_glass() {
+        let drop = |r: f64| if r < 0.4 { 0.0 } else if r >= 0.8 { 1.0 } else { 0.12 + 0.76 * (r - 0.4) / 0.4 };
+        let mean = (0..10_000).map(|i| drop((i as f64 + 0.5) / 10_000.0)).sum::<f64>() / 10_000.0;
+        assert!((mean - 0.40).abs() < 0.01, "{mean}");
     }
 
     use super::*;
@@ -2662,7 +2798,7 @@ mod tests {
                 ms: 0.0,
                 manifest_sha256: String::new(),
             };
-            let gpu = RoomsGpu::upload_hybrid(&ctx.device, &ctx.queue, &atlas);
+            let gpu = RoomsGpu::upload_hybrid(&ctx.device, &ctx.queue, &atlas, None);
             assert!(gpu.is_hybrid && gpu.layers == 2 && gpu.bytes == atlas.total_bytes() as u64 && gpu.bytes > 0);
             let _ = gpu.nrd_view();
         }

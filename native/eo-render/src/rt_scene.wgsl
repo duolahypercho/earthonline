@@ -86,6 +86,9 @@ struct RtWaterParams {
     // x local_lights_enabled (1/0), y neon_emit_gain (1.0), z max_lights (1024), w changed bounds
     lights: vec4<f32>,
     changes: array<array<vec4f, 2>, 4>,
+    // x a lamp face's (RT_F_TRUE_NITS) light this hour over its light by day, y 1 while listed
+    // lamps' faces are dark to gathering rays (`--listed-lamps-once`)
+    lamps: vec4<f32>,
 };
 
 // Mirrors `SkyLight` (sky_light_core.wgsl, 64 bytes) for read-only night local light evaluation.
@@ -207,6 +210,13 @@ fn rt_next_light(c: ptr<function, RtLightCursor>, sequential: u32) -> u32 {
     return i;
 }
 
+// Frame lights as `rt_next_light` gives them, then every index from
+// `frame_count` up: interior lights follow the frame list and are not binned.
+fn rt_next_local(c: ptr<function, RtLightCursor>, sequential: u32, frame_count: u32) -> u32 {
+    if (sequential >= frame_count) { return sequential; }
+    return min(rt_next_light(c, sequential), frame_count);
+}
+
 // Abstracted light fetch so `blend_trace_wgsl` can read Group 1's `sky_lights` without
 // adding a fragment-stage buffer slot (preserving Metal's 31-buffer limit).
 fn rt_fetch_local_light(i: u32) -> RtLocalLight {
@@ -309,6 +319,9 @@ fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
 const RT_F_VERTEX_COLOUR: u32 = 1u;
 const RT_F_TEXTURED: u32 = 2u;
 const RT_F_GLASS: u32 = 8u;
+const RT_F_TRUE_NITS: u32 = 33554432u; // authored.rs `F_TRUE_NITS`: its light comes from its own lamp
+const RT_F_LISTED_LAMP: u32 = 2147483648u; // authored.rs `F_LISTED_LAMP`: a lamp of the list lies on it
+const RT_F_ADDED_LAMP: u32 = 67108864u; // authored.rs `F_ADDED_LAMP`: its lamp is made from it (value 2)
 // sf:UV0_MAPS+
 const RT_F_UV0_MAPS: u32 = 524288u;
 // sf:end
@@ -1207,6 +1220,25 @@ fn rt_sun_visible(o: vec3<f32>, l: vec3<f32>, reach: f32) -> f32 {
     // (`--rt-refine`) from 6 mm: a thin shelf, sill or kerb lip shades what is under it
     let tmin = 0.006;
 // sf:end
+// sf:SOURCE_LIGHTING+
+    // sun:any-hit
+    // A clear segment is lit and any face that is not a leaf makes it dark,
+    // whichever is nearest. Only a leaf needs the whole query below.
+    let limit = rt_secondary_reach(o, l, reach);
+    if (limit > tmin) {
+// sf:SOURCE_LIGHTING&TRACE_CUTOUTS+
+        let found = rt_covered_hit(o, l, tmin, limit, RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+// sf:SOURCE_LIGHTING&!TRACE_CUTOUTS+
+        var rq: ray_query;
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, tmin, limit, o, l));
+        while (rayQueryProceed(&rq)) {}
+        let found = rayQueryGetCommittedIntersection(&rq);
+// sf:SOURCE_LIGHTING+
+        if (found.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { return 1.; }
+        if (!rt_leaf_face(found.instance_custom_data, found.geometry_index, found.primitive_index)) { return 0.; }
+    }
+    // sun:any-hit-end
+// sf:end
     return rt_sun_visibility(o, l, tmin, reach).x;
 }
 
@@ -1448,9 +1480,82 @@ fn rt_canopy_edge(n: vec3<f32>, d: vec3<f32>) -> f32 {
 // sf:end
 }
 
+// sf:PHOTOREAL-
+// Whether the non-opaque candidate `ch` of the ray (o, d) is a hit: an
+// authored cutout's texel, or the lace of a dynamic foliage proxy.
+fn rt_accepts(ch: RayIntersection, o: vec3f, d: vec3f) -> bool {
+// sf:!PHOTOREAL&TRACE_CUTOUTS+
+    if ((ch.instance_custom_data & RT_DYN_BIT) == 0u) {
+        return rt_covers(ch);
+    }
+// sf:PHOTOREAL-
+    // Exact geometry normally commits in hardware. Never punch proxy gaps
+    // in a blade if the backend presents it as a candidate.
+    let cslot = ch.instance_custom_data & 0x7fffffu;
+    if ((ch.instance_custom_data & RT_DYN_BIT) != 0u &&
+        rt_dyn[cslot * RT_DYN_INST_WORDS + 5u] == RT_DYN_KIND_FIG) {
+        return true;
+    }
+    let cp = o + d * ch.t;
+    let n1 = rt_vnoise3(cp * 2.8);
+    let n2 = rt_vnoise3(cp * 7.8 + vec3<f32>(17.3, 31.7, 11.1));
+    let lace = 0.56 * n1 + 0.44 * n2;
+    var thresh = 0.40;
+    if ((ch.instance_custom_data & RT_DYN_BIT) != 0u) {
+        let cgb = RT_DYN_GEO_BASE_W + (rt_dyn[cslot * RT_DYN_INST_WORDS + 4u] + ch.geometry_index) * RT_DYN_GEO_WORDS;
+        let cv = rt_dyn[cgb];
+        let cia = RT_DYN_IDX_BASE_W + rt_dyn[cgb + 1u] + 3u * ch.primitive_index;
+        let cp0 = rt_dyn_vpos(cv + rt_dyn[cia]);
+        let cp1 = rt_dyn_vpos(cv + rt_dyn[cia + 1u]);
+        let cp2 = rt_dyn_vpos(cv + rt_dyn[cia + 2u]);
+        let cn_o = cross(cp1 - cp0, cp2 - cp0);
+        let cn_w = rt_proxy_normal(cn_o, ch.object_to_world, ch.world_to_object);
+        let cnd = abs(dot(cn_w * inverseSqrt(max(dot(cn_w, cn_w), 1e-30)), d));
+        // Open lacy twig gaps along tuft silhouettes while keeping cohesive foliage interior.
+        thresh = mix(0.66, 0.34, smoothstep(0.08, 0.72, cnd));
+    }
+    return lace >= thresh;
+}
+// sf:end
+
 // The nearest hit along d from o within [tmin, tmax].
 // When `stop_on_bf` is true (used by DDGI `radiance_cache.wgsl`), solid backface hits
 // return early with `RT_HF_BACKFACE` in a single BVH traversal without shading albedo.
+// (`--glass-detail`) Set by the window-glass trace alone (rt_reflect.wgsl): a pane shows the real
+// street at near full size, so its ray takes the leaves (not the crowns' closed stand-ins) and
+// the walls' relief. Every other pass leaves it false.
+var<private> rt_fine: bool = false;
+// sf:GLASS_DETAIL+
+const RT_GLASS_DETAIL: bool = true;
+// sf:!GLASS_DETAIL+
+const RT_GLASS_DETAIL: bool = false;
+// sf:end
+
+// Whether the candidate `c` is the closed stand-in of a crown that has traced leaves
+// (rt_reflect.wgsl `rr_leaf_hit` finds those).
+fn rt_stands_in(c: RayIntersection) -> bool {
+    if ((c.instance_custom_data & RT_DYN_BIT) == 0u) { return false; }
+    let ib = (c.instance_custom_data & 0x7fffffu) * RT_DYN_INST_WORDS;
+    let gb = RT_DYN_GEO_BASE_W + (rt_dyn[ib + 4u] + c.geometry_index) * RT_DYN_GEO_WORDS;
+    return (rt_dyn[ib + 7u] & RT_DYN_INST_HAS_CARDS) != 0u && rt_dyn[gb + 2u] == RT_DYN_PART_FOLIAGE;
+}
+
+// The nearest surface with such stand-ins passed over.
+fn rt_solid_hit(o: vec3f, d: vec3f, tmin: f32, tmax: f32) -> RayIntersection {
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_SCENE, tmin, tmax, o, d));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { continue; }
+// sf:TRACE_CUTOUTS+
+        if (!rt_covers(c)) { continue; }
+// sf:end
+        if (rt_stands_in(c)) { continue; }
+        rayQueryConfirmIntersection(&rq);
+    }
+    return rayQueryGetCommittedIntersection(&rq);
+}
+
 // A glass retry only needs the hit distance below distance_only_before.
 // Keep the full traversal, including foliage gaps and the water test, so
 // the next ray starts at exactly the same point. Other rays pass zero.
@@ -1461,44 +1566,27 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     while (rayQueryProceed(&rq)) {
         // The only candidates are authored cutouts and dynamic foliage.
         let ch = rayQueryGetCandidateIntersection(&rq);
-        if (ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
-// sf:!PHOTOREAL&TRACE_CUTOUTS+
-            if ((ch.instance_custom_data & RT_DYN_BIT) == 0u) {
-                if (rt_covers(ch)) { rayQueryConfirmIntersection(&rq); }
-                continue;
-            }
+// sf:!PHOTOREAL&PANE_PAST_STAND_INS+
+        if (rt_fine && ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_stands_in(ch)) { continue; }
 // sf:PHOTOREAL-
-            // Exact geometry normally commits in hardware. Never punch proxy gaps
-            // in a blade if the backend presents it as a candidate.
-            let cslot = ch.instance_custom_data & 0x7fffffu;
-            if ((ch.instance_custom_data & RT_DYN_BIT) != 0u &&
-                rt_dyn[cslot * RT_DYN_INST_WORDS + 5u] == RT_DYN_KIND_FIG) {
-                rayQueryConfirmIntersection(&rq);
-                continue;
-            }
-            let cp = o + d * ch.t;
-            let n1 = rt_vnoise3(cp * 2.8);
-            let n2 = rt_vnoise3(cp * 7.8 + vec3<f32>(17.3, 31.7, 11.1));
-            let lace = 0.56 * n1 + 0.44 * n2;
-            var thresh = 0.40;
-            if ((ch.instance_custom_data & RT_DYN_BIT) != 0u) {
-                let cgb = RT_DYN_GEO_BASE_W + (rt_dyn[cslot * RT_DYN_INST_WORDS + 4u] + ch.geometry_index) * RT_DYN_GEO_WORDS;
-                let cv = rt_dyn[cgb];
-                let cia = RT_DYN_IDX_BASE_W + rt_dyn[cgb + 1u] + 3u * ch.primitive_index;
-                let cp0 = rt_dyn_vpos(cv + rt_dyn[cia]);
-                let cp1 = rt_dyn_vpos(cv + rt_dyn[cia + 1u]);
-                let cp2 = rt_dyn_vpos(cv + rt_dyn[cia + 2u]);
-                let cn_o = cross(cp1 - cp0, cp2 - cp0);
-                let cn_w = rt_proxy_normal(cn_o, ch.object_to_world, ch.world_to_object);
-                let cnd = abs(dot(cn_w * inverseSqrt(max(dot(cn_w, cn_w), 1e-30)), d));
-                // Open lacy twig gaps along tuft silhouettes while keeping cohesive foliage interior.
-                thresh = mix(0.66, 0.34, smoothstep(0.08, 0.72, cnd));
-            }
-            if (lace >= thresh) {
-                rayQueryConfirmIntersection(&rq);
+        if (ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_accepts(ch, o, d)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+// sf:!PHOTOREAL&RAYS_LEAVE_STAND_INS+
+    // (`--rays-leave-stand-ins`) The ray began inside a mesh simpler than the drawn one: on, behind it.
+    if (tmin < 0.05) {
+        let inside_hit = rayQueryGetCommittedIntersection(&rq);
+        if (inside_hit.kind == RAY_QUERY_INTERSECTION_TRIANGLE && !inside_hit.front_face && inside_hit.t < 0.3 && inside_hit.t + 0.002 < tmax
+            && (inside_hit.instance_custom_data & RT_DYN_BIT) != 0u) {
+            rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_SCENE, inside_hit.t + 0.002, tmax, o, d));
+            while (rayQueryProceed(&rq)) {
+                let cl = rayQueryGetCandidateIntersection(&rq);
+                if (cl.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_accepts(cl, o, d)) { rayQueryConfirmIntersection(&rq); }
             }
         }
     }
+// sf:PHOTOREAL-
     let h = rayQueryGetCommittedIntersection(&rq);
 // sf:PHOTOREAL+
     // (`--photoreal`, card3 Pin 3) Step past outer canopy gaps on closed RT street-tree proxy
@@ -1507,11 +1595,17 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     // Resolve the first forced-opaque hit before inspecting it. At most four
     // gaps can be skipped, so the fifth traversal always supplies the result.
 // sf:PHOTOREAL&TRACE_CUTOUTS+
-    var h = rt_covered_hit(o, d, tmin, tmax, RAY_FLAG_NONE);
+    var h: RayIntersection;
+    if (RT_GLASS_DETAIL && rt_fine) { h = rt_solid_hit(o, d, tmin, tmax); } else { h = rt_covered_hit(o, d, tmin, tmax, RAY_FLAG_NONE); }
 // sf:PHOTOREAL&!TRACE_CUTOUTS+
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, tmin, tmax, o, d));
-    while (rayQueryProceed(&rq)) {}
-    var h = rayQueryGetCommittedIntersection(&rq);
+    var h: RayIntersection;
+    if (RT_GLASS_DETAIL && rt_fine) {
+        h = rt_solid_hit(o, d, tmin, tmax);
+    } else {
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, tmin, tmax, o, d));
+        while (rayQueryProceed(&rq)) {}
+        h = rayQueryGetCommittedIntersection(&rq);
+    }
 // sf:PHOTOREAL+
     for (var step_f = 1u; step_f < 5u; step_f = step_f + 1u) {
         if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE || (h.instance_custom_data & RT_DYN_BIT) == 0u) {
@@ -1539,11 +1633,15 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             break;
         }
 // sf:PHOTOREAL&TRACE_CUTOUTS+
-        h = rt_covered_hit(o, d, h.t + 0.48, tmax, RAY_FLAG_NONE);
+        if (RT_GLASS_DETAIL && rt_fine) { h = rt_solid_hit(o, d, h.t + 0.48, tmax); } else { h = rt_covered_hit(o, d, h.t + 0.48, tmax, RAY_FLAG_NONE); }
 // sf:PHOTOREAL&!TRACE_CUTOUTS+
-        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, h.t + 0.48, tmax, o, d));
-        while (rayQueryProceed(&rq)) {}
-        h = rayQueryGetCommittedIntersection(&rq);
+        if (RT_GLASS_DETAIL && rt_fine) {
+            h = rt_solid_hit(o, d, h.t + 0.48, tmax);
+        } else {
+            rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, h.t + 0.48, tmax, o, d));
+            while (rayQueryProceed(&rq)) {}
+            h = rayQueryGetCommittedIntersection(&rq);
+        }
 // sf:PHOTOREAL+
     }
 // sf:end
@@ -1790,7 +1888,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     r.flags = m_hit.flags & 0x00ffffffu;
     r.flags = r.flags & (~(RT_HF_PERSON | RT_HF_NEON_SIGN | RT_HF_BACKFACE));
 // sf:RT_REFINE+
-    r.emissive = max(m_hit.emissive.rgb, vec3<f32>(0.0));
+    r.emissive = rt_own_light(m_hit);
 // sf:end
     // Decode kit facade neon & backlit signs (`draw.wgsl` `fc_glow` / `sgn_sign`) from packed
     // vertex normal word 3 so glowing neon blade/fascia signs reflect vividly on wet streets and glass.
@@ -1911,6 +2009,19 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             if (m_hit.layer >= 0 && u32(m_hit.layer) < textureNumLayers(rt_orm_tex)) {
                 if (!has_uv) { uv = rt_planar_uv(m_hit, hit_p, n); }
                 orm = textureSampleLevel(rt_orm_tex, rt_albedo_samp, uv, m_hit.layer, lod);
+                if (RT_GLASS_DETAIL && rt_fine && !has_uv && m_hit.params.z > 0. && u32(m_hit.layer) < textureNumLayers(rt_normal_tex)) {
+                    // a wall's own relief, on `rt_planar_uv`'s axes
+                    let bump = textureSampleLevel(rt_normal_tex, rt_albedo_samp, uv, m_hit.layer, lod);
+                    if (bump.a > 0.5) {
+                        let an = abs(n);
+                        let on_x = an.x >= an.y && an.x >= an.z;
+                        let on_y = !on_x && an.y >= an.x && an.y >= an.z;
+                        let pu = select(vec3f(1., 0., 0.), vec3f(0., 0., 1.), on_x);
+                        let pv = select(vec3f(0., 1., 0.), vec3f(0., 0., 1.), on_y);
+                        let ns = uv_relief(n, pu, pv, vec2f(1., 0.), vec2f(0., 1.), bump.xyz * 2. - 1., m_hit.params.z);
+                        if (dot(ns, d) < 0.) { r.n = ns; }
+                    }
+                }
             }
             finish = finish_streamed(orm, finish, m_hit.rough_flatten, has_uv);
         }
@@ -1954,6 +2065,31 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         r.flags = r.flags | RT_HF_FACADE;
     }
     return r;
+}
+
+// `rt_hit_ex(o, d, tmin, tmax, ..).hit`, for callers that read nothing
+// else. Any accepted face or the sea will do, so the traversal ends at the first.
+fn rt_blocked(o: vec3f, d: vec3f, tmin: f32, tmax: f32) -> bool {
+// sf:PHOTOREAL-
+    if (rt_water.sea.y > 0.5 && o.y > rt_water.sea.x + 0.01 && d.y < -1e-4) {
+        let t_w = (rt_water.sea.x - o.y) / d.y;
+        if (t_w > tmin && t_w < tmax && rt_water_shore((o + d * t_w).xz).x > -0.5) {
+            return true;
+        }
+    }
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RT_MASK_SCENE, tmin, tmax, o, d));
+    while (rayQueryProceed(&rq)) {
+        let ch = rayQueryGetCandidateIntersection(&rq);
+        if (ch.kind == RAY_QUERY_INTERSECTION_TRIANGLE && rt_accepts(ch, o, d)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    return rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_TRIANGLE;
+// sf:PHOTOREAL+
+    // Canopy gap stepping starts from the nearest hit, so it keeps that query.
+    return rt_hit_ex(o, d, tmin, tmax, false, tmax + 1.).hit;
+// sf:end
 }
 
 // Incident lighting is supported only on the contiguous part of this ray
@@ -2182,10 +2318,11 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
 // sf:!SOURCE_LIGHTING&SURFACE_LIGHTING+
     select_lamps = test_local || hit.metal > 0.;
 // sf:end
-    // Matching an interior fixture to the frame list precedes the
-    // distance test. Walk all entries when that deduplication is active.
-    var cursor = rt_candidates(p, select(0u, frame_count, n_lights == frame_count));
-    for (var i = rt_next_light(&cursor, 0u); i < n_lights; i = rt_next_light(&cursor, i + 1u)) {
+    // The grid culls the frame list only. A frame light outside its bins is
+    // out of range here, and so is the interior fixture it would have matched
+    // (equal position and range), so skipping that match changes nothing.
+    var cursor = rt_candidates(p, frame_count);
+    for (var i = rt_next_local(&cursor, 0u, frame_count); i < n_lights; i = rt_next_local(&cursor, i + 1u, frame_count)) {
 // sf:SOURCE_LIGHTING&INTERIOR_PBR+
         var li: RtLocalLight;
         if (i < frame_count) {
@@ -2487,11 +2624,22 @@ fn rt_emitted(h: RtHit) -> vec3f {
     return h.emissive * (dusk * inv_ex * rt_water.lights.y * gi);
 }
 
+// What a material gives off along a ray. A lamp's face shows in a mirror or a pane; to a ray that
+// gathers light it is dark, since its lamp already lights the scene.
+fn rt_own_light(m: RtMat) -> vec3<f32> {
+    let own = max(m.emissive.rgb, vec3<f32>(0.0));
+    // (`--listed-lamps-once`) lamps_once.rs: its lamp is in the list
+    if (((m.flags & RT_F_LISTED_LAMP) != 0u && rt_water.lamps.y > .5)
+        || ((m.flags & RT_F_ADDED_LAMP) != 0u && rt_water.lamps.y > 1.5)) { return select(vec3<f32>(0.0), own, RT_LAMP_FACES); }
+    if ((m.flags & RT_F_TRUE_NITS) == 0u) { return own; }
+    return select(vec3<f32>(0.0), own * rt_water.lamps.x, RT_LAMP_FACES);
+}
+
 // (`--rt-emissive-bounce`) Extract physical linear HDR emissive radiance from a static
 // `RtMat`, modulating textured backlit displays/signs/posters by `albedo / max(base, 0.04)`
 // (matching `draw.wgsl`) and applying gentle AgX rolloff on vertical backlit panels.
 fn rt_extract_material_emissive(m: RtMat, albedo: vec3<f32>, n_y: f32, is_textured: bool) -> vec3<f32> {
-    let raw = max(m.emissive.rgb, vec3<f32>(0.0));
+    let raw = rt_own_light(m);
     let max_e = max(raw.r, max(raw.g, raw.b));
     if (max_e <= 0.001) {
         return vec3<f32>(0.0);
@@ -2544,6 +2692,21 @@ fn rt_hit_emissive(h: RtHit, diffuse_bounce: bool) -> vec3<f32> {
         return rt_emissive_soft_clamp(em * gain, RT_EMISSIVE_DIFFUSE_KNEE, RT_EMISSIVE_DIFFUSE_CAP);
     }
     return rt_emissive_soft_clamp(em, RT_EMISSIVE_SPEC_KNEE, RT_EMISSIVE_SPEC_CAP);
+}
+
+// A car's rear lens to a ray, the one the eye sees (agents_draw.wgsl `ag_sig_lamp_eval`): the
+// lamps' day and night values (eo-agents agents-js.json `heroLamp`), its red, and its hold under
+// the exposure's white. By day a stop lamp is some 8000 cd/m^2, a third of a sunlit white wall.
+const RT_REAR_LENS_TAIL: vec2<f32> = vec2<f32>(0.0, 7.5);
+const RT_REAR_LENS_STOP: vec2<f32> = vec2<f32>(1.8, 11.0);
+const RT_REAR_LENS_RED: vec3<f32> = vec3<f32>(1.0, 0.012, 0.004);
+const RT_REAR_LENS_WHITE: f32 = 8.0;
+const RT_REAR_LENS_DIFFUSE: f32 = 0.22;
+fn rt_rear_lens(braking: bool, lamps_on: f32, key: f32) -> vec3<f32> {
+    let tail = mix(RT_REAR_LENS_TAIL.x, RT_REAR_LENS_TAIL.y, lamps_on);
+    let stop = mix(RT_REAR_LENS_STOP.x, RT_REAR_LENS_STOP.y, lamps_on);
+    let hold = min(1.0, RT_REAR_LENS_WHITE / max(RT_REAR_LENS_STOP.y * key, 1e-4));
+    return RT_REAR_LENS_RED * (max(tail, select(0.0, stop, braking)) * hold);
 }
 
 // The radiance a hit sends back along the ray: Lambert multi-bounce matching `look_light.wgsl`'s
@@ -2896,22 +3059,12 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
             }
         }
         if ((h.flags & RT_HF_TAILLIGHT) != 0u) {
-// sf:PHOTOREAL-
-            let brake = select(0.55 * dusk_w, 1.45, (h.flags & RT_HF_CAR_PAINT) != 0u);
-            if (brake > 0.02) {
-                out = out + vec3<f32>(1.45, 0.08, 0.04) * (brake * inv_ex);
-            }
-// sf:PHOTOREAL+
-            // (`--photoreal`) Vehicles in daytime overcast/drizzle run active taillights & brake
-            // lamps; emit vivid saturated crimson into wet RT asphalt reflections (`include_specular`)
-            // while keeping diffuse GI calm (`2.0`) to prevent stochastic red bounce fireflies.
-            let tail_wx = max(dusk_w, smoothstep(0.20, 0.65, look.wx.x));
-            let brake = select(1.45 * tail_wx, 2.85, (h.flags & RT_HF_CAR_PAINT) != 0u);
-            if (brake > 0.02) {
-                let tail_col = select(vec3<f32>(2.0, 0.07, 0.03), vec3<f32>(9.2, 0.22, 0.06), include_specular);
-                out = out + tail_col * (brake * inv_ex);
-            }
-// sf:end
+            // The lens as the eye sees it: the tail lamps lit from dusk and in rain,
+            // the stop lamps when the car brakes. A diffuse ray that meets a lens by chance keeps a
+            // calm share of it: the lamps' light on the street comes from the light list.
+            let lamps_on = max(dusk_w, smoothstep(0.20, 0.65, look.wx.x));
+            let lens = rt_rear_lens((h.flags & RT_HF_CAR_PAINT) != 0u, lamps_on, look.key.w);
+            out = out + lens * select(RT_REAR_LENS_DIFFUSE, 1.0, include_specular);
         }
         if ((h.flags & RT_HF_LAMP_GLOW) != 0u && dusk_w > 0.05) {
             out = out + vec3<f32>(1.25, 0.86, 0.42) * (1.35 * dusk_w * inv_ex);

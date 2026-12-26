@@ -47,6 +47,8 @@ pub const Q_CLOUD_SHADOW: u32 = 32;
 mod lamp_pools;
 #[cfg(test)]
 mod district_test;
+#[cfg(test)]
+mod post_mrt_test; // (`--post-mrt`)
 
 pub const LAMP_CAP: u32 = 65_536;
 
@@ -72,6 +74,12 @@ pub const LAMP_MAP_ORIGIN_M: f32 = -12_288.0;
 pub fn far_street_light_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| !std::env::args().any(|a| a == "--no-far-street-light"))
+}
+
+/// A lamp face's light this hour over its light by day: its emission is written in the daylight's
+/// units, and its lamp shines in the emitters' own once they are on (draw.wgsl `shade`, F_TRUE_NITS).
+fn lamp_face_gain(lamp_k: f64, lamps_on: f64, nightness: f64) -> f32 {
+    (lamp_k * eo_look::phys::lux_per_unit()).max(1.0).powf(lamps_on.max(nightness).clamp(0.0, 1.0)) as f32
 }
 
 // The static map has one population-wide twilight schedule. Individual
@@ -355,6 +363,7 @@ pub fn lamp_units_wgsl() -> String {
         lens_m2: eo_sky::lights::REAR_LENS_AREA_M2,
         red: eo_sky::lights::rear_lamp_color(),
     });
+    let cone = crate::car_lamp_master::rear_cone_deg();
     let red = rear.red;
     format!(
         "{}const LUM_ON: bool = {};\nconst SG_ON: bool = {};\nconst SG_BIT: u32 = {SKY_SIGNAL_SPILL_BIT}u;\nconst SG_MARK: f32 = {SIGNAL_MARK:?};\nconst LT_REGISTERED: f32 = {REGISTERED_MARK:?};\n// (`--rear-lamps`) eo-sky lights `REAR_*`\nconst RL_ON: bool = {};\nconst RL_BIT: u32 = {SKY_REAR_LAMPS_BIT}u;\nconst RL_TAIL_CD: f32 = {:.3};\nconst RL_STOP_CD: f32 = {:.3};\nconst RL_REACH_LUX: f32 = {:.4};\nconst RL_INNER_DEG: f32 = {:.2};\nconst RL_OUTER_DEG: f32 = {:.2};\nconst RL_LENS_AREA_M2: f32 = {:.4};\nconst RL_LOW_BEAM_PEAK_CD: f32 = {:.1};\nconst RL_RED: vec3<f32> = vec3<f32>({:.5}, {:.5}, {:.5});\n",
@@ -365,8 +374,8 @@ pub fn lamp_units_wgsl() -> String {
         rear.tail_cd,
         rear.stop_cd,
         eo_sky::lights::REAR_REACH_LUX,
-        eo_sky::lights::REAR_INNER_DEG,
-        eo_sky::lights::REAR_OUTER_DEG,
+        cone.0,
+        cone.1,
         rear.lens_m2,
         eo_sky::photometry::LOW_BEAM_PEAK_CD,
         red[0],
@@ -1088,17 +1097,30 @@ fn bloom_source() -> String {
 
 /// The resolve's pipeline (`tsr`: with the temporal confidence target) and (`pre_aa`) its
 /// one-target pre-AA twin, from the resolve module `rm`.
-/// Whether the resolve's twin writing the post target as one more output is built
-/// (`resolve_post_pipe`, lab toggle `post_mrt`): in the lab, or with `EO_LAB_POST_MRT` set.
-fn post_mrt_built() -> bool {
-    crate::lab::enabled() || std::env::var_os("EO_LAB_POST_MRT").is_some()
+/// The pair eo-app accepts for the resolve's post output; the last one given wins.
+pub const POST_MRT_SWITCHES: [&str; 2] = ["--post-mrt", "--no-post-mrt"];
+
+fn post_mrt_switch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::args()
+            .filter_map(|a| POST_MRT_SWITCHES.iter().position(|s| *s == a))
+            .next_back()
+            .is_some_and(|i| i == 0)
+    })
 }
 
-/// (lab toggle `post_mrt`, default off) The resolve writes the non-history post target in the
+/// Whether the resolve's twin writing the post target as one more output is built
+/// (`resolve_post_pipe`): with `--post-mrt`, in the lab, or with the toggle set.
+fn post_mrt_built() -> bool {
+    post_mrt_switch() || crate::lab::enabled() || crate::lab::toggle("post_mrt").is_some()
+}
+
+/// (`--post-mrt`, lab toggle `post_mrt`, default off) The resolve writes the non-history post target in the
 /// same pass (`resolve_post_pipe`) instead of a copy of the history after it: the same colour
 /// written to two targets of the same format, so the post target's bytes are the copy's.
 fn post_mrt_on() -> bool {
-    crate::lab::toggle_bool("post_mrt", false)
+    crate::lab::toggle_bool("post_mrt", post_mrt_switch())
 }
 
 /// The resolve, (`pre_aa`) its pre-AA twin and (`post`) its twin with the post target as one more output.
@@ -1238,7 +1260,7 @@ impl SkyGpu {
 /// The resolve's source after the common look source: (`// sf:ESCALATORS`) the running belts'
 /// step motion (escalators.rs `wgsl_motion`), then sky_resolve.wgsl, with the frame's features.
 pub(crate) fn resolve_source(common: &str) -> String {
-    format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl")))
+    format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::lumen_haze::beams::resolve(crate::lumen_haze::resolve(crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl")))))
 }
 
 /// (`--dynamic-res`) Patch `sky_volume.wgsl` with active DRS sub-rectangle dimensions only when
@@ -1581,6 +1603,8 @@ struct State {
     ug_frame: UndergroundFrame,
     exterior_camera: Option<crate::interior_meter::ExteriorCamera>,
     frame_bloom: bool,
+    /// `lamp_face_gain` of the last frame.
+    lamp_faces: f32,
     /// the uniform's bloom terms this frame (`bloom_terms`).
     bloom_terms: [f32; 4],
     /// Froxel cluster grid & camera basis for ReSTIR DI (`cluster_di_params`):
@@ -1655,6 +1679,9 @@ struct State {
     /// Whether any local light is lit this frame (street lamps, vehicle lamps or
     /// a bore's lamps, with the lights on): the lit fog has nothing to scatter otherwise.
     lights_live: bool,
+    /// (`--idle-lamp-maps-rest`) this frame's gather numbers, and the shop records that get maps.
+    map_sources: Option<crate::lamp_maps_rest::Sources>,
+    practicals: Vec<crate::lamp_maps_rest::Practical>,
     /// Whether any luminaire sprite emitter is active (street lamps or bore lamps).
     sprites_live: bool,
     /// Street lamps only, using the values uploaded for this frame.
@@ -1687,6 +1714,8 @@ struct State {
     /// (`--shop-light`) the shop windows' lights (shop_lights.rs `GpuShopLight`)
     /// and how many: bound with the lights at binding 12 (None: a stand-in).
     shops: Option<(wgpu::Buffer, u32)>,
+    /// (lab) the lamps as the game last wrote them, for `lab_lamp_off`.
+    lab_shops: Vec<crate::shop_lights::GpuShopLight>,
     /// (`--supermarket`) `shops` holds the market's practicals (a light open all day aimed
     /// down: shop_lights.rs `is_interior`), lit and gathered without `--shop-light`.
     has_interior_shops: bool,
@@ -1694,6 +1723,12 @@ struct State {
     /// (`--garage-lights`) `shops` holds the garages' luminaires (garage_lights.rs `ENTRY_KIND`):
     /// gathered with or without the shop windows', lit at all hours.
     has_garage_lights: bool,
+    /// (`--lamp-kinds`) where the shop records that give lamps stand, whether a resident props tile
+    /// holds a bore's lamp (until the app says: maybe), and the frames in a row the light list
+    /// could hold interior tubes alone.
+    lamp_records: crate::lamp_kinds::Records,
+    tunnel_prop_lamps: bool,
+    tube_frames: u32,
 }
 
 /// The sky textures have one producer per frame. A cloud refresh is
@@ -2007,7 +2042,7 @@ pub fn cine_lamps_wgsl(on: bool) -> String {
     if streaks_on {
         // (stage L3 / `--streetscape-look`) the streak lights' pick (sky.rs `streaks_pipe`)
         src += &format!("const LT_STREAK_CAP: u32 = {STREAK_CAP}u;\n");
-        src += crate::wgsl!("sky_streaks.wgsl");
+        src += &crate::car_lamp_master::streaks_wgsl(crate::wgsl!("sky_streaks.wgsl"));
         if sf.lamp_streaks {
             src += &crate::sky_reflect::lamp_streaks_gather_wgsl(); // (`--lamp-streaks`, the reflect track)
         }
@@ -2703,6 +2738,7 @@ impl SkyGpu {
                 enclosure: None,
                 ug_frame: UndergroundFrame::default(),
                 frame_bloom: false,
+                lamp_faces: 1.0,
                 bloom_terms: [0.0; 4],
                 cluster_di: ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [CLUSTER_NEAR_M, CLUSTER_FAR_M, 1.0, 1.0], [CLUSTERS[0], CLUSTERS[1], CLUSTERS[2], 0]),
                 meter_floor: 0,
@@ -2739,6 +2775,8 @@ impl SkyGpu {
                 cpu_meter_read: false,
                 dive: false,
                 lights_live: false,
+                map_sources: None,
+                practicals: Vec::new(),
                 sprites_live: false,
                 far_lamps_live: false,
                 shops_live: false,
@@ -2754,9 +2792,13 @@ impl SkyGpu {
                 led: false,
                 photo: 0,
                 shops: None,
+                lab_shops: Vec::new(),
                 has_interior_shops: false,
                 interior_shadow_lights: InteriorShadowLights::for_features(crate::look::shader_features()),
                 has_garage_lights: false,
+                lamp_records: Default::default(),
+                tunnel_prop_lamps: true,
+                tube_frames: 0,
             }),
             bytes,
             reflect: crate::look::shader_features().screen_reflect.then(|| crate::sky_reflect::ReflectPyramid::new(d)),
@@ -2812,6 +2854,12 @@ impl SkyGpu {
     /// bounded by the counter that the gather clears every frame, can be read.
     pub(crate) fn shadow_order(&self) -> Option<&wgpu::Buffer> {
         self.source_lighting.then_some(&self.light_order)
+    }
+
+    /// (`--idle-lamp-maps-rest`) whether [a lamp, a headlight] can get a map this frame.
+    pub(crate) fn lamp_maps_why(&self) -> [&'static str; 2] {
+        let s = self.state.lock().unwrap();
+        s.map_sources.map_or(["no-gather"; 2], |m| crate::lamp_maps_rest::why(&m, s.tunnel_prop_lamps, &s.practicals))
     }
 
     /// The shadow pass also serves nearby, individually mapped practicals
@@ -2959,6 +3007,16 @@ impl SkyGpu {
         self.state.lock().unwrap().reflection_daylight
     }
 
+    /// When the present weather began, on the world clock: puddles grow from here (`surface_water`).
+    pub fn rain_started_s(&self) -> f64 {
+        self.state.lock().unwrap().rain_start_s
+    }
+
+    /// The present weather as if it began at `at` (a lab job's rain that has already wetted the ground).
+    pub fn set_rain_started_s(&self, at: f64) {
+        self.state.lock().unwrap().rain_start_s = at;
+    }
+
     pub fn options(&self) -> SkyOptions {
         self.state.lock().unwrap().opts
     }
@@ -3052,6 +3110,11 @@ impl SkyGpu {
     pub fn set_station(&self, zone: StationZone) {
         crate::lift_car::set_station_zone(Some(zone)); // a car standing in it takes its scale (lift_car.rs)
         self.state.lock().unwrap().station = Some(zone);
+    }
+
+    /// What a lamp's face gives off this hour over the day's, for the traced mirrors.
+    pub(crate) fn lamp_face_gain(&self) -> f32 {
+        self.state.lock().unwrap().lamp_faces
     }
 
     /// (`--subway-art`) Register the station's 3D enclosure and street stairwell portals so
@@ -3485,8 +3548,47 @@ impl SkyGpu {
     /// night frame near the eye (`SkyOptions::shop_light`'s reach), lit by
     /// their hours. An empty set binds the stand-in and gathers nothing.
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
+        if crate::lab::enabled() {
+            self.state.lock().unwrap().lab_shops = lights.to_vec();
+        }
+        self.write_shop_lights(queue, lights);
+    }
+
+    /// (lab `response`, toggle `lab_lamp_off`) Write the game's lamps again, the
+    /// one indoors nearest `eye` dark when `off`: the same write as a real change,
+    /// so every cache and local shadow sees it. Returns that lamp's place, or None
+    /// where the game has written no lit lamp.
+    pub fn lab_lamp_off(&self, queue: &wgpu::Queue, eye: [f32; 3], off: bool) -> Option<[f32; 3]> {
+        let (mut lights, source) = {
+            let s = self.state.lock().unwrap();
+            (s.lab_shops.clone(), self.source_lighting)
+        };
+        let far = |l: &crate::shop_lights::GpuShopLight| (0..3).map(|i| (l.pos[i] - eye[i]).powi(2)).sum::<f32>();
+        // a lamp of a room first; else the nearest lit one
+        let nearest = [true, false].into_iter().find_map(|indoors| {
+            lights.iter().enumerate()
+                .filter(|(_, l)| l.candela > 0.0 && (!indoors || crate::shop_lights::gathers_interior(l, source)))
+                .min_by(|a, b| far(a.1).total_cmp(&far(b.1)))
+                .map(|(i, _)| i)
+        })?;
+        let place = lights[nearest].pos;
+        if off {
+            lights[nearest].candela = 0.0;
+            lights[nearest].security = 0.0;
+        }
+        self.write_shop_lights(queue, &lights);
+        Some(place)
+    }
+
+    fn write_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         let mut s = self.state.lock().unwrap();
         s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
+        s.practicals = crate::lamp_maps_rest::practicals(lights);
+        // (`--light-by-cause`) a whole new list: anything can have changed
+        crate::light_by_cause::everywhere(crate::light_by_cause::LAMP);
+        if s.lamp_records.replace(lights, self.source_lighting) {
+            s.tube_frames = 0;
+        }
         if let Some(index) = &mut s.interior_shadow_lights {
             index.replace(lights);
         }
@@ -3506,6 +3608,17 @@ impl SkyGpu {
         s.agents_bg = None;
     }
 
+    /// (`--lamp-kinds`) whether a resident props tile holds a bore's lamp; a frame late at most.
+    pub fn set_tunnel_prop_lamps(&self, any: bool) {
+        self.state.lock().unwrap().tunnel_prop_lamps = any;
+    }
+
+    /// (`--lamp-kinds`) the light list can hold interior tubes alone, and has for as many
+    /// frames as a late upload can take.
+    pub(crate) fn tube_lamps(&self) -> bool {
+        self.state.lock().unwrap().tube_frames >= crate::draw_ranges::VOLATILE_FRAMES
+    }
+
     /// The shop windows' lights handed over (0 before or without them).
     pub fn shop_light_count(&self) -> u32 {
         self.state.lock().unwrap().shops.as_ref().map(|(_, n)| *n).unwrap_or(0)
@@ -3517,10 +3630,17 @@ impl SkyGpu {
         if lights.is_empty() {
             return;
         }
-        let s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap();
+        let end = first.saturating_add(lights.len() as u32);
+        if s.shops.as_ref().is_some_and(|(_, count)| end <= *count) && s.lamp_records.write(first, lights, self.source_lighting) {
+            s.tube_frames = 0;
+        }
         if let Some((buf, count)) = &s.shops {
-            let end = first.saturating_add(lights.len() as u32);
             if end <= *count {
+                for l in lights {
+                    let (at, reach) = (glam::Vec3::from_array(l.pos), glam::Vec3::splat(l.range.max(0.0)));
+                    crate::light_by_cause::note(crate::light_by_cause::LAMP, at - reach, at + reach);
+                }
                 let offset = u64::from(first) * std::mem::size_of::<crate::shop_lights::GpuShopLight>() as u64;
                 queue.write_buffer(buf, offset, bytemuck::cast_slice(lights));
             }
@@ -3662,6 +3782,10 @@ impl SkyGpu {
         let camera_cut = s.prev_vp.is_none() || cam.eye.distance_squared(prev_eye) > 25.0 * 25.0;
         let cut = camera_cut || jumped || recut || s.cut_hold
             || !crate::camera::history_continues(prev_vp, prev_eye, vp, cam.eye);
+        if cut && !s.cut_hold && s.history_valid {
+            let cause = if recut { "hour or weather" } else if camera_cut || jumped { "camera jump" } else { "view cut" };
+            crate::cache_log::note("sky_history", cause, u64::from(out_size.0) * u64::from(out_size.1));
+        }
         s.cut_hold = cut;
         // Frames of history since the cut: the volume averages them evenly until its
         // own weight takes over (one frame no longer stands for a dozen).
@@ -3777,6 +3901,13 @@ impl SkyGpu {
                     None => eo_sky::night::meter(f, &terms.weather, &dirs),
                 },
             };
+            // (`--one-exposure-meter`) the camera's meter reads the drawn picture: no estimate under it
+            // outdoors (a deck's room and the photographed house keep theirs).
+            let sky_meter = {
+                use crate::one_exposure_meter as one;
+                let own = one::own_rule(cam.eye, room_dirs.is_some(), s.interior_meter.as_ref().filter(|_| !regional), s.exterior_camera.as_ref().filter(|_| !regional));
+                one::estimate(sky_meter, camera_on(&o), own)
+            };
             // the playable house's interior meter (eo-app `--house-photo`): the light the
             // view takes in through the house's glazing, while the eye is inside it.
             let gain = s.interior_meter.as_ref().filter(|_| !regional).map_or(1.0, |m| m.scene_gain(cam, f, &terms.weather, &dirs, sky_meter, terms.exposure_target));
@@ -3835,6 +3966,7 @@ impl SkyGpu {
             WeatherMode::Preset(_) => terms.weather,
         };
         let w = &w_now;
+        crate::lumen_haze::weather(w, o.seed);
         let vol_decks;
         let decks = if o.volumetric_clouds {
             vol_decks = eo_sky::clouds::volumetric_decks_with(w, o.fair_cumulus);
@@ -4117,6 +4249,7 @@ impl SkyGpu {
             terms.lamp_units_per_lux
         };
         let lamps_on = if o.lights { terms.lamps_on } else { 0.0 };
+        s.lamp_faces = lamp_face_gain(lamp_k, lamps_on, terms.nightness);
         // (`--shop-light`, `--neon-lights`) the shop windows' and glowing neon signs' lights, once
         // placed: lit with the rooms behind kit glass (rooms.rs `drive`'s dusk), at the lamps' units per candela.
         // (`--supermarket`) the market's practicals are gathered with or without `--shop-light`.
@@ -4378,6 +4511,7 @@ impl SkyGpu {
         });
         s.reflection_daylight = [u.atmo4, [u.atmo3[0], u.cloud0[2].max(u.prev_eye[3]), u.atmo2[0], u.atmo2[1]]];
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
+        crate::uniform_dump::note("sky", bytemuck::bytes_of(&u));
         s.far_lamps_live = u.far_lamps_live();
         s.bloom_terms = [u.bloom[0], u.bloom[1], u.bloom_w2[1], u.bloom[3]];
         s.cluster_di = (
@@ -4428,7 +4562,12 @@ impl SkyGpu {
         } else {
             day_k.powf(1.0 - night_t) * veh_night_k.powf(night_t)
         };
-        let props_flags = (tiles_any as u32) | ((o.neon_lights as u32) << 1) | (((o.shop_light >= 2) as u32) << 2) | ((o.vehicle_signal_lights as u32) << 3) | self.far_lamps_flag();
+        let props_flags = (tiles_any as u32) | ((o.neon_lights as u32) << 1) | (((o.shop_light >= 2) as u32) << 2) | ((o.vehicle_signal_lights as u32) << 3) | self.far_lamps_flag()
+            // (`--listed-lamps-once`) 32: the lamps made from faces are lit; 64: every interior
+            // lamp underground is in the list, so no dark face is without its lamp
+            | ((u32::from(crate::lamps_once::value() == 2)) << 5) | ((u32::from(crate::lamps_once::value() >= 1)) << 6)
+            // (`--lamps-stay-on-their-storey`) 128
+            | (u32::from(crate::storey_lamps::active()) << 7);
         let tail_streak_k = if o.lamp_streaks {
             let night_tail = lamp_k * veh * lamps_on;
             // (`--photoreal` / `--streetscape-look`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`,
@@ -4461,9 +4600,36 @@ impl SkyGpu {
             led: if s.led { led_params().0 } else { [0.0; 4] },
             led_key: if s.led { led_params().1 } else { [0.0; 4] },
             shops: [shop_n as f32, shop_k as f32, f.hour.rem_euclid(24.0) as f32, crate::shop_lights::reach_m(o.shop_light) as f32],
-            interior: [interior_k as f32, crate::shop_lights::reach_m(1) as f32, interior_night_k as f32, 0.0],
+            // (`--walk-in-shops`) w: a walk-in shop's lamps in the daylight's own lux while the sun is up
+            // (ledger row `lamp-night-scale`; the market's x is about 900 times that by day).
+            interior: [
+                interior_k as f32,
+                crate::shop_lights::reach_m(1) as f32,
+                interior_night_k as f32,
+                if gather_interior { eo_sky::night_photometry::emitter_units_per_lux(terms.lamp_units_per_lux, terms.lamps_on) as f32 } else { 0.0 },
+            ],
         };
         queue.write_buffer(&self.lt_params, 0, &bytemuck::bytes_of(&p)[..self.lt_params_len]);
+        s.map_sources = Some(crate::lamp_maps_rest::Sources {
+            lamps: p.scale[0],
+            headlights: p.scale[1],
+            agents: p.counts[3] != 0,
+            props: p.props[0],
+            bores: p.props[3],
+            eye: cam.eye.to_array(),
+            interior: [p.interior[0], p.interior[2], p.interior[3]],
+            interior_reach: p.interior[1],
+        });
+        let tubes = crate::lamp_kinds::wanted() && crate::lamp_kinds::tubes_only(&crate::lamp_kinds::Sources {
+            lamps: (p.counts[0], p.scale[0]),
+            agents: (p.counts[3] != 0, p.counts[1], p.scale[1]),
+            props: (p.props[0], p.props[3]),
+            tunnel_lamps: s.tunnel_prop_lamps,
+            shops: (shop_n, p.shops[1]),
+            eye: cam.eye.to_array(),
+            interior_reach: p.interior[1],
+        }, &s.lamp_records);
+        s.tube_frames = if tubes { s.tube_frames.saturating_add(1) } else { 0 };
         let mut bw: Vec<[f32; 4]> = if bloom_level_count() == CAM_BLOOM_LEVELS && camera_on(&o) {
             // (`--cine-camera`) the camera's levels (cine_post.rs `bloom_level_weights`, summing to 1:
             // the prefilter takes the shares), and the exposure the prefilter meters by (level 0's z).
@@ -5976,6 +6142,16 @@ mod night_lights_core_tests {
 mod tests {
     use super::*;
     use wgpu::naga;
+
+    /// A lamp's face keeps the day's units by day, takes its lamp's at night, and never dims.
+    #[test]
+    fn a_lamps_face_follows_its_lamp_into_the_night() {
+        let day = 1.0 / eo_look::phys::lux_per_unit();
+        assert_eq!(lamp_face_gain(day * 900.0, 0.0, 0.0), 1.0);
+        assert!((lamp_face_gain(day * 900.0, 1.0, 0.2) - 900.0).abs() < 0.1);
+        assert!((lamp_face_gain(day * 900.0, 0.0, 0.5) - 30.0).abs() < 0.1);
+        assert_eq!(lamp_face_gain(day * 0.5, 1.0, 1.0), 1.0);
+    }
 
     #[test]
     fn source_transport_matches_the_continuous_deck_and_clear_limits() {

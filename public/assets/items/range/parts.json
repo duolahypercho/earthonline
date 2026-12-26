@@ -1,0 +1,228 @@
+{
+ "item": "range",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": [
+  {
+   "id": "oven_door",
+   "motion": {
+    "type": "hinge",
+    "pivot": [
+     0.0,
+     -0.28,
+     0.235
+    ],
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "open_deg": 90.0
+   },
+   "nodes": [
+    "oven_door"
+   ],
+   "handle": [
+    0.0,
+    -0.336,
+    0.752
+   ],
+   "prompt": "Open oven",
+   "seconds": 0.9,
+   "collider": true,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "drawer",
+   "motion": {
+    "type": "slide",
+    "offset": [
+     0,
+     -0.36,
+     0
+    ]
+   },
+   "nodes": [
+    "drawer"
+   ],
+   "handle": [
+    0.0,
+    -0.322,
+    0.174
+   ],
+   "prompt": "Open drawer",
+   "seconds": 0.6,
+   "collider": true,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "knob_0",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     -0.3,
+     -0.296,
+     0.842
+    ],
+    "axis": [
+     0,
+     -1,
+     0
+    ],
+    "open_deg": 90.0
+   },
+   "nodes": [
+    "knob_0"
+   ],
+   "handle": [
+    -0.3,
+    -0.335,
+    0.842
+   ],
+   "prompt": "Turn knob",
+   "seconds": 0.35,
+   "collider": false,
+   "drives": [
+    "effect:burner_front_left"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "knob_1",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     -0.215,
+     -0.296,
+     0.842
+    ],
+    "axis": [
+     0,
+     -1,
+     0
+    ],
+    "open_deg": 90.0
+   },
+   "nodes": [
+    "knob_1"
+   ],
+   "handle": [
+    -0.215,
+    -0.335,
+    0.842
+   ],
+   "prompt": "Turn knob",
+   "seconds": 0.35,
+   "collider": false,
+   "drives": [
+    "effect:burner_rear_left"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "knob_2",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.0,
+     -0.296,
+     0.842
+    ],
+    "axis": [
+     0,
+     -1,
+     0
+    ],
+    "open_deg": 90.0
+   },
+   "nodes": [
+    "knob_2"
+   ],
+   "handle": [
+    0.0,
+    -0.335,
+    0.842
+   ],
+   "prompt": "Turn knob",
+   "seconds": 0.35,
+   "collider": false,
+   "drives": [
+    "effect:oven"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "knob_3",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.215,
+     -0.296,
+     0.842
+    ],
+    "axis": [
+     0,
+     -1,
+     0
+    ],
+    "open_deg": 90.0
+   },
+   "nodes": [
+    "knob_3"
+   ],
+   "handle": [
+    0.215,
+    -0.335,
+    0.842
+   ],
+   "prompt": "Turn knob",
+   "seconds": 0.35,
+   "collider": false,
+   "drives": [
+    "effect:burner_front_right"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  },
+  {
+   "id": "knob_4",
+   "motion": {
+    "type": "turn",
+    "pivot": [
+     0.3,
+     -0.296,
+     0.842
+    ],
+    "axis": [
+     0,
+     -1,
+     0
+    ],
+    "open_deg": 90.0
+   },
+   "nodes": [
+    "knob_4"
+   ],
+   "handle": [
+    0.3,
+    -0.335,
+    0.842
+   ],
+   "prompt": "Turn knob",
+   "seconds": 0.35,
+   "collider": false,
+   "drives": [
+    "effect:burner_rear_right"
+   ],
+   "opened_by": "hand",
+   "locked": false
+  }
+ ]
+}

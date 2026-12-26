@@ -347,6 +347,7 @@ fn run(ctx: &crate::GpuContext, text: &str, frames: u32) -> Run {
         params: [0.05, 0.002, 0.74, 24.0],
         fade: [280.0, 380.0, 32.0, 0.25],
         size: [HW, HH, W, H],
+        jitter: [0.5, 0.5, 0.0, 0.0],
     };
     let trace_bufs: Vec<_> = (0..frames).map(|f| ubuf(bytemuck::bytes_of(&trace(f)))).collect();
     let step_bufs: Vec<_> = (0..3u32).map(|k| ubuf(bytemuck::cast_slice(&[1u32 << k, (k == 2) as u32, k, 0u32]))).collect();

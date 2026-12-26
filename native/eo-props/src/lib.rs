@@ -25,6 +25,7 @@
 
 pub mod arbor; // the in-repo street-tree generator (eo-app `--arbor`) and the SF species table (`--species-table`)
 pub mod auto_lod; // Priority 7 (`--auto-lod`): automated meshopt LOD chain builder & cache
+pub mod model_lods; // (`--model-lods`) coarser index ranges for Model meshes
 // (V0) the attachment check: leaf stalks against the drawn wood. Declared here, not in arbor/mod.rs,
 // so the arbor cook's key (which hashes mod.rs) does not change: the check only reads forms.
 #[path = "arbor/attach.rs"]
@@ -32,6 +33,7 @@ pub mod arbor_attach;
 pub mod basins; // street tree basins (`--tree-basins`)
 pub mod boats; // moored boats at the floating docks' berths (eo-app `--no-boats`)
 pub mod clearance;
+pub mod crown_light; // (`--leaf-light`) the sky and ground a leaf in a crown still sees
 pub mod data;
 pub mod embarcadero_props; // Embarcadero teal double-globe lamps, Ferry café patios, circular grates & plaza exclusion
 pub mod fillmore_geary_props; // Fillmore St Bridge & Geary Blvd native DataSF trees, grates, SFMTA meters, bike racks, L4 lamps & catenary
@@ -46,6 +48,7 @@ pub mod lots; // (`--lot-cars`) parked cars in the open-air car parks' stalls (e
 pub mod lidar_trees; // residential trees measured from the USGS lidar (eo-app `--yard-lidar-trees`)
 pub mod overhead;
 pub mod pads;
+pub mod palm_kinds; // (`--grown-palms`) the palms' kinds, a record each, and which stands where
 pub mod props_v2; // street props v2 (eo-app `--no-street-props-v2`)
 pub mod parking;
 pub mod parking_rules;
@@ -66,6 +69,7 @@ pub mod tree_survey; // the list trees joined to the current DataSF records (`--
 pub mod trees;
 pub mod veg_instance; // the vegetation programme's instance words and region-grid record (layouts only)
 pub mod veg_region; // the place layer: regional look for every plant (R1; empty in the base)
+pub mod veg_stand_in; // which held model draws a plant, for any place (eo-app `--planet-trees`)
 pub mod veg_traits; // the one trait database for every plant (T1; empty in the base)
 pub mod veg_wind; // one wind for every plant: pivots and sway (W2; empty in the base)
 pub mod vlog_street_props; // citywide SF street-vlog hero props & shipped prop reuse (`--vlog-street-assets`)
@@ -1689,6 +1693,9 @@ impl PropsWorld {
         if halo > 0.0 {
             ground_plants::spacing::separate(&mut out, halo);
             out.retain(|p| p.pos[0] >= x0 && p.pos[0] < x1 && p.pos[2] >= z0 && p.pos[2] < z1);
+        }
+        if ground_plants::on(ground_plants::AREAS) {
+            ground_plants::areas::plant(self, [x0, z0, x1, z1], &mut out);
         }
         out
     }

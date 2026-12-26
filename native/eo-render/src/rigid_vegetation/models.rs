@@ -30,6 +30,10 @@ impl Class {
 }
 
 pub fn class(model: u32) -> Option<Class> {
+    // (`--grown-palms`) the grown palms page as trees
+    if crate::props_lib2::grown_palm_at(model).is_some() {
+        return Some(Class::Tree);
+    }
     if let Some(slot) = model.checked_sub(SURVEY_BASE) {
         // Dense rows are appended after the static vegetation family table.
         // Bound them by the signed-off survey manifest, never by the last

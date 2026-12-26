@@ -1,0 +1,5 @@
+patrol-sedan.json: digests, sizes and door handle centres of the new patrol sedan's model files (public/assets/vehicles/patrol-sedan), for eo-agents' --sf-patrol-sedan.
+Written by scripts/assets/pin-patrol-sedan.py from the files themselves.
+Output sha256: 1379f202f1102b8825636c0c4e32eb5f6b9bdb0be8b957ea2a76625fffdc596b (patrol-sedan.json)
+
+Licence: Apache-2.0 (measurements by Earth Online contributors; the models carry their own provenance).

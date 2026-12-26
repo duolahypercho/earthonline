@@ -2,4 +2,4 @@ Layered car paint records (eo-agents car_paint.rs; Docs/CAR-MATERIALS-PLAN.md CM
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: e83926c8606af91dc4935e7914697ec9ec1e058892227a5d39ead99960113d77 (car-paint.json)
+Output sha256: 14f01fb8c14a501007f670db6830e3dda8469ca13f9f5202b56bbec1a7f6984e (car-paint.json)

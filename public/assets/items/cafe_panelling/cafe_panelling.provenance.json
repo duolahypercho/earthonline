@@ -1,0 +1,35 @@
+{
+ "version": "items-cafe_panelling-v1",
+ "title": "cafe panelling",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "2700 triangles brought to 2700"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_panelling": {
+   "path": "external/household-items/cafe_panelling/cafe_panelling.glb",
+   "sha256": "1be539bbd1702b57929c9dc4cc5f8d5b7df237f0df0fead368e98268dffb7db5",
+   "bytes": 10985904,
+   "triangles": 2700,
+   "dimensionsM": [
+    0.055,
+    1.15,
+    4.8
+   ],
+   "sourceSha256": "1be539bbd1702b57929c9dc4cc5f8d5b7df237f0df0fead368e98268dffb7db5",
+   "sourceBytes": 10985904
+  }
+ },
+ "sources": [
+  {
+   "asset": "oak_veneer_01",
+   "page": "https://polyhaven.com/a/oak_veneer_01",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

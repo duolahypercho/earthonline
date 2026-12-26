@@ -1,0 +1,188 @@
+{
+ "version": "hard-area_drain-v1",
+ "title": "area_drain",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "round cast-iron yard drain cover with slots, rust, silt and grit, modelled from scratch; set its underside on the paving"
+ ],
+ "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
+ "assets": {
+  "area_drain": {
+   "path": "external/household-items/area_drain/area_drain.glb",
+   "sha256": "8f2881e46d20550d1e7e509c328626e16651f1c9428f45eb31bb783779522d65",
+   "bytes": 1584388,
+   "triangles": 6990,
+   "dimensionsM": [
+    0.1588,
+    0.0077,
+    0.1588
+   ],
+   "sourceSha256": "8f2881e46d20550d1e7e509c328626e16651f1c9428f45eb31bb783779522d65",
+   "sourceBytes": 1584388
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "Rust004_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "0ba114773b4be1e6e35e175425910b127b7ad17ee582c648650a2dfdb0157ee7",
+   "bytes": 1263482
+  },
+  {
+   "file": "Rust004_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "6542ef7dc19eb0d0bf98d817c7e84911a0de93e6158cf3e8144b6d4d10fece7d",
+   "bytes": 1975974
+  },
+  {
+   "file": "Rust004_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "ebdd6e9c8b2de634d33c570128a42fa9d2dfca82fd9adac13a641bbc1a5129cb",
+   "bytes": 548414
+  },
+  {
+   "file": "Rust004_1K-JPG_Metalness.jpg",
+   "page": "https://ambientcg.com/a/Rust004",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+   "sha256": "e59be31d5483ddcdc05f174b0fe373fb9f05b0cc02f897a164bf39bd10da9117",
+   "bytes": 319067
+  },
+  {
+   "file": "Ground054_1K-JPG_Color.jpg",
+   "page": "https://ambientcg.com/a/Ground054",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+   "sha256": "77c0b5ac13eead1420887c608b2c28209a1ae5ba70761bf29953aa23cf3dc31b",
+   "bytes": 1551439
+  },
+  {
+   "file": "Ground054_1K-JPG_NormalGL.jpg",
+   "page": "https://ambientcg.com/a/Ground054",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+   "sha256": "473474b0e0570cfa757e35c13f073e7ee49389fb3e35dad4d5f06e5ce9a59234",
+   "bytes": 2010904
+  },
+  {
+   "file": "Ground054_1K-JPG_Roughness.jpg",
+   "page": "https://ambientcg.com/a/Ground054",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+   "sha256": "e19b6c7d4ee3d8a6b6ea4ecc525a1a4e32681be969af134a2ee5c6071b9dcec9",
+   "bytes": 666018
+  },
+  {
+   "file": "Ground054_1K-JPG_AmbientOcclusion.jpg",
+   "page": "https://ambientcg.com/a/Ground054",
+   "author": "Lennart Demes (ambientCG)",
+   "licence": "CC0-1.0",
+   "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+   "sha256": "14f32218d8ebbdee2b4e6ca627c4d95be7de8f42e6b3b774c42339673d91a534",
+   "bytes": 525627
+  }
+ ],
+ "sourceFilesChecked": true,
+ "fonts": [],
+ "generator": {
+  "scripts": {
+   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
+   "more.py": "c84a12ccc7b5659b96adfa59f11b2c988aaf0be3c33cb328515f0d4c69fd1a14"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "Rust004_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "0ba114773b4be1e6e35e175425910b127b7ad17ee582c648650a2dfdb0157ee7",
+    "bytes": 1263482
+   },
+   {
+    "file": "Rust004_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "6542ef7dc19eb0d0bf98d817c7e84911a0de93e6158cf3e8144b6d4d10fece7d",
+    "bytes": 1975974
+   },
+   {
+    "file": "Rust004_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "ebdd6e9c8b2de634d33c570128a42fa9d2dfca82fd9adac13a641bbc1a5129cb",
+    "bytes": 548414
+   },
+   {
+    "file": "Rust004_1K-JPG_Metalness.jpg",
+    "page": "https://ambientcg.com/a/Rust004",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Rust004_1K-JPG.zip (zip sha256 ffb700094aa35ad150da75b94db8b7f014c61b66932461c7777fdc9e566053e3)",
+    "sha256": "e59be31d5483ddcdc05f174b0fe373fb9f05b0cc02f897a164bf39bd10da9117",
+    "bytes": 319067
+   },
+   {
+    "file": "Ground054_1K-JPG_Color.jpg",
+    "page": "https://ambientcg.com/a/Ground054",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+    "sha256": "77c0b5ac13eead1420887c608b2c28209a1ae5ba70761bf29953aa23cf3dc31b",
+    "bytes": 1551439
+   },
+   {
+    "file": "Ground054_1K-JPG_NormalGL.jpg",
+    "page": "https://ambientcg.com/a/Ground054",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+    "sha256": "473474b0e0570cfa757e35c13f073e7ee49389fb3e35dad4d5f06e5ce9a59234",
+    "bytes": 2010904
+   },
+   {
+    "file": "Ground054_1K-JPG_Roughness.jpg",
+    "page": "https://ambientcg.com/a/Ground054",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+    "sha256": "e19b6c7d4ee3d8a6b6ea4ecc525a1a4e32681be969af134a2ee5c6071b9dcec9",
+    "bytes": 666018
+   },
+   {
+    "file": "Ground054_1K-JPG_AmbientOcclusion.jpg",
+    "page": "https://ambientcg.com/a/Ground054",
+    "author": "Lennart Demes (ambientCG)",
+    "licence": "CC0-1.0",
+    "url": "https://ambientcg.com/get?file=Ground054_1K-JPG.zip (zip sha256 b325ec2f167dce95a0fabc61a2104641288cf20915419578c3efdb46200c563e)",
+    "sha256": "14f32218d8ebbdee2b4e6ca627c4d95be7de8f42e6b3b774c42339673d91a534",
+    "bytes": 525627
+   }
+  ]
+ }
+}

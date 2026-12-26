@@ -170,6 +170,14 @@ pub fn kit_means(maps: &eo_render::KitUpload) -> Vec<[f32; 3]> {
         .collect()
 }
 
+/// (`--hex-weight-skip`) Read the pack's heights on the loading thread.
+fn measured(mut pack: eo_assets::virtual_texture::Pack) -> eo_assets::virtual_texture::Pack {
+    if eo_render::hex_skip::asked() {
+        pack.measure_height();
+    }
+    pack
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Cc0Stats {
     pub sets: usize,
@@ -282,6 +290,8 @@ pub struct Cc0Runtime {
     uploaded: usize,
     in_queue: usize,
     mats: Vec<rc::LayerInfo>,
+    /// (`--hex-weight-skip`) each loaded scan's largest height, by layer, in the order they came
+    height_max: Vec<(u32, f32)>,
     decals: Vec<rc::LayerInfo>,
     residency: Option<rc::StreamResidency>,
     material_uploads: MaterialUploads,
@@ -405,12 +415,41 @@ pub(crate) fn sward_inputs(root: &Path, surveyed: bool) -> impl Iterator<Item = 
     })
 }
 
+/// Up to four GLB texture sets cooked as one layer, a quarter each (`authored::quarter_uv`).
+#[derive(Clone, Debug)]
+pub struct PackUv4kSpec {
+    pub material_key: String,
+    pub quarters: [Option<GlbUv4kSpec>; 4],
+}
+
+impl PackUv4kSpec {
+    fn digest(&self) -> String {
+        let quarter = |q: &Option<GlbUv4kSpec>| q.as_ref().map_or("-".into(), |s| format!("{}#{}", s.content_digest, s.material_index));
+        format!("pack-v1|{}", self.quarters.each_ref().map(quarter).join("|"))
+    }
+}
+
+fn decode_pack_uv4k_rgba(spec: &PackUv4kSpec) -> anyhow::Result<(usize, Vec<u8>, Vec<u8>, Vec<u8>)> {
+    const SIDE: usize = 4096;
+    let flat = |texel: [u8; 4]| texel.repeat(SIDE * SIDE);
+    let (mut albedo, mut normal, mut orm) = (flat([255; 4]), flat([128, 128, 255, 255]), flat([255, 128, 0, 255]));
+    for (q, set) in spec.quarters.iter().enumerate() {
+        let Some(set) = set else { continue };
+        let (side, a, n, o) = decode_glb_uv4k_rgba(set)?;
+        eo_render::authored::quarter_image(&mut albedo, SIDE, q, &a, side);
+        eo_render::authored::quarter_image(&mut normal, SIDE, q, &n, side);
+        eo_render::authored::quarter_image(&mut orm, SIDE, q, &o, side);
+    }
+    Ok((SIDE, albedo, normal, orm))
+}
+
 /// Source descriptor for an opt-in 4K BC7/BC5 UV0 layer uploaded into `cc0_albedo/normal/rhm`.
 #[derive(Clone, Debug)]
 pub enum Uv4kSpec {
     Asset(crate::gas_station::GasUv4kSpec),
     Surveyed(SurveyPlate),
     Glb(GlbUv4kSpec),
+    Pack(PackUv4kSpec),
 }
 
 impl Uv4kSpec {
@@ -418,6 +457,7 @@ impl Uv4kSpec {
         match self {
             Self::Asset(s) | Self::Surveyed(SurveyPlate(s)) => &s.material_key,
             Self::Glb(s) => &s.material_key,
+            Self::Pack(s) => &s.material_key,
         }
     }
 }
@@ -529,6 +569,7 @@ impl Cc0Runtime {
                 layers: Vec<u32>,
                 spec: GlbUv4kSpec,
             },
+            Uv4kPack(u32, PackUv4kSpec),
         }
         let mut sets = rc::all_sets();
         // The same jobs and worker limit. Hand the first two results directly
@@ -564,6 +605,10 @@ impl Cc0Runtime {
             match spec {
                 Uv4kSpec::Asset(s) | Uv4kSpec::Surveyed(SurveyPlate(s)) => {
                     items.push(CookItem::Uv4kAsset(layer, s, surveyed));
+                    total += 1;
+                }
+                Uv4kSpec::Pack(s) => {
+                    items.push(CookItem::Uv4kPack(layer, s));
                     total += 1;
                 }
                 Uv4kSpec::Glb(s) => {
@@ -619,6 +664,7 @@ impl Cc0Runtime {
         let root = ac::root().unwrap_or_default();
         let rebuild = eo_render::pbr_pipeline::rebuild_vt();
         let periodic = eo_render::pbr_pipeline::periodic_road_detail();
+        let seamless = eo_render::seamless_detail::on();
         // A few threads: from the cache a set is a read and a digest (0.1-0.2 s), and
         // only two are queued at a time; more only crowded the boot (a 20 ms pump
         // was measured with twelve) without bringing the sets in sooner. (A first cook,
@@ -644,14 +690,14 @@ impl Cc0Runtime {
                             CookItem::Cc0(kind, layer, def) => {
                                 let r = if *kind == ac::SetKind::Material && eo_render::virtual_texture::index(*layer).is_some() {
                                     if eo_render::pbr_pipeline::vt_city() {
-                                        let pack = eo_assets::virtual_texture::load_city_scan(&root, def, cache.as_deref(), rebuild)
+                                        let pack = eo_assets::virtual_texture::load_city_scan(&root, def, cache.as_deref(), rebuild).map(measured)
                                             .unwrap_or_else(|err| {
                                                 eprintln!("vt: {} unavailable, using neutral pinned fallback: {err:#}", def.id);
                                                 eo_assets::virtual_texture::unavailable_scan(def)
                                             });
                                         Ok(Payload::Virtual(def.id, pack))
                                     } else {
-                                        eo_assets::virtual_texture::load_scan(&root, def, cache.as_deref(), rebuild).map(|p| Payload::Virtual(def.id, p))
+                                        eo_assets::virtual_texture::load_scan(&root, def, cache.as_deref(), rebuild).map(measured).map(|p| Payload::Virtual(def.id, p))
                                     }
                                 } else {
                                     ac::load_cached(&root, def, cache.as_deref()).map(Payload::Full)
@@ -662,7 +708,7 @@ impl Cc0Runtime {
                                 }
                             }
                             CookItem::Detail(layer, slot) => {
-                                let r = ac::cook_detail_cached_with_options(&root, *slot, cache.as_deref(), periodic)
+                                let r = ac::cook_detail_cached_with_options(&root, *slot, cache.as_deref(), periodic, seamless)
                                     .map(Payload::Full)
                                     .or_else(|err| {
                                         if eo_render::virtual_texture::city_source(ac::DETAIL_SOURCES[*slot]) {
@@ -721,6 +767,14 @@ impl Cc0Runtime {
                                     break;
                                 }
                             }
+                            CookItem::Uv4kPack(layer, spec) => {
+                                let res = ac::cook_uv4k_cached(&spec.material_key, &spec.digest(), false, false, cache.as_deref(), || decode_pack_uv4k_rgba(spec))
+                                    .map(Payload::Full)
+                                    .map_err(|e| format!("{}: {e:#}", spec.material_key));
+                                if tx.send((ac::SetKind::Material, *layer, res)).is_err() {
+                                    break;
+                                }
+                            }
                             CookItem::Uv4kGlbGroup { layers, spec } => {
                                 let cooked = ac::cook_uv4k_cached(
                                     &spec.cache_id,
@@ -773,6 +827,7 @@ impl Cc0Runtime {
             uploaded: 0,
             in_queue: 0,
             mats: vec![Default::default(); rc::material_layers()],
+            height_max: vec![],
             decals: vec![Default::default(); rc::decal_layers()],
             residency,
             material_uploads: MaterialUploads::new(rc::material_layers()),
@@ -850,6 +905,7 @@ impl Cc0Runtime {
                     self.mats[layer as usize] = rc::LayerInfo {
                         mean_rgb: [r,g,b], mean_rough, mean_ao, mean_height, size_m: [u,v],
                     };
+                    self.height_max.extend(pack.height_max.map(|h| (layer, h)));
                     eprintln!("startup: virtual texture {layer} {origin} {:.2} ms ({id})", pack.ms);
                     self.material_uploads.layers[layer as usize] = rc::LayerStatus::virtual_pack(&pack);
                     renderer.cc0.install_virtual(eo_render::virtual_texture::index(layer).unwrap(), pack);
@@ -859,6 +915,9 @@ impl Cc0Runtime {
                     self.stats.longest_set_ms = self.stats.longest_set_ms.max(set.ms);
                     self.stats.gpu_block_bytes += set.bytes();
                     let info = rc::LayerInfo::from_set(&set);
+                    if kind == ac::SetKind::Material && eo_render::hex_skip::asked() {
+                        self.height_max.push((layer, set.height_max()));
+                    }
                     match kind {
                         ac::SetKind::Material => self.mats[layer as usize] = info,
                         ac::SetKind::Decal => self.decals[layer as usize] = info,
@@ -917,6 +976,7 @@ impl Cc0Runtime {
                     );
                 }
                 renderer.cc0_finish(queue, &mats, &layers);
+                renderer.cc0_height_max(queue, &self.height_max); // (`--hex-weight-skip`)
                 let published = self.material_uploads.take_published(self.residency.as_ref());
                 self.publish_backing(renderer, published);
                 self.stats.materials_mapped = mapped;

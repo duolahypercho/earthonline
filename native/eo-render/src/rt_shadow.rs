@@ -419,6 +419,14 @@ impl RtShadow {
         if let Some(sun) = &self.sun { sun.invalidate(); }
     }
 
+    /// (tests) The next frame is the first again: no history, and the first frame's ray seeds.
+    #[cfg(test)]
+    pub(crate) fn restart(&self) {
+        let mut state = self.state.lock().unwrap();
+        (state.frame, state.made) = (0, None);
+        self.retire_wind_observation();
+    }
+
     pub fn stats(&self) -> RtShadowStats {
         self.state.lock().unwrap().stats
     }
@@ -563,6 +571,9 @@ impl RtShadow {
         let hour = look.time_of_day();
         // Drop history cleanly if time of day jumped (e.g. scrubbing or pose switch).
         let prev = st.made.filter(|p| (hour - p.hour).abs() <= 0.02 && crate::camera::history_continues(p.vp, p.eye, vp, eye));
+        if prev.is_none() {
+            crate::cache_log::history("shadow_history", st.made.is_some(), u64::from(size.0) * u64::from(size.1));
+        }
         let tan_half = (0.5 * (cfg.sun_diameter_deg as f64).to_radians()).tan() as f32;
         let u = RtShad {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],

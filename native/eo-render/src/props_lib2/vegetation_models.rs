@@ -21,8 +21,11 @@
 //! at its distance shrinks away, and the survivors grow to keep the cover.
 
 use super::*;
+use super::woodland_light::WoodlandLight;
 
 mod shrub_leaves;
+/// (`--grown-palms`) the palms grown from their kinds' records.
+pub(crate) mod grown_palm;
 
 /// The first vegetation model id (after the signs).
 pub const VEG_BASE: u32 = OH_SIGN_BASE + MAX_SIGN_VARIANTS;
@@ -827,7 +830,7 @@ fn bank_plant_with(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMat
                     cards: [1050, 420, 155],
                     reach: 0.82,
                 };
-                shrub_crown(b, mound, sprigs, willow, [0.072, 0.142, 0.044], lod as u32, seed, false, false);
+                shrub_crown(b, mound, sprigs, willow, [0.072, 0.142, 0.044], lod as u32, seed, false, false, false);
                 let uv = sprig_cell(eo_landmarks::flora::Sprig::Oval);
                 for k in 0..[9, 7, 5][lod] {
                     let yaw = k as f32 * 2.40 + r(k, 1) * 0.85;
@@ -1854,20 +1857,40 @@ fn rock(b: &mut Builder, m: u32, subdiv: u32, seed: u32, bedded: bool, blocky: b
 
 /// The vegetation atlas's mean linear colour per cell, by name (props_lib2.rs
 /// `atlas_cell_means`), read only by a cook that needs it.
+/// (`--leaf-light`) Coastal species `id`'s crown light, from the closest level drawn.
+fn coastal_light(ez: &eo_props::eztree::EzLibrary, id: &str) -> Option<WoodlandLight> {
+    if !eo_props::crown_light::enabled() {
+        return None;
+    }
+    let stock = ez.get(id, "near", 0)?;
+    if crate::park_tree_mesh::wind_forms() && crate::park_tree_mesh::is_park_woodland(id) {
+        return WoodlandLight::of(id, &crate::park_tree_mesh::single(id, "near").ok()?, stock);
+    }
+    WoodlandLight::of(id, stock, stock)
+}
+
+/// `tree_mesh_bark`, with the crown's light on its vertices where there is one.
+fn lit_tree_mesh(b: &mut Builder, m: &eo_props::eztree::EzMesh, m_bark: u32, m_leaf: u32, bark_to: f32, light: Option<&WoodlandLight>) {
+    let Some(light) = light else { return super::tree_mesh_bark(b, m, m_bark, m_leaf, bark_to) };
+    let start = b.v.len();
+    super::tree_mesh_bark(b, &light.even(m), m_bark, m_leaf, bark_to);
+    light.pack(&mut b.v[start..], m);
+}
+
 pub(crate) type CellMeans<'a> = &'a dyn Fn() -> Option<std::collections::HashMap<String, [f32; 3]>>;
 
 /// Add the vegetation models (`m_bark`, `m_leaf`: the library's atlas bark
 /// and leaf materials, also the grass cards'), under this process's near-plant
 /// detail switches.
-pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, cell_means: CellMeans) {
-    cook_with(out, ez, m_bark, m_leaf, bark_cell, eo_landmarks::vegetation::plant_detail(), cell_means);
+pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, cell_means: CellMeans) -> Vec<[u32; 3]> {
+    cook_with(out, ez, m_bark, m_leaf, bark_cell, eo_landmarks::vegetation::plant_detail(), cell_means)
 }
 
 /// `cook` under the near-plant detail switches `detail`.
 /// `bark_cell`: the vegetation atlas's bark cell (props-js `vegetationAtlas.bark`), the wood's
 /// with `--plant-bark` (`detail.plant_bark`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, detail: eo_landmarks::vegetation::PlantDetail, cell_means: CellMeans) {
+pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, detail: eo_landmarks::vegetation::PlantDetail, cell_means: CellMeans) -> Vec<[u32; 3]> {
     let thin = |k: u32| {
         let t = THIN[(k - VEG_BASE) as usize];
         (t.0, t.1)
@@ -1884,6 +1907,7 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
         let shrubs = eo_props::eztree::COASTAL_SHRUBS.iter().enumerate().map(|(k, id)| (V_SHRUB + k as u32, *id, [16.0f32, 48.0], 1u32));
         for (model, id, edges, cast) in trees.chain(shrubs) {
             let mut ids = [NONE; 3];
+            let light = (model < V_SHRUB).then(|| coastal_light(ez, id)).flatten();
             for (k, tier) in ["near", "coarse", "distant"].iter().enumerate() {
                 let sculpted = crate::park_tree_mesh::wind_forms()
                     && crate::park_tree_mesh::is_park_woodland(id);
@@ -1900,7 +1924,7 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
                         ids[k] = out.finish();
                     }
                     Some(m) => {
-                        super::tree_mesh(&mut out.b, m, m_bark, m_leaf);
+                        lit_tree_mesh(&mut out.b, m, m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[k] = out.finish();
                     }
                     None => out.missing.push(format!("coastal species {id} {tier}: not cooked")),
@@ -1919,10 +1943,12 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
     if ez.is_some() {
         for (k, species) in eo_props::eztree::COASTAL_TREES.iter().enumerate().take(V_FORKS as usize) {
             let mut ids = [NONE; 3];
+            // (`--leaf-light`) the fork's own crown, in its species' leaf colour
+            let light = ez.filter(|_| eo_props::crown_light::enabled()).and_then(|ez| WoodlandLight::of(species, &crate::park_tree_mesh::forked(species, "near").ok()?, ez.get(species, "near", 0)?));
             for (lod, tier) in ["near", "coarse", "distant"].into_iter().enumerate() {
                 match crate::park_tree_mesh::forked(species, tier) {
                     Ok(tree) => {
-                        super::tree_mesh(&mut out.b, &tree, m_bark, m_leaf);
+                        lit_tree_mesh(&mut out.b, &tree, m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[lod] = out.finish();
                     }
                     Err(e) => out.missing.push(format!("park tree {species} {tier}: {e}")),
@@ -2154,10 +2180,11 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
         }
         for (k, id) in eo_props::eztree::GARDEN_TREES.iter().enumerate() {
             let mut ids = [NONE; 3];
+            let light = ez.get(id, "near", 0).and_then(|m| WoodlandLight::of(id, m, m));
             for (l, tier) in ["near", "coarse", "distant"].iter().enumerate() {
                 match ez.get(id, tier, 0) {
                     Some(m) => {
-                        super::tree_mesh_bark(&mut out.b, m, m_bark, m_leaf, [f32::INFINITY, 0.45, 0.3][l]);
+                        lit_tree_mesh(&mut out.b, m, m_bark, m_leaf, [f32::INFINITY, 0.45, 0.3][l], light.as_ref());
                         ids[l] = out.finish();
                     }
                     None => out.missing.push(format!("garden species {id} {tier}: not cooked")),
@@ -2208,6 +2235,8 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
     }
     upgrade_park_palm(out);
     out.sources.push("vegetation: grass, tufts, wildflowers, rock blocks, meadow patches, garden shrubs, lawn and park specimens (props_lib2/vegetation_models.rs)".into());
+    // (`--grown-palms`) the palms' own meshes; off, none
+    if eo_props::palm_kinds::enabled() { grown_palm::cook(out, &pb) } else { Vec::new() }
 }
 
 // ------------------------------------------------------------------ Golden Gate Park Canary Island palms
@@ -2744,6 +2773,12 @@ fn upgrade_park_palm(out: &mut Out) {
     if m0 == NONE || (m0 as usize) >= out.meshes.len() || out.meshes[m0 as usize].count < 300 {
         return;
     }
+    // the stand-in (`--stand-ins` with no palm GLB, props_lib2.rs `palm`) has no leaflet atlas: its
+    // fronds' `uv = [t, 0]` read as trunk here and would lose their inner three quarters
+    let first = (out.meshes[m0 as usize].base_vertex + out.i[out.meshes[m0 as usize].first as usize] as i32) as usize;
+    if out.materials.get(out.v[first].material as usize).is_some_and(|m| m.layer < 0 || m.flags & crate::props_lib::P_TEX == 0) {
+        return;
+    }
     let mut enriched_layers = Vec::new();
     for mid in [m0, m1] {
         if mid == NONE || (mid as usize) >= out.meshes.len() {
@@ -2985,7 +3020,7 @@ pub(super) fn tea_tree_spray(b: &mut Builder, interior: u32, sprigs: u32, lod: u
     let outline = Form { h: 0.54, r: 0.42, clumps: 7, upright: 0.83,
         sprig: Sprig::Oval, card: 0.20, aspect: 0.78, cards: [78, 49, 24], reach: 0.92 };
     let mats = MoundMats { leaf: interior, flower: interior };
-    shrub_crown(b, &mats, sprigs, outline, [0.112, 0.157, 0.095], lod, 761 + form * 889, lod == 2, false);
+    shrub_crown(b, &mats, sprigs, outline, [0.112, 0.157, 0.095], lod, 761 + form * 889, lod == 2, false, false);
 }
 
 fn species_shrub(b: &mut Builder, mats: &MoundMats, m_sprig: u32, kind: u8, lod: u32, seed: u32) {
@@ -2997,14 +3032,38 @@ fn species_shrub(b: &mut Builder, mats: &MoundMats, m_sprig: u32, kind: u8, lod:
     }
 }
 
+/// `--open-scrub` (opt-in): the scrub's mid and far masses are loose leaves covering
+/// what their solid dark cores covered, so sky shows at their edges. Keyed by
+/// `PropLibrary::key_with`.
+pub fn open_scrub() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::args().any(|a| a == "--open-scrub"))
+}
+
+/// The loose leaves that stand for one mass's core, by level (`--open-scrub`): mid, the
+/// core's own 80 triangles; far, 60 for its 20, so a leaf stays under the far sprig's size.
+const CORE_LEAVES: [u32; 3] = [0, 40, 30];
+
+/// The optical depth through the middle of a ball of uniformly scattered leaves whose
+/// shadow covers the share `fill` of its disc: Beer-Lambert along each chord, over the
+/// disc, fill = 1 - 2 (1 - (1 + t) e^-t) / t^2.
+fn ball_depth(fill: f64) -> f64 {
+    let (mut lo, mut hi) = (1e-3f64, 40.0);
+    for _ in 0..50 {
+        let t = 0.5 * (lo + hi);
+        if 1.0 - 2.0 * (1.0 - (1.0 + t) * (-t).exp()) / (t * t) < fill { lo = t } else { hi = t }
+    }
+    lo
+}
+
 /// A shrub of growth form `f` and leaf `live` (linear) at level `lod`: the leaf
 /// masses and the sprig cards over them (`species_shrub`); the masses returned.
 fn shrub_body(b: &mut Builder, mats: &MoundMats, m_sprig: u32, f: eo_landmarks::flora::Form, live: [f32; 3], lod: u32, seed: u32) -> Vec<([f32; 3], f32)> {
-    shrub_crown(b, mats, m_sprig, f, live, lod, seed, true, false)
+    shrub_crown(b, mats, m_sprig, f, live, lod, seed, true, false, open_scrub())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn shrub_crown(b: &mut Builder, mats: &MoundMats, m_sprig: u32, f: eo_landmarks::flora::Form, live: [f32; 3], lod: u32, seed: u32, solid_core: bool, flowers: bool) -> Vec<([f32; 3], f32)> {
+fn shrub_crown(b: &mut Builder, mats: &MoundMats, m_sprig: u32, f: eo_landmarks::flora::Form, live: [f32; 3], lod: u32, seed: u32, solid_core: bool, flowers: bool, open: bool) -> Vec<([f32; 3], f32)> {
     let (unit, faces) = icosphere([2u32, 1, 0][lod as usize]);
     let centre = [0.0f32, 0.35 * f.h, 0.0];
     let clumps = (f.clumps * [3u32, 2, 1][lod as usize] / 3).max(4);
@@ -3026,6 +3085,50 @@ fn shrub_crown(b: &mut Builder, mats: &MoundMats, m_sprig: u32, f: eo_landmarks:
         if !solid_core || lod == 0 { continue; }
         let core_r = r * [0.0f32, 0.42, 0.92][lod as usize];
         let core_cy = c[1] * [1.0f32, 0.85, 0.96][lod as usize];
+        if open {
+            // the core's mean shadow is a quarter of its surface (Cauchy, a convex body).
+            let shell: Vec<[f32; 3]> = unit
+                .iter()
+                .map(|p| {
+                    let q = [p[0] * 2.2 + c[0] * 3.0, p[1] * 2.2 + c[1] * 3.0, p[2] * 2.2 + c[2] * 3.0];
+                    let rr = core_r * (1.0 + 0.24 * fbm(q, seed + k, 2));
+                    p.map(|v| v * rr)
+                })
+                .collect();
+            let surface: f32 = faces
+                .iter()
+                .map(|t| {
+                    let [a, o, d] = [0, 1, 2].map(|i| shell[t[i] as usize]);
+                    let x = cross3([0, 1, 2].map(|i| o[i] - a[i]), [0, 1, 2].map(|i| d[i] - a[i]));
+                    0.5 * (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt()
+                })
+                .sum();
+            let disc = std::f32::consts::PI * r * r;
+            let n_leaves = CORE_LEAVES[lod as usize];
+            // a leaf turned every way shows half its area on average.
+            let area = (2.0 * ball_depth(f64::from(0.25 * surface / disc).min(0.95)) as f32 * disc) / (1.5 * n_leaves as f32);
+            let len = 2.0 * area.sqrt();
+            for j in 0..n_leaves {
+                let h = |i: i32| hash3(j as i32, i, k as i32, seed ^ 0x09e5);
+                let (y, a) = (2.0 * h(1) - 1.0, h(2) * std::f32::consts::TAU);
+                let flat = (1.0 - y * y).max(0.0).sqrt();
+                // uniform through the mass's own ball.
+                let o = h(3).cbrt();
+                let at = [c[0] + flat * a.cos() * r * o, (core_cy + y * r * f.upright * o).max(0.5 * len), c[2] + flat * a.sin() * r * o];
+                let (y, a) = (2.0 * h(4) - 1.0, h(5) * std::f32::consts::TAU);
+                let flat = (1.0 - y * y).max(0.0).sqrt();
+                let mut n = [flat * a.cos(), y, flat * a.sin()];
+                let out = [at[0] - centre[0], at[1] - centre[1], at[2] - centre[2]];
+                if n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0 {
+                    n = n.map(|v| -v);
+                }
+                // the sprigs' own tones (below), no darker inside.
+                let r20 = h(6);
+                let lift = (0.62 + 0.45 * (at[1] / f.h).clamp(0.0, 1.0)) * (0.72 + 0.5 * r20) * (0.8 + 0.25 * o);
+                mound_leaf(b, mats.leaf, at, n, h(7) * std::f32::consts::TAU, len, 0.5 * len, live.map(|v| v * lift));
+            }
+            continue;
+        }
         let first = b.v.len() as u32;
         for p in &unit {
             let q = [p[0] * 2.2 + c[0] * 3.0, p[1] * 2.2 + c[1] * 3.0, p[2] * 2.2 + c[2] * 3.0];
@@ -5239,6 +5342,47 @@ mod tests {
         assert_eq!(VEG_BASE + COUNT, crate::props_lib2::BOAT_BASE);
     }
 
+    /// The `--stand-ins` palm (no palm GLB) keeps every frond at every level. The park palms'
+    /// rebuild reads the GLB's leaflet atlas; on the stand-in's `uv = [t, 0]` it took the
+    /// fronds' inner three quarters for trunk and left their tips in the air.
+    #[test]
+    fn the_stand_in_palm_keeps_its_fronds() {
+        use crate::props_lib2::{Builder, Out, PMats, palm};
+        let (mut meshes, mut v, mut i, mut materials, mut layers, mut sources, mut missing) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+        let mut models = vec![GpuPropModel { meshes: [NONE; 4], ..Default::default() }; eo_props::Model::Palm as usize + 1];
+        let mut out = Out { b: Builder::default(), meshes: &mut meshes, v: &mut v, i: &mut i, models: &mut models, materials: &mut materials, layers: &mut layers, sources: &mut sources, missing: &mut missing };
+        let matte = push_mat(out.materials, [255; 3], 0.8, 0.0, 0, 0);
+        let pm = PMats::push(out.materials, matte, matte, matte);
+        let ids = [0, 1, 2].map(|l| {
+            palm(&mut out.b, &pm, l);
+            out.finish()
+        });
+        out.models[eo_props::Model::Palm as usize].meshes = [ids[0], ids[1], ids[2], NONE];
+        // a level's fronds: their rows along the middle are `uv = [t, 0]`; a frond starts at t = 0
+        let roots = |out: &Out, mesh: u32| {
+            let g = out.meshes[mesh as usize];
+            let mut at = std::collections::BTreeSet::new();
+            for k in &out.i[g.first as usize..(g.first + g.count) as usize] {
+                let x = out.v[(g.base_vertex + *k as i32) as usize];
+                let r = x.pos[0].hypot(x.pos[2]);
+                if x.uv == [0, 0] && x.pos[1] > 7.0 && (r - 0.32).abs() < 1e-3 {
+                    at.insert(x.pos.map(f32::to_bits));
+                }
+            }
+            at.len()
+        };
+        let before: Vec<usize> = ids.iter().map(|&m| roots(&out, m)).collect();
+        assert_eq!(before, [36, 20, 12]);
+        let near = out.meshes[ids[0] as usize].count;
+        upgrade_park_palm(&mut out);
+        assert_eq!(out.models[eo_props::Model::Palm as usize].meshes[0], ids[0]);
+        assert_eq!(out.meshes[ids[0] as usize].count, near);
+        assert_eq!(roots(&out, ids[0]), 36);
+        // the fault itself: the rebuild, run on the stand-in, loses every frond's root
+        rebuild_palm_mesh(&mut out, ids[0], true);
+        assert_eq!(roots(&out, ids[0]), 0);
+    }
+
     #[test]
     fn park_specimens_are_bounded_and_lod_decimated() {
         let pb = ParkBotanicalMats {
@@ -5455,6 +5599,63 @@ mod tests {
             }
         }
         assert!(edges.values().all(|&n| n == 2));
+    }
+
+    /// (`--open-scrub`) At the mid and far levels the loose leaves cover about what the
+    /// solid cores covered, seen from the side and from above, within a bounded triangle
+    /// count. The sprig cards (cut) are the same either way and are left out.
+    #[test]
+    fn open_scrub_keeps_the_cover_of_the_solid_core() {
+        fn shadow(b: &Builder, axis: usize) -> usize {
+            const STEP: f32 = 0.01;
+            let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+            let mut hit = std::collections::HashSet::new();
+            for t in b.opaque.chunks_exact(3) {
+                let [a, c, d] = [0, 1, 2].map(|k| {
+                    let p = b.v[t[k] as usize].pos;
+                    [p[u], p[w]]
+                });
+                let den = (c[0] - a[0]) * (d[1] - a[1]) - (d[0] - a[0]) * (c[1] - a[1]);
+                if den.abs() < 1e-12 {
+                    continue;
+                }
+                let span = |k: usize| (a[k].min(c[k]).min(d[k]) / STEP).floor() as i32..=(a[k].max(c[k]).max(d[k]) / STEP).floor() as i32;
+                for i in span(0) {
+                    for j in span(1) {
+                        let (x, y) = ((i as f32 + 0.5) * STEP, (j as f32 + 0.5) * STEP);
+                        let s = ((x - a[0]) * (d[1] - a[1]) - (d[0] - a[0]) * (y - a[1])) / den;
+                        let q = ((c[0] - a[0]) * (y - a[1]) - (x - a[0]) * (c[1] - a[1])) / den;
+                        if s >= 0.0 && q >= 0.0 && s + q <= 1.0 {
+                            hit.insert((i, j));
+                        }
+                    }
+                }
+            }
+            hit.len()
+        }
+        let mats = MoundMats { leaf: 0, flower: 1 };
+        let form = eo_landmarks::flora::species(eo_landmarks::vegetation::MEADOW_COYOTE).unwrap().form;
+        for lod in 1..3u32 {
+            let (mut solid_cells, mut open_cells) = (0, 0);
+            for seed in [700, 913, 1201] {
+                let [solid, open] = [false, true].map(|open| {
+                    let mut b = Builder::default();
+                    shrub_crown(&mut b, &mats, 2, form, [0.1, 0.15, 0.05], lod, seed, true, false, open);
+                    b
+                });
+                assert_ne!(solid.v.len(), open.v.len());
+                assert_eq!(solid.cut.len(), open.cut.len(), "the sprigs are unchanged");
+                assert!(open.opaque.len() <= 3 * solid.opaque.len());
+                // the leaves; the sprig cards dip under the ground the same either way
+                assert!(open.opaque.iter().all(|&i| open.v[i as usize].pos[1] >= -0.03));
+                for axis in 0..3 {
+                    solid_cells += shadow(&solid, axis);
+                    open_cells += shadow(&open, axis);
+                }
+            }
+            let ratio = open_cells as f32 / solid_cells as f32;
+            assert!((0.8..1.35).contains(&ratio), "level {lod}: {ratio}");
+        }
     }
 
     #[test]

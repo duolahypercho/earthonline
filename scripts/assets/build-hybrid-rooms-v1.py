@@ -2986,8 +2986,9 @@ def capture_ortho_face(sc, cam_obj, fo_dir, loc, cam_right, cam_up, cam_back, sp
     cd.ortho_scale = span_w
     cd.clip_start = 0.001
     cd.clip_end = 12.0
-    sc.render.pixel_aspect_x = span_w / max(span_h, 1e-4)
-    sc.render.pixel_aspect_y = 1.0
+    # Blender takes no pixel aspect under 1: a face deeper than wide (floor, ceiling) needs tall pixels, not narrow ones
+    sc.render.pixel_aspect_x = max(span_w / span_h, 1.0)
+    sc.render.pixel_aspect_y = max(span_h / span_w, 1.0)
 
     rot = Matrix((Vector(cam_right), Vector(cam_up), Vector(cam_back))).transposed()
     cam_obj.matrix_world = Matrix.Translation(Vector(loc)) @ rot.to_4x4()

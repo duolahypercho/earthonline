@@ -1,0 +1,35 @@
+{
+ "version": "items-cafe_tree-v1",
+ "title": "cafe tree",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "5571 triangles brought to 5571"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_tree": {
+   "path": "external/household-items/cafe_tree/cafe_tree.glb",
+   "sha256": "abf34b8666788e03880813439915201177bd15b705d9138fc024627fd7db0fa1",
+   "bytes": 4388744,
+   "triangles": 5571,
+   "dimensionsM": [
+    0.758,
+    1.2053,
+    0.632
+   ],
+   "sourceSha256": "abf34b8666788e03880813439915201177bd15b705d9138fc024627fd7db0fa1",
+   "sourceBytes": 4388744
+  }
+ },
+ "sources": [
+  {
+   "asset": "pachira_aquatica_01",
+   "page": "https://polyhaven.com/a/pachira_aquatica_01",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

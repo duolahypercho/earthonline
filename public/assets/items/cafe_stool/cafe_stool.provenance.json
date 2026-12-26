@@ -1,0 +1,35 @@
+{
+ "version": "items-cafe_stool-v1",
+ "title": "cafe stool",
+ "author": "Earth Online, with Poly Haven models and surfaces",
+ "page": "https://polyhaven.com",
+ "licence": "CC0-1.0",
+ "changes": [
+  "built by scripts/assets/build-shop-items.py; its materials baked into one texture set",
+  "14373 triangles brought to 7998"
+ ],
+ "front": "+Z",
+ "bulb": null,
+ "assets": {
+  "cafe_stool": {
+   "path": "external/household-items/cafe_stool/cafe_stool.glb",
+   "sha256": "214aeb33251c129eb114b57e1987d348edbf054ed64b2ac21587a46bb107690b",
+   "bytes": 3172500,
+   "triangles": 7998,
+   "dimensionsM": [
+    0.4828,
+    0.75,
+    0.4857
+   ],
+   "sourceSha256": "214aeb33251c129eb114b57e1987d348edbf054ed64b2ac21587a46bb107690b",
+   "sourceBytes": 3172500
+  }
+ },
+ "sources": [
+  {
+   "asset": "bar_chair_round_01",
+   "page": "https://polyhaven.com/a/bar_chair_round_01",
+   "licence": "CC0-1.0"
+  }
+ ]
+}

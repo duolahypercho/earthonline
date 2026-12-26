@@ -246,22 +246,22 @@ pub fn plan_fit(t: Taxon, variant: usize) -> Plan {
 
 /// The crown's volume: a lobed, lumpy superellipse of revolution about an off-centre axis, one
 /// side squeezed.
-struct Volume {
-    y0: f64,
-    y1: f64,
-    radius: f64,
-    widest: f64,
-    bottom_p: f64,
-    top_p: f64,
-    lobes: [(f64, f64, f64); 3],
-    lumps: [(f64, f64, f64, f64); 2],
-    centre: [f64; 2],
-    squeeze: [f64; 2],
-    keep: f64,
+pub(super) struct Volume {
+    pub y0: f64,
+    pub y1: f64,
+    pub radius: f64,
+    pub widest: f64,
+    pub bottom_p: f64,
+    pub top_p: f64,
+    pub lobes: [(f64, f64, f64); 3],
+    pub lumps: [(f64, f64, f64, f64); 2],
+    pub centre: [f64; 2],
+    pub squeeze: [f64; 2],
+    pub keep: f64,
 }
 
 impl Volume {
-    fn profile(&self, t: f64) -> f64 {
+    pub fn profile(&self, t: f64) -> f64 {
         if !(0.0..=1.0).contains(&t) {
             return 0.0;
         }
@@ -269,7 +269,7 @@ impl Volume {
         (1.0 - u.min(1.0).powf(p)).max(0.0).powf(1.0 / p)
     }
     /// A point's normalised radius (under 1 inside).
-    fn rho(&self, p: V3) -> f64 {
+    pub fn rho(&self, p: V3) -> f64 {
         let t = (p[1] - self.y0) / (self.y1 - self.y0).max(1e-6);
         if !(0.0..=1.0).contains(&t) {
             return 9.0;
@@ -289,7 +289,7 @@ impl Volume {
         let r = self.radius * self.profile(t) * lob * asym;
         if r > 1e-4 { d / r } else { 9.0 }
     }
-    fn outward(&self, p: V3) -> V3 {
+    pub fn outward(&self, p: V3) -> V3 {
         let hy = 0.5 * (self.y1 - self.y0);
         let yc = self.y0 + hy;
         let r = self.radius.max(1e-6);
@@ -298,24 +298,24 @@ impl Volume {
 }
 
 /// A uniform hash grid over points (the space colonization's neighbour queries; no crate).
-struct Grid {
+pub(super) struct Grid {
     cell: f64,
     map: HashMap<(i32, i32, i32), Vec<u32>>,
 }
 
 impl Grid {
-    fn new(cell: f64) -> Self {
+    pub fn new(cell: f64) -> Self {
         Grid { cell, map: HashMap::new() }
     }
     fn key(&self, p: V3) -> (i32, i32, i32) {
         ((p[0] / self.cell).floor() as i32, (p[1] / self.cell).floor() as i32, (p[2] / self.cell).floor() as i32)
     }
-    fn insert(&mut self, p: V3, i: u32) {
+    pub fn insert(&mut self, p: V3, i: u32) {
         let k = self.key(p);
         self.map.entry(k).or_default().push(i);
     }
     /// Every index in the cells within one cell of `p`'s (a reach of at most `cell`).
-    fn around(&self, p: V3, mut f: impl FnMut(u32)) {
+    pub fn around(&self, p: V3, mut f: impl FnMut(u32)) {
         let (x, y, z) = self.key(p);
         for dz in -1..=1 {
             for dy in -1..=1 {
@@ -332,15 +332,15 @@ impl Grid {
 }
 
 /// The grown wood before it becomes branches: a node graph.
-struct Nodes {
-    pos: Vec<V3>,
-    par: Vec<i32>,
+pub(super) struct Nodes {
+    pub pos: Vec<V3>,
+    pub par: Vec<i32>,
     /// 0 trunk, 1 scaffold limb (or a pollard's), 2 shoot (or a wand), 3 a wand's side shoot.
-    lvl: Vec<u8>,
+    pub lvl: Vec<u8>,
 }
 
 impl Nodes {
-    fn add(&mut self, p: V3, parent: i32, level: u8) -> usize {
+    pub fn add(&mut self, p: V3, parent: i32, level: u8) -> usize {
         self.pos.push(p);
         self.par.push(parent);
         self.lvl.push(level);
@@ -351,6 +351,132 @@ impl Nodes {
         self.par.truncate(n);
         self.lvl.truncate(n);
     }
+}
+
+/// Space colonization: grow `nd` toward `pts`; of the nodes it starts with, one grows on
+/// where it stands at or over `min_sprout` and `may` says so.
+pub(super) fn colonize(nd: &mut Nodes, pts: &[V3], g: &Growth, centre: [f64; 2], radius: f64, min_sprout: f64, may: impl Fn(usize) -> bool) {
+    let d_step = g.step;
+    let (reach, kill) = (g.reach, g.kill);
+    let mut alive = vec![true; pts.len()];
+    let mut pgrid = Grid::new(kill);
+    for (i, p) in pts.iter().enumerate() {
+        pgrid.insert(*p, i as u32);
+    }
+    let mut ngrid = Grid::new(reach);
+    for (i, p) in nd.pos.iter().enumerate() {
+        ngrid.insert(*p, i as u32);
+    }
+    let grow_from = nd.pos.len();
+    let patience = (reach / d_step).ceil() as usize + 3;
+    let (mut stall, mut last_alive) = (0usize, pts.len());
+    let mut counts = vec![];
+    let mut acc: Vec<(V3, u32)> = vec![];
+    for _ in 0..600 {
+        counts.push(nd.pos.len());
+        acc.clear();
+        acc.resize(nd.pos.len(), ([0.0; 3], 0));
+        let mut touched = vec![];
+        for (i, p) in pts.iter().enumerate() {
+            if !alive[i] {
+                continue;
+            }
+            let mut best = (f64::INFINITY, u32::MAX);
+            ngrid.around(*p, |j| {
+                let d = len(sub(*p, nd.pos[j as usize]));
+                if d < best.0 || (d == best.0 && j < best.1) {
+                    best = (d, j);
+                }
+            });
+            let (d, j) = best;
+            if d > reach || j == u32::MAX {
+                continue;
+            }
+            let j = j as usize;
+            if j < grow_from && (nd.pos[j][1] < min_sprout || !may(j)) {
+                continue;
+            }
+            let v = mul(sub(*p, nd.pos[j]), 1.0 / d.max(1e-6));
+            if acc[j].1 == 0 {
+                touched.push(j);
+            }
+            acc[j] = (add(acc[j].0, v), acc[j].1 + 1);
+        }
+        touched.sort_unstable();
+        let mut new = vec![];
+        for j in touched {
+            let (v, c) = acc[j];
+            let n = len(v);
+            if n < 0.15 * (c as f64).sqrt() {
+                continue;
+            }
+            let pj = nd.pos[j];
+            let out_d = (pj[0] - centre[0]).hypot(pj[2] - centre[1]);
+            let d = norm(add(add(mul(v, 1.0 / n), [0.0, g.up, 0.0]), [0.0, -g.sag * (out_d / radius.max(1.0)).min(1.0), 0.0]));
+            let p = add(pj, mul(d, d_step));
+            let ni = nd.add(p, j as i32, 2);
+            ngrid.insert(p, ni as u32);
+            new.push(ni);
+        }
+        if new.is_empty() {
+            break;
+        }
+        for &j in &new {
+            let pj = nd.pos[j];
+            pgrid.around(pj, |i| {
+                if alive[i as usize] && len(sub(pts[i as usize], pj)) < kill {
+                    alive[i as usize] = false;
+                }
+            });
+        }
+        let na = alive.iter().filter(|a| **a).count();
+        stall = if na >= last_alive { stall + 1 } else { 0 };
+        last_alive = na;
+        if na == 0 {
+            break;
+        }
+        if stall >= patience {
+            // the stalled tail: shoots circling points they never reach
+            if let Some(&keep) = counts.get(counts.len().saturating_sub(patience)) {
+                nd.truncate(keep);
+            }
+            break;
+        }
+    }
+}
+
+/// Smoothing: the foot and the tips stay; a junction is smoothed along its main child (the one
+/// carrying the most shoots), so a fork's corner is rounded in the wood that carries on (left
+/// sharp, the space colonization's corners drew as elbows) and its other children, which start
+/// at its point, move with it.
+pub(super) fn smooth(nd: &mut Nodes, kids: &[Vec<usize>]) {
+    let n = nd.pos.len();
+    let mut carried = vec![1usize; n];
+    for i in (1..n).rev() {
+        carried[nd.par[i] as usize] += carried[i];
+    }
+    let main: Vec<Option<usize>> = (0..n).map(|i| kids[i].iter().copied().max_by_key(|&k| (carried[k], std::cmp::Reverse(k)))).collect();
+    for _ in 0..4 {
+        let q = nd.pos.clone();
+        for i in 1..n {
+            if let Some(k) = main[i]
+                && nd.lvl[i] > 0
+            {
+                let (a, b) = (q[nd.par[i] as usize], q[k]);
+                nd.pos[i] = add(mul(q[i], 0.5), mul(add(a, b), 0.25));
+            }
+        }
+    }
+}
+
+/// The pipe model's radii at exponent `a`: a branch's section feeds its children's.
+pub(super) fn pipe_radii(kids: &[Vec<usize>], tip_r: f64, a: f64) -> Vec<f64> {
+    let n = kids.len();
+    let mut r = vec![0.0; n];
+    for i in (0..n).rev() {
+        r[i] = if kids[i].is_empty() { tip_r } else { kids[i].iter().map(|&k| r[k].powf(a)).sum::<f64>().powf(1.0 / a) * 1.012 };
+    }
+    r
 }
 
 /// Grow a species' variant (its plan, its own seed). `card_m`: the species' card (w, h) at size
@@ -576,101 +702,15 @@ pub(crate) fn grow(sp: &ArborSpecies, variant: usize, card_m: [f64; 2], clearanc
 
     // space colonization
     if !pts.is_empty() {
-        let (reach, kill) = (g.reach, g.kill);
-        let mut alive = vec![true; pts.len()];
-        let mut pgrid = Grid::new(kill);
-        for (i, p) in pts.iter().enumerate() {
-            pgrid.insert(*p, i as u32);
-        }
-        let mut ngrid = Grid::new(reach);
-        for (i, p) in nd.pos.iter().enumerate() {
-            ngrid.insert(*p, i as u32);
-        }
-        let grow_from = nd.pos.len();
-        let min_sprout = y0 - 0.6;
         // a pollard grows on only along its wands, not out of the knuckles, the limbs or a wand's
         // foot (with them the shoots out of one point were up to 73 drawn; a wand branches along
         // its length)
         let only_wands = pl.regime == Regime::Pollard;
-        let mut is_wand = vec![false; grow_from];
+        let mut is_wand = vec![false; nd.pos.len()];
         for &w in &wand_all {
             is_wand[w] = true;
         }
-        let patience = (reach / d_step).ceil() as usize + 3;
-        let (mut stall, mut last_alive) = (0usize, pts.len());
-        let mut counts = vec![];
-        let mut acc: Vec<(V3, u32)> = vec![];
-        for _ in 0..600 {
-            counts.push(nd.pos.len());
-            acc.clear();
-            acc.resize(nd.pos.len(), ([0.0; 3], 0));
-            let mut touched = vec![];
-            for (i, p) in pts.iter().enumerate() {
-                if !alive[i] {
-                    continue;
-                }
-                let mut best = (f64::INFINITY, u32::MAX);
-                ngrid.around(*p, |j| {
-                    let d = len(sub(*p, nd.pos[j as usize]));
-                    if d < best.0 || (d == best.0 && j < best.1) {
-                        best = (d, j);
-                    }
-                });
-                let (d, j) = best;
-                if d > reach || j == u32::MAX {
-                    continue;
-                }
-                let j = j as usize;
-                if j < grow_from && (nd.pos[j][1] < min_sprout || (only_wands && !is_wand[j])) {
-                    continue;
-                }
-                let v = mul(sub(*p, nd.pos[j]), 1.0 / d.max(1e-6));
-                if acc[j].1 == 0 {
-                    touched.push(j);
-                }
-                acc[j] = (add(acc[j].0, v), acc[j].1 + 1);
-            }
-            touched.sort_unstable();
-            let mut new = vec![];
-            for j in touched {
-                let (v, c) = acc[j];
-                let n = len(v);
-                if n < 0.15 * (c as f64).sqrt() {
-                    continue;
-                }
-                let pj = nd.pos[j];
-                let out_d = (pj[0] - vol.centre[0]).hypot(pj[2] - vol.centre[1]);
-                let d = norm(add(add(mul(v, 1.0 / n), [0.0, g.up, 0.0]), [0.0, -g.sag * (out_d / radius.max(1.0)).min(1.0), 0.0]));
-                let p = add(pj, mul(d, d_step));
-                let ni = nd.add(p, j as i32, 2);
-                ngrid.insert(p, ni as u32);
-                new.push(ni);
-            }
-            if new.is_empty() {
-                break;
-            }
-            for &j in &new {
-                let pj = nd.pos[j];
-                pgrid.around(pj, |i| {
-                    if alive[i as usize] && len(sub(pts[i as usize], pj)) < kill {
-                        alive[i as usize] = false;
-                    }
-                });
-            }
-            let na = alive.iter().filter(|a| **a).count();
-            stall = if na >= last_alive { stall + 1 } else { 0 };
-            last_alive = na;
-            if na == 0 {
-                break;
-            }
-            if stall >= patience {
-                // the stalled tail: shoots circling points they never reach
-                if let Some(&keep) = counts.get(counts.len().saturating_sub(patience)) {
-                    nd.truncate(keep);
-                }
-                break;
-            }
-        }
+        colonize(&mut nd, &pts, g, vol.centre, radius, y0 - 0.6, |j| !only_wands || is_wand[j]);
     }
 
     let n = nd.pos.len();
@@ -678,35 +718,8 @@ pub(crate) fn grow(sp: &ArborSpecies, variant: usize, card_m: [f64; 2], clearanc
     for i in 1..n {
         kids[nd.par[i] as usize].push(i);
     }
-    // smoothing: the foot and the tips stay; a junction is smoothed along its main child (the one
-    // carrying the most shoots), so a fork's corner is rounded in the wood that carries on (left
-    // sharp, the space colonization's corners drew as elbows) and its other children, which start
-    // at its point, move with it
-    let mut carried = vec![1usize; n];
-    for i in (1..n).rev() {
-        carried[nd.par[i] as usize] += carried[i];
-    }
-    let main: Vec<Option<usize>> = (0..n).map(|i| kids[i].iter().copied().max_by_key(|&k| (carried[k], std::cmp::Reverse(k)))).collect();
-    for _ in 0..4 {
-        let q = nd.pos.clone();
-        for i in 1..n {
-            if let Some(k) = main[i]
-                && nd.lvl[i] > 0
-            {
-                let (a, b) = (q[nd.par[i] as usize], q[k]);
-                nd.pos[i] = add(mul(q[i], 0.5), mul(add(a, b), 0.25));
-            }
-        }
-    }
-
-    // pipe-model radii, the exponent solved to the plan's girth
-    let pipe = |a: f64| -> Vec<f64> {
-        let mut r = vec![0.0; n];
-        for i in (0..n).rev() {
-            r[i] = if kids[i].is_empty() { g.tip_r } else { kids[i].iter().map(|&k| r[k].powf(a)).sum::<f64>().powf(1.0 / a) * 1.012 };
-        }
-        r
-    };
+    smooth(&mut nd, &kids);
+    let pipe = |a: f64| pipe_radii(&kids, g.tip_r, a);
     let bh = *trunk.iter().min_by(|&&a, &&b| (nd.pos[a][1] - 1.37).abs().total_cmp(&(nd.pos[b][1] - 1.37).abs())).unwrap_or(&0);
     let want = pl.dbh_in * 0.0254 * 0.5;
     let (mut lo, mut hi) = (1.6, 3.6);
@@ -791,7 +804,7 @@ pub(crate) fn grow(sp: &ArborSpecies, variant: usize, card_m: [f64; 2], clearanc
 /// smoothing rounds the steps). A limb that kept its first heading for metres drew as a beam.
 /// Returns the last node, its point and the direction there.
 #[allow(clippy::too_many_arguments)]
-fn limb(nd: &mut Nodes, rng: &mut Rng, g: &Growth, node: usize, p: V3, rise: f64, az: f64, run: f64, length: f64, level: u8) -> (usize, V3, V3) {
+pub(super) fn limb(nd: &mut Nodes, rng: &mut Rng, g: &Growth, node: usize, p: V3, rise: f64, az: f64, run: f64, length: f64, level: u8) -> (usize, V3, V3) {
     let lift = rng.range(g.lift_deg.0, g.lift_deg.1).to_radians().min(0.6 * rise);
     let (sway_a, sway_l, sway_ph) = (rng.range(0.06, 0.16), rng.range(1.4, 2.8), rng.range(0.0, std::f64::consts::TAU));
     let (mut kink_at, mut side) = (rng.range(g.kink_m.0, g.kink_m.1), if rng.f() < 0.5 { -1.0 } else { 1.0 });
@@ -817,12 +830,12 @@ fn limb(nd: &mut Nodes, rng: &mut Rng, g: &Growth, node: usize, p: V3, rise: f64
     (node, p, d)
 }
 
-fn jitter(rng: &mut Rng, s: f64) -> V3 {
+pub(super) fn jitter(rng: &mut Rng, s: f64) -> V3 {
     [gauss(rng) * s, gauss(rng) * s, gauss(rng) * s]
 }
 
 /// A standard normal (Box-Muller).
-fn gauss(rng: &mut Rng) -> f64 {
+pub(super) fn gauss(rng: &mut Rng) -> f64 {
     let u = rng.f().max(1e-12);
     let v = rng.f();
     (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()

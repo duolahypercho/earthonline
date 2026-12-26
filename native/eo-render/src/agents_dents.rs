@@ -14,8 +14,8 @@
 //! own layers, and CM5's `ag_cg_damage` (with `--car-glass-master`) to `ag_mk_glass`. The
 //! shadow, depth and velocity stages draw no marks.
 //!
-//! Not moved: the cars' traced copy (`--car-rt`'s scene holds LOD 1 rigid: a dented car would
-//! need its own bottom-level structure rebuilt per dent), the far slot (LOD 3: the boxes or the
+//! Not moved: the cars' traced copy (`--car-rt`'s scene holds LOD 1 rigid; `--dented-car-rays`,
+//! agents_dents_rays.rs, gives the nearest dented cars one of their own), the far slot (LOD 3: the boxes or the
 //! far body, at a distance a dent cannot be seen) and the impostors.
 use eo_agents::automotive::dent_stream::{BLOCK_HEADER_ROWS, DentStream, MARK_ROWS, POINT_ROWS};
 use std::sync::Mutex;
@@ -207,6 +207,16 @@ pub fn splice(src: &str) -> Option<String> {
         "    var ag_dent_p = p;\n    var ag_dent_n = n;\n    ag_dent(rec.payload, iv.x, &ag_dent_p, &ag_dent_n);\n    let pose = ag_pose(rec.payload, ag_dent_p, ag_dent_n, joints, weights, ls_vtx[w + 7u]);",
         true,
     )];
+    // The colour stage's place on the undented body (`rest`): a dent carries its paint, its
+    // stickers and its scuffs with it. `local` less the dent's move: `local` itself, to the
+    // bit, where nothing is dented. (A panel standing open: the move as if it were shut.)
+    const REST: &[Cut] = &[
+        ("    @location(5) @interpolate(flat) agent: u32,\n", "    @location(5) @interpolate(flat) agent: u32,\n    @location(10) rest: vec3<f32>,\n", true),
+        ("    ag_dent(ag_visible[inst], ag_dent_vid, &bind_pos, &nrm);\n", "    let ag_dent_rest = bind_pos;\n    ag_dent(ag_visible[inst], ag_dent_vid, &bind_pos, &nrm);\n", true),
+        ("    out.local = pose.local;\n", "    out.local = pose.local;\n    out.rest = pose.local + (ag_dent_rest - bind_pos);\n", true),
+        // (`--car-decals`) a sticker's plane is on the undented body
+        ("        let rel = in.local - bitcast<vec3<f32>>(t0.xyz);\n", "        let rel = in.rest - bitcast<vec3<f32>>(t0.xyz);\n", false),
+    ];
     // (CM11's marks, agents_marks.wgsl) the colour stage's: the scuffs, the other car's paint and
     // the broken lamps after the cars' own surface (CM3's and CM9's layers), and the glass's
     // damage through CM5's hook (`--car-glass-master`: its pane code is compiled out without it),
@@ -214,12 +224,13 @@ pub fn splice(src: &str) -> Option<String> {
     const MARKS: &[Cut] = &[
         ("    // CAR_DAMAGE_SURFACE\n", "    ag_mk_surface(&g, &car, in, cd, ag_is_car);\n", false),
         ("    let dmg = ag_cg_damage(a, local, screen);", "    let dmg = ag_mk_glass(k, in.agent, local, nout, screen, fr.z < 0.5 || near, cg, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));", false),
-        ("    if (car_on && car.cg != 1.0) {", "    c = ag_mk_glints(c, in.agent, g, in.world, vec2<f32>(AG_MK_OPEN_SKY));\n    if (car_on && car.cg != 1.0) {", false),
+        ("    let cg_fog = look.fog_color.xyz * ag_car_fog(in.world, g.m);", "    c = ag_mk_glints(c, in.agent, g, in.world, vec2<f32>(AG_MK_OPEN_SKY));\n    let cg_fog = look.fog_color.xyz * ag_car_fog(in.world, g.m);", false),
     ];
     // (entry point, its cuts, whether they are the marks')
     let stages: [(&str, &[Cut], bool); 5] = [("fn agent_vs(", VS, false), ("fn agent_shadow_vs(", SHADOW, false), ("fn agent_vel_vs(", VEL, false), ("fn ls_agent_vs(", LIGHTS, false), ("fn ag_shade(", MARKS, true)];
     let mut out = src.to_owned();
     let mut spliced = 0;
+    let rest = src.contains("fn agent_vs(") && src.contains("fn ag_shade(");
     let mut marks = false;
     for (stage, cuts, of_marks) in stages {
         if !src.contains(stage) {
@@ -240,6 +251,18 @@ pub fn splice(src: &str) -> Option<String> {
         }
         spliced += usize::from(!of_marks);
     }
+    if rest {
+        for (from, to, required) in REST {
+            match out.matches(from).count() {
+                1 => out = out.replacen(from, to, 1),
+                0 if !required => {}
+                n => {
+                    eprintln!("car dents: the colour stage has {n} of a splice point of its undented place; that pass draws the cars undented");
+                    return None;
+                }
+            }
+        }
+    }
     if spliced == 0 {
         return None;
     }
@@ -254,7 +277,8 @@ pub fn splice(src: &str) -> Option<String> {
     out.push_str(&crate::wgsl!("agents_dents.wgsl"));
     if marks {
         out.push('\n');
-        out.push_str(&crate::wgsl!("agents_marks.wgsl"));
+        let text = crate::wgsl!("agents_marks.wgsl");
+        out.push_str(&if rest { text.replacen("    let p = in.local;", "    let p = in.rest;", 1) } else { text.to_string() });
     }
     Some(out)
 }
@@ -303,7 +327,7 @@ mod tests {
         assert!(out.contains("    // CAR_DECALS_SURFACE\n    ag_mk_surface(&g, &car, in, cd, ag_is_car);\n"), "after CM9's layer");
         assert!(out.contains("let dmg = ag_mk_glass(k, in.agent, local, nout, screen, fr.z < 0.5 || near, cg, fr, max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz)));") && !out.contains("ag_cg_damage(a, local, screen)"));
         // (the cracks' glints after look_light, before CM5's gain; the open sky's share filled in)
-        assert!(out.contains("    c = ag_mk_glints(c, in.agent, g, in.world, vec2<f32>(") && out.contains("));\n    if (car_on && car.cg != 1.0) {") && !out.contains("AG_MK_OPEN_SKY"));
+        assert!(out.contains("    c = ag_mk_glints(c, in.agent, g, in.world, vec2<f32>(") && out.contains("));\n    let cg_fog = look.fog_color.xyz * ag_car_fog(in.world, g.m);") && !out.contains("AG_MK_OPEN_SKY"));
         assert_eq!(out.matches("fn ag_mk_surface(").count(), 1);
         let marks = crate::wgsl!("agents_marks.wgsl");
         assert!(marks.contains(&format!("const AG_MK_ROWS: u32 = {MARK_ROWS}u;")) && marks.contains(&format!("const AG_MK_MAX: u32 = {MAX_MARKS}u;")));
@@ -342,6 +366,16 @@ mod tests {
                 wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
                     .validate(&module)
                     .unwrap_or_else(|e| panic!("AG_PIPE {pipe}, the spliced draw module: {e:?}"));
+                // a crack counts as its own width however far the eye is: as many pixels wide as
+                // the shader draws it, times the share it keeps (`ag_mk_glass`)
+                let shader = crate::wgsl_cpu::Shader::new(module);
+                let (crack, step) = (shader.named("AG_MK_CRACK_W_M").f(), 2e-5);
+                for px in [0.0003, 0.001, 0.004, 0.012f32] {
+                    let w = crack.max(px);
+                    let line = |i: i32| shader.call("ag_mk_crack", vec![crate::wgsl_cpu::V::F((i as f32 * step).abs()), crate::wgsl_cpu::V::F(w)]).unwrap().f();
+                    let wide: f32 = (-900..=900).map(line).sum::<f32>() * step * (crack / w);
+                    assert!((wide - crack).abs() < 0.03 * crack, "a pixel of {px} m: {wide} m for {crack}");
+                }
             }
         });
     }

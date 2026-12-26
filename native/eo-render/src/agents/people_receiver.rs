@@ -55,6 +55,10 @@ pub(super) fn supports(f: &crate::look::ShaderFeatures) -> bool {
 
 pub(super) struct Receiver {
     pub(super) pipe: wgpu::RenderPipeline,
+    /// (`--agents-depth-first`) the depth of their solid part.
+    pub(super) depth: Option<wgpu::RenderPipeline>,
+    /// (`--agent-shaders-by-kind`) the same compiled for the early ranges' bodies.
+    pub(super) by_kind: Option<super::by_kind::Pair>,
     pub(super) ranges: Arc<Ranges>,
     pub(super) submitted: std::sync::atomic::AtomicU32,
 }
@@ -77,11 +81,10 @@ fn source(people: &str, generated: bool) -> anyhow::Result<String> {
     // precisely one path. The key, thin lobes and mapped local supplements
     // stay in ag_shade. Rail riders return before look_light, leaving the
     // shared receiver outputs at the zero values from rtg_init.
-    let (input, shade) = crate::car_wear::receiver_entry();
     for marker in [crate::rt_composite::HOOK_MARKER, "// CAR_DI_COVERAGE", "// CAR_DI_LAMP"] {
         anyhow::ensure!(people.matches(marker).count() == 1, "missing or ambiguous lighting hook {marker}");
     }
-    let mut src = super::opaque_receiver_source(people, input, shade);
+    let mut src = super::people_opaque_receiver_source(people, "AgOut", "ag_shade(in)"); // no vehicle, so no `--car-wear` entry
     let mut inject = |needle: &str, replacement: &str| -> anyhow::Result<()> {
         anyhow::ensure!(src.matches(needle).count() == 1, "missing or ambiguous people hook {needle}");
         src = src.replacen(needle, replacement, 1);
@@ -195,14 +198,18 @@ fn material_samples(src: &mut String) -> anyhow::Result<()> {
 }
 
 impl Receiver {
-    pub(super) fn build(pipes: &AgentPipes, people: &str, generated: bool, ranges: &Arc<Ranges>) -> Option<Self> {
+    pub(super) fn build(pipes: &AgentPipes, people: &str, generated: bool, ranges: &Arc<Ranges>,
+        facts: Option<super::by_kind::Facts>) -> Option<Self> {
         let d = &pipes.device;
         let build = crate::pipeline_threads::checked(d, || {
             let shader = source(people, generated)?;
             let module = crate::pipeline_threads::module(d, Some(super::draw_module_label()), &shader);
             let pipe = pipes.make_for_targets(&pipes.layout, &module, "agent-people-receiver",
                 "fs_rtg", false, &crate::rt_composite::receiver_targets());
-            Ok(Self { pipe, ranges: Arc::clone(ranges), submitted: 0.into() })
+            let depth = super::depth_first::wanted().then(|| pipes.make_solid_depth(&pipes.layout, &shader, "agent-people-receiver-depth"));
+            let by_kind = facts.and_then(|f| super::by_kind::people(&shader, f))
+                .and_then(|by| pipes.make_receiver_by_kind(&pipes.layout, &by, "agent-people-receiver"));
+            Ok(Self { pipe, depth, by_kind, ranges: Arc::clone(ranges), submitted: 0.into() })
         });
         match build {
             Ok(ready) => Some(ready),

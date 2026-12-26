@@ -144,6 +144,7 @@ fn wind_inventory_high_street_selector() -> Result<()> {
     eo_props::furniture::set_allometry_fix(p.allometry_fix);
     eo_props::furniture::set_young_trees(p.young_trees);
     eo_props::furniture::set_tree_walk_room(p.tree_walk_room);
+    eo_props::furniture::set_steady_far_trees(p.steady_far_trees);
     eo_props::arbor::set_enabled(p.arbor);
     let paths = eo_data::DataPaths::discover()?;
     let city = eo_data::City::load(&paths)?;

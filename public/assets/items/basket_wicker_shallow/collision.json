@@ -1,0 +1,19 @@
+{
+ "item": "basket_wicker_shallow",
+ "front": "+Z",
+ "front_is": "long-side",
+ "boxes": [
+  {
+   "min": [
+    -0.1916,
+    0.0,
+    -0.1475
+   ],
+   "max": [
+    0.1916,
+    0.1174,
+    0.1475
+   ]
+  }
+ ]
+}

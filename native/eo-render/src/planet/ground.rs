@@ -624,6 +624,7 @@ pub(super) fn shader_source(traced: bool, with_paths: bool, sward: Option<[u32; 
             &crate::rt_composite::receiver_wgsl("GroundV", "ground_receiver(in)"),
         ));
         shader.push_str(crate::wgsl!("ground_receiver.wgsl"));
+        shader = crate::rt_composite::finish_receiver(shader);
     }
     shader
 }
@@ -1004,6 +1005,12 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
                         }).unwrap();
                         use naga::valid::GlobalUse;
                         assert!(used[table].contains(GlobalUse::READ | GlobalUse::WRITE));
+                        if traced {
+                            use crate::virtual_texture::visible;
+                            look::with_shader_features(features, || visible::with(true, || {
+                                visible::check(&shader_source(true, with_paths, None), &["fs_rtg"], true);
+                            }));
+                        }
                     }
                 }
             });

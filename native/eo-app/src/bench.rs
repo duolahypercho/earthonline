@@ -712,7 +712,7 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
         "anamorphic": {
             "asked": look.anamorphic,
             "live": f.anamorphic,
-            "streaks": f.anamorphic && f.camera_bits & eo_render::cine_post::CAM_BIT_FLARE != 0,
+            "streaks": f.anamorphic && f.camera_bits & eo_render::cine_post::CAM_BIT_FLARE != 0 && eo_render::lens_streaks::on(),
             "bokeh": f.anamorphic && dof,
         },
         "cinematic_reflections": f.cinematic_reflections,
@@ -1131,8 +1131,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                     let rotation = (glam::Quat::from_rotation_y(car.yaw) * glam::Quat::from_rotation_x(-car.pitch))
                         .to_array().map(f64::from);
                     let paint = &catalogue.pick_paint(crate::agents::SEED_INT, car.id, &car.model).hex;
-                    let body = eo_agents::feed::player_car(lib, &car.model, car.datum, rotation, 0.0, 0.0, car.speed, car.braking, paint)
+                    let mut body = eo_agents::feed::player_car(lib, &car.model, car.datum, rotation, 0.0, 0.0, car.speed, car.braking, paint)
                         .with_context(|| format!("vehicle capture model {} is unavailable", car.model))?;
+                    crate::agents::bus_livery::launched(&mut body, lib); // (`--bus-livery`)
                     agents.extras.push(body);
                 }
                 agents.mark_bores();
@@ -2741,11 +2742,15 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["car_rt_maps"] = serde_json::json!(eo_render::agents::car_rt_maps()); // their paint from per-car traced maps (`--car-rt-maps`)
     out["car_split"] = serde_json::json!(eo_render::agents::car_split()); // their pipelines per list (`--car-split`)
     out["car_glass_master"] = serde_json::json!(eo_render::agents::car_glass_master()); // their windows by position and body type (`--car-glass-master`)
+    out["car_day_glass"] = serde_json::json!(eo_render::agents::car_day_glass()); // their cabins lit through the glass (`--car-day-glass`)
+    out["car_fleet_finish"] = serde_json::json!(eo_render::agents::car_fleet_finish()); // the fleet's metallic paint by record (`--car-fleet-finish`)
+    out["bus_livery"] = serde_json::json!(eo_render::agents::bus_livery()); // the city bus's paint schemes (`--bus-livery`)
     out["car_lamp_master"] = serde_json::json!(eo_render::car_lamp_master::car_lamp_master()); // the lamps from their records (`--car-lamp-master`)
     out["car_wheel_master"] = serde_json::json!(eo_render::car_wheel_master::car_wheel_master()); // the wheels from their records (`--car-wheel-master`)
     out["car_paint_master"] = serde_json::json!(eo_render::agents::car_paint_master()); // the layered paint (`--car-paint-master`)
     out["car_damage"] = serde_json::json!(eo_player::damage::car_damage()); // the cars' crash record (`--car-damage`)
     out["car_wear"] = serde_json::json!(eo_render::car_wear::active()); // the bodies' baked masks (`--car-wear`, on a device that has their features)
+    out["car_live_look"] = serde_json::json!(eo_render::car_records::live_look()); // the look constants from the material buffer (`--car-live-look`)
     out["car_decals"] = serde_json::json!(eo_render::car_decals::car_decals()); // the cars' stickers (`--car-decals`)
     out["rt_shadows"] = serde_json::json!(args.look.rt_shadows); // primary hardware RT sun shadows (`--rt-shadows`)
     out["rt_local_lights"] = serde_json::json!(args.look.rt_local_lights); // real `lt_frame` local lights inside `RtScene` (`--rt-local-lights`)
@@ -2758,6 +2763,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         "enabled": args.look.hybrid_rooms,
         "live": renderer.hybrid_rooms_live(),
         "atlas_hybrid": renderer.rooms.is_hybrid,
+        "furnished": eo_render::furnished_rooms::status(),
         "stats": renderer.hybrid_rooms_stats().map(|s| serde_json::json!({
             "resident_tiles": s.resident_tiles,
             "resident_rooms": s.resident_rooms,
@@ -2841,8 +2847,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["street_glare"] = serde_json::json!(street_pbr_on || crate::street_glare()); // the polished binder's layer toward grazing (`--street-glare`)
     out["quay_fill"] = serde_json::json!(crate::quay_fill()); // the promenade paved on to the street's walk (`--quay-fill`)
     out["car_detail"] = crate::quality::car_detail_json(args); // far bodies and nearer full-detail cars (`--car-detail`)
+    out["sf_patrol_sedan"] = serde_json::json!(args.sf_patrol_sedan); // the new patrol sedan (`--sf-patrol-sedan`)
     out["fleet_v4"] = serde_json::json!(args.fleet_v4); // the fleet-v4 car bodies (`--fleet-v4`)
     out["studio_cars"] = serde_json::json!(args.studio_cars);
+    out["fleet_v5"] = serde_json::json!(args.fleet_v5); // the next road cars (`--fleet-v5`)
+    out["sf_city_bus"] = serde_json::json!(args.sf_city_bus); // the city bus from its own files (`--sf-city-bus`)
     // the CC0 set A uses on (`--roof-bitumen`, ..., eo-render cc0.rs `SET_A_SWITCHES`; `--rock-variety`, eo-landmarks)
     let set_a = eo_render::cc0::set_a_uses();
     let mut cc0_set_a: Vec<&str> = eo_render::cc0::SET_A_SWITCHES.iter().filter(|(_, b)| set_a & b != 0).map(|(n, _)| *n).collect();
@@ -3349,7 +3358,8 @@ fn anamorphic_diagnostics_distinguish_camera_flare_aperture_and_ray_queries() {
     assert_eq!(lens["rt_reflect"]["live"], true);
     look.sky.cam_bits = eo_render::cine_post::CAM_BIT_FLARE;
     let photo = report(&look, true, Some(false));
-    assert_eq!(photo["anamorphic"], json!({"asked": true, "live": true, "streaks": true, "bokeh": false}));
+    // (the lamps' long line needs `--lens-streaks` too, eo-render lens_streaks.rs: this process has no such word)
+    assert_eq!(photo["anamorphic"], json!({"asked": true, "live": true, "streaks": false, "bokeh": false}));
     assert_eq!(report(&look, true, Some(true))["anamorphic"]["bokeh"], true);
 }
 

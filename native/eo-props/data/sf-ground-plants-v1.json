@@ -2291,6 +2291,153 @@
     "verge"
    ],
    "variants": 8
+  },
+  {
+   "cell_m": 0.2,
+   "common": "white clover",
+   "flower": {
+    "bloom_months": [
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12
+    ],
+    "count": [
+     1,
+     2
+    ],
+    "florets": [
+     40,
+     85
+    ],
+    "kind": "globe",
+    "peak_months": [
+     4,
+     5,
+     6
+    ],
+    "petals": 0,
+    "scape_m": [
+     0.07,
+     0.2
+    ],
+    "size_m": [
+     0.015,
+     0.02
+    ],
+    "srgb": [
+     [
+      232,
+      230,
+      218
+     ],
+     [
+      226,
+      206,
+      200
+     ]
+    ]
+   },
+   "form": "trifoliate",
+   "height_m": [
+    0.05,
+    0.15
+   ],
+   "id": "white-clover",
+   "inferred": [
+    "spread_m",
+    "leaves",
+    "leaf_wid_m",
+    "flower.count",
+    "flower.peak_months",
+    "leaf_srgb",
+    "stem_srgb"
+   ],
+   "latin": "Trifolium repens",
+   "leaf_len_m": [
+    0.006,
+    0.012
+   ],
+   "leaf_shape": "obovate",
+   "leaf_srgb": [
+    [
+     78,
+     116,
+     60
+    ],
+    [
+     88,
+     126,
+     66
+    ],
+    [
+     70,
+     106,
+     54
+    ]
+   ],
+   "leaf_wid_m": [
+    0.005,
+    0.01
+   ],
+   "lean_deg": 6,
+   "leaves": [
+    26,
+    34
+   ],
+   "note": "leaves and flower stalks kept to the shorter part of the cited ranges, as in turf; the leaflets' pale crescent is not drawn",
+   "plant_finder": null,
+   "sources": [
+    {
+     "fields": [
+      "leaf_len_m",
+      "flower.bloom_months",
+      "flower.srgb"
+     ],
+     "note": "leaflets 0.6-1.2 cm; white to pale pink, March to December; creeping stems 10-30 cm that root at the nodes",
+     "url": "https://ipm.ucanr.edu/PMG/WEEDS/white_clover.html"
+    },
+    {
+     "fields": [
+      "height_m",
+      "leaf_shape",
+      "flower.florets",
+      "flower.scape_m"
+     ],
+     "note": "petioles 5-20 cm; leaflets obovate to obcordate; 40-85 flowers in a nearly globose head; stalks 3-30 cm",
+     "url": "https://u.osu.edu/osuweeds/?p=2858"
+    },
+    {
+     "fields": [
+      "flower.size_m"
+     ],
+     "note": "heads generally 1.5-2 cm wide",
+     "url": "https://en.wikipedia.org/wiki/Trifolium_repens"
+    }
+   ],
+   "spread_m": [
+    0.1,
+    0.24
+   ],
+   "stem_srgb": [
+    104,
+    128,
+    70
+   ],
+   "stems": [
+    1,
+    1
+   ],
+   "uses": [
+    "area"
+   ],
+   "variants": 12
   }
  ]
 }

@@ -1646,7 +1646,6 @@ fn beaver_driveway_seams_fifth_st_lot_and_lombard_hairpins() {
     // C. Portola × Woodside corner doorway alcove must shade as concrete plaza, NOT dark bare ground!
     let p_tile = eo_street::tile_key(-2888.0, 3586.0);
     let p_ov = w.ground_overlay(p_tile);
-    let mut alcove_checked = 0usize;
     for t in 0..p_ov.triangles() {
         if p_ov.layers[t] != Layer::Ground {
             continue;
@@ -1655,7 +1654,6 @@ fn beaver_driveway_seams_fifth_st_lot_and_lombard_hairpins() {
         let mx = (pts[0][0] + pts[1][0] + pts[2][0]) as f64 / 3.0;
         let mz = (pts[0][2] + pts[1][2] + pts[2][2]) as f64 / 3.0;
         if (mx + 2885.9).hypot(mz - 3593.4) <= 2.5 {
-            alcove_checked += 1;
             let c = p_ov.colors[p_ov.indices[3 * t] as usize];
             let rgb = [c & 255, (c >> 8) & 255, (c >> 16) & 255];
             assert_eq!(
@@ -1665,10 +1663,28 @@ fn beaver_driveway_seams_fifth_st_lot_and_lombard_hairpins() {
             );
         }
     }
-    assert!(
-        alcove_checked >= 2,
-        "expected >= 2 Portola × Woodside doorway alcove overlay triangles, found {alcove_checked}"
-    );
+    // The survey's walk covers nearly all of the corner by now, so its ground triangles are few. What
+    // counts is what shows: every spot there, clear of the wall's own line, is walk or concrete plaza.
+    let mut spots = 0usize;
+    for j in -10..=10 {
+        for i in -10..=10 {
+            let (px, pz) = (-2885.9 + 0.25 * i as f64, 3593.4 + 0.25 * j as f64);
+            let at_wall = [[0.0, 0.0], [0.3, 0.0], [-0.3, 0.0], [0.0, 0.3], [0.0, -0.3]].iter().any(|o| w.buildings.contains(px + o[0], pz + o[1]));
+            if (px + 2885.9).hypot(pz - 3593.4) > 2.5 || at_wall {
+                continue;
+            }
+            spots += 1;
+            if w.paved_layers(px, pz).iter().any(|&(_, l)| l == Layer::Sidewalk) {
+                continue;
+            }
+            let concrete = (0..p_ov.triangles()).any(|t| {
+                let ids = [0, 1, 2].map(|k| p_ov.indices[3 * t + k] as usize);
+                p_ov.colors[ids[0]] & 0x00ff_ffff == 0x00ef_eeec && tri_bary_y(&ids.map(|i| p_ov.positions[i]), px, pz).is_some()
+            });
+            assert!(concrete, "Portola × Woodside doorway alcove shows neither walk nor concrete at ({px:.2}, {pz:.2})");
+        }
+    }
+    assert!(spots >= 150, "{spots} spots of the Portola × Woodside doorway alcove checked");
 
     // D. Lombard St brick switchbacks: zero duplicate service-way DrivewayApron trapezoids,
     //    zero hairpin CurbRamps, and zero bogus service-junction crosswalk stripes!

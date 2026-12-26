@@ -10,7 +10,7 @@ use glam::Vec3;
 use wgpu::{BufferUsages as U, util::DeviceExt};
 
 fn pair(slot: usize) -> Pair {
-    Pair { slot, generation: 7, indices: 6, vertices: 6, wood_vertices: 3 }
+    Pair { slot, generation: 7, indices: 6, vertices: 6, wood_vertices: 3, reach: None }
 }
 
 fn original(row: u32) -> GpuObject {
@@ -332,6 +332,12 @@ fn grove_rt_pose_abi() {
     let (_, job) = m.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("GroveJob")).unwrap();
     let naga::TypeInner::Struct { span, .. } = job.inner else { panic!() };
     assert_eq!(span as usize, std::mem::size_of::<Job>());
+}
+
+#[test]
+fn grove_rt_gpu_local_structures_trace_the_same_blades() {
+    crate::rt_scene::local::with(true, grove_rt_gpu_swaps_both_originals_and_traces_physical_blades);
+    crate::rt_scene::refit::with(true, || crate::rt_scene::local::with(true, grove_rt_gpu_swaps_both_originals_and_traces_physical_blades));
 }
 
 #[test]

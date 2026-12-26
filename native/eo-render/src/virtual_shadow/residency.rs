@@ -173,6 +173,13 @@ pub(super) struct Cache {
     clock: u64,
     slots: [Option<(Key, u64)>; SLOTS],
     source: Option<(Frame, u64)>,
+    /// (`--keep-sun-pages`) slots outlive camera motion; the caller decides what to redraw.
+    pub keep: bool,
+    /// The camera and source the choice of pages was last made for, and the
+    /// slots filled or asked for since it changed. Without `keep` these are the
+    /// filled slots; with it they keep the choice what it is without it.
+    seen: Option<(Frame, u64)>,
+    touched: u8,
 }
 
 pub(super) struct Plan {
@@ -185,6 +192,39 @@ pub(super) struct Plan {
 }
 
 impl Cache {
+    /// Drops the slots whose page a box in `boxes` can reach, seen along the
+    /// sun; returns how many. A dropped page is drawn again when next asked for.
+    pub fn drop_touching(&mut self, axes: [[f32; 3]; 2], tile: u32, boxes: &[[[f32; 3]; 2]]) -> u64 {
+        let mut dropped = 0;
+        for slot in &mut self.slots {
+            let Some((key, _)) = *slot else { continue };
+            let span = SPANS[key.level];
+            // the page's gutter, and 1 cm for rounding
+            let pad = span * BORDER as f32 / (tile - 2 * BORDER) as f32 + 0.01;
+            let touched = boxes.iter().any(|b| {
+                axes.iter().zip([key.x, key.y]).all(|(axis, cell)| {
+                    let (mut mid, mut half) = (0.0, 0.0);
+                    for k in 0..3 {
+                        mid += axis[k] * (b[0][k] + b[1][k]) * 0.5;
+                        half += axis[k].abs() * (b[1][k] - b[0][k]) * 0.5;
+                    }
+                    let from = cell as f32 * span;
+                    mid + half >= from - pad && mid - half <= from + span + pad
+                })
+            });
+            if touched {
+                *slot = None;
+                dropped += 1;
+            }
+        }
+        dropped
+    }
+
+    /// Slots that hold a page.
+    pub fn held(&self) -> u64 {
+        self.slots.iter().flatten().count() as u64
+    }
+
     // Current camera and group residency affect GPU LOD. In the absence of
     // a stable per-group LOD generation, conservatively expire static depths
     // whenever an input to that decision changes. Pose tiles never survive.
@@ -196,9 +236,18 @@ impl Cache {
         old_origin: [[i32; 2]; 2],
         counts: &[u32; CELLS],
     ) -> Plan {
-        if self.source != Some((frame, epoch)) {
+        let source = if self.keep { Frame { vp: [[0.; 4]; 4], eye: [0.; 3], forward: [0.; 3], ..frame } } else { frame };
+        if self.source != Some((source, epoch)) {
+            let held = self.held();
+            if held > 0 {
+                let cause = if self.source.is_some_and(|(_, old)| old != epoch) { "scene data changed" } else { "view changed" };
+                crate::cache_log::note("sun_pages", cause, held);
+            }
             self.slots.fill(None);
-            self.source = Some((frame, epoch));
+            self.source = Some((source, epoch));
+        }
+        if self.seen != Some((frame, epoch)) {
+            (self.seen, self.touched) = (Some((frame, epoch)), 0);
         }
         self.clock += 1;
         let origin = frame.origin();
@@ -212,7 +261,9 @@ impl Cache {
                     .position(|slot| slot.is_some_and(|(k, _)| k == key));
                 // Prefer near contact and resist alternating equal-area requests.
                 let weight = if key.level == 0 { 2 } else { 1 };
-                let score = u64::from(n) * weight * if hit.is_some() { 9 } else { 8 };
+                // (a slot kept from another view earns nothing: see `seen`)
+                let held = hit.is_some_and(|s| self.touched & (1 << s) != 0);
+                let score = u64::from(n) * weight * if held { 9 } else { 8 };
                 votes.push((std::cmp::Reverse(score), key, cell, n, hit));
             }
         }
@@ -231,6 +282,7 @@ impl Cache {
         for &(_, key, _, _, hit) in &votes {
             if let Some(s) = hit {
                 self.slots[s] = Some((key, self.clock));
+                self.touched |= 1 << s;
             }
         }
         let tile_px = tile as f32;
@@ -243,11 +295,11 @@ impl Cache {
         }
         for (_, key, cell, n, hit) in votes {
             let slot = hit.unwrap_or_else(|| {
-                let s = (0..SLOTS)
-                    .min_by_key(|&s| self.slots[s].map(|(_, t)| t))
-                    .unwrap();
-                plan.evictions += usize::from(self.slots[s].is_some());
+                let held = |s: usize| self.slots[s].filter(|_| self.touched & (1 << s) != 0).map(|(_, t)| t);
+                let s = (0..SLOTS).min_by_key(|&s| held(s)).unwrap();
+                plan.evictions += usize::from(held(s).is_some());
                 self.slots[s] = Some((key, self.clock));
+                self.touched |= 1 << s;
                 s
             });
             plan.pages.push(Allocation {
@@ -295,6 +347,33 @@ mod tests {
             sloped: false,
         }
     }
+    #[test]
+    fn only_the_pages_a_moved_box_reaches_are_dropped() {
+        let axes = [[1., 0., 0.], [0., 1., 0.]];
+        let held = || {
+            let mut cache = Cache::default();
+            // three 6 m pages in a row, and a 12 m page above them
+            for (slot, key) in [Key { level: 0, x: 0, y: 0 }, Key { level: 0, x: 1, y: 0 }, Key { level: 0, x: 2, y: 0 }, Key { level: 1, x: 0, y: 1 }].into_iter().enumerate() {
+                cache.slots[slot] = Some((key, 0));
+            }
+            cache
+        };
+        let left = |c: &Cache| (0..4).map(|s| c.slots[s].is_some()).collect::<Vec<_>>();
+        let at = |x: f32, y: f32, size: f32| [[x, y, -50.], [x + size, y + size, -49.]];
+        let drop = |boxes: &[[[f32; 3]; 2]]| {
+            let mut c = held();
+            let n = c.drop_touching(axes, 768, boxes);
+            (n, left(&c))
+        };
+        assert_eq!(drop(&[at(2., 2., 1.)]), (1, vec![false, true, true, true]), "inside one, at any depth");
+        assert_eq!(drop(&[at(40., 2., 1.)]), (0, vec![true; 4]), "outside all");
+        assert_eq!(drop(&[at(5.5, 2., 1.)]), (2, vec![false, false, true, true]), "across an edge");
+        assert_eq!(drop(&[at(6.02, 2., 0.5)]), (2, vec![false, false, true, true]), "in the neighbour's gutter");
+        assert_eq!(drop(&[at(2., 2., 1.), at(14., 2., 1.)]), (2, vec![false, true, false, true]), "moved from one page into another");
+        assert_eq!(drop(&[at(2., 14., 1.)]), (1, vec![true, true, true, false]), "removed from the far page");
+        assert_eq!(drop(&[]), (0, vec![true; 4]));
+    }
+
     fn address(p: &Plan, cell: usize) -> usize {
         (p.table[4 + cell / 16][cell / 4 % 4] as usize >> (cell % 4 * 4)) & 15
     }
@@ -421,6 +500,57 @@ mod tests {
             assert_ne!(page.rect(768, false), page.rect(768, true));
             assert_eq!(address(&plan, 36), page.slot + 1);
         }
+    }
+
+    #[test]
+    fn keeping_pages_outlives_camera_motion_but_not_the_light_or_the_source() {
+        let mut cache = Cache { keep: true, ..Default::default() };
+        let mut f = frame();
+        let mut counts = [0; CELLS];
+        counts[36] = 9;
+        assert!(cache.plan(f, 1, 768, f.origin(), &counts).pages[0].redraw);
+        (f.vp[3][2], f.eye[0], f.forward[0]) = (0.6, 0.1, 0.2);
+        assert!(!cache.plan(f, 1, 768, f.origin(), &counts).pages[0].redraw);
+        assert!(cache.plan(f, 2, 768, f.origin(), &counts).pages[0].redraw);
+        f.axes[0] = [0., 0., 1.];
+        assert!(cache.plan(f, 2, 768, f.origin(), &counts).pages[0].redraw);
+    }
+
+    #[test]
+    fn keeping_pages_chooses_the_same_pages_as_redrawing_them() {
+        let (mut plain, mut keeping) = (Cache::default(), Cache { keep: true, ..Default::default() });
+        let mut f = frame();
+        let mut seed = 0x9e37_79b9u32;
+        let mut rnd = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n
+        };
+        let mut counts = [0; CELLS];
+        let (mut over, mut retained) = (0, 0);
+        for k in 0..4000 {
+            // stretches of a still camera and of motion; votes that drift and jitter
+            if (k / 37) % 3 == 0 {
+                f.vp[3][2] += 1e-3;
+                f.eye[0] += 0.02;
+            }
+            if k % 11 == 0 {
+                counts[rnd(20) as usize] = rnd(4) * 8;
+            }
+            let epoch = k / 900;
+            let a = plain.plan(f, epoch, 768, f.origin(), &counts);
+            let b = keeping.plan(f, epoch, 768, f.origin(), &counts);
+            let cells = |p: &Plan| {
+                let mut c: Vec<usize> = p.pages.iter().map(|page| page.cell).collect();
+                c.sort_unstable();
+                c
+            };
+            assert_eq!(cells(&a), cells(&b), "frame {k}");
+            over += usize::from(a.requests > SLOTS);
+            retained += b.pages.iter().filter(|p| !p.redraw).count() - a.pages.iter().filter(|p| !p.redraw).count();
+        }
+        assert!(over > 100 && retained > 1000, "over {over}, retained {retained}");
     }
 
     #[test]

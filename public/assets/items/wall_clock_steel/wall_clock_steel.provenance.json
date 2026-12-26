@@ -1,0 +1,122 @@
+{
+ "version": "items-wall_clock_steel-v1",
+ "title": "wall_clock",
+ "author": "PierreB3D",
+ "page": "https://polyhaven.com/a/wall_clock",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin at the middle of the back, on the wall plane (offset [0.0, 0.0, -0.0] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "painted out a printed maker name in wall_clock at (495, 1228, 630, 1322) of 2048 px, all three maps",
+  "3 triangles with collapsed UVs moved to their own cells, same texel colour",
+  "wall_clock: albedo eased into 0.03-0.85 linear luminance (23.86% of used texels were below, 0.00% above)",
+  "wall_clock: restrained use-wear painted into albedo and roughness {'seed': 2867359671, 'grime_mean': 0.0, 'dust_mean': 0.0, 'seat_fade': False, 'scuffs': 1}",
+  "wall_clock_glass: scan glass had no alpha map (drew opaque black); now a flat blend pane, colour and alpha [1.0, 1.0, 1.0, 0.08], roughness 0.06 (chosen)"
+ ],
+ "pivotAnchor": "wall mount; front +Z",
+ "front": "+Z",
+ "front_is": "face",
+ "bulb": null,
+ "assets": {
+  "wall_clock_steel": {
+   "path": "external/household-items/wall_clock_steel/wall_clock_steel.glb",
+   "sha256": "d116d05b205f87149506fc434c0ae2a731358f957a0fea4874ca285972f950c2",
+   "bytes": 2072048,
+   "triangles": 3658,
+   "dimensionsM": [
+    0.3205,
+    0.3205,
+    0.0472
+   ],
+   "sourceSha256": "d116d05b205f87149506fc434c0ae2a731358f957a0fea4874ca285972f950c2",
+   "sourceBytes": 2072048
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "textures/wall_clock_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wall_clock/wall_clock_arm_2k.jpg",
+   "sha256": "64abb99936b15516db3c6792218fedcf03fea79a1d9d857a24ce4da6dcd8bcff",
+   "bytes": 1467693
+  },
+  {
+   "file": "textures/wall_clock_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wall_clock/wall_clock_diff_2k.jpg",
+   "sha256": "21cbd3829b6ba34bf28b1f3c5aca8a0238cd33f3ce410db62d2c071ce34cc3ee",
+   "bytes": 1365701
+  },
+  {
+   "file": "textures/wall_clock_glass_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wall_clock/wall_clock_glass_arm_2k.jpg",
+   "sha256": "674521e856529e2f29bac20316648accb9bcf3e513a48ea2d133781df3f23533",
+   "bytes": 1063371
+  },
+  {
+   "file": "textures/wall_clock_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wall_clock/wall_clock_nor_gl_2k.jpg",
+   "sha256": "f51a9339cdfdb2d7253a6355e6fcafb1a0cb318f4bdcb3f944e21597182ae31c",
+   "bytes": 866785
+  },
+  {
+   "file": "wall_clock.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/wall_clock/wall_clock.bin",
+   "sha256": "61d9fe03e871508230160de546ef505f3f4405b1e82c167536945a483a8bb639",
+   "bytes": 132412
+  },
+  {
+   "file": "wall_clock_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wall_clock/wall_clock_2k.gltf",
+   "sha256": "6c961d2d74dd3d5c175dca01a0b064e4c83bece262c459e730df9120b6ba85ee",
+   "bytes": 9008
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "90fdd31254af887d3c9dd282a304d2dd303031bfe163021199d5c5144f1482a9",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "PierreB3D",
+  "link": "https://polyhaven.com/a/wall_clock",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "textures/wall_clock_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wall_clock/wall_clock_arm_2k.jpg",
+    "sha256": "64abb99936b15516db3c6792218fedcf03fea79a1d9d857a24ce4da6dcd8bcff",
+    "bytes": 1467693
+   },
+   {
+    "file": "textures/wall_clock_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wall_clock/wall_clock_diff_2k.jpg",
+    "sha256": "21cbd3829b6ba34bf28b1f3c5aca8a0238cd33f3ce410db62d2c071ce34cc3ee",
+    "bytes": 1365701
+   },
+   {
+    "file": "textures/wall_clock_glass_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wall_clock/wall_clock_glass_arm_2k.jpg",
+    "sha256": "674521e856529e2f29bac20316648accb9bcf3e513a48ea2d133781df3f23533",
+    "bytes": 1063371
+   },
+   {
+    "file": "textures/wall_clock_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wall_clock/wall_clock_nor_gl_2k.jpg",
+    "sha256": "f51a9339cdfdb2d7253a6355e6fcafb1a0cb318f4bdcb3f944e21597182ae31c",
+    "bytes": 866785
+   },
+   {
+    "file": "wall_clock.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/wall_clock/wall_clock.bin",
+    "sha256": "61d9fe03e871508230160de546ef505f3f4405b1e82c167536945a483a8bb639",
+    "bytes": 132412
+   },
+   {
+    "file": "wall_clock_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wall_clock/wall_clock_2k.gltf",
+    "sha256": "6c961d2d74dd3d5c175dca01a0b064e4c83bece262c459e730df9120b6ba85ee",
+    "bytes": 9008
+   }
+  ]
+ }
+}

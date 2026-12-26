@@ -50,6 +50,10 @@ How a name is found and read (non-test code under `native/*/src` only; see `scan
   (`("--no-baker-surf", BAKER_SURF)`, `|v| &mut v.crown_bake`) or the bit a
   `.iter().zip(BITS)` lines it up with, when a line outside every const list
   and every const definition names that carrier (`ALL = A | B` is no read);
+- a `..SWITCHES` const is read by its module when a fn that looks for its entries (never
+  `accepts`), or a fn of that file that calls it, is named in another file (`module_reads`);
+- a helper defined only as a private fn reads in its own module alone, `module::helper(` is that
+  module's fn, and a file's own fn of a helper's name is not the helper (`Helpers`);
 - a list walked by `.iter().enumerate()` with no named carrier reads by
   position only (`read_by_index`): not proven either way.
 A bare name is read from a `(name, CONST)` row or a `[&str; N]` list only in
@@ -123,7 +127,67 @@ def _call_args(line: str, open_paren: int) -> str:
     return line[open_paren + 1 :]
 
 
-def helper_names(files: list[Path]) -> tuple[dict[str, tuple[str, ...]], dict[str, set[str]]]:
+PRIVATE_FN = r"^\s*(?:(?:const|async|unsafe)\s+)*fn\s"
+
+
+def visible_in(f: Path, homes: set[Path] | None) -> bool:
+    """A private fn is called only in its own file and in the files of its child modules."""
+    if homes is None:
+        return True
+    return any(f == h or (h.parent if h.name in ("mod.rs", "lib.rs", "main.rs") else h.with_suffix("")) in f.parents for h in homes)
+
+
+def module_name(rel: str) -> str:
+    p = Path(rel)
+    return p.parent.name if p.name == "mod.rs" else p.stem
+
+
+class Helpers:
+    """Where each found helper is defined, to tell its calls from another fn's of the same name."""
+
+    def __init__(self) -> None:
+        self.found: dict[str, set[tuple[Path, bool]]] = defaultdict(set)  # name -> reading definitions: (file, private)
+        self.other: dict[str, set[Path]] = defaultdict(set)  # name -> files with a definition that takes no name
+        self.texts: dict[Path, str] = {}
+
+    def is_call(self, name: str, before: str, file: Path) -> bool:
+        """Whether `name(` after `before` in `file` can be the helper `name`: Rust needs a
+        path to it or an import, and a private fn is out of reach of other modules."""
+        if name in HELPERS:
+            return True
+        homes = {f for f, _ in self.found[name]}
+        if homes and all(private for _, private in self.found[name]) and not visible_in(file, homes):
+            return False
+        seg = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)::$", before)
+        if seg and seg.group(1) == "Self":
+            return file in homes
+        if seg and seg.group(1)[0].isupper():  # `Type::name(`: an impl of that type defines it
+            of_type = re.compile(rf"\bimpl(?:<[^>]*>)?\s+(?:[\w:<>]+\s+for\s+)?{seg.group(1)}\b")
+            return any(of_type.search(self.text(f)) for f in homes)
+        if seg and seg.group(1) not in ("self", "super", "crate"):
+            return any(module_name(f.as_posix()) == seg.group(1) for f in homes)
+        if file in homes:
+            return True
+        if file in self.other[name]:
+            return False  # the file's own fn of that name
+        uses = " ".join(re.findall(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s[^;]*;", self.text(file), re.M))
+        if seg:  # `super::name(`, `crate::name(`
+            return True
+        for home in homes:
+            module = module_name(home.as_posix())
+            if re.search(rf"\b{module}::(?:{name}\b|\*|\{{[^}}]*\b{name}\b)", uses):
+                return True
+            if visible_in(file, {home}) and re.search(rf"\bsuper::(?:\*|{name}\b|\{{[^}}]*(?:\*|\b{name}\b))", uses):
+                return True
+        return False
+
+    def text(self, f: Path) -> str:
+        if f not in self.texts:
+            self.texts[f] = f.read_text(errors="replace")
+        return self.texts[f]
+
+
+def helper_names(files: list[Path], scopes: "Helpers | None" = None) -> tuple[dict[str, tuple[str, ...]], dict[str, set[str]]]:
     """The switch helpers and the forms each reads: HELPERS (both forms), every fn whose
     body builds a switch name (`--no-` alone when it only builds that form) and takes a
     `&str` parameter, and every fn that passes one of its own `&str` parameters on to a
@@ -136,6 +200,10 @@ def helper_names(files: list[Path]) -> tuple[dict[str, tuple[str, ...]], dict[st
     forms: dict[str, tuple[str, ...]] = {h: ("--", "--no-") for h in HELPERS}
     built: dict[str, set[str]] = defaultdict(set)
     bodies: list[tuple[str, list[str], list[str], list[str]]] = []  # (fn, &str params, Fn params, lines)
+    body_files: list[Path] = []
+    body_private: list[bool] = []
+    known = Helpers() if scopes is None else scopes
+    found = known.found
     for f in files:
         current = None
         for _, line in non_test_lines(f.read_text(errors="replace")):
@@ -144,35 +212,45 @@ def helper_names(files: list[Path]) -> tuple[dict[str, tuple[str, ...]], dict[st
             if m:
                 current = m.group(1)
                 sig = code.split(m.group(1), 1)[1]
+                body_files.append(f)
+                body_private.append(bool(re.match(PRIVATE_FN, code)))
                 bodies.append((current, FN_STR_PARAMS.findall(sig), FN_CLOSURE_PARAMS.findall(sig), []))
             if current:
                 if bodies[-1][1]:  # only a fn taking `&str` can be a switch-name reader
                     for b in BUILDS_NAME.finditer(code):
                         built[current].add("--no-" if "no-" in b.group(0) else "--")
+                        found[current].add((f, body_private[-1]))
                 bodies[-1][3].append(code)
     for fn, kinds in built.items():
         if fn not in forms:
             forms[fn] = ("--", "--no-") if "--" in kinds else ("--no-",)
+    for (fn, params, _, _), file in zip(bodies, body_files):
+        if not params:
+            known.other[fn].add(file)
     grew = True
     while grew:
         grew = False
         call = re.compile(r"(?<!\.)\b(" + "|".join(sorted(forms, key=len, reverse=True)) + r")\s*\(")
-        for fn, params, _, lines in bodies:
-            if fn in forms or not params:
+        for (fn, params, _, lines), file, private in zip(bodies, body_files, body_private):
+            if not params or (file, private) in found[fn]:
                 continue
             for line in lines:
                 matched = False
                 for m in call.finditer(line):
-                    if m.group(1) == fn or re.search(r"\bfn\s+$", line[: m.start()]):
+                    if m.group(1) == fn or re.search(r"\bfn\s+$", line[: m.start()]) or not known.is_call(m.group(1), line[: m.start()], file):
                         continue
                     args = _call_args(line, m.end() - 1)
                     if any(re.search(rf"\b{p}\b", args) for p in params):
-                        forms[fn] = forms[m.group(1)]
+                        forms.setdefault(fn, forms[m.group(1)])
+                        found[fn].add((file, private))
                         grew = True
                         matched = True
                         break
                 if matched:
                     break
+    for (fn, _, _, _), file, private in zip(bodies, body_files, body_private):
+        if (file, private) not in found[fn]:
+            known.other[fn].add(file)
     closures: dict[str, set[str]] = defaultdict(set)
     takers = {fn: cps for fn, _, cps, _ in bodies if cps}
     if takers:
@@ -321,11 +399,13 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
     what a parser accepts. It reads only through a carrier: the bit constant or the field
     its row pairs it with (`("--no-baker-surf", BAKER_SURF)`, `|v| &mut v.crown_bake`),
     or the identifier a `.zip(BITS)` lines it up with; the carrier must be named on a
-    line outside every const list and outside its own definition. A list the code walks
+    line outside every const list and outside its own definition. A `..SWITCHES` list
+    with no carrier also reads through its module (`via: "module"`, see `module_reads`). A list the code walks
     by position (`.iter().enumerate()`) without a named carrier gives `via: "index"`
     (read by position, not proven). `detail`, when given, receives the carrier table."""
     files = rust_sources() if files is None else files
-    helper_forms, closure_params = helper_names(files)
+    helper_scopes = Helpers()
+    helper_forms, closure_params = helper_names(files, helper_scopes)
     HELPER_CALL = helper_call_re(set(helper_forms))
     sites: dict[str, list[dict]] = defaultdict(list)
     prefixes: list[tuple[str, dict]] = []
@@ -421,7 +501,7 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
                 for m in LIT.finditer(code):
                     sites[m.group(1)].append({"file": rel, "line": no, "crate": crate, "kind": kind})
             for m in HELPER_CALL.finditer(code):
-                if re.search(r"\bfn\s+$", code[: m.start()]):
+                if re.search(r"\bfn\s+$", code[: m.start()]) or not helper_scopes.is_call(m.group(1), code[: m.start()], f):
                     continue
                 args = _call_args(code, m.end() - 1)
                 for b in BARE.finditer(args):
@@ -438,6 +518,119 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
     wgsl = sorted({w for f in files for w in f.parent.glob("*.wgsl")})
     resolve_carriers(sites, texts, list_defs, detail, wgsl)
     return {k: v for k, v in sorted(sites.items())}
+
+
+IMPL = re.compile(r"^\s*impl(?:<[^>]*>)?\s+(?:[A-Za-z0-9_:<>]+\s+for\s+)?([A-Z][A-Za-z0-9_]*)")
+# lines that only say what a parser accepts: they pass a list on without reading its switch
+PARSES = re.compile(r"\.contains\(|\.chain\(|\bfor\b.+\bin\b|^\s*(?:pub(?:\([^)]*\))?\s+)?use\s|=>\s*\{\s*\}")
+
+
+def functions_of(rows: list[tuple[int, str, str | None]]) -> list[dict]:
+    """The fns of a file: name, the type of the `impl` around it, and the body's lines."""
+    out: list[dict] = []
+    open_fns: list[tuple[int, dict]] = []  # (brace depth outside it, fn)
+    impls: list[tuple[int, str]] = []
+    depth = 0
+    pending: dict | None = None
+    for _, code, in_list in rows:
+        bare = re.sub(r'"(?:\\.|[^"\\])*"', '""', code)
+        bare = re.sub(r"'(?:\\.|[^'\\])'", "' '", bare)
+        im = IMPL.match(bare)
+        if im:
+            impls.append((depth, im.group(1)))
+        fd = FN_DEF.search(bare)
+        if fd:
+            pending = {"name": fd.group(1), "type": impls[-1][1] if impls else None, "lines": []}
+        for c in (pending, *(fn for _, fn in open_fns)):
+            if c is not None and not in_list:
+                c["lines"].append(code)
+        for ch in bare:
+            if ch == "{":
+                if pending is not None:
+                    open_fns.append((depth, pending))
+                    pending = None
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                while open_fns and open_fns[-1][0] >= depth:
+                    out.append(open_fns.pop()[1])
+                while impls and impls[-1][0] >= depth:
+                    impls.pop()
+            elif ch == ";" and pending is not None and "{" not in bare:
+                pending = None  # a signature without a body
+    out.extend(fn for _, fn in open_fns)
+    return out
+
+
+def module_reads(texts: dict, list_defs: dict) -> set[tuple[str, str]]:
+    """The `..SWITCHES` consts that their module reads: (file, const name).
+
+    The pattern: `pub const SWITCHES: [&str; 2]`, `accepts()` for the parsers, and a fn
+    that looks for the const's entries in the command line (`SWITCHES[0]`), reached by
+    `on()`. It counts only when such a fn, or a fn of its file that calls it, is named on
+    a line of another file: an `on()` nobody calls reads nothing. `accepts` never counts."""
+    rels = {}
+    for f in texts:
+        try:
+            rels[f.relative_to(ROOT).as_posix()] = f
+        except ValueError:
+            rels[f.as_posix()] = f
+    fns = {rel: functions_of(texts[f]) for rel, f in rels.items()}
+    code_of = {rel: [c for _, c, in_list in texts[f] if not in_list and not re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?use\s", c)] for rel, f in rels.items()}
+    imports = {rel: " ".join(c for _, c, _ in texts[f] if re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?use\s", c)) for rel, f in rels.items()}
+
+    # a name is looked for line by line only in the files that hold it at all
+    joined = {rel: "\n".join(lines) for rel, lines in code_of.items()}
+
+    def called_elsewhere(home: str, fn: dict) -> bool:
+        name, module = re.escape(fn["name"]), re.escape(module_name(home))
+        if fn["type"]:
+            qualified = re.compile(rf"\b{re.escape(fn['type'])}::{name}\b")
+        else:
+            qualified = re.compile(rf"\b{module}::{name}\b")
+        imported = re.compile(rf"\b{module}::(?:{name}\b|\*|\{{[^}}]*\b{name}\b)")
+        bare = re.compile(rf"(?<![.:\w])(?<!\bfn ){name}\s*\(")
+        for rel in code_of:
+            if rel == home or fn["name"] not in joined[rel]:
+                continue
+            by_import = not fn["type"] and imported.search(imports[rel])
+            if qualified.search(joined[rel]) or (by_import and bare.search(joined[rel])):
+                return True
+        return False
+
+    bodies = {id(fn): "\n".join(fn["lines"]) for of_file in fns.values() for fn in of_file}
+
+    def reaches_out(home: str, first: list[dict]) -> bool:
+        chain = list(first)
+        for fn in chain:  # grows while it is walked
+            if called_elsewhere(home, fn):
+                return True
+            prefix = rf"(?:\bSelf::|\bself\.|\b{re.escape(fn['type'])}::)" if fn["type"] else r"(?<![.:\w])(?<!\bfn )"
+            call = re.compile(prefix + re.escape(fn["name"]) + r"\s*\(")
+            for other in fns[home]:
+                if other["name"] != "accepts" and other not in chain and call.search(bodies[id(other)]):
+                    chain.append(other)
+        return False
+
+    read: set[tuple[str, str]] = set()
+    for rel, name in list_defs:
+        if not name.endswith("SWITCHES"):
+            continue
+        own = re.compile(rf"\b{name}\b")
+        away = re.compile(rf"\b{re.escape(module_name(rel))}::{name}\b")
+        for home, of_file in fns.items():
+            if name not in joined[home]:
+                continue
+            readers = [
+                fn for fn in of_file
+                if fn["name"] != "accepts"
+                and (own.search(bodies[id(fn)]) if home == rel
+                     else away.search(bodies[id(fn)]) and any(away.search(c) and not PARSES.search(c) for c in fn["lines"]))
+            ]
+            if readers and reaches_out(home, readers):
+                read.add((rel, name))
+                break
+    return read
 
 
 def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | None, wgsl: list[Path] | None = None) -> None:
@@ -522,6 +715,8 @@ def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | N
             if im:
                 index_consts[(frel, int(im.group(2)))].append(im.group(1))
 
+    by_module = module_reads(texts, list_defs)
+
     for name, ss in sites.items():
         for s in ss:
             if s.get("kind") != "list":
@@ -539,6 +734,8 @@ def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | N
                 carriers.extend(index_consts[(s["file"], s["index"])])
             if any((field_used(c[1:]) if c.startswith(".") else const_used(c)) for c in carriers):
                 via = "carrier"
+            if via is None and key in by_module:
+                via = "module"
             s["via"] = via
             if detail is not None:
                 detail.setdefault(name, []).append({"list": s.get("list"), "file": s["file"], "carriers": carriers, "via": via})
@@ -682,8 +879,9 @@ def build(eo_app: Path | None, files: list[Path] | None = None, census: dict | N
         forms = [n for n in (row["on"], row["off"]) if n]
         reads = [s for s in row["sites"] if s["kind"] == "read"]
         carried = [s for s in row["sites"] if s["kind"] == "list" and s.get("via") == "carrier"]
+        by_module = [s for s in row["sites"] if s["kind"] == "list" and s.get("via") == "module"]
         indexed = [s for s in row["sites"] if s["kind"] == "list" and s.get("via") == "index"]
-        read_by = "direct" if reads else "carrier" if carried else "index" if indexed else None
+        read_by = "direct" if reads else "carrier" if carried else "module" if by_module else "index" if indexed else None
         acc = {n: accepted(verdicts.get(n)) for n in forms}
         if f in kept:
             added, added_commit = kept[f]["added"], kept[f].get("added_commit")
@@ -702,7 +900,7 @@ def build(eo_app: Path | None, files: list[Path] | None = None, census: dict | N
             "stream_by": by,
             "crates": crates,
             "files": sorted({s["file"] for s in row["sites"]}),
-            "read": read_by in ("direct", "carrier"),
+            "read": read_by in ("direct", "carrier", "module"),
             "read_by": read_by,
             "play_look_default": None if pl is None else ("on" if pl else "off"),
             "added": added,

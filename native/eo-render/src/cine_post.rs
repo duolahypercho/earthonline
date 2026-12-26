@@ -284,6 +284,53 @@ impl CineUniform {
         }
     }
 
+    /// (`--indoor-meter`) The camera's meter inside any interior (indoor_meter.rs), in place of the
+    /// hour's, a garage's or a station's. Exact no-op at `share <= 0.0`.
+    pub fn apply_indoor_meter(&mut self, share: f32, sun_alt_deg: f64) {
+        use crate::indoor_meter::{COMP_EV, CUT_EV, WINDOW, lift_ev};
+        let w = share.clamp(0.0, 1.0);
+        if w <= 0.0 {
+            return;
+        }
+        let to = |v: &mut f32, indoors: f64| *v += (indoors as f32 - *v) * w;
+        to(&mut self.cam0[2], lift_ev(sun_alt_deg));
+        to(&mut self.cam1[0], WINDOW[0]);
+        to(&mut self.cam1[1], WINDOW[1]);
+        to(&mut self.cam1[2], COMP_EV);
+        to(&mut self.cam1[3], CUT_EV);
+        // no hold on what the sun lights outdoors, no balance for open shade
+        self.cam8[2] *= 1.0 - w;
+        self.cam8[3] *= 1.0 - w;
+    }
+
+    /// (`--indoor-white`) The white balance of an eye in a room (indoor_white.rs), in place of the
+    /// hour's. `hyper`: the display transform is `--hyper-tonemap`'s, which reads the share in
+    /// `cam7.x` over 1. Exact no-op at `share <= 0.0` and without `--white-balance`.
+    pub fn apply_indoor_white(&mut self, share: f32, hyper: bool) {
+        let w = share.clamp(0.0, 1.0);
+        if w <= 0.0 || self.cam6[3] <= 0.0 {
+            return;
+        }
+        let to = |v: &mut f32, indoors: f64| *v += (indoors as f32 - *v) * w;
+        to(&mut self.cam6[0], crate::indoor_white::WARM_DEGREE);
+        to(&mut self.cam6[3], crate::indoor_white::LIMIT);
+        if hyper {
+            self.cam7[0] = 1.0 + w;
+        } else if self.cam7[3] > 0.0 {
+            // the hour's own cast is the sky's
+            self.cam7[..3].iter_mut().for_each(|v| to(v, 1.0));
+        }
+    }
+
+    /// (`--window-view`) How far the eye is in a room by day: the display then holds the street behind
+    /// its windows (window_view.rs). `--hyper-tonemap`'s camera reads it in `cam7.y` over 1.
+    pub fn apply_window_view(&mut self, share: f32, sun_alt_deg: f64, hyper: bool) {
+        let w = share.clamp(0.0, 1.0) * day_share(sun_alt_deg) as f32;
+        if hyper && w > 0.0 {
+            self.cam7[1] = 1.0 + w;
+        }
+    }
+
     /// (`--garage-enclosure`) Adapt the camera meter for an eye standing inside a covered parking
     /// garage storey (`indoor` in `0.0..=1.0`, `0.0` outside every garage or when enclosure is off):
     /// opens daytime lift headroom from 2.5 EV up to `CAM_GARAGE_INDOOR_LIFT_EV`, releases the
@@ -2353,6 +2400,9 @@ fn later_wgsl() -> String {
     o += &crate::adapt_glare::wgsl(bits & CAM_BIT_ADAPT_GLARE != 0);
     // (`--hyper-tonemap`) unified sensitometric AgX + neutral-safe Oklab constants (empty when off)
     o += &crate::hyper_tonemap::wgsl(crate::look::shader_features().hyper_tonemap);
+    if crate::look::shader_features().hyper_tonemap {
+        o += &crate::window_view::wgsl();
+    }
     o
 }
 
@@ -3330,7 +3380,7 @@ impl CineGpu {
     }
 
     pub(crate) fn write(&self, queue: &wgpu::Queue, photo: Option<&crate::photo::PhotoUniform>, sun_alt_deg: f64, hour: f64, overcast: f64, camera: bool) -> bool {
-        self.write_with_options(queue, photo, sun_alt_deg, hour, overcast, camera, None, false, true, 0.0, 0.0, 0.0)
+        self.write_with_options(queue, photo, sun_alt_deg, hour, overcast, camera, None, false, true, 0.0, 0.0, 0.0, None, 0.0)
     }
 
     /// As `write`, with Pillar 5 `--auto-exposure-v2`, tunnel-bore awareness (`bore_depth_m`),
@@ -3354,6 +3404,8 @@ impl CineGpu {
         lift_car_w: f64,
         garage_indoor: f32,
         station_indoor: f32,
+        volumes_indoor: Option<f32>,
+        room_white: f32,
     ) -> bool {
         let camera = camera && self.camera.is_some();
         let w = grade::key_weights(sun_alt_deg, hour, overcast);
@@ -3366,6 +3418,9 @@ impl CineGpu {
         } else {
             CineUniform::new()
         };
+        // (`--indoor-meter`) every interior the eye can stand in, under one meter
+        let meter = volumes_indoor.map(|v| v.max(garage_indoor).max(station_indoor));
+        let garage_indoor = garage_indoor.max(volumes_indoor.unwrap_or(0.0));
         if camera && bits & CAM_BIT_WB != 0 {
             // (`--white-balance`) the hour's preset, in the scene before the curve (`--grade-retune`: its keys').
             let p = wb_preset_with(self.wb_keys, &w);
@@ -3387,6 +3442,9 @@ impl CineGpu {
             // (merge #67) `--photoreal` takes precedence: both retune the same camera terms, and with
             // it on `grade.w` (the photographic AgX weight) stays 0, so `--photo-tonemap`'s curve is off.
             photo_tonemap_terms(&mut u, sun_alt_deg, overcast);
+        }
+        if camera {
+            u.apply_indoor_white(room_white, crate::look::shader_features().hyper_tonemap);
         }
         let shade_exposure = camera && bits & CAM_BIT_SHADE_EXPOSURE != 0;
         let shade_indoor = if shade_exposure {
@@ -3416,6 +3474,12 @@ impl CineGpu {
             } else {
                 daylight_shoulder::weight(sun_alt_deg, overcast, indoor)
             };
+        }
+        if let (true, Some(share)) = (camera, meter) {
+            u.apply_indoor_meter(share, sun_alt_deg);
+            if crate::window_view::on() {
+                u.apply_window_view(share, sun_alt_deg, crate::look::shader_features().hyper_tonemap && !crate::one_camera::enabled());
+            }
         }
         if camera && eo_look::light_truth::light_truth().true_dark {
             true_dark_camera(&mut u);
@@ -4476,6 +4540,53 @@ mod tests {
         assert!(cam_src.contains("fn cam_grain_4k("));
         assert!(cam_src.contains("dims.y > 1440.0"));
         assert!(cine_src.contains("2.8 / 1080.0"));
+    }
+
+    #[test]
+    fn one_meter_reads_every_interior_at_any_hour() {
+        use crate::indoor_meter::{COMP_EV, CUT_EV, WINDOW};
+        let bits = CAM_BIT_TONE | CAM_BIT_PRINT | CAM_BIT_METER | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL;
+        // by night it opens no further than the street's: a room with its lamps off stays dark
+        for (sun, lift) in [(52.0, CAM_GARAGE_INDOOR_LIFT_EV), (-20.0, camera_params(-20.0).max_lift_ev)] {
+            let street = CineUniform::with_camera_v2(sun, bits, true, None, false);
+            let mut out = street;
+            out.apply_indoor_meter(0.0, sun);
+            assert_eq!(bytemuck::bytes_of(&out), bytemuck::bytes_of(&street), "the street's camera is untouched");
+            let (mut garage, mut station) = (street, street);
+            garage.apply_garage_indoor(1.0, sun);
+            station.apply_station_indoor(1.0);
+            for (place, mut eye) in [("room", street), ("garage", garage), ("station", station)] {
+                eye.apply_indoor_meter(1.0, sun);
+                let got = [eye.cam1[0], eye.cam1[1], eye.cam1[2], eye.cam1[3], eye.cam0[2], eye.cam8[2], eye.cam8[3]];
+                let want = [WINDOW[0], WINDOW[1], COMP_EV, CUT_EV, lift, 0.0, 0.0];
+                assert!(got.iter().zip(want).all(|(a, b)| (f64::from(*a) - b).abs() < 1e-5), "{place}, sun {sun}: {got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_room_has_its_own_white_and_the_street_keeps_its_own() {
+        use crate::indoor_white::{LIMIT, WARM_DEGREE};
+        let street = CineUniform::with_camera_v2(-20.0, CAM_BIT_TONE | CAM_BIT_WB, true, None, false);
+        let plain = CineUniform::with_camera_v2(-20.0, CAM_BIT_TONE, true, None, false);
+        for (from, share) in [(street, 0.0), (plain, 1.0)] {
+            for hyper in [false, true] {
+                let mut u = from;
+                u.apply_indoor_white(share, hyper);
+                assert_eq!(bytemuck::bytes_of(&u), bytemuck::bytes_of(&from), "outdoors, or with no balance at all");
+            }
+        }
+        let mut room = street;
+        room.cam7 = [0.9, 1.0, 1.1, 1.0];
+        let mut hyper = room;
+        room.apply_indoor_white(1.0, false);
+        hyper.apply_indoor_white(1.0, true);
+        for u in [room, hyper] {
+            assert!((f64::from(u.cam6[0]) - WARM_DEGREE).abs() < 1e-6 && (f64::from(u.cam6[3]) - LIMIT).abs() < 1e-6);
+            assert_eq!(u.cam6[1], street.cam6[1], "a cool light as before");
+        }
+        assert!(room.cam7[..3].iter().all(|v| (v - 1.0).abs() < 1e-6) && hyper.cam7[0] == 2.0);
+        assert!(crate::wgsl!("hyper_tonemap.wgsl").contains("clamp(cine.cam7.x - 1.0, 0.0, 1.0)"));
     }
 
     #[test]

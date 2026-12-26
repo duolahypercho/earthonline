@@ -17,6 +17,8 @@ pub(crate) use optics::filtered_layer;
 #[derive(Clone)]
 pub struct LocalCoupe {
     bytes: Vec<u8>,
+    /// The GLB's SHA-256, checked as it was read: what its kit is found by (`masks::kit`).
+    sha256: String,
     textures: bool,
     optics: bool,
     workshop: Option<String>,
@@ -175,6 +177,52 @@ fn maps(g: &gltf::Gltf) -> Result<[Vec<u8>; 3]> {
     Ok(pngs)
 }
 
+/// What the car's kit (`masks::kit`) gives its library entry.
+pub(super) struct Kitted {
+    lods: Vec<crate::catalog::Lod>,
+    /// The masks' runs (`super::VehicleMasks::opaque`).
+    pub(super) opaque: Option<Vec<[u32; 3]>>,
+    /// (`--car-damage`) the finest level's cage and every level's weights.
+    pub(super) dents: Option<(crate::automotive::cages::Cage, super::LevelWords)>,
+}
+
+/// A finest level's opaque runs as its masks' (`super::VehicleMasks::opaque`).
+fn mask_runs(body: &crate::vehicles::CookedBody) -> Option<Vec<[u32; 3]>> {
+    Some(body.corner_runs.as_ref()?.iter().filter(|r| !r.glass).map(|r| [r.start, r.count, r.corner]).collect())
+}
+
+impl Kitted {
+    /// The parts of the kit of the GLB `sha256` that this run's switches use. A part that does
+    /// not fit is said and left out; the car draws without it.
+    pub(super) fn of(sha256: &str, body: &crate::vehicles::CookedBody, levels: &[Option<crate::vehicles::CookedBody>; 3], opts: CookOptions) -> Option<Self> {
+        let kit = match crate::automotive::masks::kit::of(sha256) {
+            Ok(kit) => kit?,
+            Err(e) => {
+                eprintln!("agents: the vehicle draws without its kit: {e:#}");
+                return None;
+            }
+        };
+        let opaque = kit.mask_files().and_then(|_| mask_runs(body));
+        let dents = || -> Result<_> {
+            let Some(cage) = kit.read_cage()? else { return Ok(None) };
+            let finest = crate::automotive::dent_stream::body_words(&cage, &body.prims)?;
+            let cache = eo_assets::default_cache_dir();
+            let coarser = |k: usize| levels[k].as_ref().map_or_else(|| Ok(vec![]), |l| kit.level_words(&cache, &body.vertices, &finest, &l.vertices));
+            let (near, far) = (coarser(1)?, coarser(2)?);
+            Ok(Some((cage, [finest, near, far])))
+        };
+        let dents = if opts.car_damage {
+            dents().unwrap_or_else(|e| {
+                eprintln!("agents: the vehicle draws undented: {e:#}");
+                None
+            })
+        } else {
+            None
+        };
+        Some(Self { lods: kit.lods(), opaque, dents })
+    }
+}
+
 impl LocalCoupe {
     pub fn for_play(workshop: bool) -> Result<Self> {
         if workshop && let Some(root) = workshop::WORKSHOP.root() && root.join("active.json").is_file() {
@@ -200,13 +248,14 @@ impl LocalCoupe {
         let receipt: serde_json::Value =
             serde_json::from_slice(&std::fs::read(root.join("coupe.provenance.json"))?)?;
         let bytes = std::fs::read(root.join("coupe.glb"))?;
+        let sha256 = eo_assets::glb::sha256_hex(&bytes);
         ensure!(
-            receipt["bytes"] == bytes.len()
-                && receipt["sha256"] == eo_assets::glb::sha256_hex(&bytes),
+            receipt["bytes"] == bytes.len() && receipt["sha256"] == sha256.as_str(),
             "local coupe digest mismatch"
         );
         Ok(Self {
             bytes,
+            sha256,
             textures: true,
             optics: false,
             workshop: None,
@@ -325,12 +374,23 @@ impl LocalCoupe {
             Some(lod)
         };
         let mut levels = [None, reduce(22_000, 0.035), reduce(6_000, 0.08)];
+        // The lamps' strips are cut out of the body and added to it: its kit's parts are for
+        // the GLB as it was.
+        let mut kit = if lamps.is_some() { None } else { Kitted::of(&self.sha256, &body, &levels, opts) };
         levels[0] = Some(body);
         if let Some(lamps) = lamps {
             // Add the narrow strips after reduction so the clusterer cannot
             // collapse an edge or join a brake segment to the running light.
             for (level, mesh) in levels.iter_mut().flatten().enumerate() {
                 lamps.build(mesh, level);
+            }
+        }
+        if opts.high_stop {
+            for mesh in levels.iter_mut().flatten() {
+                crate::automotive::high_stop::add(mesh);
+            }
+            if let (Some(k), Some(finest)) = (&mut kit, &levels[0]) {
+                k.opaque = k.opaque.take().and_then(|_| mask_runs(finest));
             }
         }
         let mut b = Builder {
@@ -340,9 +400,20 @@ impl LocalCoupe {
         // A workshop cockpit needs the seat anchor even with animated entry disabled.
         let vehicle_opts = CookOptions { vehicle_poses: custom || opts.vehicle_poses, ..opts };
         let fleet_meshes = b.lib.meshes.len();
-        b.vehicle("localCoupe", &levels, length, radius, vehicle_opts, true);
+        let dents = kit.as_ref().and_then(|k| k.dents.as_ref());
+        b.vehicle_caged("localCoupe", &levels, length, radius, vehicle_opts, true, dents.map(|d| std::slice::from_ref(&d.0)), dents.map(|d| &d.1));
         if custom {
             workshop::group_vehicle_meshes(&mut b.lib, fleet_meshes);
+        }
+        if let Some(d) = &mut b.lib.dents {
+            d.meshes.resize(b.lib.meshes.len(), crate::automotive::dent_stream::NO_STREAM);
+        }
+        if let Some(k) = kit {
+            let model = b.lib.models.len() as u32 - 1;
+            if let Some(opaque) = k.opaque {
+                b.lib.meta.vehicle_masks.insert("localCoupe".into(), super::VehicleMasks { lod0_url: crate::automotive::masks::kit::url(&self.sha256), model, opaque });
+            }
+            b.lib.meta.vehicle_lods.insert("localCoupe".into(), k.lods);
         }
         b.lib.meta.workshop_id = self.workshop;
         b.lib.meta.workshop_paint = paint;

@@ -1,0 +1,19 @@
+{
+ "item": "crate_plastic",
+ "front": "+Z",
+ "front_is": "long-side",
+ "boxes": [
+  {
+   "min": [
+    -0.204,
+    0.0,
+    -0.149
+   ],
+   "max": [
+    0.204,
+    0.2642,
+    0.149
+   ]
+  }
+ ]
+}

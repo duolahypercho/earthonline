@@ -10,6 +10,15 @@ mod batch;
 #[path = "instance_draw.rs"]
 mod instance_draw;
 
+#[path = "rest.rs"]
+mod rest;
+
+#[path = "city_bins.rs"]
+mod city_bins;
+
+#[path = "visible.rs"]
+mod visible;
+
 const PRE: &str = r#"
 @group(0) @binding(0) var cc0_albedo:texture_2d_array<f32>;
 @group(0) @binding(1) var cc0_normal:texture_2d_array<f32>;

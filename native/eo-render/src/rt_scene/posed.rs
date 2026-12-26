@@ -337,7 +337,7 @@ impl State {
                 blas,
                 transform,
                 encode_dyn_custom_data(di as u32),
-                super::RT_MASK_SCENE as u8,
+                crate::reflected_city::detailed(super::RT_MASK_SCENE as u8),
             ));
         }
     }

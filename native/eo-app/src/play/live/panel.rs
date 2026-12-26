@@ -4,7 +4,14 @@ use super::*;
 use eo_ui::photo::{PhotoPanel, PhotoRow};
 use winit::keyboard::KeyCode;
 
-const GROUPS: &[&str] = &["vehicle/", "person/", "creature/", "prop/", ""];
+const GROUPS: &[&str] = &["vehicle/", "person/", "creature/", "prop/", "plant/", "planter/", ""];
+
+/// The scoped settings of the player's own car.
+const MY_CAR: &str = "at.object/car/player";
+
+fn my_car(row: &str) -> &'static str {
+    if row == "Dirt" { "car/wear.dirt" } else { "car/wear.age" }
+}
 
 pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("Create", &["Library", "Asset", "Distance", "Spawn"]),
@@ -32,12 +39,14 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "Yaw",
             "Scale",
             "Paint",
+            "Finish",
             "Hidden",
             "Duplicate",
             "Make drivable",
             "Remove",
         ],
     ),
+    ("My car", &["Dirt", "Wear", "Repair my car", "Repair all cars"]),
     (
         "Environment",
         &[
@@ -131,6 +140,7 @@ impl Drawer {
             .catalog
             .models
             .keys()
+            .chain(scene.catalog.plants.keys())
             .filter(move |s| s.starts_with(prefix))
     }
     pub fn key(&mut self, visible: bool, key: KeyCode, repeat: bool) -> bool {
@@ -421,6 +431,16 @@ impl Session {
                     let id = self.selected().context("Select a vehicle first")?.0.clone();
                     return self.activate("player", &rev, &id);
                 }
+                "Repair my car" | "Repair all cars" => {
+                    ensure!(key == Enter, "Enter repairs");
+                    self.cars.repair(&json!(if target == "Repair my car" { "player" } else { "all" }), false)?;
+                    return Ok(());
+                }
+                "Dirt" | "Wear" => {
+                    let setting = my_car(target);
+                    let now = s.values.get(MY_CAR).and_then(|v| v[setting].as_f64()).unwrap_or(1.0);
+                    (MY_CAR.to_owned(), json!({setting: (now + 0.25 * diff as f64).clamp(0.0, 3.0)}))
+                }
                 "Prefix" => {
                     let n = crate::flags::prefixes().len() + 1;
                     self.drawer.prefix = cycle(d.prefix, n, diff);
@@ -477,13 +497,13 @@ impl Session {
                     "paused".into(),
                     json!(!s.values["paused"].as_bool().unwrap()),
                 ),
-                "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Hidden" | "Clip" | "Phase"
+                "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Finish" | "Hidden" | "Clip" | "Phase"
                 | "Play clip" | "Duplicate" | "Remove" => {
                     let (id, obj) = self.selected().context("Create an object first")?;
                     let mut o = obj.clone();
                     let mut id = id.clone();
                     match target {
-                        "X" => o.position[0] += diff as f32 * 0.25,
+                        "X" => o.nudge(0, diff as f32 * 0.25, s),
                         "Hidden" => o.hidden = !o.hidden,
                         "Clip" => {
                             let clips = editor::CLIPS;
@@ -498,19 +518,26 @@ impl Session {
                                 Some((o.phase.unwrap_or(0.) + diff as f32 * 0.05).clamp(0., 1.))
                         }
                         "Play clip" => o.phase = None,
-                        "Y" => o.position[1] += diff as f32 * 0.1,
-                        "Z" => o.position[2] += diff as f32 * 0.25,
+                        "Y" => o.nudge(1, diff as f32 * 0.1, s),
+                        "Z" => o.nudge(2, diff as f32 * 0.25, s),
                         "Yaw" => o.yaw = (o.yaw + diff as f32 * 5.).rem_euclid(360.),
-                        "Scale" => o.scale = (o.scale + diff as f32 * 0.1).clamp(0.1, 10.),
+                        "Scale" => o.grow(diff as f32 * 0.1, &s.catalog),
                         "Paint" => {
                             let colors =
                                 ["ffffff", "205087", "992f21", "ecc66a", "263443", "508666"];
                             let i = colors.iter().position(|c| *c == o.color).unwrap_or(0);
                             o.color = colors[cycle(i, colors.len(), diff)].into();
                         }
+                        "Finish" => {
+                            ensure!(o.asset.starts_with("vehicle/"), "Only a vehicle has a finish");
+                            let names = paint::finish_names();
+                            let i = o.finish.as_ref().and_then(|f| names.iter().position(|n| n == f)).map_or(0, |i| i + 1);
+                            o.finish = cycle(i, names.len() + 1, diff).checked_sub(1).map(|i| names[i].clone());
+                        }
                         "Duplicate" => {
                             id = format!("object.local-{}", s.version + 1);
-                            o.position[0] += 2.;
+                            // (a potted one 5 cm along, in the same pot)
+                            o.nudge(0, if o.on.is_some() { 0.25 } else { 2. }, s);
                         }
                         _ => {}
                     }
@@ -603,7 +630,7 @@ impl Session {
                 }
                 "Library" => format!(
                     "{} ({})",
-                    ["Vehicles", "People", "Creatures", "Props", "All"][d.category],
+                    ["Vehicles", "People", "Creatures", "Props", "Plants", "Planters", "All"][d.category],
                     d.assets(s).count()
                 ),
                 "Asset" => d
@@ -634,12 +661,13 @@ impl Session {
                     crate::flags::matching(&d.flag_prefix()).len()
                 ),
                 "Turn all on" | "Turn all off" | "Toggle all" => "Enter".into(),
-                "Play clip" => "Enter".into(),
+                "Play clip" | "Repair my car" | "Repair all cars" => "Enter".into(),
+                "Dirt" | "Wear" => format!("{:.2}x", s.values.get(MY_CAR).and_then(|v| v[my_car(f)].as_f64()).unwrap_or(1.0)),
                 f if crate::flags::is_live(f) => match &s.values[f] {
                     Value::Bool(on) => if *on { "On".into() } else { "Off".into() },
                     _ => "Default".into(),
                 },
-                "Select" | "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Hidden" | "Clip"
+                "Select" | "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Finish" | "Hidden" | "Clip"
                 | "Phase" => match self.selected() {
                     None => "—".into(),
                     Some((id, obj)) => match f {
@@ -655,6 +683,7 @@ impl Session {
                         "Z" => format!("{:.2}", obj.position[2]),
                         "Yaw" => format!("{:.0}°", obj.yaw),
                         "Scale" => format!("{:.1}x", obj.scale),
+                        "Finish" => obj.finish.clone().unwrap_or_else(|| "As made".into()),
                         _ => format!("#{}", obj.color),
                     },
                 },

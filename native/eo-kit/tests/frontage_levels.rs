@@ -20,6 +20,7 @@ fn same_span(a: (f64, f64), b: (f64, f64)) -> bool {
 
 #[test]
 fn frontage_grade_openings_stand_at_the_fit_sill() {
+    let _still = crate::settings_still();
     let root = eo_kit::repo_root().expect("repo root");
     let (_city, kc) = KitCity::load(&root).expect("city");
     let mut checked = 0;
@@ -66,6 +67,7 @@ fn frontage_grade_openings_stand_at_the_fit_sill() {
 
 #[test]
 fn frontage_buried_windows_are_blank_base_panels() {
+    let _still = crate::settings_still();
     let root = eo_kit::repo_root().expect("repo root");
     let (_city, kc) = KitCity::load(&root).expect("city");
     let mut checked = 0;

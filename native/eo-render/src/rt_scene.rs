@@ -44,8 +44,16 @@
 
 pub mod lumen_evidence;
 pub(crate) mod posed;
+mod dented; // (`--dented-car-rays`)
 pub(crate) mod wind;
 pub(crate) mod grove;
+pub mod local;
+pub mod refit;
+pub mod room; // (`--whole-traced-props`)
+pub mod moved; // (`--refit-moved-ray-vertices`)
+pub mod lamp_table; // (`--indoor-lamp-table`)
+#[cfg(test)]
+pub(crate) mod exact_tests;
 #[cfg(test)]
 mod regional_tests;
 pub use posed::PosedFigStats;
@@ -236,6 +244,31 @@ pub fn set_traced_model_ranges(ranges: Vec<std::ops::Range<usize>>) {
     *TRACED_MODELS.lock().unwrap() = ranges.into_iter().filter(|r| !r.is_empty()).collect();
 }
 
+/// (`--refit-moved-ray-vertices`) The vertex ranges the host will rewrite (lift cars and
+/// their doors, gate leaves, sliding doors, clock hands): an object that reads in one gets a
+/// structure apart from the parts that stand still, so a moving part refits and releases
+/// only itself. Set before the renderer is made.
+static MOVING_VERTICES: Mutex<Vec<std::ops::Range<u32>>> = Mutex::new(Vec::new());
+
+pub fn set_moving_vertices(mut ranges: Vec<std::ops::Range<u32>>) {
+    ranges.retain(|r| !r.is_empty());
+    ranges.sort_unstable_by_key(|r| r.start);
+    ranges.dedup_by(|next, kept| {
+        let touches = next.start <= kept.end;
+        if touches {
+            kept.end = kept.end.max(next.end);
+        }
+        touches
+    });
+    *MOVING_VERTICES.lock().unwrap() = ranges;
+}
+
+/// Whether `lo..hi` meets one of `ranges` (sorted, apart).
+fn meets(ranges: &[std::ops::Range<u32>], lo: u32, hi: u32) -> bool {
+    let at = ranges.partition_point(|r| r.end <= lo);
+    ranges.get(at).is_some_and(|r| r.start < hi)
+}
+
 pub fn traced_models() -> std::ops::Range<usize> {
     TRACED_MODELS.lock().unwrap().first().cloned().unwrap_or(0..0)
 }
@@ -327,7 +360,7 @@ struct RtInteriorParams {
     origin_extent: [f32; 4],
     /// xy = inv_x (dot(dp, inv_x) = local_x), zw = inv_z (dot(dp, inv_z) = local_z)
     inv_basis: [f32; 4],
-    /// x = floor_y, y = ceiling_y, z = active (1.0 when set, else 0.0), w = spare
+    /// x = floor_y, y = ceiling_y, z = active (1.0 when set, else 0.0), w = the lamps' table is in use (lamp_table.rs)
     y_active: [f32; 4],
     /// x = night units per candela, y = lamps on (0..1), z = the weather's beam (0..1), w = light count
     light_scale: [f32; 4],
@@ -406,7 +439,7 @@ const _: () = assert!(DYN_VERT_BASE_W % 5 == 0);
 /// only with `--rt-shadows` (mirrored in `rt_scene.wgsl`; its own tables, so the shared pool's
 /// room for props, vehicles and people is today's):
 /// - `[LEAF_GEO_BASE_W .. LEAF_VERT_BASE_W)`: `LEAF_GEO_CAP` part descriptors
-///   `[v_rel, i_rel, RT_DYN_PART_LEAF_CARDS, mask descriptor]`
+///   `[v_rel, i_rel, RT_DYN_PART_LEAF_CARDS (`--pane-leaf-depth`: the crown's height, f32), mask descriptor]`
 /// - `[LEAF_VERT_BASE_W .. LEAF_IDX_BASE_W)`: `LEAF_VERT_CAP` 16-byte card vertices (`rt_leaf::LeafVertex`)
 /// - `[LEAF_IDX_BASE_W .. LEAF_MASK_BASE_W)`: `LEAF_IDX_CAP` u32 indices
 /// - `[LEAF_MASK_BASE_W .. LEAF_TOTAL_WORDS)`: a `LEAF_MASK_HEADER_W`-word header (word 0 the
@@ -432,8 +465,9 @@ const _: () = assert!(LEAF_TOTAL_WORDS * 4 <= 128 << 20, "rt_dyn stays within th
 pub const LEAF_MASK_RES_SHIFT: u32 = 27;
 const _: () = assert!(LEAF_MASK_CAP <= 1 << LEAF_MASK_RES_SHIFT);
 /// (`--rt-shadows`) The instance masks: every instance but a leaf card twin is `0xff`; the card
-/// twins are `RT_MASK_LEAF_CARDS`, which only the primary sun shadow's query includes. Every
-/// other query asks for `RT_MASK_SCENE`.
+/// twins are `RT_MASK_LEAF_CARDS`, which only the primary sun shadow's query and the window
+/// glass's (`--glass-detail`, rt_reflect.wgsl `rr_leaf_hit`) include. Every other query asks for
+/// `RT_MASK_SCENE`.
 pub const RT_MASK_SCENE: u32 = 0x7f;
 pub const RT_MASK_LEAF_CARDS: u32 = 0x80;
 /// A card twin's `custom_data`: `RT_DYN_BIT | RT_LEAF_BIT | geo_base` (its model's first part
@@ -616,6 +650,8 @@ pub const MAX_RT_PROPS: usize = 1024;
 pub const MAX_RT_AGENTS: usize = 256;
 pub const MAX_RT_PEOPLE: usize = 192;
 pub const RT_PROP_RADIUS_M: f32 = 160.0;
+/// The two reaches `RtSceneStats::leaf_trees` counts in.
+pub const LEAF_COUNT_M: [f32; 2] = [60.0, 150.0];
 pub const RT_AGENT_RADIUS_M: f32 = 140.0;
 pub const RT_PEOPLE_RADIUS_M: f32 = 120.0;
 /// Default minimum frames between dynamic-only TLAS rebuilds while static geometry is unchanged (~30-40 Hz at 100+ FPS).
@@ -646,6 +682,8 @@ struct RtWaterParams {
     lights: [f32; 4],
     /// Pairs of world-space corners, only consulted when a sparse history goes dark.
     changes: [[[f32; 4]; 2]; 4],
+    /// `[a lamp face's light this hour over its light by day (sky.rs `lamp_face_gain`), 0, 0, 0]`
+    lamps: [f32; 4],
 }
 
 impl RtWaterParams {
@@ -697,6 +735,14 @@ impl StaticChanges {
         }
         params.lights[3] = count as f32;
         true
+    }
+}
+
+/// (`--local-light-updates`) Keeps a changed box for the radiance cache, up to a limit: with no
+/// reader the list must not grow.
+fn note_probe_change(boxes: &mut Vec<(Vec3, Vec3)>, min: Vec3, max: Vec3) {
+    if boxes.len() < 64 {
+        boxes.push((min, max));
     }
 }
 
@@ -1117,6 +1163,10 @@ struct Built {
     moved: bool,
     table_at: u32,
     table_len: u32,
+    /// Where its own coordinates begin (local.rs).
+    origin: Vec3,
+    /// Made with `ALLOW_UPDATE` (moved.rs).
+    updatable: bool,
 }
 
 struct Entry {
@@ -1128,6 +1178,10 @@ struct Entry {
 }
 
 impl Entry {
+    fn center(&self) -> Vec3 {
+        (self.min + self.max) * 0.5
+    }
+
     fn ready(&self) -> bool {
         self.built.as_ref().is_some_and(|b| !b.moved)
     }
@@ -1135,6 +1189,21 @@ impl Entry {
     fn distance(&self, p: Vec3) -> f32 {
         (self.min - p).max(p - self.max).max(Vec3::ZERO).length()
     }
+}
+
+fn static_sizes(geoms: &[RtGeom]) -> Vec<wgpu::BlasTriangleGeometrySizeDescriptor> {
+    geoms
+        .iter()
+        .map(|g| wgpu::BlasTriangleGeometrySizeDescriptor {
+            vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: g.vertex_count,
+            index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(g.index_count),
+            flags: if g.kind & UV0_CUTOUT != 0 {
+                wgpu::AccelerationStructureGeometryFlags::empty()
+            } else {
+                wgpu::AccelerationStructureGeometryFlags::OPAQUE
+            },
+        })
+        .collect()
 }
 
 /// What the pass did, for the bench JSON (`RtGi::stats`).
@@ -1158,6 +1227,17 @@ pub struct RtSceneStats {
     pub dyn_indices_used: u32,
     pub dyn_geos_used: u32,
     pub dyn_dropped_models: u64,
+    /// Models the libraries offered and models with a traced copy, and the caps in force.
+    pub dyn_models_asked: u64,
+    pub dyn_models_in: usize,
+    pub dyn_vert_cap: usize,
+    pub dyn_idx_cap: usize,
+    /// (`--dented-car-rays`) The dented cars that want a dented copy, and those that have one.
+    pub dented_cars: [usize; 2],
+    /// Props within the traced radius (the nearest `MAX_RT_PROPS` are kept), and the instances
+    /// the last TLAS was asked for, against `DYN_INST_CAP`.
+    pub props_in_reach: usize,
+    pub dyn_instances_asked: usize,
     /// (`--rt-near-streets`) the last TLAS's near street packs, their triangles, and the
     /// street tiles' far strips traced (`RtKey::StreetFar` not hidden by a built pack).
     pub street_instances: usize,
@@ -1167,10 +1247,16 @@ pub struct RtSceneStats {
     /// full), the region's vertices, indices and mask words used, and twins in the last TLAS.
     pub leaf_models: usize,
     pub leaf_dropped_models: u64,
+    pub leaf_geos_used: u32,
     pub leaf_verts_used: u32,
     pub leaf_indices_used: u32,
     pub leaf_mask_words: u32,
     pub leaf_instances: usize,
+    /// The twins the last TLAS was asked for: the farthest are left out where the list is full.
+    pub leaf_instances_asked: usize,
+    /// Trees within [`LEAF_COUNT_M`] of the eye at the last TLAS, and those of them traced as
+    /// their stand-in for want of leaf cards.
+    pub leaf_trees: [[u32; 2]; 2],
     wind: wind::Stats,
     /// (`--rt-scene-match`) the skin pass's slots (0 without it), the bodies it posed into the last
     /// TLAS and their triangles, the slots' BLAS triangle capacity, and its words past the shared pool.
@@ -1183,6 +1269,34 @@ pub struct RtSceneStats {
 }
 
 impl RtSceneStats {
+    /// The traced copies' room, for the running game's status: the models that found none (they
+    /// are missing from every ray) and what each pool holds of its size.
+    pub fn room(&self) -> serde_json::Value {
+        let of = |used: u32, cap: usize| serde_json::json!([used, cap]);
+        serde_json::json!({
+            "dropped_models": self.dyn_dropped_models,
+            "models_asked": self.dyn_models_asked,
+            "models_in": self.dyn_models_in,
+            "dented_cars_and_with_copies": self.dented_cars,
+            "props_in_reach": of(self.props_in_reach as u32, MAX_RT_PROPS),
+            "instances_asked": of(self.dyn_instances_asked as u32, DYN_INST_CAP),
+            "instance_cap_reached": self.dyn_instances_asked > DYN_INST_CAP,
+            "instances": of(self.instances as u32, MAX_INSTANCES as usize),
+            "leaf_instances_and_asked": [self.leaf_instances, self.leaf_instances_asked],
+            "dropped_leaf_models": self.leaf_dropped_models,
+            "trees_and_without_leaves": { "60_m": self.leaf_trees[0], "150_m": self.leaf_trees[1] },
+            "room": {
+                "leaf_parts": of(self.leaf_geos_used, LEAF_GEO_CAP),
+                "parts": of(self.dyn_geos_used, DYN_GEO_CAP),
+                "vertices": of(self.dyn_verts_used, self.dyn_vert_cap),
+                "indices": of(self.dyn_indices_used, self.dyn_idx_cap),
+                "leaf_vertices": of(self.leaf_verts_used, LEAF_VERT_CAP),
+                "leaf_indices": of(self.leaf_indices_used, LEAF_IDX_CAP),
+                "leaf_mask_words": of(self.leaf_mask_words, LEAF_MASK_CAP),
+            },
+        })
+    }
+
     pub fn json(&self) -> serde_json::Value {
         let mut v = self.json_base();
         if let Some(wind) = self.wind.json() { v["wind_leaf_shadows"] = wind; }
@@ -1216,6 +1330,26 @@ impl RtSceneStats {
 
 const SPATIAL_CELL_M: f32 = 256.0;
 const SPATIAL_MAX_CELLS: i64 = 16;
+
+/// The props the traced scene takes, nearest first (squared distance, index), and how many are in
+/// reach. The instance list is filled in this order, so where it is full the farthest are left out.
+fn nearest_props(eye: Vec3, instances: &[RtPropInstance]) -> (Vec<(f32, usize)>, usize) {
+    let r2 = RT_PROP_RADIUS_M * RT_PROP_RADIUS_M;
+    let mut ranked: Vec<(f32, usize)> = instances
+        .iter().enumerate()
+        .filter_map(|(i, p)| {
+            let d2 = (Vec3::from(p.pos) - eye).length_squared();
+            (d2 <= r2).then_some((d2, i))
+        })
+        .collect();
+    let in_reach = ranked.len();
+    if ranked.len() > MAX_RT_PROPS {
+        ranked.select_nth_unstable_by(MAX_RT_PROPS, |a, b| a.0.total_cmp(&b.0));
+        ranked.truncate(MAX_RT_PROPS);
+    }
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (ranked, in_reach)
+}
 
 /// Coarse 256 m XZ spatial index for static `RtScene` entries so per-frame `update_scene()`
 /// queries only the ~25 local cells overlapping `scene_radius_m` instead of scanning all
@@ -1355,11 +1489,15 @@ impl BuildBudget {
 }
 
 struct SceneState {
+    /// (moved.rs) which entry reads which vertices, and which of them moved.
+    moves: moved::Moves,
     history_owners: Option<Box<crate::rt_gi::lumen::history::Owners>>,
     entries: HashMap<RtKey, Entry>,
     spatial: SpatialGrid,
     /// Keys whose `Entry::built` is `Some(_)` (~50-160 entries vs ~16k total `entries`).
     built_set: HashSet<RtKey>,
+    /// (`--reflected-city`) The far boxes past the detailed scene, for mirror rays alone.
+    far_city: crate::reflected_city::FarCity,
     table: RangeAlloc,
     /// The static TLAS instances as last built (key order).
     instances: Vec<RtKey>,
@@ -1372,9 +1510,13 @@ struct SceneState {
     grove_pressure: grove::Pressure,
     /// Dynamic model pool (`(RT_DYN_KIND_*, model_id)` -> uploaded mesh + BLAS).
     dyn_models: HashMap<(u32, u32), DynModelEntry>,
+    /// (`--dented-car-rays`) which of them are dented cars' own copies; empty without one.
+    dented: dented::Pool,
     dyn_geo_next: u32,
     dyn_vert_next: u32,
     dyn_idx_next: u32,
+    /// (`--whole-traced-props`) shared index lists and the second stretch.
+    room: room::Room,
     /// (`--rt-shadows`) the leaf card twins (rt_leaf.rs); None without the region.
     leaf: Option<LeafState>,
     wind_witness: wind::Witness,
@@ -1409,6 +1551,9 @@ struct SceneState {
     /// Shore-masked Bay/Pacific water uniform state (binding 15).
     water_params: RtWaterParams,
     static_changes: Option<StaticChanges>,
+    /// (`--local-light-updates`) boxes where the static set changed since the radiance cache last
+    /// asked: they order its work, nothing is correct or wrong by them.
+    probe_changes: Vec<(Vec3, Vec3)>,
     water_shore_ready: bool,
     /// (`--interior-pbr`) the market's box's rows (None: none) and its practicals' scale and count.
     interior_box_gpu: Option<[[f32; 4]; 3]>,
@@ -1419,6 +1564,10 @@ struct SceneState {
 /// The traced scene (made only with a tracing pass on a device with ray queries).
 pub struct RtScene {
     pub(crate) regional: bool,
+    /// (`--radiance-motion-moving-only`) statics lack the moving mask bit.
+    split_masks: bool,
+    /// Something static changed a hit since the guard last traced everything.
+    statics_dirty: std::sync::atomic::AtomicBool,
     history_bound: bool,
     surface_cache: Option<crate::rt_gi::lumen::scene::SurfaceCache>,
     pub config: RtSceneConfig,
@@ -1463,6 +1612,9 @@ pub struct RtScene {
     /// (`--interior-volumes`) rt_scene.wgsl binding 18 (compute-only; `blend-rt` reads Group 1's `lx_interiors`).
     interior_volumes_buf: Option<wgpu::Buffer>,
     tlas: Mutex<wgpu::Tlas>,
+    tlas_refit: refit::Whole,
+    /// (`--local-ray-structures`) the build transforms
+    local: local::Rows,
     bgl: wgpu::BindGroupLayout,
     bg: wgpu::BindGroup,
     /// Direct car fragments need binding 5 visible, unlike city blend.
@@ -1500,7 +1652,7 @@ pub struct RtSceneInit<'a> {
 pub const SCENE_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("rt_scene.wgsl"));
 
 pub(crate) fn selected_scene() -> String {
-    let mut source = crate::look::sf_select(&SCENE_WGSL);
+    let mut source = crate::reflected_city::masks(lamp_table::shader(crate::look::sf_select(&SCENE_WGSL)));
     if crate::pbr_pipeline::rt_wardrobe() {
         crate::agents::rt_wardrobe::specialize(&mut source);
     }
@@ -1577,14 +1729,28 @@ pub fn module_source(pass: &str) -> String {
     } else {
         "const RT_PASS_GI: bool = false;\n"
     };
+    let lamp_faces_fallback = if pass_sel.contains("const RT_LAMP_FACES") { "" } else { "const RT_LAMP_FACES: bool = false;\n" };
+    let scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
+    let pass_sel = share_card_lighting(pass_sel, &scene);
     format!(
-        "enable wgpu_ray_query;\n{}\n{}\n{}{}\n{}",
+        "enable wgpu_ray_query;\n{}\n{}\n{}{lamp_faces_fallback}{}\n{}",
         crate::look::look_common_source(),
         crate::look::street_constants_wgsl(),
         rt_pass_gi_fallback,
-        crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel),
+        scene,
         pass_sel,
     )
+}
+
+/// With radiosity (`lumen::scene::radiosity::direct`) a card hit keeps only its
+/// direct light, which `sky` does not enter. The capture pass then needs one
+/// light evaluation: its sky share is that light minus itself.
+pub(crate) fn share_card_lighting(mut pass: String, scene: &str) -> String {
+    const TWICE: &str = "value.sky = lc_lighting(h,o,d,1.) - base;";
+    if pass.contains(TWICE) && scene.contains("out = clamp(h.albedo,vec3f(0.),vec3f(1.)) * (e/LK_PI);") {
+        pass = pass.replace(TWICE, "value.sky = base - base;");
+    }
+    pass
 }
 
 /// `rt_scene.wgsl` remapped to bind group `group` for fragment-stage inline tracing
@@ -1605,6 +1771,7 @@ pub fn city_blend_trace_wgsl(group: u32) -> String {
 fn blend_trace_wgsl_ex(group: u32, share_city_materials: bool) -> String {
     let selected = selected_scene();
     let mut out = String::with_capacity(selected.len());
+    out.push_str(&crate::lamp_glow::mirrors_wgsl()); // panes and paint mirror a lamp's face
     for line in selected.split_inclusive('\n') {
         let trimmed = line.trim_start();
         if trimmed.starts_with("@group(0) @binding(0) var<uniform> look:")
@@ -1706,6 +1873,16 @@ pub fn static_cells_ranges(objects: &[GpuObject], indices: &[u32], vertex_capaci
 }
 
 fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    // (launch switch, not the lab's toggle: the structures are made once)
+    let moving = if moved::asked() { MOVING_VERTICES.lock().unwrap().clone() } else { Vec::new() };
+    static_cells_apart(objects, indices, vertex_capacity, models, split_street_far, structures_apart, &moving)
+}
+
+/// The cells with the objects that read in `moving` (sorted, apart) in `RtKey::StaticModel`
+/// chunks of their own, one set per 8 m cell; none, as before.
+#[allow(clippy::too_many_arguments)]
+fn static_cells_apart(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool, moving: &[std::ops::Range<u32>]) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    let mut movers: BTreeMap<(bool, i32, i32), Vec<(RtGeom, Vec3, Vec3)>> = BTreeMap::new();
     let mut cells: HashMap<(i32, i32), (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut groves = Vec::new();
     let mut street_far: HashMap<u32, (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
@@ -1732,6 +1909,17 @@ fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capaci
             continue;
         }
         let g = RtGeom { base_vertex: base, vertex_count, first_index: o.first_index, index_count: count as u32, material: o.material, kind: o.kind & 255 };
+        // by the vertices it reads, not the range from its base
+        let moves = !moving.is_empty() && indices.get(first..first + count)
+            .and_then(|ix| ix.iter().copied().min())
+            .is_some_and(|low| meets(moving, base + low, base + vertex_count));
+        if moves {
+            let (mn, mx) = (Vec3::from(o.min), Vec3::from(o.max));
+            let c = (mn + mx) * 0.5;
+            let key = (detail, (c.x / STATIC_MODEL_CELL_M).floor() as i32, (c.z / STATIC_MODEL_CELL_M).floor() as i32);
+            movers.entry(key).or_default().push((g, mn, mx));
+            continue;
+        }
         if model {
             let (mn, mx) = (Vec3::from(o.min), Vec3::from(o.max));
             // Keep detail local even on large surfaces. Only the full index
@@ -1771,7 +1959,8 @@ fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capaci
     out.extend(street_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StreetFar(grp), g, mn, mx)));
     out.extend(structure_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StructureFar(grp), g, mn, mx)));
     let mut chunk = 0u32;
-    for ((detail, ..), items) in model_buckets {
+    let still = model_buckets.into_iter().map(|((detail, ..), items)| (detail, items));
+    for (detail, items) in still.chain(movers.into_iter().map(|((detail, ..), items)| (detail, items))) {
         let key = |id| if detail { RtKey::AuthoredDetail(id) } else { RtKey::StaticModel(id) };
         let (mut geoms, mut mn, mut mx, mut tris) = (Vec::new(), Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0u64);
         for (g, g_min, g_max) in items {
@@ -2086,6 +2275,21 @@ impl RtScene {
             && posed_bytes <= device.limits().max_buffer_size
             && posed_bytes <= u64::from(device.limits().max_storage_buffer_binding_size);
         let dyn_buf_bytes = if regional { 64 } else if posed_on { posed::TOTAL_WORDS } else if skin_on { crate::rt_match::SKIN_TOTAL_WORDS } else if leaf_on { LEAF_TOTAL_WORDS } else { DYN_TOTAL_WORDS } as u64 * 4;
+        // (`--whole-traced-props`) the second stretch past all of them, where the device can bind it.
+        let mut stretch = None;
+        let dyn_buf_bytes = if regional || !room::on() {
+            dyn_buf_bytes
+        } else {
+            let (at, end) = room::Stretch::after(dyn_buf_bytes / 4);
+            let limits = device.limits();
+            if end * 4 <= limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size)) {
+                stretch = Some(at);
+                end * 4
+            } else {
+                eprintln!("rt-scene: warning: --whole-traced-props: {} MiB of pool is past the device's binding limit", end >> 18);
+                dyn_buf_bytes
+            }
+        };
         // Keep prefix capacity checks independent of the optional grove tail.
         let dyn_prefix = dyn_buf_bytes;
         let grove_layout = groves.then(|| {
@@ -2101,7 +2305,9 @@ impl RtScene {
                 | if cfg!(test) { wgpu::BufferUsages::COPY_SRC } else { wgpu::BufferUsages::empty() },
             mapped_at_creation: false,
         });
-        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
+        let local = local::Rows::new(device);
+        let local_bytes = local.bytes();
+        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: refit::Whole::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE), update_mode: wgpu::AccelerationStructureUpdateMode::Build });
         // (`--interior-pbr`) the market's enclosure and practicals: bindings 7 and 8, only with its code.
         let init_int = RtInteriorParams { light_scale: [0.0014, 0.0, 1.0, 0.0], ..Default::default() };
         let interior_bufs = (features.interior_pbr && features.supermarket).then(|| {
@@ -2146,6 +2352,7 @@ impl RtScene {
             sea: [0.0, 0.0, 0.0, 0.16],
             lights: [0.0, 1.0, crate::sky::FRAME_LIGHT_CAP as f32, 0.0],
             changes: Default::default(),
+            lamps: [1.0, 0.0, 0.0, 0.0],
         };
         let water_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rt-water-params"),
@@ -2243,6 +2450,8 @@ impl RtScene {
             material_buf: init.material_buf.clone(),
             look_buf: init.look_buf.clone(),
             regional,
+            split_masks: crate::rt_gi::lumen::speed::Experiment::motion_guard().build(),
+            statics_dirty: std::sync::atomic::AtomicBool::new(true),
             history_bound: false,
             geo_buf,
             layer_mean_buf,
@@ -2271,6 +2480,8 @@ impl RtScene {
             interior_volumes_buf,
             surface_cache,
             tlas: Mutex::new(tlas),
+            tlas_refit: Default::default(),
+            local,
             bgl,
             bg,
             city_blend_bgl,
@@ -2279,6 +2490,7 @@ impl RtScene {
                 entries: HashMap::new(),
                 spatial: SpatialGrid::default(),
                 built_set: HashSet::new(),
+                far_city: Default::default(),
                 history_owners: None,
                 table: RangeAlloc::new(entries),
                 instances: vec![],
@@ -2289,9 +2501,11 @@ impl RtScene {
                 grove_pairs: HashMap::new(),
                 grove_pressure: Default::default(),
                 dyn_models: HashMap::new(),
+                dented: dented::Pool::default(),
                 dyn_geo_next: 0,
                 dyn_vert_next: 0,
                 dyn_idx_next: 0,
+                room: room::Room::new(room::on(), stretch),
                 leaf: leaf_on.then(|| LeafState { mask_next: LEAF_MASK_HEADER_W as u32, ..Default::default() }),
                 wind_witness: Default::default(),
                 dyn_geo_cap: if skin_on { crate::rt_match::SKIN_GEO_FIRST } else { DYN_GEO_CAP },
@@ -2317,6 +2531,8 @@ impl RtScene {
                 stats: RtSceneStats::default(),
                 water_params: init_water,
                 static_changes: features.surface_lighting.then(StaticChanges::default),
+                probe_changes: Vec::new(),
+                moves: Default::default(),
                 water_shore_ready: false,
                 interior_box_gpu: None,
                 interior_params: init_int,
@@ -2324,7 +2540,7 @@ impl RtScene {
             }),
             authored_motion: features.trace_authored.then(Default::default),
             skin: std::sync::OnceLock::new(),
-            bytes: cache_bytes + entries as u64 * 16 + if regional { 0 } else { layers as u64 * 16 } + int_bytes + dyn_buf_bytes + water_field_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
+            bytes: cache_bytes + entries as u64 * 16 + if regional { 0 } else { layers as u64 * 16 } + int_bytes + dyn_buf_bytes + water_field_bytes + local_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
         }
     }
 
@@ -2639,7 +2855,11 @@ impl RtScene {
 
     /// Register all `LOD_KIT_BOX` and `LOD_FAR` building stand-ins from the initial city object table.
     pub fn sync_far_boxes(&self, objects: &[GpuObject], indices: &[u32], vertex_capacity: u32) {
-        for (k, g, mn, mx) in far_box_cells(objects, indices, vertex_capacity) {
+        let cells = far_box_cells(objects, indices, vertex_capacity);
+        if crate::reflected_city::at_start() {
+            self.state.lock().unwrap().far_city = crate::reflected_city::FarCity::new(objects, &cells);
+        }
+        for (k, g, mn, mx) in cells {
             self.add(k, g, mn, mx);
         }
     }
@@ -2732,7 +2952,9 @@ impl RtScene {
                 let i_abs = LEAF_IDX_BASE_W as u32 + cursor;
                 self.queue.write_buffer(&self.dyn_buf, i_abs as u64 * 4, bytemuck::cast_slice(&p.indices[..count as usize]));
                 let desc = if p.mask == crate::rt_leaf::MASK_OPAQUE { crate::rt_leaf::MASK_OPAQUE } else { mask_desc.get(p.mask as usize).copied().unwrap_or(crate::rt_leaf::MASK_OPAQUE) };
-                geo_words.push([v_rel, cursor, RT_DYN_PART_LEAF_CARDS, desc]);
+                // no query reads a card's part word: (`--pane-leaf-depth`) there it is the crown's height
+                let part = if crate::pane_mirror::leaf_depth_packed() { m.height().to_bits() } else { RT_DYN_PART_LEAF_CARDS };
+                geo_words.push([v_rel, cursor, part, desc]);
                 metas.push((v_first, nv, i_abs, count, desc == crate::rt_leaf::MASK_OPAQUE));
                 cursor += count;
                 tris += (count / 3) as u64;
@@ -2743,14 +2965,23 @@ impl RtScene {
             leaf.geo_next += ng;
             leaf.models.insert(m.mesh, LeafModelEntry { geo_base: g_base, parts: metas, triangles: tris, blas: None });
         }
+        if lib.every_tree {
+            eprintln!("rt-scene: {}", crate::rt_leaf::every_tree::left_out(leaf.picks.values(), |m| leaf.models.contains_key(&m)));
+            for p in leaf.picks.values_mut() {
+                crate::rt_leaf::every_tree::settle(p, |m| leaf.models.contains_key(&m));
+            }
+        }
+        let bare = leaf.picks.values().filter(|p| !leaf.models.contains_key(&p.near)).count();
         st.stats.leaf_dropped_models += dropped;
         st.stats.leaf_models = leaf.models.len();
+        st.stats.leaf_geos_used = leaf.geo_next;
         st.stats.leaf_verts_used = leaf.vert_next;
         st.stats.leaf_indices_used = leaf.idx_next;
         st.stats.leaf_mask_words = leaf.mask_next;
         eprintln!(
-            "rt-scene: leaf cards: {} models ({dropped} dropped, region full), {} masks; used geo={}/{LEAF_GEO_CAP}, verts={}/{LEAF_VERT_CAP}, idx={}/{LEAF_IDX_CAP}, mask words={}/{LEAF_MASK_CAP} ({:.0} ms)",
+            "rt-scene: leaf cards: {} models ({dropped} dropped, region full), {bare} of {} trees without a near mesh, {} masks; used geo={}/{LEAF_GEO_CAP}, verts={}/{LEAF_VERT_CAP}, idx={}/{LEAF_IDX_CAP}, mask words={}/{LEAF_MASK_CAP} ({:.0} ms)",
             leaf.models.len(),
+            leaf.picks.len(),
             lib.masks.len(),
             leaf.geo_next,
             leaf.vert_next,
@@ -2798,7 +3029,20 @@ impl RtScene {
         st.water_params.update_sea(true, ready, sea_level_y, clock_s, wind_rough);
         let params = st.water_params;
         drop(st);
+        self.mark_statics_changed();
         self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&params));
+    }
+
+    /// What a lamp's face gives off this hour over the day's (sky.rs `lamp_face_gain`), for mirrors.
+    pub fn sync_lamp_faces(&self, gain: f32) {
+        let once = crate::lamps_once::value() as f32;
+        let mut st = self.state.lock().unwrap();
+        if st.water_params.lamps[0] != gain || st.water_params.lamps[1] != once {
+            st.water_params.lamps[0] = gain;
+            st.water_params.lamps[1] = once;
+            let at = std::mem::offset_of!(RtWaterParams, lamps) as u64;
+            self.queue.write_buffer(&self.water_buf, at, bytemuck::bytes_of(&st.water_params.lamps));
+        }
     }
 
     /// Update the live still sea height, animation clock, roughness, and shore-masked activity.
@@ -2810,6 +3054,8 @@ impl RtScene {
         let cut = st.water_params.update_sea(active, ready, sea_level_y, clock_s, wind_rough);
         let sea = st.water_params.sea;
         drop(st);
+        // the sea's height and presence; its clock and wind move no hit of the guard
+        if previous[..2] != sea[..2] { self.mark_statics_changed(); }
         if previous != sea {
             self.queue.write_buffer(
                 &self.water_buf,
@@ -2858,13 +3104,18 @@ impl RtScene {
                 continue;
             }
             let nv = m.vertices.len() as u32;
-            let ni: u32 = valid_parts.iter().map(|(ix, _)| (ix.len() / 3 * 3) as u32).sum();
             let ng = valid_parts.len() as u32;
-            if (st.dyn_geo_next + ng) as usize > st.dyn_geo_cap || (st.dyn_vert_next + nv) as usize > DYN_VERT_CAP || (st.dyn_idx_next + ni) as usize > DYN_IDX_CAP {
+            st.stats.dyn_models_asked += 1;
+            let lists: Vec<&[u32]> = valid_parts.iter().map(|(ix, _)| &ix[..ix.len() / 3 * 3]).collect();
+            let st: &mut SceneState = &mut st;
+            let placed = ((st.dyn_geo_next + ng) as usize <= st.dyn_geo_cap)
+                .then(|| st.room.place(&mut st.dyn_vert_next, &mut st.dyn_idx_next, nv, &lists))
+                .flatten();
+            let Some(placed) = placed else {
                 dropped += 1;
                 continue;
-            }
-            let v_rel = st.dyn_vert_next;
+            };
+            let v_rel = placed.v_rel;
             let g_base = st.dyn_geo_next;
             let v_abs = DYN_VERT_FIRST + v_rel;
             let v_byte = (DYN_VERT_BASE_W as u64 + v_rel as u64 * 5) * 4;
@@ -2872,30 +3123,28 @@ impl RtScene {
             let mut parts_meta = Vec::with_capacity(valid_parts.len());
             let mut geo_words: Vec<[u32; 4]> = Vec::with_capacity(valid_parts.len());
             let mut tris = 0u64;
-            let mut i_cursor = st.dyn_idx_next;
-            for (ix, part_flags) in valid_parts {
-                let count = (ix.len() / 3 * 3) as u32;
-                let i_abs = DYN_IDX_BASE_W as u32 + i_cursor;
-                let i_byte = i_abs as u64 * 4;
-                self.queue.write_buffer(&self.dyn_buf, i_byte, bytemuck::cast_slice(&ix[..count as usize]));
+            for ((list, &(i_rel, write)), (_, part_flags)) in lists.iter().zip(&placed.parts).zip(&valid_parts) {
+                let count = list.len() as u32;
+                let i_abs = DYN_IDX_BASE_W as u32 + i_rel;
+                if write {
+                    self.queue.write_buffer(&self.dyn_buf, i_abs as u64 * 4, bytemuck::cast_slice(list));
+                }
                 parts_meta.push((v_abs, nv, i_abs, count, *part_flags));
-                geo_words.push([v_rel, i_cursor, *part_flags, 0]);
-                i_cursor += count;
+                geo_words.push([v_rel, i_rel, *part_flags, 0]);
                 tris += (count / 3) as u64;
             }
             let g_byte = (DYN_GEO_BASE_W as u64 + g_base as u64 * DYN_GEO_WORDS as u64) * 4;
             self.queue.write_buffer(&self.dyn_buf, g_byte, bytemuck::cast_slice(&geo_words));
-            st.dyn_vert_next += nv;
-            st.dyn_idx_next = i_cursor;
             st.dyn_geo_next += ng;
             st.dyn_models.insert((kind, m.model_id), DynModelEntry { geo_base: g_base, parts: parts_meta, triangles: tris, radius: m.radius.max(0.5), blas: None });
             added += 1;
         }
         if dropped > 0 {
             st.stats.dyn_dropped_models += dropped;
+            let (vert_cap, idx_cap) = st.room.caps();
             eprintln!(
-                "rt-scene: warning: dynamic pool saturated (kind={kind}, dropped={dropped}; used geo={}/{DYN_GEO_CAP}, verts={}/{DYN_VERT_CAP}, idx={}/{DYN_IDX_CAP})",
-                st.dyn_geo_next, st.dyn_vert_next, st.dyn_idx_next
+                "rt-scene: warning: dynamic pool saturated (kind={kind}, dropped={dropped}; used geo={}/{DYN_GEO_CAP}, verts={}/{vert_cap}, idx={}/{idx_cap})",
+                st.dyn_geo_next, st.dyn_vert_next + st.room.more_verts, st.dyn_idx_next + st.room.more_idx
             );
         }
         if added > 0 {
@@ -2950,21 +3199,10 @@ impl RtScene {
     /// Slots are submitted PropInstances addresses, in the same order as the
     /// snapshot before ranking, or u32::MAX for unsubmitted and non-leaf sources.
     pub fn sync_props_with_leaf_slots(&self, eye: Vec3, instances: &[RtPropInstance], owner: Option<(u32, RtPropInstance)>, slots: &[u32]) {
-        let r2 = RT_PROP_RADIUS_M * RT_PROP_RADIUS_M;
-        let mut ranked: Vec<(f32, usize)> = instances
-            .iter().enumerate()
-            .filter_map(|(i, p)| {
-                let d2 = (Vec3::from(p.pos) - eye).length_squared();
-                (d2 <= r2).then_some((d2, i))
-            })
-            .collect();
-        if ranked.len() > MAX_RT_PROPS {
-            ranked.select_nth_unstable_by(MAX_RT_PROPS, |a, b| a.0.total_cmp(&b.0));
-            ranked.truncate(MAX_RT_PROPS);
-        }
-        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (ranked, in_reach) = nearest_props(eye, instances);
         let next: Vec<RtPropInstance> = ranked.iter().map(|&(_, i)| instances[i]).collect();
         let mut st = self.state.lock().unwrap();
+        st.stats.props_in_reach = in_reach;
         let ownership_changed = st.posed.as_mut().is_some_and(|p| p.sync(owner, &next));
         let mut changed = ownership_changed || props_changed(&st.props, &next);
         if st.leaf.as_ref().is_some_and(|l| l.wind_owner.is_some()) {
@@ -3032,7 +3270,41 @@ impl RtScene {
         }
         let mut snap = Vec::with_capacity(MAX_RT_AGENTS);
         agents.rt_vehicles_snapshot(eye, RT_AGENT_RADIUS_M, MAX_RT_AGENTS, &mut snap);
+        self.sync_dented(agents);
         self.sync_agents(eye, &snap);
+    }
+
+    /// (`--dented-car-rays`, rt_scene/dented.rs) The dented cars' own copies: at most one is
+    /// written a frame, and nothing without a dented car.
+    fn sync_dented(&self, agents: &crate::agents::AgentsGpu) {
+        let Some((cars, largest)) = agents.dented_cars() else { return };
+        let st = &mut *self.state.lock().unwrap();
+        if cars.is_empty() && st.dented.is_empty() {
+            return;
+        }
+        let key = |id| (RT_DYN_KIND_VEHICLE, id);
+        let turn = st.dented.turn(&cars, st.frame_seq, st.last_tlas_frame, |id| st.dyn_models.get(&key(id)).is_some_and(|m| m.blas.is_some()));
+        for id in turn.freed {
+            st.dyn_models.remove(&key(id));
+        }
+        st.dyn_dirty |= turn.changed;
+        for car in turn.next {
+            let Some(whole) = st.dyn_models.get(&key(car.model)) else { continue };
+            // the room first: without one no vertex is worked out, this frame or the next
+            let at = dented::Cursors { vert: &mut st.dyn_vert_next, more: &mut st.room, geo: &mut st.dyn_geo_next, geo_cap: st.dyn_geo_cap };
+            let Some(room) = st.dented.admit(car, whole.parts.first().map_or(0, |p| p.1), whole.parts.len(), largest, at) else { continue };
+            let Some(vertices) = agents.dented_vertices(car.id) else {
+                st.dented.refuse(car.id);
+                continue;
+            };
+            let (entry, words) = dented::entry(whole, room);
+            let (vert_at, geo_at) = dented::offsets(room);
+            self.queue.write_buffer(&self.dyn_buf, vert_at, bytemuck::cast_slice(&vertices));
+            self.queue.write_buffer(&self.dyn_buf, geo_at, bytemuck::cast_slice(&words));
+            crate::devlog::info(crate::devlog::Channel::World, &format!("rt-scene: a dented car's own copy: model {}, {} vertices, {} triangles, {} held", car.model, vertices.len(), entry.triangles, st.dented.copies()));
+            st.dyn_models.insert(key(car.id), entry);
+            break;
+        }
     }
 
     /// Update the nearest nearby pedestrians for the traced scene.
@@ -3066,7 +3338,7 @@ impl RtScene {
 
     /// (`--rt-scene-match`) Make the skin pass and its slots over `agents` (once; nothing without
     /// the switch's skin part or its room in the pool). Their geometry table entries are written
-    /// here; their BLASes are rebuilt each frame they hold a body.
+    /// here; their BLASes follow the pose each frame they hold a body.
     pub fn attach_skin(&self, agents: &crate::agents::AgentsGpu) {
         if self.skin.get().is_some() || (self.dyn_prefix as usize) < crate::rt_match::SKIN_TOTAL_WORDS * 4 {
             return;
@@ -3202,6 +3474,9 @@ impl RtScene {
     /// Writes to the same BLAS coalesce until its next build. A non-resident
     /// BLAS will pick up the latest positions when it is built.
     pub(crate) fn vertices_written(&self, first: u32, vertices: &[Vertex]) {
+        if moved::on() {
+            return self.vertices_moved(first, vertices);
+        }
         let Some(motion) = &self.authored_motion else { return };
         let mut changed = Vec::new();
         motion.lock().unwrap().edits(first, vertices, |key| changed.push(key));
@@ -3230,6 +3505,40 @@ impl RtScene {
             }
             b.moved = true;
         }
+    }
+
+    /// (`--refit-moved-ray-vertices`, moved.rs) every structure that holds a
+    /// changed position is marked for a refit, not for a build of its own.
+    fn vertices_moved(&self, first: u32, vertices: &[Vertex]) {
+        let mut guard = self.state.lock().unwrap();
+        let st = &mut *guard;
+        // the authored path's record of the poses stays true for when the switch goes off
+        if let Some(motion) = &self.authored_motion {
+            motion.lock().unwrap().edits(first, vertices, |_| {});
+        }
+        let entries = &st.entries;
+        let marked = st.moves.write(first, vertices, |k| entries.get(&k).map(|e| &e.geoms[..]));
+        for (key, min, max) in marked {
+            let built = st.entries.get(&key).and_then(|e| e.built.as_ref());
+            if let Some(owners) = &mut st.history_owners {
+                if let Some(b) = built {
+                    owners.release(key, b.table_at, b.table_len);
+                }
+                owners.forget(key);
+            }
+            // The card is kept: every page is captured again each frame against the
+            // structure as it is. Dropped, it would not come back, and the drop
+            // would empty the whole cache with every write.
+            // (a door, a lift: a moving structure)
+            crate::light_by_cause::note(crate::light_by_cause::MOVER, min, max);
+            if built.is_some() && let Some(changes) = &mut st.static_changes {
+                changes.record(&st.instances, key, min, max);
+            }
+        }
+    }
+
+    pub fn moved_status(&self) -> serde_json::Value {
+        self.state.lock().unwrap().moves.status()
     }
 
     /// Register a BLAS source (replacing one of the same key).
@@ -3298,6 +3607,10 @@ impl RtScene {
         if let Some(old) = st.entries.insert(key, Entry { geoms, min, max, triangles, built: None }) {
             Self::retire(&mut st, key, old);
         }
+        if moved::indexed() {
+            let st = &mut *st;
+            st.moves.added(key, &st.entries[&key].geoms);
+        }
         if let Some(index) = owner_index {
             let state = &mut *st;
             if let Some(owners) = &mut state.history_owners {
@@ -3324,6 +3637,7 @@ impl RtScene {
     }
 
     fn retire(st: &mut SceneState, key: RtKey, old: Entry) {
+        st.moves.removed(key, &old.geoms);
         st.spatial.remove(key, old.min, old.max);
         st.built_set.remove(&key);
         if let Some(owners) = &mut st.history_owners {
@@ -3333,6 +3647,15 @@ impl RtScene {
             owners.forget(key);
         }
         if let Some(b) = old.built {
+            if st.instances.binary_search(&key).is_ok() {
+                crate::sky_visibility::changed(old.min, old.max);
+            }
+            if crate::radiance_cache::local_light_wanted() && st.instances.binary_search(&key).is_ok() {
+                note_probe_change(&mut st.probe_changes, old.min, old.max);
+            }
+            if st.instances.binary_search(&key).is_ok() {
+                crate::light_by_cause::note(crate::light_by_cause::STATIC, old.min, old.max);
+            }
             // A material swap can reuse both the key and the bounds.
             if let Some(changes) = &mut st.static_changes {
                 changes.record(&st.instances, key, old.min, old.max);
@@ -3341,8 +3664,24 @@ impl RtScene {
         }
     }
 
+    /// Whether the statics are where the radiance cache's guard last saw them
+    /// all, and the structure splits the masks.
+    pub(crate) fn statics_checked(&self) -> bool {
+        self.split_masks && !self.statics_dirty.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The guard is about to trace every resident probe whole.
+    pub(crate) fn mark_statics_checked(&self) {
+        self.statics_dirty.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn mark_statics_changed(&self) {
+        self.statics_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The kit maps' layers landed: their mean albedo (the last mip, linear).
     pub fn set_layer_means(&self, first: usize, means: &[[f32; 4]]) {
+        self.mark_statics_changed();
         if !means.is_empty() {
             self.queue.write_buffer(&self.layer_mean_buf, first as u64 * 16, bytemuck::cast_slice(means));
         }
@@ -3354,7 +3693,12 @@ impl RtScene {
         let Some((params_buf, lights_buf)) = &self.interior_bufs else { return };
         let packed = enclosure.and_then(pack_interior_box);
         let count = lights.len().min(MAX_INTERIOR_LIGHTS);
-        if count > 0 {
+        if count > 0 && lamp_table::wanted() {
+            let mut all = [RtInteriorLight { pos_range: [0.0; 4], color_intensity: [0.0; 4], size_cone_kind: [0.0; 4], dir_pad: [0.0; 4] }; MAX_INTERIOR_LIGHTS];
+            all[..count].copy_from_slice(&lights[..count]);
+            lamp_table::fill(&mut all, count);
+            self.queue.write_buffer(lights_buf, 0, bytemuck::cast_slice(&all));
+        } else if count > 0 {
             self.queue.write_buffer(lights_buf, 0, bytemuck::cast_slice(&lights[..count]));
         }
         let mut st = self.state.lock().unwrap();
@@ -3363,7 +3707,7 @@ impl RtScene {
         let [oe, ib, ya] = packed.unwrap_or([[0.0; 4]; 3]);
         st.interior_params.origin_extent = oe;
         st.interior_params.inv_basis = ib;
-        st.interior_params.y_active = ya;
+        st.interior_params.y_active = [ya[0], ya[1], ya[2], if lamp_table::on() { 1.0 } else { ya[3] }];
         st.interior_params.light_scale[3] = count as f32;
         let params = st.interior_params;
         drop(st);
@@ -3384,8 +3728,12 @@ impl RtScene {
             self.compiled_features.source_lighting.then(|| look.sky.source_transport()).flatten(),
             st.interior_light_count,
         );
-        if st.interior_params.light_scale != next {
+        let table = if lamp_table::on() { 1.0 } else { 0.0 };
+        if st.interior_params.light_scale != next || (lamp_table::wanted() && st.interior_params.y_active[3] != table) {
             st.interior_params.light_scale = next;
+            if lamp_table::wanted() {
+                st.interior_params.y_active[3] = table;
+            }
             let params = st.interior_params;
             drop(st);
             self.queue.write_buffer(params_buf, 0, bytemuck::bytes_of(&params));
@@ -3410,6 +3758,11 @@ impl RtScene {
 
     pub fn lumen_radiosity_active(&self) -> bool {
         self.surface_cache.as_ref().is_some_and(|c| c.radiosity_active())
+    }
+
+    /// (`--local-light-updates`) The static set's changed boxes since the last call.
+    pub(crate) fn take_probe_changes(&self) -> Vec<(Vec3, Vec3)> {
+        std::mem::take(&mut self.state.lock().unwrap().probe_changes)
     }
 
     // Read scene state before acquiring any radiance-cache lock. The third
@@ -3447,9 +3800,12 @@ impl RtScene {
         s.blas_built = st.built_set.len();
         s.blas_triangles = st.built_set.iter().filter_map(|k| st.entries.get(k)).map(|e| e.triangles).sum();
         s.dyn_people = st.people.len();
-        s.dyn_verts_used = st.dyn_vert_next;
-        s.dyn_indices_used = st.dyn_idx_next;
+        s.dyn_verts_used = st.dyn_vert_next + st.room.more_verts;
+        s.dyn_indices_used = st.dyn_idx_next + st.room.more_idx;
+        s.dyn_models_in = st.dyn_models.len();
+        (s.dyn_vert_cap, s.dyn_idx_cap) = st.room.caps();
         s.dyn_geos_used = st.dyn_geo_next;
+        s.dented_cars = st.dented.served();
         s
     }
 
@@ -3575,6 +3931,18 @@ impl RtScene {
     ) -> usize {
         const KIT_TILE_M: f32 = crate::kit::KIT_TILE_M as f32;
         let cfg = self.config;
+        refit::begin();
+        let mut local = self.local.begin();
+        // (the lab's `rt_local`) build every static mesh again round its new origin, all at once
+        let mut budget = budget;
+        for k in st.built_set.iter().filter(|_| local::on()) {
+            let Some(e) = st.entries.get_mut(k) else { continue };
+            let center = e.center();
+            if let Some(b) = &mut e.built && !b.moved && b.origin != local::static_origin(center) {
+                b.moved = true;
+                budget = u64::MAX / 4;
+            }
+        }
         // A preparation pass may rebuild the same camera without presenting it.
         st.grove_origin = None;
         if let Some(tracker) = st.wind_witness.sun.as_mut() {
@@ -3585,7 +3953,7 @@ impl RtScene {
         // A published regional TLAS is complete and static. A camera move
         // may reselect cards, and a history reset still needs a full sync.
         let cache_reentered = self.surface_cache.as_ref().is_some_and(|c| c.awaiting_sync());
-        if self.regional && st.tlas_live && !cache_reentered
+        if self.regional && st.tlas_live && !cache_reentered && !st.moves.owes(moved::on())
             && st.instances.len() == st.entries.len() && st.built_set.len() == st.entries.len()
         {
             if let Some(cache) = &self.surface_cache {
@@ -3626,6 +3994,9 @@ impl RtScene {
         // Break ties in favor of structural geometry before optional details.
         let priority_key = |k| (matches!(k, RtKey::AuthoredDetail(_)), k);
         want.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| priority_key(a.1).cmp(&priority_key(b.1))));
+        // (`--reflected-city`) and the far city's boxes, built after all of those.
+        let mut far_want = if self.regional { Vec::new() } else { st.far_city.wanted(eye, cfg.scene_radius_m) };
+        far_want.retain(|w| st.entries.contains_key(&w.1));
         // 2a. build any unbuilt dynamic model BLASes (shared per-model prop/vehicle meshes, built once).
         let grove_n = groves.len();
         let grove_build = groves.build_triangles();
@@ -3706,9 +4077,10 @@ impl RtScene {
         }
         // 2b. static builds: the nearest unbuilt first, within the remaining budget (one larger alone).
         let mut new_blas: Vec<(RtKey, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
-        for (_, k) in &want {
+        for (i, (_, k)) in want.iter().chain(&far_want).enumerate() {
+            let detailed = i < want.len();
             let e = &st.entries[k];
-            if e.ready() {
+            if e.ready() || (!detailed && new_blas.iter().any(|b| b.0 == *k)) {
                 continue;
             }
             match *k {
@@ -3720,34 +4092,22 @@ impl RtScene {
                         continue;
                     }
                 }
-                RtKey::FarBox(tx, tz) if kit_covered.contains(&(tx, tz)) => continue,
-                RtKey::FarAuthored(_) if authored_covered(&model_boxes, e.min, e.max) => continue,
+                RtKey::FarBox(tx, tz) if detailed && kit_covered.contains(&(tx, tz)) => continue,
+                RtKey::FarAuthored(_) if detailed && authored_covered(&model_boxes, e.min, e.max) => continue,
                 RtKey::StructureFar(g) if st.entries.get(&RtKey::StructureNear(g)).is_some_and(|n| n.built.is_some()) => continue,
                 _ => {}
             }
-            if !builds.take(e.triangles) {
+            if (local::on() && new_blas.len() == local::STATIC_BUILDS) || !builds.take(e.triangles) {
                 break;
             }
-            let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = e
-                .geoms
-                .iter()
-                .map(|g| wgpu::BlasTriangleGeometrySizeDescriptor {
-                    vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: g.vertex_count,
-                    index_format: Some(wgpu::IndexFormat::Uint32), index_count: Some(g.index_count),
-                    flags: if g.kind & UV0_CUTOUT != 0 {
-                        wgpu::AccelerationStructureGeometryFlags::empty()
-                    } else {
-                        wgpu::AccelerationStructureGeometryFlags::OPAQUE
-                    },
-                })
-                .collect();
+            let sizes = static_sizes(&e.geoms);
             // Positions can change without changing the topology, BLAS
             // capacity, hit table or primitive IDs. Keep those allocations.
             let blas = if let Some(b) = &e.built {
                 b.blas.clone()
             } else {
                 self.device.create_blas(
-                    &wgpu::CreateBlasDescriptor { label: Some("rt-blas"), flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build },
+                    &wgpu::CreateBlasDescriptor { label: Some("rt-blas"), flags: local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE), update_mode: wgpu::AccelerationStructureUpdateMode::Build },
                     wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
                 )
             };
@@ -3760,7 +4120,7 @@ impl RtScene {
                 tables.push(Some((b.table_at, b.table_len)));
                 continue;
             }
-            let geos: Vec<[u32; 4]> = st.entries[k].geoms.iter().map(|g| [g.base_vertex, g.first_index, g.material, g.kind]).collect();
+            let geos = st.far_city.entries(*k, st.entries[k].geoms.iter().map(|g| [g.base_vertex, g.first_index, g.material, g.kind]).collect());
             let n = geos.len() as u32;
             let Some(at) = st.table.alloc(n) else {
                 tables.push(None);
@@ -3776,7 +4136,7 @@ impl RtScene {
         let far: Vec<RtKey> = if self.regional {
             Vec::new()
         } else {
-            st.built_set.iter().copied().filter(|k| st.entries.get(k).is_some_and(|e| e.distance(eye) > cfg.drop_radius_m)).collect()
+            st.built_set.iter().copied().filter(|k| st.entries.get(k).is_some_and(|e| e.distance(eye) > st.far_city.keep_m(*k, cfg.drop_radius_m))).collect()
         };
         for k in far {
             st.built_set.remove(&k);
@@ -3788,8 +4148,39 @@ impl RtScene {
                 st.stats.blas_dropped += 1;
             }
         }
-        // (`--rt-scene-match`) the posed bodies' slots: rebuilt every frame they hold one (wgpu 30
-        // builds, never refits), which also rebuilds the TLAS below (a BLAS never newer than it).
+        // (moved.rs) the structures whose vertices moved, after the drops above.
+        let mut moved_blas: Vec<(RtKey, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
+        let on = moved::on();
+        if on || st.moves.owes(on) {
+            let entries = &st.entries;
+            let ordered = refit::ordered();
+            let resident = |k| {
+                let e: &Entry = entries.get(&k)?;
+                let b = e.built.as_ref().filter(|b| !b.moved)?;
+                Some(moved::Resident { distance: e.distance(eye), triangles: e.triangles, updatable: b.updatable })
+            };
+            let steps = if on { st.moves.plan(st.frame_seq, ordered, resident) } else { st.moves.release(resident) };
+            for (k, step) in steps {
+                let Some(e) = st.entries.get_mut(&k) else { continue };
+                let sizes = static_sizes(&e.geoms);
+                let Some(b) = &mut e.built else { continue };
+                if moved::new_structure(step, b.updatable, ordered) {
+                    b.blas = self.device.create_blas(
+                        &wgpu::CreateBlasDescriptor { label: Some("rt-blas-moved"), flags: local::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE | wgpu::AccelerationStructureFlags::ALLOW_UPDATE), update_mode: wgpu::AccelerationStructureUpdateMode::Build },
+                        wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: sizes.clone() },
+                    );
+                    b.updatable = true;
+                }
+                refit::refit_next(&b.blas, step == moved::Step::Refit);
+                moved_blas.push((k, b.blas.clone(), sizes));
+            }
+            // the guard that traces only moving bodies has to look at every ray once
+            if !moved_blas.is_empty() {
+                self.mark_statics_changed();
+            }
+        }
+        // (`--rt-scene-match`) the posed bodies' slots: built again or refitted every frame
+        // they hold one, which also rebuilds the TLAS below (a BLAS never newer than it).
         let skin = self.skin.get().filter(|_| !st.skin_active.is_empty());
         let skin_n = if skin.is_some() { st.skin_active.len() } else { 0 };
         let skin_sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor>;
@@ -3799,14 +4190,18 @@ impl RtScene {
             .iter()
             .zip(&tables)
             .filter(|(_, t)| t.is_some())
-            .map(|((k, blas, sizes), _)| wgpu::BlasBuildEntry {
+            .map(|(new, _)| new)
+            // (moved.rs) not new instances: they are built here but keep their identity
+            .chain(&moved_blas)
+            .map(|(k, blas, sizes)| (blas, sizes, &st.entries[k], local.add(local::static_origin(st.entries[k].center()))))
+            .map(|(blas, sizes, e, (transform_buffer, transform_buffer_offset))| wgpu::BlasBuildEntry {
                 blas,
                 geometry: wgpu::BlasGeometries::TriangleGeometries(
-                    st.entries[k]
+                    e
                         .geoms
                         .iter()
                         .zip(sizes)
-                        .map(|(g, s)| wgpu::BlasTriangleGeometry { size: s, vertex_buffer: &self.vertex_buf, first_vertex: g.base_vertex, vertex_stride: STRIDE, index_buffer: Some(&self.index_buf), first_index: Some(g.first_index), transform_buffer: None, transform_buffer_offset: None })
+                        .map(|(g, s)| wgpu::BlasTriangleGeometry { size: s, vertex_buffer: &self.vertex_buf, first_vertex: g.base_vertex, vertex_stride: STRIDE, index_buffer: Some(&self.index_buf), first_index: Some(g.first_index), transform_buffer, transform_buffer_offset })
                         .collect(),
                 ),
             })
@@ -3899,6 +4294,27 @@ impl RtScene {
             inst.clear();
         }
         inst.sort();
+        // (`--reflected-city`) the far boxes no detailed instance stands for, after all other instances.
+        let mut far_inst: Vec<RtKey> = vec![];
+        if !far_want.is_empty() {
+            let mut near_cells = HashSet::new();
+            let mut near_models = vec![];
+            for k in &inst {
+                let e = &st.entries[k];
+                match *k {
+                    RtKey::Kit(..) => mark_kit_cells(e.min, e.max, &mut near_cells),
+                    RtKey::Model(_) => near_models.push((e.min, e.max)),
+                    _ => {}
+                }
+            }
+            far_inst = far_want.iter().map(|w| w.1)
+                .filter(|k| is_built(&st, k) && inst.binary_search(k).is_err())
+                .filter(|k| match *k {
+                    RtKey::FarBox(tx, tz) => !near_cells.contains(&(tx, tz)),
+                    _ => !authored_covered(&near_models, st.entries[k].min, st.entries[k].max),
+                })
+                .collect();
+        }
         // Keep room for every existing instance and its possible leaf twin.
         // The posed tree either fits in full or keeps the ordinary representation.
         let others = st.props.len() + st.agents.len() + st.people.len() + skin_n;
@@ -3919,7 +4335,7 @@ impl RtScene {
         st.stats.built_triangles += fig.built_triangles;
         // 5. decide TLAS rebuild before computing dynamic instance 3x4 transforms (skips up to
         //    1472 sin/cos + quaternion matrix builds on throttled non-rebuild frames).
-        let static_changed = inst != st.instances || n_builds > 0 || !st.tlas_live;
+        let static_changed = inst != st.instances || far_inst != st.far_city.shown || n_builds > 0 || !st.tlas_live;
         let dyn_due = force_dyn || st.frame_seq.saturating_sub(st.last_tlas_frame) >= st.dyn_tlas_min_gap;
         // An eye can cross a shadow LOD boundary while the prop list stays identical.
         let leaf_changed = !static_changed && !st.dyn_dirty && dyn_due && st.leaf.as_ref().is_some_and(|leaf| {
@@ -3932,6 +4348,9 @@ impl RtScene {
         // Rebuild with every moving BLAS, including the first and last frame
         // of eligibility even when a stationary camera sees no other changes.
         rebuild |= st.stats.wind.placed != 0 || grove_changed || grove_build != 0;
+        // (`--leaf-query-cards-only`) a flip of the toggle writes every mask again
+        let remask = crate::ray_guards::masks_changed();
+        rebuild |= remask;
         let wind_budget = if wind.is_some() {
             budget.saturating_sub(fig.built_triangles).saturating_sub(skin_cost.saturating_sub(skin_charge))
         } else { 0 };
@@ -3957,6 +4376,7 @@ impl RtScene {
             let reserved = skin_n + fig.groups;
             let dyn_cap = DYN_INST_CAP.saturating_sub(reserved).min((MAX_INSTANCES as usize).saturating_sub(inst.len() + reserved + grove_n));
             placed.reserve(dyn_cap.min(st.props.len() + st.agents.len() + st.people.len()));
+            let mut leaf_trees = [[0u32; 2]; 2];
             for (i, p) in st.props.iter().enumerate() {
                 if placed.len() >= dyn_cap {
                     break;
@@ -3965,7 +4385,14 @@ impl RtScene {
                     continue; // retire both the ordinary geometry and its leaf-card twin
                 }
                 let mk = (RT_DYN_KIND_PROP, p.model);
-                let twin = st.leaf.as_ref().and_then(|l| l.selected[i]).filter(|&mesh| leaf_ready(mesh));
+                let wanted = st.leaf.as_ref().and_then(|l| l.selected[i]);
+                let twin = wanted.filter(|&mesh| leaf_ready(mesh));
+                if wanted.is_some() {
+                    let d = Vec3::from_array(p.pos).distance(eye);
+                    for (n, _) in leaf_trees.iter_mut().zip(LEAF_COUNT_M).filter(|(_, m)| d <= *m) {
+                        *n = [n[0] + 1, n[1] + u32::from(twin.is_none())];
+                    }
+                }
                 if !dyn_ready(mk) {
                     // a crown traced whole for the shadow (rt_leaf.rs `Twin::Whole`)
                     if let Some(mesh) = twin {
@@ -3990,12 +4417,16 @@ impl RtScene {
                 if placed.len() >= dyn_cap {
                     break;
                 }
-                let mk = (RT_DYN_KIND_VEHICLE, a.model);
+                let mk = (RT_DYN_KIND_VEHICLE, st.dented.model(a.model, |id| dyn_ready((RT_DYN_KIND_VEHICLE, id))));
                 if !dyn_ready(mk) {
                     continue;
                 }
                 let rgb = unpack_srgb_rgb(a.color);
                 let parked = (a.flags & crate::agents::FLAG_PARKED) != 0;
+                if !parked {
+                    let (at, s) = (Vec3::from_array(a.pos), a.scale.abs().max(0.5));
+                    crate::light_by_cause::note(crate::light_by_cause::MOVER, at - Vec3::new(3.0, 0.2, 3.0) * s, at + Vec3::new(3.0, 2.2, 3.0) * s);
+                }
                 let braking = !parked && (a.flags & crate::agents::FLAG_BRAKING) != 0;
                 let headlamps = !parked && (a.flags & crate::agents::FLAG_HEADLAMPS) != 0;
                 let in_bore = (a.flags & eo_agents::AGENT_IN_BORE) != 0;
@@ -4015,6 +4446,10 @@ impl RtScene {
             for pe in &st.people {
                 if placed.len() >= dyn_cap {
                     break;
+                }
+                {
+                    let at = Vec3::from_array(pe.pos);
+                    crate::light_by_cause::note(crate::light_by_cause::MOVER, at - Vec3::new(0.6, 0.1, 0.6), at + Vec3::new(0.6, 2.0, 0.6));
                 }
                 if skin_n > 0 && st.skin_active.iter().any(|s| s.agent == pe.agent) {
                     continue; // (`--rt-scene-match`) posed by the skin pass
@@ -4037,7 +4472,9 @@ impl RtScene {
                     scale_max: pe.scale.abs(),
                 });
             }
+            st.stats.leaf_trees = leaf_trees;
             // the twins go last, nearest first, in what the TLAS has left
+            st.stats.leaf_instances_asked = twins.len();
             twins.truncate((MAX_INSTANCES as usize).saturating_sub(inst.len() + placed.len() + reserved + grove_n));
         }
         let mut has_cards = if twins.is_empty() { Vec::new() } else { vec![false; placed.len()] };
@@ -4046,13 +4483,15 @@ impl RtScene {
                 has_cards[i] = true;
             }
         }
-        let total_inst = inst.len() + placed.len() + skin_n + fig.groups + grove_n + twins.len();
+        let near_inst = inst.len() + placed.len() + skin_n + fig.groups + grove_n + twins.len();
+        far_inst.truncate((MAX_INSTANCES as usize).saturating_sub(near_inst));
+        let total_inst = near_inst + far_inst.len();
         // The last blocker can leave the set. Clear the old slots before
         // forgetting their count, so a smaller future TLAS cannot revive them.
         let tracked = grove_changed || st.skin_changed || st.stats.wind.bytes != 0 || st.posed.is_some() || self.lumen_attached || self.authored_motion.is_some()
             || self.surface_cache.is_some() || st.lumen_ownership.is_some();
         let publish = publish_trace_set(rebuild, total_inst, st.tlas_live, tracked);
-        if publish { groves.encode(&self.queue, enc, &mut entries); }
+        if publish { groves.encode(&self.queue, enc, &mut entries, &mut local, st.frame_seq); }
         st.stats.blas_builds += groves.builds();
         st.stats.built_triangles += grove_build;
         if publish {
@@ -4060,12 +4499,13 @@ impl RtScene {
                 wind_plan = gpu.plan(leaf, &st.props, &twins, eye, wind_budget);
                 gpu.dispatch(enc, &self.queue, &wind_plan);
                 for (i, pick) in wind_plan.picks.iter().enumerate() {
+                    let (transform_buffer, transform_buffer_offset) = local.add(pick.origin);
                     entries.push(wgpu::BlasBuildEntry {
-                        blas: &gpu.blas[i],
+                        blas: gpu.blas[i].next(pick.mesh, st.frame_seq),
                         geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                             size: &pick.size, vertex_buffer: &gpu.positions, first_vertex: pick.first_vertex, vertex_stride: 16,
                             index_buffer: Some(&self.dyn_buf), first_index: Some(pick.first_index),
-                            transform_buffer: None, transform_buffer_offset: None,
+                            transform_buffer, transform_buffer_offset,
                         }]),
                     });
                 }
@@ -4091,8 +4531,9 @@ impl RtScene {
                 skin_sizes = st.skin_active.iter().map(|p| crate::rt_match::size_descriptor(p.key.vcount, p.key.index_count)).collect();
                 for (p, s) in st.skin_active.iter().zip(&skin_sizes) {
                     let (v, i) = sk.layout.words(p.slot as usize);
+                    let (transform_buffer, transform_buffer_offset) = local.add(local::origin(Vec3::from_array(p.pos)));
                     entries.push(wgpu::BlasBuildEntry {
-                        blas: &sk.blas[p.slot as usize],
+                        blas: sk.blas[p.slot as usize].next(p.key.mesh(), st.frame_seq),
                         geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                             size: s,
                             vertex_buffer: &self.dyn_buf,
@@ -4100,8 +4541,8 @@ impl RtScene {
                             vertex_stride: STRIDE,
                             index_buffer: Some(&self.dyn_buf),
                             first_index: Some(i as u32),
-                            transform_buffer: None,
-                            transform_buffer_offset: None,
+                            transform_buffer,
+                            transform_buffer_offset,
                         }]),
                     });
                 }
@@ -4117,16 +4558,42 @@ impl RtScene {
             // dynamic-only TLAS rebuild invokes per-segment checks instead.
             if st.lumen_ownership.is_some() && (!st.tlas_live || grove_changed || inst != st.instances
                 || inst.iter().any(|key| built_keys.contains(key))) {
+                // (`--one-light-cache` bit 128) the sky's cells round what came and left
+                if st.tlas_live && crate::one_light_cache::launched() {
+                    let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
+                    let left = st.instances.iter().filter(|k| inst.binary_search(k).is_err());
+                    for e in came.chain(left).filter_map(|k| st.entries.get(k)) {
+                        crate::sky_visibility::changed(e.min, e.max);
+                    }
+                }
+                // (`--light-by-cause`) what came and what left (a removed one is noted in `retire`)
+                if crate::light_by_cause::mode() != 0 && st.tlas_live {
+                    let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
+                    let left = st.instances.iter().filter(|k| inst.binary_search(k).is_err());
+                    for e in came.chain(left).filter_map(|k| st.entries.get(k)) {
+                        crate::light_by_cause::note(crate::light_by_cause::STATIC, e.min, e.max);
+                    }
+                }
+                if crate::radiance_cache::local_light_wanted() {
+                    // what came, what was rebuilt, and what left (a removed one is noted in `retire`)
+                    let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
+                    let left = st.instances.iter().filter(|k| inst.binary_search(k).is_err());
+                    for e in came.chain(left).filter_map(|k| st.entries.get(k)) {
+                        note_probe_change(&mut st.probe_changes, e.min, e.max);
+                    }
+                    // (the guard that looks at moving bodies alone has to look at every ray once)
+                    self.mark_statics_changed();
+                }
                 st.lumen_ownership = st.lumen_ownership.map(|v| v.wrapping_add(1));
             }
             let mut tlas = self.tlas.lock().unwrap();
             let table_of: HashMap<RtKey, u32> = new_blas.iter().zip(&tables).filter_map(|((k, _, _), t)| t.map(|t| (*k, t.0))).collect();
-            let blas_of = |k: &RtKey| -> (&wgpu::Blas, u32) {
+            let blas_of = |k: &RtKey| -> (&wgpu::Blas, u32, Vec3) {
                 match new_blas.iter().find(|(nk, _, _)| nk == k) {
-                    Some((_, b, _)) if table_of.contains_key(k) => (b, table_of[k]),
+                    Some((_, b, _)) if table_of.contains_key(k) => (b, table_of[k], local::static_origin(st.entries[k].center())),
                     _ => {
                         let b = st.entries[k].built.as_ref().unwrap();
-                        (&b.blas, b.table_at)
+                        (&b.blas, b.table_at, b.origin)
                     }
                 }
             };
@@ -4142,10 +4609,15 @@ impl RtScene {
                     None => st.leaf.as_ref().unwrap().models[&id].blas.as_ref().unwrap(),
                 }
             };
-            let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed);
+            let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed) + st.far_city.shown.len();
             for (i, k) in inst.iter().enumerate() {
-                let (b, at) = blas_of(k);
-                tlas[i] = Some(wgpu::TlasInstance::new(b, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], at, 0xff));
+                let (b, at, origin) = blas_of(k);
+                let mask = crate::ray_guards::solid(crate::reflected_city::detailed(crate::rt_gi::lumen::motion_guard::static_mask(self.split_masks)));
+                tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, mask));
+            }
+            for (i, k) in far_inst.iter().enumerate() {
+                let (b, at, origin) = blas_of(k);
+                tlas[near_inst + i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, crate::reflected_city::MASK));
             }
             if !placed.is_empty() || skin_n > 0 || fig.groups > 0 {
                 let mut gpu_insts: Vec<RtDynInstGpu> = Vec::with_capacity(placed.len() + skin_n + fig.groups);
@@ -4157,9 +4629,9 @@ impl RtScene {
                         pos_radius: [p.pos[0], p.pos[1], p.pos[2], dm.radius * p.scale_max],
                     });
                     let b = dyn_blas_of(p.model_key);
-                    tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(b, p.transform, encode_dyn_custom_data(di as u32), 0xff));
+                    tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(b, p.transform, encode_dyn_custom_data(di as u32), crate::ray_guards::solid(crate::reflected_city::detailed(0xff))));
                 }
-                // (`--rt-scene-match`) the posed bodies: world-space vertices, an identity transform.
+                // (`--rt-scene-match`) the posed bodies: world-space vertices, so no rotation (local.rs).
                 if let Some(sk) = skin {
                     for (j, p) in st.skin_active.iter().enumerate() {
                         let di = placed.len() + j;
@@ -4168,8 +4640,8 @@ impl RtScene {
                             meta: [(crate::rt_match::SKIN_GEO_FIRST + p.slot as usize) as u32, RT_DYN_KIND_PERSON, 0, 0],
                             pos_radius: [p.pos[0], p.pos[1], p.pos[2], p.radius],
                         });
-                        let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-                        tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(&sk.blas[p.slot as usize], identity, encode_dyn_custom_data(di as u32), 0xff));
+                        let place = local::moved(local::origin(Vec3::from_array(p.pos)));
+                        tlas[inst.len() + di] = Some(wgpu::TlasInstance::new(&sk.blas[p.slot as usize], place, encode_dyn_custom_data(di as u32), crate::ray_guards::solid(crate::reflected_city::detailed(0xff))));
                     }
                 }
                 if let Some(p) = &st.posed {
@@ -4182,7 +4654,7 @@ impl RtScene {
                 for (ti, &(id, source, _)) in twins.iter().enumerate() {
                     let custom = RT_DYN_BIT | RT_LEAF_BIT | leaf.models[&id].geo_base;
                     let (blas, transform) = if let Some(i) = wind_plan.slot_of(ti) {
-                        (&wind.unwrap().blas[i], [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.])
+                        (&*wind.unwrap().blas[i], local::moved(wind_plan.picks[i].origin))
                     } else {
                         let p = &st.props[source];
                         (leaf_blas_of(id), prop_transform_3x4(p.pos, p.yaw, p.scale))
@@ -4190,10 +4662,12 @@ impl RtScene {
                     tlas[inst.len() + placed.len() + skin_n + fig.groups + grove_n + ti] = Some(wgpu::TlasInstance::new(blas, transform, custom, RT_MASK_LEAF_CARDS as u8));
                 }
             }
+            local.upload(&self.queue);
             for i in total_inst..old_total.max(total_inst) {
                 tlas[i] = None;
             }
             if total_inst > 0 {
+                self.tlas_refit.next(&mut tlas, total_inst, !static_changed && !remask);
                 enc.build_acceleration_structures(entries.iter(), std::iter::once(&*tlas));
                 st.stats.tlas_builds += 1;
             } else if n_builds > 0 {
@@ -4208,6 +4682,7 @@ impl RtScene {
                 );
             }
         } else if n_builds > 0 {
+            local.upload(&self.queue);
             enc.build_acceleration_structures(entries.iter(), std::iter::empty());
         }
         drop(entries);
@@ -4220,7 +4695,9 @@ impl RtScene {
                     if st.tlas_live && let Some(changes) = &mut st.static_changes {
                         changes.record(&inst, k, e.min, e.max);
                     }
-                    e.built = Some(Built { blas, moved: false, table_at: at, table_len: n });
+                    let origin = local::static_origin(e.center());
+                    e.built = Some(Built { blas, moved: false, table_at: at, table_len: n, origin, updatable: false });
+                    st.moves.built(k);
                     st.built_set.insert(k);
                 }
             }
@@ -4295,8 +4772,10 @@ impl RtScene {
                 });
                 cache.sync(&self.queue, eye, total_inst, skin_n + fig.groups + grove_n, twins.len(), static_meshes.chain(rigid));
             }
+            st.far_city.shown = far_inst;
             st.instances = inst;
             st.dyn_count = placed.len() + skin_n + fig.groups + grove_n;
+            st.stats.dyn_instances_asked = st.props.len() + st.agents.len() + st.people.len() + skin_n + fig.groups + grove_n;
             groves.publish(true);
             st.grove_owners = groves.owners;
         } else {
@@ -4323,7 +4802,8 @@ impl RtScene {
             .count();
         let unbuilt_dyn = st.dyn_models.values().filter(|m| m.blas.is_none()).count();
         let unbuilt_leaf = st.leaf.as_ref().map_or(0, |l| l.models.values().filter(|m| m.blas.is_none()).count());
-        unbuilt_static + unbuilt_dyn + unbuilt_leaf + st.posed.as_ref().map_or(0, posed::State::pending)
+        let unbuilt_far = far_want.iter().filter(|(_, k)| !st.entries[k].ready()).count();
+        unbuilt_static + unbuilt_far + unbuilt_dyn + unbuilt_leaf + st.posed.as_ref().map_or(0, posed::State::pending)
     }
 }
 
@@ -4521,6 +5001,7 @@ const RT_PASS_GI: bool = false;
             sea: [0.0, 1.0, 10.0, 0.16],
             lights: [1.0, 1.0, 1024.0, 1.0],
             changes: [[[8.0, 9.0, 10.0, 0.0], [11.0, 12.0, 13.0, 0.0]]; 4],
+            lamps: [1.0, 0.0, 0.0, 0.0],
         };
         let original = params;
         let clearance = 0.05 * crate::radiance_cache::CASCADE_SPACING[0];
@@ -5122,7 +5603,8 @@ const RT_PASS_GI: bool = false;
         assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_MASK_BASE_W: u32 = {LEAF_MASK_BASE_W}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_MASK_RES_SHIFT: u32 = {LEAF_MASK_RES_SHIFT}u;")));
         assert!(SCENE_WGSL.contains(&format!("const RT_LEAF_MASK_OPAQUE: u32 = {}u;", crate::rt_leaf::MASK_OPAQUE)));
-        // every query but the primary sun shadow's leaves the card twins out
+        // every query here but the primary sun shadow's leaves the card twins out (the window
+        // glass's own, rt_reflect.wgsl `rr_leaf_hit`, meets them too)
         for src in [SCENE_WGSL.as_str(), crate::wgsl!("rt_contact.wgsl")] {
             for line in src.lines().filter(|l| l.contains("rayQueryInitialize(")) {
                 assert!(line.contains("RT_MASK_SCENE"), "a query without the scene mask: {line}");
@@ -5275,6 +5757,19 @@ const RT_PASS_GI: bool = false;
         let mut after = Vec::new();
         grid.query_radius(eye, radius, &mut after);
         assert_eq!(after, vec![RtKey::Cell(0, 0)]);
+    }
+
+    /// The instance list takes props in this order, so a full list loses the farthest ones.
+    #[test]
+    fn props_are_taken_nearest_first_and_the_farthest_are_left_out() {
+        let at = |x: f32| RtPropInstance { pos: [x, 0.0, 0.0], yaw: 0.0, scale: [1.0; 3], model: 0, variant: 0, color: [1.0; 3] };
+        let (few, n) = nearest_props(Vec3::ZERO, &[at(90.0), at(5.0), at(RT_PROP_RADIUS_M + 1.0), at(-40.0)]);
+        assert_eq!((few.iter().map(|r| r.1).collect::<Vec<_>>(), n), (vec![1, 3, 0], 3));
+        let many: Vec<_> = (0..MAX_RT_PROPS + 200).map(|i| at((i * 389 % (MAX_RT_PROPS + 200)) as f32 * 0.1)).collect();
+        let (kept, n) = nearest_props(Vec3::ZERO, &many);
+        assert_eq!((kept.len(), n), (MAX_RT_PROPS, MAX_RT_PROPS + 200));
+        assert!(kept.windows(2).all(|w| w[0].0 <= w[1].0));
+        assert!(kept.iter().all(|k| many[k.1].pos[0] < MAX_RT_PROPS as f32 * 0.1 + 0.01));
     }
 
     #[test]
@@ -5491,5 +5986,21 @@ const RT_PASS_GI: bool = false;
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_pool_shows_in_the_status() {
+        let stats = RtSceneStats { dyn_dropped_models: 266, leaf_dropped_models: 957, dyn_indices_used: 4_194_258, dyn_idx_cap: DYN_IDX_CAP, dyn_instances_asked: 3000, leaf_indices_used: 3_145_707, ..Default::default() };
+        let room = stats.room();
+        assert_eq!(room["dropped_models"], 266);
+        assert_eq!(room["dropped_leaf_models"], 957);
+        assert_eq!(room["instance_cap_reached"], true);
+        assert_eq!(room["room"]["indices"], serde_json::json!([4_194_258, DYN_IDX_CAP]));
+        assert_eq!(room["room"]["leaf_indices"], serde_json::json!([3_145_707, LEAF_IDX_CAP]));
     }
 }

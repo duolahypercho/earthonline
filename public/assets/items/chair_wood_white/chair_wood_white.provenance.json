@@ -1,0 +1,107 @@
+{
+ "version": "items-chair_wood_white-v1",
+ "title": "painted_wooden_chair_01",
+ "author": "Kuutti Siitonen",
+ "page": "https://polyhaven.com/a/painted_wooden_chair_01",
+ "licence": "CC0-1.0",
+ "changes": [
+  "origin on the floor at the centre of the body footprint (offset [-0.0015, -0.0007, -0.0307] m)",
+  "front faces +Z, +Y up; node rotations baked into the vertices",
+  "painted_wooden_chair_01: albedo eased into 0.03-0.85 linear luminance (0.06% of used texels were below, 0.19% above)",
+  "painted_wooden_chair_01: restrained use-wear painted into albedo and roughness {'seed': 1380907466, 'grime_mean': 0.0722, 'dust_mean': 0.0125, 'seat_fade': True, 'scuffs': 1}"
+ ],
+ "pivotAnchor": "floor mount; front +Z",
+ "front": "+Z",
+ "front_is": "open-side",
+ "bulb": null,
+ "assets": {
+  "chair_wood_white": {
+   "path": "external/household-items/chair_wood_white/chair_wood_white.glb",
+   "sha256": "b80fdbfaa0f2e3a2d56e7b87751725393f06837b67ae4a0342e6d5ddc7d0e379",
+   "bytes": 2120872,
+   "triangles": 724,
+   "dimensionsM": [
+    0.4318,
+    0.9565,
+    0.5398
+   ],
+   "sourceSha256": "b80fdbfaa0f2e3a2d56e7b87751725393f06837b67ae4a0342e6d5ddc7d0e379",
+   "sourceBytes": 2120872
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "painted_wooden_chair_01.bin",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/painted_wooden_chair_01/painted_wooden_chair_01.bin",
+   "sha256": "eaf952048db1e770c45898049b8abe28deb83d3dbbaad81d5e7e43e22a322295",
+   "bytes": 37112
+  },
+  {
+   "file": "painted_wooden_chair_01_2k.gltf",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/painted_wooden_chair_01/painted_wooden_chair_01_2k.gltf",
+   "sha256": "f079552d8564e9dfa247114dd1cb650c89b69d7c56dfc90fd26b1df5adbd8a2c",
+   "bytes": 2785
+  },
+  {
+   "file": "textures/painted_wooden_chair_01_arm_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_01/painted_wooden_chair_01_arm_2k.jpg",
+   "sha256": "65d0dface1fe516d43e6594d1c587692ce99a6ebc2e8e7027920c3d3e4711289",
+   "bytes": 452527
+  },
+  {
+   "file": "textures/painted_wooden_chair_01_diff_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_01/painted_wooden_chair_01_diff_2k.jpg",
+   "sha256": "7c2914843fd3e73c91c7a25058e20460195095a99b8d4ffd78ea61391f0966a9",
+   "bytes": 540489
+  },
+  {
+   "file": "textures/painted_wooden_chair_01_nor_gl_2k.jpg",
+   "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_01/painted_wooden_chair_01_nor_gl_2k.jpg",
+   "sha256": "70e4fbbe62831f7a93c0e821479ee463fef30ef43599589c46a6b5d23a359181",
+   "bytes": 499193
+  }
+ ],
+ "sourceFilesChecked": true,
+ "generator": {
+  "script": "items/src-scripts/build.py",
+  "scriptSha256": "b6957f25a2977d5c3841475b354be7f01b8116f63e57aded922176ad81fe6ae0",
+  "blender": "4.5.3 LTS"
+ },
+ "original": {
+  "author": "Kuutti Siitonen",
+  "link": "https://polyhaven.com/a/painted_wooden_chair_01",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "painted_wooden_chair_01.bin",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/painted_wooden_chair_01/painted_wooden_chair_01.bin",
+    "sha256": "eaf952048db1e770c45898049b8abe28deb83d3dbbaad81d5e7e43e22a322295",
+    "bytes": 37112
+   },
+   {
+    "file": "painted_wooden_chair_01_2k.gltf",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/painted_wooden_chair_01/painted_wooden_chair_01_2k.gltf",
+    "sha256": "f079552d8564e9dfa247114dd1cb650c89b69d7c56dfc90fd26b1df5adbd8a2c",
+    "bytes": 2785
+   },
+   {
+    "file": "textures/painted_wooden_chair_01_arm_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_01/painted_wooden_chair_01_arm_2k.jpg",
+    "sha256": "65d0dface1fe516d43e6594d1c587692ce99a6ebc2e8e7027920c3d3e4711289",
+    "bytes": 452527
+   },
+   {
+    "file": "textures/painted_wooden_chair_01_diff_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_01/painted_wooden_chair_01_diff_2k.jpg",
+    "sha256": "7c2914843fd3e73c91c7a25058e20460195095a99b8d4ffd78ea61391f0966a9",
+    "bytes": 540489
+   },
+   {
+    "file": "textures/painted_wooden_chair_01_nor_gl_2k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_chair_01/painted_wooden_chair_01_nor_gl_2k.jpg",
+    "sha256": "70e4fbbe62831f7a93c0e821479ee463fef30ef43599589c46a6b5d23a359181",
+    "bytes": 499193
+   }
+  ]
+ }
+}

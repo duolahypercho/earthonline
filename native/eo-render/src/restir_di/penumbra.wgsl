@@ -1,0 +1,290 @@
+// `--lamp-pick-fresh`, `--lamp-shadow-history`, `--lamp-tube-shadows` (restir_di/penumbra.rs):
+// appended to the split specialization of restir_di.wgsl in a module of its own, so that the
+// pass without them is the text it was.
+//
+// The split draw takes the other lamp's pick exactly in proportion to each lamp's unshadowed
+// light, so reusing picks over frames and neighbours adds nothing: the pick here is one blue
+// noise number a pixel, stepped by the golden ratio each frame. The history keeps the share
+// shadowed / unshadowed, not colour, so a surface or a turning light never lags.
+
+// how many frames the history counts at most, where nothing that moves shadows the pixel
+const RDI_HISTORY_FRAMES: f32 = 16.0;
+// ... and where a ray stopped at a moving instance within RDI_MOVER_REACH pixels, held this long
+const RDI_MOVER_FRAMES: f32 = 1.0;
+const RDI_MOVER_REACH: i32 = 2;
+const RDI_MOVER_HOLD: f32 = 8.0;
+
+@group(2) @binding(8) var rdi_history_in: texture_2d<f32>;
+@group(2) @binding(9) var rdi_history_out: texture_storage_2d<rgba16float, write>;
+
+var<private> rdi_pick_u: f32;
+var<private> rdi_tube_t: f32;
+var<private> rdi_hit_mover: bool;
+
+fn rdi_noise(px: vec2<u32>, step: f32) -> f32 {
+    let i = (px.y % 32u) * 32u + (px.x % 32u);
+    let v = (RDI_BLUE_NOISE[i / 4u] >> (8u * (i % 4u))) & 255u;
+    return fract((f32(v) + 0.5) / 256.0 + f32(rdi.params.x % 1024u) * step);
+}
+
+fn rdi_begin_pixel(px: vec2<u32>) {
+    rdi_hit_mover = false;
+    rdi_pick_u = min(rdi_noise(px, 0.6180339887), 0.999999);
+    rdi_tube_t = 2.0 * rdi_noise(px + vec2<u32>(17u, 11u), 0.7548776662) - 1.0;
+}
+
+// The split draw with the pick at a given place of the running sum: rdi_split_draw's lamps, the
+// strongest apart, and of the rest the one whose stretch of the sum holds `rdi_pick_u`. Each
+// lamp has one stretch, so a stepped number gives every lamp its share of the frames. The
+// unshadowed light of all goes into the reservoir's position words.
+var<private> rdi_each: array<f32, 64>;
+
+fn rdi_rank(k: u32, overflow: bool) -> u32 {
+    if (overflow) { return k; }
+    return rdi_tile_at(k);
+}
+
+fn rdi_fresh_draw(s: RdiSurface, count: u32) -> DiReservoir {
+    let overflow = count > RDI_TILE_MAX_LIGHTS;
+    let n = select(count, rdi_light_count(), overflow);
+    var free = vec3<f32>(0.0);
+    var lead = 0u;
+    var peak = 0.0;
+    var sum = 0.0;
+    for (var k = 0u; k < n; k++) {
+        let e = rdi_eval_irradiance(s.world, s.n, rdi_light_at(rdi_rank(k, overflow)));
+        let y = lk_luma(e);
+        free += e;
+        sum += y;
+        if (y > peak) { peak = y; lead = k; }
+        if (!overflow) { rdi_each[k] = y; }
+    }
+    if (peak <= 0.0) { return rdi_empty_reservoir(); }
+    let rest = max(sum - peak, 0.0);
+    let at = rdi_pick_u * rest;
+    var pick = RDI_INVALID_LIGHT;
+    var target_y = 0.0;
+    var run = 0.0;
+    for (var k = 0u; k < n; k++) {
+        if (k == lead) { continue; }
+        var y = 0.0;
+        if (overflow) {
+            y = lk_luma(rdi_eval_irradiance(s.world, s.n, rdi_light_at(k)));
+        } else {
+            y = rdi_each[k];
+        }
+        if (y <= 0.0) { continue; }
+        run += y;
+        pick = rdi_rank(k, overflow);
+        target_y = y;
+        if (run > at) { break; }
+    }
+    return DiReservoir(pick, rest, max(1u, rdi.params.y), f32(rdi_rank(lead, overflow)), target_y, free.x, free.y, free.z);
+}
+
+// A person, a vehicle or a posed figure: an instance of the dynamic pool that moves.
+fn rdi_note_mover(custom: u32) {
+    if ((custom & (RT_DYN_BIT | RT_LEAF_BIT)) != RT_DYN_BIT) { return; }
+    let kind = rt_dyn[(custom & 0x7fffffu) * RT_DYN_INST_WORDS + 5u];
+    if (kind == RT_DYN_KIND_VEHICLE || kind == RT_DYN_KIND_PERSON || kind == RT_DYN_KIND_FIG) { rdi_hit_mover = true; }
+}
+
+// (`--lamp-tube-shadows`) the ray's end steps along a tube. Its half length is the record's size,
+// its axis by its lobe (sky_lights.wgsl `lt_interior_shop`), on the axes of the volume it hangs in.
+fn rdi_tube_axis(li: RtLocalLight) -> vec3<f32> {
+    if (li.cos_outer < -0.8) { return vec3<f32>(0.0, 1.0, 0.0); }
+    let along_x = li.cos_outer < -0.315;
+    var axis = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), along_x);
+// sf:INTERIOR_VOLUMES_ALL+
+    for (var i = 0u; i < arrayLength(&rt_interiors); i = i + 1u) {
+        let v = rt_interiors[i];
+        let rel = li.pos.xz - v.origin_extent.xy;
+        let l = vec2<f32>(dot(rel, v.inv_basis.xy), dot(rel, v.inv_basis.zw));
+        if (all(l >= vec2<f32>(0.0)) && all(l <= v.origin_extent.zw)
+            && li.pos.y >= v.y_bounds_flags.x - 0.1 && li.pos.y <= v.y_bounds_flags.y + 0.1) {
+            let ib = select(v.inv_basis.xy, v.inv_basis.zw, along_x);
+            let flat = select(vec2<f32>(-ib.y, ib.x), vec2<f32>(ib.y, -ib.x), along_x);
+            let d = normalize(flat + vec2<f32>(1e-6, 0.0));
+            axis = vec3<f32>(d.x, 0.0, d.y);
+            break;
+        }
+    }
+// sf:end
+    return axis;
+}
+
+fn rdi_tube_head(li: RtLocalLight) -> vec3<f32> {
+    let tube = (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0;
+    if (!tube) { return rdi_lamp_head(li); }
+    return li.pos + rdi_tube_axis(li) * (li.size * rdi_tube_t);
+}
+
+// ---- the passes ----
+
+fn rdi_shaded(hp: vec2<i32>, gid: vec2<u32>, surf: RdiSurface) -> vec3<f32> {
+    return max(rdi_split_light(surf, rdi_res_in_b[rdi_flat_idx(gid)]), vec3<f32>(0.0));
+}
+
+// The spatial pass with no neighbours: the pixel's own two lamps, traced.
+@compute @workgroup_size(8, 8)
+fn restir_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
+    let hp = vec2<i32>(gid.xy);
+    var rgb = vec3<f32>(0.0);
+    if (textureLoad(rdi_surf_cur, hp, 0).w >= 0.0) {
+        let surf = rdi_load_surface(hp);
+        if (surf.valid && rdi_light_count() > 0u) {
+            rdi_begin_pixel(gid.xy);
+            rgb = rdi_shaded(hp, gid.xy, surf);
+        }
+    }
+    let peak = max(rgb.r, max(rgb.g, rgb.b));
+    textureStore(rdi_rad_out, hp, vec4<f32>(rgb * (65504.0 / max(peak, 65504.0)), 1.0));
+}
+
+// The same, stored for the history: the unshadowed light (the draw left it in the reservoir's
+// position words), the share of it that arrives, plus 2 where a moving instance stopped a ray.
+@compute @workgroup_size(8, 8)
+fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
+    let hp = vec2<i32>(gid.xy);
+    var out = vec4<f32>(0.0);
+    if (textureLoad(rdi_surf_cur, hp, 0).w >= 0.0) {
+        let surf = rdi_load_surface(hp);
+        if (surf.valid && rdi_light_count() > 0u) {
+            rdi_begin_pixel(gid.xy);
+            let r = rdi_res_in_b[rdi_flat_idx(gid.xy)];
+            let free = vec3<f32>(r.light_pos_x, r.light_pos_y, r.light_pos_z);
+            let got = rdi_shaded(hp, gid.xy, surf);
+            let share = clamp(lk_luma(got) / max(lk_luma(free), 1e-6), 0.0, 1.0);
+            let peak = max(free.r, max(free.g, free.b));
+            out = vec4<f32>(free * (65504.0 / max(peak, 65504.0)), share + select(0.0, 2.0, rdi_hit_mover));
+        }
+    }
+    textureStore(rdi_rad_out, hp, out);
+}
+
+// The last frame's history carried to this pixel: restir_temporal's test of depth and normal.
+// Out: (long share, fast share, frames, mover frames left).
+@compute @workgroup_size(8, 8)
+fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
+    let hp = vec2<i32>(gid.xy);
+    let g_cur = textureLoad(rdi_surf_cur, hp, 0);
+    var sum = vec4<f32>(0.0);
+    var weight = 0.0;
+    var left = 0.0;
+    if (g_cur.w >= 0.0 && rdi.cam_pos_valid.w >= 0.5 && rdi.params.w != 0u) {
+        let surf = rdi_load_surface(hp);
+        let clip = rdi.prev_vp * vec4<f32>(surf.world, 1.0);
+        if (surf.valid && clip.w > 1e-4) {
+            let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+            let dims = vec2<i32>(rdi.size.xy);
+            let f = uv * vec2<f32>(dims) - 0.5;
+            let base = vec2<i32>(floor(f));
+            let fr = f - floor(f);
+            for (var k = 0; k < 4; k++) {
+                let o = vec2<i32>(k & 1, k >> 1);
+                let q = base + o;
+                if (any(q < vec2<i32>(0)) || any(q >= dims)) { continue; }
+                let pg = textureLoad(rdi_surf_prev, q, 0);
+                if (pg.w < 0.0 || abs(pg.w - g_cur.w) / max(g_cur.w, 0.25) > rdi.tuning.y || dot(g_cur.xyz, pg.xyz) < rdi.tuning.z) {
+                    continue;
+                }
+                let w = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
+                let h = textureLoad(rdi_history_in, q, 0);
+                sum += h * w;
+                left = max(left, h.w);
+                weight += w;
+            }
+        }
+    }
+    var out = vec4<f32>(0.0);
+    if (weight > 0.05) { out = vec4<f32>(sum.xyz / weight, left); }
+    textureStore(rdi_history_out, hp, out);
+}
+
+fn rdi_same_surface(a: vec4<f32>, b: vec4<f32>) -> bool {
+    return b.w >= 0.0 && abs(b.w - a.w) / max(a.w, 0.25) <= rdi.tuning.y && dot(a.xyz, b.xyz) >= rdi.tuning.z;
+}
+
+// Adds this frame. The long history is held within the fast one's mean and spread round the
+// pixel, so a change no ray attributes to a mover (a lamp out) is taken up too. Where a mover's
+// shadow is, only this frame counts.
+@compute @workgroup_size(8, 8)
+fn restir_history_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
+    let hp = vec2<i32>(gid.xy);
+    let g0 = textureLoad(rdi_surf_cur, hp, 0);
+    if (g0.w < 0.0) {
+        textureStore(rdi_history_out, hp, vec4<f32>(0.0));
+        return;
+    }
+    let dims = vec2<i32>(rdi.size.xy);
+    let now = textureLoad(rdi_rad_in, hp, 0).a;
+    let share = now - select(0.0, 2.0, now >= 1.5);
+    let was = textureLoad(rdi_history_in, hp, 0);
+    var moved = false;
+    var sum = 0.0;
+    var squares = 0.0;
+    var count = 0.0;
+    for (var dy = -2; dy <= 2; dy++) {
+        for (var dx = -2; dx <= 2; dx++) {
+            let q = hp + vec2<i32>(dx, dy);
+            if (any(q < vec2<i32>(0)) || any(q >= dims)) { continue; }
+            if (!rdi_same_surface(g0, textureLoad(rdi_surf_cur, q, 0))) { continue; }
+            let c = textureLoad(rdi_rad_in, q, 0).a;
+            moved = moved || (max(abs(dx), abs(dy)) <= RDI_MOVER_REACH && c >= 1.5);
+            let h = textureLoad(rdi_history_in, q, 0);
+            let s = c - select(0.0, 2.0, c >= 1.5);
+            // the fast share: about the last four frames
+            let fast = h.y + (s - h.y) * max(1.0 / (h.z + 1.0), 0.25);
+            sum += fast;
+            squares += fast * fast;
+            count += 1.0;
+        }
+    }
+    let left = select(max(was.w - 1.0, 0.0), RDI_MOVER_HOLD + 1.0, moved);
+    let most = select(RDI_HISTORY_FRAMES, RDI_MOVER_FRAMES, left > 0.0);
+    let frames = min(was.z + 1.0, most);
+    let mean = sum / max(count, 1.0);
+    let spread = 0.5 * sqrt(max(squares / max(count, 1.0) - mean * mean, 0.0)) + 0.01;
+    let long = clamp(was.x, mean - spread, mean + spread);
+    let fast = was.y + (share - was.y) * max(1.0 / (was.z + 1.0), 0.25);
+    textureStore(rdi_history_out, hp, vec4<f32>(long + (share - long) / frames, fast, frames, left));
+}
+
+// The share over the pixel's surface, 5 x 5 while its history is young and 3 x 3 after, times
+// the pixel's own unshadowed light.
+@compute @workgroup_size(8, 8)
+fn restir_history_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
+    let hp = vec2<i32>(gid.xy);
+    let g0 = textureLoad(rdi_surf_cur, hp, 0);
+    if (g0.w < 0.0) {
+        textureStore(rdi_rad_out, hp, vec4<f32>(0.0));
+        return;
+    }
+    let dims = vec2<i32>(rdi.size.xy);
+    let here = textureLoad(rdi_history_in, hp, 0);
+    let reach = select(2, 1, here.z >= 8.0);
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var dy = -reach; dy <= reach; dy++) {
+        for (var dx = -reach; dx <= reach; dx++) {
+            let q = hp + vec2<i32>(dx, dy);
+            if (any(q < vec2<i32>(0)) || any(q >= dims)) { continue; }
+            let g = textureLoad(rdi_surf_cur, q, 0);
+            if (!rdi_same_surface(g0, g)) { continue; }
+            // binomial weights of the reach
+            let wx = select(select(0.25, 0.5, dx == 0), select(select(0.0625, 0.25, abs(dx) == 1), 0.375, dx == 0), reach == 2);
+            let wy = select(select(0.25, 0.5, dy == 0), select(select(0.0625, 0.25, abs(dy) == 1), 0.375, dy == 0), reach == 2);
+            let w = wx * wy * pow(max(dot(g0.xyz, g.xyz), 0.0), 32.0);
+            sum += textureLoad(rdi_history_in, q, 0).x * w;
+            weight += w;
+        }
+    }
+    let share = select(here.x, sum / weight, weight > 1e-6);
+    let free = textureLoad(rdi_rad_in, hp, 0).rgb;
+    textureStore(rdi_rad_out, hp, vec4<f32>(free * clamp(share, 0.0, 1.0), 1.0));
+}

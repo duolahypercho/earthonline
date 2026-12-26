@@ -158,17 +158,26 @@ impl State {
         self.overflow = 0;
     }
 
+    /// `invalidate`, counted when it drops resident pages.
+    fn drop_for(&mut self, cause: &'static str) {
+        let held = self.cache.held();
+        if held > 0 {
+            crate::cache_log::note("sun_pages", cause, held);
+        }
+        self.invalidate();
+    }
+
     fn begin_frame(&mut self, current: Option<Frame>) -> u64 {
         self.encoded = None;
         if let Some(frame) = current {
             if self.previous.is_some_and(|last| frame.cut(last)) {
-                self.invalidate();
+                self.drop_for("camera cut");
             }
             self.previous = Some(frame);
         }
         self.frame += 1;
         if current.is_none() {
-            self.invalidate();
+            self.drop_for("no projection");
         }
         self.frame
     }
@@ -247,6 +256,8 @@ pub(crate) struct Maps {
     owner: u64,
     state: Mutex<MapsState>,
     epoch: AtomicU64,
+    moved: Mutex<Vec<crate::shadow_local::Bounds>>,
+    spared: std::sync::atomic::AtomicBool,
     tile: u32,
     clear: wgpu::RenderPipeline,
     gather: wgpu::ComputePipeline,
@@ -338,6 +349,8 @@ impl Maps {
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             state: Mutex::new(state),
             epoch: AtomicU64::new(0),
+            moved: Default::default(),
+            spared: Default::default(),
             tile: side / 4,
             clear,
             gather,
@@ -359,13 +372,29 @@ impl Maps {
             + 16
     }
 
+    /// (`--local-shadow-updates`) Casters changed within these bounds only.
+    pub fn moved(&self, b: crate::shadow_local::Bounds) {
+        let mut moved = self.moved.lock().unwrap();
+        if moved.len() >= 256 {
+            moved.clear();
+            self.source_changed();
+        } else {
+            moved.push(b);
+        }
+    }
+
+    /// (`--local-shadow-updates`) A write that could not change a page's casters.
+    pub fn spare(&self) {
+        self.spared.store(true, Ordering::Relaxed);
+    }
+
     pub fn source_changed(&self) {
         self.epoch.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn cut(&self) {
         let mut state = self.state.lock().unwrap();
-        state.pages.invalidate();
+        state.pages.drop_for("camera cut");
         state.pages.current = None;
     }
 
@@ -475,6 +504,21 @@ impl Renderer {
             frame.reserve_c0(self.look.options.shadow_map, area, origin, &mut counts)
         }).unwrap_or_default();
         let source_epoch = maps.epoch.load(Ordering::Relaxed);
+        let keeping = self.shadow_casters.as_ref().filter(|_| crate::shadow_bounds::keep::on());
+        st.cache.keep = keeping.is_some();
+        // (`--local-shadow-updates`) drop what moved casters can reach, keep the rest
+        let moved = std::mem::take(&mut *maps.moved.lock().unwrap());
+        let spared = maps.spared.swap(false, Ordering::Relaxed);
+        if spared || !moved.is_empty() {
+            let dropped = st.cache.drop_touching(frame.axes, maps.tile, &moved);
+            if dropped > 0 {
+                crate::cache_log::note("sun_pages", "moved vertices", dropped);
+            }
+            let held = st.cache.held();
+            if held > 0 {
+                crate::cache_log::note("sun_pages", "kept", held);
+            }
+        }
         let mut plan = st.cache.plan(
             frame,
             source_epoch,
@@ -490,14 +534,30 @@ impl Renderer {
         let mut views = [[0f32; 64]; SLOTS];
         for page in &mut plan.pages {
             let i = page.slot;
-            if page.redraw {
+            let view = page.view(&frame, maps.tile);
+            let mut stale = page.redraw;
+            if let Some(b) = keeping {
+                // every input of the depth: the matrix and copy step's bits,
+                // the pipeline, and what the bounds' copy says would be drawn
+                let mut words = [0u32; 17];
+                for (w, v) in words.iter_mut().zip(view.as_flattened().iter().chain([&frame.copy_step])) {
+                    *w = v.to_bits();
+                }
+                let planes = self.look.shadow_cull_planes().0;
+                let mut b = b.lock().unwrap();
+                stale |= !b.page_unchanged(i, words, frame.sloped, &planes[..6]);
+                if stale {
+                    b.page_drawn(i, words, frame.sloped, &planes[..6]);
+                }
+            }
+            if stale {
                 st.generation[i] = serial;
             }
             page.redraw = st.confirmed[i] != st.generation[i];
             if page.redraw {
                 ticket.written[i] = st.generation[i];
             }
-            views[i][..16].copy_from_slice(&page.view(&frame, maps.tile).as_flattened()[..]);
+            views[i][..16].copy_from_slice(&view.as_flattened()[..]);
             views[i][16] = frame.copy_step;
             views[i][17] = u32::from(page.redraw) as f32;
         }
@@ -510,6 +570,16 @@ impl Renderer {
         );
         st.encoded = (!plan.pages.is_empty()).then(|| EncodedTable::new(serial, source_epoch, &plan));
         let redraws = plan.pages.iter().filter(|p| p.redraw).count();
+        if redraws > 0 {
+            crate::cache_log::note("sun_pages", "drawn", redraws as u64);
+        }
+        if let Some(b) = &self.shadow_casters {
+            let mut b = b.lock().unwrap();
+            b.count_pages((plan.pages.len() - redraws) as u32, redraws as u32);
+            if keeping.is_none() {
+                b.forget_pages();
+            }
+        }
         let reason = if excluded.invalid {
             Some("invalid_c0_projection")
         } else if excluded.cells > 0 {
@@ -578,6 +648,11 @@ impl Renderer {
         } else {
             lighting::empty_span(enc, ts, lighting::Q_VSM_CULL, "sun pages cached");
         }
+        // (`--posed-page-cull`) each page's own prop lists, from cascade 0's
+        let pages = plan.pages.iter().fold(0u32, |m, p| m | 1 << p.slot);
+        let own_lists = self.props.get().is_some_and(|p| p.encode_page_cull(self.gpu_device(), &self.queue, enc, self.look.shadow_view_buffer(), &views, pages));
+        let own_grass = self.groundcover.encode_page_cull(self.gpu_device(), &self.queue, enc, &self.look, pages);
+        let own_people = self.agents.get().is_some_and(|a| a.encode_page_cull(&self.queue, enc, pages));
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("virtual sun pages"),
             color_attachments: &[],
@@ -593,6 +668,8 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        // a page's list is compacted: no further than the cull can fill it
+        let commands = if redraws > 0 { self.page_cap(redraws as u32, COMMANDS) } else { 0 };
         for posed in [false, true] {
             for page in plan.pages.iter().filter(|p| posed || p.redraw) {
                 let view = 3 + page.slot;
@@ -610,27 +687,34 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
                 if posed {
                     self.groundcover
-                        .draw_shadow_view(&mut pass, 0, view, &self.look);
+                        .draw_page_shadow(&mut pass, own_grass.then_some(page.slot), view, &self.look);
                     if let Some(a) = self.agents.get() {
-                        a.draw_shadow_view(&mut pass, 0, view, &self.look);
+                        a.draw_page_shadow(&mut pass, own_people.then_some(page.slot), view, &self.look);
                     }
                     if let Some(p) = self.props.get() {
-                        p.draw_shadow_view(&mut pass, 0, view, &self.look);
+                        if own_lists {
+                            p.draw_page_shadow(&mut pass, page.slot, view, &self.look);
+                        } else {
+                            p.draw_shadow_view(&mut pass, 0, view, &self.look);
+                        }
                     }
                 } else {
                     self.look
                         .bind_casters(&mut pass, view, &self.vertex_buf, &self.index_buf);
                     let offset = page.slot as u64 * u64::from(COMMANDS) * crate::DRAW_ARGS_BYTES;
+                    if commands == 0 {
+                        continue;
+                    }
                     if maps.indirect_count {
                         pass.multi_draw_indexed_indirect_count(
                             &maps.draws,
                             offset,
                             &maps.bins,
                             page.slot as u64 * 4,
-                            COMMANDS,
+                            commands,
                         );
                     } else {
-                        pass.multi_draw_indexed_indirect(&maps.draws, offset, COMMANDS);
+                        pass.multi_draw_indexed_indirect(&maps.draws, offset, commands);
                     }
                 }
             }
@@ -657,7 +741,7 @@ impl Renderer {
         };
         let tex = depth.texture();
         if tex.sample_count() != 1 || !tex.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) {
-            st.invalidate();
+            st.drop_for("no depth");
             return idle(enc);
         }
         for (i, n) in [size.0, size.1].into_iter().enumerate() {
@@ -691,6 +775,7 @@ impl Renderer {
                     },
                 ],
             });
+        crate::frame_order::before(enc, crate::frame_order::SUN_REQUESTS);
         enc.clear_buffer(&maps.counts, 0, None);
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -714,6 +799,7 @@ impl Renderer {
         if let Some(table) = st.encoded.as_mut().filter(|p| p.serial == t.frame) {
             table.feedback_recorded = Some(recorded);
         }
+        crate::frame_order::after(enc, crate::frame_order::SUN_REQUESTS);
     }
 }
 

@@ -1,0 +1,75 @@
+leaf-colours-v1.json
+Built by scripts/vegetation/build-leaf-colours.py from measured leaf spectra,
+read 2026-12-24. No source spectra are in this repository.
+
+Changes made to the source data (stated for the CC BY and ODC-BY sources):
+readings filtered to single green leaves or leaf samples; converted to linear
+sRGB (CIE 1931 2 degree observer, D65); surface reflectance subtracted (see
+the script); averaged per species, genus, family or leaf habit.
+
+Sources (the ids are those used in the file)
+
+angers
+  S. Jacquemoud, L. Bidel, C. Francois, G. Pavan (2003). ANGERS Leaf Optical
+  Properties Database. Via EcoSIS.
+  https://ecosis.org/package/angers-leaf-optical-properties-database--2003-
+  Licence as stated on EcoSIS: "Other (Open)". No licence text is given.
+
+lopex
+  B. Hosgood, S. Jacquemoud, G. Andreoli, J. Verdebout, A. Pedrini, G. Schmuck
+  (1993). Leaf Optical Properties Experiment Database (LOPEX93). Via EcoSIS.
+  https://ecosis.org/package/leaf-optical-properties-experiment-database--lopex93-
+  Licence as stated on EcoSIS: "Other (Open)". No licence text is given.
+
+cabo
+  S. Kothari, R. Beauchamp-Rioux, F. Blanchard, A. L. Crofts, A. Girard,
+  X. Guilbeault-Mayers, P. W. Hacker, J. Pardo, A. K. Schweiger,
+  S. Demers-Thibeault, A. Bruneau, N. C. Coops, M. Kalacska, M. Vellend,
+  E. Laliberte (2022). CABO 2018-2019 Leaf-Level Spectra v2. Via EcoSIS.
+  doi:10.21232/58kApoRy. Creative Commons Attribution.
+
+uwbnl
+  S. P. Serbin, S. DuBois, A. Jablonski, A. Shiklomanov, A. Desai,
+  E. L. Kruger, P. A. Townsend (2019). UW-BNL NASA HyspIRI Airborne Campaign
+  Leaf and Canopy Spectra and Trait Data. Via EcoSIS.
+  Creative Commons Attribution.
+
+ngee_pr
+  S. Serbin, R. Meng, J. Wu, K. Ely (2019). NGEE Tropics GLiHT Puerto Rico
+  Campaign Leaf Spectral Reflectance and Transmittance, March 2017. Via EcoSIS.
+  doi:10.15486/ngt/1495204. Open Data Commons Attribution License.
+
+fft_r
+  S. P. Serbin, P. A. Townsend (2014). NASA FFT Project Leaf Reflectance
+  Morphology and Biochemistry for Northern Temperate Forests. Via EcoSIS.
+  Creative Commons Attribution.
+
+fft_t
+  S. P. Serbin, P. A. Townsend (2014). NASA FFT Project Leaf Transmittance
+  Morphology and Biochemistry for Northern Temperate Forests. Via EcoSIS.
+  Open Data Commons Attribution License.
+
+sb_drydown
+  J. Allen, L. D. L. Anderegg, D. Roberts, A. T. Trugman (2025). Tabletop leaf
+  drydowns to relate leaf spectra and leaf water (Santa Barbara, CA). Via
+  EcoSIS. doi:10.21232/egGyynzX. ODC Public Domain Dedication and License.
+
+talladega
+  A. G. Kamoske, K. M. Dahlin, S. P. Serbin, S. C. Stark (2018). 2018
+  Talladega National Forest: Leaf level Reflectance Spectra and Foliar Traits.
+  Via EcoSIS. doi:10.21232/kRB5Gjgi. Marked "Other (Public Domain)".
+
+shanghang
+  M. Xu, J. M. Chen, J. Tang, H. Zhou, X. Liang, H. Li. Shanghang leaf optical
+  properties database. Zenodo, doi:10.5281/zenodo.24183783. CC BY 4.0.
+
+Also used
+
+CIE 1931 2 degree colour matching functions and illuminant D65, read from
+colour-science 0.4.7 (BSD-3-Clause, https://www.colour-science.org).
+
+Surface refractive index 1.425: H. W. Gausman, W. A. Allen, D. E. Escobar
+(1974), Refractive index of plant cell walls, Applied Optics 13:109,
+doi:10.1364/AO.13.000109.
+
+Species families and leaf habits: sf-tree-species-v1.json (see its NOTICE).

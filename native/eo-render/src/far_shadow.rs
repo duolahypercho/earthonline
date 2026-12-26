@@ -188,6 +188,8 @@ struct Plan {
     tile: u32,
     layer: u32,
     rect: [u32; 4],
+    /// the tile's cull box (shadow_bounds.rs).
+    planes: [[f32; 4]; 6],
 }
 
 #[derive(Default)]
@@ -204,6 +206,7 @@ impl State {
         if self.frozen {
             return;
         }
+        let was = self.stats;
         let ring = &mut self.rings[k];
         if ring.retry {
             // The first tile clears the back layer. Leave the sampled front
@@ -227,6 +230,21 @@ impl State {
         ring.retry = false;
         ring.trees_dirty = false;
         self.stats.redraws_started += 1;
+        let s = &self.stats;
+        let cause = if s.for_overflow > was.for_overflow {
+            "list overflow"
+        } else if s.for_first > was.for_first {
+            "first map"
+        } else if s.for_trees > was.for_trees {
+            "tree casters"
+        } else if s.for_sun > was.for_sun {
+            "sun turned"
+        } else if s.for_camera > was.for_camera {
+            "camera moved"
+        } else {
+            "restarted under way"
+        };
+        crate::cache_log::note("far_sun_maps", cause, u64::from(TILES * TILES));
     }
 }
 
@@ -479,13 +497,15 @@ impl FarShadowGpu {
                 (0..rings)
                     .map(|k| {
                         let ku = k as u64;
-                        let cl = c.register(
+                        // each active frame draws another tile: the peak floors it (counted.rs).
+                        let cl = c.register_with(
                             LABELS[k],
                             &counts,
                             vec![
                                 crate::counted::List { word: 4 * k as u32, draws: draws.clone(), offset: ku * n * crate::DRAW_ARGS_BYTES, stride: crate::DRAW_ARGS_BYTES, max: n as u32, floor: None },
                                 crate::counted::List { word: 4 * k as u32 + 2, draws: cell_draws.clone(), offset: ku * cells * crate::DRAW_ARGS_BYTES, stride: crate::DRAW_ARGS_BYTES, max: cells as u32, floor: None },
                             ],
+                            crate::counted::EntryOptions { floor_peak: true, ..Default::default() },
                         );
                         cl.set_active(false);
                         cl
@@ -618,7 +638,7 @@ impl FarShadowGpu {
             if let Some(k) = (0..rings).find(|&k| st.rings[k].back.is_some()) {
                 let (f, tile, layer) = st.rings[k].back.unwrap();
                 let (rect, planes) = f.tile(tile, TILES);
-                st.plan = Some(Plan { ring: k, tile, layer, rect });
+                st.plan = Some(Plan { ring: k, tile, layer, rect, planes });
                 active_ring = Some(k);
                 let v = View { view_proj: f.view_proj, copy_step: [copy_step, 0.0, 0.0, 0.0] };
                 queue.write_buffer(&res.view_buf, k as u64 * SLOT, bytemuck::bytes_of(&v));
@@ -791,7 +811,8 @@ impl FarShadowGpu {
             pass.set_index_buffer(r.index_buf.slice(..), wgpu::IndexFormat::Uint32);
             let offset = k * n as u64 * crate::DRAW_ARGS_BYTES;
             if res.compact {
-                crate::counted::draw_indexed(&mut pass, ring_lists, 0, &res.draws, offset, &res.counts, k * 16, n);
+                let commands = r.far_cap(&p.planes, ring_lists.map_or(n, |l| l.bound(0).min(n)), n);
+                crate::counted::draw_indexed(&mut pass, ring_lists, 0, &res.draws, offset, &res.counts, k * 16, commands);
             } else {
                 pass.multi_draw_indexed_indirect(&res.draws, offset, n);
             }

@@ -132,7 +132,7 @@ fn lawn_rtg(in: LbOut, @builtin(front_facing) front: bool) -> RtgOut {
     return rtg_pack(shaded);
 }
 "#);
-    Some(src)
+    Some(crate::rt_composite::finish_receiver(src))
 }
 
 impl Blades {
@@ -208,7 +208,7 @@ impl Blades {
             });
             let receiver = (receiver_source()?, crate::rt_composite::receiver_targets());
             let draw = blade_pipeline(d, &setup.draw_layout, pages::Shape::Clump, false,
-                r.sample_count, r.debug_ids, Some(receiver))();
+                r.sample_count, r.debug_ids, Some(receiver), super::First::Never)();
             Pipelines { roots, draw }
         };
         let bytes = setup.storage + bins.size() + tufts.size() + indices.size()
@@ -262,7 +262,7 @@ impl Blades {
         let Some(group) = self.bindings.get() else { return };
         enc.clear_buffer(&self.args,4,Some(4));
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("surveyed lawn roots"), timestamp_writes: None,
+            label: Some("surveyed lawn roots"), timestamp_writes: crate::pass_stamps::stamp("surveyed lawn roots").compute(),
         });
         pass.set_pipeline(&self.pipes.roots);
         pass.set_bind_group(0,group,&[]);
@@ -377,6 +377,10 @@ fn regional_blades_receiver_exports_primary_attachment_layout() {
                 let (h, _) = module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some(name)).unwrap();
                 assert!(!usage[h].is_empty(), "missing {name}");
             }
+            use crate::{pbr_pipeline as p, virtual_texture::visible};
+            p::with_mask(p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY, || visible::with(true, || {
+                visible::check(&receiver_source().unwrap(), &["lawn_rtg"], false);
+            }));
         });
         for off in [
             ShaderFeatures { rt_shadows: false, ..f },

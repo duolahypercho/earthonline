@@ -23,8 +23,59 @@ def overlap(a, b):
 def near_rect(p, r, tol):
     return r[0] - tol <= p[0] <= r[2] + tol and r[1] - tol <= p[1] <= r[3] + tol
 
+def check_areas(plan):
+    """Outdoor areas: x0, near, x1, far, out from the front face or the back wall (no walls)."""
+    errs = []
+    areas = plan.get("areas", [])
+    if areas and not plan.get("fixed"):
+        errs.append("outdoor areas need a fixed plan")
+    rooms = {r["id"] for lv in plan["levels"] for r in lv["rooms"]}
+    ids = collections.Counter(a["id"] for a in areas)
+    for a in areas:
+        x0, near, x1, far = a["rect"]
+        if a["from"] not in ("front", "back") or not (x1 > x0 and far > near >= 0):
+            errs.append(f"area {a['id']}: from front or back, rect x0, near, x1, far with near from 0")
+            continue
+        if ids[a["id"]] > 1 or a["id"] in rooms:
+            errs.append(f"area {a['id']}: ids must be unique")
+        for p in plan.get("placements", []):
+            if p["room"] != a["id"]:
+                continue
+            x, y = p["at"][0], p["at"][1]
+            out = -y if a["from"] == "front" else y - plan["depth_m"]
+            if p.get("level", 0) or not (x0 - 0.01 <= x <= x1 + 0.01 and near - 0.01 <= out <= far + 0.01):
+                errs.append(f"{p['id']}: lies outside its area {a['id']} (level 0)")
+            if any(q.get("placement") == p["id"] for q in plan.get("parts", [])) or any(
+                    q.get("belongs_to") == p["id"] for q in plan.get("lamps", [])):
+                errs.append(f"{p['id']}: an outdoor item has no parts or lamps")
+    return errs
+
+def in_doorway(p, d):
+    """Between the wall's two faces of a doorway (house_plans.rs `Door::holds`)."""
+    across, along = (0, 1) if d.get("axis", "y") == "x" else (1, 0)
+    near, far = d.get("wall_faces_m", [0, 0])
+    return near < far and near - 0.01 <= p[across] <= far + 0.01 and abs(p[along] - d["at"][along]) <= d.get("width_m", 0.86) / 2 + 0.01
+
+def check_placements(plan):
+    """An indoor item lies in its room or in one of its doorways, or the engine leaves the whole plan out."""
+    errs = []
+    areas = {a["id"] for a in plan.get("areas", [])}
+    for p in plan.get("placements", []):
+        if p["room"] in areas:
+            continue
+        li = p.get("level", 0)
+        lv = plan["levels"][li] if li < len(plan["levels"]) else {"rooms": [], "doors": []}
+        room = next((r for r in lv["rooms"] if r["id"] == p["room"]), None)
+        if room is None:
+            errs.append(f"{p['id']}: room {p['room']} is not on level {li}")
+        elif not any(near_rect(p["at"], rc, 0.01) for rc in room_rects(room)) and not any(
+                p["room"] in (d["from"], d["to"]) and in_doorway(p["at"], d) for d in lv.get("doors", [])):
+            errs.append(f"{p['id']}: lies outside its room {p['room']} and its doorways")
+    return errs
+
 def check(plan):
     errs, warns = [], []
+    errs += check_areas(plan) + check_placements(plan)
     W, D = plan["front_width_m"], plan["depth_m"]
     levels = plan["levels"]
     if len(levels) != plan.get("storeys", len(levels)):

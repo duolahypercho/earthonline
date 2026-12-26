@@ -1,0 +1,19 @@
+{
+ "item": "mail_pile",
+ "front": "+Z",
+ "frame": "GLB axes: +Y up, +Z front, same origin",
+ "boxes": [
+  {
+   "min": [
+    -0.24,
+    0.0,
+    -0.14
+   ],
+   "max": [
+    0.21,
+    0.018,
+    0.17
+   ]
+  }
+ ]
+}

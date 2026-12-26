@@ -288,7 +288,7 @@ fn load_manifest_with_digest(repo_root: &Path) -> Result<Option<(HybridRoomsMani
     Ok(Some((man, digest_arr, digest_hex)))
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         s.push_str(&format!("{b:02x}"));
@@ -343,7 +343,7 @@ fn read_verified_file(repo_root: &Path, rel: &str, expected_bytes: u64, expected
 // Image decoding (PNG RGBA8 + baseline JPEG)
 // ---------------------------------------------------------------------------
 
-fn decode_png_rgba(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
+pub(crate) fn decode_png_rgba(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().context("png: header decode")?;
@@ -447,7 +447,7 @@ fn blit_quadrant(dst: &mut [u8], dst_res: usize, qx: usize, qy: usize, quad: &[u
 /// child alpha (`sum(rgb_lin * a) / sum(a)` when `sum(a) > 1e-4`, falling back to unweighted dilated
 /// RGB when all 4 children are transparent). This eliminates dark fringe halos around thin furniture
 /// and curtain silhouettes while keeping straight (unpremultiplied) RGB for GPU bilinear filtering.
-fn build_color_quad_mips(quad_rgba: &[u8], q: usize, mips: usize, alpha_weighted: bool) -> (Vec<Vec<u8>>, Vec<Vec<f32>>) {
+pub(crate) fn build_color_quad_mips(quad_rgba: &[u8], q: usize, mips: usize, alpha_weighted: bool) -> (Vec<Vec<u8>>, Vec<Vec<f32>>) {
     let lut = srgb_to_linear_lut();
     let mut rgba_chain = Vec::with_capacity(mips);
     let mut alpha_chain = Vec::with_capacity(mips);
@@ -526,7 +526,7 @@ fn normalize_tangent_normal(nx: f32, ny: f32, nz: f32) -> [f32; 3] {
 /// Reconstructs 3D unit normals `(nx, ny, nz)` before averaging and renormalizing at each mip.
 /// For card quadrants (`card_alpha_chain = Some(...)`), weights normal, roughness, and card emission
 /// by the corresponding `c1` card alpha so transparent border pixels never corrupt silhouette shading.
-fn build_nrd_quad_mips(quad_rgba: &[u8], q: usize, mips: usize, card_alpha_chain: Option<&[Vec<f32>]>) -> Vec<Vec<u8>> {
+pub(crate) fn build_nrd_quad_mips(quad_rgba: &[u8], q: usize, mips: usize, card_alpha_chain: Option<&[Vec<f32>]>) -> Vec<Vec<u8>> {
     let mut rgba_chain = Vec::with_capacity(mips);
     rgba_chain.push(quad_rgba.to_vec());
 
@@ -683,7 +683,7 @@ pub fn cook_room_layers(
 // Binary atlas cache (`native/cache/rooms/hybrid-atlas-v1.bin`)
 // ---------------------------------------------------------------------------
 
-fn expected_mip_bytes(res: u32, mip: u32, bc7: bool) -> usize {
+pub(crate) fn expected_mip_bytes(res: u32, mip: u32, bc7: bool) -> usize {
     let r = res >> mip;
     if bc7 {
         crate::bc::bc7_bytes(r, r)
@@ -802,7 +802,8 @@ fn decode_atlas_cache(
     })
 }
 
-fn collect_room_atlas_entries<'a>(man: &'a HybridRoomsManifest) -> Result<Vec<[&'a HybridAtlasFileEntry; 4]>> {
+fn collect_room_atlas_entries<'a>(man: &'a HybridRoomsManifest, layer_size: u32) -> Result<Vec<[&'a HybridAtlasFileEntry; 4]>> {
+    let quadrant_size = layer_size / 2;
     if man.version != 1 {
         bail!("hybrid rooms manifest: unsupported version {} (expected 1)", man.version);
     }
@@ -812,9 +813,9 @@ fn collect_room_atlas_entries<'a>(man: &'a HybridRoomsManifest) -> Result<Vec<[&
             man.atlas.rooms
         );
     }
-    if man.atlas.layer_size != HYBRID_ATLAS_RES || man.atlas.quadrant_size != HYBRID_ATLAS_QUAD {
+    if man.atlas.layer_size != layer_size || man.atlas.quadrant_size != quadrant_size {
         bail!(
-            "hybrid rooms manifest: atlas size {} / quadrant {} (expected {HYBRID_ATLAS_RES} / {HYBRID_ATLAS_QUAD})",
+            "hybrid rooms manifest: atlas size {} / quadrant {} (expected {layer_size} / {quadrant_size})",
             man.atlas.layer_size,
             man.atlas.quadrant_size
         );
@@ -884,7 +885,7 @@ fn cache_file_path(cache_dir: &Path, bc7: bool) -> PathBuf {
     cache_dir.join("rooms").join(name)
 }
 
-fn write_cache_atomic(path: &Path, bytes: &[u8]) {
+pub(crate) fn write_cache_atomic(path: &Path, bytes: &[u8]) {
     let Some(parent) = path.parent() else { return };
     if std::fs::create_dir_all(parent).is_err() {
         return;
@@ -915,17 +916,28 @@ pub fn load_atlas_cached(
     cache_dir: Option<&Path>,
     bc7: bool,
 ) -> Result<Option<HybridRoomAtlas>> {
-    let t = std::time::Instant::now();
     let Some((man, manifest_digest, manifest_sha256)) = load_manifest_with_digest(repo_root)? else {
         return Ok(None);
     };
-    let entries = collect_room_atlas_entries(&man)?;
-    let res = man.atlas.layer_size;
+    load_atlas_set(repo_root, &man, (manifest_digest, manifest_sha256), HYBRID_ATLAS_RES, cache_dir.map(|d| cache_file_path(d, bc7)), bc7).map(Some)
+}
+
+/// The rooms of a parsed manifest (`digest`: its SHA-256), `res` pixels a layer, their files under `repo_root`.
+pub(crate) fn load_atlas_set(
+    repo_root: &Path,
+    man: &HybridRoomsManifest,
+    digest: ([u8; 32], String),
+    res: u32,
+    cache_path: Option<PathBuf>,
+    bc7: bool,
+) -> Result<HybridRoomAtlas> {
+    let t = std::time::Instant::now();
+    let (manifest_digest, manifest_sha256) = digest;
+    let entries = collect_room_atlas_entries(man, res)?;
     let rooms = man.atlas.rooms;
-    let mips = HYBRID_ATLAS_MIPS;
+    let mips = res.ilog2() - 2; // down to 8 px, a block to each quadrant
     let card_depths = man.atlas.card_depths;
 
-    let cache_path = cache_dir.map(|d| cache_file_path(d, bc7));
     if let Some(cp) = &cache_path {
         if let Ok(raw) = std::fs::read(cp) {
             if let Some(mut cached) = decode_atlas_cache(
@@ -941,7 +953,7 @@ pub fn load_atlas_cached(
                 // Still verify every source PNG digest so drifted/corrupted shipped files are refused.
                 verify_all_atlas_files(repo_root, &entries)?;
                 cached.ms = t.elapsed().as_secs_f64() * 1e3;
-                return Ok(Some(cached));
+                return Ok(cached);
             }
         }
     }
@@ -1021,7 +1033,7 @@ pub fn load_atlas_cached(
     if let Some(cp) = &cache_path {
         write_cache_atomic(cp, &encode_atlas_cache(&atlas, &manifest_digest));
     }
-    Ok(Some(atlas))
+    Ok(atlas)
 }
 
 // ---------------------------------------------------------------------------
@@ -1685,6 +1697,6 @@ mod tests {
             .expect("atlas");
         assert_eq!(atlas.rooms, HYBRID_ATLAS_ROOMS);
         assert_eq!(atlas.layers, HYBRID_ATLAS_LAYERS);
-        assert_eq!(atlas.mips, HYBRID_ATLAS_MIPS);
+        assert_eq!([atlas.res, atlas.mips], [HYBRID_ATLAS_RES, HYBRID_ATLAS_MIPS]);
     }
 }

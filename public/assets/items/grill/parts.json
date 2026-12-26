@@ -1,0 +1,32 @@
+{
+ "item": "grill",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": [
+  {
+   "id": "lid",
+   "motion": {
+    "type": "slide",
+    "offset": [
+     0,
+     0,
+     0.26
+    ]
+   },
+   "nodes": [
+    "lid"
+   ],
+   "handle": [
+    0.0,
+    -0.06,
+    0.8974
+   ],
+   "prompt": "Lift lid",
+   "seconds": 0.8,
+   "collider": true,
+   "drives": [],
+   "opened_by": "hand",
+   "locked": false
+  }
+ ]
+}

@@ -24,7 +24,7 @@ impl Source<'_> {
         (name, preset)
     }
 
-    fn resolve(self, raw: &str) -> Result<&str> {
+    pub(super) fn resolve(self, raw: &str) -> Result<&str> {
         ensure!(
             !raw.split_once(':')
                 .is_some_and(|(_, suffix)| suffix.contains('@')),
@@ -53,8 +53,10 @@ impl Source<'_> {
             ensure!(preset.is_none(), "factory surface cannot take a preset");
             return Ok(name);
         }
-        ensure!(SLOTS.iter().any(|s| s.0 == name), "unregistered material");
-        if let Some(p) = preset {
+        let slot = SLOTS.iter().find(|s| s.0 == name).context("unregistered material")?;
+        if preset == Some(super::OWN_COLOUR) {
+            ensure!(super::find(slot.1).is_some_and(|p| super::has_pigment(p.master)), "{name} has no colour of its own to keep");
+        } else if let Some(p) = preset {
             Bindings::default().assign(&format!("{name}={p}"))?;
         }
         Ok(name)
@@ -252,7 +254,7 @@ mod tests {
             .unwrap()
             .repo_root
             .join("public/assets/vehicles");
-        for set in ["fleet-v3", "fleet-v4", "studio-cars"] {
+        for set in ["fleet-v3", "fleet-v4", "studio-cars", "patrol-sedan"] {
             let mut checked = 0;
             for entry in std::fs::read_dir(root.join(set)).unwrap() {
                 let path = entry.unwrap().path();

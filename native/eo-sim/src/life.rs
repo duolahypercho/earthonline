@@ -245,6 +245,20 @@ pub enum VenueStage {
     LeisureSeat,
     HomeRest,
     ExitVenue,
+    /// (`cafe.rs`) in at a cafe's door, the line next
+    CafeEnter,
+    /// ordered, waiting for the cup
+    CafeWait,
+    /// at the counter for it
+    CafePickup,
+    /// (`cafe_life.rs`) at the chair: turning round, then sitting down
+    CafeSitDown,
+    /// at a table with it, `dwell_s` left
+    CafeSeated,
+    /// (`cafe_life.rs`) getting up
+    CafeStandUp,
+    /// the barista's shift
+    CafeWork,
 }
 
 /// Active micro-simulation state of a citizen.
@@ -412,7 +426,7 @@ pub struct LifeSim {
     registrations: crate::activities::Registrations,
     boarding: HashMap<u64, Option<CitizenId>>,
     former_drivers: HashMap<CitizenId,u64>,
-    after_exit: HashMap<CitizenId, (PlaceId, PlaceKind, P2)>,
+    pub(crate) after_exit: HashMap<CitizenId, (PlaceId, PlaceKind, P2)>,
     pub seed: u32,
     pub places: Arc<PlaceIndex>,
     pub stalls: StallRegistry,
@@ -440,6 +454,9 @@ pub struct LifeSim {
     /// (`--npc-raw-dialogue`; false by default) Opt-in gritty street register
     /// (`DialogueRegister::RawStreet`) for heated confrontations.
     pub raw_dialogue: bool,
+    /// (`--cafe-life`; false by default) What guests do in a walk-in cafe besides queueing and
+    /// drinking (`cafe_life.rs`).
+    pub enable_cafe_life: bool,
     pub rain_intensity: f32,
     pub player_pos: Option<[f64; 3]>,
     /// Camera / focus look yaw (radians; `NaN` when undirected) used to prevent runtime
@@ -515,6 +532,7 @@ impl LifeSim {
             enable_behavior: false,
             enable_stories: false,
             raw_dialogue: false,
+            enable_cafe_life: false,
             rain_intensity: 0.0,
             player_pos: None,
             focus_yaw: f64::NAN,
@@ -2779,6 +2797,11 @@ impl LifeSim {
             }
         }
 
+        // (`cafe.rs`) staff and guests of the walk-in cafes near the focus.
+        if self.venues.all().iter().any(|v| v.counter.is_some()) {
+            self.tend_cafes(net, focus, hour, time, dt);
+        }
+
         // 2. Step walkable Tier-1 venues (sliding doors, checkout queues, scanning beeps).
         let mut venue_events = Vec::new();
         if !self.venues.is_empty() {
@@ -2873,7 +2896,9 @@ impl LifeSim {
                     pos: c.pos,
                     y: if c.y.is_finite() { c.y } else { net.walk_map.as_ref().and_then(|m|m.elevation.as_ref()).map_or(0.,|f| f(c.pos)) },
                     yaw: c.yaw,
-                    busy_in_vehicle: busy_in_vehicle || matches!(&c.leg, CitizenLeg::Visit(v)
+                    busy_in_vehicle: busy_in_vehicle
+                        || self.enable_cafe_life && crate::cafe_life::on_a_chair(&c.leg)
+                        || matches!(&c.leg, CitizenLeg::Visit(v)
                         if v.performance.moving.is_some() || v.performance.pose.anchored() || v.performance.entrance),
                     personality: c.personality,
                 });
@@ -3650,7 +3675,7 @@ impl LifeSim {
     }
 
     /// Initiate a trip for citizen `idx` toward `dest_place` (car or walk).
-    fn begin_trip_to(&mut self, net: &Network, idx: usize, dest_place: PlaceId, dest_kind: PlaceKind, dest_pos: P2) {
+    pub(crate) fn begin_trip_to(&mut self, net: &Network, idx: usize, dest_place: PlaceId, dest_kind: PlaceKind, dest_pos: P2) {
         let cid = self.citizens[idx].id;
 
         // Cleanly release any interior venue slot/checkout queue before leaving.
@@ -3660,12 +3685,17 @@ impl LifeSim {
                     v.release_slot(sid, cid);
                 }
                 v.leave_checkout(cid);
+                if let Some(c) = &mut v.counter {
+                    c.forget(cid);
+                }
                 if net.walk_map.is_some() {
                     // The schedule changed while shopping. Walk to the door before
                     // planning the outside trip, even when the next stop is urgent.
                     let c = &mut self.citizens[idx];
                     let start = [c.pos[0], v.floor_y, c.pos[1]];
-                    if let CitizenLeg::InVenue { stage, nav_path, nav_idx, slot_id, .. } = &mut c.leg {
+                    if self.enable_cafe_life && crate::cafe_life::rise(&mut c.leg) {
+                        // up from the chair first
+                    } else if let CitizenLeg::InVenue { stage, nav_path, nav_idx, slot_id, .. } = &mut c.leg {
                         *slot_id = None;
                         *stage = VenueStage::ExitVenue;
                         *nav_path = v.find_path(start, v.entrance_outside);
@@ -3709,6 +3739,8 @@ impl LifeSim {
             HeldPropKind::Umbrella
         } else if prev_prop == HeldPropKind::GroceryBag {
             HeldPropKind::GroceryBag
+        } else if self.enable_cafe_life && prev_prop == HeldPropKind::CoffeeCup {
+            HeldPropKind::CoffeeCup // to go
         } else if dest_kind == PlaceKind::Workplace {
             HeldPropKind::Briefcase
         } else {
@@ -5056,6 +5088,7 @@ impl LifeSim {
                     let stage = match vkind {
                         VenueKind::Supermarket => VenueStage::EnterVestibule,
                         VenueKind::House => VenueStage::HomeRest,
+                        VenueKind::Cafe if self.venues.get(vid).is_some_and(|v| v.counter.is_some()) => VenueStage::CafeEnter,
                         VenueKind::Cafe | VenueKind::Office => VenueStage::LeisureSeat,
                     };
                     let shelves = 2 + (Key::new().int(self.seed as u64).str("-sh-").int(cid as u64).draw() * 2.0) as u8;
@@ -5758,13 +5791,23 @@ impl LifeSim {
             let wp_occupied = all_peds.iter().any(|p| {
                 p.id != own_id && geom::hypot(p.pos[0] - wp[0], p.pos[1] - wp[2]) < 0.75
             });
-            if d <= step.max(0.22) || (!is_queue_slot && d <= 1.05 && (wp_occupied || stuck_s >= 1.8)) {
+            // a chair is walked up to, whoever sits on the next one
+            let to_chair = stage == VenueStage::CafeSitDown && nav_idx + 1 == nav_path.len();
+            if d <= step.max(0.22) || (!is_queue_slot && d <= 1.05 && (wp_occupied && !to_chair || stuck_s >= 1.8)) {
                 if !wp_occupied && (net.walk_map.is_none() || d <= step) {
                     self.citizens[idx].pos = [wp[0], wp[2]];
                 }
                 self.citizens[idx].y = wp[1];
                 self.walk_stuck_s.remove(&cid);
                 nav_idx += 1;
+                // Only the last point of the way is where somebody was going: in a walk-in cafe nobody
+                // orders, sits down or leaves at a corner on the way.
+                if nav_idx < nav_path.len() && self.venues.get(venue_id).is_some_and(|v| v.counter.is_some()) {
+                    self.citizens[idx].leg = CitizenLeg::InVenue {
+                        venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
+                    };
+                    return;
+                }
             } else {
                 let own_r = if self.citizens[idx].held_prop == HeldPropKind::ShoppingCart { 0.46 } else { 0.34 };
                 let desired = [dx / d * walk_speed, dz / d * walk_speed];
@@ -5826,6 +5869,13 @@ impl LifeSim {
         match stage {
             VenueStage::CashierDuty | VenueStage::HomeRest | VenueStage::LeisureSeat => {
                 // Stay at register / seat / bed until next daily schedule block triggers departure.
+            }
+            VenueStage::CafeEnter | VenueStage::CafeWait | VenueStage::CafePickup | VenueStage::CafeWork
+            | VenueStage::CafeSitDown | VenueStage::CafeSeated | VenueStage::CafeStandUp => {
+                self.step_cafe(idx, dt, venue_id, &mut stage, &mut nav_path, &mut nav_idx, &mut slot_id, &mut dwell_s, &mut checkout_lane);
+            }
+            VenueStage::CheckoutRegister if self.venues.get(venue_id).is_some_and(|v| v.counter.is_some()) => {
+                self.step_cafe(idx, dt, venue_id, &mut stage, &mut nav_path, &mut nav_idx, &mut slot_id, &mut dwell_s, &mut checkout_lane);
             }
             VenueStage::CheckoutQueue | VenueStage::CheckoutRegister => {
                 // Handled by `Venue::step` -> emits `ShopperCheckoutComplete` transitioning to `ExitVenue`.
@@ -6307,6 +6357,7 @@ impl LifeSim {
                 1.0
             };
 
+            let (hint_progress, cup) = if self.enable_cafe_life { self.manner(c) } else { crate::cafe_life::NO_MANNER };
             out.npc_rich.push(NpcRichState {
                 walker_id,
                 citizen_id: c.id,
@@ -6323,6 +6374,8 @@ impl LifeSim {
                 held_prop,
                 activity_hint: final_activity_hint,
                 social_state: final_social_state,
+                hint_progress,
+                set_down: [(cup[0] - origin[0]) as f32, cup[1] as f32, (cup[2] - origin[1]) as f32],
                 social_partner: c.last_social.partner_id,
                 car_access,
                 car_access_progress,
@@ -6387,6 +6440,14 @@ impl LifeSim {
                 VenueStage::CheckoutRegister => NpcActivityHint::ShopCheckout,
                 VenueStage::CashierDuty => NpcActivityHint::CashierScan,
                 VenueStage::LeisureSeat => NpcActivityHint::SitCafe,
+                VenueStage::CafeSeated if c.held_prop == HeldPropKind::CoffeeCup => NpcActivityHint::SitDrink,
+                VenueStage::CafeSeated if c.held_prop == HeldPropKind::Phone => NpcActivityHint::SitPhone,
+                VenueStage::CafeSeated => NpcActivityHint::SitCafe,
+                VenueStage::CafeSitDown => NpcActivityHint::SitDown,
+                VenueStage::CafeStandUp => NpcActivityHint::StandUp,
+                VenueStage::CafeWait if c.held_prop == HeldPropKind::Phone => NpcActivityHint::WaitPhone,
+                VenueStage::CafeEnter | VenueStage::CafeWait | VenueStage::CafePickup => NpcActivityHint::ShopQueueWait,
+                VenueStage::CafeWork => NpcActivityHint::CashierScan,
                 VenueStage::HomeRest => NpcActivityHint::Idle,
                 VenueStage::ExitVenue => NpcActivityHint::CarryBagWalk,
             };

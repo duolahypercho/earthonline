@@ -1,0 +1,19 @@
+{
+ "item": "table_low_wood",
+ "front": "+Z",
+ "front_is": "long-side",
+ "boxes": [
+  {
+   "min": [
+    -0.4581,
+    0.0,
+    -0.22
+   ],
+   "max": [
+    0.4581,
+    0.5331,
+    0.22
+   ]
+  }
+ ]
+}

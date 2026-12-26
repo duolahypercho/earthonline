@@ -24,7 +24,7 @@ pub(crate) fn enabled() -> bool {
 }
 
 #[cfg(test)]
-fn with_test_samples<R>(on: bool, body: impl FnOnce() -> R) -> R {
+pub(crate) fn with_test_samples<R>(on: bool, body: impl FnOnce() -> R) -> R {
     struct Restore(Option<bool>);
     impl Drop for Restore {
         fn drop(&mut self) { SCOPED.with(|s| s.set(self.0)); }

@@ -1,0 +1,26 @@
+{
+ "item": "ceiling_lamp_globe",
+ "units": "m, +Y up, +Z front, item origin",
+ "front": "+Z",
+ "front_is": "any",
+ "bulb": [
+  -0.0006,
+  -0.3929,
+  0.0012
+ ],
+ "parts": [
+  {
+   "name": "shade",
+   "node": "shade",
+   "asset": "ceiling_lamp_globe__shade",
+   "loaded_at": "item origin",
+   "motion": null,
+   "note": "separate so its material and light can be set; it does not move",
+   "pivot": [
+    -0.0006,
+    -0.438,
+    0.0012
+   ]
+  }
+ ]
+}

@@ -62,7 +62,7 @@ use eo_render::{GpuContext, GpuOptions, QUERIES_PER_FRAME, Renderer, Targets, re
 use eo_sim::output::{AgentBuffer, AgentInstance};
 use glam::{DVec3, Vec3};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -122,6 +122,14 @@ impl Default for Presence {
     }
 }
 
+/// Whether cars leave a crash record and fold up in a crash on a line that says nothing of it, as
+/// in normal play (play.rs `play_look_defaults_with`): for the server a window hosts. Another
+/// server says for itself whether its cars fold (`eo_net::proto::Accept::folds`).
+fn cars_fold(raw: &[String]) -> [bool; 2] {
+    let car_damage = crate::play::group_flag_default(raw, "--car-damage", "--no-car-damage", "--car-full", "--no-car-full", true);
+    [car_damage, car_damage && crate::play::flag_default(raw, "--crash-crumple", "--no-crash-crumple", true)]
+}
+
 /// The hook main.rs calls: None unless `--connect` is on the command line.
 pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
@@ -152,6 +160,11 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_street::options::set_real_switchbacks_from_args(&raw);
         args.lighting_launch.apply_auxiliary(&raw, &args.look);
         eo_render::rt_match::set_from_args(&raw); // (`--rt-scene-match`) before the traced scene or the agents
+        if o.mode == Mode2::Window {
+            let [car_damage, folds] = cars_fold(&raw);
+            eo_player::damage::set_car_damage(car_damage);
+            eo_player::vehicle::settings::set_crash_crumple(folds);
+        }
         Ok((args, o))
     }).and_then(|(mut args, o)| match o.mode {
         Mode2::Window => {
@@ -295,8 +308,11 @@ fn base_args() -> Args {
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        fleet_v5: false,
+        sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true,
@@ -354,6 +370,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     let mut it = raw.iter();
     while let Some(s) = it.next() {
+        if let Some(n) = crate::house_plans_switch(s, it.as_slice().first().map(String::as_str)) {
+            it.by_ref().take(n).for_each(drop); // the plan id, if one was given
+            continue;
+        }
         if let Some(n) = tier.take(s, it.as_slice().first().map(String::as_str))? {
             it.by_ref().take(n).for_each(drop); // the value it took, if any
             continue;
@@ -544,6 +564,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::rt_match::SWITCHES.contains(&s) => {} // read by its crate (`--rt-scene-match`, set in `intercept`)
             "--pane-reflectance" | "--no-pane-reflectance" => {} // read by eo-render `rooms::RoomFixes`
             "--window-daylight" | "--no-window-daylight" => {} // read by eo-render `rooms::RoomFixes`
+            "--glass-detail" | "--no-glass-detail" => {} // read by eo-render `rt_reflect::glass_detail_from_args`
+            "--real-windows" | "--no-real-windows" => {} // read by eo-render `rooms::real_windows`
             "--adaptive-glass" | "--no-adaptive-glass" => {}
             "--glass-reproject" | "--no-glass-reproject" => {} // read by eo-render `rt_reflect::glass_reproject_from_args`
             // (`--car-rt-maps`, render-only) the near cars' traced maps (eo-render `agents::set_car_rt_maps`)
@@ -552,6 +574,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-split" | "--no-car-split" => eo_render::agents::set_car_split(s == "--car-split"),
             // (`--car-glass-master`, render-only) the windows by position and body type (eo-render `agents::set_car_glass_master`)
             "--car-glass-master" | "--no-car-glass-master" => eo_render::agents::set_car_glass_master(s == "--car-glass-master"),
+            // (`--car-day-glass`, render-only) dark cabins and windows that show what their ray met (eo-render `agents::set_car_day_glass`)
+            "--car-day-glass" | "--no-car-day-glass" => eo_render::agents::set_car_day_glass(s == "--car-day-glass"),
+            // (`--car-fleet-finish`, render-only) the fleet's metallic paint by record (eo-render `agents::set_car_fleet_finish`)
+            "--car-fleet-finish" | "--no-car-fleet-finish" => eo_render::agents::set_car_fleet_finish(s == "--car-fleet-finish"),
             // (`--car-lamp-master`, render-only) the cars' lamps from their records (eo-render `car_lamp_master`)
             "--car-lamp-master" | "--no-car-lamp-master" => eo_render::car_lamp_master::set_car_lamp_master(s == "--car-lamp-master"),
             // (`--car-wheel-master`, render-only) the wheels from their records (eo-render `car_wheel_master`)
@@ -563,10 +589,22 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             }
             // (`--car-damage`) the server keeps the crash record and sends it (`--connect local`'s server too)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
+            // (`--crash-crumple`) its cars fold up in a crash, with the record; in a window both are on (`cars_fold`)
+            "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
+            // (`--car-tyre-slip`) wheels that lock and spin, on both sides (`--connect local`'s server too)
+            "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
+            // (`--car-own-drive`) each car's own power and top speed, on both sides
+            "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
             // (`--car-wear`, render-only) the fleet bodies' baked masks (eo-render `car_wear::set_car_wear`)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
+            // (`--car-live-look`, render-only) the cars' look constants from the material buffer (eo-render `car_records::set_live_look`)
+            "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
             // (`--car-decals`, render-only) the cars' stickers (eo-render `car_decals::set_car_decals`)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
+            // (`--settings-layer <file>`) scoped settings to start with (scoped_settings.rs)
+            "--settings-layer" => crate::scoped_settings::load(&val()?)?,
+            // (`--car-full`; each single switch wins) the seven car switches together (car_full.rs)
+            "--car-full" | "--no-car-full" => crate::car_full::set(raw, s == "--car-full"),
             "--no-vsync" => a.vsync = false,
             "--hdr" => a.hdr = true,
             "--no-hdr" => a.hdr = false,
@@ -618,8 +656,13 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--people-gait" | "--no-people-gait" => o.people_gait = Some(s == "--people-gait"),
             "--hero-locomotion" | "--no-hero-locomotion" => o.hero_locomotion = Some(s == "--hero-locomotion"),
             "--npc-hero-gait" | "--no-npc-hero-gait" => o.npc_hero_gait = Some(s == "--npc-hero-gait"),
+            "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (off by default)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
+            "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (off by default)
+            "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (off by default)
+            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
+            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-thread-priority" => a.perf.thread_priority = false,
             "--no-submit-pacing" => a.perf.submit_pacing = false,
@@ -684,6 +727,91 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             // the kit look switches (main.rs `kit_look_switch`): the client plans the buildings it draws
             flag if crate::kit_look_switch(flag) => {}
             s if eo_render::street_render::accepts(s) => {} // read by eo-render (street_render.rs)
+            s if eo_render::virtual_texture::visible::accepts(s) => {} // read by eo-render (virtual_texture/visible.rs)
+            s if eo_render::virtual_texture::resolved::accepts(s) => {} // read by eo-render (virtual_texture/resolved.rs)
+            s if eo_render::lawn_blades::depth_first::accepts(s) => {} // read by eo-render (lawn_blades/depth_first.rs)
+            s if eo_render::rest_order::accepts(s) => {} // read by eo-render (rest_order.rs)
+            s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
+            s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
+            s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
+            s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
+            s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
+            s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
+            s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
+            s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
+            s if eo_render::one_light_cache::accepts(s) => {} // read by eo-render (one_light_cache.rs)
+            s if eo_render::lamps_once::accepts(s) => {} // read by eo-render (lamps_once.rs)
+            s if eo_render::storey_lamps::accepts(s) => {} // read by eo-render (storey_lamps.rs)
+            s if eo_render::seamless_detail::accepts(s) => {} // read by eo-render (seamless_detail.rs)
+            s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
+            s if eo_render::probe_handover::accepts(s) => {} // read by eo-render (probe_handover.rs)
+            s if eo_render::thin_edges::accepts(s) => {} // read by eo-render (thin_edges.rs)
+            s if eo_render::fence_boards::accepts(s) => {} // read by eo-render (fence_boards.rs)
+            s if eo_render::one_exposure_meter::accepts(s) => {} // read by eo-render (one_exposure_meter.rs)
+            s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
+            s if eo_render::foot_dirt::accepts(s) => {} // read by eo-render (foot_dirt.rs)
+            s if eo_render::sill_runs::accepts(s) => {} // read by eo-render (sill_runs.rs)
+            s if eo_render::front_yard::PLAIN_SWITCHES.contains(&s) => {} // read by eo-render (front_yard.rs)
+            s if eo_render::front_fit::SWITCHES.contains(&s) => {} // read by eo-render (front_fit.rs)
+            s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
+            s if eo_render::radiance_cache::accepts_local_light(s) => {} // read by eo-render (radiance_cache.rs)
+            s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
+            s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
+            s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
+            s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
+            s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
+            s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)
+            s if eo_render::pane_mirror::accepts(s) => {} // read by eo-render (pane_mirror.rs)
+            s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
+            s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
+            s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
+            s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
+            s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
+            s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
+            s if eo_render::rooms_reflect_rooms::accepts(s) => {} // read by eo-render (rooms_reflect_rooms.rs)
+            s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
+            s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
+            s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
+            s if crate::measured::accepts(s) => {} // read by main (measured.rs)
+            s if eo_render::one_joint::accepts(s) => {} // read by eo-render (one_joint.rs)
+            s if eo_render::even_classes::accepts(s) => {} // read by eo-render (even_classes.rs)
+            s if eo_render::class_turns::accepts(s) => {} // read by eo-render (class_turns.rs)
+            s if eo_render::kit::accepts_shared_room(s) => {} // read by eo-render (kit.rs)
+            s if eo_render::kit_weld::accepts(s) => {} // read by eo-render (kit_weld.rs)
+            s if eo_render::agents::accepts_by_kind(s) => {} // read by eo-render (agents/by_kind.rs)
+            s if eo_render::receivers_first::accepts(s) => {} // read by eo-render (receivers_first.rs)
+            s if eo_render::agents::depth_first::accepts(s) => {} // read by eo-render (agents/depth_first.rs)
+            s if eo_render::shadow_bounds::accepts(s) => {} // read by eo-render (shadow_bounds.rs)
+            s if eo_render::shadow_bounds::keep::accepts(s) => {} // read by eo-render (shadow_bounds/keep.rs)
+            s if eo_render::props_page_cull::accepts(s) => {} // read by eo-render (props_page_cull.rs)
+            s if eo_render::shadow_local::accepts(s) => {} // read by eo-render (shadow_local.rs)
+            s if eo_render::reflect_read_only::accepts(s) => {} // read by eo-render (reflect_read_only.rs)
+            s if eo_render::drawn_ground::accepts(s) => {} // read by eo-render (drawn_ground.rs)
+            s if crate::startup::TILE_RELEASE_SWITCHES.contains(&s) => {} // read by startup.rs
+            s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
+            s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
+            s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
+            s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
+            s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
+            s if eo_render::rt_scene::moved::accepts(s) => {} // read by eo-render (rt_scene/moved.rs)
+            s if eo_render::rt_scene::lamp_table::accepts(s) => {} // read by eo-render (rt_scene/lamp_table.rs)
+            s if eo_render::shadow_merge::SWITCHES.contains(&s) => {} // read by eo-render (shadow_merge.rs)
+            s if eo_render::ao_chain::SWITCHES.contains(&s) => {} // read by eo-render (ao_chain.rs)
+            s if eo_render::sky::POST_MRT_SWITCHES.contains(&s) => {} // read by eo-render (sky.rs)
+            s if eo_render::early_tests::accepts(s) => {} // read by eo-render (early_tests.rs)
+            s if eo_render::small_tiles::accepts(s) => {} // read by eo-render (small_tiles.rs)
+            s if eo_render::people_hero::station_lamps::accepts(s) => {} // read by eo-render (people_hero/station_lamps.rs)
+            s if eo_render::people_hero::bounce_light::accepts(s) => {} // read by eo-render (people_hero/bounce_light.rs)
+            s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
+            s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
+            s if eo_render::pipeline_threads::loop_switch(s) => {}
+            s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
+            s if eo_render::settled_uniforms::accepts(s) => {}
+            s if eo_render::frame_order::accepts(s) => {}
+            s if eo_render::pipeline_threads::archive_switch(s) => {}
+            "--indirect-validation" | "--no-indirect-validation" => a.indirect_validation = s == "--indirect-validation",
+            s if eo_render::pipeline_threads::command_buffer_switch(s) => {}
+            s if eo_render::icb_draws::SWITCHES.contains(&s) || eo_render::icb_draws::RAY_SWITCHES.contains(&s) || eo_render::icb_draws::COLOUR_SWITCHES.contains(&s) => {} // read by eo-render (icb_draws.rs)
             // the underwater environment's opt-in parts (render-only; main's `apply_cove_look` reads them)
             s if eo_render::ocean_life::is_env_switch(s) => {}
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)
@@ -782,6 +910,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     {
         a.studio_cars = true;
     }
+    crate::bus_livery_needs(raw, &mut a);
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;
@@ -828,6 +957,7 @@ impl NetOpts {
         eo_server::ServerConfig { hour, day_rate, weather, weather_seed: self.weather_seed,
             traffic_contact: crate::last_switch("traffic-contact").unwrap_or(false),
             car_damage: eo_player::damage::car_damage(),
+            crash_crumple: eo_player::vehicle::settings::of(eo_player::vehicle::settings::Car::Sedan).crash_crumple,
             weather_start_tick: self.weather_start_tick, weather_physics: self.weather_physics, ..Default::default() }
     }
 }
@@ -897,6 +1027,16 @@ fn server_addr(world: &World, game: &Arc<GameWorld>, o: &NetOpts, around: [f64; 
 /// Remote player paints (the civilian set's, by player id).
 const PAINTS: [&str; 6] = ["#2f5d8c", "#d9d4c7", "#1d1f22", "#6b7a3a", "#c9a227", "#7c2f3e"];
 
+/// `paint` on `model` in place of the colour `old`. A model that carries paint schemes
+/// (`--bus-livery`) keeps `old`'s scheme number, which sits in the colour's lowest bits.
+fn online_paint(lib: &eo_agents::library::Library, model: u32, old: u32, paint: &str) -> u32 {
+    let color = eo_agents::hex_packed(paint);
+    if lib.models.get(model as usize).and_then(eo_agents::bus_livery::first_row).is_none() {
+        return color;
+    }
+    eo_agents::bus_livery::encode(color, eo_agents::bus_livery::decode(old))
+}
+
 fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
     // The server puts the model above the brake and driver bits.
     eo_player::vehicle::VehicleModel::from_code(((flags >> 2) & 7) as u8).unwrap_or_default()
@@ -930,6 +1070,8 @@ pub struct NetSession {
     pub region_visit: Option<eo_net::planet::Visit>,
     /// (`--car-damage` on the server) the cars' crash records as the server sent them, by network id.
     pub damage: eo_player::damage::DamageBook,
+    /// (`--crash-crumple` on the server) the settled dents of this player's cars, for the predictor.
+    own_dents: BTreeMap<usize, Vec<eo_player::crash_marks::Dent>>,
     bodies: HashMap<u32, RemoteBody>,
     /// The other players drawn this frame (feet, facing, emote), for the name tags.
     pub others: Vec<Other>,
@@ -1042,6 +1184,7 @@ impl NetSession {
             names: HashMap::new(),
             region_visit: None,
             damage: Default::default(),
+            own_dents: BTreeMap::new(),
             bodies: HashMap::new(),
             others: vec![],
             tag_alpha: HashMap::new(),
@@ -1095,7 +1238,15 @@ impl NetSession {
             if v.player == self.client.player_id() { self.region_visit = Some(v); }
             return;
         }
-        if let Some((id, record)) = eo_net::car_damage::read(m) {
+        if let Some((id, record, folding)) = eo_net::car_damage::read_folding(m) {
+            let first = eo_net::snapshot::net_id(CLASS_PLAYER_CAR, self.client.player_id() * 16);
+            if let Some(car) = id.checked_sub(first).filter(|car| *car < 16) {
+                let dents = record.dents[..record.dents.len() - folding].to_vec();
+                if let Some(p) = &mut self.pred {
+                    p.know_dents(car as usize, dents.clone());
+                }
+                self.own_dents.insert(car as usize, dents);
+            }
             self.damage.put(u64::from(id), record);
             return;
         }
@@ -1163,6 +1314,7 @@ impl NetSession {
                 Event::Accepted(a) => {
                     self.region_visit = None;
                     self.cars = a.car_spawns.clone();
+                    self.own_dents.clear();
                     // Joining: the collision world around the player is built on a thread.
                     let game = self.game.clone();
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -1172,6 +1324,9 @@ impl NetSession {
                             let r = (|| -> Result<(Player, CollisionWorld, u32, eo_net::weather::WeatherEpoch)> {
                                 let s = read_player_state(&a.state).map_err(|e| anyhow!("{e}"))?;
                                 let mut cw = game.collision_world(2);
+                                if a.folds {
+                                    eo_net::game::fold_cars(&mut cw);
+                                }
                                 let p = rebuild_player(&mut cw, &s, &a.car_spawns);
                                 Ok((p, cw, a.input_seq, a.weather))
                             })();
@@ -1198,10 +1353,15 @@ impl NetSession {
             if let Ok(r) = rx.try_recv() {
                 self.joining = None;
                 match r {
-                    Ok((p, cw, seq, weather)) => match self.pred.as_mut() {
-                        Some(pr) => pr.reset_with_weather(p, cw, seq, weather),
-                        None => self.pred = Some(Predictor::with_weather(p, cw, seq, weather)),
-                    },
+                    Ok((p, cw, seq, weather)) => {
+                        match self.pred.as_mut() {
+                            Some(pr) => pr.reset_with_weather(p, cw, seq, weather),
+                            None => self.pred = Some(Predictor::with_weather(p, cw, seq, weather)),
+                        }
+                        for (&car, dents) in &self.own_dents {
+                            self.pred.as_mut().unwrap().know_dents(car, dents.clone());
+                        }
+                    }
                     Err(e) => eprintln!("net: join failed: {e:#}"),
                 }
             }
@@ -1466,7 +1626,7 @@ impl NetSession {
                     e.model = lib.meta.people_models[look as usize % lib.meta.people_models.len()];
                     e.scale = lib.meta.model_scale(e.model) as f32;
                 } else {
-                    e.color = eo_agents::hex_packed(PAINTS[look as usize % PAINTS.len()]);
+                    e.color = online_paint(lib, e.model, e.color, PAINTS[look as usize % PAINTS.len()]);
                 }
             }
         }
@@ -3284,6 +3444,34 @@ mod net_shots {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn bus_livery_number_survives_the_online_paint() {
+        use eo_agents::bus_livery::{decode, encode};
+        let mut lib = eo_agents::library::Library { models: vec![Default::default(); 2], ..Default::default() };
+        (lib.models[1].class, lib.models[1].joints) = (eo_agents::CLASS_VEHICLE, 1);
+        for paint in super::PAINTS {
+            let plain = eo_agents::hex_packed(paint);
+            let old = encode(0xff10_2030, 7);
+            assert_eq!(super::online_paint(&lib, 0, old, paint), plain, "a model without schemes");
+            let kept = super::online_paint(&lib, 1, old, paint);
+            assert_eq!((decode(kept), kept), (7, encode(plain, 7)));
+        }
+    }
+
+    #[test]
+    fn cars_fold_online_as_in_play_each_part_with_its_kill_switch() {
+        let of = |line: &[&str]| super::cars_fold(&line.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(of(&["--connect", "local"]), [true, true]);
+        assert_eq!(of(&["--connect", "local", "--no-crash-crumple"]), [true, false]);
+        for line in [&["--no-car-damage"][..], &["--no-car-damage", "--crash-crumple"], &["--no-car-full"]] {
+            assert_eq!(of(line), [false, false], "{line:?}");
+        }
+        assert_eq!(of(&["--no-crash-crumple", "--crash-crumple"]), [true, true], "the last word wins");
+        for name in ["--no-car-damage", "--no-crash-crumple"] {
+            super::census_parse(name).unwrap();
+        }
+    }
 
     #[test]
     fn emerald_luxe_keeps_its_model_and_paint_in_vehicle_snapshots() {

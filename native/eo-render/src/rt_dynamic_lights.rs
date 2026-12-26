@@ -339,8 +339,9 @@ impl RtDynamicLightsExtractor {
 
         let head_cos_outer = HEADLIGHT_OUTER_RAD.cos();
         let head_cos_inner = HEADLIGHT_INNER_RAD.cos();
-        let tail_cos_outer = (eo_sky::lights::REAR_OUTER_DEG as f32).to_radians().cos();
-        let tail_cos_inner = (eo_sky::lights::REAR_INNER_DEG as f32).to_radians().cos();
+        let (tail_inner, tail_outer) = crate::car_lamp_master::rear_cone_deg();
+        let tail_cos_outer = (tail_outer as f32).to_radians().cos();
+        let tail_cos_inner = (tail_inner as f32).to_radians().cos();
         // (`--car-lamp-master`) the records' rear set in eo-sky's place (car_lamp_master.rs, item 2)
         let rear = crate::car_lamp_master::rear(crate::car_lamp_master::Rear {
             tail_cd: eo_sky::lights::REAR_TAIL_CD,

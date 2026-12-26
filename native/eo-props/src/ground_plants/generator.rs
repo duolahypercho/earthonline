@@ -211,6 +211,7 @@ enum Shape {
     Spatulate,
     Runcinate,
     Obcordate,
+    Obovate,
 }
 
 fn half_width(shape: Shape, t: f32) -> f32 {
@@ -235,6 +236,8 @@ fn half_width(shape: Shape, t: f32) -> f32 {
         }
         // heart-shaped, widest by the notched end (the notch: `Blade::notch`).
         Shape::Obcordate => (t.powf(0.55) * 1.12).min(1.0) * if t > 0.92 { 0.85 } else { 1.0 },
+        // egg-shaped, widest past the middle, its tip blunt.
+        Shape::Obovate => if t > 0.92 { 0.5 } else { (PI * t.powf(1.35)).sin().max(0.0).powf(0.7) },
     }
 }
 
@@ -456,6 +459,23 @@ impl Gen {
         }
     }
 
+    /// A clover's head: `n` florets standing out from its middle all round, the lowest
+    /// (the oldest) in `aged` and hanging.
+    fn globe(&mut self, p: V, rad: f32, n: u32, fresh: V, aged: V, r: &mut Rng) {
+        // (every floret as one leaf-shaped petal; fewer and wider past the near level)
+        let (n, wide) = if self.level == 0 { (n, 0.44) } else { (8, 0.9) };
+        for k in 0..n {
+            let z = 1.0 - 1.85 * (k as f32 + 0.5) / n as f32;
+            let a = k as f32 * GOLDEN;
+            let rr = (1.0 - z * z).max(0.0).sqrt();
+            let sag = if z < -0.3 { 0.5 } else { 0.0 };
+            let d = norm([rr * a.cos(), z - sag, rr * a.sin()]);
+            let c = if z < -0.3 { aged } else { fresh };
+            // (from its outer end inward: broadest out there, so the head closes to a globe)
+            self.diamond(madd(p, d, rad), mul(d, -1.0), ortho(d), 0.9 * rad, wide * rad, vary(c, r, 0.06, 0.02), Part::Flower);
+        }
+    }
+
     /// A seed head (a dandelion's clock): a low sphere of white pappus.
     fn puff(&mut self, p: V, rad: f32, r: &mut Rng) {
         let c = [0.7, 0.7, 0.68];
@@ -529,6 +549,7 @@ fn fit(g: &mut Gen, from: usize, h: f32, w: f32) {
 
 /// Oxalis: petioles from the bulb, each with three folded heart-shaped leaflets;
 /// in flower, scapes over the leaves with umbels of yellow five-petalled cups.
+/// White clover too: rounder, flatter, unflecked leaflets and globe heads.
 fn trifoliate(g: &mut Gen, sp: &Species, r: &mut Rng, bloom: bool) {
     let n = r.int(sp.leaves);
     let spread = r.range(sp.spread_m);
@@ -537,6 +558,8 @@ fn trifoliate(g: &mut Gen, sp: &Species, r: &mut Rng, bloom: bool) {
     let stem = lin3(sp.stem_srgb);
     let grow = g.grow_k();
     let lean = [r.sym(0.25), 0.0, r.sym(0.25)];
+    let clover = sp.leaf_shape == "obovate";
+    let (shape, segs) = if clover { (Shape::Obovate, g.segs(3).max(2)) } else { (Shape::Obcordate, g.segs(2)) };
     for k in 0..n {
         let az = k as f32 * GOLDEN + r.sym(0.5);
         let out = 0.5 * spread * r.f().sqrt();
@@ -545,25 +568,48 @@ fn trifoliate(g: &mut Gen, sp: &Species, r: &mut Rng, bloom: bool) {
         let mid = [tip[0] * 0.35, h * 0.6, tip[2] * 0.35];
         let l = r.range(sp.leaf_len_m);
         let w = r.range(sp.leaf_wid_m);
-        let droop = 0.15 + 0.35 * r.f();
-        let fold = 0.15 + 0.45 * r.f();
-        let flecked = r.f() < 0.3;
+        let droop = (0.15 + 0.35 * r.f()) * if clover { 0.4 } else { 1.0 };
+        let fold = (0.15 + 0.45 * r.f()) * if clover { 0.4 } else { 1.0 };
+        let flecked = r.f() < 0.3 && !clover;
+        let notch = if clover { 0.04 } else { 0.12 };
         let c = leaf_c(sp, r, base, 0.1, 0.04);
         let rot0 = r.f() * std::f32::consts::TAU;
         if !g.kept(k) {
             continue;
         }
-        g.diamond([0.0, 0.0, 0.0], mid, ortho(norm(mid)), dot(mid, mid).sqrt() + 0.002, 0.0025, stem, Part::Stem);
-        g.diamond(mid, sub(tip, mid), ortho(norm(sub(tip, mid))), dot(sub(tip, mid), sub(tip, mid)).sqrt() + 0.002, 0.0022, stem, Part::Stem);
+        if clover {
+            // from a creeping stem that roots as it goes, so each leaf stands over its own foot.
+            let foot = [tip[0] * 0.8, 0.0, tip[2] * 0.8];
+            let up = sub(tip, foot);
+            g.diamond(foot, up, ortho(norm(up)), dot(up, up).sqrt() + 0.001, 0.0015, stem, Part::Stem);
+        } else {
+            g.diamond([0.0, 0.0, 0.0], mid, ortho(norm(mid)), dot(mid, mid).sqrt() + 0.002, 0.0025, stem, Part::Stem);
+            g.diamond(mid, sub(tip, mid), ortho(norm(sub(tip, mid))), dot(sub(tip, mid), sub(tip, mid)).sqrt() + 0.002, 0.0022, stem, Part::Stem);
+        }
         for j in 0..3 {
             let a = rot0 + j as f32 * std::f32::consts::TAU / 3.0;
             let d = dir_ae(a, -droop);
             // (a third of the leaves carry the species' dark flecks near the leaflet's base.)
             let c0 = if flecked { mul(c, 0.55) } else { mul(c, 0.85) };
-            g.blade(&Blade { base: tip, dir: d, up: face_up(d), len: l * grow, wid: w * grow, segs: g.segs(2), shape: Shape::Obcordate, fold, curl: -0.25, twist: r.sym(0.2), notch: 0.12, c0, c1: c, part: Part::Leaf });
+            g.blade(&Blade { base: tip, dir: d, up: face_up(d), len: l * grow, wid: w * grow, segs, shape, fold, curl: -0.25, twist: r.sym(0.2), notch, c0, c1: c, part: Part::Leaf });
         }
     }
-    if bloom {
+    if bloom && clover {
+        let f = sp.flower.as_ref().unwrap();
+        for k in 0..r.int(f.count) {
+            // the stalk carries its head clear of the leaves.
+            let h = r.range(f.scape_m).max(height + r.range(f.size_m));
+            let az = r.f() * std::f32::consts::TAU;
+            let top = [az.cos() * spread * 0.25, h, az.sin() * spread * 0.25];
+            let florets = r.int(f.florets);
+            let size = r.range(f.size_m);
+            if !g.kept(100 + k) {
+                continue;
+            }
+            g.tube(&[[0.0, 0.0, 0.0], [top[0] * 0.4, h * 0.55, top[2] * 0.4], top], 0.0011, 0.0009, 3, stem, stem, Part::Stem);
+            g.globe(top, 0.5 * size * grow, florets, lin3(f.srgb[0]), lin3(f.srgb[1]), r);
+        }
+    } else if bloom {
         let f = sp.flower.as_ref().unwrap();
         let col = flower_colour(sp, r);
         for k in 0..r.int(f.count) {

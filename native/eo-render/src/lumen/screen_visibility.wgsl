@@ -12,7 +12,6 @@ var<private> lp_address: LpScreenAddress;
 struct LpVisibility {
     status: u32,   // 0 unverified, 1 clear, 2 blocked
     span: f32,
-    blocker: f32,
     incidence: f32,
     displacement: f32,
 }
@@ -50,8 +49,6 @@ fn lp_screen_visibility(start: vec3f) -> LpVisibility {
     check.incidence = abs(dot(direction, n));
     // No terminal hit tolerance. A cutout-aware blocker anywhere between
     // the production surface biases disqualifies this screen candidate.
-    let h = rt_hit_ex(start, direction, 0., distance_to_surface, false, distance_to_surface + 1.);
-    check.status = select(1u, 2u, h.hit);
-    check.blocker = select(0., h.t, h.hit);
+    check.status = select(1u, 2u, rt_blocked(start, direction, 0., distance_to_surface));
     return check;
 }

@@ -7,6 +7,7 @@ use eo_kit::presidio;
 
 #[test]
 fn every_documented_record_is_on_the_post_and_draws_its_finish() {
+    let _settings = crate::facade_settings();
     eo_kit::wall_paint::pin(true);
     presidio::pin(true);
     let root = eo_kit::repo_root().expect("repo root");

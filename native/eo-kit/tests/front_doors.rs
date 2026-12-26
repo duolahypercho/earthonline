@@ -7,6 +7,7 @@ use eo_kit::pipeline::plan_building;
 
 #[test]
 fn stucco_rows_have_a_front_door_to_open() {
+    let _still = crate::settings_still();
     let root = eo_kit::repo_root().expect("repo root");
     let (city, kc) = KitCity::load(&root).expect("city");
     let pf = eo_data::roof_colours::PlanFrame::from_meta(&city.meta);

@@ -1,0 +1,19 @@
+{
+ "item": "television_tube_small",
+ "front": "+Z",
+ "front_is": "screen",
+ "boxes": [
+  {
+   "min": [
+    -0.3,
+    0.0,
+    -0.2354
+   ],
+   "max": [
+    0.3,
+    0.4568,
+    0.2354
+   ]
+  }
+ ]
+}

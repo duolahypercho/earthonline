@@ -60,8 +60,9 @@ fn resolve_shader(hemisphere: bool) -> String {
     before("    let seed = vec2u(", r#"    // The sea uses its geometric horizon independently of wave slope.
     var horizon = g.xyz;
     if (lk_regional_view()) {
-        let raw = textureLoad(rr_gb_n, px, 0).xyz * 2. - 1.;
-        if (rr_is_sea(raw)) {
+        // (a pane's length holds bits of its direction, look_common.wgsl `lk_pane_pack`)
+        let raw = textureLoad(rr_gb_n, px, 0);
+        if (raw.a < 0.85 && rr_is_sea(raw.xyz * 2. - 1.)) {
             horizon = rr_sea_up((origin + rr.cam.xyz).xz);
         }
     }
@@ -76,9 +77,9 @@ fn resolve_shader(hemisphere: bool) -> String {
 
 pub(super) fn shader(mut body: String, hemisphere: bool) -> String {
     if !opaque_enabled() {
-        return body.replace("/* lr:legacy */ ", "");
+        return body.replace("/* lr:legacy */ ", "").replace("/* ro:wall */ ", "");
     }
-    body = body
+    body = crate::reflect_read_only::shader(body)
         .replace("// lr:opaque ", "")
         .replace("/* lr:legacy */", "!lumen_opaque &&");
     body.push_str(crate::wgsl!("reflection_weight.wgsl"));

@@ -32,6 +32,7 @@ struct RtRefl {
     prev_cam: vec4<f32>,
     prev_fwd: vec4<f32>,
     // dot(xyz, vec3(uv, 1)) gives the previous height per metre of view depth.
+    // w the frame of the light cells (`--reflect-hit-cache`)
     prev_height: vec4f,
     // x origin offset (m), y per metre of view depth, z the sky's share at a
     // hit, w the most frames a rough surface's history averages
@@ -48,6 +49,10 @@ struct RtRefl {
     sky_weather: vec4f,
     // half-resolution size (xy), full-resolution size (zw)
     size: vec4<u32>,
+    // (`--reflected-city`) on, where the far city starts and ends round the eye (m)
+    far_city: vec4<f32>,
+    // x (`--reflect-read-only`) 2: skip the rays the composite never reads
+    gates: vec4<u32>,
 };
 
 @group(1) @binding(0) var<uniform> rr: RtRefl;
@@ -1008,6 +1013,25 @@ fn rr_hybrid_ssr(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, vd: f32, rough: f
 // (`--interior-pbr`) rt_scene.wgsl `rt_hit_light`: this pass is the reflections, not the diffuse light.
 const RT_PASS_GI: bool = false;
 // sf:end
+// ro:on // (`--reflect-read-only`) Whether no pixel of this ray's own 2x2 block reads it: all
+// ro:on // four are walls the composite gives the raster environment (rt_composite.wgsl
+// ro:on // `rc_skip_refl`), and the ray's receiver is well inside the sealed volume (the
+// ro:on // composite's test of it, `iv_eval`, is this one's twin).
+// ro:on fn rr_read_only(px: vec2<i32>, lim: f32, seal: f32) -> bool {
+// ro:on     if (rr.gates.x != 2u || seal <= 0.75) {
+// ro:on         return false;
+// ro:on     }
+// ro:on     for (var k = 0; k < 4; k++) {
+// ro:on         let p = min(px + vec2<i32>(k & 1, k >> 1), vec2<i32>(rr.size.zw) - 1);
+// ro:on         let g = textureLoad(rr_gb_n, p, 0);
+// ro:on         if (g.a < 0.5 || g.a >= RR_GLASS_ALPHA || normalize(g.xyz * 2.0 - 1.0).y >= 0.69
+// ro:on             || textureLoad(rr_gb_c, p, 0).a < lim) {
+// ro:on             return false;
+// ro:on         }
+// ro:on     }
+// ro:on     return true;
+// ro:on }
+
 @compute @workgroup_size(8, 8)
 fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rr.size.x || gid.y >= rr.size.y) {
@@ -1105,7 +1129,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 // sf:INTERIOR_VOLUMES_ALL&HOUSE_CYCLES_PBR_ALL+
     let hc_r_lim = select(0.10, 0.18, (c.y + rr.cam.y) >= 0.0);
-    if (/* lr:legacy */ gn.a >= 0.5 && iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= hc_r_lim) {
+    if (/* ro:wall */ gn.a >= 0.5 && iv_tr.seal_sky > 0.5 && n.y < 0.70 && rough >= hc_r_lim) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
         return;
@@ -1429,17 +1453,31 @@ fn rr_share_glass(base: vec2i, gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f3
 }
 // sf:end
 
+// The lower corner of a 2 x 2 block that may share one ray.
+// sf:WHOLE_PANES-
+fn rr_share_base(g: vec2u) -> vec2i {
+    return vec2i(g * 2u);
+}
+// sf:WHOLE_PANES+
+fn rr_share_base(g: vec2u) -> vec2i {
+    // (`--whole-panes`) The blocks move with the frame, so over four frames a pixel shares with each of
+    // its neighbours: blocks that stand still leave steps two pixels wide on every mirrored edge.
+    let f = u32(rr.cam.w);
+    return vec2i(g * 2u) - vec2i(vec2u(f ^ (f >> 1u), f) & vec2u(1u));
+}
+// sf:end
+
 @compute @workgroup_size(8, 8)
 fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:ADAPTIVE_GLASS+
     // One owner per 2 x 2 block, including odd-sized active rectangles.
     // Mixed blocks take the original per-pixel path. Neither case needs a
     // second buffer, another dispatch or cross-workgroup synchronization.
-    let base = vec2i(gid.xy * 2u);
+    let base = rr_share_base(gid.xy);
     if (any(base >= vec2i(rr.size.zw))) { return; }
     for (var i = 0; i < 4; i++) {
         let px = base + vec2i(i & 1, i >> 1u);
-        if (any(px >= vec2i(rr.size.zw))) { continue; }
+        if (any(px < vec2i(0)) || any(px >= vec2i(rr.size.zw))) { continue; }
         let gn = textureLoad(rr_gb_n, px, 0);
         if (gn.a < RR_GLASS_ALPHA) { continue; }
         let c = rr_pos(px);
@@ -1485,9 +1523,49 @@ fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
 }
 
+// sf:GLASS_DETAIL+
+// (`--glass-detail`) The nearest leaf card on the pane's ray (rt_leaf.rs, the traced sun shadow's
+// own leaves, alpha tested): its distance and normal, or w = -1.
+const RR_LEAF_REACH: f32 = 160.0;
+// a mature leaf's measured reflectance in linear sRGB (props_draw.wgsl's; its luminance 0.09 is
+// within LOPEX93's 0.07 to 0.11, draw.wgsl PL_LEAF_LUM)
+const RR_LEAF_ALBEDO: vec3f = vec3f(0.060, 0.100, 0.050);
+fn rr_leaf_hit(o: vec3f, d: vec3f, tmax: f32) -> vec4f {
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_NONE, RT_MASK_LEAF_CARDS, 0.05, tmax, o, d));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        // (solid instances carry every mask bit: only the card twins count here)
+        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE
+            && (c.instance_custom_data & (RT_DYN_BIT | RT_LEAF_BIT)) == (RT_DYN_BIT | RT_LEAF_BIT)
+            && rt_leaf_card_blocks(c.instance_custom_data, c.geometry_index, c.primitive_index, c.barycentrics)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    let h = rayQueryGetCommittedIntersection(&rq);
+    if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE
+        || (h.instance_custom_data & (RT_DYN_BIT | RT_LEAF_BIT)) != (RT_DYN_BIT | RT_LEAF_BIT)) {
+        return vec4f(0.0, 1.0, 0.0, -1.0);
+    }
+    let gb = RT_LEAF_GEO_BASE_W + ((h.instance_custom_data & (RT_LEAF_BIT - 1u)) + h.geometry_index) * RT_DYN_GEO_WORDS;
+    let ia = RT_LEAF_IDX_BASE_W + rt_dyn[gb + 1u] + 3u * h.primitive_index;
+    var p: array<vec3f, 3>;
+    for (var k = 0u; k < 3u; k++) {
+        let b = RT_LEAF_VERT_BASE_W + (rt_dyn[gb] + rt_dyn[ia + k]) * 4u;
+        p[k] = vec3f(bitcast<f32>(rt_dyn[b]), bitcast<f32>(rt_dyn[b + 1u]), bitcast<f32>(rt_dyn[b + 2u]));
+    }
+    let ng = rt_proxy_normal(cross(p[1] - p[0], p[2] - p[0]), h.object_to_world, h.world_to_object);
+    let n = ng * inverseSqrt(max(dot(ng, ng), 1e-30));
+    return vec4f(select(n, -n, dot(n, d) > 0.0), h.t);
+}
+// sf:end
+
 fn rr_glass_mirror(gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f32) -> vec4f {
     let v = normalize(-c.xyz);
     var n = normalize(gn.xyz * 2.0 - 1.0);
+// sf:PANE_BITS+
+    n = lk_pane_unpack(gn.xyz);
+// sf:end
     if (dot(n, v) < 0.0) {
         n = -n;
     }
@@ -1499,7 +1577,23 @@ fn rr_glass_mirror(gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f32) -> vec4f 
     let ndotv = max(dot(n, v), 0.04);
     let graze_push = mix(0.065, 0.026, smoothstep(0.08, 0.45, ndotv));
     let o = world + n * (max(rr.params.x, graze_push) + max(rr.params.y, 0.0028) * vd);
-    let hit = rr_glass_hit(world, n, o, l, vd, rr.fwd.w);
+    rt_fine = RT_GLASS_DETAIL;
+    var hit = rr_glass_hit(world, n, o, l, vd, rr.fwd.w);
+    rt_fine = false;
+    var on_leaf = false;
+// sf:GLASS_DETAIL+
+    let leaf = rr_leaf_hit(o, l, min(select(rr.fwd.w, hit.t, hit.hit), RR_LEAF_REACH));
+    on_leaf = leaf.w > 0.0;
+    if (on_leaf) {
+        var lh: RtHit;
+        lh.hit = true;
+        lh.t = leaf.w;
+        lh.n = leaf.xyz;
+        lh.albedo = RR_LEAF_ALBEDO;
+        lh.flags = RT_HF_FOLIAGE;
+        hit = lh;
+    }
+// sf:end
     var rad: vec3<f32>;
     var t = rr.fwd.w;
     if (hit.hit) {
@@ -1526,7 +1620,7 @@ fn rr_glass_mirror(gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f32) -> vec4f 
         // shade downward/back faces to near-black against bright sky, creating harsh binary
         // cow-spot cutouts on bay windows (`r2_08`). Real leafy canopies filter overhead sky and
         // canopy bounce softly through leaf gaps while staying dark at night (`day_fol == 0`).
-        if ((hit.flags & RT_HF_FOLIAGE) != 0u) {
+        if (!on_leaf && (hit.flags & RT_HF_FOLIAGE) != 0u) {
             let day_fol = smoothstep(-0.02, 0.14, look.sun.y);
             if (day_fol > 0.001) {
                 let sky_up_f = normalize(vec3<f32>(l.x, max(l.y, 0.12), l.z) + vec3<f32>(1e-5, 0.0, 0.0));

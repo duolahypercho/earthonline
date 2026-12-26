@@ -16,6 +16,9 @@
 //! Without the switch the pass is not made: the frame and its cost are today's.
 
 mod evidence;
+mod history;
+#[cfg(test)]
+pub(crate) use history::with_requested as with_link_history;
 #[cfg(test)]
 mod sampling;
 mod support;
@@ -54,6 +57,12 @@ pub const COVERAGE_SWITCHES: [&str; 2] = [POSE_COVERAGE_ON, POSE_COVERAGE_OFF];
 const RAW_BLEND: &str = "let w = clamp(e.a, 0.0, 1.0) * lf.params.x;";
 const POSED_BLEND: &str =
     "let w = clamp(select(e.a, max(e.a, lf_pose_confidence), lf.params.z > 0.5 && lf_pose_used && e.a > 0.), 0., 1.) * lf.params.x;";
+pub const HISTORY_SWITCHES: [&str; 2] = history::SWITCHES;
+
+pub fn accepts_history(arg: &str) -> bool {
+    HISTORY_SWITCHES.contains(&arg)
+}
+
 pub const PHASE_SWITCHES: [&str; 2] = ["--lf-phase-correct", "--no-lf-phase-correct"];
 
 fn receiver_requested(raw: &[String]) -> bool {
@@ -87,6 +96,43 @@ pub fn shader_source() -> String {
     if posed::coverage_active(true, args) { posed::with_coverage(src) } else { src }
 }
 
+/// (`--one-light-cache` bit 128) the feed without the world probes: the same pixels, helpers
+/// and sum (`lf_feed`), the irradiance from the grids filled from the hit cells and the sky
+/// (sky_visibility.wgsl).
+pub(crate) fn sky_source() -> String {
+    let text = crate::wgsl!("light_field.wgsl");
+    let from = text.find("struct LfFeed").expect("light field bindings");
+    let to = text.find("@compute @workgroup_size(8, 8, 1)\nfn lf_feed(").expect("the feed");
+    let pass = format!("{}\n{}\n@compute @workgroup_size(8, 8, 1)
+fn lf_feed_sky(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    if (gid.x >= lf.size.x || gid.y >= lf.size.y) {{ return; }}
+    let hp = vec2<i32>(gid.xy);
+    let src = textureLoad(lf_ao_in, hp, 0);
+    let px = min(hp * 2, vec2<i32>(lf.size.zw) - 1);
+    let c = lf_pos(px);
+    if (c.w <= 0.0 || lf.params.x <= 0.0) {{
+        textureStore(lf_ao_out, hp, src);
+        return;
+    }}
+    let n = lf_normal(px, c.xyz);
+    let e = sv_room(c.xyz + lf.cam.xyz, n);
+    let w = clamp(e.a, 0.0, 1.0) * lf.params.x;
+    if (w <= 0.0) {{
+        textureStore(lf_ao_out, hp, src);
+        return;
+    }}
+    let eo = lf_open_irradiance(n);
+    let lo = lk_luma(eo);
+    let vis = select(1.0, clamp(lk_luma(e.rgb) / max(lo, 1e-6), 0.0, 1.0), lo > 1e-6);
+    let bounce = max(e.rgb - eo * vis, vec3<f32>(0.0)) * (src.a / LK_PI);
+    textureStore(lf_ao_out, hp, vec4<f32>(mix(src.rgb, bounce, w), mix(src.a, src.a * vis, w)));
+}}
+", &text[from..to], crate::sky_visibility::read_source());
+    // the helpers' record lines belong to the probe feed alone
+    let pass: String = pass.lines().filter(|l| !l.trim_start().starts_with("// lf-proof:")).map(|l| format!("{l}\n")).collect();
+    crate::rt_scene::module_source(&pass)
+}
+
 fn compose(guard: bool) -> String {
     let mut cache = crate::radiance_cache::sample_wgsl_at(2);
     if guard {
@@ -105,7 +151,8 @@ struct State {
     /// The copy of the target `encode_ao` wrote, read while the pass writes the target.
     src: Option<((u32, u32), wgpu::TextureView)>,
     /// The frame group and what it was made over (depth, occlusion target, copy).
-    frame_bg: Option<((wgpu::Texture, wgpu::Texture, wgpu::Texture), wgpu::BindGroup)>,
+    /// With `--one-lawn` over the scene colour too.
+    frame_bg: Option<((wgpu::Texture, wgpu::Texture, wgpu::Texture, Option<wgpu::Texture>), wgpu::BindGroup)>,
     frames: u64,
     evidence: Option<evidence::Targets>,
     candidate_contact: Option<bool>,
@@ -114,6 +161,8 @@ struct State {
     posed_visibility_used: bool,
     pose_coverage_used: bool,
     skipped: Option<&'static str>,
+    /// (`--light-field-link-history`)
+    links: history::Kept,
 }
 
 /// The forward feed (made only with `--light-field` on a traced scene with the radiance cache).
@@ -128,12 +177,23 @@ pub struct LightField {
     posed_receivers: bool,
     pose_coverage: bool,
     record: bool,
+    /// (`--one-lawn`) the frame group also holds the scene colour
+    lawn: bool,
     support: Option<support::Buffers>,
     support_unavailable: Option<&'static str>,
+    /// (`--light-field-link-history`) the feed that keeps its link answers
+    history: Option<history::Pipeline>,
+    /// (`--one-light-cache` bit 128) the sky visibility grids and the feed that reads them.
+    sky: Option<(crate::sky_visibility::SkyVisibility, wgpu::ComputePipeline)>,
     state: Mutex<State>,
 }
 
 impl crate::Renderer {
+    /// True when the forward field pipeline that keeps its link answers was built.
+    pub fn light_field_link_history(&self) -> bool {
+        self.light_field.as_ref().is_some_and(|field| field.history.is_some())
+    }
+
     /// True when the forward field pipeline was built with receiver bias.
     pub fn light_field_receiver_guard(&self) -> bool {
         self.light_field.as_ref().is_some_and(|field| field.receiver_guard)
@@ -176,12 +236,28 @@ impl LightField {
             entries.push(e(6, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None }));
             entries
         });
+        // (`--one-lawn`) the scene colour, whose alpha marks the blades
+        let lawn = crate::one_lawn::on() && !record && support.is_none();
+        let mut plain = layout_entries[..4].to_vec();
+        if lawn {
+            plain.push(e(crate::one_lawn::FIELD_BINDING, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }));
+        }
         let bgl_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("light-field-bgl-frame"),
-            entries: support_layout.as_deref().unwrap_or(&layout_entries[..if record { 5 } else { 4 }]),
+            entries: support_layout.as_deref().unwrap_or(if record { &layout_entries[..5] } else { &plain }),
         });
         let source = if record { evidence::shader_source() } else { shader_source() };
         let source = if support.is_some() { support::shader_source(source, receiver_active()) } else { source };
+        let source = if lawn { crate::one_lawn::field(&source) } else { source };
+        let history = if history::requested(crate::rt_gi::process_args()) {
+            match history::unavailable(crate::radiance_cache::native::active(), record, &device.limits()) {
+                None => Some(history::Pipeline::new(device, &plain, source.clone(), scene.bind_group_layout(), rc_bgl)),
+                Some(why) => {
+                    eprintln!("{}: {why}", history::SWITCHES[0]);
+                    None
+                }
+            }
+        } else { None };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("light_field.wgsl"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -199,7 +275,21 @@ impl LightField {
             compilation_options: Default::default(),
             cache: None,
         });
+        let sky = crate::one_light_cache::launched().then(|| {
+            let volume = crate::sky_visibility::SkyVisibility::new(device, scene.bind_group_layout());
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("light_field.wgsl, sky visibility"), source: wgpu::ShaderSource::Wgsl(sky_source().into()) });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("light-field-sky"),
+                bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl_frame), Some(&volume.read_layout)],
+                immediate_size: 0,
+            });
+            let feed = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("lf_feed_sky"), layout: Some(&layout), module: &module, entry_point: Some("lf_feed_sky"), compilation_options: Default::default(), cache: None,
+            });
+            (volume, feed)
+        });
         Self {
+            sky,
             device: device.clone(),
             queue: queue.clone(),
             uni_buf,
@@ -212,12 +302,22 @@ impl LightField {
                 posed::active(receiver_active(), crate::rt_gi::process_args()), crate::rt_gi::process_args(),
             ),
             record,
+            lawn,
             support, support_unavailable,
-            state: Mutex::new(State { src: None, frame_bg: None, frames: 0, evidence: None, candidate_contact: None, support_uv: None, support_winner: None, posed_visibility_used: false, pose_coverage_used: false, skipped: Some("no_frame") }),
+            history,
+            state: Mutex::new(State { src: None, frame_bg: None, frames: 0, evidence: None, candidate_contact: None, support_uv: None, support_winner: None, posed_visibility_used: false, pose_coverage_used: false, skipped: Some("no_frame"), links: Default::default() }),
         }
     }
 
+    /// (`--one-light-cache`) the grids of light round the eye.
+    pub(crate) fn grids(&self) -> Option<&crate::sky_visibility::SkyVisibility> {
+        self.sky.as_ref().map(|(volume, _)| volume)
+    }
+
     pub(crate) fn skip_evidence(&self) {
+        if self.history.is_some() {
+            self.state.lock().unwrap().links.forget(); // a frame without the feed
+        }
         if self.record {
             let mut state = self.state.lock().unwrap();
             state.candidate_contact = None;
@@ -225,6 +325,11 @@ impl LightField {
             state.support_winner = None;
             state.skipped = Some("no_rt_frame_or_cache");
         }
+    }
+
+    /// The feed keeps evidence of the target before and after it (no `--ao-chain` then).
+    pub(crate) fn records(&self) -> bool {
+        self.record
     }
 
     /// Frames the feed ran.
@@ -235,12 +340,12 @@ impl LightField {
     /// Rewrite the occlusion target `encode_ao` wrote this frame from the radiance cache (call
     /// right after it, before `--rt-contact`'s fold). Does nothing when the target or the
     /// scene is not there.
-    pub fn encode(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, lts: crate::lighting::Ts<'_>) {
+    pub fn encode(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, hdr: &wgpu::TextureView, lts: crate::lighting::Ts<'_>) {
         let active = look.drs_active().then(|| look.drs_active_size());
-        self.encode_active(enc, scene, rc_bg, look, depth, active, lts);
+        self.encode_active(enc, scene, rc_bg, look, depth, hdr, active, lts, None);
     }
 
-    pub(crate) fn encode_active(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, active: Option<(u32, u32)>, lts: crate::lighting::Ts<'_>) {
+    pub(crate) fn encode_active(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, hdr: &wgpu::TextureView, active: Option<(u32, u32)>, lts: crate::lighting::Ts<'_>, cells: Option<(&wgpu::Buffer, &wgpu::Buffer)>) {
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
         let candidate = st.candidate_contact.take();
@@ -251,7 +356,7 @@ impl LightField {
         let dt = depth.texture();
         let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT;
         let views = look.ao_target_views().filter(|_| usable && scene.live() && self.share > 0.0);
-        let (Some((ao_view, _)), Some((_, eye, _, _))) = (views, look.current_camera()) else {
+        let (Some((ao_view, _)), Some((vp, eye, _, _))) = (views, look.current_camera()) else {
             if self.record {
                 st.skipped = Some(if !(self.share > 0.0) { "disabled" }
                     else if !usable { "unusable_depth" }
@@ -259,6 +364,7 @@ impl LightField {
                     else if look.current_camera().is_none() { "no_camera" }
                     else { "no_ao" });
             }
+            st.links.forget();
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (idle)");
             return;
         };
@@ -268,10 +374,14 @@ impl LightField {
             if self.record {
                 st.skipped = Some("unusable_ao");
             }
+            st.links.forget();
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (no target)");
             return;
         }
-        if st.src.as_ref().map(|(s, _)| *s) != Some(size) {
+        // (`--ao-chain`) `src` can also be written, to hand the contact pass the feed's result
+        let writable = crate::ao_chain::wanted();
+        let stale = |(s, v): &((u32, u32), wgpu::TextureView)| *s != size || (writable && !v.texture().usage().contains(wgpu::TextureUsages::STORAGE_BINDING));
+        if st.src.as_ref().is_none_or(stale) {
             st.evidence = self.record.then(|| evidence::Targets::new(&self.device, size, self.support.is_some()));
             let src = self
                 .device
@@ -283,7 +393,8 @@ impl LightField {
                     dimension: wgpu::TextureDimension::D2,
                     format: AO_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST
-                        | if self.record { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
+                        | if self.record { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() }
+                        | if writable { wgpu::TextureUsages::STORAGE_BINDING } else { wgpu::TextureUsages::empty() },
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
@@ -291,14 +402,21 @@ impl LightField {
             st.frame_bg = None;
         }
         let src = &st.src.as_ref().unwrap().1;
-        let key = (dt.clone(), at.clone(), src.texture().clone());
+        // (`--ao-chain`) read the filter's result where it is, and write the target, or
+        // `src` for the contact pass. Else read a copy of the target while writing it.
+        let (chained, contact_follows) = look.take_ao_chain();
+        let to_src = chained.is_some() && contact_follows && src.texture().usage().contains(wgpu::TextureUsages::STORAGE_BINDING);
+        let input = chained.as_ref().unwrap_or(src);
+        let output = if to_src { src } else { &ao_view };
+        let key = (dt.clone(), output.texture().clone(), input.texture().clone(), self.lawn.then(|| hdr.texture().clone()));
+        let blades = self.lawn.then_some(wgpu::BindGroupEntry { binding: crate::one_lawn::FIELD_BINDING, resource: wgpu::BindingResource::TextureView(hdr) });
         if st.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
             let entries = [
                 wgpu::BindGroupEntry { binding: 0, resource: self.uni_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(src) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&ao_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(input) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(output) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(st.evidence.as_ref().map_or(src, |t| &t.view)) },
             ];
             let support_entries = self.support.as_ref().map(|support| {
@@ -310,9 +428,10 @@ impl LightField {
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("light-field-bg-frame"),
                 layout: &self.bgl_frame,
-                entries: support_entries.as_deref().unwrap_or(&entries[..if self.record { 5 } else { 4 }]),
+                entries: &support_entries.unwrap_or_else(|| entries[..if self.record { 5 } else { 4 }].iter().cloned().chain(blades.clone()).collect()),
             });
             st.frame_bg = Some((key, bg));
+            st.links.rebind();
         }
         // A lab pair can roll back either contribution in the same process.
         // A toggle can never enable a path absent from the launch.
@@ -321,7 +440,7 @@ impl LightField {
         st.posed_visibility_used = posed;
         st.pose_coverage_used = coverage;
         let u = LfFeed {
-            cam: [eye.x, eye.y, eye.z, 0.0],
+            cam: [eye.x, eye.y, eye.z, (self.lawn && crate::lab::toggle_bool("lawn_open_feed", true)) as u8 as f32],
             params: [self.share, candidate.is_some() as u8 as f32, coverage as u8 as f32, posed as u8 as f32],
             size: feed_extent((dt.width(), dt.height()), active),
         };
@@ -330,14 +449,47 @@ impl LightField {
             st.support_winner = Some(support.prepare(&self.queue, enc, uv, u.size, scene));
         }
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
-        enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: u.size[0], height: u.size[1], depth_or_array_layers: 1 });
+        if chained.is_none() {
+            enc.copy_texture_to_texture(at.as_image_copy(), src.texture().as_image_copy(), wgpu::Extent3d { width: u.size[0], height: u.size[1], depth_or_array_layers: 1 });
+        }
+        // (`--one-light-cache` bit 128) the grids in place of the probes, filled first
+        // (without the hit cache's cells the probes' feed runs)
+        // (`--lumen-haze`) and for the haze that takes its light from them
+        let filled = self.sky.as_ref().filter(|_| crate::sky_visibility::active() || crate::lumen_haze::wanted()).zip(cells);
+        if let Some(((volume, _), cells)) = filled {
+            let forward = vp.row(3).truncate().normalize_or_zero();
+            volume.encode(&self.device, &self.queue, enc, scene.bind_group(), cells, eye, forward);
+            crate::lumen_haze::grids_filled();
+        }
+        let sky = filled.map(|(s, _)| s).filter(|_| crate::sky_visibility::active());
+        // The lab can time the two feeds in one process; neither appears without the switch.
+        let history = self.history.as_ref().filter(|_| sky.is_none() && crate::lab::toggle_bool("lf_link_history", true));
+        let kept = match history {
+            Some(pipeline) => {
+                let mut base = vec![
+                    wgpu::BindGroupEntry { binding: 0, resource: self.uni_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(input) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(output) },
+                ];
+                base.extend(blades);
+                Some((pipeline, st.links.prepare(&self.device, &self.queue, pipeline, size, &base, vp, eye, u.size)))
+            }
+            None => {
+                st.links.forget();
+                None
+            }
+        };
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light-field-feed"), timestamp_writes: crate::lighting::compute_writes(lts, crate::lighting::Q_LIGHT_FIELD) });
-            pass.set_pipeline(&self.feed);
+            pass.set_pipeline(sky.map_or_else(|| kept.as_ref().map_or(&self.feed, |(p, _)| &p.feed), |(_, feed)| feed));
             pass.set_bind_group(0, scene.bind_group(), &[]);
-            pass.set_bind_group(1, &st.frame_bg.as_ref().unwrap().1, &[]);
-            pass.set_bind_group(2, rc_bg, &[]);
+            pass.set_bind_group(1, kept.as_ref().map_or(&st.frame_bg.as_ref().unwrap().1, |(_, bg)| bg), &[]);
+            pass.set_bind_group(2, sky.map_or(rc_bg, |(volume, _)| &volume.read_bind), &[]);
             pass.dispatch_workgroups(u.size[0].div_ceil(8), u.size[1].div_ceil(8), 1);
+        }
+        if to_src {
+            look.put_ao_chain(src.clone());
         }
         if let Some(t) = &mut st.evidence {
             if let Some(contact) = candidate {

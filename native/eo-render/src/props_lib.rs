@@ -1297,6 +1297,10 @@ impl PropLibrary {
         if eo_landmarks::vegetation::plant_detail().shrub_leaves {
             h.update(include_bytes!("props_lib2/vegetation_models/shrub_leaves.rs"));
         }
+        // (`--open-scrub`, opt-in) off: the key as before.
+        if crate::props_lib2::vegetation_models::open_scrub() {
+            h.update(b"open-scrub-v1");
+        }
         // the scrub's models follow the flora pass (`--no-scrub-species`, vegetation_models.rs).
         h.update([eo_landmarks::flora::flora().species as u8]);
         // (and their species' forms and colours, eo_landmarks::flora::SPECIES).
@@ -1409,6 +1413,13 @@ impl PropLibrary {
                 }
             }
         }
+        if x.ez.is_some() && eo_props::crown_light::enabled() {
+            // (`--leaf-light`) the parks' and hills' trees carry their crowns' light too.
+            h.update(b"woodland-light");
+            h.update(include_bytes!("props_lib2/woodland_light.rs"));
+            h.update(include_bytes!("props_lib2/leaf_light.rs"));
+            h.update(include_bytes!("../../eo-props/src/crown_light.rs"));
+        }
         if let Some(s) = x.signs {
             h.update(&s.faces.rgba);
             h.update(bytemuck::cast_slice(&s.faces.tiles));
@@ -1427,6 +1438,14 @@ impl PropLibrary {
         // inputs as before the switch (its source bytes above changed with it anyway).
         if x.stand_ins {
             h.update(b"stand-ins");
+            // (the stand-in palm's fronds kept: a library cooked before is stale)
+            h.update(b"stand-in-palm-guard");
+        }
+        // (`--grown-palms`) the records and the grower, only when on.
+        if eo_props::palm_kinds::enabled() {
+            h.update(b"grown-palms");
+            h.update(eo_props::palm_kinds::DATA.as_bytes());
+            h.update(include_bytes!("props_lib2/vegetation_models/grown_palm.rs"));
         }
         // (`--luminaires`) the lamps' glass split out only when on (off: the key as before).
         if x.luminaires {
@@ -1447,6 +1466,11 @@ impl PropLibrary {
             h.update(b"survey-trees");
             h.update(include_bytes!("props_lib2/survey_models.rs"));
             h.update(eo_props::survey_models::source_hash().as_bytes());
+            if eo_props::crown_light::enabled() {
+                h.update(b"leaf-light");
+                h.update(include_bytes!("props_lib2/leaf_light.rs"));
+                h.update(include_bytes!("../../eo-props/src/crown_light.rs"));
+            }
             if eo_props::survey_models::natural_leaves() {
                 h.update(survey_models::SPRAY_PROVENANCE.as_bytes());
             }
@@ -2147,6 +2171,8 @@ impl PropLibrary {
                     None => out.missing.push("grown trees: the vegetation atlas's bark cell did not load; no hero level drawn".into()),
                 }
             }
+            // (`--grown-palms`) the grown palms, the library's last models (off: none)
+            crate::props_lib2::append_grown_palms(&mut out, &info.palms);
             // (G2) every plant model's flags and drawn height for the plant cast rule (the
             // cull reads them only with `--no-plant-cast-rule` off: props.rs `F_PLANT_CAST`)
             out.plant_casters();
@@ -2277,7 +2303,7 @@ impl PropLibrary {
         Ok(())
     }
 
-    fn read_cache(path: &Path) -> Result<Self> {
+    pub(crate) fn read_cache(path: &Path) -> Result<Self> {
         use sha2::Digest;
         let bytes = std::fs::read(path)?;
         if bytes.len() < 32 {
@@ -2423,7 +2449,9 @@ impl PropLibrary {
             }
             // Prefer LOD1 (balanced 3D silhouette & triangle count), falling back to LOD0 then LOD2.
             let mut chosen: Option<&GpuPropMesh> = None;
-            for &slot in &[1usize, 0, 2] {
+            // (`--grown-palms`) the rays take a grown palm's far mesh
+            let grown = eo_props::palm_kinds::enabled() && mid >= crate::props_lib2::grown_palm_base(self.models.len());
+            for &slot in if grown { &[2usize, 1, 0] } else { &[1usize, 0, 2] } {
                 let mesh_i = m.meshes[slot];
                 if let Some(gm) = self.meshes.get(mesh_i as usize) {
                     if gm.count >= 3 || gm.cut_count >= 3 {

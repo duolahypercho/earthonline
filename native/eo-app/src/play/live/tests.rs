@@ -836,3 +836,559 @@ fn npc_realism_live_flag_toggles_and_reverts_cleanly_for_f2_panel_and_apply() {
     });
     assert!(!eo_render::agents::npc_realism());
 }
+
+/// A material edit is a scene edit like the others: merged by field, undone to the state
+/// before, refused by the record's own checks and by another session's newer edit. The
+/// scene holds the values; the store takes them from `send`.
+#[test]
+fn material_fields_edit_undo_and_refuse_like_other_fields() {
+    let key = "material.car/finish/windscreen";
+    let mut s = scene();
+    let rev = s.revision();
+    s.apply("a", &rev, &set(key, json!({"roughness": 0.05}))).unwrap();
+    let second = s.apply("a", &s.revision(), &set(key, json!({"absorption": 0.4}))).unwrap();
+    assert_eq!(second[key], json!({"roughness": 0.05, "absorption": 0.4}), "merged by field");
+    assert!(s.apply("b", &rev, &set(key, json!({"roughness": 0.5}))).is_err(), "changed since that revision");
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values[key], json!({"roughness": 0.05}));
+    s.revert("a", &s.revision(), true, None).unwrap();
+    assert_eq!(s.values[key], json!({"roughness": 0.05, "absorption": 0.4}));
+    s.apply("a", &s.revision(), &set(key, json!({"roughness": null, "absorption": null}))).unwrap();
+    assert!(!s.values.contains_key(key), "back to the table's values");
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values[key]["absorption"], 0.4);
+
+    for (key, value, says) in [
+        ("material.car/finish/none", json!({"roughness": 0.1}), "no material record"),
+        ("material.car/finish/windscreen", json!({"gloss": 0.1}), "no field gloss"),
+        ("material.car/finish/windscreen", json!({"roughness": 1.5}), "roughness"),
+        ("material.car/finish/windscreen", json!(3), "object of fields"),
+        ("material.car/finish/metallic-ruby", json!({"color": "#102030"}), "object.<id>.color"),
+        ("material.car/paint/flake-layer", json!({"flake_share": 0.2}), "--car-live-look"),
+        ("material.car-glass/body/type", json!({"mpv_top": 1.51}), "launch only"),
+        ("material.glass/home", json!({"tv_a": 0.8}), "nothing this run draws live uses it"),
+        ("material.glass/home", json!({"tv_a": 0.95}), "add up to more than 1"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+
+    // Every record is listed once, with what an edit needs to know.
+    let (mut at, mut n) = (0, 0);
+    loop {
+        let p = materials::page("material.", at).unwrap();
+        n += p["materials"].as_array().unwrap().len();
+        let Some(next) = p["next"].as_u64() else {
+            assert_eq!(p["total"], n);
+            break;
+        };
+        at = next as usize;
+    }
+    let p = materials::page("material.car/finish/windscreen", 0).unwrap();
+    assert_eq!(p["materials"][0]["values"]["roughness"]["live"], "live");
+    let p = materials::page("material.car/paint/flake-layer", 0).unwrap();
+    assert_eq!(p["materials"][0]["values"]["flake_share"]["bounds"], json!([0.0, 1.0]));
+    s.apply("a", &s.revision(), &set("material.metal/chrome", json!({"roughness": 0.2}))).unwrap();
+    let p = &materials::page("material.metal/chrome", 0).unwrap()["materials"][0];
+    assert_eq!((&p["used_by"], &p["values"]["roughness"]["live"]), (&json!(["car/finish/chrome"]), &json!("live")));
+    let p = &materials::page("material.car/finish/chrome", 0).unwrap()["materials"][0];
+    assert_eq!((&p["uses"], &p["values"]["roughness"]["shared"]), (&json!("metal/chrome"), &json!(true)));
+    let text = materials::features().to_string();
+    assert!(text.contains("car-calipers.json"), "{text}");
+    assert!(text.len() < 8192);
+}
+
+/// A save names its checkout: another folder and the engine's own checkout are refused.
+#[test]
+fn material_save_refuses_the_managed_checkout() {
+    let host = eo_data::DataPaths::discover().unwrap().repo_root;
+    let to = |p: &std::path::Path| set("material.save", json!({"worktree": p}));
+    let elsewhere = std::env::temp_dir();
+    let e = materials::save(&host, &elsewhere, &to(&host), true).unwrap();
+    assert_eq!(e["valid"], true);
+    let e = format!("{:#}", materials::save(&host, &host, &to(&host), true).unwrap_err());
+    assert!(e.contains("managed checkout"), "{e}");
+    assert!(materials::save(&host, &elsewhere, &to(&elsewhere), true).is_err(), "not a checkout of this game");
+    let mut two = to(&host);
+    two.insert("hour".into(), json!(3));
+    assert!(materials::save(&host, &elsewhere, &two, true).is_err());
+}
+
+/// A car's driving settings are edited like a material's: merged value by value, undone, and
+/// refused by the settings' own checks. The cars take them from `send`.
+#[test]
+fn vehicle_fields_edit_undo_and_refuse_like_other_fields() {
+    let key = "vehicle.sedan";
+    let mut s = scene();
+    s.apply("a", &s.revision(), &set(key, json!({"power_hp": 300}))).unwrap();
+    let second = s.apply("a", &s.revision(), &set(key, json!({"gears": [3.6, 2.0, 1.2]}))).unwrap();
+    assert_eq!(second[key], json!({"power_hp": 300, "gears": [3.6, 2.0, 1.2]}));
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values[key], json!({"power_hp": 300}));
+    s.apply("a", &s.revision(), &set(key, Value::Null)).unwrap();
+    assert!(!s.values.contains_key(key), "back to the table's values");
+    for (key, value, says) in [
+        ("vehicle.hovercraft", json!({"power_hp": 300}), "no material record"),
+        ("vehicle.sedan", json!({"wings": 2}), "no field wings"),
+        ("vehicle.sedan", json!({"curb_lb": 1}), "curb_lb"),
+        ("vehicle.sedan", json!({"gears": [1.0, 2.0]}), "gears fall"),
+        ("vehicle.sedan", json!(3), "object of fields"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let (mut at, mut names) = (0, vec![]);
+    loop {
+        let p = vehicles::page("vehicle.", at).unwrap();
+        assert!(p.to_string().len() < 60_000);
+        names.extend(p["vehicles"].as_array().unwrap().iter().map(|v| v["field"].as_str().unwrap().to_owned()));
+        let Some(next) = p["next"].as_u64() else { break };
+        at = next as usize;
+    }
+    let features = vehicles::features();
+    assert_eq!(features["names"], json!(names));
+    assert!(names.len() == 19 && names.contains(&"vehicle.city_bus".to_owned()));
+    let taxi = &vehicles::page("vehicle.taxi", 0).unwrap()["vehicles"][0];
+    assert_eq!((&taxi["uses"], &taxi["values"]["gears"]["count"]), (&json!("vehicle.sedan"), &json!([1, 12])));
+
+    let host = eo_data::DataPaths::discover().unwrap().repo_root;
+    let to = set("vehicle.save", json!({"worktree": host}));
+    assert_eq!(vehicles::save(&host, &std::env::temp_dir(), &to, true).unwrap()["valid"], true);
+    assert!(vehicles::save(&host, &host, &to, true).is_err(), "the engine's own checkout");
+}
+
+#[test]
+fn breakaway_fields_edit_undo_and_refuse_like_other_fields() {
+    let mut s = scene();
+    s.apply("a", &s.revision(), &set("breakaway.wasteBin", json!({"force_n": 20000}))).unwrap();
+    let both = s.apply("a", &s.revision(), &set("breakaway.wasteBin", json!({"mass_kg": 90}))).unwrap();
+    assert_eq!(both["breakaway.wasteBin"], json!({"force_n": 20000, "mass_kg": 90}));
+    s.apply("a", &s.revision(), &set("breakaway.all", json!({"least_speed_mps": 3}))).unwrap();
+    for (key, value, says) in [
+        ("breakaway.airship", json!({"force_n": 300}), "no material record"),
+        ("breakaway.wasteBin", json!({"wings": 2}), "no field wings"),
+        ("breakaway.wasteBin", json!({"mass_kg": -1}), "mass_kg"),
+        ("breakaway.bollard", json!({"force_n": 300}), "no field force_n"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let bin = &breakaway::page("breakaway.wasteBin", 0).unwrap()["props"][0];
+    assert_eq!((&bin["field"], &bin["values"]["mass_kg"]["unit"]), (&json!("breakaway.wasteBin"), &json!("kg")));
+    let features = breakaway::features();
+    let names = features["names"].as_array().unwrap();
+    assert!(names.contains(&json!("breakaway.all")) && names.contains(&json!("breakaway.hydrant")));
+    assert!(features["holds"].as_array().unwrap().contains(&json!("breakaway.bollard")));
+}
+
+#[test]
+fn a_placed_car_takes_a_finish_and_its_undo() {
+    let mut s = scene();
+    let key = "object.car";
+    let car = |finish: Value| json!({"asset":"vehicle/test","position":[0,0,1],"color":"664422","finish":finish});
+    s.apply("a", &s.revision(), &set(key, car(Value::Null))).unwrap();
+    let plain = s.objects[key].instance(&s.catalog, 0.);
+    assert_eq!((plain.color, plain.clip >> 24), (0xff224466, 0), "as before with no finish");
+    s.apply("a", &s.revision(), &set(key, car(json!("satin")))).unwrap();
+    let satin = s.objects[key].instance(&s.catalog, 0.);
+    assert_eq!((satin.color, satin.clip >> 24), (0xff224466, 4));
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.objects[key].instance(&s.catalog, 0.).clip >> 24, 0);
+    assert!(s.apply("a", &s.revision(), &set(key, car(json!("chrome")))).is_err());
+    s.catalog.models.insert("prop/test".into(), 3);
+    let prop = json!({"asset":"prop/test","position":[0,0,1],"finish":"satin"});
+    assert!(s.apply("a", &s.revision(), &set("object.prop", prop)).is_err());
+}
+
+/// A placed car stands with its lamps off, or those it is given lit as the traffic's are.
+#[test]
+fn a_placed_car_takes_lamps() {
+    use eo_sim::output::{FLAG_BRAKING, FLAG_EMERGENCY_STROBE, FLAG_HEADLAMPS, FLAG_STOPPED};
+    let mut s = scene();
+    let key = "object.car";
+    let car = |lamps: Value| json!({"asset":"vehicle/test","position":[0,0,1],"lamps":lamps});
+    s.apply("a", &s.revision(), &set(key, car(json!([])))).unwrap();
+    assert_eq!(s.objects[key].instance(&s.catalog, 0.).flags, u32::from(FLAG_STOPPED), "as before with none");
+    assert!(!serde_json::to_string(&s.objects[key]).unwrap().contains("lamps"));
+    s.apply("a", &s.revision(), &set(key, car(json!(["brake", "headlamps", "warning"])))).unwrap();
+    let lit = u32::from(FLAG_STOPPED | FLAG_BRAKING | FLAG_HEADLAMPS | FLAG_EMERGENCY_STROBE);
+    let at = |t: f64| s.objects[key].instance(&s.catalog, t).flags;
+    assert_eq!(at(0.) & 0xffff & !eo_agents::AGENT_STROBE_PHASE & !eo_agents::AGENT_STROBE_KIND_MASK, lit);
+    assert_ne!(at(0.) & eo_agents::AGENT_STROBE_PHASE, at(0.3) & eo_agents::AGENT_STROBE_PHASE, "the sides take turns");
+    assert!(s.apply("a", &s.revision(), &set(key, car(json!(["neon"])))).is_err());
+    s.catalog.models.insert("person/test".into(), 4);
+    assert!(s.apply("a", &s.revision(), &set("object.who", json!({"asset":"person/test","position":[0,0,1],"lamps":["brake"]}))).is_err());
+}
+
+/// A body's paint is a setting with scope, set by the body's asset or for the world.
+#[test]
+fn a_bodys_paint_is_set_by_its_asset_and_refused_by_name() {
+    let mut s = scene();
+    crate::scoped_settings::store().unwrap().set_drawn("car/body");
+    let mut edit = |key: &str, v: Value| s.apply("a", &s.revision(), &set(key, v)).map_err(|e| format!("{e:#}"));
+    edit("at.asset/vehicle/test", json!({"car/body.finish": "metallic"})).unwrap();
+    let both = edit("at.asset/vehicle/test", json!({"car/body.color": "#205087"})).unwrap();
+    assert_eq!(both["at.asset/vehicle/test"], json!({"car/body.color": "#205087", "car/body.finish": "metallic"}));
+    edit("at.world", json!({"car/body.finish": "pearl"})).unwrap();
+    for (key, value, says) in [
+        ("at.asset/vehicle/tractor", json!({"car/body.finish": "gloss"}), "no such asset"),
+        ("at.asset/vehicle/test", json!({"car/body.finish": "chrome"}), "is not one of metallic, gloss, pearl, satin"),
+        ("at.asset/vehicle/test", json!({"car/body.color": "red"}), "car/body.color"),
+        ("at.block/37.7599,-122.4215", json!({"car/body.finish": "gloss"}), "only at asset, city, climate, world"),
+    ] {
+        let e = edit(key, value).unwrap_err();
+        assert!(e.contains(says), "{key}: {e}");
+    }
+}
+
+/// A material of the world is given a record of the shared table by its name, and only one made
+/// of plain factors can take it.
+#[test]
+fn a_worlds_material_takes_a_shared_record_by_name() {
+    use eo_render::authored::{F_GLASS, GpuMaterial};
+    let names = ["test-door-pull|[0.5]|0|0.7", "test-pane"].map(String::from);
+    let plain = GpuMaterial { flags: 0, ..GpuMaterial::vertex_colour() };
+    let rows = [plain, GpuMaterial { flags: F_GLASS, ..plain }];
+    assert_eq!(*live_surfaces::start(&names, &rows), rows, "unset, each is uploaded as it was");
+    let mut s = scene();
+    let mut edit = |key: &str, v: Value| s.apply("a", &s.revision(), &set(key, v)).map_err(|e| format!("{e:#}"));
+    let steel = json!({"surface/shared.record": "metal/steel"});
+    edit("at.material/test-door-pull", steel.clone()).unwrap();
+    for (key, value, says) in [
+        ("at.material/test-pane", steel.clone(), "no material of that name is made of plain factors"),
+        ("at.material/test-door-pull", json!({"surface/shared.record": "glass/clear"}), "is not one of metal/chrome"),
+        ("at.world", steel, "only at material"),
+    ] {
+        let e = edit(key, value).unwrap_err();
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let page = live_surfaces::page("surface.test-", 0).unwrap();
+    assert_eq!((&page["total"], &page["surfaces"][0]["field"]), (&json!(1), &json!("at.material/test-door-pull")));
+    assert_eq!(live_surfaces::features()["count"], 1);
+}
+
+/// Scoped settings are scene edits like the others: merged by value, taken together, undone, read
+/// back with the scope that gave them, and refused by the settings' own rules.
+#[test]
+fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
+    let wear = "wall/weather.wear";
+    let mut s = scene();
+    let e = format!("{:#}", s.apply("a", &s.revision(), &set("at.world", json!({wear: 0.5}))).unwrap_err());
+    assert!(e.contains("nothing in this run reads wall/weather"), "{e}");
+    crate::scoped_settings::store().unwrap().set_drawn("wall/weather");
+
+    let edit = |s: &mut Scene, patch: &Patch| -> Result<Patch> {
+        let done = s.apply("a", &s.revision(), patch)?;
+        settings::send(&done);
+        Ok(done)
+    };
+    let read = |scope: &str| {
+        let v = settings::page(&format!("setting.{wear}@{scope}"), 0).unwrap();
+        (v["value"].clone(), v["from"].as_str().unwrap().to_owned())
+    };
+    let own = (Value::Null, "each thing's own".to_owned());
+    assert_eq!(read("building/b1"), own);
+    edit(&mut s, &set("at.world", json!({wear: 0.5}))).unwrap();
+    let square = json!([[37.0, -122.0], [37.0, -121.9], [37.1, -121.9], [37.1, -122.0]]);
+    let together = Patch::from([("at.building/b1".into(), json!({wear: 0.9})), ("at.area/yard".into(), json!({"outline": square, wear: 0.2}))]);
+    edit(&mut s, &together).unwrap();
+    assert_eq!(read("building/b1"), (json!(0.9), "building/b1".into()));
+    assert_eq!(read("area/yard"), (json!(0.2), "area/yard".into()));
+    assert_eq!(read("city/sf"), (json!(0.5), "world".into()));
+    assert_eq!(read("object/b1/sofa"), (json!(0.5), "world".into()));
+    let sofa = settings::page(&format!("setting.{wear}@object/b1/sofa"), 0).unwrap();
+    assert!(sofa["note"].as_str().unwrap().contains("place are not known here"), "its building's 0.9 is not hidden: {sofa}");
+    edit(&mut s, &set("at.building/b1", json!({"wall/weather.paint_fade": 0.1}))).unwrap();
+    assert_eq!(s.values["at.building/b1"], json!({wear: 0.9, "wall/weather.paint_fade": 0.1}), "merged by value");
+    edit(&mut s, &set("at.building/b1", json!({wear: null}))).unwrap();
+    assert_eq!(read("building/b1"), (json!(0.5), "world".into()), "falls to the next wider scope");
+    edit(&mut s, &set("at.climate/Cfb", json!({wear: 0.7}))).unwrap();
+    assert_eq!(read("building/b1"), (json!(0.5), "world".into()), "another climate's edit does not reach this city");
+    edit(&mut s, &set("at.climate/Csb", json!({wear: 0.6}))).unwrap();
+    assert_eq!(read("building/b1"), (json!(0.6), "climate/Csb".into()));
+    assert_eq!(read("city/sf"), (json!(0.6), "climate/Csb".into()));
+    for _ in 0..3 {
+        let back = s.revert("a", &s.revision(), false, None).unwrap();
+        settings::send(&back);
+    }
+    assert_eq!(read("building/b1"), (json!(0.9), "building/b1".into()));
+
+    let far = eo_assets::material_live::scoped_revision();
+    for (key, value, says) in [
+        ("at.building/b1", json!({wear: 1.5}), "outside its bounds"),
+        ("at.building/b1", json!({"wall/weather.shine": 1}), "no setting"),
+        ("at.building/b1", json!(3), "object of fields"),
+        ("at.material/brick", json!({wear: 0.5}), "only at place, world"),
+        ("at.moon/b1", json!({wear: 0.5}), "no kind of scope"),
+        ("at.climate/Cs", json!({wear: 0.5}), "no such climate"),
+        ("at.area/lawn", json!({wear: 0.5}), "needs an outline"),
+        ("at.block/10,10", json!({wear: 0.5}), "no block is known"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    assert_eq!(eo_assets::material_live::scoped_revision(), far, "a refused edit changes nothing");
+
+    let f = settings::features();
+    let one = f["list"].as_array().unwrap().iter().find(|v| v["name"] == wear).unwrap();
+    assert_eq!((&one["range"], &one["unit"], &one["scopes"], &one["apply"], &one["default"]), (&json!([0.0, 1.0]), &json!("share"), &json!(["place", "world"]), &json!("live"), &Value::Null));
+    assert_eq!(settings::page("setting.", 0).unwrap()["total"], f["list"].as_array().unwrap().len());
+
+    // Saved as one file, which gives the same edits back; anything else there is left alone.
+    let host = eo_data::DataPaths::discover().unwrap().repo_root;
+    let name = format!("tmp/settings-test-{}.json", std::process::id());
+    let to = |file: &str| set("settings.save", json!({"worktree": host, "file": file}));
+    let elsewhere = std::env::temp_dir();
+    std::fs::create_dir_all(host.join("tmp")).unwrap();
+    assert_eq!(settings::save(&host, &elsewhere, &to(&name), true).unwrap()["valid"], true);
+    assert!(!host.join(&name).exists(), "a preview writes nothing");
+    settings::save(&host, &elsewhere, &to(&name), false).unwrap();
+    let saved = eo_data::scoped::Layer::parse(&std::fs::read_to_string(host.join(&name)).unwrap()).unwrap();
+    assert_eq!(saved.at, eo_assets::material_live::store().layer().at);
+    std::fs::write(host.join(&name), "{}").unwrap();
+    assert!(settings::save(&host, &elsewhere, &to(&name), false).is_err(), "not a layer");
+    std::fs::remove_file(host.join(&name)).unwrap();
+    for bad in ["native/eo-assets/data/materials.json", "../up.json", "tmp/a.txt"] {
+        assert!(settings::save(&host, &elsewhere, &to(bad), true).is_err(), "{bad}");
+    }
+    assert!(settings::save(&host, &host, &to(&name), true).is_err(), "the engine's own checkout");
+
+    // A new scene, as after a restart, starts with what the store holds.
+    let mut again = Scene::new("next".into());
+    again.sync_fields(Patch::from([("hour".into(), json!(9.))]));
+    assert_eq!(again.values["at.world"], json!({wear: 0.5}));
+    let clear = Patch::from(["world", "building/b1", "area/yard"].map(|k| (format!("at.{k}"), Value::Null)));
+    edit(&mut s, &clear).unwrap();
+    assert_eq!((read("building/b1"), eo_assets::material_live::scoped_revision()), (own, 0));
+}
+
+fn plant_scene() -> Scene {
+    use eo_render::veg_family::catalog::PlantModel;
+    let mut s = scene();
+    let model = |asset: &str, model: u32, height_m: f32, soil_m: Option<f32>| PlantModel {
+        asset: asset.into(),
+        label: asset.into(),
+        model,
+        unit: [1.0; 3],
+        height_m,
+        crown_m: [1.0, 1.0],
+        far_picture: false,
+        draw_distance_m: 300.,
+        soil_m,
+        soil_shape: soil_m.map(|_| eo_render::veg_family::catalog::SoilShape::Round(0.19)),
+        tint: [1.0; 3],
+        species: None,
+    };
+    s.catalog.load_plants(&[
+        model("plant/street-oak", eo_render::props_lib2::TREE_BASE, 8., None),
+        model("planter/glazed-pot", eo_render::props_lib2::YARD_ITEM_BASE + eo_render::props_lib2::yard_items::POT_GLAZED, 0.55, Some(0.5)),
+    ]);
+    s
+}
+
+#[test]
+fn the_asset_page_lists_plants_with_their_sizes() {
+    let s = plant_scene();
+    let page = s.catalog.page("plant/", 0);
+    assert_eq!(page["assets"], json!(["plant/street-oak"]));
+    assert_eq!(page["total"], 1);
+    let d = &page["details"]["plant/street-oak"];
+    assert_eq!((&d["height_m"], &d["crown_m"], &d["far_picture"]), (&json!(8.0), &json!([1.0, 1.0]), &json!(false)));
+    let pot = &s.catalog.page("planter/", 0)["details"]["planter/glazed-pot"];
+    assert_eq!((&pot["soil_m"], &pot["soil_radius_m"]), (&json!(0.5), &json!(0.19)));
+    assert!(s.catalog.page("vehicle/", 0).get("details").is_none());
+}
+
+#[test]
+fn a_placed_plant_takes_its_height_and_stands_in_its_pot() {
+    let mut s = plant_scene();
+    let pot = json!({"asset":"planter/glazed-pot","position":[10,2,-4],"yaw":90,"scale":2});
+    let oak = json!({"asset":"plant/street-oak","on":"pot","position":[0.25,0,0],"height_m":2});
+    // (both in one change, the plant first by name)
+    let patch = Patch::from([("object.pot".to_owned(), pot.clone()), ("object.oak".to_owned(), oak)]);
+    s.apply("a", &s.revision(), &patch).unwrap();
+    let placed = s.placements(|_| false);
+    assert_eq!(placed.len(), 2);
+    let plant = placed.iter().find(|p| p.model == eo_render::props_lib2::TREE_BASE).unwrap();
+    assert_eq!(plant.scale, 0.25);
+    assert!(!plant.sheltered);
+    // the soil is 0.5 m at scale 1; the offset turns with the pot
+    for (got, want) in plant.pos.into_iter().zip([10.0_f32, 3.0, -4.25]) {
+        assert!((got - want).abs() < 1e-5, "{:?}", plant.pos);
+    }
+    assert!(s.placements(|_| true).iter().all(|p| p.sheltered));
+    // a plant's own `wind` wins over the roof
+    let windy = json!({"asset":"plant/street-oak","position":[0,0,0],"wind":true});
+    s.apply("a", &s.revision(), &set("object.windy", windy)).unwrap();
+    assert!(s.placements(|_| true).iter().any(|p| !p.sheltered));
+    // the pot cannot leave its plant behind, and hiding it hides the plant
+    assert!(s.apply("a", &s.revision(), &set("object.pot", Value::Null)).is_err());
+    let mut hidden = pot;
+    hidden["hidden"] = json!(true);
+    s.apply("a", &s.revision(), &set("object.pot", hidden)).unwrap();
+    assert_eq!(s.placements(|_| false).len(), 1);
+}
+
+/// The panel's steps keep a plant with a set height, or in a pot, one the editor takes.
+#[test]
+fn the_panels_steps_suit_a_sized_and_a_potted_plant() {
+    let mut s = plant_scene();
+    s.apply("a", &s.revision(), &set("object.pot", json!({"asset":"planter/glazed-pot","position":[0,0,0]}))).unwrap();
+    let mut o: editor::Object = serde_json::from_value(json!({"asset":"plant/street-oak","on":"pot","position":[0,0,0],"height_m":2})).unwrap();
+    o.grow(0.1, &s.catalog);
+    assert!((o.height_m.unwrap() - 2.8).abs() < 1e-5 && o.scale == 1.);
+    for _ in 0..200 {
+        o.grow(-0.1, &s.catalog);
+        for axis in 0..3 {
+            o.nudge(axis, 0.25, &s);
+        }
+        s.apply("a", &s.revision(), &set("object.oak", json!(o))).unwrap();
+    }
+    assert!((o.height_m.unwrap() - 0.8).abs() < 1e-5 && o.position[0].hypot(o.position[2]) > 0.18, "{o:?}");
+    let mut free: editor::Object = serde_json::from_value(json!({"asset":"plant/street-oak","position":[0,0,0]})).unwrap();
+    free.nudge(1, 0.1, &s);
+    free.grow(0.1, &s.catalog);
+    assert_eq!((free.position, free.scale, free.height_m), ([0., 0.1, 0.], 1.1, None));
+}
+
+/// A new plant's roof is asked at once; the known ones are asked again a few a turn.
+#[test]
+fn the_roof_over_a_plant_is_asked_again_a_few_at_a_time() {
+    let asked = std::cell::Cell::new(0);
+    let roof = std::cell::Cell::new(false);
+    let mut roofs = editor::Roofs::default();
+    let mut turn = |n: usize| {
+        asked.set(0);
+        roofs.turn();
+        let over = (0..n).filter(|i| roofs.over([*i as f32, 0., 0.], |_| { asked.set(asked.get() + 1); roof.get() })).count();
+        (asked.get(), over)
+    };
+    assert_eq!(turn(200), (200, 0));
+    roof.set(true);
+    // (each turn's 64 are asked before the first answer is given)
+    assert_eq!(turn(200), (64, 64));
+    assert_eq!(turn(200), (64, 128));
+    assert_eq!(turn(200), (64, 192));
+    assert_eq!(turn(200), (64, 200));
+    assert_eq!(turn(1), (64, 1));
+    assert_eq!(turn(1), (1, 1), "the ones taken away are forgotten");
+}
+
+#[test]
+fn placed_plants_undo_redo_delete_and_restore() {
+    let mut s = plant_scene();
+    let oak = json!({"asset":"plant/street-oak","position":[1,0,2],"height_m":4});
+    s.apply("a", &s.revision(), &set("object.oak", oak.clone())).unwrap();
+    // what a checkpoint saves is the field itself; it applies to a fresh scene
+    let saved = s.values["object.oak"].clone();
+    assert_eq!(saved, oak);
+    let mut fresh = plant_scene();
+    fresh.apply("b", &fresh.revision(), &set("object.oak", saved)).unwrap();
+    assert_eq!(fresh.placements(|_| false), s.placements(|_| false));
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert!(s.objects.is_empty() && s.placements(|_| false).is_empty());
+    s.revert("a", &s.revision(), true, None).unwrap();
+    assert_eq!(s.placements(|_| false)[0].scale, 0.5);
+    s.apply("a", &s.revision(), &set("object.oak", Value::Null)).unwrap();
+    assert!(s.placements(|_| false).is_empty());
+}
+
+#[test]
+fn bad_plant_names_and_values_are_refused_with_a_reason() {
+    let mut s = plant_scene();
+    let car = json!({"asset":"vehicle/test","position":[0,0,0]});
+    s.apply("a", &s.revision(), &set("object.car", car)).unwrap();
+    let rev = s.revision();
+    for (value, reason) in [
+        (json!({"asset":"plant/nothing","position":[0,0,0]}), "unknown plant asset"),
+        (json!({"asset":"plant/street-oak"}), "needs a position"),
+        (json!({"asset":"plant/street-oak","position":[0,0,0],"height_m":0.5}), "0.800 to 80.000 metres"),
+        (json!({"asset":"plant/street-oak","position":[0,0,0],"height_m":4,"scale":2}), "not both"),
+        (json!({"asset":"plant/street-oak","position":[0,0,0],"scale":11}), "scale must be"),
+        (json!({"asset":"plant/street-oak","position":[0,0,0],"color":"000000"}), "no color"),
+        (json!({"asset":"plant/street-oak","position":[0,0,0],"finish":"satin"}), "finish"),
+        (json!({"asset":"plant/street-oak","on":"car"}), "not a planter"),
+        (json!({"asset":"plant/street-oak","on":"gone"}), "not in the scene"),
+        (json!({"asset":"planter/glazed-pot","on":"car"}), "only a plant/"),
+        (json!({"asset":"vehicle/test","position":[0,0,0],"wind":false}), "belong to plant/"),
+    ] {
+        let error = s.apply("a", &rev, &set("object.bad", value.clone())).unwrap_err().to_string();
+        assert!(error.contains(reason), "{value}: {error}");
+    }
+    let pot = json!({"asset":"planter/glazed-pot","position":[0,0,0]});
+    s.apply("a", &rev, &set("object.pot", pot)).unwrap();
+    // ([0.15, 0, 0.15] is inside the box around the round soil, not on it)
+    for position in [json!([0.6, 0, 0]), json!([0.15, 0, 0.15]), json!([0, 1, 0])] {
+        let v = json!({"asset":"plant/street-oak","on":"pot","position":position});
+        assert!(s.apply("a", &s.revision(), &set("object.bad", v)).is_err());
+    }
+    // before the props load, a plant is refused and says so
+    let mut early = scene();
+    let oak = json!({"asset":"plant/street-oak","position":[0,0,0]});
+    let error = early.apply("a", &early.revision(), &set("object.a", oak)).unwrap_err().to_string();
+    assert!(error.contains("not loaded"), "{error}");
+}
+
+#[test]
+fn a_plant_setting_at_one_tree_changes_only_that_tree_and_clearing_restores_the_bytes() {
+    use eo_assets::material_live::LiveRecords;
+    let mut s = plant_scene();
+    for (id, x) in [("a", 0), ("b", 5)] {
+        let oak = json!({"asset":"plant/street-oak","position":[x,0,0],"height_m":4});
+        s.apply("a", &s.revision(), &set(&format!("object.{id}"), oak)).unwrap();
+    }
+    let settings = |at: Value| {
+        let mut r = LiveRecords::default();
+        r.add_settings().unwrap();
+        r.set_layer(eo_data::scoped::Layer { at: serde_json::from_value(at).unwrap(), ..Default::default() }).unwrap();
+        r
+    };
+    let bytes = |r: Option<&LiveRecords>| {
+        s.placements_under(r, |_| false).iter().map(|p| bytemuck::bytes_of(&p.instance()).to_vec()).collect::<Vec<_>>()
+    };
+    let own = bytes(None);
+    assert_eq!(bytes(Some(&settings(json!({})))), own);
+    let one = settings(json!({"object/a": {"plant/placed.height_scale": 1.5, "plant/placed.moves": false}}));
+    let got = bytes(Some(&one));
+    assert_ne!(got[0], own[0]);
+    assert_eq!(got[1], own[1]);
+    let tree = &s.placements_under(Some(&one), |_| false)[0];
+    assert_eq!((tree.scale, tree.sheltered), (0.75, true));
+    // the species' own setting reaches both, and one tree's wins over it
+    let both = settings(json!({"asset/plant/street-oak": {"plant/placed.height_scale": 2.0}, "object/b": {"plant/placed.height_scale": 1.0}}));
+    let got = s.placements_under(Some(&both), |_| false);
+    assert_eq!((got[0].scale, got[1].scale), (1.0, 0.5));
+}
+
+#[test]
+fn a_planted_area_is_added_changed_and_removed_with_undo() {
+    let mut s = plant_scene();
+    let yard = json!({"outline":[[0,0],[4,0],[4,4]],"plants":[["poa",1]],"cover":0.3});
+    // a run that draws none says so
+    let refused = s.apply("a", &s.revision(), &set("planting.yard", yard.clone())).unwrap_err();
+    assert!(refused.to_string().contains("--planted-areas"), "{refused}");
+    s.catalog.planted_areas = true;
+    for bad in [json!({"outline":[[0,0],[4,0]],"plants":[["poa",1]],"cover":0.3}), json!({"id":"other","outline":[[0,0],[4,0],[4,4]],"bare":true}), json!(3)] {
+        assert!(s.apply("a", &s.revision(), &set("planting.yard", bad)).is_err());
+    }
+    assert!(s.apply("a", &s.revision(), &set("planting.yard", Value::Null)).is_err(), "nothing to remove");
+    assert!(!s.plantings_dirty && s.plantings().is_empty());
+    s.apply("a", &s.revision(), &set("planting.yard", yard.clone())).unwrap();
+    assert!(std::mem::take(&mut s.plantings_dirty));
+    assert_eq!((s.plantings()[0].id.as_str(), s.plantings()[0].cover), ("yard", 0.3));
+    let mut thicker = yard.clone();
+    thicker["cover"] = json!(0.6);
+    s.apply("a", &s.revision(), &set("planting.yard", thicker)).unwrap();
+    assert_eq!(s.plantings()[0].cover, 0.6);
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert_eq!(s.values["planting.yard"], yard);
+    s.apply("a", &s.revision(), &set("planting.yard", Value::Null)).unwrap();
+    assert!(s.plantings().is_empty() && !s.values.contains_key("planting.yard"));
+    let removed: u64 = s.revision().rsplit_once('-').unwrap().1.parse().unwrap();
+    s.plantings_dirty = false;
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert!(s.plantings_dirty && s.plantings().len() == 1);
+    // (by its number: else the redo takes the oldest change undone, the thicker cover)
+    s.revert("a", &s.revision(), true, Some(removed)).unwrap();
+    assert!(s.plantings().is_empty());
+}

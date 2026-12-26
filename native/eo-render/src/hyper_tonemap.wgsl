@@ -189,6 +189,23 @@ fn cam_hyper_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<
     return c * select(1.0, clamp(ratio, 0.5, 2.0), lc0 > 1e-9);
 }
 
+/// (`--window-view`, window_view.rs) The gain of the region round a pixel of light `c` (at the hour's
+/// exposure): what stands over the knee keeps the meter's share of its stops (`k_high`). The region's
+/// luminance is the bilateral grid's at the pixel's own, so a window's bar and its street stay apart,
+/// and the detail within a region keeps its contrast.
+fn cam_window_view(pos: vec2<f32>, c: vec3<f32>, gain: f32) -> f32 {
+    if (cine.cam7.y - 1.0 <= 0.0 || cam_state.init <= 0.5 || !(cam_state.k_high < 1.0)) {
+        return 1.0;
+    }
+    let span = CAM_GRID_HI - CAM_GRID_LO;
+    let own = clamp((log2(max(dot(c, CAM_LW), 1e-12)) - CAM_GRID_LO) / span, 0.0, 1.0);
+    let columns = vec2<f32>(textureDimensions(cam_grid).xy);
+    let g = textureSampleLevel(cam_grid, ph_lin, vec3<f32>(pos / (f32(CAM_CELL_PX) * columns), own), 0.0);
+    let region = select(own, g.x / max(g.y, 1e-6), g.y > 1e-5);
+    let over = CAM_GRID_LO + region * span + log2(max(gain, 1e-6) / 0.18) - WV_KNEE_EV;
+    return exp2(max(over, 0.0) * (clamp(cam_state.k_high, 0.0, 1.0) - 1.0));
+}
+
 /// Complete unified hyper-real camera display pass (`--hyper-tonemap`).
 /// Executes cleanly post-TAA in one pass: optical CA -> non-ringing sharpen ->
 /// energy-conserving bloom (no muddy red film halation) -> daylight-anchored WB ->
@@ -211,7 +228,8 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     }
     c = clamp(c, vec3<f32>(0.0), vec3<f32>(65504.0));
     let e0 = look.key.w;
-    let g_exp = select(1.0, clamp(cam_state.gain, 0.015625, 64.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
+    // (128: an indoor meter opens by 6.6 stops, indoor_meter.rs)
+    let g_exp = select(1.0, clamp(cam_state.gain, 0.015625, 128.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
     let e_exp = e0 * g_exp;
 
     // 1. Razor-sharp edge-guarded RCAS + micro-clarity (skipped inside DoF blur).
@@ -233,9 +251,12 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // 3. Daylight-anchored physical white balance (`cine.cam7.w` blends gentle AWB strictly at clear midday
     //    so golden-hour warmth and night tungsten/LED separation remain 100% intact).
     var wbg = vec3<f32>(1.0);
-    if (SF_CAM_WB && cam_state.wb_ok > 0.5 && cine.cam7.w > 0.001) {
-        let awb = clamp(vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b), vec3<f32>(0.85), vec3<f32>(1.18));
+    if (SF_CAM_WB && cam_state.wb_ok > 0.5 && (cine.cam7.w > 0.001 || cine.cam7.x > 1.0)) {
+        let est = vec3<f32>(cam_state.wb_r, cam_state.wb_g, cam_state.wb_b);
+        let awb = clamp(est, vec3<f32>(0.85), vec3<f32>(1.18));
         wbg = mix(vec3<f32>(1.0), awb, clamp(cine.cam7.w, 0.0, 0.35));
+        // (`--indoor-white`) in a room, the whole balance the camera took (cine_camera.wgsl holds it in its limit)
+        wbg = mix(wbg, clamp(est, vec3<f32>(0.5), vec3<f32>(2.0)), clamp(cine.cam7.x - 1.0, 0.0, 1.0));
         c = c * wbg;
     }
 
@@ -246,8 +267,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let vig = 1.0 - HYPER_VIGNETTE * (1.0 - c2 * c2);
     c = c * vig;
 
-    // 5. Single global physical exposure (no local bilateral shadow lift, no veiling floor).
-    var x = c * e_exp;
+    // 5. Single global physical exposure (no local bilateral shadow lift, no veiling floor),
+    //    but for the street through a room's window (`--window-view`).
+    var x = c * (e_exp * cam_window_view(pos, c * e0, g_exp));
 
     // 6. Optical lens flare & full `--anamorphic-lens` cylindrical streaks in exposed HDR pre-tonemap.
     x = x + cam_flare(pos, dims) * (wbg * vig);

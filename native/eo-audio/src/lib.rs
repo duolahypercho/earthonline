@@ -25,7 +25,9 @@
 pub mod animals; // (`--npc-life` dogs, `--pigeons`) the animals' sounds
 pub mod bank;
 pub mod city;
+pub mod crash; // (`--crash-sound`) a car's crash and scrape, synthesised
 pub mod cues; // (`--audio-cues`) the world's cues
+pub mod house; // (`--house-plans`) a walk-in house: muffled street, moving parts, items' sounds
 pub mod mixer;
 pub mod npc_voice; // (`--npc-voice`) real-time spatialized neural NPC voice & viseme engine
 pub mod radio;

@@ -48,31 +48,27 @@ fn profile(full: bool, restir_di: bool) -> ShaderFeatures {
     }
 }
 
-// The same sources and specializations as AgentsGpu::new's make_people_module.
-// Pin the person's three optional shading constants in this local source
-// instead of changing process-wide switches during parallel tests.
+// AgentsGpu::new's own people's module, its three optional shading constants given here instead
+// of by the process-wide switches (tests run in parallel).
 fn forward(f: ShaderFeatures, generated: bool, full: bool) -> String {
-    with_shader_features(f, || {
-        let mut person = f;
-        person.car_materials = false;
-        person.car_reflections = false;
-        person.car_lamps = false;
-        person.car_wet = false;
-        person.car_finish = false;
-        person.car_signals = false;
-        let drl = crate::car_records::drl_cd_m2() / eo_sky::photometry::lux_per_unit();
-        let source = format!(
-            "{}\nconst SF_PEOPLE_SHADING: bool = {full};\nconst SF_PEOPLE_BOUNCE: bool = {full};\nconst SF_PEOPLE_LAMPS: bool = {full};\nconst SF_CAR_PANELS: bool = false;\nconst AG_CAR_DRL_DAY: f32 = {drl:.6};\n{}\n{}\n{}\n{}",
-            agents::agents_city_source_for(f.interior_volumes, true),
-            crate::wgsl!("../../agents_types.wgsl"),
-            crate::wgsl!("../../agents_common.wgsl"),
-            with_shader_features(person, || agents::rail_variant(agents::draw_source(generated), full)),
-            crate::look::sf_select(crate::wgsl!("../../sky_velocity.wgsl")),
-        );
-        crate::car_wear::module(
-            source.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1),
-        )
-    })
+    let shading = format!("const SF_PEOPLE_SHADING: bool = {full};\nconst SF_PEOPLE_BOUNCE: bool = {full};\nconst SF_PEOPLE_LAMPS: bool = {full};");
+    with_shader_features(f, || agents::people_source(f, shading, f.interior_volumes, generated, full))
+}
+
+/// No switch of the cars' changes the people's module or its receiver.
+#[test]
+fn people_receiver_text_does_not_hang_on_the_cars_switches() {
+    let f = profile(true, true);
+    let both = || {
+        let forward = forward(f, true, true);
+        let receiver = with_shader_features(f, || super::source(&forward, true)).unwrap();
+        (forward, receiver)
+    };
+    let before = agents::car_split::with_car_switches(0, false, both);
+    for i in 0..7 {
+        assert!(agents::car_split::with_car_switches(1 << i, false, both) == before, "switch {i}");
+    }
+    assert!(agents::car_split::with_car_switches(127, true, both) == before, "all of them");
 }
 
 #[test]
@@ -93,9 +89,27 @@ fn people_receiver_generated_and_plain_permutations_validate() {
                 assert!(receiver.contains("fn fs_rtg(") && receiver.contains("fn ag_receiver_keep("));
                 assert_eq!(receiver.contains("var<private> ag_trace_diffuse: bool"), restir_di);
                 crate::cache_visibility_test::validate(&receiver);
+                agents::depth_first::check(&receiver);
             }
         }
     }
+}
+
+#[test]
+fn people_receiver_asks_for_pages_through_its_attachment() {
+    use crate::{pbr_pipeline as p, virtual_texture as vt};
+    p::with_mask(p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_TAG_MATERIALS, || {
+        vt::with_shared_city_test(|| vt::visible::with(true, || {
+            for (full, restir_di, generated) in [(false, false, false), (true, true, false), (true, true, true)] {
+                let f = profile(full, restir_di);
+                let original = forward(f, generated, full);
+                with_shader_features(f, || {
+                    let receiver = super::source(&original, generated).unwrap();
+                    vt::visible::check(&receiver, &["fs_rtg"], receiver.contains("vt_commit();"));
+                });
+            }
+        }));
+    });
 }
 
 #[test]
@@ -258,4 +272,46 @@ fn people_receiver_indoor_response_stays_with_material() {
     assert!(rows[6][0] > 0.02 && rows[6][2] == 0.); // glazed wall
     assert_eq!(rows[7][1], 1.); // rough vertical wall keeps its probe
     assert_eq!(rows[8][1..4], [0., 0., 1.]); // glass
+}
+
+#[test]
+fn people_receiver_by_kind_leaves_out_rail_stock_and_cars_and_the_whole_shader_stays() {
+    use crate::agents::by_kind::{self, tests::reached};
+    use crate::agents::car_split::Kinds;
+    let drawn = Kinds::of(&eo_agents::AgentMaterial { flags: eo_agents::M_ATLAS, ..Default::default() });
+    let facts = by_kind::Facts { kinds: drawn, contact: false, pbr: false, brushed: false };
+    for (full, restir_di, generated) in [(false, false, false), (true, false, true), (true, true, false), (true, true, true)] {
+        let f = profile(full, restir_di);
+        let original = forward(f, generated, full);
+        let (off, on) = with_shader_features(f, || {
+            (by_kind::with_setting(false, || super::source(&original, generated).unwrap()),
+             by_kind::with_setting(true, || super::source(&original, generated).unwrap()))
+        });
+        // the switch changes no byte of the receivers drawn without it
+        assert_eq!(off, on, "full={full} di={restir_di} generated={generated}");
+        let by = by_kind::people(&off, facts)
+            .unwrap_or_else(|| panic!("no receiver by kind, full={full} di={restir_di} generated={generated}"));
+        crate::cache_visibility_test::validate(&by);
+        agents::depth_first::check(&by);
+        let (before, after) = (reached(&off, "fs_rtg"), reached(&by, "fs_rtg"));
+        for gone in ["ag_car_prepare", "ag_car_finish", "ag_vehicle_instance", "ag_coupe_optic", "ag_lamp",
+            "ag_weather", "ag_contact", "ag_rail_finish", "ag_rail_indoor"] {
+            assert!(!after.contains(gone), "{gone} full={full}");
+        }
+        assert!(before.contains("ag_car_prepare") && before.contains("ag_vehicle_instance"));
+        // riders are the same bodies as walkers
+        assert_eq!(after.contains("ag_rail_rider"), before.contains("ag_rail_rider"));
+        for kept in ["ag_surface", "look_light"] {
+            assert!(after.contains(kept), "{kept}");
+        }
+        eprintln!("people receiver full={full} di={restir_di} generated={generated}: {} functions, {} by kind; left out: {:?}",
+            before.len(), after.len(), before.difference(&after).collect::<Vec<_>>());
+        // anything the draws' guarantee excludes keeps the whole shader
+        for flags in [eo_agents::M_PAINT, eo_agents::M_HEAD, eo_agents::F_GLASS, eo_agents::F_BLEND] {
+            let kinds = Kinds::of(&eo_agents::AgentMaterial { flags, ..Default::default() });
+            assert!(by_kind::people(&off, by_kind::Facts { kinds, ..facts }).is_none(), "{flags:#x}");
+        }
+        assert!(by_kind::people(&off, by_kind::Facts { contact: true, ..facts }).is_none());
+        assert!(by_kind::people(&off, by_kind::Facts { pbr: true, ..facts }).is_none());
+    }
 }

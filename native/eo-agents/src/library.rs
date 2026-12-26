@@ -38,7 +38,7 @@ pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
-pub const COOK_VERSION: u32 = 8; // -> 8 (GpuModel carries both driver_door and pad)
+pub const COOK_VERSION: u32 = 9; // -> 9 (the cars' bound rows, `Library::bound`)
 const MAGIC: &[u8; 4] = b"EOAL";
 /// People tiers in LOD slot order.
 pub const PERSON_TIERS: [&str; LODS] = ["hero", "near", "mid", "far"];
@@ -301,9 +301,18 @@ pub struct CookOptions {
     /// `--fleet-v4`: the bodies fleet-v4 holds cooked from its files
     /// (`catalog::AgentsJs::load_fleet`) instead of fleet-v3's. Off: no
     /// fleet-v4 file is read, and the library and its cache key are as before.
+    /// `--sf-patrol-sedan`: the patrol sedan from its new files (`catalog::PATROL_SEDAN`). Off:
+    /// no file of it is read, and the library and its cache key are as before.
+    pub sf_patrol_sedan: bool,
     pub fleet_v4: bool,
     /// Replace the four studio bodies at all three authored detail levels.
     pub studio_cars: bool,
+    /// `--fleet-v5`: the next road cars (`catalog::FLEET_V5`). Off: no file of them is read, and
+    /// the library and its cache key are as before.
+    pub fleet_v5: bool,
+    /// `--sf-city-bus`: the city bus from its own files (`catalog::CITY_BUS`). Off: no file of
+    /// it is read, and the library and its cache key are as before.
+    pub sf_city_bus: bool,
     /// `--npc-life`: the residents' clips (`motion::RICH_ROLES`) and walk
     /// (`motion::RICH_STYLES`) baked after the others, the child avatars cooked,
     /// and room kept for the props. Off: the bake and the cache key are as before.
@@ -365,6 +374,9 @@ pub struct CookOptions {
     /// `--car-damage` (CM11's drawing): each caged body's dent weights and cage
     /// (`Library::dents`, `automotive::dent_stream`). Off: the library and its cache key are as before.
     pub car_damage: bool,
+    /// (`--car-lamp-master`) a high-mounted stop lamp on each road car whose mesh has none
+    /// (`automotive::high_stop`). Off: the library and its cache key are as before.
+    pub high_stop: bool,
 }
 
 impl CookOptions {
@@ -401,6 +413,9 @@ pub struct Library {
     pub indices: Vec<u32>,
     pub meshes: Vec<GpuMesh>,
     pub materials: Vec<AgentMaterial>,
+    /// The rows of `materials` a car finish was bound to, and what they were before it
+    /// (`automotive::rebind`); empty without `vehicle_materials`.
+    pub bound: Vec<crate::automotive::rebind::BoundRow>,
     pub gltf_maps: eo_assets::extension_atlas::Atlas,
     pub models: Vec<GpuModel>,
     pub bones: Vec<[f32; 4]>,
@@ -443,17 +458,18 @@ struct Builder {
 }
 
 pub mod local_coupe;
+
+/// The dent weights of a car's three cooked levels, one set a vertex (`dent_stream`).
+type LevelWords = [Vec<[u32; 4]>; 3];
 pub mod metahuman;
 
 impl Builder {
-    fn vehicle(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool) {
-        self.vehicle_caged(id, lods, length, wheel_radius, opts, compact, None);
-    }
-
-    /// `vehicle`, and with `cages` (`--car-damage`: the body's cage per level of detail) each
+    /// Append a vehicle's levels as one model. With `cages` (`--car-damage`: the body's cage per level of detail) each
     /// cooked level's dent weights and the model's cage in `Library::dents`.
+    /// `words`: each level's weights already made (an imported car's coarser levels have no
+    /// cage of their own); None makes each level's from its own cage.
     #[allow(clippy::too_many_arguments)]
-    fn vehicle_caged(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool, cages: Option<&[crate::automotive::cages::Cage]>) {
+    fn vehicle_caged(&mut self, id: &str, lods: &[Option<CookedBody>; 3], length: f32, wheel_radius: f32, opts: CookOptions, compact: bool, cages: Option<&[crate::automotive::cages::Cage]>, words: Option<&LevelWords>) {
         // Bounds from the finest LOD present, else from the manifest length.
         let (min, max) = lods
             .iter()
@@ -475,8 +491,41 @@ impl Builder {
             c => c,
         };
         let mut caged = cages.is_some();
+        // (`--car-damage`) the levels a dent bends, their long triangles cut (`dent_stream::split_long`),
+        // each with its weights, and the finest one's cuts
+        let mut cuts = vec![];
+        let mut bent: [Option<(CookedBody, Vec<[u32; 4]>)>; 3] = Default::default();
         for k in 0..3 {
-            let (mesh, remap) = match &lods[k] {
+            use crate::automotive::dent_stream::{SPLIT_M, body_words, point_words, split_long};
+            let (Some(cages), Some(c)) = (cages, &lods[k]) else { continue };
+            let made = match words {
+                Some(w) => Ok(w[k].clone()),
+                None => cages.get(k).context("no cage for this level").and_then(|cage| body_words(cage, &c.prims)),
+            };
+            match made {
+                Ok(mut w) => {
+                    // (a part the cook added is in no cage file)
+                    let mut c = c.clone();
+                    w.extend(c.vertices[w.len().min(c.vertices.len())..].iter().map(|v| point_words(&cages[0].points, v.pos.into())));
+                    // (not the far level: at its distance no part shows through)
+                    let rows = if k < 2 { split_long(&mut c, &mut w, &cages[0].points, SPLIT_M) } else { vec![] };
+                    if k == 0 {
+                        cuts = rows;
+                    }
+                    bent[k] = Some((c, w));
+                }
+                Err(e) => {
+                    self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (level {k}: {e:#})"));
+                    caged = false;
+                }
+            }
+        }
+        for k in 0..3 {
+            let (level, words) = match &mut bent[k] {
+                Some((c, w)) => (Some(&*c), Some(std::mem::take(w))),
+                None => (lods[k].as_ref(), None),
+            };
+            let (mesh, remap) = match level {
                 Some(c) if compact => {
                     let (mesh, remap) = self.compact_body_remap(c, opts.vehicle_materials);
                     (mesh, Some(remap))
@@ -485,11 +534,11 @@ impl Builder {
                 None => (self.body_with_presets(&boxed, opts.vehicle_materials), None),
             };
             meshes[k] = mesh;
-            if let (Some(cages), Some(c)) = (cages, &lods[k]) {
-                if let Err(e) = self.dent_weights(mesh, cages.get(k), c, remap.as_deref()) {
-                    self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (level {k}: {e:#})"));
-                    caged = false;
-                }
+            if let Some(words) = words
+                && let Err(e) = self.dent_weights(mesh, words, remap.as_deref())
+            {
+                self.lib.meta.vehicle_notes.push(format!("{id}: drawn undented (level {k}: {e:#})"));
+                caged = false;
             }
         }
         // The far slot: the three boxes, or (`--car-detail`) the coarsest cooked
@@ -531,23 +580,28 @@ impl Builder {
         self.lib.models.push(GpuModel { meshes, wheel, center: c, radius: r, class: CLASS_VEHICLE, skeleton: 0, joints: 0, wheel_radius: wheel_radius, driver_door, pad });
         self.lib.meta.model_names.push(id.to_owned());
         self.lib.meta.vehicle_models.insert(id.to_owned(), m);
-        // (`--car-damage`) the model's cage: its rest points and its tyres (the finest level's).
-        if let (true, Some(cage), Some(finest)) = (caged, cages.and_then(|c| c.first()), lods.iter().flatten().next()) {
+        // (`--car-damage`) the model's cage: its rest points and its tyres (the finest level's), and
+        // where its cut triangles lie for the masks (kept with a level refused above: they are drawn).
+        if let (Some(cage), Some(finest)) = (cages.and_then(|c| c.first()), lods.iter().flatten().next())
+            && (caged || !cuts.is_empty())
+        {
             use crate::automotive::dent_stream::{DentModel, wheel_solids};
             let dents = self.lib.dents.get_or_insert_with(Default::default);
-            dents.models.push(DentModel { model: m, points: cage.points.clone(), wheels: wheel_solids(&finest.vertices) });
+            let run = [dents.cuts.len() as u32, cuts.len() as u32];
+            dents.cuts.extend(cuts);
+            let points = if caged { cage.points.clone() } else { vec![] };
+            dents.models.push(DentModel { model: m, points, wheels: wheel_solids(&finest.vertices), cuts: run });
         }
     }
 
-    /// (`--car-damage`) Library mesh `mesh`'s dent weights from `cage`, the cage of the cooked
-    /// level `body` it was made from (`remap`: the compaction's old-to-new vertex map, if any).
-    fn dent_weights(&mut self, mesh: u32, cage: Option<&crate::automotive::cages::Cage>, body: &CookedBody, remap: Option<&[u32]>) -> Result<()> {
-        use crate::automotive::dent_stream::{NO_STREAM, body_words};
-        let cage = cage.context("no cage for this level")?;
-        let mut words = body_words(cage, &body.prims, body.vertices.len())?;
+    /// (`--car-damage`) Library mesh `mesh`'s dent weights: `words`, one a vertex of the cooked
+    /// level it was made from (`remap`: the compaction's old-to-new vertex map, if any).
+    fn dent_weights(&mut self, mesh: u32, mut words: Vec<[u32; 4]>, remap: Option<&[u32]>) -> Result<()> {
+        use crate::automotive::dent_stream::NO_STREAM;
         let count = self.lib.vertices.len() - self.lib.meshes[mesh as usize].base_vertex as usize;
         if let Some(remap) = remap {
             let mut packed = vec![[0u32; 4]; count];
+            ensure!(words.len() == remap.len(), "{} weights for {} cooked vertices", words.len(), remap.len());
             for (old, &new) in remap.iter().enumerate() {
                 if new != u32::MAX {
                     packed[new as usize] = words[old];
@@ -566,14 +620,30 @@ impl Builder {
     }
 
     fn material(&mut self, m: &AgentMaterial) -> u32 {
-        let key = bytemuck::bytes_of(m).to_vec();
+        self.bound_material(m, None)
+    }
+
+    /// The row of `m`. `bound`: the finish it was bound to and what it was before. Rows that
+    /// look the same now but were bound otherwise stay apart, so an edit to one finish does
+    /// not reach another's parts.
+    fn bound_material(&mut self, m: &AgentMaterial, bound: Option<(crate::automotive::Binding, AgentMaterial)>) -> u32 {
+        let mut key = bytemuck::bytes_of(m).to_vec();
+        bound_key(&mut key, bound);
         if let Some(&i) = self.mat_ids.get(&key) {
             return i;
         }
         let i = self.lib.materials.len() as u32;
         self.lib.materials.push(*m);
+        self.bound_row(i, bound, m.emissive[3]);
         self.mat_ids.insert(key, i);
         i
+    }
+
+    fn bound_row(&mut self, row: u32, bound: Option<(crate::automotive::Binding, AgentMaterial)>, extensions: f32) {
+        if let Some((binding, mut before)) = bound {
+            before.emissive[3] = extensions;
+            self.lib.bound.push(crate::automotive::rebind::BoundRow { row, binding, before });
+        }
     }
 
     /// Append a cooked body as one mesh; returns the mesh index.
@@ -584,18 +654,15 @@ impl Builder {
     fn body_with_presets(&mut self, b: &CookedBody, presets: Option<crate::automotive::Bindings>) -> u32 {
         let remap: Vec<u32> = b.materials.iter().enumerate().map(|(i, &source)| {
             let mut m = source;
+            let mut bound = None;
             if let (Some(set), Some(name)) = (&presets, b.material_names.get(i)) {
-                if b.workshop_pigment {
-                    let has_rm = b.extension_maps.get(i).is_some_and(|maps| maps.iter().any(|map|
-                        map.kind == eo_assets::material_extensions::MapKind::MetallicRoughness));
-                    set.bind_workshop(name, &mut m, has_rm);
-                } else {
-                    set.bind(name, &mut m);
-                }
+                let workshop = b.workshop_pigment.then(|| b.extension_maps.get(i).is_some_and(|maps| maps.iter().any(|map|
+                    map.kind == eo_assets::material_extensions::MapKind::MetallicRoughness)));
+                bound = set.bind_named(name, &mut m, workshop).map(|b| (b, source));
             }
             let maps = b.extension_maps.get(i).map(Vec::as_slice).unwrap_or_default();
             let Some(p) = b.extensions.get(i).filter(|p| **p != Default::default() || !maps.is_empty()) else {
-                return self.material(&m);
+                return self.bound_material(&m, bound);
             };
             // Include the factors in the key. Rebase the pair only after deduplication.
             let mut key = bytemuck::bytes_of(&m).to_vec();
@@ -607,6 +674,7 @@ impl Builder {
             } else { 0 };
             descriptors.extend(p.scatter_row());
             key.extend_from_slice(bytemuck::cast_slice(&descriptors));
+            bound_key(&mut key, bound);
             if let Some(&id) = self.mat_ids.get(&key) { return id; }
             let mut parent = m;
             parent.emissive[3] = -(self.lib.materials.len() as f32 + 1.);
@@ -616,6 +684,7 @@ impl Builder {
             self.lib.materials.extend(rows.into_iter().chain(descriptors).map(bytemuck::cast::<_, AgentMaterial>));
             let id = self.lib.materials.len() as u32;
             self.lib.materials.push(parent);
+            self.bound_row(id, bound, parent.emissive[3]);
             self.mat_ids.insert(key, id);
             id
         }).collect();
@@ -748,6 +817,14 @@ impl Builder {
     }
 }
 
+/// What tells two bound rows apart beside their bytes. Nothing is added for an unbound one.
+fn bound_key(key: &mut Vec<u8>, bound: Option<(crate::automotive::Binding, AgentMaterial)>) {
+    if let Some((binding, before)) = bound {
+        key.extend_from_slice(bytemuck::bytes_of(&binding));
+        key.extend_from_slice(bytemuck::bytes_of(&before));
+    }
+}
+
 /// The cache key: every source digest, the JS export and the cook version
 /// (and, for the Rocketbox people, their manifest, motions and cook versions).
 fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &MotionRoots, opts: CookOptions) -> String {
@@ -814,6 +891,11 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(b"car-damage-dents-v1");
         h.update(include_bytes!("automotive/dent_stream.rs"));
     }
+    // (`--car-lamp-master`) the high-mounted stop lamps the cook adds; nothing added without it.
+    if opts.high_stop {
+        h.update(b"high-stop");
+        h.update(include_bytes!("automotive/high_stop.rs"));
+    }
     // (CM7) the tyres' measurements and tread maps: the check, the list, the records, the maps'
     // folder, and each listed map's presence, size and modification time there.
     h.update(include_bytes!("automotive/treads.rs"));
@@ -833,6 +915,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     h.update(include_bytes!("automotive.rs"));
     h.update(include_bytes!("automotive/surface.rs"));
     h.update(include_bytes!("automotive/records.rs"));
+    h.update(include_bytes!("automotive/rebind.rs"));
     // (CM2) the finishes the roles bind, as this run reads them (eo-agents/data/car-finishes.json):
     // an edited value re-cooks; an edit to a master's shared look (a shader constant) does not.
     h.update(format!("{:?}", crate::automotive::records::current().catalog).as_bytes());
@@ -858,6 +941,21 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     if opts.studio_cars {
         h.update(crate::catalog::STUDIO_CARS.as_bytes());
         h.update(b"metro-vertices-v1");
+    }
+    if opts.fleet_v5 {
+        h.update(b"fleet-v5");
+        h.update(crate::catalog::fleet_v5().unwrap_or_default().as_bytes());
+        // each body's kit (`masks::kit`): a kit made or taken away re-cooks
+        for b in js.vehicles.values() {
+            let kit = b.lods.first().and_then(|l| crate::automotive::masks::kit::of_url(&l.url).ok().flatten());
+            h.update(kit.and_then(|k| std::fs::read(k.dir.join("kit.json")).ok()).unwrap_or_default());
+        }
+    }
+    if opts.sf_city_bus {
+        h.update(crate::catalog::CITY_BUS.as_bytes());
+    }
+    if opts.sf_patrol_sedan {
+        h.update(crate::catalog::PATROL_SEDAN.as_bytes());
     }
     // Which vehicle files this checkout holds (a body left out of it is not drawn).
     for b in js.vehicles.values() {
@@ -975,6 +1073,10 @@ fn motion_key(h: &mut Sha256, motions: &MotionRoots, opts: CookOptions) {
             h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
         }
     }
+    // (`--walk-in-shops`) the seated sip; nothing added without it.
+    if opts.lounge_motions && crate::motion::walk_in_shops() && motions.any() {
+        h.update(b"shop-motions-v1");
+    }
     // (`--people-gait`) symmetric facing, foot-grounded multi-gait bake; nothing added without it.
     if opts.realistic_gait && motions.any() {
         h.update(b"realistic-gait");
@@ -1067,16 +1169,15 @@ impl Library {
         use glam::Vec3;
 
         anyhow::ensure!(self.test_player.is_none() && self.meshes.len() < MAX_MESHES, "no free agent mesh for the test player");
-        let body = crate::test_characters::cook(selection)?;
+        let mut body = crate::test_characters::cook(selection)?;
+        // (before anything else changes, so a refusal leaves the library as it was)
+        let layer = self.join_atlas(std::mem::take(&mut body.atlas))?;
         let preview = selection.preview.as_deref().map(|name| body.rig.clip(name).expect("verified preview name"));
         let mut bind = Pose::default();
         bind.sample(&body.rig, preview.unwrap_or_else(|| body.rig.idle()), 0.0, preview.is_some(), 1.0);
         let palette = (self.bones.len() / 3) as u32;
         let joints = (bind.rows.len() / 3) as u32;
         self.bones.extend(bind.rows);
-        let layer = self.atlases.len() as i32;
-        self.meta.atlas_res = body.atlas.res;
-        self.atlases.push(body.atlas);
 
         let model = self.models.len() as u32;
         let min = Vec3::from(body.tier.min);
@@ -1312,6 +1413,16 @@ impl Library {
         if opts.studio_cars {
             js.apply_studio_cars()?;
         }
+        if opts.fleet_v5 {
+            js.apply_fleet_v5()?;
+        }
+        if opts.sf_city_bus {
+            js.apply_city_bus()?;
+        }
+        if opts.sf_patrol_sedan {
+            js.apply_sf_patrol_sedan()?;
+        }
+        crate::catalog::PATROL_SEDAN_LOADED.store(opts.sf_patrol_sedan, std::sync::atomic::Ordering::Relaxed);
         // the Rocketbox clips and the 100STYLE walks, when present and not switched off
         // (`--shared-skeleton`: they move the original cast too).
         let wants_motions = matches!(people, PeopleSource::Rocketbox(_)) || (opts.generate_outfits && opts.shared_skeleton);
@@ -1556,18 +1667,29 @@ impl Library {
         }
     }
 
+    /// Append one more body's atlas; returns its layer. The atlases are one
+    /// texture array, so it takes the library's size and format: the generated
+    /// cast's are plain RGBA8, and a compressed body joins them at its own mip
+    /// of their size. One that cannot is refused and nothing changes.
+    pub(crate) fn join_atlas(&mut self, mut atlas: Atlas) -> Result<i32> {
+        if self.atlases.first().is_some_and(|a| a.bc_levels == 0) {
+            atlas = plain_atlas(atlas, self.meta.atlas_res);
+        }
+        if let Some(a) = self.atlases.first() {
+            anyhow::ensure!(atlas.res == self.meta.atlas_res && atlas.bc_levels == a.bc_levels, "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)", atlas.res, atlas.bc_levels, self.meta.atlas_res, a.bc_levels);
+        } else {
+            self.meta.atlas_res = atlas.res;
+        }
+        self.atlases.push(atlas);
+        Ok(self.atlases.len() as i32 - 1)
+    }
+
     /// Append one cooked creature: its bake to the joint buffer, its atlas, its
     /// four levels of detail and its model; returns the model.
     fn append_creature(&mut self, c: crate::creatures::Cooked) -> Result<u32> {
-        if let Some(a) = self.atlases.first() {
-            anyhow::ensure!(c.atlas.res == self.meta.atlas_res && c.atlas.bc_levels == a.bc_levels, "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)", c.atlas.res, c.atlas.bc_levels, self.meta.atlas_res, a.bc_levels);
-        } else {
-            self.meta.atlas_res = c.atlas.res;
-        }
+        let layer = self.join_atlas(c.atlas)?;
         let skeleton = (self.bones.len() / 3) as u32;
         self.bones.extend_from_slice(&c.bones);
-        let layer = self.atlases.len() as i32;
-        self.atlases.push(c.atlas);
         let mut builder = Builder { lib: std::mem::take(self), mat_ids: HashMap::new() };
         let material = builder.material(&AgentMaterial { base: [1.0; 4], params: [1.0, 0.0, c.normal_strength, 0.0], layer, flags: M_ATLAS, ..Default::default() });
         let meshes: [u32; LODS] = std::array::from_fn(|i| builder.tier(&c.tiers[i], material, skeleton, c.joints));
@@ -2043,7 +2165,18 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     for (id, lods) in &by_body {
         let body = &js.vehicles[id];
         let caged = body.lods.first().and_then(|l| dent_cages(&l.url));
-        b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", caged.as_deref());
+        // (`--fleet-v5`) a body with a kit of its own: its masks and dent weights, as an imported car's
+        let kitted = match (body.lods.first(), &lods[0]) {
+            (Some(l), Some(lod0)) if l.url.contains("/fleet-v5/") => local_coupe::Kitted::of(&l.sha256, lod0, lods, opts),
+            _ => None,
+        };
+        let dents = kitted.as_ref().and_then(|k| k.dents.as_ref());
+        let cages = dents.map(|d| std::slice::from_ref(&d.0)).or(caged.as_deref());
+        b.vehicle_caged(id, lods, body.length_m as f32, body.wheel_radius_m as f32, opts, opts.studio_cars && id == "compactHatchSport", cages, dents.map(|d| &d.1));
+        if let Some(opaque) = kitted.and_then(|k| k.opaque) {
+            let model = b.lib.models.len() as u32 - 1;
+            b.lib.meta.vehicle_masks.insert(id.clone(), VehicleMasks { lod0_url: body.lods[0].url.clone(), model, opaque });
+        }
         // (`--car-wear`) a masked body's finest mesh: where its triangles' corners are in its masks
         if masked.contains(id)
             && let Some(lod0) = &lods[0]
@@ -2159,6 +2292,18 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
         return Err(anyhow!("agent library is empty"));
     }
     Ok(b.lib)
+}
+
+/// A block-compressed atlas as plain RGBA8 of `res` px: the level of its own
+/// chain of that size, decoded. As it came when the chain has no such level.
+fn plain_atlas(atlas: Atlas, res: u32) -> Atlas {
+    let level = (0..atlas.bc_levels).find(|&m| atlas.res >> m == res);
+    let Some(level) = level else { return atlas };
+    let maps = std::array::from_fn(|k| {
+        let at: usize = (0..level).map(|m| crate::rocketbox::bc_level_bytes(k, atlas.res >> m)).sum();
+        crate::rocketbox::bc_level_rgba(k, &atlas.bc[k][at..at + crate::rocketbox::bc_level_bytes(k, res)], res)
+    });
+    Atlas { res, maps, ..Atlas::default() }
 }
 
 /// the most meshes the agent cull addresses (its record keeps the mesh in 9 bits).
@@ -3283,6 +3428,7 @@ pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
         }
     }
     put_dents(&mut payload, lib.dents.as_ref());
+    put_bound(&mut payload, &lib.bound);
     let digest = Sha256::digest(&payload);
     let mut out = Vec::with_capacity(payload.len() + 40);
     out.extend_from_slice(MAGIC);
@@ -3305,13 +3451,22 @@ pub(crate) mod tests_support {
     pub fn compact_vehicle(lods: &[CookedBody], cages: &[crate::automotive::cages::Cage]) -> Library {
         let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
         let levels = [lods.first().cloned(), lods.get(1).cloned(), lods.get(2).cloned()];
-        b.vehicle_caged("compacted", &levels, 4.0, 0.3, CookOptions::default(), true, Some(cages));
+        b.vehicle_caged("compacted", &levels, 4.0, 0.3, CookOptions::default(), true, Some(cages), None);
         b.lib
     }
 }
 
 /// (`--car-damage`) The dents' section of a cache (`Library::dents`), after the others.
-const DENTS_TAG: &[u8] = b"DNT1";
+const DENTS_TAG: &[u8] = b"DNT2";
+/// The cars' bound rows (`Library::bound`).
+const BOUND_TAG: &[u8] = b"BND1";
+
+fn put_bound(payload: &mut Vec<u8>, bound: &[crate::automotive::rebind::BoundRow]) {
+    if !bound.is_empty() {
+        put(payload, BOUND_TAG);
+        put(payload, bytemuck::cast_slice(bound));
+    }
+}
 
 fn put_dents(payload: &mut Vec<u8>, dents: Option<&crate::automotive::dent_stream::DentStream>) {
     let Some(d) = dents else { return };
@@ -3324,7 +3479,9 @@ fn put_dents(payload: &mut Vec<u8>, dents: Option<&crate::automotive::dent_strea
         put(payload, &m.model.to_le_bytes());
         put(payload, bytemuck::cast_slice(&wheels));
         put(payload, bytemuck::cast_slice(&m.points));
+        put(payload, bytemuck::cast_slice(&m.cuts));
     }
+    put(payload, bytemuck::cast_slice(&d.cuts));
 }
 
 fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_stream::DentStream> {
@@ -3338,9 +3495,13 @@ fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_
         let w: Vec<f32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
         ensure!(w.len() == 20, "dent wheels: {} numbers", w.len());
         let wheels = std::array::from_fn(|i| WheelSolid { centre: [w[5 * i], w[5 * i + 1], w[5 * i + 2]], radius: w[5 * i + 3], half_width: w[5 * i + 4] });
-        models.push(DentModel { model, points: bytemuck::pod_collect_to_vec(take(payload, at)?), wheels });
+        let points = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        let cuts: Vec<u32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        let cuts = cuts.try_into().map_err(|_| anyhow!("dent model cuts"))?;
+        models.push(DentModel { model, points, wheels, cuts });
     }
-    Ok(DentStream { meshes, weights, models })
+    let cuts = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    Ok(DentStream { meshes, weights, models, cuts })
 }
 
 pub fn read_cache(path: &Path) -> Result<Library> {
@@ -3375,10 +3536,13 @@ pub fn read_cache(path: &Path) -> Result<Library> {
     }
     let (mut hero_extra, mut morph_headers, mut morph_deltas, mut hd_heads) = (vec![], vec![], vec![], vec![]);
     let mut dents = None;
+    let mut bound = vec![];
     while at < payload.len() {
         let tag = take(payload, &mut at)?;
         if tag == DENTS_TAG {
             dents = Some(take_dents(payload, &mut at)?);
+        } else if tag == BOUND_TAG {
+            bound = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
         } else if tag == b"HERO" || tag == b"HER2" {
             let has_body = tag == b"HER2";
             hero_extra = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
@@ -3405,6 +3569,7 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         indices,
         meshes,
         materials,
+        bound,
         gltf_maps,
         models,
         bones,
@@ -3475,6 +3640,7 @@ pub fn write_hum1_cache(path: &Path, lib: &Library) -> Result<()> {
         put(&mut payload, &crate::human_dna::write_eohair(gm));
     }
     put_dents(&mut payload, lib.dents.as_ref());
+    put_bound(&mut payload, &lib.bound);
     let digest = Sha256::digest(&payload);
     let mut out = Vec::with_capacity(payload.len() + 40);
     out.extend_from_slice(crate::human_dna::HUM1_MAGIC);
@@ -3560,12 +3726,23 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         let blob = take(payload, &mut at)?;
         strand_grooms.push(crate::human_dna::parse_eohair(blob, id)?);
     }
-    let dents = if at < payload.len() && take(payload, &mut at)? == DENTS_TAG { Some(take_dents(payload, &mut at)?) } else { None };
+    let (mut dents, mut bound) = (None, vec![]);
+    while at < payload.len() {
+        let tag = take(payload, &mut at)?;
+        if tag == DENTS_TAG {
+            dents = Some(take_dents(payload, &mut at)?);
+        } else if tag == BOUND_TAG {
+            bound = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
+        } else {
+            break; // a section this build does not read
+        }
+    }
     Ok(Library {
         vertices,
         indices,
         meshes,
         materials,
+        bound,
         gltf_maps,
         models,
         bones,
@@ -3592,6 +3769,63 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--sf-city-bus` as the play look cooks it: this checkout holds the new bus's files, and the
+    /// library draws all three levels of it. In another checkout's folder (`EO_REPO_ROOT`) the
+    /// body is left out with one line in the log, which is how a whole capture missed it.
+    #[test]
+    fn bus_livery_body_loads_from_its_own_files() {
+        let root = eo_data::DataPaths::discover().expect("repo root").repo_root;
+        let opts = CookOptions {
+            gltf_materials: true,
+            gltf_transmission: true,
+            far_body: true,
+            car_materials: true,
+            car_panels: true,
+            vehicle_materials: Some(Default::default()),
+            fleet_v4: true,
+            sf_city_bus: true,
+            ..Default::default()
+        };
+        let mut lib = Library::load_opts(&root, None, &PeopleSource::Off, opts).expect("the library with the new bus");
+        let said: Vec<_> = lib.meta.missing.iter().filter(|m| m.contains("city-bus") || m.contains("cityBus")).collect();
+        assert!(said.is_empty(), "{said:?}");
+        let bus = lib.model("cityBus").expect("the new bus is in the library") as usize;
+        let tris: Vec<u32> = lib.models[bus].meshes.iter().map(|&slot| lib.triangles(slot)).collect();
+        assert!(tris[0] > 140_000 && tris[1] < tris[0] / 5 && tris[2] < tris[1] / 3 && tris[2] > 1_000, "{tris:?}");
+        // the tint begins between the driver's window and the first passenger window (z 4.85 and 4.53 m),
+        // and the windscreen stands well ahead of it
+        let rules = crate::automotive::glass::FrameRules::from_records().unwrap();
+        let [split, top, _, ahead] = crate::automotive::glass::frame(&lib.models[bus], &lib.meshes, &lib.indices, &lib.vertices, &lib.materials, rules);
+        assert!(split > 4.55 && split < 4.83 && top > rules.bus_top && ahead > split + 0.4, "{split} {top} {ahead}");
+        assert_eq!(crate::bus_livery::install(&mut lib), 1, "and carries the paint schemes");
+        assert!(crate::bus_livery::first_row(&lib.models[bus]).is_some());
+    }
+
+    /// `--sf-patrol-sedan` as the play look cooks it: all three of its files pass registration
+    /// with their treads, masks and cages, and the fleet's patrol sedan is left as it was without.
+    #[test]
+    fn sf_patrol_sedan_draws_all_three_levels() {
+        let root = eo_data::DataPaths::discover().expect("repo root").repo_root;
+        let opts = CookOptions {
+            gltf_materials: true,
+            far_body: true,
+            car_materials: true,
+            car_panels: true,
+            car_damage: true,
+            vehicle_materials: Some(Default::default()),
+            fleet_v4: true,
+            sf_patrol_sedan: true,
+            ..Default::default()
+        };
+        let lib = Library::load_opts(&root, None, &PeopleSource::Off, opts).expect("the library with the new patrol sedan");
+        let said: Vec<_> = lib.meta.missing.iter().filter(|m| m.contains("patrol-sedan") || m.contains("patrolSedan")).collect();
+        assert!(said.is_empty(), "{said:?}");
+        let car = lib.model("patrolSedan").expect("the new patrol sedan is in the library") as usize;
+        let tris: Vec<u32> = lib.models[car].meshes.iter().map(|&slot| lib.triangles(slot)).collect();
+        assert!(tris[0] > 100_000 && tris[1] < tris[0] / 5 && tris[2] < tris[1] / 2 && tris[2] > 1_000, "{tris:?}");
+        assert!(lib.meta.vehicle_masks.contains_key("patrolSedan"));
+    }
 
     #[test]
     fn vehicle_chassis_bounds_excludes_side_mirror_overhang_on_fleet_v4() {

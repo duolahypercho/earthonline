@@ -415,14 +415,10 @@ impl Evidence {
             let (_, handle) = named_colliders.iter().find(|(key, _)| *key == id)?;
             if !cw.contact_traffic.driver_of(*handle)?.1 { return None; }
             let c = cw.physics.colliders.get(*handle)?;
-            let half = match (c.shape().as_round_cuboid(), c.shape().as_cuboid()) {
-                (Some(r), _) => r.inner_shape.half_extents.to_array().map(|x| x + r.border_radius),
-                (_, Some(b)) => b.half_extents.to_array(),
-                _ => return None,
-            };
+            let (at, half) = eo_player::vehicle::outer_box(c.shape())?;
             Some(json!({
-                "collider":(*handle).into_raw_parts(), "outer_half_m":half,
-                "world_center_m":c.position().translation.to_array(),
+                "collider":(*handle).into_raw_parts(), "outer_half_m":half.to_array(),
+                "world_center_m":(*c.position() * at).to_array(),
                 "rotation":c.position().rotation.to_array(), "last_solve":partners(*handle).raw,
             }))
         };
@@ -1197,7 +1193,7 @@ mod tests {
             base: &[], moving: &[], parked: std::slice::from_ref(&authored),
             extras: &list[..1], owned: &owned, physical: &poses,
         };
-        let mesh = [Some(TrafficChassis::Mesh { min, max, wheels:[[0.; 2]; 4], wheel_radius:0.34 })];
+        let mesh = [Some(TrafficChassis::Mesh { min, max, wheels:[[0.; 2]; 4], wheel_radius:0.34, cabin: None })];
         e.capture(&list, &lib, &cam, sources);
         e.capture_starter(&list, list.len(), &lib, &cam, sources, Some(0), &mesh);
         let read = |e: &Evidence, start: u64, active: bool| {
@@ -1323,7 +1319,7 @@ mod tests {
             base:&upload[..LIMIT], moving:&[], parked:&parked, extras:std::slice::from_ref(&agent),
             owned:&owned, physical:&physical,
         };
-        let mesh = [Some(TrafficChassis::Mesh { min, max, wheels:[[0.; 2]; 4], wheel_radius:0.34 })];
+        let mesh = [Some(TrafficChassis::Mesh { min, max, wheels:[[0.; 2]; 4], wheel_radius:0.34, cabin: None })];
         let mut evidence = Evidence::default();
         let body = player.vehicles[slot].body.into_raw_parts();
         evidence.starter_owner = Some((slot, body));

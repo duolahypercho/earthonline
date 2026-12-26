@@ -1302,6 +1302,8 @@ pub(crate) fn build_blocks_full(
         }
     }
 
+    drop_loose_slivers(&mut exterior_strips, &road_and_block_clips, (curb_h + min_through) * 0.45);
+
     let surveyed_walk_span_m = (surveyed_frontages || clamp_full_walk_span).then(|| {
         let mut span = sections.iter().filter(|s| s.has_kerb).fold(0.0_f64, |span, s| {
             span.max(s.kerb_width_left_m + s.walk_left_m)
@@ -1359,6 +1361,61 @@ fn strip_hairpin_spikes(mut ring: Vec<P2>) -> Vec<P2> {
         }
     }
     ring
+}
+
+/// How near another surface's edge a piece's own edge lies to be joined to it, metres.
+const JOIN_TOUCH_M: f64 = 0.12;
+/// A piece too narrow to walk on with less of its edge than this joined to a road, a block or another
+/// walk is loose: a gap between two pavings has both its long sides joined, a kerb's strip one (a half).
+const LOOSE_JOINED_SHARE: f64 = 0.25;
+
+/// Drop the walk pieces that the subtractions left lying loose in open ground: narrower than
+/// `2 * min_half_w` everywhere, and joined to nothing along their sides. They pave nothing anyone walks
+/// on, and the ground (a 2 m lattice) runs over them. Judged once every strip is known, so that a narrow
+/// piece between two walks stays whichever of the three was cut first.
+fn drop_loose_slivers(strips: &mut Vec<ExteriorWalkStrip>, clips: &[((P2, P2), Vec<P2>)], min_half_w: f64) {
+    let boxes: Vec<(P2, P2)> = strips.iter().map(|s| crate::geom2d::bbox(&s.polygon)).collect();
+    let loose: Vec<bool> = strips
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if s.kind == StripKind::Verge || inset_polygon(&s.polygon, min_half_w).is_some() {
+                return false;
+            }
+            let near: Vec<&[P2]> = clips
+                .iter()
+                .filter(|(bb, _)| crate::geom2d::bboxes_overlap(boxes[i], *bb, JOIN_TOUCH_M))
+                .map(|(_, ring)| ring.as_slice())
+                .chain(
+                    (0..strips.len())
+                        .filter(|&j| j != i && strips[j].kind != StripKind::Verge && crate::geom2d::bboxes_overlap(boxes[i], boxes[j], JOIN_TOUCH_M))
+                        .map(|j| strips[j].polygon.as_slice()),
+                )
+                .collect();
+            joined_share(&s.polygon, &near) < LOOSE_JOINED_SHARE
+        })
+        .collect();
+    let mut keep = loose.iter().map(|&l| !l);
+    strips.retain(|_| keep.next().unwrap());
+}
+
+/// The share of `poly`'s outline within `JOIN_TOUCH_M` of one of `others` (or inside it).
+fn joined_share(poly: &[P2], others: &[&[P2]]) -> f64 {
+    let (mut joined, mut total) = (0.0, 0.0);
+    for (i, &a) in poly.iter().enumerate() {
+        let b = poly[(i + 1) % poly.len()];
+        let l = crate::geom2d::dist(a, b);
+        let n = (l / 0.25).ceil().max(1.0) as usize;
+        for k in 0..n {
+            let f = (k as f64 + 0.5) / n as f64;
+            let q = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+            total += l / n as f64;
+            if others.iter().any(|r| crate::geom2d::distance_to_ring_boundary(q, r).abs() <= JOIN_TOUCH_M || point_in_polygon(q, r)) {
+                joined += l / n as f64;
+            }
+        }
+    }
+    if total > 0.0 { joined / total } else { 0.0 }
 }
 
 /// True when `poly` is a pinched interior gore sliver trapped between converging ground roads:
@@ -1461,6 +1518,33 @@ mod tests {
     use crate::junction::build_junctions;
     use crate::network::clean_network;
     use crate::section::build_sections;
+
+    #[test]
+    fn a_loose_sliver_goes_and_a_narrow_joint_or_kerb_strip_stays() {
+        let rect = |x0: f64, z0: f64, x1: f64, z1: f64| vec![[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+        let strip = |id: u64, polygon: Vec<P2>| ExteriorWalkStrip {
+            id,
+            corridor_idx: 0,
+            side: 1,
+            kind: StripKind::SidewalkThroughway,
+            polygon,
+            holes: Vec::new(),
+        };
+        let road = rect(0.0, -8.0, 40.0, 0.0);
+        let clips = vec![(crate::geom2d::bbox(&road), road)];
+        let mut strips = vec![
+            strip(1, rect(0.0, 0.0, 10.0, 3.0)),
+            // between two walks: both long sides joined
+            strip(2, rect(10.0, 0.0, 10.3, 3.0)),
+            strip(3, rect(10.3, 0.0, 20.0, 3.0)),
+            // along the kerb: one long side joined
+            strip(4, rect(22.0, 0.0, 30.0, 0.3)),
+            // out into the open from the kerb: joined at its end only
+            strip(5, rect(34.0, 0.0, 34.3, 5.0)),
+        ];
+        drop_loose_slivers(&mut strips, &clips, 0.6);
+        assert_eq!(strips.iter().map(|s| s.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    }
 
     #[test]
     fn enclosed_blocks_extract_continuous_sidewalks_with_zero_road_overlaps() {

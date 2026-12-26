@@ -55,6 +55,9 @@ struct CompiledShader {
     sized_bindings: Vec<(naga::ResourceBinding, u32)>,
 
     immutable_buffer_mask: usize,
+
+    /// Earth Online change: the entry point uses a ray structure.
+    traces: bool,
 }
 
 fn create_stencil_desc(
@@ -167,6 +170,8 @@ impl super::Device {
         primitive_class: MTLPrimitiveTopologyClass,
         naga_stage: naga::ShaderStage,
         pipeline_label: crate::Label<'_>, // Earth Online change: VT diagnostic identity.
+        read_only_depth: bool, // Earth Online change: the pipeline writes no depth or stencil.
+        direct: Option<&mut super::indirect_commands::DirectArgs>, // Earth Online change.
     ) -> Result<CompiledShader, crate::PipelineError> {
         match *stage.module.source {
             ShaderModuleSource::Naga(ref naga_shader) => {
@@ -264,6 +269,12 @@ impl super::Device {
                     &pipeline_options,
                 )
                 .map_err(|e| crate::PipelineError::Linkage(stage_bit, format!("MSL: {e:?}")))?;
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+                let dump_variants = if super::pipeline_dump::on(pipeline_label) {
+                    super::pipeline_dump::variants(&module, &module_info, &options, &pipeline_options)
+                } else {
+                    Vec::new()
+                };
 
                 log::debug!(
                     "Naga generated shader for entry point '{}' and stage {:?}\n{}",
@@ -271,10 +282,42 @@ impl super::Device {
                     naga_stage,
                     &source
                 );
+                // Earth Online change: see `indirect_commands` (before the
+                // early-tests mark, which goes right before the function).
+                let source = match direct {
+                    Some(direct) => super::indirect_commands::rewrite(source, direct),
+                    None => source,
+                };
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md):
+                // the fragment functions of a module marked
+                // EARLY_TESTS_LABEL_MARK test depth before they run.
+                let source = if stage.module.early_tests
+                    && read_only_depth
+                    && naga_stage == naga::ShaderStage::Fragment
+                {
+                    super::early_tests::mark(source, &module, stage.entry_point)
+                } else if stage.module.layer_output && naga_stage == naga::ShaderStage::Vertex {
+                    // Earth Online change: LAYER_OUTPUT_LABEL_MARK.
+                    super::layer_output::mark(source)
+                } else {
+                    source
+                };
+                // Earth Online change: see `pipeline_retry` (before any key is taken of the text).
+                let source = if naga_stage == naga::ShaderStage::Fragment {
+                    super::pipeline_threads::noinline(pipeline_label, source)
+                } else {
+                    source
+                };
                 super::pipeline_reuse::phase(0, msl_start);
 
                 let options = MTLCompileOptions::new();
                 options.setLanguageVersion(self.shared.private_caps.msl_version);
+                // Earth Online change: see `pipeline_retry`.
+                let for_size = naga_stage != naga::ShaderStage::Vertex
+                    && super::pipeline_threads::for_size();
+                if for_size && available!(macos = 13.0, ios = 16.0, tvos = 16.0, visionos = 1.0) {
+                    options.setOptimizationLevel(objc2_metal::MTLLibraryOptimizationLevel::Size);
+                }
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md):
                 // a module marked RELAXED_MATH_LABEL_MARK is compiled in the
                 // relaxed math mode (fast functions); every other module keeps
@@ -298,7 +341,7 @@ impl super::Device {
                     self.shared
                         .device
                         .newLibraryWithSource_options_error(
-                            &NSString::from_str(&source),
+                            &NSString::from_str(&super::pipeline_threads::as_compiled(&source)),
                             Some(&options),
                         )
                         .map_err(|err| {
@@ -306,11 +349,25 @@ impl super::Device {
                             crate::PipelineError::Linkage(stage_bit, format!("Metal: {err}"))
                         })
                 };
+                if for_size {
+                    super::own_archive::keep_refused(pipeline_label, naga_stage, &source);
+                }
+                super::own_archive::text(
+                    naga_stage,
+                    self.shared.private_caps.msl_version.0 as u64,
+                    stage.module.relaxed_math,
+                    for_size,
+                    &source,
+                );
+                // Earth Online change: see `pipeline_retry` (before anything that waits
+                // for another build of the same text).
+                super::pipeline_threads::large_text(source.len());
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): with
                 // `set_pipeline_reuse`, a library kept for the same MSL and math mode.
                 let library = self.shared.kept.library(
                     naga_stage,
                     stage.module.relaxed_math,
+                    for_size,
                     &source,
                     || {
                         if naga_stage == naga::ShaderStage::Vertex
@@ -352,6 +409,16 @@ impl super::Device {
 
                 // collect sizes indices, immutable buffers, and work group memory sizes
                 let ep_info = &module_info.get_entry_point(ep_index);
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+                if super::hazard_log::on() {
+                    super::hazard_log::stage(
+                        naga_stage,
+                        &module,
+                        ep_info,
+                        ep_resources,
+                        vertex_buffer_mappings,
+                    );
+                }
                 // Earth Online change: audit actual MSL for the opt-in VT control.
                 // Report the declaration and Naga usage, never shader or asset data.
                 let label = pipeline_label.unwrap_or_default();
@@ -395,6 +462,13 @@ impl super::Device {
                         eprintln!("[VT_MSL] label={label} b21=absent");
                     }
                 }
+                let traces = module.global_variables.iter().any(|(h, var)| {
+                    !ep_info[h].is_empty()
+                        && matches!(
+                            module.types[var.ty].inner,
+                            naga::TypeInner::AccelerationStructure { .. }
+                        )
+                });
                 let mut wg_memory_sizes = Vec::new();
                 let mut sized_bindings = Vec::new();
                 let mut immutable_buffer_mask = 0;
@@ -453,6 +527,19 @@ impl super::Device {
 
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
                 super::pipeline_reuse::note_stage(translated_ep_name, immutable_buffer_mask);
+                super::own_archive::entry_point(translated_ep_name, immutable_buffer_mask);
+                if super::pipeline_dump::on(pipeline_label) {
+                    super::pipeline_dump::stage(
+                        pipeline_label.unwrap_or_default(),
+                        stage.entry_point,
+                        translated_ep_name,
+                        naga_stage,
+                        stage.module.relaxed_math,
+                        immutable_buffer_mask as usize,
+                        &source,
+                        &dump_variants,
+                    );
+                }
                 Ok(CompiledShader {
                     library,
                     function,
@@ -460,11 +547,13 @@ impl super::Device {
                     wg_memory_sizes,
                     sized_bindings,
                     immutable_buffer_mask,
+                    traces,
                 })
             }
             ShaderModuleSource::Passthrough(ref shader) => {
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): not reused.
                 super::pipeline_reuse::opaque();
+                super::own_archive::not_kept("passthrough Metal");
                 let size = shader.num_workgroups[stage.entry_point];
                 Ok(CompiledShader {
                     library: shader.library.clone(),
@@ -480,9 +569,115 @@ impl super::Device {
                     wg_memory_sizes: vec![],
                     sized_bindings: vec![],
                     immutable_buffer_mask: 0,
+                    traces: true,
                 })
             }
         }
+    }
+
+    /// Earth Online change: the build of a render pipeline that indirect
+    /// command buffers may run (`indirect_commands`), its textures and samplers
+    /// read from argument buffers; `None` (the loop draws) if Metal refuses it
+    /// or the layout leaves no buffer index for them.
+    fn indirect_pipeline(
+        &self,
+        desc: &crate::RenderPipelineDescriptor<
+            super::PipelineLayout,
+            super::ShaderModule,
+            super::PipelineCache,
+        >,
+        main: &MTLRenderPipelineDescriptor,
+        primitive_class: MTLPrimitiveTopologyClass,
+        mappings: &[naga::back::msl::VertexBufferMapping],
+        state_text: &str,
+    ) -> Option<super::indirect_commands::IndirectPipeline> {
+        use objc2_foundation::NSCopying as _;
+        let crate::VertexProcessor::Standard { vertex_buffers, ref vertex_stage } =
+            desc.vertex_processor
+        else {
+            return None;
+        };
+        // Index 22 is taken by a ninth vertex buffer.
+        if vertex_buffers.len() > 8 {
+            return None;
+        }
+        // An index past the layout's own buffers and below the vertex buffers'.
+        let free_index = |stage: naga::ShaderStage| {
+            let resources = &desc.layout.per_stage_map[stage];
+            let past = resources
+                .resources
+                .values()
+                .filter_map(|target| target.buffer.map(u32::from))
+                .chain(resources.sizes_buffer.map(u32::from))
+                .max()
+                .map_or(0, |highest| highest + 1);
+            let immediates = match stage {
+                naga::ShaderStage::Vertex => desc.layout.immediates_infos.vs,
+                _ => desc.layout.immediates_infos.fs,
+            };
+            let past = past.max(immediates.map_or(0, |i| i.buffer_index + 1));
+            (past <= 22).then_some(22)
+        };
+        let mut vs_args = super::indirect_commands::DirectArgs {
+            buffer: free_index(naga::ShaderStage::Vertex)?,
+            allow_rays: super::indirect_commands::rays(),
+            ..Default::default()
+        };
+        let mut fs_args = super::indirect_commands::DirectArgs {
+            buffer: free_index(naga::ShaderStage::Fragment)?,
+            allow_rays: super::indirect_commands::rays(),
+            ..Default::default()
+        };
+        let descriptor = main.copy();
+        let vs = self
+            .load_shader(
+                vertex_stage,
+                mappings,
+                desc.layout,
+                primitive_class,
+                naga::ShaderStage::Vertex,
+                desc.label,
+                false,
+                Some(&mut vs_args),
+            )
+            .ok()?;
+        descriptor.setVertexFunction(Some(&vs.function));
+        if let Some(ref stage) = desc.fragment_stage {
+            let fs = self
+                .load_shader(
+                    stage,
+                    &[],
+                    desc.layout,
+                    primitive_class,
+                    naga::ShaderStage::Fragment,
+                    desc.label,
+                    desc.depth_stencil
+                        .as_ref()
+                        .is_none_or(|ds| ds.is_read_only(desc.primitive.cull_mode)),
+                    Some(&mut fs_args),
+                )
+                .ok()?;
+            descriptor.setFragmentFunction(Some(&fs.function));
+        }
+        if vs_args.failed || fs_args.failed {
+            log::warn!("{:?}: textures not moved, no indirect build", desc.label);
+            return None;
+        }
+        descriptor.setSupportIndirectCommandBuffers(true);
+        // (the twin differs from the main pipeline only in what it is built for)
+        let kept_as = format!("indirect {state_text}");
+        let raw = super::own_archive::render(&self.shared.device, &descriptor, &kept_as, || {
+            self.shared.device.newRenderPipelineStateWithDescriptor_error(&descriptor)
+        })
+            .map_err(|e| log::warn!("{:?}: no indirect build: {e}", desc.label))
+            .ok()?;
+        Some(super::indirect_commands::IndirectPipeline {
+            raw,
+            colour: desc.color_targets.iter().any(Option::is_some),
+            label: desc.label.unwrap_or_default().into(),
+            vs: vs_args,
+            fs: fs_args,
+        })
     }
 
     fn set_buffers_mutability(
@@ -536,7 +731,7 @@ impl super::Device {
         raw: Retained<ProtocolObject<dyn MTLBuffer>>,
         size: wgt::BufferAddress,
     ) -> super::Buffer {
-        super::Buffer { raw, size }
+        super::Buffer { raw, size, settled: None, staging: false }
     }
 
     pub fn raw_device(&self) -> &Retained<ProtocolObject<dyn MTLDevice>> {
@@ -575,6 +770,9 @@ impl crate::Device for super::Device {
             Ok(super::Buffer {
                 raw,
                 size: desc.size,
+                // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+                settled: super::settled::Block::new(desc),
+                staging: desc.memory_flags.contains(crate::MemoryFlags::TRANSIENT),
             })
         })
     }
@@ -771,7 +969,16 @@ impl crate::Device for super::Device {
 
         self.counters.texture_views.add(1);
 
-        Ok(super::TextureView { raw, aspects })
+        // Earth Online change: a pass over several layers has to say how many.
+        let layers = desc
+            .range
+            .array_layer_count
+            .unwrap_or(texture.array_layers - desc.range.base_array_layer);
+        Ok(super::TextureView {
+            raw,
+            aspects,
+            layers,
+        })
     }
 
     unsafe fn destroy_texture_view(&self, _view: super::TextureView) {
@@ -831,7 +1038,10 @@ impl crate::Device for super::Device {
             if let Some(label) = desc.label {
                 descriptor.setLabel(Some(&NSString::from_str(label)));
             }
-            if self.features.contains(wgt::Features::TEXTURE_BINDING_ARRAY) {
+            // Earth Online change: also for `indirect_commands`.
+            if self.features.contains(wgt::Features::TEXTURE_BINDING_ARRAY)
+                || super::indirect_commands::creating()
+            {
                 descriptor.setSupportArgumentBuffers(true);
             }
             let raw = self
@@ -858,6 +1068,10 @@ impl crate::Device for super::Device {
             shared: Arc::clone(&self.shared),
             queue_shared: Arc::clone(&desc.queue.shared),
             raw_cmd_buf: None,
+            held: Default::default(), // Earth Online change
+            deferred: false,
+            deferred_label: None,
+            chain: Default::default(),
             state: super::CommandState::default(),
             temp: super::Temp::default(),
             counters: Arc::clone(&self.counters),
@@ -1343,6 +1557,7 @@ impl crate::Device for super::Device {
             if bg.counters.iter().any(|stage| stage.buffers > 1) {
                 bg.buffer_batch = super::BufferBatch::new(&bg.buffers);
             }
+            bg.uniforms = super::settled::uniforms(desc); // Earth Online change.
             self.counters.bind_groups.add(1);
 
             Ok(bg)
@@ -1360,14 +1575,24 @@ impl crate::Device for super::Device {
     ) -> Result<super::ShaderModule, crate::ShaderError> {
         self.counters.shader_modules.add(1);
         // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
-        let relaxed_math = desc.label.is_some_and(|l| l.contains(super::RELAXED_MATH_LABEL_MARK));
+        let relaxed_math = desc
+            .label
+            .is_some_and(|l| l.contains(super::RELAXED_MATH_LABEL_MARK));
+        let early_tests = desc
+            .label
+            .is_some_and(|l| l.contains(super::EARLY_TESTS_LABEL_MARK));
+        let layer_output = desc
+            .label
+            .is_some_and(|l| l.contains(super::LAYER_OUTPUT_LABEL_MARK));
 
         match shader {
             crate::ShaderInput::Naga(naga) => Ok(super::ShaderModule {
                 source: Arc::new(ShaderModuleSource::Naga(naga)),
                 vertex_library: Default::default(),
-                runtime_checks: desc.runtime_checks,
+                runtime_checks: super::loop_guards_kept(desc.runtime_checks),
                 relaxed_math,
+                early_tests,
+                layer_output,
             }),
             crate::ShaderInput::MetalLib {
                 file,
@@ -1388,6 +1613,8 @@ impl crate::Device for super::Device {
                     // This goes unused for passthrough shaders
                     runtime_checks: wgt::ShaderRuntimeChecks::unchecked(),
                     relaxed_math,
+                    early_tests,
+                    layer_output,
                 })
             }
             crate::ShaderInput::Msl {
@@ -1409,6 +1636,8 @@ impl crate::Device for super::Device {
                     vertex_library: Default::default(),
                     runtime_checks: desc.runtime_checks,
                     relaxed_math,
+                    early_tests,
+                    layer_output,
                 })
             }
             crate::ShaderInput::SpirV(_)
@@ -1433,17 +1662,21 @@ impl crate::Device for super::Device {
         // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): inside
         // `defer_pipelines`, a worker thread calls this on a copy of `desc`;
         // the build below is upstream's, timed for the pipeline observer.
+        let fragment = desc.fragment_stage.clone().map(|s| (naga::ShaderStage::Fragment, s));
+        let twins = super::settled::Twins::new(self, fragment, || {
+            super::pipeline_threads::OwnedRenderPipelineDescriptor::new(desc)
+        });
         if super::pipeline_threads::deferring() {
             let owned = super::pipeline_threads::OwnedRenderPipelineDescriptor::new(desc);
             let device = self.for_worker();
-            return Ok(super::RenderPipeline(super::pipeline_threads::spawn(
-                desc.label,
-                move || {
+            let make = move || {
+                super::settled::without(|| {
                     owned
                         .with(|desc| unsafe { crate::Device::create_render_pipeline(&device, desc) })
                         .map(super::RenderPipeline::into_built)
-                },
-            )));
+                })
+            };
+            return Ok(super::RenderPipeline(super::pipeline_threads::spawn(desc.label, make), twins));
         }
         super::pipeline_threads::timed(desc.label, "render", || autoreleasepool(|_| {
             enum MetalGenericRenderPipelineDescriptor {
@@ -1503,6 +1736,7 @@ impl crate::Device for super::Device {
 
             let vs_info;
             let ts_info;
+            let mut vertex_steps: Vec<super::indirect_check::VertexStep> = Vec::new();
             let ms_info;
 
             // Create the pipeline descriptor and do vertex/mesh pipeline specific setup
@@ -1516,6 +1750,17 @@ impl crate::Device for super::Device {
                     let descriptor = MTLRenderPipelineDescriptor::new();
                     ts_info = None;
                     ms_info = None;
+
+                    // Earth Online change: what `indirect_check.rs` sizes vertex ranges by.
+                    vertex_steps.extend(vertex_buffers.iter().enumerate().filter_map(|(i, vbl)| {
+                        let vbl = vbl.as_ref()?;
+                        Some(super::indirect_check::VertexStep {
+                            slot: i as u32,
+                            stride: vbl.array_stride,
+                            last_stride: vbl.attributes.iter().map(|a| a.offset + a.format.size()).max().unwrap_or(0),
+                            instance: vbl.step_mode == wgt::VertexStepMode::Instance,
+                        })
+                    }));
 
                     // Collect vertex buffer mappings
                     let mut vertex_buffer_mappings =
@@ -1569,9 +1814,15 @@ impl crate::Device for super::Device {
                             primitive_class,
                             naga::ShaderStage::Vertex,
                             desc.label,
+                            false,
+                            None,
                         )?;
 
                         descriptor.setVertexFunction(Some(&vs.function));
+                        // Earth Online change: Metal asks for it where a vertex function picks a layer.
+                        if vertex_stage.module.layer_output {
+                            unsafe { descriptor.setInputPrimitiveTopology(primitive_class) };
+                        }
 
                         if supports_mutability {
                             Self::set_buffers_mutability(
@@ -1584,6 +1835,7 @@ impl crate::Device for super::Device {
                             immediates: desc.layout.immediates_infos.vs,
                             sizes_slot: desc.layout.per_stage_map.vs.sizes_buffer,
                             sized_bindings: vs.sized_bindings,
+                            traces: vs.traces,
                             vertex_buffer_mappings,
                             library: Some(vs.library),
                             raw_wg_size: MTLSize {
@@ -1667,6 +1919,8 @@ impl crate::Device for super::Device {
                             primitive_class,
                             naga::ShaderStage::Task,
                             desc.label,
+                            false,
+                            None,
                         )?;
                         unsafe { descriptor.setObjectFunction(Some(&ts.function)) };
                         if supports_mutability {
@@ -1679,6 +1933,7 @@ impl crate::Device for super::Device {
                             immediates: desc.layout.immediates_infos.ts,
                             sizes_slot: desc.layout.per_stage_map.ts.sizes_buffer,
                             sized_bindings: ts.sized_bindings,
+                            traces: ts.traces,
                             vertex_buffer_mappings: vec![],
                             library: Some(ts.library),
                             raw_wg_size: ts.wg_size,
@@ -1697,6 +1952,8 @@ impl crate::Device for super::Device {
                             primitive_class,
                             naga::ShaderStage::Mesh,
                             desc.label,
+                            false,
+                            None,
                         )?;
                         unsafe { descriptor.setMeshFunction(Some(&ms.function)) };
                         if supports_mutability {
@@ -1709,6 +1966,7 @@ impl crate::Device for super::Device {
                             immediates: desc.layout.immediates_infos.ms,
                             sizes_slot: desc.layout.per_stage_map.ms.sizes_buffer,
                             sized_bindings: ms.sized_bindings,
+                            traces: ms.traces,
                             vertex_buffer_mappings: vec![],
                             library: Some(ms.library),
                             raw_wg_size: ms.wg_size,
@@ -1739,6 +1997,11 @@ impl crate::Device for super::Device {
                         primitive_class,
                         naga::ShaderStage::Fragment,
                         desc.label,
+                        // Earth Online change: for EARLY_TESTS_LABEL_MARK.
+                        desc.depth_stencil
+                            .as_ref()
+                            .is_none_or(|ds| ds.is_read_only(desc.primitive.cull_mode)),
+                        None,
                     )?;
 
                     unsafe { descriptor.setFragmentFunction(Some(&fs.function)) };
@@ -1753,6 +2016,7 @@ impl crate::Device for super::Device {
                         immediates: desc.layout.immediates_infos.fs,
                         sizes_slot: desc.layout.per_stage_map.fs.sizes_buffer,
                         sized_bindings: fs.sized_bindings,
+                        traces: fs.traces,
                         vertex_buffer_mappings: vec![],
                         library: Some(fs.library),
                         raw_wg_size: MTLSize {
@@ -1858,6 +2122,62 @@ impl crate::Device for super::Device {
                 };
             }
 
+            // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+            super::pipeline_dump::pipeline("render", desc.label, || {
+                let colors: Vec<alloc::string::String> = (0..desc.color_targets.len())
+                    .map(|i| {
+                        let a = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(i) };
+                        format!(
+                            "[{},{},{},{},{},{},{},{},{}]",
+                            a.pixelFormat().0,
+                            a.writeMask().0,
+                            a.isBlendingEnabled() as u32,
+                            a.rgbBlendOperation().0,
+                            a.sourceRGBBlendFactor().0,
+                            a.destinationRGBBlendFactor().0,
+                            a.alphaBlendOperation().0,
+                            a.sourceAlphaBlendFactor().0,
+                            a.destinationAlphaBlendFactor().0,
+                        )
+                    })
+                    .collect();
+                let (mut depth, mut stencil) = (0, 0);
+                if let Some(ref ds) = desc.depth_stencil {
+                    let raw = self.shared.private_texture_format_caps.map_format(ds.format).0;
+                    let aspects = crate::FormatAspects::from(ds.format);
+                    if aspects.contains(crate::FormatAspects::DEPTH) {
+                        depth = raw;
+                    }
+                    if aspects.contains(crate::FormatAspects::STENCIL) {
+                        stencil = raw;
+                    }
+                }
+                let mut buffers = Vec::new();
+                if let crate::VertexProcessor::Standard { vertex_buffers, .. } = desc.vertex_processor {
+                    for (i, vb) in vertex_buffers.iter().enumerate() {
+                        let Some(vb) = vb else { continue };
+                        let attributes: Vec<alloc::string::String> = vb
+                            .attributes
+                            .iter()
+                            .map(|a| format!("[{},{},{}]", a.shader_location, conv::map_vertex_format(a.format).0, a.offset))
+                            .collect();
+                        buffers.push(format!(
+                            "[{},{},{},[{}]]",
+                            MAX_BUFFERS as usize - 1 - i,
+                            vb.array_stride,
+                            conv::map_step_mode(vb.step_mode).0,
+                            attributes.join(",")
+                        ));
+                    }
+                }
+                format!(
+                    "\"colors\":[{}],\"depth\":{depth},\"stencil\":{stencil},\"samples\":{},\"buffers\":[{}]",
+                    colors.join(","),
+                    desc.multisample.count,
+                    buffers.join(",")
+                )
+            });
+
             // Create the pipeline from descriptor
             // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): with
             // `set_pipeline_reuse`, a state kept for the same stages and descriptor.
@@ -1878,19 +2198,36 @@ impl crate::Device for super::Device {
                     desc.multiview_mask,
                 )
             };
-            let raw = self.shared.kept.render(state, || match descriptor {
-                MetalGenericRenderPipelineDescriptor::Standard(ref d) => self
+            // Earth Online change: for the log, Metal says which slots the shaders use.
+            let log = super::hazard_log::on();
+            let mut reflection = None;
+            let state_text = state();
+            let kept_text = state_text.clone();
+            let raw = self.shared.kept.render(move || kept_text, || match descriptor {
+                MetalGenericRenderPipelineDescriptor::Standard(ref d) if log => self
                     .shared
                     .device
-                    .newRenderPipelineStateWithDescriptor_error(d),
-                MetalGenericRenderPipelineDescriptor::Mesh(ref d) => self
-                    .shared
+                    .newRenderPipelineStateWithDescriptor_options_reflection_error(
+                        d,
+                        MTLPipelineOption::BindingInfo,
+                        Some(&mut reflection),
+                    ),
+                // Earth Online change: see `own_archive`.
+                MetalGenericRenderPipelineDescriptor::Standard(ref d) => {
+                    super::own_archive::render(&self.shared.device, d, &state_text, || {
+                        self.shared.device.newRenderPipelineStateWithDescriptor_error(d)
+                    })
+                }
+                MetalGenericRenderPipelineDescriptor::Mesh(ref d) => {
+                    super::own_archive::not_kept("mesh");
+                    self.shared
                     .device
                     .newRenderPipelineStateWithMeshDescriptor_options_reflection_error(
                         d,
                         MTLPipelineOption::empty(),
                         None,
-                    ),
+                    )
+                }
             }
             .map_err(|e| {
                 crate::PipelineError::Linkage(
@@ -1899,10 +2236,39 @@ impl crate::Device for super::Device {
                 )
             }))?;
 
+            if log {
+                let writes_depth = desc
+                    .depth_stencil
+                    .as_ref()
+                    .is_some_and(|ds| !ds.is_read_only(desc.primitive.cull_mode));
+                super::hazard_log::render_pipeline(
+                    Retained::as_ptr(&raw) as usize,
+                    reflection.as_deref().map(|r| &**r),
+                    writes_depth,
+                );
+            }
+
             self.counters.render_pipelines.add(1);
 
+            // Earth Online change: see `indirect_commands`.
+            let indirect = match descriptor {
+                MetalGenericRenderPipelineDescriptor::Standard(ref main)
+                    if super::indirect_commands::creating()
+                        && (super::indirect_commands::colour()
+                            || desc.color_targets.iter().all(Option::is_none)) =>
+                {
+                    vs_info.as_ref().and_then(|vs| {
+                        self.indirect_pipeline(desc, main, primitive_class, &vs.vertex_buffer_mappings, &state_text)
+                            .map(Arc::new)
+                    })
+                }
+                _ => None,
+            };
+
             Ok(super::BuiltRenderPipeline {
+                vertex_steps: vertex_steps.into(),
                 raw,
+                indirect,
                 vs_info,
                 fs_info,
                 ts_info,
@@ -1923,7 +2289,7 @@ impl crate::Device for super::Device {
                 depth_stencil,
             })
         }))
-        .map(super::RenderPipeline::built)
+        .map(|built| super::RenderPipeline(super::pipeline_threads::Handle::Built(built), twins))
     }
 
     unsafe fn destroy_render_pipeline(&self, _pipeline: super::RenderPipeline) {
@@ -1941,17 +2307,21 @@ impl crate::Device for super::Device {
         // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): inside
         // `defer_pipelines`, a worker thread calls this on a copy of `desc`;
         // the build below is upstream's, timed for the pipeline observer.
+        let compute = Some((naga::ShaderStage::Compute, desc.stage.clone()));
+        let twins = super::settled::Twins::new(self, compute, || {
+            super::pipeline_threads::OwnedComputePipelineDescriptor::new(desc)
+        });
         if super::pipeline_threads::deferring() {
             let owned = super::pipeline_threads::OwnedComputePipelineDescriptor::new(desc);
             let device = self.for_worker();
-            return Ok(super::ComputePipeline(super::pipeline_threads::spawn(
-                desc.label,
-                move || {
+            let make = move || {
+                super::settled::without(|| {
                     owned
                         .with(|desc| unsafe { crate::Device::create_compute_pipeline(&device, desc) })
                         .map(super::ComputePipeline::into_built)
-                },
-            )));
+                })
+            };
+            return Ok(super::ComputePipeline(super::pipeline_threads::spawn(desc.label, make), twins));
         }
         super::pipeline_threads::timed(desc.label, "compute", || autoreleasepool(|_| {
             let descriptor = MTLComputePipelineDescriptor::new();
@@ -1960,6 +2330,7 @@ impl crate::Device for super::Device {
             let cs = if let ShaderModuleSource::Passthrough(passthrough_desc) = &*module.source {
                 // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): not reused.
                 super::pipeline_reuse::opaque();
+                super::own_archive::not_kept("passthrough Metal");
                 let size = passthrough_desc.num_workgroups[desc.stage.entry_point];
                 CompiledShader {
                     library: passthrough_desc.library.clone(),
@@ -1975,6 +2346,7 @@ impl crate::Device for super::Device {
                     wg_memory_sizes: vec![],
                     sized_bindings: vec![],
                     immutable_buffer_mask: 0,
+                    traces: true,
                 }
             } else {
                 self.load_shader(
@@ -1984,6 +2356,8 @@ impl crate::Device for super::Device {
                     MTLPrimitiveTopologyClass::Unspecified,
                     naga::ShaderStage::Compute,
                     desc.label,
+                    false,
+                    None,
                 )?
             };
 
@@ -1999,6 +2373,7 @@ impl crate::Device for super::Device {
                 immediates: desc.layout.immediates_infos.cs,
                 sizes_slot: desc.layout.per_stage_map.cs.sizes_buffer,
                 sized_bindings: cs.sized_bindings,
+                traces: cs.traces,
                 vertex_buffer_mappings: vec![],
                 raw_wg_size: cs.wg_size,
                 work_group_memory_sizes: cs.wg_memory_sizes,
@@ -2008,18 +2383,38 @@ impl crate::Device for super::Device {
                 descriptor.setLabel(Some(&NSString::from_str(name)));
             }
 
+            // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md).
+            super::pipeline_dump::pipeline("compute", desc.label, alloc::string::String::new);
+
             // Earth Online change (see vendor/wgpu-hal/EARTH-ONLINE.md): with
             // `set_pipeline_reuse`, a state kept for the same stage and label.
             let state = || format!("compute {:?}", desc.label);
+            // Earth Online change: for the log, Metal says which slots the shader uses.
+            let log = super::hazard_log::on();
+            let options = if log {
+                MTLPipelineOption::BindingInfo
+            } else {
+                MTLPipelineOption::empty()
+            };
+            let mut reflection = None;
+            let state_text = state();
+            let kept_text = state_text.clone();
             let raw: Retained<ProtocolObject<dyn MTLComputePipelineState>> =
-                self.shared.kept.compute(state, || {
-                    self.shared
+                self.shared.kept.compute(move || kept_text, || {
+                    let mut make = || self.shared
                         .device
                         .newComputePipelineStateWithDescriptor_options_reflection_error(
                             &descriptor,
-                            MTLPipelineOption::empty(),
-                            None,
-                        )
+                            options,
+                            log.then_some(&mut reflection),
+                        );
+                    // Earth Online change: see `own_archive` (not with the log's reflection).
+                    let made = if log {
+                        make()
+                    } else {
+                        super::own_archive::compute(&self.shared.device, &descriptor, &state_text, make)
+                    };
+                    made
                         .map_err(|e: Retained<NSError>| {
                             crate::PipelineError::Linkage(
                                 wgt::ShaderStages::COMPUTE,
@@ -2028,11 +2423,18 @@ impl crate::Device for super::Device {
                         })
                 })?;
 
+            if log {
+                super::hazard_log::compute_pipeline(
+                    Retained::as_ptr(&raw) as usize,
+                    reflection.as_deref().map(|r| &**r),
+                );
+            }
+
             self.counters.compute_pipelines.add(1);
 
             Ok(super::BuiltComputePipeline { raw, cs_info })
         }))
-        .map(super::ComputePipeline::built)
+        .map(|built| super::ComputePipeline(super::pipeline_threads::Handle::Built(built), twins))
     }
 
     unsafe fn destroy_compute_pipeline(&self, _pipeline: super::ComputePipeline) {
@@ -2200,6 +2602,17 @@ impl crate::Device for super::Device {
             if result.timed_out() {
                 return Ok(*lock >= wait_value);
             }
+        } else if let Some(limit) = super::stuck::limit() {
+            // Earth Online change: say what a long wait waits for, then go on waiting.
+            let mut waited = core::time::Duration::ZERO;
+            while condvar
+                .wait_while_for(&mut lock, |value| *value < wait_value, limit)
+                .timed_out()
+                && *lock < wait_value
+            {
+                waited += limit;
+                super::stuck::report(wait_value, waited);
+            }
         } else {
             condvar.wait_while(&mut lock, |value| *value < wait_value);
         }
@@ -2243,7 +2656,9 @@ impl crate::Device for super::Device {
         crate::AccelerationStructureBuildSizes {
             acceleration_structure_size: info.accelerationStructureSize as u64,
             update_scratch_size: info.refitScratchBufferSize as u64,
-            build_scratch_size: info.buildScratchBufferSize as u64,
+            // Earth Online change: a build may become a refit (`refit_next_build`), which
+            // is 0 bytes for a structure made without `ALLOW_UPDATE`.
+            build_scratch_size: info.buildScratchBufferSize.max(info.refitScratchBufferSize) as u64,
         }
     }
 
@@ -2266,6 +2681,7 @@ impl crate::Device for super::Device {
                     .device
                     .newAccelerationStructureWithSize(descriptor.size as usize)
                     .ok_or(crate::DeviceError::OutOfMemory)?,
+                refit_next: Default::default(),
             })
         })
     }

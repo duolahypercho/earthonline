@@ -12,8 +12,10 @@ use std::{
     time::Instant,
 };
 
+pub mod resolved;
 pub(crate) mod specialization;
 pub(crate) mod split;
+pub mod visible;
 
 const PILOT: [&str; 4] = [
     "WoodSiding009",
@@ -113,9 +115,10 @@ pub(crate) const CITY_LAYOUT: Layout = Layout { sources: &CITY, slices: 3, extra
 
 // Repeatable optional scans used by city terrain, buildings, station
 // surfaces and machinery. The rail, vehicle and prop scans join separately.
-const CITY_ONLY_OPTIONAL: [&str; 9] = [
+const CITY_ONLY_OPTIONAL: [&str; 10] = [
     "seaside_rock", "bitumen", "plastered_wall_02", "asphalt_04",
     "forest_leaves_04", "rocky_trail", "Granite001B", "DiamondPlate008C", "Metal029",
+    "beige_wall_001",
 ];
 
 const fn table_bytes(sets: usize) -> u64 {
@@ -469,6 +472,7 @@ pub(crate) fn shader() -> String {
     let count = active.count();
     let sets = active.sets();
     let extra = active.extra_level;
+    let resolved = resolved::on();
     let mut source = format!(
         "
 const VT_COUNT: u32 = {count}u;
@@ -484,6 +488,7 @@ const VT_EXTRA_LEVEL: bool = {extra};
 const VT_MIP_START: u32 = {MIP_START}u;
 const VT_TAIL: u32 = {}u;
 const VT_LAST: u32 = {}u;
+const VT_RESOLVED: bool = {resolved};
 ",
         vt::PAGES,
         vt::FINE,
@@ -498,6 +503,8 @@ const VT_LAST: u32 = {}u;
     // A stale disk override could compile yet index slice 4 for page 2500.
     assert!(!extra || lookup.contains("const VT_ATLAS_VERSION: u32 = 2u;"),
         "expanded VT needs matching physical mip atlas shaders");
+    // And one that knows only slots would read the words as slots.
+    assert!(!resolved || lookup.contains("if (VT_RESOLVED) {"), "resolved page table needs matching shaders");
     source.push_str(lookup);
     source
 }
@@ -699,6 +706,8 @@ struct Residency {
     blocked_until: Vec<u64>,
     wanted: Vec<usize>,
     metrics: Metrics,
+    /// (`--vt-visible-feedback`) each page's own request history.
+    memory: Option<visible::Memory>,
 }
 
 impl Residency {
@@ -724,6 +733,7 @@ impl Residency {
             blocked_until: vec![0; count],
             wanted: vec![],
             metrics: Metrics::default(),
+            memory: None,
         }
     }
 
@@ -734,6 +744,9 @@ impl Residency {
         self.weights.fill(0);
         self.direct.fill(0);
         self.wanted.clear();
+        if let Some(memory) = &mut self.memory {
+            memory.clear();
+        }
     }
 
     fn fill_budget(&self, bytes: u64, idle_us: u128, can_fill: bool, reads: usize) -> (u64, u128) {
@@ -755,21 +768,30 @@ impl Residency {
     }
 
     fn observe(&mut self, words: &[u32]) {
+        self.observe_demand(words, words);
+    }
+
+    /// `seen` is the newest frame's counts, for the report. `words` decides
+    /// what to load and what to keep (`visible::Window`).
+    fn observe_demand(&mut self, seen: &[u32], words: &[u32]) {
         self.epoch += 1;
         let count = self.layout.count();
-        let misses = u64::from(words[count]);
-        let samples = words[..count].iter().map(|&n| u64::from(n)).sum::<u64>();
+        let misses = u64::from(seen[count]);
+        let samples = seen[..count].iter().map(|&n| u64::from(n)).sum::<u64>();
         self.metrics.hits += samples.saturating_sub(misses);
         self.metrics.misses += misses;
         self.metrics.samples += samples;
         self.wanted.clear();
         self.weights.fill(0);
         self.direct.fill(0);
-        for (id, &weight) in words[..count].iter().enumerate() {
+        for (id, (&weight, &new)) in words[..count].iter().zip(&seen[..count]).enumerate() {
             if weight == 0 { continue; }
+            if let Some(memory) = &mut self.memory && new > 0 {
+                memory.ask(id, self.epoch, new, true);
+            }
             let scan = id / vt::PAGES;
-            self.scan_samples[scan] += u64::from(weight);
-            if self.table[id] == 0 { self.scan_misses[scan] += u64::from(weight); }
+            self.scan_samples[scan] += u64::from(new);
+            if self.table[id] == 0 { self.scan_misses[scan] += u64::from(new); }
             if id % vt::PAGES >= vt::FINE { continue; }
             self.last[id] = self.epoch;
             self.weights[id] += u64::from(weight);
@@ -782,9 +804,14 @@ impl Residency {
                 if weight == 0 || self.table[id] != 0 { continue; }
                 let mut page = id;
                 let mut inherited = u64::from(weight);
+                let mut asked = seen[id];
                 while let Some(parent) = parent_page(page) {
                     self.last[parent] = self.epoch;
                     self.weights[parent] += inherited;
+                    if let Some(memory) = &mut self.memory && asked > 0 {
+                        memory.ask(parent, self.epoch, asked, false);
+                        asked = asked.div_ceil(2);
+                    }
                     if self.table[parent] != 0 { break; }
                     inherited = inherited.div_ceil(2);
                     page = parent;
@@ -803,6 +830,11 @@ impl Residency {
             slot.is_none_or(|old| !self.hot(old))
         }).count();
         self.wanted.sort_unstable_by_key(|&id| (self.weights[id], self.direct[id], id));
+        // Loads come from the end. With visible requests and too few slots,
+        // pages a pixel asks for go before pages that only stand in for them.
+        if let Some(memory) = &self.memory && self.wanted.len() > available {
+            self.wanted.sort_by_key(|&id| memory.holds_direct(id, self.epoch));
+        }
         if self.layout.sets() == SETS {
             let excess = self.wanted.len().saturating_sub(available);
             self.metrics.pressure += excess as u64;
@@ -810,9 +842,10 @@ impl Residency {
             return;
         }
 
-        let weakest = self.owners.iter().flatten()
-            .filter(|&&old| self.last[old] == self.epoch)
-            .map(|&old| self.weights[old]).min();
+        let weakest_of = |barred: bool| self.owners.iter().flatten()
+            .filter(|&&old| self.contested(old) && !(barred && self.asked(old)))
+            .map(|&old| self.strength(old)).min();
+        let (weakest, weakest_stand_in) = (weakest_of(false), weakest_of(true));
         let mut free = available;
         let mut replacements = self.owners.len().saturating_sub(available).min(IN_FLIGHT);
         let mut selected = Vec::with_capacity(self.wanted.len().min(free + replacements));
@@ -823,7 +856,8 @@ impl Residency {
             if free > 0 {
                 free -= 1;
             } else if replacements > 0
-                && (weakest.is_some_and(|weight| self.dominates(id, weight))
+                && (if self.barred(id) { weakest_stand_in } else { weakest }
+                    .is_some_and(|strength| self.dominates(id, strength))
                     || self.own_fallback(id).is_some())
             {
                 replacements -= 1;
@@ -869,13 +903,52 @@ impl Residency {
         })
     }
 
+    /// Too recently asked for to give its slot to any page.
     fn hot(&self, id: usize) -> bool {
-        self.last[id] > 0 && self.last[id] + 2 >= self.epoch
+        match &self.memory {
+            Some(memory) => memory.holds(id, self.epoch),
+            None => self.last[id] > 0 && self.last[id] + 2 >= self.epoch,
+        }
     }
 
-    fn dominates(&self, id: usize, old_weight: u64) -> bool {
-        self.layout.sets() != SETS && self.last[id] == self.epoch
-            && self.weights[id] > old_weight.saturating_mul(2).max(1)
+    /// A hot page a much stronger one may still replace.
+    fn contested(&self, old: usize) -> bool {
+        match &self.memory {
+            Some(_) => self.hot(old),
+            None => self.last[old] == self.epoch,
+        }
+    }
+
+    /// What two pages are compared by. With visible requests one frame's counts
+    /// are a sample, so it is the page's mean rate over its whole history.
+    fn strength(&self, id: usize) -> u64 {
+        self.memory.as_ref().map_or(self.weights[id], |memory| memory.rate(id))
+    }
+
+    /// (`--vt-visible-feedback`) a pixel asks for this page itself, not only for
+    /// a finer one that is missing.
+    fn asked(&self, id: usize) -> bool {
+        self.memory.as_ref().is_some_and(|memory| memory.holds_direct(id, self.epoch))
+    }
+
+    /// A page that only stands in, and has already given its slot to a finer
+    /// page of its own, takes no slot from a page a pixel asks for. Without
+    /// this the two trade it for ever: the finer page reclaims its parent's
+    /// slot, and the parent's history of that page's misses wins another back.
+    fn barred(&self, id: usize) -> bool {
+        self.memory.as_ref().is_some_and(|memory| memory.stood_down(id)) && !self.asked(id)
+    }
+
+    fn dominates(&self, id: usize, old_strength: u64) -> bool {
+        if self.layout.sets() == SETS || self.last[id] != self.epoch {
+            return false;
+        }
+        match &self.memory {
+            // Four times the other's mean rate, so that two pages cannot
+            // trade a slot back and forth on the noise of their samples.
+            Some(memory) => memory.known(id) && memory.rate(id) > old_strength.saturating_mul(4).max(1),
+            None => self.weights[id] > old_strength.saturating_mul(2).max(1),
+        }
     }
 
     // Reclaim only the first resident ancestor actually serving this
@@ -891,7 +964,8 @@ impl Residency {
             if entry != 0 {
                 let slot = entry.checked_sub(self.layout.locked() + 1)?;
                 return (self.owners.get(slot) == Some(&Some(parent))
-                    && self.direct[parent] == 0 && self.weights[parent] <= own)
+                    && self.direct[parent] == 0 && self.weights[parent] <= own
+                    && !self.memory.as_ref().is_some_and(|m| m.holds_direct(parent, self.epoch)))
                     .then_some(slot);
             }
             own = own.div_ceil(2);
@@ -901,7 +975,7 @@ impl Residency {
     }
 
     fn expired(&self, id: usize) -> bool {
-        self.last[id] == 0 || self.last[id] + 4 < self.epoch
+        self.last[id] == 0 || (self.last[id] + 4 < self.epoch && !self.hot(id))
     }
 
     fn admit(&mut self, id: usize) -> Option<usize> {
@@ -914,6 +988,7 @@ impl Residency {
             self.metrics.stale += 1;
             return None;
         }
+        let mut stands_down = None;
         let slot = self.owners.iter().position(Option::is_none)
             .or_else(|| {
                 self.owners.iter().enumerate()
@@ -922,19 +997,23 @@ impl Residency {
                     .min_by_key(|&(_, old)| self.last[old])
                     .map(|(slot, _)| slot)
             })
-            .or_else(|| self.own_fallback(id))
+            .or_else(|| self.own_fallback(id).inspect(|&slot| stands_down = self.owners[slot]))
             .or_else(|| {
                 self.owners.iter().enumerate()
                     .filter_map(|(slot, &old)| old.map(|id| (slot, id)))
-                    .filter(|&(_, old)| self.last[old] == self.epoch
-                        && self.dominates(id, self.weights[old]))
-                    .min_by_key(|&(_, old)| self.weights[old])
+                    .filter(|&(_, old)| self.contested(old)
+                        && !(self.barred(id) && self.asked(old))
+                        && self.dominates(id, self.strength(old)))
+                    .min_by_key(|&(_, old)| self.strength(old))
                     .map(|(slot, _)| slot)
             });
         let Some(slot) = slot else {
             self.metrics.pressure += 1;
             return None;
         };
+        if let (Some(memory), Some(parent)) = (&mut self.memory, stands_down) {
+            memory.stand_down(parent);
+        }
         if let Some(old) = self.owners[slot] {
             if self.hot(old) { self.metrics.replacements += 1; }
             self.table[old] = 0;
@@ -974,7 +1053,10 @@ struct Stream {
     frame: u64,
     last_feedback: u64,
     feedback: Feedback<(u64, u64)>,
+    window: Option<visible::Window>,
     cache: Residency,
+    /// (`--vt-resolved-table`) the words the shader reads instead of the slots.
+    resolved: Option<resolved::Published>,
     keys: Vec<Key>,
     pageable: Vec<bool>,
     fallback: Vec<bool>,
@@ -990,13 +1072,17 @@ struct Stream {
 impl Gpu {
     pub fn new(device: &wgpu::Device, slice: u32, buffer: wgpu::Buffer) -> Self {
         let layout = layout();
+        let mut cache = Residency::for_layout(layout, layout.slots() - layout.locked());
+        cache.memory = visible::on().then(|| visible::Memory::new(layout.count()));
         Self {
             buffer,
             stream: Mutex::new(Stream {
                 frame: 0,
                 last_feedback: 0,
                 feedback: Feedback::new(device, layout.feedback()),
-                cache: Residency::for_layout(layout, layout.slots() - layout.locked()),
+                window: visible::on().then(|| visible::Window::new(layout.feedback() as usize / 4)),
+                cache,
+                resolved: resolved::on().then(Default::default),
                 keys: vec![[0; 32]; layout.sets()],
                 pageable: vec![false; layout.sets()],
                 fallback: vec![false; layout.sets()],
@@ -1044,9 +1130,13 @@ impl Gpu {
 
     pub fn retire(&self) {
         let mut s = self.stream.lock().unwrap();
+        crate::cache_log::note("texture_pages", "retired", 1);
         s.last_feedback = 0;
-        let Stream { cache, outstanding, reader, .. } = &mut *s;
+        let Stream { cache, outstanding, reader, window, .. } = &mut *s;
         cache.retire();
+        if let Some(window) = window {
+            window.clear();
+        }
         if let Some(worker) = reader {
             worker.retire(cache.generation, outstanding);
         }
@@ -1167,6 +1257,7 @@ impl Gpu {
         report["feedback"] = serde_json::json!({
             "frame":s.frame, "recorded":m.feedback_recorded, "ring_full":m.feedback_ring_full,
             "last_observed":(s.last_feedback != 0).then_some(s.last_feedback),
+            "visible_pixels":s.window.is_some(),
         });
         report["transfers"] = serde_json::json!({
             "texture_writes":m.texture_writes,"reader_empty":m.reader_empty,
@@ -1299,7 +1390,10 @@ impl Stream {
             |(frame, generation), words| {
                 if generation == cache.generation && frame > self.last_feedback {
                     self.last_feedback = frame;
-                    cache.observe(words);
+                    match &mut self.window {
+                        Some(window) => cache.observe_demand(words, window.push(words)),
+                        None => cache.observe(words),
+                    }
                 }
             },
         );
@@ -1359,7 +1453,11 @@ impl Stream {
         if count > 0 {
             // Queue writes are ordered after previous submissions. Publish
             // all removals and replacements together, after all three maps.
-            q.write_buffer(table, layout.feedback(), bytemuck::cast_slice(&cache.table));
+            let words = match &mut self.resolved {
+                Some(published) => published.update(layout, &cache.table),
+                None => &cache.table,
+            };
+            q.write_buffer(table, layout.feedback(), bytemuck::cast_slice(words));
             bytes = table_bytes + count as u64 * vt::PAGE_BYTES as u64;
         }
         if let Some(worker) = &self.reader {

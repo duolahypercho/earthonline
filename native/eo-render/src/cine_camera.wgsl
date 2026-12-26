@@ -107,7 +107,7 @@ fn cam_needs_local_grid() -> bool {
         return false;
     }
 // sf:HYPER_TONEMAP+
-    if (transport_fast() && cine.cam2.z < 1.5) {
+    if (transport_fast() && cine.cam2.z < 1.5 && cine.cam7.y <= 1.0) { // (`--window-view` reads it)
         return false;
     }
 // sf:end
@@ -876,6 +876,11 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         // Single global exposure: bypass local bilateral shadow/highlight compression.
         ks = 1.0;
         kh = 1.0;
+        if (cine.cam7.y > 1.0 && total2 > 0.5) {
+            // (`--window-view`) but for the street through a room's window (window_view.rs `kept`)
+            let kept = clamp((WV_TOP_EV - WV_KNEE_EV) / max(hi - WV_KNEE_EV, 1e-3), WV_LEAST, 1.0);
+            kh = mix(1.0, kept, clamp(cine.cam7.y - 1.0, 0.0, 1.0));
+        }
 // sf:end
         if (cut || !(st.k_shadow > 0.0) || !(st.k_high > 0.0)) {
             st.k_shadow = ks;
