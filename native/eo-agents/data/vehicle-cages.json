@@ -307,39 +307,6 @@
     }
    ]
   },
-  "/assets/vehicles/fleet-v4/sedanSport-lod0.glb": {
-   "cage_points": 713,
-   "cage_sha256": "178b60b723189665f4015312c7fa36d6da226d4a3f876cf9891c512add0a0e78",
-   "lods": [
-    {
-     "url": "/assets/vehicles/fleet-v4/sedanSport-lod0.glb",
-     "glb_sha256": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
-     "path": "fleet-v4/sedanSport-lod0.cage.bin",
-     "sha256": "96ea9187258db31a5acabcf9a45687ed3c529f6aa9abe2d3cf7b846823c575b9",
-     "bytes": 4505784,
-     "vertices": 140418,
-     "rigid_vertices": 17824
-    },
-    {
-     "url": "/assets/vehicles/fleet-v4/sedanSport-lod1.glb",
-     "glb_sha256": "bf0340e9c4e6805e655e99fd51dcf84620efea6147499ecd07cf9fbabb4d345a",
-     "path": "fleet-v4/sedanSport-lod1.cage.bin",
-     "sha256": "77a95fba29381e57d728b3e819ea508b5f08b625283bb87707644822cb040318",
-     "bytes": 735916,
-     "vertices": 22655,
-     "rigid_vertices": 2728
-    },
-    {
-     "url": "/assets/vehicles/fleet-v4/sedanSport-lod2.glb",
-     "glb_sha256": "6bd62ebe323f676ab45d766dcaef7524fd77a578d491874b613f7f4f980b9cc1",
-     "path": "fleet-v4/sedanSport-lod2.cage.bin",
-     "sha256": "0dfc93ed4749b1c2618bbec23afb4f8c1a1be1cbae08c44f24f1404e53aac5cd",
-     "bytes": 252916,
-     "vertices": 7598,
-     "rigid_vertices": 924
-    }
-   ]
-  },
   "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb": {
    "cage_points": 765,
    "cage_sha256": "80b023e921afebd1001b7781e7ebd7237db32b8d96b99c54ad7943f0c104994b",
@@ -568,39 +535,6 @@
      "bytes": 182516,
      "vertices": 5422,
      "rigid_vertices": 608
-    }
-   ]
-  },
-  "/assets/vehicles/studio-cars/sedanSport-lod0.glb": {
-   "cage_points": 765,
-   "cage_sha256": "dd8b94d3b2dc8d729957166327aa8d86043dfe0b4fc9cab2e9c4effddd2dbc92",
-   "lods": [
-    {
-     "url": "/assets/vehicles/studio-cars/sedanSport-lod0.glb",
-     "glb_sha256": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
-     "path": "studio-cars/sedanSport-lod0.cage.bin",
-     "sha256": "c05c929396324c7f8e95289acf42dd33611612d410911e5c49945e4e0e1469c1",
-     "bytes": 3013756,
-     "vertices": 93863,
-     "rigid_vertices": 17152
-    },
-    {
-     "url": "/assets/vehicles/studio-cars/sedanSport-lod1.glb",
-     "glb_sha256": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37",
-     "path": "studio-cars/sedanSport-lod1.cage.bin",
-     "sha256": "7cd289d7137a383c7a4b33148ae26c2f4ab907f4f1858faa6f60e80f352b2a12",
-     "bytes": 525392,
-     "vertices": 16102,
-     "rigid_vertices": 2857
-    },
-    {
-     "url": "/assets/vehicles/studio-cars/sedanSport-lod2.glb",
-     "glb_sha256": "e0e0af87dd234a9eb872662acc0e0a1863b8532f6bc1edff927c242f6a55fdb8",
-     "path": "studio-cars/sedanSport-lod2.cage.bin",
-     "sha256": "8dba391e6ac8bf706415fe029dff0b3e162c6082e124d4e114af9808e0bf6492",
-     "bytes": 171096,
-     "vertices": 5037,
-     "rigid_vertices": 576
     }
    ]
   }

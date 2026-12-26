@@ -463,8 +463,12 @@ It is not evidence about how a frame looks.
   `external/`. The game finds that folder from the repository root
   (`eo_data::external`); a set's environment variable names another folder
   instead. Never hard-code an absolute path.
-- Vehicles are hand-built in Blender. Never use a text- or image-to-3D
-  generator for a vehicle body, not even as a shape guide.
+- Vehicle bodies may be hand-built in Blender, start from a text- or
+  image-to-3D generator (Tripo), or use external assets (owner, 2026-12-25),
+  as long as the use is legal: the licence or the service's terms allow
+  redistribution in this repository, the asset's provenance file records
+  source and licence, generated models keep the service's AI label and
+  no-training condition, and no real maker's or agency's name or badge ships.
 
 ### Registering cars
 

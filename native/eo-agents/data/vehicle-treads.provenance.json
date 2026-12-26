@@ -316,8 +316,6 @@
   "/assets/vehicles/fleet-v3/sedan-lod1.glb": "747a021d1b6f5365447c258e5e97fd033da859c9ec291d009b99a6b48bdd7312",
   "/assets/vehicles/fleet-v3/sedanLuxe-lod0.glb": "d002f13614495fdc2efcc42b5af6bcc7c52a32e3b4ad638194d0453467d83303",
   "/assets/vehicles/fleet-v3/sedanLuxe-lod1.glb": "5328934abaecc8b736470fc79e1a29e671030dad61e99007ce3b0c5b96143b2b",
-  "/assets/vehicles/fleet-v3/sedanSport-lod0.glb": "d9ee48b6a5913f28e58c6e46c83cc67780bcb86d60a64dcdafe82936390db763",
-  "/assets/vehicles/fleet-v3/sedanSport-lod1.glb": "51b9573747f24aeea84fdb65706709de6f4f87e824262df9a0776ffbf8adc4aa",
   "/assets/vehicles/fleet-v3/taxi-lod0.glb": "5a041db4317e7994ac3ad18d933716c25527f8be0ad21dfa9db100390439ad3f",
   "/assets/vehicles/fleet-v3/taxi-lod1.glb": "cf0b2c699ff67eb4aeb115faf8769b5b728edcd6d93f1626cdef8c24bdb3e728",
   "/assets/vehicles/fleet-v3/taxiAdBoard-lod0.glb": "e104d1823b696824edd31b5164f58cd69e696a903d1cf317e91bfab0508a726f",
@@ -344,8 +342,6 @@
   "/assets/vehicles/fleet-v4/sedan-lod1.glb": "40f055d7937f0f39851edd0d0207732b791e37c322ebebea27cf8260122de972",
   "/assets/vehicles/fleet-v4/sedanLuxe-lod0.glb": "07c648f598be6ecab152f082efd052ae77800d1aa643273229385d279622136f",
   "/assets/vehicles/fleet-v4/sedanLuxe-lod1.glb": "a97bd3b566a882aab0a1380a3d01938ef77fe08ebdc310ac1717768a7abb8946",
-  "/assets/vehicles/fleet-v4/sedanSport-lod0.glb": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
-  "/assets/vehicles/fleet-v4/sedanSport-lod1.glb": "bf0340e9c4e6805e655e99fd51dcf84620efea6147499ecd07cf9fbabb4d345a",
   "/assets/vehicles/studio-cars/boxTruck-lod0.glb": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
   "/assets/vehicles/studio-cars/boxTruck-lod1.glb": "5b0d13c3f3ba1a6ec639278f55c6880faebf273961b2b86c4fa0ccba2725b36e",
   "/assets/vehicles/studio-cars/compactHatch-lod0.glb": "43e08c13b72aca41f9c4192cbf140d684dedde9be729f8061ece2839388a50c2",
@@ -358,8 +354,6 @@
   "/assets/vehicles/studio-cars/deliveryVan-lod1.glb": "a233bf66ef345b8e06a7890c228c70df727237400f253061375912414191988a",
   "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
   "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb": "fd4be92afb90d166e89a66bace4a9c53539f2bbf3f11cc70919676c490ec9a30",
-  "/assets/vehicles/studio-cars/sedanSport-lod0.glb": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
-  "/assets/vehicles/studio-cars/sedanSport-lod1.glb": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37",
   "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb": "ed13cd0c33593f69028dabe733426dedca576094df51f0cb66edde7fae7f4bc9",
   "/assets/vehicles/patrol-sedan/patrolSedan-lod1.glb": "0ae73ba544711b9e848c4cabcd85cc42f80abfc8c0cd8b6606bbc7d03f3ea9c4"
  }

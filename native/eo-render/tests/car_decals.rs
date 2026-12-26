@@ -107,6 +107,13 @@ fn car_decals_bodies_find_their_frames() {
     assert_eq!((t0[0].to_bits(), t0[1].to_bits(), t0[2].to_bits()), (side.origin[0].to_bits(), side.origin[1].to_bits(), side.origin[2].to_bits()));
     assert_eq!(texels[at][3] & 8, 0, "the straight frame is not condensed");
     assert!((Vec3::new(t1[0], t1[1], t1[2]).length() - 1.0).abs() < 2e-3);
+    // The parcel brands' lettering (2.41 m of its 2.5 m art) is as long on the van's sides as on
+    // real parcel vans in street photos: 36 to 49 % of the van.
+    let long = van.bounds[1][2] - van.bounds[0][2];
+    for slot in [20, 21] {
+        let share = 2.41 * f(row("deliveryVan") + 1 + 4 * slot + 3)[3] / long;
+        assert!((0.36..=0.49).contains(&share), "slot {slot}: the brand's lettering is {:.0} % of the van", 100.0 * share);
+    }
     // Rear-window permits: the newly found rear panes, and bumper permits on the bodies
     // with no rear pane (vans, box truck, the mid-engine coupe).
     assert!(texels[row("patrolSedan")][0] & 1 != 0, "patrolSedan rear window permit");

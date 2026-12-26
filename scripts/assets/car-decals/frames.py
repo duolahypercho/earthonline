@@ -150,32 +150,49 @@ def make(at, n, on):
     return {"origin": r(at), "across": r(across), "up": r(up), "normal": r(n), "on": on}
 
 
-def clear_panel(tris, mats, origin, direction):
-    """The frame at the middle of the smooth painted panel a ray meets, with the panel's size: up and
-    down to the first pressed edge, rail or trim (a step over 2.5 mm in a centimetre), and along the
-    body to its end or to other material, across door gaps and pillars up to 6 cm (lettering is
-    laid over those)."""
-    side = np.cross(np.array([0.0, 1.0, 0.0]), direction)
+def run(tris, mats, origin, direction, step, jump, gap):
+    """How far the paint a ray meets goes on along `step`, over changes in its depth up to `jump`
+    a step and gaps up to `gap` steps."""
+    got = cast(tris, origin, direction)
+    at, last, bad = 0, got[0], 0
+    for k in range(1, 800):
+        got = cast(tris, origin + step * k, direction)
+        if got and mats[got[1]] == "paint" and abs(got[0] - last) <= jump * (bad + 1):
+            at, last, bad = k, got[0], 0
+        elif (bad := bad + 1) > gap:
+            break
+    return at * float(np.linalg.norm(step))
 
-    def run(step, jump, gap):
-        got = cast(tris, origin, direction)
-        at, last, bad = 0, got[0], 0
-        for k in range(1, 400):
-            got = cast(tris, origin + step * k, direction)
-            if got and mats[got[1]] == "paint" and abs(got[0] - last) <= jump * (bad + 1):
-                at, last, bad = k, got[0], 0
-            elif (bad := bad + 1) > gap:
-                break
-        return at * 0.01
 
+def clear_band(tris, mats, origin, direction, step, jump, reach=()):
+    """The lowest and highest height of the clear paint round a ray, sampled every `step` over
+    changes in its depth up to `jump`; with `reach`, clear at those distances along the body too."""
     first = cast(tris, origin, direction)
     if first is None or mats[first[1]] != "paint":
         return None
-    up, down = (run(np.array([0.0, d, 0.0]), 0.0025, 0) for d in (0.01, -0.01))
-    origin = origin + np.array([0.0, (up - down) / 2, 0.0])
-    fore, aft = (run(side * d, 0.01, 6) for d in (0.01, -0.01))
+    side = np.cross(np.array([0.0, 1.0, 0.0]), direction)
+    low, high = -np.inf, np.inf
+    for d in (0.0, *reach):
+        o = origin + side * d
+        along = tris @ side
+        cut = (along.min(1) <= o @ side + 1e-6) & (along.max(1) >= o @ side - 1e-6)
+        got = cast(tris[cut], o, direction)
+        if got is None or mats[cut][got[1]] != "paint" or abs(got[0] - first[0]) > 0.03:
+            continue  # (a door gap, or past the body's end)
+        up, down = (run(tris[cut], mats[cut], o, direction, np.array([0.0, s, 0.0]), jump, 0) for s in (step, -step))
+        low, high = max(low, o[1] - down), min(high, o[1] + up)
+    return low, high
+
+
+def clear_panel(tris, mats, origin, direction, band):
+    """The frame at the middle of a clear band of paint, with its size: the band's height, and along
+    the body to its end or to other material, across door gaps and pillars up to 6 cm (lettering is
+    laid over those)."""
+    side = np.cross(np.array([0.0, 1.0, 0.0]), direction)
+    origin = np.array([origin[0], (band[0] + band[1]) / 2, origin[2]])
+    fore, aft = (run(tris, mats, origin, direction, side * d, 0.01, 6) for d in (0.01, -0.01))
     f = frame(tris, mats, origin, direction)
-    f["size"] = [round(2 * min(fore, aft), 4), round(up + down, 4)]
+    f["size"] = [round(2 * min(fore, aft), 4), round(band[1] - band[0], 4)]
     return f
 
 
@@ -304,17 +321,24 @@ def body_frames(path: Path) -> dict:
         f = frame(tris, mats, np.array([lo[0] + 0.68 * W, lo[1] + 0.18 * H, lo[2] - far]), np.array([0.0, 0.0, 1.0]))
         if f:
             out["rear_bumper_left"] = f
-    # a van's load space: the clear panel of its sides behind the doors, and of its left rear door
+    # a van's load space: its sides behind the doors, from the door rail to the roof seam (lettering
+    # crosses the pressed panel's edges, as on real parcel vans, but no sharper step) and the same
+    # height on both sides; and its left rear door's smooth panel, inside the pressed edges
     if path.name.startswith("deliveryVan"):
         rays = {
-            "cargo_left": ([hi[0] + far, lo[1] + 0.63 * H, lo[2] + 0.3 * L], [-1, 0, 0]),
-            "cargo_right": ([lo[0] - far, lo[1] + 0.63 * H, lo[2] + 0.3 * L], [1, 0, 0]),
+            "cargo_left": ([hi[0] + far, lo[1] + 0.63 * H, lo[2] + 0.32 * L], [-1, 0, 0]),
+            "cargo_right": ([lo[0] - far, lo[1] + 0.63 * H, lo[2] + 0.32 * L], [1, 0, 0]),
             "rear_door_left": ([mid[0] + 0.17 * W, lo[1] + 0.66 * H, lo[2] - far], [0, 0, 1]),
         }
-        for name, (o, d) in rays.items():
-            f = clear_panel(tris, mats, np.array(o, dtype=np.float64), np.array(d, dtype=np.float64))
-            if f:
-                out[name] = f
+        rays = {k: (np.array(o, dtype=np.float64), np.array(d, dtype=np.float64)) for k, (o, d) in rays.items()}
+        sides = ("cargo_left", "cargo_right")
+        bands = {k: clear_band(tris, mats, *rays[k], 0.0025, 0.0035, (-0.9, -0.45, 0.45, 0.9)) for k in sides}
+        if all(bands.values()):
+            bands = dict.fromkeys(sides, (max(b[0] for b in bands.values()), min(b[1] for b in bands.values())))
+        bands["rear_door_left"] = clear_band(tris, mats, *rays["rear_door_left"], 0.01, 0.0025)
+        for name, band in bands.items():
+            if band:
+                out[name] = clear_panel(tris, mats, *rays[name], band)
     seat = nodes.get("Seat_FL")
     return {"frames": out, "bounds": [[round(float(v), 4) for v in lo], [round(float(v), 4) for v in hi]],
             "driver_seat_x": None if seat is None else round(float(seat[0]), 4)}

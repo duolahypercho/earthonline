@@ -580,65 +580,6 @@
     }
    }
   },
-  "/assets/vehicles/fleet-v4/sedanSport-lod0.glb": {
-   "set": "fleet-v4",
-   "body": "sedanSport",
-   "glb": {
-    "url": "/assets/vehicles/fleet-v4/sedanSport-lod0.glb",
-    "sha256": "77761c55b8f225e0c848d33d7430ebe0f3b8c60a3bae01f758ab609a9cd1b566",
-    "bytes": 4331936
-   },
-   "outputs": {
-    "maps": {
-     "path": "fleet-v4/sedanSport-lod0.masks.png",
-     "sha256": "0c359323c4994fd870a0abd16a3669f6c92e6901c16f198481479690da6c82e9",
-     "bytes": 16773415
-    },
-    "uv": {
-     "path": "fleet-v4/sedanSport-lod0.mask-uv.bin",
-     "sha256": "84c51c3336d0a1677e8398a1b4948079eed99ba5a663b354fd561da9e6443840",
-     "bytes": 1691196
-    }
-   },
-   "uv": {
-    "primitives": 313,
-    "triangles": 140929,
-    "corners": 422787,
-    "repeatedVertexTriangles": 0,
-    "zeroAreaTriangles": 18,
-    "collapsedSlivers": 348,
-    "largestCollapsedSliverTexels": 1.9845,
-    "widestCollapsedSliverTexels": 0.0599,
-    "uvDegenerateTriangles": 22,
-    "uvDegenerateOnNonZeroArea": 5,
-    "uvCutOutTriangles": 214,
-    "uvOverlappingTriangles": 0,
-    "coveredShare": 0.3638,
-    "texelsPerMetre": 241.2
-   },
-   "channels": {
-    "r_ao": {
-     "mean": 0.221,
-     "p05": 0.0,
-     "p95": 0.9961
-    },
-    "g_cavity": {
-     "mean": 0.2542,
-     "p05": 0.0,
-     "p95": 0.9922
-    },
-    "b_edge": {
-     "mean": 0.0257,
-     "p05": 0.0,
-     "p95": 0.1354
-    },
-    "a_dirt": {
-     "mean": 0.5226,
-     "p05": 0.0403,
-     "p95": 1.0
-    }
-   }
-  },
   "/assets/vehicles/patrol-sedan/patrolSedan-lod0.glb": {
    "set": "patrol-sedan",
    "body": "patrolSedan",
@@ -1048,65 +989,6 @@
     "a_dirt": {
      "mean": 0.5003,
      "p05": 0.0621,
-     "p95": 1.0
-    }
-   }
-  },
-  "/assets/vehicles/studio-cars/sedanSport-lod0.glb": {
-   "set": "studio-cars",
-   "body": "sedanSport",
-   "glb": {
-    "url": "/assets/vehicles/studio-cars/sedanSport-lod0.glb",
-    "sha256": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
-    "bytes": 3193608
-   },
-   "outputs": {
-    "maps": {
-     "path": "studio-cars/sedanSport-lod0.masks.png",
-     "sha256": "aa7c98ea8b490fd9c75a96a324a57d58f3c4d73c7f3adcbef3e579f013211516",
-     "bytes": 20029632
-    },
-    "uv": {
-     "path": "studio-cars/sedanSport-lod0.mask-uv.bin",
-     "sha256": "24a8aadda28d9d17335e5117b833ff780e2546a89f2be65a70f544d7e433ce42",
-     "bytes": 1762548
-    }
-   },
-   "uv": {
-    "primitives": 72,
-    "triangles": 146875,
-    "corners": 440625,
-    "repeatedVertexTriangles": 0,
-    "zeroAreaTriangles": 1187,
-    "collapsedSlivers": 1920,
-    "largestCollapsedSliverTexels": 2.4882,
-    "widestCollapsedSliverTexels": 0.0613,
-    "uvDegenerateTriangles": 1465,
-    "uvDegenerateOnNonZeroArea": 278,
-    "uvCutOutTriangles": 93,
-    "uvOverlappingTriangles": 0,
-    "coveredShare": 0.2918,
-    "texelsPerMetre": 219.4
-   },
-   "channels": {
-    "r_ao": {
-     "mean": 0.2224,
-     "p05": 0.0,
-     "p95": 0.9941
-    },
-    "g_cavity": {
-     "mean": 0.3142,
-     "p05": 0.0,
-     "p95": 1.0
-    },
-    "b_edge": {
-     "mean": 0.0271,
-     "p05": 0.0,
-     "p95": 0.1515
-    },
-    "a_dirt": {
-     "mean": 0.5686,
-     "p05": 0.0394,
      "p95": 1.0
     }
    }

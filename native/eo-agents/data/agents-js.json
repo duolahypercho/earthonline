@@ -369,19 +369,19 @@
    ],
    "lods": [
     {
-     "url": "/assets/vehicles/fleet-v3/sedanSport-lod0.glb",
-     "sha256": "d9ee48b6a5913f28e58c6e46c83cc67780bcb86d60a64dcdafe82936390db763",
-     "bytes": 4012232
+     "url": "/assets/vehicles/fleet-v3/sedan-lod0.glb",
+     "sha256": "e6bd920461d350be3a2ef92b1a520c1fdf0ab8b1d71ecf153728841c45003a58",
+     "bytes": 4025912
     },
     {
-     "url": "/assets/vehicles/fleet-v3/sedanSport-lod1.glb",
-     "sha256": "51b9573747f24aeea84fdb65706709de6f4f87e824262df9a0776ffbf8adc4aa",
-     "bytes": 652876
+     "url": "/assets/vehicles/fleet-v3/sedan-lod1.glb",
+     "sha256": "747a021d1b6f5365447c258e5e97fd033da859c9ec291d009b99a6b48bdd7312",
+     "bytes": 615940
     },
     {
-     "url": "/assets/vehicles/fleet-v3/sedanSport-lod2.glb",
-     "sha256": "3e4b7c3e7fab0499fd982d227081b49a7322ce3eb3ea960434d2fbe76c80fb9c",
-     "bytes": 169196
+     "url": "/assets/vehicles/fleet-v3/sedan-lod2.glb",
+     "sha256": "cbffa0acfb6b9dd2cc809d6c7d39d761547d0a0798cdb80078b26f4f75f42fb6",
+     "bytes": 166756
     }
    ]
   },

@@ -21,7 +21,6 @@ ROOT = HERE.parents[2]
 DEST = ROOT / "public/assets/vehicles/studio-cars"
 CATALOG = ROOT / "native/eo-agents/data/studio-cars.json"
 SOURCES = {
-    "sedanSport": "Garnet Sport - Studio 02/Garnet Sport",
     "coupe": "Blue Coupe - Studio 07/Blue Coupe",
     "compactHatchSport": "Metro Sport - Studio 02/Metro Sport",
     "sedanLuxe": "Emerald Luxe - Studio 09/Emerald Luxe",

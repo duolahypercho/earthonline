@@ -20,6 +20,9 @@ STUDY_METHOD = 'Authored study source; Blender rig conversion'
 # previous runtime LOD0 GLB (bound by digest), geometry is unchanged apart from split
 # normals (scripts/assets/repair-vehicle-glb-normals.py).
 REPAIR_METHOD = 'Normals repair of the shipped runtime GLB (scripts/assets/repair-vehicle-glb-normals.py)'
+# A body from a text/image-to-3D service or an external model (owner, 2026-12-25): the source
+# must name its generator or origin and the licence that lets this repository ship it.
+EXTERNAL_METHOD = 'Generated or external source model; Blender rebuild'
 
 
 def digest(path):
@@ -96,9 +99,11 @@ def validate_receipt(receipt, asset_root):
         verify_file(relative_file(asset_root, lod['file']), lod)
     source = receipt['source']
     method = source.get('method')
-    # Vehicles are hand-built; an AI-generated body (Tripo or any other
-    # text/image-to-3D source) has no accepted method and fails here.
-    if method == STUDY_METHOD:
+    if method == EXTERNAL_METHOD:
+        if not source.get('generator') or not source.get('licence'):
+            raise ValueError('external source must name its generator or origin and its licence')
+        digests = [source['sha256']]
+    elif method == STUDY_METHOD:
         # A study conversion has no generated reference views; the source
         # binding is the authored study file's digest, and the study is its
         # own donor.
@@ -111,7 +116,7 @@ def validate_receipt(receipt, asset_root):
         digests = [source['sha256'], receipt['donor']['sha256']]
         if receipt['donor'].get('kind') != 'shipped-runtime-glb':
             raise ValueError('normals repair must record the shipped GLB it repaired as the donor')
-        if receipt.get('upstream', {}).get('method') not in (STUDY_METHOD, REPAIR_METHOD):
+        if receipt.get('upstream', {}).get('method') not in (STUDY_METHOD, REPAIR_METHOD, EXTERNAL_METHOD):
             raise ValueError('normals repair must carry the accepted upstream source')
     else:
         raise ValueError('unsupported source provenance')
