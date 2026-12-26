@@ -877,6 +877,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-shed-walls", "as --shed-walls"),
     ("--tower-roofs", "tower roofs with cradle rails, plant screen, cooling towers and vents (eo-kit sheds_roofs.rs): buildings"),
     ("--no-tower-roofs", "as --tower-roofs"),
+    ("--open-crown", "the Salesforce crown a darker perforated screen with storey joints (eo-landmarks towers3.rs): landmarks"),
+    ("--no-open-crown", "as --open-crown"),
     ("--ferry-dark-doors", "the Ferry Building ground-floor glass dark by day (eo-landmarks ferry_building.rs): landmarks"),
     ("--no-ferry-dark-doors", "as --ferry-dark-doors"),
     ("--real-crowns", "the far layer lights only the tower tops a source names (assets/sf-lit-crowns.json): buildings by night"),
