@@ -5861,6 +5861,8 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
 
     for case in [
         "route",
+        "farther",
+        "to-car",
         "stale",
         "off",
         "restart",
@@ -5876,7 +5878,7 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
             listener.local_addr().unwrap()
         );
         let (mut life, net, fleet) = planner_fixture(url);
-        if case == "talk" {
+        if matches!(case, "talk" | "to-car") {
             life.add_citizen(make_walking_citizen(
                 8,
                 4040,
@@ -5887,11 +5889,26 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
                 PlaceKind::Supermarket,
             ));
         }
+        if case == "to-car" {
+            let CitizenLeg::Walking { purpose, .. } = &mut life.citizens[0].leg else {
+                panic!("missing walk to car")
+            };
+            *purpose = WalkPurpose::ToCar {
+                stall_id: 88,
+                dest_place: 3,
+            };
+        }
+        // A resident outside the follow radius can still be fully simulated.
+        let focus = if case == "farther" {
+            [157., -5.]
+        } else {
+            [12., -5.]
+        };
         let advance = |life: &mut LifeSim, frame: u32| {
             life.step(
                 &net,
                 &fleet,
-                [12., -5.],
+                focus,
                 9.,
                 frame as f64 * FIXED_STEP_S,
                 FIXED_STEP_S,
@@ -5931,10 +5948,17 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
         reader.read_exact(&mut body).unwrap();
         let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let prompt = req["messages"][1]["content"].as_str().unwrap();
-        assert!(
-            prompt.contains("id=7 ") && prompt.contains("Cafe"),
-            "{prompt}"
-        );
+        assert!(prompt.contains("id=7 "), "{prompt}");
+        if case == "to-car" {
+            assert!(!prompt.contains("Place Cafe") && prompt.contains("Nearby id=8 "));
+            let choices = req["response_format"]["json_schema"]["schema"]["properties"]["steps"]["items"]["anyOf"].as_array().unwrap();
+            assert!(choices.iter().all(|item| matches!(
+                item["properties"]["action"]["enum"][0].as_str(),
+                Some("speak" | "reflect")
+            )));
+        } else {
+            assert!(prompt.contains("Cafe"), "{prompt}");
+        }
         for n in 2..=30 {
             advance(&mut life, n);
         }
@@ -5989,7 +6013,7 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
         let stats = life.planner_stats().unwrap();
         assert_eq!(
             stats.detours,
-            u64::from(case == "route"),
+            u64::from(matches!(case, "route" | "farther")),
             "{case}: {stats:?}"
         );
         assert_eq!(
@@ -6002,7 +6026,22 @@ fn planner_rechecks_native_walks_before_accepting_local_decisions() {
             u64::from(matches!(case, "offline" | "malformed")),
             "{case}: {stats:?}"
         );
-        if case == "route" {
+        if case == "to-car" {
+            assert_eq!(
+                stats.rejected, 1,
+                "a model must not redirect a trip to a parked car"
+            );
+            assert!(matches!(
+                life.citizens[0].leg,
+                CitizenLeg::Walking {
+                    purpose: WalkPurpose::ToCar {
+                        stall_id: 88,
+                        dest_place: 3
+                    },
+                    ..
+                }
+            ));
+        } else if matches!(case, "route" | "farther") {
             assert!(matches!(
                 life.citizens[0].leg,
                 CitizenLeg::Walking {

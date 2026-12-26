@@ -2,8 +2,8 @@
 //! simulation thread. Results are suggestions tied to a particular walking leg.
 use super::*;
 use crate::world_mind::{
-    EARSHOT_NORMAL_M, MindAction, MindPromptPayload, Urgency, WorldMindConfig, WorldMindWorker,
-    map_emotion_to_static_tag,
+    EARSHOT_NORMAL_M, MindAction, MindPromptPayload, ResidentChoices, Urgency, WorldMindConfig,
+    WorldMindWorker, map_emotion_to_static_tag,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -22,7 +22,7 @@ struct Request {
     cancelled: bool,
     time: f64,
     block: usize,
-    destination: PlaceId,
+    purpose: WalkPurpose,
     nearby: Vec<CitizenId>,
     places: Vec<PlaceId>,
 }
@@ -80,9 +80,9 @@ fn distance(a: P2, b: P2) -> f64 {
     geom::hypot(a[0] - b[0], a[1] - b[1])
 }
 
-fn walking_to(life: &LifeSim, c: &Citizen, focus: P2, now: f64) -> Option<PlaceId> {
+fn walking_purpose(life: &LifeSim, c: &Citizen, focus: P2, now: f64) -> Option<WalkPurpose> {
     let CitizenLeg::Walking {
-        purpose: WalkPurpose::ToPlace(destination),
+        purpose,
         crossing_leg: None,
         kerb_wait: None,
         ..
@@ -91,9 +91,14 @@ fn walking_to(life: &LifeSim, c: &Citizen, focus: P2, now: f64) -> Option<PlaceI
         return None;
     };
     if !c.materialized
-        || distance(c.pos, focus) > FOLLOW_PIN_RADIUS_M
+        || distance(c.pos, focus) > MATERIALIZE_RADIUS_M
+        || matches!(purpose, WalkPurpose::DetourPoint(_))
         || c.profile.age_group == AgeGroup::Child
-        || c.last_social.state != SocialState::None
+        || c.last_social.hold_position
+        || !matches!(
+            c.last_social.state,
+            SocialState::None | SocialState::Greeting
+        )
         || life.behavior.on_detour(c.id)
         || life.dialogue.is_citizen_speaking(c.id, now)
         || life.last_crime_directives.contains_key(&c.id)
@@ -103,7 +108,18 @@ fn walking_to(life: &LifeSim, c: &Citizen, focus: P2, now: f64) -> Option<PlaceI
     {
         return None;
     }
-    Some(destination)
+    Some(purpose)
+}
+
+fn detour_destination(life: &LifeSim, c: &Citizen, purpose: WalkPurpose) -> Option<PlaceId> {
+    let WalkPurpose::ToPlace(id) = purpose else {
+        return None;
+    };
+    let fixed = |kind| matches!(kind, PlaceKind::Workplace | PlaceKind::School);
+    if fixed(c.schedule.get(c.active_block)?.place_kind) || fixed(life.places.get(id)?.kind) {
+        return None;
+    }
+    Some(id)
 }
 
 fn can_hear(a: &Citizen, b: &Citizen) -> bool {
@@ -154,7 +170,7 @@ impl ResidentPlanner {
         // One submission per scan keeps a crowded street from filling the
         // worker queue in one frame. No network calls run on this thread.
         self.next_scan = time + 0.25;
-        let Some((c, dest)) = life
+        let Some((c, purpose)) = life
             .citizens
             .iter()
             .filter_map(|c| {
@@ -163,7 +179,7 @@ impl ResidentPlanner {
                 {
                     return None;
                 }
-                walking_to(life, c, focus, time).map(|d| (c, d))
+                walking_purpose(life, c, focus, time).map(|d| (c, d))
             })
             .min_by(|(a, _), (b, _)| {
                 distance(a.pos, focus)
@@ -180,14 +196,18 @@ impl ResidentPlanner {
         {
             self.visited.remove(&c.id);
         }
-        let mut nearby: Vec<_> = life.citizens.iter().filter(|b| can_hear(c, b)).collect();
+        let mut nearby: Vec<_> = life
+            .citizens
+            .iter()
+            .filter(|b| can_hear(c, b) && !life.dialogue.is_citizen_speaking(b.id, time))
+            .collect();
         nearby.sort_by(|a, b| distance(a.pos, c.pos).total_cmp(&distance(b.pos, c.pos)));
         nearby.truncate(4);
         let block = c.schedule[c.active_block];
         let mut places = Vec::new();
-        if !self.visited.contains_key(&c.id)
-            && !matches!(block.place_kind, PlaceKind::School | PlaceKind::Workplace)
-        {
+        let destination =
+            detour_destination(life, c, purpose).filter(|_| !self.visited.contains_key(&c.id));
+        if let Some(dest) = destination {
             for kind in [
                 PlaceKind::Cafe,
                 PlaceKind::Restaurant,
@@ -206,6 +226,12 @@ impl ResidentPlanner {
                 }
             }
         }
+        // Do not spend a model slot when there is no decision to make.
+        if places.is_empty() && nearby.is_empty() {
+            self.next.insert(c.id, time + self.interval);
+            return;
+        }
+        let listeners: Vec<_> = nearby.iter().map(|b| b.id).collect();
         let mut context = format!(
             "YOU: id={} {:?}, headed to {:?}, time {hour:.2}, rain {:.1}, sociability {:.1}. ",
             c.id,
@@ -214,6 +240,9 @@ impl ResidentPlanner {
             life.rain_intensity,
             c.personality.sociability
         );
+        if destination.is_none() {
+            context.push_str("Stay on this trip. Only speak or reflect. ");
+        }
         if let Some(d) = life.citizen_drives(c.id) {
             context.push_str(&format!(
                 "Hunger {:.1}, stress {:.1}, energy {:.1}. ",
@@ -253,6 +282,11 @@ impl ResidentPlanner {
                 "approach one, or walk to a listed place. Use only listed IDs or coordinates. JSON only."
             ).into(),
             user_prompt: context,
+            choices: Some(ResidentChoices {
+                listeners: listeners.clone(),
+                allow_approach: destination.is_some(),
+                allow_walk: !places.is_empty(),
+            }),
         };
         if self.worker.submit(job) {
             self.pending.insert(
@@ -261,8 +295,8 @@ impl ResidentPlanner {
                     cancelled: false,
                     time,
                     block: c.active_block,
-                    destination: dest,
-                    nearby: nearby.iter().map(|b| b.id).collect(),
+                    purpose,
+                    nearby: listeners,
                     places,
                 },
             );
@@ -287,7 +321,7 @@ impl ResidentPlanner {
         };
         let c = &life.citizens[i];
         if c.active_block != request.block
-            || walking_to(life, c, focus, time) != Some(request.destination)
+            || walking_purpose(life, c, focus, time) != Some(request.purpose)
             || steps.len() != 1
         {
             return false;
@@ -354,12 +388,11 @@ impl ResidentPlanner {
             }
             _ => return false,
         };
+        let Some(destination) = detour_destination(life, c, request.purpose) else {
+            return false;
+        };
         if self.visited.get(&id) == Some(&request.block)
             || distance(c.pos, goal) > FOLLOW_PIN_RADIUS_M
-            || matches!(
-                c.schedule[request.block].place_kind,
-                PlaceKind::Workplace | PlaceKind::School
-            )
         {
             return false;
         }
@@ -386,7 +419,7 @@ impl ResidentPlanner {
         life.install_walk_leg(
             i,
             end.pos,
-            WalkPurpose::DetourPoint(request.destination),
+            WalkPurpose::DetourPoint(destination),
             Some(route),
         );
         self.visited.insert(id, request.block);

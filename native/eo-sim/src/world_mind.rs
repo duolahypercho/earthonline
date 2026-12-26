@@ -385,6 +385,14 @@ pub struct MindPromptPayload {
     pub trigger: String,
     pub system_prompt: String,
     pub user_prompt: String,
+    pub(crate) choices: Option<ResidentChoices>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ResidentChoices {
+    pub listeners: Vec<u32>,
+    pub allow_approach: bool,
+    pub allow_walk: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1042,7 +1050,7 @@ fn execute_llm_http_call(
     response_format: &Value,
     payload: &MindPromptPayload,
 ) -> Result<(MindDecision, f64, bool)> {
-    let req_body = json!({
+    let mut req_body = json!({
         "model": model,
         "messages": [
             { "role": "system", "content": payload.system_prompt },
@@ -1055,6 +1063,30 @@ fn execute_llm_http_call(
         "chat_template_kwargs": { "enable_thinking": false },
         "response_format": response_format
     });
+    // Constrain decoding on the worker. LifeSim still validates every reply
+    // against the latest positions and walking leg when it comes back.
+    if let Some(choices) = &payload.choices {
+        let schema = &mut req_body["response_format"]["json_schema"]["schema"];
+        let actions = schema["properties"]["steps"]["items"]["anyOf"]
+            .as_array_mut()
+            .context("missing resident actions")?;
+        actions.retain_mut(|item| {
+            let fields = &mut item["properties"];
+            match fields["action"]["enum"][0].as_str() {
+                Some("walk_to") => choices.allow_walk,
+                Some("approach_citizen") if !choices.allow_approach => false,
+                Some("speak" | "approach_citizen") => {
+                    if choices.listeners.is_empty() {
+                        return false;
+                    }
+                    fields["target_id"] = json!({"type":"integer","enum":choices.listeners});
+                    true
+                }
+                Some("reflect") => true,
+                _ => false,
+            }
+        });
+    }
     let body_str = serde_json::to_string(&req_body).context("serialize LLM request JSON")?;
     let t0 = Instant::now();
     let (status, resp_body) = http_post_json(endpoint_url, &body_str, timeout)?;

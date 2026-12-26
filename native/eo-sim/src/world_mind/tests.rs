@@ -1032,6 +1032,7 @@ impl WorldMind {
         user.push_str("Next action? /no_think");
 
         Some(MindPromptPayload {
+            choices: None,
             citizen_id: c.citizen_id,
             citizen_name: c.name.clone(),
             submitted_at_sim_s: sim_time,
