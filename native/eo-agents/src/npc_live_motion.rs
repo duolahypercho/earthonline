@@ -7,6 +7,9 @@
 //! works identically over baked avatar clips (`LivePosePool`) AND over the
 //! canonical 55-joint `Bip01` bind skeleton + synthesized locomotion base pose.
 
+/// (`--car-pull-out`) The scripted pull-out of a driver.
+pub mod pull_out;
+
 use crate::gait;
 use crate::pose_pool::{
     BipPose, J_HEAD, J_JAW, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FINGER0, J_L_FOOT, J_L_HAND,
