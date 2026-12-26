@@ -55,6 +55,10 @@ pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::
             body.iter_mut().for_each(|b| cabin_parts::keep_colours(&own, level > 0, b));
         }
     }
+    // the finishes a body's class sells, where its file cannot say them (car-trim.json)
+    if cabin_parts::swaps_trim(id) {
+        lods.to_mut().iter_mut().flatten().for_each(|b| cabin_parts::swap_trim(id, b));
+    }
     if kind < 1.0 {
         return lods;
     }

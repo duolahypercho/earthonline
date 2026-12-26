@@ -6590,6 +6590,10 @@ mod window {
                 cam = to_camera(&view, aspect as f32, self.args.far);
                 cam.near = near;
             }
+            // (`--car-eye-flow`) the chase and walk views keep out of cars and show the door
+            if seat_near.is_none() && !cockpit && !fly_on && !photo_on && self.drive_eye.chase(&mut view, &self.player, &self.cw, boarding.as_ref(), dt) {
+                cam = to_camera(&view, aspect as f32, self.args.far);
+            }
             crate::ocean_habitat::swim_lens(&mut cam, self.player.swim_options.waves && self.player.is_swimming(&self.cw));
             if self.player.aboard_boat(&self.cw).is_some()
                 || self.player.lift.is_some()
