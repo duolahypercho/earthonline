@@ -831,6 +831,170 @@ pub(super) fn fit_build(mesh: &mut Mesh, bind: &[[f32; 3]], key: &super::FaceKey
     mesh.tier.max = hi.to_array();
 }
 
+// Fit a second silhouette to the dressed rest pose. Work in metres relative
+// to the shared skeleton, so the two sides of a seam see the same field.
+struct Profile<'a> {
+    build: &'a crate::humans::Build,
+    hip: Vec3,
+    knee: Vec3,
+    ankle: Vec3,
+    waist: f32,
+    chest: f32,
+    shoulder: Vec3,
+    neck: Vec3,
+    upper: Axis,
+    fore: Axis,
+}
+
+impl Profile<'_> {
+    fn position(&self, p: Vec3) -> Vec3 {
+        let b = self.build;
+        let Vec3 { x, y, z } = p;
+        let u = x.abs();
+        let side = x.signum();
+        if u >= self.fore.origin.x + 0.125 || (u <= 0.18 && y >= self.neck.y - 0.07) {
+            return p;
+        }
+        let muscle = b.muscle - 0.32;
+        let fat = b.fat - 0.30;
+        let frame = b.frame;
+        let blend = |start: f32, end: f32| ease((y - start) / (end - start));
+
+        // The sole stays on the ground. Change the shoe around the ankle,
+        // fading the same displacement through the trouser opening.
+        let ankle = self.ankle;
+        let shoe = b.shoe * (1. - blend(ankle.y + 0.05, ankle.y + 0.17));
+        let foot = Vec3::new(side * (u - ankle.x) * 0.10, 0., z * 0.12) * shoe;
+
+        // Ease the calf and thigh relative to their own axes. Keep the
+        // inside of the rise free to open when the legs separate.
+        let knee = self.knee;
+        let hip = self.hip;
+        let thigh = blend(knee.y - 0.06, knee.y + 0.16);
+        let calf = blend(ankle.y + 0.06, knee.y - 0.12);
+        let centre = ankle.lerp(knee, calf).lerp(hip, thigh);
+        let lower = 0.13 * muscle + 0.11 * fat;
+        let upper = 0.18 * muscle + 0.16 * fat + 0.06 * b.hips + 0.035 * frame;
+        let room = (lower + (upper - lower) * thigh) * calf;
+        let outer = ease((u - 0.065) / 0.085);
+        let outer_thigh = ease((u - 0.095) / 0.10) * blend(hip.y - 0.28, hip.y - 0.12);
+        let across = room - 0.72 * room.max(0.) * outer_thigh;
+        let leg = Vec3::new(
+            side * (u - centre.x) * (1. - thigh + thigh * outer) * across,
+            0.,
+            (z - centre.z) * room,
+        ) * (1. - blend(hip.y - 0.19, hip.y - 0.04));
+
+        // Carry the hip width through the hem. The rear panel has its
+        // own depth control, independent of the width and front rise.
+        let rise = blend(hip.y - 0.30, hip.y - 0.05);
+        let high = blend(hip.y + 0.06, self.waist - 0.035);
+        let seat = rise * (1. - high);
+        let width = 0.050 * frame + 0.094 * b.hips + 0.08 * fat + 0.03 * muscle;
+        let rear = 0.16 * b.seat + 0.055 * frame + 0.11 * fat + 0.075 * muscle;
+        // The hands swing past the outer thigh and hip. Let the seat
+        // grow in depth and taper the extra width toward the side seam.
+        let depth = 0.08 * b.hips + 0.12 * fat + rear * ease(-z / 0.10);
+        let pelvis = Vec3::new(
+            x * (width - 0.80 * width.max(0.) * ease((u - 0.085) / 0.12)),
+            0.,
+            z * (depth - 0.85 * depth.max(0.) * ease((u - 0.07) / 0.12)),
+        ) * seat;
+
+        // The knit hangs from the chest over the waist. A broad front
+        // panel carries the bust and belly without exposing muscle relief.
+        let shoulder = self.shoulder;
+        let chest = blend(self.waist - 0.07, self.chest - 0.015);
+        let panel = ease((shoulder.x + 0.17 - u) / 0.22);
+        let front = ease(z / 0.11);
+        let waist_width = 0.14 * b.waist + 0.145 * fat - 0.055 * frame + 0.022 * muscle;
+        // Keep the front and back panels free to grow while the
+        // sides of the knit clear the moving sleeves.
+        let side_seam = ease((u - 0.07) / 0.09);
+        let waist = Vec3::new(
+            x * (waist_width - 0.67 * waist_width.max(0.) * side_seam),
+            0.,
+            z * (0.14 * b.waist + 0.22 * fat + 0.12 * fat * front),
+        ) * (high * (1. - chest) * panel);
+        let yoke = 1. - blend(self.chest - 0.04, self.neck.y - 0.07);
+        let bust = 0.08 * frame + 0.12 * b.chest + 0.09 * fat + 0.055 * muscle;
+        let chest_width = 0.09 * b.chest + 0.09 * fat + 0.08 * muscle - 0.055 * frame;
+        let torso = Vec3::new(
+            x * (chest_width - 0.80 * chest_width.max(0.) * side_seam),
+            0.,
+            z * (0.075 * b.chest + 0.09 * fat + 0.11 * muscle + front * bust),
+        ) * (chest * panel * yoke);
+
+        // Share the shoulder displacement across the sleeve seam. Blend
+        // the upper arm into the forearm and leave the hand and cuff fixed.
+        let mirrored = Vec3::new(u, y, z);
+        let (s, upper) = self.upper.project(mirrored);
+        let (t, lower) = self.fore.project(mirrored);
+        let elbow = ease((s - 0.17) / 0.12);
+        let cap = ease((u - 0.145) / 0.14) * (1. - ease((s - 0.035) / 0.24));
+        let span = -0.022 * frame + 0.018 * muscle + 0.008 * fat;
+        let sleeve = ease((u - 0.16) / 0.12) * ease((0.16 - t) / 0.15);
+        let bulk = 0.19 * muscle + 0.07 * fat - 0.05 * frame;
+        // Leave room for the arm to rotate down against the flank.
+        // Fade the extra ease before the cuff and the sleeve cap.
+        let inside = ease((u - shoulder.x) / 0.12)
+            * ease((self.fore.origin.x + 0.06 - u) / 0.12)
+            * ease((shoulder.y - y) / 0.17);
+        let ease_in = (waist_width + 0.45 * bulk + 0.4 * chest_width).max(0.);
+        let bulk = bulk - 0.9 * bulk.max(0.) * inside;
+        let tuck = ease_in * 0.070 * inside * ease((0.15 - upper.y.abs()) / 0.09);
+        let arm = upper.lerp(lower, elbow) * (bulk * sleeve * (1. - 0.45 * elbow));
+        let motion = Vec3::new(side * (span * cap + arm.x + tuck), arm.y, arm.z);
+        let collar = 1. - blend(self.neck.y - 0.145, self.neck.y - 0.07)
+            * (1. - ease((u - 0.18) / 0.12));
+        let cuff = ease((self.fore.origin.x + 0.125 - u) / 0.115);
+        p + foot + leg + pelvis * panel + waist + (torso + motion) * (collar * cuff)
+    }
+}
+
+pub(super) fn fit_profile(mesh: &mut Mesh, bind: &[[f32; 3]], build: &crate::humans::Build) {
+    if bind.len() <= J_L_FOOT {
+        return;
+    }
+    let pivot = |j: usize| Vec3::from(bind[j]);
+    let shoulder = pivot(J_L_UARM);
+    let elbow = pivot(J_L_FARM);
+    let profile = Profile {
+        build,
+        hip: pivot(J_L_THIGH),
+        knee: pivot(J_L_CALF),
+        ankle: pivot(J_L_FOOT),
+        waist: pivot(J_SPINE1).y,
+        chest: pivot(J_SPINE2).y,
+        shoulder,
+        neck: pivot(J_NECK),
+        upper: Axis::new(shoulder, elbow),
+        fore: Axis::new(elbow, pivot(J_L_HAND)),
+    };
+    let mut lo = Vec3::from(mesh.tier.min);
+    let mut hi = Vec3::from(mesh.tier.max);
+    for (v, extra) in mesh.tier.vertices.iter_mut().zip(&mut mesh.extra) {
+        if crate::vertex_role(v.tag) != crate::M_ROLE_CLOTH || extra.morph_vertex != u32::MAX {
+            continue;
+        }
+        let p = Vec3::from(v.pos);
+        let q = profile.position(p);
+        if p == q {
+            continue;
+        }
+        v.pos = q.to_array();
+        lo = lo.min(q);
+        hi = hi.max(q);
+        let gradient = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| {
+            let d = axis * 0.001;
+            (profile.position(p + d) - profile.position(p - d)) / 0.002
+        });
+        super::envelope::transport(v, extra, gradient);
+    }
+    mesh.tier.min = lo.to_array();
+    mesh.tier.max = hi.to_array();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,10 +7,30 @@ pub(super) struct Body {
     pub(super) athletic: f32,
     pub(super) mass: f32,
     pub(super) hips: f32,
+    pub(super) seat: f32,
+    frame: Option<f32>,
 }
 
 impl Shape {
     pub(super) fn fitted(mut self) -> Self {
+        if let Some(build) = self.build {
+            // Measure around the fixed bind in metres. Keep limb volume
+            // independent of the local changes to the rib cage and waist.
+            let athletic = 1.6 * (build.muscle - 0.32);
+            let mass = 1.7 * (build.fat - 0.30);
+            self.body = Some(Body {
+                athletic,
+                mass,
+                hips: 1.8 * build.hips + 0.4 * build.frame,
+                seat: 19. * build.seat + 4. * build.frame,
+                frame: Some(build.frame),
+            });
+            self.waist =
+                0.143 - 0.011 * build.frame + 0.026 * build.waist + 0.028 * mass + 0.002 * athletic;
+            self.chest =
+                0.174 - 0.006 * build.frame + 0.010 * build.chest + 0.014 * athletic + 0.013 * mass;
+            return self;
+        }
         // Twelve builds per frame. Vary muscle, abdominal mass and pelvis
         // independently so wide shoulders need not imply a larger waist.
         let [athletic, mass, hips] = [
@@ -31,6 +51,8 @@ impl Shape {
             athletic,
             mass,
             hips,
+            seat: 6. * hips,
+            frame: None,
         });
         self.waist = if self.female { 0.133 } else { 0.153 } + 0.031 * mass - 0.004 * athletic
             + 0.003 * hips;
@@ -38,9 +60,24 @@ impl Shape {
         self
     }
 
+    pub(super) fn waist_depth(&self) -> f32 {
+        let Some(build) = self.build else {
+            return 0.105;
+        };
+        let body = self.body.unwrap();
+        0.105 + 0.016 * build.waist + 0.016 * body.mass - 0.005 * build.frame
+            + 0.003 * body.athletic
+    }
+
     pub(super) fn hip_width(&self) -> f32 {
         if let Some(b) = self.body {
-            let base = if self.female { 0.19 } else { 0.18 };
+            let base = if let Some(frame) = b.frame {
+                0.185 + 0.005 * frame
+            } else if self.female {
+                0.19
+            } else {
+                0.18
+            };
             base + 0.014 * b.hips + 0.013 * b.mass + 0.003 * b.athletic
         } else {
             0.179 + (self.waist - 0.155) * 0.5 + if self.female { 0.012 } else { 0. }
@@ -53,6 +90,10 @@ fn bell(t: f32) -> f32 {
 }
 
 impl Body {
+    pub(super) fn frame(self, female: bool) -> f32 {
+        self.frame.unwrap_or(if female { 1. } else { -1. })
+    }
+
     // Use the skull's meridians all the way to the collar. The last two
     // rows turn forward under the chin, between the two sides of the jaw.
     pub(super) fn neck(self, female: bool, row: usize, sn: f32, cs: f32) -> Vec3 {
@@ -67,12 +108,18 @@ impl Body {
             [1.529, -0.001, 0.055, 0.063, 0.013],
             [1.533, 0.000, 0.055, 0.064, 0.023],
         ][row];
-        let frame = 0.004 * self.athletic + 0.006 * self.mass - if female { 0.006 } else { 0. };
+        let frame = 0.004 * self.athletic + 0.006 * self.mass - 0.003 * (1. + self.frame(female));
         let gain = frame * bell((h - 1.509) / 0.064);
         let path = 0.37 + (h - 1.46) * 9.9;
         let ridge = 0.0045 * bell((cs.acos() - path) / 0.24) * bell((h - 1.52) / 0.057);
         let nape = 0.006 * bell((h - 1.478) / 0.045) * (-cs).max(0.);
-        let throat = if female { 0.002 } else { 0.005 };
+        let throat = if let Some(frame) = self.frame {
+            0.0035 - 0.0015 * frame
+        } else if female {
+            0.002
+        } else {
+            0.005
+        };
         let front = cs.max(0.);
         Vec3::new(
             sn * (width + gain + ridge + nape),
@@ -156,6 +203,17 @@ impl Body {
                 let counter = (-cs).max(0.).powi(3);
                 v.p.y += rim * (0.020 * tongue + 0.011 * counter - 0.003 * sn * side);
                 v.p.z += rim * (0.003 * tongue - 0.004 * counter);
+            }
+        }
+        if let Some(build) = s.build {
+            // Preserve the ankle opening, the tread height and the flex
+            // point. Grow the forefoot more than the heel.
+            for v in &mut m.points[start..] {
+                let fade = ((0.108 - v.p.y) / 0.052).clamp(0., 1.);
+                let size = build.shoe * fade;
+                v.p.x += (v.p.x - origin.x) * (0.08 * size);
+                let toe = ((v.p.z - 0.14) / 0.065).clamp(0., 1.);
+                v.p.z += size * (0.028 * toe + 0.12 * v.p.z.min(0.));
             }
         }
         if s.detail < 2 {

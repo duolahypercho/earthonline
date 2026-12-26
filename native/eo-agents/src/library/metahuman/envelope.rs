@@ -7,6 +7,9 @@ use crate::vehicles::pack_normal;
 use glam::{IVec3, Vec2, Vec3, Vec3Swizzles};
 use std::collections::HashMap;
 
+mod profile;
+pub(super) use profile::fit_profile;
+
 pub(super) fn normal(v: &AgentVertex) -> Vec3 {
     let [x, y, z, _] = v.normal;
     Vec3::new(x as f32, y as f32, z as f32).normalize_or(Vec3::Y)

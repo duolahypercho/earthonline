@@ -1612,6 +1612,9 @@ pub struct MotionMeta {
     pub stair_descend_style: Option<usize>,
     pub carry_bag_style: Option<usize>,
     pub carry_coffee_style: Option<usize>,
+    /// Generated cast only. Indexed by the carrying walk, then jog, run and sprint.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub carry_gaits: Vec<Option<[usize; 3]>>,
     /// (`--npc-hero-gait`) 4 distinct HOLD Vicon walk + 4 distinct HOLD Vicon run cycles baked in slot 0.
     pub npc_hero_gait: bool,
     /// Slot-0 indices of the 4 HOLD NPC walking archetypes (`HoldWalkStroll`, `Everyday`, `Confident`, `Brisk`).

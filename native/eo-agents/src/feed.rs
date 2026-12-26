@@ -1246,7 +1246,7 @@ struct Car {
 /// what other clients can see. Measured portrait overrides have priority.
 #[derive(Default)]
 struct BackgroundCast {
-    models: [Vec<Option<u32>>; 2],
+    models: [Vec<Option<(u32, f32)>>; 2],
     candidates: Vec<((usize, u32), usize)>,
 }
 
@@ -1257,7 +1257,12 @@ impl BackgroundCast {
             for (slot, &model) in actors.models.iter().enumerate() {
                 if let Some(person) = lib.meta.hero_models.iter().find(|p| p.model == model) {
                     let reserved = lib.meta.metahuman_actor.as_ref().is_some_and(|p| actors.shares_face(slot, p));
-                    cast.models[usize::from(!person.is_male)].push((!reserved).then_some(model));
+                    let inv_stature = if actors.build_for(model).is_some() && eo_data::stature::real() {
+                        actors.stature_for(model).map_or(0., f32::recip)
+                    } else {
+                        0.
+                    };
+                    cast.models[usize::from(!person.is_male)].push((!reserved).then_some((model, inv_stature)));
                 }
             }
         }
@@ -1280,8 +1285,13 @@ impl BackgroundCast {
             // body selection so equal pool sizes don't lock pairs together.
             let draw = crate::human_dna::splitmix64(u64::from(walker.outfit & 0x00ff_ffff));
             let index_in_pool = (draw % (models.len() + 1) as u64) as usize;
-            if let Some(&Some(model)) = models.get(index_in_pool) {
+            if let Some(&Some((model, inv_stature))) = models.get(index_in_pool) {
                 out[index].model = model;
+                // Keep this walker's measured height, including its individual
+                // variation. Each fitted wardrobe has its own sole and crown.
+                if inv_stature > 0. {
+                    out[index].scale *= lib.meta.family_heights[walker.pool] * inv_stature;
+                }
             }
         }
     }
@@ -3490,7 +3500,9 @@ impl Feeder {
                                 }
                                 let walk_style = corridor_override.unwrap_or_else(|| ws.motion.style.unwrap_or(0));
                                 let (jog_style, run_style, sprint_style) = if on_phone || carrying_non_phone_prop || corridor_override.is_some() {
-                                    (Some(walk_style), Some(walk_style), Some(walk_style))
+                                    let [jog, run, sprint] = mo.carry_gaits.get(walk_style)
+                                        .copied().flatten().unwrap_or([walk_style; 3]);
+                                    (Some(jog), Some(run), Some(sprint))
                                 } else {
                                     (
                                         Some(mo.pick_jog_style(&wk)),
@@ -3791,7 +3803,7 @@ impl Feeder {
             }
         }
         // Override just the draw model before skinning and hand attachment.
-        // Preserve the pedestrian's clip, phase, scale, flags, slot and fade.
+        // Keep the clip, phase, flags, slot, fade and any unprofiled scale.
         if let Some(cast) = cast {
             let previous = self.portraits.iter().filter(|p| p.walker_id.is_some()).count();
             self.select_portraits(out, cam_ref);
@@ -3801,6 +3813,9 @@ impl Feeder {
                     eprintln!("MetaHuman actor bound to walker {id}, model {model} at {:?}", out[index].pos);
                 }
                 out[index].model = model;
+                if let Some(scale) = cast.scale_for(model) {
+                    out[index].scale = scale;
+                }
                 // Zero dye code preserves the source pigment while keeping the portal fade.
                 out[index].color |= 0x00ff_ffff;
                 // The daily map supplies world elevation to ambient social
@@ -5047,6 +5062,23 @@ mod generated_people_tests {
         release.send(()).unwrap();
         let drawn = feed.wait_output(2.).expect("replacement frame");
         assert_eq!(drawn.as_slice(), fresh.as_slice());
+    }
+
+    #[test]
+    fn adult_profiles_use_the_drawn_height_and_preserve_the_player_scale() {
+        use crate::humans::Build;
+        let mut lib = library();
+        let player = lib.meta.person_scale(0);
+        lib.meta.builds = vec![None, Some(Build { height_m: 1.53, ..Build::starting(true) }),
+            Some(Build { height_m: 1.99, ..Build::starting(false) })];
+        assert_eq!(lib.meta.person_scale(0), player);
+        if eo_data::stature::real() {
+            for (slot, expected) in [(1, 1.53), (2, 1.99)] {
+                assert!((lib.meta.drawn_height(slot) - expected * eo_data::groundscale::people()).abs() < 1e-6);
+            }
+        }
+        lib.meta.child_pools.push(1);
+        assert_eq!(lib.meta.person_scale(1), eo_data::groundscale::people());
     }
 
     #[test]

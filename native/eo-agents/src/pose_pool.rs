@@ -1410,8 +1410,10 @@ impl LivePosePool {
             let generated = live_motion_on && walker && walk && rest.is_none()
                 && req.agent.flags & crate::AGENT_PLAYER == 0
                 && lib.generator.is_some() && lib.meta.people_source == "original"
-                && !lib.meta.motion.styled() && lib.meta.motion.group_bind.len() == 1
-                && occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None;
+                && lib.meta.motion.group_bind.len() == 1
+                // Packed walks still use generated shoes, including carry cycles.
+                && (lib.meta.motion.styled()
+                    || occupied_prop(req.agent_index, req.rich, attached) == HeldPropKind::None);
             // Measure the active model's shoe once, including missing soles.
             let shoes = if generated {
                 self.shoes.get(lib, req.agent.model, bind)
@@ -1438,8 +1440,8 @@ impl LivePosePool {
                 gait.anim = tread.get_or_insert_with(Default::default).cadence(req.agent, bind, travel);
             }
             let req = &LiveHeroRequest { agent: &gait, ..*req };
-            let relaxed = free && matches!(req.agent.clip, crate::CLIP_IDLE | crate::CLIP_TALK)
-                && req.agent.speed < 0.15;
+            let idle = matches!(req.agent.clip, crate::CLIP_IDLE | crate::CLIP_TALK);
+            let relaxed = free && idle && req.agent.speed < 0.15;
             let mut baked = None;
             let mut pose = if let Some(ov) = req.pose_override {
                 ov.clone()
@@ -1698,7 +1700,14 @@ impl LivePosePool {
 
             let tracks = track_tread.then(|| {
                 let track = slot_state.tread.get_or_insert_with(Default::default);
-                track.turn(yaw, dt, relaxed && req.agent.speed < 0.05);
+                // Both fitted portraits and generated walkers can stand on measured soles.
+                // A generated walker also needs a step to avoid winding up both knees.
+                let standing = idle && req.agent.speed < 0.05;
+                if shoes.is_some() {
+                    track.generated_turn(yaw, dt, standing);
+                } else {
+                    track.turn(yaw, dt, standing && free);
+                }
                 if lib.generator.is_some() && !lib.meta.motion.styled() {
                     track.stride(&mut pose, req.agent, yaw, slot_state.prev_yaw, world_pos - slot_state.prev_world_pos, dt);
                 }

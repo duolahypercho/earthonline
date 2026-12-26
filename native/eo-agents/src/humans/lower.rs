@@ -27,7 +27,7 @@ fn sections(s: &Shape, hip: f32, waist: f32, cuff: f32) -> [[f32; 5]; 23] {
         let calf = 5. * b.athletic + 4. * b.mass;
         let knee = 3. * b.mass + 1.5 * b.athletic;
         let thigh = 6. * b.athletic + 7. * b.mass + 2. * b.hips;
-        let seat = 6. * b.hips + 9. * b.mass + 4. * b.athletic;
+        let seat = b.seat + 9. * b.mass + 4. * b.athletic;
         let upper = 0.52 * hip + 76. + 0.56 * thigh;
         return [
             [cuff, 77. - ankle, 155. + ankle, 45. + ankle, 50. + ankle],
@@ -101,7 +101,7 @@ fn sections(s: &Shape, hip: f32, waist: f32, cuff: f32) -> [[f32; 5]; 23] {
     let calf = b.athletic * 5. + b.mass * 4. + cut * 0.72;
     let knee = b.mass * 4. + cut * 0.81;
     let thigh = b.athletic * 6. + b.mass * 8. + cut * 0.56;
-    let seat = b.hips * 6. + b.mass * 9. + b.athletic * 4.;
+    let seat = b.seat + b.mass * 9. + b.athletic * 4.;
     let hem = 62. + (cut * 1.3).max(-1.);
     let thigh_edge = 0.52 * hip + 84. + thigh * 0.55;
     [
@@ -399,6 +399,12 @@ fn leg_weight(joint: usize, x: f32, y: f32, z: f32, s: &Shape) -> Weight {
         // Looser cloth needs a wider span behind the knee, but its side
         // pleats turn closer to the pivot than the flat elastic panel.
         let (slope, radius) = if s.training { (0.61, 31.) } else { (0.55, 18.) };
+        // Extra room for the widened back panel under packed flexion.
+        let slope = if s.build.is_some() {
+            slope * 0.87
+        } else {
+            slope
+        };
         let u = slope * (y - 510.) / (20. - z).max(radius);
         let arc = u.abs().min(1.2);
         let blend = arc - (arc - 0.8).max(0.).powi(2) / 0.8;
@@ -418,6 +424,17 @@ fn leg_weight(joint: usize, x: f32, y: f32, z: f32, s: &Shape) -> Weight {
 pub(super) fn trousers(m: &mut Mesh, s: &Shape, hip: f32, waist: f32, cuff: f32) {
     let n = [40, 20, 10, 6][s.detail];
     let mut profile = sections(s, hip, waist, cuff);
+    if s.build.is_some() {
+        let depth = s.waist_depth() * 1000.;
+        for [y, _, _, front, rear] in &mut profile[16..] {
+            // Bring the two rises back to the belt independently, keeping
+            // the fullest part of the seat below the waistband.
+            let taper = ease((*y - 848.) / 159.);
+            let belt = depth - (*y - 1041.).max(0.) * 0.16;
+            *front += (belt - *front) * taper;
+            *rear += (belt - *rear) * taper;
+        }
+    }
     if s.sculpt && s.training {
         fitted_contours(&mut profile);
     }

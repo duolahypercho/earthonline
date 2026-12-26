@@ -8,6 +8,7 @@ use anyhow::{Result, ensure};
 use glam::{Quat, Vec3};
 
 const ANKLES: [usize; 2] = [J_L_FOOT, J_R_FOOT];
+const TURN_THRESHOLD: f32 = 0.18;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Shoe {
@@ -38,6 +39,7 @@ struct Tread {
 pub(in crate::pose_pool) struct Footing {
     feet: [Option<Tread>; 2],
     turn: Option<(usize, f32)>,
+    standing: bool,
     last_phase: Option<f32>,
     phase_bias: f32,
     cadence: Option<(f32, f32)>,
@@ -56,9 +58,22 @@ fn yaw_delta(a: f32, b: f32) -> f32 {
 }
 
 impl Footing {
+    // A queue stop may leave the last stride offset from the idle pose.
+    // Only start a generated turn on heading error, then finish its swing.
+    pub(in crate::pose_pool) fn turning(&self, yaw: f32) -> bool {
+        self.turn.is_some() || self.feet.iter().flatten()
+            .any(|foot| yaw_delta(yaw, foot.heading).abs() > TURN_THRESHOLD)
+    }
+
+    pub(in crate::pose_pool) fn generated_turn(&mut self, yaw: f32, dt: f32, standing: bool) {
+        self.turn(yaw, dt, standing && self.turning(yaw));
+        self.standing = standing;
+    }
+
     // Turning without a walking clip needs a step. Replant the foot
     // furthest from the new heading while the other carries the weight.
     pub(in crate::pose_pool) fn turn(&mut self, yaw: f32, dt: f32, standing: bool) {
+        self.standing = false;
         self.step = [None; 2];
         self.dt = dt;
         self.speed = 0.;
@@ -76,7 +91,7 @@ impl Footing {
             let right = yaw_delta(yaw, b.heading);
             let score = |angle: f32, foot: Tread| angle.abs().max(foot.error * 3.);
             let (l, r) = (score(left, a), score(right, b));
-            if l.max(r) > 0.18 {
+            if l.max(r) > TURN_THRESHOLD {
                 let lead_right = r > l || (r == l && left < 0.);
                 self.turn = Some((usize::from(lead_right), 0.));
             }
@@ -427,9 +442,15 @@ impl ActorRest {
             let world = rotation * ankle;
             let prev = tracks.as_ref().and_then(|t| t.feet[i]);
             let gait = tracks.as_ref().and_then(|t| t.step[i]);
-            let lift = gait
-                .map(|s| s.0)
-                .unwrap_or_else(|| (low[i] - gap).max(tracks.as_ref().map_or(0., |t| t.lift(i))));
+            let lift = if let Some((lift, _)) = gait {
+                lift
+            } else if let Some(track) = tracks.as_ref().filter(|t| t.standing) {
+                // Authored idles may put both soles slightly above the floor. Carry
+                // their relative height until a turn takes over the support leg.
+                if track.turn.is_some() { track.lift(i) } else { low[i] - low[0].min(low[1]) }
+            } else {
+                (low[i] - gap).max(tracks.as_ref().map_or(0., |t| t.lift(i)))
+            };
             lifts[i] = lift;
             let free = ((lift - 0.00015) / 0.025).clamp(0., 1.).sqrt();
             let release = tracks.as_ref().map_or(0., |t| t.dt * free);
@@ -775,6 +796,48 @@ mod tests {
                 assert!(roll < 0.12, "{hz} Hz frame {frame}: pelvis roll {roll} rad");
                 state.finish_tread(&solved, bind, feet.planted(bind, 1.), floor, frame == 0);
             }
+        }
+    }
+
+    #[test]
+    fn generated_turn_releases_a_foot_only_for_a_heading_change() {
+        let (rest, pose) = step_fixture();
+        let floor = |_: f64, z: f64| z * 0.13;
+        for hz in [30., 120.] {
+            let mut track = Footing::default();
+            let mut lifted = [false; 2];
+            let mut last = [None; 2];
+            for frame in 0..(3. * hz) as usize {
+                let time = frame as f32 / hz;
+                let rot = Quat::from_rotation_y(2.7 + 2.6 * (time - 0.5).clamp(0., 1.2));
+                let forward = rot * Vec3::Z;
+                let yaw = forward.x.atan2(forward.z);
+                // A queue stop can leave the planted tread behind the idle target.
+                if frame == 1 {
+                    track.feet[0].as_mut().unwrap().error = 0.1;
+                    assert!(!track.turning(yaw));
+                }
+                track.generated_turn(yaw, 1. / hz, true);
+                rest.grounded(&pose, Vec3::ZERO, rot, 1., floor, Some(&mut track)).unwrap();
+                let contacts = track.planted(&rest.bind, 1.);
+                assert!(contacts.iter().any(Option::is_some));
+                for (i, contact) in contacts.into_iter().enumerate() {
+                    if let Some((_, point)) = contact {
+                        assert!((point.y - 0.13 * point.z).abs() < 0.0001);
+                        if let Some(old) = last[i] {
+                            assert!(point.distance(old) < 0.0001);
+                        }
+                        last[i] = Some(point);
+                    } else {
+                        last[i] = None;
+                        lifted[i] = true;
+                    }
+                }
+                if time < 0.5 || time > 2.8 {
+                    assert!(contacts.iter().all(Option::is_some));
+                }
+            }
+            assert_eq!(lifted, [true, true]);
         }
     }
 

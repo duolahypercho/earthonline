@@ -8,7 +8,42 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 mod topology;
 use topology::Rim;
 
+// Individual landmark variation is keyed to the face, independent of hair,
+// outfit and body slot. All offsets are in the local millimetre frame.
+#[derive(Clone, Copy)]
+struct Landmarks {
+    frame: f32,
+    fullness: f32,
+    masseter: f32,
+    cheekbone: f32,
+    chin: f32,
+    nose: f32,
+    brow: f32,
+    lips: f32,
+}
+
+impl Landmarks {
+    fn new(index: usize, build: super::Build) -> Self {
+        let mut seed = index as u64;
+        let mut variation = || {
+            seed = crate::human_dna::splitmix64(seed);
+            (seed >> 40) as f32 * (2. / 16_777_215.) - 1.
+        };
+        Self {
+            frame: build.frame,
+            fullness: build.fat - 0.30,
+            masseter: build.muscle - 0.32,
+            cheekbone: variation(),
+            chin: variation(),
+            nose: variation(),
+            brow: variation(),
+            lips: variation(),
+        }
+    }
+}
+
 struct Face {
+    landmarks: Option<Landmarks>,
     fitted: bool,
     closeup: bool,
     chin: Vec3,
@@ -46,6 +81,15 @@ impl Face {
     }
 
     fn radius(&self, y: f32, rx: f32) -> f32 {
+        if let Some(l) = self.landmarks {
+            // Separate the breadth at the jaw angle from the taper of
+            // the chin. The upper boundary is continuous at the temples.
+            let bell = |center: f32, width: f32| (-((y - center) / width).powi(2)).exp();
+            let jaw = self.jaw * bell(46., 30.);
+            let chin = (0.061 * l.chin - 0.068 * l.frame) * bell(16., 18.);
+            let cheek = (0.018 * l.cheekbone + 0.015 * l.frame) * bell(99., 19.);
+            return rx * (1. + jaw + chin + cheek);
+        }
         rx * (1.0 + self.jaw * (1.0 - y / 96.0).max(0.0))
     }
 
@@ -132,6 +176,19 @@ impl Face {
         };
         let tissue = if self.closeup && y < 168. {
             tissue + self.lower_face(x, y, nx) + self.cheek_planes(x, y)
+        } else {
+            tissue
+        };
+        let tissue = if let Some(l) = self.landmarks {
+            // The brow ridge fades into the forehead. Fill the lower
+            // orbital rim and cheek separately from the hollow below it.
+            let ridge = (1.45 * l.brow - 2.25 * l.frame) * bump(25., 138., 30., 13.);
+            let malar = (1.55 * l.cheekbone + 1.32 * l.frame)
+                * bump(44., 99. + (a - 44.) * 0.32, 21., 16.);
+            let buccal = (5.6 * l.fullness + 0.94 * l.frame) * bump(41., 74., 24., 23.);
+            let muscle = (2.8 * l.masseter - 0.80 * l.frame) * bump(57., 51., 16., 19.);
+            let chin = (2.4 * l.chin - 2.3 * l.frame) * bump(0., 19., 20., 13.);
+            tissue + ridge + malar + buccal + muscle + chin
         } else {
             tissue
         };
@@ -375,9 +432,16 @@ fn sculpt(p: Vec3, f: &Face, skin: bool, female: bool) -> Vec3 {
         // Submental plane, thyroid cartilage and the soft groove between
         // the larynx and the sternal head. Leave the chin apex stationary.
         let throat = 1. - ramp(73., 98., z);
+        let cartilage = if let Some(l) = f.landmarks {
+            0.68 - 0.32 * l.frame
+        } else if female {
+            0.36
+        } else {
+            1.
+        };
         z += u
             * throat
-            * (3.1 * bell(h, 1507., 11.) * bell(a, 0., 11.) * if female { 0.36 } else { 1. }
+            * (3.1 * bell(h, 1507., 11.) * bell(a, 0., 11.) * cartilage
                 - 1.4 * bell(h, 1513., 23.) * bell(a, 14., 7.)
                 - 3.6 * bell(h, 1528., 13.))
             * ramp(0., 0.86, front);
@@ -391,6 +455,11 @@ fn sculpt(p: Vec3, f: &Face, skin: bool, female: bool) -> Vec3 {
         let muscle = 1.7 * bell(z, 29., 24.) * bell(h, 1592., 27.)
             - 2.0 * bell(z, 67., 19.) * bell(h, 1609., 22.);
         let taper = 3.5 * bell(h, 1567., 25.) * ramp(30., 59., a);
+        let taper = if let Some(l) = f.landmarks {
+            taper * (1. + 0.40 * l.frame - 0.61 * l.fullness)
+        } else {
+            taper
+        };
         x += side * ramp(18., 49., a) * cheek * (edge * 0.24 + muscle - taper);
         // Fill the plane between the mental eminence and the body of the
         // mandible. Its breadth falls away before the corner of the mouth.
@@ -423,7 +492,9 @@ fn sculpt(p: Vec3, f: &Face, skin: bool, female: bool) -> Vec3 {
 
 fn face_shape(s: &Shape) -> Face {
     let variant = s.index / 2;
-    Face {
+    let landmarks = s.build.map(|build| Landmarks::new(s.index, build));
+    let mut face = Face {
+        landmarks,
         fitted: s.body.is_some(),
         closeup: s.closeup && s.detail <= 1,
         chin: s.chin,
@@ -436,7 +507,15 @@ fn face_shape(s: &Shape) -> Face {
         eye: [34., 32.5, 35.5, 33.][variant % 4],
         nose_width: [1.0, 0.94, 0.86, 1.08][variant % 4],
         nose_length: if s.female { 0.87 } else { 1.0 },
+    };
+    if let Some(l) = landmarks {
+        let jaw = [0., -0.07, 0.06, -0.01][s.index % 4];
+        face.jaw = jaw - 0.083 * l.frame + 0.069 * l.fullness + 0.028 * l.masseter;
+        face.nose_length = 0.96 - 0.082 * l.frame + 0.068 * l.nose;
+        face.nose_width = [1.0, 0.94, 0.86, 1.08][(s.index * 3 + s.index / 4) % 4]
+            - 0.033 * l.frame;
     }
+    face
 }
 
 pub(super) fn build(m: &mut Mesh, s: &Shape) {
@@ -536,9 +615,19 @@ pub(super) fn build(m: &mut Mesh, s: &Shape) {
             p.z += cs.max(0.).powi(4) * (1. - turn) * (projection - (lateral - root.z));
             // The lower mandibular border rises from the chin toward the ear.
             let angle = 29. - 24. * cs + 0.85 * sn;
+            let angle = if let Some(l) = f.landmarks {
+                angle + (4.6 * l.frame + 2.1 * l.chin) * reach.min(1.)
+            } else {
+                angle
+            };
             let band = ((cs + 0.44) * 2.6).clamp(0., 1.) * (1. - t.powi(4)).powi(2);
             let edge = |dy: f32| (-((y - angle - dy) / 8.5).powi(2)).exp();
             let contour = (0.0038 * edge(4.) - 0.0026 * edge(-6.)) * band * (y / 9.).min(1.);
+            let contour = if let Some(l) = f.landmarks {
+                contour * (1. - 0.19 * l.frame - 0.52 * l.fullness)
+            } else {
+                contour
+            };
             p.x += sn * contour;
             p.z += cs * contour * (1. - cs.max(0.).powi(4));
             p.y = f.chin.y + 0.001 * y;
@@ -1004,7 +1093,24 @@ fn eye(m: &mut Mesh, s: &Shape, f: &Face, side: f32, name: &str, orbit: &mut Rim
     }
 }
 
+fn lid_opening(s: &Shape, f: &Face) -> f32 {
+    if let Some(l) = f.landmarks {
+        1.016 + 0.012 * l.frame - 0.009 * l.brow
+    } else if s.female {
+        1.02
+    } else {
+        1.
+    }
+}
+
+pub(super) fn lid_height(s: &Shape) -> f32 {
+    lid_opening(s, &face_shape(s))
+}
+
 fn lid_span(s: &Shape) -> f32 {
+    if let Some(build) = s.build {
+        return 15. + 0.15 * build.frame;
+    }
     if s.female { 15.15 } else { 14.85 }
 }
 
@@ -1012,6 +1118,57 @@ fn lid_span(s: &Shape) -> f32 {
 pub(super) fn eye_metrics(s: &Shape) -> [f32; 3] {
     let f = face_shape(s);
     [f.eye, lid_span(s), f.eye - 0.60].map(|x| x * f.width * 0.001)
+}
+
+#[test]
+fn build_shapes_keep_head_attachments_on_the_same_bind() {
+    use super::{BodyStyle, Build, CharacterRecipe};
+
+    for index in [0, 1, 12, 23] {
+        let recipe = CharacterRecipe::same(index, crate::PortraitHair::Source);
+        let shape = |frame, fat| {
+            recipe.profile_shape(
+                BodyStyle::Closeup,
+                0,
+                Some(Build {
+                    frame,
+                    fat,
+                    muscle: 0.32,
+                    ..Build::default()
+                }),
+            )
+        };
+        let wide = shape(-1., 0.30);
+        let narrow = shape(1., 0.30);
+        let full = shape(1., 1.);
+        let jaw = |s: &Shape| {
+            let f = face_shape(s);
+            f.width * f.radius(46., f.section(46.)[1])
+        };
+        assert!(jaw(&wide) > jaw(&narrow));
+        assert!(jaw(&full) > jaw(&narrow));
+        assert_eq!(eye_metrics(&wide)[0], eye_metrics(&narrow)[0]);
+        for s in [wide, narrow, full] {
+            let mesh = Mesh::build(&s);
+            let [center, _, iris] = eye_metrics(&s);
+            let mut upper = f32::INFINITY;
+            let mut lower = f32::NEG_INFINITY;
+            let mut iris_z = f32::NEG_INFINITY;
+            let mut white_z = f32::NEG_INFINITY;
+            for v in &mesh.points {
+                assert!(v.p.is_finite());
+                match v.part.as_str() {
+                    "lip.T" if v.p.x.abs() < 0.0005 => upper = upper.min(v.p.y),
+                    "lip.B" if v.p.x.abs() < 0.0005 => lower = lower.max(v.p.y),
+                    "iris.L" if (v.p.x - iris).abs() < 0.0003 => iris_z = iris_z.max(v.p.z),
+                    "eye.L" if (v.p.x - center).abs() < 0.0003 => white_z = white_z.max(v.p.z),
+                    _ => {}
+                }
+            }
+            assert!((upper - lower).abs() < 0.0002);
+            assert!((0.0005..0.0016).contains(&(iris_z - white_z)));
+        }
+    }
 }
 
 #[test]
@@ -1151,9 +1308,15 @@ fn fitted_eye(m: &mut Mesh, s: &Shape, f: &Face, side: f32, name: &str, orbit: &
     let joined = orbit.joined();
     let cx = side * f.eye;
     let span = lid_span(s);
+    let opening = lid_opening(s, f);
     // A fuller upper lid has a shorter exposed pretarsal plate. Match
     // the dimensions used by the exported head to place its fold.
     let fullness = 13. * (f.width - 1.) + if s.female { 0.12 } else { 0. };
+    let fullness = if let Some(l) = f.landmarks {
+        0.48 * l.brow + 0.27 * l.fullness
+    } else {
+        fullness
+    };
     let bell = |x: f32| (-x * x).exp();
     let arc = |u: f32| (1. - u * u).max(0.).powf(0.77);
     let rim = |u: f32, top: bool| {
@@ -1173,7 +1336,7 @@ fn fitted_eye(m: &mut Mesh, s: &Shape, f: &Face, side: f32, name: &str, orbit: &
                     - 0.12 * bell((a - 0.43) / 0.31)
             };
             let aperture = (1. - u * u).max(0.).powf(0.70 - 0.115 * a - 0.22 * lake);
-            return corner + aperture * height * if s.female { 1.02 } else { 1. };
+            return corner + aperture * height * opening;
         }
         let corner = 122.65 + 1.32 * a + 0.18 * side - 0.48 * bell((a + 0.86) / 0.11);
         let height = if top {
@@ -1181,7 +1344,14 @@ fn fitted_eye(m: &mut Mesh, s: &Shape, f: &Face, side: f32, name: &str, orbit: &
         } else {
             -3.89 - 2.10 * a + 0.39 * a * a
         };
-        corner + arc(u) * height * if s.female { 1.06 } else { 1. }
+        let opening = if let Some(l) = f.landmarks {
+            1.03 + 0.038 * l.frame - 0.044 * l.brow
+        } else if s.female {
+            1.06
+        } else {
+            1.
+        };
+        corner + arc(u) * height * opening
     };
     let apex = f.depth(cx, 123.25) + 6.32;
     let projection = |u: f32, y: f32| {
@@ -2015,11 +2185,18 @@ fn fitted_brow(m: &mut Mesh, s: &Shape, f: &Face, side: f32, name: &str) {
         let x = side * (f.eye - 22.5 + 48.2 * t);
         let arch = (-((t - 0.66) / 0.32).powi(2)).exp();
         let height = 139.0 + 0.58 * side * handedness + if s.female { 2.1 } else { 0. };
-        let y = height + 2.05 * arch - 1.02 * (1. - t).powi(3) - 4.98 * t.powi(5);
         let width = (1. - 0.72 * t.powi(2)) * (if s.female { 4.8 } else { 6.7 });
+        let (height, width, lift) = if let Some(l) = f.landmarks {
+            let height = 140. + 0.58 * side * handedness + 1.65 * l.frame + 0.88 * l.brow;
+            let width = (1. - 0.72 * t.powi(2)) * (5.8 - 1.25 * l.frame + 0.56 * fullness);
+            (height, width, 0.95 * l.frame - 0.75 * l.brow)
+        } else {
+            (height, width, 0.)
+        };
+        let y = height + (2.05 + lift) * arch - 1.02 * (1. - t).powi(3) - 4.98 * t.powi(5);
         if s.closeup {
             let arch = (-((t - peak) / 0.31).powi(2)).exp();
-            let y = height - 1.63 + (2.25 + 0.94 * (phase + 0.4).sin()) * arch
+            let y = height - 1.63 + (2.25 + 0.94 * (phase + 0.4).sin() + lift) * arch
                 - 1.77 * (1. - t).powi(2)
                 - (4.19 + 0.70 * phase.cos()) * t.powi(5)
                 - 0.25 * side * handedness * (2. * t - 1.)
@@ -2285,6 +2462,11 @@ pub(super) fn mouth_radius(s: &Shape) -> f32 {
 
 fn lip_width(s: &Shape) -> f32 {
     let width = [27.2, 25.5, 28.1, 26.5][(s.index / 2) % 4];
+    let width = if let Some(build) = s.build {
+        width - 0.70 * build.frame
+    } else {
+        width
+    };
     if s.closeup {
         width + [0., -0.86, 0.43, -0.31, 0.71][s.index % 5]
     } else {
@@ -2397,6 +2579,7 @@ fn oral_cavity(m: &mut Mesh, s: &Shape, f: &Face) {
 // the skin tangentially and disappear into the corners before the smile fold.
 fn mouth(m: &mut Mesh, s: &Shape, f: &Face, lips: &mut Rim) {
     let half = lip_width(s);
+    let lip_scale = f.landmarks.map_or(1., |l| 1. + 0.085 * l.lips + 0.048 * l.frame);
     let n = [54, 22][s.detail];
     if f.closeup && s.detail == 0 {
         oral_cavity(m, s, f);
@@ -2475,8 +2658,9 @@ fn mouth(m: &mut Mesh, s: &Shape, f: &Face, lips: &mut Rim) {
                         Vec3::new(0.98, 0.78, 0.88),
                     )
                 };
+                let volume = volume * lip_scale;
                 let y =
-                    lip_line(s, u) + a * (height * roll + height.signum() * (0.09 - 0.07 * inner));
+                    lip_line(s, u) + a * (height * lip_scale * roll + height.signum() * (0.09 - 0.07 * inner));
                 let fullness = (1. - roll).powi(2) * (1. + 3.8 * roll);
                 let depth = a * (volume * fullness - 4.9 * inner * inner) - 0.15;
                 let (y, depth) = if f.closeup {
@@ -2514,7 +2698,7 @@ fn mouth(m: &mut Mesh, s: &Shape, f: &Face, lips: &mut Rim) {
                     };
                     let border = a * (1. + 0.32 * u * u + 0.37 * u.powi(4));
                     let y = lip_line(s, x / half)
-                        + border * span * roll
+                        + border * span * lip_scale * roll
                         + a.sqrt() * contact * (0.59 - 0.28 * inner);
                     let skirt = (1. - roll).powi(2) * (1. + crest * roll + 1.75 * roll * roll);
                     let recess = if upper {
@@ -2678,6 +2862,7 @@ fn nose_and_mouth(m: &mut Mesh, s: &Shape, f: &Face, lips: &mut Rim) {
     }
     let n = [48, 16, 8][s.detail];
     let half = [26., 24., 27., 25.][(s.index / 2) % 4];
+    let half = if s.build.is_some() { lip_width(s) } else { half };
     let mid = |u: f32| {
         49.85 + 0.47 * u * u + 0.44 * u - 0.62 * (-(u * 4.).powi(2)).exp()
             + 0.35 * (-((u.abs() - 0.31) * 4.6).powi(2)).exp()

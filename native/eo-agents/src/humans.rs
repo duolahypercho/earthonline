@@ -4,6 +4,8 @@ mod animate;
 pub(crate) use animate::step_path;
 pub(crate) mod atlas;
 mod body;
+mod build;
+pub use build::Build;
 mod hands;
 mod head;
 mod lower;
@@ -198,8 +200,13 @@ impl CharacterRecipe {
     }
 
     fn shape(self, style: BodyStyle, detail: usize) -> Shape {
-        let shape = Shape::from_recipe(self, detail);
-        if style == BodyStyle::Original {
+        self.profile_shape(style, detail, None)
+    }
+
+    fn profile_shape(self, style: BodyStyle, detail: usize, build: Option<Build>) -> Shape {
+        let mut shape = Shape::from_recipe(self, detail);
+        shape.build = build;
+        if style == BodyStyle::Original && build.is_none() {
             return shape;
         }
         let mut shape = shape.fitted();
@@ -211,12 +218,22 @@ impl CharacterRecipe {
 
     /// Cook the shared swatch atlas and the four tiers, nearest first.
     pub fn build(self, style: BodyStyle) -> (Atlas, [CookedTier; 4]) {
+        self.cook(style, None)
+    }
+
+    /// Cook all levels at the rig's bind scale. Apply height once to the
+    /// skinned instance using its measured sole-to-crown span.
+    pub fn build_profile(self, style: BodyStyle, build: Build) -> anyhow::Result<(Atlas, [CookedTier; 4])> {
+        Ok(self.cook(style, Some(build.checked()?)))
+    }
+
+    pub(crate) fn cook(self, style: BodyStyle, build: Option<Build>) -> (Atlas, [CookedTier; 4]) {
         let mut atlas = Atlas {
             res: 256,
             maps: std::array::from_fn(|_| vec![0; 256 * 256 * 4]),
             ..Atlas::default()
         };
-        let portrait = self.shape(style, 0);
+        let portrait = self.profile_shape(style, 0, build);
         if style.closeup() {
             head::iris_tiles(&mut atlas, &portrait);
         }
@@ -225,14 +242,34 @@ impl CharacterRecipe {
         }
         let mut palette = Swatches::new();
         let tiers = std::array::from_fn(|detail| {
-            tier(&self.shape(style, detail), &mut atlas, &mut palette)
+            tier(&self.profile_shape(style, detail, build), &mut atlas, &mut palette)
         });
         (atlas, tiers)
     }
 
     /// Write the detailed authoring mesh and, for closeups, its appearance.
     pub fn export(self, path: &std::path::Path, style: BodyStyle) -> anyhow::Result<()> {
-        let mut shape = self.shape(style, 0);
+        self.export_source(path, style, None)
+    }
+
+    /// Write a checked profile in bind units. Its appearance sidecar carries
+    /// the scale to apply once to the armature and its children.
+    pub fn export_profile(
+        self,
+        path: &std::path::Path,
+        style: BodyStyle,
+        build: Build,
+    ) -> anyhow::Result<()> {
+        self.export_source(path, style, Some(build.checked()?))
+    }
+
+    fn export_source(
+        self,
+        path: &std::path::Path,
+        style: BodyStyle,
+        build: Option<Build>,
+    ) -> anyhow::Result<()> {
+        let mut shape = self.profile_shape(style, 0, build);
         shape.film = style.closeup();
         export_mesh(&shape, path)
     }
@@ -247,6 +284,7 @@ struct Shape {
     sculpt: bool,
     training: bool,
     body: Option<Body>,
+    build: Option<Build>,
     body_index: usize,
     outfit: usize,
     index: usize,
@@ -305,6 +343,7 @@ impl Shape {
             film: false,
             sculpt: false,
             body: None,
+            build: None,
             body_index: recipe.body,
             outfit: recipe.outfit,
             index,
@@ -745,16 +784,17 @@ impl Mesh {
         }
         self.joint(0);
         if !s.training && s.detail < 2 {
+            let depth = s.build.map_or(0.107, |_| s.waist_depth() + 0.002);
             self.profile(
                 Vec3::ZERO,
                 &[
-                    [0., 1.007, 0., w + 0.003, 0.107],
-                    [0., 1.041, 0., w + 0.003, 0.107],
+                    [0., 1.007, 0., w + 0.003, depth],
+                    [0., 1.041, 0., w + 0.003, depth],
                 ],
                 belt,
             );
             self.oval(
-                Vec3::new(0., 1.024, 0.107),
+                Vec3::new(0., 1.024, depth),
                 Vec3::new(0.025, 0.016, 0.005),
                 Paint::Solid(Vec3::splat(0.62)),
             );
@@ -1039,7 +1079,7 @@ fn export_mesh(s: &Shape, path: &std::path::Path) -> anyhow::Result<()> {
         std::io::BufWriter::new(std::fs::File::create(path)?),
         &(vertices, &indices),
     )?;
-    if s.closeup {
+    if s.closeup || s.build.is_some() {
         // Keep the two-array mesh format consumable by older tools. The
         // optional palette must belong to these exact positions and weights.
         use sha2::{Digest, Sha256};
@@ -1051,6 +1091,27 @@ fn export_mesh(s: &Shape, path: &std::path::Path) -> anyhow::Result<()> {
             "iris": head::iris_color(s).to_array(),
             "stubble": s.stubble(),
         });
+        if let Some(build) = s.build {
+            // Hair changes the silhouette, never the person's stature.
+            let mut crown = f32::NEG_INFINITY;
+            let mut sole = f32::INFINITY;
+            for v in &m.points {
+                if v.part == "head" && matches!(v.paint, Paint::Skin(_)) {
+                    crown = crown.max(v.p.y);
+                }
+                if v.part == "shoes" {
+                    sole = sole.min(v.p.y);
+                }
+            }
+            let bind_height_m = crown - sole;
+            anyhow::ensure!(
+                bind_height_m.is_finite() && bind_height_m > 0.,
+                "missing skin crown or shoe sole"
+            );
+            appearance["build"] = serde_json::json!(build);
+            appearance["bind_height_m"] = serde_json::json!(bind_height_m);
+            appearance["object_scale"] = serde_json::json!(build.height_m / bind_height_m);
+        }
         let style = s.portrait_hair.resolve(s.index);
         if style != crate::PortraitHair::Source {
             // The actor sheets can split a tail at the bend or sample only
@@ -1088,12 +1149,14 @@ pub const CAST_SIZE: usize = 24;
 /// Reuse those material channels for the fitted orbital and oral dimensions
 /// in metres, lid height scale, nasal width scale and clean-shaven mask.
 pub(crate) fn portrait_material(
-    index: usize,
+    recipe: CharacterRecipe,
     style: BodyStyle,
+    build: Option<Build>,
     layer: i32,
     complexion: f32,
     offset: f32,
 ) -> crate::AgentMaterial {
+    let index = recipe.face();
     let mut material = crate::AgentMaterial {
         base: [1.; 4],
         params: [1., 0., 0., if index == 0 { complexion } else { 0. }],
@@ -1102,13 +1165,13 @@ pub(crate) fn portrait_material(
         ..Default::default()
     };
     if style.closeup() {
-        let shape = style.shape(index, 0);
+        let shape = recipe.profile_shape(style, 0, build);
         let [center, span, _] = head::eye_metrics(&shape);
         material.base = [
             center,
             span,
             head::mouth_radius(&shape),
-            if shape.female { 1.02 } else { 1. },
+            head::lid_height(&shape),
         ];
         material.params = [
             head::nasal_width(&shape),
@@ -1695,11 +1758,11 @@ mod tests {
         use BodyStyle::{CloseupTraining, SculptedTraining};
         let mut profiles = std::collections::HashSet::new();
         for i in 0..CAST_SIZE {
-            let off = portrait_material(i, SculptedTraining, i as i32, 40., 0.);
+            let off = portrait_material(CharacterRecipe::same(i, crate::PortraitHair::Source), SculptedTraining, None, i as i32, 40., 0.);
             assert_eq!(off.base, [1.; 4]);
             assert_eq!(off.params[3], if i == 0 { 40. } else { 0. });
             let offset = 64. * i as f32;
-            let on = portrait_material(i, CloseupTraining, i as i32, 40., offset);
+            let on = portrait_material(CharacterRecipe::same(i, crate::PortraitHair::Source), CloseupTraining, None, i as i32, 40., offset);
             let s = CloseupTraining.shape(i, 0);
             let [cx, span, radius, height] = on.base;
             assert!((0.029..0.039).contains(&cx) && (0.013..0.017).contains(&span));

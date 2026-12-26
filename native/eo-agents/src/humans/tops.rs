@@ -74,11 +74,16 @@ struct Bodice<'a> {
     s: &'a Shape,
     // Height above the hip in units of the spine length, x radius, z radius, z offset.
     sections: [[f32; 4]; 15],
+    definition: f32,
 }
 
 impl<'a> Bodice<'a> {
     fn new(s: &'a Shape, cut: Cut) -> Self {
         let e = cut.ease();
+        let definition = s.build.filter(|_| cut.short()).map_or(0., |build| {
+            let lean = ((0.54 - build.fat) / 0.34).clamp(0., 1.);
+            build.definition * lean * lean * (3. - 2. * lean)
+        });
         let w = s.waist + e + 0.014;
         let c = s.chest + e;
         let depth = 0.116 + e + (s.waist - 0.155) * 0.22;
@@ -93,8 +98,16 @@ impl<'a> Bodice<'a> {
         let tuck = if cut == Cut::Flight { 0.008 } else { 0.003 };
         if let Some(body) = s.body {
             let waist = s.waist + e + 0.006;
-            let abdomen = 0.101 + e + 0.021 * body.mass - 0.005 * body.athletic;
-            let ribs = 0.115 + e + 0.009 * body.mass + 0.007 * body.athletic;
+            let abdomen = if s.build.is_some() {
+                s.waist_depth() + e
+            } else {
+                0.101 + e + 0.021 * body.mass - 0.005 * body.athletic
+            };
+            let ribs = 0.115
+                + e
+                + 0.009 * body.mass
+                + 0.007 * body.athletic
+                + s.build.map_or(0., |b| 0.009 * b.chest);
             // The long hem passes over the seat. A short top still needs
             // room for the trouser rise on a narrow waist with wider hips.
             let hip = s.hip_width();
@@ -107,14 +120,28 @@ impl<'a> Bodice<'a> {
             };
             let clearance = s.waist + 0.012 + (hip - s.waist - 0.006).max(0.) * rise;
             let hem_width = (w + seat + body.hips * 0.009).max(clearance);
-            let hem_depth = 0.119 + e + seat + 0.012 * body.mass;
+            let mut hem_depth = 0.119 + e + seat + 0.012 * body.mass;
+            let mut hem_offset = 0.;
+            if s.build.is_some() {
+                // The long hem clears the seat at the back without
+                // adding an equal bulge to the front of the garment.
+                let back = 0.133 + 0.001 * body.seat + 0.009 * body.mass + 0.004 * body.athletic;
+                let front = abdomen + 0.017;
+                let rear = (abdomen + 0.011).max(back + e);
+                hem_depth = (front + rear) * 0.5;
+                hem_offset = (front - rear) * 0.5;
+            }
             let shoulder = 0.185 + 0.014 * body.athletic + 0.005 * body.mass + e * 0.55
-                - if s.female { 0.012 } else { 0. };
+                - 0.006 * (1. + body.frame(s.female));
             if s.training {
                 let hem = s.waist + 0.013 + (hip - s.waist - 0.043).max(0.) * 0.12;
                 let width = s.waist - 0.003;
                 let depth = abdomen - 0.005;
-                let edge = (0.118 + 0.010 * body.mass).max(0.115);
+                let edge = if s.build.is_some() {
+                    s.waist_depth() + 0.013
+                } else {
+                    (0.118 + 0.010 * body.mass).max(0.115)
+                };
                 let sections = [
                     [0.137, hem, edge, -0.002],
                     [0.163, hem, edge, -0.002],
@@ -137,11 +164,15 @@ impl<'a> Bodice<'a> {
                     [1.059, 0.127, 0.079, -0.009],
                     [1.106, 0.066, 0.073, -0.007],
                 ];
-                return Self { s, sections };
+                return Self {
+                    s,
+                    sections,
+                    definition,
+                };
             }
             let sections = [
-                [hem, hem_width, hem_depth, -0.004],
-                [hem + 0.069, hem_width, hem_depth, -0.003],
+                [hem, hem_width, hem_depth, hem_offset - 0.004],
+                [hem + 0.069, hem_width, hem_depth, hem_offset - 0.003],
                 [0.213, w + tuck, abdomen + 0.017, 0.003],
                 [0.245, w + tuck, abdomen + 0.016, 0.006],
                 [0.280, w + tuck * 0.7, abdomen + 0.014, 0.007],
@@ -161,7 +192,11 @@ impl<'a> Bodice<'a> {
                 [1.059, 0.141, 0.077, -0.004],
                 [1.106, 0.060, 0.058, 0.003],
             ];
-            return Self { s, sections };
+            return Self {
+                s,
+                sections,
+                definition,
+            };
         }
         let sections = [
             [hem, w + seat, 0.118 + seat, -0.004],
@@ -180,7 +215,11 @@ impl<'a> Bodice<'a> {
             [1.059, 0.144, 0.078, -0.004],
             [1.106, 0.060, 0.058, 0.003],
         ];
-        Self { s, sections }
+        Self {
+            s,
+            sections,
+            definition,
+        }
     }
 
     fn weight(&self, h: f32) -> Weight {
@@ -227,7 +266,14 @@ impl<'a> Bodice<'a> {
             // The fabric bridges the sternum and follows paired masses over
             // the chest. On the back the shoulder blades flank a shallow valley.
             let side = sn.abs();
-            let chest = if self.s.female {
+            let chest = if let Some(build) = self.s.build {
+                let contour = h - 0.757 + 0.023 * build.frame;
+                let volume =
+                    0.021 + 0.011 * build.frame + 0.015 * build.chest + 0.005 * body.athletic;
+                volume.max(0.003)
+                    * bell(contour / 0.135)
+                    * (0.49 + 0.51 * bell((side - 0.47) / 0.34))
+            } else if self.s.female {
                 0.032 * bell((h - 0.734) / 0.130) * (0.58 + 0.42 * bell((side - 0.46) / 0.34))
             } else {
                 (0.010 + 0.008 * body.athletic)
@@ -248,7 +294,12 @@ impl<'a> Bodice<'a> {
             point.y -= (0.012 * sn * sn + 0.002 * sn) * bell((h - 1.02) / 0.086);
             // Tuck under the arm rather than carrying the full chest width
             // all the way to the inside face of the biceps.
-            point.x -= sn.signum() * sn.powi(10) * bell((h - 0.758) / 0.117) * 0.032;
+            let tuck = if self.s.build.is_some() {
+                (self.s.chest - 0.143 + 0.006 * body.athletic + 0.004 * body.mass).max(0.014)
+            } else {
+                0.032
+            };
+            point.x -= sn.signum() * sn.powi(10) * bell((h - 0.758) / 0.117) * tuck;
             if self.s.sculpt && h > 0.45 {
                 // The clavicle rises from the sternum, turns backwards at
                 // its outer third and ends just inside the shoulder cap.
@@ -287,10 +338,14 @@ impl<'a> Bodice<'a> {
                 let cloth = 0.0045 * pull * side * side + 0.0025 * gather;
                 point.x += sn * cloth;
                 point.z += cs * cloth;
-                let abdomen = bell((side - 0.24) / 0.235)
-                    * (0.005 * bell((h - 0.357) / 0.09)
-                        + 0.006 * bell((h - 0.484) / 0.067)
-                        + 0.007 * bell((h - 0.599) / 0.063));
+                let abdomen = if self.s.build.is_some() {
+                    0.
+                } else {
+                    bell((side - 0.24) / 0.235)
+                        * (0.005 * bell((h - 0.357) / 0.09)
+                            + 0.006 * bell((h - 0.484) / 0.067)
+                            + 0.007 * bell((h - 0.599) / 0.063))
+                };
                 let oblique =
                     0.0055 * bell((side - 0.73) / 0.21) * bell((h - 0.21 - side * 0.34) / 0.148);
                 // The lower pectoral border sweeps out to the front fold
@@ -311,6 +366,20 @@ impl<'a> Bodice<'a> {
                         + back * cs.min(0.));
                 point.x += tone * sn * oblique;
             }
+        }
+        if self.definition > 0. && cs > 0. && self.s.detail < 2 {
+            // Paired rectus columns with slightly staggered tendon lines.
+            // Jersey softens the transitions and bridges the central groove.
+            let x = point.x.abs();
+            let y = h + 0.004 * sn;
+            let columns = bell((x - 0.036) / 0.032);
+            let groove = bell(x / 0.012);
+            let planes = 0.006 * bell((y - 0.358) / 0.083)
+                + 0.008 * bell((y - 0.473) / 0.062)
+                + 0.007 * bell((y - 0.580) / 0.055);
+            let cuts = 0.003 * bell((y - 0.423) / 0.020) + 0.003 * bell((y - 0.531) / 0.020);
+            let relief = columns * (planes - cuts) - 0.003 * groove * bell((h - 0.48) / 0.155);
+            point.z += cs * self.definition * relief * if self.s.training { 1. } else { 0.62 };
         }
         point
     }
@@ -845,7 +914,12 @@ fn sweep(
                 let extensors = 0.0032 * bell((outer - 0.78) / 0.37) * bell((t - 1.38) / 0.29);
                 let ulna = 0.003 * back.powi(5) * bell((t - 1.86) / 0.08)
                     - 0.002 * back * bell((t - 1.44) / 0.27);
-                let relief = belly + elbow + forearm + change + radial + extensors + ulna;
+                let mut relief = belly + elbow + forearm + change + radial + extensors + ulna;
+                if s.build.is_some() && exposed {
+                    // Match the forearm to the upper arm and taper to
+                    // the original wrist ring shared with the hand.
+                    relief += (0.005 * body.athletic + 0.004 * body.mass) * bell((t - 1.31) / 0.36);
+                }
                 offset += dir * relief * (1. - align);
                 // The looser sleeves carry their own panels and cuffs.
                 if s.sculpt && t < 2. && (s.training || exposed) {
@@ -958,7 +1032,7 @@ fn arms(m: &mut Mesh, s: &Shape, cut: Cut, openings: [Vec<u32>; 2]) {
     let (r, end) = if let Some(body) = s.body {
         let upper = 0.051 + body.athletic * 0.005 + body.mass * 0.007 + cut.ease() * 0.83
             - if s.training { 0.003 } else { 0. }
-            - if s.female { 0.003 } else { 0. };
+            - 0.0015 * (1. + body.frame(s.female));
         (
             upper,
             0.041 + body.mass * 0.003 + body.athletic * 0.002 + cut.ease() * 0.70,

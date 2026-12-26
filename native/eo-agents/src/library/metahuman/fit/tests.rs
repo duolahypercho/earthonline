@@ -85,6 +85,51 @@ fn metahuman_crowd_fits_one_look_per_head_and_keeps_the_player() {
 }
 
 #[test]
+fn metahuman_profiles_reuse_binds_motions_and_clothing_at_the_requested_height() {
+    use crate::{PortraitHair, humans::{Build, CAST_SIZE}};
+    let Some((root, fit)) = optional() else { return };
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD").map(PathBuf::from) else {
+        eprintln!("skipping optional resident pack");
+        return;
+    };
+    let mut lib = base(true);
+    let player = lib.meta.player_model;
+    let bind = lib.meta.motion.group_bind.clone();
+    let frames = lib.meta.clip_frames;
+    let bones = lib.bones.clone();
+    lib.meta.builds = (0..CAST_SIZE).map(|i| (i > 0).then(|| Build::seeded(37, i))).collect();
+    let build = Build { height_m: 1.53, hips: 0.6, shoe: -0.5, ..Build::starting(true) };
+    let lib = lib.with_portrait_build(&root, Some(&fit), true, PortraitHair::Lob.into(), Some(build)).unwrap();
+    let lib = lib.with_local_crowd(&crowd, PortraitHair::All, true, Some(37)).unwrap();
+    assert_eq!(lib.meta.player_model, player);
+    assert_eq!(lib.meta.motion.group_bind, bind);
+    assert_eq!(lib.meta.clip_frames, frames);
+    assert_eq!(&lib.bones[..bones.len()], bones);
+    let lead = lib.meta.metahuman_actor.as_ref().unwrap();
+    let model = lead.models[0];
+    assert_eq!(lead.build_for(model), Some(build));
+    assert_eq!(lead.portrait_hair_for(model), Some(PortraitHair::Lob));
+    if eo_data::stature::real() {
+        let h = lead.stature_for(model).unwrap() * lead.scale_for(model).unwrap();
+        assert!((h - build.height_m * eo_data::groundscale::people() as f32).abs() < 1e-5);
+    }
+    let residents = lib.meta.metahuman_crowd.as_ref().unwrap();
+    for (slot, &id) in residents.models.iter().enumerate() {
+        let face = residents.faces[residents.target_index(slot).unwrap()].as_ref().unwrap();
+        let index = 1 + (face.identity.saturating_sub(1) % (CAST_SIZE - 1) as u64) as usize;
+        let profile = residents.build_for(id).unwrap();
+        assert_eq!(profile, Build::seeded(37, index));
+        let person = lib.meta.hero_models.iter().find(|p| p.model == id).unwrap();
+        assert_eq!(person.is_male, profile.frame < 0.);
+        assert_eq!(lib.models[id as usize].joints, 55);
+        assert_eq!(lib.models[id as usize].skeleton, lib.models[player as usize].skeleton);
+        for (mesh, cap) in lib.models[id as usize].meshes[1..].iter().zip([14_000, 3_600, 900]) {
+            assert!((1..=cap).contains(&(lib.meshes[*mesh as usize].index_count / 3)));
+        }
+    }
+}
+
+#[test]
 fn metahuman_crowd_network_births_keep_their_appearance_across_clients() {
     use crate::feed::{Feeder, Ground};
     use crate::library::{CookOptions, PeopleSource};

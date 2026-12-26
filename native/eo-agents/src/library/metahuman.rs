@@ -52,6 +52,7 @@ impl From<crate::PortraitHair> for PortraitStyle {
 #[derive(Debug, Clone, Copy, Default)]
 struct Portrait {
     hair: crate::PortraitHair,
+    build: Option<crate::humans::Build>,
     mesh: Option<u32>,
     speech_rig: bool,
     stature_m: Option<f32>,
@@ -129,6 +130,7 @@ impl Installed {
         };
         cast.register_portrait(models[0], Portrait {
             hair: crate::PortraitHair::Bun,
+            build: None,
             mesh: Some(17),
             speech_rig: true,
             stature_m: Some(1.72),
@@ -136,6 +138,7 @@ impl Installed {
         });
         cast.register_portrait(models[1], Portrait {
             hair: crate::PortraitHair::SidePart,
+            build: None,
             mesh: Some(31),
             speech_rig: false,
             stature_m: Some(1.88),
@@ -152,6 +155,17 @@ impl Installed {
     /// Actual cut after the per-target selection and scalp binding.
     pub fn portrait_hair_for(&self, model: u32) -> Option<crate::PortraitHair> {
         self.portraits.get(&model).map(|p| p.hair)
+    }
+
+    /// Cooked adult profile, when this head has a compatible body.
+    pub fn build_for(&self, model: u32) -> Option<crate::humans::Build> {
+        self.portraits.get(&model)?.build
+    }
+
+    pub(crate) fn scale_for(&self, model: u32) -> Option<f32> {
+        let portrait = self.portraits.get(&model)?;
+        let height = portrait.build?.height_m;
+        eo_data::stature::real().then_some(height * eo_data::groundscale::people() as f32 / portrait.stature_m?)
     }
 
     /// True only for a head with the compact speech controls installed.
@@ -330,6 +344,19 @@ fn verify_portrait_identity(
     let digest = value.as_str().filter(|s| valid_sha256(s)).context("invalid portrait identity")?;
     ensure!(used.insert(digest.to_owned()), "duplicate portrait identity");
     Ok(())
+}
+
+fn profile_cut(hair: crate::PortraitHair, identity: u64, build: crate::humans::Build) -> crate::PortraitHair {
+    use crate::PortraitHair::*;
+    // Only the automatic wardrobe uses a starting palette. Any explicit
+    // choice can be worn on any head, including the imported source cut.
+    let slot = ((identity / 2) % 4) as usize;
+    match (hair, build.frame >= 0.) {
+        (All, true) => [Waves, Lob, Ponytail, Bun][slot],
+        (Varied, true) => [Bun, SidePart, Ponytail, Source][slot],
+        (All | Varied, false) => [Source, SidePart, Crop, SidePart][slot],
+        _ => hair,
+    }
 }
 
 fn portrait_cut(hair: crate::PortraitHair, target: usize) -> crate::PortraitHair {
@@ -1320,7 +1347,7 @@ impl Library {
     /// Apply the optional expression extension after checking the pinned source.
     /// Without a compatible rig, use the original channels unchanged.
     pub fn with_local_portrait(self, root: &Path, profile: Option<&Path>, detail: bool) -> Result<Self> {
-        self.assemble_local(root, LocalCast::Single, profile, detail, crate::PortraitHair::Source.into())
+        self.assemble_local(root, LocalCast::Single, profile, detail, crate::PortraitHair::Source.into(), None)
     }
 
     /// Install one verified look per head. A measured rest profile belongs to
@@ -1332,7 +1359,21 @@ impl Library {
         detail: bool,
         style: impl Into<PortraitStyle>,
     ) -> Result<Self> {
-        self.assemble_local(root, LocalCast::Styled, profile, detail, style.into())
+        self.with_portrait_build(root, profile, detail, style.into(), None)
+    }
+
+    /// Build the optional portrait on the fitted rest pose. The imported
+    /// source, attachments and actor's joint order remain unchanged.
+    pub fn with_portrait_build(
+        self,
+        root: &Path,
+        profile: Option<&Path>,
+        detail: bool,
+        style: PortraitStyle,
+        build: Option<crate::humans::Build>,
+    ) -> Result<Self> {
+        let build = build.map(crate::humans::Build::checked).transpose()?;
+        self.assemble_local(root, LocalCast::Styled, profile, detail, style, build)
     }
 
     /// Install the optional 1K wardrobe alongside a measured portrait. No
@@ -1344,12 +1385,12 @@ impl Library {
         detail: bool,
         seed: Option<u64>,
     ) -> Result<Self> {
-        self.assemble_local(root, LocalCast::Residents(seed), None, detail, hair.into())
+        self.assemble_local(root, LocalCast::Residents(seed), None, detail, hair.into(), None)
     }
 
     #[cfg(test)]
     fn with_metahuman_crowd(self, root: &Path) -> Result<Self> {
-        self.assemble_local(root, LocalCast::Crowd, None, false, crate::PortraitHair::Source.into())
+        self.assemble_local(root, LocalCast::Crowd, None, false, crate::PortraitHair::Source.into(), None)
     }
 
     /// Install after cache load. Consuming self prevents observing a partial cast.
@@ -1360,6 +1401,7 @@ impl Library {
         profile: Option<&Path>,
         detail: bool,
         style: PortraitStyle,
+        lead_build: Option<crate::humans::Build>,
     ) -> Result<Self> {
         ensure!((0.0..=1.0).contains(&style.contour), "invalid portrait contour");
         ensure!((0.5..=1.0).contains(&style.brow_width), "invalid portrait brow width");
@@ -1551,7 +1593,25 @@ impl Library {
                 decode(&actor.read(&root, name, 128 << 20)?)
                     .with_context(|| format!("{} {name}", actor.name))
             };
-            let cut = portrait_cut(hair, target);
+            // Key profiles by the verified face identity. Reordering outfits
+            // or installing further looks must not change anyone already cast.
+            let build = if !detail || actor.sha256.contains_key("mesh1.eom") {
+                None
+            } else if residents {
+                installed.faces[target].as_ref().and_then(|key| {
+                    let count = (crate::humans::CAST_SIZE - 1) as u64;
+                    let index = 1 + (key.identity.saturating_sub(1) % count) as usize;
+                    builder.lib.meta.builds.get(index).copied().flatten()
+                })
+            } else if slot == 0 && fit.is_some() && eye_overlay {
+                lead_build
+            } else {
+                None
+            };
+            let cut = match (residents, build, installed.faces[target].as_ref()) {
+                (true, Some(profile), Some(key)) => profile_cut(hair, key.identity, profile),
+                _ => portrait_cut(hair, target),
+            };
             let replace_hair = residents && cut != crate::PortraitHair::Source;
             let mut mesh = if let Some(registry) = &assembly {
                 registry.decode(slot, actor, &root, fit.as_ref(), replace_hair)?
@@ -1574,6 +1634,10 @@ impl Library {
                     shoulder = Some(Vec3::from(cast.pivots[crate::pose_pool::J_L_UARM]));
                     garment::fit_build(&mut mesh, &cast.pivots, key, seed);
                     brow_width = proportions::fit(&mut mesh, hero, key, seed);
+                }
+                if let Some(profile) = &build {
+                    shoulder = Some(Vec3::from(cast.pivots[crate::pose_pool::J_L_UARM]));
+                    garment::fit_profile(&mut mesh, &cast.pivots, profile);
                 }
                 detail_source.as_ref()
                     .and_then(|d| d.apply(&mut mesh.extra, hd_head_layer))
@@ -1617,17 +1681,18 @@ impl Library {
             let detail = detail && (eye_overlay || residents) && hero && n == 0;
             let paired = residents && detail && !eye_overlay
                 && hd_head_layer != u32::MAX && hd_head_layer >> 16 != 0;
-            let mut portrait = Portrait { hair: cut, ..Default::default() };
+            let mut portrait = Portrait { hair: cut, build, ..Default::default() };
             if detail && let Some(hero) = &actor.hero {
                 let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
                 if style.contour > 0. {
                     proportions::soften(&mut mesh, hero, offset, style.contour);
                 }
+                if let Some(profile) = build {
+                    proportions::fit_profile(&mut mesh, hero, offset, profile);
+                }
                 portrait.speech_rig = actions::add_actions(&mut mesh, hero, offset);
-                if paired {
+                if paired || eye_overlay {
                     lashes::upper(&mut mesh, hero);
-                } else if eye_overlay {
-                    lashes::lift_upper(&mut mesh, hero);
                 }
                 root_shadow::bake(&mut mesh, brow_width);
                 envelope::hinges(&mut mesh, fit.as_ref().map(|f| f.rest.bind.as_slice()));
@@ -1635,6 +1700,10 @@ impl Library {
                     envelope::footwear(&mut mesh);
                     laces::fit(&mut mesh, &fitted.rest.bind);
                     envelope::garment(&mut mesh);
+                    if let Some(profile) = &build {
+                        envelope::fit_profile(&mut mesh, profile, &fitted.rest.bind);
+                        envelope::hinges(&mut mesh, Some(&fitted.rest.bind));
+                    }
                     lining::fit(&mut mesh, &fitted.rest.bind);
                 }
                 if let Some(id) = groom {
@@ -1883,6 +1952,7 @@ impl Library {
             let male = actor
                 .male
                 .unwrap_or_else(|| actor.hero.as_ref().is_some_and(|h| h.male));
+            let male = build.map_or(male, |p| p.frame < 0.);
             let sex = if male { "male-" } else { "female-" };
             let prefix = if residents { "metahuman-resident" } else { "metahuman" };
             lib.meta.model_names.push(format!("{prefix}-{sex}{name}"));
@@ -1980,6 +2050,19 @@ mod validation_tests {
         assert_eq!(cast.speech_rig, cast.speech_rig_for(73));
         assert_eq!(cast.stature_m, cast.stature_for(73));
         assert_eq!(cast.crown_y, cast.crown_for(73));
+    }
+
+    #[test]
+    fn profile_wardrobes_accept_all_explicit_styles_on_both_frames() {
+        use crate::PortraitHair::*;
+        for feminine in [true, false] {
+            let build = crate::humans::Build::starting(feminine);
+            for key in [0, 1, 2, 16, u64::MAX] {
+                for cut in [Source, Bun, SidePart, Crop, Ponytail, Waves, Lob] {
+                    assert_eq!(profile_cut(cut, key, build), cut);
+                }
+            }
+        }
     }
 
     #[test]
