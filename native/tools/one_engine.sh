@@ -1,5 +1,6 @@
 #!/bin/zsh
 #   tools/one_engine.sh [--hidden] [--no-sync] [--resume] [extra eo-app switches]
+#   tools/one_engine.sh --hidden --recover-source <accepted-worktree-file>
 #   tools/one_engine.sh status | stop | log
 # The default builds and watches one private integration worktree. --no-sync
 # runs this checkout's existing tools/engine_build.sh build without a watcher.

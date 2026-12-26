@@ -72,6 +72,47 @@ class SharedEngine(unittest.TestCase):
         folder = job[key]["dir"]
         return (Path(folder) / "sky.wgsl" if folder else self.tree / SHADER).read_bytes()
 
+    def test_startup_recovery_replaces_only_the_selected_input(self):
+        (self.a / SHADER).write_bytes(A)
+        (self.b / SHADER).write_bytes(B)
+        self.settle()
+        self.assertEqual((self.tree / SHADER).read_bytes(), BOTH)
+        before = self.engine.accepted.read_bytes()
+        proposed = A.replace(b"morning", b"afternoon")
+        combined = BOTH.replace(b"morning", b"afternoon")
+        (self.a / SHADER).write_bytes(proposed)
+        (self.a / RUST).write_bytes(b"not part of recovery")
+
+        def broken():
+            self.assertEqual((self.tree / SHADER).read_bytes(), combined)
+            self.assertTrue(self.engine.journal.exists())
+            raise subprocess.CalledProcessError(1, "build")
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.engine.build_with_recovery(self.repo, self.a / SHADER, broken)
+        self.assertFalse(self.engine.journal.exists())
+        self.assertEqual((self.tree / SHADER).read_bytes(), BOTH)
+        self.assertEqual(self.engine.accepted.read_bytes(), before)
+        self.engine.build_with_recovery(self.repo, self.a / SHADER, lambda: None)
+        state = sync.Integration(self.home, self.base)
+        self.assertEqual(state.live[SHADER], combined)
+        self.assertEqual((self.tree / SHADER).read_bytes(), combined)
+        self.assertEqual((self.tree / RUST).read_bytes(), b"fn x() {}")
+        self.assertEqual((self.a / SHADER).read_bytes(), proposed)
+        self.assertEqual((self.b / SHADER).read_bytes(), B)
+        self.assertFalse(state.journal.exists())
+
+    def test_startup_recovery_refuses_foreign_sources_and_conflicts(self):
+        (self.a / SHADER).write_bytes(A)
+        (self.b / SHADER).write_bytes(B)
+        self.settle()
+        (self.a / SHADER).write_bytes(A.replace(b"ambient", b"bounce"))
+        for source in (self.a / RUST, self.tree / SHADER, self.a / SHADER):
+            with self.assertRaises(ValueError):
+                self.engine.build_with_recovery(self.repo, source, self.fail)
+        self.assertEqual((self.tree / SHADER).read_bytes(), BOTH)
+        self.assertFalse(self.engine.journal.exists())
+
     def test_two_sessions_share_one_swap_and_three_frozen_comparisons(self):
         (self.a / SHADER).write_bytes(A)
         (self.b / SHADER).write_bytes(B)

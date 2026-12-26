@@ -180,6 +180,48 @@ class Integration:
                 paths.setdefault(name, [self.freeze(old)]).append(digest(data))
         save(self.journal, dict(previous=digest(read_file(self.accepted)), paths=paths))
 
+    def build_with_recovery(self, repo, source, build):
+        """Refresh one previously accepted input before a game can start.
+
+        The launcher holds both exclusive leases. A failed build or an
+        interrupted write follows the watcher's usual rollback path.
+        """
+        source = Path(source).absolute()
+        if source.resolve(strict=True) != source or not source.is_file():
+            raise ValueError("Expected an existing worktree file without symbolic links")
+        owners = [(root, item, name) for root, item in self.layers.items()
+                  for name in item.files if Path(root) / name == source]
+        if len(owners) != 1 or not source.name.endswith((".rs", ".wgsl")):
+            raise ValueError("Only an accepted Rust or shader input can be refreshed")
+        root, item, name = owners[0]
+        if Path(root) == self.tree or dict(discovery.worktrees(repo)).get(root, (None,))[0] != item.branch:
+            raise ValueError("The original worktree or branch is no longer registered")
+        ancestor, previous = item.files[name]
+        if previous is None or discovery.originals(repo, item.since, [name])[name] != ancestor:
+            raise ValueError("The original source snapshot is unavailable")
+        data = checked(Path(root), name).read_bytes()
+        if data == previous:
+            return build()
+        files = dict(item.files)
+        files[name] = (ancestor, data)
+        updated = dict(self.layers)
+        updated[root] = discovery.Snapshot(item.branch, item.since, files, item.skipped)
+        target = compose(self.home, self.originals, updated)
+        plan = changes(self.live, target, self.originals)
+        if set(plan) != {name}:
+            raise ValueError("Recovery must change exactly one source in the shared build")
+        print(f"Refreshing {name} from {item.branch} for startup", flush=True)
+        self.protect({name: plan[name][1]})
+        try:
+            ab.put(self.tree, plan, 1)
+            build()
+            if read_file(checked(self.tree, name)) != plan[name][1]:
+                raise ValueError("Shared source changed during the build")
+            self.checkpoint(updated)
+            self.live, self.layers = target, updated
+        finally:
+            recover(self.home, self.tree)
+
     def connect(self, expected=None):
         status, source = ab.engine(self.home)
         if source.resolve() != self.tree / "native":
