@@ -1419,15 +1419,15 @@ impl NeuralWorkerClient {
         None
     }
 
-    fn discover_python(config: &NpcVoiceConfig) -> Option<(String, Vec<String>)> {
+    fn python_command(config: &NpcVoiceConfig) -> Option<Command> {
         if let Some(py) = &config.python_bin {
             if !py.trim().is_empty() {
-                return Some((py.trim().to_string(), vec![]));
+                return Some(Command::new(py.trim()));
             }
         }
         if let Ok(env_py) = std::env::var("EO_NPC_TTS_PYTHON") {
             if !env_py.trim().is_empty() {
-                return Some((env_py.trim().to_string(), vec![]));
+                return Some(Command::new(env_py.trim()));
             }
         }
         // Check if `python3` on PATH already has `mlx_audio` installed.
@@ -1439,27 +1439,24 @@ impl NeuralWorkerClient {
             .status()
             .is_ok_and(|s| s.success())
         {
-            return Some(("python3".into(), vec![]));
+            return Some(Command::new("python3"));
         }
         // Optional opt-in uv runner (avoids unexpected network fetches unless requested).
         if std::env::var("EO_NPC_TTS_USE_UV").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
-            return Some(("uv".into(), vec!["run".into(), "--with".into(), "mlx-audio".into(), "python".into()]));
+            let mut cmd = Command::new("uv");
+            cmd.args(["run", "--no-project", "--with", "mlx-audio", "python"]);
+            return Some(cmd);
         }
         None
     }
 
     fn spawn(config: &NpcVoiceConfig) -> Option<Self> {
         let script = Self::discover_script(config)?;
-        let (bin, prefix_args) = Self::discover_python(config)?;
-        let mut cmd = Command::new(&bin);
-        for a in prefix_args {
-            cmd.arg(a);
-        }
+        let mut cmd = Self::python_command(config)?;
         cmd.arg(&script).arg("--stdio");
-        if let Some(url) = config.llm_url.as_deref().or_else(|| std::env::var("EO_NPC_LLM_URL").ok().as_deref().map(|_| "")) {
-            if !url.is_empty() {
-                cmd.arg("--llm-url").arg(url);
-            }
+        // The worker inherits EO_NPC_LLM_URL unless explicitly overridden.
+        if let Some(url) = config.llm_url.as_deref().filter(|url| !url.is_empty()) {
+            cmd.arg("--llm-url").arg(url);
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
