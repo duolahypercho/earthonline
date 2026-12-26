@@ -1451,11 +1451,11 @@ fn a_loose_crowd_is_not_in_rows() {
     assert!(on.3 > off.3 + 0.08 && on.3 < 0.6, "some stopped, most walking");
 }
 
-/// (`--street-life`) The crooked block of Lombard Street is found on the real
+/// (`--busy-streets`) The crooked block of Lombard Street is found on the real
 /// network and holds a queue; a straight street does not; shop streets thicken
 /// in shop hours only.
 #[test]
-fn street_life_knows_the_crooked_block_and_the_shop_streets() {
+fn busy_streets_know_the_crooked_block_and_the_shop_streets() {
     use eo_sim::region::is_crooked;
     let at = [60.0, -2676.0];
     let source = native::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
@@ -1468,8 +1468,30 @@ fn street_life_knows_the_crooked_block_and_the_shop_streets() {
     let region = Region::new(&net, 0, RegionConfig::game_default(1), Focus { x: at[0], z: at[1], yaw: 0.0 });
     let plain = CrowdDensity::standard(1.0);
     let (off, on) = (region.crowd_census(&net, plain, 13.0).people, region.crowd_census(&net, CrowdDensity { busy: true, ..plain }, 13.0).people);
-    println!("people about the crooked block at 13:00: {off:.0} without, {on:.0} with --street-life");
+    println!("people about the crooked block at 13:00: {off:.0} without, {on:.0} with --busy-streets");
     assert!(on > off + 20.0, "{off:.0} -> {on:.0}");
+    // the listed sights sit on real walks and draw people to them.
+    let source = native::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+    for sight in eo_sim::region::listed_sights() {
+        let mut net = Network::new(source.timing.clone());
+        net.add(source.build(&native::tiles_around(sight.at[0], sight.at[1], 250.0)));
+        let region = Region::new(&net, 0, RegionConfig::game_default(1), Focus { x: sight.at[0], z: sight.at[1], yaw: 0.0 });
+        let (off, on) = (region.crowd_census(&net, plain, 13.0).people, region.crowd_census(&net, CrowdDensity { busy: true, ..plain }, 13.0).people);
+        println!("sight at {:.0},{:.0}: {off:.0} people without, {on:.0} with", sight.at[0], sight.at[1]);
+        assert!(on > off + 4.0, "a sight no walk runs by: {off:.0} -> {on:.0}");
+    }
+    // the crooked block holds its queue.
+    let cars = |scenic: bool| {
+        let mut cfg = RegionConfig::game_default(1);
+        cfg.vehicle_pool = consts::DENSE_VEHICLE_POOL;
+        cfg.traffic = Some(eo_sim::region::TrafficDensity { scenic, ..eo_sim::region::TrafficDensity::standard(12.0) });
+        let mut r = Region::new(&net, 0, cfg, Focus { x: at[0], z: at[1], yaw: 0.0 });
+        r.step(&net, 1.0 / 60.0, 1.0 / 60.0);
+        r.fleet.cars.iter().filter(|c| is_crooked(&net.lanes[c.lane as usize].highway, &net.lanes[c.lane as usize].pts)).count()
+    };
+    let (off, on) = (cars(false), cars(true));
+    println!("cars on the crooked block: {off} without, {on} with --busy-streets");
+    assert!(on >= off + 3, "{off} -> {on}");
     assert!(crooked >= 1 && crooked < near.len());
     let straight = [[0.0, 0.0], [30.0, 0.0], [60.0, 0.0], [90.0, 0.0]];
     assert!(!is_crooked("residential", &straight));
@@ -1477,4 +1499,35 @@ fn street_life_knows_the_crooked_block_and_the_shop_streets() {
     let homes = FootActivity { shops: 0.1, ..FootActivity::default() };
     assert!(consts::busy_gain(shops, 18.0) > 2.0 && consts::busy_gain(shops, 4.0) < 1.3);
     assert_eq!(consts::busy_gain(homes, 18.0), 1.0);
+}
+#[test]
+fn tmp_rain_count() {
+    use eo_sim::region::is_crooked;
+    let _ = is_crooked;
+    let source = native::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+    let mut net = Network::new(source.timing.clone());
+    for (name, eye, look, hour) in [("dragon", [1216.25, -1385.55], [1209.04, -1444.285], 19.25), ("mission", [-200.961, 1792.626], [-204.089, 1772.875], 19.2), ("northbeach", [1096.0, -2178.0], [1091.857, -2197.489], 19.2)] {
+        let tiles = native::tiles_around(eye[0], eye[1], 260.0);
+        let mut net = Network::new(source.timing.clone());
+        net.add(source.build(&tiles));
+        let mut cfg = RegionConfig::game_default(1);
+        cfg.hour = hour;
+        for busy in [false, true] {
+            cfg.crowd = Some(CrowdDensity { evening: true, busy, ..CrowdDensity::standard(1.0) });
+            (cfg.groups, cfg.stagger) = (true, true);
+            let r0 = Region::new(&net, 0, cfg.clone(), Focus { x: eye[0], z: eye[1], yaw: 0.0 });
+            let census = r0.crowd_census(&net, cfg.crowd.unwrap(), hour);
+            let mut r = Region::new(&net, 0, cfg.clone(), Focus { x: eye[0], z: eye[1], yaw: 0.0 });
+            for s in 1..=600 { r.step(&net, s as f64 / 60.0, 1.0 / 60.0); }
+            let dir = [look[0] - eye[0], look[1] - eye[1]];
+            let l = (dir[0] as f64).hypot(dir[1]);
+            let seen = |d: f64| (0..r.crowd.walkers.len()).filter(|&i| {
+                let v = [r.crowd.x[i] - eye[0], r.crowd.z[i] - eye[1]];
+                let along = (v[0] * dir[0] + v[1] * dir[1]) / l;
+                along > 5.0 && along < d && ((v[0] * dir[1] - v[1] * dir[0]) / l).abs() < along * 0.6
+            }).count();
+            println!("COUNT {name} busy={busy} census {:.0} footway_m {:.0} shops {:.2} walkers {} in view <40m {} <80m {}", census.people, census.length_m, census.shops, r.crowd.walkers.len(), seen(40.0), seen(80.0));
+        }
+    }
+    let _ = &mut net;
 }

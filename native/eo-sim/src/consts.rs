@@ -575,7 +575,7 @@ pub fn footway_density_with(class_weight: f64, a: FootActivity, hour: f64, eveni
     flow / (3600.0 * PED_CRUISE_MODE)
 }
 
-/// (`--street-life`) How many times the walkers a walk carries: up to 2.5 for
+/// (`--busy-streets`) How many times the walkers a walk carries: up to 2.5 for
 /// one fronted by shops along most of its length, in the shops' hours (a busy
 /// city street such as Grant Avenue or Market Street carries 1,500-2,000
 /// walkers an hour, the crowd's model about 700). 1 where under half the front
@@ -624,7 +624,7 @@ pub struct CrowdDensity {
     /// (eo-app `--people-evening`; false as before) the walk-in shops' flow
     /// by a commercial street's day (`shop_footfall`).
     pub evening: bool,
-    /// (eo-app `--street-life`; false as before) the shop streets' crowds
+    /// (eo-app `--busy-streets`; false as before) the shop streets' crowds
     /// thicker in their busy hours (`busy_gain`).
     pub busy: bool,
 }
