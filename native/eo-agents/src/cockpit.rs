@@ -189,6 +189,12 @@ mod tests {
     }
 
     #[test]
+    fn the_shader_knows_the_mirrors_slot() {
+        // agents_draw.wgsl AG_SLOT_MIRROR is this place plus one
+        assert_eq!(crate::automotive::SLOTS[19].0, "VehicleMirror");
+    }
+
+    #[test]
     fn the_engine_speed_keeps_the_other_bits() {
         let c = clip_with_rpm(0xabcd_0000, 4000.0);
         assert_eq!(c & !CLIP_RPM_MASK, 0xabcd_0000);

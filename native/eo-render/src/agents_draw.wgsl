@@ -191,6 +191,10 @@ fn ag_screen_uv(uv: vec2f, pos: vec3f, mi: u32, agent: u32) -> vec2f {
     return vec2f((r.x - pos.x) / r.z, (pos.y - r.y) / r.w) + vec2f(select(0., 4., cluster), 0.);
 }
 
+// A screen's white by day, as a share of a white face under the sky, the ambient and a quarter
+// of the sun: real car screens turn themselves up to about 500 to 800 cd/m2 (estimate).
+const AG_SCREEN_DAY: f32 = 0.2;
+
 // One lit character of the plates' font in the box of half size `h` round `c`.
 fn ag_screen_char(p: vec2f, c: vec2f, h: vec2f, k: u32, f: f32) -> f32 {
     let q = (p - c) / (2. * h) + 0.5;
@@ -4773,6 +4777,15 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             if ((in.glass_pane == 8u) | wing) {
                 k.cg = AG_CG_MIRROR_R * select(1.0, AG_CG_T_REAR, in.glass_pane == 8u);
             }
+            // a mirror's glass: silvered, so the traced passes get its whole reflection to put
+            // the street in (a sharp one for the exact rays, rt_mirror.rs ROUGH), in a cabin too
+            let coded = materials[in.material];
+            if (coded.params.w < 0. && ((u32(abs(coded.rough_flatten)) >> 11u) & 63u) == AG_SLOT_MIRROR) {
+                (*g).s.rough = AG_MIRROR_ROUGH;
+                k.cg = AG_MIRROR_R;
+                ag_dg_in = 0.0;
+                ag_dg_sun = 0.0;
+            }
 // sf:end
             if (role == AG_ROLE_REFLECTOR && !parked) {
                 let front = local.z > md.center.z;
@@ -4794,7 +4807,10 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).m.emissive = (*g).m.emissive * select(0.35, 0.0, parked);
             // a screen's picture in the glow its finish would have had
             if (ag_treatment == 12u && !parked) {
-                let glow = dot((*g).m.emissive.rgb, vec3f(0.2126, 0.7152, 0.0722));
+                let y = vec3f(0.2126, 0.7152, 0.0722);
+                let day = dot(look.hemi_sky.xyz + look.ambient.xyz + 0.25 * look.key.xyz, y) / LK_PI;
+                // (the picture's white is 0.95 x 2.5 of `glow`; by night the finish's own level)
+                let glow = max(dot((*g).m.emissive.rgb, y), AG_SCREEN_DAY * day / 2.4);
                 let f = d.px / 0.1;
                 (*g).s.albedo = vec3f(0.01);
                 (*g).m.emissive = vec4f(ag_cockpit_screen(in.uv, a, f) * glow * 2.5, 0.);
@@ -5743,6 +5759,12 @@ var<private> ag_dg_open: f32 = 1.0;
 // glass seen from inside: its two faces' 0.04 each with what bounces between, 2 x 0.04 / 1.04.
 const AG_CG_CABIN_RHO: f32 = 0.14;
 const AG_CG_GLASS_INNER: f32 = 0.077;
+// A mirror's glass (`VehicleMirror`): its place in automotive.rs `SLOTS`, plus one as
+// `surface_code` packs it; car mirrors give back some 80 % (silvered, estimate; US FMVSS 111
+// asks 35 % at least).
+const AG_SLOT_MIRROR: u32 = 20u;
+const AG_MIRROR_R: f32 = 0.8;
+const AG_MIRROR_ROUGH: f32 = 0.02;
 // A cabin mirror: the least a car's mirror may reflect (car-glass/cabin/mirror).
 const AG_CG_MIRROR_R: f32 = 0.35;
 
