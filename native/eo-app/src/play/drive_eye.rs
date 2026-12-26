@@ -5,7 +5,7 @@
 use eo_agents::{library::Library, occupants::{self, Posture}};
 use eo_assets::material_live::scoped_revision;
 use eo_data::scoped::Here;
-use eo_player::{CameraView, Mode, Player, camera::{DriveCamera, drive, head::{self, HeadPose}}, world::CollisionWorld};
+use eo_player::{CameraView, Mode, Player, camera::{DriveCamera, drive, head::{self, HeadPose}}, world::{CollisionWorld, layer}};
 use glam::{DQuat, DVec3};
 
 const RECORD: &str = "car/cockpit";
@@ -247,6 +247,8 @@ pub(super) struct DriveEye {
     /// view: its share of the picture and its last lens.
     lift: f64,
     door: (f64, Option<(DVec3, DVec3)>),
+    /// How much of the player's own body is drawn: 1 whole, 0 none (the lens at it).
+    body_share: Option<f64>,
 }
 
 impl DriveEye {
@@ -322,7 +324,7 @@ impl DriveEye {
             _ => self.door.1 = None,
         }
         let (bodies, leaves) = solids(player, cw, eye);
-        let share = leaves.iter().map(|s| s.clear(aim, eye)).fold(1.0, f64::min);
+        let share = leaves.iter().chain(&people(cw, eye)).map(|s| s.clear(aim, eye)).fold(1.0, f64::min);
         if share < 1.0 {
             eye = aim.lerp(eye, (share - 0.05).max(0.3));
             changed = true;
@@ -338,11 +340,19 @@ impl DriveEye {
             view.eye = eye;
             view.forward = (aim - eye).normalize_or(view.forward);
         }
-        if player.mode == Mode::OnFoot && eye.distance(player.drawn_feet() + DVec3::Y * 1.2) < 0.55 {
+        let share = if player.mode == Mode::OnFoot { body_share(eye.distance(player.drawn_feet() + DVec3::Y * 1.2)) } else { 1.0 };
+        self.body_share = Some(share);
+        if share < 0.02 {
             view.body_visible = false;
             changed = true;
         }
         changed
+    }
+
+    /// How much of the player's own body the last `chase` view draws (the renderer's fade).
+    #[allow(dead_code)] // (read by play.rs once it fades the body)
+    pub(super) fn player_share(&self) -> f32 {
+        self.body_share.unwrap_or(1.0) as f32
     }
 
     /// Put `view` at the player's eye in or at a car. The near plane's distance, or None where
@@ -446,6 +456,11 @@ struct Solid {
 const SKIN_M: f64 = 0.2;
 
 impl Solid {
+    /// A standing person about the middle `at`.
+    fn person(at: DVec3) -> Self {
+        Self { at, turn: DQuat::IDENTITY, half: DVec3::new(0.24, 0.9, 0.24) }
+    }
+
     fn local(&self, p: DVec3) -> DVec3 {
         self.turn.inverse() * (p - self.at)
     }
@@ -508,6 +523,27 @@ fn solids(player: &Player, cw: &CollisionWorld, eye: DVec3) -> (Vec<Solid>, Vec<
         }
     }
     (bodies, leaves)
+}
+
+/// The people near `eye`, as the lens may not look through them (their colliders: walkers and
+/// the bodies knocked down).
+fn people(cw: &CollisionWorld, eye: DVec3) -> Vec<Solid> {
+    let mask = layer::PEDESTRIAN | layer::WALKER;
+    cw.physics.colliders.iter()
+        .filter(|(_, c)| c.collision_groups().memberships.intersects(mask))
+        .filter_map(|(_, c)| {
+            let p = c.translation();
+            let at = DVec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
+            (at.distance(eye) < 7.0).then_some(Solid::person(at))
+        })
+        .collect()
+}
+
+/// How much of the player's body is drawn with the lens `distance` from its chest: all of it
+/// from 0.9 m, none within 0.45 m, fading between.
+fn body_share(distance: f64) -> f64 {
+    let x = ((distance - 0.45) / 0.45).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 /// The view of a door while someone gets in or out by it, in the car's frame (`side` 1 the
@@ -642,6 +678,19 @@ mod tests {
             assert!(body.lift(eye) == 0.0 && leaf.lift(eye) == 0.0 && leaf.clear(aim, eye) == 1.0);
             assert!(eye.x * side > 2.5 && eye.z < aim.z);
         }
+    }
+
+    #[test]
+    fn a_person_in_the_way_pulls_the_lens_in_and_the_players_body_fades_as_it_nears() {
+        let person = Solid::person(DVec3::new(0.0, 0.9, -1.5));
+        let (aim, eye) = (DVec3::new(0.0, 1.3, 0.5), DVec3::new(0.0, 1.6, -3.5));
+        let share = person.clear(aim, eye);
+        let at = aim.lerp(eye, share - 0.05);
+        assert!(share < 1.0 && at.z > -1.5 + 0.24 + SKIN_M, "{at}");
+        assert_eq!(person.clear(aim, DVec3::new(2.0, 1.6, -3.5)), 1.0, "beside the person");
+        assert_eq!((body_share(0.3), body_share(0.45), body_share(0.9), body_share(3.0)), (0.0, 0.0, 1.0, 1.0));
+        let mid: Vec<f64> = (0..=9).map(|k| body_share(0.45 + 0.05 * f64::from(k))).collect();
+        assert!(mid.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.2), "{mid:?}");
     }
 
     #[test]

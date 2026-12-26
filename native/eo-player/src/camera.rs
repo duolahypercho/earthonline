@@ -1575,6 +1575,29 @@ pub fn resolve_camera_collision(probe: &mut dyn CameraProbe, pivot: DVec3, desir
     }
 }
 
+#[cfg(test)]
+mod wall_tests {
+    use super::*;
+
+    /// A wall across the way at `z`.
+    struct Wall(f64);
+    impl CameraProbe for Wall {
+        fn probe(&mut self, origin: DVec3, direction: DVec3, max: f64, _radius: Option<f64>) -> Option<ProbeHit> {
+            let t = (self.0 - origin.z) / direction.z;
+            (t >= 0.0 && t <= max).then_some(ProbeHit { distance: t, soft: false })
+        }
+    }
+
+    #[test]
+    fn a_wall_right_behind_keeps_the_lens_in_front_of_it() {
+        let (pivot, desired) = (DVec3::new(0.0, 1.4, 0.0), DVec3::new(0.0, 1.9, -4.0));
+        for behind in [0.3, 0.6, 1.5, 3.0] {
+            let lens = resolve_camera_collision(&mut Wall(-behind), pivot, desired, drive::MIN_STANDOFF, true);
+            assert!(lens.blocked && lens.position.z > -behind, "{behind}: {}", lens.position);
+        }
+    }
+}
+
 /// The driver's head on the car's own motion (`--car-head-motion`; eo-app play/drive_eye.rs
 /// draws it). It runs on the physics' fixed steps and is drawn between the last two, as the
 /// car is, so the eye takes the same path at any frame rate.
