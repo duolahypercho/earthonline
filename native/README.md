@@ -3437,16 +3437,16 @@ cargo run --release -p eo-agents --example original_human -- bench-out/humans/ro
 blender --background --factory-startup --python-exit-code 1 --python ../scripts/blender-humans/original.py -- bench-out/humans/rowan
 ```
 
-To export a cast member, put a zero-based cast index after the JSON
-path. Add `--face`, `--body`, `--outfit` or `--hair` to change individual
-parts. The first three use slots 0 through 23. Face and body must be
-both odd or both even to use the same skeleton. Hairstyles use the
-`npc/portrait.hair` names. For example, this writes an editable source
-with the third outfit and a ponytail.
+The `original_human` exporter takes a zero-based cast index after the
+JSON path. You can override the face, body, outfit and hairstyle
+independently. Face, body and outfit use slots 0 through 23. Choose
+two odd or two even slots for a face and body that share a skeleton.
+Hairstyles use the `npc/portrait.hair` names. This example puts face
+3 on body 5 with the third outfit and a ponytail.
 
 ```sh
 mkdir -p bench-out/humans/variant
-cargo run --release -p eo-agents --example original_human -- bench-out/humans/variant/source.json 3 --body 5 --outfit 2 --hair ponytail --human-sculpt --human-closeup
+cargo run --release -p eo-agents --example original_human -- bench-out/humans/variant/source.json 3 --face 3 --body 5 --outfit 2 --hair ponytail --human-sculpt --human-closeup
 ```
 
 Open `Rowan.blend`. The selected mesh has shape keys under Object Data
