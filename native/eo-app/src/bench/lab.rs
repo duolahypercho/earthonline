@@ -200,6 +200,8 @@ struct Cap {
     eye: Option<[f32; 3]>,
     target: Option<[f32; 3]>,
     fov: Option<f32>,
+    /// Metres from the eye at which the picture starts; none: the game's own (a seat's view cuts the cabin there).
+    near: Option<f32>,
     place_agents: bool,
     aim_car: Option<f32>,
     label: Option<String>,
@@ -303,13 +305,14 @@ impl Job {
                         eye: v3("eye"),
                         target: v3("target"),
                         fov: c.get("fov").and_then(Value::as_f64).map(|f| f as f32),
+                        near: c.get("near").and_then(Value::as_f64).map(|m| m.max(0.01) as f32),
                         place_agents: c.get("place_agents").and_then(Value::as_bool).unwrap_or(false) || c.get("aim_car").is_some(),
                         aim_car: c.get("aim_car").and_then(Value::as_f64).map(|f| f as f32),
                         label: c.get("label").and_then(Value::as_str).map(str::to_string),
                     })
                 })
                 .collect::<Result<Vec<_>>>()?,
-            _ => segments.iter().map(|&s| Cap { seg: s, frame: 0, eye: None, target: None, fov: None, place_agents: false, aim_car: None, label: None }).collect(),
+            _ => segments.iter().map(|&s| Cap { seg: s, frame: 0, eye: None, target: None, fov: None, near: None, place_agents: false, aim_car: None, label: None }).collect(),
         };
         let response = response::Response::parse(v.get("response"))?;
         Ok(Self {
@@ -1666,6 +1669,7 @@ fn capture_camera(io: &mut Io, job: &Job, c: &Cap) -> (Camera, Option<[f64; 3]>,
     if let (Some(e), Some(t)) = (c.eye, c.target) {
         cam = super::look_at(glam::Vec3::from(e), glam::Vec3::from(t), cam.far, cam.aspect, c.fov.unwrap_or(cam.fov_y_deg));
     }
+    cam.near = c.near.unwrap_or(cam.near);
     let focus = AgentRuntime::focus_of(cam.eye, cam.forward());
     if !c.place_agents {
         return (cam, None, json!(null));
@@ -1684,6 +1688,7 @@ fn capture_camera(io: &mut Io, job: &Job, c: &Cap) -> (Camera, Option<[f64; 3]>,
             let away = away.normalize_or(glam::Vec3::X);
             let eye = p + away * dist + glam::Vec3::Y * 1.5;
             cam = super::look_at(eye, p + glam::Vec3::Y * 0.8, cam.far, cam.aspect, c.fov.unwrap_or(cam.fov_y_deg));
+            cam.near = c.near.unwrap_or(cam.near);
             aimed = json!({ "car": p.to_array(), "eye": eye.to_array() });
         }
     }
@@ -2249,7 +2254,7 @@ mod tests {
         j.base.code = Some("code".into());
         assert!(j.isolated_agents(true).is_err());
         j.base.code = None;
-        j.captures.push(Cap { seg: 0, frame: 0, eye: None, target: None, fov: None,
+        j.captures.push(Cap { seg: 0, frame: 0, eye: None, target: None, fov: None, near: None,
             place_agents: true, aim_car: None, label: None });
         assert!(j.isolated_agents(true).is_err());
     }
