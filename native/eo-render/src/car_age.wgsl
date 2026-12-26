@@ -92,11 +92,12 @@ const AG_WEAR_SPOT_OPACITY: f32 = 0.45;
 const AG_WEAR_SPOT_COVER: f32 = 0.25;
 const AG_WEAR_SPOT_TOPS: vec2<f32> = vec2<f32>(0.5, 0.5);
 const AG_WEAR_PRINT_COLOUR: vec3<f32> = vec3<f32>(0.3, 0.3, 0.3);
-const AG_WEAR_PRINT_OPACITY: f32 = 0.12;
-const AG_WEAR_PRINT_ROUGH: vec2<f32> = vec2<f32>(0.5, 0.5);
+const AG_WEAR_PRINT_OPACITY: f32 = 0.03;
+const AG_WEAR_PRINT_ROUGH: vec2<f32> = vec2<f32>(0.35, 0.2);
 const AG_WEAR_SWIRL_REACH: f32 = 0.9;
 const AG_WEAR_SWIRL_COAT_ROUGH: vec2<f32> = vec2<f32>(0.3, 0.7);
 const AG_WEAR_SWIRL_GLINT: f32 = 0.05;
+const AG_WEAR_DING_SLOPE: f32 = 0.04;
 const AG_WEAR_DING_RADIUS_M: f32 = 0.018;
 const AG_WEAR_SCUFF_HALF_M: vec2<f32> = vec2<f32>(0.09, 0.018);
 const AG_WEAR_SCUFF_COLOUR: vec3<f32> = vec3<f32>(0.34, 0.33, 0.31);
@@ -417,8 +418,15 @@ fn ag_age_surface(g: ptr<function, AgSurf>, in: AgOut, a: AgAgent, cm8: AgWear) 
             let side = select(-1.0, 1.0, ag_age_unit(st.seed, k * 4u + 3u) >= 0.5);
             if (sx == side) {
                 let d = length(vec2<f32>(p.z - z0, p.y - y0)) / AG_WEAR_DING_RADIUS_M;
-                let e = saturate(1.0 - d);
-                ding_m = max(ding_m, e * (2.0 - e) * mark_role);
+                // a door ding is a shallow dimple, seen in what the paint mirrors; only some broke
+                // the paint, in a chip a few millimetres across at the bottom
+                let chip_core = 1.0 - smoothstep(0.1, 0.18, d);
+                ding_m = max(ding_m, chip_core * mark_role * step(0.6, ag_age_unit(st.seed, k * 4u + 4u)));
+                if (d < 1.0 && d > 1e-4) {
+                    let slope = AG_WEAR_DING_SLOPE * 2.6 * d * (1.0 - d * d) * mark_role;
+                    let out = (ag_rotate(a.rot, vec3<f32>(0.0, 0.0, 1.0)) * (p.z - z0) + ag_rotate(a.rot, vec3<f32>(0.0, 1.0, 0.0)) * (p.y - y0)) / (d * AG_WEAR_DING_RADIUS_M);
+                    s.n = normalize(s.n - out * slope);
+                }
             }
         }
     }
