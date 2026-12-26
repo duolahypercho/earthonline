@@ -37,6 +37,9 @@ fn ground_banks_close_the_open_step_and_change_nothing_when_off() {
             d.iter().all(|&v| v >= 0.0) || d.iter().all(|&v| v <= 0.0)
         })
     };
+    assert!(off.ground_bank_places((0, -22)).is_empty());
+    let places = on.ground_bank_places((0, -22));
+    assert!(places.len() > 10, "{} places for ground cover on the banks", places.len());
     assert!(!covers(&off), "the step is open without the switch");
     assert!(covers(&on), "the bank closes it");
 }
