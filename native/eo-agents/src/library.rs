@@ -1000,6 +1000,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
             h.update(include_bytes!("portrait_hair.rs"));
             h.update(include_bytes!("portrait_hair/crop.rs"));
             h.update(include_bytes!("portrait_hair/ponytail.rs"));
+            h.update(include_bytes!("portrait_hair/waves.rs"));
             h.update([opts.portrait_hair as u8]);
         }
         if let Some(seed) = opts.recipe_seed {

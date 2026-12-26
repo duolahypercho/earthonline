@@ -1154,9 +1154,21 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!(settings::page("setting.", 0).unwrap()["total"], f["list"].as_array().unwrap().len());
 
     let hair = f["list"].as_array().unwrap().iter().find(|v| v["name"] == "npc/portrait.hair").unwrap();
-    assert_eq!(hair["choices"], json!(["source", "bun", "side-part", "crop", "ponytail", "varied"]));
+    assert_eq!(hair["choices"], json!(["source", "bun", "side-part", "crop", "ponytail", "waves", "varied"]));
     assert_eq!(hair["default"], "source");
     assert_eq!(hair["apply"], "restart");
+    for (key, min, default) in [
+        ("npc/portrait.actor_contour", 0., 1.),
+        ("npc/portrait.actor_brow_width", 0.5, 0.60),
+    ] {
+        let row = f["list"].as_array().unwrap().iter().find(|v| v["name"] == key).unwrap();
+        assert_eq!(row["apply"], "restart");
+        assert_eq!(row["default"], default);
+        assert_eq!(row["range"], json!([min, 1.0]));
+        assert!(edit(&mut s, &set("at.city/sf", json!({(key):min - 0.1}))).is_err());
+        edit(&mut s, &set("at.city/sf", json!({(key):0.75}))).unwrap();
+        assert!(settings::features()["waiting_restart"].as_array().unwrap().contains(&json!(format!("{key} at city/sf"))));
+    }
     assert!(edit(&mut s, &set("at.city/sf", json!({"npc/portrait.actor_hair":"unknown"}))).is_err());
     edit(&mut s, &set("at.city/sf", json!({"npc/portrait.actor_hair":"bun"}))).unwrap();
     assert!(settings::features()["waiting_restart"].as_array().unwrap().contains(&json!("npc/portrait.actor_hair at city/sf")));

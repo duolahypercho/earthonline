@@ -6,7 +6,7 @@ use super::{FaceKey, Hero, Mesh, actions::FaceFrame, envelope};
 use crate::human_dna::splitmix64;
 use glam::Vec3;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Proportions {
     jaw: f32,
     chin: f32,
@@ -127,6 +127,35 @@ pub(super) fn fit(mesh: &mut Mesh, hero: &Hero, key: &FaceKey, seed: u64) {
         return;
     };
     let shape = Proportions::new(seed, key).fitted(mesh, frame);
+    displace(mesh, frame, |p| shape.offset(p));
+}
+
+/// An optional fitted rest shape. Keep the source face landmarks and all
+/// contact surfaces. Measured neck vertices and mouth stay outside the field.
+pub(super) fn soften(mesh: &mut Mesh, hero: &Hero, head_offset: Vec3, amount: f32) {
+    let Some(frame) = FaceFrame::new(hero, head_offset) else {
+        return;
+    };
+    displace(mesh, frame, |p| soft_offset(p) * amount);
+}
+
+fn soft_offset(p: Vec3) -> Vec3 {
+    use envelope::ease;
+    let shape = Proportions {
+        jaw: -4.1,
+        chin: -2.4,
+        cheek: 2.3,
+        projection: -1.4,
+        chin_width: -1.6,
+        ..Default::default()
+    };
+    let h = -p.y;
+    let neck = ease((131. - h) / 14.);
+    let mouth = ease((p.x.abs() - 34.) / 18.).max(ease((h - 94.) / 17.));
+    shape.offset(p) * (neck * mouth)
+}
+
+fn displace(mesh: &mut Mesh, frame: FaceFrame, offset: impl Fn(Vec3) -> Vec3) {
     let mut lo = Vec3::from(mesh.tier.min);
     let mut hi = Vec3::from(mesh.tier.max);
     for (v, e) in mesh.tier.vertices.iter_mut().zip(&mut mesh.extra) {
@@ -134,7 +163,7 @@ pub(super) fn fit(mesh: &mut Mesh, hero: &Hero, key: &FaceKey, seed: u64) {
             continue;
         }
         let p = frame.mm(v.pos);
-        let delta = shape.offset(p);
+        let delta = offset(p);
         if delta == Vec3::ZERO {
             continue;
         }
@@ -142,7 +171,7 @@ pub(super) fn fit(mesh: &mut Mesh, hero: &Hero, key: &FaceKey, seed: u64) {
         lo = lo.min(Vec3::from(v.pos));
         hi = hi.max(Vec3::from(v.pos));
         let gradient = [Vec3::X, Vec3::Y, Vec3::Z]
-            .map(|axis| axis + 0.5 * (shape.offset(p + axis) - shape.offset(p - axis)));
+            .map(|axis| axis + 0.5 * (offset(p + axis) - offset(p - axis)));
         envelope::transport(v, e, gradient);
     }
     mesh.tier.min = lo.to_array();
@@ -152,6 +181,25 @@ pub(super) fn fit(mesh: &mut Mesh, hero: &Hero, key: &FaceKey, seed: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitted_soft_shape_preserves_contacts_and_changes_the_cheek_and_jaw() {
+        for p in [
+            Vec3::new(34., -9., 14.),
+            Vec3::new(34., 17., 20.),
+            Vec3::new(17., -40., 35.),
+            Vec3::new(28., -78., 23.),
+            Vec3::new(12., -92., 24.),
+            Vec3::new(35., -132., -44.),
+        ] {
+            assert_eq!(soft_offset(p), Vec3::ZERO);
+        }
+        let cheek = soft_offset(Vec3::new(48., -34., 12.));
+        let jaw = soft_offset(Vec3::new(-63., -86., -24.));
+        let chin = soft_offset(Vec3::new(10., -118., 23.));
+        assert!(cheek.z > 2. && jaw.x > 3. && chin.y > 2.);
+        assert!(chin.x < 0. && chin.z < 0.);
+    }
 
     #[test]
     fn measured_profiles_preserve_and_enlarge_source_differences() {

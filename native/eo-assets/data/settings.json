@@ -20,8 +20,10 @@
       "note": "Live poses follow the camera. Hair is read when --human-generator builds the cast. Save the layer and restart after a cut. --no-portrait-hair restores source hair.",
       "params": {
         "live_poses": {"value": 2, "bounds": [1, 64], "unit": "people", "scopes": ["city", "world"], "note": "Maximum live poses with --people-portrait and --human-generator. Rounded down and capped by the active quality tier. Other walkers keep baked animation."},
-        "hair": {"value": "source", "kind": "name", "choices": ["source", "bun", "side-part", "crop", "ponytail", "varied"], "unit": "style", "scopes": ["city", "world"], "apply": "restart", "note": "Source keeps each original style. --portrait-hair selects varied styles per person unless a scope sets a style."},
-        "actor_hair": {"value": null, "kind": "name", "choices": ["source", "bun", "side-part", "crop", "ponytail", "varied"], "unit": "style", "scopes": ["city", "world"], "apply": "restart", "note": "Override just the --metahuman-actor walkers. Unset inherits npc/portrait.hair."}
+        "hair": {"value": "source", "kind": "name", "choices": ["source", "bun", "side-part", "crop", "ponytail", "waves", "varied"], "unit": "style", "scopes": ["city", "world"], "apply": "restart", "note": "Source keeps each original style. --portrait-hair selects varied styles per person unless a scope sets a style."},
+        "actor_contour": {"value": 1.0, "bounds": [0.0, 1.0], "unit": "share", "scopes": ["city", "world"], "apply": "restart", "note": "Soft cheek, jaw and chin contour for --portrait-sculpt actors. Zero retains the source shape."},
+        "actor_brow_width": {"value": 0.60, "bounds": [0.5, 1.0], "unit": "ratio", "scopes": ["city", "world"], "apply": "restart", "note": "Brow diameter and root shadow relative to the source for --portrait-sculpt actors. One retains the original diameter."},
+        "actor_hair": {"value": null, "kind": "name", "choices": ["source", "bun", "side-part", "crop", "ponytail", "waves", "varied"], "unit": "style", "scopes": ["city", "world"], "apply": "restart", "note": "Override just the --metahuman-actor walkers. Unset inherits npc/portrait.hair."}
       }
     },
     {

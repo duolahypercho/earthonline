@@ -1,7 +1,7 @@
 // Project the dense part of each brow and lash into the existing facial
 // visibility channel. Transmittance is attached to the skin, so it follows
 // expressions and remains when a lighter mesh drops individual fibres.
-use super::Mesh;
+use super::{AgentVertex, HeroVertexExtra, Mesh};
 use glam::{IVec3, Vec3};
 use std::collections::HashMap;
 
@@ -55,7 +55,32 @@ impl Samples {
     }
 }
 
-pub(super) fn bake(mesh: &mut Mesh) {
+// Each measured ribbon row stores two sides with the same root, knot
+// and strand tags. Scale the cross-section about its embedded centre.
+// Ignore other charts and isolated samples from older cooks.
+fn size_brows(vertices: &mut [AgentVertex], extra: &[HeroVertexExtra], diameter: f32) {
+    let mut i = 0;
+    while i + 1 < vertices.len() {
+        let key = extra[i].attrs;
+        if !matches!(key, [0x42, _, _, 0x87]) || key != extra[i + 1].attrs {
+            i += 1;
+            continue;
+        }
+        let a = Vec3::from(vertices[i].pos);
+        let b = Vec3::from(vertices[i + 1].pos);
+        if a.distance_squared(b) <= 0.002_f32.powi(2) {
+            let inset = (b - a) * (0.5 * (1. - diameter));
+            vertices[i].pos = (a + inset).to_array();
+            vertices[i + 1].pos = (b - inset).to_array();
+        }
+        i += 2;
+    }
+}
+
+pub(super) fn bake(mesh: &mut Mesh, brow_width: f32) {
+    if brow_width < 1. {
+        size_brows(&mut mesh.tier.vertices, &mesh.extra, brow_width);
+    }
     let mut brows = Samples::new(0.003);
     let mut lashes = Samples::new(0.0016);
     for (v, e) in mesh.tier.vertices.iter().zip(&mesh.extra) {
@@ -68,7 +93,7 @@ pub(super) fn bake(mesh: &mut Mesh) {
     for (v, e) in mesh.tier.vertices.iter().zip(&mut mesh.extra) {
         if let [154 | 157 | 158, _, ref mut ambient, 0x11] = e.attrs {
             let p = Vec3::from(v.pos);
-            let depth = brows.optical_depth(p) + lashes.optical_depth(p);
+            let depth = brow_width * brows.optical_depth(p) + lashes.optical_depth(p);
             if depth > 0. {
                 *ambient = (*ambient as f32 * (-depth).exp()).round() as u8;
             }
@@ -79,6 +104,28 @@ pub(super) fn bake(mesh: &mut Mesh) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portrait_brow_diameter_preserves_anchors_lashes_and_skin() {
+        let mut v = [AgentVertex::default(); 7];
+        let mut e = [HeroVertexExtra::default(); 7];
+        for (i, chart) in [0x42, 0x43, 0x42].into_iter().enumerate() {
+            let j = i * 2 + 1;
+            v[j].pos = [-0.00028, 1.67, 0.077];
+            v[j + 1].pos = [0.00028, 1.67, 0.077];
+            e[j].attrs = [chart, 0, 42, 0x87];
+            e[j + 1].attrs = e[j].attrs;
+        }
+        // The trailing pair comes from two unrelated roots.
+        e[6].attrs[2] = 43;
+        let original = v;
+        size_brows(&mut v, &e, 0.75);
+        assert!((v[2].pos[0] - v[1].pos[0] - 0.00042).abs() < 1e-8);
+        assert_eq!(v[1].pos[0], -v[2].pos[0]);
+        assert_eq!(v[1].pos[1..], original[1].pos[1..]);
+        assert_eq!(v[0], original[0]);
+        assert_eq!(v[3..], original[3..]);
+    }
 
     #[test]
     fn portrait_root_shadow_is_local_continuous_and_tracks_density() {

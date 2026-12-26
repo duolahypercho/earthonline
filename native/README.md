@@ -2602,7 +2602,8 @@ online, and crate-level kill switches.
 | Live fitted pose for ray tracing (opt-in at launch) | Add `--metahuman-trace-pose` to the fitted actor with `--npc-hero --rt-scene-match`, the skin part enabled and a traced pass on supported hardware. The first reduced triangle mesh gathers its retained vertices from the same live, morphed skin the camera uses. `trace_skin_dispatch.live_vertices` counts those vertices. A missing pose, source map or binding uses the existing animation fallback. This path keeps the reduced topology and baked colours, and does not trace individual hair strands. `--no-metahuman-trace-pose` restores the baked pose. |
 | Live hand contact (opt-in) | With live poses and handheld props active, `--npc-carry-grip` seats the groceries below the handles and aligns the right hand with the loops or the cup sleeve after animation blending. This covers nearby residents and ambient walkers, including the selected actor. Distant walkers retain baked poses. `--no-npc-carry-grip` restores the original prop and pose. |
 | Measured actor proportions (opt-in) | Add `--metahuman-fit [DIR]` to the single-actor profile to load matching rest measurements from DIR, `EO_METAHUMAN_FIT` or `external/metahuman-fit`. A mismatched cast, surface or licence digest fails the import. The same 55 joints drive the body, clothes and groom. Check `fit_sha256` and `stature_m` in actor status. `--no-metahuman-fit` restores the original cast. |
-| Hairstyles (opt-in) | With `--human-generator`, `--portrait-hair` selects a stable mix of original hair, a bun, a side-part bob, a short crop and a ponytail. Set `npc/portrait.hair` to `source` (default), `bun`, `side-part`, `crop`, `ponytail` or `varied` for the cast. `npc/portrait.actor_hair` overrides just the `--metahuman-actor` walkers, with or without `--metahuman-fit`. The cuts follow measured scalp guides for portrait actors. Fitted residents use the same shapes bound to the crown, temples and forehead of each head. City overrides world. For example, use `earth_apply` with `{"at.city/sf":{"npc/portrait.hair":"varied","npc/portrait.actor_hair":"bun"}}`, then call `earth_restart`. Use `settings.save` and `--settings-layer <file>` to keep the selection across launches. `--no-portrait-hair` forces the original styles even with overrides. |
+| Fitted face (opt-in) | With `--metahuman-actor --people-portrait`, add `--portrait-sculpt` to soften the jaw and chin, round the cheeks and narrow the individual brow fibres on compatible heads. Set `npc/portrait.actor_contour` from 0 to 1 and `npc/portrait.actor_brow_width` from 0.5 to 1, then save and restart. The preset uses 1 and 0.60 respectively. `--no-portrait-sculpt` leaves the original face and brows untouched. This setting is independent of hair and resident body recipes. |
+| Hairstyles (opt-in) | With `--human-generator`, `--portrait-hair` selects a stable mix of original hair, a bun, a side-part bob, a short crop and a ponytail. Set `npc/portrait.hair` to `source` (default), `bun`, `side-part`, `crop`, `ponytail`, `waves` or `varied` for the cast. The layered waves are an explicit choice so existing mixed casts keep their cuts. `npc/portrait.actor_hair` overrides just the `--metahuman-actor` walkers, with or without `--metahuman-fit`. The cuts follow measured scalp guides for portrait actors. Fitted residents use the same shapes bound to the crown, temples and forehead of each head. City overrides world. For example, use `earth_apply` with `{"at.city/sf":{"npc/portrait.hair":"varied","npc/portrait.actor_hair":"bun"}}`, then call `earth_restart`. Use `settings.save` and `--settings-layer <file>` to keep the selection across launches. `--no-portrait-hair` forces the original styles even with overrides. |
 | Checking the cast | Inspect `rendering_status.agents.metahuman_actor.members` for each model, selected cut, reduced mesh, speech rig and current `uploaded` record. A null `uploaded` means the live pass has no instance of that actor. The top-level fields describe the first model, used by `"frame":{"npc":"portrait"}` captures. Check `trace_skin_dispatch` separately for the selected ray mesh and pose. For another pedestrian, use `"frame":{"npc":"face","walker_id":7}` with the full numeric ID from the crowd capture, keeping the starting camera, time and step count. Drop the count limit for framing. The receipt records the final model, outfit, scale and whether that walker received a live pose. |
 | Close-up hair | `--strand-hair` enables the nearest eligible live head's strand groom when the collection includes one. `--no-strand-hair` disables the strand pass. |
 | Transparent strands | With `--strand-hair`, `--strand-depth-order` sorts the measured scalp from back to front in the single-sample resolved pass. `--no-strand-depth-order` restores file order. |
@@ -3434,6 +3435,18 @@ from `native/`. The local outputs belong under `bench-out/`.
 mkdir -p bench-out/humans/rowan
 cargo run --release -p eo-agents --example original_human -- bench-out/humans/rowan/source.json
 blender --background --factory-startup --python-exit-code 1 --python ../scripts/blender-humans/original.py -- bench-out/humans/rowan
+```
+
+To export a cast member, put a zero-based cast index after the JSON
+path. Add `--face`, `--body`, `--outfit` or `--hair` to change individual
+parts. The first three use slots 0 through 23. Face and body must be
+both odd or both even to use the same skeleton. Hairstyles use the
+`npc/portrait.hair` names. For example, this writes an editable source
+with the third outfit and a ponytail.
+
+```sh
+mkdir -p bench-out/humans/variant
+cargo run --release -p eo-agents --example original_human -- bench-out/humans/variant/source.json 3 --body 5 --outfit 2 --hair ponytail --human-sculpt --human-closeup
 ```
 
 Open `Rowan.blend`. The selected mesh has shape keys under Object Data
@@ -4722,6 +4735,16 @@ framing and subject selection unset. Check `agents.crowd.active`,
 `shortfall` and the per-frame `taa.crowd_gpu` counters before comparing
 timings. The cap filters the render feed. It does not reduce simulation
 load or guarantee that every selected walker reaches the screen.
+
+The same two fields work in `--clip` with `--sync-capture`. Set
+`seconds` to at least 1 to span the warmup and timing window. In a moving
+clip the simulation advances as usual. Each published feed takes the
+nearest walkers to the current camera. Check each written frame's
+`crowd.sim_time_s`, `crowd.active`, `crowd.shortfall` and `crowd.gpu`.
+The clip's `crowd.timing` reports 32 rendered frames after 16 warmup
+frames. It excludes image readback and is null for short clips, devices
+without timestamps and runs where the live resolution controller owns
+the queries.
 
 For High 1920×1080 Metal stills at 1× with occlusion and the city class
 pipelines, set `EO_LAB_CITY_PROBE=coverage`, `EO_LAB_CITY_PROBE_COPY=1` and

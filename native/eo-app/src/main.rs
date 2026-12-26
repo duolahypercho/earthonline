@@ -2289,6 +2289,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --shared-skeleton / --no-shared-skeleton  Put the --human-generator cast on the crowd's own skeletons and move it with the crowd's clips and walks (needs external/people, people-motions and people-styles). Off by default.\n\
     --people-portrait / --no-people-portrait  Select detail by projected head size and enable live eye and speech controls where available (off by default).\n\
     --human-recipes / --no-human-recipes  Pair generated faces with other compatible bodies and outfits using the generator seed. Off by default.\n\
+    --portrait-sculpt / --no-portrait-sculpt  Use scoped cheek and jaw contours and brow diameter on compatible --people-portrait actors. Off by default.\n\
     --portrait-hair / --no-portrait-hair  Use varied cuts unless a scoped npc/portrait.hair or npc/portrait.actor_hair is set. Negative switch restores source.\n\
     --metahuman-fit [DIR]     Apply matching rest measurements to --metahuman-actor (DIR or EO_METAHUMAN_FIT). Off by default.\n\
     --metahuman-actor [DIR]   Up to eight distinct walkers with --human-generator --human-body. DIR defaults to EO_METAHUMAN_ACTOR or external/metahuman-actor.\n\

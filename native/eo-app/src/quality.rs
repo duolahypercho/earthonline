@@ -288,6 +288,7 @@ pub struct NpcLifeOptions {
     pub no_human_cache: bool,
     /// Source when unset, varied when requested. A negative switch closes both style overrides.
     pub portrait_hair: Option<bool>,
+    pub portrait_sculpt: bool,
     pub human_recipes: bool,
     /// (`--player-dna`) the digital humans' strand hair.
     pub strand_hair: bool,
@@ -340,6 +341,7 @@ impl NpcLifeOptions {
             human_skeleton: false,
             no_human_cache: false,
             portrait_hair: None,
+            portrait_sculpt: false,
             human_recipes: false,
             strand_hair: mask & NPC_STRAND_HAIR != 0,
             hero_probe: mask & NPC_HERO_PROBE != 0,
@@ -875,6 +877,7 @@ pub struct Switches {
     human_skeleton: bool,
     no_human_cache: bool,
     portrait_hair: Option<bool>,
+    portrait_sculpt: bool,
     human_recipes: bool,
     // (`--photoreal` / `--no-photoreal`; opt-in everywhere, no tier or play-look sets it)
     photoreal: Option<bool>,
@@ -1784,6 +1787,10 @@ impl Switches {
                 self.human_recipes = flag == "--human-recipes";
                 0
             }
+            "--portrait-sculpt" | "--no-portrait-sculpt" => {
+                self.portrait_sculpt = flag == "--portrait-sculpt";
+                0
+            }
             "--portrait-hair" | "--no-portrait-hair" => {
                 self.portrait_hair = Some(flag == "--portrait-hair");
                 0
@@ -2337,6 +2344,7 @@ impl Switches {
         }
         a.npc.no_human_cache = self.no_human_cache;
         a.npc.portrait_hair = self.portrait_hair;
+        a.npc.portrait_sculpt = self.portrait_sculpt;
         a.player_dna = self.player_dna.as_ref().filter(|(on, _)| *on).and_then(|(_, spec)| spec.clone());
         // (eo-ui light_switches) the critic-gated lighting switches: the table's for this tier (the
         // play look's is High's), the line's `--X` / `--no-X` over them. What an earlier pass took

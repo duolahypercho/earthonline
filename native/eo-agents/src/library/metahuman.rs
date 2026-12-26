@@ -29,6 +29,23 @@ mod proportions;
 mod root_shadow;
 mod scalp;
 
+/// Rest adjustments for compatible close portraits. A haircut by itself
+/// retains every authored facial landmark and the full brow diameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortraitStyle {
+    pub hair: crate::PortraitHair,
+    /// Share of the soft cheek, jaw and chin shape, from zero to one.
+    pub contour: f32,
+    /// Diameter relative to each authored brow, from one half to one.
+    pub brow_width: f32,
+}
+
+impl From<crate::PortraitHair> for PortraitStyle {
+    fn from(hair: crate::PortraitHair) -> Self {
+        Self { hair, contour: 0., brow_width: 1. }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Portrait {
     hair: crate::PortraitHair,
@@ -1300,7 +1317,7 @@ impl Library {
     /// Apply the optional expression extension after checking the pinned source.
     /// Without a compatible rig, use the original channels unchanged.
     pub fn with_local_portrait(self, root: &Path, profile: Option<&Path>, detail: bool) -> Result<Self> {
-        self.assemble_local(root, LocalCast::Single, profile, detail, crate::PortraitHair::Source)
+        self.assemble_local(root, LocalCast::Single, profile, detail, crate::PortraitHair::Source.into())
     }
 
     /// Install one verified look per head. A measured rest profile belongs to
@@ -1310,9 +1327,9 @@ impl Library {
         root: &Path,
         profile: Option<&Path>,
         detail: bool,
-        hair: crate::PortraitHair,
+        style: impl Into<PortraitStyle>,
     ) -> Result<Self> {
-        self.assemble_local(root, LocalCast::Styled, profile, detail, hair)
+        self.assemble_local(root, LocalCast::Styled, profile, detail, style.into())
     }
 
     /// Install the optional 1K wardrobe alongside a measured portrait. No
@@ -1324,12 +1341,12 @@ impl Library {
         detail: bool,
         seed: Option<u64>,
     ) -> Result<Self> {
-        self.assemble_local(root, LocalCast::Residents(seed), None, detail, hair)
+        self.assemble_local(root, LocalCast::Residents(seed), None, detail, hair.into())
     }
 
     #[cfg(test)]
     fn with_metahuman_crowd(self, root: &Path) -> Result<Self> {
-        self.assemble_local(root, LocalCast::Crowd, None, false, crate::PortraitHair::Source)
+        self.assemble_local(root, LocalCast::Crowd, None, false, crate::PortraitHair::Source.into())
     }
 
     /// Install after cache load. Consuming self prevents observing a partial cast.
@@ -1339,8 +1356,11 @@ impl Library {
         mode: LocalCast,
         profile: Option<&Path>,
         detail: bool,
-        hair: crate::PortraitHair,
+        style: PortraitStyle,
     ) -> Result<Self> {
+        ensure!((0.0..=1.0).contains(&style.contour), "invalid portrait contour");
+        ensure!((0.5..=1.0).contains(&style.brow_width), "invalid portrait brow width");
+        let hair = style.hair;
         let manifest = read_limited(&root.join("cast.json"), 256 << 10)?;
         let cast: Cast = serde_json::from_slice(&manifest).context("MetaHuman cast.json")?;
         let targets = cast.actors.len();
@@ -1596,11 +1616,14 @@ impl Library {
             let mut portrait = Portrait { hair: cut, ..Default::default() };
             if detail && let Some(hero) = &actor.hero {
                 let offset = fit.as_ref().map_or(Vec3::ZERO, |f| f.rest.head_offset);
+                if style.contour > 0. {
+                    proportions::soften(&mut mesh, hero, offset, style.contour);
+                }
                 portrait.speech_rig = actions::add_actions(&mut mesh, hero, offset);
                 if paired {
                     lashes::upper(&mut mesh, hero);
                 }
-                root_shadow::bake(&mut mesh);
+                root_shadow::bake(&mut mesh, style.brow_width);
                 envelope::hinges(&mut mesh, fit.as_ref().map(|f| f.rest.bind.as_slice()));
                 if let Some(fitted) = &fit {
                     envelope::footwear(&mut mesh);

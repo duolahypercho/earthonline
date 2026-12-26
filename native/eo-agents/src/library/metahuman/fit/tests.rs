@@ -1105,6 +1105,71 @@ fn metahuman_fit_daily_gaze_preserves_target_height_on_hills() {
     }
 }
 
+#[test]
+fn portrait_sculpt_keeps_the_bite_eyes_bind_and_hair_attachment() {
+    use crate::PortraitHair;
+    use crate::library::metahuman::PortraitStyle;
+    let Some((root, profile)) = optional() else { return };
+    let build = |style: PortraitStyle| {
+        base(false)
+            .with_styled_portrait(&root, Some(&profile), true, style)
+            .unwrap()
+    };
+    let source = build(PortraitHair::Ponytail.into());
+    let shaped = build(PortraitStyle {
+        hair: PortraitHair::Ponytail,
+        contour: 1.,
+        brow_width: 0.60,
+    });
+    let head = |lib: &Library| {
+        let actor = lib.meta.metahuman_actor.as_ref().unwrap();
+        lib.meshes[lib.models[actor.models[0] as usize].meshes[0] as usize]
+    };
+    let a = head(&source);
+    let b = head(&shaped);
+    let n = a.index_count as usize;
+    assert_eq!(n, b.index_count as usize);
+    let corners = &source.indices[a.first_index as usize..][..n];
+    assert_eq!(corners, &shaped.indices[b.first_index as usize..][..n]);
+    let scalp = &source.strand_grooms[0];
+    let mut cheeks = 0;
+    let mut brows = 0;
+    for &i in corners {
+        let j = a.base_vertex as usize + i as usize;
+        let k = b.base_vertex as usize + i as usize;
+        let (v, w) = (source.vertices[j], shaped.vertices[k]);
+        assert_eq!(
+            (v.tag, v.joints, v.weights, v.uv),
+            (w.tag, w.joints, w.weights, w.uv)
+        );
+        if v.pos == w.pos {
+            continue;
+        }
+        let moved = glam::Vec3::from(v.pos).distance(glam::Vec3::from(w.pos));
+        match source.hero_extra[j].attrs {
+            [0x42, _, _, 0x87] => {
+                assert!(moved < 0.0005);
+                brows += 1;
+            }
+            [_, _, _, 0x11] => {
+                assert!(moved < 0.006);
+                cheeks += 1;
+            }
+            tag => panic!("moved a fixed contact {tag:?} by {moved} m"),
+        }
+    }
+    assert!(brows > 0 && cheeks > 0);
+    for strand in &scalp.strands {
+        let t = 3 * strand.tri_idx as usize;
+        for &i in &corners[t..t + 3] {
+            assert_eq!(
+                source.vertices[a.base_vertex as usize + i as usize].pos,
+                shaped.vertices[b.base_vertex as usize + i as usize].pos
+            );
+        }
+    }
+}
+
 // Check the installed pack when present. Synthetic guide tests above cannot
 // establish that the cooked face and the groom still agree on root indices.
 #[test]
@@ -1123,7 +1188,7 @@ fn portrait_hair_changes_the_silhouette_without_moving_the_face_or_body() {
     let rest = reference.meshes[reference.models[model].meshes[0] as usize];
     let count = 3 * original.attach_tri_count as usize;
     let face = &reference.indices[rest.first_index as usize..][..count];
-    for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail] {
+    for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail, PortraitHair::Waves] {
         let lib = make(style);
         let installed = lib.meta.metahuman_actor.as_ref().unwrap();
         assert_eq!(installed.stature_m, cast.stature_m);
@@ -1160,14 +1225,14 @@ fn portrait_hair_changes_the_silhouette_without_moving_the_face_or_body() {
                 if matches!(lib.hero_extra[k].attrs, [HERO_GROOM_LOCK, _, _, 0x86]) {
                     locks += 1;
                 }
-                ext = ext.max(if !matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail) {
+                ext = ext.max(if !matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail | PortraitHair::Waves) {
                     v.pos[1] - installed.crown_y.unwrap()
                 } else {
                     -v.pos[1] + installed.crown_y.unwrap()
                 });
             }
             assert!(
-                ext > if matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail) { 0.24 } else { 0.016 },
+                ext > if matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail | PortraitHair::Waves) { 0.24 } else { 0.016 },
                 "lost {style:?} on mesh {m}: {ext}"
             );
             if m == meshes[0] || Some(m) == installed.portrait_mesh {

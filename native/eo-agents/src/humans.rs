@@ -1549,7 +1549,7 @@ mod tests {
 
     #[test]
     fn portrait_hair_atlas_keeps_a_finite_uv_basis_and_pigment_on_each_tier() {
-        for style in [crate::PortraitHair::Bun, crate::PortraitHair::SidePart, crate::PortraitHair::Crop, crate::PortraitHair::Ponytail] {
+        for style in [crate::PortraitHair::Bun, crate::PortraitHair::SidePart, crate::PortraitHair::Crop, crate::PortraitHair::Ponytail, crate::PortraitHair::Waves] {
             let (atlas, tiers) = build_with_hair(3, BodyStyle::Closeup, style);
             for mesh in tiers {
                 let mut samples = 0;

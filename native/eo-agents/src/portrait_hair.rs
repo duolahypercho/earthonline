@@ -4,6 +4,7 @@
 //! close inspection. Local +Y is up and +Z points out of the face.
 mod crop;
 mod ponytail;
+mod waves;
 
 use glam::{Vec2, Vec3, vec3};
 use std::f32::consts::{PI, TAU};
@@ -17,6 +18,7 @@ pub enum PortraitHair {
     Varied,
     Crop,
     Ponytail,
+    Waves,
 }
 
 impl std::str::FromStr for PortraitHair {
@@ -24,7 +26,7 @@ impl std::str::FromStr for PortraitHair {
 
     fn from_str(name: &str) -> anyhow::Result<Self> {
         use PortraitHair::*;
-        [Source, Bun, SidePart, Crop, Ponytail, Varied]
+        [Source, Bun, SidePart, Crop, Ponytail, Waves, Varied]
             .into_iter()
             .find(|cut| cut.as_str() == name)
             .ok_or_else(|| anyhow::anyhow!("unknown portrait hair style {name:?}"))
@@ -41,6 +43,7 @@ impl PortraitHair {
             Self::Varied => "varied",
             Self::Crop => "crop",
             Self::Ponytail => "ponytail",
+            Self::Waves => "waves",
         }
     }
 
@@ -843,6 +846,7 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
         }
         PortraitHair::Crop => crop::build(&mut cut, salt, level, dense),
         PortraitHair::Ponytail => ponytail::build(&mut cut, salt, level, dense),
+        PortraitHair::Waves => waves::build(&mut cut, salt, level, dense),
         _ => {}
     }
     cut
@@ -941,6 +945,7 @@ mod tests {
             (PortraitHair::SidePart, 25984, 31844),
             (PortraitHair::Crop, 25984, 31844),
             (PortraitHair::Ponytail, 22980, 28010),
+            (PortraitHair::Waves, 25984, 31844),
         ] {
             let hero = build(style, 0, 0, true);
             assert!(hero.vertices.len() <= vertices && hero.triangles.len() <= triangles);
@@ -951,7 +956,7 @@ mod tests {
 
     #[test]
     fn portrait_hair_has_finite_charts_and_a_stable_silhouette() {
-        for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail] {
+        for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail, PortraitHair::Waves] {
             for index in [0, 3, 13] {
                 let mut ends = Vec::new();
                 for (dense, tier) in [(true, 0), (false, 0), (false, 1), (false, 2), (false, 3)] {
@@ -979,7 +984,7 @@ mod tests {
                         assert!((b.uv - a.uv).perp_dot(c.uv - a.uv).abs() > 1e-7);
                     }
                     let crown = high.y.max(0.);
-                    let ends_at = if matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail) { -low.y } else { crown };
+                    let ends_at = if matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail | PortraitHair::Waves) { -low.y } else { crown };
                     ends.push(ends_at);
                 }
                 let near = ends[0];

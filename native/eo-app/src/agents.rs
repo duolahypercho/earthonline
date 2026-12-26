@@ -3936,6 +3936,27 @@ fn portrait_hair(s: &mut eo_assets::material_live::LiveRecords, request: Option<
     Ok((style(hair.value)?, style(actor)?))
 }
 
+fn portrait_style(
+    s: &mut eo_assets::material_live::LiveRecords,
+    hair: PortraitHair,
+    sculpt: bool,
+) -> Result<eo_agents::library::metahuman::PortraitStyle> {
+    let mut style = eo_agents::library::metahuman::PortraitStyle::from(hair);
+    if sculpt {
+        let here = crate::scoped_settings::in_city(s);
+        let read = |key, preset| {
+            if s.setting(key).is_none() {
+                return Ok(preset);
+            }
+            s.resolve_number(key, &here, preset)
+        };
+        style.contour = read("npc/portrait.actor_contour", 1.)? as f32;
+        style.brow_width = read("npc/portrait.actor_brow_width", 0.60)? as f32;
+        s.set_drawn("npc/portrait");
+    }
+    Ok(style)
+}
+
 /// What the agent library was loaded from at start: the same cook again (the live A/B's second
 /// set, bench/lab/library.rs) gives the same models in the same order.
 #[derive(Clone)]
@@ -3949,7 +3970,7 @@ pub(crate) struct LibraryRecipe {
     metahuman_actor: Option<crate::quality::ActorSource>,
     metahuman_fit: Option<crate::quality::ActorSource>,
     metahuman_crowd: Option<crate::quality::ActorSource>,
-    actor_hair: PortraitHair,
+    actor_style: eo_agents::library::metahuman::PortraitStyle,
     test_character: Option<eo_agents::test_characters::Selection>,
     coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
     rail_ground: Ground,
@@ -3989,10 +4010,10 @@ impl LibraryRecipe {
                 let root = source.checked_root(&self.repo)?;
                 lib = if let Some(profile) = &self.metahuman_fit {
                     let dir = profile.fit_root(&self.repo)?;
-                    lib.with_styled_portrait(&root, Some(&dir), self.opts.npc.people_portrait, self.actor_hair)
+                    lib.with_styled_portrait(&root, Some(&dir), self.opts.npc.people_portrait, self.actor_style)
                         .map_err(|err| anyhow::anyhow!("--metahuman-fit {} for {}: {err:#}", dir.display(), root.display()))?
                 } else {
-                    lib.with_styled_portrait(&root, None, self.opts.npc.people_portrait, self.actor_hair)
+                    lib.with_styled_portrait(&root, None, self.opts.npc.people_portrait, self.actor_style)
                         .map_err(|err| anyhow::anyhow!("--metahuman-actor {}: {err:#}", root.display()))?
                 };
             }
@@ -4352,15 +4373,19 @@ impl AgentRuntime {
         // (`--fleet-v4`) the bodies fleet-v4 holds, cooked from its files instead of fleet-v3's.
         let car_materials = args.look.car_materials > 0 || args.look.car_contact > 0;
         // (`--npc-life`) the residents' clips and walk, the child avatars, the handheld props and the dog.
-        let (portrait_hair, actor_hair) = if opts.npc.human_generator.is_some() {
+        let (portrait_hair, actor_style) = if opts.npc.human_generator.is_some() {
             crate::scoped_settings::store()
-                .and_then(|mut s| portrait_hair(&mut s, opts.npc.portrait_hair))
+                .and_then(|mut s| {
+                    let (hair, actor) = portrait_hair(&mut s, opts.npc.portrait_hair)?;
+                    let sculpt = opts.npc.people_portrait && opts.npc.portrait_sculpt && args.metahuman_actor.is_some();
+                    Ok((hair, portrait_style(&mut s, actor, sculpt)?))
+                })
                 .unwrap_or_else(|err| {
-                    eprintln!("agents: using source hair: {err:#}");
-                    (PortraitHair::Source, PortraitHair::Source)
+                    eprintln!("agents: using source face and hair: {err:#}");
+                    (PortraitHair::Source, PortraitHair::Source.into())
                 })
         } else {
-            (PortraitHair::Source, PortraitHair::Source)
+            (PortraitHair::Source, PortraitHair::Source.into())
         };
         let cook = eo_agents::library::CookOptions {
             portrait_hair,
@@ -4411,7 +4436,7 @@ impl AgentRuntime {
             metahuman_actor: args.metahuman_actor.clone(),
             metahuman_fit: args.metahuman_fit.clone(),
             metahuman_crowd: args.metahuman_crowd.clone(),
-            actor_hair, test_character, coupe, rail_ground: rt.ground.clone(),
+            actor_style, test_character, coupe, rail_ground: rt.ground.clone(),
         };
         rt.recipe = Some(recipe.clone());
         let footprints_slot = rt.model_footprints.clone();
@@ -8383,6 +8408,33 @@ mod tests {
     }
 
     #[test]
+    fn portrait_sculpt_preserves_the_cut_and_respects_the_launch_switch() {
+        use eo_assets::material_live::LiveRecords;
+        use eo_data::scoped::Layer;
+        let mut settings = LiveRecords::default();
+        settings.add_settings().unwrap();
+        let read = |s: &mut LiveRecords, flags: &[&str]| {
+            let raw = flags.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+            let args = crate::parse_args_from(&raw).unwrap();
+            let style = portrait_style(s, PortraitHair::SidePart, args.npc.portrait_sculpt).unwrap();
+            assert_eq!(style.hair, PortraitHair::SidePart);
+            (style.contour, style.brow_width)
+        };
+        let on = ["--portrait-sculpt"];
+        assert_eq!(read(&mut settings, &[]), (0., 1.));
+        assert_eq!(read(&mut settings, &on), (1., 0.60));
+        assert_eq!(read(&mut LiveRecords::default(), &on), (1., 0.60));
+        let layer = |at: &str| Layer { at: serde_json::from_str(at).unwrap(), ..Layer::default() };
+        settings.set_layer(layer(r#"{
+            "world":{"npc/portrait.actor_contour":0.25,"npc/portrait.actor_brow_width":0.75},
+            "city/sf":{"npc/portrait.actor_contour":0.5}
+        }"#)).unwrap();
+        assert_eq!(read(&mut settings, &on), (0.5, 0.75));
+        assert_eq!(read(&mut settings, &["--portrait-sculpt", "--no-portrait-sculpt"]), (0., 1.));
+        assert!(settings.set_layer(layer(r#"{"world":{"npc/portrait.actor_brow_width":0.12}}"#)).is_err());
+    }
+
+    #[test]
     fn portrait_hair_resolves_the_cast_and_one_walker_before_cooking() {
         use eo_assets::material_live::LiveRecords;
         use eo_data::scoped::Layer;
@@ -8415,6 +8467,8 @@ mod tests {
         assert!(matches!(read(&mut s, &[]), (Crop, Crop)));
         s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"ponytail"}}"#)).unwrap();
         assert!(matches!(read(&mut s, &[]), (Ponytail, Ponytail)));
+        s.set_layer(layer(r#"{"world":{"npc/portrait.actor_hair":"waves"}}"#)).unwrap();
+        assert!(matches!(read(&mut s, &[]), (Source, Waves)));
         s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"varied","npc/portrait.actor_hair":"ponytail"}}"#)).unwrap();
         assert!(matches!(read(&mut s, &[]), (Varied, Ponytail)));
         assert!(s.set_layer(layer(r#"{"world":{"npc/portrait.hair":"unknown"}}"#)).is_err());
@@ -8460,7 +8514,7 @@ mod tests {
             metahuman_actor: args.metahuman_actor,
             metahuman_fit: args.metahuman_fit,
             metahuman_crowd: args.metahuman_crowd,
-            actor_hair: PortraitHair::Source,
+            actor_style: PortraitHair::Source.into(),
             test_character: None,
             coupe: None,
             rail_ground: Ground::Flat,

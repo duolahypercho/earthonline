@@ -3623,7 +3623,7 @@ fn portrait_roots_follow_the_sculpted_forehead() {
     use super::BodyStyle;
     use crate::PortraitHair;
 
-    for cut in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail] {
+    for cut in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail, PortraitHair::Waves] {
         for index in [1, 6, 9] {
             let mut s = BodyStyle::Closeup.shape(index, 0);
             s.portrait_hair = cut;
@@ -3654,7 +3654,7 @@ fn portrait_locks_follow_each_head_at_all_distances() {
     use crate::PortraitHair;
 
     for (body, index) in [(BodyStyle::Original, 3), (BodyStyle::CloseupTraining, 0)] {
-        for cut in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail] {
+        for cut in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail, PortraitHair::Waves] {
             let mut previous = usize::MAX;
             for detail in 0..4 {
                 let mut s = body.shape(index, detail);
@@ -3702,7 +3702,7 @@ fn changing_the_cut_preserves_authored_skin_triangles() {
     let mut s = BodyStyle::CloseupTraining.shape(0, 0);
     let original = corners(&Mesh::build(&s));
     assert!(original.iter().any(|(face, _, _)| face.is_some()));
-    for cut in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail] {
+    for cut in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail, PortraitHair::Waves] {
         s.portrait_hair = cut;
         let changed = corners(&Mesh::build(&s));
         assert_eq!(original.len(), changed.len());
