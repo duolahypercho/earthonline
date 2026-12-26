@@ -70,7 +70,7 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
     var out: UwView;
     out.clip = vec4<f32>(f32(i32(vi & 1u) * 4 - 1), f32(i32(vi >> 1u) * 4 - 1), 0.0, 1.0);
     out.to_near = vec3f(0.);
-    if UW_DIVE_DETAIL || UW_WAVE_OPTICS { out.to_near = uw_relative_near(out.clip.xy); }
+    if UW_DIVE_DETAIL || UW_WAVE_OPTICS || UW_WATER_LINE { out.to_near = uw_relative_near(out.clip.xy); }
     // Across the near plane depth below the tangent wave is affine in screen XY.
     // If all four corners and the eye are well above the meniscus & near-plane seal band, every fragment would discard.
     let wet_margin = select(-0.001, -0.040, UW_MENISCUS);
@@ -85,6 +85,9 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
             if UW_DIVE_DETAIL || UW_WAVE_OPTICS { delta = uw_relative_near(corner); }
             wet_corner = wet_corner || d0_vs - delta.y + dot(slope_eff, delta.xz) > wet_margin;
         }
+        // (`--water-line`) a ripple can still cut the near plane within 0.6 m,
+        // and a draining sheet covers a port that is already out
+        if (UW_WATER_LINE && (d0_vs > -0.6 || wu.particles.z > 0.0)) { wet_corner = true; }
         if (!wet_corner) {out.clip = vec4f(0., 0., 0., 1.);}
     }
     out.level = y;
@@ -132,6 +135,10 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
             // (the depth a passing crest does not move, as the daylight's above)
             out.exposure = uw_meter(ocean, mix(depth, max(wu.grid.z - wu.cam.y, 0.0), smoothstep(0.08, 1.5, depth)), wu.fwd.y, out.window_zenith);
         }
+    }
+    if UW_WATER_LINE {
+        // one camera: the air's exposure at the surface, opening with depth
+        out.exposure = mix(vec3f(1.0), out.exposure, smoothstep(0.0, 1.5, y - wu.cam.y));
     }
     out.sway = vec2f(0.);
     if UW_MOTES {
@@ -768,6 +775,46 @@ fn uw_display(shown: vec3f, pos: vec4f, dims: vec2f) -> vec4f {
     return finish_color(shown, pos, dims);
 }
 
+// (`--water-line`) The sheet running off the port after it comes out, `age` s
+// ago: it parts from the top and slides down, faster where it is thick, in
+// uneven fingers, and thins as it goes. It only bends the view: a film's slope
+// turns a ray by (n - 1) = 0.33 of it. INFERRED: the speed, the fingers and the
+// thickness, set from how a dome port clears in about a second.
+fn uw_drain_noise(p: vec2f) -> f32 {
+    let c = floor(p);
+    let f = fract(p);
+    let s = f * f * (3.0 - 2.0 * f);
+    let h = vec4f(dot(c, vec2f(127.1, 311.7)), dot(c + vec2f(1.0, 0.0), vec2f(127.1, 311.7)), dot(c + vec2f(0.0, 1.0), vec2f(127.1, 311.7)), dot(c + vec2f(1.0, 1.0), vec2f(127.1, 311.7)));
+    let r = fract(sin(h) * 43758.5453);
+    return mix(mix(r.x, r.y, s.x), mix(r.z, r.w, s.x), s.y);
+}
+
+fn uw_drain_thickness(uv: vec2f, age: f32) -> f32 {
+    let t = age / 1.1;
+    let finger = uw_drain_noise(vec2f(uv.x * 11.0, 3.7)) * 0.7 + uw_drain_noise(vec2f(uv.x * 29.0, 9.1)) * 0.3;
+    // the receding edge, from above the frame to below it
+    let front = -0.25 + t * t * 0.7 + t * (0.45 + 1.1 * finger);
+    let sheet = smoothstep(front, front + 0.06, uv.y);
+    // the thicker rim at the edge and the ripples left in the sheet
+    let rim = exp(-pow((uv.y - front - 0.04) / 0.03, 2.0));
+    let ripple = uw_drain_noise(vec2f(uv.x * 23.0, (uv.y - age * 0.9) * 7.0));
+    return (sheet * (0.25 + 0.55 * ripple) + rim * 0.9) * (1.0 - smoothstep(0.55, 1.0, t));
+}
+
+fn uw_drain(uv: vec2f, pos: vec4f, dims: vec2f, age: f32) -> vec4f {
+    let h = uw_drain_thickness(uv, age);
+    if (h <= 0.01) {
+        discard;
+    }
+    let e = 0.004;
+    let grad = vec2f(uw_drain_thickness(uv + vec2f(e, 0.0), age) - h, uw_drain_thickness(uv + vec2f(0.0, e), age) - h) / e;
+    let bent = clamp(uv - clamp(grad * 0.0033, vec2f(-0.05), vec2f(0.05)), vec2f(0.001), vec2f(0.999));
+    let seen = uw_finite3(textureSampleLevel(w_scene, w_clamp, w_scene_uv(bent), 0.0).rgb, vec3f(0.0));
+    let out = uw_display(seen, pos, dims);
+    let cover = clamp(h * 4.0, 0.0, 1.0);
+    return vec4f(out.rgb * cover, cover);
+}
+
 @fragment
 fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(w_depth));
@@ -775,7 +822,7 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let near_h = wu.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
     var to_near = near_h.xyz / near_h.w - wu.cam.xyz;
-    if UW_DIVE_DETAIL || UW_WAVE_OPTICS { to_near = i.to_near; }
+    if UW_DIVE_DETAIL || UW_WAVE_OPTICS || UW_WATER_LINE { to_near = i.to_near; }
     let ray = normalize(to_near);
     let pixel_cone = 0.5 * max(length(dpdx(ray)), length(dpdy(ray)));
     let d0 = i.level - wu.cam.y;
@@ -791,10 +838,19 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     // On upward rays that have already exited by that plane the actual
     // sky and bank are visible. Wet those pixels as the lens front dips.
     let lake_delta = min(to_near.y, to_near.y * wu.inland_bed.w);
-    let d_near = select(d0 - rise * length(to_near) + near_seal, d0 - lake_delta, inland);
+    var d_near = select(d0 - rise * length(to_near) + near_seal, d0 - lake_delta, inland);
+    var split = d0 <= 0.0 || (inland && !UW_MENISCUS);
+    if (UW_WATER_LINE && !inland && abs(d0) < 2.0) {
+        // (`--water-line`) the drawn surface at this pixel of the near plane,
+        // its short waves included
+        let at = wu.cam.xyz + to_near;
+        w_expo_set(wu.cam.xz);
+        d_near = uw_height(at.xz, 0.02) - at.y;
+        split = true;
+    }
     // Rasterization clips the sea inside the near plane. Continue the
     // wave across that plane so a crossing can show both media in a frame.
-    let dry = (d0 <= 0.0 || (inland && !UW_MENISCUS)) && d_near <= 0.0;
+    let dry = split && d_near <= 0.0;
     // (`--no-waterline-meniscus`: a hard edge) Where the surface crosses the
     // lens, water clings to it: a film thinning above the line and a meniscus
     // whose curved face bends the light away (a dark band) and, at its foot,
@@ -818,6 +874,9 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         film = 0.28 * exp(-uw_mx * uw_mx / select(0.22, 0.36, s < 0.0));
         foot = 0.42 * exp(-(uw_mx - 0.85) * (uw_mx - 0.85) / 0.055);
         film_pixel = dry && s > -1.4 * w;
+    }
+    if (UW_WATER_LINE && dry && !film_pixel && wu.particles.z > 0.0) {
+        return uw_drain(uv, i.clip, dims, wu.particles.z);
     }
     if !UW_DIVE_DAYLIGHT && dry && !film_pixel { discard; }
     let start = select(0.0, max(d0 / min(rise, -1e-5), 0.0), d0 < 0.0);

@@ -1138,7 +1138,7 @@ impl Flags {
                 s if eo_render::far_cars::accepts(s) => {} // read by eo-render (far_cars.rs)
                 s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
                 s if eo_render::lens_detail::accepts(s) => {} // read by eo-render (lens_detail.rs)
-                s if eo_render::still_water::accepts(s) || eo_render::lit_rain::accepts(s) || eo_render::long_reflections::accepts(s) || eo_render::rain_beads::accepts(s) || eo_render::bay_water::accepts(s) => {} // read by eo-render (the water's switches)
+                s if eo_render::still_water::accepts(s) || eo_render::lit_rain::accepts(s) || eo_render::long_reflections::accepts(s) || eo_render::rain_beads::accepts(s) || eo_render::bay_water::accepts(s) || eo_render::water_line::accepts(s) => {} // read by eo-render (the water's switches)
                 s if eo_render::crown_gaps::accepts(s) => {} // read by eo-render (crown_gaps.rs)
                 s if eo_render::crown_form::accepts(s) => {} // read by eo-render (crown_form.rs)
                 s if eo_render::crown_rim::accepts(s) => {} // read by eo-render (crown_rim.rs)
