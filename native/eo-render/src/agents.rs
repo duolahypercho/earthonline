@@ -368,13 +368,14 @@ pub fn pack_crowd_person_realism_ext(
 }
 
 /// Specialize `agents_draw.wgsl` with `SF_NPC_REALISM = true` and the flat per-vertex anatomical
-/// role varying (`@location(10)`) when `npc_realism()` is enabled. No-op when disabled.
+/// role varying when enabled. Location 10 carries rest positions for car damage
+/// or sample roles for the people receiver. Both can run with NPC shading.
 pub(crate) fn specialize_npc_realism(src: String) -> String {
     if !npc_realism() {
         return src;
     }
     src.replacen("const SF_NPC_REALISM: bool = false;", "const SF_NPC_REALISM: bool = true;", 1)
-        .replacen("// NPC_REALISM_OUT", "@location(10) @interpolate(flat) person_role: u32,", 1)
+        .replacen("// NPC_REALISM_OUT", "@location(11) @interpolate(flat) person_role: u32,", 1)
         .replacen(
             "fn ag_person_vrole(in: AgOut) -> u32 { return 0u; }",
             "fn ag_person_vrole(in: AgOut) -> u32 { return in.person_role; }",
@@ -6146,6 +6147,7 @@ mod tests {
             assert_eq!(super::specialize_npc_realism(base_raw.clone()), base_raw);
             assert!(base_raw.contains("const SF_NPC_REALISM: bool = false;"));
             assert!(!base_raw.contains("@location(10)"));
+            assert!(!base_raw.contains("@location(11)"));
 
             for on in [false, true] {
                 super::with_npc_realism(on, || {
@@ -6164,10 +6166,11 @@ mod tests {
                                 );
                                 let draw_src = super::specialize_npc_realism(draw_base);
                                 assert_eq!(draw_src.contains("const SF_NPC_REALISM: bool = true;"), on);
-                                assert_eq!(draw_src.contains("@location(10) @interpolate(flat) person_role: u32,"), on);
+                                assert_eq!(draw_src.contains("@location(11) @interpolate(flat) person_role: u32,"), on);
 
                                 let people_src = draw_src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 2u;", 1);
-                                for (label, src) in [("mixed", &draw_src), ("people", &people_src)] {
+                                let damaged = crate::agents_dents::splice(&draw_src).expect("mixed agent shader supports car damage");
+                                for (label, src) in [("mixed", &draw_src), ("people", &people_src), ("mixed with damage", &damaged)] {
                                     let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
                                         panic!("npc_realism={on} gen={generated} {label}: {}", e.emit_to_string(src))
                                     });
