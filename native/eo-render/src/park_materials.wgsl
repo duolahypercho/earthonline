@@ -1096,8 +1096,8 @@ fn wp_inland_albedo(openness: f32, sediment: f32, depth: f32, ray_length: f32, b
 // Soft limit of a pond's surface slope by its openness (the basin-size proxy
 // in the vertex colour). A sheltered basin keeps its banks' reflections whole;
 // an open lake may carry wind waves.
-const STILL_SLOPE_SHELTERED: f32 = 0.03;
-const STILL_SLOPE_OPEN: f32 = 0.15;
+const STILL_SLOPE_SHELTERED: f32 = 0.015;
+const STILL_SLOPE_OPEN: f32 = 0.08;
 fn still_water_slope(slope: vec2<f32>, openness: f32) -> vec2<f32> {
     let limit = mix(STILL_SLOPE_SHELTERED, STILL_SLOPE_OPEN, smoothstep(0.1, 0.8, openness));
     return slope * (limit / sqrt(limit * limit + dot(slope, slope)));
