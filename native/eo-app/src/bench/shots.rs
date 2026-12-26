@@ -2305,22 +2305,32 @@ fn portrait_walker(
     Ok(owner.id)
 }
 
+/// Match the simulation key, including the region. An instance index can
+/// change on the camera repost and several walkers may wear the same mesh.
+fn street_walker_index(slots: &[eo_agents::feed::WalkerSlot], key: u64) -> Result<usize> {
+    let mut matches = slots.iter().filter(|s| s.id == key);
+    let index = matches.next().with_context(|| format!("missing street walker {key}"))?.index;
+    anyhow::ensure!(matches.next().is_none() && slots.iter().filter(|s| s.index == index).count() == 1,
+        "ambiguous street walker {key}");
+    Ok(index)
+}
+
 fn portrait_aim_height(spec: &Value, default: f32, crown_m: f32) -> Result<f32> {
     let Some(aim) = spec.get("aim_height_m") else { return Ok(default) };
     let metres = aim.as_f64().filter(|m| m.is_finite()).context("portrait aim_height_m must be finite")?;
     Ok(metres.clamp(0.0, f64::from(crown_m)) as f32)
 }
 
-/// `"frame": {"npc": "face" | "conversation" | "portrait", "distance_m", "height_m", "side_deg", "within_m"}`:
-/// For a portrait, `aim_height_m` sets the aim above the feet independently of eye height.
-/// frames a real simulated street pedestrian (or conversing pair) cleanly after placement while
-/// keeping `ordered == true` (zero `hide_near`) so near-field Hero HD heads, SSSS, wet cornea
-/// eyes, co-articulated lip-sync, and `--npc-realism` remain active.
+/// Frame a simulated pedestrian or pair after placement. A portrait follows
+/// the installed actor. A face can name the walker ID from a crowd capture.
+/// Both accept an aim height independent of the camera's own height.
 fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
     use eo_sim::output::SocialState;
     let mode = spec.get("npc").and_then(Value::as_str).unwrap_or("face");
+    let requested = spec.get("walker_id").map(|v| v.as_u64().context("walker_id must be unsigned")).transpose()?;
+    anyhow::ensure!(requested.is_none() || mode == "face", "walker_id requires npc face");
     let Some(lib) = io.agents.lib.clone() else {
-        anyhow::ensure!(mode != "portrait", "portrait framing requires an agent library");
+        anyhow::ensure!(mode != "portrait" && requested.is_none(), "portrait framing requires an agent library");
         return Ok(json!({ "found": false, "why": "no agent library" }));
     };
     let num = |k: &str, d: f32| spec.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32);
@@ -2361,6 +2371,11 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
     let portrait_id = if mode == "portrait" {
         let model = lib.meta.metahuman_actor.as_ref().and_then(|cast| cast.models.first().copied());
         Some(portrait_walker(model, &mut people, &slots, within)?)
+    } else if let Some(key) = requested {
+        let index = street_walker_index(&slots, key)?;
+        people.retain(|(i, _, _)| *i == index);
+        anyhow::ensure!(people.len() == 1, "walker {key} is not an outdoor subject within {within} m");
+        Some(key)
     } else {
         None
     };
@@ -2487,7 +2502,11 @@ fn frame_npc(io: &mut Io, spec: &Value, cam: &mut Camera) -> Result<Value> {
     let mut aim_height = head_h - 0.05;
     if portrait_id.is_some() {
         let a = people[0].1;
-        let crown = eo_agents::rig::head(&lib, a)
+        let head = eo_agents::rig::head(&lib, a);
+        if requested.is_some() && let Some(h) = &head {
+            aim_height = h.centre.y - feet.y;
+        }
+        let crown = head
             .map(|head| head.crown.y - feet.y)
             .filter(|height| height.is_finite() && *height > 0.0)
             .or_else(|| lib.meta.metahuman_actor.as_ref()?.stature_for(a.model).map(|h| h * a.scale))
@@ -2962,7 +2981,8 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         io.agents.driver_eye = Some(cam.eye);
     }
     let frame = shot.info.get("input").and_then(|i| i.get("frame"));
-    let portrait = frame.is_some_and(|spec| spec["npc"] == "portrait");
+    let portrait = frame.is_some_and(|spec| spec["npc"] == "portrait" ||
+        (spec["npc"] == "face" && spec.get("walker_id").is_some()));
     let pool = shot.info.get("input").and_then(|i| i["walker_pool"].as_u64()).map(|n| n as usize);
     let mut agents = io.place_agents_after(shot.focus, &cam, steps, deadline, portrait, pool);
     if let Some(end) = deadline {
@@ -3006,7 +3026,7 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     io.agents.extras = shot.extras.clone();
     // (`"frame"`) the camera turned on the nearest creature or pedestrian the simulation placed.
-    let framed = frame.map(|spec| {
+    let mut framed = frame.map(|spec| {
         if spec.get("npc").is_some() {
             frame_npc(io, spec, &mut cam)
         } else {
@@ -3150,6 +3170,20 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         || crate::flags::rendering_status(io.renderer),
         |model, index, placement| io.agents.capture_walker_id(model, index, placement),
     );
+    if let Some(face) = framed.as_mut().filter(|f| f["npc"] == "face")
+        && let Some(id) = face["walker_id"].as_u64()
+    {
+        let index = street_walker_index(io.agents.capture_walker_slots(), id)?;
+        let gpu = io.renderer.agents.get().context("walker framing requires the agent renderer")?;
+        let feed = io.agents.snapshot();
+        let person = feed.get(index).context("walker outside final feed")?;
+        anyhow::ensure!(index < gpu.count() as usize && face["model"] == person.model
+            && person.scale > 0.0, "walker {id} missing or changed after camera selection");
+        face["agent_index"] = json!(index);
+        face["scale"] = json!(person.scale);
+        face["outfit"] = json!(person.color);
+        face["live_pose"] = json!(gpu.hero().is_some_and(|hero| hero.claimed_agent_indices().contains(&(index as u32))));
+    }
     if let Some(subject) = framed.as_ref().filter(|f| f["npc"] == "portrait") {
         check_portrait_upload(subject, rendering.as_ref()).with_context(|| format!("shot \"{}\"", shot.name))?;
     }
@@ -3551,6 +3585,19 @@ mod tests {
         assert!(portrait_walker(Some(42), &mut candidates.clone(), &slots[..1], 60.0).unwrap_err().to_string().contains("no outdoor portrait walker"));
         assert!(portrait_walker(Some(42), &mut candidates.clone(), &[slot(1, 8), slot(2, 9)], 60.0).is_err());
         assert!(portrait_walker(Some(42), &mut candidates.clone(), &[slot(2, 8), slot(2, 9)], 60.0).is_err());
+    }
+
+    #[test]
+    fn shot_portrait_follows_the_region_and_walker_after_reposting() {
+        let slot = |index, id| eo_agents::feed::WalkerSlot {
+            index, id, held: None, action: None, feet: [0.0; 3], style: 0, phase: 0.0, stride_m: 0.0,
+        };
+        let key = (3u64 << 32) | 7;
+        assert_eq!(street_walker_index(&[slot(4, 7), slot(5, key)], key).unwrap(), 5);
+        assert_eq!(street_walker_index(&[slot(1, key), slot(7, 7)], key).unwrap(), 1);
+        assert!(street_walker_index(&[slot(1, 7)], key).is_err());
+        assert!(street_walker_index(&[slot(1, key), slot(1, 7)], key).is_err());
+        assert!(street_walker_index(&[slot(1, key), slot(2, key)], key).is_err());
     }
 
     #[test]
