@@ -901,6 +901,15 @@ pub struct SwardGpu {
     active: AtomicBool,
 }
 
+fn draw_uniform(lit: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: 1,
+        visibility: if lit { wgpu::ShaderStages::VERTEX_FRAGMENT } else { wgpu::ShaderStages::VERTEX },
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+        count: None,
+    }
+}
+
 impl SwardGpu {
     #[allow(clippy::too_many_arguments)]
     /// (the lab) The draw pipeline built again from the shader sources in force.
@@ -1108,8 +1117,7 @@ impl SwardGpu {
         });
         let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sw-data-bgl"),
-            // The canopy shading path also reads SwDraw from the fragment stage.
-            entries: &[entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)), entry(1, vf, ubuf)],
+            entries: &[entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)), draw_uniform(light::on())],
         });
         let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("sw-data-bg"), layout: &data_bgl, entries: &[bge(0, &clumps_buf), bge(1, &draw_u)] });
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
