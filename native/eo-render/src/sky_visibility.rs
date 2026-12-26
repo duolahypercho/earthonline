@@ -347,8 +347,43 @@ pub(crate) fn fill_source() -> String {
     let text = crate::wgsl!("sky_visibility.wgsl");
     let (common, fill) = text.split_once("// sv:fill\n").expect("sky_visibility.wgsl parts");
     let fill = fill.split_once("// sv:read\n").expect("sky_visibility.wgsl parts").0;
+    let fill = if crate::lumen_haze::launched() { with_walls(fill) } else { fill.to_owned() };
     let mut s = crate::rt_scene::module_source(&format!("{common}{fill}"));
     crate::rt_gi::lumen::hit_cache::hits_read_cells(&mut s, "sv.eye.xyz");
+    s
+}
+
+/// The directions of a cell's wall table (walls.wgsl SV_WALL_TEXELS).
+pub(crate) const WALL_TEXELS: u64 = 100;
+
+/// Bytes of the wall table's buffer, which only `--lumen-haze` has.
+pub(crate) fn wall_bytes() -> u64 {
+    cell_bytes() / CELL_BYTES * WALL_TEXELS * 4
+}
+
+/// What a module that writes or reads the wall table starts with.
+pub(crate) fn walls_source() -> &'static str {
+    crate::wgsl!("sky_visibility/walls.wgsl").split_once("// sv:walls-fill\n").expect("walls.wgsl parts").0
+}
+
+/// The fill's part of sky_visibility.wgsl with each cell's wall table written too.
+fn with_walls(fill: &str) -> String {
+    let writes = crate::wgsl!("sky_visibility/walls.wgsl").split_once("// sv:walls-fill\n").expect("walls.wgsl parts").1;
+    let mut s = format!("{}{writes}{fill}", walls_source());
+    for (at, to) in [
+        // a ray's plane: people, cars and panes are passed here as for the light
+        (
+            "    if (!h.hit || (h.flags & RT_HF_WATER) != 0u) {\n",
+            "    sv_note(h.hit && (h.flags & (RT_HF_WATER | RT_HF_PERSON | RT_HF_CAR_PAINT | RT_F_GLASS)) == 0u, h.n, d, h.t);\n    if (!h.hit || (h.flags & RT_HF_WATER) != 0u) {\n",
+        ),
+        (
+            "    sv_ray[lane] = sv_light(p, sv_dir(lane), lane);\n    workgroupBarrier();\n",
+            "    sv_ray[lane] = sv_light(p, sv_dir(lane), lane);\n    sv_planes[lane] = sv_hit_plane;\n    workgroupBarrier();\n    sv_wall_texel(lane, sv_slot(level, ask.xyz));\n",
+        ),
+    ] {
+        assert_eq!(s.matches(at).count(), 1, "--lumen-haze: {at}");
+        s = s.replace(at, to);
+    }
     s
 }
 
@@ -374,6 +409,15 @@ pub(crate) struct SkyVisibility {
     fill_bind: Mutex<Option<(Cells, wgpu::BindGroup)>>,
     pub read_layout: wgpu::BindGroupLayout,
     pub read_bind: wgpu::BindGroup,
+    /// (`--lumen-haze`) The cells' wall tables; none without the switch.
+    pub walls: Option<Walls>,
+}
+
+/// The wall tables, and what the haze binds in place of `read_bind`: the same and the tables.
+pub(crate) struct Walls {
+    buffer: wgpu::Buffer,
+    pub layout: wgpu::BindGroupLayout,
+    pub bind: wgpu::BindGroup,
 }
 
 impl SkyVisibility {
@@ -391,6 +435,10 @@ impl SkyVisibility {
         let layout = |entries: &[wgpu::BindGroupLayoutEntry]| d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("sky-visibility"), entries });
         let mut entries = vec![entry(0, wgpu::BufferBindingType::Uniform), entry(1, held(false)), entry(2, held(true))];
         entries.extend([31, 32].map(crate::rt_gi::lumen::hit_cache::lookup_entry));
+        let launched = crate::lumen_haze::launched();
+        if launched {
+            entries.push(entry(4, held(false)));
+        }
         let fill_layout = layout(&entries);
         let read_layout = layout(&[entry(0, wgpu::BufferBindingType::Uniform), entry(3, held(true))]);
         let read_bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -400,11 +448,20 @@ impl SkyVisibility {
                 wgpu::BindGroupEntry { binding: 3, resource: cells.as_entire_binding() },
             ],
         });
+        let walls = launched.then(|| {
+            let table = buffer("sky-visibility-walls", wall_bytes(), U::STORAGE);
+            let haze = layout(&[entry(0, wgpu::BufferBindingType::Uniform), entry(3, held(true)), entry(4, held(true))]);
+            let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("sky-visibility-walls"), layout: &haze,
+                entries: &[(0, &uniform), (3, &cells), (4, &table)].map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }),
+            });
+            Walls { buffer: table, layout: haze, bind }
+        });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sky_visibility.wgsl"), source: wgpu::ShaderSource::Wgsl(fill_source().into()) });
         // group 2 is where the cells' text has its bindings
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky-visibility"), bind_group_layouts: &[Some(scene), None, Some(&fill_layout)], immediate_size: 0 });
         let fill = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("sky-visibility-fill"), layout: Some(&pl), module: &module, entry_point: Some("sv_fill"), compilation_options: Default::default(), cache: None });
-        Self { schedule: Mutex::new(Schedule::new()), uniform, asks, cells, fill, fill_layout, fill_bind: Mutex::new(None), read_layout, read_bind }
+        Self { schedule: Mutex::new(Schedule::new()), uniform, asks, cells, fill, fill_layout, fill_bind: Mutex::new(None), read_layout, read_bind, walls }
     }
 
     /// Casts this frame's cells with the light of the hit cache's `lookup` cells and names.
@@ -432,12 +489,15 @@ impl SkyVisibility {
         let held: Cells = (lookup.0.clone(), lookup.1.clone());
         let mut bound = self.fill_bind.lock().unwrap_or_else(|e| e.into_inner());
         if bound.as_ref().is_none_or(|(k, _)| *k != held) {
-            let entries = [(0, &self.uniform), (1, &self.cells), (2, &self.asks), (31, lookup.0), (32, lookup.1)]
-                .map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() });
+            let entries: Vec<_> = [(0, &self.uniform), (1, &self.cells), (2, &self.asks), (31, lookup.0), (32, lookup.1)]
+                .into_iter()
+                .chain(self.walls.as_ref().map(|w| (4, &w.buffer)))
+                .map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() })
+                .collect();
             let group = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("sky-visibility"), layout: &self.fill_layout, entries: &entries });
             *bound = Some((held, group));
         }
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-visibility"), timestamp_writes: None });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky-visibility"), timestamp_writes: crate::pass_stamps::stamp("sky-visibility").compute() });
         pass.set_pipeline(&self.fill);
         pass.set_bind_group(0, scene, &[]);
         pass.set_bind_group(2, &bound.as_ref().expect("bound above").1, &[]);

@@ -4260,7 +4260,10 @@ mod tests {
             assert!(a.look.sky.taa && a.look.sky.tsr && a.look.sky.bloom, "{line:?}");
             assert_eq!(a.look.sky.drs_target_fps, 0.0, "DRS must stay OFF by default for {line:?}");
             assert!(a.look.sky.taa_polish && a.look.sky.rcas && a.look.sky.auto_exposure_v2, "{line:?}");
-            assert!(a.look.sky.dof && a.look.sky.motion_blur && a.look.sky.bloom_karis && a.look.sky.motion_vectors, "{line:?}");
+            assert!(a.look.sky.motion_blur && a.look.sky.bloom_karis && a.look.sky.motion_vectors, "{line:?}");
+            // Play stays sharp until focus is asked for (`--dof`; play_look_tests.rs).
+            let focus = line[0] != "--play-look";
+            assert_eq!(a.look.sky.dof, focus, "{line:?}");
             assert!((a.look.sky.render_scale - 1.0).abs() < 1e-6, "{line:?}");
             let j = lighting_json(&a);
             assert_eq!(j["tsr"], true);
@@ -4269,7 +4272,7 @@ mod tests {
             assert_eq!(j["taa_polish"], true);
             assert_eq!(j["rcas"], true);
             assert_eq!(j["auto_exposure_v2"], true);
-            assert_eq!(j["dof"], true);
+            assert_eq!(j["dof"], focus);
             assert_eq!(j["motion_blur"], true);
             assert_eq!(j["bloom_karis"], true);
             assert_eq!(j["motion_vectors"], true);

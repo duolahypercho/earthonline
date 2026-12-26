@@ -100,6 +100,13 @@ pub mod layer {
     pub const VERTICAL_FACE: Group = Group::GROUP_7;
     /// Hulls with a separate walking mesh. Their exterior box blocks vehicles and shore.
     pub const BOAT_HULL: Group = Group::GROUP_8;
+    /// (`--struck-joints`) A walker's capsule, and the parts of a person on joints, which are
+    /// PEDESTRIAN too: these keep a body's own parts apart from each other and from walkers.
+    pub const WALKER: Group = Group::GROUP_9;
+    pub const BODY_CORE: Group = Group::GROUP_10;
+    pub const BODY_ARM: Group = Group::GROUP_11;
+    pub const BODY_LEFT_LEG: Group = Group::GROUP_12;
+    pub const BODY_RIGHT_LEG: Group = Group::GROUP_13;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

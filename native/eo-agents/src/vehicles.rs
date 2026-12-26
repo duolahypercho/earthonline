@@ -503,6 +503,7 @@ pub(crate) fn cook_fleet(
     let mut body = cook_model(bytes, lamps, opts.car_materials, opts.car_panels, false, opts.gltf_transmission, &[], maps, opts.vehicle_materials.is_some())?;
     if !opts.gltf_materials { body.extensions.clear(); }
     if opts.cabin_windows { cabin_windows(&mut body); }
+    if opts.high_stop { crate::automotive::high_stop::add(&mut body); }
     Ok(body)
 }
 
@@ -669,7 +670,7 @@ fn cook_model(
                 || (semantic == "VehicleGlass" && matches!(crate::automotive::blender_slot(name).0, "VehicleWindshield")));
             let slot = if front && semantic != "VehicleWindshieldInner" { "VehicleWindshield" }
                 // "Role@finish" is its role with the finishes off too: only the finish is left out
-                else if recognized || (named && source.contains('@')) { semantic } else { source };
+                else if recognized || (named && source.contains('@')) { semantic } else { crate::automotive::without_words(source) };
             let badge = panels && slot == "VehicleChrome" && badge_disc(name, plo, phi);
             let local = match p.material().index() {
                 Some(i) if badge => *mat_index.entry(usize::MAX - 1 - i).or_insert_with(|| {
@@ -692,6 +693,9 @@ fn cook_model(
                     }
                     if car_materials {
                         m.flags |= role_of(slot) << M_ROLE_SHIFT;
+                    }
+                    if source.starts_with("Vehicle") && source.contains(" | window frame") {
+                        m.flags |= crate::M_WINDOW_FRAME;
                     }
                     out.extensions.push(eo_assets::material_extensions::MaterialExtensions::read(&p.material()));
                     out.materials.push(m);

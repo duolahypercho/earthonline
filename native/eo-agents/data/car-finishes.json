@@ -193,7 +193,6 @@
       "note": "The cabin seen through the glass",
       "params": {
         "sky_share": {"value": 0.3, "wgsl": "AG_CAR_CABIN_AO", "source": "estimate, measured in CM5", "note": "the cabin's share of the sky and the ambient light: a car interior sees about a third of the open sky"},
-        "albedo_max": {"value": 0.12, "wgsl": "AG_CF_CABIN_ALBEDO_MAX", "source": "estimate, measured in CM5", "note": "cabin plastics and cloth: dark"},
         "rough": {"value": 0.6, "wgsl": "AG_CF_CABIN_ROUGH", "source": "estimate, measured in CM5", "note": "cabin plastics and cloth: matte (the screen keeps its gloss)"}
       }
     },

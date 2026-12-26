@@ -949,6 +949,26 @@ fn a_placed_car_takes_a_finish_and_its_undo() {
     assert!(s.apply("a", &s.revision(), &set("object.prop", prop)).is_err());
 }
 
+/// A placed car stands with its lamps off, or those it is given lit as the traffic's are.
+#[test]
+fn a_placed_car_takes_lamps() {
+    use eo_sim::output::{FLAG_BRAKING, FLAG_EMERGENCY_STROBE, FLAG_HEADLAMPS, FLAG_STOPPED};
+    let mut s = scene();
+    let key = "object.car";
+    let car = |lamps: Value| json!({"asset":"vehicle/test","position":[0,0,1],"lamps":lamps});
+    s.apply("a", &s.revision(), &set(key, car(json!([])))).unwrap();
+    assert_eq!(s.objects[key].instance(&s.catalog, 0.).flags, u32::from(FLAG_STOPPED), "as before with none");
+    assert!(!serde_json::to_string(&s.objects[key]).unwrap().contains("lamps"));
+    s.apply("a", &s.revision(), &set(key, car(json!(["brake", "headlamps", "warning"])))).unwrap();
+    let lit = u32::from(FLAG_STOPPED | FLAG_BRAKING | FLAG_HEADLAMPS | FLAG_EMERGENCY_STROBE);
+    let at = |t: f64| s.objects[key].instance(&s.catalog, t).flags;
+    assert_eq!(at(0.) & 0xffff & !eo_agents::AGENT_STROBE_PHASE & !eo_agents::AGENT_STROBE_KIND_MASK, lit);
+    assert_ne!(at(0.) & eo_agents::AGENT_STROBE_PHASE, at(0.3) & eo_agents::AGENT_STROBE_PHASE, "the sides take turns");
+    assert!(s.apply("a", &s.revision(), &set(key, car(json!(["neon"])))).is_err());
+    s.catalog.models.insert("person/test".into(), 4);
+    assert!(s.apply("a", &s.revision(), &set("object.who", json!({"asset":"person/test","position":[0,0,1],"lamps":["brake"]}))).is_err());
+}
+
 /// A body's paint is a setting with scope, set by the body's asset or for the world.
 #[test]
 fn a_bodys_paint_is_set_by_its_asset_and_refused_by_name() {

@@ -3,16 +3,16 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 126,
+  "sites": 179,
   "timed": 17,
-  "conditional": 77,
+  "conditional": 130,
   "untimed": 31,
   "unknown": 1
  },
  "by_file": {
   "native/eo-render/src/people_hero.rs": {
    "timed": 0,
-   "conditional": 0,
+   "conditional": 1,
    "untimed": 5,
    "unknown": 0
   },
@@ -30,7 +30,7 @@
   },
   "native/eo-render/src/sky.rs": {
    "timed": 4,
-   "conditional": 9,
+   "conditional": 8,
    "untimed": 2,
    "unknown": 0
   },
@@ -108,7 +108,7 @@
   },
   "native/eo-render/src/props.rs": {
    "timed": 1,
-   "conditional": 3,
+   "conditional": 4,
    "untimed": 1,
    "unknown": 0
   },
@@ -148,6 +148,12 @@
    "untimed": 0,
    "unknown": 0
   },
+  "native/eo-render/src/agents_page_cull.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/ambient.rs": {
    "timed": 2,
    "conditional": 0,
@@ -160,7 +166,43 @@
    "untimed": 0,
    "unknown": 0
   },
+  "native/eo-render/src/city_bins.rs": {
+   "timed": 0,
+   "conditional": 6,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/city_clusters.rs": {
+   "timed": 0,
+   "conditional": 2,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/clouds.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/cluster_draw/brick.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/cluster_draw/raster/shading.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/cluster_draw/raster.rs": {
+   "timed": 0,
+   "conditional": 2,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/cluster_draw/regional.rs": {
    "timed": 0,
    "conditional": 1,
    "untimed": 0,
@@ -184,7 +226,31 @@
    "untimed": 0,
    "unknown": 0
   },
+  "native/eo-render/src/frame_order.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/lab_smoke.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/lawn_blades/regional.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/lawn_blades_pages.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/lawn_blades_reach.rs": {
    "timed": 0,
    "conditional": 1,
    "untimed": 0,
@@ -192,7 +258,7 @@
   },
   "native/eo-render/src/lib.rs": {
    "timed": 4,
-   "conditional": 5,
+   "conditional": 6,
    "untimed": 0,
    "unknown": 1
   },
@@ -204,7 +270,7 @@
   },
   "native/eo-render/src/light_shadow.rs": {
    "timed": 0,
-   "conditional": 2,
+   "conditional": 3,
    "untimed": 0,
    "unknown": 0
   },
@@ -232,6 +298,24 @@
    "untimed": 0,
    "unknown": 0
   },
+  "native/eo-render/src/lumen/scene.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/lumen/scene_radiosity.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/lumen/screen.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/metalfx.rs": {
    "timed": 0,
    "conditional": 5,
@@ -241,6 +325,30 @@
   "native/eo-render/src/motion_blur.rs": {
    "timed": 0,
    "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/people_hero/bounce_light.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/people_hero/inset.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/people_strands/order.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/people_strands/stacks.rs": {
+   "timed": 0,
+   "conditional": 7,
    "untimed": 0,
    "unknown": 0
   },
@@ -256,9 +364,15 @@
    "untimed": 0,
    "unknown": 0
   },
+  "native/eo-render/src/props_page_cull.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
   "native/eo-render/src/radiance_cache.rs": {
    "timed": 1,
-   "conditional": 2,
+   "conditional": 3,
    "untimed": 0,
    "unknown": 0
   },
@@ -276,7 +390,7 @@
   },
   "native/eo-render/src/rt_composite.rs": {
    "timed": 0,
-   "conditional": 2,
+   "conditional": 3,
    "untimed": 0,
    "unknown": 0
   },
@@ -288,7 +402,7 @@
   },
   "native/eo-render/src/rt_gi.rs": {
    "timed": 0,
-   "conditional": 1,
+   "conditional": 4,
    "untimed": 0,
    "unknown": 0
   },
@@ -306,11 +420,35 @@
   },
   "native/eo-render/src/rt_reflect.rs": {
    "timed": 0,
-   "conditional": 2,
+   "conditional": 4,
    "untimed": 0,
    "unknown": 0
   },
   "native/eo-render/src/rt_restir_di.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/rt_scene/grove.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/rt_scene/posed/upload.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/rt_scene/wind/witness.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/rt_scene/wind.rs": {
    "timed": 0,
    "conditional": 1,
    "untimed": 0,
@@ -323,6 +461,36 @@
    "unknown": 0
   },
   "native/eo-render/src/rt_sharc.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/sky_visibility.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/virtual_shadow.rs": {
+   "timed": 0,
+   "conditional": 3,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/virtual_texture/visible.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/water/irradiance.rs": {
+   "timed": 0,
+   "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/water/receiver_mask.rs": {
    "timed": 0,
    "conditional": 1,
    "untimed": 0,
@@ -396,8 +564,15 @@
    "file": "native/eo-render/src/agents_contact.rs",
    "n": 1,
    "kind": "render",
-   "label": "agents-contact",
+   "label": null,
    "timer": "untimed"
+  },
+  {
+   "file": "native/eo-render/src/agents_page_cull.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "people page cull",
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/ambient.rs",
@@ -421,10 +596,101 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/city_bins.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "city-bins-old",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/city_bins.rs",
+   "n": 2,
+   "kind": "compute",
+   "label": "city-bins-old-scatter",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/city_bins.rs",
+   "n": 3,
+   "kind": "render",
+   "label": "city-old-light",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/city_bins.rs",
+   "n": 4,
+   "kind": "render",
+   "label": null,
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/city_bins.rs",
+   "n": 5,
+   "kind": "compute",
+   "label": "city-bins",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/city_bins.rs",
+   "n": 6,
+   "kind": "compute",
+   "label": "city-bins-scatter",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/city_clusters.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "city-clusters-early",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/city_clusters.rs",
+   "n": 2,
+   "kind": "compute",
+   "label": "city-clusters-restore",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/clouds.rs",
    "n": 1,
    "kind": "compute",
    "label": "clouds-shadow",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/cluster_draw/brick.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": null,
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/cluster_draw/raster/shading.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "Nanite visible triangle material submission",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/cluster_draw/raster.rs",
+   "n": 1,
+   "kind": "render",
+   "label": null,
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/cluster_draw/raster.rs",
+   "n": 2,
+   "kind": "render",
+   "label": "Nanite scene ID and depth export",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/cluster_draw/regional.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "regional cluster selection",
    "timer": "conditional"
   },
   {
@@ -463,6 +729,13 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/frame_order.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": null,
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/groundcover/rock.rs",
    "n": 1,
    "kind": "compute",
@@ -484,11 +757,32 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/lawn_blades/regional.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "surveyed lawn roots",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/lawn_blades.rs",
    "n": 1,
    "kind": "compute",
    "label": "lb-cull-plain",
    "timer": "untimed"
+  },
+  {
+   "file": "native/eo-render/src/lawn_blades_pages.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "grass page selection",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/lawn_blades_reach.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "grass page cull",
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/lawn_blades_sward.rs",
@@ -521,48 +815,55 @@
   {
    "file": "native/eo-render/src/lib.rs",
    "n": 4,
-   "kind": "compute",
-   "label": "hzb+cull-late",
+   "kind": "render",
+   "label": "city-probe-resume",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/lib.rs",
    "n": 5,
    "kind": "compute",
+   "label": "hzb+cull-late",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/lib.rs",
+   "n": 6,
+   "kind": "compute",
    "label": "occlusion off",
    "timer": "timed"
   },
   {
    "file": "native/eo-render/src/lib.rs",
-   "n": 6,
+   "n": 7,
    "kind": "compute",
    "label": "water off",
    "timer": "timed"
   },
   {
    "file": "native/eo-render/src/lib.rs",
-   "n": 7,
+   "n": 8,
    "kind": "render",
    "label": "post-resolve-wires-overlay",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/lib.rs",
-   "n": 8,
+   "n": 9,
    "kind": "compute",
    "label": "post-resolve-wires-overlay (off)",
    "timer": "timed"
   },
   {
    "file": "native/eo-render/src/lib.rs",
-   "n": 9,
+   "n": 10,
    "kind": "render",
    "label": "landmark-wires-overlay",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/lib.rs",
-   "n": 10,
+   "n": 11,
    "kind": "compute",
    "label": "landmark-wires-overlay (off)",
    "timer": "timed"
@@ -585,6 +886,13 @@
    "file": "native/eo-render/src/light_shadow.rs",
    "n": 2,
    "kind": "render",
+   "label": null,
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/light_shadow.rs",
+   "n": 3,
+   "kind": "compute",
    "label": null,
    "timer": "conditional"
   },
@@ -708,6 +1016,27 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/lumen/scene.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "Lumen orthographic surface capture and lighting",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/lumen/scene_radiosity.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": null,
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/lumen/screen.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "Lumen closest depth",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/metalfx.rs",
    "n": 1,
    "kind": "compute",
@@ -750,6 +1079,20 @@
    "timer": "conditional"
   },
   {
+   "file": "native/eo-render/src/people_hero/bounce_light.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "hero-bounce-light",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/people_hero/inset.rs",
+   "n": 1,
+   "kind": "render",
+   "label": "portrait key shadow",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/people_hero.rs",
    "n": 1,
    "kind": "compute",
@@ -760,28 +1103,35 @@
    "file": "native/eo-render/src/people_hero.rs",
    "n": 2,
    "kind": "render",
-   "label": "people-hero-sss-mask",
-   "timer": "untimed"
+   "label": "measured scalp coverage",
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/people_hero.rs",
    "n": 3,
+   "kind": "render",
+   "label": null,
+   "timer": "untimed"
+  },
+  {
+   "file": "native/eo-render/src/people_hero.rs",
+   "n": 4,
    "kind": "compute",
    "label": "people-hero-ssss-h",
    "timer": "untimed"
   },
   {
    "file": "native/eo-render/src/people_hero.rs",
-   "n": 4,
+   "n": 5,
    "kind": "render",
    "label": "people-hero-ssss-v",
    "timer": "untimed"
   },
   {
    "file": "native/eo-render/src/people_hero.rs",
-   "n": 5,
+   "n": 6,
    "kind": "render",
-   "label": "people-hero-fur-and-fringe-post",
+   "label": null,
    "timer": "untimed"
   },
   {
@@ -806,6 +1156,62 @@
    "timer": "untimed"
   },
   {
+   "file": "native/eo-render/src/people_strands/order.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "groom-order",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/people_strands/stacks.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "scalp stacks triangles",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/people_strands/stacks.rs",
+   "n": 2,
+   "kind": "render",
+   "label": "scalp stacks record",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/people_strands/stacks.rs",
+   "n": 3,
+   "kind": "render",
+   "label": "scalp stacks record",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/people_strands/stacks.rs",
+   "n": 4,
+   "kind": "compute",
+   "label": "scalp stacks order",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/people_strands/stacks.rs",
+   "n": 5,
+   "kind": "render",
+   "label": "scalp stacks shade",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/people_strands/stacks.rs",
+   "n": 6,
+   "kind": "compute",
+   "label": "scalp stacks blend",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/people_strands/stacks.rs",
+   "n": 7,
+   "kind": "render",
+   "label": "scalp stacks overflow",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/people_strands.rs",
    "n": 1,
    "kind": "compute",
@@ -816,14 +1222,14 @@
    "file": "native/eo-render/src/people_strands.rs",
    "n": 2,
    "kind": "render",
-   "label": "hero-strands-dom-depth",
+   "label": null,
    "timer": "untimed"
   },
   {
    "file": "native/eo-render/src/people_strands.rs",
    "n": 3,
    "kind": "render",
-   "label": "hero-strands-dom-accum",
+   "label": null,
    "timer": "untimed"
   },
   {
@@ -900,21 +1306,35 @@
    "file": "native/eo-render/src/props.rs",
    "n": 3,
    "kind": "compute",
-   "label": "props-cull",
+   "label": "props cull end",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/props.rs",
    "n": 4,
-   "kind": "render",
-   "label": "props-casters",
+   "kind": "compute",
+   "label": "props-cull",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/props.rs",
    "n": 5,
    "kind": "render",
+   "label": "props-casters",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/props.rs",
+   "n": 6,
+   "kind": "render",
    "label": "props-wires",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/props_page_cull.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "prop page cull",
    "timer": "conditional"
   },
   {
@@ -928,12 +1348,19 @@
    "file": "native/eo-render/src/radiance_cache.rs",
    "n": 2,
    "kind": "compute",
-   "label": "radiance-cache-trace-blend",
+   "label": "radiance-cache-motion-and-scroll",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/radiance_cache.rs",
    "n": 3,
+   "kind": "compute",
+   "label": "radiance-cache-trace-blend",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/radiance_cache.rs",
+   "n": 4,
    "kind": "compute",
    "label": "radiance-cache-commit",
    "timer": "conditional"
@@ -955,13 +1382,20 @@
   {
    "file": "native/eo-render/src/rt_composite.rs",
    "n": 1,
+   "kind": "render",
+   "label": "rt-composite-kept",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_composite.rs",
+   "n": 2,
    "kind": "compute",
    "label": "rc-eval-half",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/rt_composite.rs",
-   "n": 2,
+   "n": 3,
    "kind": "render",
    "label": "rt-composite",
    "timer": "conditional"
@@ -983,6 +1417,27 @@
   {
    "file": "native/eo-render/src/rt_gi.rs",
    "n": 1,
+   "kind": "compute",
+   "label": "Lumen probe trace",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_gi.rs",
+   "n": 2,
+   "kind": "compute",
+   "label": "Lumen probe filter",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_gi.rs",
+   "n": 3,
+   "kind": "compute",
+   "label": "Lumen probe integrate",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_gi.rs",
+   "n": 4,
    "kind": "compute",
    "label": "rt-gi",
    "timer": "conditional"
@@ -1019,6 +1474,20 @@
    "file": "native/eo-render/src/rt_reflect.rs",
    "n": 2,
    "kind": "compute",
+   "label": "rt-reflect-lumen-resolve",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_reflect.rs",
+   "n": 3,
+   "kind": "compute",
+   "label": "rt-reflect-temporal",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_reflect.rs",
+   "n": 4,
+   "kind": "compute",
    "label": "rt-glass",
    "timer": "conditional"
   },
@@ -1027,6 +1496,34 @@
    "n": 1,
    "kind": "compute",
    "label": "rt-restir-di",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_scene/grove.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "grove trace poses",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_scene/posed/upload.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "posed prop geometry",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_scene/wind/witness.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "wind leaf witness",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_scene/wind.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "wind leaf poses",
    "timer": "conditional"
   },
   {
@@ -1047,28 +1544,28 @@
    "file": "native/eo-render/src/sky.rs",
    "n": 1,
    "kind": "compute",
-   "label": "sky-noise (once)",
+   "label": "sky-atmosphere",
    "timer": "untimed"
   },
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 2,
    "kind": "compute",
-   "label": "clouds-shadow (underground)",
-   "timer": "timed"
+   "label": "sky-noise (once)",
+   "timer": "untimed"
   },
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 3,
    "kind": "compute",
-   "label": "sky-lights (off)",
-   "timer": "conditional"
+   "label": "clouds-shadow (underground)",
+   "timer": "timed"
   },
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 4,
    "kind": "compute",
-   "label": "sky-lights",
+   "label": null,
    "timer": "conditional"
   },
   {
@@ -1103,14 +1600,14 @@
    "file": "native/eo-render/src/sky.rs",
    "n": 9,
    "kind": "compute",
-   "label": "sky-atmosphere",
-   "timer": "untimed"
+   "label": "sky-volume",
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 10,
-   "kind": "compute",
-   "label": "sky-volume",
+   "kind": "render",
+   "label": "sky-resolve",
    "timer": "conditional"
   },
   {
@@ -1123,9 +1620,9 @@
   {
    "file": "native/eo-render/src/sky.rs",
    "n": 12,
-   "kind": "render",
-   "label": "sky-resolve",
-   "timer": "conditional"
+   "kind": "compute",
+   "label": "sky-bloom (off)",
+   "timer": "timed"
   },
   {
    "file": "native/eo-render/src/sky.rs",
@@ -1138,13 +1635,6 @@
    "file": "native/eo-render/src/sky.rs",
    "n": 14,
    "kind": "compute",
-   "label": "sky-bloom (off)",
-   "timer": "timed"
-  },
-  {
-   "file": "native/eo-render/src/sky.rs",
-   "n": 15,
-   "kind": "compute",
    "label": "sky-bloom",
    "timer": "conditional"
   },
@@ -1156,11 +1646,60 @@
    "timer": "untimed"
   },
   {
+   "file": "native/eo-render/src/sky_visibility.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "sky-visibility",
+   "timer": "conditional"
+  },
+  {
    "file": "native/eo-render/src/surf.rs",
    "n": 1,
    "kind": "render",
    "label": "surf",
    "timer": "untimed"
+  },
+  {
+   "file": "native/eo-render/src/virtual_shadow.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "sun page cull",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/virtual_shadow.rs",
+   "n": 2,
+   "kind": "render",
+   "label": "virtual sun pages",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/virtual_shadow.rs",
+   "n": 3,
+   "kind": "compute",
+   "label": "sun receiver requests",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/virtual_texture/visible.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "vt-visible-tally",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/water/irradiance.rs",
+   "n": 1,
+   "kind": "compute",
+   "label": "sea irradiance",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/water/receiver_mask.rs",
+   "n": 1,
+   "kind": "render",
+   "label": "shot-water-receiver",
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/water.rs",
@@ -1187,7 +1726,7 @@
    "file": "native/eo-render/src/water.rs",
    "n": 4,
    "kind": "render",
-   "label": "water",
+   "label": null,
    "timer": "conditional"
   },
   {

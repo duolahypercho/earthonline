@@ -289,7 +289,7 @@ impl WaterGpu {
         }
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("sea irradiance"),
-            timestamp_writes: None,
+            timestamp_writes: crate::pass_stamps::stamp("sea irradiance").compute(),
         });
         pass.set_pipeline(&r.pipeline);
         pass.set_bind_group(0, scene.bind_group(), &[]);

@@ -30,6 +30,7 @@ pub mod swim; // the swimmer: floating on the drawn sea, the tidal current, the 
 pub mod traffic;
 pub mod traffic_contact;
 pub mod people_contact;
+pub mod people_joints; // a person whom a car knocks down, as parts on joints (`--struck-joints`)
 pub mod tuning;
 pub mod vehicle;
 pub mod weather;

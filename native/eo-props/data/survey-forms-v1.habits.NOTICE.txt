@@ -1,0 +1,5 @@
+survey-forms-v1.habits.json: how each kind of street tree grows, the input of scripts/vegetation/build-survey-forms.py (`--tree-forms`). survey-forms-v1.json.NOTICE.txt holds the digest the shapes were grown from.
+
+The ranges are judged, or read by eye from street photographs used for comparison only: no photograph is held. The table's `judged` and `measurements` fields say which, and name the published shade factors (McPherson et al. 2018). Tree ids are DataSF's (San Francisco Street Tree Inventory, PDDL 1.0).
+
+Licence: Apache-2.0 (original work of Earth Online contributors).

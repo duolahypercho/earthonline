@@ -2,5 +2,5 @@ Pin and provenance of the crash cages (eo-agents automotive/cages.rs; Docs/CAR-M
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: 9e9708c741dbf203a4370da9d59e2b36301c29a685a9e0e2e71da6f0d26416fe (vehicle-cages.json)
-Output sha256: 7b649f3d792b1e6ebfdde8aba1d5d43fef64f92a716ffe29fc57beb16bad7b74 (vehicle-cages.provenance.json)
+Output sha256: 6ca19777528531461152be4070d1e1f07a63f43bca019d32f2aa2e5165e47308 (vehicle-cages.json)
+Output sha256: 7b66c53831c55667c95953df0a44bcfdde946475d8c99ede3ed8ad9216c4acb8 (vehicle-cages.provenance.json)

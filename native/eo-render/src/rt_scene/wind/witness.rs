@@ -230,7 +230,10 @@ impl Probe {
             ],
         });
         {
-            let mut pass = enc.begin_compute_pass(&Default::default());
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("wind leaf witness"),
+                timestamp_writes: crate::pass_stamps::stamp("wind leaf witness").compute(),
+            });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, scene.bind_group(), &[]);
             pass.set_bind_group(1, &bg, &[]);

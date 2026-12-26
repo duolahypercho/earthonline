@@ -26,7 +26,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 OUT = REPO / "native/eo-agents/data/car-decal-frames.json"
-SETS = ["public/assets/vehicles/fleet-v4", "public/assets/vehicles/fleet-v3", "public/assets/vehicles/studio-cars"]
+SETS = ["public/assets/vehicles/fleet-v4", "public/assets/vehicles/fleet-v3", "public/assets/vehicles/studio-cars", "public/assets/vehicles/patrol-sedan"]
 GLASS = {"VehicleGlass", "VehicleGlassTint", "VehicleWindshield"}
 COMP = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}

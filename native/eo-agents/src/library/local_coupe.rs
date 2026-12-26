@@ -178,18 +178,23 @@ fn maps(g: &gltf::Gltf) -> Result<[Vec<u8>; 3]> {
 }
 
 /// What the car's kit (`masks::kit`) gives its library entry.
-struct Kitted {
+pub(super) struct Kitted {
     lods: Vec<crate::catalog::Lod>,
     /// The masks' runs (`super::VehicleMasks::opaque`).
-    opaque: Option<Vec<[u32; 3]>>,
+    pub(super) opaque: Option<Vec<[u32; 3]>>,
     /// (`--car-damage`) the finest level's cage and every level's weights.
-    dents: Option<(crate::automotive::cages::Cage, super::LevelWords)>,
+    pub(super) dents: Option<(crate::automotive::cages::Cage, super::LevelWords)>,
+}
+
+/// A finest level's opaque runs as its masks' (`super::VehicleMasks::opaque`).
+fn mask_runs(body: &crate::vehicles::CookedBody) -> Option<Vec<[u32; 3]>> {
+    Some(body.corner_runs.as_ref()?.iter().filter(|r| !r.glass).map(|r| [r.start, r.count, r.corner]).collect())
 }
 
 impl Kitted {
     /// The parts of the kit of the GLB `sha256` that this run's switches use. A part that does
     /// not fit is said and left out; the car draws without it.
-    fn of(sha256: &str, body: &crate::vehicles::CookedBody, levels: &[Option<crate::vehicles::CookedBody>; 3], opts: CookOptions) -> Option<Self> {
+    pub(super) fn of(sha256: &str, body: &crate::vehicles::CookedBody, levels: &[Option<crate::vehicles::CookedBody>; 3], opts: CookOptions) -> Option<Self> {
         let kit = match crate::automotive::masks::kit::of(sha256) {
             Ok(kit) => kit?,
             Err(e) => {
@@ -197,10 +202,10 @@ impl Kitted {
                 return None;
             }
         };
-        let opaque = kit.mask_files().and(body.corner_runs.as_ref()).map(|r| r.iter().filter(|r| !r.glass).map(|r| [r.start, r.count, r.corner]).collect());
+        let opaque = kit.mask_files().and_then(|_| mask_runs(body));
         let dents = || -> Result<_> {
             let Some(cage) = kit.read_cage()? else { return Ok(None) };
-            let finest = crate::automotive::dent_stream::body_words(&cage, &body.prims, body.vertices.len())?;
+            let finest = crate::automotive::dent_stream::body_words(&cage, &body.prims)?;
             let cache = eo_assets::default_cache_dir();
             let coarser = |k: usize| levels[k].as_ref().map_or_else(|| Ok(vec![]), |l| kit.level_words(&cache, &body.vertices, &finest, &l.vertices));
             let (near, far) = (coarser(1)?, coarser(2)?);
@@ -371,13 +376,21 @@ impl LocalCoupe {
         let mut levels = [None, reduce(22_000, 0.035), reduce(6_000, 0.08)];
         // The lamps' strips are cut out of the body and added to it: its kit's parts are for
         // the GLB as it was.
-        let kit = if lamps.is_some() { None } else { Kitted::of(&self.sha256, &body, &levels, opts) };
+        let mut kit = if lamps.is_some() { None } else { Kitted::of(&self.sha256, &body, &levels, opts) };
         levels[0] = Some(body);
         if let Some(lamps) = lamps {
             // Add the narrow strips after reduction so the clusterer cannot
             // collapse an edge or join a brake segment to the running light.
             for (level, mesh) in levels.iter_mut().flatten().enumerate() {
                 lamps.build(mesh, level);
+            }
+        }
+        if opts.high_stop {
+            for mesh in levels.iter_mut().flatten() {
+                crate::automotive::high_stop::add(mesh);
+            }
+            if let (Some(k), Some(finest)) = (&mut kit, &levels[0]) {
+                k.opaque = k.opaque.take().and_then(|_| mask_runs(finest));
             }
         }
         let mut b = Builder {

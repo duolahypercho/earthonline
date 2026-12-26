@@ -234,6 +234,7 @@ pub const SWITCHES: &[Switch] = &[
         .probe(|_, raw| Some(eo_render::rt_leaf::every_tree::requested(raw.iter()))),
     row("--pane-leaves", "--no-pane-leaves", C::Args, L::Leaves, false, false, "eo-render pane_mirror (the see-through panes' trace)", "(opt-in until its captures) a see-through pane mirrors the trees' own leaves, with --glass-detail and the traced leaf shadows")
         .probe(|_, raw| Some(eo_render::pane_mirror::leaves_requested(raw))),
+    row("--pane-leaf-depth", "--no-pane-leaf-depth", C::CommandLine, L::Leaves, false, false, "eo-render pane_mirror::leaf_depth_packed (rt_leaf's packed cards)", "(on where --pane-leaves and --pane-hit-light are) a leaf in a pane is as shaded as its place in the crown leaves it"),
     row("--species-table", "--no-species-table", C::Args, L::Query, false, true, "eo-props furniture::set_species_table (arbor::species)", "a list tree drawn as its row's street form in the SF species table")
         .probe(|a, _| Some(a.props2.species_table)),
     row("--allometry-fix", "--no-allometry-fix", C::Args, L::Query, false, true, "eo-props furniture::set_allometry_fix", "(with --tree-sizes) the cited allometry overrides and the archetype crown/height range")
@@ -829,6 +830,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-plan-yard-ground", "as --plan-yard-ground"),
     ("--leaf-query-cards-only", "which ray structures the window glass second ray may meet (eo-render rt_scene.rs masks): rays, no plant is drawn otherwise"),
     ("--no-leaf-query-cards-only", "as --leaf-query-cards-only"),
+    ("--rays-leave-stand-ins", "a light ray that begins inside a tree's simpler traced trunk goes on out of it (eo-render rays_leave_stand_ins.rs): rays, no plant is drawn otherwise"),
+    ("--no-rays-leave-stand-ins", "as --rays-leave-stand-ins"),
     ("--canopy-shade", "the trees' and the corridor palms' crowns shading the ground with measured crown optics (eo-look light_truth canopy_shade, LI5.4): light"),
     ("--no-canopy-shade", "as --canopy-shade"),
     ("--rt-canopy", "lightweight tree-crown canopy proxy hulls in RtScene for DDGI radiance-cache occlusion and bounce (eo-render rt_scene.rs): light"),

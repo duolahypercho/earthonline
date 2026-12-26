@@ -201,6 +201,7 @@ pub struct PlayGlobals {
     car_rt_maps: Option<bool>,
     car_damage: Option<bool>,
     crash_crumple: Option<bool>,
+    struck_joints: Option<bool>,
     traffic_street_plan: Option<bool>,
     traffic_incidents: Option<bool>,
     traffic_emergencies: Option<bool>,
@@ -367,6 +368,7 @@ impl PlayGlobals {
         if let Some(v) = self.car_rt_maps { eo_render::agents::set_car_rt_maps(v); }
         if let Some(v) = self.car_damage { eo_player::damage::set_car_damage(v); }
         if let Some(v) = self.crash_crumple { eo_player::vehicle::settings::set_crash_crumple(v); }
+        if let Some(v) = self.struck_joints { eo_player::people_joints::set_struck_joints(v); }
         if let Some(v) = self.traffic_street_plan { crate::agents::set_traffic_street_plan(v); }
         if let Some(v) = self.traffic_incidents { crate::agents::set_traffic_incidents(v); }
         if let Some(v) = self.traffic_emergencies { crate::agents::set_traffic_emergencies(v); }
@@ -724,8 +726,11 @@ fn base_args() -> Args {
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        fleet_v5: false,
+        sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true, // props
@@ -783,12 +788,12 @@ pub(crate) fn daily_life_options(raw: &[String], a: &mut Args) {
     a.vehicle_entry = flag_default(raw, "--vehicle-entry", "--no-vehicle-entry", true);
 }
 
-fn flag_default(raw: &[String], on: &str, off: &str, default: bool) -> bool {
+pub(crate) fn flag_default(raw: &[String], on: &str, off: &str, default: bool) -> bool {
     raw.iter().rev().find(|a| *a == on || *a == off).map_or(default, |a| a == on)
 }
 
 /// Like `flag_default`, where either an individual sub-flag or its canonical group switch may override `default`.
-fn group_flag_default(raw: &[String], on: &str, off: &str, g_on: &str, g_off: &str, default: bool) -> bool {
+pub(crate) fn group_flag_default(raw: &[String], on: &str, off: &str, g_on: &str, g_off: &str, default: bool) -> bool {
     raw.iter()
         .rev()
         .find(|a| *a == on || *a == off || *a == g_on || *a == g_off)
@@ -820,6 +825,13 @@ pub(crate) fn planet_world_for_test(
 #[cfg(test)]
 pub(crate) fn planet_options_for_test(raw: &[String]) -> Result<crate::planet::Options> {
     parse_full(raw).map(|(_, opts, _)| opts.planet)
+}
+
+/// (tests) Whether this `--play` line starts the player at another place than the usual one.
+#[cfg(test)]
+pub(crate) fn starts_elsewhere_for_test(raw: &[String]) -> bool {
+    let o = parse_full(raw).unwrap_or_else(|e| panic!("{raw:?}: {e:#}")).1;
+    o.subway_spawn || o.beaver_spawn || o.gate_drive || o.dive.is_some() || o.spawn.is_some()
 }
 
 /// (tests) Whether `--play`'s parser takes this line.
@@ -1292,8 +1304,13 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-planet-package" => o.planet.package_off = true,
             "--no-fly-mode" | "--no-map-teleport" => {} // read by fly.rs
             "--no-rocketbox" => a.rocketbox = false, // people
+            "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (on in the play look)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
+            "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (on in the play look)
+            "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (on in the play look)
+            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
+            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-rocketbox-motions" => g.rocketbox_motions = Some(false),
             "--no-props" => a.props = false, // props
@@ -1788,6 +1805,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--crash-drive" | "--no-crash-drive" => eo_player::vehicle::settings::set_crash_drive(s == "--crash-drive"),
             // (`--struck-people`; on) a person whom a car hits is thrown as far as measured (main.rs)
             "--struck-people" | "--no-struck-people" => eo_player::people_contact::set_struck_people(s == "--struck-people"),
+            // (`--struck-joints`; on in the play look) a person whom a car hits falls as a body with joints (main.rs)
+            "--struck-joints" | "--no-struck-joints" => eo_player::people_joints::set_struck_joints(s == "--struck-joints"),
             // (`--crash-crumple`; on in the play look) a car folds up against what it hits (main.rs)
             "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
             // (`--crash-sound`; off in the play look too) what the cars strike and scrape is heard (main.rs)
@@ -1850,7 +1869,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::reflected_city::SWITCHES.contains(&s) => {}
             s if eo_render::tower_glass::SWITCHES.contains(&s) => {}
             s if eo_render::pane_weather::SWITCHES.contains(&s) => {}
-            s if eo_render::window_joinery::SWITCHES.contains(&s) => {}
+            s if eo_render::window_joinery::SWITCHES.contains(&s) || eo_render::whole_panes::SWITCHES.contains(&s) => {}
             s if eo_render::window_openings::SCREEN_SWITCHES.contains(&s) => {}
             s if eo_render::window_openings::OPEN_SWITCHES.contains(&s) => {}
             "--scene-light-capture" | "--no-scene-light-capture" | "--one-camera" | "--no-one-camera" | "--sensor-noise" | "--no-sensor-noise" | "--camera-colour" | "--no-camera-colour" | "--camera-curve" | "--no-camera-curve" => {}
@@ -2034,6 +2053,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         }
     }
     if a.game.vehicle_materials { a.look.car_materials = 1; }
+    crate::bus_livery_needs(raw, &mut a);
     o.vehicle.validated()?;
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
@@ -2311,6 +2331,14 @@ fn play_look_defaults_with(
     // 2026-11-30 (blind A/B 6-1-2 against fleet-v3, no frame cost); `--no-fleet-v4` draws fleet-v3's.
     a.fleet_v4 = query("--fleet-v4", "--no-fleet-v4", None);
     a.studio_cars = query("--studio-cars", "--no-studio-cars", Some(("--fleet-v4", "--no-fleet-v4")));
+    // the next road cars (`--fleet-v5`): on in the play look on the owner's word of 2026-12-25;
+    // `--no-fleet-v5` draws the studio car it replaces. A line without the studio cars has none of
+    // these either, unless it asks for them.
+    a.fleet_v5 = query("--fleet-v5", "--no-fleet-v5", Some(("--studio-cars", "--no-studio-cars")));
+    // the new city bus and patrol sedan, on the owner's word of 2026-12-25; their kill switches
+    // draw the fleet's own
+    a.sf_city_bus = query("--sf-city-bus", "--no-sf-city-bus", Some(("--studio-cars", "--no-studio-cars")));
+    a.sf_patrol_sedan = query("--sf-patrol-sedan", "--no-sf-patrol-sedan", Some(("--studio-cars", "--no-studio-cars")));
     g.car_panels = Some(query("--car-panels", "--no-car-panels", Some(("--car-finish", "--no-car-finish"))));
     g.car_density = Some(query("--car-density", "--no-car-density", Some(("--car-finish", "--no-car-finish"))));
     let car_rt = query("--car-rt", "--no-car-rt", None);
@@ -2318,9 +2346,12 @@ fn play_look_defaults_with(
     g.car_rt_maps = Some(car_rt && query("--car-rt-maps", "--no-car-rt-maps", None));
     // cars fold up in a crash (the owner's word, 2026-12-24), with the crash record they fold and
     // are drawn by; the rest of `--car-full` stays opt-in, and `--no-car-full` turns the record off
+    // (online: net.rs `cars_fold`)
     let car_damage = query("--car-damage", "--no-car-damage", Some(("--car-full", "--no-car-full")));
     g.car_damage = Some(car_damage);
     g.crash_crumple = Some(car_damage && query("--crash-crumple", "--no-crash-crumple", None));
+    // the owner's word of 2026-12-25: a person whom a car hits is not one stiff shape
+    g.struck_joints = Some(query("--struck-joints", "--no-struck-joints", None));
     g.traffic_street_plan = Some(query("--traffic-street-plan", "--no-traffic-street-plan", None));
     if a.game.vehicle_materials || a.look.car_lamps > 0 || a.look.car_wet > 0 {
         a.look.car_materials = 1;
@@ -4685,6 +4716,7 @@ mod window {
         if let Some(loc) = &saved { loc.apply_world(&mut resolved)?; }
         let args = &resolved;
         let mut world = load_world(args)?;
+        #[cfg(unix)]
         if live.is_some() {
             crate::scoped_settings::set_city(&world.city);
         }
@@ -9950,6 +9982,22 @@ mod play_defaults_tests {
         // a bench without the play look leaves both to its line
         let (_, _, g) = parse_full(&raw(&["--play", "--bench"])).unwrap();
         assert_eq!((g.car_damage, g.crash_crumple), (None, None));
+    }
+
+    #[test]
+    fn struck_joints_are_a_play_default_with_their_kill_switch() {
+        // (read from the line alone, as above)
+        let of = |line: &[&str]| {
+            let mut g = PlayGlobals::default();
+            play_look_defaults(&raw(line), &mut base_args(), &mut g);
+            g.struck_joints
+        };
+        assert_eq!(of(&["--play"]), Some(true));
+        assert_eq!(of(&["--play", "--no-struck-joints"]), Some(false));
+        assert_eq!(of(&["--no-struck-joints", "--struck-joints"]), Some(true), "the last word wins");
+        let names = play_look_switches();
+        assert!(names.iter().any(|n| n == "--struck-joints") && names.iter().any(|n| n == "--no-struck-joints"));
+        assert_eq!(parse_full(&raw(&["--play", "--bench"])).unwrap().2.struck_joints, None);
     }
 
     #[test]

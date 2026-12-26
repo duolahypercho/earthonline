@@ -11,6 +11,7 @@
 
 pub(crate) mod actor_retarget;
 mod carry;
+pub mod struck; // (`--struck-joints`) a person whom a car knocked down, from the physics' parts
 
 use crate::human_dna::CitizenDna;
 use crate::library::Library;
@@ -29,6 +30,8 @@ use std::collections::HashMap;
 
 pub const LIVE_POSE_JOINTS: usize = 55;
 pub const LIVE_POSE_RADIUS_M: f32 = 22.0;
+/// (`--struck-joints`) As far as someone struck keeps a body near a car (eo-app `sync_people_bodies`).
+pub const STRUCK_RADIUS_M: f32 = 36.0;
 /// The sphere round a body (per unit of its scale) kept in view for the hero.
 pub const HERO_VIEW_SPHERE_M: f32 = 1.4;
 const TORSO_M: f32 = 0.9;
@@ -357,6 +360,30 @@ fn sample_baked_frame(lib: &Library, base: usize, joints: usize, frame: usize, b
 /// multiplied by a different actor's matrices, even at identical phase.
 fn actor_rest(lib: &Library, model: u32) -> Option<&actor_retarget::ActorRest> {
     lib.meta.metahuman_actor.as_ref()?.rest(model)
+}
+
+/// The bind pose that a person's live bones turn from.
+pub fn live_bind(lib: &Library, model: u32) -> Option<&[[f32; 3]]> {
+    let person = lib
+        .meta
+        .people_models
+        .iter()
+        .position(|&pm| pm == model)
+        // The fitted actor copies the first generator model's skeleton
+        // after verifying all pivots, without joining the avatar pool.
+        .or_else(|| lib.meta.metahuman_actor.as_ref().filter(|c| c.models.contains(&model)).map(|_| 0))
+        .or_else(|| {
+            lib.meta
+                .child_models
+                .iter()
+                .position(|&cm| cm == model)
+                .and_then(|ci| lib.meta.child_pools.get(ci).copied())
+        });
+    let group = person.and_then(|pi| lib.meta.motion.person_group.get(pi).copied()).unwrap_or(0) as usize;
+    actor_rest(lib, model)
+        .map(|r| r.bind.as_slice())
+        .or_else(|| lib.meta.motion.group_bind.get(group).map(Vec::as_slice))
+        .filter(|b| b.len() >= LIVE_POSE_JOINTS)
 }
 
 fn blend_sample(p: &mut BipPose, b: &BipPose, t: f32, bind: &[[f32; 3]], rest: Option<&actor_retarget::ActorRest>) {
@@ -1056,6 +1083,9 @@ pub struct LivePosePool {
     states: HashMap<u64, LiveSlotState>,
     portrait_interrupted: bool,
     pub max_slots: usize,
+    /// (`--struck-joints`) The agents that get a slot before anyone nearer: only a live pose shows
+    /// that they fell.
+    pub first: Vec<u32>,
 }
 
 impl LivePosePool {
@@ -1064,6 +1094,7 @@ impl LivePosePool {
             states: HashMap::new(),
             portrait_interrupted: false,
             max_slots: max_slots.clamp(1, HERO_MAX_SLOTS),
+            first: Vec::new(),
         }
     }
 
@@ -1107,6 +1138,9 @@ impl LivePosePool {
     {
         let mut order: Vec<usize> = (0..requests.len()).collect();
         order.sort_by(|&a, &b| requests[a].dist_to_cam.total_cmp(&requests[b].dist_to_cam));
+        if !self.first.is_empty() {
+            order.sort_by_key(|&i| !self.first.contains(&requests[i].agent_index));
+        }
         // Reserve one existing slot for the visible inspection subject.
         // Otherwise nearer walkers behind the camera can exhaust the pose
         // budget before the renderer even sees the selected character.
@@ -1133,28 +1167,8 @@ impl LivePosePool {
                 continue;
             }
             let Some(mesh) = lib.meshes.get(m.meshes[0] as usize) else { continue };
-            let person_idx = lib
-                .meta
-                .people_models
-                .iter()
-                .position(|&pm| pm == req.agent.model)
-                // The fitted actor copies the first generator model's skeleton
-                // after verifying all pivots, without joining the avatar pool.
-                .or_else(|| lib.meta.metahuman_actor.as_ref().filter(|c| c.models.contains(&req.agent.model)).map(|_| 0))
-                .or_else(|| {
-                    lib.meta
-                        .child_models
-                        .iter()
-                        .position(|&cm| cm == req.agent.model)
-                        .and_then(|ci| lib.meta.child_pools.get(ci).copied())
-                });
-            let group_idx = person_idx
-                .and_then(|pi| lib.meta.motion.person_group.get(pi).copied())
-                .unwrap_or(0) as usize;
             let rest = actor_rest(lib, req.agent.model);
-            let Some(bind) = rest.map(|r| r.bind.as_slice())
-                .or_else(|| lib.meta.motion.group_bind.get(group_idx).map(Vec::as_slice))
-                .filter(|b| b.len() >= LIVE_POSE_JOINTS) else {
+            let Some(bind) = live_bind(lib, req.agent.model) else {
                 continue;
             };
 

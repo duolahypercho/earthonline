@@ -56,7 +56,8 @@ impl LiveMaterials {
         let now = bound.iter().map(|b| lib.materials[b.row as usize]).collect();
         let look_at = lib.materials.len();
         let mut bytes = bytemuck::cast_slice::<_, u8>(&lib.materials).to_vec();
-        let writable = !look.is_empty() || lib.materials.iter().any(|m| slot_of(m).is_some());
+        let schemes = lib.models.iter().any(|m| eo_agents::bus_livery::first_row(m).is_some()); // (`--bus-livery`)
+        let writable = !look.is_empty() || schemes || lib.materials.iter().any(|m| slot_of(m).is_some());
         if writable {
             bytes.extend_from_slice(bytemuck::cast_slice(&look));
             bytes.resize(bytes.len() + PROFILE_COUNT * std::mem::size_of::<Profile>(), 0);

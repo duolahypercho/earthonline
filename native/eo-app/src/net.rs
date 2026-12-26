@@ -62,7 +62,7 @@ use eo_render::{GpuContext, GpuOptions, QUERIES_PER_FRAME, Renderer, Targets, re
 use eo_sim::output::{AgentBuffer, AgentInstance};
 use glam::{DVec3, Vec3};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -122,6 +122,14 @@ impl Default for Presence {
     }
 }
 
+/// Whether cars leave a crash record and fold up in a crash on a line that says nothing of it, as
+/// in normal play (play.rs `play_look_defaults_with`): for the server a window hosts. Another
+/// server says for itself whether its cars fold (`eo_net::proto::Accept::folds`).
+fn cars_fold(raw: &[String]) -> [bool; 2] {
+    let car_damage = crate::play::group_flag_default(raw, "--car-damage", "--no-car-damage", "--car-full", "--no-car-full", true);
+    [car_damage, car_damage && crate::play::flag_default(raw, "--crash-crumple", "--no-crash-crumple", true)]
+}
+
 /// The hook main.rs calls: None unless `--connect` is on the command line.
 pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
@@ -152,6 +160,11 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_street::options::set_real_switchbacks_from_args(&raw);
         args.lighting_launch.apply_auxiliary(&raw, &args.look);
         eo_render::rt_match::set_from_args(&raw); // (`--rt-scene-match`) before the traced scene or the agents
+        if o.mode == Mode2::Window {
+            let [car_damage, folds] = cars_fold(&raw);
+            eo_player::damage::set_car_damage(car_damage);
+            eo_player::vehicle::settings::set_crash_crumple(folds);
+        }
         Ok((args, o))
     }).and_then(|(mut args, o)| match o.mode {
         Mode2::Window => {
@@ -295,8 +308,11 @@ fn base_args() -> Args {
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
+        sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
+        fleet_v5: false,
+        sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true,
@@ -573,6 +589,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             }
             // (`--car-damage`) the server keeps the crash record and sends it (`--connect local`'s server too)
             "--car-damage" | "--no-car-damage" => eo_player::damage::set_car_damage(s == "--car-damage"),
+            // (`--crash-crumple`) its cars fold up in a crash, with the record; in a window both are on (`cars_fold`)
+            "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
             // (`--car-tyre-slip`) wheels that lock and spin, on both sides (`--connect local`'s server too)
             "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
             // (`--car-own-drive`) each car's own power and top speed, on both sides
@@ -638,8 +656,13 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--people-gait" | "--no-people-gait" => o.people_gait = Some(s == "--people-gait"),
             "--hero-locomotion" | "--no-hero-locomotion" => o.hero_locomotion = Some(s == "--hero-locomotion"),
             "--npc-hero-gait" | "--no-npc-hero-gait" => o.npc_hero_gait = Some(s == "--npc-hero-gait"),
+            "--sf-patrol-sedan" | "--no-sf-patrol-sedan" => a.sf_patrol_sedan = s == "--sf-patrol-sedan", // the new patrol sedan (off by default)
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
+            "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (off by default)
+            "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (off by default)
+            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
+            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-thread-priority" => a.perf.thread_priority = false,
             "--no-submit-pacing" => a.perf.submit_pacing = false,
@@ -887,6 +910,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     {
         a.studio_cars = true;
     }
+    crate::bus_livery_needs(raw, &mut a);
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;
@@ -933,6 +957,7 @@ impl NetOpts {
         eo_server::ServerConfig { hour, day_rate, weather, weather_seed: self.weather_seed,
             traffic_contact: crate::last_switch("traffic-contact").unwrap_or(false),
             car_damage: eo_player::damage::car_damage(),
+            crash_crumple: eo_player::vehicle::settings::of(eo_player::vehicle::settings::Car::Sedan).crash_crumple,
             weather_start_tick: self.weather_start_tick, weather_physics: self.weather_physics, ..Default::default() }
     }
 }
@@ -1002,6 +1027,16 @@ fn server_addr(world: &World, game: &Arc<GameWorld>, o: &NetOpts, around: [f64; 
 /// Remote player paints (the civilian set's, by player id).
 const PAINTS: [&str; 6] = ["#2f5d8c", "#d9d4c7", "#1d1f22", "#6b7a3a", "#c9a227", "#7c2f3e"];
 
+/// `paint` on `model` in place of the colour `old`. A model that carries paint schemes
+/// (`--bus-livery`) keeps `old`'s scheme number, which sits in the colour's lowest bits.
+fn online_paint(lib: &eo_agents::library::Library, model: u32, old: u32, paint: &str) -> u32 {
+    let color = eo_agents::hex_packed(paint);
+    if lib.models.get(model as usize).and_then(eo_agents::bus_livery::first_row).is_none() {
+        return color;
+    }
+    eo_agents::bus_livery::encode(color, eo_agents::bus_livery::decode(old))
+}
+
 fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
     // The server puts the model above the brake and driver bits.
     eo_player::vehicle::VehicleModel::from_code(((flags >> 2) & 7) as u8).unwrap_or_default()
@@ -1035,6 +1070,8 @@ pub struct NetSession {
     pub region_visit: Option<eo_net::planet::Visit>,
     /// (`--car-damage` on the server) the cars' crash records as the server sent them, by network id.
     pub damage: eo_player::damage::DamageBook,
+    /// (`--crash-crumple` on the server) the settled dents of this player's cars, for the predictor.
+    own_dents: BTreeMap<usize, Vec<eo_player::crash_marks::Dent>>,
     bodies: HashMap<u32, RemoteBody>,
     /// The other players drawn this frame (feet, facing, emote), for the name tags.
     pub others: Vec<Other>,
@@ -1147,6 +1184,7 @@ impl NetSession {
             names: HashMap::new(),
             region_visit: None,
             damage: Default::default(),
+            own_dents: BTreeMap::new(),
             bodies: HashMap::new(),
             others: vec![],
             tag_alpha: HashMap::new(),
@@ -1200,7 +1238,15 @@ impl NetSession {
             if v.player == self.client.player_id() { self.region_visit = Some(v); }
             return;
         }
-        if let Some((id, record)) = eo_net::car_damage::read(m) {
+        if let Some((id, record, folding)) = eo_net::car_damage::read_folding(m) {
+            let first = eo_net::snapshot::net_id(CLASS_PLAYER_CAR, self.client.player_id() * 16);
+            if let Some(car) = id.checked_sub(first).filter(|car| *car < 16) {
+                let dents = record.dents[..record.dents.len() - folding].to_vec();
+                if let Some(p) = &mut self.pred {
+                    p.know_dents(car as usize, dents.clone());
+                }
+                self.own_dents.insert(car as usize, dents);
+            }
             self.damage.put(u64::from(id), record);
             return;
         }
@@ -1268,6 +1314,7 @@ impl NetSession {
                 Event::Accepted(a) => {
                     self.region_visit = None;
                     self.cars = a.car_spawns.clone();
+                    self.own_dents.clear();
                     // Joining: the collision world around the player is built on a thread.
                     let game = self.game.clone();
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -1277,6 +1324,9 @@ impl NetSession {
                             let r = (|| -> Result<(Player, CollisionWorld, u32, eo_net::weather::WeatherEpoch)> {
                                 let s = read_player_state(&a.state).map_err(|e| anyhow!("{e}"))?;
                                 let mut cw = game.collision_world(2);
+                                if a.folds {
+                                    eo_net::game::fold_cars(&mut cw);
+                                }
                                 let p = rebuild_player(&mut cw, &s, &a.car_spawns);
                                 Ok((p, cw, a.input_seq, a.weather))
                             })();
@@ -1303,10 +1353,15 @@ impl NetSession {
             if let Ok(r) = rx.try_recv() {
                 self.joining = None;
                 match r {
-                    Ok((p, cw, seq, weather)) => match self.pred.as_mut() {
-                        Some(pr) => pr.reset_with_weather(p, cw, seq, weather),
-                        None => self.pred = Some(Predictor::with_weather(p, cw, seq, weather)),
-                    },
+                    Ok((p, cw, seq, weather)) => {
+                        match self.pred.as_mut() {
+                            Some(pr) => pr.reset_with_weather(p, cw, seq, weather),
+                            None => self.pred = Some(Predictor::with_weather(p, cw, seq, weather)),
+                        }
+                        for (&car, dents) in &self.own_dents {
+                            self.pred.as_mut().unwrap().know_dents(car, dents.clone());
+                        }
+                    }
                     Err(e) => eprintln!("net: join failed: {e:#}"),
                 }
             }
@@ -1571,7 +1626,7 @@ impl NetSession {
                     e.model = lib.meta.people_models[look as usize % lib.meta.people_models.len()];
                     e.scale = lib.meta.model_scale(e.model) as f32;
                 } else {
-                    e.color = eo_agents::hex_packed(PAINTS[look as usize % PAINTS.len()]);
+                    e.color = online_paint(lib, e.model, e.color, PAINTS[look as usize % PAINTS.len()]);
                 }
             }
         }
@@ -3389,6 +3444,34 @@ mod net_shots {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn bus_livery_number_survives_the_online_paint() {
+        use eo_agents::bus_livery::{decode, encode};
+        let mut lib = eo_agents::library::Library { models: vec![Default::default(); 2], ..Default::default() };
+        (lib.models[1].class, lib.models[1].joints) = (eo_agents::CLASS_VEHICLE, 1);
+        for paint in super::PAINTS {
+            let plain = eo_agents::hex_packed(paint);
+            let old = encode(0xff10_2030, 7);
+            assert_eq!(super::online_paint(&lib, 0, old, paint), plain, "a model without schemes");
+            let kept = super::online_paint(&lib, 1, old, paint);
+            assert_eq!((decode(kept), kept), (7, encode(plain, 7)));
+        }
+    }
+
+    #[test]
+    fn cars_fold_online_as_in_play_each_part_with_its_kill_switch() {
+        let of = |line: &[&str]| super::cars_fold(&line.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(of(&["--connect", "local"]), [true, true]);
+        assert_eq!(of(&["--connect", "local", "--no-crash-crumple"]), [true, false]);
+        for line in [&["--no-car-damage"][..], &["--no-car-damage", "--crash-crumple"], &["--no-car-full"]] {
+            assert_eq!(of(line), [false, false], "{line:?}");
+        }
+        assert_eq!(of(&["--no-crash-crumple", "--crash-crumple"]), [true, true], "the last word wins");
+        for name in ["--no-car-damage", "--no-crash-crumple"] {
+            super::census_parse(name).unwrap();
+        }
+    }
 
     #[test]
     fn emerald_luxe_keeps_its_model_and_paint_in_vehicle_snapshots() {

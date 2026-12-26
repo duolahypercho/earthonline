@@ -10,3 +10,4 @@ Produced by scripts/world-data/build-planet-relief.py
 One sample per half degree, rounded to signed metres relative to EGM2008.
 South to north, west to east. Coarse relief only. Sign does not identify water.
 relief.bin SHA-256 8fdf2113c88c231f75ecddcae46be68c0aad44304e220c4b76de85c20bce9b8c
+Output SHA-256 8fdf2113c88c231f75ecddcae46be68c0aad44304e220c4b76de85c20bce9b8c (relief.bin)

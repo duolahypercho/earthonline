@@ -465,7 +465,7 @@ fn dress_receiver(mut src: String) -> String {
 /// sky left a cabin with less than no blue, or no red. Unchanged without the switches' lines.
 fn receiver_keeps_the_scale(mut src: String) -> String {
     let sun = if src.contains("var<private> ag_dg_sun: f32") { "ag_dg_sun" } else { "0.0" };
-    let cabin = "select(vec3<f32>(1.0), AG_CF_CABIN, car.fx.y > 0.0)";
+    let cabin = "select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0)";
     let calls = [
         (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n    }}\n")),
         (SEAT_RECEIVER_KEEP_AT, "    if (in_cabin) {\n        ag_receiver_scale(vec3<f32>(seat.x), vec3<f32>(seat.x + seat.y));\n    }\n".to_owned()),
@@ -1050,6 +1050,24 @@ pub fn car_fleet_finish() -> bool {
         return on;
     }
     crate::lab::toggle_bool("car_fleet_finish", CAR_FLEET_FINISH.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// (`--bus-livery`) Whether the city bus's paint schemes (eo-agents `bus_livery`) are compiled
+/// in (agents_draw.wgsl `// sf:BUS_LIVERY+`, with `--car-materials`): the launch's choice, or the
+/// lab's toggle `bus_livery` for the side being drawn. The toggle takes the code out and in; a
+/// run launched without the switch has no schemes in its library, so there it changes no pixel.
+pub fn bus_livery() -> bool {
+    #[cfg(test)]
+    if let Some(on) = BUS_LIVERY_SCOPED.get() {
+        return on;
+    }
+    crate::lab::toggle_bool("bus_livery", eo_agents::bus_livery::chosen().is_some())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) `--bus-livery` on this thread alone.
+    pub(crate) static BUS_LIVERY_SCOPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -3901,7 +3919,8 @@ impl AgentsGpu {
             mesh_count,
             glass_end: glass_draw_end(&lib.meshes),
             model_count: lib.models.len() as u32,
-            muni_model: if muni_livery() { lib.model(MUNI_LIVERY_BODY).map_or(0, |m| m + 1) } else { 0 },
+            // (a bus with `--bus-livery`'s schemes wears those)
+            muni_model: if muni_livery() { lib.model(MUNI_LIVERY_BODY).filter(|&m| eo_agents::bus_livery::first_row(&lib.models[m as usize]).is_none()).map_or(0, |m| m + 1) } else { 0 },
             bus_sign: match (bus_sign(), lib.model(BUS_SIGN_BODY)) {
                 (Some(mut w), Some(m)) => {
                     w[19] = m + 1;
@@ -4079,6 +4098,15 @@ impl AgentsGpu {
         if index < PROFILE_COUNT && buffer.usage().contains(wgpu::BufferUsages::COPY_DST) {
             let offset = buffer.size() - ((index + 1) * std::mem::size_of_val(rows)) as u64;
             queue.write_buffer(buffer, offset, bytemuck::cast_slice(rows));
+        }
+    }
+
+    /// (`--bus-livery`) A model's schemes with edited colours (eo-agents `bus_livery::table`), from
+    /// its first row on.
+    pub fn bus_livery_table(&self, queue: &wgpu::Queue, first: u32, rows: &[eo_agents::AgentMaterial]) {
+        let buffer = &self.draw_parts.materials;
+        if buffer.usage().contains(wgpu::BufferUsages::COPY_DST) {
+            queue.write_buffer(buffer, u64::from(first) * std::mem::size_of::<eo_agents::AgentMaterial>() as u64, bytemuck::cast_slice(rows));
         }
     }
 

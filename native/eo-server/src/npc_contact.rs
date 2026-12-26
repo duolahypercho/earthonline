@@ -7,7 +7,8 @@ use std::sync::Arc;
 use eo_net::game::GameWorld;
 use eo_player::traffic::{TrafficChassis, TrafficPose};
 use eo_player::traffic_contact::{TrafficDriver, TrafficModel, TrafficTarget};
-use eo_player::damage::DamageBook;
+use eo_player::crumple::{Between, Side};
+use eo_player::damage::{DamageBook, crush_for};
 use eo_player::vehicle::{VehicleModel, resolve_peer_contact_hit};
 use eo_player::world::{CollisionWorld, TileFeed};
 use eo_player::{WeatherPhysics, tuning::FIXED_STEP_S};
@@ -17,7 +18,7 @@ use eo_sim::vehicle_catalogue::RENDERED_SEED;
 use eo_sim::vehicles::{Fleet, TrafficObservation, TrafficObstacle};
 use glam::{DQuat, DVec3};
 
-use crate::{Regions, Session};
+use crate::{Regions, ServerConfig, Session};
 
 const QUIET_STEPS: u32 = (0.5 / FIXED_STEP_S) as u32;
 const REJOIN_DISTANCE_M: f64 = 0.20;
@@ -36,6 +37,9 @@ struct Active {
     driver: TrafficDriver,
     quiet: u32,
     level: i8,
+    /// Whether it moved since the last contacts, and the record revision its dents are known by.
+    stepped: bool,
+    dents_told: Option<u16>,
 }
 
 struct RouteContact {
@@ -48,16 +52,20 @@ pub(super) struct NpcContacts {
     world: CollisionWorld,
     bodies: BTreeMap<u32, Active>,
     grid: Grid,
+    /// (`--crash-crumple`) the crashes with the players' cars.
+    crashes: Option<Between>,
 }
 
 impl NpcContacts {
-    /// `car_damage` (`--car-damage`): the world measures its traffic bodies' contacts
-    /// for the server's crash record (damage.rs).
-    pub(super) fn new(game: &GameWorld, tiles: Arc<dyn TileFeed>, car_damage: bool) -> Self {
+    /// (`--car-damage`) The world measures its traffic bodies' contacts for the server's crash
+    /// record (damage.rs).
+    pub(super) fn new(game: &GameWorld, tiles: Arc<dyn TileFeed>, cfg: &ServerConfig) -> Self {
         let mut world = CollisionWorld::fed(game.ground.clone(), game.buildings.clone(), tiles);
-        world.damage.set_mode(crate::damage::mode(car_damage));
+        world.damage.set_mode(crate::damage::mode(cfg.car_damage));
+        world.damage.crumple.force = Some(cfg.folds());
         Self {
             world,
+            crashes: cfg.folds().then(Between::default),
             bodies: BTreeMap::new(),
             grid: Grid::new(eo_sim::consts::PERSON_CELL_M),
         }
@@ -169,6 +177,7 @@ impl NpcContacts {
                 true
             } else {
                 self.world.physics.remove_body(body.driver.car.body);
+                self.world.damage.tell(crate::damage::traffic_car(*id), vec![]);
                 false
             }
         });
@@ -185,6 +194,9 @@ impl NpcContacts {
             .collect();
         self.world.sync_traffic_tiles(&footprints);
         let mut corrected = BTreeSet::new();
+        if let Some(crashes) = &mut self.crashes {
+            crashes.begin();
+        }
         for route in contacts {
             let id = route.target.pose.id as u32;
             let p = datum(&route.target);
@@ -195,16 +207,28 @@ impl NpcContacts {
                 driver: TrafficDriver::spawn(&mut self.world, route.target),
                 quiet: 0,
                 level: route.level,
+                stepped: false,
+                dents_told: None,
             });
+            let key = crate::damage::traffic_car(id);
+            if self.crashes.is_some() && let Some(book) = damage.as_deref() {
+                crate::damage::tell_world(book, &mut self.world, (key, key), &mut active.dents_told);
+            }
             for j in route.peers {
                 let peer = &peers[j];
                 let s = &mut sessions[peer.session];
-                if let Some(hit) = resolve_peer_contact_hit(
+                let folded = self.crashes.as_mut().and_then(|crashes| {
+                    let crush = crush_for(active.driver.target.model)?;
+                    let traffic = Side { key, own: key, crush, car: &active.driver.car, world: &mut self.world, steps: u32::from(active.stepped) };
+                    Some(crashes.meet(crate::damage::side(s, peer.vehicle)?, traffic))
+                });
+                let hit = folded.unwrap_or_else(|| resolve_peer_contact_hit(
                     &s.player.vehicles[peer.vehicle],
                     &mut s.cw,
                     &active.driver.car,
                     &mut self.world,
-                ) {
+                ));
+                if let Some(hit) = hit {
                     active.quiet = 0;
                     corrected.insert(peer.session);
                     if let Some(book) = damage.as_deref_mut() {
@@ -221,6 +245,7 @@ impl NpcContacts {
         if !self.bodies.is_empty() {
             for active in self.bodies.values_mut() {
                 active.driver.drive(&mut self.world, weather);
+                active.stepped = true;
             }
             // (`--car-damage`) the traffic bodies' contacts with each other in this step.
             if self.world.damage.measuring() {
@@ -426,7 +451,7 @@ fn route_target(game: &GameWorld, net: &Network, fleet: &Fleet, i: usize) -> Tra
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Joining, Server, ServerConfig, Viewer, regions::RegionKey};
     use eo_net::{
@@ -449,7 +474,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    struct Flat;
+    pub(crate) struct Flat;
 
     impl GroundProvider for Flat {
         fn ground_y(&self, _: f64, _: f64) -> f64 {
@@ -461,7 +486,7 @@ mod tests {
         }
     }
 
-    fn join(server: &mut Server, id: u64, spawn: [f64; 3]) -> UdpSocket {
+    pub(crate) fn join(server: &mut Server, id: u64, spawn: [f64; 3]) -> UdpSocket {
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -743,6 +768,16 @@ mod tests {
         let mut server = Server::start(cfg, game, source).unwrap();
         let driver = join(&mut server, 10, [64.4, 42.0, 0.0]);
         let witness = join(&mut server, 11, [80.0, 45.0, 0.0]);
+        lone_lane(&mut server);
+        let (id, _) = stopped_car(&mut server, 0.02);
+        let s = &mut server.sessions[0];
+        let body = s.player.vehicles[0].body;
+        s.cw.physics.bodies[body].set_linvel([0.0, 0.0, 10.0].into(), true);
+        (server, driver, witness, id)
+    }
+
+    /// One lane along x 64 with nothing on it, and no other life in the city.
+    pub(crate) fn lone_lane(server: &mut Server) {
         server.regions.world.net.add(NetworkBuild {
             tiles: vec![eo_sim::network::TileKey::of(64.0, 42.0)],
             lanes: vec![lane(0)],
@@ -751,25 +786,28 @@ mod tests {
         });
         let viewers: Vec<_> = server.sessions.iter().map(|s| Viewer { player: s.player_id, x: s.pos.x, z: s.pos.z, yaw: 0.0 }).collect();
         server.regions.update(&viewers);
-        let cell = server.regions.find(RegionKey::of(server.regions.zone, 64.0, 42.0)).unwrap();
-        let world = &mut server.regions.world;
-        for region in &mut world.regions {
+        for region in &mut server.regions.world.regions {
             region.cfg.local_life = false;
             region.cfg.people = People::None;
             region.cfg.lod = false;
         }
+    }
+
+    /// A fleet car stopped on that lane, `gap` m ahead of the first player's car: its id, and
+    /// what the traffic drives it to.
+    pub(crate) fn stopped_car(server: &mut Server, gap: f64) -> (u32, TrafficTarget) {
+        let cell = server.regions.find(RegionKey::of(server.regions.zone, 64.0, 42.0)).unwrap();
+        let world = &mut server.regions.world;
         let (region, net) = (&mut world.regions[cell], &world.net);
-        let s = &mut server.sessions[0];
+        let s = &server.sessions[0];
         let car = &s.player.vehicles[0];
-        let (body, length, z) = (car.body, car.spec.length, car.datum(&s.cw).z);
+        let (length, z) = (car.spec.length, car.datum(&s.cw).z);
         assert!(region.fleet.spawn(net, &[0], &mut Mulberry32::new(1), 1));
         let npc = &mut region.fleet.cars[0];
-        npc.arc = z + (length + npc.len) / 2.0 + 0.02;
+        npc.arc = z + (length + npc.len) / 2.0 + gap;
         npc.speed = 0.0;
         region.fleet.write_pose(net, 0);
-        let id = region.fleet.cars[0].id;
-        s.cw.physics.bodies[body].set_linvel([0.0, 0.0, 10.0].into(), true);
-        (server, driver, witness, id)
+        (region.fleet.cars[0].id, route_target(&server.game, net, &region.fleet, 0))
     }
 
     /// Every reliable message a client has been sent so far, in order.

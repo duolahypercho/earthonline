@@ -1,5 +1,6 @@
 //! Values are serialized by semantic part name, never by a GPU index.
 //! Old paint-only records deserialize with the factory values below.
+use eo_agents::bus_livery;
 use eo_agents::automotive::{self, PAINT_COUNT, Profile, SLOTS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,6 +17,8 @@ pub(crate) struct Tuning {
     secondary: Option<String>,
     stripes: Option<String>,
     parts: BTreeMap<String, String>,
+    /// (`--bus-livery`) A city bus's paint scheme, by name; None: the launch's.
+    livery: Option<String>,
 }
 
 impl Default for Tuning {
@@ -30,6 +33,7 @@ impl Default for Tuning {
             secondary: None,
             stripes: None,
             parts: Default::default(),
+            livery: None,
         }
     }
 }
@@ -45,7 +49,18 @@ pub(super) const CONTROLS: [&str; 9] = [
     "Lamp output",
 ];
 
+/// The place among a bus's parts of the control that cycles its paint schemes.
+pub(super) const LIVERY: usize = SLOTS.len();
+pub(super) fn is_livery(page: usize, parts: &[usize]) -> bool {
+    page >= CONTROLS.len() && parts[page - CONTROLS.len()] == LIVERY
+}
+
 impl Tuning {
+    pub(super) fn livery(&self) -> Option<(u8, &'static bus_livery::Scheme)> {
+        let n = bus_livery::number(self.livery.as_deref()?)?;
+        Some((n, bus_livery::scheme(n)?))
+    }
+
     pub(super) fn profile(&self, finish: u8) -> Profile {
         let mut rows: Profile = [Default::default(); automotive::PROFILE_ROWS];
         let unit = |v: u8, limit: u8| v.min(limit) as f32 * 0.01;
@@ -81,6 +96,9 @@ impl Tuning {
     }
 
     pub(super) fn label(&self, index: usize, parts: &[usize]) -> String {
+        if is_livery(index, parts) {
+            return format!("Livery   {}", self.livery().map_or("As launched", |(_, s)| s.title.as_str()));
+        }
         if index >= CONTROLS.len() {
             let (name, _) = SLOTS[parts[index - CONTROLS.len()]];
             let display = name.trim_start_matches("Vehicle");
@@ -127,6 +145,16 @@ impl Tuning {
                 (curr as i32 + step).rem_euclid(n as i32) as usize
             }
         };
+        if is_livery(index, parts) {
+            let schemes = bus_livery::schemes();
+            let next = match self.livery() {
+                Some((n, _)) => cycle(usize::from(n) - 1, schemes.len()),
+                None if step < 0 => schemes.len() - 1,
+                None => 0,
+            };
+            self.livery = (step != 0).then(|| schemes[next].id.clone());
+            return;
+        }
         if index >= CONTROLS.len() {
             let slot = parts[index - CONTROLS.len()];
             let key = SLOTS[slot].0;

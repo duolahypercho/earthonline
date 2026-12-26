@@ -106,7 +106,7 @@ impl ReachCull {
         });
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&[pages, self.capacity, 0, 0]));
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("grass page cull"), timestamp_writes: None });
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("grass page cull"), timestamp_writes: crate::pass_stamps::stamp("grass page cull").compute() });
             for (k, g) in groups.iter().enumerate() {
                 pass.set_bind_group(k as u32, g, &[]);
             }

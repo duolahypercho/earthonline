@@ -95,6 +95,25 @@
         }
       ]
     },
+    "boxTruck": {
+      "lods": [
+        {
+          "url": "/assets/vehicles/studio-cars/boxTruck-lod0.glb",
+          "sha256": "5cc3d360dca71acbc5448f6442bb97e856d7f2d70fff76ae750050a187e1409c",
+          "bytes": 7188072
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/boxTruck-lod1.glb",
+          "sha256": "5b0d13c3f3ba1a6ec639278f55c6880faebf273961b2b86c4fa0ccba2725b36e",
+          "bytes": 1590768
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/boxTruck-lod2.glb",
+          "sha256": "254e633a2a61587593599c77c021c6ce93600b8aa69aa8c5fd389d3dadfee20a",
+          "bytes": 493360
+        }
+      ]
+    },
     "deliveryVan": {
       "lods": [
         {

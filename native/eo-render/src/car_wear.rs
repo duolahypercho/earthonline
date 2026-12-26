@@ -210,6 +210,8 @@ struct Body {
     /// The finest mesh's opaque triangles.
     triangles: u32,
     runs: Vec<[u32; 3]>,
+    /// (`--car-damage`) where its cut triangles lie (eo-agents `dent_stream::cut_at`).
+    cuts: Vec<[u32; 4]>,
     maps: MaskFile,
     uv: MaskFile,
     /// An imported car's own folder (`masks::kit`); None: the fleet's.
@@ -287,7 +289,14 @@ impl WearGpu {
                     ensure!(r[0] == at && r[1] % 3 == 0, "the opaque runs leave a gap at index {at}");
                     at += r[1];
                 }
-                ensure!(at == mesh.index_count, "the runs hold {at} of {} opaque indices", mesh.index_count);
+                let cuts = lib.dents.as_ref().map_or(&[][..], |d| d.cuts_of(vm.model)).to_vec();
+                let drawn = mesh.index_count / 3;
+                let first = cuts.partition_point(|c| c[0] < at / 3);
+                ensure!(
+                    cuts[first..].iter().map(|c| c[0]).eq(at / 3..drawn) && cuts.iter().all(|c| c[1] < at),
+                    "the runs hold {at} of {} opaque indices, and the cut triangles are not the others",
+                    mesh.index_count
+                );
                 let glass = &lib.indices[mesh.glass_first as usize..(mesh.glass_first + mesh.glass_count) as usize];
                 ensure!(
                     glass.iter().all(|&i| {
@@ -301,7 +310,7 @@ impl WearGpu {
                     Some(k) => k.mask_files().context("its kit has no masks")?,
                     None => masks.as_ref().and_then(|m| m.bodies.get(&vm.lod0_url)).map(|b| (&b.maps, &b.uv)).context("not in data/vehicle-masks.json")?,
                 };
-                Ok(Body { id: id.clone(), model: vm.model, triangles: mesh.index_count / 3, runs: vm.opaque.clone(), maps: maps.clone(), uv: uv.clone(), kit: kit.as_ref().map(|k| k.dir.clone()) })
+                Ok(Body { id: id.clone(), model: vm.model, triangles: drawn, runs: vm.opaque.clone(), cuts, maps: maps.clone(), uv: uv.clone(), kit: kit.as_ref().map(|k| k.dir.clone()) })
             })();
             match checked {
                 Ok(b) => {
@@ -532,6 +541,16 @@ fn cook(body: &Body) -> Result<Cooked> {
             let c = (corner + j) as usize;
             texels[((start + j) / 3) as usize] = [corners[c], corners[c + 1], corners[c + 2], 0];
         }
+    }
+    // (`--car-damage`) a cut triangle's corners, between those of the triangle it was cut from
+    let whole: Vec<[u32; 4]> = body.cuts.iter().map(|c| texels[c[1] as usize / 3]).collect();
+    for (&cut, whole) in body.cuts.iter().zip(&whole) {
+        let (tri, _, at) = eo_agents::automotive::dent_stream::cut_at(cut);
+        let corner = |w: [f32; 3]| {
+            let half = |shift: u32| (0..3).map(|k| w[k] * (whole[k] >> shift & 0xffff) as f32).sum::<f32>().round() as u32;
+            half(0) | half(16) << 16
+        };
+        texels[tri as usize] = [corner(at[0]), corner(at[1]), corner(at[2]), 0];
     }
     let cache = eo_assets::default_cache_dir().join("vehicle-masks").join(format!("{}-{CACHE_VERSION}.bin", body.maps.sha256));
     let levels = match read_chain(&cache) {

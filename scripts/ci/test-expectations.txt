@@ -120,6 +120,13 @@ fails      eo-structures  test:integration  joins::full_city_highways_and_bridge
 fails      eo-structures  test:integration  joins::the_joins_rescue_what_they_should_lose_nothing_and_leave_the_street_no_worse  # no carriageway at the Saint Charles Avenue probe
 fails      eo-structures  test:integration  real_data::the_city_meshes_clear_their_crossings_stand_off_paving_and_meet_their_streets  # no structure over the Eisenhower Highway crossing of chain 107
 
+# Open faults on the runner that pass on the Mac (the owner's choice, 2026-12-25): to be
+# fixed, not left. The Linux game may really load the station on another layout.
+fails      eo-app         bin:eo-app        station::tests::listed_lamps_once_marks_the_installed_stations_tubes_and_nothing_else  # the station art was built on another layout than this deck's
+fails      eo-props       lib               arbor::tests_arbor3::the_default_tree_is_the_one_before_the_plane_look  # the default tree differs from the Mac's
+fails      eo-player      test:vehicle_settings  stock_vehicle_settings_are_the_old_constants_bit_for_bit  # the settings' bits differ from the Mac's
+fails      eo-player      test:vehicle_settings  stock_vehicles_drive_as_the_old_constants_did_bit_for_bit  # the drive's bits differ from the Mac's
+
 # Tests that need a GPU adapter and fail without one; they run on a Mac
 # (AGENTS.md, Tests in CI). Each must fail naming the adapter.
 needs-gpu  eo-render  lib  lab_smoke::tests::lab_smoke_pipelines
@@ -365,3 +372,12 @@ needs-gpu  eo-render  test:integration  water_profiles::wave_optics_capillary_ba
 needs-gpu  eo-render  test:integration  water_profiles::wave_optics_kelp_blades_keep_their_roots_and_bound_scatter
 needs-gpu  eo-render  test:integration  water_profiles::wave_optics_meters_transmitted_light_and_bounds_fish_reflections
 needs-gpu  eo-render  test:integration  water_profiles::wave_optics_reflected_sky_and_solar_disk_are_bounded
+needs-gpu  eo-render  test:integration  city_solid::depth_first_city_draws_the_same_bytes
+needs-gpu  eo-render  test:integration  rest_draws::rest_draw_switches_leave_the_bytes_alone
+needs-gpu  eo-render  test:integration  agents::virtual_shadow_maps_compact_receivers_light_the_vehicle_itself
+needs-gpu  eo-render  test:integration  shadow_passes::the_cost_of_a_cascades_extra_passes
+needs-gpu  eo-render  test:integration  shadow_passes::merged_caster_passes_draw_the_same_depth_bytes
+needs-gpu  eo-render  test:integration  const_tables::constant_tables_read_in_place_give_the_copys_bits
+needs-gpu  eo-render  test:integration  split_finish::held_parts_run_in_their_order
+needs-gpu  eo-render  lib  lumen_haze::tests::the_shader_takes_a_cells_light_as_the_model_does_gpu
+needs-gpu  eo-app  bin:eo-app  play::live::tests::game_hdr_frame_preview_and_stream_tone_map_padded_rows

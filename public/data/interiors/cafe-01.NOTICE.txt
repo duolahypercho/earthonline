@@ -1,0 +1,7 @@
+cafe-01.json: the plan of a one-bay cafe: its room, furniture, the ways guests and staff walk, and its hours. scripts/assets/build-furnished-rooms.py builds the room from this file.
+
+How busy it is at each hour is a choice, not a measurement, as the file's own note says.
+
+Licence: Apache-2.0 (original work of Earth Online contributors).
+
+Output SHA-256 41a1fb46e1793ef3df4cfc00265c997f4add945a981b8b1105666f2b57872ef9 (cafe-01.json)

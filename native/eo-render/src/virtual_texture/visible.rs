@@ -308,7 +308,7 @@ impl Requests {
             });
             target.group = Some((counts.clone(), group));
         }
-        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("vt-visible-tally"), timestamp_writes: None });
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("vt-visible-tally"), timestamp_writes: crate::pass_stamps::stamp("vt-visible-tally").compute() });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &target.group.as_ref().unwrap().1, &[]);
         pass.dispatch_workgroups(size.width.div_ceil(8), size.height.div_ceil(8), 1);

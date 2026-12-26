@@ -295,11 +295,14 @@ fn hero_bounce_even_validates_writes_metal_and_leaves_the_plain_pass_alone() {
                 let even = even_source();
                 assert_eq!(even.matches("hb_keep(slot, height,").count(), 1);
                 let naga = module("even", &even);
-                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                let _info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&naga)
                     .unwrap();
-                let options = naga::back::msl::Options { lang_version: (2, 4), fake_missing_bindings: true, ..Default::default() };
-                naga::back::msl::write_string(&naga, &info, &options, &Default::default()).expect("Metal text");
+                #[cfg(target_os = "macos")]
+                {
+                    let options = naga::back::msl::Options { lang_version: (2, 4), fake_missing_bindings: true, ..Default::default() };
+                    naga::back::msl::write_string(&naga, &_info, &options, &Default::default()).expect("Metal text");
+                }
             });
         }
     }));

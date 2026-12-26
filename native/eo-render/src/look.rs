@@ -4225,6 +4225,8 @@ fn sf_select_receiver(
         "CAR_DAY_GLASS" => f.car_materials && crate::agents::car_day_glass(),
         // (`--car-fleet-finish`) which ordinary cars are metallic, by record and by car
         "CAR_FLEET_FINISH" => f.car_materials && crate::agents::car_fleet_finish(),
+        // (`--bus-livery`) the city bus's paint schemes
+        "BUS_LIVERY" => f.car_materials && crate::agents::bus_livery(),
         // (`--car-lamp-master`, CM6) the cars' lamps from their records: the shader as before without it
         "CAR_LAMP_MASTER" => crate::car_lamp_master::car_lamp_master(),
         // (`--car-wheel-master`, CM7) the wheels from their records and the tyres' maps, in the
@@ -4287,6 +4289,8 @@ fn sf_select_receiver(
         "COVERING_RELIEF" => crate::window_habits::relief_on(),
         "COATED_ALUMINIUM" => crate::finish::coated_on(),
         "EVEN_SLATS" => crate::room_pixels::even_slats(),
+        // (`--whole-panes`) the shared pane model without the joints it guesses
+        "WHOLE_PANES" => f.pane_grid && crate::whole_panes::on(),
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
         "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,

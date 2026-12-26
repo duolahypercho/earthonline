@@ -359,6 +359,9 @@ mod tests {
 #[cfg(test)]
 #[path = "agents_car_look_tests.rs"]
 mod look_tests;
+#[cfg(test)]
+#[path = "agents_bus_livery_tests.rs"]
+mod bus_livery_tests;
 
 /// The seven car switches together (paint, glass, lamps, wheels, wear, damage, stickers):
 /// the cars' module as agents.rs composes it with none, each, every pair and all of them.
@@ -556,11 +559,14 @@ mod together {
             (lib, t.elapsed().as_secs_f64() * 1e3)
         };
         let ((plain, plain_ms), (lib, _), (_, warm_ms)) = (install(false), install(true), install(true));
-        // off: the car as it was, but for the rows that name its kit
-        assert!(plain.dents.is_none());
-        assert_eq!(bytemuck::cast_slice::<_, u8>(&plain.vertices), bytemuck::cast_slice::<_, u8>(&lib.vertices));
-        assert_eq!(plain.indices, lib.indices);
+        // off: the car as it was, but for the rows that name its kit; on, its own vertices first,
+        // then its long triangles' cuts (`dent_stream::split_long`)
+        assert!(plain.dents.is_none() && plain.indices.len() < lib.indices.len());
         let model = lib.meta.vehicle_models["localCoupe"] as usize;
+        let own = |l: &Library| l.meshes[l.models[model].meshes[0] as usize].base_vertex as usize;
+        let count = plain.meshes.iter().map(|m| m.base_vertex as usize).filter(|b| *b > own(&plain)).min().unwrap_or(plain.vertices.len()) - own(&plain);
+        let run = |l: &Library| bytemuck::cast_slice::<_, u8>(&l.vertices[own(l)..own(l) + count]).to_vec();
+        assert!(run(&plain) == run(&lib), "the finest level's own vertices");
         assert_eq!(lib.meta.vehicle_lods["localCoupe"][0].url, kit.lods()[0].url);
         let masks = &lib.meta.vehicle_masks["localCoupe"];
         assert_eq!((masks.model as usize, masks.lod0_url.as_str()), (model, kit.lods()[0].url.as_str()));

@@ -49,6 +49,7 @@
 //! lamps keep their emission: the low beam's record is a cut-off beam whose glare points
 //! carry maxima only.
 
+use eo_agents::automotive::high_stop::HighStop;
 use eo_agents::car_lamps::{self, Kind};
 use eo_assets::material_record::{RecordSet, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -183,9 +184,117 @@ impl SignalLights {
     }
 }
 
+/// An emergency vehicle's roof warning lamps (car/lamp/warning, California's Class C): the
+/// intensity on the axis by colour (cd), the flashes a second and the share of one each side is
+/// lit, the source's size (m^2), the red and the blue at unit luminance (yellow is the turn
+/// lamps' amber). The left side shows red (yellow on a tow truck), the right blue on a police
+/// car, red on an ambulance, yellow on a tow truck or a fire engine; the two take turns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Warning {
+    pub red_cd: f64,
+    pub yellow_cd: f64,
+    pub blue_cd: f64,
+    pub hz: f64,
+    pub lit: f64,
+    pub lens_m2: f64,
+    pub red: [f64; 3],
+    pub blue: [f64; 3],
+}
+
+impl Warning {
+    pub fn records() -> Self {
+        use eo_agents::car_lamps::REC709;
+        let l = lamps();
+        let n = |name: &str| l.number(Kind::Warning, name);
+        let cd = n("design_cd");
+        let xy = l.set.get(Kind::Warning.id()).and_then(|r| r.param("chromaticity_xy_blue").ok()).and_then(|p| p.value.components().ok()).expect("car/lamp/warning: chromaticity_xy_blue");
+        // The record knows the blue by its dominant wavelength alone, which white mixed in keeps:
+        // the least white that brings it inside Rec. 709. (`into_rec709`'s Oklab hue, made for
+        // surface colours, bends a spectral blue this far out to a sky blue, green at 0.47 of blue.)
+        let blue = REC709.rgb([xy[0], xy[1]], 1.0);
+        let white = -blue.iter().copied().fold(0.0, f64::min);
+        let blue = blue.map(|c| c + white);
+        let y = luminance(blue);
+        Warning {
+            red_cd: cd,
+            yellow_cd: cd * n("yellow_share"),
+            blue_cd: cd * n("blue_share"),
+            hz: n("flashes_per_min") / 60.0,
+            lit: n("lit_share"),
+            lens_m2: n("lens_area_m2"),
+            red: emitted(Kind::Warning, 1.0),
+            blue: blue.map(|c| c / y),
+        }
+    }
+
+    /// Its constants and `<prefix lower>_lm_warning(kind, right)`, a side's colour (unit
+    /// luminance) with its intensity over red's in w, and `.._warning_right(t, phase, still)`,
+    /// which side is lit: for the cars' draw (`AG`) and the light list (`LT`).
+    fn wgsl(&self, prefix: &str) -> String {
+        let low = prefix.to_lowercase();
+        let v3 = |c: [f64; 3]| format!("vec3<f32>({:?}, {:?}, {:?})", c[0] as f32, c[1] as f32, c[2] as f32);
+        format!(
+            "// the roof warning lamps (car/lamp/warning; car_lamp_master.rs `Warning`)\nconst {prefix}_LM_WARN_CD: f32 = {:?};\nconst {prefix}_LM_WARN_M2: f32 = {:?};\n\
+             /// Strobe kind 0 police, 1 ambulance, 2 tow truck, 3 fire engine.\nfn {low}_lm_warning(kind: u32, right: bool) -> vec4<f32> {{\n    if (kind == 2u || (kind == 3u && right)) {{\n        return vec4<f32>({}, {:?});\n    }}\n    if (kind == 0u && right) {{\n        return vec4<f32>({}, {:?});\n    }}\n    return vec4<f32>({}, 1.0);\n}}\n\
+             /// Whether the right side is the lit one at `t` s (`still`: a held frame, by the agent's phase flag).\nfn {low}_lm_warning_right(t: f32, stagger: f32, still: bool) -> bool {{\n    return select(fract(t * {:?} + stagger) >= {:?}, still, t <= 0.01);\n}}\n",
+            self.red_cd as f32,
+            self.lens_m2 as f32,
+            v3(emitted(Kind::TurnRear, 1.0)),
+            (self.yellow_cd / self.red_cd) as f32,
+            v3(self.blue),
+            (self.blue_cd / self.red_cd) as f32,
+            v3(self.red),
+            self.hz as f32,
+            self.lit as f32,
+        )
+    }
+}
+
+/// The light list's warning lights (agents_lamps.wgsl `lt_signal_lights`' first part, with the
+/// switch): the lit side's lamp ahead and its lamp behind, each lighting as the rear lamps' lobe
+/// (eo-sky `REAR_LOBE`, close to Class C's own fall to the sides: a test), from the
+/// top of the body.
+const WARNING_LIGHTS: &str = "    // 1. (`--car-lamp-master`) The roof warning lamps (car/lamp/warning), lit even when parked.
+    if ((a.flags & LT_FLAG_EMERGENCY_STROBE) != 0u) {
+        let right = lt_lm_warning_right(t, stagger, (a.flags & LT_FLAG_STROBE_PHASE) != 0u);
+        let lamp = lt_lm_warning((a.flags >> LT_FLAG_STROBE_KIND_SHIFT) & 3u, right);
+        let cd = LT_LM_WARN_CD * lamp.w;
+        for (var s = 0; s < 2; s = s + 1) {
+            let ahead = select(-1.0, 1.0, s == 0);
+            var l: SkyLight;
+            l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(select(0.37, -0.37, right), 2.0 * m.center.y - 0.03, m.center.z + 0.12 * ahead) * a.scale);
+            l.intensity = scale_cd * cd;
+            l.color = lamp.rgb;
+            l.range = sqrt(cd / LT_REAR_REACH_LUX);
+            l.dir = normalize(lt_rotate(a.rot, vec3<f32>(0.0, 0.0, ahead)));
+            l.cos_outer = LT_REAR_COS_OUTER;
+            l.cos_inner = LT_REAR_COS_INNER;
+            l.kind = select(NT_REAR_KIND, LT_REAR_KIND, LT_CAR_LAMPS);
+            l.size = LT_LM_WARN_M2;
+            l.pad = 0.0;
+            if (lt_visible(l.pos, l.range)) {
+                lt_push(l);
+            }
+        }
+    }
+
+";
+
+/// sky_streaks.wgsl's pick (sky.rs): a warning lamp streaks on the wet street from the frame's
+/// list (`Warning::lens_m2` tells it from a rear lamp, which streaks from the cars' own records).
+pub fn streaks_wgsl(text: &str) -> String {
+    if !car_lamp_master() {
+        return text.to_string();
+    }
+    let from = "(RL_ON && l.kind == NT_REAR_KIND)))";
+    assert_eq!(text.matches(from).count(), 1, "sky_streaks.wgsl: `{from}` once");
+    text.replace(from, "(RL_ON && l.kind == NT_REAR_KIND)) && l.size != LT_LM_WARN_M2)")
+}
+
 /// The light list's text (agents.rs `car_lamps_wgsl`): with the switch, agents_lamps.wgsl's
-/// turn, hazard and reversing lights at `SignalLights::records`; off, the text as it is.
-/// (Its own figures stand until then: 160 and 240 cd amber, 340 cd white.)
+/// turn, hazard and reversing lights at `SignalLights::records` and its warning lights at
+/// `Warning::records`; off, the text as it is. (Its own figures stand until then: 160 and
+/// 240 cd amber, 340 cd white, 1850 cd straight down for a warning light.)
 pub fn signal_lights_wgsl(lamps_wgsl: &str) -> String {
     if !car_lamp_master() {
         return lamps_wgsl.to_string();
@@ -196,7 +305,10 @@ pub fn signal_lights_wgsl(lamps_wgsl: &str) -> String {
         "// (`--car-lamp-master`, item 9) the turn and reversing lights' colours from the records (car_lamp_master.rs)\nconst LT_LM_AMBER = {};\nconst LT_LM_WHITE = {};\n",
         v3(s.amber),
         v3(s.white)
-    ) + lamps_wgsl;
+    ) + &Warning::records().wgsl("LT")
+        + lamps_wgsl;
+    let part = |n: u32| text.find(&format!("    // {n}. ")).unwrap_or_else(|| panic!("agents_lamps.wgsl: part {n}"));
+    text.replace_range(part(1)..part(2), WARNING_LIGHTS);
     for (from, to) in [
         ("l.intensity = scale_cd * select(160.0, 240.0, hazards) * blink;\n            l.color = LT_STROBE_AMBER;", format!("l.intensity = scale_cd * select({:?}, {:?}, hazards) * blink;\n            l.color = LT_LM_AMBER;", s.turn_cd as f32, s.hazard_cd as f32)),
         ("l.intensity = scale_cd * 340.0;\n        l.color = LT_STROBE_WHITE;", format!("l.intensity = scale_cd * {:?};\n        l.color = LT_LM_WHITE;", s.reverse_cd as f32)),
@@ -208,7 +320,7 @@ pub fn signal_lights_wgsl(lamps_wgsl: &str) -> String {
 }
 
 /// (item 6) The lamps the shader shapes from their tables, in `ag_lm_cd`'s order.
-pub const SHAPED: [Kind; 6] = [Kind::Tail, Kind::Stop, Kind::TurnFront, Kind::TurnRear, Kind::Reverse, Kind::HighMountedStop];
+pub const SHAPED: [Kind; 7] = [Kind::Tail, Kind::Stop, Kind::TurnFront, Kind::TurnRear, Kind::Reverse, Kind::HighMountedStop, Kind::Warning];
 
 /// A table's intensity on a grid: `h` the degrees off the axis across (the tables are
 /// symmetric left to right), `v` up (down negative), `cd` row by row (`v` major).
@@ -242,7 +354,7 @@ impl Grid {
 /// `kind`'s grid: a node with a test point takes its minimum (left and right of the axis
 /// alike, the larger); one without, the minimums
 /// either side of it along its row, else its column, by distance, else the nearest points'
-/// mean; all scaled so H-V is the record's design intensity (scaled minimums meet every
+/// mean (the warning lamp's: its row falling as H does); all scaled so H-V is the record's design intensity (scaled minimums meet every
 /// minimum).
 pub fn grid(kind: Kind) -> Grid {
     let lamp = lamps().get(kind);
@@ -270,6 +382,12 @@ pub fn grid(kind: Kind) -> Grid {
             let row = pts.iter().filter(|p| p.1 == b).map(|p| (p.0, p.2)).collect();
             let col = pts.iter().filter(|p| p.0 == a).map(|p| (p.1, p.2)).collect();
             let near = || {
+                if kind == Kind::Warning {
+                    // (Class C's rows end sooner the farther they lie from H: past a row's last
+                    // point, that point's share of H there)
+                    let last = pts.iter().filter(|p| p.1 == b).max_by(|p, q| p.0.total_cmp(&q.0)).expect("a row has a point");
+                    return last.2 * at(a, 0.0).expect("H has every column") / at(last.0, 0.0).expect("H has every column");
+                }
                 let d = |p: &&(f64, f64, f64)| (p.0 - a).hypot(p.1 - b);
                 let best = pts.iter().map(|p| d(&p)).fold(f64::MAX, f64::min);
                 let ties: Vec<f64> = pts.iter().filter(|p| d(p) <= best + 1e-9).map(|p| p.2).collect();
@@ -293,24 +411,25 @@ pub fn cd_at(kind: Kind, h: f64, v: f64) -> f64 {
     g.at(h, v).max(crate::agents::REAR_LAMP_FLOOR * g.at(0.0, 0.0) * cos.max(0.0))
 }
 
-/// Model texels in a row of the lit-area texture (group 2 binding 17).
+/// Texels in a row of the lit-area texture (group 2 binding 17).
 pub const AREAS_WIDE: u32 = 256;
+/// Texels a model in it (`lamp_areas`).
+pub const TEXELS: usize = 3;
 
 /// (item 6) Each vehicle's lit lens per lamp, m^2, measured from its first level of detail:
 /// the lamp triangles' area projected along the lamp's axis (rear lamps -z, front +z in the
 /// body frame; a triangle facing away gives none), the left and right lamps' mean where a
-/// body has both. Two texels a model: [tail, stop (its own material; 0 where the tail lens
+/// body has both. `TEXELS` texels a model: [tail, stop (its own material; 0 where the tail lens
 /// lights for it), rear turn, reverse], [front turn, CHMSL, the CHMSL's lowest point (m up
-/// the body), its half width (m)].
+/// the body), its half width (m)], [the warning lamps' lenses (`--car-materials` marks them):
+/// left and right facing ahead, left and right facing back].
 ///
-/// (item 7) The fleet's high-mounted stop lamps are tail-lamp lenses: of the tail lenses'
-/// pieces (triangles joined by a shared corner), the CHMSL is the highest one that straddles
-/// the body's centre line no more than 0.5 m to either side, above every piece to the sides.
-/// It lights with the stop only (agents_draw.wgsl `ag_lm_emit`), not with the tail lamps;
+/// (item 7) The CHMSL is eo-agents `high_stop::find`'s, or the lens `high_stop::add` gave the
+/// body: a tail or stop lens on the centre line above every other. It lights with the stop only (agents_draw.wgsl `ag_lm_emit`), not with the tail lamps;
 /// its area is not the tail lens's.
 pub fn lamp_areas(lib: &eo_agents::library::Library) -> Vec<[f32; 4]> {
     use eo_agents::{CLASS_VEHICLE, M_BRAKE, M_INDICATOR, M_REVERSE, M_TAIL, NO_MESH};
-    let mut out = vec![[0.0f32; 4]; lib.models.len() * 2];
+    let mut out = vec![[0.0f32; 4]; lib.models.len() * TEXELS];
     for (mi, model) in lib.models.iter().enumerate() {
         if model.class != CLASS_VEHICLE || model.meshes[0] == NO_MESH {
             continue;
@@ -318,11 +437,12 @@ pub fn lamp_areas(lib: &eo_agents::library::Library) -> Vec<[f32; 4]> {
         let Some(mesh) = lib.meshes.get(model.meshes[0] as usize) else { continue };
         // per slot (out's order, flat): the left (x > 0) and right sides' projected area
         let mut acc = [[0.0f64; 2]; 8];
+        let mut warning = [0.0f64; 4];
         let first = mesh.first_index as usize;
         let Some(idx) = lib.indices.get(first..first + mesh.index_count as usize) else { continue };
         let chmsl = high_mounted_stop(lib, idx, mesh.base_vertex, model.center[2]);
         if let Some(c) = &chmsl {
-            out[mi * 2 + 1][1..].copy_from_slice(&[c.area as f32, c.y_min as f32, c.half_width as f32]);
+            out[mi * TEXELS + 1][1..].copy_from_slice(&[c.area as f32, c.y_min as f32, c.half_width as f32]);
         }
         for (ti, tri) in idx.chunks_exact(3).enumerate() {
             if chmsl.as_ref().is_some_and(|c| c.triangles.contains(&ti)) {
@@ -331,7 +451,8 @@ pub fn lamp_areas(lib: &eo_agents::library::Library) -> Vec<[f32; 4]> {
             let vert = |k: usize| lib.vertices.get((mesh.base_vertex + tri[k] as i32).max(0) as usize);
             let (Some(a), Some(b), Some(c)) = (vert(0), vert(1), vert(2)) else { continue };
             let Some(mat) = lib.materials.get((a.tag & 0xffff) as usize) else { continue };
-            if mat.flags & (M_TAIL | M_BRAKE | M_INDICATOR | M_REVERSE) == 0 {
+            let warns = mat.flags >> eo_agents::vehicles::M_ROLE_SHIFT & 15 == eo_agents::vehicles::ROLE_EMERGENCY;
+            if mat.flags & (M_TAIL | M_BRAKE | M_INDICATOR | M_REVERSE) == 0 && !warns {
                 continue;
             }
             let p = [a.pos, b.pos, c.pos].map(|q| q.map(f64::from));
@@ -341,6 +462,10 @@ pub fn lamp_areas(lib: &eo_agents::library::Library) -> Vec<[f32; 4]> {
             let front = cz > f64::from(model.center[2]);
             let proj = if front { nz } else { -nz }.max(0.0);
             let side = usize::from((p[0][0] + p[1][0] + p[2][0]) <= 0.0);
+            if warns {
+                warning[side + 2 * usize::from(nz < 0.0)] += nz.abs();
+                continue;
+            }
             let mut add = |slot: usize| acc[slot][side] += proj;
             if !front {
                 if mat.flags & M_TAIL != 0 {
@@ -361,81 +486,23 @@ pub fn lamp_areas(lib: &eo_agents::library::Library) -> Vec<[f32; 4]> {
         }
         for (slot, [l, r]) in acc.iter().enumerate().take(5) {
             let per_lamp = if *l > 1e-6 && *r > 1e-6 { 0.5 * (l + r) } else { l + r };
-            out[mi * 2 + slot / 4][slot % 4] = per_lamp as f32;
+            out[mi * TEXELS + slot / 4][slot % 4] = per_lamp as f32;
         }
+        out[mi * TEXELS + 2] = warning.map(|a| a as f32);
     }
     out
 }
 
-/// A body's high-mounted stop lamp (`lamp_areas`): its triangles (by index in the mesh's
-/// run), its lens's area projected rearward (m^2), lowest point and half width (m).
-#[derive(Clone, Debug)]
-pub struct HighStop {
-    pub triangles: std::collections::BTreeSet<usize>,
-    pub area: f64,
-    pub y_min: f64,
-    pub half_width: f64,
-}
-
+/// A mesh's high-mounted stop lamp (eo-agents `high_stop::find`), its triangles by index in the
+/// mesh's run `idx`.
 fn high_mounted_stop(lib: &eo_agents::library::Library, idx: &[u32], base: i32, centre_z: f32) -> Option<HighStop> {
-    use eo_agents::M_TAIL;
-    // the rear tail-lens triangles, joined into pieces by their corners (to the millimetre)
-    let key = |p: [f32; 3]| p.map(|v| (v * 1000.0).round() as i64);
-    let mut parent: Vec<usize> = vec![];
-    fn root(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
-    let mut corner: std::collections::HashMap<[i64; 3], usize> = Default::default();
-    let mut tris: Vec<(usize, [[f64; 3]; 3], f64)> = vec![];
-    for (ti, tri) in idx.chunks_exact(3).enumerate() {
+    let tris = idx.chunks_exact(3).enumerate().filter_map(|(ti, tri)| {
         let vert = |k: usize| lib.vertices.get((base + tri[k] as i32).max(0) as usize);
-        let (Some(a), Some(b), Some(c)) = (vert(0), vert(1), vert(2)) else { continue };
-        let Some(mat) = lib.materials.get((a.tag & 0xffff) as usize) else { continue };
-        let p = [a.pos, b.pos, c.pos];
-        if mat.flags & M_TAIL == 0 || (p[0][2] + p[1][2] + p[2][2]) / 3.0 > centre_z {
-            continue;
-        }
-        let n = tris.len();
-        parent.push(n);
-        for q in p {
-            match corner.get(&key(q)) {
-                Some(&other) => {
-                    let (x, y) = (root(&mut parent, n), root(&mut parent, other));
-                    parent[x] = y;
-                }
-                None => {
-                    corner.insert(key(q), n);
-                }
-            }
-        }
-        let p = p.map(|q| q.map(f64::from));
-        let (e1, e2) = ([0, 1, 2].map(|k| p[1][k] - p[0][k]), [0, 1, 2].map(|k| p[2][k] - p[0][k]));
-        tris.push((ti, p, (-0.5 * (e1[0] * e2[1] - e1[1] * e2[0])).max(0.0)));
-    }
-    // each piece: its triangles, area, x range, lowest point and its area-weighted height
-    let mut pieces: std::collections::BTreeMap<usize, (Vec<usize>, f64, f64, f64, f64, f64)> = Default::default();
-    for n in 0..tris.len() {
-        let (ti, p, area) = tris[n];
-        let r = root(&mut parent, n);
-        let e = pieces.entry(r).or_insert((vec![], 0.0, f64::MAX, f64::MIN, f64::MAX, 0.0));
-        e.0.push(ti);
-        e.1 += area;
-        for q in p {
-            e.2 = e.2.min(q[0]);
-            e.3 = e.3.max(q[0]);
-            e.4 = e.4.min(q[1]);
-        }
-        e.5 += area * (p[0][1] + p[1][1] + p[2][1]) / 3.0;
-    }
-    let height = |e: &(Vec<usize>, f64, f64, f64, f64, f64)| e.5 / e.1.max(1e-12);
-    let centred = |e: &(Vec<usize>, f64, f64, f64, f64, f64)| e.2 < 0.0 && e.3 > 0.0 && e.2.abs().max(e.3) < 0.5;
-    let sides = pieces.values().filter(|e| !centred(e) && e.1 > 0.0).map(height).fold(f64::MIN, f64::max);
-    let best = pieces.values().filter(|e| centred(e) && e.1 > 0.0 && height(e) > sides).max_by(|a, b| height(a).total_cmp(&height(b)))?;
-    Some(HighStop { triangles: best.0.iter().copied().collect(), area: best.1, y_min: best.4, half_width: best.2.abs().max(best.3) })
+        let (a, b, c) = (vert(0)?, vert(1)?, vert(2)?);
+        let mat = lib.materials.get((a.tag & 0xffff) as usize)?;
+        Some((ti, [a.pos, b.pos, c.pos], mat.flags))
+    });
+    eo_agents::automotive::high_stop::find(tris, centre_z)
 }
 
 /// (item 6) The lit-area texture's view (group 2 binding 17), with `--car-materials` (the
@@ -489,7 +556,7 @@ pub fn wgsl() -> String {
     let list = |v: &[f64]| v.iter().map(|x| format!("{:?}", *x as f32)).collect::<Vec<_>>().join(", ");
     let v3 = |c: [f64; 3]| format!("vec3<f32>({:?}, {:?}, {:?})", c[0] as f32, c[1] as f32, c[2] as f32);
     let mut s = format!(
-        "\n// generated by car_lamp_master.rs wgsl (`--car-lamp-master`, CM6 item 6)\nconst AG_LM_DAY_UNITS: f32 = {:.6e};\nconst AG_LM_FLOOR: f32 = {:?};\nconst AG_LM_AREAS_WIDE: u32 = {AREAS_WIDE}u;\n\
+        "\n// generated by car_lamp_master.rs wgsl (`--car-lamp-master`, CM6 item 6)\nconst AG_LM_DAY_UNITS: f32 = {:.6e};\nconst AG_LM_FLOOR: f32 = {:?};\nconst AG_LM_AREAS_WIDE: u32 = {AREAS_WIDE}u;\nconst AG_LM_AREAS_TEXELS: u32 = {TEXELS}u;\n\
          // the lamps' colours as drawn (the stop, rear turn and reverse records), unit luminance\nconst AG_LM_RED: vec3<f32> = {};\nconst AG_LM_AMBER: vec3<f32> = {};\nconst AG_LM_WHITE: vec3<f32> = {};\n\
          // `ag_car_led`'s pattern's mean over its pitch\nconst AG_LM_LED_MEAN: f32 = {:?};\n",
         1.0 / eo_sky::photometry::lux_per_unit(),
@@ -513,6 +580,7 @@ pub fn wgsl() -> String {
         v3(tints[2]),
         cover_onset() as f32,
     );
+    s += &Warning::records().wgsl("AG");
     let mut cases = String::new();
     for (k, &kind) in SHAPED.iter().enumerate() {
         let g = grid(kind);
@@ -744,6 +812,39 @@ mod tests {
         assert!(lobe > 0.1 && lobe < 0.5, "{lobe} lx");
         assert!(lux(cone(with_car_lamp_master(false, rear_cone_deg))) > 7.0, "the wide cone's");
         assert!(lux(cone(with_car_lamp_master(true, rear_cone_deg))) < 0.5, "the new cone's");
+    }
+
+    /// The roof warning lamps from California's rule (car/lamp/warning): Class C's 600, 1500 and
+    /// 300 cd, two flashes a second lit half the time, the sides in turn; the grid meets every
+    /// point of the table and falls past it; the light list's lobe stays close to the table's
+    /// own fall to the sides, and its text runs. Off, no text of theirs is there.
+    #[test]
+    fn car_lamp_master_warning_lamps_are_class_c() {
+        let w = Warning::records();
+        assert_eq!((w.red_cd, w.yellow_cd, w.blue_cd, w.hz, w.lit), (600.0, 1500.0, 300.0, 2.0, 0.5));
+        assert!(w.blue.iter().all(|&c| c >= 0.0) && w.blue[2] > 5.0 * w.blue[0].max(w.blue[1]) && (luminance(w.blue) - 1.0).abs() < 1e-9, "{:?}", w.blue);
+        let g = grid(Kind::Warning);
+        for p in &lamps().get(Kind::Warning).points {
+            assert!((g.at(p.h_deg, p.v_deg) - p.min_cd.unwrap()).abs() < 1e-6, "{p:?}: {}", g.at(p.h_deg, p.v_deg));
+        }
+        for (h, v) in [(10.0, 10.0), (20.0, 10.0), (30.0, 5.0), (30.0, -10.0)] {
+            assert!(g.at(h, v) <= g.at(h, v / 2.0) && g.at(h, v) > 0.0, "({h}, {v}): {} cd", g.at(h, v));
+        }
+        for h in [5.0f64, 10.0, 20.0, 30.0] {
+            let (s, c) = h.to_radians().sin_cos();
+            let (lobe, table) = (eo_sky::lights::REAR_LOBE.share([s, 0.0, c], [0.0, 0.0, 1.0]), g.at(h, 0.0) / g.at(0.0, 0.0));
+            eprintln!("warning lamp {h} deg across: lobe {lobe:.3}, table {table:.3}");
+            assert!((lobe - table).abs() < 0.12, "{h} deg: the lobe {lobe}, the table {table}");
+        }
+        let src = crate::wgsl!("agents_lamps.wgsl");
+        let on = with_car_lamp_master(true, || signal_lights_wgsl(src));
+        assert!(on.contains("lt_lm_warning_right(t, stagger") && !on.contains("1850.0") && !on.contains("fract(t * 2.5"));
+        assert!(!with_car_lamp_master(false, || signal_lights_wgsl(src)).contains("lt_lm_"));
+        let pick = crate::wgsl!("sky_streaks.wgsl");
+        assert_eq!(with_car_lamp_master(false, || streaks_wgsl(pick)), pick);
+        assert!(with_car_lamp_master(true, || streaks_wgsl(pick)).contains("l.size != LT_LM_WARN_M2"));
+        let rear = Rear::records().lens_m2;
+        assert_ne!((w.lens_m2 as f32, w.lens_m2 as f32), (rear as f32, eo_sky::lights::REAR_LENS_AREA_M2 as f32), "the size tells them apart");
     }
 
     /// (item 9) The light list's turn, hazard and reversing lights: the records' design

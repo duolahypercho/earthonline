@@ -1,0 +1,71 @@
+{
+ "schema": 1,
+ "note": "The city bus's paint schemes. A zone is a box in bus metres (y along the bus, nose at -y; z up; x across), drawn in order over 'base': the last hit wins. 'slant' moves the y limits by slant * (z - z0), 'shear' the z limits by shear * y, 'bow' by bow * x * x. 'metallic' lists the colours with flake, 'frames' is 'aluminium' or the colour the window frames are painted in, 'weight' the share of buses in a mixed fleet. Colours are sRGB. Written by scripts/assets/bus-liveries.py: change the source and run it again.",
+ "default": "silver-red",
+ "schemes": [
+  {"id": "silver-red", "title": "Silver and red, 1995 to today", "weight": 82,
+   "colors": {"base": "#c0c6ca", "a": "#c8202f"}, "metallic": ["base"], "frames": "aluminium",
+   "zones": [
+    {"color": "a", "y": [-5.7, 5.49], "z": [2.42, 2.835]},
+    {"color": "base", "y": [-6.3, -5.69], "z": [2.42, 2.645], "slant": 0.396},
+    {"color": "base", "y": [-6.3, -5.601], "z": [2.645, 2.735], "slant": 0.708},
+    {"color": "base", "y": [-6.3, -5.537], "z": [2.735, 2.795], "slant": 1.325},
+    {"color": "base", "y": [-6.3, -5.457], "z": [2.795, 2.835], "slant": 2.119},
+    {"color": "a", "y": [-5.83, 5.95], "z": [0.0, 0.752]}]},
+  {"id": "silver-red-nose", "title": "Silver and red with a red nose", "weight": 10,
+   "colors": {"base": "#c0c6ca", "a": "#c8202f"}, "metallic": ["base"], "frames": "aluminium",
+   "zones": [
+    {"color": "a", "y": [-5.7, 5.49], "z": [2.42, 2.835]},
+    {"color": "a", "y": [-5.83, 5.95], "z": [0.0, 0.752]},
+    {"color": "a", "y": [-6.3, -5.45], "z": [2.8, 3.2]},
+    {"color": "a", "y": [-6.3, -5.7], "z": [0.0, 3.2]}]},
+  {"id": "red-white-2026", "title": "Red, black and white, new electric buses", "weight": 8,
+   "colors": {"base": "#e4e6e6", "a": "#b3141f", "b": "#17181a", "c": "#abaeb0", "d": "#85898c"}, "metallic": [], "frames": "b",
+   "zones": [
+    {"color": "c", "y": [-1.75, 6.3], "z": [2.42, 2.835], "slant": 1.05},
+    {"color": "d", "y": [0.05, 6.3], "z": [2.42, 2.835], "slant": 0.9},
+    {"color": "c", "y": [-3.35, 6.3], "z": [2.835, 3.4]},
+    {"color": "d", "y": [-1.35, 1.25], "z": [2.835, 3.4], "slant": -0.8},
+    {"color": "b", "y": [-5.83, 5.12], "z": [1.24, 2.42]},
+    {"color": "a", "y": [-5.83, 5.2], "z": [0.0, 1.24]},
+    {"color": "a", "y": [-6.3, -5.8], "z": [0.0, 0.95], "bow": 0.18},
+    {"color": "d", "y": [5.2, 6.3], "z": [0.0, 2.835], "slant": -0.25}]},
+  {"id": "sunset", "title": "White, poppy orange and sunset gold, 1975 to 1995", "weight": 0,
+   "colors": {"base": "#ecebe3", "a": "#d9602a", "b": "#e89f1c"}, "metallic": [], "frames": "aluminium",
+   "zones": [
+    {"color": "b", "y": [-5.83, 6.3], "z": [0.9, 1.17]},
+    {"color": "a", "y": [-5.83, 6.3], "z": [0.62, 0.87]},
+    {"color": "a", "y": [-6.3, -5.83], "z": [0.76, 1.17]},
+    {"color": "b", "y": [-6.3, -5.83], "z": [0.62, 0.73]},
+    {"color": "b", "y": [-6.3, 6.3], "z": [2.79, 2.835]}]},
+  {"id": "maroon-gold", "title": "Maroon, gold and silver, 1969 to 1975", "weight": 0,
+   "colors": {"base": "#c4c8ca", "a": "#96231d", "b": "#d8bd68", "c": "#e2e3dc"}, "metallic": ["base"], "frames": "aluminium",
+   "zones": [
+    {"color": "a", "y": [-6.3, 6.3], "z": [1.16, 2.835]},
+    {"color": "c", "y": [-6.3, 6.3], "z": [2.835, 3.4]},
+    {"color": "b", "y": [-5.83, 5.95], "z": [0.0, 0.62]},
+    {"color": "a", "y": [-6.3, -5.83], "z": [0.0, 1.22]},
+    {"color": "b", "y": [-6.3, -5.62], "z": [1.22, 3.2]}]},
+  {"id": "wings", "title": "Green and cream wings, 1946 to 1975", "weight": 0,
+   "colors": {"base": "#40573a", "a": "#e9e3cc"}, "metallic": [], "frames": "base",
+   "zones": [
+    {"color": "a", "y": [-6.3, 6.3], "z": [2.44, 2.64]},
+    {"color": "a", "y": [-6.3, 6.3], "z": [1.1, 1.23]},
+    {"color": "a", "y": [-6.3, -4.75], "z": [0.0, 1.02]},
+    {"color": "a", "y": [-6.3, -1.9], "z": [0.92, 1.02], "slant": -1.2},
+    {"color": "a", "y": [-6.3, -2.3], "z": [0.76, 0.86], "slant": -1.2},
+    {"color": "a", "y": [-6.3, -2.7], "z": [0.6, 0.7], "slant": -1.2}]},
+  {"id": "blue-gold", "title": "Blue and gold, 1939 to 1946", "weight": 0,
+   "colors": {"base": "#24326a", "a": "#dcbc22", "b": "#a5281f", "c": "#a8adb0"}, "metallic": [], "frames": "a",
+   "zones": [
+    {"color": "a", "y": [-6.3, 6.3], "z": [1.24, 3.4]},
+    {"color": "b", "y": [-6.3, 6.3], "z": [2.8, 2.825]},
+    {"color": "c", "y": [-6.3, 6.3], "z": [0.7, 0.75]}]},
+  {"id": "grey-red", "title": "Grey and red, 1912 to 1939", "weight": 0,
+   "colors": {"base": "#b4b2b0", "a": "#a33a40", "b": "#b8954a"}, "metallic": [], "frames": "a",
+   "zones": [
+    {"color": "a", "y": [-6.3, 6.3], "z": [2.8, 3.4]},
+    {"color": "b", "y": [-6.3, 6.3], "z": [1.165, 1.18]},
+    {"color": "b", "y": [-6.3, 6.3], "z": [0.6, 0.615]}]}
+ ]
+}

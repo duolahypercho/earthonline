@@ -1,0 +1,65 @@
+{
+ "licence": "Original work of Earth Online contributors, modelled by script in Blender from measurements of photographs.",
+ "copyrightOwner": "Earth Online contributors",
+ "method": "Scripted Blender construction. No image-to-3D generator output, no scan and no other model is in the mesh.",
+ "sourcePixels": "none",
+ "marks": "No logo, wordmark, seal, maker's badge, advertisement or fleet number; the plates and the destination signs are blank.",
+ "measuredFrom": [
+  "Wikimedia Commons photographs of San Francisco's 40-foot low-floor hybrid buses (study only, nothing of them is shipped)",
+  "New Flyer Xcelsior family brochure, 2021 (dimensions)",
+  "FTA Altoona vehicle data form (dimensions, axles)"
+ ],
+ "recipeSha256": {
+  "build/cabin.py": "b3e79b37b69640baeac42fe5a8412803e5cd9845e6b21c765d248c516c5b583b",
+  "build/cabin_kit.py": "c818447c5e773beb0c3e71556a986dcd7cd974c20f64a0fd2aa7389d9ea21657",
+  "build/cockpit.py": "7a7239140a419d0834a16dd65791f69c944a7287066bf4469e352bae6f6988c4",
+  "build/cockpit_tex.py": "1f42c72a2a3ab17a1e17c89d1f75cf6b0814be2620626947fc9489a8a911ae3a",
+  "build/doors.py": "84f77fada7ead12ccce8b894497aaecd4beb7984430c2bf13ce4363acb166947",
+  "build/doors_check.py": "829da38dc89efbf8f374dbd602735477788f55076476e7b3b9f5cd3024a72449",
+  "build/doors_fit.py": "4ab80ff6f96abc2ae2cc84c1426a267510860bcd951c9c3d6814ec1c743042fd",
+  "build/doors_shots.py": "1b6bec42422fc4b4b0d43e69fdf8a85c86eebc06e7bc035f10082ea9da427a20",
+  "build/front.py": "2341e20f03092afee2724cfa0d2e2c167beecbe5ed9c1975f7d1bf88840d7311",
+  "build/outfit.py": "b45f1e199a5bdd7d20c529a6f6e801aaa51f246c8b76d6082596dbb04e0efeda",
+  "build/proxy.py": "6f83329379212e3d4cf47faf96a36ea83c32b4580c87ba5cac6367ae0c5fde2e",
+  "build/roof.py": "8fa5c693b3e21a69a632fe171ecfb9e497fee8cd5663fa2d13e2fbce3fbfc612",
+  "build/sides.py": "76700cf4f913e02b32e3505d58a694cef9c4fa0ebecb4beabc880be4f3c2494a",
+  "build/tail.py": "1c7dcd01de055b2783df80716310fd1c68518b06f251b4e5cd898856daccf8d6",
+  "build/wheels.py": "939640b60ff9e2767df3acc9e85b74f77c91d5f0e1d9193eefd0d59b47134650",
+  "tools/assemble.py": "611dd6c4fc601a3392a83541c7c3b9eb033d473ad0ba610036f1a7b1fc4422e9",
+  "tools/dump.py": "f14ba87d98df41c744bcffb142568977d52647cbb6c50204a1b255d69f6c4bce",
+  "tools/far_kit.py": "4e35611b31685630ecbcaf9460f1fce06cba3082b397179b1d938bd5caad4b9c",
+  "tools/game.py": "e1ac0e6c5d760432ab8a27e2e4f9fa0be7c926cea51e6e2b5814a1d759fb03b7",
+  "tools/layout.py": "b9d10de22fe3ce719e3e99ea0bce4490222b349b417ea17664bbd87af783a8b4",
+  "tools/lod_shots.py": "fae021df3642fa84fa895a7d4a80dd002e6d79a8284e152b402500fd3c51f47f",
+  "tools/mats.py": "b26f2c28b70ba9b94d11e38b90c76ac261e9959093f75972dc031c970612adc5",
+  "tools/notice.py": "a186bfe3f55eda0b001af8334d24338cd6f106a1707643ebcd71665580caf2d6",
+  "tools/orient.py": "afa7bf02a47c5b03bfeada7970094d88ac70ba9cd08724916770bc952a8ee8a2",
+  "tools/schemes_sheet.py": "86952458b31059bd1f17ef26baf7aef278ebbcb3ad81ffc4f8ed201262e7e01e",
+  "tools/shade.py": "5aba854963305f6aa6bcd722d502771d334950f2faf31799d9e2b981768a5f95",
+  "tools/ship.sh": "dd01f4b0e81568a5c204bd1d517fa36322b38ffa7400963d88f5307a4a0ac670",
+  "tools/skin.py": "4624cb8acf6d4f31cfd3ed8a03b0de89962fe58a876adb4ef6363ed8006f2cf2",
+  "tools/spot.py": "91132859f99d944eed96b2753315eee906bae9518334078d5604511ec8252f5b",
+  "tools/stage.py": "602a7e42f14583f92c079b83b9c5a8a8a9e824533d19466b7e76a00b564d840b",
+  "tools/sweep.py": "e1d3d725167dcce6a5dd50b165da8f94edc3fabf3c9657e03b1d111433b8ea63",
+  "tools/winding.py": "ddd24ce3c4de78131f4f8768a120046d3d8d558770b243b1b4e6d61e1639896c"
+ },
+ "layoutSha256": "8ada9ce80ad24640e3f9a24e5f8ea5a9c5a7e04b8bc8793efb2807b5c8bd2aaa",
+ "blender": "4.5.3",
+ "outputs": {
+  "/assets/vehicles/city-bus/cityBus-lod0.glb": {
+   "triangles": 159131,
+   "sha256": "7b014390d419f7877ec22eca31bd11fb4582b549d5728e9b986cd0a0dc2b2745",
+   "bytes": 9373248
+  },
+  "/assets/vehicles/city-bus/cityBus-lod1.glb": {
+   "triangles": 21703,
+   "sha256": "1f038652a9ef647bab8de0b3715d43edc35650606eaeeb07dde6e5d1712a0c10",
+   "bytes": 1861728
+  },
+  "/assets/vehicles/city-bus/cityBus-lod2.glb": {
+   "triangles": 5984,
+   "sha256": "a50cf6e4319d04995391ec322b122119f6bc2c01e18f9a69053269d60b3efa9c",
+   "bytes": 619456
+  }
+ }
+}

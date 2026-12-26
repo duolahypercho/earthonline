@@ -28,6 +28,7 @@ fn materials() -> [GpuMaterial; 2] {
     [plain, GpuMaterial { layer: 0, params: [0.4, 0.0, 1.0, 0.0], ..plain }]
 }
 
+#[cfg(target_os = "macos")]
 fn metal(src: &str) -> String {
     use wgpu::naga;
     let m = naga::front::wgsl::parse_str(src).unwrap();
@@ -93,6 +94,7 @@ fn drop_replaced_light_takes_the_old_light_out_of_the_near_shaders() {
                 let near = try_source(&whole, dropped).unwrap_or_else(|e| panic!("{name}: kept whole by {e}"));
                 crate::cache_visibility_test::validate(&near);
                 // (the Metal texts, to compile on the processor and count what is left)
+                #[cfg(target_os = "macos")]
                 if let Ok(dir) = std::env::var("EO_DROP_LIGHT_MSL") {
                     let file = |kind: &str| format!("{dir}/{}-{record}-{kind}.metal", name.replace(' ', "-"));
                     std::fs::write(file("whole"), metal(&whole)).unwrap();
