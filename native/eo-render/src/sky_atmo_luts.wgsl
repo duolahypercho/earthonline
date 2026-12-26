@@ -362,11 +362,12 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
 
     // (`--natural-twilight`) evening haze greys the whole low sky: photographed sunset horizons
     // read saturation 0.05..0.12, the tables with their grades 0.3..0.6.
-    c = mix(c, vec3<f32>(dot(c, lw)), 0.3 * nat * max(sunset_w, twi_w));
+    c = mix(c, vec3<f32>(dot(c, lw)), 0.3 * nat * sunset_w * (1.0 - twi_w));
     // (`--natural-twilight`, `natural.w`) through twilight only the red and magenta band is
     // calmed (red over green), and the upper sky is kept blue: the ozone's share of the
     // evening, which photographs keep through the blue hour.
-    let eve = skyu.natural.w * max(sunset_w, twi_w);
+    // (after sunset not towards the sun: the evening there is orange)
+    let eve = skyu.natural.w * max(sunset_w, twi_w) * (1.0 - twi_w * smoothstep(-0.1, 0.8, cth));
     if (eve > 0.0) {
         let warm = smoothstep(0.02, 0.30, (c.r - c.g) / max(max(c.r, c.b), 1e-9));
         // toward a soft rose at the same light, not toward grey: a greyed orange reads brown,
@@ -999,16 +1000,15 @@ fn at_view_march_spectral(r: f32, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     return at_sp_to_rgb(AtSpec3(lum0, lum1, lum2));
 }
 
-// (`--natural-twilight`, `lamps.z`) the earth's shadow and the belt of Venus as one soft band.
-// The tables (little haze, more ozone) drew the shadow as a flat dark wedge with a sharp top
-// some 3 degrees up; photographs show a dull blue-grey rising through rose into the sky above
-// over some 8 degrees, strongest opposite the sun and gone towards it. So under 10 degrees,
-// away from the sun, the texel is a smooth curve up to the sky's own colour at 10 degrees: no
-// threshold on the texel's colour, so no edge anywhere. The shares are by eye from photographs
-// (inferred).
-const AT_BELT_TOP: f32 = 0.175;
+// (`--natural-twilight`, `lamps.z`) Opposite a sun just under the horizon: the earth's shadow, a
+// dark blue-grey band whose top stands about as high as the sun is down; over it the belt of Venus,
+// rose, soft edged; above that the tables' own deep blue (Wikipedia "Belt of Venus": the pink glow
+// to some 10-20 degrees, the shadow's wedge under it; antisolar hills and sky in Twin Peaks sunset
+// photographs). The two colours and their shares of the light are set by eye (inferred). The curve
+// is in elevation alone, with no test of the texel's colour, so it has no edge.
+const AT_BELT_TOP: f32 = 0.19;
 fn at_twilight_belt(lum: vec3<f32>, r: f32, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -> vec3<f32> {
-    let w = skyu.lamps.z * (1.0 - smoothstep(-0.02, 0.03, sun.y)) * smoothstep(-0.18, -0.04, sun.y);
+    let w = skyu.lamps.z * (1.0 - smoothstep(-0.02, 0.025, sun.y)) * smoothstep(-0.14, -0.08, sun.y);
     let el = max(asin(clamp(dir.y, -1.0, 1.0)) - el_h, 0.0);
     let flat_len = length(dir.xz);
     if (!(w > 0.0) || el >= AT_BELT_TOP || flat_len < 1e-4) {
@@ -1016,7 +1016,7 @@ fn at_twilight_belt(lum: vec3<f32>, r: f32, dir: vec3<f32>, sun: vec3<f32>, el_h
     }
     let h = dir.xz / flat_len;
     let anti = -dot(h, sun.xz / max(length(sun.xz), 1e-4));
-    let away = smoothstep(-0.5, 0.35, anti);
+    let away = smoothstep(-0.55, 0.35, anti);
     if (away <= 0.0) {
         return lum;
     }
@@ -1029,16 +1029,17 @@ fn at_twilight_belt(lum: vec3<f32>, r: f32, dir: vec3<f32>, sun: vec3<f32>, el_h
     top = at_sp_agx_grade(top, top_dir, sun, el_h);
     let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
     let l_top = dot(top, lw);
-    let deep = smoothstep(-0.2, 1.0, anti);
-    let slate = vec3<f32>(0.90, 0.99, 1.20) / dot(vec3<f32>(0.90, 0.99, 1.20), lw);
-    let shadow = mix(top, slate * l_top, 0.35 + 0.65 * deep) * mix(0.82, 0.55, deep);
-    var c = mix(shadow, top, smoothstep(0.015, AT_BELT_TOP, el));
-    // the belt itself: rose over the shadow's top, at the same light
-    let rose = vec3<f32>(1.22, 0.86, 1.08) / dot(vec3<f32>(1.22, 0.86, 1.08), lw);
-    let k = (el - 0.095) / 0.038;
-    let belt = 0.55 * deep * exp(-k * k) * smoothstep(AT_BELT_TOP, AT_BELT_TOP - 0.03, el);
-    c = mix(c, rose * dot(c, lw), belt);
-    return mix(lum, c, w * away);
+    // the shadow's top, by the sun's depression (radians); the belt's middle over it
+    let edge = max(-asin(clamp(sun.y, -1.0, 1.0)), 0.0) + 0.018;
+    let shadow_c = vec3<f32>(0.76, 0.98, 1.60);
+    let rose_c = vec3<f32>(1.55, 0.84, 1.12);
+    let shadow = shadow_c * (0.55 * l_top / dot(shadow_c, lw));
+    let rose = rose_c * (1.02 * l_top / dot(rose_c, lw));
+    var c = mix(shadow, rose, smoothstep(edge - 0.015, edge + 0.03, el));
+    c = mix(c, lum, smoothstep(edge + 0.032, edge + 0.11, el));
+    // strongest opposite the sun, fading to the tables' own towards the sides
+    let strength = mix(0.55, 1.0, smoothstep(-0.1, 0.9, anti));
+    return mix(lum, c, w * away * strength);
 }
 
 @compute @workgroup_size(8, 8)
